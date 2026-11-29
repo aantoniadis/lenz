@@ -204,7 +204,16 @@ cargo build --release --locked -p lenz-tui   # TUI: target/release/lenz-tui
 
 On Linux, gpui needs: `libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libx11-xcb-dev libvulkan1 libglib2.0-dev libzstd-dev` (Debian/Ubuntu names). On macOS, full Xcode with the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`).
 
-Windows x64 builds with the MSVC toolchain in Git Bash (`packaging/package.sh`); see [Windows](docs/windows.md) for that, the Linux cross-check, and what is missing.
+On Windows x64, Rust's MSVC toolchain needs Visual Studio's C++ build tools and the Windows SDK (Visual Studio 2022 or its Build Tools, workload **Desktop development with C++**), and `packaging/package.sh` runs in Git Bash with Python 3:
+
+```powershell
+winget install --id Microsoft.VisualStudio.2022.BuildTools --override "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+winget install --id Rustlang.Rustup
+winget install --id Git.Git
+winget install --id Python.Python.3.13
+```
+
+See [Windows](docs/windows.md) for the package build, the Linux cross-check, and what is missing.
 
 ### macOS app bundle
 
