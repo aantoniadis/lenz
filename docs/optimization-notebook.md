@@ -2801,3 +2801,24 @@ Building main's `lenz-code` here failed after the branch's sqlparser 0.64 entere
 directory in the registry, not from the locked version. The baseline was built with a separate Cargo home holding
 only main's locked crates. Not covered: Wayland, hardware GPUs, a window manager on the test display, native macOS, the TUIs
 (no GPUI). Raw samples, executables and the profiles are in ignored `perf-results/gpui-1.29/`.
+
+## Lenz Code Markdown preview layout — 2026-11-29
+
+The GUI preview moved to the shared reading column (about 600 px at the default font size), wraps code lines and
+table cells, and lays out Properties, callout titles and code boxes. A narrower column wraps a long document into
+about twice the rows, and the old per-row wrapping (`flow`) reshaped the rest of a source line for every row, so its
+cost grew with the square of a paragraph's rows. The page now wraps prose, code and cells with the single-pass wrapper
+the documentation popups already used: each source line is shaped once, then only its row-sized pieces.
+
+| Preview layout of the repository README (62,955 bytes), median of 12 launches | Rows | Median (range) |
+|---|---:|---:|
+| Before (full-width column), two runs | 455 | 77.3 ms (74.6–81.8); 76.7 ms (75.0–87.8) |
+| **Kept: reading column, single-pass wrapping** | **1,101** | **73.1 ms (69.6–76.0)** |
+| Rejected: reading column with the per-row wrapping | 986 | 111.9 ms (108.0–116.8) |
+
+Method: a `perf-probe` marker, `lenz-code: preview layout N ms, R rows`, timed around `preview::Layout::new` on the
+background executor; release builds with the feature; an owned Xvfb display with software rendering; a fresh
+configuration per launch; Ctrl+Shift+V once the reader was readable; two discarded launches before each 12. Raw
+samples are in ignored `perf-results/md-preview/`. Not covered: the terminal previews' layout time (their rows are
+cheaper: no shaping), memory, Lenz Diff's GUI rendered view (its layout is unchanged; it only shares the paint
+helpers), hardware GPUs and native macOS.

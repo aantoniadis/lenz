@@ -367,8 +367,12 @@ Source colors distinguish headings, bold/emphasized spans, links, inline code an
 adds tinted inline code backgrounds; terminal prose wraps at word boundaries while preserving source mapping.
 
 
-Markdown is edited as source; the rendered preview itself stays read-only. In the GUI it uses the available editor
-pane width with a small margin, including in split views; the terminal wraps to its available cells.
+Markdown is edited as source; the rendered preview itself stays read-only. In the GUI, prose keeps to Lenz's
+reading column (about 70 characters, centred; a narrower pane less a small margin), as Lenz Diff's preview does,
+including in split views; the terminal wraps prose at 100 columns at most. Tables may use the pane's whole width, and
+their cells wrap within columns sized to their contents rather than being cut, in both adapters. Both show front
+matter as a Properties table with tags as chips, callouts with their icon and title (or their kind), code blocks in a
+box (a band in the terminal) with their language and long lines wrapped, and a task's checkbox in its bullet's place.
 Everything below is Lenz's own help, with
 no language server, and works the same in the GUI and the terminal.
 

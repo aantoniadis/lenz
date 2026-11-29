@@ -511,7 +511,7 @@ fn wrap_rows(doc: &lenz_content::markdown::MarkdownDocument, block: &Block, rang
                 let mut boundary=boundaries.partition_point(|b|*b<=target).saturating_sub(1);
                 let mut stop=boundaries.get(boundary).copied().unwrap_or(start);
                 while stop>start&&x_at(stop)>limit {boundary=boundary.saturating_sub(1);stop=boundaries.get(boundary).copied().unwrap_or(start);}
-                if let Some(space)=text.get(start..stop).unwrap_or_default().rfind(' ').filter(|&n|n>0) {
+                if let Some(space)=text.get(start..stop).unwrap_or_default().rfind(' ').filter(|&n|n>0 && (stop<text.len() || continued)) {
                     stop=boundaries.get(boundaries.partition_point(|b|*b<=start+space+1).saturating_sub(1)).copied().unwrap_or(start);
                 }
                 if stop<=start {stop=boundaries.get(boundaries.partition_point(|b|*b<=start)).copied().unwrap_or(text.len());}
