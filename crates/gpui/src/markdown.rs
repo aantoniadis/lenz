@@ -112,6 +112,51 @@ impl ReadingStyle {
     }
 }
 
+/// A rounded rectangle filled with `color`.
+pub fn rounded(window: &mut gpui::Window, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32) {
+    window.paint_quad(gpui::quad(
+        gpui::Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px(w.max(0.)), px(h.max(0.))) },
+        px(radius),
+        gpui::Hsla::from(rgb(color)),
+        px(0.),
+        gpui::transparent_black(),
+        Default::default(),
+    ));
+}
+
+/// A rounded rectangle's outline in `color`, dashed or solid.
+#[allow(clippy::too_many_arguments)]
+pub fn outline(window: &mut gpui::Window, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32, dashed: bool) {
+    window.paint_quad(gpui::quad(
+        gpui::Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px(w.max(0.)), px(h.max(0.))) },
+        px(radius),
+        gpui::transparent_black(),
+        px(1.5),
+        gpui::Hsla::from(rgb(color)),
+        if dashed { gpui::BorderStyle::Dashed } else { gpui::BorderStyle::Solid },
+    ));
+}
+
+/// Text that is not the document's (a label, an icon), shaped in one font and colour.
+pub fn shape_label(text_system: &gpui::WindowTextSystem, font: &Font, size: f32, label: &str, color: u32) -> ShapedLine {
+    let run = TextRun { len: label.len(), font: font.clone(), color: rgb(color).into(), background_color: None, underline: None, strikethrough: None };
+    text_system.shape_line(label.to_string().into(), px(size), &[run], None)
+}
+
+/// A task's checkbox `side` pixels square at `x, y`: ticked in the check colour, else an outline.
+#[allow(clippy::too_many_arguments)]
+pub fn checkbox(window: &mut gpui::Window, cx: &mut gpui::App, style: &ReadingStyle, bg: u32, x: f32, y: f32, side: f32, done: bool) {
+    if done {
+        rounded(window, x, y, side, side, 4., style.check);
+        let mut bold = style.body.clone();
+        bold.weight = gpui::FontWeight::BOLD;
+        let tick = shape_label(window.text_system(), &bold, side * 0.8, "✓", bg);
+        let _ = tick.paint(gpui::point(px(x + (side - f32::from(tick.width)) / 2.), px(y)), px(side), gpui::TextAlign::Left, None, window, cx);
+    } else {
+        outline(window, x, y, side, side, 4., style.muted, false);
+    }
+}
+
 /// Quotes that are not callouts.
 pub fn quotes(block: &Block) -> u16 {
     block.quote_depth.saturating_sub(u16::from(block.callout.is_some()))
@@ -242,7 +287,8 @@ pub fn shape_with(
             TextRun {
                 len: r[1] - r[0],
                 font: f,
-                color: if task.as_ref().is_some_and(|t| t.contains(&r[0])) || matches!(block.kind, BlockKind::Rule) {
+                // a task's checkbox stands in for its bullet too
+                color: if task.as_ref().is_some_and(|t| t.contains(&r[0]) || r[0] < marker_end) || matches!(block.kind, BlockKind::Rule) {
                     gpui::transparent_black()
                 } else {
                     rgb(color).into()

@@ -5161,7 +5161,14 @@ impl ReaderView {
             let ts = gpui::WindowTextSystem::new(cx.text_system().clone());
             let (job, weak) = (p.clone(), Arc::downgrade(&p));
             let task = cx.spawn(async move |this, cx| {
-                let layout = cx.background_executor().spawn(async move { preview::Layout::new(job, width, style, palette, &|b| doc.line_of(b), &ts) }).await;
+                let layout = cx.background_executor().spawn(async move {
+                    #[cfg(feature = "perf-probe")]
+                    let started = std::time::Instant::now();
+                    let layout = preview::Layout::new(job, width, style, palette, &|b| doc.line_of(b), &ts);
+                    #[cfg(feature = "perf-probe")]
+                    eprintln!("lenz-code: preview layout {:.2} ms, {} rows", started.elapsed().as_secs_f64() * 1000.0, layout.rows.len());
+                    layout
+                }).await;
                 let _ = this.update(cx, |v, cx| {
                     if let Some(m) = v.markdown[i].as_mut().filter(|m| m.building.as_ref().is_some_and(|(q, w, _)| q.ptr_eq(&Arc::downgrade(&layout.preview)) && *w == layout.width)) {
                         m.building = None;

@@ -70,7 +70,7 @@ fn annotation_edge_drag_resizes_the_gutter_without_selecting_or_editing_text(cx:
 }
 
 #[gpui::test]
-fn markdown_preview_uses_the_editor_pane_instead_of_a_fixed_reading_column(cx: &mut TestAppContext) {
+fn markdown_preview_keeps_prose_to_a_centred_reading_measure(cx: &mut TestAppContext) {
     let f = fixture(cx, Some(("wide.md", b"# A wide preview\n\nA paragraph to render.\n")));
     settle(cx, &f, active_is("wide.md"));
     let mut v = visual(cx, &f);
@@ -82,8 +82,8 @@ fn markdown_preview_uses_the_editor_pane_instead_of_a_fixed_reading_column(cx: &
     show(&mut v);
     f.view.read_with(&v, |r, _| {
         let layout = r.markdown[0].as_ref().unwrap().layout.as_ref().unwrap();
-        assert!(layout.column > 1100.0, "the editor preview should use its available width");
-        assert!((layout.column + 2.0 * preview::PAD - layout.width).abs() < 1.0);
+        assert!((layout.column - layout.style.column).abs() < 1.0, "a wide pane keeps prose to the reading measure");
+        assert!((2.0 * layout.left + layout.column - layout.width).abs() < 1.0, "centred in the pane");
     });
     v.simulate_resize(size(px(320.0), px(240.0)));
     show(&mut v);

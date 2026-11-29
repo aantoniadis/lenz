@@ -6,7 +6,7 @@ use crate::markdown::{
     TableAlignment,
 };
 use gpui::RenderImage;
-use lenz_gpui::markdown::{LIST_STEP, ReadingStyle, indent, quotes, sans_family, shape, shape_with};
+use lenz_gpui::markdown::{LIST_STEP, ReadingStyle, checkbox, indent, outline, quotes, rounded, sans_family, shape, shape_label, shape_with};
 use unicode_segmentation::UnicodeSegmentation;
 
 // Wrapping queries the same native line many times. GPUI's helpers scan from the
@@ -270,31 +270,6 @@ pub(super) struct Fill {
     pub radius: f32,
     /// An outline in `color` instead of a fill: `Some(true)` dashed.
     pub border: Option<bool>,
-}
-fn rounded(window: &mut Window, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32) {
-    window.paint_quad(quad(
-        Bounds { origin: point(px(x), px(y)), size: size(px(w.max(0.)), px(h.max(0.))) },
-        px(radius),
-        Hsla::from(rgb(color)),
-        px(0.),
-        gpui::transparent_black(),
-        Default::default(),
-    ));
-}
-#[allow(clippy::too_many_arguments)]
-fn outline(window: &mut Window, x: f32, y: f32, w: f32, h: f32, radius: f32, color: u32, dashed: bool) {
-    window.paint_quad(quad(
-        Bounds { origin: point(px(x), px(y)), size: size(px(w.max(0.)), px(h.max(0.))) },
-        px(radius),
-        gpui::transparent_black(),
-        px(1.5),
-        Hsla::from(rgb(color)),
-        if dashed { gpui::BorderStyle::Dashed } else { gpui::BorderStyle::Solid },
-    ));
-}
-fn shape_label(window: &Window, font: &Font, size: f32, label: &str, color: u32) -> ShapedLine {
-    let run = TextRun { len: label.len(), font: font.clone(), color: rgb(color).into(), background_color: None, underline: None, strikethrough: None };
-    window.text_system().shape_line(label.to_string().into(), px(size), &[run], None)
 }
 /// Decoded local images by side and block.
 /// A decoded image and its size in pixels.
@@ -1281,7 +1256,7 @@ impl Frame {
                             let d = &l.projection.decorations[d];
                             let line = doc.source_pos(d.source.start).map_or(1, |p| p.line + 1);
                             let label = format!("Markup change · source line {line}  → Source");
-                            let shaped = shape_label(window, font, font_size(), &label, p.accent);
+                            let shaped = shape_label(window.text_system(), font, font_size(), &label, p.accent);
                             let bh = row.height - 8.;
                             rounded(window, x + left - hx, y + 4., f32::from(shaped.width) + 20., bh, bh / 2., shade(p, d.kind, d.ignored, tint));
                             let _ = shaped.paint(point(px(x + left - hx + 10.), px(y)), px(row.height), TextAlign::Left, None, window, cx);
@@ -1348,15 +1323,15 @@ impl Frame {
                             RowKind::CalloutTitle(c) => {
                                 let (_, color, icon) = s.callout(p, c.kind);
                                 let ix = row.pieces.first().map_or(x + indent(s, left, b) - hx, |pc| x + pc.x - s.size * 1.5 - hx);
-                                let icon = shape_label(window, &bold, s.size, icon, color);
+                                let icon = shape_label(window.text_system(), &bold, s.size, icon, color);
                                 let _ = icon.paint(point(px(ix), px(y)), px(row.height), TextAlign::Left, None, window, cx);
                                 if row.pieces.is_empty() {
-                                    let label = shape_label(window, &bold, s.size, c.kind.label(), color);
+                                    let label = shape_label(window.text_system(), &bold, s.size, c.kind.label(), color);
                                     let _ = label.paint(point(px(ix + s.size * 1.5), px(y)), px(row.height), TextAlign::Left, None, window, cx);
                                 }
                             }
                             RowKind::PropertiesLabel => {
-                                let label = shape_label(window, &s.body, s.size * 0.8, "Properties", s.muted);
+                                let label = shape_label(window.text_system(), &s.body, s.size * 0.8, "Properties", s.muted);
                                 let _ = label.paint(point(px(x + left - hx), px(y)), px(row.height), TextAlign::Left, None, window, cx);
                             }
                             RowKind::Image(b) => {
@@ -1372,13 +1347,13 @@ impl Frame {
                         if let BlockKind::Footnote { label } = &b.kind
                             && row.first
                         {
-                            let label = shape_label(window, &s.body, s.size * 0.88, &format!("{label}."), s.muted);
+                            let label = shape_label(window.text_system(), &s.body, s.size * 0.88, &format!("{label}."), s.muted);
                             let _ = label.paint(point(px(x + indent(s, left, b) - s.size * 1.6 - hx), px(y)), px(row.height), TextAlign::Left, None, window, cx);
                         }
                         if let BlockKind::Code { language: Some(language) } = &b.kind
                             && row.first
                         {
-                            let label = shape_label(window, &s.body, s.size * 0.75, language, s.muted);
+                            let label = shape_label(window.text_system(), &s.body, s.size * 0.75, language, s.muted);
                             let (_, column) = l.column[i];
                             let _ = label.paint(point(px(x + left + column - 10. - f32::from(label.width) - hx), px(y - 11.)), px(s.size), TextAlign::Left, None, window, cx);
                         }
@@ -1390,13 +1365,7 @@ impl Frame {
                             let side = (s.size * 0.95).round();
                             let bx = x + pc.x + f32::from(pc.shaped.x_for_index(at - pc.range.start)) - hx;
                             let by = y + (row.height - side) / 2.;
-                            if *done {
-                                rounded(window, bx, by, side, side, 4., s.check);
-                                let tick = shape_label(window, &bold, side * 0.8, "✓", p.bg);
-                                let _ = tick.paint(point(px(bx + (side - f32::from(tick.width)) / 2.), px(by)), px(side), TextAlign::Left, None, window, cx);
-                            } else {
-                                outline(window, bx, by, side, side, 4., s.muted, false);
-                            }
+                            checkbox(window, cx, s, p.bg, bx, by, side, *done);
                         }
                     }
                     if let Some((anchor, _, spans)) = &self.find
