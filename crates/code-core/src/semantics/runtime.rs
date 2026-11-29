@@ -76,7 +76,7 @@ fn runtime_location(path: &Path) -> Option<String> {
 
 /// `path` with the home folder shown as `~`.
 pub fn shown_path(path: &Path) -> String {
-    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.components().count() > 1);
+    let home = lenz_content::dirs::home().map(PathBuf::from).filter(|h| h.components().count() > 1);
     match home.and_then(|h| path.strip_prefix(&h).ok().map(Path::to_owned)) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),
         Some(rest) => format!("~/{}", rest.display()),
@@ -111,7 +111,7 @@ pub fn discover(kind: Kind, current: Option<PathBuf>) -> Vec<PathBuf> {
             if let Some(home) = std::env::var_os("XDG_DATA_HOME") {
                 homes.push(PathBuf::from(home).join("mise/installs/node"));
             }
-            if let Some(home) = std::env::var_os("HOME") {
+            if let Some(home) = lenz_content::dirs::home() {
                 let home = PathBuf::from(home);
                 homes.extend([home.join(".local/share/mise/installs/node"), home.join(".nvm/versions/node")]);
             }

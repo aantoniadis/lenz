@@ -45,7 +45,7 @@ pub fn discover(current: Option<PathBuf>) -> Vec<PathBuf> {
         PathBuf::from("/usr/lib/jvm"),
         PathBuf::from("/Library/Java/JavaVirtualMachines"),
     ];
-    if let Some(home) = std::env::var_os("HOME") {
+    if let Some(home) = lenz_content::dirs::home() {
         homes.push(PathBuf::from(home).join("Library/Java/JavaVirtualMachines"));
     }
     if let Some(home) = std::env::var_os("ProgramFiles") {

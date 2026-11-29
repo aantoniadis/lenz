@@ -13,11 +13,12 @@ use crossterm::{
     event::{
         DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
         EnableFocusChange, EnableMouseCapture, Event, EventStream, KeyCode, KeyEventKind,
-        KeyModifiers, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-        PushKeyboardEnhancementFlags,
+        KeyModifiers,
     },
     execute,
 };
+#[cfg(not(windows))]
+use crossterm::event::{KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
 use futures_lite::{StreamExt, future::block_on};
 use code_core::session::{Completion, Config};
 
@@ -81,7 +82,12 @@ fn enter() -> io::Result<ratatui::DefaultTerminal> {
         io::stdout(),
         EnableMouseCapture,
         EnableBracketedPaste,
-        EnableFocusChange,
+        EnableFocusChange
+    )?;
+    // Windows' console reports modifiers and releases itself; crossterm refuses the protocol there.
+    #[cfg(not(windows))]
+    execute!(
+        io::stdout(),
         PushKeyboardEnhancementFlags(
             KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
                 | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
@@ -99,9 +105,11 @@ fn pointer(output: &mut impl io::Write, text: bool) -> io::Result<()> {
 
 fn leave() {
     let _ = pointer(&mut io::stdout(), false);
+    // Windows: never pushed (above), and a failed command would stop the ones after it.
+    #[cfg(not(windows))]
+    let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
     let _ = execute!(
         io::stdout(),
-        PopKeyboardEnhancementFlags,
         DisableMouseCapture,
         DisableBracketedPaste,
         DisableFocusChange
@@ -444,7 +452,7 @@ pub fn main() -> ExitCode {
     let path = code_core::session::launch_target(
         args.first().map(PathBuf::from),
         std::env::current_dir().ok(),
-        std::env::var_os("HOME").map(PathBuf::from),
+        lenz_content::dirs::home().map(PathBuf::from),
     );
     match run(path) {
         Ok(()) => ExitCode::SUCCESS,

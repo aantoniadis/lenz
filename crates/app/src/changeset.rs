@@ -1016,7 +1016,7 @@ fn user_excludes_file(root: &Path) -> Option<PathBuf> {
         Some(value) => PathBuf::from(git::path_text(value).ok()?),
         None => {
             let base = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+                .or_else(|| lenz_content::dirs::home().map(|home| PathBuf::from(home).join(".config")))?;
             base.join("git/ignore")
         }
     };

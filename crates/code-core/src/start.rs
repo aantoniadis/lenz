@@ -24,7 +24,7 @@ const READ_LIMIT: usize = 4096;
 
 /// The user's home folder, for showing paths under it as `~/…`.
 pub fn home() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_absolute() && h != Path::new("/"))
+    lenz_content::dirs::home().map(PathBuf::from).filter(|h| h.is_absolute() && h != Path::new("/"))
 }
 
 /// `path` for people: its last component, and the folder holding it with the home folder as `~`.
