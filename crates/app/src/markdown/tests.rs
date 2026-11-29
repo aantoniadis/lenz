@@ -1709,6 +1709,7 @@ fn footnotes_number_references_and_style_definitions_in_place() {
     assert!(unknown.text.contains("[^x]"), "an undefined reference stays literal");
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[test]
 fn local_images_stay_inside_the_root() {
     let dir = tempfile::tempdir().unwrap();

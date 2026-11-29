@@ -239,7 +239,8 @@ fn path_from_bytes(bytes: Vec<u8>) -> Option<OsString> {
     { String::from_utf8(bytes).ok().map(OsString::from) }
 }
 
-#[cfg(test)]
+// Raw (non-UTF-8) container names: Unix paths.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::ffi::OsStringExt;

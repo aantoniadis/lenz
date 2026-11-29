@@ -150,6 +150,7 @@ fn nothing_to_move_explains_why() {
     assert_eq!(s.disabled(CommandId::MoveExplorerEntry), Some("Highlight a file or folder in the explorer"));
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[test]
 fn renaming_a_real_file_carries_the_dirty_document_opened_through_its_alias() {
     let d = tempfile::tempdir().unwrap();

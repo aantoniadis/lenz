@@ -360,6 +360,7 @@ fn the_completion_popup_opens_in_the_focused_split_pane(cx: &mut TestAppContext)
     assert!(popup.origin.x >= pane.origin.x, "{popup:?} outside the focused pane {pane:?}");
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[gpui::test]
 fn typing_that_filters_every_suggestion_away_draws_no_popup(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;
@@ -381,6 +382,7 @@ fn typing_that_filters_every_suggestion_away_draws_no_popup(cx: &mut TestAppCont
     assert!(f.view.read_with(&v, |r, _| r.session.state().current_source().unwrap().copy_range(0..r.session.state().current_source().unwrap().len_bytes()).unwrap().contains("helq")));
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[gpui::test]
 fn completion_documentation_keeps_full_markdown_and_scrolls_without_editing(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;
@@ -434,6 +436,7 @@ fn completion_documentation_keeps_full_markdown_and_scrolls_without_editing(cx: 
 }
 
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[gpui::test]
 fn completion_documentation_layout_does_not_block_input_and_rejects_cancelled_work(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;
@@ -497,6 +500,7 @@ fn completion_popup_wraps_unicode_without_hidden_text_and_cancels_between_chunks
     }));
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[gpui::test]
 fn java_member_semantic_colour_stays_painted_during_typing_and_lexical_arrival(cx: &mut TestAppContext) {
     use std::os::unix::fs::PermissionsExt;

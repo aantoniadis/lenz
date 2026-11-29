@@ -430,6 +430,7 @@ mod tests {
         assert!(s.state.project.is_none());
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn locate_archive_member_rebuilds_cleared_browser_after_project_open_and_resolves_alias() {
         let dir = tempfile::tempdir().unwrap();
@@ -513,6 +514,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn renaming_archive_parent_through_project_alias_retargets_browser_and_keeps_dirty_member() {
         let dir = tempfile::tempdir().unwrap();

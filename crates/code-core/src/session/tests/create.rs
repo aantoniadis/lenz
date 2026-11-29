@@ -104,6 +104,7 @@ fn a_file_that_appeared_after_the_name_was_checked_is_not_replaced() {
     assert!(!s.state().tabs().iter().any(|t| t.source() == root.join("src/new.rs")), "no tab claims it");
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[test]
 fn a_folder_whose_mode_refuses_new_entries_is_read_only() {
     use std::os::unix::fs::PermissionsExt;

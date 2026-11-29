@@ -124,6 +124,7 @@ mod tests {
     use super::*;
     use crate::write::{Snapshot, write_text};
     use lenz_engine::{Options, compare_lines, split_lines};
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     use std::os::unix::fs::symlink;
 
     /// ≫ for every Change Block between `left` and `right`, one at a time: each makes that block vanish.
@@ -191,6 +192,7 @@ mod tests {
         assert_eq!(fs::read(&l).unwrap(), b"one\ntwo\nthree\n");
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn only_real_files_outside_the_temp_directory_are_editable() {
         let dir = tempfile::tempdir().unwrap();
@@ -217,6 +219,7 @@ mod tests {
         assert_eq!(editable(&Content::File(work.join("gone.txt")), &temp), Err("missing on disk"));
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn a_symlinked_working_tree_file_is_read_only() {
         use crate::git::testing::{git, repo, write};

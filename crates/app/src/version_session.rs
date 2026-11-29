@@ -822,6 +822,7 @@ impl PickerState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     use std::os::unix::fs::MetadataExt;
 
     #[test]
@@ -883,6 +884,7 @@ mod tests {
         assert!(!d.join("INJECTED").exists());
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn saved_choice_can_restore_original_result_and_redo() {
         use std::os::unix::fs::PermissionsExt;
@@ -917,6 +919,7 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"external");
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn undo_saved_deletion_restores_missing_file_link_or_original_mode() {
         use std::os::unix::{ffi::OsStringExt, fs::{symlink, PermissionsExt}};
@@ -954,6 +957,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn conflict_symlink_keeps_non_utf8_target_bytes() {
         use std::os::unix::{ffi::{OsStrExt, OsStringExt}, fs::symlink};
@@ -1003,6 +1007,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn conflicts_resolved_whole_offer_their_versions() {
         use crate::git::testing::{commit_all, git, repo, try_git, write};
@@ -1054,6 +1059,7 @@ mod tests {
         assert_eq!(std::fs::read(d.join("gone.txt")).unwrap(), b"changed\n");
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn repository_picker_rejects_parent_symlinks_even_after_save_and_reload() {
         let dir = tempfile::tempdir().unwrap();
@@ -1204,6 +1210,7 @@ mod tests {
         assert!(!picker.check_disk());
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn whole_version_guard_checks_symlink_itself_modes_and_unreadable_target() {
         use std::os::unix::fs::{PermissionsExt, symlink};

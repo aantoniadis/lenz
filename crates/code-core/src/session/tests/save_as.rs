@@ -176,6 +176,7 @@ fn save_as_replaces_an_existing_file_only_after_an_explicit_current_decision() {
     assert_eq!(s.state().active().unwrap().source(), existing);
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[test]
 fn save_as_refuses_invalid_or_occupied_destinations_before_writing() {
     let d = tempfile::tempdir().unwrap();
@@ -249,6 +250,7 @@ fn save_as_failures_keep_the_original_document_and_never_clobber_a_new_entry() {
     assert!(s.state().tab_dirty(tab));
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[test]
 fn save_as_reserves_its_destination_and_alias_until_the_write_is_accounted() {
     use crate::save::ReplaceChoice;
@@ -473,6 +475,7 @@ fn bulk_close_comparison_and_last_owner_preserve_dirty_ordinary_documents() {
     assert!(s.state().tab_dirty(ordinary));
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[test]
 fn scratch_catalog_rejects_symlinks_and_never_replaces_an_existing_file() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -545,6 +548,7 @@ fn bulk_close_around_either_comparison_anchor_keeps_its_pair_and_ordinary_owner(
     assert!(s.close_prompt().is_none());
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[test]
 fn scratch_directory_symlink_cannot_redirect_personal_files_into_a_project() {
     use std::os::unix::fs::symlink;
@@ -565,6 +569,7 @@ fn scratch_directory_symlink_cannot_redirect_personal_files_into_a_project() {
     assert_eq!(std::fs::read_dir(project).unwrap().count(), 1);
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[test]
 fn scratch_directory_may_live_below_a_symlinked_state_parent() {
     use std::os::unix::fs::symlink;

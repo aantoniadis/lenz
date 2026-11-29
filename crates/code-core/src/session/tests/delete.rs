@@ -104,6 +104,7 @@ fn deleted_work_is_not_offered_back_by_recovery_and_a_blocked_restore_keeps_the_
     assert!(next.recovered_drafts().is_empty(), "discarded and deleted work does not come back");
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[test]
 fn deleting_a_real_entry_protects_its_dirty_alias_but_deleting_the_alias_leaves_the_real_document() {
     for removal in [Removal::Trash, Removal::Permanent] {
@@ -147,6 +148,7 @@ fn deleting_a_real_entry_protects_its_dirty_alias_but_deleting_the_alias_leaves_
     }
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[test]
 fn deleting_a_real_entry_checks_saves_and_undecided_recovery_through_aliases() {
     let d = tempfile::tempdir().unwrap();

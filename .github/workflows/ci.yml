@@ -4,12 +4,18 @@ name: CI
 # Actions tab.
 on:
   workflow_dispatch:
+    inputs:
+      windows_only:
+        description: Windows only (the Windows test job, without Linux and macOS)
+        type: boolean
+        default: false
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
   test:
+    if: ${{ !inputs.windows_only }}
     strategy:
       fail-fast: false
       matrix:
@@ -53,8 +59,29 @@ jobs:
           echo "stripped lenz: $size bytes"
           test "$size" -le 85000000
 
+  # Windows: every suite that compiles there (Unix-only cases are `#[cfg(unix)]`; docs/windows.md). Whole
+  # suites, not stopping at the first failing crate, so one run shows every Windows failure.
+  windows:
+    runs-on: windows-2022
+    steps:
+      - name: Check out files as they are committed (Git for Windows would turn LF into CRLF)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --workspace --all-targets --locked --features lenz/gui-test,code-tui/gui-test -- -D warnings
+      - run: cargo test --workspace --locked --no-fail-fast
+      - name: GUI adapter tests
+        run: |
+          cargo test -p lenz --features gui-test --locked --no-fail-fast gui_
+          cargo test -p code-gui --features test-support --locked --no-fail-fast
+          cargo test -p code-tui --features gui-test --locked --no-fail-fast
+
   # The oldest git Lenz supports: Debian bullseye ships git 2.30.2.
   git-2-30:
+    if: ${{ !inputs.windows_only }}
     runs-on: ubuntu-24.04
     container: debian:bullseye
     steps:
