@@ -212,6 +212,8 @@ jobs:
         run: |
           cd dist
           sha256sum -c ./*.sha256
+          # The Windows leg may fail without holding back the others: say so where the run shows it.
+          ls ./*-windows-msvc.zip > /dev/null 2>&1 || echo "::warning::No Windows zip: the windows-2022 package job failed, so this draft release has none
           # A published release keeps its assets: rebuilt tarballs differ, and the formula pins their checksums.
           if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null); then
             test "$draft" = true || { echo "$TAG is published; its assets stay as they are" >&2; exit 1; }

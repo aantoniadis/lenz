@@ -89,6 +89,7 @@ Pushing a `v<version>` tag runs `.github/workflows/release.yml`: native runners 
 - [ ] macOS: `packaging/package.sh <version>` on an Apple Silicon Mac. It builds the `dist` profile (thin LTO, function symbols kept for crash reports, `panic = abort`) and writes `target/package/lenz-<version>-<target>.tar.gz` and its `.sha256`. The GUI goes into an ad-hoc signed `Lenz.app` (Info.plist with the version, `assets/lenz.icns`) with a top-level `lenz` symlink; check `codesign -v --strict` on it and that the Dock shows the logo from launch to quit. The release identifier and Git revision are embedded in crash diagnostics; the version in About comes from the workspace version, not the filename.
 - [ ] Copy every tarball and `.sha256` into `target/package/` on one machine (`gh release download v<version> -p '*.sha256' -D target/package`), then run `packaging/bump.sh <version>` to point the Homebrew formula (`packaging/homebrew/lenz.rb`) and the AUR `PKGBUILD` (`packaging/aur/PKGBUILD`) at that release's checksums.
 - [ ] Upload the tarballs to the GitHub release (the workflow does this), then publish the Homebrew formula to the tap and the AUR package.
+- [ ] The draft has `lenz-<version>-x86_64-pc-windows-msvc.zip` and its `.sha256`. The Windows job may fail without failing the run (the release job then warns "No Windows zip"); rerun it, or publish without Windows and say so in the notes.
 
 ## Making the repository public
 
