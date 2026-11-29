@@ -114,14 +114,13 @@ fn validate(
     if !metadata.is_file() || !expected.matches(original, &metadata) {
         return Err(WriteError::ChangedOnDisk);
     }
-    let links = platform::links(original, &metadata).map_err(io_err("reading", &snapshot.path))?;
+    let links = nlink(original, &metadata).map_err(io_err("reading", &snapshot.path))?;
     if links != 1 {
         return Err(WriteError::Io(
             "Atomic replacement cannot preserve a hard-linked file; no bytes were written".into(),
         ));
     }
-    let facts = |meta: &fs::Metadata| (platform::mode(meta), platform::owner(meta));
-    if prepared.is_some_and(|old| facts(old) != facts(&metadata)) {
+    if prepared.is_some_and(|old| !same_facts(old, &metadata)) {
         return Err(WriteError::ChangedOnDisk);
     }
     if metadata.len() != snapshot.size { return Err(WriteError::ChangedOnDisk); }
@@ -132,8 +131,8 @@ fn validate(
     let after = original
         .metadata()
         .map_err(io_err("reading", &snapshot.path))?;
-    if facts(&metadata) != facts(&after)
-        || platform::links(original, &after).map_err(io_err("reading", &snapshot.path))? != links
+    if !same_facts(&metadata, &after)
+        || nlink(original, &after).map_err(io_err("reading", &snapshot.path))? != links
         || metadata.len() != after.len()
         || metadata.modified().ok() != after.modified().ok()
     {
@@ -141,6 +140,30 @@ fn validate(
     }
     expected.verify(&snapshot.path)?;
     Ok(after)
+}
+
+/// Mode (with the file type), owner and group, as `stat` gives them. Windows has only the read-only attribute.
+#[cfg(unix)]
+fn same_facts(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.mode() == b.mode() && a.uid() == b.uid() && a.gid() == b.gid()
+}
+
+#[cfg(windows)]
+fn same_facts(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    platform::mode(a) == platform::mode(b)
+}
+
+/// The link count from `meta` itself on Unix; Windows reads it from the handle.
+#[cfg(unix)]
+fn nlink(_file: &File, meta: &fs::Metadata) -> io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(meta.nlink())
+}
+
+#[cfg(windows)]
+fn nlink(file: &File, meta: &fs::Metadata) -> io::Result<u64> {
+    platform::links(file, meta)
 }
 
 fn digest(file: &mut File, expected_size: u64) -> io::Result<(u64, u64)> {

@@ -30,6 +30,8 @@ permissions:
 
 jobs:
   package:
+    # Windows is new: its failure never holds back the Linux and macOS files from the release.
+    continue-on-error: ${{ matrix.os == 'windows-2022' }}
     strategy:
       fail-fast: false
       matrix:
@@ -106,30 +108,41 @@ jobs:
         shell: bash
         run: cargo test -p lenz-content --lib --locked write::portable_tests
 
-      - run: packaging/package.sh "$VERSION"
-        shell: bash
+      # VERSION is ${TAG#v} for every tag (the step above refuses any other); a test build may name a branch.
+      - if: runner.os != 'Windows'
+        run: packaging/package.sh "$VERSION"
 
       - name: Verify the unpacked package and launcher routing
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          target=$(rustc -vV | sed -n 's/^host: //p')
+          archive="target/package/lenz-$VERSION-$target.tar.gz"
+          temporary=$(mktemp -d)
+          trap 'rm -rf "$temporary"' EXIT
+          tar -xzf "$archive" -C "$temporary"
+          python3 packaging/check-package.py "$temporary/lenz-$VERSION-$target" "$VERSION"
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: packaging/package.sh "$VERSION"
+
+      - name: Verify the unpacked package and launcher routing (Windows)
+        if: runner.os == 'Windows'
         shell: bash
         run: |
           target=$(rustc -vV | sed -n 's/^host: //p')
           temporary=$(mktemp -d)
           trap 'rm -rf "$temporary"' EXIT
-          if [[ $RUNNER_OS == Windows ]]; then
-            python -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \
-              "target/package/lenz-$VERSION-$target.zip" "$temporary"
-            python packaging/check-package.py "$temporary/lenz-$VERSION-$target" "$VERSION"
-          else
-            tar -xzf "target/package/lenz-$VERSION-$target.tar.gz" -C "$temporary"
-            python3 packaging/check-package.py "$temporary/lenz-$VERSION-$target" "$VERSION"
-          fi
+          python -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' \
+            "target/package/lenz-$VERSION-$target.zip" "$temporary"
+          python packaging/check-package.py "$temporary/lenz-$VERSION-$target" "$VERSION"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: package-${{ matrix.os }}
-          path: |
-            target/package/lenz-*.tar.gz*
-            target/package/lenz-*.zip*
+          path: ${{ runner.os == 'Windows' && 'target/package/lenz-*.zip*' || 'target/package/lenz-*.tar.gz*' }}
           if-no-files-found: error
 
   release:
