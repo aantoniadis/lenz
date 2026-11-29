@@ -2812,13 +2812,14 @@ the documentation popups already used: each source line is shaped once, then onl
 
 | Preview layout of the repository README (62,955 bytes), median of 12 launches | Rows | Median (range) |
 |---|---:|---:|
-| Before (full-width column), two runs | 455 | 77.3 ms (74.6–81.8); 76.7 ms (75.0–87.8) |
-| **Kept: reading column, single-pass wrapping** | **1,101** | **73.1 ms (69.6–76.0)** |
+| Before (full-width column), three runs | 455 | 77.3 ms (74.6–81.8); 76.7 ms (75.0–87.8); 76.8 ms (74.5–79.8) |
+| **Kept: reading column, single-pass wrapping, wrapped cells (b136dcd)** | **979** | **72.7 ms (69.2–78.0)** |
+| Single-pass wrapping before the last-row fix (each wrapped line's last word on a row of its own) | 1,101 | 73.1 ms (69.6–76.0) |
 | Rejected: reading column with the per-row wrapping | 986 | 111.9 ms (108.0–116.8) |
 
 Method: a `perf-probe` marker, `lenz-code: preview layout N ms, R rows`, timed around `preview::Layout::new` on the
 background executor; release builds with the feature; an owned Xvfb display with software rendering; a fresh
 configuration per launch; Ctrl+Shift+V once the reader was readable; two discarded launches before each 12. Raw
 samples are in ignored `perf-results/md-preview/`. Not covered: the terminal previews' layout time (their rows are
-cheaper: no shaping), memory, Lenz Diff's GUI rendered view (its layout is unchanged; it only shares the paint
-helpers), hardware GPUs and native macOS.
+cheaper: no shaping), memory, Lenz Diff's GUI rendered view (its tables now measure each cell's longest word and
+shape wrapped cell lines; not timed), hardware GPUs and native macOS.
