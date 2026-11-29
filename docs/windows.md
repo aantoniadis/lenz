@@ -35,7 +35,7 @@ started from a terminal (or by `lenz` or git) they print `--version`, `--help` a
 A terminal does not wait for them unless started through `lenz`, which waits for the app it starts.
 The executables are not code-signed, so SmartScreen may warn on first run.
 
-`packaging/package.sh <version>` builds it in Git Bash on Windows with the MSVC Rust toolchain. MSVC's C compiler
+`packaging/package.sh <version>` builds it in Git Bash on Windows with the MSVC Rust toolchain (Visual Studio's C++ build tools and Windows SDK; the README's [build steps](../README.md#diff-binaries) list them). MSVC's C compiler
 cannot map source paths, so the build refuses executables that name the user profile: set `CARGO_HOME` to a folder
 outside it, and keep the checkout outside it too.
 
