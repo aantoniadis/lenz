@@ -2937,10 +2937,28 @@ struct MarkdownRow {
 
 enum MarkdownRowKind {
     Text { first: bool },
+    /// A code or literal block's line on its band; the first also shows the block's language.
+    Code { first: bool },
+    /// A callout's first row: its icon, then its title (the row's text), or its kind's name when it has none.
+    CalloutTitle,
+    /// The label over front matter shown as properties.
+    PropertiesLabel,
+    /// A front matter property: the row's text is its key; its values follow at `column`, tags as chips.
+    Property { column: u16, values: Vec<Range<usize>>, tags: bool },
+    /// One line of a table row: each cell's column and text, and where the separators go.
+    Table { cells: Vec<(u16, Range<usize>)>, edges: Vec<u16>, header: bool },
+    /// The rule under a table's header, `width` columns long.
+    TableRule { edges: Vec<u16>, width: u16 },
     Image(usize),
     MissingImage,
     Blank,
 }
+
+/// Prose wraps at most this many columns, which lines longer than that are hard to follow at; code and tables use
+/// the whole width.
+const MEASURE: u16 = 100;
+/// Columns between a table's cells: a separator with a space on each side.
+const CELL_GAP: usize = 3;
 
 impl MarkdownLayout {
     fn new(
@@ -2950,53 +2968,127 @@ impl MarkdownLayout {
     ) -> Self {
         let mut rows = Vec::new();
         let mut lines = Vec::new();
-        for (index, block) in preview.doc.blocks.iter().enumerate() {
+        let doc = &preview.doc;
+        let text = |r: &Range<usize>| doc.text.get(r.clone()).unwrap_or_default();
+        // The table being laid out: its column widths; and the callout.
+        let mut table: Option<Vec<usize>> = None;
+        let mut callout = None;
+        for (index, block) in doc.blocks.iter().enumerate() {
             let mut push = |range: Range<usize>, kind| {
-                let offset =
-                    preview_source(&preview.doc, range.start).unwrap_or(block.source.start);
+                let offset = preview_source(doc, range.start).unwrap_or(block.source.start);
                 let line = source.line_of(offset.min(source.len_bytes()));
                 lines.push(line.max(lines.last().copied().unwrap_or(0)));
-                rows.push(MarkdownRow {
-                    block: index,
-                    range,
-                    kind,
-                });
+                rows.push(MarkdownRow { block: index, range, kind });
             };
-            if matches!(block.kind, BlockKind::Image { .. }) {
-                if let Some(Ok(image)) = preview
-                    .images
-                    .as_ref()
-                    .and_then(|images| images.get(&index))
-                {
-                    let (_, _, height) = markdown_image_size(image, width);
-                    for row in 0..height {
-                        push(block.text.clone(), MarkdownRowKind::Image(row));
-                    }
-                } else {
-                    push(block.text.clone(), MarkdownRowKind::MissingImage);
-                }
-            } else {
-                let prefix = markdown_prefix(block, width);
-                let cols = (width as usize)
-                    .saturating_sub(UnicodeWidthStr::width(prefix.as_str()))
-                    .max(1);
-                let body = markdown_body(block);
-                for (i, range) in wrap_ranges(
-                    preview.doc.text.get(body.clone()).unwrap_or_default(),
-                    cols,
-                )
-                .into_iter()
-                .enumerate()
-                {
-                    push(
-                        body.start + range.start..body.start + range.end,
-                        MarkdownRowKind::Text { first: i == 0 },
-                    );
+            if !matches!(block.kind, BlockKind::TableRow { .. }) {
+                table = None;
+            }
+            let prefix = UnicodeWidthStr::width(markdown_prefix(block, width).as_str());
+            let mut body = markdown_body(block);
+            if block.callout.is_some_and(|c| callout != Some(c.id)) {
+                // The title is the block's first line when its runs say so.
+                let titled = block.runs.first().is_some_and(|r| r.style.callout_title);
+                let end = if titled { text(&body).find('\n').map_or(body.end, |n| body.start + n) } else { body.start };
+                push(body.start..end, MarkdownRowKind::CalloutTitle);
+                if titled {
+                    body.start = (end + 1).min(body.end);
                 }
             }
-            // Items of one list follow each other without a blank row, as the desktop spaces them closely.
-            let next_item = preview.doc.blocks.get(index + 1).is_some_and(|b| matches!(b.kind, BlockKind::ListItem { .. }));
-            if !(matches!(block.kind, BlockKind::ListItem { .. }) && next_item) {
+            callout = block.callout.map(|c| c.id);
+            match &block.kind {
+                BlockKind::Image { .. } => {
+                    if let Some(Ok(image)) = preview.images.as_ref().and_then(|images| images.get(&index)) {
+                        let (_, _, height) = markdown_image_size(image, width);
+                        for row in 0..height {
+                            push(block.text.clone(), MarkdownRowKind::Image(row));
+                        }
+                    } else {
+                        push(block.text.clone(), MarkdownRowKind::MissingImage);
+                    }
+                }
+                BlockKind::Properties if lenz_content::markdown::properties(text(&body)).is_some() => {
+                    push(body.start..body.start, MarkdownRowKind::PropertiesLabel);
+                    let mut keys: Vec<(Range<usize>, Vec<Range<usize>>, bool)> = Vec::new();
+                    let mut at = body.start;
+                    for line in text(&body).split('\n') {
+                        let start = at;
+                        at += line.len() + 1;
+                        let trimmed = line.trim_start();
+                        let lead = start + line.len() - trimmed.len();
+                        if trimmed.is_empty() || trimmed.starts_with('#') {
+                            continue;
+                        }
+                        if let Some(item) = trimmed.strip_prefix("- ") && let Some(key) = keys.last_mut() {
+                            key.1.push(lead + 2..lead + 2 + item.trim_end().len());
+                            continue;
+                        }
+                        let Some((name, rest)) = line.split_once(':') else { continue };
+                        let value = rest.trim();
+                        let from = start + name.len() + 1 + (rest.len() - rest.trim_start().len());
+                        let values = (!value.is_empty()).then_some(from..from + value.len()).into_iter().collect();
+                        keys.push((start..start + name.len(), values, name.trim() == "tags"));
+                    }
+                    let column = keys.iter().map(|k| UnicodeWidthStr::width(text(&k.0))).max().unwrap_or(0) + 4;
+                    for (key, values, tags) in keys {
+                        push(key, MarkdownRowKind::Property { column: column.min(width as usize / 2) as u16, values, tags });
+                    }
+                }
+                BlockKind::Code { .. } | BlockKind::Literal | BlockKind::Properties => {
+                    // On a band a column wider than the text each side, wrapped to it.
+                    let cols = (width as usize).saturating_sub(prefix + 2).max(1);
+                    let code = text(&body);
+                    let code = code.strip_suffix('\n').unwrap_or(code);
+                    let mut at = body.start;
+                    for (i, line) in code.split('\n').enumerate() {
+                        for (j, r) in wrap_ranges(line, cols).into_iter().enumerate() {
+                            push(at + r.start..at + r.end, MarkdownRowKind::Code { first: i == 0 && j == 0 });
+                        }
+                        at += line.len() + 1;
+                    }
+                }
+                BlockKind::TableRow { cells, header, alignment } => {
+                    let widths = table.get_or_insert_with(|| table_columns(doc, &doc.blocks[index..], (width as usize).saturating_sub(prefix))).clone();
+                    let mut offsets = Vec::new();
+                    let mut edges = Vec::new();
+                    let mut x = 0;
+                    for w in &widths {
+                        offsets.push(x);
+                        x += w + CELL_GAP;
+                        edges.push((x - 2) as u16);
+                    }
+                    edges.pop();
+                    let wrapped: Vec<Vec<Range<usize>>> = cells.iter().zip(&widths)
+                        .map(|(c, w)| wrap_ranges(text(c), *w).into_iter().map(|r| c.start + r.start..c.start + r.end).collect())
+                        .collect();
+                    for i in 0..wrapped.iter().map(Vec::len).max().unwrap_or(1).max(1) {
+                        let cells = wrapped.iter().enumerate().filter_map(|(j, lines)| {
+                            let r = lines.get(i)?;
+                            let extra = widths[j].saturating_sub(UnicodeWidthStr::width(text(r)));
+                            let before = match alignment.get(j) {
+                                Some(lenz_content::markdown::TableAlignment::Right) => extra,
+                                Some(lenz_content::markdown::TableAlignment::Center) => extra / 2,
+                                _ => 0,
+                            };
+                            Some(((offsets[j] + before) as u16, r.clone()))
+                        }).collect::<Vec<_>>();
+                        let range = cells.first().map_or(block.text.start..block.text.start, |(_, r)| r.clone());
+                        push(range, MarkdownRowKind::Table { cells, edges: edges.clone(), header: *header });
+                    }
+                    if *header {
+                        push(block.text.end..block.text.end, MarkdownRowKind::TableRule { edges, width: x.saturating_sub(CELL_GAP) as u16 });
+                    }
+                }
+                _ => {
+                    let cols = (width.min(MEASURE) as usize).saturating_sub(prefix).max(1);
+                    for (i, range) in wrap_ranges(text(&body), cols).into_iter().enumerate() {
+                        push(body.start + range.start..body.start + range.end, MarkdownRowKind::Text { first: i == 0 });
+                    }
+                }
+            }
+            // Items of one list, and rows of one table, follow each other without a blank row.
+            let next = doc.blocks.get(index + 1).map(|b| &b.kind);
+            let together = matches!((&block.kind, next), (BlockKind::ListItem { .. }, Some(BlockKind::ListItem { .. })) | (BlockKind::TableRow { .. }, Some(BlockKind::TableRow { .. })));
+            if !together {
                 push(block.text.end..block.text.end, MarkdownRowKind::Blank);
             }
         }
@@ -3007,6 +3099,25 @@ impl MarkdownLayout {
             source_lines: lines.into(),
         }
     }
+}
+
+/// The column widths of the table starting at `rows[0]` (its consecutive rows) in `room` columns: whole cells when
+/// they fit, else wrapped by [`lenz_content::markdown::table_widths`].
+fn table_columns(doc: &lenz_content::markdown::MarkdownDocument, rows: &[lenz_content::markdown::Block], room: usize) -> Vec<usize> {
+    let (mut natural, mut minimum) = (Vec::<f32>::new(), Vec::<f32>::new());
+    for block in rows {
+        let BlockKind::TableRow { cells, .. } = &block.kind else { break };
+        natural.resize(natural.len().max(cells.len()), 0.0);
+        minimum.resize(natural.len(), 0.0);
+        for (j, cell) in cells.iter().enumerate() {
+            let text = doc.text.get(cell.clone()).unwrap_or_default();
+            natural[j] = natural[j].max(UnicodeWidthStr::width(text) as f32);
+            minimum[j] = minimum[j].max(text.split_whitespace().map(UnicodeWidthStr::width).max().unwrap_or(0) as f32);
+        }
+    }
+    let gaps = CELL_GAP * natural.len().saturating_sub(1);
+    let available = room.saturating_sub(gaps).max(natural.len()) as f32;
+    lenz_content::markdown::table_widths(&natural, &minimum, available).into_iter().map(|w| (w.floor() as usize).max(1)).collect()
 }
 
 fn markdown_image_size(image: &lenz_content::image::Pixels, width: u16) -> (f64, u16, usize) {
@@ -3048,18 +3159,19 @@ fn markdown_body(block: &lenz_content::markdown::Block) -> Range<usize> {
 }
 
 fn markdown_prefix(block: &lenz_content::markdown::Block, width: u16) -> String {
+    let bars = "│ ".repeat(block.quote_depth.min(6) as usize);
     match &block.kind {
         BlockKind::ListItem { marker, checked } => format!(
-            "{}{} ",
+            "{bars}{}{} ",
             "  ".repeat(block.list_depth.min(12) as usize),
             checked.map_or_else(
                 || marker.clone(),
-                |checked| if checked { "☑".into() } else { "☐".into() }
+                // geometric squares: terminals draw ☑ as a double-width emoji
+                |checked| if checked { "▣".into() } else { "□".into() }
             )
         ),
         BlockKind::Rule => "─".repeat(width as usize),
-        _ if block.quote_depth > 0 => "│ ".into(),
-        _ => String::new(),
+        _ => bars,
     }
 }
 
@@ -3118,8 +3230,20 @@ fn draw_markdown(
     {
         let y = area.y + n as u16;
         let block = &preview.doc.blocks[row.block];
-        match row.kind {
-            MarkdownRowKind::Blank => continue,
+        // A callout's bar and title take its colour; quotes and list markers the accent.
+        let tone = block.callout.map_or(p.accent, |c| lenz_content::theme::callout_color(p, c.kind));
+        let bars = "│ ".repeat(block.quote_depth.min(6) as usize);
+        let indent = UnicodeWidthStr::width(markdown_prefix(block, area.width).as_str()).min(area.width as usize) as u16;
+        let full = Rect::new(area.x, y, area.width, 1);
+        match &row.kind {
+            MarkdownRowKind::Blank => {
+                // Inside a callout or quote the bar runs on between its blocks.
+                let next = preview.doc.blocks.get(row.block + 1);
+                if block.quote_depth > 0 && next.is_some_and(|b| b.quote_depth > 0 && b.callout.map(|c| c.id) == block.callout.map(|c| c.id)) {
+                    line(buf, full, bars.trim_end(), style(tone, p.bg));
+                }
+                continue;
+            }
             MarkdownRowKind::Image(image_row) => {
                 if let Some(Ok(image)) = preview
                     .images
@@ -3132,8 +3256,8 @@ fn draw_markdown(
                     }
                     for x in 0..width.min(area.width) {
                         let sx = ((x as f64 / scale) as u32).min(image.width() - 1);
-                        let sy = ((image_row as f64 * 2.0 / scale) as u32).min(image.height() - 1);
-                        let sy2 = (((image_row as f64 * 2.0 + 1.0) / scale) as u32)
+                        let sy = ((*image_row as f64 * 2.0 / scale) as u32).min(image.height() - 1);
+                        let sy2 = (((*image_row as f64 * 2.0 + 1.0) / scale) as u32)
                             .min(image.height() - 1);
                         let pixel = |sy| {
                             let rgba = image.get_pixel(sx, sy).0;
@@ -3153,7 +3277,6 @@ fn draw_markdown(
                         );
                     }
                 }
-                continue;
             }
             MarkdownRowKind::MissingImage => {
                 if let BlockKind::Image { alt, .. } = &block.kind {
@@ -3164,105 +3287,189 @@ fn draw_markdown(
                         .and_then(|image| image.as_ref().err())
                         .copied()
                         .unwrap_or("loading image…");
-                    line(
-                        buf,
-                        Rect::new(area.x, y, area.width, 1),
-                        &format!("[Image: {alt} · {why}]"),
-                        style(p.dim, p.bg),
-                    );
+                    line(buf, full, &format!("[Image: {alt} · {why}]"), style(p.dim, p.bg));
                 }
-                continue;
             }
             MarkdownRowKind::Text { first } => {
-                let prefix = markdown_prefix(block, area.width);
-                let indent =
-                    UnicodeWidthStr::width(prefix.as_str()).min(area.width as usize) as u16;
-                if first {
-                    line(
-                        buf,
-                        Rect::new(area.x, y, area.width, 1),
-                        &prefix,
-                        style(p.accent, p.bg),
-                    );
-                }
-                let mut x = area.x + indent;
+                // A list marker on an item's first row only; quote bars on every row.
+                let prefix = if *first { markdown_prefix(block, area.width) } else { bars.clone() };
+                line(buf, full, &prefix, style(tone, p.bg));
                 geometry.rows.push((y, n, 0));
-                for (local, grapheme) in preview.doc.text[row.range.clone()].grapheme_indices(true)
-                {
-                    let offset = row.range.start + local;
-                    let mut st = style(p.fg, p.bg);
-                    if matches!(block.kind, BlockKind::Heading(_)) {
-                        st = st.fg(color(p.accent)).add_modifier(Modifier::BOLD);
-                    }
-                    if let Some(run) = block.runs.iter().find(|run| run.text.contains(&offset)) {
-                        let s = run.style;
-                        if s.strong {
-                            st = st.add_modifier(Modifier::BOLD);
-                        }
-                        if s.emphasis {
-                            st = st.add_modifier(Modifier::ITALIC);
-                        }
-                        if s.strike {
-                            st = st.add_modifier(Modifier::CROSSED_OUT);
-                        }
-                        if s.link || s.wikilink {
-                            st = st
-                                .fg(color(p.syntax.link))
-                                .add_modifier(Modifier::UNDERLINED);
-                        }
-                        if s.code {
-                            st = st.fg(color(p.syntax.string)).bg(color(p.gutter_bg));
-                        }
-                        if s.highlight {
-                            st = st.bg(color(p.found_bg));
-                        }
-                    }
-                    if let Some(spans) = preview.syntax.get(&row.block)
-                        && let Some((_, capture)) =
-                            spans.iter().find(|(range, _)| range.contains(&offset))
-                    {
-                        st = st.fg(color(p.syntax_color(*capture)));
-                    }
-                    if selection.is_some_and(|s| s.range().contains(&offset)) {
-                        st = st.bg(color(p.sel_bg));
-                    }
-                    if selection.is_some_and(|s| s.anchor == s.head && s.head == offset) {
-                        st = st.add_modifier(Modifier::REVERSED);
-                    }
-                    let width = if grapheme == "\t" {
-                        4
-                    } else {
-                        UnicodeWidthStr::width(grapheme) as u16
-                    };
-                    if x.saturating_add(width) <= area.right() {
-                        buf.set_stringn(
-                            x,
-                            y,
-                            if grapheme == "\t" { "    " } else { grapheme },
-                            width as usize,
-                            st,
-                        );
-                        geometry.hits.push(TextHit {
-                            x,
-                            y,
-                            width: width.max(1),
-                            line: n,
-                            byte: offset,
-                        });
-                    }
-                    x = x.saturating_add(width);
+                let x = draw_range(buf, geometry, n, (area.x + indent, y, area.right()), preview, row.block, row.range.clone(), selection, p, style(p.fg, p.bg));
+                end_hit(geometry, n, x, y, area.right(), row.range.end);
+            }
+            MarkdownRowKind::Code { first } => {
+                line(buf, full, &bars, style(tone, p.bg));
+                let band = style(p.fg, code_bg(p));
+                let left = area.x + indent;
+                line(buf, Rect::new(left, y, area.right().saturating_sub(left), 1), "", band);
+                if let (true, BlockKind::Code { language: Some(language) }) = (*first, &block.kind) {
+                    let w = UnicodeWidthStr::width(language.as_str()) as u16;
+                    let at = area.right().saturating_sub(w + 1).max(left);
+                    line(buf, Rect::new(at, y, area.right() - at, 1), language, style(p.dim, code_bg(p)));
                 }
-                if x < area.right() {
-                    geometry.hits.push(TextHit {
-                        x,
-                        y,
-                        width: area.right() - x,
-                        line: n,
-                        byte: row.range.end,
-                    });
+                geometry.rows.push((y, n, 0));
+                let x = draw_range(buf, geometry, n, (left + 1, y, area.right()), preview, row.block, row.range.clone(), selection, p, band);
+                end_hit(geometry, n, x, y, area.right(), row.range.end);
+            }
+            MarkdownRowKind::CalloutTitle => {
+                let icon = block.callout.map_or("", |c| lenz_content::theme::callout_icon(c.kind));
+                let lead = format!("{bars}{icon} ");
+                line(buf, full, &lead, style(tone, p.bg).add_modifier(Modifier::BOLD));
+                let left = area.x + UnicodeWidthStr::width(lead.as_str()).min(area.width as usize) as u16;
+                geometry.rows.push((y, n, 0));
+                if row.range.is_empty() {
+                    let label = block.callout.map_or("", |c| c.kind.label());
+                    line(buf, Rect::new(left, y, area.right().saturating_sub(left), 1), label, style(tone, p.bg).add_modifier(Modifier::BOLD));
+                } else {
+                    let x = draw_range(buf, geometry, n, (left, y, area.right()), preview, row.block, row.range.clone(), selection, p, style(tone, p.bg).add_modifier(Modifier::BOLD));
+                    end_hit(geometry, n, x, y, area.right(), row.range.end);
                 }
             }
+            MarkdownRowKind::PropertiesLabel => line(buf, full, "Properties", style(p.dim, p.bg)),
+            MarkdownRowKind::Property { column, values, tags } => {
+                geometry.rows.push((y, n, 0));
+                draw_range(buf, geometry, n, (area.x, y, area.right()), preview, row.block, row.range.clone(), selection, p, style(p.dim, p.bg));
+                let mut x = area.x + column;
+                for value in values {
+                    let chip = if *tags { style(p.syntax.keyword, code_bg(p)) } else { style(p.fg, p.bg) };
+                    if *tags && x < area.right() {
+                        line(buf, Rect::new(x, y, 1, 1), " ", chip);
+                        x += 1;
+                    }
+                    x = draw_range(buf, geometry, n, (x, y, area.right()), preview, row.block, value.clone(), selection, p, chip);
+                    if *tags && x < area.right() {
+                        line(buf, Rect::new(x, y, 1, 1), " ", chip);
+                        x += 1;
+                    }
+                    x = x.saturating_add(2);
+                }
+            }
+            MarkdownRowKind::Table { cells, edges, header } => {
+                line(buf, full, &bars, style(tone, p.bg));
+                let left = area.x + indent;
+                for edge in edges {
+                    if left + edge < area.right() {
+                        line(buf, Rect::new(left + edge, y, 1, 1), "│", style(p.dim, p.bg));
+                    }
+                }
+                geometry.rows.push((y, n, 0));
+                let base = if *header { style(p.fg, p.bg).add_modifier(Modifier::BOLD) } else { style(p.fg, p.bg) };
+                for (at, range) in cells {
+                    draw_range(buf, geometry, n, (left + at, y, area.right()), preview, row.block, range.clone(), selection, p, base);
+                }
+            }
+            MarkdownRowKind::TableRule { edges, width } => {
+                let mut rule: Vec<char> = vec!['─'; *width as usize];
+                for edge in edges {
+                    if let Some(c) = rule.get_mut(*edge as usize) {
+                        *c = '┼';
+                    }
+                }
+                let left = area.x + indent;
+                line(buf, full, &bars, style(tone, p.bg));
+                line(buf, Rect::new(left, y, area.right().saturating_sub(left), 1), &rule.into_iter().collect::<String>(), style(p.dim, p.bg));
+            }
         }
+    }
+}
+
+/// Draw `range` of `block`'s rendered text from `x` on row `y` (cut at `right`) in `base` with its inline styles,
+/// syntax colours and the selection, recording where each grapheme is; returns the column after it.
+#[allow(clippy::too_many_arguments)]
+fn draw_range(
+    buf: &mut Buffer,
+    geometry: &mut PaneGeometry,
+    n: usize,
+    (mut x, y, right): (u16, u16, u16),
+    preview: &code_core::markdown::Preview,
+    b: usize,
+    range: Range<usize>,
+    selection: Option<code_core::session::Selection>,
+    p: &Palette,
+    base: Style,
+) -> u16 {
+    let Some(block) = preview.doc.blocks.get(b) else { return x };
+    for (local, grapheme) in preview.doc.text.get(range.clone()).unwrap_or_default().grapheme_indices(true) {
+        let offset = range.start + local;
+        let mut st = base;
+        // Three heading tiers: the title underlined, sections in the accent, the rest bold.
+        match block.kind {
+            BlockKind::Heading(1) => st = st.fg(color(p.accent)).add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            BlockKind::Heading(2) => st = st.fg(color(p.accent)).add_modifier(Modifier::BOLD),
+            BlockKind::Heading(_) => st = st.add_modifier(Modifier::BOLD),
+            _ => {}
+        }
+        if let Some(run) = block.runs.iter().find(|run| run.text.contains(&offset)) {
+            let s = run.style;
+            if s.strong {
+                st = st.add_modifier(Modifier::BOLD);
+            }
+            if s.emphasis {
+                st = st.add_modifier(Modifier::ITALIC);
+            }
+            if s.strike {
+                st = st.add_modifier(Modifier::CROSSED_OUT);
+            }
+            if s.link || s.wikilink {
+                st = st
+                    .fg(color(p.syntax.link))
+                    .add_modifier(Modifier::UNDERLINED);
+            }
+            if s.code && !matches!(block.kind, BlockKind::Code { .. } | BlockKind::Literal | BlockKind::Properties) {
+                st = st.fg(color(p.syntax.string)).bg(color(code_bg(p)));
+            }
+            if s.highlight {
+                st = st.bg(color(p.found_bg));
+            }
+        }
+        if let Some(spans) = preview.syntax.get(&b)
+            && let Some((_, capture)) =
+                spans.iter().find(|(range, _)| range.contains(&offset))
+        {
+            st = st.fg(color(p.syntax_color(*capture)));
+        }
+        if selection.is_some_and(|s| s.range().contains(&offset)) {
+            st = st.bg(color(p.sel_bg));
+        }
+        if selection.is_some_and(|s| s.anchor == s.head && s.head == offset) {
+            st = st.add_modifier(Modifier::REVERSED);
+        }
+        let width = if grapheme == "\t" {
+            4
+        } else {
+            UnicodeWidthStr::width(grapheme) as u16
+        };
+        if x.saturating_add(width) <= right {
+            buf.set_stringn(
+                x,
+                y,
+                if grapheme == "\t" { "    " } else { grapheme },
+                width as usize,
+                st,
+            );
+            geometry.hits.push(TextHit {
+                x,
+                y,
+                width: width.max(1),
+                line: n,
+                byte: offset,
+            });
+        }
+        x = x.saturating_add(width);
+    }
+    x
+}
+
+/// Code's background in the preview, as the desktop's reading style mixes it.
+fn code_bg(p: &Palette) -> u32 {
+    lenz_content::theme::mix(p.bg, p.fg, 0.07)
+}
+
+/// The rest of row `y` from `x` selects the end of its text.
+fn end_hit(geometry: &mut PaneGeometry, n: usize, x: u16, y: u16, right: u16, byte: usize) {
+    if x < right {
+        geometry.hits.push(TextHit { x, y, width: right - x, line: n, byte });
     }
 }
 

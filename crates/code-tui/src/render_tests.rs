@@ -28,7 +28,8 @@ fn markdown_inline_code_has_its_own_foreground_in_both_appearances() {
         let at = layout.preview.doc.text.find("code").unwrap();
         let hit = a.layout.panes[0].hits.iter().find(|h| h.byte == at).unwrap();
         assert_eq!(buffer[(hit.x, hit.y)].fg, color(palette.syntax.string));
-        assert_eq!(buffer[(hit.x, hit.y)].bg, color(palette.gutter_bg));
+        assert_eq!(buffer[(hit.x, hit.y)].bg, color(lenz_content::theme::mix(palette.bg, palette.fg, 0.07)));
+        assert_ne!(buffer[(hit.x, hit.y)].bg, color(palette.bg), "inline code stands off the page");
         assert_eq!(std::fs::read(dir.path().join("code.md")).unwrap(), b"Plain `code` text.\n");
     }
 }
@@ -1326,12 +1327,29 @@ fn markdown_lists_show_each_marker_once_and_keep_tight_items_together() {
     let toggle = app.layout.controls.iter().find(|(id, _)| *id == CommandId::MarkdownSource).map(|(_, r)| *r).expect("the Source toggle");
     let rows: Vec<String> = (0..20).map(|y| (0..right).map(|x| if toggle.contains(ratatui::layout::Position { x, y }) { " " } else { buffer[(x, y)].symbol() }).collect::<String>().trim_end().to_owned()).collect();
     let shown = |s: &str| rows.iter().position(|r| r.ends_with(s)).unwrap_or_else(|| panic!("{s:?} not in {rows:#?}"));
-    for (row, marker) in [("a", "•"), ("one", "1."), ("task", "☐"), ("done", "☑")] {
+    for (row, marker) in [("a", "•"), ("one", "1."), ("task", "□"), ("done", "▣")] {
         let r = &rows[shown(row)];
         assert_eq!(r.matches(marker).count(), 1, "{r:?}");
         assert!(!r.contains("[ ]") && !r.contains("[x]"), "{r:?}");
     }
     assert_eq!(shown("b"), shown("a") + 1, "tight items are not separated by a blank row");
+}
+
+#[test]
+fn markdown_table_cells_wrap_instead_of_being_cut() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path(), true);
+    let long = "every word of this long cell stays visible when the column is narrow";
+    open(&mut app, dir.path(), "t.md", format!("| Key | Meaning |\n| --- | --- |\n| `listen` | {long} |\n").as_bytes());
+    app.dispatch(Command::ToggleMarkdownSource);
+    settle(&mut app, |a| matches!(a.session.state().rendering(), Some(Rendering::Preview(_))));
+    let screen = text(&draw(&mut app, 44, 20));
+    for word in long.split(' ').chain(["Key", "Meaning", "listen"]) {
+        assert!(screen.contains(word), "{word:?} cut from {screen}");
+    }
+    assert!(screen.contains('┼') && screen.contains('│'), "a header rule and column separators");
+    // A tiny terminal clips, never panics.
+    draw(&mut app, 8, 3);
 }
 
 /// Track cells whose centre lies on the thumb: what the strip paints and what a press hits.
