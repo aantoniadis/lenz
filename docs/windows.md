@@ -1,10 +1,28 @@
 # Windows (x64)
 
-**Status: compiles; not yet run natively.** The workspace's libraries and the five executables (`lenz`,
-`lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`) build for Windows x64, and the release workflow
-packages them as a portable `.zip` (no installer), as asked in
-[issue #76](https://github.com/aantoniadis/lenz/issues/76). Until a Windows run of that workflow is recorded here,
-nothing below has been verified on a Windows machine.
+**Status: builds, packages and passes its automated checks on Windows; interactive use is unverified.** The
+workspace's libraries and the five executables (`lenz`, `lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`)
+build for Windows x64, and the release workflow packages them as a portable `.zip` (no installer), as asked in
+[issue #76](https://github.com/aantoniadis/lenz/issues/76).
+
+## Verified
+
+On Windows Server 2022 (GitHub's `windows-2022` runner, MSVC, 2026-11-29,
+[run 46279349429](https://github.com/aantoniadis/lenz/actions/runs/46279349429) at `afb81c4`):
+
+- The 11 portable write-path tests pass: atomic text, exact and raw saves through `ReplaceFileW`; refusal of a
+  file changed on disk or swapped for a same-content file; hard-linked files written in place; read-only files
+  refused; no-clobber renames of files and folders; create, delete and restore; private files; Git link targets.
+  The first run failed 5 of them with a sharing violation, which closing this process's own handles before
+  `ReplaceFileW` fixed.
+- `package.sh` builds the `.zip` with no user-profile path in the executables.
+- `check-package.py` on the unpacked `.zip`: every executable's `--version`; `lenz --help`, `lenz --tui --help`,
+  and `lenz diff --bogus` / `lenz diff --tui --bogus` reaching the Diff apps and returning their usage error
+  (exit 2). The GUI apps print through redirected output as GUI-subsystem programs.
+
+Under Wine 11.0 (WineHQ's build, on Linux), the cross-built (`x86_64-pc-windows-gnu`) write-path tests pass
+except `create_exact_never_replaces_and_returns_a_writable_identity`, whose new file reports a different identity
+there than on Windows; Windows is the reference. Ubuntu's own Wine 9.0 package aborted at start-up.
 
 ## The package
 
@@ -70,7 +88,7 @@ and does not compile for Windows.
 
 ## Unverified
 
-Everything at runtime beyond the workflow's checks above, in particular `ReplaceFileW` behaviour while other
+Everything at runtime beyond the checks above, in particular `ReplaceFileW` behaviour while other
 programs hold the file open, console output of the GUI apps started directly from a terminal, `\\?\`
 paths from `fs::canonicalize` appearing in the interface or failing comparisons with non-canonical paths, GPUI
 rendering and input, crossterm in Windows Terminal and the classic console, language-server installation and
