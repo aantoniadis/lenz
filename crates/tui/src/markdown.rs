@@ -32,6 +32,8 @@ enum Pieces {
     Empty,
     One(Piece),
     Table(Vec<Piece>),
+    /// A table row's line: its cells' text, and the columns its separators are drawn at.
+    Grid(Vec<Piece>, Box<[usize]>),
     /// Inline spans of one or both documents on a row.
     Flow(Vec<Piece>),
 }
@@ -48,7 +50,7 @@ impl Pieces {
         match self {
             Self::Empty => &mut [],
             Self::One(p) => std::slice::from_mut(p),
-            Self::Table(p) | Self::Flow(p) => p,
+            Self::Table(p) | Self::Grid(p, _) | Self::Flow(p) => p,
         }
     }
 }
@@ -58,7 +60,7 @@ impl std::ops::Deref for Pieces {
         match self {
             Self::Empty => &[],
             Self::One(p) => std::slice::from_ref(p),
-            Self::Table(p) | Self::Flow(p) => p,
+            Self::Table(p) | Self::Grid(p, _) | Self::Flow(p) => p,
         }
     }
 }
@@ -166,7 +168,7 @@ impl Layout {
             text_rows: Default::default(),
             block_decorations: Default::default(),
         };
-        // Table widths are shared by contiguous rows, never wrapped with prose.
+        // Table widths are shared by contiguous rows; cells wrap when the table is wider than its pane.
         let mut tables: [Vec<Option<Vec<usize>>>; 2] = Default::default();
         for (i, table) in tables.iter_mut().enumerate() {
             let doc = &result.projection.pair.sides[i];
@@ -178,16 +180,25 @@ impl Layout {
                     continue;
                 }
                 let start = at;
-                let mut columns = Vec::new();
+                let (mut natural, mut minimum) = (Vec::<f32>::new(), Vec::<f32>::new());
                 while let Some(block) = doc.blocks.get(at)
                     && let BlockKind::TableRow { cells, .. } = &block.kind
                 {
-                    columns.resize(columns.len().max(cells.len()), 0usize);
+                    natural.resize(natural.len().max(cells.len()), 0.);
+                    minimum.resize(natural.len(), 0.);
                     for (j, cell) in cells.iter().enumerate() {
-                        columns[j] = columns[j].max(width(&doc.text[cell.clone()]));
+                        let text = &doc.text[cell.clone()];
+                        natural[j] = natural[j].max(width(text) as f32);
+                        minimum[j] = minimum[j].max(text.split_whitespace().map(width).max().unwrap_or(0) as f32);
                     }
                     at += 1;
                 }
+                // The separators take three columns between cells; the change mark two and the scrollbar one.
+                let room = usize::from(widths[i]).saturating_sub(3 + 3 * natural.len().saturating_sub(1)).max(natural.len());
+                let columns: Vec<usize> = lenz::markdown::table_widths(&natural, &minimum, room as f32)
+                    .into_iter()
+                    .map(|w| (w.floor() as usize).max(1))
+                    .collect();
                 for item in &mut table[start..at] {
                     *item = Some(columns.clone());
                 }
@@ -293,6 +304,9 @@ impl Layout {
                 for piece in row.pieces.as_mut_slice() {
                     piece.column += 2;
                 }
+                if let Pieces::Grid(_, edges) = &mut row.pieces {
+                    edges.iter_mut().for_each(|e| *e += 2);
+                }
                 row.width += 2;
             }
             result.widest[1] = result.rows[1].iter().map(|r| r.width).max().unwrap_or(0);
@@ -362,6 +376,9 @@ impl Layout {
                 for row in &mut result.rows[i] {
                     for piece in row.pieces.as_mut_slice() {
                         piece.column += 2;
+                    }
+                    if let Pieces::Grid(_, edges) = &mut row.pieces {
+                        edges.iter_mut().for_each(|e| *e += 2);
                     }
                     row.width += 2;
                 }
@@ -519,32 +536,45 @@ impl Layout {
                 } = &block.kind
                 {
                     let widths = tables[s][block_index].as_ref().unwrap();
-                    let mut column = 0;
-                    let mut pieces = Vec::new();
-                    for (j, cell) in cells.iter().enumerate() {
-                        let padding = widths[j].saturating_sub(width(&doc.text[cell.clone()]));
-                        let before = match alignment.get(j) {
-                            Some(TableAlignment::Right) => padding,
-                            Some(TableAlignment::Center) => padding / 2,
-                            _ => 0,
-                        };
-                        pieces.push(Piece {
+                    // Each cell wrapped to its column; the row as tall as its tallest cell. A cell with no more
+                    // lines keeps an empty piece, so the separators run on.
+                    let lines: Vec<Vec<Range<usize>>> = cells
+                        .iter()
+                        .zip(widths)
+                        .map(|(cell, w)| {
+                            let starts = lenz::wrap::wrap_starts(&doc.text[cell.clone()], *w);
+                            let ends = starts.iter().copied().chain([cell.len()]);
+                            std::iter::once(0).chain(starts.iter().copied()).zip(ends).map(|(a, b)| cell.start + a..cell.start + b).collect()
+                        })
+                        .collect();
+                    for k in 0..lines.iter().map(Vec::len).max().unwrap_or(1).max(1) {
+                        let mut column = 0;
+                        let mut pieces = Vec::new();
+                        let mut edges = Vec::new();
+                        for (j, cell) in cells.iter().enumerate() {
+                            if j > 0 {
+                                edges.push(column - 2);
+                            }
+                            let text = lines[j].get(k).cloned().unwrap_or(cell.end..cell.end);
+                            let padding = widths[j].saturating_sub(width(doc.text.get(text.clone()).unwrap_or_default().trim_end()));
+                            let before = match alignment.get(j) {
+                                Some(TableAlignment::Right) => padding,
+                                Some(TableAlignment::Center) => padding / 2,
+                                _ => 0,
+                            };
+                            pieces.push(Piece { side: Side::Left, change: None, text, column: column + before });
+                            column += widths[j] + 3;
+                        }
+                        self.rows[i].push(Row {
                             side: Side::Left,
                             change: None,
-                            text: cell.clone(),
-                            column: column + before,
+                            block: Some(block_index as u32),
+                            pieces: Pieces::Grid(pieces, edges.into()),
+                            width: column.saturating_sub(3),
+                            marker: None,
+                            label: None,
                         });
-                        column += widths[j] + 3;
                     }
-                    self.rows[i].push(Row {
-                        side: Side::Left,
-                        change: None,
-                        block: Some(block_index as u32),
-                        pieces: Pieces::Table(pieces),
-                        width: column.saturating_sub(3),
-                        marker: None,
-                        label: None,
-                    });
                 } else {
                     let scrolling =
                         matches!(block.kind, BlockKind::Code { .. } | BlockKind::Literal | BlockKind::Properties);
@@ -608,6 +638,22 @@ impl Layout {
                         label: None,
                         });
                     }
+                }
+                // A task's box stands in for its bullet and `[ ] `: its first row is the bullet (drawn as the box),
+                // then the text after the brackets.
+                if let BlockKind::ListItem { marker, checked: Some(_) } = &block.kind
+                    && let Some(row) = self.rows[i].get_mut(block_start)
+                    && let Pieces::One(piece) = &row.pieces
+                    && piece.text.start == block.text.start
+                {
+                    let bullet = block.text.start..block.text.start + marker.len();
+                    let after = (bullet.end + 5).min(piece.text.end)..piece.text.end;
+                    let column = piece.column;
+                    row.pieces = Pieces::Table(vec![
+                        Piece { side: Side::Left, change: None, text: bullet, column },
+                        Piece { side: Side::Left, change: None, text: after, column: column + width(marker) + 1 },
+                    ]);
+                    row.width = row.width.saturating_sub(4);
                 }
                 if let BlockKind::Footnote { label } = &block.kind
                     && let Some(row) = self.rows[i].get_mut(block_start)
@@ -1222,18 +1268,12 @@ impl Adapter {
                             p.spans(line..line + 1).pop().unwrap_or_default(),
                         )
                     });
-                for (cell, piece) in row.pieces.iter().enumerate() {
-                    if matches!(row.pieces, Pieces::Table(_)) && matches!(block.kind, BlockKind::TableRow { .. }) && cell > 0 {
-                        let x = piece.column.saturating_sub(2);
-                        if x >= offset && x < offset + usize::from(pane.width) {
-                            buf.set_string(
-                                pane.x + (x - offset) as u16,
-                                y,
-                                "│",
-                                style_with(palette).fg(color(palette.dim)),
-                            );
-                        }
+                if let Pieces::Grid(_, edges) = &row.pieces {
+                    for &x in edges.iter().filter(|&&x| x >= offset && x < offset + usize::from(pane.width)) {
+                        buf.set_string(pane.x + (x - offset) as u16, y, "│", style_with(palette).fg(color(palette.dim)));
                     }
+                }
+                for (cell, piece) in row.pieces.iter().enumerate() {
                     let mut column = piece.column;
                     // Inline mixes documents on a row: each piece is styled from its own document and block
                     let (doc, block) = if piece.side == row.side {
@@ -1374,7 +1414,15 @@ impl Adapter {
                                 style = style.add_modifier(Modifier::REVERSED);
                             }
                             let capped = lenz::document::cap_marks(g);
-                            let printable = if g == "\t" {
+                            let task = match &block.kind {
+                                BlockKind::ListItem { marker, checked: Some(done) } if byte < block.text.start + marker.len() => {
+                                    Some(if byte > block.text.start { " " } else if *done { "▣" } else { "□" })
+                                }
+                                _ => None,
+                            };
+                            let printable = if let Some(task) = task {
+                                task
+                            } else if g == "\t" {
                                 "    "
                             } else if g.chars().any(lenz::document::hides_text) {
                                 "·"
@@ -2091,6 +2139,22 @@ mod tests {
         let untitled = source_layout("> [!tip]-\n> hidden\n", 40);
         assert!(!texts(&untitled).contains("hidden"));
         assert!(untitled.rows[1].iter().any(|r| r.label.as_deref().is_some_and(|(l, _)| l.contains("Tip"))));
+    }
+    #[test]
+    fn markdown_tui_table_cells_wrap_between_shared_separators_and_tasks_drop_their_brackets() {
+        let long = "every word of this long cell stays visible";
+        let layout = source_layout(&format!("| K | Meaning |\n| --- | --- |\n| `a` | {long} |\n\n- [x] done task\n"), 30);
+        let edges = |r: &Row| if let Pieces::Grid(_, e) = &r.pieces { e.clone() } else { Default::default() };
+        let rows: Vec<&Row> = layout.rows[1].iter().filter(|r| matches!(r.pieces, Pieces::Grid(..))).collect();
+        assert!(rows.len() > 2, "the long cell wraps onto more rows");
+        assert!(rows.iter().all(|r| edges(r) == edges(rows[0]) && !edges(r).is_empty()), "separators line up");
+        assert!(rows.iter().all(|r| r.width < 30), "inside the pane, left of its scrollbar");
+        let shown = texts(&layout);
+        for word in long.split(' ') {
+            assert!(shown.contains(word), "{word:?} cut from {shown}");
+        }
+        // A task's first row is its bullet (drawn as the box), then its text without the brackets.
+        assert!(row_texts(&layout, 1).iter().any(|t| t == "•done task"), "{:?}", row_texts(&layout, 1));
     }
     #[test]
     fn markdown_tui_prose_wraps_between_words() {
