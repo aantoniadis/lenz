@@ -137,6 +137,7 @@ fn nested_archive_member_save_and_save_as_export_keep_both_containers_intact() {
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[test]
 fn dirty_archive_alias_protects_its_container_and_follows_a_real_container_rename() {
     let d = tempfile::tempdir().unwrap();
@@ -212,6 +213,7 @@ fn uncertain_archive_save_can_be_rechecked_from_another_dirty_member_after_close
     assert_eq!(member(&path, &["b.txt"]), b"draft b\n");
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[test]
 fn an_archive_name_cannot_make_a_device_an_unbounded_member_source() {
     let d = tempfile::tempdir().unwrap();

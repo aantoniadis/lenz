@@ -1,12 +1,30 @@
 # Windows (x64)
 
-**Status: builds and packages; the apps have not been opened on Windows.** The workspace's libraries and the five
-executables (`lenz`, `lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`) build for Windows x64, and the
-release workflow packages them as a portable `.zip` (no installer), as asked in
-[issue #76](https://github.com/aantoniadis/lenz/issues/76). On Windows Server 2022 (GitHub Actions, 2026-11-29)
-the write-path tests passed and every executable answered `--version` and `--help`; that run opens no window and no
-terminal session. Under Wine on Linux the two terminal apps open, show files and quit; the two desktop apps cannot
-run there (below). Opening every app on a Windows machine is still to do.
+**Status: builds, packages and passes its automated checks on Windows; no app has been opened there.** The
+workspace's libraries and the five executables (`lenz`, `lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`)
+build for Windows x64, and the release workflow packages them as a portable `.zip` (no installer), as asked in
+[issue #76](https://github.com/aantoniadis/lenz/issues/76). The automated checks open no window and no terminal
+session: under Wine the two terminal apps open, show files and quit, and the two desktop apps cannot run (below).
+Opening every app on a Windows machine is still to do.
+
+## Verified
+
+On Windows Server 2022 (GitHub's `windows-2022` runner, MSVC, 2026-11-29,
+[run 46279349429](https://github.com/aantoniadis/lenz/actions/runs/46279349429) at `afb81c4`):
+
+- The 11 portable write-path tests pass: atomic text, exact and raw saves through `ReplaceFileW`; refusal of a
+  file changed on disk or swapped for a same-content file; hard-linked files written in place; read-only files
+  refused; no-clobber renames of files and folders; create, delete and restore; private files; Git link targets.
+  The first run failed 5 of them with a sharing violation, which closing this process's own handles before
+  `ReplaceFileW` fixed.
+- `package.sh` builds the `.zip` with no user-profile path in the executables.
+- `check-package.py` on the unpacked `.zip`: every executable's `--version`; `lenz --help`, `lenz --tui --help`,
+  and `lenz diff --bogus` / `lenz diff --tui --bogus` reaching the Diff apps and returning their usage error
+  (exit 2). The GUI apps print through redirected output as GUI-subsystem programs.
+
+Under Wine 11.0 (WineHQ's build, on Linux), the cross-built (`x86_64-pc-windows-gnu`) write-path tests pass
+except `create_exact_never_replaces_and_returns_a_writable_identity`, whose new file reports a different identity
+there than on Windows; Windows is the reference. Ubuntu's own Wine 9.0 package aborted at start-up.
 
 ## The package
 
@@ -39,8 +57,16 @@ On Windows itself, `.github/workflows/release.yml` builds `x86_64-pc-windows-msv
 write-path tests in `crates/content/src/write/portable_tests.rs`, packages the `.zip`, and runs
 `packaging/check-package.py` on the unpacked package (every executable's `--version`, the launcher's help and
 routing). Run it for a branch from the Actions tab with **Test build only** and **Windows only**, naming the branch
-as the tag. Every other crate's test suite still uses Unix APIs (permission bits, symlinks, shell-script fixtures)
-and does not compile for Windows.
+as the tag.
+
+Every crate's tests compile for Windows. About 70 tests and test helpers that exercise Unix behaviour are marked
+`#[cfg(unix)]`: permission bits and owners, symlinks, raw (non-UTF-8) path bytes, and fake language servers or hooks
+written as shell scripts. `.github/workflows/ci.yml`'s `windows` job (run it from the Actions tab with **Windows only**)
+runs clippy and every suite on `windows-2022`, including the GUI adapter tests.
+
+Under Wine, the cross-built `lenz-engine`, `lenz-archive` and `lenz-content` suites pass except where they need what
+the Wine prefix lacks: every test that runs `git` (no Windows git installed there), and an `insta` snapshot whose
+stored file Wine's mixed path separators hide.
 
 Under Wine (WineHQ 11, Linux): the cross-built `x86_64-pc-windows-gnu` executables and the CI's MSVC zip both run.
 `lenz-diff-tui` shows a comparison and `lenz-code-tui` its start screen and explorer, and both quit on `q` with
@@ -80,7 +106,7 @@ unimplemented (`E_NOTIMPL`). Wine 9.0 from Ubuntu's archive aborts in its own st
 
 ## Unverified
 
-Everything at runtime beyond the workflow's checks above, in particular `ReplaceFileW` behaviour while other
+Everything at runtime beyond the checks above, in particular `ReplaceFileW` behaviour while other
 programs hold the file open, console output of the GUI apps started directly from a terminal, `\\?\`
 paths from `fs::canonicalize` appearing in the interface or failing comparisons with non-canonical paths, GPUI
 rendering and input, crossterm in Windows Terminal and the classic console, language-server installation and

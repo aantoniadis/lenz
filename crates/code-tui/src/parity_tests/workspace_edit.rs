@@ -129,6 +129,7 @@ fn project_replace_preview_input_selection_cancel_apply_and_undo_match_in_both_a
     }
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[gpui::test]
 fn symbol_rename_prompt_and_multi_file_preview_match_in_both_adapters(cx: &mut TestAppContext) {
     let dir=tempfile::tempdir().unwrap();

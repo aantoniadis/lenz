@@ -334,6 +334,7 @@ mod prepared_tests {
         assert_eq!(doc.notes(), [encoding::HIDES_ASCII_NOTICE]);
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn a_working_tree_side_reached_through_a_folder_symlink_is_never_written() {
         use crate::{edit_session::EditCommand, git::testing::{commit_all, git, try_git, write}, session::Session};

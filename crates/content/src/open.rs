@@ -462,6 +462,7 @@ mod tests {
         assert!(refused.toast.unwrap().contains("control characters"));
     }
 
+    #[cfg(unix)] // runs the word through `sh`
     #[test]
     fn shell_words_stay_one_literal_word_in_posix_shells_and_fish() {
         assert_eq!(shell_word("plain"), "'plain'");

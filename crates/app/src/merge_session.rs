@@ -1451,6 +1451,7 @@ pub(crate) mod tests {
         (dir, stages)
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn repository_merge_rejects_symlink_targets_before_open_save_and_reload() {
         let (dir, [base, ours, theirs]) = conflicted(Some("one\ntwo\nthree\nfour\n"));
@@ -2133,6 +2134,7 @@ pub(crate) mod tests {
         s.save().unwrap();
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn a_failed_write_shows_the_error_and_keeps_the_result() {
         use std::os::unix::fs::PermissionsExt;
@@ -2163,6 +2165,7 @@ pub(crate) mod tests {
         assert_eq!(s.error, None);
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     fn nix_root() -> bool {
         std::fs::metadata("/proc/self").is_ok_and(|m| std::os::unix::fs::MetadataExt::uid(&m) == 0)
     }

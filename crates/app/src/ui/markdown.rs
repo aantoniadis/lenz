@@ -2269,6 +2269,7 @@ mod tests {
         }).unwrap();
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[gpui::test]
     fn gui_markdown_preview_shows_local_images_and_refuses_outside_ones(cx: &mut TestAppContext) {
         let outside = tempfile::tempdir().unwrap();

@@ -370,6 +370,7 @@ mod tests {
         assert_eq!((configured.style.0, configured.size.0), (Style::Space, 3));
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     fn executable(dir: &Path, name: &str) -> PathBuf {
         write(dir, name, "#!/bin/sh\ntouch \"$0.ran\"\n");
         let path = dir.join(name);
@@ -378,6 +379,7 @@ mod tests {
         path
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn formatters_resolve_from_project_files_and_path_without_running_anything() {
         let scratch = tempfile::tempdir().unwrap();

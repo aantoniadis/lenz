@@ -184,7 +184,8 @@ impl Session {
     pub fn set_home_for_test(&mut self, home: PathBuf) { self.home = Some(home); }
 }
 
-#[cfg(test)]
+// Folder ownership: Unix permission bits and owners.
+#[cfg(all(test, unix))]
 mod tests {
     use super::{offered_parent, own_folder};
     use std::path::Path;

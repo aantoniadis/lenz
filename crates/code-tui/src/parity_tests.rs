@@ -3824,6 +3824,7 @@ fn real_ruby_lsp_fix_and_format_match_in_both_adapters(cx: &mut TestAppContext) 
     for root in [&groot, &troot] { assert_eq!(std::fs::read_to_string(file(root)).unwrap(), text); }
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 /// Real Ruby LSP with its Rails add-on behind both adapters, on a Rails application created for the test: the model's
 /// columns from the booted application in Quick Documentation (through Find Action), its columns as `where`
 /// suggestions while typing, each drawn with what it filters and accepted by Enter, rubocop-rails' fix through
@@ -3998,6 +3999,7 @@ fn real_rails_assistance_matches_in_both_adapters(cx: &mut TestAppContext) {
     for root in [&groot, &troot] { assert_eq!(std::fs::read_to_string(file(root)).unwrap(), text); }
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 /// Real Ruby LSP with its Rails add-on, the HTML server and erb_lint behind both adapters, on a Rails view of an
 /// application created for the test (ticket 58): Ruby's problem at the view's `]` (CRLF, non-BMP text) underlined in
 /// both; `link_t` typed into an output tag completed to Action View's `link_to`, and `post_l` to the application's own
