@@ -1268,6 +1268,8 @@ impl Adapter {
                             p.spans(line..line + 1).pop().unwrap_or_default(),
                         )
                     });
+                // The reading colours every Markdown view shares: one underlined link colour, a neutral chip for code.
+                let reading = lenz::theme::ReadingColors::new(palette);
                 if let Pieces::Grid(_, edges) = &row.pieces {
                     for &x in edges.iter().filter(|&&x| x >= offset && x < offset + usize::from(pane.width)) {
                         buf.set_string(pane.x + (x - offset) as u16, y, "│", style_with(palette).fg(color(palette.dim)));
@@ -1333,24 +1335,17 @@ impl Adapter {
                                 if run.style.strike {
                                     style = style.add_modifier(Modifier::CROSSED_OUT);
                                 }
-                                if run.style.link && run.style.external {
-                                    style = style
-                                        .add_modifier(Modifier::UNDERLINED)
-                                        .fg(color(palette.syntax.function));
-                                } else if run.style.link {
-                                    style = style.fg(color(palette.accent));
+                                if run.style.link {
+                                    style = style.add_modifier(Modifier::UNDERLINED).fg(color(reading.link));
                                 }
-                                if run.style.code {
-                                    style = style.fg(color(palette.accent));
+                                if (run.style.code || run.style.tag) && !matches!(block.kind, BlockKind::Code { .. } | BlockKind::Literal | BlockKind::Properties) {
+                                    style = style.fg(color(reading.chip_fg)).bg(color(reading.chip_bg));
                                 }
                                 if run.style.highlight {
-                                    style = style.bg(color(lenz::theme::highlight_bg(palette)));
-                                }
-                                if run.style.tag {
-                                    style = style.fg(color(palette.syntax.keyword));
+                                    style = style.bg(color(reading.highlight));
                                 }
                                 if run.style.footnote {
-                                    style = style.add_modifier(Modifier::BOLD).fg(color(palette.accent));
+                                    style = style.add_modifier(Modifier::BOLD).fg(color(reading.link));
                                 }
                                 if run.style.callout_title
                                     && let Some(c) = callout

@@ -1232,7 +1232,7 @@ fn markdown_tui_shows_obsidian_extras_with_terminal_styles() {
     assert!(content.contains("tip body"), "the TUI does not fold callouts");
     assert!(content.contains("1."), "footnotes are numbered");
     let p = app.palette.clone();
-    assert_eq!(style_at(&screen, "the rules").bg, Some(crate::chrome::color(lenz::theme::highlight_bg(&p))));
+    assert_eq!(style_at(&screen, "the rules").bg, Some(crate::chrome::color(lenz::theme::ReadingColors::new(&p).highlight)));
     assert!(style_at(&screen, "Size limit").add_modifier.contains(Modifier::BOLD));
     assert_eq!(style_at(&screen, "Size limit").fg, Some(crate::chrome::color(lenz::theme::callout_color(&p, lenz::markdown::CalloutKind::Warning))));
     assert!(style_at(&screen, "done item").add_modifier.contains(Modifier::CROSSED_OUT));
