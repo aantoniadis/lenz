@@ -12,6 +12,7 @@ pub mod appearance;
 pub mod blame;
 pub mod branches;
 pub mod console;
+pub mod dirs;
 pub mod display;
 pub mod double_shift;
 pub mod encoding;

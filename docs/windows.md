@@ -1,10 +1,12 @@
 # Windows (x64)
 
-**Status: compiles; not yet run natively.** The workspace's libraries and the five executables (`lenz`,
-`lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`) build for Windows x64, and the release workflow
-packages them as a portable `.zip` (no installer), as asked in
-[issue #76](https://github.com/aantoniadis/lenz/issues/76). Until a Windows run of that workflow is recorded here,
-nothing below has been verified on a Windows machine.
+**Status: builds and packages; the apps have not been opened on Windows.** The workspace's libraries and the five
+executables (`lenz`, `lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`) build for Windows x64, and the
+release workflow packages them as a portable `.zip` (no installer), as asked in
+[issue #76](https://github.com/aantoniadis/lenz/issues/76). On Windows Server 2022 (GitHub Actions, 2026-11-29)
+the write-path tests passed and every executable answered `--version` and `--help`; that run opens no window and no
+terminal session. Under Wine on Linux the two terminal apps open, show files and quit; the two desktop apps cannot
+run there (below). Opening every app on a Windows machine is still to do.
 
 ## The package
 
@@ -40,6 +42,12 @@ routing). Run it for a branch from the Actions tab with **Test build only** and 
 as the tag. Every other crate's test suite still uses Unix APIs (permission bits, symlinks, shell-script fixtures)
 and does not compile for Windows.
 
+Under Wine (WineHQ 11, Linux): the cross-built `x86_64-pc-windows-gnu` executables and the CI's MSVC zip both run.
+`lenz-diff-tui` shows a comparison and `lenz-code-tui` its start screen and explorer, and both quit on `q` with
+status 0; Wine's console renders their screens itself, so layout under Wine says nothing about Windows Terminal.
+`lenz-code` and `lenz-diff` stop as their window opens: GPUI initializes Direct Manipulation, which Wine leaves
+unimplemented (`E_NOTIMPL`). Wine 9.0 from Ubuntu's archive aborts in its own start-up; use WineHQ's packages.
+
 ## What differs on Windows
 
 | Area | Windows behaviour | Notes |
@@ -56,6 +64,8 @@ and does not compile for Windows.
 | Choosing a repository in Diff | Starts a fresh process | As on macOS. |
 | Syntax arena | `VirtualAlloc` commits the reservation up front | Charged to the commit limit; untouched pages stay unbacked. A refused commit falls back to the C allocator. |
 | Terminal restore on SIGTERM/SIGHUP | None | Closing the console window ends the program and the console together. |
+| Per-user folders (settings, state, caches, crash reports) | Under `%USERPROFILE%`: `.config\lenz`, `.local\state\lenz`, `.cache`, as on Unix under `HOME`; the XDG variables still override them | `HOME` is not read on Windows (Git Bash sets it to a Unix-style path). Not yet the Windows convention of `%APPDATA%` and `%LOCALAPPDATA%`. |
+| Terminal keyboard protocol | Not requested | crossterm refuses the enhanced keyboard protocol on Windows' console API; keys come from the console's own events. Whether double Shift (the command palette) sees bare Shift presses there is unverified. |
 
 ## Not available yet
 

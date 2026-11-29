@@ -266,7 +266,7 @@ fn report_dir() -> io::Result<PathBuf> {
         std::env::var_os("LENZ_LOG_DIR"),
         crate::settings::get().tools.crash_dir.as_deref(),
         std::env::var_os("XDG_STATE_HOME"),
-        std::env::var_os("HOME"),
+        lenz_content::dirs::home(),
     )
 }
 
@@ -318,7 +318,7 @@ fn clean(text: &str) -> String {
     if text.len() > 64 * 1024 && !result.ends_with("[truncated]") {
         result.push_str("\n[truncated]");
     }
-    if let Some(home) = std::env::var_os("HOME").filter(|p| !p.is_empty()) {
+    if let Some(home) = lenz_content::dirs::home().filter(|p| !p.is_empty()) {
         result = result.replace(home.to_string_lossy().as_ref(), "$HOME");
     }
     result

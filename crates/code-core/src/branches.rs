@@ -537,7 +537,7 @@ pub fn branch_section_label(section: &str) -> &str {
 
 /// A worktree's folder as people read it: under the home folder as `~/…`.
 fn home_relative(path: &std::path::Path) -> String {
-    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| !h.as_os_str().is_empty());
+    let home = lenz_content::dirs::home().map(PathBuf::from).filter(|h| !h.as_os_str().is_empty());
     match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".into(),
         Some(rest) => format!("~/{}", rest.display()),

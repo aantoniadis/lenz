@@ -48,7 +48,7 @@ fn identity(meta: &std::fs::Metadata) -> (u64, u64, u32) {
 pub fn home_trash() -> Option<PathBuf> {
     let absolute = |v: std::ffi::OsString| Some(PathBuf::from(v)).filter(|p| p.is_absolute());
     std::env::var_os("XDG_DATA_HOME").and_then(absolute).map(|d| d.join("Trash"))
-        .or_else(|| std::env::var_os("HOME").and_then(absolute).map(|h| h.join(".local/share/Trash")))
+        .or_else(|| lenz_content::dirs::home().and_then(absolute).map(|h| h.join(".local/share/Trash")))
 }
 
 /// Windows: no trash to move into (see the module documentation).

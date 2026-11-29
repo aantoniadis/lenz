@@ -46,7 +46,7 @@ impl ThemePaths {
     /// The XDG layout for `app`: `$XDG_CONFIG_HOME/<app>/themes`, `$XDG_CONFIG_HOME/<app>/appearance.json`, and
     /// Omarchy's `current` under `$XDG_STATE_HOME`, then `$XDG_CONFIG_HOME`. Relative XDG values are ignored.
     pub fn xdg(app: &str) -> Self {
-        let home = std::env::var_os("HOME")
+        let home = crate::dirs::home()
             .map(PathBuf::from)
             .filter(|p| p.is_absolute())
             .unwrap_or_else(|| PathBuf::from("/dev/null"));

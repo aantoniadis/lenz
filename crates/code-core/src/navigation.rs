@@ -162,7 +162,7 @@ pub(crate) fn rank_with_total(snapshot: Snapshot, scope: Scope, query: &str, cur
 fn pasted_file(query: &str) -> Option<PathBuf> {
     let text = query.trim().trim_matches(|c| c == '\'' || c == '"').trim();
     let path = match text.strip_prefix("~/") {
-        Some(rest) => PathBuf::from(std::env::var_os("HOME")?).join(rest),
+        Some(rest) => PathBuf::from(lenz_content::dirs::home()?).join(rest),
         None if text.starts_with('/') => PathBuf::from(text),
         None => return None,
     };

@@ -27,7 +27,7 @@ pub fn path_in(state_home: &Path, root: &Path) -> PathBuf {
 /// `$XDG_STATE_HOME`, else `~/.local/state`.
 pub(crate) fn state_home() -> Option<PathBuf> {
     std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute()).map(|h| h.join(".local/state")))
+        .or_else(|| lenz_content::dirs::home().map(PathBuf::from).filter(|p| p.is_absolute()).map(|h| h.join(".local/state")))
 }
 
 /// The repository root a place file records, whatever its other fields.

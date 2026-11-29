@@ -636,7 +636,7 @@ pub fn run(path: Option<PathBuf>) {
     #[cfg(feature = "perf-probe")]
     let _ = probe::START.set(std::time::Instant::now());
     // The argument, else the folder the reader was started in (not home or `/`).
-    let path = code_core::session::launch_target(path, std::env::current_dir().ok(), std::env::var_os("HOME").map(PathBuf::from));
+    let path = code_core::session::launch_target(path, std::env::current_dir().ok(), lenz_content::dirs::home().map(PathBuf::from));
     gpui_platform::application().run(move |cx: &mut App| {
         if let Err(e) = open_window(cx, std::rc::Rc::new(Config::from_env), path) {
             eprintln!("lenz-code: cannot open a window: {e}");

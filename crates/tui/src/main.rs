@@ -43,7 +43,9 @@ mod perf;
 use lenz::memory_probe;
 
 use std::{io::{self, IsTerminal}, process::ExitCode, time::{Duration,Instant}};
-use crossterm::{event::{self, EnableMouseCapture, DisableMouseCapture, EnableBracketedPaste, DisableBracketedPaste, EnableFocusChange, DisableFocusChange, KeyboardEnhancementFlags, PushKeyboardEnhancementFlags, PopKeyboardEnhancementFlags}, execute};
+use crossterm::{event::{self, EnableMouseCapture, DisableMouseCapture, EnableBracketedPaste, DisableBracketedPaste, EnableFocusChange, DisableFocusChange}, execute};
+#[cfg(not(windows))]
+use crossterm::event::{KeyboardEnhancementFlags, PushKeyboardEnhancementFlags, PopKeyboardEnhancementFlags};
 use lenz::cli::{self, Launch, Request};
 
 const HELP: &str = "Lenz terminal
@@ -217,7 +219,10 @@ fn restore_on_signal() {
 fn restore_on_signal() {}
 
 fn restore_input_modes() {
-    let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags, DisableMouseCapture, DisableBracketedPaste, DisableFocusChange);
+    // Windows: never pushed (below), and a failed command would stop the ones after it.
+    #[cfg(not(windows))]
+    let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
+    let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste, DisableFocusChange);
 }
 
 /// Outside a repository: the repository picker, before any comparison opens. `None` when the user quits.
@@ -243,7 +248,10 @@ fn init_terminal() -> io::Result<ratatui::DefaultTerminal> {
     std::panic::set_hook(Box::new(move |info| { restore_input_modes(); lenz::diagnostics::terminal_owned(false); previous(info); }));
     // Bare modifier presses and releases (the enhanced keyboard protocol, as Lenz Code asks): double Shift opens
     // the command palette. Releases and bare modifiers stop in `Screens::handle`, so no view sees a key twice.
-    execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste, EnableFocusChange, PushKeyboardEnhancementFlags(
+    // Windows' console reports modifiers and releases itself; crossterm refuses the protocol there.
+    execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste, EnableFocusChange)?;
+    #[cfg(not(windows))]
+    execute!(io::stdout(), PushKeyboardEnhancementFlags(
         KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES | KeyboardEnhancementFlags::REPORT_EVENT_TYPES | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES))?;
     // operational errors show as notices; on stderr they would print over the screen
     lenz::diagnostics::terminal_owned(true);

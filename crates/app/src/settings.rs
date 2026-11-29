@@ -108,7 +108,7 @@ pub fn load() -> (Settings, Vec<String>) {
     }
     match crate::theme::read_bounded(&path) {
         Ok(bytes) => match std::str::from_utf8(&bytes) {
-            Ok(text) => parse(text, std::env::var_os("HOME").map(PathBuf::from).as_deref()),
+            Ok(text) => parse(text, lenz_content::dirs::home().map(PathBuf::from).as_deref()),
             Err(_) => (Settings::default(), vec![format!("{}: not UTF-8; using defaults", path.display())]),
         },
         Err(e) => (Settings::default(), vec![format!("{}: {e}; using defaults", path.display())]),

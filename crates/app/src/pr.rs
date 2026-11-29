@@ -677,7 +677,7 @@ pub fn remove_refs(cwd: &Path) -> Result<(), PrError> {
 /// Lenz's state directory: `$XDG_STATE_HOME/lenz` (else `~/.local/state/lenz`); macOS
 /// `~/Library/Application Support/lenz`.
 pub fn state_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty()).map(PathBuf::from);
+    let home = lenz_content::dirs::home().filter(|h| !h.is_empty()).map(PathBuf::from);
     if cfg!(target_os = "macos") {
         return home.map(|h| h.join("Library/Application Support/lenz"));
     }

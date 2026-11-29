@@ -323,7 +323,7 @@ impl RepoPicker {
         })
     }
     fn resolve(&self, text: &str) -> PathBuf {
-        match (text.strip_prefix('~'), std::env::var_os("HOME")) {
+        match (text.strip_prefix('~'), lenz_content::dirs::home()) {
             (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
                 PathBuf::from(home).join(rest.trim_start_matches('/'))
             }
