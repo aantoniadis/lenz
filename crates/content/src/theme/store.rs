@@ -51,7 +51,7 @@ impl ThemePaths {
             .filter(|p| p.is_absolute())
             .unwrap_or_else(|| PathBuf::from("/dev/null"));
         let path = |key: &str, default: &str| {
-            std::env::var_os(key)
+            crate::dirs::xdg(key)
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute())
                 .unwrap_or_else(|| home.join(default))

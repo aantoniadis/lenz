@@ -11775,7 +11775,7 @@ pub const ENV_FILE_DETAILS: &str = "Environment file: its keys and values are ed
 /// `$XDG_CACHE_HOME`, else `~/.cache`; relative values are ignored.
 fn xdg_cache() -> PathBuf {
     let home = lenz_content::dirs::home().map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| PathBuf::from("/dev/null"));
-    std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".cache"))
+    lenz_content::dirs::xdg("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".cache"))
 }
 
 /// Lenz Code's folder under `base`. As Lenz Reader it was `lenz-reader`: the first run moves that folder to the new
@@ -11818,13 +11818,13 @@ fn repoint(dir: &Path, old: &Path, new: &Path) {
 /// `$XDG_CONFIG_HOME`, else `~/.config`; relative values are ignored.
 fn xdg_config() -> PathBuf {
     let home = lenz_content::dirs::home().map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| PathBuf::from("/dev/null"));
-    std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"))
+    lenz_content::dirs::xdg("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".config"))
 }
 
 /// `$XDG_STATE_HOME`, else `~/.local/state`; relative values are ignored, as Lenz does.
 fn xdg_state() -> PathBuf {
     let home = lenz_content::dirs::home().map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| PathBuf::from("/dev/null"));
-    std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".local/state"))
+    lenz_content::dirs::xdg("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(".local/state"))
 }
 
 /// Recent roots (or files opened without one) from `file`: a JSON array of paths, at most 64 KiB; anything else is no history.

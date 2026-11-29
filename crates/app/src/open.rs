@@ -39,13 +39,22 @@ pub fn comparison_plan(set:&crate::changeset::ChangeSet,index:usize,side:crate::
 
 /// `<cache>/lenz/open`: `$XDG_CACHE_HOME` or `~/.cache`; macOS `~/Library/Caches`.
 pub fn cache_dir(host: &Host) -> Option<PathBuf> {
-    let home = || host.get("HOME").map(PathBuf::from);
-    let cache = if host.macos {
-        home()?.join("Library/Caches")
-    } else {
-        host.get("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| Some(home()?.join(".cache")))?
-    };
-    Some(cache.join("lenz/open"))
+    // Windows: `%LOCALAPPDATA%\cache` unless `XDG_CACHE_HOME` says otherwise (`lenz_content::dirs::xdg`).
+    #[cfg(windows)]
+    {
+        let _ = host;
+        lenz_content::dirs::xdg("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).map(|p| p.join("lenz/open"))
+    }
+    #[cfg(not(windows))]
+    {
+        let home = || host.get("HOME").map(PathBuf::from);
+        let cache = if host.macos {
+            home()?.join("Library/Caches")
+        } else {
+            host.get("XDG_CACHE_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).or_else(|| Some(home()?.join(".cache")))?
+        };
+        Some(cache.join("lenz/open"))
+    }
 }
 
 /// A read-only copy of a revision or index Side at `<root>/<short_sha>/<path>`, keeping its name so apps recognise it.
@@ -99,6 +108,8 @@ mod tests {
         Host { var: Box::new(move |k| vars.get(k).cloned()), on_path: Box::new(move |p| path.iter().any(|q| q == p)), macos }
     }
 
+    // Windows reads AppData instead (`lenz_content::dirs::xdg`).
+    #[cfg(not(windows))]
     #[test]
     fn cache_dir_per_platform() {
         let linux = |vars: &[(&str, &str)]| cache_dir(&host(vars, &[], false));

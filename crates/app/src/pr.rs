@@ -681,7 +681,7 @@ pub fn state_dir() -> Option<PathBuf> {
     if cfg!(target_os = "macos") {
         return home.map(|h| h.join("Library/Application Support/lenz"));
     }
-    std::env::var_os("XDG_STATE_HOME")
+    lenz_content::dirs::xdg("XDG_STATE_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| home.map(|h| h.join(".local/state")))
