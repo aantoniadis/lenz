@@ -481,6 +481,7 @@ fn rerere_tracked(root: &Path) -> Result<Option<HashSet<String>>, String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     use std::os::unix::fs::symlink;
 
     use super::*;
@@ -649,6 +650,7 @@ mod tests {
         assert_eq!(list(d).unwrap().len(), 1);
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn kinds_by_stage_shape_and_attributes() {
         let bin = |tag: &str| format!("\0bin {tag}");
@@ -863,6 +865,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn reopen_a_symlink_conflict() {
         let link = |target: &'static str| {
@@ -935,6 +938,7 @@ mod tests {
     }
 
     // APFS refuses non-UTF-8 file names (EILSEQ), so the fixture can't exist on macOS.
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn non_utf8_delete_conflict_cannot_target_a_unicode_sibling() {
@@ -990,6 +994,7 @@ mod tests {
         assert_eq!(fs::read_to_string(d.join("f")).unwrap(), "a\nboth\nc\n"); // replayed, still unmerged
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn merge_inputs_are_private_and_cleaned_up() {
         use std::os::unix::fs::PermissionsExt;

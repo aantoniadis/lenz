@@ -161,6 +161,7 @@ impl Drop for Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     use std::os::unix::fs::PermissionsExt;
 
     fn place(root: &Path) -> Place {
@@ -222,6 +223,7 @@ mod tests {
         assert!(for_launch_in(&mut launch(&[]), r.path(), true, state.path()).is_none());
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn a_place_round_trips_privately() {
         let dir = tempfile::tempdir().unwrap();

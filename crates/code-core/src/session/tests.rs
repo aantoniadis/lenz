@@ -1387,6 +1387,7 @@ fn promoted_panel_and_symbol_targets_keep_exact_save_provenance() {
     }
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[test]
 fn save_keeps_unicode_history_across_real_cache_eviction_and_undo() {
     use crate::text::{EditKind, TextEdit};
@@ -1834,6 +1835,7 @@ fn navigation_symbol_queries_overlay_drafts_and_keep_panel_search_independent() 
     assert_eq!(std::fs::read(file).unwrap(), b"fn RemovedZebraSymbol() {}\n");
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[test]
 fn project_overlay_follows_canonical_aliases_without_searching_the_saved_source() {
     use crate::text::{EditKind, TextEdit};
@@ -9504,6 +9506,7 @@ mod git_branches {
         assert_eq!(s.branch_label().as_deref(), Some("⎇ trunk"));
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn a_repository_arriving_in_an_open_folder_runs_none_of_its_programs() {
         let e = tempfile::tempdir().unwrap();
@@ -10135,6 +10138,7 @@ mod git_branches {
         assert!(s.status_message().contains("kept in the stash"), "{}", s.status_message());
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn a_second_checkout_waits_for_the_first() {
         let (r, _wt, mut s) = repo_session();
@@ -10736,6 +10740,7 @@ fn results_step_with_wrap_and_earlier_lists_come_back() {
     assert_eq!(std::fs::read(root.join("a.rs")).unwrap(), b"needle\nother\n");
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[test]
 fn lenz_reader_folders_move_to_lenz_code_once_and_never_lose_settings() {
     use std::os::unix::fs::PermissionsExt;

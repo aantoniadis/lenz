@@ -607,6 +607,7 @@ fn organize(value: &serde_json::Value, doc: &Document, encoding: semantics::lsp:
 mod tests {
     use super::difference;
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn erb_lint_is_named_only_where_it_would_run() {
         use crate::semantics::erb::Run;

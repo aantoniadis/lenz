@@ -55,8 +55,16 @@ On Windows itself, `.github/workflows/release.yml` builds `x86_64-pc-windows-msv
 write-path tests in `crates/content/src/write/portable_tests.rs`, packages the `.zip`, and runs
 `packaging/check-package.py` on the unpacked package (every executable's `--version`, the launcher's help and
 routing). Run it for a branch from the Actions tab with **Test build only** and **Windows only**, naming the branch
-as the tag. Every other crate's test suite still uses Unix APIs (permission bits, symlinks, shell-script fixtures)
-and does not compile for Windows.
+as the tag.
+
+Every crate's tests compile for Windows. About 70 tests and test helpers that exercise Unix behaviour are marked
+`#[cfg(unix)]`: permission bits and owners, symlinks, raw (non-UTF-8) path bytes, and fake language servers or hooks
+written as shell scripts. `.github/workflows/ci.yml`'s `windows` job (run it from the Actions tab with **Windows only**)
+runs clippy and every suite on `windows-2022`, including the GUI adapter tests.
+
+Under Wine, the cross-built `lenz-engine`, `lenz-archive` and `lenz-content` suites pass except where they need what
+the Wine prefix lacks: every test that runs `git` (no Windows git installed there), and an `insta` snapshot whose
+stored file Wine's mixed path separators hide.
 
 ## What differs on Windows
 

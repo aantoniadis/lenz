@@ -546,6 +546,7 @@ mod tests {
         assert!(undo_discard(&undo).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"later edit");
     }
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn deleted_files_and_symlinks_are_restored_and_undone_without_following_links() {
         let dir = repo();
@@ -567,6 +568,7 @@ mod tests {
         );
         assert_eq!(std::fs::read(&target).unwrap(), b"do not touch");
     }
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn untracked_and_parent_symlink_paths_are_never_discarded() {
         let dir = repo();

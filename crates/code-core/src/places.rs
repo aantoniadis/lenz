@@ -982,6 +982,7 @@ mod tests {
         assert_eq!(read_back.recent_files(), &[one.join("x.rs")], "the file's name is still the folder's");
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn places_files_and_their_new_folders_are_private_and_a_save_never_widens_a_file() {
         use std::os::unix::fs::PermissionsExt;

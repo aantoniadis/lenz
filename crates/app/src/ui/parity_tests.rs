@@ -969,7 +969,10 @@ fn files_fixture(cx: &mut TestAppContext) -> Fixture {
         std::fs::write(left.join(format!("{i:02}.txt")), "old\n".repeat(100)).unwrap();
         std::fs::write(right.join(format!("{i:02}.txt")), "new\n".repeat(200)).unwrap();
     }
+    // A folder link must stay out of the list; Windows creates one only with Developer Mode, so it is Unix's case.
+    #[cfg(unix)]
     std::os::unix::fs::symlink(".",left.join("directory-link")).unwrap();
+    #[cfg(unix)]
     std::os::unix::fs::symlink(".",right.join("directory-link")).unwrap();
     let spec = Spec::Plain { left: left.clone(), right: right.clone() };
     let set = Arc::new(ChangeSet::load(&spec, dir.path()).unwrap());

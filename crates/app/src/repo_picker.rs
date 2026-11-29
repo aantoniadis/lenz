@@ -464,6 +464,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn typed_path_completes_and_opens_the_repository_root() {
         let base = tempfile::tempdir().unwrap();
