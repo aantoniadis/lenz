@@ -2843,7 +2843,7 @@ never at startup, and only for the family in use; launch time and ten-tab memory
 open fell about 3 MiB against the system Noto Sans the old default resolved to here (with `reading_font = "Noto Sans"`
 on the new build it was 235.5 MiB).
 
-**Cost, awaiting the maintainer's agreement: the first preview a process opens.** Its layout takes about 12 ms
+**Accepted by the maintainer (2026-11-29): the first preview a process opens.** Its layout takes about 12 ms
 longer and the key press to its end 22–31 ms longer. A second layout in the same process is as fast as before, so the
 cost is one-off per process and not the new layout's steady work. Its cause is not established: first use of the
 embedded faces (registration on the UI thread, then loading them when first shaped) fits the one-off shape, but the
