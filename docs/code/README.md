@@ -367,12 +367,34 @@ Source colors distinguish headings, bold/emphasized spans, links, inline code an
 adds tinted inline code backgrounds; terminal prose wraps at word boundaries while preserving source mapping.
 
 
-Markdown is edited as source; the rendered preview itself stays read-only. In the GUI, prose keeps to Lenz's
-reading column (about 70 characters, centred; a narrower pane less a small margin), as Lenz Diff's preview does,
-including in split views; the terminal wraps prose at 100 columns at most. Tables may use the pane's whole width, and
-their cells wrap within columns sized to their contents rather than being cut, in both adapters. Both show front
-matter as a Properties table with tags as chips, callouts with their icon and title (or their kind), code blocks in a
-box (a band in the terminal) with their language and long lines wrapped, and a task's checkbox in its bullet's place.
+Markdown is edited as source; the rendered preview itself stays read-only. It is a page for reading, alike in both
+adapters:
+
+- **Colours.** Prose is neutral in every theme (shades of the theme's page and text), body text at 7:1 contrast or
+  better and every other text colour at 4.5:1 or better. The one hue in running text is the link's, and every link
+  is underlined. Inline code and tags sit on a neutral chip; a callout is a neutral panel whose icon and title (or
+  its kind) carry the kind's colour. Code blocks keep the theme's syntax colours.
+- **Type (GUI).** IBM Plex Sans, embedded, three pixels larger than the code font (16 px by default) on a centred
+  column of about 72 characters (680 px by default; a narrower pane less a small margin). `[gui] reading_font`
+  chooses another family: `"Literata"`, the embedded serif, or any installed one. The terminal uses its own font and
+  wraps prose at 100 columns at most.
+- **Title and front matter.** Simple front matter is one line under the title: `status` and `tags` as chips, other
+  keys beside their values, the reading time (200 words a minute) at its right. With no title it leads the page; when
+  it has more than six keys or does not fit a line it is a Properties table.
+- **Code blocks** sit in a box (a band in the terminal) with a header: the language, and **Copy**, which copies the
+  block's code. **Copy Code Block** in the preview's context menu and the command menus copies the block last
+  clicked. Long lines wrap.
+- **Tables** are ruled rather than boxed, may use the pane's whole width, and wrap their cells within columns sized to
+  their contents rather than cutting them (the terminal keeps column separators).
+- **Tasks.** A task's checkbox takes its bullet's place, and a heading shows how far its section's tasks have come
+  ("1 of 3").
+- **Quotations** are italic (larger and set in, in the GUI; behind a bar in the terminal); an image's description is
+  its caption.
+- **Outline.** A GUI pane wide enough for it beside the whole column shows the document's headings at its right:
+  the section being read is marked, a bar runs beside the sections in view, and a click goes to one. In the
+  terminal, and in a narrower pane, **File Outline** (Ctrl+Shift+O) lists the same headings and Enter goes to one;
+  it works in the GUI too.
+
 Everything below is Lenz's own help, with
 no language server, and works the same in the GUI and the terminal.
 

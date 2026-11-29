@@ -19,31 +19,38 @@ pub const READING_SANS: &str = "IBM Plex Sans";
 pub const READING_SERIF: &str = "Literata";
 
 /// The embedded reading fonts' files, registered by [`register_reading_fonts`] when a reading view first needs them.
-const READING_FONT_FILES: [&[u8]; 8] = [
-    include_bytes!("../../../assets/fonts/IBMPlexSans-Regular.ttf"),
-    include_bytes!("../../../assets/fonts/IBMPlexSans-Italic.ttf"),
-    include_bytes!("../../../assets/fonts/IBMPlexSans-SemiBold.ttf"),
-    include_bytes!("../../../assets/fonts/IBMPlexSans-SemiBoldItalic.ttf"),
-    include_bytes!("../../../assets/fonts/Literata-Regular.ttf"),
-    include_bytes!("../../../assets/fonts/Literata-Italic.ttf"),
-    include_bytes!("../../../assets/fonts/Literata-SemiBold.ttf"),
-    include_bytes!("../../../assets/fonts/Literata-SemiBoldItalic.ttf"),
+const READING_FONT_FILES: [[&[u8]; 4]; 2] = [
+    [
+        include_bytes!("../../../assets/fonts/IBMPlexSans-Regular.ttf"),
+        include_bytes!("../../../assets/fonts/IBMPlexSans-Italic.ttf"),
+        include_bytes!("../../../assets/fonts/IBMPlexSans-SemiBold.ttf"),
+        include_bytes!("../../../assets/fonts/IBMPlexSans-SemiBoldItalic.ttf"),
+    ],
+    [
+        include_bytes!("../../../assets/fonts/Literata-Regular.ttf"),
+        include_bytes!("../../../assets/fonts/Literata-Italic.ttf"),
+        include_bytes!("../../../assets/fonts/Literata-SemiBold.ttf"),
+        include_bytes!("../../../assets/fonts/Literata-SemiBoldItalic.ttf"),
+    ],
 ];
 
-/// Give the text system the embedded reading fonts, once per process and only when a reading view opens: startup
-/// neither parses nor holds them.
-pub fn register_reading_fonts(text_system: &gpui::TextSystem) {
-    static DONE: std::sync::Once = std::sync::Once::new();
-    DONE.call_once(|| {
-        let _ = text_system.add_fonts(READING_FONT_FILES.iter().map(|bytes| std::borrow::Cow::Borrowed(*bytes)).collect());
+/// Give the text system embedded reading family `family`, once per process and only when a reading view first uses
+/// it: startup neither parses nor holds the fonts, and the family not chosen is never loaded.
+fn register_reading_font(family: &str, text_system: &gpui::TextSystem) {
+    static DONE: [std::sync::Once; 2] = [std::sync::Once::new(), std::sync::Once::new()];
+    let Some(i) = [READING_SANS, READING_SERIF].iter().position(|name| *name == family) else { return };
+    DONE[i].call_once(|| {
+        let _ = text_system.add_fonts(READING_FONT_FILES[i].iter().map(|bytes| std::borrow::Cow::Borrowed(*bytes)).collect());
     });
 }
 
-/// The reading font for a view about to be laid out: the embedded fonts are registered first, so they count as
-/// installed.
+/// The reading font for a view about to be laid out; an embedded family is registered when it is the one chosen.
 pub fn reading_font(configured: Option<&str>, text_system: &gpui::WindowTextSystem) -> Font {
-    register_reading_fonts(text_system);
-    gpui::font(sans_family(configured, &text_system.all_font_names()).to_string())
+    // Only a configured family that is not embedded needs the list of installed ones.
+    let installed = if configured.is_some_and(|name| name != READING_SANS && name != READING_SERIF) { text_system.all_font_names() } else { Vec::new() };
+    let family = sans_family(configured, &installed);
+    register_reading_font(family, text_system);
+    gpui::font(family.to_string())
 }
 
 /// The reading font: the configured family when it is installed or embedded, else the embedded sans.
@@ -513,6 +520,6 @@ mod tests {
         assert_eq!(sans_family(Some("Missing"), &installed), READING_SANS);
         assert_eq!(sans_family(None, &[]), READING_SANS);
         // Unmodified upstream files: a TrueType header each, four styles of each family.
-        assert!(READING_FONT_FILES.iter().all(|f| f.starts_with(&[0, 1, 0, 0]) && f.len() > 100_000));
+        assert!(READING_FONT_FILES.iter().flatten().all(|f| f.starts_with(&[0, 1, 0, 0]) && f.len() > 100_000));
     }
 }

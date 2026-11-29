@@ -146,7 +146,9 @@ they do not synchronize menu choices live. Follow system still watches Omarchy
 changes live.
 
 Both GUIs also read `[gui] font_family`, `font_size` (8–32, default 13) and
-`reading_font` from `lenz/settings.toml` at startup. Font changes take effect on
+`reading_font` from `lenz/settings.toml` at startup. The Markdown reading views do not use a theme's
+syntax colours for prose: their text, chips, panels and rules are neutral shades of the theme's page
+and text, and links take the theme's link colour, adjusted where needed to read at 4.5:1. Font changes take effect on
 the next launch. Lenz Code's other settings, recent roots, providers and document
 state remain independent from Diff.
 
