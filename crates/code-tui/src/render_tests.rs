@@ -27,9 +27,13 @@ fn markdown_inline_code_has_its_own_foreground_in_both_appearances() {
         let layout = a.layout.panes[0].markdown.as_ref().unwrap();
         let at = layout.preview.doc.text.find("code").unwrap();
         let hit = a.layout.panes[0].hits.iter().find(|h| h.byte == at).unwrap();
-        assert_eq!(buffer[(hit.x, hit.y)].fg, color(palette.syntax.string));
-        assert_eq!(buffer[(hit.x, hit.y)].bg, color(lenz_content::theme::mix(palette.bg, palette.fg, 0.07)));
+        // The shared reading colours: a neutral chip, not a syntax colour.
+        let reading = lenz_content::theme::ReadingColors::new(&palette);
+        assert_eq!(buffer[(hit.x, hit.y)].fg, color(reading.chip_fg));
+        assert_eq!(buffer[(hit.x, hit.y)].bg, color(reading.chip_bg));
         assert_ne!(buffer[(hit.x, hit.y)].bg, color(palette.bg), "inline code stands off the page");
+        let plain = a.layout.panes[0].hits.iter().find(|h| h.byte == 0).unwrap();
+        assert_eq!(buffer[(plain.x, plain.y)].fg, color(reading.text));
         assert_eq!(std::fs::read(dir.path().join("code.md")).unwrap(), b"Plain `code` text.\n");
     }
 }
@@ -668,8 +672,9 @@ fn tall_local_markdown_images_keep_layout_metadata_bounded_on_resize() {
     let source_snapshot = code_core::text::TextSnapshot::from_document(code_core::text::BufferId(1), &source_doc);
     for width in [160, 18, 1000, 1, 160] {
         let layout = MarkdownLayout::new(preview.clone(), width, &source_snapshot);
+        // twenty rows of image at most, its caption and the blank row after it
         assert!(
-            layout.rows.len() <= 21,
+            layout.rows.len() <= 22,
             "image layout rows: {}",
             layout.rows.len()
         );
@@ -1336,20 +1341,42 @@ fn markdown_lists_show_each_marker_once_and_keep_tight_items_together() {
 }
 
 #[test]
-fn markdown_callouts_are_titled_once_and_front_matter_is_a_property_table() {
+fn markdown_callouts_are_titled_once_and_front_matter_is_a_line_under_the_title() {
+    use crossterm::event::{Event, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path(), true);
-    let source = "---\nstatus: draft\ntags: [a, b]\n---\n> [!warning] Outer\n> outer body\n>\n> > [!tip] Inner\n> > inner body\n>\n> back to outer\n\n> [!note]\n> untitled\n";
+    let source = "---\nstatus: draft\ntags: [alpha, beta]\n---\n# Title\n\n> [!warning] Outer\n> outer body\n>\n> > [!tip] Inner\n> > inner body\n>\n> back to outer\n\n> [!note]\n> untitled\n\n## Tasks\n\n- [x] done\n- [ ] open\n\n```sh\nrun it\n```\n";
     open(&mut app, dir.path(), "c.md", source.as_bytes());
     app.dispatch(Command::ToggleMarkdownSource);
     settle(&mut app, |a| matches!(a.session.state().rendering(), Some(Rendering::Preview(_))));
-    let screen = text(&draw(&mut app, 60, 30));
-    assert!(screen.contains("Properties") && screen.contains("status") && screen.contains("draft"), "{screen}");
+    let buffer = draw(&mut app, 60, 40);
+    let rows: Vec<String> = (0..40).map(|y| (0..60).map(|x| buffer[(x, y)].symbol()).collect()).collect();
+    let screen = rows.concat();
+    // The title leads; the front matter is one line under it: chips for the status and tags, the reading time.
+    let title = rows.iter().position(|r| r.contains("Title")).expect("the title");
+    assert!(rows[title + 1].contains("draft") && rows[title + 1].contains("alpha") && rows[title + 1].contains("beta") && rows[title + 1].contains("1 min read"), "{:?}", rows[title + 1]);
+    assert!(!screen.contains("Properties") && !screen.contains("status"), "{screen}");
+    assert!(rows[title + 2].contains("─────"), "a rule under it: {:?}", rows[title + 2]);
+    // A heading shows how far its section's tasks have come.
+    assert!(rows.iter().any(|r| r.contains("Tasks") && r.contains("1 of 2")), "{screen}");
+    // A code block's header names its language; its Copy runs the shared command on that block.
+    let (copy, ..) = *app.layout.panes[0].copies.first().expect("a Copy control");
+    assert!(rows[copy.y as usize].contains("sh") && rows[copy.y as usize].contains("Copy"));
+    app.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: copy.x + 1, row: copy.y, modifiers: KeyModifiers::NONE }));
+    assert_eq!(app.copy.take().as_deref(), Some("run it"));
+    assert!(app.session.disabled(CommandId::CopyCodeBlock).is_none());
     assert_eq!(screen.matches("Outer").count(), 1, "the outer callout is titled once: {screen}");
     assert!(!screen.contains("Warning"), "a resumed callout gets no kind label: {screen}");
     assert!(screen.contains("Inner") && screen.contains("back to outer"));
     assert!(screen.contains("Note"), "an untitled callout shows its kind: {screen}");
     assert_eq!(std::fs::read(dir.path().join("c.md")).unwrap(), source.as_bytes());
+    // Front matter too long for a line is the property table instead; with no title it leads the page.
+    let long = "---\na: 1\nb: 2\nc: 3\nd: 4\ne: 5\nf: 6\ng: 7\n---\nBody.\n";
+    open(&mut app, dir.path(), "long.md", long.as_bytes());
+    app.dispatch(Command::ToggleMarkdownSource);
+    settle(&mut app, |a| matches!(a.session.state().rendering(), Some(Rendering::Preview(_))) && a.session.state().current_source().is_some_and(|d| d.source().ends_with("long.md")));
+    let screen = text(&draw(&mut app, 60, 20));
+    assert!(screen.contains("Properties") && screen.contains("Body."), "{screen}");
 }
 
 #[test]

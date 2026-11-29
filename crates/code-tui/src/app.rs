@@ -3687,6 +3687,18 @@ impl App {
             self.run(id);
             return;
         }
+        // A code block's Copy in a preview: the press chooses that block, then the shared command copies it.
+        if self.modal.is_none() && event.kind == MouseEventKind::Down(MouseButton::Left)
+            && let Some((pane, version, rendered)) = self.layout.panes.iter().find_map(|g| g.copies.iter().find(|(r, ..)| r.contains(point)).map(|(_, v, at)| (g.pane, *v, *at)))
+        {
+            self.focus = Focus::Text;
+            self.dispatch(Command::FocusPane(pane));
+            if let Some(tab) = self.session.state().shown(pane).map(|t| t.id()) {
+                self.dispatch(Command::PointPreview(code_core::session::PreviewPoint { tab, version, rendered }));
+                self.dispatch(Command::CopyCodeBlock);
+            }
+            return;
+        }
         if self.modal.is_none() && event.kind == MouseEventKind::Down(MouseButton::Left)
             && let Some(pane) = self.layout.panes.iter().find(|g| g.strip.contains(point)).map(|g| g.pane)
         {

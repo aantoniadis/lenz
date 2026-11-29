@@ -81,6 +81,9 @@ impl Geometry {
 pub(crate) struct PaneGeometry {
     pub csv: Option<crate::app::csv::Geometry>,
     pub controls: Vec<(CommandId, Rect)>,
+    /// A preview's Copy controls: where each is, the preview version it was drawn from, and the rendered byte its
+    /// code block starts at.
+    pub copies: Vec<(Rect, u64, usize)>,
     pub pane: u8,
     pub preview: bool,
     pub preview_top: usize,
@@ -397,7 +400,7 @@ impl App {
         if cols==0 {return;}
         let Some(view)=state.view(c.tab) else{return};
         let layout = self.layout.completion_doc_layout.as_ref().filter(|l|Arc::ptr_eq(&l.preview,preview)&&l.width==cols).cloned()
-            .unwrap_or_else(||Arc::new(MarkdownLayout::new(preview.clone(),cols,view.snapshot())));
+            .unwrap_or_else(||Arc::new(MarkdownLayout::doc(preview.clone(),cols,view.snapshot())));
         let height = layout.rows.len().min((area.height as usize/2).max(1)) as u16;
         let top = if self.layout.completion_doc_layout.as_ref().is_some_and(|l|Arc::ptr_eq(&l.preview,preview)) {self.layout.completion_doc_top}else{0};
         let top = top.min(layout.rows.len().saturating_sub(height as usize));
@@ -2935,21 +2938,31 @@ struct MarkdownRow {
     kind: MarkdownRowKind,
 }
 
+/// A part of the front matter's line under the title.
+#[derive(Clone, Copy, PartialEq)]
+enum BylinePart { Key, Value, Status, Tag }
+
 enum MarkdownRowKind {
     Text { first: bool },
-    /// A code or literal block's line on its band; the first also shows the block's language.
-    Code { first: bool },
+    /// A code block's header on its band: its language, and Copy at its right.
+    CodeHeader,
+    /// A code or literal block's line on its band.
+    Code,
     /// A callout's first row: its icon, then its title (the row's text), or its kind's name when it has none.
     CalloutTitle,
+    /// Front matter as one line under the title: each part's text and how it is drawn; then the minutes it reads in.
+    Byline { parts: Vec<(Range<usize>, BylinePart)>, minutes: usize },
     /// The label over front matter shown as properties.
     PropertiesLabel,
     /// A front matter property: the row's text is its key; its values follow at `column`, tags as chips.
     Property { column: u16, values: Vec<Range<usize>>, tags: bool },
     /// One line of a table row: each cell's column and text, and where the separators go.
     Table { cells: Vec<(u16, Range<usize>)>, edges: Vec<u16>, header: bool },
-    /// The rule under a table's header, `width` columns long.
-    TableRule { edges: Vec<u16>, width: u16 },
+    /// A rule `width` columns long, crossed where a table's separators meet it.
+    Rule { edges: Vec<u16>, width: u16 },
     Image(usize),
+    /// An image's description, centred under its `width` columns.
+    Caption(u16),
     MissingImage,
     Blank,
 }
@@ -2961,20 +2974,40 @@ const MEASURE: u16 = 100;
 const CELL_GAP: usize = 3;
 
 impl MarkdownLayout {
-    fn new(
+    /// A file's page: with its front matter's line under the title, code headers and captions.
+    fn new(preview: std::sync::Arc<code_core::markdown::Preview>, width: u16, source: &code_core::text::TextSnapshot) -> Self {
+        Self::build(preview, width, source, true)
+    }
+
+    /// A popup's documentation: the same elements without the page's.
+    fn doc(preview: std::sync::Arc<code_core::markdown::Preview>, width: u16, source: &code_core::text::TextSnapshot) -> Self {
+        Self::build(preview, width, source, false)
+    }
+
+    fn build(
         preview: std::sync::Arc<code_core::markdown::Preview>,
         width: u16,
         source: &code_core::text::TextSnapshot,
+        page: bool,
     ) -> Self {
         let mut rows = Vec::new();
         let mut lines = Vec::new();
         let doc = &preview.doc;
         let text = |r: &Range<usize>| doc.text.get(r.clone()).unwrap_or_default();
+        // Front matter leads a page as a line under its title (when a title follows it), else at the top.
+        let front = page && doc.blocks.first().is_some_and(|b| matches!(b.kind, BlockKind::Properties) && lenz_content::markdown::properties(text(&b.text)).is_some());
+        let titled_front = front && doc.blocks.get(1).is_some_and(|b| matches!(b.kind, BlockKind::Heading(1)));
         // The table being laid out: its column widths; and the callouts given a title row (an outer one resumed after
         // an inner one is not titled again).
         let mut table: Option<Vec<usize>> = None;
         let mut titled = std::collections::HashSet::new();
         for (index, block) in doc.blocks.iter().enumerate() {
+            if index == 0 && titled_front {
+                continue;
+            }
+            if index == 2 && titled_front {
+                front_under_title(doc, width, &mut rows, &mut lines);
+            }
             let mut push = |range: Range<usize>, kind| {
                 let offset = preview_source(doc, range.start).unwrap_or(block.source.start);
                 let line = source.line_of(offset.min(source.len_bytes()));
@@ -2996,52 +3029,36 @@ impl MarkdownLayout {
                 }
             }
             match &block.kind {
-                BlockKind::Image { .. } => {
+                BlockKind::Image { alt, .. } => {
                     if let Some(Ok(image)) = preview.images.as_ref().and_then(|images| images.get(&index)) {
-                        let (_, _, height) = markdown_image_size(image, width);
+                        let (_, columns, height) = markdown_image_size(image, width);
                         for row in 0..height {
                             push(block.text.clone(), MarkdownRowKind::Image(row));
+                        }
+                        if page && !alt.trim().is_empty() {
+                            push(block.text.end..block.text.end, MarkdownRowKind::Caption(columns));
                         }
                     } else {
                         push(block.text.clone(), MarkdownRowKind::MissingImage);
                     }
                 }
                 BlockKind::Properties if lenz_content::markdown::properties(text(&body)).is_some() => {
-                    push(body.start..body.start, MarkdownRowKind::PropertiesLabel);
-                    let mut keys: Vec<(Range<usize>, Vec<Range<usize>>, bool)> = Vec::new();
-                    let mut at = body.start;
-                    for line in text(&body).split('\n') {
-                        let start = at;
-                        at += line.len() + 1;
-                        let trimmed = line.trim_start();
-                        let lead = start + line.len() - trimmed.len();
-                        if trimmed.is_empty() || trimmed.starts_with('#') {
-                            continue;
-                        }
-                        if let Some(item) = trimmed.strip_prefix("- ") && let Some(key) = keys.last_mut() {
-                            key.1.push(lead + 2..lead + 2 + item.trim_end().len());
-                            continue;
-                        }
-                        let Some((name, rest)) = line.split_once(':') else { continue };
-                        let value = rest.trim();
-                        let from = start + name.len() + 1 + (rest.len() - rest.trim_start().len());
-                        let values = (!value.is_empty()).then_some(from..from + value.len()).into_iter().collect();
-                        keys.push((start..start + name.len(), values, name.trim() == "tags"));
-                    }
-                    let column = keys.iter().map(|k| UnicodeWidthStr::width(text(&k.0))).max().unwrap_or(0) + 4;
-                    for (key, values, tags) in keys {
-                        push(key, MarkdownRowKind::Property { column: column.min(width as usize / 2) as u16, values, tags });
+                    for (range, kind) in front_rows(doc, index, width, page) {
+                        push(range, kind);
                     }
                 }
                 BlockKind::Code { .. } | BlockKind::Literal | BlockKind::Properties => {
                     // On a band a column wider than the text each side, wrapped to it.
                     let cols = (width as usize).saturating_sub(prefix + 2).max(1);
+                    if page && matches!(block.kind, BlockKind::Code { .. }) {
+                        push(body.start..body.start, MarkdownRowKind::CodeHeader);
+                    }
                     let code = text(&body);
                     let code = code.strip_suffix('\n').unwrap_or(code);
                     let mut at = body.start;
-                    for (i, line) in code.split('\n').enumerate() {
-                        for (j, r) in wrap_ranges(line, cols).into_iter().enumerate() {
-                            push(at + r.start..at + r.end, MarkdownRowKind::Code { first: i == 0 && j == 0 });
+                    for line in code.split('\n') {
+                        for r in wrap_ranges(line, cols) {
+                            push(at + r.start..at + r.end, MarkdownRowKind::Code);
                         }
                         at += line.len() + 1;
                     }
@@ -3075,7 +3092,7 @@ impl MarkdownLayout {
                         push(range, MarkdownRowKind::Table { cells, edges: edges.clone(), header: *header });
                     }
                     if *header {
-                        push(block.text.end..block.text.end, MarkdownRowKind::TableRule { edges, width: x.saturating_sub(CELL_GAP) as u16 });
+                        push(block.text.end..block.text.end, MarkdownRowKind::Rule { edges, width: x.saturating_sub(CELL_GAP) as u16 });
                     }
                 }
                 _ => {
@@ -3092,6 +3109,9 @@ impl MarkdownLayout {
                 push(block.text.end..block.text.end, MarkdownRowKind::Blank);
             }
         }
+        if titled_front && doc.blocks.len() == 2 {
+            front_under_title(doc, width, &mut rows, &mut lines);
+        }
         Self {
             preview,
             width,
@@ -3099,6 +3119,89 @@ impl MarkdownLayout {
             source_lines: lines.into(),
         }
     }
+}
+
+/// The front matter's rows put under the title's (whose closing blank row they take the place of).
+fn front_under_title(doc: &lenz_content::markdown::MarkdownDocument, width: u16, rows: &mut Vec<MarkdownRow>, lines: &mut Vec<usize>) {
+    let line = lines.last().copied().unwrap_or(0);
+    if rows.last().is_some_and(|r| matches!(r.kind, MarkdownRowKind::Blank)) {
+        rows.pop();
+        lines.pop();
+    }
+    let end = doc.blocks.first().map_or(0, |b| b.text.end);
+    for (range, kind) in front_rows(doc, 0, width, true).into_iter().chain([(end..end, MarkdownRowKind::Blank)]) {
+        rows.push(MarkdownRow { block: 0, range, kind });
+        lines.push(line);
+    }
+}
+
+/// Front matter block `b`'s rows: on a page one line (its status and tags as chips, other keys beside their values,
+/// the reading time at its right) over a rule; the property table when that is too long for a line, or in a popup.
+fn front_rows(doc: &lenz_content::markdown::MarkdownDocument, b: usize, width: u16, page: bool) -> Vec<(Range<usize>, MarkdownRowKind)> {
+    let Some(block) = doc.blocks.get(b) else { return Vec::new() };
+    let text = |r: &Range<usize>| doc.text.get(r.clone()).unwrap_or_default();
+    // Each key with its values, as `properties` reads them: `key: value`, `key: [a, b]` or `- item` lines.
+    let mut keys: Vec<(Range<usize>, Vec<Range<usize>>)> = Vec::new();
+    let mut at = block.text.start;
+    for line in text(&block.text).split('\n') {
+        let start = at;
+        at += line.len() + 1;
+        let trimmed = line.trim_start();
+        let lead = start + line.len() - trimmed.len();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(item) = trimmed.strip_prefix("- ") && let Some(key) = keys.last_mut() {
+            key.1.push(lead + 2..lead + 2 + item.trim_end().len());
+            continue;
+        }
+        let Some((name, rest)) = line.split_once(':') else { continue };
+        let value = rest.trim();
+        let from = start + name.len() + 1 + (rest.len() - rest.trim_start().len());
+        let mut values = Vec::new();
+        if let Some(list) = value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+            let mut item = from + 1;
+            for part in list.split(',') {
+                let trimmed = part.trim().trim_matches(['"', '\'']);
+                let offset = part.find(trimmed).unwrap_or(0);
+                if !trimmed.is_empty() {
+                    values.push(item + offset..item + offset + trimmed.len());
+                }
+                item += part.len() + 1;
+            }
+        } else if !value.is_empty() {
+            values.push(from..from + value.len());
+        }
+        keys.push((start..start + name.len(), values));
+    }
+    let measure = width.min(MEASURE) as usize;
+    let minutes = doc.text.split_whitespace().count().div_ceil(200).max(1);
+    let mut parts = Vec::new();
+    let mut used = 0;
+    for (key, values) in &keys {
+        let name = text(key).trim();
+        let chips = name == "tags" || name == "status";
+        if !chips {
+            parts.push((key.clone(), BylinePart::Key));
+            used += UnicodeWidthStr::width(text(key)) + 1;
+        }
+        for value in values {
+            parts.push((value.clone(), if name == "status" { BylinePart::Status } else if chips { BylinePart::Tag } else { BylinePart::Value }));
+            used += UnicodeWidthStr::width(text(value)) + if chips { 3 } else { 1 };
+        }
+        used += 1;
+    }
+    if page && keys.len() <= 6 && used + format!("{minutes} min read").len() + 2 <= measure {
+        let end = block.text.end;
+        return vec![(block.text.start..block.text.start, MarkdownRowKind::Byline { parts, minutes }), (end..end, MarkdownRowKind::Rule { edges: Vec::new(), width: measure as u16 })];
+    }
+    let column = keys.iter().map(|k| UnicodeWidthStr::width(text(&k.0))).max().unwrap_or(0) + 4;
+    let mut rows = vec![(block.text.start..block.text.start, MarkdownRowKind::PropertiesLabel)];
+    for (key, values) in keys {
+        let tags = text(&key).trim() == "tags";
+        rows.push((key, MarkdownRowKind::Property { column: column.min(width as usize / 2) as u16, values, tags }));
+    }
+    rows
 }
 
 /// The column widths of the table starting at `rows[0]` (its consecutive rows) in `room` columns: whole cells when
@@ -3170,7 +3273,7 @@ fn markdown_prefix(block: &lenz_content::markdown::Block, width: u16) -> String 
                 |checked| if checked { "▣".into() } else { "□".into() }
             )
         ),
-        BlockKind::Rule => "─".repeat(width as usize),
+        BlockKind::Rule => "─".repeat(width.min(MEASURE) as usize),
         _ => bars,
     }
 }
@@ -3221,6 +3324,8 @@ fn draw_markdown(
 ) {
     let area = geometry.text;
     let preview = &layout.preview;
+    // The reading colours both frontends share: neutral prose, one link colour, a neutral chip for inline code.
+    let c = lenz_content::theme::ReadingColors::new(p);
     for (n, row) in layout
         .rows
         .iter()
@@ -3230,11 +3335,12 @@ fn draw_markdown(
     {
         let y = area.y + n as u16;
         let block = &preview.doc.blocks[row.block];
-        // A callout's bar and title take its colour; quotes and list markers the accent.
-        let tone = block.callout.map_or(p.accent, |c| lenz_content::theme::callout_color(p, c.kind));
+        // A callout's bar and title take its colour; quote bars and list markers are quiet.
+        let tone = block.callout.map_or(c.muted, |k| c.callout_title(p, k.kind));
         let bars = "│ ".repeat(block.quote_depth.min(6) as usize);
         let indent = UnicodeWidthStr::width(markdown_prefix(block, area.width).as_str()).min(area.width as usize) as u16;
         let full = Rect::new(area.x, y, area.width, 1);
+        let text = style(c.text, p.bg);
         match &row.kind {
             MarkdownRowKind::Blank => {
                 // Inside a callout or quote the bar runs on between its blocks.
@@ -3278,6 +3384,13 @@ fn draw_markdown(
                     }
                 }
             }
+            MarkdownRowKind::Caption(width) => {
+                if let BlockKind::Image { alt, .. } = &block.kind {
+                    let alt = alt.trim();
+                    let lead = (*width as usize).saturating_sub(UnicodeWidthStr::width(alt)) as u16 / 2;
+                    line(buf, Rect::new(area.x + lead.min(area.width), y, area.width.saturating_sub(lead), 1), alt, style(c.muted, p.bg));
+                }
+            }
             MarkdownRowKind::MissingImage => {
                 if let BlockKind::Image { alt, .. } = &block.kind {
                     let why = preview
@@ -3287,26 +3400,48 @@ fn draw_markdown(
                         .and_then(|image| image.as_ref().err())
                         .copied()
                         .unwrap_or("loading image…");
-                    line(buf, full, &format!("[Image: {alt} · {why}]"), style(p.dim, p.bg));
+                    line(buf, full, &format!("[Image: {alt} · {why}]"), style(c.muted, p.bg));
                 }
             }
             MarkdownRowKind::Text { first } => {
                 // A list marker on an item's first row only; quote bars on every row.
                 let prefix = if *first { markdown_prefix(block, area.width) } else { bars.clone() };
-                line(buf, full, &prefix, style(tone, p.bg));
+                line(buf, full, &prefix, style(if matches!(block.kind, BlockKind::ListItem { checked: Some(_), .. }) { c.text } else { tone }, p.bg));
                 geometry.rows.push((y, n, 0));
-                let x = draw_range(buf, geometry, n, (area.x + indent, y, area.right()), preview, row.block, row.range.clone(), selection, p, style(p.fg, p.bg));
+                // A quotation is set in italic, in the heading's brighter colour.
+                let quoted = block.quote_depth > u16::from(block.callout.is_some()) && matches!(block.kind, BlockKind::Paragraph);
+                let base = if quoted { style(c.heading, p.bg).add_modifier(Modifier::ITALIC) } else { text };
+                let mut x = draw_range(buf, geometry, n, (area.x + indent, y, area.right()), preview, row.block, row.range.clone(), selection, p, base);
                 end_hit(geometry, n, x, y, area.right(), row.range.end);
+                if matches!(block.kind, BlockKind::Heading(_)) && row.range.end >= markdown_body(block).end {
+                    // How far its section's tasks have come, beside the heading.
+                    let tasks: Vec<bool> = preview.doc.blocks[row.block + 1..].iter().take_while(|b| !matches!(b.kind, BlockKind::Heading(_))).filter_map(|b| match b.kind { BlockKind::ListItem { checked, .. } => checked, _ => None }).collect();
+                    if !tasks.is_empty() {
+                        let done = tasks.iter().filter(|d| **d).count();
+                        let filled = (6 * done + tasks.len() / 2) / tasks.len();
+                        x = x.saturating_add(2);
+                        for (part, colour) in [("━".repeat(filled), c.text), ("━".repeat(6 - filled), c.rule), (format!(" {done} of {}", tasks.len()), c.muted)] {
+                            if x < area.right() {
+                                line(buf, Rect::new(x, y, area.right() - x, 1), &part, style(colour, p.bg));
+                            }
+                            x = x.saturating_add(UnicodeWidthStr::width(part.as_str()) as u16);
+                        }
+                    }
+                }
             }
-            MarkdownRowKind::Code { first } => {
+            MarkdownRowKind::CodeHeader | MarkdownRowKind::Code => {
                 line(buf, full, &bars, style(tone, p.bg));
-                let band = style(p.fg, code_bg(p));
+                let band = style(c.text, c.block_bg);
                 let left = area.x + indent;
                 line(buf, Rect::new(left, y, area.right().saturating_sub(left), 1), "", band);
-                if let (true, BlockKind::Code { language: Some(language) }) = (*first, &block.kind) {
-                    let w = UnicodeWidthStr::width(language.as_str()) as u16;
-                    let at = area.right().saturating_sub(w + 1).max(left);
-                    line(buf, Rect::new(at, y, area.right() - at, 1), language, style(p.dim, code_bg(p)));
+                if matches!(row.kind, MarkdownRowKind::CodeHeader) {
+                    let language = match &block.kind { BlockKind::Code { language: Some(language) } => language.as_str(), _ => "text" };
+                    line(buf, Rect::new(left + 1, y, area.right().saturating_sub(left + 1), 1), language, style(c.muted, c.block_bg));
+                    // Copy at the band's right: a press chooses this block and runs the shared command.
+                    let button = Rect::new(area.right().saturating_sub(6).max(left), y, 6.min(area.right().saturating_sub(left)), 1);
+                    line(buf, button, " Copy ", style(c.heading, c.chip_bg));
+                    geometry.copies.push((button, preview.version, block.text.start));
+                    continue;
                 }
                 geometry.rows.push((y, n, 0));
                 let x = draw_range(buf, geometry, n, (left + 1, y, area.right()), preview, row.block, row.range.clone(), selection, p, band);
@@ -3326,13 +3461,43 @@ fn draw_markdown(
                     end_hit(geometry, n, x, y, area.right(), row.range.end);
                 }
             }
-            MarkdownRowKind::PropertiesLabel => line(buf, full, "Properties", style(p.dim, p.bg)),
+            MarkdownRowKind::Byline { parts, minutes } => {
+                geometry.rows.push((y, n, 0));
+                let mut x = area.x;
+                for (i, (range, part)) in parts.iter().enumerate() {
+                    let chip = matches!(part, BylinePart::Status | BylinePart::Tag);
+                    let base = match part {
+                        BylinePart::Status => style(c.text, c.chip_bg).add_modifier(Modifier::BOLD),
+                        BylinePart::Tag => style(c.text, c.chip_bg),
+                        BylinePart::Key | BylinePart::Value => style(c.muted, p.bg),
+                    };
+                    // A key starts a group, a space further from the one before it.
+                    if *part == BylinePart::Key && i > 0 { x = x.saturating_add(1); }
+                    if chip && x < area.right() {
+                        line(buf, Rect::new(x, y, 1, 1), " ", base);
+                        x += 1;
+                    }
+                    x = draw_range(buf, geometry, n, (x, y, area.right()), preview, row.block, range.clone(), selection, p, base);
+                    if chip && x < area.right() {
+                        line(buf, Rect::new(x, y, 1, 1), " ", base);
+                        x += 1;
+                    }
+                    x = x.saturating_add(1);
+                }
+                let label = format!("{minutes} min read");
+                let right = area.x + area.width.min(MEASURE);
+                let at = right.saturating_sub(label.len() as u16);
+                if at > x {
+                    line(buf, Rect::new(at, y, right - at, 1), &label, style(c.muted, p.bg));
+                }
+            }
+            MarkdownRowKind::PropertiesLabel => line(buf, full, "Properties", style(c.muted, p.bg)),
             MarkdownRowKind::Property { column, values, tags } => {
                 geometry.rows.push((y, n, 0));
-                draw_range(buf, geometry, n, (area.x, y, area.right()), preview, row.block, row.range.clone(), selection, p, style(p.dim, p.bg));
+                draw_range(buf, geometry, n, (area.x, y, area.right()), preview, row.block, row.range.clone(), selection, p, style(c.muted, p.bg));
                 let mut x = area.x + column;
                 for value in values {
-                    let chip = if *tags { style(p.syntax.keyword, code_bg(p)) } else { style(p.fg, p.bg) };
+                    let chip = if *tags { style(c.text, c.chip_bg) } else { text };
                     if *tags && x < area.right() {
                         line(buf, Rect::new(x, y, 1, 1), " ", chip);
                         x += 1;
@@ -3350,16 +3515,16 @@ fn draw_markdown(
                 let left = area.x + indent;
                 for edge in edges {
                     if left + edge < area.right() {
-                        line(buf, Rect::new(left + edge, y, 1, 1), "│", style(p.dim, p.bg));
+                        line(buf, Rect::new(left + edge, y, 1, 1), "│", style(c.rule_strong, p.bg));
                     }
                 }
                 geometry.rows.push((y, n, 0));
-                let base = if *header { style(p.fg, p.bg).add_modifier(Modifier::BOLD) } else { style(p.fg, p.bg) };
+                let base = if *header { style(c.muted, p.bg).add_modifier(Modifier::BOLD) } else { text };
                 for (at, range) in cells {
                     draw_range(buf, geometry, n, (left + at, y, area.right()), preview, row.block, range.clone(), selection, p, base);
                 }
             }
-            MarkdownRowKind::TableRule { edges, width } => {
+            MarkdownRowKind::Rule { edges, width } => {
                 let mut rule: Vec<char> = vec!['─'; *width as usize];
                 for edge in edges {
                     if let Some(c) = rule.get_mut(*edge as usize) {
@@ -3368,13 +3533,13 @@ fn draw_markdown(
                 }
                 let left = area.x + indent;
                 line(buf, full, &bars, style(tone, p.bg));
-                line(buf, Rect::new(left, y, area.right().saturating_sub(left), 1), &rule.into_iter().collect::<String>(), style(p.dim, p.bg));
+                line(buf, Rect::new(left, y, area.right().saturating_sub(left), 1), &rule.into_iter().collect::<String>(), style(c.rule_strong, p.bg));
             }
         }
     }
 }
 
-/// Draw `range` of `block`'s rendered text from `x` on row `y` (cut at `right`) in `base` with its inline styles,
+/// Draw `range` of block `b`'s rendered text from `x` on row `y` (cut at `right`) in `base` with its inline styles,
 /// syntax colours and the selection, recording where each grapheme is; returns the column after it.
 #[allow(clippy::too_many_arguments)]
 fn draw_range(
@@ -3390,20 +3555,23 @@ fn draw_range(
     base: Style,
 ) -> u16 {
     let Some(block) = preview.doc.blocks.get(b) else { return x };
+    let c = lenz_content::theme::ReadingColors::new(p);
+    let prose = !matches!(block.kind, BlockKind::Code { .. } | BlockKind::Literal | BlockKind::Properties);
     for (local, grapheme) in preview.doc.text.get(range.clone()).unwrap_or_default().grapheme_indices(true) {
         let offset = range.start + local;
         let mut st = base;
-        // Three heading tiers: the title underlined, sections in the accent, the rest bold.
+        // Three heading tiers, by weight and rule rather than colour: the title underlined, sections bright, the rest
+        // bold.
         match block.kind {
-            BlockKind::Heading(1) => st = st.fg(color(p.accent)).add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
-            BlockKind::Heading(2) => st = st.fg(color(p.accent)).add_modifier(Modifier::BOLD),
+            BlockKind::Heading(1) => st = st.fg(color(c.heading)).add_modifier(Modifier::BOLD | Modifier::UNDERLINED),
+            BlockKind::Heading(2) => st = st.fg(color(c.heading)).add_modifier(Modifier::BOLD),
             BlockKind::Heading(_) => st = st.add_modifier(Modifier::BOLD),
             _ => {}
         }
         if let Some(run) = block.runs.iter().find(|run| run.text.contains(&offset)) {
             let s = run.style;
             if s.strong {
-                st = st.add_modifier(Modifier::BOLD);
+                st = st.fg(color(c.heading)).add_modifier(Modifier::BOLD);
             }
             if s.emphasis {
                 st = st.add_modifier(Modifier::ITALIC);
@@ -3411,16 +3579,15 @@ fn draw_range(
             if s.strike {
                 st = st.add_modifier(Modifier::CROSSED_OUT);
             }
+            // Every link: the one hue in running text, underlined.
             if s.link || s.wikilink {
-                st = st
-                    .fg(color(p.syntax.link))
-                    .add_modifier(Modifier::UNDERLINED);
+                st = st.fg(color(c.link)).add_modifier(Modifier::UNDERLINED);
             }
-            if s.code && !matches!(block.kind, BlockKind::Code { .. } | BlockKind::Literal | BlockKind::Properties) {
-                st = st.fg(color(p.syntax.string)).bg(color(code_bg(p)));
+            if (s.code || s.tag) && prose {
+                st = st.fg(color(c.chip_fg)).bg(color(c.chip_bg));
             }
             if s.highlight {
-                st = st.bg(color(p.found_bg));
+                st = st.bg(color(c.highlight));
             }
         }
         if let Some(spans) = preview.syntax.get(&b)
@@ -3459,11 +3626,6 @@ fn draw_range(
         x = x.saturating_add(width);
     }
     x
-}
-
-/// Code's background in the preview, as the desktop's reading style mixes it.
-fn code_bg(p: &Palette) -> u32 {
-    lenz_content::theme::mix(p.bg, p.fg, 0.07)
 }
 
 /// The rest of row `y` from `x` selects the end of its text.
