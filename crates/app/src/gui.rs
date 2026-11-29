@@ -361,12 +361,13 @@ fn open_chosen(args: &[String]) -> u8 {
     let error = match std::env::current_exe() {
         // AppKit has already written this process off as quitting (the chooser closed through `terminate:`), so an
         // image exec'd into it starts but never shows a window: start the repository in a fresh process instead.
-        #[cfg(target_os = "macos")]
+        // Windows has no exec: a fresh process there too.
+        #[cfg(any(target_os = "macos", windows))]
         Ok(exe) => match std::process::Command::new(exe).args(&args).current_dir(&root).spawn() {
             Ok(_) => return 0,
             Err(error) => error,
         },
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(all(unix, not(target_os = "macos")))]
         Ok(exe) => {
             use std::os::unix::process::CommandExt;
             std::process::Command::new(exe).args(&args).current_dir(&root).exec()

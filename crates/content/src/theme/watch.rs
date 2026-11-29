@@ -85,7 +85,7 @@ impl Watches {
                     (metadata.dev(), metadata.ino())
                 };
                 #[cfg(not(unix))]
-                let identity = (0, 0); // Notifications are activated only on Linux.
+                let identity = { let _ = metadata; (0, 0) }; // Notifications are activated only on Linux.
                 desired.insert(path.to_owned(), identity);
             }
             if !covered {

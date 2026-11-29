@@ -6,7 +6,7 @@ use super::*;
 pub fn read_exact_bytes_bounded(path: &Path, max: u64, cancel: &dyn Fn() -> bool) -> Result<ExactRead, WriteError> {
     if cancel() { return Err(WriteError::Io("archive operation cancelled".into())); }
     let canonical = fs::canonicalize(path).map_err(io_err("reading", path))?;
-    let mut file = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW).open(&canonical).map_err(io_err("reading", path))?;
+    let mut file = platform::open_nofollow(&canonical, false).map_err(io_err("reading", path))?;
     let metadata = file.metadata().map_err(io_err("reading", path))?;
     if !metadata.is_file() { return Err(WriteError::Io("archive source is not a regular file".into())); }
     if metadata.len() > max { return Err(limit()); }
@@ -15,7 +15,7 @@ pub fn read_exact_bytes_bounded(path: &Path, max: u64, cancel: &dyn Fn() -> bool
     if after.len() != metadata.len() || after.modified().ok() != metadata.modified().ok() || bytes.len() as u64 != metadata.len() {
         return Err(WriteError::ChangedOnDisk);
     }
-    let target = TargetIdentity::from_metadata(canonical, &metadata);
+    let target = TargetIdentity::from_file(canonical, &file, &metadata).map_err(io_err("reading", path))?;
     target.verify(path)?;
     Ok(ExactRead { bytes, metadata, path: path.to_owned(), target })
 }
@@ -37,7 +37,7 @@ fn read_bounded(reader: &mut impl Read, max: u64, cancel: &dyn Fn() -> bool) -> 
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     #[test]

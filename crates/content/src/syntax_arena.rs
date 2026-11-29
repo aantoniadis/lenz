@@ -5,7 +5,7 @@
 //! it in the worker's arena until `malloc_trim`, and libmalloc kept about half of it dirty after the first
 //! teardown of concurrent parses (macOS 27, 2026-10-11) with no API to hand it back. Tree-sitter allocates
 //! almost nothing it frees before the end of a parse, so a bump allocator costs no extra peak, and
-//! `munmap` returns every page on every platform the moment the parse ends.
+//! `munmap` (`VirtualFree` on Windows) returns every page the moment the parse ends.
 //!
 //! The library-wide allocator hook dispatches on a thread-local scope: inside a parse, blocks come from the
 //! mapping; outside, or once the mapping is full, from libc. Frees of mapping blocks are no-ops; the
@@ -80,6 +80,7 @@ impl Drop for Scope {
 }
 
 #[allow(unsafe_code)] // the mapping's FFI: anonymous mmap/munmap, and libc for blocks outside it
+#[cfg(unix)]
 impl Mapping {
     fn reserve(capacity: usize) -> Option<Mapping> {
         #[cfg(target_os = "linux")]
@@ -96,6 +97,30 @@ impl Mapping {
         // is used afterwards: the scope's tree-sitter objects were dropped before the scope.
         unsafe { libc::munmap(self.base.cast(), self.capacity) };
     }
+}
+
+/// Windows commits the whole reservation up front (charged to the commit limit, not to memory: untouched
+/// pages stay unbacked) because a merely reserved page faults when touched. A refused commit leaves the
+/// parse on the C allocator, as a full mapping does.
+#[allow(unsafe_code)] // the mapping's FFI: VirtualAlloc/VirtualFree
+#[cfg(windows)]
+impl Mapping {
+    fn reserve(capacity: usize) -> Option<Mapping> {
+        use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc};
+        // SAFETY: a fresh private allocation with no address hint; failure returns null. Its pages are zeroed.
+        let base = unsafe { VirtualAlloc(ptr::null(), capacity, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) };
+        (!base.is_null()).then(|| Mapping { base: base.cast(), capacity, used: 0 })
+    }
+
+    fn release(self) {
+        use windows_sys::Win32::System::Memory::{MEM_RELEASE, VirtualFree};
+        // SAFETY: `base` is exactly the allocation `reserve` made, released whole (size 0 with MEM_RELEASE),
+        // and no pointer into it is used afterwards: the scope's tree-sitter objects were dropped before the scope.
+        unsafe { VirtualFree(self.base.cast(), 0, MEM_RELEASE) };
+    }
+}
+
+impl Mapping {
 
     fn contains(&self, p: *mut u8) -> bool {
         let start = self.base as usize;

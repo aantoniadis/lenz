@@ -483,6 +483,7 @@ mod tests {
         assert!(worktree(&r.path().join("empty.txt")).is_empty());
     }
 
+    #[cfg(unix)] // shell scripts or symlinks
     #[test]
     fn repository_finds_the_root_from_a_subdirectory_and_through_a_symlink() {
         let r = repo();

@@ -38,7 +38,7 @@ One `lenz` command opens both, each a separate executable:
 
 **Status:** beta ([0.0.24](docs/releases/0.0.24.md)). Diff is tested on Linux and macOS (Apple Silicon), with automated
 GUI interaction coverage on Linux. Lenz Code and the launcher are verified on Linux;
-native macOS validation is pending. Lenz Code edits existing files in its window on Linux (X11 and Wayland) and macOS, and in the terminal on both. It has desktop and terminal adapters. See the [Diff macOS figures and known costs](docs/performance.md#macos).
+native macOS validation is pending. Lenz Code edits existing files in its window on Linux (X11 and Wayland) and macOS, and in the terminal on both. It has desktop and terminal adapters. See the [Diff macOS figures and known costs](docs/performance.md#macos). Windows x64 [compiles but has never run](docs/windows.md), and has no release package yet.
 
 ## Screenshots
 
@@ -202,6 +202,8 @@ cargo build --release --locked -p lenz-tui   # TUI: target/release/lenz-tui
 ```
 
 On Linux, gpui needs: `libxkbcommon-x11-dev libwayland-dev libfontconfig-dev libx11-xcb-dev libvulkan1 libglib2.0-dev libzstd-dev` (Debian/Ubuntu names). On macOS, full Xcode with the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`).
+
+Windows x64 builds are compile-checked only; see [Windows](docs/windows.md) for how, and what is missing.
 
 ### macOS app bundle
 

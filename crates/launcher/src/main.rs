@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-use std::{env, ffi::OsString, io, os::unix::process::CommandExt, process::{Command, ExitCode}};
+use std::{env, ffi::OsString, io, path::Path, process::{Command, ExitCode}};
 
 const HELP: &str = "Lenz — code and comparisons
 
@@ -45,9 +45,27 @@ fn main() -> ExitCode {
     // The apps sit beside the real launcher: `lenz` on PATH may be a symlink to it (Homebrew, the macOS bundle), and
     // macOS reports the symlink's path.
     let error = match env::current_exe().map(|path| std::fs::canonicalize(&path).unwrap_or(path)) {
-        Ok(mut path) => { path.set_file_name(binary); Command::new(path).args(args).exec() }
+        Ok(mut path) => {
+            path.set_file_name(format!("{binary}{}", env::consts::EXE_SUFFIX));
+            match run(&path, args) { Ok(code) => return code, Err(error) => error }
+        }
         Err(error) => error,
     };
     eprintln!("lenz: cannot start {binary}: {error}. Keep the Lenz executables together: reinstall Lenz, or rebuild with scripts/try-launcher.sh.");
     ExitCode::from(if error.kind() == io::ErrorKind::NotFound { 127 } else { 126 })
+}
+
+/// Unix: becomes the app, so its process ID, signals and exit status are the app's own.
+#[cfg(unix)]
+fn run(path: &Path, args: Vec<OsString>) -> io::Result<ExitCode> {
+    use std::os::unix::process::CommandExt;
+    Err(Command::new(path).args(args).exec())
+}
+
+/// Windows has no `exec`: the app runs as a child sharing this console, and its exit code is passed on.
+#[cfg(not(unix))]
+fn run(path: &Path, args: Vec<OsString>) -> io::Result<ExitCode> {
+    let status = Command::new(path).args(args).status()?;
+    // Exit codes above 255 (an NTSTATUS from a crash) don't fit `ExitCode`; they report as 1.
+    Ok(ExitCode::from(status.code().and_then(|code| u8::try_from(code).ok()).unwrap_or(1)))
 }

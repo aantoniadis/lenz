@@ -48,11 +48,11 @@ pub fn load_from(file: &Path, root: &Path) -> Option<Place> {
 }
 
 pub fn save_to(file: &Path, place: &Place) -> std::io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let dir = file.parent().ok_or_else(|| std::io::Error::other("place file has no directory"))?;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    lenz_content::write::private_dir_builder().recursive(true).create(dir)?;
     let mut tmp = tempfile::Builder::new().prefix(".place-").tempfile_in(dir)?;
-    tmp.as_file().set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    #[cfg(unix)]
+    tmp.as_file().set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     tmp.write_all(&serde_json::to_vec(place).map_err(std::io::Error::other)?)?;
     tmp.as_file().sync_all()?;
     tmp.persist(file).map_err(|e| e.error)?;

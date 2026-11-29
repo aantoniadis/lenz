@@ -30,12 +30,21 @@ pub struct Diagnostic {
     pub byte_offset: Option<usize>,
 }
 
+#[cfg(not(windows))]
 /// libpg_query never sets its stack base, so its depth check is inert, and `1+1+...` nests one level per two bytes:
 /// this stack holds the deepest tree the 256 KiB assistance cap admits (measured). Pages are committed only as used.
 const PARSER_STACK: usize = 256 << 20;
 
+/// Windows builds without libpg_query (see Cargo.toml): the check reports itself unavailable, which the editor shows
+/// as a failed check rather than as problems in the file.
+#[cfg(windows)]
+pub fn diagnose(_sql: &str) -> Result<(), Diagnostic> {
+    Err(Diagnostic { message: "PostgreSQL syntax checking is not available on Windows yet".into(), byte_offset: None })
+}
+
 /// PostgreSQL syntax only, never database validation. Positions are UTF-8 bytes. The parser runs on its own thread
 /// with [`PARSER_STACK`], whatever thread calls this.
+#[cfg(not(windows))]
 pub fn diagnose(sql: &str) -> Result<(), Diagnostic> {
     if let Some(byte_offset) = sql.find('\0') {
         return Err(Diagnostic {
@@ -84,6 +93,9 @@ pub fn format(sql: &str) -> Result<String, String> {
 
 pub(crate) fn format_with_indent(sql: &str, indent: sqlformat::Indent) -> Result<String, String> {
     let formatted = sql_assistance::format_with_indent(&PostgreSqlDialect {}, sql, indent)?;
+    // Windows has no libpg_query: the guard parses with sqlparser's PostgreSQL dialect instead.
+    #[cfg(windows)]
+    let diagnose = |sql: &str| sqlparser::parser::Parser::parse_sql(&PostgreSqlDialect {}, sql).map(|_| ());
     if diagnose(sql).is_ok() && diagnose(&formatted).is_err() {
         return Err("formatter changed PostgreSQL syntax; original text retained".into());
     }

@@ -310,8 +310,7 @@ impl EditSession {
 
 fn same_file(a:&Path,b:&Path)->bool {
     if a==b{return true;}
-    use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(a),std::fs::metadata(b)) {(Ok(a),Ok(b))=>a.dev()==b.dev()&&a.ino()==b.ino(),_=>false}
+    match (write::file_key(a),write::file_key(b)) {(Ok(a),Ok(b))=>a==b,_=>false}
 }
 
 #[cfg(test)]
