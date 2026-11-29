@@ -14,7 +14,7 @@ PR conversations reuse the same bounded Markdown parser. The GUI uses the Previe
 
 ## What is rendered
 
-Headings, paragraphs, emphasis, strong and strikethrough text, inline, fenced and indented code, nested ordered, unordered and task lists, quotes, rules, links and tables are formatted natively. Paragraphs wrap; code scrolls horizontally. Wide tables scroll horizontally in the GUI and wrap their cells in the terminal (a parity difference: the GUI keeps each cell on one line). Themes apply, and so do the scroll modes in Side by side.
+Headings, paragraphs, emphasis, strong and strikethrough text, inline, fenced and indented code, nested ordered, unordered and task lists, quotes, rules, links and tables are formatted natively. Paragraphs wrap, and so do the cells of a table wider than its pane, within columns sized to their contents; code scrolls horizontally. Themes apply, and so do the scroll modes in Side by side.
 
 The Obsidian extras are parsed in the shared core, never inside code:
 

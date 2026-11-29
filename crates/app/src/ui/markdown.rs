@@ -6,7 +6,7 @@ use crate::markdown::{
     TableAlignment,
 };
 use gpui::RenderImage;
-use lenz_gpui::markdown::{LIST_STEP, ReadingStyle, checkbox, indent, outline, quotes, rounded, sans_family, shape, shape_label, shape_with};
+use lenz_gpui::markdown::{LIST_STEP, ReadingStyle, checkbox, indent, longest_word, outline, quotes, rounded, sans_family, shape, shape_label, shape_with};
 use unicode_segmentation::UnicodeSegmentation;
 
 // Wrapping queries the same native line many times. GPUI's helpers scan from the
@@ -186,6 +186,8 @@ impl Wanted {
 /// 50–150 ms, too long to repeat every frame of a window-resize drag.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(100);
 type Syntax = [HashMap<usize, Vec<(Range<usize>, Capture)>>; 2];
+/// A table's columns: the widest cell of each on one line, and its longest word.
+type TableColumns = (Vec<f32>, Vec<f32>);
 struct CodeSyntax {
     pair: std::sync::Weak<crate::markdown::ParsedPair>,
     _token: Arc<()>,
@@ -270,6 +272,32 @@ pub(super) struct Fill {
     pub radius: f32,
     /// An outline in `color` instead of a fill: `Some(true)` dashed.
     pub border: Option<bool>,
+}
+/// Byte ranges of `line` (drawn as `shaped`) in rows `available` wide, each broken after its last space that fits; a
+/// word wider than a row breaks where it must.
+fn wrap_ranges(line: &str, shaped: &ShapedLine, available: f32) -> Vec<Range<usize>> {
+    let lookup = WrapLookup::new(shaped);
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    while start < line.len() {
+        let x = f32::from(lookup.x_for_index(start));
+        let mut stop = lookup.closest_index_for_x(px(x + available)).max(start);
+        while stop > start && f32::from(lookup.x_for_index(stop)) - x > available {
+            stop = line[..stop].grapheme_indices(true).next_back().map_or(start, |(i, _)| i);
+        }
+        if stop <= start {
+            stop = start + line[start..].graphemes(true).next().unwrap().len();
+        }
+        if stop < line.len()
+            && let Some(space) = line[start..stop].rfind(' ')
+            && space > 0
+        {
+            stop = start + space + 1;
+        }
+        ranges.push(start..stop);
+        start = stop;
+    }
+    ranges
 }
 /// Decoded local images by side and block.
 /// A decoded image and its size in pixels.
@@ -439,7 +467,8 @@ impl Layout {
             widest: [0.; 2],
             text_rows: Default::default(),
         };
-        let mut tables: [Vec<Option<Vec<f32>>>; 2] = Default::default();
+        // Each table's columns: the widest cell on one line and the longest word, shared by its rows.
+        let mut tables: [Vec<Option<TableColumns>>; 2] = Default::default();
         let mut decorations: [Vec<Vec<usize>>; 2] = Default::default();
         for i in 0..2 {
             let doc = &result.projection.pair.sides[i];
@@ -452,31 +481,21 @@ impl Layout {
                     continue;
                 }
                 let start = b;
-                let mut widths = Vec::<f32>::new();
+                let (mut natural, mut minimum) = (Vec::<f32>::new(), Vec::<f32>::new());
                 while let Some(block) = doc.blocks.get(b)
                     && let BlockKind::TableRow { cells, .. } = &block.kind
                 {
-                    widths.resize(widths.len().max(cells.len()), 0.);
+                    natural.resize(natural.len().max(cells.len()), 0.);
+                    minimum.resize(natural.len(), 0.);
                     for (j, cell) in cells.iter().enumerate() {
-                        widths[j] = widths[j].max(f32::from(
-                            shape(
-                                doc,
-                                block,
-                                cell.clone(),
-                                result.style.size * 0.93,
-                                &result.style,
-                                &result.palette,
-                                text_system,
-                                &[],
-                                None,
-                            )
-                            .width,
-                        ));
+                        let shaped = shape(doc, block, cell.clone(), result.style.size * 0.93, &result.style, &result.palette, text_system, &[], None);
+                        natural[j] = natural[j].max(f32::from(shaped.width));
+                        minimum[j] = minimum[j].max(longest_word(doc.text.get(cell.clone()).unwrap_or_default(), &shaped));
                     }
                     b += 1;
                 }
                 for table in &mut tables[i][start..b] {
-                    *table = Some(widths.clone());
+                    *table = Some((natural.clone(), minimum.clone()));
                 }
             }
         }
@@ -700,42 +719,69 @@ impl Layout {
                     } = &block.kind
                         && spans.is_none()
                     {
-                        let widths = tables[s][b].as_ref().unwrap();
+                        let (natural, minimum) = tables[s][b].as_ref().unwrap();
                         let cell_pad = fs * 0.8;
-                        let mut x = indent;
-                        let mut grid = vec![x];
-                        let pieces = cells
+                        // Cells wrap when the table is wider than the pane right of the column's edge (less its
+                        // margin and scrollbar), by the rule every Markdown view shares.
+                        let room = (widths[i] - indent - 36. - 2. * cell_pad * natural.len() as f32).max(natural.len() as f32);
+                        let columns = crate::markdown::table_widths(natural, minimum, room);
+                        let mut grid = vec![indent];
+                        for w in &columns {
+                            grid.push(grid[grid.len() - 1] + w + 2. * cell_pad);
+                        }
+                        let lines: Vec<Vec<(Range<usize>, ShapedLine)>> = cells
                             .iter()
-                            .enumerate()
-                            .map(|(j, r)| {
+                            .zip(&columns)
+                            .map(|(r, w)| {
                                 let shaped = shape(doc, block, r.clone(), fs, &style, &result.palette, text_system, captures, None);
-                                let extra = widths[j] - f32::from(shaped.width);
-                                let before = match alignment.get(j) {
-                                    Some(TableAlignment::Right) => extra,
-                                    Some(TableAlignment::Center) => extra / 2.,
-                                    _ => 0.,
-                                };
-                                let piece = Piece { side: sd, change: None, range: r.clone(), x: x + cell_pad + before, shaped };
-                                x += widths[j] + 2. * cell_pad;
-                                grid.push(x);
-                                piece
+                                if f32::from(shaped.width) <= *w {
+                                    return vec![(r.clone(), shaped)];
+                                }
+                                wrap_ranges(doc.text.get(r.clone()).unwrap_or_default(), &shaped, *w)
+                                    .into_iter()
+                                    .map(|q| {
+                                        let q = r.start + q.start..r.start + q.end;
+                                        let shaped = shape(doc, block, q.clone(), fs, &style, &result.palette, text_system, captures, None);
+                                        (q, shaped)
+                                    })
+                                    .collect()
                             })
                             .collect();
-                        result.widest[i] = result.widest[i].max(x + 16.);
-                        result.rows[i].push(Row {
-                            side: sd,
-                            change: None,
-                            kind: RowKind::Text,
-                            y: result.heights[i],
-                            height,
-                            block: Some(b),
-                            pieces,
-                            marker: None,
-                            decorations: decorations[s][b].clone(),
-                            first: true,
-                            grid,
-                        });
-                        result.heights[i] += height;
+                        // One row per line of the tallest cell: a single line keeps the table's row height, more
+                        // lines are set closer with that padding above the first and below the last.
+                        let count = lines.iter().map(Vec::len).max().unwrap_or(1).max(1);
+                        for k in 0..count {
+                            let pieces = lines
+                                .iter()
+                                .enumerate()
+                                .filter_map(|(j, cell)| {
+                                    let (range, shaped) = cell.get(k)?;
+                                    let extra = columns[j] - f32::from(shaped.width);
+                                    let before = match alignment.get(j) {
+                                        Some(TableAlignment::Right) => extra,
+                                        Some(TableAlignment::Center) => extra / 2.,
+                                        _ => 0.,
+                                    };
+                                    Some(Piece { side: sd, change: None, range: range.clone(), x: grid[j] + cell_pad + before.max(0.), shaped: shaped.clone() })
+                                })
+                                .collect();
+                            let h = if count == 1 { height } else { fs * 1.5 + if k == 0 || k + 1 == count { fs * 0.3 } else { 0. } };
+                            result.rows[i].push(Row {
+                                side: sd,
+                                change: None,
+                                kind: RowKind::Text,
+                                y: result.heights[i],
+                                height: h,
+                                block: Some(b),
+                                pieces,
+                                marker: None,
+                                decorations: decorations[s][b].clone(),
+                                first: k == 0,
+                                grid: grid.clone(),
+                            });
+                            result.heights[i] += h;
+                        }
+                        result.widest[i] = result.widest[i].max(grid[grid.len() - 1] + 16.);
                         break 'body;
                     }
                     // Slicing: line offsets come from splitting on `\n` and `find(':')`, so char boundaries.
@@ -835,33 +881,7 @@ impl Layout {
                             // one row: keep the shaped line rather than shaping it again
                             ranges.push((at..end, Some(shaped)));
                         } else {
-                            let lookup = WrapLookup::new(&shaped);
-                            let mut start = 0;
-                            while start < line.len() {
-                                let x = f32::from(lookup.x_for_index(start));
-                                let mut stop =
-                                    lookup.closest_index_for_x(px(x + available)).max(start);
-                                while stop > start
-                                    && f32::from(lookup.x_for_index(stop)) - x > available
-                                {
-                                    stop = line[..stop]
-                                        .grapheme_indices(true)
-                                        .next_back()
-                                        .map_or(start, |(i, _)| i);
-                                }
-                                if stop <= start {
-                                    stop =
-                                        start + line[start..].graphemes(true).next().unwrap().len();
-                                }
-                                if stop < line.len()
-                                    && let Some(space) = line[start..stop].rfind(' ')
-                                    && space > 0
-                                {
-                                    stop = start + space + 1;
-                                }
-                                ranges.push((at + start..at + stop, None));
-                                start = stop;
-                            }
+                            ranges.extend(wrap_ranges(line, &shaped, available).into_iter().map(|r| (at + r.start..at + r.end, None)));
                         }
                         at = end + 1;
                     }
@@ -1116,7 +1136,9 @@ impl Frame {
                 line(&mut out, x, row.y, 1., h, s.rule);
             }
             if let (Some(&a), Some(&z)) = (row.grid.first(), row.grid.last()) {
-                line(&mut out, a, row.y, z - a, 1., s.rule);
+                if row.first {
+                    line(&mut out, a, row.y, z - a, 1., s.rule);
+                }
                 for &x in &row.grid {
                     line(&mut out, x, row.y, 1., row.height, s.rule);
                 }
@@ -1358,9 +1380,8 @@ impl Frame {
                             let _ = label.paint(point(px(x + left + column - 10. - f32::from(label.width) - hx), px(y - 11.)), px(s.size), TextAlign::Left, None, window, cx);
                         }
                         if let BlockKind::ListItem { marker, checked: Some(done) } = &b.kind
-                            && row.first
                             && let at = b.text.start + marker.len() + 1
-                            && let Some(pc) = row.pieces.first().filter(|pc| pc.range.contains(&at))
+                            && let Some(pc) = row.pieces.iter().find(|pc| pc.range.contains(&at))
                         {
                             let side = (s.size * 0.95).round();
                             let bx = x + pc.x + f32::from(pc.shaped.x_for_index(at - pc.range.start)) - hx;

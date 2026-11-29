@@ -1336,6 +1336,23 @@ fn markdown_lists_show_each_marker_once_and_keep_tight_items_together() {
 }
 
 #[test]
+fn markdown_callouts_are_titled_once_and_front_matter_is_a_property_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path(), true);
+    let source = "---\nstatus: draft\ntags: [a, b]\n---\n> [!warning] Outer\n> outer body\n>\n> > [!tip] Inner\n> > inner body\n>\n> back to outer\n\n> [!note]\n> untitled\n";
+    open(&mut app, dir.path(), "c.md", source.as_bytes());
+    app.dispatch(Command::ToggleMarkdownSource);
+    settle(&mut app, |a| matches!(a.session.state().rendering(), Some(Rendering::Preview(_))));
+    let screen = text(&draw(&mut app, 60, 30));
+    assert!(screen.contains("Properties") && screen.contains("status") && screen.contains("draft"), "{screen}");
+    assert_eq!(screen.matches("Outer").count(), 1, "the outer callout is titled once: {screen}");
+    assert!(!screen.contains("Warning"), "a resumed callout gets no kind label: {screen}");
+    assert!(screen.contains("Inner") && screen.contains("back to outer"));
+    assert!(screen.contains("Note"), "an untitled callout shows its kind: {screen}");
+    assert_eq!(std::fs::read(dir.path().join("c.md")).unwrap(), source.as_bytes());
+}
+
+#[test]
 fn markdown_table_cells_wrap_instead_of_being_cut() {
     let dir = tempfile::tempdir().unwrap();
     let mut app = app(dir.path(), true);

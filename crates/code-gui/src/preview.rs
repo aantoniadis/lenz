@@ -101,8 +101,10 @@ impl Layout {
         let mut bold = s.body.clone();
         bold.weight = gpui::FontWeight::BOLD;
         let mut previous: Option<&BlockKind> = None;
-        // The callout being laid out: its id, where its box starts and its tint.
+        // The callout being laid out: its id, where its box starts and its tint; and the callouts given a title row
+        // (an outer callout resumed after an inner one is not titled again).
         let mut callout: Option<(u32, f32, u32)> = None;
+        let mut titled = std::collections::HashSet::new();
         // A table's column widths, kept for its later rows.
         let mut table: Option<(f32, Vec<f32>)> = None;
         for (b, block) in doc.blocks.iter().enumerate() {
@@ -119,10 +121,13 @@ impl Layout {
             let syntax = preview.syntax.get(&b).map_or(&[][..], Vec::as_slice);
             let mut text = block.text.clone();
             if let Some(c) = block.callout.filter(|c| callout.is_none_or(|(id, ..)| id != c.id)) {
-                // A callout's box, then its title row: the icon, and the title (or else the kind's name).
-                let (tint, color, icon) = s.callout(&palette, c.kind);
+                // A callout's box, then (the first time) its title row: the icon, and the title or else its kind.
+                let (tint, ..) = s.callout(&palette, c.kind);
                 callout = Some((c.id, l.height, tint));
                 l.height += s.size * 0.6;
+            }
+            if let Some(c) = block.callout.filter(|c| titled.insert(c.id)) {
+                let (_, color, icon) = s.callout(&palette, c.kind);
                 let mut labels = vec![(x, 0.0, lenz_gpui::markdown::shape_label(ts, &bold, s.size, icon, color))];
                 let mut pieces = Vec::new();
                 if block.runs.first().is_some_and(|r| r.style.callout_title) {
@@ -445,25 +450,11 @@ fn column_widths(doc: &lenz_content::markdown::MarkdownDocument, rows: &[Block],
         for (j, cell) in cells.iter().enumerate() {
             let shaped = shape(doc, block, cell.clone(), fs, s, p, ts, &[], None);
             natural[j] = natural[j].max(f32::from(shaped.width));
-            minimum[j] = minimum[j].max(longest_word(doc.text.get(cell.clone()).unwrap_or_default(), &shaped));
+            minimum[j] = minimum[j].max(lenz_gpui::markdown::longest_word(doc.text.get(cell.clone()).unwrap_or_default(), &shaped));
         }
     }
     let pads = 2.0 * CELL_PAD * natural.len() as f32;
     lenz_content::markdown::table_widths(&natural, &minimum, (room - pads).max(natural.len() as f32))
-}
-
-/// The widest space-separated word of `text` as `shaped` draws it.
-fn longest_word(text: &str, shaped: &ShapedLine) -> f32 {
-    let (mut longest, mut start) = (0.0f32, Some(0.0f32));
-    for g in shaped.runs.iter().flat_map(|r| &r.glyphs) {
-        let x = f32::from(g.position.x);
-        if text.as_bytes().get(g.index) == Some(&b' ') {
-            if let Some(a) = start.take() { longest = longest.max(x - a); }
-        } else if start.is_none() {
-            start = Some(x);
-        }
-    }
-    start.map_or(longest, |a| longest.max(f32::from(shaped.width) - a))
 }
 
 /// A block's text wrapped at word boundaries into rows `width` wide: each row's range and shaped text. Each

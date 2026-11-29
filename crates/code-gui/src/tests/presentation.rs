@@ -70,6 +70,34 @@ fn annotation_edge_drag_resizes_the_gutter_without_selecting_or_editing_text(cx:
 }
 
 #[gpui::test]
+fn markdown_preview_lays_out_boxes_titles_checkboxes_and_table_rows_in_source_order(cx: &mut TestAppContext) {
+    let source = b"---\nstatus: draft\n---\n> [!warning] Outer\n> outer body\n>\n> > [!tip] Inner\n> > inner\n>\n> back to outer\n\n- [x] done\n- [ ] open\n\n| K | V |\n| --- | --- |\n| a | b |\n\n```sh\nrun\n```\n";
+    let f = fixture(cx, Some(("rows.md", source)));
+    settle(cx, &f, active_is("rows.md"));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1200.0), px(600.0)));
+    f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::MarkdownSource, w, cx));
+    drop(v);
+    settle(cx, &f, |r| matches!(r.session().state().rendering(), Some(Rendering::Preview(_))));
+    let mut v = visual(cx, &f);
+    show(&mut v);
+    f.view.read_with(&v, |r, _| {
+        let layout = r.markdown[0].as_ref().unwrap().layout.as_ref().unwrap();
+        let doc = &layout.preview.doc;
+        assert!(layout.rows.windows(2).all(|w| w[0].line <= w[1].line && w[0].y <= w[1].y), "rows keep source order");
+        let titles = layout.rows.iter().filter(|row| doc.blocks[row.block].callout.is_some() && !row.labels.is_empty()).count();
+        assert_eq!(titles, 2, "each callout is titled once, the resumed outer one not again");
+        assert_eq!(layout.rows.iter().filter_map(|row| row.check).map(|(_, done)| done).collect::<Vec<_>>(), [true, false]);
+        assert!(layout.rows.iter().any(|row| matches!(row.kind, preview::RowKind::Table { header: true, .. })));
+        assert!(layout.rows.iter().any(|row| matches!(row.kind, preview::RowKind::Code)));
+        // Boxes: two callout pieces and the inner one, the table's header and the code block.
+        assert!(layout.fills.len() >= 4, "{}", layout.fills.len());
+        assert!(layout.rows.iter().any(|row| row.labels.iter().any(|(_, rise, _)| *rise > 0.0)), "the code block's language");
+    });
+    assert_eq!(std::fs::read(f.dir.path().join("rows.md")).unwrap(), source);
+}
+
+#[gpui::test]
 fn markdown_preview_keeps_prose_to_a_centred_reading_measure(cx: &mut TestAppContext) {
     let f = fixture(cx, Some(("wide.md", b"# A wide preview\n\nA paragraph to render.\n")));
     settle(cx, &f, active_is("wide.md"));

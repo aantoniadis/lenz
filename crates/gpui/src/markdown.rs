@@ -157,6 +157,21 @@ pub fn checkbox(window: &mut gpui::Window, cx: &mut gpui::App, style: &ReadingSt
     }
 }
 
+/// The widest space-separated word of `text` as `shaped` draws it: the narrowest a table column holding it gets
+/// before the word itself breaks.
+pub fn longest_word(text: &str, shaped: &ShapedLine) -> f32 {
+    let (mut longest, mut start) = (0.0f32, Some(0.0f32));
+    for g in shaped.runs.iter().flat_map(|r| &r.glyphs) {
+        let x = f32::from(g.position.x);
+        if text.as_bytes().get(g.index) == Some(&b' ') {
+            if let Some(a) = start.take() { longest = longest.max(x - a); }
+        } else if start.is_none() {
+            start = Some(x);
+        }
+    }
+    start.map_or(longest, |a| longest.max(f32::from(shaped.width) - a))
+}
+
 /// Quotes that are not callouts.
 pub fn quotes(block: &Block) -> u16 {
     block.quote_depth.saturating_sub(u16::from(block.callout.is_some()))
@@ -287,8 +302,8 @@ pub fn shape_with(
             TextRun {
                 len: r[1] - r[0],
                 font: f,
-                // a task's checkbox stands in for its bullet too
-                color: if task.as_ref().is_some_and(|t| t.contains(&r[0]) || r[0] < marker_end) || matches!(block.kind, BlockKind::Rule) {
+                // a task's checkbox stands in for its bullet too, except in removed (struck) text, which draws no checkbox
+                color: if task.as_ref().is_some_and(|t| t.contains(&r[0]) || (!struck && r[0] < marker_end)) || matches!(block.kind, BlockKind::Rule) {
                     gpui::transparent_black()
                 } else {
                     rgb(color).into()

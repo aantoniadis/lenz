@@ -2970,9 +2970,10 @@ impl MarkdownLayout {
         let mut lines = Vec::new();
         let doc = &preview.doc;
         let text = |r: &Range<usize>| doc.text.get(r.clone()).unwrap_or_default();
-        // The table being laid out: its column widths; and the callout.
+        // The table being laid out: its column widths; and the callouts given a title row (an outer one resumed after
+        // an inner one is not titled again).
         let mut table: Option<Vec<usize>> = None;
-        let mut callout = None;
+        let mut titled = std::collections::HashSet::new();
         for (index, block) in doc.blocks.iter().enumerate() {
             let mut push = |range: Range<usize>, kind| {
                 let offset = preview_source(doc, range.start).unwrap_or(block.source.start);
@@ -2985,16 +2986,15 @@ impl MarkdownLayout {
             }
             let prefix = UnicodeWidthStr::width(markdown_prefix(block, width).as_str());
             let mut body = markdown_body(block);
-            if block.callout.is_some_and(|c| callout != Some(c.id)) {
+            if block.callout.is_some_and(|c| titled.insert(c.id)) {
                 // The title is the block's first line when its runs say so.
-                let titled = block.runs.first().is_some_and(|r| r.style.callout_title);
-                let end = if titled { text(&body).find('\n').map_or(body.end, |n| body.start + n) } else { body.start };
+                let has_title = block.runs.first().is_some_and(|r| r.style.callout_title);
+                let end = if has_title { text(&body).find('\n').map_or(body.end, |n| body.start + n) } else { body.start };
                 push(body.start..end, MarkdownRowKind::CalloutTitle);
-                if titled {
+                if has_title {
                     body.start = (end + 1).min(body.end);
                 }
             }
-            callout = block.callout.map(|c| c.id);
             match &block.kind {
                 BlockKind::Image { .. } => {
                     if let Some(Ok(image)) = preview.images.as_ref().and_then(|images| images.get(&index)) {
