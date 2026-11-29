@@ -179,15 +179,30 @@ pub(super) fn open_nofollow(path: &Path, write: bool) -> io::Result<File> {
     options.open(path)
 }
 
-/// Puts the prepared temp `tmp` at `target`, an existing file, in one step.
-pub(super) fn replace(tmp: &Path, target: &Path) -> io::Result<()> {
+/// Puts the prepared temp at `target`, an existing file, in one step, and returns the installed file open.
+/// Windows replaces no file that this process holds open (a sharing violation): the temp's handle closes
+/// first, and the installed file is reopened and must be the temp's own (its file index survives
+/// `ReplaceFileW`), so a file swapped in meanwhile is reported, never taken for the save. Callers also close
+/// their handle on the original before this on Windows.
+pub(super) fn install(tmp: tempfile::NamedTempFile, target: &Path) -> io::Result<File> {
     #[cfg(unix)]
     {
-        fs::rename(tmp, target)
+        fs::rename(tmp.path(), target)?;
+        Ok(tmp.into_file())
     }
     #[cfg(windows)]
     {
-        windows::replace(tmp, target)
+        let meta = tmp.as_file().metadata()?;
+        let ours = key(tmp.as_file(), &meta)?;
+        let tmp = tmp.into_temp_path();
+        windows::replace(&tmp, target)?;
+        // Gone from its temp name: nothing for the drop to remove.
+        drop(tmp);
+        let installed = windows::open_attributes(target)?;
+        if key(&installed, &installed.metadata()?)? != ours {
+            return Err(io::Error::other("another file took the saved file's place as it was installed"));
+        }
+        Ok(installed)
     }
 }
 

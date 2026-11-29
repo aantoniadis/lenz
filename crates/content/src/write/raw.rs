@@ -62,10 +62,10 @@ pub fn write_bytes_exact_from(
         Ok(prepared) => prepared,
         Err(error) => return Rejected(error),
     };
-    if let Err(error) = platform::replace(temp.path(), path) {
-        return Uncertain(io_err("writing", path)(error));
-    }
-    let installed = temp.into_file();
+    let installed = match platform::install(temp, path) {
+        Ok(installed) => installed,
+        Err(error) => return Uncertain(io_err("writing", path)(error)),
+    };
     if let Err(error) = platform::sync_parent(path) {
         return Uncertain(io_err("syncing directory for", path)(error));
     }

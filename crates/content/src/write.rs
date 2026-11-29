@@ -306,11 +306,13 @@ pub fn write_exact(snapshot: &Snapshot, expected: &TargetIdentity, text: &str) -
             Err(e) => return Rejected(io_err("writing", path)(e)),
         }
     }
-    // The original descriptor remains open, including on the in-place path.
+    // The original descriptor remains open, including on the in-place path (Windows closes it before a replace,
+    // which it refuses while the file is open here).
     if let Err(e) = snapshot.verify().and_then(|()| expected.verify(&snapshot.path)) { return Rejected(e); }
     if let Some(tmp) = replacement {
-        if let Err(e) = platform::replace(tmp.path(), path) { return Uncertain(io_err("writing", path)(e)); }
-        file = tmp.into_file();
+        #[cfg(windows)]
+        drop(file);
+        file = match platform::install(tmp, path) { Ok(installed) => installed, Err(e) => return Uncertain(io_err("writing", path)(e)) };
         if let Err(e) = platform::sync_parent(path) {
             return Uncertain(io_err("syncing directory for", path)(e));
         }
@@ -494,7 +496,7 @@ pub fn put_file_from(path: &Path, source: &mut File, mode: u32) -> Result<(), Wr
     if platform::path_links(path, &meta).is_ok_and(|links| links == 1) {
         match tempfile::Builder::new().prefix(".lenz-").suffix(".lenz~").tempfile_in(parent(path)) {
             Ok(tmp) => {
-                if atomic_from(tmp.as_file(), tmp.path(), path, &meta, mode, source)
+                if atomic_from(tmp, path, &meta, mode, source)
                     .map_err(io_err("writing", path))? { return Ok(()); }
             }
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
@@ -605,7 +607,7 @@ fn replace(target: &Path, bytes: &[u8], mode: Option<u32>, old: Option<&[u8]>) -
         let opened = tempfile::Builder::new().prefix(".lenz-").suffix(".lenz~").tempfile_in(parent(target));
         match opened {
             Ok(tmp) => {
-                if atomic(tmp.as_file(), tmp.path(), target, &meta, mode, bytes).map_err(io_err("writing", target))? {
+                if atomic(tmp, target, &meta, mode, bytes).map_err(io_err("writing", target))? {
                     return Ok(());
                 }
                 // Not ours to recreate: the owned temp drops before the in-place fallback.
@@ -623,13 +625,13 @@ fn replace(target: &Path, bytes: &[u8], mode: Option<u32>, old: Option<&[u8]>) -
 }
 
 /// The temp-and-rename write. `Ok(false)`: the temp can't take the original's owner, so a rename would change it.
-fn atomic(file: &File, tmp: &Path, target: &Path, meta: &fs::Metadata, mode: u32, mut bytes: &[u8]) -> io::Result<bool> {
-    atomic_from(file, tmp, target, meta, mode, &mut bytes)
+fn atomic(tmp: tempfile::NamedTempFile, target: &Path, meta: &fs::Metadata, mode: u32, mut bytes: &[u8]) -> io::Result<bool> {
+    atomic_from(tmp, target, meta, mode, &mut bytes)
 }
 
-fn atomic_from(file: &File, tmp: &Path, target: &Path, meta: &fs::Metadata, mode: u32, source: &mut impl Read) -> io::Result<bool> {
-    if !prepare_atomic(file, meta, mode, source)? { return Ok(false); }
-    platform::replace(tmp, target)?;
+fn atomic_from(tmp: tempfile::NamedTempFile, target: &Path, meta: &fs::Metadata, mode: u32, source: &mut impl Read) -> io::Result<bool> {
+    if !prepare_atomic(tmp.as_file(), meta, mode, source)? { return Ok(false); }
+    platform::install(tmp, target)?;
     sync_dir(target);
     Ok(true)
 }
