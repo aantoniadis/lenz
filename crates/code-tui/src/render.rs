@@ -2435,6 +2435,10 @@ fn draw_pane(
         }
         return geometry;
     }
+    if let Some(note) = view.snapshot().source_meta().binary_note() {
+        line(frame.buffer_mut(), geometry.text, &note, style(p.dim, p.bg));
+        return geometry;
+    }
     if let Some(rendering) = state.view(tab.id()).and_then(|v| v.rendering()) {
         match rendering {
             Rendering::Preview(preview) => {

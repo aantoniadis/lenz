@@ -2966,6 +2966,7 @@ fn images_open_in_tabs_fit_the_view_and_release_their_textures(cx: &mut TestAppC
     std::fs::write(dir.join("bad.png"), &png(4, 4, [0; 4])[..24]).unwrap();
     std::fs::write(dir.join("logo.svg"), r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="red"/></svg>"#).unwrap();
     std::fs::write(dir.join("notes.txt"), "plain text\n").unwrap();
+    std::fs::write(dir.join("prog"), b"\x7fELF\0\x02\x01garbage\n").unwrap();
     std::fs::write(dir.join("broken.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\"><unclosed\n").unwrap();
     let open = |cx: &mut TestAppContext, name: &str, retain: bool| {
         let p = dir.join(name);
@@ -3004,6 +3005,13 @@ fn images_open_in_tabs_fit_the_view_and_release_their_textures(cx: &mut TestAppC
     show(&mut v);
     assert!(f.view.read_with(&v, |r, _| r.unshowable_image()).is_some_and(|w| w.starts_with("This PNG image cannot be shown: ")));
     assert_eq!(f.view.read_with(&v, |r, _| r.uploads.len()), 0);
+    // A binary file that is not an image: the shared note, no text rows.
+    drop(v);
+    open(cx, "prog", false);
+    let mut v = visual(cx, &f);
+    show(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| r.unshowable_image()).as_deref(), Some("Binary file, 15 B: contents not shown"));
+    assert!(f.view.read_with(&v, |r, _| r.visible_rows()).iter().all(|r| r.text.is_empty()), "no text from binary bytes");
     // A broken SVG shows its source, with the reason in the status bar.
     drop(v);
     open(cx, "broken.svg", false);

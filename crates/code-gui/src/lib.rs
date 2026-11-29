@@ -7461,8 +7461,9 @@ fn wanted_image(view: &code_core::session::View<'_>) -> Option<Arc<lenz_content:
 }
 
 /// Why `tab`'s raster image cannot be shown, when it cannot (an SVG that cannot be rendered shows its source
-/// instead, with the reason in the status bar).
+/// instead, with the reason in the status bar), or the note a binary file shows instead of its bytes.
 fn unshowable_image(view: &code_core::session::View<'_>) -> Option<String> {
+    if let Some(note) = view.snapshot().source_meta().binary_note() { return Some(note); }
     let image = view.snapshot().image()?;
     if image.format == lenz_content::image::Format::Svg {
         return None;

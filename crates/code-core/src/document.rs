@@ -40,7 +40,8 @@ pub struct SourceMeta {
     lossy: bool,
     /// A guessed encoding read ASCII punctuation bytes as parts of characters.
     hides_ascii: bool,
-    binary: bool,
+    /// The size in bytes of binary content (git's rule, as Lenz decides); `None` for text.
+    binary: Option<usize>,
     language: Option<Language>,
     image: Option<Arc<Image>>,
     fingerprint: u64,
@@ -74,7 +75,11 @@ impl SourceMeta {
     pub fn original_encoding(&self) -> &'static str { self.original_encoding }
     pub fn had_bom(&self) -> bool { self.had_bom }
     pub fn is_lossy(&self) -> bool { self.lossy }
-    pub fn is_binary(&self) -> bool { self.binary }
+    pub fn is_binary(&self) -> bool { self.binary.is_some() }
+    /// What a binary file that is not an image shows instead of its bytes.
+    pub fn binary_note(&self) -> Option<String> {
+        self.binary.filter(|_| self.image.is_none()).map(|n| format!("Binary file, {}: contents not shown", size_label(n)))
+    }
     pub fn language(&self) -> Option<Language> { self.language }
     pub fn image(&self) -> Option<&Arc<Image>> { self.image.as_ref() }
     pub(crate) fn notices(&self, large: bool) -> Vec<String> {
@@ -147,9 +152,12 @@ impl Document {
                 Err(e) => Image { format, width: 0, height: 0, byte_size: bytes.len(), downscaled: false, pixels: Err(e) },
             })
         });
-        let fingerprint = if image.is_some() { Self::fingerprint(bytes) } else { 0 };
+        // A binary file that is not an image has no text either: its note is shown instead, and its bytes say
+        // whether it changed.
+        let fingerprint = if image.is_some() || binary { Self::fingerprint(bytes) } else { 0 };
         let raster = format.is_some_and(|f| f != img::Format::Svg);
-        let bytes = if raster { &[][..] } else { bytes };
+        let size = binary.then_some(bytes.len());
+        let bytes = if raster || binary && image.is_none() { &[][..] } else { bytes };
         let decoded = encoding::decode(bytes, None);
         let line_starts: Arc<[usize]> = lines::line_starts(&decoded.text).into();
         // A final line ending ends the last line rather than starting another.
@@ -165,7 +173,7 @@ impl Document {
                 shown_encoding: decoded.shown_in_header(),
                 lossy: decoded.lossy,
                 hides_ascii: decoded.hides_ascii,
-                binary,
+                binary: size,
                 language,
                 source,
                 canonical: None,
@@ -200,7 +208,7 @@ impl Document {
             shown_encoding: decoded.shown_in_header(),
             lossy: decoded.lossy,
             hides_ascii: decoded.hides_ascii,
-            binary: false,
+            binary: None,
             language: None,
             source,
             canonical: None,
@@ -307,7 +315,7 @@ impl Document {
         bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
     }
 
-    /// The fingerprint of the bytes an image was decoded from (0 for text).
+    /// The fingerprint of the bytes an image or a binary file was decoded from (0 for text).
     pub fn content_fingerprint(&self) -> u64 {
         self.source.fingerprint
     }
@@ -508,6 +516,19 @@ mod tests {
         // Same text (none), different pixels: a change.
         let other = encode_png(&img::Pixels::from_pixel(3, 2, image::Rgba([0, 0, 0, 255])));
         assert!(!d.same_content(&doc("a.png", &other)) && d.same_content(&doc("a.png", &png)));
+    }
+
+    #[test]
+    fn binary_files_show_a_note_instead_of_their_bytes() {
+        let bin = doc("prog", b"\x7fELF\0\x02\x01garbage\n");
+        assert!(bin.source_meta().is_binary() && bin.text().is_empty(), "no text from binary bytes");
+        assert_eq!(bin.source_meta().binary_note().as_deref(), Some("Binary file, 15 B: contents not shown"));
+        // Same text (none), different bytes: a change.
+        assert!(!bin.same_content(&doc("prog", b"\x7fELF\0\x02\x02garbage\n")) && bin.same_content(&doc("prog", b"\x7fELF\0\x02\x01garbage\n")));
+        // An image is binary too, and shows itself; text has no note.
+        let png = encode_png(&img::Pixels::from_pixel(1, 1, image::Rgba([0, 0, 0, 255])));
+        assert!(doc("a.png", &png).source_meta().binary_note().is_none());
+        assert!(doc("a.txt", b"text\n").source_meta().binary_note().is_none());
     }
 
     fn encode_png(pixels: &img::Pixels) -> Vec<u8> {

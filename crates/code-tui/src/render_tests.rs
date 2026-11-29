@@ -507,6 +507,17 @@ fn source_folds_and_sticky_rows_keep_source_hits() {
 }
 
 #[test]
+fn binary_files_show_the_shared_note_instead_of_their_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut app = app(dir.path(), true);
+    open(&mut app, dir.path(), "prog", b"\x7fELF\0\x02\x01garbage\n");
+    let screen = text(&draw(&mut app, 60, 12));
+    assert!(screen.contains("Binary file, 15 B: contents not shown") && !screen.contains("garbage"), "{screen}");
+    // A tiny terminal clips the note, never the bytes.
+    assert!(!text(&draw(&mut app, 12, 4)).contains("garbage"));
+}
+
+#[test]
 fn raster_image_and_markdown_preview_use_shared_decoded_content() {
     let dir = tempfile::tempdir().unwrap();
     let image_path = dir.path().join("tiny.png");
