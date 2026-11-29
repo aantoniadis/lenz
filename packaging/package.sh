@@ -3,7 +3,7 @@
 #   packaging/package.sh 0.2.0
 # Produces lenz-<version>-<target>.tar.gz (the lenz launcher and its four apps, README, licences) and its .sha256.
 # On macOS the executables are inside Lenz.app, so the Dock shows the logo from launch to quit, with a top-level
-# symlink into it for each.
+# symlink into it for each. On Windows (Git Bash) it is a portable lenz-<version>-<target>.zip of the .exe files.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=${1:?usage: packaging/package.sh <version>}
@@ -13,8 +13,13 @@ if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z][0-9A-Za-z.+-]*)?$ ]]
 fi
 target=$(rustc -vV | sed -n 's/^host: //p')
 test -n "$target"
-# A failed build must not leave an older tarball looking like this one.
-rm -f "target/package/lenz-$version-$target.tar.gz" "target/package/lenz-$version-$target.tar.gz.sha256"
+windows=false
+archive=tar.gz
+if [[ $target == *-windows-* ]]; then windows=true archive=zip; fi
+# Windows: `python` (a `python3` there may be the Microsoft Store's placeholder).
+if $windows; then python=$(command -v python || command -v python3); else python=$(command -v python3); fi
+# A failed build must not leave an older archive looking like this one.
+rm -f "target/package/lenz-$version-$target.$archive" "target/package/lenz-$version-$target.$archive.sha256"
 # gpui compiles Metal shaders; the Command Line Tools have no `metal`, so fall back to an installed Xcode (as ci-local.sh).
 if [[ $(uname) == Darwin && -z ${DEVELOPER_DIR:-} ]] && ! xcrun -find metal > /dev/null 2>&1 \
         && [[ -d /Applications/Xcode.app/Contents/Developer ]]; then
@@ -47,7 +52,7 @@ trap 'rm -f "$artifact_json"' EXIT
 build() {
     LENZ_BUILD_ID="$version ($(git rev-parse --short HEAD))" cargo build --profile dist --locked -p "$1" \
         --target "$target" --message-format=json-render-diagnostics > "$artifact_json"
-    python3 - "$artifact_json" "$2" <<'PY'
+    "$python" - "$artifact_json" "$2" <<'PY'
 import json
 from pathlib import Path
 import sys
@@ -71,13 +76,19 @@ PY
 # tree-sitter and its grammars. Map the checkout and Cargo's home to fixed prefixes in both compilers, so no
 # builder's home directory (and user name) ships. Both flag variables split on whitespace.
 # With rustup's rust-src installed, rustc maps std's /rustc/<hash> paths back to the local toolchain; map that too.
-checkout=$(pwd -P)
-cargo_home=${CARGO_HOME:-$HOME/.cargo}
+# Windows compilers see C:\... paths, not Git Bash's /c/...: map those.
+native() { if $windows && command -v cygpath > /dev/null; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
+checkout=$(native "$(pwd -P)")
+cargo_home=$(native "${CARGO_HOME:-$HOME/.cargo}")
 sysroot=$(rustc --print sysroot)
 case "$checkout$cargo_home$sysroot" in *[[:space:]]*) echo "build paths must not contain whitespace: $checkout, $cargo_home, $sysroot" >&2; exit 1;; esac
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$checkout=/lenz --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$sysroot=/rustc"
-cmap="-ffile-prefix-map=$checkout=/lenz -ffile-prefix-map=$cargo_home=/cargo"
-export CFLAGS="${CFLAGS:+$CFLAGS }$cmap" CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }$cmap"
+# MSVC's cl has no prefix map, so a Windows build's C sources (Cargo's registry) must lie outside the user profile:
+# the profile check below refuses the build otherwise; set CARGO_HOME to a folder outside it.
+if ! $windows; then
+    cmap="-ffile-prefix-map=$checkout=/lenz -ffile-prefix-map=$cargo_home=/cargo"
+    export CFLAGS="${CFLAGS:+$CFLAGS }$cmap" CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }$cmap"
+fi
 # The installed name of each executable, and the package and Cargo executable it comes from.
 names=(lenz lenz-code lenz-code-tui lenz-diff lenz-diff-tui)
 packages=(lenz-launcher code-gui code-tui lenz lenz-tui)
@@ -86,10 +97,14 @@ built=()
 for i in "${!names[@]}"; do
     built+=("$(build "${packages[$i]}" "${executables[$i]}")")
 done
+home=$HOME/ case=
+# Windows paths ignore case, so a C:\Users\Name\ in any case is the profile.
+if $windows; then home=$(native "${USERPROFILE:-$HOME}")\\ case=-i; fi
 for binary in "${built[@]}"; do
-    if grep -qaF "$HOME/" "$binary"; then
-        echo "$binary still contains $HOME/; nothing packaged:" >&2
-        strings -n 8 "$binary" 2>/dev/null | sed -n "s|.*\($HOME/[^\"' ]*\).*|\1|p" | sort | uniq -c | sort -rn | head -10 >&2 || true
+    if grep -qaF $case "$home" "$binary"; then
+        echo "$binary still contains $home; nothing packaged:" >&2
+        if $windows; then echo "(a Windows build needs CARGO_HOME and the checkout outside the user profile)" >&2; fi
+        { strings -n 8 "$binary" 2>/dev/null || tr -c '[:print:]' '\n' < "$binary"; } | grep -aF $case "$home" | sort | uniq -c | sort -rn | head -10 >&2 || true
         exit 1
     fi
 done
@@ -125,6 +140,10 @@ PLIST
     for executable in "${names[@]}"; do
         ln -s "Lenz.app/Contents/MacOS/$executable" "$out/$name/$executable"
     done
+elif $windows; then
+    for i in "${!names[@]}"; do
+        cp "${built[$i]}" "$out/$name/${names[$i]}.exe"
+    done
 else
     for i in "${!names[@]}"; do
         cp "${built[$i]}" "$out/$name/${names[$i]}"
@@ -133,15 +152,31 @@ fi
 cp README.md LICENSE-MIT LICENSE-THEMES LICENSE-FONTS "$out/$name/"
 cp crates/engine/LICENSE "$out/$name/LICENSE-APACHE"
 cp crates/engine/NOTICE "$out/$name/NOTICE"
-cp packaging/lenz.desktop packaging/lenz-diff.desktop assets/lenz-icon.png "$out/$name/"
+if ! $windows; then cp packaging/lenz.desktop packaging/lenz-diff.desktop assets/lenz-icon.png "$out/$name/"; fi
+if $windows; then
+    # Sorted names and a fixed time: the zip records nothing about the builder or the build's moment.
+    "$python" - "$out" "$name" <<'PY'
+from pathlib import Path
+import sys
+import zipfile
+
+out, name = Path(sys.argv[1]), sys.argv[2]
+with zipfile.ZipFile(out / f'{name}.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
+    for path in sorted((out / name).rglob('*')):
+        if path.is_file():
+            info = zipfile.ZipInfo(path.relative_to(out).as_posix(), date_time=(1980, 1, 1, 0, 0, 0))
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.external_attr = 0o644 << 16
+            archive.writestr(info, path.read_bytes())
+PY
 # Files owned by root, without the builder's user or (on macOS) extended attributes and ._ files.
-if tar --version 2>/dev/null | grep -q bsdtar; then
+elif tar --version 2>/dev/null | grep -q bsdtar; then
     COPYFILE_DISABLE=1 tar --uid 0 --gid 0 --uname root --gname wheel --no-xattrs --no-mac-metadata \
         -C "$out" -czf "$out/$name.tar.gz" "$name"
 else
     tar --owner=0 --group=0 --numeric-owner -C "$out" -czf "$out/$name.tar.gz" "$name"
 fi
 # macOS ships shasum; sha256sum only on recent releases.
-(cd "$out" && if command -v sha256sum >/dev/null; then sha256sum "$name.tar.gz"; else shasum -a 256 "$name.tar.gz"; fi > "$name.tar.gz.sha256")
-echo "$out/$name.tar.gz"
-cat "$out/$name.tar.gz.sha256"
+(cd "$out" && if command -v sha256sum >/dev/null; then sha256sum "$name.$archive"; else shasum -a 256 "$name.$archive"; fi > "$name.$archive.sha256")
+echo "$out/$name.$archive"
+cat "$out/$name.$archive.sha256"

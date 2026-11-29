@@ -1,3 +1,6 @@
+// Windows: no console window beside the app; see `lenz_content::console`.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::{ffi::OsString, path::PathBuf, process::ExitCode};
 
 const USAGE: &str = "Usage: lenz-code [file-or-folder]
@@ -6,6 +9,7 @@ const USAGE: &str = "Usage: lenz-code [file-or-folder]
 lenz takes the same arguments.";
 
 fn main() -> ExitCode {
+    lenz_content::console::attach_parent();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if lenz_content::about::wants_version(&args) {
         println!("{}", lenz_content::about::version_line("lenz-code"));

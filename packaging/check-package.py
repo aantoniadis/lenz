@@ -13,8 +13,10 @@ def main():
     args = parser.parse_args()
     directory = args.directory.resolve(strict=True)
 
+    suffix = '.exe' if sys.platform == 'win32' else ''
+
     def run(name, flags, status=0, text=None):
-        command = [str(directory / name), *flags]
+        command = [str(directory / (name + suffix)), *flags]
         result = subprocess.run(command, capture_output=True, text=True, timeout=20)
         output = result.stdout + result.stderr
         if result.returncode != status or text is not None and text not in output:
