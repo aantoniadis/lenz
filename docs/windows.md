@@ -50,7 +50,7 @@ cargo clippy --workspace --locked --target x86_64-pc-windows-gnu -- -D warnings
 cargo clippy -p lenz-content --tests --locked --target x86_64-pc-windows-gnu --features git-testing,write-testing,perf-probe -- -D warnings
 ```
 
-`scripts/ci-local.sh` runs these when the target and MinGW-w64 are installed and skips them otherwise. GPUI is
+`LENZ_CHECK_WINDOWS=1 scripts/ci-local.sh` runs these too; the default gate does not. GPUI is
 Zed's own Windows backend at the pinned tag.
 
 On Windows itself, `.github/workflows/release.yml` builds `x86_64-pc-windows-msvc` on `windows-2022`: it runs the

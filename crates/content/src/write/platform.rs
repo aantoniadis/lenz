@@ -90,20 +90,6 @@ pub(super) fn set_mode(file: &File, mode: u32) -> io::Result<()> {
     }
 }
 
-/// What a replacement must keep besides the mode: owner and group on Unix. Windows carries the ACL over
-/// in [`replace`], so there is nothing further to compare.
-pub(super) fn owner(meta: &fs::Metadata) -> (u32, u32) {
-    #[cfg(unix)]
-    {
-        (meta.uid(), meta.gid())
-    }
-    #[cfg(windows)]
-    {
-        let _ = meta;
-        (0, 0)
-    }
-}
-
 /// Gives the temp `file` the original's owner and group, or `false` when a rename would change them.
 pub(super) fn adopt_owner(file: &File, original: &fs::Metadata) -> io::Result<bool> {
     #[cfg(unix)]

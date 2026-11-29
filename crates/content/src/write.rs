@@ -631,6 +631,10 @@ fn atomic(tmp: tempfile::NamedTempFile, target: &Path, meta: &fs::Metadata, mode
 
 fn atomic_from(tmp: tempfile::NamedTempFile, target: &Path, meta: &fs::Metadata, mode: u32, source: &mut impl Read) -> io::Result<bool> {
     if !prepare_atomic(tmp.as_file(), meta, mode, source)? { return Ok(false); }
+    // Unix: rename, sync, then the temp's handle closes, as it always has. Windows installs through `install`.
+    #[cfg(unix)]
+    fs::rename(tmp.path(), target)?;
+    #[cfg(windows)]
     platform::install(tmp, target)?;
     sync_dir(target);
     Ok(true)

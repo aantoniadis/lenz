@@ -78,22 +78,21 @@ fn enter() -> io::Result<ratatui::DefaultTerminal> {
         if !RESTORED.swap(true, std::sync::atomic::Ordering::Relaxed) { leave(); }
         previous(info);
     }));
+    #[cfg(not(windows))]
     execute!(
         io::stdout(),
         EnableMouseCapture,
         EnableBracketedPaste,
-        EnableFocusChange
-    )?;
-    // Windows' console reports modifiers and releases itself; crossterm refuses the protocol there.
-    #[cfg(not(windows))]
-    execute!(
-        io::stdout(),
+        EnableFocusChange,
         PushKeyboardEnhancementFlags(
             KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
                 | KeyboardEnhancementFlags::REPORT_EVENT_TYPES
                 | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES,
         )
     )?;
+    // Windows' console reports modifiers and releases itself; crossterm refuses the protocol there.
+    #[cfg(windows)]
+    execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste, EnableFocusChange)?;
     Ok(terminal)
 }
 
@@ -105,15 +104,17 @@ fn pointer(output: &mut impl io::Write, text: bool) -> io::Result<()> {
 
 fn leave() {
     let _ = pointer(&mut io::stdout(), false);
-    // Windows: never pushed (above), and a failed command would stop the ones after it.
     #[cfg(not(windows))]
-    let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags);
     let _ = execute!(
         io::stdout(),
+        PopKeyboardEnhancementFlags,
         DisableMouseCapture,
         DisableBracketedPaste,
         DisableFocusChange
     );
+    // Windows: the keyboard protocol was never pushed (above).
+    #[cfg(windows)]
+    let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste, DisableFocusChange);
     ratatui::restore();
 }
 

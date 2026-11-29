@@ -17,7 +17,7 @@ windows=false
 archive=tar.gz
 if [[ $target == *-windows-* ]]; then windows=true archive=zip; fi
 # Windows: `python` (a `python3` there may be the Microsoft Store's placeholder).
-if $windows; then python=$(command -v python || command -v python3); else python=$(command -v python3); fi
+if $windows; then python=$(command -v python || command -v python3); else python=python3; fi
 # A failed build must not leave an older archive looking like this one.
 rm -f "target/package/lenz-$version-$target.$archive" "target/package/lenz-$version-$target.$archive.sha256"
 # gpui compiles Metal shaders; the Command Line Tools have no `metal`, so fall back to an installed Xcode (as ci-local.sh).
@@ -77,9 +77,14 @@ PY
 # builder's home directory (and user name) ships. Both flag variables split on whitespace.
 # With rustup's rust-src installed, rustc maps std's /rustc/<hash> paths back to the local toolchain; map that too.
 # Windows compilers see C:\... paths, not Git Bash's /c/...: map those.
-native() { if $windows && command -v cygpath > /dev/null; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
-checkout=$(native "$(pwd -P)")
-cargo_home=$(native "${CARGO_HOME:-$HOME/.cargo}")
+native() { if command -v cygpath > /dev/null; then cygpath -w "$1"; else printf '%s\n' "$1"; fi; }
+if $windows; then
+    checkout=$(native "$(pwd -P)")
+    cargo_home=$(native "${CARGO_HOME:-$HOME/.cargo}")
+else
+    checkout=$(pwd -P)
+    cargo_home=${CARGO_HOME:-$HOME/.cargo}
+fi
 sysroot=$(rustc --print sysroot)
 case "$checkout$cargo_home$sysroot" in *[[:space:]]*) echo "build paths must not contain whitespace: $checkout, $cargo_home, $sysroot" >&2; exit 1;; esac
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$checkout=/lenz --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$sysroot=/rustc"
@@ -97,14 +102,22 @@ built=()
 for i in "${!names[@]}"; do
     built+=("$(build "${packages[$i]}" "${executables[$i]}")")
 done
-home=$HOME/ case=
-# Windows paths ignore case, so a C:\Users\Name\ in any case is the profile.
-if $windows; then home=$(native "${USERPROFILE:-$HOME}")\\ case=-i; fi
+if $windows; then
+    # Windows paths ignore case, so a C:\Users\Name\ in any case is the profile.
+    profile=$(native "${USERPROFILE:-$HOME}")\\
+    for binary in "${built[@]}"; do
+        if grep -qaiF "$profile" "$binary"; then
+            echo "$binary still contains $profile; nothing packaged:" >&2
+            echo "(a Windows build needs CARGO_HOME and the checkout outside the user profile)" >&2
+            { strings -n 8 "$binary" 2>/dev/null || tr -c '[:print:]' '\n' < "$binary"; } | grep -aiF "$profile" | sort | uniq -c | sort -rn | head -10 >&2 || true
+            exit 1
+        fi
+    done
+fi
 for binary in "${built[@]}"; do
-    if grep -qaF $case "$home" "$binary"; then
-        echo "$binary still contains $home; nothing packaged:" >&2
-        if $windows; then echo "(a Windows build needs CARGO_HOME and the checkout outside the user profile)" >&2; fi
-        { strings -n 8 "$binary" 2>/dev/null || tr -c '[:print:]' '\n' < "$binary"; } | grep -aF $case "$home" | sort | uniq -c | sort -rn | head -10 >&2 || true
+    if grep -qaF "$HOME/" "$binary"; then
+        echo "$binary still contains $HOME/; nothing packaged:" >&2
+        strings -n 8 "$binary" 2>/dev/null | sed -n "s|.*\($HOME/[^\"' ]*\).*|\1|p" | sort | uniq -c | sort -rn | head -10 >&2 || true
         exit 1
     fi
 done

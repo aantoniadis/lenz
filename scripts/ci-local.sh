@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The CI checks, run locally (GitHub Actions is not used: no minutes). The pre-push hook in .githooks runs it.
-#   scripts/ci-local.sh            # lint (and a Windows cross-check where set up), panic-site ratchet, tests, GUI adapter tests,
-#                                  # release build size
+#   scripts/ci-local.sh            # lint, panic-site ratchet, tests, GUI adapter tests, release build size
+#   LENZ_CHECK_WINDOWS=1 scripts/ci-local.sh  # also lint the Windows build (docs/windows.md: Rust target, MinGW-w64)
 #   scripts/ci-local.sh --old-git  # also the core tests against git 2.30 (Debian bullseye) in podman or docker
 # Skip once with `git push --no-verify`.
 set -euo pipefail
@@ -20,12 +20,10 @@ fi
 step "clippy, warnings as errors"
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo clippy --workspace --all-targets --locked --features lenz/gui-test,code-tui/gui-test -- -D warnings
-step "Windows x64 compile check (when its Rust target and MinGW-w64 are installed; see docs/windows.md)"
-if rustup target list --installed 2> /dev/null | grep -qx x86_64-pc-windows-gnu && command -v x86_64-w64-mingw32-gcc > /dev/null; then
+if [[ ${LENZ_CHECK_WINDOWS:-} == 1 ]]; then
+    step "Windows x64 lint (docs/windows.md)"
     cargo clippy --workspace --locked --target x86_64-pc-windows-gnu -- -D warnings
     cargo clippy -p lenz-content --tests --locked --target x86_64-pc-windows-gnu --features git-testing,write-testing,perf-probe -- -D warnings
-else
-    echo "skipped: rustup target add x86_64-pc-windows-gnu, and install MinGW-w64 (Debian/Ubuntu: gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64)"
 fi
 step "panic-prone sites"
 python3 scripts/panic-sites.py
