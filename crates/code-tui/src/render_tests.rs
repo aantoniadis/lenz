@@ -28,7 +28,7 @@ fn markdown_inline_code_has_its_own_foreground_in_both_appearances() {
         let at = layout.preview.doc.text.find("code").unwrap();
         let hit = a.layout.panes[0].hits.iter().find(|h| h.byte == at).unwrap();
         // The shared reading colours: a neutral chip, not a syntax colour.
-        let reading = lenz_content::theme::ReadingColors::new(&palette);
+        let reading = lenz_content::theme::ReadingColors::new(palette);
         assert_eq!(buffer[(hit.x, hit.y)].fg, color(reading.chip_fg));
         assert_eq!(buffer[(hit.x, hit.y)].bg, color(reading.chip_bg));
         assert_ne!(buffer[(hit.x, hit.y)].bg, color(palette.bg), "inline code stands off the page");
@@ -1365,6 +1365,10 @@ fn markdown_callouts_are_titled_once_and_front_matter_is_a_line_under_the_title(
     app.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: copy.x + 1, row: copy.y, modifiers: KeyModifiers::NONE }));
     assert_eq!(app.copy.take().as_deref(), Some("run it"));
     assert!(app.session.disabled(CommandId::CopyCodeBlock).is_none());
+    // A tiny terminal clips the title line, code header and captions; it never panics.
+    for (w, h) in [(8, 3), (1, 1), (24, 6)] {
+        draw(&mut app, w, h);
+    }
     assert_eq!(screen.matches("Outer").count(), 1, "the outer callout is titled once: {screen}");
     assert!(!screen.contains("Warning"), "a resumed callout gets no kind label: {screen}");
     assert!(screen.contains("Inner") && screen.contains("back to outer"));

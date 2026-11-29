@@ -2829,31 +2829,32 @@ shape wrapped cell lines; not timed), hardware GPUs and native macOS.
 The Markdown reading views moved to embedded fonts (IBM Plex Sans, Literata), shared reading colours and, in Lenz
 Code, a page with a title line, code headers, ruled tables and an outline rail.
 
-| Lenz Code, median (range) | Before (a7b2624) | After |
+| Lenz Code, median (range) | Before (a7b2624) | After (ad2618c) |
 |---|---:|---:|
 | Launch to readable, warm, 20 launches | 127.9 ms (p95 131.9) | 127.8 ms (p95 130.1) |
 | Ten tabs settled RSS | 179.9 MiB | 180.1 MiB |
-| First preview layout of the repository README (62,955 bytes), two runs of 12 launches each | 72.7 and 72.3 ms (69.9–79.3), 979 rows | 82.4 and 82.6 ms (79.7–90.5), 802 rows |
-| Key press to that layout's end, two runs of 12 | 86.8 and 89.0 ms | 109.2 and 111.5 ms |
+| First preview layout of the repository README (62,955 bytes), two alternating runs of 12 launches each | 71.3 and 71.9 ms (69.4–80.3), 979 rows | 82.9 and 83.8 ms (80.7–131.4), 802 rows |
+| Key press to that layout's end, the same runs | 85.0 and 86.9 ms | 109.4 and 117.7 ms |
 | A later layout in the same process (preview shown again), 4 launches each | 41.9–51.2 ms | 40.6–45.0 ms |
-| RSS with that preview open, two runs of 12 | 223.2 and 223.5 MiB | 220.4 and 220.5 MiB |
+| RSS with that preview open, the same runs | 223.6 and 223.6 MiB | 220.0 and 220.1 MiB |
 
 **Kept: fonts registered lazily, the chosen family only.** `add_fonts` runs when a reading view first needs its font,
 never at startup, and only for the family in use; launch time and ten-tab memory did not move. Memory with a preview
 open fell about 3 MiB against the system Noto Sans the old default resolved to here (with `reading_font = "Noto Sans"`
 on the new build it was 235.5 MiB).
 
-**Accepted cost to report: the first preview a process opens.** Its layout takes about 10 ms longer and the key press
-to its end about 21 ms longer. A second layout in the same process is as fast as before, so the cost is the first use
-of the font's faces (registration on the UI thread, then loading them when first shaped), not the new layout. A
-per-block profile of the first layout put 46 of 83 ms in paragraphs and 28 of 45 ms in a later one; tables fell from
-12 to 3.5 ms once shaped.
+**Cost, awaiting the maintainer's agreement: the first preview a process opens.** Its layout takes about 12 ms
+longer and the key press to its end 22–31 ms longer. A second layout in the same process is as fast as before, so the
+cost is one-off per process and not the new layout's steady work. Its cause is not established: first use of the
+embedded faces (registration on the UI thread, then loading them when first shaped) fits the one-off shape, but the
+system font on the new build was slower still on its first layout (below). A per-block profile of the first layout put
+46 of 83 ms in paragraphs and 28 of 45 ms in a later one; tables fell from 12 to 3.5 ms once shaped.
 
-**Rejected as an explanation: the new layout or the new font being slower to shape.** The new layout with
+**Rejected as an explanation: the embedded font being slower to shape than the old one.** The new build with
 `reading_font = "Noto Sans"` took 89.8 ms for its first layout, slower than with the embedded font.
 
-**Tried, no measurable gain: registering one family instead of both.** First layout 82.4–82.6 ms against 83.0–84.0 ms
-with both registered, within the runs' ranges. It is kept because the unused family's 1.3 MB is then never parsed.
+**Tried, no measurable gain: registering one family instead of both.** First layout 82.4–83.8 ms against 83.0–84.0 ms
+with both registered, within the runs' ranges; the table's "after" column is the one-family build. It is kept because the unused family's 1.3 MB is then never parsed.
 
 Method as for the preview layout entry above (a `perf-probe` marker around the background `Layout::new`, an owned Xvfb
 display, software rendering, a fresh configuration per launch, two discarded launches); the key-press time is

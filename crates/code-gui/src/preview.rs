@@ -51,7 +51,8 @@ pub enum RowKind {
 pub struct Row {
     pub y: f32,
     pub h: f32,
-    #[cfg_attr(not(test), allow(dead_code))]
+    // read by the adapter's tests
+    #[allow(dead_code)]
     pub block: usize,
     /// The source line this row shows (approximate inside wrapped paragraphs); never less than an earlier row's.
     pub line: usize,
@@ -574,15 +575,17 @@ impl Layout {
         self.copies.iter().find(|c| x >= c.x && x < c.x + c.w && y >= c.y && y < c.y + c.h).map(|c| c.block)
     }
 
-    /// The outline entry the view scrolled to `top` is reading: the last heading at or above a little below its top.
-    pub fn section_at(&self, top: f32) -> Option<usize> {
-        self.outline.iter().rposition(|o| o.y <= top + self.style.line * 1.5).or((!self.outline.is_empty()).then_some(0))
+    /// The outline entry a view `h` tall scrolled to `top` is reading: the last heading at or above a little below
+    /// its top; at the page's end, where a short last section cannot reach the top, the last heading in view.
+    pub fn section_at(&self, top: f32, h: f32) -> Option<usize> {
+        let reach = if top > 0.0 && top + h >= self.height - 1.0 { top + h } else { top + self.style.line * 1.5 };
+        self.outline.iter().rposition(|o| o.y <= reach).or((!self.outline.is_empty()).then_some(0))
     }
 
     /// How far the rail's own list is scrolled so its current entry stays in a view `h` tall.
     fn rail_scroll(&self, top: f32, h: f32) -> f32 {
         let total = RAIL_TOP + self.outline.len() as f32 * RAIL_ROW + PAD;
-        let current = self.section_at(top).unwrap_or(0) as f32 * RAIL_ROW;
+        let current = self.section_at(top, h).unwrap_or(0) as f32 * RAIL_ROW;
         (current - (h - RAIL_ROW) / 2.0).clamp(0.0, (total - h).max(0.0))
     }
 
@@ -673,7 +676,7 @@ impl Layout {
         lenz_gpui::fill(window, x0, y0, RAIL, h, p.bg);
         lenz_gpui::fill(window, x0, y0, 1.0, h, s.rule);
         let scroll = self.rail_scroll(top, h);
-        let current = self.section_at(top);
+        let current = self.section_at(top, h);
         let least = self.outline.iter().map(|o| o.level).min().unwrap_or(1);
         window.with_content_mask(Some(gpui::ContentMask { bounds: rail }), |window| {
             for (i, item) in self.outline.iter().enumerate() {

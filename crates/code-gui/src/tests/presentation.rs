@@ -105,9 +105,11 @@ fn markdown_preview_lays_out_boxes_titles_checkboxes_and_table_rows_in_source_or
         let code = layout.fills.iter().find(|f| f.y <= copy.y && copy.y < f.y + f.h && f.x <= copy.x).expect("its box");
         assert!(copy.x + copy.w <= code.x + code.w);
         assert_eq!(layout.copy_at(copy.x + 2.0, copy.y + 2.0), Some(copy.block));
-        assert!(layout.rail && layout.outline.len() == 2 && layout.section_at(0.0) == Some(0));
+        assert!(layout.rail && layout.outline.len() == 2 && layout.section_at(0.0, 600.0) == Some(0));
         let second = layout.outline_at(layout.width - 100.0, 30.0 + 26.0 + 4.0, 0.0, 600.0).expect("the rail's second entry");
-        assert_eq!((second.level, layout.section_at(second.y)), (2, Some(1)));
+        assert_eq!((second.level, layout.section_at(second.y, 600.0)), (2, Some(1)));
+        // At the page's end a short last section cannot reach the top: the last heading in view is the one read.
+        assert_eq!(layout.section_at(layout.height - 600.0, 600.0), Some(1));
         assert!(layout.outline_at(layout.left + 10.0, 60.0, 0.0, 600.0).is_none(), "the column is not the rail");
         assert_eq!(layout.y_of_line(0), 0.0, "the page opens at its top");
     });
@@ -120,9 +122,20 @@ fn markdown_preview_lays_out_boxes_titles_checkboxes_and_table_rows_in_source_or
     v.simulate_click(point(px(copy.0), px(copy.1)), Modifiers::default());
     assert_eq!(v.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("run"));
     assert!(f.view.read_with(&v, |r, _| r.session().disabled(CommandId::CopyCodeBlock).is_none()));
+    // In a window shorter than the page, the click brings that section to the top (as far as the page scrolls), marks
+    // it in the rail, and the core's reading line follows.
+    v.simulate_resize(size(px(1400.0), px(360.0)));
+    show(&mut v);
     v.simulate_click(point(px(to.0), px(to.1)), Modifiers::default());
     show(&mut v);
-    assert!(f.view.read_with(&v, |r, _| r.markdown[0].as_ref().unwrap().top) >= 0.0);
+    f.view.read_with(&v, |r, _| {
+        let m = r.markdown[0].as_ref().unwrap();
+        let (layout, view) = (m.layout.as_ref().unwrap(), f32::from(r.text_bounds.unwrap().size.height));
+        let section = layout.outline[1].y;
+        assert!(m.top > 0.0 && (m.top - (section - preview::PAD / 2.0).min(layout.height - view)).abs() < line_h(), "top {} for a section at {section}", m.top);
+        assert_eq!(layout.section_at(m.top, view), Some(1));
+        assert!(r.session().state().active().unwrap().top_line() > 5, "the reading line follows the scroll");
+    });
     // A pane too narrow for the rail beside the column has none, and the column keeps its margins.
     v.simulate_resize(size(px(700.0), px(600.0)));
     show(&mut v);

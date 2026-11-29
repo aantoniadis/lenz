@@ -519,8 +519,8 @@ not completed-frame times or leak proof. See the [journey validation notes](docs
 
 The Markdown reading views embed their fonts (2.1 MB in each GUI app) and register a family only when a preview first
 needs it: launch time (127.9 → 127.8 ms) and ten-tab memory (179.9 → 180.1 MiB) are unchanged. The first preview a
-process opens takes about 21 ms longer from the key press (89 → 110 ms on this 62 KB README); later layouts are as
-fast as before (about 43 ms), and memory with a preview open is about 3 MiB lower. See the
+process opens takes 22–31 ms longer from the key press (85–87 → 109–118 ms on this 62 KB README); later layouts are as
+fast as before (about 43 ms), and memory with a preview open is about 3.5 MiB lower. See the
 [reading-view measurements](docs/optimization-notebook.md#reading-views-embedded-fonts-and-the-page-layout--2026-11-29).
 
 ### Diff and merge
