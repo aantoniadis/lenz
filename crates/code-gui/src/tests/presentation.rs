@@ -150,6 +150,33 @@ fn markdown_preview_lays_out_boxes_titles_checkboxes_and_table_rows_in_source_or
 }
 
 #[gpui::test]
+fn markdown_tables_keep_to_the_text_unless_they_have_many_columns(cx: &mut TestAppContext) {
+    let long = "The address and port the server binds to; use the loopback address to accept local connections only, or the wildcard for every interface.";
+    let source = format!("Text.\n\n| Key | Default | Meaning |\n| --- | --- | --- |\n| a | b | {long} |\n\nText.\n\n| A | B | C | D | E | F |\n| --- | --- | --- | --- | --- | --- |\n| {long} | {long} | c | d | e | f |\n");
+    let f = fixture(cx, Some(("tables.md", source.as_bytes())));
+    settle(cx, &f, active_is("tables.md"));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1500.0), px(900.0)));
+    f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::MarkdownSource, w, cx));
+    drop(v);
+    settle(cx, &f, |r| matches!(r.session().state().rendering(), Some(Rendering::Preview(_))));
+    let mut v = visual(cx, &f);
+    show(&mut v);
+    f.view.read_with(&v, |r, _| {
+        let layout = r.markdown[0].as_ref().unwrap().layout.as_ref().unwrap();
+        // The heavy rules open and close each table: three columns keep to the column however wide the view is and
+        // wrap the long cell; six may be wider, and stay inside the view.
+        let heavy: Vec<_> = layout.rules.iter().filter(|r| r.3 > 1.0).collect();
+        let [narrow, _, wide, _] = heavy[..] else { panic!("two tables: {}", heavy.len()) };
+        assert!((narrow.0 - layout.left).abs() < 0.5 && narrow.2 <= layout.column + 0.5, "{narrow:?} in a column of {}", layout.column);
+        assert!(wide.2 > layout.column + 100.0 && wide.0 >= 0.0 && wide.0 + wide.2 <= layout.width, "{wide:?}");
+        let rows = |n: usize| layout.rows.iter().filter(|row| matches!(row.kind, preview::RowKind::Table { header: false }) && row.pieces.len() <= n).count();
+        assert!(rows(3) > 2, "the long cell wraps onto more rows");
+    });
+    assert_eq!(std::fs::read(f.dir.path().join("tables.md")).unwrap(), source.as_bytes());
+}
+
+#[gpui::test]
 fn markdown_preview_keeps_prose_to_a_centred_reading_measure(cx: &mut TestAppContext) {
     let f = fixture(cx, Some(("wide.md", b"# A wide preview\n\nA paragraph to render.\n")));
     settle(cx, &f, active_is("wide.md"));

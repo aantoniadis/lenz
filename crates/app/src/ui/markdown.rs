@@ -721,9 +721,10 @@ impl Layout {
                     {
                         let (natural, minimum) = tables[s][b].as_ref().unwrap();
                         let cell_pad = fs * 0.8;
-                        // Cells wrap when the table is wider than the pane right of the column's edge (less its
-                        // margin and scrollbar), by the rule every Markdown view shares.
-                        let room = (widths[i] - indent - 36. - 2. * cell_pad * natural.len() as f32).max(natural.len() as f32);
+                        // As wide as the text, its cells wrapped; only a table of many columns may reach past the
+                        // column into the pane (less its margin and scrollbar), by the rule every Markdown view shares.
+                        let allowed = crate::markdown::table_room(natural.len(), right - indent, widths[i] - indent - 36., fs * 10. + 2. * cell_pad);
+                        let room = (allowed - 2. * cell_pad * natural.len() as f32).max(natural.len() as f32);
                         let columns = crate::markdown::table_widths(natural, minimum, room);
                         let mut grid = vec![indent];
                         for w in &columns {

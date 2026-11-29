@@ -1396,6 +1396,18 @@ fn markdown_table_cells_wrap_instead_of_being_cut() {
         assert!(screen.contains(word), "{word:?} cut from {screen}");
     }
     assert!(screen.contains('┼') && screen.contains('│'), "a header rule and column separators");
+    // In a terminal wider than the prose measure a table of few columns keeps to it; one of many columns may not.
+    let wide = "| A | B | C | D | E | F |\n| --- | --- | --- | --- | --- | --- |\n";
+    open(&mut app, dir.path(), "w.md", format!("| Key | Meaning |\n| --- | --- |\n| k | {} |\n\n{wide}| {} | b | c | d | e | f |\n", long.repeat(3), long.repeat(3)).as_bytes());
+    app.dispatch(Command::ToggleMarkdownSource);
+    settle(&mut app, |a| matches!(a.session.state().rendering(), Some(Rendering::Preview(_))) && a.session.state().current_source().is_some_and(|d| d.source().ends_with("w.md")));
+    let buffer = draw(&mut app, 170, 30);
+    // A table is as wide as the rule under its header.
+    let extent = |y: u16| (0..170).filter(|x| matches!(buffer[(*x, y)].symbol(), "─" | "┼")).count();
+    let rules: Vec<u16> = (0..30).filter(|y| (0..170).any(|x| buffer[(x, *y)].symbol() == "┼")).collect();
+    let [narrow, many] = rules[..] else { panic!("two tables: {rules:?}") };
+    assert!(extent(narrow) <= 100, "two columns keep to the prose measure: {}", extent(narrow));
+    assert!(extent(many) > 100, "six columns may use more of the terminal: {}", extent(many));
     // A tiny terminal clips, never panics.
     draw(&mut app, 8, 3);
 }

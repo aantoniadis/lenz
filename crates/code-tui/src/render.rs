@@ -2967,8 +2967,8 @@ enum MarkdownRowKind {
     Blank,
 }
 
-/// Prose wraps at most this many columns, which lines longer than that are hard to follow at; code and tables use
-/// the whole width.
+/// Prose wraps at most this many columns, which lines longer than that are hard to follow at, and a table keeps to
+/// them unless it has many columns; code uses the whole width.
 const MEASURE: u16 = 100;
 /// Columns between a table's cells: a separator with a space on each side.
 const CELL_GAP: usize = 3;
@@ -3014,7 +3014,8 @@ impl MarkdownLayout {
                 lines.push(line.max(lines.last().copied().unwrap_or(0)));
                 rows.push(MarkdownRow { block: index, range, kind });
             };
-            if !matches!(block.kind, BlockKind::TableRow { .. }) {
+            // A table ends at a block that is not a row of it, or at the header of another table right after it.
+            if !matches!(block.kind, BlockKind::TableRow { header: false, .. }) {
                 table = None;
             }
             let prefix = UnicodeWidthStr::width(markdown_prefix(block, width).as_str());
@@ -3064,7 +3065,9 @@ impl MarkdownLayout {
                     }
                 }
                 BlockKind::TableRow { cells, header, alignment } => {
-                    let widths = table.get_or_insert_with(|| table_columns(doc, &doc.blocks[index..], (width as usize).saturating_sub(prefix))).clone();
+                    // As wide as the prose; only a table of many columns may use more of the terminal.
+                    let room = lenz_content::markdown::table_room(cells.len(), f32::from(width.min(MEASURE)) - prefix as f32, f32::from(width) - prefix as f32, 20.0 + CELL_GAP as f32);
+                    let widths = table.get_or_insert_with(|| table_columns(doc, &doc.blocks[index..], room.max(1.0) as usize)).clone();
                     let mut offsets = Vec::new();
                     let mut edges = Vec::new();
                     let mut x = 0;
@@ -3104,7 +3107,7 @@ impl MarkdownLayout {
             }
             // Items of one list, and rows of one table, follow each other without a blank row.
             let next = doc.blocks.get(index + 1).map(|b| &b.kind);
-            let together = matches!((&block.kind, next), (BlockKind::ListItem { .. }, Some(BlockKind::ListItem { .. })) | (BlockKind::TableRow { .. }, Some(BlockKind::TableRow { .. })));
+            let together = matches!((&block.kind, next), (BlockKind::ListItem { .. }, Some(BlockKind::ListItem { .. })) | (BlockKind::TableRow { .. }, Some(BlockKind::TableRow { header: false, .. })));
             if !together {
                 push(block.text.end..block.text.end, MarkdownRowKind::Blank);
             }
@@ -3208,8 +3211,10 @@ fn front_rows(doc: &lenz_content::markdown::MarkdownDocument, b: usize, width: u
 /// they fit, else wrapped by [`lenz_content::markdown::table_widths`].
 fn table_columns(doc: &lenz_content::markdown::MarkdownDocument, rows: &[lenz_content::markdown::Block], room: usize) -> Vec<usize> {
     let (mut natural, mut minimum) = (Vec::<f32>::new(), Vec::<f32>::new());
-    for block in rows {
-        let BlockKind::TableRow { cells, .. } = &block.kind else { break };
+    for (i, block) in rows.iter().enumerate() {
+        let BlockKind::TableRow { cells, header, .. } = &block.kind else { break };
+        // another table's header: this one's rows are over
+        if *header && i > 0 { break; }
         natural.resize(natural.len().max(cells.len()), 0.0);
         minimum.resize(natural.len(), 0.0);
         for (j, cell) in cells.iter().enumerate() {

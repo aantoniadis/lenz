@@ -384,8 +384,9 @@ adapters:
 - **Code blocks** sit in a box (a band in the terminal) with a header: the language, and **Copy**, which copies the
   block's code. **Copy Code Block** in the preview's context menu and the command menus copies the block last
   clicked. Long lines wrap.
-- **Tables** are ruled rather than boxed, may use the pane's whole width, and wrap their cells within columns sized to
-  their contents rather than cutting them (the terminal keeps column separators).
+- **Tables** are ruled rather than boxed and as wide as the text at most: their cells wrap within columns sized to
+  their contents rather than being cut (the terminal keeps column separators). Only a table of five or more columns
+  may be wider than the text, by about ten ems a column (twenty cells in the terminal), never wider than the pane.
 - **Tasks.** A task's checkbox takes its bullet's place, and a heading shows how far its section's tasks have come
   ("1 of 3").
 - **Quotations** are italic (larger and set in, in the GUI; behind a bar in the terminal); an image's description is

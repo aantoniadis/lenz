@@ -177,9 +177,11 @@ impl Layout {
             if callout.is_some_and(|(id, ..)| block.callout.is_none_or(|c| c.id != id)) {
                 l.close_callout(&mut callout);
             }
-            if !matches!(block.kind, BlockKind::TableRow { .. }) && let Some((start, widths)) = table.take() {
+            // A table ends at a block that is not a row of it, or at the header of another table right after it.
+            if !matches!(block.kind, BlockKind::TableRow { header: false, .. }) && let Some((start, widths)) = table.take() {
                 let right = start + widths.iter().sum::<f32>() + CELL_GAP * widths.len().saturating_sub(1) as f32;
                 l.rules.push((start, l.height, right - start, 1.5, s.rule_strong));
+                if matches!(block.kind, BlockKind::TableRow { .. }) { l.height += s.size; }
             }
             l.height += s.space_before(&block.kind, previous);
             previous = Some(&block.kind);
@@ -290,8 +292,10 @@ impl Layout {
                     let fs = if *header { small } else { s.size * 0.91 };
                     let opened = table.is_none();
                     let (start, widths) = &*table.get_or_insert_with(|| {
-                        // Wider than the measure when it needs to be (up to the view), centred on the column.
-                        let room = if x <= left { (room - 2.0 * PAD).max(column) } else { right - x };
+                        // As wide as the text; only a table of many columns may be wider (ten ems a column, up to
+                        // the view), centred on the column.
+                        let view = if x <= left { (room - 2.0 * PAD).max(column) } else { right - x };
+                        let room = lenz_content::markdown::table_room(cells.len(), right - x, view, s.size * 10.0 + CELL_GAP);
                         let widths = column_widths(doc, &doc.blocks[b..], s.size * 0.91, s, &palette, ts, room);
                         let total: f32 = widths.iter().sum::<f32>() + CELL_GAP * widths.len().saturating_sub(1) as f32;
                         (if total > right - x { (left + (column - total) / 2.0).max(PAD.min(left)) } else { x }, widths)
@@ -302,7 +306,7 @@ impl Layout {
                     if opened { l.rules.push((grid[0], l.height, span, 1.5, s.rule_strong)); }
                     let lines: Vec<Vec<(Range<usize>, ShapedLine)>> = cells.iter().zip(widths).map(|(c, w)| wrap_rows(doc, block, c.clone(), fs, s, &palette, ts, &[], *w, header.then_some(s.muted), current)).collect();
                     let (lh, gap) = (s.size * 0.91 * 1.55, s.size * 0.55);
-                    let last = doc.blocks.get(b + 1).is_none_or(|n| !matches!(n.kind, BlockKind::TableRow { .. }));
+                    let last = doc.blocks.get(b + 1).is_none_or(|n| !matches!(n.kind, BlockKind::TableRow { header: false, .. }));
                     l.height += gap;
                     for i in 0..lines.iter().map(Vec::len).max().unwrap_or(1).max(1) {
                         let pieces = lines.iter().enumerate().filter_map(|(j, cell)| {
@@ -703,8 +707,10 @@ impl Layout {
 #[allow(clippy::too_many_arguments)]
 fn column_widths(doc: &lenz_content::markdown::MarkdownDocument, rows: &[Block], fs: f32, s: &ReadingStyle, p: &Palette, ts: &gpui::WindowTextSystem, room: f32) -> Vec<f32> {
     let (mut natural, mut minimum) = (Vec::<f32>::new(), Vec::<f32>::new());
-    for block in rows {
-        let BlockKind::TableRow { cells, .. } = &block.kind else { break };
+    for (i, block) in rows.iter().enumerate() {
+        let BlockKind::TableRow { cells, header, .. } = &block.kind else { break };
+        // another table's header: this one's rows are over
+        if *header && i > 0 { break; }
         natural.resize(natural.len().max(cells.len()), 0.0);
         minimum.resize(natural.len(), 0.0);
         for (j, cell) in cells.iter().enumerate() {
