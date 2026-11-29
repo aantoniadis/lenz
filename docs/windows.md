@@ -1,9 +1,23 @@
 # Windows (x64)
 
-**Status: compiles, never run.** The workspace's libraries and the five executables (`lenz`, `lenz-code`,
-`lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`) build for Windows x64. No Windows build has run natively, no
-release package exists yet, and nothing below has been verified on a Windows machine. Requested in
-[issue #76](https://github.com/aantoniadis/lenz/issues/76) (a portable build, no installer).
+**Status: compiles; not yet run natively.** The workspace's libraries and the five executables (`lenz`,
+`lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`) build for Windows x64, and the release workflow
+packages them as a portable `.zip` (no installer), as asked in
+[issue #76](https://github.com/aantoniadis/lenz/issues/76). Until a Windows run of that workflow is recorded here,
+nothing below has been verified on a Windows machine.
+
+## The package
+
+`lenz-<version>-x86_64-pc-windows-msvc.zip` holds the five `.exe` files, this README and the licences. Unpack it
+anywhere and put that folder on `PATH`; keep the executables together, since `lenz` finds the others beside it.
+`lenz-code` and `lenz-diff` are Windows (GUI-subsystem) programs: started from Explorer they open no console window;
+started from a terminal (or by `lenz` or git) they print `--version`, `--help` and diagnostics to that terminal.
+A terminal does not wait for them unless started through `lenz`, which waits for the app it starts.
+The executables are not code-signed, so SmartScreen may warn on first run.
+
+`packaging/package.sh <version>` builds it in Git Bash on Windows with the MSVC Rust toolchain. MSVC's C compiler
+cannot map source paths, so the build refuses executables that name the user profile: set `CARGO_HOME` to a folder
+outside it, and keep the checkout outside it too.
 
 ## How it is checked
 
@@ -16,14 +30,15 @@ cargo clippy --workspace --locked --target x86_64-pc-windows-gnu -- -D warnings
 cargo clippy -p lenz-content --tests --locked --target x86_64-pc-windows-gnu --features git-testing,write-testing,perf-probe -- -D warnings
 ```
 
-`scripts/ci-local.sh` runs these when the target and MinGW-w64 are installed and skips them otherwise. A release build should
-use `x86_64-pc-windows-msvc` on Windows itself; that target has not been built. GPUI is Zed's own Windows
-backend at the pinned tag.
+`scripts/ci-local.sh` runs these when the target and MinGW-w64 are installed and skips them otherwise. GPUI is
+Zed's own Windows backend at the pinned tag.
 
-The write-path tests in `crates/content/src/write/portable_tests.rs` are the ones meant to run on Windows. They
-cross-compile, but could not run under Wine 9.0 (Ubuntu) in the container used: Wine aborts in its own start-up
-before loading the test binary. Every other crate's test suite still uses Unix APIs (permission bits, symlinks,
-shell-script fixtures) and does not compile for Windows.
+On Windows itself, `.github/workflows/release.yml` builds `x86_64-pc-windows-msvc` on `windows-2022`: it runs the
+write-path tests in `crates/content/src/write/portable_tests.rs`, packages the `.zip`, and runs
+`packaging/check-package.py` on the unpacked package (every executable's `--version`, the launcher's help and
+routing). Run it for a branch from the Actions tab with **Test build only** and **Windows only**, naming the branch
+as the tag. Every other crate's test suite still uses Unix APIs (permission bits, symlinks, shell-script fixtures)
+and does not compile for Windows.
 
 ## What differs on Windows
 
@@ -50,13 +65,13 @@ shell-script fixtures) and does not compile for Windows.
   sqlparser's PostgreSQL dialect instead. Restoring it needs a patched build script or another libpg_query binding.
 - **Recoverable deletion**: Lenz's trash is the freedesktop one. Windows (like macOS) offers permanent deletion
   only; the Recycle Bin is not used.
-- **Release package**: no `.zip` in the release workflow yet.
-- **Console window**: the GUI apps are console-subsystem executables, so a console window opens beside them when
-  started from Explorer.
+- **Application icon and installer integration**: the executables carry no icon resource and nothing is added to
+  the Start menu.
 
 ## Unverified
 
-Everything at runtime, in particular `ReplaceFileW` behaviour while other programs hold the file open, `\\?\`
+Everything at runtime beyond the workflow's checks above, in particular `ReplaceFileW` behaviour while other
+programs hold the file open, console output of the GUI apps started directly from a terminal, `\\?\`
 paths from `fs::canonicalize` appearing in the interface or failing comparisons with non-canonical paths, GPUI
 rendering and input, crossterm in Windows Terminal and the classic console, language-server installation and
 launch, the git lookup, and all performance figures.

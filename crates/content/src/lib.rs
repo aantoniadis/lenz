@@ -11,6 +11,7 @@ pub mod about;
 pub mod appearance;
 pub mod blame;
 pub mod branches;
+pub mod console;
 pub mod display;
 pub mod double_shift;
 pub mod encoding;

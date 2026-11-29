@@ -196,6 +196,40 @@ print(json.dumps({'reason': 'build-finished', 'success': True}))''')
             script.write_text(script.read_text().replace(str(self.dist), '/usr'))
             refused()
 
+    def test_windows_package_is_a_zip_of_exe_files_without_the_builders_profile(self):
+        self.fake_rustc('x86_64-pc-windows-msvc')
+        # Git Bash's cygpath: /c/x -> C:\x
+        self.fake('cygpath', "import sys; p = sys.argv[-1]; print(p[1].upper() + ':' + p[2:].replace('/', chr(92)) if p.startswith('/') and len(p) > 2 and p[2] == '/' else p.replace('/', chr(92)))")
+        self.artifact = self.root / 'custom target/x86_64-pc-windows-msvc/dist/lenz'
+        self.env['LENZ_TEST_ARTIFACT'] = str(self.artifact)
+        self.env['USERPROFILE'] = '/c/Users/Builder'
+        result = self.package('0.2.0')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        name = 'lenz-0.2.0-x86_64-pc-windows-msvc'
+        import zipfile
+        with zipfile.ZipFile(self.root / 'target/package' / (name + '.zip')) as archive:
+            names = archive.namelist()
+            for installed, executable in SHIPPED:
+                self.assertEqual(archive.read(f'{name}/{installed}.exe'), b'fresh ' + executable.encode())
+            self.assertEqual(archive.read(name + '/LICENSE-THEMES'), b'LICENSE-THEMES')
+            self.assertFalse([n for n in names if n.endswith(('.desktop', '.png'))], 'no Linux desktop files')
+            self.assertEqual(names, sorted(names))
+            self.assertTrue(all(i.date_time == (1980, 1, 1, 0, 0, 0) for i in archive.infolist()))
+        digest = (self.root / 'target/package' / (name + '.zip.sha256')).read_text()
+        self.assertTrue(digest.rstrip().endswith(name + '.zip'), digest)
+        self.assertFalse((self.root / 'target/package' / (name + '.tar.gz')).exists())
+        flags = json.loads((self.root / 'flags.json').read_text())
+        self.assertIn('=/lenz', flags['RUSTFLAGS'])
+        self.assertNotIn('-ffile-prefix-map', flags['CFLAGS'] or '', 'MSVC has no prefix map')
+        # A binary naming the profile, in any case, is refused.
+        self.fake('cargo', (self.tools / 'cargo').read_text().split('\n', 1)[1].replace(
+            "b'fresh ' + name.encode()", "b'fresh C:\\\\USERS\\\\builder\\\\.cargo\\\\registry\\\\x.c'"))
+        result = self.package('0.2.0')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('nothing packaged', result.stderr)
+        self.assertIn('outside the user profile', result.stderr)
+        self.assertFalse((self.root / 'target/package' / (name + '.zip')).exists())
+
     def test_missing_artifact_does_not_package_stale_binary(self):
         self.env['LENZ_TEST_SKIP_ARTIFACT'] = '1'
         result = self.package()
