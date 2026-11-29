@@ -5,14 +5,13 @@
 //! Content writes use exclusively created random temps beside the target, then `fsync` and rename.
 //! A symlinked path writes its target. In place instead when the file has other hard links, isn't
 //! the user's, or its directory isn't writable. Only temps created by this save are cleaned up.
-//! Unix only.
+//! Unix and Windows; [`platform`] holds what differs between them.
 
 use std::{
     fmt,
     fs::{self, File, OpenOptions},
     hash::{DefaultHasher, Hasher},
     io::{self, Read, Seek, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     time::SystemTime,
 };
@@ -25,6 +24,8 @@ mod raw;
 pub use raw::{write_bytes_exact, write_bytes_exact_from};
 mod bounded;
 pub use bounded::read_exact_bytes_bounded;
+mod platform;
+pub use platform::{file_key, git_link_target, mode as file_mode, private_dir_builder, private_file_options};
 
 /// Why a write failed. I/O errors alone do not establish whether disk changed.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -184,12 +185,13 @@ pub struct TargetIdentity {
 }
 
 impl TargetIdentity {
-    fn from_metadata(canonical: PathBuf, meta: &fs::Metadata) -> Self {
-        Self { canonical, device: meta.dev(), inode: meta.ino() }
+    fn from_file(canonical: PathBuf, file: &File, meta: &fs::Metadata) -> io::Result<Self> {
+        let (device, inode) = platform::key(file, meta)?;
+        Ok(Self { canonical, device, inode })
     }
 
-    fn matches(&self, meta: &fs::Metadata) -> bool {
-        self.device == meta.dev() && self.inode == meta.ino()
+    fn matches(&self, file: &File, meta: &fs::Metadata) -> bool {
+        platform::key(file, meta).is_ok_and(|key| key == (self.device, self.inode))
     }
 
     fn verify(&self, path: &Path) -> Result<(), WriteError> {
@@ -197,8 +199,8 @@ impl TargetIdentity {
             if e.kind() == io::ErrorKind::NotFound { WriteError::ChangedOnDisk }
             else { io_err("reading", path)(e) }
         })?;
-        let meta = fs::metadata(&canonical).map_err(io_err("reading", path))?;
-        if canonical != self.canonical || !self.matches(&meta) {
+        let key = file_key(&canonical).map_err(io_err("reading", path))?;
+        if canonical != self.canonical || key != (self.device, self.inode) {
             return Err(WriteError::ChangedOnDisk);
         }
         Ok(())
@@ -259,7 +261,7 @@ pub fn read_exact_bytes(path: &Path) -> Result<ExactRead, WriteError> {
     let meta = file.metadata().map_err(io_err("reading", path))?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).map_err(io_err("reading", path))?;
-    let target = TargetIdentity::from_metadata(canonical, &meta);
+    let target = TargetIdentity::from_file(canonical, &file, &meta).map_err(io_err("reading", path))?;
     target.verify(path)?;
     Ok(ExactRead { bytes, metadata: meta, path: path.to_owned(), target })
 }
@@ -279,7 +281,7 @@ pub fn write_exact(snapshot: &Snapshot, expected: &TargetIdentity, text: &str) -
         let mut file = OpenOptions::new().read(true).write(true).open(&expected.canonical)
             .map_err(io_err("opening", &snapshot.path))?;
         let meta = file.metadata().map_err(io_err("reading", &snapshot.path))?;
-        if !expected.matches(&meta) { return Err(WriteError::ChangedOnDisk); }
+        if !expected.matches(&file, &meta) { return Err(WriteError::ChangedOnDisk); }
         let mut old = Vec::new();
         file.read_to_end(&mut old).map_err(io_err("reading", &snapshot.path))?;
         if snapshot.hash != Some(hash(&old)) { return Err(WriteError::ChangedOnDisk); }
@@ -289,9 +291,9 @@ pub fn write_exact(snapshot: &Snapshot, expected: &TargetIdentity, text: &str) -
     };
     let (bytes, old, mut file, meta) = match prepare() { Ok(prepared) => prepared, Err(e) => return Rejected(e) };
     let path = &expected.canonical;
-    let mode = meta.mode() & 0o7777;
+    let mode = platform::mode(&meta);
     let mut replacement = None;
-    if meta.nlink() == 1 {
+    if platform::links(&file, &meta).is_ok_and(|links| links == 1) {
         match tempfile::Builder::new().prefix(".lenz-").suffix(".lenz~").tempfile_in(parent(path)) {
             Ok(tmp) => {
                 match prepare_atomic(tmp.as_file(), &meta, mode, &mut bytes.as_slice()) {
@@ -307,9 +309,9 @@ pub fn write_exact(snapshot: &Snapshot, expected: &TargetIdentity, text: &str) -
     // The original descriptor remains open, including on the in-place path.
     if let Err(e) = snapshot.verify().and_then(|()| expected.verify(&snapshot.path)) { return Rejected(e); }
     if let Some(tmp) = replacement {
-        if let Err(e) = fs::rename(tmp.path(), path) { return Uncertain(io_err("writing", path)(e)); }
+        if let Err(e) = platform::replace(tmp.path(), path) { return Uncertain(io_err("writing", path)(e)); }
         file = tmp.into_file();
-        if let Err(e) = File::open(parent(path)).and_then(|dir| dir.sync_all()) {
+        if let Err(e) = platform::sync_parent(path) {
             return Uncertain(io_err("syncing directory for", path)(e));
         }
     } else if let Err(e) = write_in_place(&mut file, &bytes, &old) {
@@ -318,7 +320,7 @@ pub fn write_exact(snapshot: &Snapshot, expected: &TargetIdentity, text: &str) -
     #[cfg(any(test, feature = "write-testing"))]
     if let Err(e) = readiness_fault::point(readiness_fault::Fault::AfterReplace) { return Uncertain(io_err("reading", path)(e)); }
     let meta = match file.metadata() { Ok(meta) => meta, Err(e) => return Uncertain(io_err("reading", path)(e)) };
-    let target = TargetIdentity::from_metadata(path.clone(), &meta);
+    let target = match TargetIdentity::from_file(path.clone(), &file, &meta) { Ok(target) => target, Err(e) => return Uncertain(io_err("reading", path)(e)) };
     if let Err(e) = target.verify(&snapshot.path) { return Uncertain(e); }
     Saved { snapshot: Snapshot { hash: Some(hash(&bytes)), size: meta.len(), mtime: meta.modified().ok(), ..snapshot.clone() }, target }
 }
@@ -331,8 +333,13 @@ pub fn create_exact(path: &Path, encoding: &str, bom: bool, text: &str) -> Write
     let _fault = readiness_fault::enter_path(path);
     use WriteOutcome::{Rejected, Saved, Uncertain};
     let bytes = match encode_exact(text, encoding, bom) { Ok(bytes) => bytes, Err(e) => return Rejected(e) };
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".lenz-").suffix(".lenz~");
     // A new file gets the permissions any program would give it (0666 less the umask), not a temporary file's 0600.
-    let tmp = match tempfile::Builder::new().prefix(".lenz-").suffix(".lenz~").permissions(fs::Permissions::from_mode(0o666)).tempfile_in(parent(path)) {
+    // Windows: the directory's inherited ACL, as for any new file.
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let tmp = match builder.tempfile_in(parent(path)) {
         Ok(tmp) => tmp,
         Err(e) => return Rejected(io_err("creating", path)(e)),
     };
@@ -340,12 +347,12 @@ pub fn create_exact(path: &Path, encoding: &str, bom: bool, text: &str) -> Write
     #[cfg(any(test, feature = "write-testing"))]
     if let Err(e) = readiness_fault::point(readiness_fault::Fault::BeforeReplace) { return Rejected(io_err("writing", path)(e)); }
     let file = match tmp.persist_noclobber(path) { Ok(file) => file, Err(e) => return Rejected(io_err("creating", path)(e.error)) };
-    if let Err(e) = File::open(parent(path)).and_then(|dir| dir.sync_all()) { return Uncertain(io_err("syncing directory for", path)(e)); }
+    if let Err(e) = platform::sync_parent(path) { return Uncertain(io_err("syncing directory for", path)(e)); }
     #[cfg(any(test, feature = "write-testing"))]
     if let Err(e) = readiness_fault::point(readiness_fault::Fault::AfterReplace) { return Uncertain(io_err("reading", path)(e)); }
     let meta = match file.metadata() { Ok(meta) => meta, Err(e) => return Uncertain(io_err("reading", path)(e)) };
     let canonical = match fs::canonicalize(path) { Ok(canonical) => canonical, Err(e) => return Uncertain(io_err("reading", path)(e)) };
-    let target = TargetIdentity::from_metadata(canonical, &meta);
+    let target = match TargetIdentity::from_file(canonical, &file, &meta) { Ok(target) => target, Err(e) => return Uncertain(io_err("reading", path)(e)) };
     if let Err(e) = target.verify(path) { return Uncertain(e); }
     let crlf = text.matches("\r\n").count();
     let snapshot = Snapshot { path: path.to_path_buf(), hash: Some(hash(&bytes)), size: meta.len(), mtime: meta.modified().ok(),
@@ -357,26 +364,7 @@ pub fn create_exact(path: &Path, encoding: &str, bom: bool, text: &str) -> Write
 /// appeared after any check (an empty folder or a dangling symlink included). A file system without an atomic
 /// no-replace rename refuses instead of checking and racing.
 pub fn rename_noclobber(from: &Path, to: &Path) -> io::Result<()> {
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a path holds a NUL byte"));
-        let (from, to) = (c(from)?, c(to)?);
-        #[allow(unsafe_code)]
-        #[cfg(target_os = "linux")]
-        // SAFETY: both paths are NUL-terminated strings that outlive the call; the kernel copies them.
-        let done = unsafe { libc::renameat2(libc::AT_FDCWD, from.as_ptr(), libc::AT_FDCWD, to.as_ptr(), libc::RENAME_NOREPLACE) };
-        #[allow(unsafe_code)]
-        #[cfg(target_os = "macos")]
-        // SAFETY: both paths are NUL-terminated strings that outlive the call; the kernel copies them.
-        let done = unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), libc::RENAME_EXCL) };
-        if done == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (from, to);
-        Err(io::Error::new(io::ErrorKind::Unsupported, "this platform has no rename that refuses to replace"))
-    }
+    platform::rename_noclobber(from, to)
 }
 
 fn hash(bytes: &[u8]) -> u64 {
@@ -479,7 +467,7 @@ pub fn put(path: &Path, entry: &Entry) -> Result<(), WriteError> {
         // a regular file is replaced like any content write: hard links and ownership respected
         Entry::File { bytes, mode } if meta.as_ref().is_some_and(|m| m.is_file()) => replace(path, bytes, *mode, None),
         Entry::File { bytes, mode } => create(path, |tmp| new_temp(tmp, *mode, bytes)),
-        Entry::Link(target) => create(path, |tmp| std::os::unix::fs::symlink(target, tmp)),
+        Entry::Link(target) => create(path, |tmp| platform::symlink(target, tmp)),
     }
 }
 
@@ -493,9 +481,9 @@ pub fn put_file_from(path: &Path, source: &mut File, mode: u32) -> Result<(), Wr
     let Some(meta) = meta.filter(|m| m.is_file()) else {
         return create(path, |tmp| {
             source.rewind()?;
-            let mut file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(tmp)?;
+            let mut file = platform::create_new(tmp, true)?;
             let result = (|| {
-                file.set_permissions(fs::Permissions::from_mode(mode))?;
+                platform::set_mode(&file, mode)?;
                 io::copy(source, &mut file)?;
                 file.sync_all()
             })();
@@ -503,7 +491,7 @@ pub fn put_file_from(path: &Path, source: &mut File, mode: u32) -> Result<(), Wr
             result
         });
     };
-    if meta.nlink() == 1 {
+    if platform::path_links(path, &meta).is_ok_and(|links| links == 1) {
         match tempfile::Builder::new().prefix(".lenz-").suffix(".lenz~").tempfile_in(parent(path)) {
             Ok(tmp) => {
                 if atomic_from(tmp.as_file(), tmp.path(), path, &meta, mode, source)
@@ -526,10 +514,10 @@ pub fn put_file_from(path: &Path, source: &mut File, mode: u32) -> Result<(), Wr
             to.set_len(size)?;
             to.sync_all()
         };
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
+        platform::set_mode(&file, mode)?;
         copy(source, &mut file).inspect_err(|_| {
             let _ = copy(&mut rollback, &mut file);
-            let _ = file.set_permissions(fs::Permissions::from_mode(meta.mode() & 0o7777));
+            let _ = platform::set_mode(&file, platform::mode(&meta));
         })
     };
     restore().map_err(io_err("writing", path))
@@ -551,7 +539,7 @@ pub fn delete(path: &Path) -> Result<Entry, WriteError> {
     let entry = if meta.is_symlink() {
         Entry::Link(fs::read_link(path).map_err(io_err("reading", path))?)
     } else {
-        Entry::File { bytes: fs::read(path).map_err(io_err("reading", path))?, mode: Some(meta.mode() & 0o7777) }
+        Entry::File { bytes: fs::read(path).map_err(io_err("reading", path))?, mode: Some(platform::mode(&meta)) }
     };
     fs::remove_file(path).map_err(io_err("deleting", path))?;
     sync_dir(path);
@@ -594,9 +582,9 @@ fn create(path: &Path, make: impl FnMut(&Path) -> io::Result<()>) -> Result<(), 
 
 /// Writes a new temp file: private until its mode is set, then the bytes, then `fsync`.
 fn new_temp(tmp: &Path, mode: Option<u32>, bytes: &[u8]) -> io::Result<()> {
-    let mut file = OpenOptions::new().write(true).create_new(true).mode(if mode.is_some() { 0o600 } else { 0o666 }).open(tmp)?;
+    let mut file = platform::create_new(tmp, mode.is_some())?;
     let result = (|| {
-        if let Some(mode) = mode { file.set_permissions(fs::Permissions::from_mode(mode))?; }
+        if let Some(mode) = mode { platform::set_mode(&file, mode)?; }
         file.write_all(bytes)?;
         file.sync_all()
     })();
@@ -609,9 +597,11 @@ fn new_temp(tmp: &Path, mode: Option<u32>, bytes: &[u8]) -> io::Result<()> {
 fn replace(target: &Path, bytes: &[u8], mode: Option<u32>, old: Option<&[u8]>) -> Result<(), WriteError> {
     let meta = fs::metadata(target).map_err(io_err("reading", target))?;
     // a file the user can't write isn't replaced through its writable directory, as `write_exact` refuses it
-    OpenOptions::new().write(true).open(target).map_err(io_err("opening", target))?;
-    let mode = mode.unwrap_or(meta.mode() & 0o7777);
-    if meta.nlink() == 1 {
+    let writable = OpenOptions::new().write(true).open(target).map_err(io_err("opening", target))?;
+    let mode = mode.unwrap_or(platform::mode(&meta));
+    let single = platform::links(&writable, &meta).is_ok_and(|links| links == 1);
+    drop(writable);
+    if single {
         let opened = tempfile::Builder::new().prefix(".lenz-").suffix(".lenz~").tempfile_in(parent(target));
         match opened {
             Ok(tmp) => {
@@ -639,21 +629,17 @@ fn atomic(file: &File, tmp: &Path, target: &Path, meta: &fs::Metadata, mode: u32
 
 fn atomic_from(file: &File, tmp: &Path, target: &Path, meta: &fs::Metadata, mode: u32, source: &mut impl Read) -> io::Result<bool> {
     if !prepare_atomic(file, meta, mode, source)? { return Ok(false); }
-    fs::rename(tmp, target)?;
+    platform::replace(tmp, target)?;
     sync_dir(target);
     Ok(true)
 }
 
 fn prepare_atomic(file: &File, meta: &fs::Metadata, mode: u32, source: &mut impl Read) -> io::Result<bool> {
-    let ours = file.metadata()?;
-    if ours.uid() != meta.uid() {
-        return Ok(false);
-    }
-    if ours.gid() != meta.gid() && std::os::unix::fs::fchown(file, None, Some(meta.gid())).is_err() {
+    if !platform::adopt_owner(file, meta)? {
         return Ok(false);
     }
     // mode before content: a private file's bytes are never readable under the temp name
-    file.set_permissions(fs::Permissions::from_mode(mode))?;
+    platform::set_mode(file, mode)?;
     io::copy(source, &mut &*file)?;
     file.sync_all()?;
     Ok(true)
@@ -663,8 +649,8 @@ fn prepare_atomic(file: &File, meta: &fs::Metadata, mode: u32, source: &mut impl
 // mid-write restores `old` best-effort. A copy of the original elsewhere would survive a crash too.
 fn in_place(target: &Path, meta: &fs::Metadata, mode: u32, bytes: &[u8], old: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new().write(true).open(target)?;
-    if meta.mode() & 0o7777 != mode {
-        file.set_permissions(fs::Permissions::from_mode(mode))?;
+    if platform::mode(meta) != mode {
+        platform::set_mode(&file, mode)?;
     }
     write_in_place(&mut file, bytes, old)
 }
@@ -685,10 +671,7 @@ fn write_in_place(file: &mut File, bytes: &[u8], old: &[u8]) -> io::Result<()> {
 
 /// `fsync` of `path`'s directory, so a rename survives a crash. Best effort.
 fn sync_dir(path: &Path) {
-    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    if let Ok(dir) = File::open(dir) {
-        let _ = dir.sync_all();
-    }
+    let _ = platform::sync_parent(path);
 }
 
 #[cfg(any(test, feature = "write-testing"))]
@@ -741,8 +724,14 @@ pub mod readiness_fault {
 }
 
 #[cfg(test)]
+mod portable_tests;
+
+// Unix permission, ownership and symlink cases; `portable_tests` covers what every platform shares.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    #[allow(unused_imports)]
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     use std::{os::unix::fs::symlink, time::Duration};
 
     fn mode(path: &Path) -> u32 {

@@ -1,6 +1,5 @@
 //! Durable personal files use the ordinary retained document, Save and recovery paths.
 use super::*;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 
 impl Session {
     pub fn scratch_directory(&self) -> &Path { &self.scratch_dir }
@@ -12,7 +11,7 @@ impl Session {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {},
             Err(e) => return Err(e.to_string()),
         }
-        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&self.scratch_dir).map_err(|e| e.to_string())?;
+        lenz_content::write::private_dir_builder().recursive(true).create(&self.scratch_dir).map_err(|e| e.to_string())?;
         if !std::fs::symlink_metadata(&self.scratch_dir).map_err(|e| e.to_string())?.file_type().is_dir() {
             return Err("The personal scratch folder must be a real directory, not a symbolic link".into());
         }
@@ -36,7 +35,7 @@ impl Session {
             if let Some(why) = crate::create::name_refusal(&name) { return Err(why); }
             self.prepare_scratch_directory()?;
             let path = self.scratch_dir.join(name);
-            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(|e| e.to_string())?;
+            lenz_content::write::private_file_options().write(true).create_new(true).open(&path).map_err(|e| e.to_string())?;
             Ok(path)
         })();
         match result {
@@ -54,7 +53,7 @@ impl Session {
             let names: Vec<String> = std::fs::read_dir(&self.scratch_dir).map_err(|e| e.to_string())?
                 .filter_map(|entry| entry.ok()?.file_name().into_string().ok()).collect();
             let path = self.scratch_dir.join(crate::scratch::next_name(names.iter().map(String::as_str), kind.extension)?);
-            std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(|e| e.to_string())?;
+            lenz_content::write::private_file_options().write(true).create_new(true).open(&path).map_err(|e| e.to_string())?;
             Ok(path)
         })();
         match result {

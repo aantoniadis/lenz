@@ -666,6 +666,7 @@ mod tests {
         assert_eq!(path_with_dir(&on_path), None, "the usual launch needs no override");
     }
 
+    #[cfg(unix)] // shell scripts or symlinks
     #[test]
     fn a_git_that_is_old_or_unreadable_is_passed_over() {
         use std::os::unix::fs::PermissionsExt;
@@ -708,6 +709,7 @@ mod tests {
         assert!(run(Path::new("."), &["--version"]).is_ok());
     }
 
+    #[cfg(unix)] // shell scripts or symlinks
     #[test]
     fn repository_config_programs_are_not_run() {
         let repo = testing::repo();
@@ -750,6 +752,7 @@ mod tests {
         config.write_all(text.as_bytes()).unwrap();
     }
 
+    #[cfg(unix)] // shell scripts
     fn marker_script(dir: &Path, name: &str, marker: &Path) -> PathBuf {
         let script = dir.join(name);
         std::fs::write(&script, format!("#!/bin/sh\ntouch {}\n", marker.display())).unwrap();
@@ -778,6 +781,7 @@ mod tests {
         assert!(ran.exists(), "git itself runs the driver");
     }
 
+    #[cfg(unix)] // shell scripts
     #[test]
     fn repository_hooks_never_run_on_guarded_commands() {
         let repo = testing::repo();
@@ -802,6 +806,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)] // shell scripts
     #[test]
     fn signature_checks_never_run_the_repositorys_gpg_program() {
         let repo = testing::repo();
@@ -858,6 +863,7 @@ mod tests {
         assert_eq!(run(repo.path(), &["cat-file", "-p", "HEAD:f.txt"]).unwrap(), b"a\n");
     }
 
+    #[cfg(unix)] // shell scripts
     #[test]
     fn a_probe_is_taken_again_when_a_repository_arrives() {
         // a `.git` directory, or a `.git` file naming the git dir

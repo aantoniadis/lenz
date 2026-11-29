@@ -47,6 +47,7 @@ impl Drop for Restore {
 
 /// SIGTERM or SIGHUP: give the terminal back, as quitting does, instead of leaving it in the alternate screen with
 /// mouse reporting on. One idle thread; a handler can't take the stdout lock.
+#[cfg(unix)]
 fn restore_on_signal() {
     use signal_hook::consts::{SIGHUP, SIGTERM};
     let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP]) else { return };
@@ -59,6 +60,11 @@ fn restore_on_signal() {
         }
     });
 }
+
+/// Windows ends a console program on Ctrl+Break or closing its window, which takes the console with it: there is
+/// no terminal left to give back.
+#[cfg(not(unix))]
+fn restore_on_signal() {}
 
 /// The alternate screen in raw mode, with mouse, paste, focus and full key reporting.
 fn enter() -> io::Result<ratatui::DefaultTerminal> {

@@ -1,5 +1,5 @@
 use super::*;
-use std::{io::Cursor, os::unix::fs::symlink};
+use std::{io::Cursor, os::unix::fs::{symlink, MetadataExt, PermissionsExt}};
 
 struct Fixture {
     dir: tempfile::TempDir,

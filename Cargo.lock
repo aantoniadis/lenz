@@ -3477,6 +3477,7 @@ dependencies = [
  "tree-sitter-zig",
  "unicode-segmentation",
  "unicode-width",
+ "windows-sys 0.61.2",
  "xml-rs 1.0.0",
 ]
 

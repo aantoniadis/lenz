@@ -6,7 +6,6 @@ use crate::{
 use std::{
     hash::{DefaultHasher, Hasher},
     io::Read,
-    os::unix::{ffi::OsStringExt, fs::MetadataExt},
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -73,7 +72,7 @@ impl TargetSnapshot {
             hash: hash.finish(),
             size: meta.len(),
             mtime: meta.modified().ok(),
-            mode: meta.mode() & 0o7777,
+            mode: write::file_mode(&meta),
         })
     }
     pub fn verify(&self, path: &Path) -> Result<(), write::WriteError> {
@@ -105,7 +104,7 @@ impl TargetSnapshot {
                         hash: hash.finish(),
                         size: meta.len(),
                         mtime: meta.modified().ok(),
-                        mode: meta.mode() & 0o7777,
+                        mode: write::file_mode(&meta),
                     })
                 }),
         }, None)
@@ -122,7 +121,7 @@ impl TargetSnapshot {
                 !meta.is_file()
                     || meta.len() != *size
                     || meta.modified().ok() != *mtime
-                    || meta.mode() & 0o7777 != *mode
+                    || write::file_mode(&meta) != *mode
             }
             (Ok(TargetEntry::Link(target)), Ok(meta)) if meta.is_symlink() => {
                 std::fs::read_link(path).ok().as_ref() != Some(target)
@@ -370,12 +369,15 @@ pub fn open_conflict(root: &Path, file: &crate::conflicts::ConflictedFile) -> Op
         match crate::conflicts::read_stage(root, &file.path, n) {
             Ok(bytes) if mode == 0o120000 => {
                 let note = format!("symlink → {}", String::from_utf8_lossy(&bytes));
-                let to = std::ffi::OsString::from_vec(bytes);
+                let (entry, error) = match write::git_link_target(bytes) {
+                    Ok(to) => (Some(Entry::Link(to)), None),
+                    Err(why) => (None, Some(why)),
+                };
                 Version {
                     label: label.to_string(),
                     note,
-                    entry: Some(Entry::Link(to.into())),
-                    error: None,
+                    entry,
+                    error,
                 }
             }
             Ok(bytes) => {
@@ -820,6 +822,7 @@ impl PickerState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::MetadataExt;
 
     #[test]
     fn copied_submodule_commands_keep_paths_literal() {

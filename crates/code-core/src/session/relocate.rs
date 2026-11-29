@@ -175,9 +175,8 @@ impl Session {
     fn retarget_saved(&mut self, tab: TabId, path: &Path, canonical: Option<&Path>) {
         let Some(buffer) = self.state.tabs.iter().find(|t| t.id == tab).and_then(|t| t.buffer) else { return };
         let Some(entry) = self.state.sources.buffers.get_mut(&buffer) else { return };
-        let (Some(read), Some(canonical), Ok(meta)) = (entry.save.read.as_mut(), canonical, std::fs::metadata(path)) else { return };
-        use std::os::unix::fs::MetadataExt;
-        if (meta.dev(), meta.ino()) != (read.target.device, read.target.inode) { return; }
+        let (Some(read), Some(canonical), Ok(key)) = (entry.save.read.as_mut(), canonical, lenz_content::write::file_key(path)) else { return };
+        if key != (read.target.device, read.target.inode) { return; }
         read.snapshot.path = path.to_path_buf();
         read.target.canonical = canonical.to_path_buf();
     }
