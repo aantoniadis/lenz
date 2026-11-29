@@ -88,6 +88,9 @@ fi
 sysroot=$(rustc --print sysroot)
 case "$checkout$cargo_home$sysroot" in *[[:space:]]*) echo "build paths must not contain whitespace: $checkout, $cargo_home, $sysroot" >&2; exit 1;; esac
 export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }--remap-path-prefix=$checkout=/lenz --remap-path-prefix=$cargo_home=/cargo --remap-path-prefix=$sysroot=/rustc"
+# RUSTFLAGS replaces .cargo/config.toml's target flags, so the static C runtime is asked for again here: Windows
+# without the Visual C++ Redistributable cannot load VCRUNTIME140.dll.
+if $windows; then export RUSTFLAGS="$RUSTFLAGS -C target-feature=+crt-static"; fi
 # MSVC's cl has no prefix map, so a Windows build's C sources (Cargo's registry) must lie outside the user profile:
 # the profile check below refuses the build otherwise; set CARGO_HOME to a folder outside it.
 if ! $windows; then
