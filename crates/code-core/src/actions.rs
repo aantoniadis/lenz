@@ -412,6 +412,7 @@ impl Session {
             CommandId::PreviewBeside => Command::PreviewBeside,
             CommandId::ShowInSource => Command::ShowInSource,
             CommandId::FollowLink => Command::FollowLink,
+            CommandId::CopyCodeBlock => Command::CopyCodeBlock,
             CommandId::LocateFile => Command::Locate,
             CommandId::FoldersFirst => Command::SetFoldersFirst(true),
             CommandId::AlwaysSelectOpenedFile => Command::SetAlwaysSelectOpenedFile(!state.always_select_opened_file()),
@@ -673,7 +674,7 @@ impl CommandId {
             | Self::Definition | Self::PeekDefinition | Self::TypeDefinition | Self::Implementation
             | Self::CallHierarchy | Self::CallHierarchyCallers | Self::CallHierarchyCallees
             | Self::TypeHierarchy | Self::TypeHierarchySupertypes | Self::TypeHierarchySubtypes
-            | Self::Documentation | Self::NextProblem | Self::PreviousProblem | Self::ShowProblems | Self::CheckProjectSyntax | Self::CancelProjectSyntax | Self::ShowInSource | Self::FollowLink => G::Navigate,
+            | Self::Documentation | Self::NextProblem | Self::PreviousProblem | Self::ShowProblems | Self::CheckProjectSyntax | Self::CancelProjectSyntax | Self::ShowInSource | Self::FollowLink | Self::CopyCodeBlock => G::Navigate,
             Self::SearchEverywhere | Self::NameLetterSearch | Self::RankNearbyFiles | Self::FindSymbol | Self::FindAction | Self::FindFile | Self::SearchProject | Self::ProjectReplace | Self::RenameSymbol | Self::ApplyWorkspaceEdit | Self::CancelWorkspaceEdit | Self::FindInFile | Self::NextMatch | Self::PreviousMatch
             | Self::CloseFind | Self::MatchCase | Self::WholeWord | Self::RegularExpression | Self::ReplaceMatch | Self::ReplaceAll | Self::ListMatches
             | Self::FindDeclarations | Self::RerunSearch | Self::CloseResults | Self::ToggleResults | Self::StopSearch | Self::FoldAllResults | Self::NextResult | Self::PreviousResult | Self::PreviousResults | Self::NextResults | Self::Usages | Self::Symbols

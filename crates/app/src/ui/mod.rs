@@ -30,7 +30,7 @@ use std::{
 use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, FocusHandle, Font, Hsla, KeyDownEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, PathBuilder, Pixels, Render, ShapedLine,
-    ScrollDelta, ScrollEvent, SharedString, TextAlign, TextRun, Window, canvas, div, font,
+    ScrollDelta, ScrollEvent, SharedString, TextAlign, TextRun, Window, canvas, div,
     point, prelude::*, px, quad, rgb, rgba, size,
 };
 

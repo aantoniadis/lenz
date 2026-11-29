@@ -62,7 +62,7 @@ pub const TEMPLATE: &str = "\
 [gui]
 # font_family = \"JetBrains Mono\"   # default: first installed of a built-in monospace list
 # font_size = 13                   # 8–32
-# reading_font = \"Inter\"          # Markdown Preview text; default: first installed of a built-in sans list
+# reading_font = \"Literata\"       # Markdown Preview text; default: the embedded IBM Plex Sans (Literata is embedded too)
 
 [view]                             # starting options of each new comparison
 # whitespace = \"default\"           # default | trim | ignore | ignore-chunks

@@ -25,7 +25,7 @@ impl Drop for Building {
 
 impl ReaderView {
     pub(super) fn completion_layout(&mut self, preview: Arc<Preview>, width: f32, window: &Window, cx: &mut Context<Self>) -> Option<Arc<preview::Layout>> {
-        let style=self.reading_style(window);
+        let style=self.popup_style(window);
         let state=self.session.state();
         let palette=state.palette().clone();
         let c=state.completion()?;

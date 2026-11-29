@@ -6,7 +6,7 @@ use crate::markdown::{
     TableAlignment,
 };
 use gpui::RenderImage;
-use lenz_gpui::markdown::{LIST_STEP, ReadingStyle, checkbox, indent, longest_word, outline, quotes, rounded, sans_family, shape, shape_label, shape_with};
+use lenz_gpui::markdown::{LIST_STEP, ReadingStyle, checkbox, indent, longest_word, outline, quotes, rounded, shape, shape_label, shape_with};
 use unicode_segmentation::UnicodeSegmentation;
 
 // Wrapping queries the same native line many times. GPUI's helpers scan from the
@@ -1089,7 +1089,7 @@ impl Frame {
                 let last = n + rows[n..].iter().take_while(|r| same(r)).count() - 1;
                 let (pad, radius, color) = match (key.0, block.callout) {
                     (true, Some(c)) => (s.size * 0.5, 4., s.callout(p, c.kind).0),
-                    _ => (12., 6., s.code_bg),
+                    _ => (12., 8., s.block_bg),
                 };
                 out.push(Fill {
                     border: None,
@@ -1343,10 +1343,10 @@ impl Frame {
                         let Some(b) = block else { continue };
                         match row.kind {
                             RowKind::CalloutTitle(c) => {
-                                let (_, color, icon) = s.callout(p, c.kind);
+                                let (_, color, _) = s.callout(p, c.kind);
                                 let ix = row.pieces.first().map_or(x + indent(s, left, b) - hx, |pc| x + pc.x - s.size * 1.5 - hx);
-                                let icon = shape_label(window.text_system(), &bold, s.size, icon, color);
-                                let _ = icon.paint(point(px(ix), px(y)), px(row.height), TextAlign::Left, None, window, cx);
+                                let side = (s.size * 0.9).round();
+                                lenz_gpui::markdown::callout_icon(window, c.kind, ix, y + (row.height - side) / 2., side, color);
                                 if row.pieces.is_empty() {
                                     let label = shape_label(window.text_system(), &bold, s.size, c.kind.label(), color);
                                     let _ = label.paint(point(px(ix + s.size * 1.5), px(y)), px(row.height), TextAlign::Left, None, window, cx);
@@ -1386,7 +1386,7 @@ impl Frame {
                             let side = (s.size * 0.95).round();
                             let bx = x + pc.x + f32::from(pc.shaped.x_for_index(at - pc.range.start)) - hx;
                             let by = y + (row.height - side) / 2.;
-                            checkbox(window, cx, s, p.bg, bx, by, side, *done);
+                            checkbox(window, s, p.bg, bx, by, side, *done);
                         }
                     }
                     if let Some((anchor, _, spans)) = &self.find
@@ -1515,8 +1515,7 @@ impl Viewer {
         let style = match reading {
             Some((_, _, style)) => style.clone(),
             None => {
-                let installed = window.text_system().all_font_names();
-                let body = font(sans_family(crate::settings::get().gui.reading_font.as_deref(), &installed).to_string());
+                let body = lenz_gpui::markdown::reading_font(crate::settings::get().gui.reading_font.as_deref(), window.text_system());
                 let style = Arc::new(ReadingStyle::new(&self.palette, self.font.clone(), body, base));
                 self.markdown.reading = Some((self.palette.clone(), base, style.clone()));
                 style

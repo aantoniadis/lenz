@@ -455,6 +455,10 @@ pub struct ReaderView {
     markdown: [Option<PreviewView>; 2],
     /// The reading style and the palette it was made for.
     reading: Option<(Arc<lenz_content::theme::Palette>, Arc<lenz_gpui::markdown::ReadingStyle>)>,
+    /// The code block whose Copy was last pressed (it reads Copied while `copied` is fresh).
+    preview_copied: Option<usize>,
+    /// The compact style of documentation popups, and the page style it was made from.
+    reading_popup: Option<(Arc<lenz_gpui::markdown::ReadingStyle>, Arc<lenz_gpui::markdown::ReadingStyle>)>,
     /// The pane whose find box has the keys (typing goes to its query).
     pub find_focus: Option<u8>,
     /// The keys go to the find box's replacement row rather than its query.
@@ -805,7 +809,7 @@ impl ReaderView {
 
     pub fn new(session: Session, path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let (font, notice) = lenz_gpui::pick_mono(cx, fonts().font_family.as_deref());
-        let mut view = Self { session, frame: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, find_focus: None, find_replace: false, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None };
+        let mut view = Self { session, frame: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None };
         view.layout = view.session.state().layout();
         // macOS: Command is the primary modifier, so labels read Cmd+Opt+L where they read Ctrl+Alt+L elsewhere.
         view.session.set_mac_shortcuts(cfg!(target_os = "macos"));
@@ -3820,8 +3824,8 @@ impl ReaderView {
         let w = (f32::from(g.text.size.width) - 32.0).clamp(120.0, 640.0);
         let fresh = self.doc_popup.as_ref().is_some_and(|p| Arc::ptr_eq(&p.layout.preview, &preview) && p.layout.width == w);
         if !fresh {
-            let (style, palette) = (self.reading_style(window), self.session.state().palette().clone());
-            let layout = Arc::new(preview::Layout::new(preview, w, style, palette, &|_| 0, window.text_system()));
+            let (style, palette) = (self.popup_style(window), self.session.state().palette().clone());
+            let layout = Arc::new(preview::Layout::hover(preview, w, style, palette, window.text_system()));
             self.doc_popup = Some(DocPopup { layout, top: 0.0, bounds: Bounds::default() });
         }
         let popup = self.doc_popup.as_mut()?;
@@ -4319,6 +4323,21 @@ impl ReaderView {
         if self.focused_markdown().is_some() {
             // Its rendered text: a click places, a double-click takes a word, Shift extends, a drag selects; the core
             // learns the position (Show in Source, Follow Link), and Ctrl+click (Cmd+click) goes there at once.
+            match self.preview_hit(x, y) {
+                // A heading of the outline: its section comes to the top, a little air above it.
+                Some(PreviewHit::Section(to)) => {
+                    let pane = self.session.state().focused_pane();
+                    return self.scroll_preview(pane, to - preview::PAD / 2.0, cx);
+                }
+                // Its Copy chooses the block, then runs the shared command; the button says Copied for a moment.
+                Some(PreviewHit::Copy(block, at)) => {
+                    if let Some(point) = self.preview_point(at) { self.dispatch(Command::PointPreview(point), cx); }
+                    self.dispatch(Command::CopyCodeBlock, cx);
+                    self.preview_copied = Some(block);
+                    return self.mark_copied(cx);
+                }
+                None => {}
+            }
             let Some(at) = self.preview_byte(x, y) else { return cx.notify() };
             if let Some(point) = self.preview_point(at) {
                 if ev.modifiers.control || ev.modifiers.platform {
@@ -5099,6 +5118,33 @@ impl ReaderView {
         }
     }
 
+    /// The reading style of documentation popups: the page's, compact.
+    fn popup_style(&mut self, window: &Window) -> Arc<lenz_gpui::markdown::ReadingStyle> {
+        let page = self.reading_style(window);
+        if let Some((from, style)) = &self.reading_popup
+            && Arc::ptr_eq(from, &page)
+        {
+            return style.clone();
+        }
+        let style = Arc::new(page.compact());
+        self.reading_popup = Some((page, style.clone()));
+        style
+    }
+
+    /// What of the focused preview's own controls is at a point: a heading of its outline rail (the place its
+    /// section starts), or a code block's Copy (the code).
+    fn preview_hit(&self, x: f32, y: f32) -> Option<PreviewHit> {
+        let (m, b) = (self.focused_markdown()?, self.text_bounds?);
+        let layout = m.layout.as_ref()?;
+        let (lx, ly) = (x - f32::from(b.origin.x), y - f32::from(b.origin.y));
+        if lx < 0.0 || ly < 0.0 || ly >= f32::from(b.size.height) { return None; }
+        if let Some(item) = layout.outline_at(lx, ly, m.top, f32::from(b.size.height)) {
+            return Some(PreviewHit::Section(item.y));
+        }
+        let block = layout.copy_at(lx, ly + m.top)?;
+        Some(PreviewHit::Copy(block, layout.preview.doc.blocks.get(block)?.text.start))
+    }
+
     /// The reading style for the current palette.
     fn reading_style(&mut self, window: &Window) -> Arc<lenz_gpui::markdown::ReadingStyle> {
         let palette = self.session.state().palette().clone();
@@ -5107,8 +5153,7 @@ impl ReaderView {
         {
             return style.clone();
         }
-        let installed = window.text_system().all_font_names();
-        let body = gpui::font(lenz_gpui::markdown::sans_family(fonts().reading_font.as_deref(), &installed).to_string());
+        let body = lenz_gpui::markdown::reading_font(fonts().reading_font.as_deref(), window.text_system());
         let style = Arc::new(lenz_gpui::markdown::ReadingStyle::new(&palette, self.font.clone(), body, font_size()));
         self.reading = Some((palette, style.clone()));
         style
@@ -5212,7 +5257,8 @@ impl ReaderView {
             }
         }
         let selection = m.selection.map(|(a, h)| a.min(h)..a.max(h));
-        Some((layout, m.top, shown, selection))
+        let copied = self.preview_copied.filter(|_| pane == self.session.state().focused_pane() && self.copied.is_some_and(|t| t.elapsed() < COPIED_SHOWN));
+        Some((layout, m.top, shown, selection, copied))
     }
 
     /// The preview's rows in view, for tests: each row's source line and text.
@@ -7084,8 +7130,8 @@ impl Render for ReaderView {
                                     let area = Bounds { origin: gpui::point(px(ix), px(iy)), size: gpui::size(px(dw), px(dh)) };
                                     let _ = window.paint_image(text, area, Default::default(), texture.clone(), 0, false);
                                 }
-                                if let Some((layout, top, textures, selection)) = &f.markdown {
-                                    layout.paint(window, cx, text, *top, selection.clone(), |window, b, at| {
+                                if let Some((layout, top, textures, selection, copied)) = &f.markdown {
+                                    layout.paint(window, cx, text, *top, selection.clone(), *copied, |window, b, at| {
                                         if let Some((_, t)) = textures.iter().find(|(i, _)| *i == b) {
                                             let _ = window.paint_image(text, at, Default::default(), t.clone(), 0, false);
                                         }
@@ -7348,7 +7394,7 @@ impl Render for ReaderView {
                             let (bx, by, bw, bh) = (x0 + f32::from(b.origin.x), y0 + f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
                             lenz_gpui::popup::surface_on(window, bx, by, bw, bh, &palette, palette.sidebar_bg);
                             let area = Bounds { origin: gpui::point(px(bx), px(by)), size: b.size };
-                            window.with_content_mask(Some(gpui::ContentMask { bounds: area }), |window| layout.paint(window, cx, area, *top, None, |_, _, _| {}));
+                            window.with_content_mask(Some(gpui::ContentMask { bounds: area }), |window| layout.paint(window, cx, area, *top, None, None, |_, _, _| {}));
                         }
                         if let Some((b, lines)) = &signature_frame {
                             let (mx, my, mw, mh) = (x0 + f32::from(b.origin.x), y0 + f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
@@ -7406,7 +7452,7 @@ impl Render for ReaderView {
                                 lenz_gpui::fill(window, dx, dy, dw, dh, bg);
                                 let clip = Bounds { origin: gpui::point(px(dx), px(dy)), size: d.size };
                                 window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-                                    if let Some(layout)=layout {layout.paint(window, cx, clip, *top, None, |_, _, _| {});}
+                                    if let Some(layout)=layout {layout.paint(window, cx, clip, *top, None, None, |_, _, _| {});}
                                     else {lenz_gpui::text(window,cx,m,dx+char_w,dy+2.0,"Loading documentation…",palette.dim);}
                                 });
                             }
@@ -7478,8 +7524,16 @@ fn unshowable_image(view: &code_core::session::View<'_>) -> Option<String> {
     image.pixels.as_ref().err().map(|e| format!("This {} image cannot be shown: {e}", image.format.name()))
 }
 
+/// A control of a Markdown preview under the pointer.
+enum PreviewHit {
+    /// An outline heading: where its section starts in the layout.
+    Section(f32),
+    /// A code block's Copy: the block, and the rendered byte its code starts at.
+    Copy(usize, usize),
+}
+
 /// A Markdown preview's layout, its scroll and its visible images' textures.
-type PreviewFrame = (Arc<preview::Layout>, f32, Vec<(usize, Arc<gpui::RenderImage>)>, Option<std::ops::Range<usize>>);
+type PreviewFrame = (Arc<preview::Layout>, f32, Vec<(usize, Arc<gpui::RenderImage>)>, Option<std::ops::Range<usize>>, Option<usize>);
 /// A tab in its bar: title, kept, shown, x range, unsaved draft marker.
 /// And its Git status letter.
 type TabCell = (String, bool, bool, f32, f32, bool, Option<lenz_content::branches::FileStatus>, bool);

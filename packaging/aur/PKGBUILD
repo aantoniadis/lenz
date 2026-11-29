@@ -31,4 +31,6 @@ package() {
   install -Dm644 LICENSE-APACHE "$pkgdir/usr/share/licenses/lenz/LICENSE-APACHE"
   install -Dm644 NOTICE "$pkgdir/usr/share/licenses/lenz/NOTICE"
   install -Dm644 LICENSE-THEMES "$pkgdir/usr/share/licenses/lenz/LICENSE-THEMES"
+  # the embedded reading fonts' notices (releases before the fonts have none)
+  if [[ -f LICENSE-FONTS ]]; then install -Dm644 LICENSE-FONTS "$pkgdir/usr/share/licenses/lenz/LICENSE-FONTS"; fi
 }

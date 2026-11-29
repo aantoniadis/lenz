@@ -130,7 +130,7 @@ else
         cp "${built[$i]}" "$out/$name/${names[$i]}"
     done
 fi
-cp README.md LICENSE-MIT LICENSE-THEMES "$out/$name/"
+cp README.md LICENSE-MIT LICENSE-THEMES LICENSE-FONTS "$out/$name/"
 cp crates/engine/LICENSE "$out/$name/LICENSE-APACHE"
 cp crates/engine/NOTICE "$out/$name/NOTICE"
 cp packaging/lenz.desktop packaging/lenz-diff.desktop assets/lenz-icon.png "$out/$name/"

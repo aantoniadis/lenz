@@ -147,9 +147,9 @@ impl Dialog {
         self.reading_request = None;
         self.reading_palette = Some(p.clone());
         self.reading_font = Some((font.clone(), font_size()));
-        let installed = window.text_system().all_font_names();
-        let family = lenz_gpui::markdown::sans_family(crate::settings::get().gui.reading_font.as_deref(), &installed);
-        Some(lenz_gpui::markdown::ReadingStyle::new(p, font.clone(), gpui::font(family.to_string()), font_size()))
+        let body = lenz_gpui::markdown::reading_font(crate::settings::get().gui.reading_font.as_deref(), window.text_system());
+        // A conversation is read in a dialog: the page's colours and fonts at the compact scale of popups.
+        Some(lenz_gpui::markdown::ReadingStyle::new(p, font.clone(), body, font_size()).compact())
     }
     pub(super) fn paint(&self, p: &theme::Palette, rect: Rect, font: &Font, char_w: f32, window: &mut Window, cx: &mut App) {
         let (x, y, w, h) = rect;
@@ -181,7 +181,7 @@ impl Dialog {
                 let start = native.map_or_else(|| col(row.indent), |r| x + PAD_X + r.x);
                 let height = native.map_or(line_h(), |r| r.height);
                 match row.fill {
-                    Fill::Code => fill(window, start - 4.0, at, (right - start + 4.0).max(0.0), height, self.reading.as_ref().filter(|_| native.is_some()).map_or(p.fold_bg, |l| l.style.code_bg)),
+                    Fill::Code => fill(window, start - 4.0, at, (right - start + 4.0).max(0.0), height, self.reading.as_ref().filter(|_| native.is_some()).map_or(p.fold_bg, |l| l.style.block_bg)),
                     Fill::Quote => fill(window, start - char_w * 1.5, at, 2.0, height, p.border),
                     Fill::Rule => fill(window, start, at + line_h() * 0.5, (right - start).max(0.0), 1.0, p.border),
                     Fill::None => {}

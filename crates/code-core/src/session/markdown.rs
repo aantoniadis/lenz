@@ -72,6 +72,14 @@ fn source_of(doc: &MarkdownDocument, rendered: usize) -> Option<usize> {
     doc.blocks.iter().rev().find(|b| b.text.start <= rendered).or(doc.blocks.first()).map(|b| b.source.start)
 }
 
+/// The code of the fenced or indented code block holding rendered byte `at` (without the line ending that closes
+/// it): both adapters' Copy controls and the Copy Code Block command take it from here.
+pub fn code_block_at(doc: &lenz_content::markdown::MarkdownDocument, at: usize) -> Option<&str> {
+    let block = doc.blocks.iter().find(|b| matches!(b.kind, lenz_content::markdown::BlockKind::Code { .. }) && b.text.start <= at && at <= b.text.end)?;
+    let code = doc.text.get(block.text.clone())?;
+    Some(code.strip_suffix('\n').unwrap_or(code))
+}
+
 /// The link whose text holds rendered byte `rendered`.
 fn link_at(doc: &MarkdownDocument, rendered: usize) -> Option<&lenz_content::markdown::Link> {
     doc.links.iter().find(|l| l.text.start <= rendered && rendered < l.text.end)
@@ -272,8 +280,13 @@ impl Session {
             }
             (CommandId::PreviewBeside, _) => Some("This pane shows the preview; Show in Source opens its source"),
             (CommandId::ShowInSource, Rendering::Preview(_)) => None,
-            (CommandId::ShowInSource | CommandId::FollowLink, Rendering::Pending) => Some("The preview is being prepared"),
+            (CommandId::ShowInSource | CommandId::FollowLink | CommandId::CopyCodeBlock, Rendering::Pending) => Some("The preview is being prepared"),
             (CommandId::ShowInSource | CommandId::FollowLink, Rendering::Source) => Some("Only a preview is shown in its source"),
+            (CommandId::CopyCodeBlock, Rendering::Source) => Some("Only a preview has code blocks to copy"),
+            (CommandId::CopyCodeBlock, Rendering::Preview(p)) => {
+                let point = self.preview_point(tab.id, p);
+                (!point.is_some_and(|r| code_block_at(&p.doc, r).is_some())).then_some("Click a code block in the preview first")
+            }
             (CommandId::FollowLink, Rendering::Preview(p)) => {
                 let point = self.preview_point(tab.id, p);
                 (!point.is_some_and(|r| link_at(&p.doc, r).is_some())).then_some("Click a link in the preview first")
@@ -333,6 +346,16 @@ impl Session {
             Some((t.id, chosen.unwrap_or_else(|| view.snapshot().reader_line_range(t.top_line.min(view.snapshot().line_count() - 1)).start)))
         }) else { return Effect::default() };
         self.reveal_in_source(tab, byte)
+    }
+
+    /// Copy the code block at the preview's chosen position: its code, without the fences.
+    pub(super) fn copy_code_block(&mut self) -> Effect {
+        if self.markdown_action_disabled(CommandId::CopyCodeBlock).is_some() { return Effect::default(); }
+        let code = self.state.active().and_then(|t| {
+            let Some(Rendering::Preview(p)) = self.state.view(t.id)?.rendering() else { return None };
+            code_block_at(&p.doc, self.preview_point(t.id, p)?).map(str::to_owned)
+        });
+        Effect { copy: code.filter(|c| !c.is_empty()), ..Effect::default() }
     }
 
     /// Ctrl+click in a preview: follow a link there, else show the position in the source.

@@ -27,7 +27,7 @@ class PackageTests(unittest.TestCase):
         (self.root / 'shared-tmp').mkdir()
         self.dist = self.root / 'shared-tmp/lenz-dist'
         (self.root / 'packaging/package.sh').write_text(script.replace('/tmp/lenz-dist', str(self.dist)))
-        for name in ['README.md', 'LICENSE-MIT', 'LICENSE-THEMES', 'crates/engine/LICENSE', 'crates/engine/NOTICE',
+        for name in ['README.md', 'LICENSE-MIT', 'LICENSE-THEMES', 'LICENSE-FONTS', 'crates/engine/LICENSE', 'crates/engine/NOTICE',
                      'packaging/lenz.desktop', 'packaging/lenz-diff.desktop', 'assets/lenz-icon.png', 'assets/lenz.icns']:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -82,6 +82,7 @@ print(json.dumps({'reason': 'build-finished', 'success': True}))''')
                 self.assertTrue(archive.getmember(f'{name}/{installed}').mode & 0o111, installed)
             self.assertFalse([n for n in archive.getnames() if n.endswith('/lenz-tui')], 'no old terminal name')
             self.assertEqual(archive.extractfile(name + '/LICENSE-THEMES').read(), b'LICENSE-THEMES')
+            self.assertEqual(archive.extractfile(name + '/LICENSE-FONTS').read(), b'LICENSE-FONTS')
             for desktop in ['lenz.desktop', 'lenz-diff.desktop']:
                 self.assertEqual(archive.extractfile(f'{name}/{desktop}').read(), f'packaging/{desktop}'.encode())
         calls = json.loads((self.root / 'calls.json').read_text())
@@ -141,6 +142,7 @@ print(json.dumps({'reason': 'build-finished', 'success': True}))''')
                 self.assertEqual(link.linkname, 'Lenz.app/Contents/MacOS/' + installed)
             self.assertEqual(archive.extractfile(app + 'Resources/lenz.icns').read(), b'assets/lenz.icns')
             self.assertEqual(archive.extractfile(name + '/LICENSE-THEMES').read(), b'LICENSE-THEMES')
+            self.assertEqual(archive.extractfile(name + '/LICENSE-FONTS').read(), b'LICENSE-FONTS')
             import plistlib
             info = plistlib.loads(archive.extractfile(app + 'Info.plist').read())
             self.assertEqual((info['CFBundleExecutable'], info['CFBundleIconFile'], info['CFBundlePackageType']), ('lenz', 'lenz', 'APPL'))
@@ -207,7 +209,7 @@ print(json.dumps({'reason': 'build-finished', 'success': True}))''')
         archive.mkdir()
         for name in [installed for installed, _ in SHIPPED] + ['lenz.desktop', 'lenz-diff.desktop', 'lenz-icon.png',
                                                              'README.md', 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE',
-                                                             'LICENSE-THEMES']:
+                                                             'LICENSE-THEMES', 'LICENSE-FONTS']:
             (archive / name).write_text(name)
         recipe = Path(__file__).resolve().parents[1] / 'packaging/aur/PKGBUILD'
         installed = self.root / 'installed'
@@ -222,6 +224,7 @@ print(json.dumps({'reason': 'build-finished', 'success': True}))''')
         for desktop in ['lenz.desktop', 'lenz-diff.desktop']:
             self.assertEqual((installed / 'usr/share/applications' / desktop).read_text(), desktop)
         self.assertEqual((installed / 'usr/share/licenses/lenz/LICENSE-THEMES').read_text(), 'LICENSE-THEMES')
+        self.assertEqual((installed / 'usr/share/licenses/lenz/LICENSE-FONTS').read_text(), 'LICENSE-FONTS')
 
     def test_rejects_version_path_before_build_or_removal(self):
         marker = self.root / 'target/keep'

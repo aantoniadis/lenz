@@ -651,6 +651,8 @@ pub enum Command {
     FollowLink,
     /// Ctrl+click in a preview: a link there is followed, any other text is shown in the source.
     ActivatePreview(PreviewPoint),
+    /// Copy the code block at the preview's chosen position (its Copy control chooses the block first).
+    CopyCodeBlock,
 }
 
 /// A position in a Markdown preview: the tab, the version its preview was made from and a byte of its rendered text.
@@ -952,6 +954,8 @@ pub enum CommandId {
     ShowInSource,
     /// The link at a Markdown preview's chosen position.
     FollowLink,
+    /// Copy the code block the preview's chosen position is in.
+    CopyCodeBlock,
     /// Show or hide the explorer (the adapter's panel).
     ToggleExplorer,
     LocateFile,
@@ -1057,7 +1061,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 275] = [
+    pub const ALL: [CommandId; 276] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1246,6 +1250,7 @@ impl CommandId {
         Self::PreviewBeside,
         Self::ShowInSource,
         Self::FollowLink,
+        Self::CopyCodeBlock,
         Self::ToggleExplorer,
         Self::LocateFile,
         Self::FoldersFirst,
@@ -1566,6 +1571,7 @@ impl CommandId {
             Self::PreviewBeside => "Open Markdown Preview to the Side",
             Self::ShowInSource => "Show in Source",
             Self::FollowLink => "Follow Link",
+            Self::CopyCodeBlock => "Copy Code Block",
             Self::ToggleExplorer => "Show / Hide Explorer",
             Self::LocateFile => "Select Opened File in Explorer",
             Self::FoldersFirst => "Explorer: Folders First",
@@ -4013,7 +4019,7 @@ impl Session {
             },
             CommandId::MarkdownSource => self.preview_control(self.state.focused_pane())
                 .map_or(Some("Not a Markdown file"), |control| control.disabled),
-            CommandId::PreviewBeside | CommandId::ShowInSource | CommandId::FollowLink => self.markdown_action_disabled(id),
+            CommandId::PreviewBeside | CommandId::ShowInSource | CommandId::FollowLink | CommandId::CopyCodeBlock => self.markdown_action_disabled(id),
             CommandId::ImageSource => match current.as_ref().and_then(|d| d.image()) {
                 Some(i) if i.format == lenz_content::image::Format::Svg && i.pixels.is_ok() => None,
                 Some(i) if i.format == lenz_content::image::Format::Svg => Some("This SVG cannot be rendered"),
@@ -4522,7 +4528,7 @@ impl Session {
             entries.extend([Separator, C(CommandId::Copy), C(CommandId::SendSelectionToTerminal), C(CommandId::Cut), C(CommandId::Paste), C(CommandId::Delete), C(CommandId::ReadOnlyMode), C(CommandId::CopyPath), C(CommandId::CopyPathLine), C(CommandId::CopyReference)]);
         } else {
             if matches!(self.state.rendering(), Some(Rendering::Preview(_))) {
-                entries.extend([C(CommandId::Copy), Separator, C(CommandId::ShowInSource), C(CommandId::FollowLink), Separator]);
+                entries.extend([C(CommandId::Copy), C(CommandId::CopyCodeBlock), Separator, C(CommandId::ShowInSource), C(CommandId::FollowLink), Separator]);
             }
             entries.push(C(CommandId::CopyPath));
             if tab.is_some_and(|t| t.loaded) {
@@ -6382,6 +6388,7 @@ impl Session {
             Command::PointPreview(point) => { self.state.preview_point = Some(point); Effect { repaint: true, ..Effect::default() } }
             Command::ShowInSource => self.show_in_source(),
             Command::FollowLink => self.follow_link(),
+            Command::CopyCodeBlock => self.copy_code_block(),
             Command::ActivatePreview(point) => self.activate_preview(point),
             Command::FileSymbols => match self.state.active {
                 Some(tab) => self.ask_at(tab, 0, Ask::FileSymbols),

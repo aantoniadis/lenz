@@ -256,6 +256,6 @@ use controller::ThemeController;
 use store::{read_selection,save_selection,valid_id};
 mod reading;
 mod watch;
-pub use reading::{callout_color, callout_icon, highlight_bg, nearest_hue, removed_color};
+pub use reading::{ReadingColors, callout_color, callout_icon, highlight_bg, nearest_hue, readable, removed_color};
 mod service;
 pub use service::{ThemeService,ThemeUpdate};
