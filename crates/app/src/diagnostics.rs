@@ -265,7 +265,7 @@ fn report_dir() -> io::Result<PathBuf> {
     report_dir_from(
         std::env::var_os("LENZ_LOG_DIR"),
         crate::settings::get().tools.crash_dir.as_deref(),
-        std::env::var_os("XDG_STATE_HOME"),
+        lenz_content::dirs::xdg("XDG_STATE_HOME"),
         lenz_content::dirs::home(),
     )
 }
