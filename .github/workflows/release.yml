@@ -153,8 +153,8 @@ jobs:
           $shots = (New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'lenz-shots')).FullName
           $env:LENZ_LOG_DIR = $shots
           $fx = (New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'lenz-fx')).FullName
-          Set-Content -NoNewline "$fx\left.rs" "fn main() {`n    println!(`"left`");`n}`n"
-          Set-Content -NoNewline "$fx\right.rs" "fn main() {`n    println!(`"right`");`n    let x = 1;`n}`n"
+          Set-Content -Path "$fx\left.rs" -Value "fn main() {`n    println!(`"left`");`n}`n" -NoNewline
+          Set-Content -Path "$fx\right.rs" -Value "fn main() {`n    println!(`"right`");`n    let x = 1;`n}`n" -NoNewline
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
           function Shot($name) {
             $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -165,7 +165,9 @@ jobs:
             $graphics.Dispose(); $bitmap.Dispose()
           }
           function Open($name, $exe, [string[]] $arguments) {
-            $process = Start-Process (Join-Path $app $exe) -ArgumentList $arguments -PassThru
+            # One app failing to start must not keep the others from their screenshots.
+            try { $process = Start-Process (Join-Path $app $exe) -ArgumentList $arguments -PassThru }
+            catch { "$name ($exe): did not start: $_" | Tee-Object -Append "$shots\status.txt"; return }
             Start-Sleep -Seconds 20
             $state = if ($process.HasExited) { "exited with $($process.ExitCode)" } else { 'running' }
             "$name ($exe): $state after 20 s" | Tee-Object -Append "$shots\status.txt"
