@@ -163,7 +163,7 @@ Builds for macOS (Apple Silicon) and Linux (x86_64, aarch64) are on the [GitHub 
   ```
 - **Arch Linux**: `packaging/aur/PKGBUILD` builds `lenz-bin` from the release tarball: `curl -LO https://raw.githubusercontent.com/aantoniadis/lenz/main/packaging/aur/PKGBUILD && makepkg -si`. It will be submitted to the AUR as `lenz-bin` once account registration there reopens.
 - **Tarball**: `lenz-<version>-<target>.tar.gz` from the [releases](https://github.com/aantoniadis/lenz/releases) holds `lenz`, `lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`, this README and the licences; put the five executables on your `PATH`, together. On macOS they are inside `Lenz.app` (so the Dock shows its icon), with a symlink into it for each: keep them with the bundle, or link to `Lenz.app/Contents/MacOS/<name>`.
-- **Windows x64** (from the next release; not yet verified there): `lenz-<version>-x86_64-pc-windows-msvc.zip` holds the five `.exe` files; unpack it and put the folder on your `PATH`. See [Windows](docs/windows.md).
+- **Windows x64** (from the next release; not yet verified there): `lenz-<version>-x86_64-pc-windows-msvc.zip` holds the five `.exe` files; unpack it and put the folder on your `PATH`. For JetBrains Mono and the terminal icons, install a [Nerd Font](#terminal-icons-nerd-fonts). See [Windows](docs/windows.md).
 - **From source**: build the release package with `packaging/package.sh <version>` and put the five executables from `target/package/lenz-<version>-<target>/` on your `PATH`; see [Build](#build) for the system libraries.
 
 Every package installs all five executables; `lenz` finds the others beside it. Linux binaries need glibc 2.35 or later; the GUI also loads the system's libxkbcommon-x11, libxcb and Vulkan loader at runtime (Debian/Ubuntu: `libxkbcommon-x11-0 libxcb1 libvulkan1`), which desktop installations already have.
@@ -341,6 +341,8 @@ Both terminal apps (`lenz --tui` and `lenz diff --tui`) show file-type icons by 
    fc-cache -f
    ```
 
+   On Windows, download `JetBrainsMono.zip` from the [Nerd Fonts releases](https://github.com/ryanoasis/nerd-fonts/releases/latest), extract it, select the `.ttf` files, and choose **Install** (or **Install for all users**) from the right-click menu. Windows ships no JetBrains Mono, so this also gives the desktop apps their code font; without it they use Cascadia Mono or Consolas.
+
 2. Select **JetBrainsMono Nerd Font Mono** as your terminal's font, then restart the terminal:
 
    | Terminal | Setting |
@@ -352,6 +354,7 @@ Both terminal apps (`lenz --tui` and `lenz diff --tui`) show file-type icons by 
    | foot | `font=JetBrainsMono Nerd Font Mono:size=11` in `~/.config/foot/foot.ini` |
    | iTerm2 | Settings → Profiles → Text → Font |
    | Terminal.app | Settings → Profiles → Text → Font → Change… |
+   | Windows Terminal | Settings → Profiles → Defaults → Appearance → Font face |
 
 3. Check: `fc-list | grep -i "JetBrainsMono Nerd Font Mono"` on Linux lists it, and file names in `lenz --tui` show their icons.
 
