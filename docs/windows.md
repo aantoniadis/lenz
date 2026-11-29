@@ -91,6 +91,7 @@ unimplemented (`E_NOTIMPL`). Wine 9.0 from Ubuntu's archive aborts in its own st
 | Syntax arena | `VirtualAlloc` commits the reservation up front | Charged to the commit limit; untouched pages stay unbacked. A refused commit falls back to the C allocator. |
 | Terminal restore on SIGTERM/SIGHUP | None | Closing the console window ends the program and the console together. |
 | Per-user folders (settings, state, caches, crash reports) | Settings and themes in `%APPDATA%` (`lenz\settings.toml`, `lenz-code`), state and crash reports in `%LOCALAPPDATA%` (`lenz`, `lenz-code`), caches in `%LOCALAPPDATA%\cache`; an XDG variable that is set still overrides its folder | `~` means `%USERPROFILE%`; `HOME` is not read on Windows (Git Bash sets it to a Unix-style path). Git's own excludes file is looked up as git does, in `%USERPROFILE%\.config\git`. |
+| Code font | The first installed of Lenz's monospace list, which on Windows ends with Cascadia Mono (Windows 11) and Consolas | Lenz installs no fonts, and Windows has no JetBrains Mono: install it (or a JetBrains Mono Nerd Font, which the terminal apps' icons also need) to match Linux and macOS. |
 | Terminal keyboard protocol | Not requested | crossterm refuses the enhanced keyboard protocol on Windows' console API; keys come from the console's own events. Whether double Shift (the command palette) sees bare Shift presses there is unverified. |
 
 ## Not available yet

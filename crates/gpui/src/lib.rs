@@ -70,6 +70,11 @@ pub const MONO_CANDIDATES: &[&str] = &[
     "Noto Sans Mono",
     "Liberation Mono",
     "Ubuntu Mono",
+    // Windows ships these (Cascadia Mono from Windows 11): without them its fallback would be a proportional face.
+    #[cfg(windows)]
+    "Cascadia Mono",
+    #[cfg(windows)]
+    "Consolas",
 ];
 
 /// The configured family when installed, else the first installed of [`MONO_CANDIDATES`] (gpui's own fallback
