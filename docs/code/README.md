@@ -678,7 +678,9 @@ Git) are not entered, but every file in a folder that is entered is listed, igno
 other hidden or ignored files show beside `.env.example`.
 
 A single click selects a directory. Click its arrow or double-click its name to expand or collapse it;
-keyboard Left/Right and Enter remain available in both frontends.
+keyboard Left/Right and Enter remain available in both frontends. Left on a file or a closed folder closes the folder
+enclosing it and selects that folder; Right on a file does nothing. Arrow keys in the explorer never move the text's caret;
+Enter on a file opens it and gives the keys to its text (a click keeps them in the explorer).
 
 **New File** (Ctrl+N) asks for a name inside Lenz and creates in the highlighted explorer folder when a project
 is open. Without a project it starts an untitled document; the first Save asks for its path inside Lenz.
@@ -731,7 +733,8 @@ Ctrl+\ splits the file panel side by side, Ctrl+Shift+\ one above the other (als
 and "Close Split" in the command menu's View group and the text's right-click menu). Each pane has its own tabs and shows its own place, also in the same file;
 Ctrl+1 / Ctrl+2, a click or the wheel focus a pane, and its shown tab is marked. Closing a pane's last tab, or dragging
 it into the other pane, closes the split. Tabs drag within a bar to reorder or
-into the other pane. The explorer's edge, the results panel's top, the terminal panel's top and the split's divider drag; with the explorer
+into the other pane. The explorer's edge, the results panel's top, the line between the results list and the preview beside it, the
+terminal panel's top and the split's divider drag (each remembered); with the explorer
 focused, Ctrl+Shift+Left/Right narrow and widen it, and with the results focused Ctrl+Shift+Up/Down make them taller
 and shorter (IntelliJ's Stretch keys). **Widen / Narrow Explorer**, **Make Results Taller / Shorter**, **Make Terminal
 Taller / Shorter** and **Enlarge

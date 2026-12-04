@@ -1883,6 +1883,21 @@ fn project_search_results_preview_then_open_through_input() {
             .is_some_and(|r| r.preview().is_some())
     });
     assert!(a.session.state().active().is_none());
+    // The line before the preview drags the list's share of the width, as the splits do, and is remembered.
+    draw(&mut a, 100, 30);
+    let (divider, list) = (a.layout.results_divider.expect("the preview beside the list"), a.layout.results);
+    assert_eq!(divider, list.right());
+    let at = |kind, column| MouseEvent { kind, column, row: list.y + 1, modifiers: KeyModifiers::NONE };
+    a.handle(Event::Mouse(at(MouseEventKind::Down(MouseButton::Left), divider)));
+    // the panel is 75 columns wide (beside the explorer): 60 of them is 800 thousandths
+    let to = list.x + 60;
+    assert_eq!(a.layout.results_panel.width, 75);
+    a.handle(Event::Mouse(at(MouseEventKind::Drag(MouseButton::Left), to)));
+    draw(&mut a, 100, 30);
+    assert_eq!(a.layout.results.width, 60, "follows the pointer");
+    a.handle(Event::Mouse(at(MouseEventKind::Up(MouseButton::Left), to)));
+    draw(&mut a, 100, 30);
+    assert_eq!((a.layout.results.width, a.session.state().layout().results_list_permille), (60, Some(800)));
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     settle(&mut a, |a| a.session.state().current_source().is_some());
     assert_eq!(a.session.state().active().unwrap().source(), path);
@@ -5165,4 +5180,31 @@ fn cmd_backspace_deletes_the_line_as_the_terminal_sends_it() {
     key(&mut a, KeyCode::Char('u'), KeyModifiers::CONTROL);
     assert_eq!(text(&a), if crate::app::CMD_BACKSPACE_IS_CTRL_U { "three\n" } else { "two\nthree\n" });
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "one\ntwo\nthree\n");
+}
+
+#[test]
+fn left_on_a_tree_file_closes_its_folder_as_in_the_desktop() {
+    let dir = tempfile::tempdir().unwrap();
+    for name in ["src/ui/view.rs", "src/main.rs", "top.rs"] {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, name).unwrap();
+    }
+    let mut a = app(dir.path());
+    settle(&mut a, |a| a.session.state().project().is_some_and(|p| matches!(p.coverage(), code_core::project::Coverage::Complete(_))));
+    a.focus = Focus::Tree;
+    // (the tests' own cache folder shares the tree)
+    a.tree_at = a.session.state().tree_rows().position(|r| &*r.path == "src").unwrap();
+    let rows = |a: &App| a.session.state().tree_rows().map(|r| r.path.to_string()).filter(|p| p.starts_with("src") || p == "top.rs").collect::<Vec<_>>();
+    let selected = |a: &App| a.session.state().tree_rows().nth(a.tree_at).unwrap().path.to_string();
+    for code in [KeyCode::Right, KeyCode::Down, KeyCode::Right, KeyCode::Down] { key(&mut a, code, KeyModifiers::NONE); }
+    assert_eq!(selected(&a), "src/ui/view.rs");
+    key(&mut a, KeyCode::Left, KeyModifiers::NONE);
+    assert_eq!((rows(&a), selected(&a)), (["src", "src/ui", "src/main.rs", "top.rs"].map(String::from).to_vec(), "src/ui".to_string()), "a file's folder closes");
+    key(&mut a, KeyCode::Left, KeyModifiers::NONE);
+    assert_eq!((rows(&a), selected(&a)), (["src", "top.rs"].map(String::from).to_vec(), "src".to_string()), "a closed folder's folder closes");
+    key(&mut a, KeyCode::Left, KeyModifiers::NONE);
+    assert_eq!((rows(&a).len(), selected(&a)), (2, "src".to_string()), "nothing encloses the top");
+    assert_eq!(a.focus, Focus::Tree);
+    assert!(a.session.state().active().is_none(), "no file opened");
 }

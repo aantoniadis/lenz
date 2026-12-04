@@ -60,12 +60,14 @@ for limits and concurrent-window behavior.
 
 Dependency definitions reveal the same lazy **Libraries** section as the GUI, including when no project folder
 is open. A single click selects a folder; click its arrow or double-click its name to expand or collapse it.
-Ctrl+Shift+E focuses the explorer; arrows expand or collapse folders and Enter opens a file. A click on a file
+Ctrl+Shift+E focuses the explorer; arrows expand or collapse folders and Enter opens a file. Left on a file or a
+closed folder closes the folder enclosing it and selects that folder, as in the desktop. A click on a file
 opens it and leaves the keys in the explorer, as in the desktop. Drag the explorer's edge (the `│` in its last column) to resize it; the
 width is remembered and the text keeps at least 24 columns. With two panes, drag the divider (`│`, the first pane's
 last column), or the lower pane's tab bar past its tabs, to share the space differently; the share
 is the desktop's, remembered, and each pane keeps 4 rows or 12 columns (the first pane's last one is the divider). Drag the results panel's heading, past its
-buttons, to change its height; that share is the desktop's too, and the text keeps 3 rows. The terminal panel's heading
+buttons, to change its height; that share is the desktop's too, and the text keeps 3 rows. With the preview beside
+the list (64 columns or more), drag the `│` between them to share the width; that share is the desktop's too. The terminal panel's heading
 drags the same way from its free space (not a tab or a button), between 3 rows and all but 3 rows of the files. From the keys: Ctrl-Shift-Left/Right
 in the focused explorer and Ctrl-Shift-Up/Down in the focused results resize them, and F10 → View has Widen / Narrow
 Explorer, Make Results Taller / Shorter, Make Terminal Taller / Shorter and Enlarge Left / Top Pane / Right / Bottom Pane (where the terminal reports
@@ -644,8 +646,8 @@ it does not mirror a live document from a different view.
 Over a pane's text the pointer becomes an I-beam through OSC 22, where the terminal supports it (foot, kitty, Ghostty;
 others ignore it), and goes back to the default elsewhere and on exit. Clipboard transport is OSC 52: the terminal or multiplexer must permit it. Source text is base64 encoded before
 entering the escape sequence. Legacy terminals cannot distinguish every Ctrl/Shift combination; use the palette
-for any shortcut your terminal does not deliver. The explorer's edge, the split panes' divider and the results
-heading drag; mouse tab dragging and the divider between the results list and its preview are not available; tabs
+for any shortcut your terminal does not deliver. The explorer's edge, the split panes' divider, the results
+heading and the line between the results list and its preview drag; mouse tab dragging is not available; tabs
 can be reordered with the keys or moved between panes through the palette.
 
 Results panel and terminal differences from the desktop, by design of a character grid:

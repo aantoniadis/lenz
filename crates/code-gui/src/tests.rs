@@ -1795,6 +1795,53 @@ fn the_tree_and_finder_open_files_by_mouse_and_keyboard(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn left_on_a_tree_file_closes_its_folder_and_the_arrows_never_move_the_caret(cx: &mut TestAppContext) {
+    let f = fixture(cx, None);
+    let root = project(f.dir.path(), &["src/ui/view.rs", "src/main.rs", "top.rs"]);
+    f.view.update(cx, |v, cx| v.open_root(root.clone(), cx));
+    settle(cx, &f, scanned);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(900.0), px(500.0)));
+    draw(&mut v);
+    let rows = |v: &gpui::VisualTestContext| f.view.read_with(v, |v, _| v.session().state().tree_rows().map(|r| r.path.to_string()).collect::<Vec<_>>());
+    let selected = |v: &gpui::VisualTestContext| f.view.read_with(v, |v, _| v.session().state().tree_rows().nth(v.tree_at()).unwrap().path.to_string());
+    // open src and src/ui, then src/main.rs from the tree: the tree keeps the focus
+    let body = f.view.read_with(&v, |v, _| v.text_bounds.unwrap());
+    let row_y = |i: f32| body.origin.y + px(i * line_h() + line_h() / 2.0);
+    v.simulate_click(point(px(10.0), row_y(0.0)), Modifiers::default());
+    draw(&mut v);
+    assert_eq!(rows(&v), ["src", "src/ui", "src/main.rs", "top.rs"]);
+    v.simulate_click(point(px(20.0), row_y(2.0)), Modifiers::default());
+    settle(cx, &f, |v| v.session().state().current_source().is_some_and(|d| d.source().ends_with("src/main.rs")));
+    let mut v = visual(cx, &f);
+    let head = |v: &gpui::VisualTestContext| f.view.read_with(v, |v, _| v.session().state().selection().map(|s| s.head));
+    let start = head(&v);
+    v.simulate_keystrokes("right right");
+    draw(&mut v);
+    assert_eq!(head(&v), start, "Right on a file stays in the tree");
+    assert_eq!(selected(&v), "src/main.rs");
+    v.simulate_keystrokes("left");
+    draw(&mut v);
+    assert_eq!((rows(&v), selected(&v)), (vec!["src".to_string(), "top.rs".to_string()], "src".to_string()), "Left closes the enclosing folder and selects it");
+    assert_eq!(head(&v), start, "and never reaches the text");
+    // deeper: Left on src/ui/view.rs closes src/ui; Left on the closed src/ui closes src; at the top nothing happens
+    v.simulate_keystrokes("right down right down left");
+    draw(&mut v);
+    assert_eq!((rows(&v), selected(&v)), (vec!["src", "src/ui", "src/main.rs", "top.rs"].into_iter().map(String::from).collect(), "src/ui".to_string()));
+    v.simulate_keystrokes("left");
+    draw(&mut v);
+    assert_eq!((rows(&v), selected(&v)), (vec!["src".to_string(), "top.rs".to_string()], "src".to_string()));
+    v.simulate_keystrokes("left down left");
+    draw(&mut v);
+    assert_eq!((selected(&v), head(&v)), ("top.rs".to_string(), start));
+    // Enter opens the file and gives the keys to its text, as in the terminal
+    v.simulate_keystrokes("enter");
+    drop(v);
+    settle(cx, &f, |v| v.session().state().current_source().is_some_and(|d| d.source().ends_with("top.rs")));
+    assert!(!f.view.read_with(cx, |v, _| v.tree_focus));
+}
+
+#[gpui::test]
 fn folders_open_through_the_command_menu_recent_list_and_narrow_windows(cx: &mut TestAppContext) {
     let f = fixture(cx, None);
     let root = project(f.dir.path(), &["a.rs", "b/c.rs"]);
@@ -8258,6 +8305,14 @@ fn wide_results_preview_beside_the_list_and_heading_buttons_run(cx: &mut TestApp
     assert!(list_w < 1200.0);
     v.simulate_click(point(px(list_w + 40.0), px(list_y + line_h() * 3.5)), Modifiers::default());
     assert_eq!(f.view.read_with(&v, |v, _| v.session().state().results().unwrap().selected()), Some(0));
+    // The line between the list and the preview drags like the splits, with a resize pointer, and is remembered.
+    let row_y = list_y + line_h() * 1.5;
+    v.simulate_mouse_move(point(px(list_w), px(row_y)), None, Modifiers::default());
+    assert_eq!(f.view.read_with(&v, |v, _| v.pointer()), Some(gpui::CursorStyle::ResizeLeftRight));
+    drag(&mut v, (list_w, row_y), (800.0, row_y));
+    draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |v, _| (v.panel_list_w, v.session().state().layout().results_list_permille)), (800.0, Some(667)));
+    assert_eq!(f.view.read_with(&v, |v, _| v.session().state().results().unwrap().selected()), Some(0), "the drag selects no row");
     // The heading's buttons: Collapse folds the tree, Expand unfolds it, × closes.
     let button = |v: &mut VisualTestContext, label: &str| f.view.read_with(v, |v, _| v.results_buttons().into_iter().find(|(_, _, l)| *l == label).unwrap().0.center());
     let at = button(&mut v, "Collapse");

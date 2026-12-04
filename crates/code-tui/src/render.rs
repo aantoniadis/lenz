@@ -33,6 +33,9 @@ pub(crate) struct Geometry {
     /// The file panes' area: split by the shared layout's share, dragged at the panes' boundary.
     pub reading: Rect,
     pub results: Rect,
+    /// The whole results panel, and the column between its list and the preview beside it (if so shown).
+    pub results_panel: Rect,
+    pub results_divider: Option<u16>,
     pub activity: Rect,
     pub terminal: crate::terminal::Geometry,
     pub panes: Vec<PaneGeometry>,
@@ -682,15 +685,10 @@ impl App {
         }
         let results_area = geometry.results;
         self.draw_results(frame, &mut geometry, results_area, p);
-        if geometry.results.width >= 64
-            && self
-                .session
-                .state()
-                .results()
-                .is_some_and(|r| r.preview().is_some())
-        {
-            geometry.results.width /= 2;
-        }
+        geometry.results_panel = geometry.results;
+        let list_width = self.results_list_width(geometry.results.width);
+        geometry.results_divider = (list_width < geometry.results.width).then_some(geometry.results.x + list_width);
+        geometry.results.width = list_width;
         geometry.results.y = geometry
             .results
             .y
@@ -1032,6 +1030,15 @@ impl App {
         }
     }
 
+    /// The results list's width in a panel `width` wide: a share of it while the preview sits beside the list (64
+    /// columns or more), half unless its line was dragged; else all of it.
+    fn results_list_width(&self, width: u16) -> u16 {
+        let beside = width >= 64 && self.session.state().results().is_some_and(|r| r.preview().is_some());
+        if !beside { return width; }
+        let share = self.results_list_drag.or(self.session.state().layout().results_list_permille).map_or(500, |k| k.clamp(150, 850));
+        (u32::from(width) * share / 1000) as u16
+    }
+
     fn draw_results(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, area: Rect, p: &Palette) {
         if area.is_empty() {
             return;
@@ -1073,11 +1080,7 @@ impl App {
         if detail_x + header.detail.width() as u16 + 3 + hint_w <= right {
             line(frame.buffer_mut(), Rect::new(right - hint_w, area.y, hint_w, 1), &header.hint, style(p.dim, p.header_bg));
         }
-        let list_width = if results.preview().is_some() && area.width >= 64 {
-            area.width / 2
-        } else {
-            area.width
-        };
+        let list_width = self.results_list_width(area.width);
         let list = Rect::new(
             area.x,
             area.y + 1,
@@ -1165,6 +1168,10 @@ impl App {
             && let Some(preview) = results.preview()
         {
             let hit = results.hits().get(preview.index);
+            // the line the pointer drags to share the width
+            for y in list.y..list.bottom() {
+                frame.buffer_mut()[(area.x + list_width, y)].set_symbol("│").set_style(style(p.border, p.sidebar_bg));
+            }
             // The preview names its file and line; its rows start below that.
             let title = Rect::new(area.x + list_width + 1, list.y, area.width.saturating_sub(list_width + 1), list.height.min(1));
             line(frame.buffer_mut(), title, &results.location(preview.index).unwrap_or_default(), style(p.dim, p.sidebar_bg));

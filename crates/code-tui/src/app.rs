@@ -265,6 +265,8 @@ pub(crate) struct App {
     pub(crate) split_drag: Option<u32>,
     /// The results panel's share of the height while its heading is dragged.
     pub(crate) results_drag: Option<u32>,
+    /// The results list's share of the panel's width while the line before its preview is dragged.
+    pub(crate) results_list_drag: Option<u32>,
     /// The terminal panel's share of the height while its heading is dragged.
     pub(crate) terminal_resize: Option<u32>,
     /// The scrollbar thumb being dragged, fenced to the tab its pane showed.
@@ -333,6 +335,7 @@ impl App {
             pointer_text: false,
             split_drag: None,
             results_drag: None,
+            results_list_drag: None,
             terminal_resize: None,
             scrollbar_drag: None,
             divider_from: 0,
@@ -3165,6 +3168,15 @@ impl App {
             self.dispatch(Command::ArchiveTreeParent { path: row.path });
             return;
         }
+        if key == KeyCode::Left && row.dir != Some(true) {
+            // a file or a closed folder: its enclosing folder closes and takes the selection
+            if let Some(parent) = self.session.state().tree_parent(self.tree_at) {
+                self.tree_at = parent;
+                let path = self.session.state().tree_rows().nth(parent).map(|r| r.path.to_string());
+                if let Some(path) = path { self.dispatch(Command::ToggleDir(path)); }
+            }
+            return;
+        }
         if let Some(open) = row.dir {
             if !(key == KeyCode::Left && !open || key == KeyCode::Right && open) {
                 self.dispatch(Command::ToggleDir(row.path.to_string()));
@@ -3361,7 +3373,7 @@ impl App {
             }
         }
         // A dialog opened mid-drag ends it, keeping the size from before.
-        if self.modal.is_some() { self.explorer_drag = None; self.split_drag = None; self.results_drag = None; self.terminal_resize = None; self.scrollbar_drag = None; }
+        if self.modal.is_some() { self.explorer_drag = None; self.split_drag = None; self.results_drag = None; self.results_list_drag = None; self.terminal_resize = None; self.scrollbar_drag = None; }
         // The results heading drags the panel's share of the height.
         if self.results_drag.is_some() {
             let main = self.layout.reading.union(self.layout.results);
@@ -3417,6 +3429,24 @@ impl App {
                 _ => self.split_drag = None,
             }
         }
+        // The line between the results list and its preview drags the list's share of the width.
+        if self.results_list_drag.is_some() {
+            match event.kind {
+                MouseEventKind::Drag(MouseButton::Left) => {
+                    let r = self.layout.results_panel;
+                    self.results_list_drag = Some((u32::from(x.saturating_sub(r.x)) * 1000 / u32::from(r.width.max(1))).clamp(150, 850));
+                    return;
+                }
+                MouseEventKind::Up(MouseButton::Left) => {
+                    let share = self.results_list_drag.take();
+                    if share != Some(self.divider_from) {
+                        self.dispatch(Command::SetLayout(code_core::session::Layout { results_list_permille: share, ..self.session.state().layout() }));
+                    }
+                    return;
+                }
+                _ => self.results_list_drag = None,
+            }
+        }
         // A held scrollbar thumb follows the pointer, until its pane shows another tab or file.
         if let Some(held) = self.scrollbar_drag
             && matches!(event.kind, MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left))
@@ -3444,6 +3474,16 @@ impl App {
             self.results_drag = Some(self.session.state().layout().results_permille.unwrap_or(now));
             self.divider_from = self.results_drag.unwrap_or(now);
             self.focus = Focus::Results;
+            self.drag = None;
+            return;
+        }
+        if self.modal.is_none() && event.kind == MouseEventKind::Down(MouseButton::Left) && Some(x) == self.layout.results_divider
+            && y >= self.layout.results.y && y < self.layout.results.bottom()
+        {
+            let r = self.layout.results_panel;
+            let now = u32::from(self.layout.results.width) * 1000 / u32::from(r.width.max(1));
+            self.results_list_drag = Some(self.session.state().layout().results_list_permille.unwrap_or(now));
+            self.divider_from = self.results_list_drag.unwrap_or(now);
             self.drag = None;
             return;
         }

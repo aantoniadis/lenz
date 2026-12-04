@@ -809,6 +809,8 @@ pub struct PaneGeom {
 pub enum Drag {
     Explorer,
     Results,
+    /// The line between the results list and the preview beside it.
+    ResultsList,
     /// The terminal panel's top edge.
     Terminal,
     Split,
@@ -2062,7 +2064,8 @@ impl ReaderView {
         if self.results_focus && self.results_key(key, ctrl, window, cx) {
             return;
         }
-        if self.tree_focus && self.tree_key(key, ctrl, cx) {
+        // Alt/Cmd chords (Back/Forward) pass the tree by
+        if self.tree_focus && !k.modifiers.alt && !k.modifiers.platform && self.tree_key(key, ctrl, cx) {
             return;
         }
         // macOS Word Motion: Option+Left/Right move by word, Shift selecting, as there natively and in IntelliJ's macOS
@@ -3452,13 +3455,20 @@ impl ReaderView {
             ("home", false) => self.tree_move(0),
             ("end", false) => self.tree_move(len.saturating_sub(1)),
             ("enter", false) => {
-                let path = self.session.state().tree_rows().nth(at).map(|row| row.path.clone());
+                let row = self.session.state().tree_rows().nth(at).map(|row| (row.path.clone(), row.dir.is_none()));
                 self.activate_row(at, false, cx);
-                if let Some(path) = path { self.focus_archive_member(&path); }
+                if let Some((path, file)) = row {
+                    // an opened file takes the keys, as in the terminal (browse/retry/up rows keep them)
+                    if file && !self.session.state().archive_tree().is_virtual(&path) { self.tree_focus = false; }
+                    self.focus_archive_member(&path);
+                }
             }
             ("right", false) if expanded == Some(false) => self.activate_row(at, false, cx),
             ("left", false) if expanded == Some(true) => self.activate_row(at, false, cx),
             ("left", false) if self.archive_parent_key(cx) => {},
+            // a file or a closed folder: its enclosing folder closes; the keys never reach the text
+            ("left", false) => if let Some(parent) = self.session.state().tree_parent(at) { self.activate_row(parent, false, cx) },
+            ("right", false) => {}
             ("escape", false) if !self.session.state().tree_marks().is_empty() => self.dispatch(Command::ClearTreeMarks, cx),
             // Space marks the highlighted entry for Compare Selected (Ctrl+D), as in the terminal.
             ("space", false) => {
@@ -4693,7 +4703,7 @@ impl ReaderView {
     /// I-beam over text; `None` keeps the platform's default.
     pub fn pointer(&self) -> Option<gpui::CursorStyle> {
         match self.drag.or(self.hover_divider) {
-            Some(Drag::Explorer | Drag::Annotations { .. }) => Some(gpui::CursorStyle::ResizeLeftRight),
+            Some(Drag::Explorer | Drag::ResultsList | Drag::Annotations { .. }) => Some(gpui::CursorStyle::ResizeLeftRight),
             Some(Drag::Split) if self.session.state().split() == Some(Split::Columns) => Some(gpui::CursorStyle::ResizeLeftRight),
             Some(Drag::Split | Drag::Results | Drag::Terminal) => Some(gpui::CursorStyle::ResizeUpDown),
             None if self.link.is_some() || self.run_hovered().is_some() || self.mark_hovered().is_some() || self.app_menu_hover || self.commands_hover || self.nav_hover.is_some() || self.preview_hover.is_some() || self.preview_widget_hover => Some(gpui::CursorStyle::PointingHand),
@@ -4913,6 +4923,9 @@ impl ReaderView {
         if self.panel_top < f32::MAX && near(y, self.panel_top) {
             return Some(Drag::Results);
         }
+        if self.panel_list_w < self.width && near(x, self.panel_list_w) && y >= self.panel_list_y && y < self.body_bottom() {
+            return Some(Drag::ResultsList);
+        }
         if self.sidebar_w > 0.0 && self.sidebar_w < self.width && near(x, self.sidebar_w) && below_toolbar {
             return Some(Drag::Explorer);
         }
@@ -4945,6 +4958,7 @@ impl ReaderView {
                 let bottom = self.body_bottom();
                 self.layout.results_permille = permille(((bottom - y) / (bottom - top).max(1.0)).clamp(0.05, 0.95));
             }
+            Drag::ResultsList => self.layout.results_list_permille = permille((x / self.width.max(1.0)).clamp(0.15, 0.85)),
             Drag::Terminal => {
                 if !self.session.state().terminal().shown() { self.drag = None; return; }
                 let (bottom, available) = self.terminal_room();
@@ -5002,7 +5016,7 @@ impl ReaderView {
                 }
             }
             Some(Drag::Tab { .. } | Drag::Scrollbar { .. } | Drag::Tree { .. }) | None => {}
-            Some(Drag::Explorer | Drag::Results | Drag::Split | Drag::Terminal) => self.dispatch(Command::SetLayout(self.layout), cx),
+            Some(Drag::Explorer | Drag::Results | Drag::ResultsList | Drag::Split | Drag::Terminal) => self.dispatch(Command::SetLayout(self.layout), cx),
         }
         self.tab_drop = None;
         cx.notify();
@@ -6464,7 +6478,8 @@ impl Render for ReaderView {
         };
         // A wide window shows the preview beside the list, each with the panel's full height; else below it.
         let side = self.width >= SIDE_PREVIEW_MIN_W;
-        self.panel_list_w = if side { (self.width * 0.45).round() } else { f32::MAX };
+        let list_share = self.layout.results_list_permille.map_or(0.45, |k| (k as f32 / 1000.0).clamp(0.15, 0.85));
+        self.panel_list_w = if side { (self.width * list_share).round() } else { f32::MAX };
         let list_rows = if side { panel_rows.saturating_sub(1) } else { panel_rows.saturating_sub(1).div_ceil(2) };
         let preview_rows = if side { list_rows } else { panel_rows.saturating_sub(1 + list_rows) };
         self.panel_list_rows = list_rows;

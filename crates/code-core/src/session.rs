@@ -1102,6 +1102,8 @@ pub struct Layout {
     pub results_permille: Option<u32>,
     /// The first pane's share of the split file panel, in thousandths.
     pub split_permille: Option<u32>,
+    /// The results list's share of the panel's width while its preview sits beside it, in thousandths.
+    pub results_list_permille: Option<u32>,
     /// The terminal panel's share of the height below the toolbar, in thousandths.
     pub terminal_permille: Option<u32>,
 }
@@ -2800,6 +2802,12 @@ impl State {
     /// Cached project and library rows, with stable identities shared by both explorers.
     pub fn tree_rows(&self) -> impl DoubleEndedIterator<Item = &project::TreeRow> + Clone {
         self.project.as_ref().map_or(&[][..], |p| p.rows()).iter().chain(self.libraries.rows()).chain(self.archive_tree.rows().iter())
+    }
+    /// The row of the folder enclosing tree row `at` (Left on a file or a closed folder closes it); `None` at the top.
+    pub fn tree_parent(&self, at: usize) -> Option<usize> {
+        let depth = self.tree_rows().nth(at)?.depth.checked_sub(1)?;
+        // rows run depth-first: the nearest earlier row one level up is the enclosing folder
+        self.tree_rows().take(at).enumerate().filter(|(_, r)| r.depth == depth && r.dir == Some(true)).last().map(|(i, _)| i)
     }
     pub fn has_tree(&self) -> bool { self.project.is_some() || !self.libraries.rows().is_empty() || !self.archive_tree.rows().is_empty() }
     pub fn archive_tree(&self) -> &crate::archive_tree::Tree { &self.archive_tree }
