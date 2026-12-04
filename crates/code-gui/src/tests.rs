@@ -8839,3 +8839,61 @@ fn gui_escape_then_t_never_trusts_the_folder(cx: &mut TestAppContext) {
         assert!(f.view.read_with(&v, |r, _| !trust_open(r) && r.session().folder_trust() == Some(Trust::Declined)), "{keys}");
     }
 }
+
+/// Every text field takes the pointer as text does: a drag selects from where it started, a double click selects the
+/// word, a triple click the whole field; typing then replaces the selection.
+#[gpui::test]
+fn text_fields_select_by_drag_double_and_triple_click(cx: &mut TestAppContext) {
+    let f = fixture(cx, None);
+    let root = project(f.dir.path(), &["main.rs"]);
+    f.view.update(cx, |v, cx| v.open_root(root.clone(), cx));
+    settle(cx, &f, scanned);
+    f.view.update(cx, |v, cx| v.dispatch(Command::Open(root.join("main.rs")), cx));
+    settle(cx, &f, |r| r.session.state().current_source().is_some());
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1000.0), px(600.0)));
+    draw(&mut v);
+    let field = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.field_source().map(|(_, t, c)| (t.to_owned(), c.selection(t))).expect("a focused field"));
+    let press = |v: &mut VisualTestContext, at: gpui::Point<Pixels>, clicks: usize| {
+        v.simulate_event(gpui::MouseDownEvent { button: MouseButton::Left, position: at, modifiers: Modifiers::default(), click_count: clicks, first_mouse: false });
+        v.simulate_event(gpui::MouseUpEvent { button: MouseButton::Left, position: at, modifiers: Modifiers::default(), click_count: clicks });
+        draw(v);
+    };
+    for (name, open, typed, text, word) in [
+        ("Search Everywhere", "ctrl-k", "f o o space b a r space b a z", "foo bar baz", "bar"),
+        ("Find", "ctrl-f", "f o o space b a r space b a z", "foo bar baz", "bar"),
+        ("Find in Files", "ctrl-shift-f", "f o o space b a r space b a z", "foo bar baz", "bar"),
+        ("Go to Line", "ctrl-g", "1 2 3 space 4 5 6 space 7 8 9", "123 456 789", "456"),
+        ("Save As", "ctrl-shift-s", "f o o space b a r space b a z", "foo bar baz", "bar"),
+    ] {
+        v.simulate_keystrokes("escape escape");
+        v.simulate_keystrokes(open);
+        v.simulate_keystrokes("ctrl-a backspace");
+        v.simulate_keystrokes(typed);
+        draw(&mut v);
+        assert_eq!(field(&mut v), (text.to_owned(), None), "{name}: typed");
+        let b = f.view.read_with(&v, |r, _| r.field_bounds()).unwrap();
+        let y = b.origin.y + b.size.height / 2.0;
+        let char_w = f.view.read_with(&v, |r, _| r.char_w);
+        let x = |i: f32| b.origin.x + px(char_w * i);
+        // Drag from the start across "foo", past the field's left edge and back.
+        v.simulate_mouse_down(point(x(0.1), y), MouseButton::Left, Modifiers::default());
+        v.simulate_mouse_move(point(x(5.4), y), Some(MouseButton::Left), Modifiers::default());
+        v.simulate_mouse_move(point(x(3.1), y), Some(MouseButton::Left), Modifiers::default());
+        v.simulate_mouse_up(point(x(3.1), y), MouseButton::Left, Modifiers::default());
+        draw(&mut v);
+        assert_eq!(field(&mut v).1, Some(0..3), "{name}: a drag selects from where it started");
+        v.simulate_mouse_move(point(x(9.0), y), None, Modifiers::default());
+        assert_eq!(field(&mut v).1, Some(0..3), "{name}: moving after the release keeps the selection");
+        let at = text.find(word).unwrap();
+        press(&mut v, point(x(at as f32 + 1.4), y), 1);
+        press(&mut v, point(x(at as f32 + 1.4), y), 2);
+        assert_eq!(field(&mut v).1, Some(at..at + word.len()), "{name}: a double click selects the word");
+        press(&mut v, point(x(at as f32 + 1.4), y), 3);
+        assert_eq!(field(&mut v).1, Some(0..text.len()), "{name}: a triple click selects the field");
+        press(&mut v, point(x(at as f32 + 1.4), y), 2);
+        v.simulate_keystrokes("x");
+        let expected = format!("{}x{}", &text[..at], &text[at + word.len()..]);
+        assert_eq!(field(&mut v), (expected, None), "{name}: typing replaces the selected word");
+    }
+}

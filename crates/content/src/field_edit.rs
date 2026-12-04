@@ -147,6 +147,16 @@ impl Cursor {
     pub fn selected<'a>(&self, text: &'a str) -> Option<&'a str> {
         text.get(self.selection(text)?)
     }
+    /// What a pointer press at byte `at` selects, as a text editor does: one click places the caret (Shift extends
+    /// from the anchor), two select the word there, three the whole field.
+    pub fn click(&self, text: &str, at: usize, clicks: usize, shift: bool) -> Command {
+        let at = line_edit::clamp(text, at);
+        match clicks {
+            0 | 1 => Command::Select { anchor: if shift { self.anchor.unwrap_or_else(|| self.caret(text)) } else { at }, caret: at },
+            2 => { let word = crate::select::word_at(text, at); Command::Select { anchor: word.start, caret: word.end } }
+            _ => Command::Select { anchor: 0, caret: text.len() },
+        }
+    }
     pub fn all_selected(&self, text: &str) -> bool {
         !text.is_empty() && self.selection(text) == Some(0..text.len())
     }
@@ -385,6 +395,24 @@ impl Fields {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clicks_place_the_caret_select_a_word_or_the_field() {
+        let text = "find  héllo_wörld; x";
+        let at = text.find("llo").unwrap();
+        let start = Cursor { caret: Some(2), anchor: None };
+        assert_eq!(start.click(text, at, 1, false), Command::Select { anchor: at, caret: at });
+        assert_eq!(start.click(text, at, 1, true), Command::Select { anchor: 2, caret: at }, "Shift extends from the caret");
+        let selecting = Cursor { caret: Some(4), anchor: Some(1) };
+        assert_eq!(selecting.click(text, at, 1, true), Command::Select { anchor: 1, caret: at }, "Shift keeps the anchor");
+        let word = text.find('h').unwrap()..text.find(';').unwrap();
+        assert_eq!(start.click(text, at, 2, false), Command::Select { anchor: word.start, caret: word.end });
+        assert_eq!(start.click(text, 4, 2, false), Command::Select { anchor: 4, caret: 6 }, "the space run");
+        assert_eq!(start.click(text, text.len(), 2, false), Command::Select { anchor: text.len() - 1, caret: text.len() }, "the last word at the end");
+        assert_eq!(start.click(text, at, 3, false), Command::Select { anchor: 0, caret: text.len() });
+        assert_eq!(start.click("", 0, 2, false), Command::Select { anchor: 0, caret: 0 });
+        assert_eq!(start.click(text, text.find('é').unwrap() + 1, 1, false), Command::Select { anchor: text.find('é').unwrap(), caret: text.find('é').unwrap() }, "inside a character");
+    }
     #[test]
     fn option_produced_printable_text_is_distinct_from_alt_shortcuts() {
         let text = Key {

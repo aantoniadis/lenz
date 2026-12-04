@@ -457,8 +457,19 @@ impl ReaderView {
         self.cancel_field_native();
         let Some((_, text, cursor)) = self.field_source() else { return false };
         let at = lenz_gpui::field::hit_test(lenz_gpui::field::View { text, cursor, bounds, char_w: self.char_w, active: true }, event.position, window, self.metrics());
-        let anchor = if event.modifiers.shift { cursor.anchor.unwrap_or_else(|| cursor.caret(text)) } else { at };
-        self.apply_field_command(lenz_content::field_edit::Command::Select { anchor, caret: at }, cx);
+        let command = cursor.click(text, at, event.click_count, event.modifiers.shift);
+        // A held single click drags the selection from where it started.
+        self.field_drag = match command { lenz_content::field_edit::Command::Select { anchor, .. } if event.click_count <= 1 => Some(anchor), _ => None };
+        self.apply_field_command(command, cx);
+        true
+    }
+    /// A drag from a field click extends its selection to the character nearest the pointer, past either end included.
+    pub(super) fn field_drag_to(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(anchor) = self.field_drag else { return false };
+        if event.pressed_button != Some(MouseButton::Left) { self.field_drag = None; return false; }
+        let (Some(bounds), Some((_, text, cursor))) = (self.field_bounds(), self.field_source()) else { self.field_drag = None; return false };
+        let at = lenz_gpui::field::hit_test(lenz_gpui::field::View { text, cursor, bounds, char_w: self.char_w, active: true }, event.position, window, self.metrics());
+        if cursor.caret(text) != at { self.apply_field_command(lenz_content::field_edit::Command::Select { anchor, caret: at }, cx); }
         true
     }
 }

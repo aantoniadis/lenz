@@ -293,6 +293,8 @@ pub struct Viewer {
     field_native:crate::field_edit::Native,
     field_native_owner:Option<u64>,
     field_native_stale:bool,
+    /// The anchor of a selection being dragged in the focused text field.
+    field_drag:Option<usize>,
     field_native_registered:std::rc::Rc<std::cell::Cell<bool>>,
     field_native_observed:bool,
     field_native_changes:u8,
@@ -776,7 +778,7 @@ impl Viewer {
         comparison.banner = gave_up.then(|| "Unable to calculate diff — file too big / too many changes".into());
         let mut viewer = Viewer {
             field_inputs:Default::default(),field_input_modal:None,
-            field_native:Default::default(),field_native_owner:None,field_native_stale:false,field_native_registered:Default::default(),field_native_observed:false,field_native_changes:0,field_native_suppress:None,
+            field_native:Default::default(),field_native_owner:None,field_native_stale:false,field_drag:None,field_native_registered:Default::default(),field_native_observed:false,field_native_changes:0,field_native_suppress:None,
             #[cfg(all(test, feature="gui-test"))]
             spawned_comparisons: Vec::new(),
             palette: cx.global::<themes::GuiThemes>().0.snapshot().palette,
@@ -2520,6 +2522,7 @@ impl Viewer {
     }
 
     fn on_mouse_up(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ev.button == MouseButton::Left { self.field_drag = None; }
         if self.nav_bar_grab.take().is_some() { return; }
         self.message_release(cx);
         self.pr_dialog_release();
@@ -2643,6 +2646,7 @@ impl Viewer {
     }
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.native_field_drag(ev, window, cx) { return; }
         if self.resize_blocked(){self.panes.drag=None;}
         if self.modal().is_some_and(|m|matches!(m,Modal::Question|Modal::Discard|Modal::Checkout|Modal::About|Modal::Theme|Modal::Help)){return;}
         let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));

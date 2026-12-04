@@ -453,14 +453,50 @@ impl Viewer {
             window,
             metrics(&self.font),
         );
-        let anchor = if event.modifiers.shift {
-            cursor.anchor.unwrap_or(cursor.caret(text))
-        } else {
-            at
+        let command = cursor.click(text, at, event.click_count, event.modifiers.shift);
+        // A held single click drags the selection from where it started.
+        self.field_drag = match command {
+            crate::field_edit::Command::Select { anchor, .. } if event.click_count <= 1 => Some(anchor),
+            _ => None,
         };
-        self.field_command(crate::field_edit::Command::Select { anchor, caret: at }, cx);
+        self.field_command(command, cx);
         window.focus(&self.focus, cx);
         cx.stop_propagation();
+        true
+    }
+    /// A drag from a field click extends its selection to the character nearest the pointer, past either end included.
+    pub(super) fn native_field_drag(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(anchor) = self.field_drag else {
+            return false;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.field_drag = None;
+            return false;
+        }
+        let (Some(bounds), Some((_, text, cursor))) = (self.native_field_bounds(), self.native_field()) else {
+            self.field_drag = None;
+            return false;
+        };
+        let at = lenz_gpui::field::hit_test(
+            lenz_gpui::field::View {
+                text,
+                cursor,
+                bounds,
+                char_w: self.text_char_w(),
+                active: true,
+            },
+            event.position,
+            window,
+            metrics(&self.font),
+        );
+        if cursor.caret(text) != at {
+            self.field_command(crate::field_edit::Command::Select { anchor, caret: at }, cx);
+        }
         true
     }
 }
@@ -796,6 +832,47 @@ mod tests {
         f.viewer.read_with(cx, |v, _| assert!(!v.edits.has_dirty()));
     }
 
+    /// The find field takes the pointer as text does: a drag selects from where it started, a double click the
+    /// word, a triple click the whole field; typing then replaces the selection.
+    #[gpui::test]
+    fn gui_field_selects_by_drag_double_and_triple_click(cx: &mut TestAppContext) {
+        let f = parity_tests::fixture_named(cx, "old\n", "unchanged\n", "txt");
+        f.window
+            .update(cx, |v, w, cx| {
+                w.focus(&v.focus, cx);
+                v.on_key(&event("f", true, false, false), w, cx);
+                for key in ["f", "o", "o", "space", "b", "a", "r", "space", "b", "a", "z"] {
+                    v.on_key(&event(key, false, false, false), w, cx);
+                }
+                let selection = |v: &Viewer| v.native_field().map(|(_, t, c)| (t.to_owned(), c.selection(t))).unwrap();
+                let b = v.native_field_bounds().unwrap();
+                let y = b.origin.y + b.size.height / 2.0;
+                let char_w = v.text_char_w();
+                let x = |i: f32| b.origin.x + px(char_w * i);
+                let down = |at, clicks| MouseDownEvent { button: MouseButton::Left, position: at, modifiers: gpui::Modifiers::default(), click_count: clicks, first_mouse: false };
+                let up = |at, clicks| MouseUpEvent { button: MouseButton::Left, position: at, modifiers: gpui::Modifiers::default(), click_count: clicks };
+                let moved = |at, pressed| MouseMoveEvent { position: at, pressed_button: pressed, modifiers: gpui::Modifiers::default() };
+                v.on_mouse_down(&down(point(x(0.1), y), 1), w, cx);
+                v.on_mouse_move(&moved(point(x(5.4), y), Some(MouseButton::Left)), w, cx);
+                v.on_mouse_move(&moved(point(x(3.1), y), Some(MouseButton::Left)), w, cx);
+                v.on_mouse_up(&up(point(x(3.1), y), 1), w, cx);
+                assert_eq!(selection(v).1, Some(0..3), "a drag selects from where it started");
+                v.on_mouse_move(&moved(point(x(9.0), y), None), w, cx);
+                assert_eq!(selection(v).1, Some(0..3), "moving after the release keeps the selection");
+                for (clicks, expected) in [(1, None), (2, Some(4..7)), (3, Some(0..11))] {
+                    v.on_mouse_down(&down(point(x(5.4), y), clicks), w, cx);
+                    v.on_mouse_up(&up(point(x(5.4), y), clicks), w, cx);
+                    assert_eq!(selection(v).1, expected, "{clicks} clicks");
+                }
+                v.on_mouse_down(&down(point(x(5.4), y), 2), w, cx);
+                v.on_mouse_up(&up(point(x(5.4), y), 2), w, cx);
+                assert_eq!(selection(v).1, Some(4..7));
+                v.on_key(&event("x", false, false, false), w, cx);
+                assert_eq!(selection(v), ("foo x baz".into(), None), "typing replaces the selected word");
+            })
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(f.dir.path().join("right.txt")).unwrap(), "unchanged\n");
+    }
     #[gpui::test]
     fn gui_native_find_preserves_alt_options_and_mouse_uses_grapheme_boundaries(
         cx: &mut TestAppContext,
