@@ -5,7 +5,7 @@
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
-    sync::mpsc,
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
@@ -66,8 +66,22 @@ impl Change {
     }
 }
 
-/// Folders to watch, and where to say the registration is done.
-type Request = (BTreeSet<PathBuf>, Option<mpsc::Sender<()>>);
+/// Folders to watch, watched folders that went away (their platform watch with them), and where to say the
+/// registration is done.
+type Request = (BTreeSet<PathBuf>, BTreeSet<PathBuf>, Option<mpsc::Sender<()>>);
+
+/// Paths reported removed or renamed away since the last [`Watcher::set`]: a watched folder among them lost its
+/// platform watch, and must be registered again if it comes back (a checkout writes it anew).
+type Gone = Arc<Mutex<BTreeSet<PathBuf>>>;
+
+/// The paths `event` says no longer exist where they were.
+fn gone_paths(event: &notify::Event) -> &[PathBuf] {
+    match (&event.kind, event.paths.as_slice()) {
+        (EventKind::Modify(ModifyKind::Name(RenameMode::Both)), [from, ..]) => std::slice::from_ref(from),
+        (EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(RenameMode::From | RenameMode::Any)), paths) => paths,
+        _ => &[],
+    }
+}
 
 /// Watches a set of folders (each non-recursively); changes arrive coalesced through `send`. Registration runs on
 /// the watcher's own thread, so a large set never blocks the caller.
@@ -75,6 +89,7 @@ pub struct Watcher {
     /// Requests for the registration thread: the folders to watch (latest wins), and where to say it is done.
     requests: Option<mpsc::Sender<Request>>,
     last: BTreeSet<PathBuf>,
+    gone: Gone,
 }
 
 impl Watcher {
@@ -83,22 +98,34 @@ impl Watcher {
     pub fn new(send: impl Fn(Change) -> bool + Send + 'static) -> Self {
         let (tx, rx) = mpsc::channel();
         let missed = tx.clone();
-        let Ok(mut inner) = notify::recommended_watcher(move |e| {
+        let gone = Gone::default();
+        let removed = gone.clone();
+        let Ok(mut inner) = notify::recommended_watcher(move |e: notify::Result<notify::Event>| {
+            // noted before the change is delivered, so the rescan it starts registers the folder again
+            if let Ok(event) = &e && !gone_paths(event).is_empty() && let Ok(mut gone) = removed.lock() {
+                gone.extend(gone_paths(event).iter().cloned());
+            }
             let _ = tx.send(e);
         }) else {
-            return Self { requests: None, last: BTreeSet::new() };
+            return Self { requests: None, last: BTreeSet::new(), gone };
         };
         if std::thread::Builder::new().name("reader-watch".into()).spawn(move || coalesce(&rx, &send)).is_err() {
-            return Self { requests: None, last: BTreeSet::new() };
+            return Self { requests: None, last: BTreeSet::new(), gone };
         }
         let (requests, wanted) = mpsc::channel::<Request>();
         let registered = std::thread::Builder::new().name("reader-watch-set".into()).spawn(move || {
             let mut watched = BTreeSet::new();
-            while let Ok((mut want, mut done)) = wanted.recv() {
+            while let Ok((mut want, mut lost, mut done)) = wanted.recv() {
                 let mut waiting = Vec::new();
-                while let Ok((newer, newer_done)) = wanted.try_recv() {
+                while let Ok((newer, newer_lost, newer_done)) = wanted.try_recv() {
                     waiting.extend(done.take());
+                    lost.extend(newer_lost);
                     (want, done) = (newer, newer_done); // only the latest set matters
+                }
+                // the platform dropped these watches with their folders: forget them, so a folder back at the same
+                // path is watched anew
+                for p in lost {
+                    if watched.remove(&p) { let _ = inner.unwatch(&p); }
                 }
                 for p in watched.difference(&want) {
                     let _ = inner.unwatch(p);
@@ -124,7 +151,7 @@ impl Watcher {
                 }
             }
         });
-        Self { requests: registered.ok().map(|_| requests), last: BTreeSet::new() }
+        Self { requests: registered.ok().map(|_| requests), last: BTreeSet::new(), gone }
     }
 
     pub fn available(&self) -> bool {
@@ -133,7 +160,7 @@ impl Watcher {
 
     /// Register a few immediately needed folders without dropping the inventory's existing watches.
     pub(crate) fn include(&mut self, wanted: BTreeSet<PathBuf>) -> bool {
-        if wanted.is_subset(&self.last) { return true; }
+        if wanted.is_subset(&self.last) && self.gone.lock().is_ok_and(|g| g.is_empty()) { return true; }
         self.set(self.last.union(&wanted).cloned().collect())
     }
 
@@ -144,12 +171,17 @@ impl Watcher {
         while wanted.len() > MAX_WATCHED {
             wanted.pop_last();
         }
-        if wanted != self.last && let Some(r) = &self.requests {
+        // watched folders under a path removed or renamed away since the last set
+        let gone = self.gone.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default();
+        let lost: BTreeSet<PathBuf> = if gone.is_empty() { BTreeSet::new() } else {
+            self.last.iter().filter(|l| l.ancestors().any(|a| gone.contains(a))).cloned().collect()
+        };
+        if (wanted != self.last || !lost.is_empty()) && let Some(r) = &self.requests {
             // A few new folders (an opened file's) are registered before returning, so a change right after opening
             // is not missed; a large inventory registers in the background.
-            let few = wanted.difference(&self.last).count() <= 64;
+            let few = wanted.difference(&self.last).count() + lost.len() <= 64;
             let (done, registered) = mpsc::channel();
-            let _ = r.send((wanted.clone(), few.then_some(done)));
+            let _ = r.send((wanted.clone(), lost, few.then_some(done)));
             if few {
                 let _ = registered.recv_timeout(Duration::from_millis(200));
             }
@@ -225,6 +257,37 @@ mod tests {
             assert_eq!(change.moves, [(a.clone(), dir.join("b.txt"))]);
             assert!(change.structure);
         }
+    }
+
+    #[test]
+    fn a_folder_deleted_and_recreated_is_watched_again_by_the_same_set() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().canonicalize().unwrap();
+        let (app, deep) = (dir.join("app"), dir.join("app/models"));
+        std::fs::create_dir_all(&deep).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let mut w = Watcher::new(move |c| tx.send(c).is_ok());
+        let folders: BTreeSet<PathBuf> = [dir.clone(), app.clone(), deep.clone()].into();
+        assert!(w.set(folders.clone()));
+        let drain = |rx: &mpsc::Receiver<Change>| { let mut all = Change::default(); while let Ok(c) = rx.recv_timeout(SETTLE * 6) { all.paths.extend(c.paths); all.registered.extend(c.registered); } all };
+        assert!(drain(&rx).registered.contains(&deep));
+        // a checkout that removes the folder and writes it back (a new inode), before the inventory saw it missing
+        std::fs::remove_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&deep).unwrap();
+        drain(&rx);
+        // the rescan finds the same folders: they are registered again, and their new files are seen
+        assert!(w.set(folders.clone()));
+        assert!(drain(&rx).registered.is_superset(&[app.clone(), deep.clone()].into()), "registered again");
+        std::fs::write(deep.join("user.rb"), "class User; end\n").unwrap();
+        assert!(drain(&rx).touches(&deep.join("user.rb")), "a later file in the recreated folder is seen");
+        // an opened file's folder (include) is registered again too
+        std::fs::remove_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&app).unwrap();
+        drain(&rx);
+        assert!(w.include([app.clone()].into()));
+        drain(&rx);
+        std::fs::write(app.join("a.rb"), "a").unwrap();
+        assert!(drain(&rx).touches(&app.join("a.rb")));
     }
 
     #[test]
