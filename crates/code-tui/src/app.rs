@@ -2192,7 +2192,8 @@ impl App {
         self.prompt(Prompt::BranchMenu { target: r.target, label: r.label, query, row: at });
     }
     /// Runs a Git Branches row's action.
-    fn branch_action(&mut self, target: code_core::branches::BranchTarget, action: code_core::branches::BranchAction) {
+    /// `diff`: what a comparison action opens, read while the popup was open.
+    fn branch_action(&mut self, target: code_core::branches::BranchTarget, action: code_core::branches::BranchAction, diff: Option<code_core::branches::GitDiff>) {
         use code_core::branches::{BranchAction, BranchTarget};
         self.dispatch(Command::CloseBranches);
         match (action, target) {
@@ -2207,11 +2208,12 @@ impl App {
                 self.new_view = true;
                 self.new_view_root = Some(path);
             }
-            (BranchAction::CompareWithWorkingTree | BranchAction::ChangesSinceBranching, t) => {
-                if let Some(diff) = code_core::branches::GitDiff::of(&t, action) {
+            (BranchAction::CompareWithWorkingTree | BranchAction::BranchChanges | BranchAction::CompareWithCurrent, _) => {
+                if let Some(diff) = diff {
                     self.git_diff(&diff);
                 }
             }
+            (BranchAction::CompareWithBranch, t) => if let Some(rev) = t.rev() { self.dispatch(Command::CompareBranchWith(rev)) },
             (BranchAction::Open | BranchAction::OpenInNewWindow, _) => {}
             (BranchAction::ToggleFavorite, t) => if let Some(rev) = t.rev() { self.dispatch(Command::ToggleFavoriteBranch(rev)) },
         }
@@ -2537,6 +2539,12 @@ impl App {
                     ChoiceTarget::Branch(t) => self.session.branch_enter(t),
                     _ => None,
                 };
+                // and what it compares: closing the popup ends Compare with Branch…'s pair
+                let diff = match &choice.target {
+                    ChoiceTarget::Branch(t) => enter.and_then(|a| self.session.branch_diff(t, a)),
+                    ChoiceTarget::BranchAction(t, a) => self.session.branch_diff(t, *a),
+                    _ => None,
+                };
                 self.close_modal();
                 match choice.target {
                     ChoiceTarget::Information | ChoiceTarget::ServerRuntime(_) | ChoiceTarget::Keymap(_) => {}
@@ -2562,11 +2570,11 @@ impl App {
                         code_core::branches::BranchTarget::Action(id) => self.run(id),
                         t => {
                             if let Some(action) = enter {
-                                self.branch_action(t, action);
+                                self.branch_action(t, action, diff);
                             }
                         }
                     },
-                    ChoiceTarget::BranchAction(target, action) => self.branch_action(target, action),
+                    ChoiceTarget::BranchAction(target, action) => self.branch_action(target, action, diff),
                     ChoiceTarget::Sibling { pane, crumb, index } => {
                         self.dispatch(Command::FocusPane(pane));
                         if let Some(s) = self.session.state().siblings(pane, crumb).get(index) {

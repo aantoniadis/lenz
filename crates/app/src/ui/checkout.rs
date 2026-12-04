@@ -94,6 +94,10 @@ impl Viewer {
             SourceEntry::Command(command) => self.git_command(command, cx),
             SourceEntry::Run(action) => self.run_action(action, window, cx),
             SourceEntry::NewBranchFrom(from) => self.git_prompt = Some(GitPrompt::NewBranch { from: Some(from), name: String::new(), checkout: true, error: None }),
+            SourceEntry::PickBranch(pick) => {
+                let opened = self.repo.as_mut().map(|r| r.open_branch_pick(pick));
+                self.show_branch_list(opened, cx);
+            }
         }
         cx.notify();
     }
@@ -268,7 +272,7 @@ mod gui_tests {
         });
         viewer.update(&mut cx, |v, cx| assert!(v.picker_menu(x, y, cx)));
         let labels = viewer.read_with(&cx, |v, _| v.menu.as_ref().unwrap().items.iter().map(|i| i.0.clone()).collect::<Vec<_>>());
-        assert_eq!(labels, ["Checkout", "New Branch from Here…", "Compare with Current"]);
+        assert_eq!(labels, ["Checkout", "New Branch from Here…", "Show Branch Changes", "Compare with Branch…", "Compare with Current"]);
         keys(&mut cx, &window, &["enter"]);
         pump(&mut cx, &viewer, done);
         assert_eq!(branch(dir.path()), "other");

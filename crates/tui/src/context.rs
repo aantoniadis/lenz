@@ -244,6 +244,10 @@ impl App {
                         Action::Source(lenz::repository_session::SourceEntry::Run(action)) => self.run_action(action),
                         Action::Source(lenz::repository_session::SourceEntry::Command(command)) => self.git_command(command),
                         Action::Source(lenz::repository_session::SourceEntry::NewBranchFrom(from)) => if let Some(repo) = &mut self.repository { repo.begin_new_branch(Some(from)); },
+                        Action::Source(lenz::repository_session::SourceEntry::PickBranch(pick)) => {
+                            let opened = self.repository.as_mut().map(|r| r.core.open_branch_pick(pick));
+                            self.show_branch_list(opened);
+                        }
                         Action::Fold(block) => self.session.fold_block(block),
                         Action::Apply(block, onto) => self.session.edit(lenz::edit_session::EditCommand::Apply { block, onto }),
                         Action::Text(command) => self.interaction(command),
@@ -332,7 +336,7 @@ impl App {
                 let reason = match &entry {
                     SourceEntry::Run(action) => lenz::catalog::Availability::disabled(&*self, *action).map(|r| r.into_owned()),
                     SourceEntry::Command(command) => self.repository.as_ref().and_then(|r| r.core.disabled(command)).map(str::to_string),
-                    SourceEntry::NewBranchFrom(_) => None,
+                    SourceEntry::NewBranchFrom(_) | SourceEntry::PickBranch(_) => None,
                 };
                 Item { label: label.into(), reason, action: Action::Source(entry) }
             }).collect();

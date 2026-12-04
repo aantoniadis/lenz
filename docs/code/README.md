@@ -788,10 +788,13 @@ The Git menu also compares the working tree as it is (uncommitted and untracked 
 **Show Local Changes** against the last commit (what the next commit would hold); **Compare with Branch, Tag or
 Revision…** against one picked from a list of branches and tags, or any revision typed; **Compare with Base Branch**
 against the base branch as it is now (your local `main` or `master`, else the remote's default branch, else
-`origin/main` or `origin/master`; Lenz never fetches); **Show Changes Since Branch Start** against the point the current branch split from that base, so
-only what the branch changes, not the base's later updates; **Compare with Worktree…** lists the other worktrees and compares the two folders. A row's actions in Git
-Branches… add **Compare with Working Tree** (branches, tags and worktrees) and **Show Changes Since Branching from
-Here** (other branches). Folder comparisons inside a repository skip what the folders' `.gitignore` files or your own global
+`origin/main` or `origin/master`; Lenz never fetches); **Show Branch Changes** (Alt+Shift+B) opens Lenz Diff's branch view (`lenz diff branch`): what the current branch changed
+since it split from that base, working tree included, not the base's later updates; **Compare with Worktree…** lists the other worktrees and compares the two folders. A row's actions in Git
+Branches… add **Compare with Working Tree** (branches, tags and worktrees) and, for branches, **Show Branch Changes** (that
+branch's committed changes since its base), **Compare with Branch…** (the list again; Enter compares the two tips) and
+**Compare with Current** (its tip against the current branch's). A base chosen with Lenz Diff's **Change Base…** is used
+here too, by Compare with Base Branch and Run Tests for Branch Changes; on the base branch itself, Show Branch Changes and
+Run Tests for Branch Changes say so and start nothing. Folder comparisons inside a repository skip what the folders' `.gitignore` files or your own global
 excludes ignore (`target/`, `node_modules/`); submodules and nested repositories are compared by their own `.gitignore` files. A
 compared folder's `.git/info/exclude` and repository-local `core.excludesFile` hide nothing, since they are never compared, and a
 `.gitignore` that ignores itself is still listed.

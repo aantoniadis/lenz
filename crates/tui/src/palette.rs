@@ -28,6 +28,20 @@ impl App {
         self.command_palette = Some(Palette::new(terminal_keys(catalog::entries(&self.scope())), &*self));
     }
 
+    /// The branch list the core opened (Compare with Branch…, Change Base…), in the palette; else why not.
+    pub(crate) fn show_branch_list(&mut self, opened: Option<Result<(), String>>) {
+        match opened {
+            Some(Ok(())) => {
+                let entries = self.repository.as_ref().map_or_else(Vec::new, |r| r.core.branch_pick_entries());
+                self.toolbar.close();
+                self.prompt = None;
+                self.command_palette = Some(Palette::new(entries, &*self));
+            }
+            Some(Err(why)) => self.session.set_notice(why),
+            None => {}
+        }
+    }
+
     /// Run a catalog action; every variant is handled here and nowhere else. The palette closes first.
     pub(crate) fn run_action(&mut self, action: Action) {
         // an action on the diff or a file shows the diff first
@@ -74,6 +88,11 @@ impl App {
                     Some(Ok(None)) | None => {}
                 }
             }
+            Action::Repository(action @ (RepoAction::CompareWithBranch | RepoAction::ChangeBase)) => {
+                let opened = self.repository.as_mut().map(|r| r.core.start_branch_pick(action));
+                self.show_branch_list(opened);
+            }
+            Action::Branch(n) => self.repository_command(R::PickBranch(n)),
             Action::Repository(RepoAction::NewBranch) => if let Some(repo) = &mut self.repository { repo.begin_new_branch(None); },
             Action::Repository(RepoAction::CheckoutRevision) => if let Some(repo) = &mut self.repository { repo.begin_revision(); },
             Action::Repository(RepoAction::Back) => self.navigate(false),
@@ -179,6 +198,9 @@ impl Availability for App {
             Action::Image(index) => lenz::image_session::image_commands().get(index).zip(self.visual.rendering()).and_then(|(e, doc)| e.disabled(doc, self.visual.image_state())).map(Cow::Borrowed),
             Action::Repository(RepoAction::Refresh | RepoAction::Branches | RepoAction::NewBranch | RepoAction::CheckoutRevision) => None,
             Action::Repository(RepoAction::Filter) => None,
+            Action::Branch(_) => None,
+            Action::Repository(action @ (RepoAction::CompareWithBranch | RepoAction::ChangeBase)) =>
+                self.repository.as_ref().and_then(|r| r.core.action_command(action, "").err()).map(Cow::Borrowed),
             Action::Repository(action @ (RepoAction::StagedChanges | RepoAction::CopyUrl | RepoAction::OpenUrl | RepoAction::LocalChanges
                 | RepoAction::AllBranches | RepoAction::CurrentBranch | RepoAction::CompareBranch { .. } | RepoAction::CompareCommit
                 | RepoAction::NextParent | RepoAction::FileHistory | RepoAction::WriteGraph | RepoAction::CopyHash | RepoAction::CopySubject

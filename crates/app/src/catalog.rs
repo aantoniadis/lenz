@@ -20,8 +20,12 @@ pub enum RepoAction {
     Refresh, Branches, StagedChanges, CopyUrl, OpenUrl, Back, Forward,
     /// Edit the history filter (messages and paths).
     Filter, LocalChanges, AllBranches, CurrentBranch,
-    /// The sidebar's selected branch against the current one: from their merge base, or tip to tip.
+    /// The sidebar's selected branch: its changes since its base (`merge_base`), or its tip against the current one's.
     CompareBranch { merge_base: bool },
+    /// The selected branch (else the current one) against a branch picked from the branch list, tip to tip.
+    CompareWithBranch,
+    /// Count the shown branch's changes from a branch picked from the branch list.
+    ChangeBase,
     /// The selected commit against the sidebar's selected branch.
     CompareCommit,
     NextParent, FileHistory, WriteGraph, CopyHash, CopySubject, CopyDetails, ShowInGraph,
@@ -31,7 +35,7 @@ pub enum RepoAction {
     ToggleMessage,
     /// Ask for a new branch's name (from HEAD); Checkout Tag or Revision… asks for the revision.
     NewBranch, CheckoutRevision,
-    /// The working tree against where HEAD split from its base branch.
+    /// The selected branch's (else the current one's) changes since its base.
     BranchChanges,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +49,10 @@ pub enum Action {
     Comparison(Command), Interaction(Interaction), Edit(EditMenuCommand), File(FileAction),
     /// Index into `image_session::image_commands()`.
     Image(usize),
-    Repository(RepoAction), Pr(PrAction), Merge(Act), Pick(PickAct), Layout(LayoutCommand), Help(HelpAction),
+    Repository(RepoAction),
+    /// Row `n` of the branch list (Compare with Branch…, Change Base…).
+    Branch(usize),
+    Pr(PrAction), Merge(Act), Pick(PickAct), Layout(LayoutCommand), Help(HelpAction),
     /// Collapsed folders and the Folder Summary of the File Navigator.
     Folder(crate::folders::FolderAction),
 }
@@ -217,16 +224,20 @@ pub fn entries(scope: &Scope) -> Vec<Entry> {
                             (RepoAction::CopyUrl, command_label(&R::CopyUrl)), (RepoAction::OpenUrl, command_label(&R::OpenUrl)),
                             (RepoAction::Filter, "Filter history (messages and paths)…"), (RepoAction::LocalChanges, "Show local changes"),
                             (RepoAction::AllBranches, "History of all branches"), (RepoAction::CurrentBranch, "History of the current branch"),
+                            (RepoAction::BranchChanges, command_label(&R::BranchChanges { branch: None, base: None })),
+                            (RepoAction::CompareBranch { merge_base: false }, "Compare Branch with Current"),
+                            (RepoAction::CompareWithBranch, "Compare Branch with Branch…"), (RepoAction::ChangeBase, "Change Base…"),
+                            // the names these had before, kept for typed searches
                             (RepoAction::CompareBranch { merge_base: true }, "Compare selected branch with current (merge base)"),
                             (RepoAction::CompareBranch { merge_base: false }, "Compare selected branch with current (tips)"),
+                            (RepoAction::BranchChanges, "Show Changes Since Branch Start"),
                             (RepoAction::CompareCommit, "Compare selected commit with selected branch"),
                             (RepoAction::NextParent, command_label(&R::Parent(0))), (RepoAction::FileHistory, command_label(&R::FileHistory(String::new()))),
                             (RepoAction::WriteGraph, command_label(&R::WriteGraph)), (RepoAction::CopyHash, command_label(&R::CopyHash)),
                             (RepoAction::CopySubject, command_label(&R::CopySubject)), (RepoAction::CopyDetails, command_label(&R::CopyDetails)),
                             (RepoAction::ShowInGraph, command_label(&R::ShowInGraph)), (RepoAction::OpenWorktree, "Open selected worktree"),
                             (RepoAction::ToggleMessage, command_label(&R::ToggleMessage(None))),
-                            (RepoAction::NewBranch, "New Branch…"), (RepoAction::CheckoutRevision, "Checkout Tag or Revision…"),
-                            (RepoAction::BranchChanges, command_label(&R::BranchChanges))]
+                            (RepoAction::NewBranch, "New Branch…"), (RepoAction::CheckoutRevision, "Checkout Tag or Revision…")]
                     .map(|(a, label)| entry(Action::Repository(a), label, G::Repository, None)));
             }
             if scope.pr {

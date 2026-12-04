@@ -7156,8 +7156,8 @@ fn gui_the_git_menu_compares_the_working_tree(cx: &mut TestAppContext) {
     f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::ShowLocalChanges, w, cx));
     assert_eq!(launched_args(&mut v, &f), [vec!["HEAD".to_string()]]);
     // On main, the base branch: it says so and starts nothing.
-    f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::ShowBranchChanges, w, cx));
-    assert!(f.view.read_with(&v, |r, _| r.status()).contains("Show Changes Since Branch Start: main is the base branch"));
+    v.simulate_keystrokes("alt-shift-b");
+    assert!(f.view.read_with(&v, |r, _| r.status()).contains("Show Branch Changes: main is the base branch; choose another base"));
     assert_eq!(launched_args(&mut v, &f).len(), 1);
     // Compare with Base Branch: main's tip.
     f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::CompareWithBase, w, cx));
@@ -7228,7 +7228,7 @@ fn gui_rows_compare_with_the_working_tree_and_since_branching(cx: &mut TestAppCo
     type_text(&mut v, "other");
     v.simulate_keystrokes("alt-enter");
     let menu = f.view.read_with(&v, |r, _| r.modal_rows().into_iter().map(|r| r.0).collect::<Vec<_>>());
-    assert_eq!(&menu[1..], ["Checkout", "New Branch from Here…", "Compare with Working Tree", "Show Changes Since Branching from Here", "Add to Favorites"]);
+    assert_eq!(&menu[1..], ["Checkout", "New Branch from Here…", "Compare with Working Tree", "Show Branch Changes", "Compare with Branch…", "Compare with Current", "Add to Favorites"]);
     v.simulate_keystrokes("down down enter");
     assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.session().state().branches().is_none()));
     assert_eq!(launched_args(&mut v, &f), [vec!["refs/heads/other".to_string()]]);
@@ -7236,8 +7236,26 @@ fn gui_rows_compare_with_the_working_tree_and_since_branching(cx: &mut TestAppCo
     settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading));
     type_text(&mut v, "other");
     v.simulate_keystrokes("alt-enter down down down enter");
-    let split = lenz_content::git::testing::git(f.dir.path(), &["rev-parse", "main"]).trim().to_string();
-    assert_eq!(launched_args(&mut v, &f)[1], [split]);
+    assert_eq!(launched_args(&mut v, &f)[1], ["branch", "refs/heads/other"], "its changes since its base");
+    // Compare with Current: the two tips, the row's on the left.
+    v.simulate_keystrokes("ctrl-`");
+    settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading));
+    type_text(&mut v, "other");
+    v.simulate_keystrokes("alt-enter down down down down down enter");
+    assert_eq!(launched_args(&mut v, &f)[2], ["refs/heads/other", "HEAD"]);
+    // Compare with Branch…: the list again, and Enter compares with the picked tip.
+    v.simulate_keystrokes("ctrl-`");
+    settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading));
+    type_text(&mut v, "other");
+    v.simulate_keystrokes("alt-enter down down down down enter");
+    settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading && b.compare_left.is_some()));
+    draw(&mut v);
+    let rows = f.view.read_with(&v, |r, _| r.modal_rows().into_iter().map(|r| r.0).collect::<Vec<_>>());
+    assert!(rows[1].starts_with("Compare with Branch"), "{rows:?}");
+    type_text(&mut v, "side");
+    v.simulate_keystrokes("enter");
+    assert_eq!(launched_args(&mut v, &f)[3], ["refs/heads/other", "refs/heads/side"]);
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none()));
     // Compare with Worktree…: only the other worktree; Enter compares the folders.
     f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::CompareWithWorktree, w, cx));
     settle_for(cx, &f, 10, &|r| r.session().state().branches().is_some_and(|b| !b.loading));
@@ -7247,7 +7265,7 @@ fn gui_rows_compare_with_the_working_tree_and_since_branching(cx: &mut TestAppCo
     assert_eq!(rows.len(), 3, "{rows:?}");
     v.simulate_keystrokes("enter");
     let second = wt.path().join("second").to_string_lossy().into_owned();
-    assert_eq!(launched_args(&mut v, &f)[2].last(), Some(&second));
+    assert_eq!(launched_args(&mut v, &f)[4].last(), Some(&second));
     assert!(f.view.read_with(&v, |r, _| r.modal.is_none()));
     // With the other worktree gone the popup says so, and Escape closes it.
     std::fs::remove_dir_all(wt.path().join("second")).unwrap();
@@ -7261,7 +7279,7 @@ fn gui_rows_compare_with_the_working_tree_and_since_branching(cx: &mut TestAppCo
     assert!(bounds.right() <= px(300.0), "{bounds:?}");
     v.simulate_keystrokes("enter escape");
     assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.session().state().branches().is_none()));
-    assert_eq!(launched_args(&mut v, &f).len(), 3);
+    assert_eq!(launched_args(&mut v, &f).len(), 5);
 }
 
 #[gpui::test]

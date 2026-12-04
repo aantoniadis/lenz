@@ -437,6 +437,9 @@ pub enum Command {
     OpenBranches,
     /// The popup as a pick list for Compare with Branch, Tag or Revision….
     OpenRevisions,
+    /// The popup as a pick list for a branch row's Compare with Branch…: Enter compares this branch's tip (fully
+    /// named) with the picked one.
+    CompareBranchWith(String),
     /// Ctrl+click on explorer entry `path`: mark or unmark it for Compare Selected (`selected`, the highlighted entry,
     /// is marked first).
     MarkTreeRow { path: Arc<str>, selected: Option<Arc<str>> },
@@ -1584,7 +1587,7 @@ impl CommandId {
             Self::ShowLocalChanges => "Show Local Changes",
             Self::CompareWithRevision => "Compare with Branch, Tag or Revision…",
             Self::CompareWithBase => "Compare with Base Branch",
-            Self::ShowBranchChanges => "Show Changes Since Branch Start",
+            Self::ShowBranchChanges => "Show Branch Changes",
             Self::CompareWithWorktree => "Compare with Worktree…",
             Self::ResolveConflicts => "Resolve Conflicts in Lenz Diff",
             Self::AnnotateBlame => "Annotate with Git Blame",
@@ -1766,7 +1769,8 @@ pub enum Completion {
     TerminalStarted { id: crate::terminal::Id, generation: u64, result: Result<crate::terminal::Process, String> },
     TerminalWake { id: crate::terminal::Id, generation: u64 },
     /// The files Run Tests for Local (or Branch) Changes found changed in the project at `root`, for `request`.
-    ChangedFiles { request: u64, root: PathBuf, branch: bool, result: Result<Vec<String>, String> },
+    /// With the name of a remembered base that is gone (forgotten), for a notice.
+    ChangedFiles { request: u64, root: PathBuf, branch: bool, result: Result<(Vec<String>, Option<String>), String> },
     ExplorerCopied { request: u64, result: Result<(), String> },
     FileClipboard { request: u64, result: Result<(), String> },
     ClipboardTextReady { ticket: ClipboardTicket, text: String },
@@ -3529,6 +3533,8 @@ pub struct Session {
     branches_requests: Arc<AtomicU64>,
     /// One repository's metadata, retained across popup dismissal; refreshed on every open.
     branches_cache: Option<(PathBuf, lenz_content::branches::Refs, Vec<lenz_content::branches::Worktree>)>,
+    /// Each branch's chosen base: Lenz Diff's shared store for the user's own state, else one beside the recents.
+    pub(crate) branch_bases: lenz_content::branch_bases::BranchBases,
     /// The last file-status read asked for; a running read stops when it is no longer this one.
     git_status_requests: Arc<AtomicU64>,
     git_status_running: bool,
@@ -3584,6 +3590,10 @@ impl Session {
     pub fn new(config: Config) -> Self { Self::with_text_input(config, false) }
     /// The adapter supplies its validated native input capability once at construction.
     pub fn with_text_input(config: Config, text_input_enabled: bool) -> Self {
+        // tests and other configurations keep their state apart, this store too
+        let own_state = config.recent.parent().and_then(Path::parent) == Some(xdg_state().as_path());
+        let branch_bases = if own_state { lenz_content::branch_bases::BranchBases::shared() }
+            else { lenz_content::branch_bases::BranchBases::at(config.recent.with_file_name("branch-bases.json")) };
         let recent = read_recent(&config.recent);
         let recent_alone_file = config.recent.with_file_name("recent-files.json");
         let recent_alone = read_recent(&recent_alone_file);
@@ -3814,6 +3824,7 @@ impl Session {
             pending_checkout: None,
             branches_requests: Arc::new(AtomicU64::new(0)),
             branches_cache: None,
+            branch_bases,
             git_status_requests: Arc::new(AtomicU64::new(0)),
             git_status_running: false,
             git_status_again: false,
@@ -5999,14 +6010,15 @@ impl Session {
                 t.approximate = false;
                 Effect { repaint: changed, copy: None, ..Effect::default() }
             }
-            c @ (Command::OpenBranches | Command::OpenWorktrees | Command::OpenRevisions) => {
-                let (worktrees_only, revisions_only) = (matches!(c, Command::OpenWorktrees), matches!(c, Command::OpenRevisions));
-                let id = match c { Command::OpenWorktrees => CommandId::CompareWithWorktree, Command::OpenRevisions => CommandId::CompareWithRevision, _ => CommandId::GitBranches };
+            c @ (Command::OpenBranches | Command::OpenWorktrees | Command::OpenRevisions | Command::CompareBranchWith(_)) => {
+                let (worktrees_only, revisions_only) = (matches!(c, Command::OpenWorktrees), matches!(c, Command::OpenRevisions | Command::CompareBranchWith(_)));
+                let compare_left = match &c { Command::CompareBranchWith(left) => Some(left.clone()), _ => None };
+                let id = match c { Command::OpenWorktrees => CommandId::CompareWithWorktree, Command::OpenRevisions | Command::CompareBranchWith(_) => CommandId::CompareWithRevision, _ => CommandId::GitBranches };
                 if self.disabled(id).is_some() {
                     return Effect::default();
                 }
                 let Some(root) = self.state.repo.as_ref().map(|r| r.root.clone()) else { return Effect::default() };
-                let mut view = crate::branches::BranchesView { loading: true, worktrees_only, revisions_only, ..Default::default() };
+                let mut view = crate::branches::BranchesView { loading: true, worktrees_only, revisions_only, compare_left, ..Default::default() };
                 if let Some((_, refs, worktrees)) = self.branches_cache.as_ref().filter(|(cached, _, _)| *cached == root) {
                     view.refs = refs.clone();
                     view.refs.current = self.state.repo.as_ref().and_then(|r| r.head.branch.clone());

@@ -598,23 +598,26 @@ impl Session {
         let root = project.root().to_path_buf();
         let request = self.test_runs.next_id();
         self.test_runs.changed_request = Some(request);
-        let tx = self.tx.clone();
+        let (tx, bases) = (self.tx.clone(), self.branch_bases.clone());
         self.jobs.submit(Priority::Visible, move || {
-            let result = changed_files(&root, branch);
+            let result = changed_files(&root, branch, &bases);
             let _ = tx.send_blocking(Completion::ChangedFiles { request, root, branch, result });
         });
         self.state.messages.push(format!("{}: finding changed files…", id.label()));
         Effect { repaint: true, ..Effect::default() }
     }
 
-    pub(super) fn changed_files_found(&mut self, request: u64, root: &Path, branch: bool, result: Result<Vec<String>, String>) -> Effect {
+    pub(super) fn changed_files_found(&mut self, request: u64, root: &Path, branch: bool, result: Result<(Vec<String>, Option<String>), String>) -> Effect {
         // Only the latest request, for the project still open.
         if self.test_runs.changed_request != Some(request) { return Effect::default(); }
         self.test_runs.changed_request = None;
         let id = if branch { CommandId::RunBranchChangesTests } else { CommandId::RunLocalChangesTests };
         let Some(project) = self.state.project.as_ref().filter(|p| p.root() == root) else { return Effect::default() };
         let changed = match result {
-            Ok(changed) => changed,
+            Ok((changed, gone)) => {
+                if let Some(gone) = gone { self.state.messages.push(format!("{}: {gone} no longer exists; using the default base", id.label())); }
+                changed
+            }
             Err(why) => return self.command(Command::Notice(format!("{}: {why}", id.label()))),
         };
         let paths = project.paths();
@@ -649,7 +652,7 @@ impl Session {
 
 /// Files changed in the worktree at `root` (against HEAD, untracked included), and with `branch` also what the branch
 /// changed since it split from its base; relative to `root`. Git lists them NUL-separated, so no name is quoted.
-fn changed_files(root: &Path, branch: bool) -> Result<Vec<String>, String> {
+fn changed_files(root: &Path, branch: bool, bases: &lenz_content::branch_bases::BranchBases) -> Result<(Vec<String>, Option<String>), String> {
     let mut files = std::collections::BTreeSet::new();
     let mut add = |args: &[&str]| -> Result<(), String> {
         let out = lenz_content::git::run(root, args)?;
@@ -658,12 +661,17 @@ fn changed_files(root: &Path, branch: bool) -> Result<Vec<String>, String> {
     };
     add(&["diff", "-z", "--name-only", "--relative", "HEAD"])?;
     add(&["ls-files", "-z", "--others", "--exclude-standard"])?;
+    let mut gone = None;
     if branch {
-        let base = lenz_content::branches::default_base(root).ok_or("No base branch found")?;
-        let fork = lenz_content::branches::merge_base(root, &base.name, "HEAD")?;
+        // the base Show Branch Changes counts from: chosen in Lenz Diff, else main or master
+        let current = lenz_content::branches::git_dir(root).ok().and_then(|gd| lenz_content::branches::head(root, &gd))
+            .and_then(|h| h.branch).map_or_else(|| "HEAD".into(), |b| format!("refs/heads/{b}"));
+        let (base, was) = lenz_content::branch_bases::branch_base(root, &current, None, bases);
+        gone = was;
+        let fork = lenz_content::branches::merge_base(root, &base?.name, "HEAD")?;
         add(&["diff", "-z", "--name-only", "--relative", &fork, "HEAD"])?;
     }
-    Ok(files.into_iter().collect())
+    Ok((files.into_iter().collect(), gone))
 }
 
 fn with_newline(text: &str) -> String {

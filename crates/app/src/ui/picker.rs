@@ -86,7 +86,7 @@ impl Viewer {
     }
 
     /// Run a repository command on the session and present what it produced at once.
-    pub(super) fn repository_command(&mut self, command: crate::repository_session::RepositoryCommand, cx: &mut Context<Self>) {
+    pub(crate) fn repository_command(&mut self, command: crate::repository_session::RepositoryCommand, cx: &mut Context<Self>) {
         let Some(r) = self.repo.as_mut() else { return };
         r.execute(command);
         if r.message_collapsed() { self.message_focused=false; self.message_press=None; self.message_sel=None; }
@@ -253,12 +253,6 @@ impl Viewer {
         }
         self.repository_command(crate::repository_session::RepositoryCommand::ClearFilter, cx);
         true
-    }
-
-    /// Branch compare: the current branch against `refname`.
-    pub(super) fn compare_with_current(&mut self, refname: String, three_dot: bool, cx: &mut Context<Self>) {
-        let command = crate::repository_session::RepositoryCommand::Compare { left: "HEAD".into(), right: refname, merge_base: three_dot };
-        self.repository_command(command, cx);
     }
 
     /// File history: the log narrowed to `path`'s commits (following renames), each showing only that file.
@@ -489,8 +483,7 @@ impl Viewer {
                 return true;
             }
             "t" if cmd && p.compare.is_some() => {
-                let (branch, three_dot) = p.compare.clone().expect("checked");
-                self.compare_with_current(branch, !three_dot, cx);
+                self.repository_command(crate::repository_session::RepositoryCommand::ToggleCompareMode, cx);
                 return true;
             }
             _ => {}
@@ -665,10 +658,9 @@ impl Viewer {
         if let Some(path) = p.history_path_label() {
             status = format!("History of {path} — {} commits{}", p.rows() - 1, if p.file_paths.is_some() { "   (Esc to leave)" } else { "" });
         }
-        if let Some((branch, three_dot)) = &p.compare {
-            let short = branch.trim_start_matches("refs/heads/").trim_start_matches("refs/remotes/");
-            let how = if *three_dot { "what this branch adds since splitting off (Ctrl/Cmd+T: tip ⟷ tip)" } else { "tip ⟷ tip (Ctrl/Cmd+T: since splitting off)" };
-            status = format!("Comparing with {short}: {how}   ·   {} commits on one side only", p.rows() - 1);
+        if let Some(c) = &p.compare {
+            let how = if c.since { "Ctrl/Cmd+T: tip ⟷ tip" } else { "Ctrl/Cmd+T: since the split" };
+            status = format!("{}   ({how}, Esc to leave)   ·   {} commits", c.title(), p.rows() - 1);
         }
         if let Some(pr) = self.pr_status().filter(|_| p.compare.is_none() && p.file_paths.is_none()) {
             status = pr;

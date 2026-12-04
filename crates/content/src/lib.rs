@@ -10,6 +10,7 @@ pub mod memory_probe;
 pub mod about;
 pub mod appearance;
 pub mod blame;
+pub mod branch_bases;
 pub mod branches;
 pub mod display;
 pub mod double_shift;

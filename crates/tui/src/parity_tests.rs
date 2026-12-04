@@ -1560,6 +1560,76 @@ fn the_sidebar_menu_checks_out_a_branch_in_the_terminal() {
     assert_eq!(app.repository.as_ref().unwrap().core.picker.title_branch, "other");
 }
 
+/// The sidebar menu's Show Branch Changes and Compare with Branch… (the palette as the branch list, narrowed by
+/// typing), Ctrl-T, Change Base… and the `c`/`C` keys, with the title naming what is compared.
+#[test]
+fn branch_rows_show_changes_and_pick_a_branch_in_the_terminal() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+    use lenz::repository_session::Pane;
+    let (dir, mut app) = checkout_repository();
+    git(dir.path(), &["branch", "develop", "main"]);
+    app.repository.as_mut().unwrap().core.bases = lenz::branch_bases::BranchBases::none();
+    app.repository_command(lenz::repository_session::RepositoryCommand::RefreshRepository);
+    ready(&mut app);
+    let spec = |app: &App| match app.session.spec() { lenz::changeset::Spec::Git { revs, .. } => revs.clone(), _ => Vec::new() };
+    let menu = |app: &mut App, label: &str| {
+        let (x, y) = find(&draw(app, 160, 40), "⎇ other");
+        app.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Right), column: x + 2, row: y, modifiers: KeyModifiers::NONE }));
+        let shown = screen(&draw(app, 160, 40));
+        assert!(shown.contains("Show Branch Changes") && shown.contains("Compare with Branch…") && shown.contains("Compare with Current"), "{shown}");
+        let at = ["Checkout", "New Branch from Here…", "Show Branch Changes", "Compare with Branch…", "Compare with Current"].iter().position(|l| *l == label).unwrap();
+        for _ in 0..at { key(app, KeyCode::Down, KeyModifiers::NONE); }
+        key(app, KeyCode::Enter, KeyModifiers::NONE);
+        ready(app);
+    };
+    menu(&mut app, "Show Branch Changes");
+    assert_eq!(spec(&app), ["refs/heads/main...refs/heads/other"]);
+    assert!(screen(&draw(&mut app, 160, 40)).contains("other since main"), "the title names both sides");
+    app.repository_command(lenz::repository_session::RepositoryCommand::Focus(Pane::Log));
+    key(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
+    ready(&mut app);
+    assert_eq!(spec(&app), ["refs/heads/main", "refs/heads/other"], "Ctrl-T: tip to tip");
+    assert!(screen(&draw(&mut app, 160, 40)).contains("main ↔ other"));
+    menu(&mut app, "Compare with Branch…");
+    assert!(app.command_palette.is_some(), "the branch list opens in the palette");
+    for c in "dev".chars() { key(&mut app, KeyCode::Char(c), KeyModifiers::NONE); }
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    ready(&mut app);
+    assert_eq!(spec(&app), ["refs/heads/other", "refs/heads/develop"]);
+    menu(&mut app, "Show Branch Changes");
+    app.run_action(lenz::catalog::Action::Repository(lenz::catalog::RepoAction::ChangeBase));
+    for c in "dev".chars() { key(&mut app, KeyCode::Char(c), KeyModifiers::NONE); }
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    ready(&mut app);
+    assert_eq!(spec(&app), ["refs/heads/develop...refs/heads/other"]);
+    assert!(screen(&draw(&mut app, 160, 40)).contains("other since develop"));
+    // Esc in the branch list closes it; the comparison stays
+    app.run_action(lenz::catalog::Action::Repository(lenz::catalog::RepoAction::CompareWithBranch));
+    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.command_palette.is_none());
+    assert_eq!(spec(&app), ["refs/heads/develop...refs/heads/other"]);
+    // the keys in the sidebar: `C` the selected branch's tip against the current one's, `c` its changes
+    let (x, y) = find(&draw(&mut app, 160, 40), "⎇ other");
+    app.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: x + 2, row: y, modifiers: KeyModifiers::NONE }));
+    ready(&mut app);
+    app.repository_command(lenz::repository_session::RepositoryCommand::Focus(Pane::Sidebar));
+    key(&mut app, KeyCode::Char('C'), KeyModifiers::SHIFT);
+    ready(&mut app);
+    assert_eq!(spec(&app), ["refs/heads/other", "refs/heads/main"]);
+    app.repository_command(lenz::repository_session::RepositoryCommand::Focus(Pane::Sidebar));
+    key(&mut app, KeyCode::Char('c'), KeyModifiers::NONE);
+    ready(&mut app);
+    assert_eq!(spec(&app), ["refs/heads/main...refs/heads/other"]);
+    // a tiny terminal still draws the branch list and closes it
+    app.run_action(lenz::catalog::Action::Repository(lenz::catalog::RepoAction::CompareWithBranch));
+    let _ = draw(&mut app, 20, 6);
+    key(&mut app, KeyCode::End, KeyModifiers::NONE);
+    key(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    let _ = draw(&mut app, 20, 6);
+    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(app.command_palette.is_none());
+}
+
 #[test]
 fn the_checkout_dialog_offers_smart_and_a_confirmed_force_in_the_terminal() {
     use crossterm::event::KeyEventKind;

@@ -82,6 +82,9 @@ pub struct BranchesView {
     pub worktrees_only: bool,
     /// Compare with Branch, Tag or Revision…: branches and tags (and what is typed), and Enter compares.
     pub revisions_only: bool,
+    /// A branch row's Compare with Branch… (with `revisions_only`): Enter compares this branch's tip (fully named)
+    /// with the row's.
+    pub compare_left: Option<String>,
     /// The sections opened past their first rows by their Show more row; kept while the lists refresh.
     pub expanded: Vec<&'static str>,
 }
@@ -91,6 +94,7 @@ impl BranchesView {
     pub fn heading(&self) -> &'static str {
         match () {
             _ if self.worktrees_only => "Compare with Worktree",
+            _ if self.compare_left.is_some() => "Compare with Branch",
             _ if self.revisions_only => "Compare with Branch, Tag or Revision",
             _ => "Git Branches",
         }
@@ -153,8 +157,12 @@ pub enum BranchAction {
     OpenInNewWindow,
     /// Lenz Diff: the working tree against the row (`GitDiff::of`).
     CompareWithWorkingTree,
-    /// Lenz Diff: everything since HEAD split from the row's branch.
-    ChangesSinceBranching,
+    /// Lenz Diff: the row's branch's changes since its base (Show Branch Changes).
+    BranchChanges,
+    /// The popup again, as a pick list: Enter compares the row's tip with the picked one.
+    CompareWithBranch,
+    /// Lenz Diff: the row's tip against the current branch's.
+    CompareWithCurrent,
     /// Star or unstar the branch for this repository; the popup stays open.
     ToggleFavorite,
 }
@@ -166,8 +174,11 @@ pub enum GitDiff {
     LocalChanges,
     /// Against a branch, tag or commit.
     Revision(String),
-    /// Against where HEAD split from this branch (the base branch when `None`).
+    /// A branch's changes since its base (`lenz diff branch`): this branch (fully named), committed; the current
+    /// branch with the working tree when `None`.
     BranchChanges(Option<String>),
+    /// Two tips: the left one and the right one, fully named (or `HEAD`).
+    Tips(String, String),
     /// Against the base branch's tip.
     BaseBranch,
     /// This worktree's folder against another's.
@@ -180,7 +191,8 @@ impl GitDiff {
         match (action, target) {
             (BranchAction::CompareWithWorkingTree, BranchTarget::Worktree(p)) => Some(Self::Worktree(p.clone())),
             (BranchAction::CompareWithWorkingTree, t) => t.rev().map(Self::Revision),
-            (BranchAction::ChangesSinceBranching, BranchTarget::Branch(_) | BranchTarget::Remote(_)) => target.rev().map(|r| Self::BranchChanges(Some(r))),
+            (BranchAction::BranchChanges, BranchTarget::Branch(_) | BranchTarget::Remote(_)) => target.rev().map(|r| Self::BranchChanges(Some(r))),
+            (BranchAction::CompareWithCurrent, BranchTarget::Branch(_) | BranchTarget::Remote(_)) => target.rev().map(|r| Self::Tips(r, "HEAD".into())),
             _ => None,
         }
     }
@@ -392,6 +404,14 @@ impl crate::session::Session {
         }
         self.branch_actions(target).into_iter().map(|(_, a)| a).find(|a| matches!(a, BranchAction::Checkout | BranchAction::Open))
     }
+    /// What a row's comparison action opens: in Compare with Branch…'s pick list, the two tips; read before the
+    /// popup closes.
+    pub fn branch_diff(&self, target: &BranchTarget, action: BranchAction) -> Option<GitDiff> {
+        match self.state().branches().and_then(|v| v.compare_left.clone()) {
+            Some(left) if action == BranchAction::CompareWithWorkingTree => target.rev().map(|r| GitDiff::Tips(left, r)),
+            _ => GitDiff::of(target, action),
+        }
+    }
     /// The status bar's branch: `⎇ main`, or the detached commit.
     pub fn branch_label(&self) -> Option<String> {
         self.state().repo().map(|r| format!("⎇ {}", r.head.label()))
@@ -399,9 +419,13 @@ impl crate::session::Session {
     /// The actions a row's submenu offers (none for the popup's own commands, which run on Enter).
     pub fn branch_actions(&self, target: &BranchTarget) -> Vec<(&'static str, BranchAction)> {
         let mut actions = self.row_actions(target);
+        // Compare with Branch…'s pick list compares the two tips, and only that.
+        if let Some(left) = self.state().branches().and_then(|v| v.compare_left.as_ref()) {
+            return target.rev().filter(|r| r != left).map(|_| ("Compare", BranchAction::CompareWithWorkingTree)).into_iter().collect();
+        }
         // The pick lists only compare.
         if self.state().branches().is_some_and(|v| v.revisions_only || v.worktrees_only) {
-            actions.retain(|(_, a)| matches!(a, BranchAction::CompareWithWorkingTree | BranchAction::ChangesSinceBranching));
+            actions.retain(|(_, a)| matches!(a, BranchAction::CompareWithWorkingTree | BranchAction::BranchChanges));
         }
         actions
     }
@@ -416,8 +440,9 @@ impl crate::session::Session {
         let current = repo.and_then(|r| r.head.branch.as_deref());
         match target {
             BranchTarget::Action(_) | BranchTarget::More(_) | BranchTarget::Folder(..) => Vec::new(),
-            BranchTarget::Branch(b) if Some(b.as_str()) == current => vec![("New Branch from Here…", BranchAction::NewBranchFrom), COMPARE, self.favorite_action(target)],
-            BranchTarget::Branch(_) | BranchTarget::Remote(_) => vec![("Checkout", BranchAction::Checkout), ("New Branch from Here…", BranchAction::NewBranchFrom), COMPARE, ("Show Changes Since Branching from Here", BranchAction::ChangesSinceBranching), self.favorite_action(target)],
+            BranchTarget::Branch(b) if Some(b.as_str()) == current => vec![("New Branch from Here…", BranchAction::NewBranchFrom), COMPARE, CHANGES, WITH_BRANCH, self.favorite_action(target)],
+            BranchTarget::Branch(_) | BranchTarget::Remote(_) => vec![("Checkout", BranchAction::Checkout), ("New Branch from Here…", BranchAction::NewBranchFrom), COMPARE, CHANGES, WITH_BRANCH,
+                ("Compare with Current", BranchAction::CompareWithCurrent), self.favorite_action(target)],
             BranchTarget::Tag(_) => vec![("Checkout", BranchAction::Checkout), ("New Branch from Here…", BranchAction::NewBranchFrom), COMPARE],
             BranchTarget::Revision(_) => vec![COMPARE],
             // A worktree whose folder is gone (`git worktree prune` tidies it), or a bare repository (no `.git` in
@@ -446,6 +471,8 @@ fn by_name(root: &std::path::Path, rev: &str, sha: String) -> String {
 }
 
 const COMPARE: (&str, BranchAction) = ("Compare with Working Tree", BranchAction::CompareWithWorkingTree);
+const CHANGES: (&str, BranchAction) = ("Show Branch Changes", BranchAction::BranchChanges);
+const WITH_BRANCH: (&str, BranchAction) = ("Compare with Branch…", BranchAction::CompareWithBranch);
 
 pub use lenz_content::branches::{target_label, CheckoutChoice, CheckoutProblem, Retry};
 
@@ -490,7 +517,8 @@ impl crate::session::Session {
         let what = match diff {
             GitDiff::LocalChanges => "Show Local Changes",
             GitDiff::Revision(_) => "Compare",
-            GitDiff::BranchChanges(_) => "Show Changes Since Branch Start",
+            GitDiff::BranchChanges(_) => "Show Branch Changes",
+            GitDiff::Tips(..) => "Compare",
             GitDiff::BaseBranch => "Compare with Base Branch",
             GitDiff::Worktree(_) => "Compare with Worktree",
         };
@@ -512,10 +540,33 @@ impl crate::session::Session {
                 let sha = git_branches::verify_commit(root, rev).map_err(fail)?;
                 by_name(root, rev.trim(), sha)
             }
-            GitDiff::BranchChanges(from) => git_branches::changes_since(root, &repo.git_dir, from.as_deref()).map_err(fail)?,
+            GitDiff::BranchChanges(branch) => {
+                // Lenz Diff counts from the same base; refusals show here, before it starts
+                // read now: the session's HEAD can lag a switch made outside Lenz
+                let current = lenz_content::branches::head(root, &repo.git_dir).and_then(|h| h.branch).map(|b| format!("refs/heads/{b}"));
+                let shown = branch.clone().or(current.clone()).unwrap_or_else(|| "HEAD".into());
+                git_branches::verify_commit(root, if branch.is_none() { "HEAD" } else { &shown }).map_err(|_| fail("there is no commit yet".into()))?;
+                // read only: Lenz Diff forgets a base that is gone and says so
+                lenz_content::branch_bases::branch_base(root, &shown, None, &self.branch_bases.read_only()).0.map_err(fail)?;
+                let program = crate::session::lenz_diff(exe, terminal, what)?;
+                let args = std::iter::once("branch".to_string()).chain(branch.clone().filter(|b| Some(b) != current.as_ref())).collect();
+                return Ok(lenz_content::open::Launch { program, args, cwd: Some(root.clone()) });
+            }
+            GitDiff::Tips(left, right) => {
+                for r in [left, right] { git_branches::verify_commit(root, r).map_err(fail)?; }
+                let program = crate::session::lenz_diff(exe, terminal, what)?;
+                return Ok(lenz_content::open::Launch { program, args: vec![left.clone(), right.clone()], cwd: Some(root.clone()) });
+            }
             GitDiff::BaseBranch => {
                 git_branches::verify_commit(root, "HEAD").map_err(|_| fail("there is no commit yet".into()))?;
-                let base = git_branches::default_base(root).ok_or_else(|| fail("no main or master branch to compare with".into()))?.name;
+                let current = lenz_content::branches::head(root, &repo.git_dir).and_then(|h| h.branch).map_or_else(|| "HEAD".into(), |b| format!("refs/heads/{b}"));
+                // the base chosen for this branch; on the base branch itself, its tip
+                // shortcut: read only, so a remembered base that is gone falls back to the default without a notice
+                // (Lenz Diff's Show Branch Changes and Run Tests for Branch Changes forget it and say so)
+                let base = match lenz_content::branch_bases::branch_base(root, &current, None, &self.branch_bases.read_only()).0 {
+                    Ok(base) => base.name,
+                    Err(_) => git_branches::default_base(root).ok_or_else(|| fail("no main or master branch; choose a base".into()))?.name,
+                };
                 let sha = git_branches::verify_commit(root, &base).map_err(fail)?;
                 by_name(root, &base, sha)
             }

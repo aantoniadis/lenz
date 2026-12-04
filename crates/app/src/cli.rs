@@ -24,6 +24,9 @@ pub enum Launch {
     Log { follow: Option<String> },
     /// `lenz pr [<n>|<url>]`: a pull request, or the current branch's.
     Pr(Option<String>),
+    /// `lenz branch [<name>] [--base <ref>]`: a branch's changes since its base (the current branch's with the
+    /// working tree when no name is given); both fully named.
+    Branch { name: Option<String>, base: Option<String> },
     /// `lenz merge …`: resolve conflicts.
     Merge(Merge),
 }
@@ -78,6 +81,7 @@ pub const USAGE: &str = "usage: lenz diff [options] [--staged] [<rev> [<rev>]] [
        lenz diff --about | --version
        lenz diff report --last [--print]
        lenz diff pr [<number>|<url>]
+       lenz diff branch [<branch>] [--base <branch>]
        lenz diff merge [[--] <path>...] | lenz diff merge <base> <local> <remote> <merged>
 lenz-diff takes the same arguments without the diff prefix.
 options: --no-untracked, --name <label>, -w | --whitespace=default|trim|ignore|ignore-chunks, -i,
@@ -114,6 +118,25 @@ pub fn parse_with(args: &[String], cwd: &Path, view: &crate::settings::View) -> 
             return Ok(request);
         }
         Some("--about") if args.len()==1=>return Ok(Request{launch:Launch::About,spec:Spec::Empty,options:defaults,name:None,scroll:view.scroll,blame:view.blame,line:None,markdown:view.markdown}),
+        Some("branch") => {
+            // A branch as git names it fully: `refs/heads/x` or `refs/remotes/o/x`; a tag or commit is not a branch.
+            let full = |name: &String| -> Result<String, UsageError> {
+                let out = (!name.starts_with('-')).then(|| crate::git::run(cwd, &["rev-parse", "--symbolic-full-name", name]).ok()).flatten();
+                let full = out.map(|o| String::from_utf8_lossy(&o).trim().to_string()).unwrap_or_default();
+                if full.starts_with("refs/heads/") || full.starts_with("refs/remotes/") { Ok(full) } else { Err(UsageError(format!("{name}: not a branch"))) }
+            };
+            let (mut name, mut base) = (None, None);
+            let mut rest = args[1..].iter();
+            while let Some(a) = rest.next() {
+                match a.as_str() {
+                    "--base" if base.is_none() => base = Some(full(rest.next().ok_or_else(usage)?)?),
+                    a if !a.starts_with('-') && name.is_none() => name = Some(full(&a.to_string())?),
+                    _ => return Err(usage()),
+                }
+            }
+            let spec = Spec::Git { cached: false, revs: Vec::new(), paths: Vec::new(), untracked: true };
+            return Ok(Request { launch: Launch::Branch { name, base }, spec, options: defaults, name: None, scroll: view.scroll, blame: view.blame, line: None, markdown: view.markdown });
+        }
         Some("pr") => {
             let target = match &args[1..] {
                 [] => None,
@@ -249,6 +272,26 @@ fn is_plain_pair(cwd: &Path, left: &str, right: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn branch_names_a_branch_and_its_base_fully() {
+        use crate::git::testing::git;
+        let dir = repo(); let root = dir.path();
+        write(root, "f", "root\n"); commit_all(root, "root");
+        for b in ["topic", "branch"] { git(root, &["branch", b]); }
+        git(root, &["update-ref", "refs/remotes/origin/x", "HEAD"]);
+        git(root, &["tag", "v1"]);
+        let launch = |a: &[&str]| parse_with(&a.iter().map(|s| s.to_string()).collect::<Vec<_>>(), root, &Default::default()).map(|r| r.launch);
+        assert_eq!(launch(&["branch"]), Ok(Launch::Branch { name: None, base: None }));
+        assert_eq!(launch(&["branch", "topic"]), Ok(Launch::Branch { name: Some("refs/heads/topic".into()), base: None }));
+        assert_eq!(launch(&["branch", "--base", "origin/x", "topic"]), Ok(Launch::Branch { name: Some("refs/heads/topic".into()), base: Some("refs/remotes/origin/x".into()) }));
+        assert_eq!(launch(&["branch", "heads/branch"]), Ok(Launch::Branch { name: Some("refs/heads/branch".into()), base: None }), "a branch named `branch`");
+        assert_eq!(launch(&["branch", "nosuch"]).unwrap_err().0, "nosuch: not a branch");
+        assert_eq!(launch(&["branch", "v1"]).unwrap_err().0, "v1: not a branch", "a tag is not a branch");
+        assert!(launch(&["branch", "topic", "main"]).is_err() && launch(&["branch", "--base"]).is_err());
+        let request = parse_with(&["branch".into()], root, &Default::default()).unwrap();
+        assert!(!crate::repo_picker::needed(&request, root), "inside the repository");
+    }
+
     #[test]
     fn show_pins_committed_bytes_and_handles_root_merge_and_empty_commits() {
         use crate::git::testing::git;

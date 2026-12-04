@@ -3039,8 +3039,8 @@ fn gui_log_filters_compare_and_history_run_through_the_shared_session(cx: &mut T
     assert_eq!(shown(cx), 1);
     key(cx, &f, "escape", false, false, false);
     assert_eq!(shown(cx), 3, "Esc clears the filter");
-    // branch compare: the log walks HEAD...topic and the comparison reads from topic's tip to the current one
-    f.viewer.update(cx, |v, cx| v.compare_with_current("topic".into(), false, cx));
+    // branch compare: the log walks topic...HEAD and the comparison reads from topic's tip to the current one
+    f.viewer.update(cx, |v, cx| v.repository_command(crate::repository_session::RepositoryCommand::Compare { left: "topic".into(), right: "HEAD".into(), merge_base: false }, cx));
     workflow_wait(cx, &f, |v| idle(v) && matches!(&v.spec, Spec::Git { revs, .. } if revs == &["topic", "HEAD"]));
     assert_eq!(shown(cx), 1, "only the commit on one side");
     key(cx, &f, "escape", false, false, false);
@@ -4343,9 +4343,10 @@ fn gui_branch_menu_compares_with_current(cx:&mut TestAppContext) {
     // a click on the branch shows its log; the menu only adds the comparison
     let (x,y)=row(cx);
     f.window.update(cx,|v,w,cx|v.on_right_down(&MouseDownEvent{button:MouseButton::Right,position:point(px(x),px(y)),modifiers:Default::default(),click_count:1,first_mouse:false},w,cx)).unwrap();
-    assert_eq!(f.viewer.read_with(cx,|v,_|v.menu.as_ref().map(|m|m.items.iter().map(|i|i.0.clone()).collect::<Vec<_>>())),Some(vec!["Checkout".to_string(),"New Branch from Here…".to_string(),"Compare with Current".to_string()]));
+    assert_eq!(f.viewer.read_with(cx,|v,_|v.menu.as_ref().map(|m|m.items.iter().map(|i|i.0.clone()).collect::<Vec<_>>())),
+        Some(["Checkout","New Branch from Here…","Show Branch Changes","Compare with Branch…","Compare with Current"].map(String::from).to_vec()));
     key(cx,&f,"escape",false,false,false);
-    let (n,label)=(2,"Compare with Current");
+    let (n,label)=(4,"Compare with Current");
     let (x,y)=row(cx);
     f.window.update(cx,|v,w,cx|v.on_right_down(&MouseDownEvent{button:MouseButton::Right,position:point(px(x),px(y)),modifiers:Default::default(),click_count:1,first_mouse:false},w,cx)).unwrap();
     let items=f.viewer.read_with(cx,|v,_|v.menu.as_ref().map(|m|m.items.iter().map(|i|i.0.clone()).collect::<Vec<_>>()));
@@ -4357,9 +4358,60 @@ fn gui_branch_menu_compares_with_current(cx:&mut TestAppContext) {
     workflow_wait(cx,&f,|v|v.repo.as_ref().is_some_and(|r|!r.busy()));
     f.viewer.read_with(cx,|v,_|{
         let p=&v.repo.as_ref().unwrap().picker;
-        assert!(p.compare.as_ref().is_some_and(|(b,_)|b.ends_with("side")),"compares with side: {:?}",p.compare);
-        assert!(matches!(&v.spec,crate::changeset::Spec::Git{revs,..} if revs==&vec!["refs/heads/side...HEAD".to_string()]),"the diff shows what this branch adds: {:?}",v.spec);
+        assert!(p.compare.as_ref().is_some_and(|c|c.title().starts_with("side ↔ ")),"compares side's tip with the current one: {:?}",p.compare);
+        assert!(matches!(&v.spec,crate::changeset::Spec::Git{revs,..} if revs.len()==2&&revs[0]=="refs/heads/side"),"the row on the left: {:?}",v.spec);
     });
+}
+
+/// A branch row's menu, clicked: Show Branch Changes, then Compare with Branch… picks the other tip from the palette
+/// by typing, Ctrl+T switches modes, and Change Base… picks another base; Esc leaves the comparison.
+#[gpui::test]
+fn gui_branch_rows_show_changes_and_pick_a_branch(cx:&mut TestAppContext) {
+    let (f,repo)=repository_fixture(cx);
+    let git=|a:&[&str]|crate::git::testing::git(repo.path(),a);
+    let current=git(&["branch","--show-current"]).trim().to_string();
+    git(&["switch","-q","-c","side"]);crate::git::testing::write(repo.path(),"s.txt","s\n");crate::git::testing::commit_all(repo.path(),"side");
+    git(&["branch","develop"]);git(&["switch","-q",&current]);
+    f.viewer.update(cx,|v,cx|v.refresh_repository(cx));
+    workflow_wait(cx,&f,|v|v.repo.as_ref().is_some_and(|r|!r.busy()&&r.picker.sources.branches.len()==3));
+    toolbar_ids(cx,&f,1200.);
+    let menu_entry=|cx:&mut TestAppContext,label:&str|{
+        let (x,y)=f.viewer.read_with(cx,|v,_|{
+            let p=&v.repo.as_ref().unwrap().picker;
+            let i=p.sources.rows(&v.palette,&p.branches).iter().position(|r|matches!(&r.action,Some(crate::repository_session::SourceAction::Branch(n,_)) if n=="refs/heads/side")).expect("side listed");
+            (20.,toolbar_ids_y(v,i))
+        });
+        f.window.update(cx,|v,w,cx|v.on_right_down(&MouseDownEvent{button:MouseButton::Right,position:point(px(x),px(y)),modifiers:Default::default(),click_count:1,first_mouse:false},w,cx)).unwrap();
+        let (mx,my)=f.viewer.read_with(cx,|v,_|{let m=v.menu.as_ref().unwrap();let n=m.items.iter().position(|i|i.0==label).expect(label);let (x,y,_,_)=m.layout(v.panes.viewport,v.char_w);(x+30.,y+4.+(n as f32+0.5)*line_h())});
+        f.window.update(cx,|v,w,cx|v.on_mouse_down(&MouseDownEvent{button:MouseButton::Left,position:point(px(mx),px(my)),modifiers:Default::default(),click_count:1,first_mouse:false},w,cx)).unwrap();
+        workflow_wait(cx,&f,|v|v.repo.as_ref().is_some_and(|r|!r.busy()));
+    };
+    let shown=|cx:&mut TestAppContext|f.viewer.read_with(cx,|v,_|(v.repo.as_ref().unwrap().picker.compare.as_ref().map(|c|c.title()),match &v.spec{crate::changeset::Spec::Git{revs,..}=>revs.clone(),_=>Vec::new()}));
+    menu_entry(cx,"Show Branch Changes");
+    assert_eq!(shown(cx),(Some(format!("side since {current}")),vec![format!("refs/heads/{current}...refs/heads/side")]));
+    assert!(f.viewer.read_with(cx,|v,_|v.set.comparisons.iter().any(|c|c.path=="s.txt")),"side's own file");
+    key(cx,&f,"t",true,false,false);
+    workflow_wait(cx,&f,|v|v.repo.as_ref().is_some_and(|r|!r.busy()));
+    assert_eq!(shown(cx).0,Some(format!("{current} ↔ side")),"Ctrl+T: tip to tip");
+    // Compare with Branch…: the palette lists the branches; typing narrows them, Enter picks
+    menu_entry(cx,"Compare with Branch…");
+    assert!(f.viewer.read_with(cx,|v,_|v.command_palette.is_some()),"the branch list opens");
+    for c in ["d","e","v"] { key(cx,&f,c,false,false,false); }
+    key(cx,&f,"enter",false,false,false);
+    workflow_wait(cx,&f,|v|v.repo.as_ref().is_some_and(|r|!r.busy()));
+    assert_eq!(shown(cx),(Some("side ↔ develop".into()),vec!["refs/heads/side".to_string(),"refs/heads/develop".to_string()]));
+    // Change Base… from the palette, on side's changes
+    menu_entry(cx,"Show Branch Changes");
+    f.window.update(cx,|v,w,cx|v.run_action(crate::catalog::Action::Repository(crate::catalog::RepoAction::ChangeBase),w,cx)).unwrap();
+    for c in ["d","e","v"] { key(cx,&f,c,false,false,false); }
+    key(cx,&f,"enter",false,false,false);
+    workflow_wait(cx,&f,|v|v.repo.as_ref().is_some_and(|r|!r.busy()));
+    assert_eq!(shown(cx),(Some("side since develop".into()),vec!["refs/heads/develop...refs/heads/side".to_string()]));
+    // Esc in the branch list closes it and leaves the comparison as it was
+    f.window.update(cx,|v,w,cx|v.run_action(crate::catalog::Action::Repository(crate::catalog::RepoAction::CompareWithBranch),w,cx)).unwrap();
+    key(cx,&f,"escape",false,false,false);
+    assert!(f.viewer.read_with(cx,|v,_|v.command_palette.is_none()));
+    assert_eq!(shown(cx).0,Some("side since develop".into()));
 }
 
 
@@ -4376,8 +4428,8 @@ fn gui_menu_entries_over_a_pane_divider_still_run(cx:&mut TestAppContext) {
         toolbar_ids_y(v,i)
     });
     f.window.update(cx,|v,w,cx|v.on_right_down(&MouseDownEvent{button:MouseButton::Right,position:point(px(150.),px(y)),modifiers:Default::default(),click_count:1,first_mouse:false},w,cx)).unwrap();
-    // Compare with Current (the third entry), clicked right where the sidebar's divider runs under the menu
-    let (mx,my)=f.viewer.read_with(cx,|v,_|{let m=v.menu.as_ref().unwrap();assert_eq!(m.items[2].0,"Compare with Current");let (_,my,_,_)=m.layout(v.panes.viewport,v.char_w);(v.picker_w(),my+4.+2.5*line_h())});
+    // Compare with Current (the fifth entry), clicked right where the sidebar's divider runs under the menu
+    let (mx,my)=f.viewer.read_with(cx,|v,_|{let m=v.menu.as_ref().unwrap();assert_eq!(m.items[4].0,"Compare with Current");let (_,my,_,_)=m.layout(v.panes.viewport,v.char_w);(v.picker_w(),my+4.+4.5*line_h())});
     f.window.update(cx,|v,w,cx|v.on_mouse_down(&MouseDownEvent{button:MouseButton::Left,position:point(px(mx),px(my)),modifiers:Default::default(),click_count:1,first_mouse:false},w,cx)).unwrap();
     workflow_wait(cx,&f,|v|v.repo.as_ref().is_some_and(|r|!r.busy()));
     f.viewer.read_with(cx,|v,_|{assert!(v.menu.is_none());assert!(v.panes.drag.is_none(),"no resize starts under a menu");assert!(v.repo.as_ref().unwrap().picker.compare.is_some(),"Compare with Current ran");});

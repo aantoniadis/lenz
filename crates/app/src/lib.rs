@@ -18,7 +18,7 @@ pub mod find;
 pub use lenz_content::{goto, line_edit, field_edit};
 pub use lenz_content::double_shift;
 pub use lenz_content::scrollbar;
-pub use lenz_content::branches;
+pub use lenz_content::{branches, branch_bases};
 pub mod folders;
 pub mod git;
 #[cfg(all(target_os = "macos", feature = "gui"))]

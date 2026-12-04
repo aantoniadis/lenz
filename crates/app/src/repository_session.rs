@@ -84,8 +84,8 @@ pub struct Picker {
     pub(crate) grep_ids: Option<std::collections::HashSet<String>>,
     /// File history: each commit's path for the followed file.
     pub file_paths: Option<(String, std::collections::HashMap<String, String>)>,
-    /// Branch compare: the other branch, and three-dot (merge base ⟷ tip) or tip ⟷ tip.
-    pub compare: Option<(String, bool)>,
+    /// The branch comparison on screen: a branch's changes since its base, or two tips.
+    pub compare: Option<Comparing>,
     /// When the log started, to offer writing a commit-graph when the first rows are slow.
     pub(crate) started: Option<std::time::Instant>,
     pub graph_notice: bool,
@@ -923,6 +923,34 @@ pub fn deep_filter(
     Ok((path, grep))
 }
 
+/// A branch comparison: `left` and `right` fully named (or `HEAD`). `since`: from their merge base (a branch's
+/// changes since its base `left`), else tip to tip. `worktree`: the right side is the working tree, untracked files
+/// included (the current branch's changes).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Comparing { pub left: String, pub right: String, pub since: bool, pub worktree: bool }
+
+impl Comparing {
+    /// `topic since main`, or `main ↔ topic`.
+    pub fn title(&self) -> String {
+        let short = lenz_content::branches::short_ref;
+        if self.since { format!("{} since {}", short(&self.right), short(&self.left)) } else { format!("{} ↔ {}", short(&self.left), short(&self.right)) }
+    }
+    /// The commits the log walks: the branch's own (`left..right`), or both sides' (`left...right`).
+    fn log(&self) -> String {
+        let right = if self.worktree { "HEAD" } else { &self.right };
+        format!("{}{}{right}", self.left, if self.since { ".." } else { "..." })
+    }
+}
+
+/// What a branch picked from the branch list does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BranchPick {
+    /// Compare the tips of `left` and the pick.
+    CompareWith(String),
+    /// Count the shown branch's changes from the pick.
+    ChangeBase,
+}
+
 pub fn branch_comparison(left: &str, right: &str, merge_base: bool) -> Spec {
     Spec::Git {
         cached: false,
@@ -1138,8 +1166,13 @@ pub enum RepositoryCommand {
     NewBranch { name: String, from: Option<String>, checkout: bool },
     /// The checkout dialog's answer.
     CheckoutChoice(lenz_content::branches::CheckoutChoice),
-    /// The working tree against where HEAD split from its base branch.
-    BranchChanges,
+    /// A branch's changes since its base (`base`, else the remembered or default one): `branch` fully named, the
+    /// current branch with the working tree when `None` or when it is the current one.
+    BranchChanges { branch: Option<String>, base: Option<String> },
+    /// The branch comparison on screen: since the merge base ⟷ tip to tip.
+    ToggleCompareMode,
+    /// The branch list's row `n` (of [`RepositorySession::branch_pick_entries`]), for what it was opened for.
+    PickBranch(usize),
     /// The shown worktree's folder against another worktree's.
     CompareWorktree(PathBuf),
     /// Another worktree's history in a window or view of its own.
@@ -1153,6 +1186,8 @@ pub enum SourceEntry {
     Run(crate::catalog::Action),
     /// The adapter asks for the new branch's name; it starts at this revision.
     NewBranchFrom(String),
+    /// The adapter opens the branch list ([`RepositorySession::open_branch_pick`]) for this pick.
+    PickBranch(BranchPick),
 }
 
 /// Labels and availability used by repository command menus in both adapters.
@@ -1178,7 +1213,7 @@ pub fn command_label(command: &RepositoryCommand) -> &'static str {
         RepositoryCommand::ClearFilter => "Clear log filter and file history",
         RepositoryCommand::SourceFilter(_) => "Filter repository sources",
         RepositoryCommand::Walk(_) => "Show branch log",
-        RepositoryCommand::Compare { .. } => "Compare branch tips or merge base",
+        RepositoryCommand::Compare { .. } => "Compare with Current",
         RepositoryCommand::FileHistory(_) => "Follow file history",
         RepositoryCommand::WriteGraph => "Write Git commit graph",
         RepositoryCommand::Index => "Show Staged Changes",
@@ -1207,7 +1242,9 @@ pub fn command_label(command: &RepositoryCommand) -> &'static str {
         RepositoryCommand::PrCommit(_) => "Show a PR commit's files",
         RepositoryCommand::Checkout(_) | RepositoryCommand::CheckoutChoice(_) => "Checkout",
         RepositoryCommand::NewBranch { .. } => "New Branch…",
-        RepositoryCommand::BranchChanges => "Show Changes Since Branch Start",
+        RepositoryCommand::BranchChanges { .. } => "Show Branch Changes",
+        RepositoryCommand::ToggleCompareMode => "Switch between since base and tip to tip",
+        RepositoryCommand::PickBranch(_) => "Pick a branch",
         RepositoryCommand::CompareWorktree(_) => "Compare with Working Tree",
         RepositoryCommand::OpenWindow(_) => "Open in New Window",
     }
@@ -1446,6 +1483,10 @@ pub struct RepositorySession {
     problem_at: Option<std::time::Instant>,
     /// What the refresh after a checkout says instead of "Repository refreshed".
     checkout_notice: Option<String>,
+    /// The branch list on screen: what a pick does, and the branches it lists (fully named), as when it opened.
+    branch_pick: Option<(BranchPick, Vec<String>)>,
+    /// Each branch's chosen base, shared with Lenz Code; tests remember nothing unless they give a file.
+    pub bases: lenz_content::branch_bases::BranchBases,
 }
 
 /// Keys the focused commit message panel interprets through [`RepositorySession::message_key`].
@@ -1468,6 +1509,8 @@ impl RepositorySession {
         if request.launch == Launch::Show { state.place_initial(&request.spec); state.set_spec_at(request.spec.clone(), state.spec_cwd.clone()); }
         if let Launch::Pr(target) = &request.launch {
             state.execute(RepositoryCommand::OpenPr(target.clone()));
+        } else if let Launch::Branch { name, base } = &request.launch {
+            state.execute(RepositoryCommand::BranchChanges { branch: name.clone(), base: base.clone() });
         } else if state.picker.shown {
             state.stream_first();
             state.initial_pick = true;
@@ -1556,7 +1599,10 @@ impl RepositorySession {
         let branch = || match self.selected_source() { Some(SourceAction::Branch(name, _)) => Ok(name), _ => Err("Select a branch in the repository sidebar") };
         let command = match action {
             A::Back | A::Forward | A::Branches | A::Filter | A::NewBranch | A::CheckoutRevision => return Ok(None),
-            A::BranchChanges => R::BranchChanges,
+            // the palette's always means the branch you are on; a row's menu shows that row's
+            A::BranchChanges => R::BranchChanges { branch: None, base: None },
+            A::CompareWithBranch => return Ok(None),
+            A::ChangeBase => return match &self.picker.compare { Some(c) if c.since => Ok(None), _ => Err("No branch changes are shown") },
             A::OpenWorktree => return self.selected_worktree().map(|_| None),
             A::Refresh => R::RefreshRepository,
             A::StagedChanges => R::Index,
@@ -1565,7 +1611,8 @@ impl RepositorySession {
             A::LocalChanges => R::Source(SourceAction::Local),
             A::AllBranches => R::Walk(Branches::All),
             A::CurrentBranch => R::Walk(Branches::Current),
-            A::CompareBranch { merge_base } => R::Compare { left: "HEAD".into(), right: branch()?, merge_base },
+            A::CompareBranch { merge_base: true } => R::BranchChanges { branch: Some(branch()?), base: None },
+            A::CompareBranch { merge_base: false } => R::Compare { left: branch()?, right: self.current_ref(), merge_base: false },
             A::CompareCommit => {
                 let p = &self.picker;
                 let left = p.log_row(p.anchor).map(|row| p.log.id(row)).ok_or("Select a commit in the history")?;
@@ -1672,6 +1719,96 @@ impl RepositorySession {
         self.notice = None;
     }
 
+    /// The current branch, fully named; `HEAD` when detached.
+    fn current_ref(&self) -> String {
+        self.picker.sources.branches.iter().find(|b| b.current).map_or_else(|| "HEAD".into(), |b| format!("refs/heads/{}", b.name))
+    }
+    /// The branch list a palette action opens: Compare Branch with Branch… (the selected branch, else the current
+    /// one, against the pick) or Change Base….
+    pub fn start_branch_pick(&mut self, action: crate::catalog::RepoAction) -> Result<(), String> {
+        let pick = match action {
+            crate::catalog::RepoAction::ChangeBase => BranchPick::ChangeBase,
+            _ => BranchPick::CompareWith(match self.selected_source() { Some(SourceAction::Branch(name, _)) => name, _ => self.current_ref() }),
+        };
+        self.open_branch_pick(pick)
+    }
+
+    /// Show `c`: refused with a notice (the previous comparison stays) when its sides share no history.
+    fn show_comparison(&mut self, c: Comparing) {
+        let root = self.picker.root.clone();
+        let right = if c.worktree { "HEAD" } else { &c.right };
+        let fail = |e: &str| format!("{}: {e}", c.title());
+        let spec = match (c.since, c.worktree) {
+            // ponytail: a quick git read on this thread, as the other comparisons do
+            (true, _) => match lenz_content::branches::merge_base(&root, &c.left, right) {
+                Ok(sha) if c.worktree => Spec::Git { cached: false, revs: vec![sha], paths: vec![], untracked: true },
+                Ok(_) => branch_comparison(&c.left, &c.right, true),
+                Err(_) => {
+                    self.notice = Some(fail(&format!("{} and {} share no history; choose another base",
+                        lenz_content::branches::short_ref(&c.right), lenz_content::branches::short_ref(&c.left))));
+                    return;
+                }
+            },
+            (false, true) => Spec::Git { cached: false, revs: vec![c.left.clone()], paths: vec![], untracked: true },
+            (false, false) => branch_comparison(&c.left, &c.right, false),
+        };
+        self.restart(Branches::One(c.log()), None);
+        self.picker.compare = Some(c);
+        self.load(spec);
+    }
+
+    /// Show Branch Changes: `branch` (fully named; the current branch when `None`) since `base`, else its default base.
+    fn branch_changes(&mut self, branch: Option<String>, base: Option<String>) {
+        let root = self.picker.root.clone();
+        let current = lenz_content::branches::git_dir(&root).ok()
+            .and_then(|gd| lenz_content::branches::head(&root, &gd)).and_then(|h| h.branch).map(|b| format!("refs/heads/{b}"));
+        let worktree = branch.is_none() || branch == current;
+        let Some(branch) = branch.or(current).or_else(|| Some("HEAD".into())) else { return };
+        let what = command_label(&RepositoryCommand::BranchChanges { branch: None, base: None });
+        if lenz_content::branches::verify_commit(&root, if worktree { "HEAD" } else { &branch }).is_err() {
+            self.notice = Some(format!("{what}: there is no commit yet"));
+            return;
+        }
+        let (base, gone) = lenz_content::branch_bases::branch_base(&root, &branch, base.as_deref(), &self.bases);
+        match base {
+            Ok(base) => {
+                let note = gone.map(|g| format!("{g} no longer exists; using {}", base.short));
+                self.show_comparison(Comparing { left: base.name, right: branch, since: true, worktree });
+                if note.is_some() { self.notice = note; }
+            }
+            Err(e) => self.notice = Some(format!("{what}: {e}")),
+        }
+    }
+
+    /// Open the branch list for `pick`: every local and remote branch, the current one first, without the branch
+    /// the pick is about.
+    pub fn open_branch_pick(&mut self, pick: BranchPick) -> Result<(), String> {
+        let skip = match &pick {
+            BranchPick::CompareWith(left) => left.clone(),
+            BranchPick::ChangeBase => self.picker.compare.as_ref().filter(|c| c.since).map(|c| c.right.clone()).ok_or("No branch changes are shown")?,
+        };
+        let root = &self.picker.root;
+        let out = crate::git::run(root, &["for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes"]).map_err(|e| e.to_string())?;
+        let current = self.picker.sources.branches.iter().find(|b| b.current).map(|b| format!("refs/heads/{}", b.name));
+        let mut list: Vec<String> = String::from_utf8_lossy(&out).lines()
+            .filter(|r| !r.ends_with("/HEAD") && *r != skip).map(str::to_string).collect();
+        if let Some(at) = current.and_then(|c| list.iter().position(|r| *r == c)) { let c = list.remove(at); list.insert(0, c); }
+        if list.is_empty() { return Err("No other branch".into()); }
+        self.branch_pick = Some((pick, list));
+        Ok(())
+    }
+    /// The open branch list's rows, each running [`RepositoryCommand::PickBranch`]; both frontends show them in the
+    /// palette.
+    pub fn branch_pick_entries(&self) -> Vec<crate::catalog::Entry> {
+        let Some((_, list)) = &self.branch_pick else { return Vec::new() };
+        list.iter().enumerate().map(|(n, r)| crate::catalog::Entry {
+            action: crate::catalog::Action::Branch(n), label: format!("⎇ {}", lenz_content::branches::short_ref(r)).into(),
+            group: crate::catalog::Group::Repository, shortcut: None, current: false,
+        }).collect()
+    }
+    /// Close the branch list without a pick.
+    pub fn close_branch_pick(&mut self) { self.branch_pick = None; }
+
     /// A sidebar row's right-click entries both frontends list: the open pull request refreshes from its row.
     pub fn source_menu(&self, row: usize) -> Vec<(&'static str, SourceEntry)> {
         use lenz_content::branches::Target;
@@ -1688,10 +1825,12 @@ impl RepositorySession {
                     Some(b) => Target::Branch(b.to_string()),
                     None => Target::Remote(refname.strip_prefix("refs/remotes/").unwrap_or(&refname).to_string()),
                 };
-                let compare = ("Compare with Current", SourceEntry::Command(C::Compare { left: "HEAD".into(), right: refname.clone(), merge_base: true }));
+                let changes = command(C::BranchChanges { branch: Some(refname.clone()), base: None });
+                let with = ("Compare with Branch…", SourceEntry::PickBranch(BranchPick::CompareWith(refname.clone())));
+                let compare = command(C::Compare { left: refname.clone(), right: self.current_ref(), merge_base: false });
                 match current {
-                    true => vec![new_branch(&refname)],
-                    false => vec![command(C::Checkout(target)), new_branch(&refname), compare],
+                    true => vec![changes, with, new_branch(&refname)],
+                    false => vec![command(C::Checkout(target)), new_branch(&refname), changes, with, compare],
                 }
             }
             Some(SourceAction::Tag(commit)) => {
@@ -1886,6 +2025,8 @@ impl RepositorySession {
             checkout_problem: None,
             problem_at: None,
             checkout_notice: None,
+            branch_pick: None,
+            bases: if cfg!(test) { lenz_content::branch_bases::BranchBases::none() } else { lenz_content::branch_bases::BranchBases::shared() },
         }
     }
 
@@ -2390,11 +2531,11 @@ impl RepositorySession {
     pub fn execute(&mut self, command: RepositoryCommand) {
         use RepositoryCommand as C;
         let step = matches!(&command, C::SelectRow { .. } | C::Move { .. } | C::Select | C::Walk(_) | C::ApplyFilter | C::ClearFilter | C::FileHistory(_)
-                | C::Compare { .. } | C::CompareRows(..) | C::Parent(_) | C::OpenPr(_) | C::BranchChanges | C::CompareWorktree(_))
+                | C::Compare { .. } | C::CompareRows(..) | C::Parent(_) | C::OpenPr(_) | C::BranchChanges { .. } | C::ToggleCompareMode | C::PickBranch(_) | C::CompareWorktree(_))
             || matches!(&command, C::Source(a) if !matches!(a, SourceAction::Toggle(_) | SourceAction::ShowAllBranches | SourceAction::MorePrs | SourceAction::MoreRemotes | SourceAction::CopyCommand(_)));
         let is_move = matches!(command, C::Move { .. });
         // a step whose effect arrives later (file history, a deep filter, a pull request) counts at once
-        let later = matches!(command, C::FileHistory(_) | C::ApplyFilter | C::OpenPr(_) | C::Compare { .. } | C::BranchChanges | C::CompareWorktree(_));
+        let later = matches!(command, C::FileHistory(_) | C::ApplyFilter | C::OpenPr(_) | C::Compare { .. } | C::BranchChanges { .. } | C::ToggleCompareMode | C::PickBranch(_) | C::CompareWorktree(_));
         if step && !self.navigating { self.navigation_comparison = None; }
         let before = (step && !self.navigating && !(is_move && self.moving)).then(|| self.here());
         self.moving = is_move;
@@ -2409,7 +2550,7 @@ impl RepositorySession {
             return;
         }
         use RepositoryCommand as C;
-        if matches!(&command,C::Move{..}|C::Select|C::SelectRow{..}|C::ContextRow(_)|C::CompareRows(_,_)|C::Walk(_)|C::Compare{..}|C::OpenPr(_)|C::ClearFilter|C::Filter(_)){self.picker.cancel_refresh();}
+        if matches!(&command,C::Move{..}|C::Select|C::SelectRow{..}|C::ContextRow(_)|C::CompareRows(_,_)|C::Walk(_)|C::Compare{..}|C::BranchChanges{..}|C::ToggleCompareMode|C::PickBranch(_)|C::OpenPr(_)|C::ClearFilter|C::Filter(_)){self.picker.cancel_refresh();}
         match command {
             C::Focus(pane) => self.picker.focus = pane,
             C::TogglePicker => self.show_picker(!self.picker.shown),
@@ -2530,16 +2671,26 @@ impl RepositorySession {
             }
             C::ContextRow(row)=>{if row<self.picker.rows(){self.picker.focus=Pane::Log;self.picker.select_row(row,false,false);}},
             C::CompareRows(a,b)=>{if a<self.picker.rows()&&b<self.picker.rows(){self.picker.select_row(a,false,false);self.picker.select_row(b,false,true);self.pick();}},
-            C::Compare {
-                left,
-                right,
-                merge_base,
-            } => {
-                self.picker.compare = Some((right.clone(), merge_base));
-                self.restart(Branches::One(format!("{left}...{right}")), None);
-                // the diff reads from the other branch to `left` (the current one): what this branch adds, like a PR
-                self.load(branch_comparison(&right, &left, merge_base));
+            C::Compare { left, right, merge_base } => self.show_comparison(Comparing { left, right, since: merge_base, worktree: false }),
+            C::ToggleCompareMode => {
+                if let Some(c) = self.picker.compare.clone() { self.show_comparison(Comparing { since: !c.since, ..c }); }
             }
+            C::PickBranch(n) => match self.branch_pick.take().and_then(|(pick, list)| Some((pick, list.get(n)?.clone()))) {
+                Some((BranchPick::CompareWith(left), right)) => self.show_comparison(Comparing { left, right, since: false, worktree: false }),
+                Some((BranchPick::ChangeBase, base)) => match self.picker.compare.clone().filter(|c| c.since) {
+                    Some(c) => {
+                        // the default base is not remembered: choosing it forgets the choice
+                        let root = self.picker.root.clone();
+                        let default = lenz_content::branches::default_base(&root).is_some_and(|d| d.name == base);
+                        if c.right != "HEAD" && let Ok(gd) = lenz_content::branches::git_dir(&root) {
+                            let _ = self.bases.remember(&lenz_content::branch_bases::common_dir(&gd), &c.right, (!default).then_some(base.as_str()));
+                        }
+                        self.branch_changes(Some(c.right), Some(base));
+                    }
+                    None => self.notice = Some("Change Base: no branch changes are shown".into()),
+                },
+                _ => self.notice = Some("Branches changed — pick again".into()),
+            },
             C::FileHistory(path) => {
                 self.initial_pick=false;
                 // from a comparison with the picker hidden: the sidebar and the log load as when it is shown
@@ -2679,15 +2830,7 @@ impl RepositorySession {
                     },
                 }
             }
-            C::BranchChanges => {
-                // ponytail: two quick git reads on this thread, as Lenz Code's Show Changes Since Branch Start
-                let root = self.picker.root.clone();
-                let since = lenz_content::branches::git_dir(&root).and_then(|gd| lenz_content::branches::changes_since(&root, &gd, None));
-                match since {
-                    Ok(sha) => self.load(Spec::Git { cached: false, revs: vec![sha], paths: vec![], untracked: true }),
-                    Err(e) => self.notice = Some(format!("Show Changes Since Branch Start: {e}")),
-                }
-            }
+            C::BranchChanges { branch, base } => self.branch_changes(branch, base),
             C::CompareWorktree(other) => self.load(Spec::Plain { left: self.picker.root.clone(), right: other }),
             C::OpenWindow(path) => self.effects.push(RepositoryEffect::OpenWorktree(path)),
             C::RefreshPr => {
@@ -3594,7 +3737,7 @@ mod session_tests {
         });
         settle(&mut state);
         let (_, spec) = state.take_change_set().unwrap();
-        assert_eq!(spec, branch_comparison("refs/heads/topic", "HEAD", true), "what the current branch adds since splitting off from topic");
+        assert_eq!(spec, branch_comparison("HEAD", "refs/heads/topic", true), "topic's changes since it split from HEAD");
         state.execute(RepositoryCommand::Compare {
             left: "HEAD".into(),
             right: "refs/heads/topic".into(),
@@ -3722,11 +3865,11 @@ mod checkout_tests {
         state.execute(RepositoryCommand::Source(SourceAction::Toggle("Tags")));
         state.execute(RepositoryCommand::Source(SourceAction::Toggle("Remotes")));
         let local = |name: &'static str| move |a: &SourceAction| matches!(a, SourceAction::Branch(n, _) if n == name);
-        assert_eq!(labels(&state, row(&state, local("refs/heads/main"))), ["New Branch from Here…"]);
-        assert_eq!(labels(&state, row(&state, local("refs/heads/other"))), ["Checkout", "New Branch from Here…", "Compare with Current"]);
+        assert_eq!(labels(&state, row(&state, local("refs/heads/main"))), ["Show Branch Changes", "Compare with Branch…", "New Branch from Here…"]);
+        assert_eq!(labels(&state, row(&state, local("refs/heads/other"))), ["Checkout", "New Branch from Here…", "Show Branch Changes", "Compare with Branch…", "Compare with Current"]);
         assert_eq!(labels(&state, row(&state, |a| matches!(a, SourceAction::Tag(_)))), ["Checkout", "New Branch from Here…"]);
         let remote = row(&state, |a| matches!(a, SourceAction::Branch(n, _) if n == "refs/remotes/origin/topic"));
-        assert_eq!(labels(&state, remote), ["Checkout", "New Branch from Here…", "Compare with Current"]);
+        assert_eq!(labels(&state, remote), ["Checkout", "New Branch from Here…", "Show Branch Changes", "Compare with Branch…", "Compare with Current"]);
         assert!(matches!(&state.source_menu(remote)[0].1, SourceEntry::Command(RepositoryCommand::Checkout(Target::Remote(b))) if b == "origin/topic"));
         let second = wt.path().join("second");
         let other_wt = row(&state, |a| matches!(a, SourceAction::Worktree(p) if *p == second));
@@ -3910,11 +4053,11 @@ mod checkout_tests {
     fn branch_changes_and_a_worktree_load_their_comparisons() {
         let (r, wt, mut state) = fixture();
         let _ = state.take_change_set();
-        state.execute(RepositoryCommand::BranchChanges);
-        assert_eq!(state.notice.as_deref(), Some("Show Changes Since Branch Start: main is the base branch; Show Local Changes shows its changes"));
+        state.execute(RepositoryCommand::BranchChanges { branch: None, base: None });
+        assert_eq!(state.notice.as_deref(), Some("Show Branch Changes: main is the base branch; choose another base"));
         checkout(&mut state, Target::Branch("other".into()));
         let _ = state.take_change_set();
-        state.execute(RepositoryCommand::BranchChanges);
+        state.execute(RepositoryCommand::BranchChanges { branch: None, base: None });
         settle(&mut state);
         let main = git(r.path(), &["rev-parse", "main"]).trim().to_string();
         assert_eq!(state.take_change_set().map(|c| c.1), Some(Spec::Git { cached: false, revs: vec![main], paths: vec![], untracked: true }));
@@ -3934,7 +4077,158 @@ mod checkout_tests {
         use crate::catalog::RepoAction as A;
         assert_eq!(state.action_command(A::NewBranch, ""), Ok(None), "the adapter asks for the name");
         assert_eq!(state.action_command(A::CheckoutRevision, ""), Ok(None));
-        assert_eq!(state.action_command(A::BranchChanges, ""), Ok(Some(RepositoryCommand::BranchChanges)));
+        assert_eq!(state.action_command(A::BranchChanges, ""), Ok(Some(RepositoryCommand::BranchChanges { branch: None, base: None })));
+        assert_eq!(state.action_command(A::ChangeBase, ""), Err("No branch changes are shown"));
+        // a selected branch row does not change what the palette's Show Branch Changes shows
+        let mut state = state;
+        let rows = state.picker.sources.rows_with_palette(&state.picker.branches, SourcePalette::default());
+        let other = rows.iter().position(|r| matches!(&r.action, Some(SourceAction::Branch(n, _)) if n == "refs/heads/other")).unwrap();
+        state.execute(RepositoryCommand::SourceSelect(other));
+        assert_eq!(state.action_command(A::BranchChanges, ""), Ok(Some(RepositoryCommand::BranchChanges { branch: None, base: None })), "the current branch");
+        assert_eq!(state.action_command(A::CompareWithBranch, ""), Ok(None), "the adapter opens the branch list");
+    }
+
+    fn shown(state: &mut RepositorySession) -> Spec {
+        settle(state);
+        state.take_change_set().expect("a comparison loaded").1
+    }
+    fn git_spec(revs: &[&str], untracked: bool) -> Spec {
+        Spec::Git { cached: false, revs: revs.iter().map(|r| r.to_string()).collect(), paths: vec![], untracked }
+    }
+
+    #[test]
+    fn a_branch_row_shows_its_changes_since_its_base_and_its_tips() {
+        let (r, _wt, mut state) = fixture();
+        // main moves on after other split off: other's changes still leave main's new commit out
+        write(r.path(), "m.txt", "main moved\n");
+        commit_all(r.path(), "main moves");
+        let _ = state.take_change_set();
+        let other = row(&state, |a| matches!(a, SourceAction::Branch(n, _) if n == "refs/heads/other"));
+        let SourceEntry::Command(changes) = state.source_menu(other)[2].1.clone() else { panic!("Show Branch Changes") };
+        state.execute(changes);
+        assert_eq!(shown(&mut state), git_spec(&["refs/heads/main...refs/heads/other"], false), "committed only, from the merge base");
+        let c = state.picker.compare.clone().unwrap();
+        assert_eq!(c.title(), "other since main");
+        assert_eq!(state.picker.branches, Branches::One("refs/heads/main..refs/heads/other".into()), "the log lists other's own commits");
+        state.execute(RepositoryCommand::ToggleCompareMode);
+        assert_eq!(shown(&mut state), git_spec(&["refs/heads/main", "refs/heads/other"], false));
+        assert_eq!(state.picker.compare.as_ref().unwrap().title(), "main ↔ other");
+        state.execute(RepositoryCommand::ToggleCompareMode);
+        assert_eq!(shown(&mut state), git_spec(&["refs/heads/main...refs/heads/other"], false));
+        // Compare with Current: the row on the left, the current branch's tip on the right
+        let SourceEntry::Command(current) = state.source_menu(other)[4].1.clone() else { panic!("Compare with Current") };
+        state.execute(current);
+        assert_eq!(shown(&mut state), git_spec(&["refs/heads/other", "refs/heads/main"], false));
+        assert_eq!(state.picker.compare.as_ref().unwrap().title(), "other ↔ main");
+        state.execute(RepositoryCommand::ClearFilter);
+        assert!(state.picker.compare.is_none(), "Esc leaves the comparison");
+    }
+
+    #[test]
+    fn the_current_branch_counts_from_a_chosen_base_with_its_working_tree() {
+        let (r, _wt, mut state) = fixture();
+        // feature cut from develop; develop and main both move on afterwards
+        git(r.path(), &["switch", "-q", "-c", "develop"]);
+        write(r.path(), "d.txt", "develop\n");
+        commit_all(r.path(), "develop work");
+        let split = git(r.path(), &["rev-parse", "HEAD"]).trim().to_string();
+        git(r.path(), &["switch", "-q", "-c", "feature"]);
+        write(r.path(), "f.txt", "feature\n");
+        commit_all(r.path(), "feature work");
+        git(r.path(), &["switch", "-q", "develop"]);
+        write(r.path(), "d2.txt", "develop moves\n");
+        commit_all(r.path(), "develop moves");
+        git(r.path(), &["switch", "-q", "feature"]);
+        write(r.path(), "f.txt", "uncommitted\n");
+        let main = git(r.path(), &["rev-parse", "main"]).trim().to_string();
+        state.execute(RepositoryCommand::RefreshRepository);
+        settle(&mut state);
+        let _ = state.take_change_set();
+        state.execute(RepositoryCommand::BranchChanges { branch: None, base: None });
+        assert_eq!(shown(&mut state), git_spec(&[&main], true), "the default base: develop's commits show too");
+        assert_eq!(state.picker.compare.as_ref().unwrap().title(), "feature since main");
+        // Change Base…: the branch list, without feature itself, the current branch first
+        state.open_branch_pick(BranchPick::ChangeBase).unwrap();
+        let names: Vec<String> = state.branch_pick_entries().iter().map(|e| e.label.to_string()).collect();
+        assert!(!names.contains(&"⎇ feature".to_string()) && names.contains(&"⎇ develop".to_string()), "{names:?}");
+        let develop = names.iter().position(|n| n == "⎇ develop").unwrap();
+        state.execute(RepositoryCommand::PickBranch(develop));
+        assert_eq!(shown(&mut state), git_spec(&[&split], true), "from where feature split from develop, working tree included");
+        assert_eq!(state.picker.compare.as_ref().unwrap().title(), "feature since develop");
+        state.execute(RepositoryCommand::PickBranch(develop));
+        assert_eq!(state.notice.as_deref(), Some("Branches changed — pick again"), "a pick runs once");
+        // the mode switch on the current branch: the base's tip against the working tree
+        state.execute(RepositoryCommand::ToggleCompareMode);
+        assert_eq!(shown(&mut state), git_spec(&["refs/heads/develop"], true));
+    }
+
+    #[test]
+    fn a_changed_base_is_remembered_for_the_branch_until_it_is_gone() {
+        let (r, _wt, mut state) = fixture();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("branch-bases.json");
+        state.bases = lenz_content::branch_bases::BranchBases::at(file.clone());
+        git(r.path(), &["branch", "develop", "other"]);
+        state.execute(RepositoryCommand::BranchChanges { branch: Some("refs/heads/other".into()), base: None });
+        let _ = shown(&mut state);
+        state.open_branch_pick(BranchPick::ChangeBase).unwrap();
+        let develop = state.branch_pick_entries().iter().position(|e| e.label == "⎇ develop").unwrap();
+        state.execute(RepositoryCommand::PickBranch(develop));
+        assert_eq!(shown(&mut state), git_spec(&["refs/heads/develop...refs/heads/other"], false));
+        // another session (Lenz Code, or Lenz Diff reopened) finds it
+        let request = crate::cli::parse(&["log".into()], r.path()).unwrap();
+        let mut again = RepositorySession::open(&request, r.path().into());
+        again.bases = lenz_content::branch_bases::BranchBases::at(file.clone());
+        settle(&mut again);
+        let _ = again.take_change_set();
+        again.execute(RepositoryCommand::BranchChanges { branch: Some("refs/heads/other".into()), base: None });
+        assert_eq!(shown(&mut again), git_spec(&["refs/heads/develop...refs/heads/other"], false));
+        assert_eq!(again.picker.compare.as_ref().unwrap().title(), "other since develop");
+        // a base given for one view is not remembered
+        again.execute(RepositoryCommand::BranchChanges { branch: Some("refs/heads/other".into()), base: Some("refs/remotes/origin/topic".into()) });
+        let _ = shown(&mut again);
+        // the remembered base is deleted: the default, said once, and forgotten
+        git(r.path(), &["branch", "-D", "develop"]);
+        again.execute(RepositoryCommand::BranchChanges { branch: Some("refs/heads/other".into()), base: None });
+        assert_eq!(shown(&mut again), git_spec(&["refs/heads/main...refs/heads/other"], false));
+        assert_eq!(again.notice.as_deref(), Some("develop no longer exists; using main"));
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("develop"));
+    }
+
+    #[test]
+    fn compare_with_branch_picks_the_other_tip() {
+        let (_r, _wt, mut state) = fixture();
+        let _ = state.take_change_set();
+        let other = row(&state, |a| matches!(a, SourceAction::Branch(n, _) if n == "refs/heads/other"));
+        let SourceEntry::PickBranch(pick) = state.source_menu(other)[3].1.clone() else { panic!("Compare with Branch…") };
+        state.open_branch_pick(pick).unwrap();
+        let names: Vec<String> = state.branch_pick_entries().iter().map(|e| e.label.to_string()).collect();
+        assert_eq!(names.first().map(String::as_str), Some("⎇ main"), "the current branch first");
+        assert!(!names.contains(&"⎇ other".to_string()) && names.contains(&"⎇ origin/topic".to_string()), "{names:?}");
+        let topic = names.iter().position(|n| n == "⎇ origin/topic").unwrap();
+        state.execute(RepositoryCommand::PickBranch(topic));
+        assert_eq!(shown(&mut state), git_spec(&["refs/heads/other", "refs/remotes/origin/topic"], false));
+        assert_eq!(state.picker.compare.as_ref().unwrap().title(), "other ↔ origin/topic");
+    }
+
+    #[test]
+    fn branch_changes_refuse_with_a_notice() {
+        let (r, _wt, mut state) = fixture();
+        git(r.path(), &["switch", "-q", "--orphan", "alone"]);
+        write(r.path(), "z.txt", "z\n");
+        commit_all(r.path(), "alone");
+        git(r.path(), &["switch", "-q", "-f", "main"]);
+        let _ = state.take_change_set();
+        state.execute(RepositoryCommand::Compare { left: "refs/heads/other".into(), right: "refs/heads/main".into(), merge_base: false });
+        let before = shown(&mut state);
+        state.execute(RepositoryCommand::BranchChanges { branch: Some("refs/heads/alone".into()), base: None });
+        assert_eq!(state.notice.as_deref(), Some("alone since main: alone and main share no history; choose another base"));
+        state.execute(RepositoryCommand::BranchChanges { branch: Some("refs/heads/main".into()), base: None });
+        assert_eq!(state.notice.as_deref(), Some("Show Branch Changes: main is the base branch; choose another base"));
+        settle(&mut state);
+        assert!(state.take_change_set().is_none(), "nothing loads");
+        assert_eq!(state.picker.compare.as_ref().unwrap().title(), "other ↔ main", "the previous comparison stays");
+        let _ = before;
     }
 }
 

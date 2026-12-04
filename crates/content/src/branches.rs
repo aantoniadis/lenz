@@ -725,25 +725,7 @@ pub fn attempt(root: &Path, retry: &Retry, mode: Mode) -> Result<Outcome, Checko
     }
 }
 
-/// The commit HEAD's changes count from (Show Changes Since Branch Start): where HEAD split from `from`, else from the base
-/// branch; refused with no commit yet, with no base, or on the base itself. `git_dir` is `root`'s.
-pub fn changes_since(root: &Path, git_dir: &Path, from: Option<&str>) -> Result<String, String> {
-    verify_commit(root, "HEAD").map_err(|_| "there is no commit yet".to_string())?;
-    let base = match from {
-        Some(from) => from.to_string(),
-        None => {
-            let base = default_base(root).ok_or("no main or master branch to compare with")?;
-            // Read now: HEAD may have moved since anything here last looked.
-            if let Some(b) = head(root, git_dir).and_then(|h| h.branch).filter(|b| base.short == *b || base.short == format!("origin/{b}")) {
-                return Err(format!("{b} is the base branch; Show Local Changes shows its changes"));
-            }
-            base.name
-        }
-    };
-    merge_base(root, &base, "HEAD")
-}
-
-/// The branch a branch's changes are counted from (Show Changes Since Branch Start, Compare with Base Branch).
+/// The branch a branch's changes are counted from (Show Branch Changes, Compare with Base Branch).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Base {
     /// Fully named: `refs/remotes/origin/main`.
@@ -773,8 +755,26 @@ pub fn default_base(root: &Path) -> Option<Base> {
         .or_else(origin_head)
         .or_else(|| remote.iter().find(|b| listed(b)).map(|b| b.as_bytes()))?;
     let name = String::from_utf8_lossy(name).into_owned();
-    let short = ["refs/heads/", "refs/remotes/"].iter().find_map(|p| name.strip_prefix(p)).unwrap_or(&name).to_string();
+    let short = short_ref(&name).to_string();
     Some(Base { name, short })
+}
+
+/// A ref as people say it: `refs/heads/topic` is `topic`, `refs/remotes/origin/topic` is `origin/topic`.
+pub fn short_ref(name: &str) -> &str {
+    ["refs/heads/", "refs/remotes/"].iter().find_map(|p| name.strip_prefix(p)).unwrap_or(name)
+}
+
+/// The base branch `branch` (fully named, or `HEAD`) counts its changes from (Show Branch Changes): `chosen` when
+/// given, else [`default_base`]. Refused with no base, or when `branch` is the base itself.
+pub fn resolve_base(root: &Path, branch: &str, chosen: Option<&str>) -> Result<Base, String> {
+    let base = match chosen {
+        Some(name) => Base { name: name.to_string(), short: short_ref(name).to_string() },
+        None => default_base(root).ok_or("no main or master branch; choose a base")?,
+    };
+    if base.name == branch || base.short == short_ref(branch) {
+        return Err(format!("{} is the base branch; choose another base", base.short));
+    }
+    Ok(base)
 }
 
 /// The commit `a` and `b` last shared.
@@ -881,16 +881,15 @@ mod tests {
     }
 
     #[test]
-    fn changes_count_from_where_head_split_from_its_base() {
+    fn a_branch_counts_from_its_chosen_or_default_base() {
         let r = two_branches();
-        let gd = git_dir(r.path()).unwrap();
-        let main = git(r.path(), &["rev-parse", "main"]).trim().to_string();
-        assert_eq!(changes_since(r.path(), &gd, None), Err("main is the base branch; Show Local Changes shows its changes".into()));
-        git(r.path(), &["switch", "-q", "other"]);
-        assert_eq!(changes_since(r.path(), &gd, None), Ok(main.clone()));
-        assert_eq!(changes_since(r.path(), &gd, Some("refs/heads/main")), Ok(main));
+        assert_eq!(resolve_base(r.path(), "refs/heads/other", None).map(|b| b.short), Ok("main".into()));
+        assert_eq!(resolve_base(r.path(), "refs/heads/other", Some("refs/heads/dev")).map(|b| b.name), Ok("refs/heads/dev".into()));
+        assert_eq!(resolve_base(r.path(), "refs/heads/main", None), Err("main is the base branch; choose another base".into()));
+        assert_eq!(resolve_base(r.path(), "refs/heads/other", Some("refs/heads/other")), Err("other is the base branch; choose another base".into()));
+        assert_eq!(short_ref("refs/remotes/origin/x"), "origin/x");
         let fresh = repo();
-        assert_eq!(changes_since(fresh.path(), &git_dir(fresh.path()).unwrap(), None), Err("there is no commit yet".into()));
+        assert_eq!(resolve_base(fresh.path(), "HEAD", None), Err("no main or master branch; choose a base".into()));
     }
 
     #[test]

@@ -12,7 +12,7 @@ pub fn needed(request: &cli::Request, cwd: &Path) -> bool {
     let wants = matches!(request.spec, changeset::Spec::Git { .. })
         || matches!(
             request.launch,
-            cli::Launch::Merge(cli::Merge::List(_)) | cli::Launch::Pr(_)
+            cli::Launch::Merge(cli::Merge::List(_)) | cli::Launch::Pr(_) | cli::Launch::Branch { .. }
         );
     let marked = |d: &Path| {
         let git = d.join(".git");

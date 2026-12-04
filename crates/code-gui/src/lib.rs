@@ -1148,7 +1148,7 @@ impl ReaderView {
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         let selected = (self.session.state().active().map(|t| t.id()), self.session.state().selection());
         let input: code_core::session::Input = input.into();
-        if matches!(&input, code_core::session::Input::Command(Command::OpenBranches | Command::OpenWorktrees | Command::OpenRevisions)) { self.branch_hits_valid = false; }
+        if matches!(&input, code_core::session::Input::Command(Command::OpenBranches | Command::OpenWorktrees | Command::OpenRevisions | Command::CompareBranchWith(_))) { self.branch_hits_valid = false; }
         #[cfg(feature = "perf-probe")]
         let (started, kind) = (std::time::Instant::now(), input.kind());
         let theme_update = matches!(&input, code_core::session::Input::Command(Command::Theme(_)) | code_core::session::Input::Completion(Completion::Theme(_)));
@@ -3654,6 +3654,8 @@ impl ReaderView {
     fn branch_action(&mut self, target: &code_core::branches::BranchTarget, action: code_core::branches::BranchAction, window: &mut Window, cx: &mut Context<Self>) {
         use code_core::branches::{BranchAction, BranchTarget};
         let _ = window;
+        // read before the popup closes: in Compare with Branch…'s list, Enter compares two tips
+        let diff = self.session.branch_diff(target, action);
         self.dispatch(Command::CloseBranches, cx);
         match (action, target) {
             (BranchAction::Checkout, t) => {
@@ -3676,11 +3678,12 @@ impl ReaderView {
                 #[cfg(feature = "test-support")]
                 let _ = make_config;
             }
-            (BranchAction::CompareWithWorkingTree | BranchAction::ChangesSinceBranching, t) => {
-                if let Some(diff) = code_core::branches::GitDiff::of(t, action) {
+            (BranchAction::CompareWithWorkingTree | BranchAction::BranchChanges | BranchAction::CompareWithCurrent, _) => {
+                if let Some(diff) = diff {
                     self.git_diff(&diff, cx);
                 }
             }
+            (BranchAction::CompareWithBranch, t) => if let Some(rev) = t.rev() { self.dispatch(Command::CompareBranchWith(rev), cx) },
             (BranchAction::Open | BranchAction::OpenInNewWindow, _) => {}
             (BranchAction::ToggleFavorite, t) => if let Some(rev) = t.rev() { self.dispatch(Command::ToggleFavoriteBranch(rev), cx) },
         }

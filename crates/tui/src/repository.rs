@@ -18,7 +18,7 @@ use ratatui::{
 };
 use std::path::PathBuf;
 
-const HELP: &str = "Repository commands (F6/Tab cycles Sidebar / Commits / Files / Diff):\nCtrl-R picker; Ctrl-S sidebar; Ctrl-L log; F5 refresh; F10 command palette; Shift-F10 context menu\nSidebar: arrows select; Enter opens; / filters; Esc clears\nc compare selected branch against current; C tips; o open worktree; a all; b current\nCommits/Files: type or Ctrl-F to find without changing the comparison\nUp/Down or F3/Shift-F3 step matches; Enter opens; Esc cancels\nCtrl-A clears query; Ctrl-C copies commit hash or file path; Ctrl-Q quits\nAll rows stay visible and matches are highlighted. F1 opens help.\nOutside search, Shift-arrows select a range; Ctrl-arrows select a second commit.\nHistory filters and actions are in the F10 command palette and context menus.\nPR controls in the comparison: P open; r refresh; d details; v viewed; t/T threads\nPR review is read-only. Viewed Marks are saved locally.";
+const HELP: &str = "Repository commands (F6/Tab cycles Sidebar / Commits / Files / Diff):\nCtrl-R picker; Ctrl-S sidebar; Ctrl-L log; F5 refresh; F10 command palette; Shift-F10 context menu\nSidebar: arrows select; Enter opens; / filters; Esc clears\nc selected branch's changes since its base; C its tip against current's; Ctrl-T since base / tips; o open worktree; a all; b current\nCommits/Files: type or Ctrl-F to find without changing the comparison\nUp/Down or F3/Shift-F3 step matches; Enter opens; Esc cancels\nCtrl-A clears query; Ctrl-C copies commit hash or file path; Ctrl-Q quits\nAll rows stay visible and matches are highlighted. F1 opens help.\nOutside search, Shift-arrows select a range; Ctrl-arrows select a second commit.\nHistory filters and actions are in the F10 command palette and context menus.\nPR controls in the comparison: P open; r refresh; d details; v viewed; t/T threads\nPR review is read-only. Viewed Marks are saved locally.";
 #[derive(Clone, PartialEq)]
 enum Prompt {
     Filter,
@@ -186,24 +186,12 @@ impl Repository {
             .get(self.core.picker.sources.selected)
             .and_then(|row| row.action.clone())
     }
-    fn compare(&mut self, merge_base: bool, selected: bool) {
-        if let Some(SourceAction::Branch(right, _)) = self.source() {
-            let left = if selected {
-                self.core
-                    .picker
-                    .log_row(self.core.picker.anchor)
-                    .map(|row| self.core.picker.log.id(row))
-                    .unwrap_or_else(|| "HEAD".into())
-            } else {
-                "HEAD".into()
-            };
-            self.execute(Command::Compare {
-                left,
-                right,
-                merge_base,
-            });
-        } else {
-            self.core.notice = Some("Select a branch in the repository sidebar".into());
+    /// A branch comparison the core maps from the selection: `c` Show Branch Changes, `C` Compare with Current.
+    fn compare(&mut self, action: lenz::catalog::RepoAction) {
+        match self.core.action_command(action, "") {
+            Ok(Some(command)) => self.execute(command),
+            Err(why) => self.core.notice = Some(why.into()),
+            Ok(None) => {}
         }
     }
     fn worktree(&mut self) {
@@ -225,9 +213,9 @@ impl Repository {
             "staged" => self.execute(Command::Index),
             "all" => self.execute(Command::Walk(Branches::All)),
             "current" => self.execute(Command::Walk(Branches::Current)),
-            "compare" => self.compare(true, false),
-            "compare-tips" => self.compare(false, false),
-            "compare-selected" => self.compare(false, true),
+            "compare" => self.compare(lenz::catalog::RepoAction::CompareBranch { merge_base: true }),
+            "compare-tips" => self.compare(lenz::catalog::RepoAction::CompareBranch { merge_base: false }),
+            "compare-selected" => self.compare(lenz::catalog::RepoAction::CompareCommit),
             "parent" => self.execute(Command::Parent(self.core.picker.merge_parent + 1)),
             "follow" => self.execute(Command::FileHistory(self.history_path.clone())),
             "graph" => self.execute(Command::WriteGraph),
@@ -514,6 +502,11 @@ impl Repository {
                             self.execute(Command::ToggleLog);
                             return true;
                         }
+                        // as the GUI's Ctrl/Cmd+T: a typed `t` in the log searches it
+                        KeyCode::Char('t') if self.core.picker.compare.is_some() => {
+                            self.execute(Command::ToggleCompareMode);
+                            return true;
+                        }
                         _ => {}
                     }
                 }
@@ -621,17 +614,6 @@ impl Repository {
                     return true;
                 }
                 if self.core.picker.shown&&self.core.picker.focus==Pane::Log&&self.log_search_input(key){return true;}
-                if self.core.picker.shown
-                    && self.core.picker.focus == Pane::Log
-                    && key.code == KeyCode::Char('t')
-                    && let Some((right, merge_base)) = self.core.picker.compare.clone() {
-                    self.execute(Command::Compare {
-                        left: "HEAD".into(),
-                        right,
-                        merge_base: !merge_base,
-                    });
-                    return true;
-                }
                 // PR controls remain reachable from the comparison pane; all other keys there go to its adapter.
                 if self.core.pr.is_some() {
                     match key.code {
@@ -747,8 +729,8 @@ impl Repository {
                                 self.execute(Command::Source(source));
                             }
                         }
-                        KeyCode::Char('c') => self.compare(true, false),
-                        KeyCode::Char('C') => self.compare(false, false),
+                        KeyCode::Char('c') => self.compare(lenz::catalog::RepoAction::CompareBranch { merge_base: true }),
+                        KeyCode::Char('C') => self.compare(lenz::catalog::RepoAction::CompareBranch { merge_base: false }),
                         KeyCode::Char('o') => self.worktree(),
                         KeyCode::Esc => self.execute(Command::SourceFilter(String::new())),
                         KeyCode::Backspace => {
@@ -965,10 +947,12 @@ impl Repository {
                 }
                 let title = if picker.pane_search.active(){crate::pane_search::status(&picker.pane_search,picker.rows()as usize)}else{pr_title.clone().unwrap_or_else(|| {
                     let scope=picker.history_path_label();
+                    // a branch comparison names both sides; `t` switches since base ⟷ tip to tip
+                    let compared=picker.compare.as_ref().filter(|_|scope.is_none()).map(|c|format!("{} (Ctrl-T switches, Esc leaves)",c.title()));
                     format!(
                         "Log {}{}{}",
                         if scope.is_some(){"of "}else{""},
-                        safe_label(scope.as_deref().unwrap_or(&picker.title_branch)),
+                        safe_label(scope.as_deref().or(compared.as_deref()).unwrap_or(&picker.title_branch)),
                         match picker.more_label() {
                             Some(more) => format!(" · {more}"),
                             None if picker.loading => " · loading".into(),

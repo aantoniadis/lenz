@@ -15,6 +15,20 @@ impl Viewer {
               context_hidden:self.comparison.collapse,blame:self.blame_on,image_mode:self.iview.state().mode(),markdown_layout:self.comparison.markdown_layout(),find:self.find_open().then_some(self.comparison.find_options)}
     }
 
+    /// The branch list the core opened (Compare with Branch…, Change Base…), in the palette; else why not.
+    pub(super) fn show_branch_list(&mut self,opened:Option<Result<(),String>>,cx:&mut Context<Self>){
+        match opened {
+            Some(Ok(()))=>{
+                let entries=self.repo.as_ref().map_or_else(Vec::new,|r|r.branch_pick_entries());
+                self.menu=None;
+                self.command_palette=Some(Palette::new(entries,&*self));
+            }
+            Some(Err(why))=>self.toast(why,cx),
+            None=>{}
+        }
+        cx.notify();
+    }
+
     pub(super) fn open_palette(&mut self,cx:&mut Context<Self>){
         if self.modal().is_some_and(|m|m!=Modal::Menu){return;}
         self.menu=None;
@@ -74,6 +88,11 @@ impl Viewer {
                     Some(Ok(None))|None=>{}
                 }
             }
+            Action::Repository(action@(RepoAction::CompareWithBranch|RepoAction::ChangeBase))=>{
+                let opened=self.repo.as_mut().map(|r|r.start_branch_pick(action));
+                self.show_branch_list(opened,cx);
+            }
+            Action::Branch(n)=>self.repository_command(R::PickBranch(n),cx),
             Action::Repository(RepoAction::NewBranch)=>self.git_prompt=Some(super::checkout::GitPrompt::NewBranch{from:None,name:String::new(),checkout:true,error:None}),
             Action::Repository(RepoAction::CheckoutRevision)=>self.git_prompt=Some(super::checkout::GitPrompt::Revision{input:String::new(),error:None}),
             Action::Repository(RepoAction::Back)=>self.navigate(false,cx),
@@ -243,6 +262,10 @@ impl Availability for Viewer {
             Action::Image(index)=>crate::image_session::image_commands().get(index).zip(self.rendering_doc()).and_then(|(e,doc)|e.disabled(&doc,self.iview.state())).map(Cow::Borrowed),
             Action::Repository(RepoAction::Refresh|RepoAction::Branches|RepoAction::NewBranch|RepoAction::CheckoutRevision)=>None,
             Action::Repository(RepoAction::Filter)=>None,
+            Action::Branch(_)=>None,
+            Action::Repository(action@(RepoAction::CompareWithBranch|RepoAction::ChangeBase))=>{
+                self.repo.as_ref().and_then(|r|r.action_command(action,"").err()).map(Cow::Borrowed)
+            }
             Action::Repository(action @ (RepoAction::StagedChanges|RepoAction::CopyUrl|RepoAction::OpenUrl|RepoAction::LocalChanges|RepoAction::AllBranches
                 |RepoAction::CurrentBranch|RepoAction::CompareBranch{..}|RepoAction::CompareCommit|RepoAction::NextParent|RepoAction::FileHistory
                 |RepoAction::WriteGraph|RepoAction::CopyHash|RepoAction::CopySubject|RepoAction::CopyDetails|RepoAction::ShowInGraph|RepoAction::OpenWorktree|RepoAction::ToggleMessage|RepoAction::BranchChanges))=>{

@@ -117,6 +117,7 @@ pub fn run() -> ExitCode {
                 }
             }
         }
+        (cli::Launch::Branch { .. }, Some(root)) => picker = Some((root, true)),
         (cli::Launch::Log { .. }, Some(root)) => {
             if let Ok((initial,spec,_))=crate::repository_session::initial_log_comparison(&launch_cwd,&request.spec){
                 set=initial;request.spec=spec;
@@ -143,7 +144,7 @@ pub fn run() -> ExitCode {
         }
         _ => {}
     }
-    if set.comparisons.is_empty() && (merging.is_some() || picking.is_some() || (!matches!(request.launch,cli::Launch::About|cli::Launch::Log{..}|cli::Launch::Show) && !matches!(request.spec,changeset::Spec::Plain{..}))) {
+    if set.comparisons.is_empty() && (merging.is_some() || picking.is_some() || (!matches!(request.launch,cli::Launch::About|cli::Launch::Log{..}|cli::Launch::Show|cli::Launch::Branch{..}) && !matches!(request.spec,changeset::Spec::Plain{..}))) {
         if merging.is_some() || picking.is_some() {
             eprintln!("lenz diff merge: nothing to merge, the versions are identical");
             return ExitCode::from(2);
@@ -225,6 +226,9 @@ pub fn run() -> ExitCode {
                 if let Some(session) = session {
                     v.with_session(session, cx);
                     if request.launch == cli::Launch::Show { v.start_in_focus(); }
+                    if let cli::Launch::Branch { name, base } = &request.launch {
+                        v.repository_command(crate::repository_session::RepositoryCommand::BranchChanges { branch: name.clone(), base: base.clone() }, cx);
+                    }
                     if let Some((found, fetched)) = opened_pr {
                         v.adopt_pr(found, fetched, cx);
                     }

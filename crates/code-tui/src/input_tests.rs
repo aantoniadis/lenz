@@ -4120,9 +4120,10 @@ fn the_git_menu_compares_the_working_tree_in_this_terminal() {
     let launch = a.foreground.take().unwrap();
     assert!(launch.program.ends_with("lenz-diff-tui"), "{}", launch.program);
     assert_eq!(launch.args, ["HEAD"]);
-    a.run(CommandId::ShowBranchChanges);
+    // Alt+Shift+B: on main, the base branch, it says so and starts nothing
+    key(&mut a, KeyCode::Char('B'), KeyModifiers::ALT | KeyModifiers::SHIFT);
     assert!(a.foreground.is_none());
-    assert!(a.session.status_message().contains("Show Changes Since Branch Start: main is the base branch"), "{}", a.session.status_message());
+    assert!(a.session.status_message().contains("Show Branch Changes: main is the base branch; choose another base"), "{}", a.session.status_message());
     a.run(CommandId::CompareWithBase);
     assert_eq!(foreground_args(&mut a), Some(vec!["refs/heads/main".to_string()]));
     // Compare with Branch, Tag or Revision…: a pick list, or what is typed.
@@ -4186,11 +4187,31 @@ fn rows_compare_and_compare_with_worktree_lists_the_other_worktree() {
     open_popup(&mut a);
     typed(&mut a, "other");
     key(&mut a, KeyCode::Enter, KeyModifiers::ALT);
-    assert_eq!(a.choices().into_iter().map(|c| c.label).collect::<Vec<_>>(), ["Checkout", "New Branch from Here…", "Compare with Working Tree", "Show Changes Since Branching from Here", "Add to Favorites"]);
+    assert_eq!(a.choices().into_iter().map(|c| c.label).collect::<Vec<_>>(), ["Checkout", "New Branch from Here…", "Compare with Working Tree", "Show Branch Changes", "Compare with Branch…", "Compare with Current", "Add to Favorites"]);
     for _ in 0..3 { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
-    let split = lenz_content::git::testing::git(r.path(), &["rev-parse", "main"]).trim().to_string();
-    assert_eq!(foreground_args(&mut a), Some(vec![split]));
+    let _ = r;
+    assert_eq!(foreground_args(&mut a), Some(vec!["branch".to_string(), "refs/heads/other".into()]), "its changes since its base");
+    assert!(a.modal.is_none() && a.session.state().branches().is_none());
+    // Compare with Current: the two tips, the row's on the left.
+    open_popup(&mut a);
+    typed(&mut a, "other");
+    key(&mut a, KeyCode::Enter, KeyModifiers::ALT);
+    for _ in 0..5 { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(foreground_args(&mut a), Some(vec!["refs/heads/other".to_string(), "HEAD".into()]));
+    // Compare with Branch…: the list again, and Enter compares with the picked tip.
+    open_popup(&mut a);
+    typed(&mut a, "other");
+    key(&mut a, KeyCode::Enter, KeyModifiers::ALT);
+    for _ in 0..4 { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    settle(&mut a, |a| a.session.state().branches().is_some_and(|b| !b.loading));
+    draw(&mut a, 100, 20);
+    assert!(a.modal_title().starts_with("Compare with Branch"), "{}", a.modal_title());
+    typed(&mut a, "side");
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(foreground_args(&mut a), Some(vec!["refs/heads/other".to_string(), "refs/heads/side".into()]));
     assert!(a.modal.is_none() && a.session.state().branches().is_none());
     a.run(CommandId::CompareWithWorktree);
     settle(&mut a, |a| a.session.state().branches().is_some_and(|b| !b.loading));

@@ -210,6 +210,48 @@ fn local_changes_run_the_changed_tests_and_the_tests_of_changed_sources() {
     assert!(args.starts_with("spec/api_spec.rb\nspec/café_spec.rb\ncwd="), "the changed source's test and the changed test: {args}");
 }
 
+#[test]
+fn branch_changes_run_the_tests_of_what_the_branch_changed_since_its_base() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    fake_rspec(&root);
+    let files = [("spec/api_spec.rb", SPEC), ("lib/api.rb", "class Api; end\n"), ("README.md", "x\n")];
+    let mut s = project_with(&root, &files, "README.md");
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").current_dir(&root).args(args).output().unwrap().status.success(), "{args:?}");
+    let commit = |m: &str| git(&["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qam", m]);
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "."]);
+    commit("base");
+    // On the base branch there are no branch changes: the same refusal as Show Branch Changes.
+    s.dispatch(Command::RunChangedTests { branch: true });
+    settle(&mut s, |s| s.state().messages.iter().any(|m| m.contains("base branch")));
+    assert!(s.state().messages.iter().any(|m| m == "Run Tests for Branch Changes: main is the base branch; choose another base"), "{:?}", s.state().messages);
+    git(&["switch", "-qc", "topic"]);
+    std::fs::write(root.join("lib/api.rb"), "class Api; def x; end; end\n").unwrap();
+    commit("x");
+    s.dispatch(Command::RunChangedTests { branch: true });
+    settle(&mut s, |s| s.state().test_results().running());
+    settle(&mut s, |s| !s.state().test_results().running());
+    let args = std::fs::read_to_string(root.join("args")).unwrap();
+    assert!(args.starts_with("spec/api_spec.rb\ncwd="), "the committed change's test: {args}");
+    // A base chosen in Lenz Diff counts: from topic's own tip, nothing changed.
+    let common = lenz_content::branch_bases::common_dir(&root.join(".git"));
+    git(&["branch", "start"]);
+    s.branch_bases.remember(&common, "refs/heads/topic", Some("refs/heads/start")).unwrap();
+    s.dispatch(Command::RunChangedTests { branch: true });
+    settle(&mut s, |s| s.state().messages.iter().any(|m| m.contains("no changed tests")));
+    // One that is gone is forgotten, and the run says so and counts from main.
+    s.branch_bases.remember(&common, "refs/heads/topic", Some("refs/heads/gone")).unwrap();
+    std::fs::remove_file(root.join("args")).unwrap();
+    s.dispatch(Command::RunChangedTests { branch: true });
+    settle(&mut s, |s| s.state().test_results().running());
+    settle(&mut s, |s| !s.state().test_results().running());
+    assert!(s.state().messages.iter().any(|m| m == "Run Tests for Branch Changes: gone no longer exists; using the default base"), "{:?}", s.state().messages);
+    assert_eq!(s.branch_bases.base(&common, "refs/heads/topic"), None);
+    assert!(std::fs::read_to_string(root.join("args")).unwrap().starts_with("spec/api_spec.rb\n"));
+}
+
 /// A runner that cannot start ends its run (with no results) without any more input to the terminal.
 #[test]
 fn a_runner_that_cannot_start_ends_the_run() {
