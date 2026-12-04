@@ -8519,10 +8519,12 @@ impl Session {
                 if let Some(query) = self.state.results.as_ref().filter(|r| r.kind == ResultsKind::Declarations).map(|r| r.query.clone()) {
                     self.find_declarations(query);
                 }
-                // Deletions may leave no indexing job to refresh an open symbol search.
-                if let Some(n) = &mut self.state.navigation
+                // Deletions may leave no indexing job to refresh an open symbol search. Its shown rows stay until the
+                // refresh replaces them; a registration-only burst changed nothing to refresh.
+                if (change.overflow || !change.paths.is_empty())
+                    && let Some(n) = &mut self.state.navigation
                     && matches!(n.scope, crate::navigation::Scope::All | crate::navigation::Scope::Symbols)
-                { n.rows.clear(); self.rank_navigation(); }
+                { self.rank_navigation(); }
                 // Servers that rely on the client hear of changed files they do not hold open (a rename's ends are
                 // among the paths).
                 for (path, exists) in &files { if !exists { self.state.syntax_locations.remove(path); } }
@@ -9824,7 +9826,8 @@ impl Session {
     pub fn navigation_status(&self) -> String {
         use crate::navigation::Scope as S;
         let Some(n) = &self.state.navigation else { return String::new() };
-        let mut parts = vec![if n.pending { "Searching…".into() } else if n.rows.is_empty() { "No matches".into() } else if n.matched > crate::navigation::LIMIT { format!("Best {} results — type to narrow", n.rows.len()) } else { format!("{} results", n.rows.len()) }];
+        // A background refresh keeps the shown rows and their count: only an empty list waits on "Searching…".
+        let mut parts = vec![if n.pending && n.rows.is_empty() { "Searching…".into() } else if n.rows.is_empty() { "No matches".into() } else if n.matched > crate::navigation::LIMIT { format!("Best {} results — type to narrow", n.rows.len()) } else { format!("{} results", n.rows.len()) }];
         if matches!(n.scope, S::All | S::Files | S::Symbols) {
             match &self.state.project {
                 None => parts.push("Open a folder to search project files and symbols".into()),
