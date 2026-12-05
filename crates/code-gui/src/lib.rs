@@ -5045,6 +5045,7 @@ impl ReaderView {
                 selected: i == selected,
                 marked: self.session.state().tree_marks().contains(&r.path),
                 hidden: r.hidden(),
+                tone: self.session.state().row_tone(r),
                 status: self.session.state().row_status(r),
                 dirty: self.session.state().row_dirty(r),
             }).collect()
@@ -7306,7 +7307,7 @@ impl Render for ReaderView {
                                     let (match_bg, match_fg) = match_colors(&palette);
                                     let bg: Vec<_> = line.highlight.iter().map(|range| (range.clone(), match_bg)).collect();
                                     let fg: Vec<_> = line.highlight.iter().map(|range| (range.clone(), match_fg)).collect();
-                                    lenz_gpui::colored_text(window, cx, m, if line.error { palette.error } else if line.hidden { palette.dim } else { palette.fg }, x + 1.5 * char_w + icon_w, y, &line.name, &fg, &bg);
+                                    lenz_gpui::colored_text(window, cx, m, line.tone.color(&palette), x + 1.5 * char_w + icon_w, y, &line.name, &fg, &bg);
                                     // At the row's end, right to left: the Compare Selected check, the Git status letter (its
                                     // color is extra) and the unsaved-draft mark, each over the name if it is long.
                                     let row_bg = if line.selected { if tree_focus { palette.selected_bg } else { palette.fold_bg } } else if line.marked { palette.fold_bg } else { palette.sidebar_bg };
@@ -8185,8 +8186,10 @@ pub struct TreeLine {
     pub selected: bool,
     /// Marked for Compare Selected (Ctrl+click).
     pub marked: bool,
-    /// A dotfile, or inside a dot-folder: its name is greyed out.
+    /// A dotfile, or inside a dot-folder.
     pub hidden: bool,
+    /// Its name's colour, as the core decides it (problems, untracked, ignored, hidden).
+    pub tone: code_core::project::NameTone,
     /// Its Git status against HEAD, shown as a letter.
     pub status: Option<lenz_content::branches::FileStatus>,
     /// Unsaved changes in a tab: a mark independent of the Git status.

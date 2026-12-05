@@ -74,6 +74,25 @@ fn explorer_and_tabs_show_repository_status_apart_from_drafts_and_save_keeps_it(
     assert_eq!(git(r.path(), &["diff", "--cached", "--name-only"]), "added.txt\nstaged.txt\n", "the index is untouched");
 }
 
+/// Explorer names take IntelliJ's tones: untracked (also inside an untracked folder), ignored (also a hidden file an
+/// ignore rule names), hidden, else plain; ignored files are no change and get no status letter.
+#[test]
+fn explorer_names_tell_untracked_and_ignored_files_apart() {
+    use crate::project::NameTone;
+    let state = tempfile::tempdir().unwrap();
+    let r = repo();
+    for f in ["clean.txt", ".gitignore", ".editorconfig"] { put(r.path(), f, if f == ".gitignore" { "*.log\n.env\n" } else { "x\n" }); }
+    commit_all(r.path(), "base");
+    for f in ["new.txt", "loose/inner.txt", "app.log", ".env"] { put(r.path(), f, "x\n"); }
+    let mut s = session(state.path());
+    s.dispatch(Command::OpenRoot(r.path().to_path_buf()));
+    settle(&mut s, |s| scanned(s) && s.state().tree_rows().any(|r| &*r.path == "app.log") && row_status(s, "new.txt").is_some());
+    s.dispatch(Command::ToggleDir("loose".into()));
+    let tones: Vec<_> = ["clean.txt", "new.txt", "loose", "loose/inner.txt", "app.log", ".env", ".editorconfig"].iter().map(|p| s.state().row_tone(row(&s, p))).collect();
+    assert_eq!(tones, [NameTone::Normal, NameTone::Untracked, NameTone::Untracked, NameTone::Untracked, NameTone::Ignored, NameTone::Ignored, NameTone::Hidden]);
+    assert_eq!((row_status(&s, "app.log"), row_status(&s, ".env")), (None, None), "ignored is not a change");
+}
+
 #[test]
 fn head_and_index_changes_refresh_status_without_touching_drafts_or_history() {
     let state = tempfile::tempdir().unwrap();

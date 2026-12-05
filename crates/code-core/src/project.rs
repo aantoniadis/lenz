@@ -55,6 +55,31 @@ impl TreeRow {
     }
 }
 
+/// How an explorer row's name is coloured, strongest first, as IntelliJ's Project view does: a file with problems,
+/// one Git does not track (untracked, or inside an untracked folder), one an ignore rule matches, a hidden one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameTone {
+    Normal,
+    Problem,
+    Untracked,
+    Ignored,
+    Hidden,
+}
+
+impl NameTone {
+    /// Its colour in `p`: untracked names in the theme's red (IntelliJ's unversioned brown-red), ignored ones in its
+    /// yellow dulled toward the dim text (IntelliJ's olive).
+    pub fn color(self, p: &lenz_content::theme::Palette) -> u32 {
+        match self {
+            Self::Normal => p.fg,
+            Self::Problem => p.error,
+            Self::Untracked => p.terminal[1],
+            Self::Ignored => lenz_content::theme::blend(p.terminal[3], p.dim, 55),
+            Self::Hidden => p.dim,
+        }
+    }
+}
+
 /// A finder query's state: its results over the files known when it ran.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Finder {

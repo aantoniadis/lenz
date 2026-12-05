@@ -188,7 +188,8 @@ fn compare(source: &Source, document: &Document, lease: &crate::analysis::Lease)
                     Ok(mark(Baseline::Head {label:label.clone()},Arc::new(TextSnapshot::from_document(document_snapshot_buffer(),&blob)),&blob,document,Some((sha,label,blob.clone()))))
                 }
                 None => {
-                    let label=if lenz_content::branches::tracks(&root,&path) {"new file (not in HEAD)"}else{"new file (untracked)"};
+                    // Not in the status list either: ignored, or beyond the list's bound.
+                    let label=if lenz_content::branches::tracks(&root,&path) {"new file (not in HEAD)"}else{"not in Git (ignored or untracked)"};
                     let empty=Document::decode(file.clone(),0,b"");
                     Ok(mark(Baseline::New {label},Arc::new(TextSnapshot::from_document(document_snapshot_buffer(),&empty)),&empty,document,None))
                 }
@@ -212,10 +213,12 @@ fn compare_saved(saved: &Arc<TextSnapshot>, current_source: &SemanticSource, doc
 
 fn mark(baseline: Baseline, baseline_text: Arc<TextSnapshot>, left: &Document, right: &Document, head: Option<Head>) -> Marked {
     // Undo or an equal HEAD blob can have different source identities while still comparing identical text.
-    if left.text() == right.text() {
+    // A file Git has no version of is new as a whole, as IntelliJ treats it: no line is marked (its explorer row and
+    // tab say what it is), and nothing is compared.
+    if left.text() == right.text() || matches!(baseline, Baseline::New { .. }) {
         return Marked { baseline, blocks: Blocks::default(), baseline_text, hunks: Vec::new(), head };
     }
-    let left_lines=if matches!(baseline,Baseline::New{..}){Vec::new()}else{lenz_engine::split_lines(left.text())};
+    let left_lines=lenz_engine::split_lines(left.text());
     let changes=lenz_engine::compare_lines(&left_lines,&lenz_engine::split_lines(right.text()),&lenz_engine::Options {highlight:lenz_engine::HighlightLevel::Line,..Default::default()});
     let mut blocks=crate::markers::from_changes(&changes);
     let last=u32::try_from(right.line_count().saturating_sub(1)).unwrap_or(u32::MAX);

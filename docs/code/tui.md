@@ -84,7 +84,8 @@ Explorer rows and tabs show the file's Git status against HEAD as a letter: **M*
 `●` and no letter, and Save leaves the letter to Git. Both adapters read the status in the background, once per
 change: after the repository is found, on file changes, and when the index or HEAD changes (checked on the
 five-second tick). Refreshing never touches drafts or history. At most 20,000 changed paths are read; folders show
-only their own untracked status.
+only their own untracked status. Names are coloured as in the desktop and IntelliJ: untracked in the theme's red,
+ignored in a dull olive (with no letter: ignoring is not a change), hidden dim, a file with problems red.
 
 The gutter marks the draft's changes too, left of the line numbers: **M** in the modified-file blue for a line the
 draft modifies and **A** in the added-file green for a line it adds, each identified by its letter rather than its
@@ -92,8 +93,9 @@ colour (`NO_COLOR` loses only the colours); a second cell shows **D** where the 
 line. The baseline is named in **Status details…** (Shift+F2,
 `vs HEAD (main · 1a2b3c3): 2 added, 1 modified`), and the caret's line names its change there
 (`Modified from HEAD (main · 1a2b3c3)`) unless blame annotates that line. Tracked files are compared with HEAD's version — unsaved edits included, so
-Save leaves them — new and untracked files are compared with nothing and say so (`new file (untracked)`, or
-`new file (added to Git)`), and files outside Git with the last confirmed save. Blame keeps its column further left,
+Save leaves them — and files outside Git with the last confirmed save. A file Git has no version of (untracked, only
+added to the index, or ignored) is new as a whole, as in IntelliJ: no line is marked, and Status details names it
+(`new file (untracked)`, `new file (added to Git)` or `not in Git (ignored or untracked)`). Blame keeps its column further left,
 bookmarks their cell, and folds and line numbers keep theirs; pinned (sticky) lines carry their letters too. The comparison is made
 once the draft rests (about a third of a second after the last keystroke) for the files on screen only, so typing
 starts no work of its own: the last result stays drawn until the newer one is ready.

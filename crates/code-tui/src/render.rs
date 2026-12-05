@@ -982,7 +982,7 @@ impl App {
                 frame.buffer_mut(),
                 r,
                 &format!(" {}{mark} {}", "  ".repeat(entry.depth.min(20)), name),
-                style(if error { p.error } else if entry.hidden() { p.dim } else { p.fg }, bg).add_modifier(
+                style(self.session.state().row_tone(entry).color(p), bg).add_modifier(
                     if i == self.tree_at && self.focus == Focus::Tree {
                         Modifier::BOLD
                     } else {

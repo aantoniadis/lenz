@@ -7970,8 +7970,10 @@ fn gutter_paints_change_letters_in_their_own_colours_against_head(cx: &mut TestA
     use code_core::markers::{BaselineKind, LineChange};
     let r = repo();
     put(r.path(), "a.txt", "one\ntwo\nthree\n");
+    put(r.path(), ".gitignore", "*.log\n");
     commit_all(r.path(), "base");
     put(r.path(), "other.txt", "untracked\n");
+    put(r.path(), "app.log", "ignored\n");
     let f = fixture(cx, None);
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(900.0), px(400.0)));
@@ -8008,6 +8010,21 @@ fn gutter_paints_change_letters_in_their_own_colours_against_head(cx: &mut TestA
     assert!(!f.view.read_with(&v, |view, _| view.painted_annotations.clone()).is_empty(), "the blame column is painted");
     assert_eq!(f.view.read_with(&v, |view, _| view.marker_letters()).iter().map(|(glyph, _)| *glyph).collect::<Vec<_>>(), vec!['M'], "the change letter stays painted beside both");
     assert_eq!(std::fs::read_to_string(r.path().join("a.txt")).unwrap(), "one\ntwo\nthree\n");
+    // Files Git has no version of, untracked or ignored, are new as a whole: no line letter, as in IntelliJ. Their
+    // explorer names take their own colours instead.
+    use code_core::project::NameTone;
+    settle(cx, &f, |view| view.session().state().tree_rows().any(|row| view.session().state().row_tone(row) == NameTone::Ignored));
+    let tones = f.view.read_with(&v, |view, _| view.tree_lines(usize::MAX).into_iter().map(|l| (l.name, l.tone)).collect::<Vec<_>>());
+    for (name, tone) in [("other.txt", NameTone::Untracked), ("app.log", NameTone::Ignored), ("a.txt", NameTone::Normal), (".gitignore", NameTone::Hidden)] {
+        assert!(tones.contains(&(name.to_string(), tone)), "{name}: {tones:?}");
+    }
+    assert_ne!(NameTone::Untracked.color(&palette), NameTone::Ignored.color(&palette));
+    for name in ["other.txt", "app.log"] {
+        f.view.update(&mut v, |view, cx| view.dispatch(Command::OpenRetained(r.path().join(name)), cx));
+        settle(cx, &f, |view| view.session().state().current_source().is_some_and(|d| d.source().ends_with(name)) && view.session().state().markers(tab(view)).is_some_and(|m| !m.pending() && m.baseline().is_some()));
+        draw(&mut v);
+        assert_eq!(f.view.read_with(&v, |view, _| view.marker_letters()), Vec::<(char, u32)>::new(), "{name}: no line is marked");
+    }
 }
 
 #[gpui::test]

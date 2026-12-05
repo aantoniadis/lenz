@@ -38,6 +38,8 @@ pub struct Statuses {
     anchor: (PathBuf, PathBuf),
     files: std::collections::HashMap<String, FileStatus>,
     untracked_folders: bool,
+    /// What an ignore rule matches (`dir` for a whole folder): shown apart, never a change.
+    ignored: std::collections::HashSet<String>,
     /// More paths changed than [`STATUS_LIMIT`].
     pub limited: bool,
 }
@@ -46,20 +48,32 @@ impl Statuses {
     pub(crate) fn new(root: PathBuf, anchor: (PathBuf, PathBuf), read: git_branches::Statuses) -> Self {
         let untracked_folders = read.files.iter().any(|(p, s)| *s == FileStatus::Untracked && p.ends_with('/'));
         let files = read.files.into_iter().map(|(mut p, s)| { if p.ends_with('/') { p.pop(); } (p, s) }).collect();
-        Self { root, anchor, files, untracked_folders, limited: read.limited }
+        let ignored = read.ignored.into_iter().map(|mut p| { if p.ends_with('/') { p.pop(); } p }).collect();
+        Self { root, anchor, files, untracked_folders, ignored, limited: read.limited }
     }
     /// Whether `path` is inside the repository's folder: its files' baselines are HEAD's (changed or not).
     pub fn contains(&self, path: &std::path::Path) -> bool {
         path.starts_with(&self.anchor.0) || path.starts_with(&self.root)
     }
-    /// The status of the file or folder at `path`: a file inside an untracked folder is untracked.
-    pub fn of(&self, path: &std::path::Path) -> Option<FileStatus> {
+    /// `path` inside the repository, `/`-separated.
+    fn inside(&self, path: &std::path::Path) -> Option<String> {
         let inside = match path.strip_prefix(&self.anchor.0) {
             Ok(rest) => self.anchor.1.join(rest),
             Err(_) => path.strip_prefix(&self.root).ok()?.to_path_buf(),
         };
         // ponytail: `/`-separated repository paths; Windows separators would need converting here.
-        let inside = inside.to_str()?;
+        inside.into_os_string().into_string().ok()
+    }
+    /// Whether an ignore rule matches the file or folder at `path`, or a folder holding it.
+    pub fn ignored(&self, path: &std::path::Path) -> bool {
+        if self.ignored.is_empty() { return false; }
+        let Some(inside) = self.inside(path) else { return false };
+        std::path::Path::new(&inside).ancestors().filter_map(|a| a.to_str()).filter(|a| !a.is_empty()).any(|a| self.ignored.contains(a))
+    }
+    /// The status of the file or folder at `path`: a file inside an untracked folder is untracked.
+    pub fn of(&self, path: &std::path::Path) -> Option<FileStatus> {
+        let inside = self.inside(path)?;
+        let inside = inside.as_str();
         if let Some(s) = self.files.get(inside) {
             return Some(*s);
         }

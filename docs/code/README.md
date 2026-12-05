@@ -671,7 +671,10 @@ it does so by itself whenever the active file changes: opening a file, switching
 a hidden explorer stays hidden and shows that file selected when it opens. Opening a folder whose only entry is a folder opens that one too, down to a folder with more. Folders list
 before files; the command menu's "Explorer: All by Name" switches to plain name order ("Explorer: Folders First" back) (bytewise:
 capitals first), saved in `$XDG_CONFIG_HOME/lenz-code/settings.json`. Explorer rows and tabs show the Git status
-letter (M, A, D, R, U, C) apart from the `●` unsaved mark, as in the [terminal editor](tui.md).
+letter (M, A, D, R, U, C) apart from the `●` unsaved mark, as in the [terminal editor](tui.md). In a Git repository the
+explorer also colours names as IntelliJ's Project view does: untracked files (and those inside an untracked folder) in
+the theme's red, ignored ones in a dull olive, hidden ones dim; a file with problems stays red. Ignored files are not
+changes and get no letter; Git is asked for them without reading into ignored folders.
 The explorer, the file finder (Shift Shift) and Find in Files share one inventory of the project's files. Folders the
 ignore rules exclude (`target/`, `node_modules/`, `.venv/`; `.gitignore`, `.ignore` and `.git/info/exclude`, also outside
 Git) are not entered, but every file in a folder that is entered is listed, ignored or not: `.env`, `.env.local` and
@@ -805,9 +808,10 @@ The gutter also marks the draft's own changes. Left of the line numbers, a line 
 modified-file blue and a line it adds shows **A** in the added-file green; a second cell shows **D** where the draft
 deleted lines just above, with their count in **Status details…**. The letters are the identification, so a terminal
 without colour, or `NO_COLOR`, loses nothing. The baseline is named and never guessed: tracked files are compared
-against **HEAD**'s version of the file (`vs HEAD (main · a1b2c3c)`, in Status details), new and
-untracked files against nothing — every line is added, labelled `new file (untracked)` or `new file (added to Git)` —
-and files outside Git against the last confirmed save. Unsaved edits count, so saving a tracked file leaves its
+against **HEAD**'s version of the file (`vs HEAD (main · a1b2c3c)`, in Status details), and files outside Git against
+the last confirmed save. A file Git has no version of (untracked, added to the index but not committed, or ignored) is
+new as a whole, as in IntelliJ: no line is marked, and Status details names it `new file (untracked)`,
+`new file (added to Git)` or `not in Git (ignored or untracked)`. Unsaved edits count, so saving a tracked file leaves its
 repository markers and only a new HEAD clears them; outside Git, Save becomes the new baseline. The caret's line names
 its change in the status line (`Modified from HEAD (main · a1b2c3c)`), except while blame annotates that line, whose
 commit it names instead. The comparison runs in the background once the

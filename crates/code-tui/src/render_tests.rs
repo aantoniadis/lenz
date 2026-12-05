@@ -1060,6 +1060,45 @@ fn explorer_and_tabs_show_git_letters_apart_from_the_dirty_mark() {
     assert_eq!(std::fs::read_to_string(r.path().join("clean.txt")).unwrap(), "xclean\n");
 }
 
+/// The explorer colours names as IntelliJ does: untracked ones (also inside an untracked folder) apart from ignored
+/// ones, and those apart from tracked and hidden names; the ignored file gets no status letter.
+#[test]
+fn explorer_names_show_untracked_and_ignored_files_in_their_own_colours() {
+    use code_core::project::NameTone;
+    use lenz_content::git::testing::{commit_all, repo, write as put};
+    let state = tempfile::tempdir().unwrap();
+    let r = repo();
+    put(r.path(), "clean.txt", "clean\n");
+    put(r.path(), ".gitignore", "*.log\n");
+    commit_all(r.path(), "base");
+    put(r.path(), "new.txt", "new\n");
+    put(r.path(), "app.log", "log\n");
+    let mut app = app(state.path(), true);
+    app.dispatch(Command::OpenRoot(r.path().to_path_buf()));
+    let row = |a: &App, p: &str| a.session.state().tree_rows().find(|r| &*r.path == p).cloned();
+    settle(&mut app, |a| row(a, "app.log").is_some_and(|r| a.session.state().row_tone(&r) == NameTone::Ignored)
+        && row(a, "new.txt").is_some_and(|r| a.session.state().row_tone(&r) == NameTone::Untracked));
+    let p = **app.session.state().palette();
+    for (cols, rows) in [(60, 12), (48, 10)] {
+        let buffer = draw(&mut app, cols, rows);
+        let tree = app.layout.tree;
+        let name = |name: &str| (tree.y..tree.bottom()).find_map(|y| {
+            let line: String = (tree.x..tree.right() - 1).map(|x| buffer[(x, y)].symbol()).collect();
+            let at = line.find(name)?;
+            let x = tree.x + line[..at].chars().count() as u16;
+            Some((buffer[(x, y)].fg, line))
+        }).unwrap_or_else(|| panic!("no {name}"));
+        assert_eq!(name("new.txt").0, color(NameTone::Untracked.color(&p)));
+        assert_eq!(name("app.log").0, color(NameTone::Ignored.color(&p)));
+        assert_eq!(name("clean.txt").0, color(p.fg));
+        assert_eq!(name(".gitignore").0, color(p.dim));
+        assert!(!name("app.log").1.trim_end().ends_with(" U"), "ignored is no change: {:?}", name("app.log").1);
+        assert!(name("new.txt").1.trim_end().ends_with(" U"));
+    }
+    assert_ne!(NameTone::Untracked.color(&p), NameTone::Ignored.color(&p));
+    assert_ne!(NameTone::Ignored.color(&p), p.dim);
+}
+
 #[test]
 fn the_keymap_dialog_draws_its_rows_and_capture_hint_at_any_size() {
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};

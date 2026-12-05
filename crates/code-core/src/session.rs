@@ -2667,6 +2667,18 @@ impl State {
     pub fn row_status(&self, row: &project::TreeRow) -> Option<lenz_content::branches::FileStatus> {
         self.git_status.as_ref()?.of(&self.project.as_ref()?.root().join(&*row.path))
     }
+    /// How an explorer row's name is coloured (see [`project::NameTone`]); untracked and ignored only in Git.
+    pub fn row_tone(&self, row: &project::TreeRow) -> project::NameTone {
+        use project::NameTone;
+        if self.row_problem_count(row) > 0 { return NameTone::Problem; }
+        let status = self.git_status.as_ref().zip(self.project.as_ref()).filter(|_| !std::path::Path::new(&*row.path).is_absolute());
+        if let Some((status, project)) = status {
+            let path = project.root().join(&*row.path);
+            if status.of(&path) == Some(lenz_content::branches::FileStatus::Untracked) { return NameTone::Untracked; }
+            if status.ignored(&path) { return NameTone::Ignored; }
+        }
+        if row.hidden() { NameTone::Hidden } else { NameTone::Normal }
+    }
     /// Whether an explorer row's file has unsaved changes in a tab.
     pub fn row_dirty(&self, row: &project::TreeRow) -> bool {
         if self.archive_tree.is_virtual(&row.path) {

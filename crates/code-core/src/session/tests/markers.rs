@@ -151,27 +151,28 @@ fn new_and_untracked_files_name_their_own_baseline_instead_of_a_commit() {
     let mut s = session(&d.path().join("state"));
     s.dispatch(Command::OpenRoot(r.path().to_path_buf()));
 
-    // An untracked file: every line is new to Git, and the display says so.
+    // An untracked file: new to Git as a whole, as IntelliJ shows it: the baseline says so and no line is marked.
     open(&mut s, Command::OpenRetained(r.path().join("new.txt")), "new.txt");
     let untracked = s.state().active().unwrap().id();
     settle_repo(&mut s, |s| s.state().markers(untracked).is_some_and(|m| !m.pending()));
     assert_eq!(baseline(&s, untracked), Some(BaselineKind::New));
     assert_eq!(s.state().markers(untracked).unwrap().baseline().unwrap().label(), "new file (untracked)");
-    assert_eq!(gutter(&s, untracked, 2), ["A ", "A "]);
+    assert_eq!(gutter(&s, untracked, 2), ["  ", "  "]);
+    assert!(s.state().markers(untracked).unwrap().blocks().next().is_none());
     assert_eq!(s.state().tab_status(untracked), Some(lenz_content::branches::FileStatus::Untracked));
     // Saving a new file does not invent a committed baseline: Git still has no version at this path.
     edit_at(&mut s, 0..0, "zero\n");
     s.dispatch(Command::Save { tab: untracked });
     settle_repo(&mut s, |s| !s.state().tab_dirty(untracked) && s.state().markers(untracked).is_some_and(|m| !m.pending()));
     assert_eq!(s.state().markers(untracked).unwrap().baseline().unwrap().label(), "new file (untracked)");
-    assert_eq!(gutter(&s, untracked, 3), ["A ", "A ", "A "]);
+    assert_eq!(gutter(&s, untracked, 3), ["  ", "  ", "  "]);
 
     // A file added to the index: new to Git too, named as added rather than as a modification.
     open(&mut s, Command::OpenRetained(r.path().join("staged.txt")), "staged.txt");
     let staged = s.state().active().unwrap().id();
     settle_repo(&mut s, |s| s.state().markers(staged).is_some_and(|m| !m.pending()));
     assert_eq!(s.state().markers(staged).unwrap().baseline().unwrap().label(), "new file (added to Git)");
-    assert_eq!(gutter(&s, staged, 1), ["A "]);
+    assert_eq!(gutter(&s, staged, 1), ["  "]);
 
     // A tracked file is HEAD's, changed or not.
     open(&mut s, Command::OpenRetained(r.path().join("tracked.txt")), "tracked.txt");
@@ -269,14 +270,23 @@ fn tracked_change_inspector_uses_head_and_comparison_shares_draft_history_withou
 }
 
 #[test]
-fn an_untracked_change_inspects_an_empty_baseline_and_reverts_without_removing_its_disk_file() {
+fn untracked_and_ignored_files_mark_no_lines_and_offer_no_change_to_revert() {
     use lenz_content::git::testing::{repo,commit_all,write as put};
-    let r=repo();put(r.path(),"keep.txt","keep\n");commit_all(r.path(),"base");put(r.path(),"new.txt","new\r\nλ\r\n");
-    let d=tempfile::tempdir().unwrap();let mut s=session(d.path());s.dispatch(Command::OpenRoot(r.path().to_path_buf()));open(&mut s,Command::OpenRetained(r.path().join("new.txt")),"new.txt");s.enable_text_input_for_test();let tab=s.state().active().unwrap().id();
-    settle_repo(&mut s,|s|s.state().markers(tab).is_some_and(|m|!m.pending()));
-    s.dispatch(Command::InspectChangeAt{tab,line:0});let text=s.inspected_change_text().unwrap();assert!(text.contains("new file (untracked)")&&text.contains("[empty]"));
-    s.dispatch(Command::RevertChange);settle(&mut s,|s|s.reverting_change.is_none());assert_eq!(source_text(s.state().current_source().unwrap()),"");assert_eq!(std::fs::read(r.path().join("new.txt")).unwrap(),"new\r\nλ\r\n".as_bytes());
-    s.dispatch(Command::Undo{tab});assert_eq!(source_text(s.state().current_source().unwrap()),"new\r\nλ\r\n");
+    let r=repo();put(r.path(),"keep.txt","keep\n");put(r.path(),".gitignore","*.log\n");commit_all(r.path(),"base");
+    put(r.path(),"new.txt","new\r\nλ\r\n");put(r.path(),"app.log","one\ntwo\n");
+    let d=tempfile::tempdir().unwrap();let mut s=session(d.path());s.dispatch(Command::OpenRoot(r.path().to_path_buf()));
+    for (name, label) in [("new.txt", "new file (untracked)"), ("app.log", "not in Git (ignored or untracked)")] {
+        open(&mut s,Command::OpenRetained(r.path().join(name)),name);let tab=s.state().active().unwrap().id();
+        settle_repo(&mut s,|s|s.state().markers(tab).is_some_and(|m|!m.pending()));
+        assert_eq!(s.state().markers(tab).unwrap().baseline().unwrap().label(), label);
+        assert!(s.state().markers(tab).unwrap().blocks().next().is_none(), "{name}: no line is marked");
+        assert_eq!(s.change_action_disabled(CommandId::InspectChange), Some("No settled marked change at the caret; wait for markers or move to one"));
+        s.dispatch(Command::InspectChangeAt{tab,line:0});assert!(s.inspected_change_text().is_none());
+        s.dispatch(Command::RevertChange);
+        assert!(!s.state().tab_dirty(tab), "{name}: nothing was reverted");
+    }
+    assert_eq!(std::fs::read(r.path().join("new.txt")).unwrap(),"new\r\nλ\r\n".as_bytes());
+    assert_eq!(std::fs::read(r.path().join("app.log")).unwrap(),b"one\ntwo\n");
 }
 
 #[test]

@@ -256,7 +256,7 @@ pub fn count_changes(list: &mut [Worktree]) {
 /// How many paths `git status` lists in `dir`, untracked files included.
 fn dirty(dir: &Path) -> Result<usize, String> {
     let mut count = 0;
-    read_status(dir, "--untracked-files=all", &mut |_| { count += 1; true })?;
+    read_status(dir, &["--untracked-files=all"], &mut |_| { count += 1; true })?;
     Ok(count)
 }
 
@@ -313,6 +313,9 @@ impl FileStatus {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Statuses {
     pub files: Vec<(String, FileStatus)>,
+    /// Paths an ignore rule matches, at most as many as `files` may hold; an ignored folder is listed once, as
+    /// `dir/`, and is not read into. They are not changes: no badge, no change list.
+    pub ignored: Vec<String>,
     /// It stopped at its bound: more paths changed than are listed.
     pub limited: bool,
 }
@@ -322,10 +325,15 @@ pub struct Statuses {
 pub fn status(root: &Path, max: usize, superseded: &dyn Fn() -> bool) -> Result<Statuses, String> {
     let mut out = Statuses::default();
     let mut stopped = false;
-    read_status(root, "--untracked-files=normal", &mut |entry| {
+    // `matching` lists what an ignore rule names without reading into ignored folders, so it stays cheap.
+    read_status(root, &["--untracked-files=normal", "--ignored=matching"], &mut |entry| {
         if superseded() {
             stopped = true;
             return false;
+        }
+        if let Some(path) = entry.strip_prefix(b"! ") {
+            if out.ignored.len() < max && let Ok(path) = git::path_text(path) { out.ignored.push(path.to_string()); }
+            return true;
         }
         if out.files.len() == max {
             out.limited = true;
@@ -361,10 +369,11 @@ fn parse_status(entry: &[u8]) -> Option<(String, FileStatus)> {
 }
 
 /// Runs `git status` and hands each entry to `each` until it returns `false` (git is then stopped).
-fn read_status(dir: &Path, untracked: &str, each: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), String> {
+fn read_status(dir: &Path, options: &[&str], each: &mut dyn FnMut(&[u8]) -> bool) -> Result<(), String> {
     use std::io::{BufRead, Read};
     let mut child = git::command(dir)?
-        .args(["status", "--porcelain=v2", "-z", "--ignore-submodules=dirty", untracked])
+        .args(["status", "--porcelain=v2", "-z", "--ignore-submodules=dirty"])
+        .args(options)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
