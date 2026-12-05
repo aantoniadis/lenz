@@ -16,6 +16,8 @@ use crate::cache::Stamp;
 pub const INDEX_BYTES: usize = 32 << 20;
 /// Files indexed per background job, so visible work interleaves.
 pub const INDEX_CHUNK: usize = 32;
+/// Workers that share one chunk's files: one fewer than [`crate::jobs::MAX_JOBS`], which stays for visible work.
+pub const INDEX_WORKERS: usize = 2;
 /// Declaration results kept, best first.
 pub const DECL_LIMIT: usize = 200;
 
@@ -585,7 +587,9 @@ pub fn index_file(root: &Path, rel: &str, current: impl Fn() -> bool + Send + Cl
     index_file_cached(root, rel, current, None)
 }
 
-pub(crate) fn index_file_cached(root: &Path, rel: &str, current: impl Fn() -> bool + Send + Clone + 'static, mut cache: Option<&mut crate::index_cache::Cache>) -> FileIndex {
+/// The cache is locked for its lookup and for its insert only, never across a read or a parse: two workers index
+/// one chunk's files at once.
+pub(crate) fn index_file_cached(root: &Path, rel: &str, current: impl Fn() -> bool + Send + Clone + 'static, cache: Option<&std::sync::Mutex<crate::index_cache::Cache>>) -> FileIndex {
     if !current() { return FileIndex::Unreadable; }
     let path = root.join(rel);
     let Ok(meta) = std::fs::metadata(&path) else { return FileIndex::Unreadable };
@@ -597,7 +601,7 @@ pub(crate) fn index_file_cached(root: &Path, rel: &str, current: impl Fn() -> bo
     if !current() || Stamp::of(&path) != stamp { return FileIndex::Unreadable; }
     let doc = crate::document::Document::decode(path, 0, &bytes);
     let decoded_digest = crate::search::decoded_digest(doc.text().as_bytes());
-    let fingerprint = cache.as_ref().and_then(|_| doc.language()).map(|language| {
+    let fingerprint = cache.and_then(|_| doc.language()).map(|language| {
         use sha2::{Digest, Sha256};
         let mut hash = Sha256::new(); hash.update(format!("{language:?}\0")); hash.update(&bytes);
         hash.finalize()
@@ -608,7 +612,8 @@ pub(crate) fn index_file_cached(root: &Path, rel: &str, current: impl Fn() -> bo
     if doc.is_large() {
         return FileIndex::TooLarge;
     }
-    if let Some((items, syntax_errors)) = key.as_ref().and_then(|key| cache.as_mut()?.get(key))
+    let saved = key.as_ref().and_then(|key| cache?.lock().unwrap_or_else(|e| e.into_inner()).get(key));
+    if let Some((items, syntax_errors)) = saved
         && items.iter().all(|i| {
             let d = &i.decl;
             d.range.start <= d.range.end && d.name_range.start <= d.name_range.end
@@ -620,7 +625,7 @@ pub(crate) fn index_file_cached(root: &Path, rel: &str, current: impl Fn() -> bo
         return FileIndex::Done { stamp, items, syntax_errors, fingerprint, decoded_digest };
     }
     let Some((items, syntax_errors)) = declaration_records(&doc, current.clone()) else { return FileIndex::Unreadable };
-    if current() && let (Some(cache), Some(key)) = (cache, key) { cache.insert(key, items.clone(), syntax_errors); }
+    if current() && let (Some(cache), Some(key)) = (cache, key) { cache.lock().unwrap_or_else(|e| e.into_inner()).insert(key, items.clone(), syntax_errors); }
     FileIndex::Done { stamp, items, syntax_errors, fingerprint, decoded_digest }
 }
 
@@ -722,24 +727,25 @@ mod tests {
         std::fs::write(&file, "class Alpha; end\n").unwrap();
         let time = std::fs::metadata(&file).unwrap().modified().unwrap();
         let mut cache = crate::index_cache::Cache::new(d.path(), d.path()); cache.load();
-        let read = |cache: &mut crate::index_cache::Cache| index_file_cached(d.path(), "a.rb", || true, Some(cache));
+        let cache = std::sync::Mutex::new(cache);
+        let read = |cache: &std::sync::Mutex<crate::index_cache::Cache>| index_file_cached(d.path(), "a.rb", || true, Some(cache));
         let mut ix = DeclIndex::new(INDEX_BYTES);
         let path: Arc<str> = "a.rb".into();
-        ix.enqueue([path.clone()], false); ix.next_chunk(); ix.add(path.clone(), read(&mut cache)); ix.running = false;
+        ix.enqueue([path.clone()], false); ix.next_chunk(); ix.add(path.clone(), read(&cache)); ix.running = false;
         let old = ix.fingerprint(&path).unwrap();
         assert_eq!(ix.changed_since(&path, old), Some(false));
         ix.invalidate(&path, true); ix.next_chunk();
-        let stale = read(&mut cache);
+        let stale = read(&cache);
         std::fs::write(&file, "class Omega; end\n").unwrap();
         std::fs::File::options().write(true).open(&file).unwrap().set_modified(time).unwrap();
         ix.invalidate(&path, true); ix.add(path.clone(), stale); ix.running = false;
         assert_eq!(ix.changed_since(&path, old), None, "a requeued read cannot settle recovery");
-        ix.next_chunk(); ix.add(path.clone(), read(&mut cache)); ix.running = false;
+        ix.next_chunk(); ix.add(path.clone(), read(&cache)); ix.running = false;
         assert_eq!(ix.changed_since(&path, old), Some(true), "same size and mtime do not establish equality");
         ix.invalidate(&path, true); ix.next_chunk(); ix.add(path.clone(), FileIndex::Unreadable); ix.running = false;
         assert_eq!(ix.changed_since(&path, old), Some(true));
         let mut limited = DeclIndex::new(0); limited.enqueue([path.clone()], false); limited.next_chunk();
-        limited.add(path.clone(), read(&mut cache)); limited.running = false;
+        limited.add(path.clone(), read(&cache)); limited.running = false;
         assert_eq!(limited.changed_since(&path, old), Some(true), "a byte-budget stop must not wait forever");
         ix.invalidate(&path, true); ix.next_chunk(); ix.add(path.clone(), index_file(d.path(), "a.rb", || true)); ix.running = false;
         assert!(ix.fingerprints().is_empty(), "reuse off has no suppression baseline");

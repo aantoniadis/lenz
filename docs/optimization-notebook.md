@@ -2979,3 +2979,35 @@ from a Cargo registry (5,123 indexed Rust files, 233 MiB).
   indexing status now ends with "(saved index off)".
 - **Not measured:** folders past the 32 MiB record limit, the limit of 8 saved folders, slow disks, native macOS.
 - **Not tried:** parsing chunks in parallel (the cold open still runs one 32-file chunk at a time).
+
+## Symbol indexing: two workers share each chunk — 2026-12-05
+
+Baseline: the saved-index work above (one background job parsed each 32-file chunk, holding the cache lock for the
+whole chunk). Change: the cache is locked only for its lookup and its insert, and two of the three workers take a
+chunk's files one by one from a shared list; the third stays for visible work. Same probe, release, private cache,
+5 interleaved rounds per variant on one Linux machine, all binaries from one compiler; raw samples in the ignored
+`perf-results/index-cache/`.
+
+| Open to a settled index | One worker | Two workers, shared list |
+| --- | ---: | ---: |
+| Cold, 5,123 Rust files | 7,751–8,425 ms (median 7,865) | 4,368–4,937 ms (median 4,441) |
+| Cold, this repository's sources (548 files) | 2,528–3,590 ms (median 2,558) | 1,488–1,720 ms (median 1,524) |
+| Reopen with the saved index, 5,123 files | 250–291 ms | 182–366 ms |
+| Reopen with the saved index, 548 files | 36–42 ms | 26–29 ms |
+| Peak RSS after the cold open, 5,123 files | 108–112 MiB | 106–108 MiB |
+| Peak RSS after the cold open, 548 files | 58–59 MiB | 75–78 MiB |
+
+- **Kept: the shared list**, about 1.7 times faster cold. The saved records are identical on both folders (same
+  digest over content key and declarations, every round).
+- **Tried and replaced: fixed halves.** Each worker got half of the chunk; one large file left the other worker idle
+  until the chunk ended. In an earlier 5-round series it measured 5,545–5,629 ms and 1,745–1,828 ms where the shared
+  list measured 4,379–4,490 ms and 1,492–1,540 ms (about 1.4 against 1.7 times faster).
+- **Preserved:** a file opened once a second while the pass runs loaded in 0.3–2.1 ms before and 0.4–3.0 ms after
+  (3 rounds); pinned to two CPU cores, 0.2–3.7 ms before and 0.4–3.4 ms after (3 rounds).
+- **Cost:** peak RSS after the cold open of the 548-file folder rose by 17–19 MiB (two parsers at once; that folder
+  has very large files). Accepted by the maintainer (2026-12-05) as a deliberate tradeoff.
+- **Noise:** part of an earlier series ran during a system package upgrade and is not used above; its one 7,692 ms
+  cold open is unexplained.
+- **Not measured:** the desktop and terminal apps themselves (frames while indexing), time to syntax colours for a
+  file opened while indexing (the probe times its load), a slow disk, native macOS.
+- **Not tried:** a third worker, a dedicated pool sized to the machine, larger chunks.

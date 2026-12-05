@@ -10756,19 +10756,23 @@ impl Session {
             });
         }
         self.index_batch = Some(batch.clone());
-        if !disk.is_empty() {
-            let part = batch.part(disk.clone());
-        self.jobs.submit(Priority::Background, move || {
-            let current = move || project.load(Ordering::Relaxed) == generation && latest.load(Ordering::Relaxed) == revision;
-            if !current() { return; }
-            let mut cache = cache.as_ref().map(|c| c.lock().unwrap_or_else(|e| e.into_inner()));
-            if let Some(c) = &mut cache { c.load(); }
-            for rel in disk {
-                let result = index::index_file_cached(&root, &rel, current.clone(), cache.as_deref_mut());
-                part.record(&rel, None, result);
-            }
-            if let Some(c) = &mut cache { if settled { c.flush(current.clone()); } else { c.flush_every(crate::index_cache::SAVE_EVERY, current.clone()); } }
-        });
+        // Two of the three workers take a chunk's disk files one by one from the same list (a large file on one does
+        // not leave the other idle), so one worker stays free for what the user opens meanwhile.
+        let (disk, taken): (Arc<[Arc<str>]>, _) = (disk.into(), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+        for _ in 0..index::INDEX_WORKERS.min(disk.len()) {
+            let (part, files, taken) = (batch.part(Vec::new()), disk.clone(), taken.clone());
+            let (root, project, latest, cache) = (root.clone(), project.clone(), latest.clone(), cache.clone());
+            self.jobs.submit(Priority::Background, move || {
+                let current = move || project.load(Ordering::Relaxed) == generation && latest.load(Ordering::Relaxed) == revision;
+                if !current() { return; }
+                let locked = || cache.as_ref().map(|c| c.lock().unwrap_or_else(|e| e.into_inner()));
+                if let Some(mut c) = locked() { c.load(); }
+                while let Some(rel) = files.get(taken.fetch_add(1, Ordering::Relaxed)) {
+                    let result = index::index_file_cached(&root, rel, current.clone(), cache.as_deref());
+                    part.record(rel, None, result);
+                }
+                if let Some(mut c) = locked() { if settled { c.flush(current.clone()); } else { c.flush_every(crate::index_cache::SAVE_EVERY, current.clone()); } }
+            });
         }
         batch.seal();
     }

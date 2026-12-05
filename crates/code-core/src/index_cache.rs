@@ -205,9 +205,17 @@ mod tests {
     use super::*;
     use crate::index::{self, FileIndex};
 
+    /// One file through the indexer, with `cache` lent to the lock the indexer takes.
+    fn raw(cache: &mut Cache, root: &Path, path: &str) -> FileIndex {
+        let lent = std::sync::Mutex::new(std::mem::replace(cache, Cache::new(Path::new(""), Path::new(""))));
+        let result = index::index_file_cached(root, path, || true, Some(&lent));
+        *cache = lent.into_inner().unwrap();
+        result
+    }
+
     fn read(cache: &mut Cache, root: &Path, path: &str) -> Arc<[Indexed]> {
         cache.load();
-        match index::index_file_cached(root, path, || true, Some(cache)) {
+        match raw(cache, root, path) {
             FileIndex::Done { items, .. } => items, _ => panic!("fixture must index"),
         }
     }
@@ -231,7 +239,22 @@ mod tests {
         let mut reopened = Cache::new(d.path(), &root); reopened.load();
         assert_eq!(reopened.entries.len(), 2);
         assert_eq!(read(&mut reopened, &root, "renamed.rb")[0].decl, first[0].decl);
-        assert!(matches!(index::index_file_cached(&root, "a.rb", || true, Some(&mut reopened)), FileIndex::Unreadable));
+        assert!(matches!(raw(&mut reopened, &root, "a.rb"), FileIndex::Unreadable));
+    }
+
+    /// Two workers index one chunk: the cache is locked for its lookup and its insert, never while a file is read or
+    /// parsed (the indexer asks `current` at each of those steps).
+    #[test]
+    fn the_cache_is_free_while_a_file_is_read_and_parsed() {
+        let d = tempfile::tempdir().unwrap(); let root = d.path(); std::fs::write(root.join("a.rb"), "class Alpha; end\n").unwrap();
+        let cache = Arc::new(std::sync::Mutex::new(Cache::new(d.path(), root)));
+        cache.lock().unwrap().load();
+        let (other, asked) = (cache.clone(), Arc::new(std::sync::atomic::AtomicUsize::new(0)));
+        let counted = asked.clone();
+        let current = move || { assert!(other.try_lock().is_ok(), "another worker could not use the cache"); counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed); true };
+        assert!(matches!(index::index_file_cached(root, "a.rb", current, Some(&cache)), FileIndex::Done { .. }));
+        assert!(asked.load(std::sync::atomic::Ordering::Relaxed) >= 3, "asked before the read, after it and while parsing");
+        assert_eq!(cache.lock().unwrap().entries.len(), 1);
     }
 
     /// A pass still indexing saves on its interval, so closing the project then loses at most that much parsing.
