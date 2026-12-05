@@ -1,7 +1,7 @@
 # Themes
 
 Lenz shares semantic chrome, syntax and diff colors between its GUI, TUI and Lenz Code.
-Choose from 16 bundled themes:
+Choose from 20 bundled themes:
 
 | Theme | ID | Appearance |
 |---|---|---|
@@ -21,6 +21,10 @@ Choose from 16 bundled themes:
 | Flexoki Light | `flexoki-light` | Light |
 | Solarized Light | `solarized-light` | Light |
 | GitHub Light | `github-light` | Light |
+| Strata Dark | `strata-dark` | Dark |
+| Strata Light | `strata-light` | Light |
+| Slate Dark | `slate-dark` | Dark |
+| Slate Light | `slate-light` | Light |
 
 ## Attribution
 
@@ -33,6 +37,13 @@ The other additions use the upstream [Dracula ANSI palette](https://draculatheme
 [Solarized](https://ethanschoonover.com/solarized/), and
 [GitHub Primer](https://github.com/primer/github-vscode-theme/blob/main/src/colors.js).
 Their MIT notices are included in [theme licenses](../LICENSE-THEMES).
+
+Strata and Slate are Lenz's own palettes, written field by field rather than derived from a base palette.
+Strata sets warm mineral colours on a shale-dark or chalk-light page: sienna keywords, blue functions,
+green strings and ochre numbers, with an ochre accent. Slate is the familiar cool editor look.
+In both, inserted, deleted, modified and conflicting lines differ in lightness as well as hue, changed
+words are a stronger shade of their line, and every syntax colour except comments keeps at least 3:1
+on each change fill, the selection and search matches (4.5:1 on the page).
 
 Lenz derives its semantic diff and syntax colors from these base palettes rather
 than reproducing each editor's token mapping. The new palettes adjust muted colors

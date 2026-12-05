@@ -3,7 +3,8 @@ const CUSTOM: &str = include_str!("fixtures/custom.toml");
 #[test]
 fn additional_presets_are_available_and_readable() {
     for id in ["nord", "everforest", "kanagawa", "dracula", "one-dark", "rose-pine",
-        "rose-pine-dawn", "flexoki-light", "solarized-light", "github-light"] {
+        "rose-pine-dawn", "flexoki-light", "solarized-light", "github-light",
+        "strata-dark", "strata-light", "slate-dark", "slate-light"] {
         let p = builtin(id).unwrap_or_else(|| panic!("missing bundled theme: {id}"));
         assert!(contrast(p.fg, p.bg) >= 4.5, "{id}: body text must remain readable");
         assert!(contrast(p.syntax.comment, p.bg) >= 3.0, "{id}: comments must remain readable");
@@ -627,6 +628,32 @@ fn theme_live_symlink_swap_rewatches_the_new_target() {
     )
     .unwrap();
     wait_theme(&mut s, 0x987654);
+}
+
+#[test]
+fn lenz_palettes_keep_code_readable_on_every_change_fill() {
+    use crate::highlight::Capture::*;
+    for id in ["strata-dark", "strata-light", "slate-dark", "slate-light"] {
+        let p = builtin(id).unwrap();
+        assert!(contrast(p.fg, p.bg) >= 7.0, "{id}: body text");
+        for capture in [Keyword, String, Number, Comment, DocComment, Function, Type, Macro, Constant, Attribute, VariableBuiltin, Label, Link] {
+            let color = p.syntax_color(capture);
+            assert!(contrast(color, p.bg) >= 4.5, "{id}: {capture:?} on the page");
+            // comments are the one quiet colour; on a changed word they fall back to the plain text colour
+            if matches!(capture, Comment | DocComment) { continue; }
+            for fill in p.block.into_iter().chain(p.inline).chain([p.sel_bg, p.found_bg, p.selected_bg]) {
+                assert!(contrast(color, fill) >= 3.0, "{id}: {capture:?} {color:06x} on fill {fill:06x}");
+            }
+        }
+        for (i, fill) in p.block.into_iter().enumerate() {
+            assert!(contrast(fill, p.bg) >= 1.12, "{id}: change fill {i} shows on the page");
+            assert!(contrast(p.inline[i], fill) >= 1.24, "{id}: changed words show on their line {i}");
+            // told apart without hue: no two change kinds share a lightness
+            for other in &p.block[i + 1..] { assert!(contrast(fill, *other) >= 1.04, "{id}: fills {fill:06x} and {other:06x} match in lightness"); }
+        }
+        for edge in p.edge { assert!(contrast(edge, p.bg) >= 3.0, "{id}: connector edge {edge:06x}"); }
+        for status in p.status { assert!(contrast(status, p.sidebar_bg) >= 4.5, "{id}: file status {status:06x}"); }
+    }
 }
 
 #[test]
