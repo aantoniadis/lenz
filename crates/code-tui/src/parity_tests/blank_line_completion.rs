@@ -2,7 +2,7 @@ use super::*;
 
 #[gpui::test]
 fn blank_lines_complete_only_on_ctrl_space_in_both_adapters(cx: &mut TestAppContext) {
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
         .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());

@@ -2151,13 +2151,7 @@ fn hover_is_debounced_cancelled_and_uses_real_core_documentation_request() {
     let path = root.join("main.rs");
     let source = "fn main() { helper(); }\nfn helper() {}\n";
     std::fs::write(&path, source).unwrap();
-    let profile = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_owned();
+    let profile = code_core::test_profile::dir();
     let mut build =
         std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     build
@@ -2309,7 +2303,7 @@ fn changed_inlay_hints_invalidate_source_hits_until_the_next_frame() {
     let path = root.join("main.rs");
     let source = "fn main() { let value = helper(); }\nfn helper() {}\n";
     std::fs::write(&path, source).unwrap();
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     let mut build = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     build.args(["build", "-q", "-p", "code-core", "--example", "fake_lsp"])
         .current_dir(env!("CARGO_MANIFEST_DIR"));
@@ -4261,7 +4255,7 @@ fn completion_popup_takes_only_its_keys_and_fits_a_tiny_terminal() {
     let path = root.join("main.rs");
     let source = "fn main() {  }\nfn helper() {}\nfn hello() {}\n";
     std::fs::write(&path, source).unwrap();
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     let mut build = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     build.args(["build", "-q", "-p", "code-core", "--example", "fake_lsp"]).current_dir(env!("CARGO_MANIFEST_DIR"));
     if profile.ends_with("release") { build.arg("--release"); }
@@ -4365,7 +4359,7 @@ fn snippet_placeholders_are_tabbed_through_and_escape_ends_them() {
     let path = root.join("main.rs");
     let source = "fn main() {  }\n";
     std::fs::write(&path, source).unwrap();
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     let mut build = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     build.args(["build", "-q", "-p", "code-core", "--example", "fake_lsp"]).current_dir(env!("CARGO_MANIFEST_DIR"));
     if profile.ends_with("release") { build.arg("--release"); }
@@ -4600,7 +4594,7 @@ fn completion_documentation_scroll_reaches_the_end_without_editing() {
     let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("project");
     std::fs::create_dir_all(&root).unwrap(); std::fs::write(root.join("Cargo.toml"), "[package]\nname='docs'\nversion='0.1.0'\n").unwrap();
     let text = "fn main() { hel }\nfn hello() {}\nfn helper() {}\n"; let path=root.join("main.rs"); std::fs::write(&path,text).unwrap();
-    let profile=std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile=code_core::test_profile::dir();
     let mut build=std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     build.args(["build","-q","-p","code-core","--example","fake_lsp"]); if profile.ends_with("release") { build.arg("--release"); } assert!(build.status().unwrap().success());
     let mut cfg=config(dir.path()); cfg.idle=code_core::semantics::IDLE;
@@ -4661,7 +4655,7 @@ fn java_member_semantic_colour_stays_painted_during_typing_and_lexical_arrival()
     let path = dir.path().join("Main.java");
     let source = "public static void main(String[] args) {\n    System.out.println(\"Hello Lenz!\");\n    \n}\n";
     std::fs::write(&path, source).unwrap();
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     let mut build = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     build.args(["build", "-q", "-p", "code-core", "--example", "fake_lsp"]);
     if profile.ends_with("release") { build.arg("--release"); }

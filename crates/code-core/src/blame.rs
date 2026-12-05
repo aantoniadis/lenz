@@ -103,8 +103,8 @@ impl Blame {
                 self.extent = Some(self.extent.map_or((t, t), |(old, new)| (old.min(t), new.max(t))));
             }
             let end = range.end.min(self.lines.len());
-            for line in range.start.min(end)..end {
-                self.lines[line] = Some(commit.clone());
+            for line in &mut self.lines[range.start.min(end)..end] {
+                *line = Some(commit.clone());
             }
         }
     }

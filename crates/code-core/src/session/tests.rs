@@ -3430,7 +3430,7 @@ fn fake_semantic_session(dir: &Path) -> (Session, PathBuf) { fake_semantic_sessi
 
 #[cfg(unix)]
 fn fake_semantic_session_with_env(dir: &Path, env: &[(&str, &str)]) -> (Session, PathBuf) {
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = crate::test_profile::dir();
     let mut build = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     build.args(["build", "-q", "-p", "code-core", "--example", "fake_lsp"]);
     if profile.ends_with("release") { build.arg("--release"); }

@@ -632,8 +632,8 @@ fn draw_image_ratio(palette:&lenz::theme::Palette,doc:&ImageDoc,state:&ImageStat
         }
     }
     if state.mode() == Mode::TwoUp && stage.height > 0 {
-        for side in 0..2 {
-            if doc.sides[side].is_none() {
+        for (side, shown) in doc.sides.iter().enumerate() {
+            if shown.is_none() {
                 let x = if side == 0 {
                     stage.x
                 } else {

@@ -12,7 +12,7 @@ fn restricted_app(dir: &Path) -> (App, std::path::PathBuf, std::path::PathBuf) {
     std::fs::write(root.join("Cargo.toml"), "[package]\nname = \"p\"\n").unwrap();
     let file = root.join("src/main.rs");
     std::fs::write(&file, "fn main() {}\n").unwrap();
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     let mut build = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     build.args(["build", "-q", "-p", "code-core", "--example", "fake_lsp"]).current_dir(env!("CARGO_MANIFEST_DIR"));
     if profile.ends_with("release") { build.arg("--release"); }

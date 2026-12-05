@@ -138,13 +138,7 @@ fn open(app: &mut App, dir: &std::path::Path, name: &str, bytes: &[u8]) {
 
 #[test]
 fn indexing_percentage_is_visible_in_the_footer_and_status_dialog() {
-    let profile = std::env::current_exe()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap()
-        .to_owned();
+    let profile = code_core::test_profile::dir();
     let mut build =
         std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     build.args(["build", "-q", "-p", "code-core", "--example", "fake_lsp"]);

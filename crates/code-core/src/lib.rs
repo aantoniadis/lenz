@@ -56,6 +56,8 @@ mod ruby_declarations;
 mod test_scaffold;
 pub mod test_items;
 pub mod test_run;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_profile;
 pub mod test_results;
 pub mod tabs;
 pub mod template;

@@ -2,6 +2,8 @@
 //! (the `fake_lsp` example). A fake proves the reader's client behavior, not a real server's quality.
 #![cfg(unix)]
 
+#[path = "../src/test_profile.rs"]
+mod test_profile;
 use std::{
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -124,7 +126,7 @@ fn session_in(dir: &Path, clock: code_core::semantics::Clock, text_input: bool) 
 /// The fake server: the `fake_lsp` example, built (once per test run; a no-op when fresh) next to this test's
 /// profile, since a narrower `cargo test` does not build examples.
 fn fake_lsp() -> PathBuf {
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = test_profile::dir();
     let exe = profile.join("examples/fake_lsp");
     static BUILD: std::sync::Once = std::sync::Once::new();
     BUILD.call_once(|| {

@@ -103,7 +103,7 @@ fn inline_terminal_server_problem_uses_most_severe_message_once_after_wrapped_li
     let dir = tempfile::tempdir().unwrap(); let root = dir.path().join("p"); std::fs::create_dir(&root).unwrap();
     std::fs::write(root.join("Cargo.toml"), "[package]\nname='inline'\nversion='0.1.0'\n").unwrap();
     let source = "fn main() { let unused_first = 1; bad_name; }\n"; let path = root.join("main.rs"); std::fs::write(&path,source).unwrap();
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     let mut build = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_|"cargo".into()));
     build.args(["build","-q","-p","code-core","--example","fake_lsp"]); if profile.ends_with("release") {build.arg("--release");} assert!(build.status().unwrap().success());
     let cfg = config(dir.path()); std::fs::create_dir_all(cfg.providers.parent().unwrap()).unwrap();

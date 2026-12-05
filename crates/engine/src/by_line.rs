@@ -405,14 +405,14 @@ fn correct_changes_second_step(p1: &Keys, p2: &Keys, iw1: &Keys, iw2: &Keys, iw_
         let start2 = (*last2).max(b.index2);
         let mut sub1 = Vec::new();
         let mut sub2 = Vec::new();
-        for i in start1..line1 {
-            if iw1.ids[i] == s {
+        for (i, id) in iw1.ids.iter().enumerate().take(line1).skip(start1) {
+            if *id == s {
                 sub1.push(i);
                 *last1 = i + 1;
             }
         }
-        for i in start2..line2 {
-            if iw2.ids[i] == s {
+        for (i, id) in iw2.ids.iter().enumerate().take(line2).skip(start2) {
+            if *id == s {
                 sub2.push(i);
                 *last2 = i + 1;
             }

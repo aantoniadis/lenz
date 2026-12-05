@@ -2515,7 +2515,7 @@ fn definitions_follow_f12_alt_f12_and_ctrl_click_but_never_a_plain_click(cx: &mu
 
 /// The core's fake language server (its `fake_lsp` example), built for this profile.
 fn fake_lsp() -> PathBuf {
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     static BUILD: std::sync::Once = std::sync::Once::new();
     BUILD.call_once(|| {
         let mut cargo = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));

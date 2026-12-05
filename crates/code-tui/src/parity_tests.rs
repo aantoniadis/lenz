@@ -1992,7 +1992,7 @@ fn unified_name_search_replays_files_symbols_actions_caret_and_recents_in_both_a
 fn dependency_definitions_reveal_browsable_libraries_in_both_explorers(cx: &mut TestAppContext) {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     use code_core::{project::Coverage, semantics::Status};
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
         .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
@@ -2428,7 +2428,7 @@ fn draft_bookmarks_and_back_follow_unicode_edits_in_both_adapters(cx: &mut TestA
 fn semantic_draft_targets_keep_peek_and_activation_consistent_in_both_adapters(cx: &mut TestAppContext) {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     use code_core::{project::Coverage, search::ResultsKind, semantics::Status};
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
         .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
@@ -2663,7 +2663,7 @@ fn new_file_save_as_and_replace_decisions_match_in_both_adapters(cx: &mut TestAp
 
 #[gpui::test]
 fn completion_typing_acceptance_and_dismissal_match_in_both_adapters(cx: &mut TestAppContext) {
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
         .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
@@ -2762,7 +2762,7 @@ fn completion_typing_acceptance_and_dismissal_match_in_both_adapters(cx: &mut Te
 
 #[gpui::test]
 fn problems_and_quick_fixes_show_navigate_and_apply_alike_in_both_adapters(cx: &mut TestAppContext) {
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
         .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
@@ -2878,7 +2878,7 @@ fn problems_and_quick_fixes_show_navigate_and_apply_alike_in_both_adapters(cx: &
 /// block that already has its `end` gets no second one. The same draft and caret in both; the file untouched.
 #[gpui::test]
 fn enter_takes_the_language_servers_end_once_alike_in_both_adapters(cx: &mut TestAppContext) {
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
         .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
@@ -2953,7 +2953,7 @@ fn enter_takes_the_language_servers_end_once_alike_in_both_adapters(cx: &mut Tes
 /// same draft in both, and the files untouched.
 #[gpui::test]
 fn template_assistance_routes_through_its_projections_alike_in_both_adapters(cx: &mut TestAppContext) {
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
         .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
@@ -3259,7 +3259,7 @@ fn real_erb_template_assistance_matches_in_both_adapters(cx: &mut TestAppContext
 
 #[gpui::test]
 fn formatting_organize_imports_and_format_on_save_match_in_both_adapters(cx: &mut TestAppContext) {
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
         .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
@@ -3345,7 +3345,7 @@ fn formatting_organize_imports_and_format_on_save_match_in_both_adapters(cx: &mu
 
 #[gpui::test]
 fn server_details_explain_missing_assistance_alike_and_hide_environment_values(cx: &mut TestAppContext) {
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
         .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
@@ -3470,7 +3470,7 @@ fn real_jdtls_import_fix_and_format_match_in_both_adapters(cx: &mut TestAppConte
 
 #[gpui::test]
 fn server_command_fixes_and_completion_apply_alike_in_both_adapters(cx: &mut TestAppContext) {
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
         .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
@@ -4520,7 +4520,7 @@ fn real_yaml_schema_assistance_matches_in_both_adapters(cx: &mut TestAppContext)
 /// Details and no reinstall advice, while typing goes on alike. The files never change.
 #[gpui::test]
 fn python_environment_state_and_a_missing_environment_match_in_both_adapters(cx: &mut TestAppContext) {
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
         .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
@@ -7110,7 +7110,7 @@ fn open_find_and_type(tui: &mut App, text: &str) {
 #[gpui::test]
 fn back_returns_to_each_definition_asked_in_the_same_file_in_both_adapters(cx: &mut TestAppContext) {
     use code_core::semantics::Status;
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
         .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
@@ -7186,7 +7186,7 @@ fn back_returns_to_each_definition_asked_in_the_same_file_in_both_adapters(cx: &
 #[gpui::test]
 fn a_definition_in_nested_modules_lands_below_the_sticky_headers_in_both_adapters(cx: &mut TestAppContext) {
     use code_core::semantics::Status;
-    let profile = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().to_owned();
+    let profile = code_core::test_profile::dir();
     assert!(std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .args(["build", "-q", "--locked", "-p", "code-core", "--example", "fake_lsp"])
         .current_dir(env!("CARGO_MANIFEST_DIR")).status().unwrap().success());
