@@ -1436,6 +1436,7 @@ fn summary_narrow_counts_stay_inside_the_pane() {
     }
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[test]
 fn encoded_search_and_directory_symlinks_use_real_input() {
     let dir=tempfile::tempdir().unwrap();

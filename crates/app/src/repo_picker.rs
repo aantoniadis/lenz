@@ -323,7 +323,7 @@ impl RepoPicker {
         })
     }
     fn resolve(&self, text: &str) -> PathBuf {
-        match (text.strip_prefix('~'), std::env::var_os("HOME")) {
+        match (text.strip_prefix('~'), lenz_content::dirs::home()) {
             (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
                 PathBuf::from(home).join(rest.trim_start_matches('/'))
             }
@@ -464,6 +464,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn typed_path_completes_and_opens_the_repository_root() {
         let base = tempfile::tempdir().unwrap();

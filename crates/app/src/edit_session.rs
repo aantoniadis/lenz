@@ -310,8 +310,7 @@ impl EditSession {
 
 fn same_file(a:&Path,b:&Path)->bool {
     if a==b{return true;}
-    use std::os::unix::fs::MetadataExt;
-    match (std::fs::metadata(a),std::fs::metadata(b)) {(Ok(a),Ok(b))=>a.dev()==b.dev()&&a.ino()==b.ino(),_=>false}
+    match (write::file_key(a),write::file_key(b)) {(Ok(a),Ok(b))=>a==b,_=>false}
 }
 
 #[cfg(test)]
@@ -537,6 +536,7 @@ mod tests {
         let view=doc.view(&doc.line_diff(&Options::default()),20.0);doc=history.execute(0,&doc,&view,EditCommand::Apply{block:0,onto:Side::Right},[&l,&r]).unwrap().document;
         let _=save(&mut history,0,doc,&l,&r);assert_eq!(std::fs::read(&r).unwrap(),"draft\n".encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<_>>());
     }
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn identical_bytes_at_retargeted_symlink_are_not_a_safe_save() {
         let dir=tempfile::tempdir().unwrap();let(l,r)=(dir.path().join("l"),dir.path().join("r"));let doc=doc("draft\n","disk\n",&l,&r);
@@ -566,6 +566,7 @@ mod tests {
         assert!(matches!(history.execute(0, &draft, &view, EditCommand::Save, [&left, &right]), Err(EditError::Write(WriteError::ChangedOnDisk))));
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn symlink_replacement_before_apply_cannot_gain_write_permission() {
         let dir=tempfile::tempdir().unwrap();let(l,r)=(dir.path().join("l"),dir.path().join("r"));let doc=doc("draft\n","disk\n",&l,&r);

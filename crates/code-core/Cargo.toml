@@ -36,10 +36,13 @@ sha2 = "0.11.1"
 # Offline PostgreSQL syntax/scopes and source-preserving whitespace formatting.
 sqlparser = { version = "0.64", features = ["visitor", "derive-dialect"] }
 sqlformat = "0.5"
-# Native PostgreSQL 18 grammar with structured Unicode cursor positions.
-pg_parse = "0.15"
 # Shared bounded display projection; the terminal already uses this locked version.
 unicode-segmentation = "1.13.3"
+
+# Native PostgreSQL 18 grammar with structured Unicode cursor positions. Its build runs `make` over a Unix
+# Makefile, which an MSVC build has no counterpart for; Windows checks PostgreSQL syntax without it.
+[target.'cfg(not(windows))'.dependencies]
+pg_parse = "0.15"
 
 # Terminal process ownership: Linux, and macOS (unverified there; see docs/code/terminal.md).
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]

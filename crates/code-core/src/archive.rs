@@ -1,5 +1,5 @@
 //! Archive locations are document identities, never filesystem extraction paths.
-use std::{borrow::Cow, collections::BTreeMap, os::unix::ffi::{OsStrExt, OsStringExt}, path::{Path, PathBuf}, sync::Arc};
+use std::{borrow::Cow, collections::BTreeMap, ffi::OsString, path::{Path, PathBuf}, sync::Arc};
 use lenz_archive::{Index, Kind, Limits, Member, Replacement};
 
 const PREFIX: &str = "lenz-archive://";
@@ -30,17 +30,17 @@ impl Location {
                 part => normalized.push(part.as_os_str()),
             }
         }
-        if normalized.as_os_str().as_bytes().contains(&0) { return Err("invalid archive container path".into()); }
+        if normalized.as_os_str().as_encoded_bytes().contains(&0) { return Err("invalid archive container path".into()); }
         Ok(Self { container: normalized, members })
     }
     pub fn to_uri(&self) -> PathBuf {
-        let mut uri = format!("{PREFIX}{}", hex(self.container.as_os_str().as_bytes()));
+        let mut uri = format!("{PREFIX}{}", hex(self.container.as_os_str().as_encoded_bytes()));
         for member in &self.members { uri.push('/'); uri.push_str(&hex(member.as_bytes())); }
         uri.into()
     }
     pub fn from_uri(path: &Path) -> Option<Self> {
         let mut parts = path.to_str()?.strip_prefix(PREFIX)?.split('/');
-        let container = PathBuf::from(std::ffi::OsString::from_vec(unhex(parts.next()?)?));
+        let container = PathBuf::from(path_from_bytes(unhex(parts.next()?)?)?);
         let members = parts.map(|part| String::from_utf8(unhex(part)?).ok()).collect::<Option<Vec<_>>>()?;
         Self::new(container, members).ok()
     }
@@ -230,9 +230,20 @@ fn rewrite(kind: Kind, bytes: Arc<[u8]>, updates: &[(&[String], &[u8])], depth: 
     index.replace_members(&updates, cancel).map_err(|e| e.to_string())
 }
 
-#[cfg(test)]
+/// A container path from its URI bytes: any bytes on Unix; on Windows the path's UTF-8, so a name that is not
+/// valid Unicode (an unpaired surrogate) has no archive URI there.
+fn path_from_bytes(bytes: Vec<u8>) -> Option<OsString> {
+    #[cfg(unix)]
+    { Some(std::os::unix::ffi::OsStringExt::from_vec(bytes)) }
+    #[cfg(not(unix))]
+    { String::from_utf8(bytes).ok().map(OsString::from) }
+}
+
+// Raw (non-UTF-8) container names: Unix paths.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::os::unix::ffi::OsStringExt;
     #[test]
     fn archive_locations_round_trip_non_utf8_container_names_without_path_ambiguity() {
         let path = PathBuf::from(std::ffi::OsString::from_vec(b"/tmp/a\xff !.zip".to_vec()));

@@ -1,8 +1,7 @@
 //! Saved-byte explorer copies, staged privately and published without replacing an entry.
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{Read, Write},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicBool, AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -61,13 +60,57 @@ fn checked_path(path: &Path) -> Result<fs::Metadata, String> {
     fs::symlink_metadata(path).map_err(|e| format!("{} cannot be read: {e}", path.display()))
 }
 
+#[cfg(unix)]
 fn same_entry(before: &fs::Metadata, after: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
     before.dev() == after.dev() && before.ino() == after.ino() && before.file_type() == after.file_type()
 }
 
+/// Stable Rust gives Windows metadata no file index: the creation time stands in for it.
+#[cfg(windows)]
+fn same_entry(before: &fs::Metadata, after: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    before.creation_time() == after.creation_time() && before.file_type() == after.file_type()
+}
+
+#[cfg(unix)]
 fn unchanged(before: &fs::Metadata, after: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
     same_entry(before, after) && before.len() == after.len() && before.modified().ok() == after.modified().ok()
         && before.ctime() == after.ctime() && before.ctime_nsec() == after.ctime_nsec()
+}
+
+/// No change time either: the attributes stand in for the permission changes it would show.
+#[cfg(windows)]
+fn unchanged(before: &fs::Metadata, after: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    same_entry(before, after) && before.len() == after.len() && before.modified().ok() == after.modified().ok()
+        && before.file_attributes() == after.file_attributes()
+}
+
+/// A new file or folder only its owner may use, until the copy gives it the source's permissions.
+/// Windows: the staging folder's inherited ACL, as for any new entry.
+fn create_private_file(path: &Path) -> std::io::Result<File> {
+    lenz_content::write::private_file_options().write(true).create_new(true).open(path)
+}
+
+fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    lenz_content::write::private_dir_builder().create(path)
+}
+
+/// Gives a copied folder the source's permissions and syncs it. Windows opens no folder as a file, and
+/// has no folder sync to ask for.
+fn finish_dir(path: &Path, permissions: fs::Permissions) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        let directory = File::open(path)?;
+        directory.set_permissions(permissions)?;
+        directory.sync_all()
+    }
+    #[cfg(windows)]
+    {
+        fs::set_permissions(path, permissions)
+    }
 }
 
 fn copy_entry(source: &Path, target: &Path, cancel: &AtomicBool, buffer: &mut [u8], depth: usize) -> Result<(), String> {
@@ -81,7 +124,7 @@ fn copy_entry(source: &Path, target: &Path, cancel: &AtomicBool, buffer: &mut [u
             if !unchanged(&meta, &input.metadata().map_err(|e| e.to_string())?) {
                 return Err("The source changed while opening it".into());
             }
-            let mut output = OpenOptions::new().write(true).create_new(true).mode(0o600).open(target).map_err(|e| e.to_string())?;
+            let mut output = create_private_file(target).map_err(|e| e.to_string())?;
             loop {
                 check_cancel(cancel)?;
                 let count = input.read(buffer).map_err(|e| e.to_string())?;
@@ -94,15 +137,13 @@ fn copy_entry(source: &Path, target: &Path, cancel: &AtomicBool, buffer: &mut [u
             output.set_permissions(meta.permissions()).map_err(|e| e.to_string())?;
             output.sync_all().map_err(|e| e.to_string())?;
         } else if meta.is_dir() {
-            fs::DirBuilder::new().mode(0o700).create(target).map_err(|e| e.to_string())?;
+            create_private_dir(target).map_err(|e| e.to_string())?;
             for entry in fs::read_dir(source).map_err(|e| e.to_string())? {
                 check_cancel(cancel)?;
                 let entry = entry.map_err(|e| e.to_string())?;
                 copy_entry(&entry.path(), &target.join(entry.file_name()), cancel, buffer, depth + 1)?;
             }
-            let directory = File::open(target).map_err(|e| e.to_string())?;
-            directory.set_permissions(meta.permissions()).map_err(|e| e.to_string())?;
-            directory.sync_all().map_err(|e| e.to_string())?;
+            finish_dir(target, meta.permissions()).map_err(|e| e.to_string())?;
         } else {
             return Err("Only a regular file or folder can be copied".into());
         }
@@ -122,7 +163,7 @@ impl Stage {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos();
         for _ in 0..100 {
             let path = parent.join(format!(".lenz-copy-{}-{now}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-            match fs::DirBuilder::new().mode(0o700).create(&path) {
+            match create_private_dir(&path) {
                 Ok(()) => return Ok(Self(path)),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {},
                 Err(e) => return Err(format!("The copy staging folder cannot be created: {e}")),
@@ -136,7 +177,15 @@ impl Drop for Stage {
         // Copied folders may already have read-only permissions when a later entry fails.
         fn writable(path: &Path) {
             if !fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) { return; }
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o700));
+            #[cfg(unix)]
+            let _ = fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+            #[cfg(windows)]
+            if let Ok(meta) = fs::metadata(path) {
+                let mut permissions = meta.permissions();
+                #[allow(clippy::permissions_set_readonly_false)] // Windows: clears only the read-only attribute
+                permissions.set_readonly(false);
+                let _ = fs::set_permissions(path, permissions);
+            }
             if let Ok(entries) = fs::read_dir(path) {
                 for entry in entries.flatten() { writable(&entry.path()); }
             }
@@ -146,7 +195,7 @@ impl Drop for Stage {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{fs, os::unix::fs::{PermissionsExt, symlink}};

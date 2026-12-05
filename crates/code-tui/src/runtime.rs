@@ -13,11 +13,12 @@ use crossterm::{
     event::{
         DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste,
         EnableFocusChange, EnableMouseCapture, Event, EventStream, KeyCode, KeyEventKind,
-        KeyModifiers, KeyboardEnhancementFlags, PopKeyboardEnhancementFlags,
-        PushKeyboardEnhancementFlags,
+        KeyModifiers,
     },
     execute,
 };
+#[cfg(not(windows))]
+use crossterm::event::{KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags};
 use futures_lite::{StreamExt, future::block_on};
 use code_core::session::{Completion, Config};
 
@@ -47,6 +48,7 @@ impl Drop for Restore {
 
 /// SIGTERM or SIGHUP: give the terminal back, as quitting does, instead of leaving it in the alternate screen with
 /// mouse reporting on. One idle thread; a handler can't take the stdout lock.
+#[cfg(unix)]
 fn restore_on_signal() {
     use signal_hook::consts::{SIGHUP, SIGTERM};
     let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP]) else { return };
@@ -60,6 +62,11 @@ fn restore_on_signal() {
     });
 }
 
+/// Windows ends a console program on Ctrl+Break or closing its window, which takes the console with it: there is
+/// no terminal left to give back.
+#[cfg(not(unix))]
+fn restore_on_signal() {}
+
 /// The alternate screen in raw mode, with mouse, paste, focus and full key reporting.
 fn enter() -> io::Result<ratatui::DefaultTerminal> {
     let terminal = ratatui::try_init()?;
@@ -71,6 +78,7 @@ fn enter() -> io::Result<ratatui::DefaultTerminal> {
         if !RESTORED.swap(true, std::sync::atomic::Ordering::Relaxed) { leave(); }
         previous(info);
     }));
+    #[cfg(not(windows))]
     execute!(
         io::stdout(),
         EnableMouseCapture,
@@ -82,6 +90,9 @@ fn enter() -> io::Result<ratatui::DefaultTerminal> {
                 | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES,
         )
     )?;
+    // Windows' console reports modifiers and releases itself; crossterm refuses the protocol there.
+    #[cfg(windows)]
+    execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste, EnableFocusChange)?;
     Ok(terminal)
 }
 
@@ -93,6 +104,7 @@ fn pointer(output: &mut impl io::Write, text: bool) -> io::Result<()> {
 
 fn leave() {
     let _ = pointer(&mut io::stdout(), false);
+    #[cfg(not(windows))]
     let _ = execute!(
         io::stdout(),
         PopKeyboardEnhancementFlags,
@@ -100,6 +112,9 @@ fn leave() {
         DisableBracketedPaste,
         DisableFocusChange
     );
+    // Windows: the keyboard protocol was never pushed (above).
+    #[cfg(windows)]
+    let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste, DisableFocusChange);
     ratatui::restore();
 }
 
@@ -438,7 +453,7 @@ pub fn main() -> ExitCode {
     let path = code_core::session::launch_target(
         args.first().map(PathBuf::from),
         std::env::current_dir().ok(),
-        std::env::var_os("HOME").map(PathBuf::from),
+        lenz_content::dirs::home().map(PathBuf::from),
     );
     match run(path) {
         Ok(()) => ExitCode::SUCCESS,

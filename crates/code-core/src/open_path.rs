@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 /// Resolve an exact typed path for Open or Save As. Whitespace belongs to the file name.
 pub fn expand(text: &str, cwd: &Path) -> PathBuf {
-    match text.strip_prefix("~/").zip(std::env::var_os("HOME")) {
+    match text.strip_prefix("~/").zip(lenz_content::dirs::home()) {
         Some((rest, home)) => PathBuf::from(home).join(rest),
         None => cwd.join(text),
     }

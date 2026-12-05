@@ -3,7 +3,9 @@ use code_core::semantics::{installer, provider::{PROVIDERS, Settings}};
 // Tests here start processes and run in parallel threads: a child forked by one test holds every open file of the
 // test process until it execs, which keeps another test's install lock held or its fresh script busy ("Text file
 // busy"). They take this lock so no two start processes at once.
+#[cfg(unix)]
 static SPAWNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+#[cfg(unix)]
 fn spawning() -> std::sync::MutexGuard<'static, ()> { SPAWNING.lock().unwrap_or_else(std::sync::PoisonError::into_inner) }
 
 #[test]

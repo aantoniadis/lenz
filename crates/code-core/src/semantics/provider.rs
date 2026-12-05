@@ -1721,6 +1721,7 @@ mod tests {
         assert_eq!(origin(Path::new("/p/node_modules/@types/node/fs.d.ts"), Some(Language::TypeScript)), "a type declaration package");
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     /// Which TypeScript server serves a workspace: typescript-language-server wherever it finds a TypeScript with
     /// tsserver (the project's, else its own), typescript-go (`tsc --lsp`) where only TypeScript 7 is there.
     #[test]
@@ -1809,6 +1810,7 @@ mod tests {
         assert_eq!(super::serving(0, w, &Settings::default(), None, None), 0, "rust-analyzer");
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn saved_settings_stay_private_and_keep_trusted_folders() {
         use std::os::unix::fs::PermissionsExt;
@@ -1852,6 +1854,7 @@ mod tests {
         assert_eq!(Settings::read(&file).trust(Path::new("/w/x")), Trust::Trusted);
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn java_roots_follow_builds_and_workspace_data_is_per_project_and_launch() {
         let d = tempfile::tempdir().unwrap();
@@ -1898,6 +1901,7 @@ mod tests {
         assert!(data_folder(Path::new("/x/app"), &l).starts_with("app-"));
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn python_roots_prefer_pyright_config_then_project_files_then_the_browsing_root() {
         let d = tempfile::tempdir().unwrap();
@@ -2263,6 +2267,7 @@ mod tests {
         assert!(!s.trusted.contains(&parent) && s.declined.contains(&parent), "a folder is in one set at most");
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     /// The project's own programs are found no higher than the trusted folder deciding the workspace, nor than the
     /// opened folder: an opened folder that is not trusted never bounds them, through a link either.
     #[test]

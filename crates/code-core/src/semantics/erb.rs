@@ -146,6 +146,7 @@ fn runnable(file: &Path) -> bool {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn write(dir: &Path, name: &str, text: &str) -> PathBuf {
         let p = dir.join(name);
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
@@ -169,6 +170,7 @@ mod tests {
         assert!(matches!(corrected("erb_lint: no linter available\n", "x"), Formatted::Failed(_)));
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn erb_lint_is_found_by_its_configuration_and_run_as_the_project_runs_it() {
         let dir = tempfile::tempdir().unwrap();

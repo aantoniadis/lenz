@@ -26,8 +26,8 @@ pub fn path_in(state_home: &Path, root: &Path) -> PathBuf {
 
 /// `$XDG_STATE_HOME`, else `~/.local/state`.
 pub(crate) fn state_home() -> Option<PathBuf> {
-    std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute()).map(|h| h.join(".local/state")))
+    lenz_content::dirs::xdg("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
+        .or_else(|| lenz_content::dirs::home().map(PathBuf::from).filter(|p| p.is_absolute()).map(|h| h.join(".local/state")))
 }
 
 /// The repository root a place file records, whatever its other fields.
@@ -48,11 +48,11 @@ pub fn load_from(file: &Path, root: &Path) -> Option<Place> {
 }
 
 pub fn save_to(file: &Path, place: &Place) -> std::io::Result<()> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     let dir = file.parent().ok_or_else(|| std::io::Error::other("place file has no directory"))?;
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    lenz_content::write::private_dir_builder().recursive(true).create(dir)?;
     let mut tmp = tempfile::Builder::new().prefix(".place-").tempfile_in(dir)?;
-    tmp.as_file().set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    #[cfg(unix)]
+    tmp.as_file().set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
     tmp.write_all(&serde_json::to_vec(place).map_err(std::io::Error::other)?)?;
     tmp.as_file().sync_all()?;
     tmp.persist(file).map_err(|e| e.error)?;
@@ -161,6 +161,7 @@ impl Drop for Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     use std::os::unix::fs::PermissionsExt;
 
     fn place(root: &Path) -> Place {
@@ -222,6 +223,7 @@ mod tests {
         assert!(for_launch_in(&mut launch(&[]), r.path(), true, state.path()).is_none());
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn a_place_round_trips_privately() {
         let dir = tempfile::tempdir().unwrap();

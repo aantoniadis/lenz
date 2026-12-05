@@ -1016,7 +1016,7 @@ fn user_excludes_file(root: &Path) -> Option<PathBuf> {
         Some(value) => PathBuf::from(git::path_text(value).ok()?),
         None => {
             let base = std::env::var_os("XDG_CONFIG_HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
-                .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
+                .or_else(|| lenz_content::dirs::home().map(|home| PathBuf::from(home).join(".config")))?;
             base.join("git/ignore")
         }
     };
@@ -1065,6 +1065,7 @@ mod tests {
     use crate::git::testing::{commit_all, git, repo, write};
 
     // APFS refuses non-UTF-8 file names (EILSEQ), so the fixture can't exist on macOS.
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn repository_paths_fail_closed_instead_of_colliding_after_utf8_replacement() {
@@ -1108,6 +1109,7 @@ mod tests {
     }
 
     // APFS refuses non-UTF-8 file names (EILSEQ), so the fixture can't exist on macOS.
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[cfg(not(target_os = "macos"))]
     #[test]
     fn repository_root_rejects_invalid_utf8() {
@@ -1450,6 +1452,7 @@ mod tests {
         assert!(!target.exists() && !elsewhere.path().join("written^1").exists(), "git diff wrote a file");
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn a_nested_repositorys_own_config_runs_nothing_on_load() {
         let elsewhere = tempfile::tempdir().unwrap();
@@ -1763,6 +1766,7 @@ mod tests {
         assert_eq!(listing(&set), [(".gitignore", Status::Added)]);
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn a_folder_symlink_inside_a_compared_work_tree_is_not_listed_through() {
         let r = repo();

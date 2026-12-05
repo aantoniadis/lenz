@@ -71,8 +71,11 @@ notify = "8.2.0"
 async-channel = "2.5.0"
 
 # The syntax arena's mapping and `malloc_trim` (src/syntax_arena.rs, src/highlight.rs).
-[target.'cfg(unix)'.dependencies]
+# Unix system calls, and the C allocator behind the syntax arena on every platform.
 libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Memory"] }
 
 [dev-dependencies]
 # Disposable theme directories.

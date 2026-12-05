@@ -1,3 +1,6 @@
+// The fake language server is a shell script; folder trust reads Unix owners.
+#![cfg(unix)]
+
 //! The folder-trust dialog (Restricted mode) through the terminal's real input: the held-back server's trigger, the
 //! Restricted status item and the command menu open it; it takes input before the editor; Enter and Escape stay
 //! restricted; only Tab (or an arrow) to a Trust button, then Enter, trusts: no letter does, with Alt or not.

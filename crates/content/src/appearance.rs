@@ -33,8 +33,8 @@ impl FontPreferences {
 
 /// `$XDG_CONFIG_HOME/lenz/settings.toml`, else `~/.config/lenz/settings.toml`.
 pub fn path() -> Option<PathBuf> {
-    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute()).map(|h| h.join(".config")))?;
+    let config = crate::dirs::xdg("XDG_CONFIG_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
+        .or_else(|| crate::dirs::home().map(PathBuf::from).filter(|p| p.is_absolute()).map(|h| h.join(".config")))?;
     Some(config.join("lenz/settings.toml"))
 }
 

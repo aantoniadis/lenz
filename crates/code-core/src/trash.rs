@@ -1,10 +1,12 @@
 //! Recoverable deletion through the freedesktop.org Trash specification: an entry moves into the trash of its own
 //! file system with a `.trashinfo` record, so the desktop's trash (and Lenz) can put it back. Where no such trash can
-//! be used, nothing moves and the caller is told recoverable deletion is unavailable there.
+//! be used, nothing moves and the caller is told recoverable deletion is unavailable there. Windows has no
+//! freedesktop trash; the Recycle Bin is not used yet, so deletion there is permanent only.
+use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::{
     io::Write,
     os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
-    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -33,9 +35,11 @@ pub struct Trashed {
     pub item: PathBuf,
     pub info: PathBuf,
     /// The moved entry's device, inode and file type: a restore puts back only that entry, never a replacement.
+    #[cfg_attr(not(unix), allow(dead_code))]
     identity: (u64, u64, u32),
 }
 
+#[cfg(unix)]
 fn identity(meta: &std::fs::Metadata) -> (u64, u64, u32) {
     (meta.dev(), meta.ino(), meta.mode() & 0o170_000)
 }
@@ -44,11 +48,26 @@ fn identity(meta: &std::fs::Metadata) -> (u64, u64, u32) {
 pub fn home_trash() -> Option<PathBuf> {
     let absolute = |v: std::ffi::OsString| Some(PathBuf::from(v)).filter(|p| p.is_absolute());
     std::env::var_os("XDG_DATA_HOME").and_then(absolute).map(|d| d.join("Trash"))
-        .or_else(|| std::env::var_os("HOME").and_then(absolute).map(|h| h.join(".local/share/Trash")))
+        .or_else(|| lenz_content::dirs::home().and_then(absolute).map(|h| h.join(".local/share/Trash")))
+}
+
+/// Windows: no trash to move into (see the module documentation).
+#[cfg(not(unix))]
+pub fn trash(path: &Path, home: Option<&Path>) -> Result<Trashed, String> {
+    let _ = (path, home);
+    Err("Recoverable deletion uses the freedesktop trash, which this platform does not have".into())
+}
+
+/// Nothing is ever trashed on this platform, so nothing can come back.
+#[cfg(not(unix))]
+pub fn restore(trashed: &Trashed) -> Result<(), String> {
+    let _ = trashed;
+    Err("It is no longer in the trash".into())
 }
 
 /// Moves `path` (a file or a folder, not followed if it is a link) into the trash of its file system, preferring
 /// `home` when it is on the same device.
+#[cfg(unix)]
 pub fn trash(path: &Path, home: Option<&Path>) -> Result<Trashed, String> {
     if !cfg!(target_os = "linux") { return Err("Recoverable deletion uses the freedesktop trash, which this platform does not have".into()); }
     let meta = std::fs::symlink_metadata(path).map_err(|e| format!("{} cannot be read: {e}", path.display()))?;
@@ -91,6 +110,7 @@ pub fn trash(path: &Path, home: Option<&Path>) -> Result<Trashed, String> {
     Err("The trash holds too many entries of this name".into())
 }
 
+#[cfg(unix)]
 /// Puts a trashed entry back where it was. Nothing is replaced: an entry now at that path refuses the restore.
 pub fn restore(trashed: &Trashed) -> Result<(), String> {
     match std::fs::symlink_metadata(&trashed.item) {
@@ -108,6 +128,7 @@ pub fn restore(trashed: &Trashed) -> Result<(), String> {
     }
 }
 
+#[cfg(unix)]
 /// The trash for an entry on device `dev`, and the top folder its record is relative to (`None`: the home trash).
 fn trash_dir(path: &Path, dev: u64, home: Option<&Path>, uid: u32) -> Result<(PathBuf, Option<PathBuf>), String> {
     if let Some(home) = home {
@@ -129,6 +150,7 @@ fn trash_dir(path: &Path, dev: u64, home: Option<&Path>, uid: u32) -> Result<(Pa
     }
 }
 
+#[cfg(unix)]
 /// The top folder of the mount holding `path`: its highest ancestor on the same device.
 fn topdir(path: &Path, dev: u64) -> PathBuf {
     let mut top = path.parent().unwrap_or(path).to_path_buf();
@@ -139,6 +161,7 @@ fn topdir(path: &Path, dev: u64) -> PathBuf {
     top
 }
 
+#[cfg(unix)]
 /// A folder that exists, is not a link, is `uid`'s, and no one else may change; one made here only its owner may
 /// enter. Another user may have made a folder in a shared trash first: that one is never used.
 fn private_dir(dir: &Path, uid: u32) -> Result<(), String> {
@@ -154,6 +177,7 @@ fn private_dir(dir: &Path, uid: u32) -> Result<(), String> {
     }
 }
 
+#[cfg(unix)]
 /// A path as the specification stores it: URI-escaped bytes, `/` kept.
 fn encode(path: &Path) -> String {
     use std::os::unix::ffi::OsStrExt;
@@ -163,6 +187,7 @@ fn encode(path: &Path) -> String {
     }).collect()
 }
 
+#[cfg(unix)]
 /// `YYYY-MM-DDThh:mm:ss` for now, in UTC: the specification asks for local time, which needs a time-zone database
 /// this crate does not hold. Restoring does not read it.
 fn deletion_date() -> String {
@@ -181,7 +206,7 @@ fn deletion_date() -> String {
     format!("{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}", rem / 3600, rem % 3600 / 60, rem % 60)
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

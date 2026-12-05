@@ -1,0 +1,4 @@
+# Windows MSVC builds link the C runtime statically: a fresh Windows has no Visual C++ Redistributable, so an .exe
+# that imports VCRUNTIME140.dll does not start there. No other target reads this table.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

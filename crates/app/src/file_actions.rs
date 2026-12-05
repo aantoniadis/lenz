@@ -7,7 +7,6 @@ use crate::{
 use std::{
     collections::HashMap,
     io::{Read, Seek},
-    os::unix::{ffi::OsStringExt, fs::MetadataExt},
     path::{Component, Path, PathBuf},
     sync::{
         Arc,
@@ -362,7 +361,7 @@ fn indexed(root: &Path, relative: &str) -> Result<(Vec<u8>, Entry), String> {
             bytes,
             mode: Some(0o755),
         },
-        "120000" => Entry::Link(std::ffi::OsString::from_vec(bytes).into()),
+        "120000" => Entry::Link(write::git_link_target(bytes)?),
         _ => return Err("Unsupported indexed file type".into()),
     };
     Ok((output, entry))
@@ -387,7 +386,7 @@ fn read_entry(path: &Path) -> Result<Option<Entry>, String> {
         .map(|bytes| {
             Some(Entry::File {
                 bytes,
-                mode: Some(meta.mode() & 0o7777),
+                mode: Some(write::file_mode(&meta)),
             })
         })
         .map_err(|e| e.to_string())
@@ -547,6 +546,7 @@ mod tests {
         assert!(undo_discard(&undo).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"later edit");
     }
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn deleted_files_and_symlinks_are_restored_and_undone_without_following_links() {
         let dir = repo();
@@ -568,6 +568,7 @@ mod tests {
         );
         assert_eq!(std::fs::read(&target).unwrap(), b"do not touch");
     }
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn untracked_and_parent_symlink_paths_are_never_discarded() {
         let dir = repo();

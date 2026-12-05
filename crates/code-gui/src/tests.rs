@@ -2478,6 +2478,7 @@ fn a_rust_trait_is_labelled_trait_in_the_outline(cx: &mut TestAppContext) {
     assert_eq!(before, b"pub trait Shape {}\npub struct Circle;\n", "the file is unchanged");
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[gpui::test]
 fn definitions_follow_f12_alt_f12_and_ctrl_click_but_never_a_plain_click(cx: &mut TestAppContext) {
     // A server that takes seconds to start: a request waits visibly, and Escape cancels it.
@@ -4339,6 +4340,7 @@ fn preview_selection_with_only_an_image(cx: &mut TestAppContext) {
     assert!(clipboard(&mut v).is_none_or(|c| !c.contains('!')), "rendered text only");
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 #[gpui::test]
 fn focusing_the_other_pane_leaves_the_primary_selection_alone(cx: &mut TestAppContext) {
     let f = fixture(cx, Some(("a.txt", b"first line\n")));
@@ -8786,6 +8788,7 @@ fn choosing_a_recent_project_with_one_open_asks_this_tab_or_a_new_project_tab(cx
     assert!(second.read_with(&v, |view, _| view.session().project_place()).ends_with("beta/proj"));
 }
 
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 /// The folder-trust dialog through the GUI's real input: the held-back server opens it; keys and typed text go to it
 /// first (the draft and the file stay as they were, and a plain t does not trust); Enter and Escape stay restricted;
 /// the Restricted status item and the command menu open it again; a click on Trust starts the held-back server.

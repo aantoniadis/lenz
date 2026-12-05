@@ -1,3 +1,6 @@
+// The fixture apps are shell scripts.
+#![cfg(unix)]
+
 use std::{
     ffi::OsString,
     fs,

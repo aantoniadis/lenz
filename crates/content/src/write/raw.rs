@@ -29,11 +29,7 @@ pub fn write_bytes_exact_from(
     let mut prepare = || -> Result<_, WriteError> {
         snapshot.check_repository()?;
         expected.verify(&snapshot.path)?;
-        let mut original = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-            .open(path)
+        let mut original = platform::open_nofollow(path, true)
             .map_err(io_err("opening", &snapshot.path))?;
         let metadata = validate(snapshot, expected, &mut original, None)?;
         let mut temp = tempfile::Builder::new()
@@ -41,7 +37,7 @@ pub fn write_bytes_exact_from(
             .suffix(".lenz~")
             .tempfile_in(parent(path))
             .map_err(io_err("creating atomic replacement for", path))?;
-        let mode = metadata.mode() & 0o7777;
+        let mode = platform::mode(&metadata);
         if !prepare_atomic(temp.as_file(), &metadata, mode, source)
             .map_err(io_err("writing", path))?
         {
@@ -50,8 +46,7 @@ pub fn write_bytes_exact_from(
             ));
         }
         // Copying can clear set-id permission bits. Restore exactly the confirmed mode before the final fsync.
-        temp.as_file()
-            .set_permissions(fs::Permissions::from_mode(mode))
+        platform::set_mode(temp.as_file(), mode)
             .map_err(io_err("setting permissions for", path))?;
         temp.as_file().sync_all().map_err(io_err("syncing", path))?;
         let replacement_len = temp.as_file().metadata().map_err(io_err("reading replacement for", path))?.len();
@@ -67,11 +62,11 @@ pub fn write_bytes_exact_from(
         Ok(prepared) => prepared,
         Err(error) => return Rejected(error),
     };
-    if let Err(error) = fs::rename(temp.path(), path) {
-        return Uncertain(io_err("writing", path)(error));
-    }
-    let installed = temp.into_file();
-    if let Err(error) = File::open(parent(path)).and_then(|directory| directory.sync_all()) {
+    let installed = match platform::install(temp, path) {
+        Ok(installed) => installed,
+        Err(error) => return Uncertain(io_err("writing", path)(error)),
+    };
+    if let Err(error) = platform::sync_parent(path) {
         return Uncertain(io_err("syncing directory for", path)(error));
     }
     #[cfg(any(test, feature = "write-testing"))]
@@ -82,7 +77,10 @@ pub fn write_bytes_exact_from(
         Ok(metadata) => metadata,
         Err(error) => return Uncertain(io_err("reading", path)(error)),
     };
-    let target = TargetIdentity::from_metadata(path.clone(), &metadata);
+    let target = match TargetIdentity::from_file(path.clone(), &installed, &metadata) {
+        Ok(target) => target,
+        Err(error) => return Uncertain(io_err("reading", path)(error)),
+    };
     if let Err(error) = snapshot
         .check_repository()
         .and_then(|()| target.verify(&snapshot.path))
@@ -113,17 +111,16 @@ fn validate(
     let metadata = original
         .metadata()
         .map_err(io_err("reading", &snapshot.path))?;
-    if !metadata.is_file() || !expected.matches(&metadata) {
+    if !metadata.is_file() || !expected.matches(original, &metadata) {
         return Err(WriteError::ChangedOnDisk);
     }
-    if metadata.nlink() != 1 {
+    let links = nlink(original, &metadata).map_err(io_err("reading", &snapshot.path))?;
+    if links != 1 {
         return Err(WriteError::Io(
             "Atomic replacement cannot preserve a hard-linked file; no bytes were written".into(),
         ));
     }
-    if prepared.is_some_and(|old| {
-        old.mode() != metadata.mode() || old.uid() != metadata.uid() || old.gid() != metadata.gid()
-    }) {
+    if prepared.is_some_and(|old| !same_facts(old, &metadata)) {
         return Err(WriteError::ChangedOnDisk);
     }
     if metadata.len() != snapshot.size { return Err(WriteError::ChangedOnDisk); }
@@ -134,10 +131,8 @@ fn validate(
     let after = original
         .metadata()
         .map_err(io_err("reading", &snapshot.path))?;
-    if metadata.mode() != after.mode()
-        || metadata.uid() != after.uid()
-        || metadata.gid() != after.gid()
-        || metadata.nlink() != after.nlink()
+    if !same_facts(&metadata, &after)
+        || nlink(original, &after).map_err(io_err("reading", &snapshot.path))? != links
         || metadata.len() != after.len()
         || metadata.modified().ok() != after.modified().ok()
     {
@@ -145,6 +140,30 @@ fn validate(
     }
     expected.verify(&snapshot.path)?;
     Ok(after)
+}
+
+/// Mode (with the file type), owner and group, as `stat` gives them. Windows has only the read-only attribute.
+#[cfg(unix)]
+fn same_facts(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.mode() == b.mode() && a.uid() == b.uid() && a.gid() == b.gid()
+}
+
+#[cfg(windows)]
+fn same_facts(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    platform::mode(a) == platform::mode(b)
+}
+
+/// The link count from `meta` itself on Unix; Windows reads it from the handle.
+#[cfg(unix)]
+fn nlink(_file: &File, meta: &fs::Metadata) -> io::Result<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Ok(meta.nlink())
+}
+
+#[cfg(windows)]
+fn nlink(file: &File, meta: &fs::Metadata) -> io::Result<u64> {
+    platform::links(file, meta)
 }
 
 fn digest(file: &mut File, expected_size: u64) -> io::Result<(u64, u64)> {
@@ -166,5 +185,5 @@ fn digest(file: &mut File, expected_size: u64) -> io::Result<(u64, u64)> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;

@@ -3,7 +3,6 @@
 use super::*;
 use crate::create::{self, Kind};
 use lenz_content::write::WriteOutcome;
-use std::os::unix::fs::PermissionsExt;
 
 impl Session {
     /// The folder New File / New Folder create in, project-relative (`""` is the root): the explorer's highlighted
@@ -40,7 +39,9 @@ impl Session {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Some("The folder no longer exists".into()),
             Err(e) => return Some(format!("The folder cannot be read: {e}")),
         }
-        if std::fs::metadata(&folder).is_ok_and(|m| m.permissions().mode() & 0o222 == 0) {
+        // Windows ignores a folder's read-only attribute for writing into it; the creation itself reports a refusal.
+        #[cfg(unix)]
+        if std::fs::metadata(&folder).is_ok_and(|m| lenz_content::write::file_mode(&m) & 0o222 == 0) {
             return Some("The folder is read-only".into());
         }
         None

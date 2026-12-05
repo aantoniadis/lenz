@@ -1,3 +1,6 @@
+// Unix permissions and symlinks throughout; the library's portable tests cover Windows.
+#![cfg(unix)]
+
 use lenz_content::write::{read_exact, write_exact, WriteOutcome};
 
 #[test]

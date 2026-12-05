@@ -553,7 +553,7 @@ pub fn read(file: &Path, root: &Path) -> Result<Places, ReadError> {
 
 /// Folders `dir` needs, created private (0700); existing ones keep their mode.
 fn private_dirs(dir: &Path) -> std::io::Result<()> {
-    std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700).create(dir)
+    lenz_content::write::private_dir_builder().recursive(true).create(dir)
 }
 
 /// Best effort, atomically: a failed save loses state, never a project file. The file is private (0600): places
@@ -563,8 +563,8 @@ pub fn write_atomic(file: &Path, bytes: &[u8]) {
     let Some(dir) = file.parent() else { return };
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let temp = file.with_extension(format!("tmp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    let mut options = std::fs::OpenOptions::new();
-    std::os::unix::fs::OpenOptionsExt::mode(options.write(true).create_new(true), 0o600);
+    let mut options = lenz_content::write::private_file_options();
+    options.write(true).create_new(true);
     let ok = private_dirs(dir).is_ok()
         && options.open(&temp).and_then(|mut f| std::io::Write::write_all(&mut f, bytes)).is_ok()
         && std::fs::rename(&temp, file).is_ok();
@@ -676,9 +676,10 @@ fn write_merged(save: &Save, base: &mut (PathBuf, Arc<Places>)) -> Option<Places
     let dir = save.file.parent()?;
     let _ = private_dirs(dir);
     // Lenz's own folder: an older reader's 0755 one would keep its readable places files of other projects readable.
+    #[cfg(unix)]
     let _ = std::fs::set_permissions(dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
-    let mut options = std::fs::OpenOptions::new();
-    std::os::unix::fs::OpenOptionsExt::mode(options.create(true).truncate(false).write(true), 0o600);
+    let mut options = lenz_content::write::private_file_options();
+    options.create(true).truncate(false).write(true);
     let lock = options.open(save.file.with_extension("json.lock"));
     // ponytail: advisory and best effort; where locks are unsupported, or another window holds one past LOCK_WAIT
     // (a reader stopped or hung while saving), two windows' saves can still interleave.
@@ -981,6 +982,7 @@ mod tests {
         assert_eq!(read_back.recent_files(), &[one.join("x.rs")], "the file's name is still the folder's");
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn places_files_and_their_new_folders_are_private_and_a_save_never_widens_a_file() {
         use std::os::unix::fs::PermissionsExt;

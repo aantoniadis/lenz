@@ -43,7 +43,9 @@ mod perf;
 use lenz::memory_probe;
 
 use std::{io::{self, IsTerminal}, process::ExitCode, time::{Duration,Instant}};
-use crossterm::{event::{self, EnableMouseCapture, DisableMouseCapture, EnableBracketedPaste, DisableBracketedPaste, EnableFocusChange, DisableFocusChange, KeyboardEnhancementFlags, PushKeyboardEnhancementFlags, PopKeyboardEnhancementFlags}, execute};
+use crossterm::{event::{self, EnableMouseCapture, DisableMouseCapture, EnableBracketedPaste, DisableBracketedPaste, EnableFocusChange, DisableFocusChange}, execute};
+#[cfg(not(windows))]
+use crossterm::event::{KeyboardEnhancementFlags, PushKeyboardEnhancementFlags, PopKeyboardEnhancementFlags};
 use lenz::cli::{self, Launch, Request};
 
 const HELP: &str = "Lenz terminal
@@ -197,6 +199,7 @@ impl Drop for Restore {
 
 /// SIGTERM or SIGHUP: give the terminal back, as quitting does, instead of leaving it in the alternate screen with
 /// mouse reporting on. One idle thread; a handler can't take the stdout lock.
+#[cfg(unix)]
 fn restore_on_signal() {
     use signal_hook::consts::{SIGHUP, SIGTERM};
     let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP]) else { return };
@@ -210,8 +213,17 @@ fn restore_on_signal() {
     });
 }
 
+/// Windows ends a console program on Ctrl+Break or closing its window, which takes the console with it: there is
+/// no terminal left to give back.
+#[cfg(not(unix))]
+fn restore_on_signal() {}
+
 fn restore_input_modes() {
+    #[cfg(not(windows))]
     let _ = execute!(io::stdout(), PopKeyboardEnhancementFlags, DisableMouseCapture, DisableBracketedPaste, DisableFocusChange);
+    // Windows: the keyboard protocol was never pushed (below).
+    #[cfg(windows)]
+    let _ = execute!(io::stdout(), DisableMouseCapture, DisableBracketedPaste, DisableFocusChange);
 }
 
 /// Outside a repository: the repository picker, before any comparison opens. `None` when the user quits.
@@ -237,8 +249,12 @@ fn init_terminal() -> io::Result<ratatui::DefaultTerminal> {
     std::panic::set_hook(Box::new(move |info| { restore_input_modes(); lenz::diagnostics::terminal_owned(false); previous(info); }));
     // Bare modifier presses and releases (the enhanced keyboard protocol, as Lenz Code asks): double Shift opens
     // the command palette. Releases and bare modifiers stop in `Screens::handle`, so no view sees a key twice.
+    #[cfg(not(windows))]
     execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste, EnableFocusChange, PushKeyboardEnhancementFlags(
         KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES | KeyboardEnhancementFlags::REPORT_EVENT_TYPES | KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES))?;
+    // Windows' console reports modifiers and releases itself; crossterm refuses the protocol there.
+    #[cfg(windows)]
+    execute!(io::stdout(), EnableMouseCapture, EnableBracketedPaste, EnableFocusChange)?;
     // operational errors show as notices; on stderr they would print over the screen
     lenz::diagnostics::terminal_owned(true);
     Ok(terminal)

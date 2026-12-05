@@ -2,7 +2,6 @@
 use super::*;
 use crate::save::{self, Outcome, ReplaceChoice, ReplacePrompt, Status};
 use lenz_content::write::{WriteError, WriteOutcome};
-use std::os::unix::fs::MetadataExt;
 
 type FileIdentity = (u64, u64, u64, Option<std::time::SystemTime>);
 
@@ -74,7 +73,14 @@ impl Session {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((path, None)),
             Err(e) => Err(e.to_string()),
             Ok(_) => match std::fs::metadata(&path) {
-                Ok(m) if m.is_file() => Ok((path, Some((m.dev(), m.ino(), m.len(), m.modified().ok())))),
+                Ok(m) if m.is_file() => {
+                    // Unix: from this same stat. Windows: metadata has no file index, so the file is opened for it.
+                    #[cfg(unix)]
+                    let (device, inode) = { use std::os::unix::fs::MetadataExt; (m.dev(), m.ino()) };
+                    #[cfg(windows)]
+                    let (device, inode) = lenz_content::write::file_key(&path).map_err(|e| e.to_string())?;
+                    Ok((path, Some((device, inode, m.len(), m.modified().ok()))))
+                }
                 Ok(m) if m.is_dir() => Err("it is a folder".into()),
                 Ok(_) => Err("it is not a regular file".into()),
                 Err(_) => Err("it is a broken symbolic link".into()),

@@ -968,6 +968,7 @@ mod tests {
         assert!(matches!(checkout(r.path(), &Target::Detached("nope".into()), Mode::Normal), Err(CheckoutError::Git(e)) if e == "No commit named \"nope\""));
     }
 
+    #[cfg(unix)] // shell scripts or symlinks
     #[test]
     fn a_nested_repositorys_own_config_runs_nothing() {
         let elsewhere = tempfile::tempdir().unwrap();
@@ -1095,6 +1096,7 @@ mod tests {
         assert_eq!(std::fs::read_to_string(r.path().join("a.txt")).unwrap(), "other\n");
     }
 
+    #[cfg(unix)] // shell scripts or symlinks
     #[test]
     fn checkout_runs_the_repository_hooks_but_reads_do_not() {
         let r = two_branches();
