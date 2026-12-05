@@ -2038,8 +2038,9 @@ fn dependency_definitions_reveal_browsable_libraries_in_both_explorers(cx: &mut 
             };
             if folder {
                 settle(&mut visual, &mut tui, &|s| s.project().is_some_and(|p| matches!(p.coverage(), Coverage::Complete(_))));
-                visual.simulate_keystrokes("ctrl-shift-e end enter");
-                for (key, modifiers) in [(KeyCode::Char('e'), KeyModifiers::CONTROL | KeyModifiers::SHIFT), (KeyCode::End, KeyModifiers::NONE), (KeyCode::Enter, KeyModifiers::NONE)] { tui.handle(Event::Key(KeyEvent::new(key, modifiers))); }
+                // Enter opens the file and leaves the keys in the explorer; Escape gives them to its text.
+                visual.simulate_keystrokes("ctrl-shift-e end enter escape");
+                for (key, modifiers) in [(KeyCode::Char('e'), KeyModifiers::CONTROL | KeyModifiers::SHIFT), (KeyCode::End, KeyModifiers::NONE), (KeyCode::Enter, KeyModifiers::NONE), (KeyCode::Esc, KeyModifiers::NONE)] { tui.handle(Event::Key(KeyEvent::new(key, modifiers))); }
             }
             settle(&mut visual, &mut tui, &|s| s.provider().is_some_and(|p| p.status == Status::Ready));
             visual.simulate_keystrokes("ctrl-home");

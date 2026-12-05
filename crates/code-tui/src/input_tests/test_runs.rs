@@ -352,4 +352,30 @@ fn right_click_menus_run_the_clicked_test_and_an_explorer_file() {
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     settle(&mut a, |a| !a.session.state().test_results().running() && std::fs::read_to_string(dir.path().join("args")).is_ok_and(|s| s.ends_with('\n') && s.lines().count() == 2));
     assert_eq!(std::fs::read_to_string(dir.path().join("args")).unwrap(), "spec/api_spec.rb:4\nspec/api_spec.rb\n");
+
+    // A folder's Run Tests runs every test in it and in the folders inside it, under the folder's name.
+    std::fs::create_dir_all(dir.path().join("spec/models")).unwrap();
+    std::fs::write(dir.path().join("spec/models/user_spec.rb"), SPEC).unwrap();
+    std::fs::remove_file(dir.path().join("args")).unwrap();
+    // (a refresh can see the new folder before its file, so wait for the file itself)
+    settle(&mut a, |a| a.session.state().project().is_some_and(|p| !p.refreshing() && p.inventoried("spec/models/user_spec.rb")));
+    draw(&mut a, 100, 30);
+    let at = a.session.state().tree_rows().position(|r| &*r.path == "spec").unwrap() - a.tree_top;
+    let area = a.layout.tree;
+    mouse(&mut a, MouseButton::Right, area.x + 1, area.y + at as u16);
+    let choices = a.choices();
+    let index = choices.iter().position(|c| c.label == "Run Tests").expect("a folder's menu runs its tests");
+    assert_eq!(choices[index].disabled, None);
+    for _ in 0..index { key(&mut a, KeyCode::Down, KeyModifiers::NONE); }
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(a.session.state().test_results().running());
+    settle(&mut a, |a| !a.session.state().test_results().running());
+    let mut ran: Vec<String> = std::fs::read_to_string(dir.path().join("args")).unwrap().lines().map(str::to_owned).collect();
+    ran.sort();
+    assert_eq!(ran, ["spec/api_spec.rb", "spec/models/user_spec.rb"]);
+    assert_eq!(a.session.state().terminal().active().map(|t| t.label().to_owned()).as_deref(), Some("RSpec: spec (2 files)"));
+
+    // The tab menu offers the open file's folder; F10's Run menu does too.
+    assert!(a.session.tab_menu().contains(&code_core::session::MenuEntry::Command(CommandId::RunTestsInDirectory)));
+    assert!(!menu_path(&a, CommandId::RunTestsInDirectory).is_empty());
 }

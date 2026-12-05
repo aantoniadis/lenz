@@ -177,7 +177,7 @@ fn gui_the_menu_and_keys_run_tests_and_show_their_results(cx: &mut TestAppContex
     // F10 lists the run commands with their shared labels and reasons; Enter on Run Tests in File runs the file.
     v.simulate_keystrokes("f10");
     let rows = f.view.read_with(&v, |r, _| r.modal_rows());
-    for id in [CommandId::RunTestAtCaret, CommandId::RunTestsInFile, CommandId::RerunTests, CommandId::RerunFailedTests, CommandId::StopTestRun, CommandId::ShowTestDifference, CommandId::ShowTestResults, CommandId::NextTestFailure, CommandId::PreviousTestFailure, CommandId::RunLocalChangesTests, CommandId::RunBranchChangesTests] {
+    for id in [CommandId::RunTestAtCaret, CommandId::RunTestsInFile, CommandId::RunTestsInDirectory, CommandId::RerunTests, CommandId::RerunFailedTests, CommandId::StopTestRun, CommandId::ShowTestDifference, CommandId::ShowTestResults, CommandId::NextTestFailure, CommandId::PreviousTestFailure, CommandId::RunLocalChangesTests, CommandId::RunBranchChangesTests] {
         assert!(rows.iter().any(|row| row.0 == id.label()), "{id:?}");
     }
     assert_eq!(rows.iter().find(|row| row.0 == CommandId::RerunTests.label()).and_then(|row| row.1), Some("No test run yet"));
@@ -332,4 +332,28 @@ fn gui_right_click_menus_run_the_clicked_test_and_an_explorer_file(cx: &mut Test
     drop(v);
     settle(cx, &f, |r| !running(r) && std::fs::read_to_string(root.join("args")).is_ok_and(|s| s.ends_with('\n') && s.lines().count() == 2));
     assert_eq!(std::fs::read_to_string(root.join("args")).unwrap(), "spec/api_spec.rb:4\nspec/api_spec.rb\n");
+
+    // A folder's Run Tests runs every test in it and in the folders inside it, under the folder's name.
+    std::fs::create_dir_all(root.join("spec/models")).unwrap();
+    std::fs::write(root.join("spec/models/user_spec.rb"), SPEC).unwrap();
+    std::fs::remove_file(root.join("args")).unwrap();
+    // (a refresh can see the new folder before its file, so wait for the file itself)
+    settle(cx, &f, |r| r.session().state().project().is_some_and(|p| !p.refreshing() && p.inventoried("spec/models/user_spec.rb")));
+    let mut v = visual(cx, &f);
+    draw(&mut v);
+    let spec = row(&v, "spec");
+    right(&mut v, spec);
+    let rows = f.view.read_with(&v, |r, _| r.modal_rows());
+    let index = rows.iter().position(|r| r.0 == "Run Tests").expect("a folder's menu runs its tests");
+    assert_eq!(rows[index].1, None, "enabled for a folder");
+    for _ in 0..index - rows[..index].iter().filter(|r| r.0 == "—").count() { v.simulate_keystrokes("down"); }
+    v.simulate_keystrokes("enter");
+    assert!(f.view.read_with(&v, |r, _| running(r)));
+    drop(v);
+    settle(cx, &f, |r| !running(r));
+    let mut ran: Vec<String> = std::fs::read_to_string(root.join("args")).unwrap().lines().map(str::to_owned).collect();
+    ran.sort();
+    assert_eq!(ran, ["spec/api_spec.rb", "spec/models/user_spec.rb"]);
+    assert_eq!(f.view.read_with(cx, |r, _| r.session().state().terminal().active().map(|t| t.label().to_owned())).as_deref(), Some("RSpec: spec (2 files)"));
+    assert!(f.view.read_with(cx, |r, _| r.session().tab_menu().contains(&code_core::session::MenuEntry::Command(CommandId::RunTestsInDirectory))));
 }

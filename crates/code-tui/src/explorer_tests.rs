@@ -288,6 +288,44 @@ fn clicked_folder_or_file_keeps_the_explorer_focused_for_keys_and_search() {
     assert_eq!(source(&app), "src/b.txt", "typing searches the explorer, not the document");
 }
 
+/// Enter on a file opens it and leaves the keys in the explorer (IntelliJ's Project view does the same): Up and Down
+/// keep moving the highlight, typing searches the explorer, and Esc gives the keys to the opened text. A window too
+/// narrow to show the explorer beside the text gives them to the text at once.
+#[test]
+fn enter_opens_a_file_and_keeps_the_explorer_focused_until_escape() {
+    let state = tempfile::tempdir().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    for name in ["src/a.txt", "src/b.txt"] {
+        std::fs::create_dir_all(root.path().join(name).parent().unwrap()).unwrap();
+        std::fs::write(root.path().join(name), name).unwrap();
+    }
+    let mut app = open_project(state.path(), root.path());
+    let highlighted = |app: &App| app.session.state().tree_rows().nth(app.tree_at).map(|r| r.path.to_string());
+    draw(&mut app, 100, 30);
+    key(&mut app, KeyCode::Char('e'), KeyModifiers::CONTROL | KeyModifiers::SHIFT);
+    assert_eq!(app.focus, Focus::Tree);
+    while highlighted(&app).as_deref() != Some("src/a.txt") { key(&mut app, KeyCode::Down, KeyModifiers::NONE); }
+    key(&mut app, KeyCode::Down, KeyModifiers::NONE);
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    settle(&mut app, |a| a.session.state().current_source().is_some_and(|s| s.source().ends_with("b.txt")));
+    assert_eq!((app.focus, highlighted(&app).as_deref()), (Focus::Tree, Some("src/b.txt")), "the explorer keeps the keys");
+    draw(&mut app, 100, 30);
+    key(&mut app, KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(highlighted(&app).as_deref(), Some("src/a.txt"), "Up still moves the highlight");
+    key(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(app.focus, Focus::Text, "Esc gives the keys to the text");
+    assert_eq!(source(&app), "src/b.txt", "the opened file stays, unchanged");
+    // A window too narrow for the explorer beside the text: the opened file takes the keys.
+    key(&mut app, KeyCode::Char('e'), KeyModifiers::CONTROL | KeyModifiers::SHIFT);
+    draw(&mut app, 30, 10);
+    let at = app.session.state().tree_rows().position(|r| &*r.path == "src/a.txt").unwrap();
+    app.tree_at = at;
+    key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+    settle(&mut app, |a| a.session.state().current_source().is_some_and(|s| s.source().ends_with("a.txt")));
+    assert_eq!(app.focus, Focus::Text);
+    draw(&mut app, 30, 10);
+}
+
 #[test]
 fn explorer_right_edge_drags_its_width_and_the_layout_remembers_it() {
     let state = tempfile::tempdir().unwrap();

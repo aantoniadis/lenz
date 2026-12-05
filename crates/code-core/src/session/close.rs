@@ -568,7 +568,7 @@ impl Session {
     pub fn tab_menu(&self) -> Vec<MenuEntry> {
         // A Ruby tab (the one clicked: the click activates it) can run its tests, or a source file's test.
         let ruby = self.state.active().is_some_and(|t| self.offers_test_runs(t));
-        let run = ruby.then_some([MenuEntry::Command(CommandId::RunTestsInFile), MenuEntry::Separator]).into_iter().flatten();
+        let run = ruby.then_some(self.run_file_entries()).into_iter().flatten();
         run.chain([CommandId::Close, CommandId::CloseAllTabs, CommandId::CloseOtherTabs, CommandId::CloseTabsLeft, CommandId::CloseTabsRight]
             .into_iter().map(MenuEntry::Command)).collect()
     }

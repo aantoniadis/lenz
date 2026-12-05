@@ -68,7 +68,11 @@ pub(super) fn format(doc: &Document, organize: bool, project: Option<&Path>, set
     let Some(within) = semantics::provider::trusted_bound(cwd, &within, settings) else { return format_work::restricted(doc.source(), format_work::HAML_RUNS) };
     let dirs = || cwd.ancestors().take_while(|d| d.starts_with(&within));
     if !dirs().any(|d| d.join(".haml-lint.yml").is_file()) { return ToolResult::Unavailable(UNCONFIGURED.into()); }
-    let Some(ruby) = semantics::provider::find_executable(Path::new("ruby"), std::env::var_os("PATH").as_deref()) else {
+    // The Ruby `providers.ruby-lsp` selects, as for erb_lint and test runs: its environment, and its `PATH` to look on.
+    let mut env = semantics::provider::ruby_provider_env(settings);
+    let inherited = std::env::var_os("PATH");
+    let path = semantics::provider::path_in(&env).map(std::ffi::OsStr::to_owned).or(inherited);
+    let Some(ruby) = semantics::provider::find_executable(Path::new("ruby"), path.as_deref()) else {
         return ToolResult::Unavailable("Ruby with haml and haml_lint is required for Haml formatting; Lenz never installs gems".into());
     };
     // Haml's parser checks structure without running the generated Ruby. Exit 65 means haml-lint
@@ -76,9 +80,8 @@ pub(super) fn format(doc: &Document, organize: bool, project: Option<&Path>, set
     let script = "require 'haml_lint'; require 'haml_lint/cli'; require 'stringio'; text = STDIN.read; Haml::Engine.new.call(text); $stdin = StringIO.new(text); $stdout = StringIO.new; status = HamlLint::CLI.new.run(ARGV); out = $stdout.string; abort('haml-lint returned no source (the file may be excluded)') if !text.empty? && out.empty?; Haml::Engine.new.call(out); STDOUT.write(out); exit status";
     let mut args = vec!["-E".into(), "UTF-8:UTF-8".into(), "-e".into(), script.into(), "--".into(), "--stdin".into(), doc.source().display().to_string(),
         "--stderr".into(), "--auto-correct-only".into(), "--no-parallel".into()];
-    let mut env = Vec::new();
     let executable = if let Some(gemfile) = locked_gemfile(cwd, &within) {
-        let Some(bundle) = semantics::provider::find_executable(Path::new("bundle"), std::env::var_os("PATH").as_deref()) else {
+        let Some(bundle) = semantics::provider::find_executable(Path::new("bundle"), path.as_deref()) else {
             return ToolResult::Failed("the project locks haml_lint but bundle is unavailable; no other formatter was run".into());
         };
         args.splice(0..0, ["exec".into(), ruby.display().to_string()]);
@@ -161,6 +164,27 @@ mod tests {
         assert_eq!(locked_gemfile(file.parent().unwrap(), &opened), Some(opened.join("Gemfile")));
         std::fs::write(svc.join("Gemfile.lock"), "GEM\n  specs:\n    rake (13)\n").unwrap();
         assert_eq!(locked_gemfile(file.parent().unwrap(), &opened), None, "the nearest bundle does not lock haml_lint");
+    }
+
+    #[test]
+    fn haml_lint_runs_on_the_ruby_that_providers_ruby_lsp_selects() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = std::fs::canonicalize(dir.path()).unwrap();
+        let (app, bin) = (root.join("app"), root.join("rubies/3.3/bin"));
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(app.join(".haml-lint.yml"), "").unwrap();
+        let file = app.join("view.html.haml");
+        // A stand-in Ruby only the provider's PATH names: it records its gem environment and gives the text back.
+        std::fs::write(bin.join("ruby"), "#!/bin/sh\nprintf '%s %s' \"$GEM_HOME\" \"$GEM_PATH\" > \"$(dirname \"$0\")/seen\"\ncat\n").unwrap();
+        std::fs::set_permissions(bin.join("ruby"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let doc = Document::decode(file, 1, b"%p hi\n");
+        let env = [("GEM_HOME", "/gems/3.3".to_owned()), ("GEM_PATH", "/gems/3.3@global".to_owned()), ("PATH", format!("{}:/usr/bin:/bin", bin.display()))];
+        let ruby = semantics::provider::ProviderSettings { env: env.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(), ..Default::default() };
+        let settings = semantics::provider::Settings { trusted: [app.clone()].into(), providers: [("ruby-lsp".to_owned(), ruby)].into(), ..Default::default() };
+        assert!(matches!(format(&doc, false, Some(&app), &settings), format_work::ToolResult::Formatted { tool: "haml-lint", edit: None }));
+        assert_eq!(std::fs::read_to_string(bin.join("seen")).unwrap(), "/gems/3.3 /gems/3.3@global", "the provider's Ruby ran, with its gem environment");
     }
 
     #[test]

@@ -953,7 +953,10 @@ pub enum CommandId {
     CreateTest,
     RunTestAtCaret,
     RunTestsInFile,
-    /// The explorer's highlighted Ruby file: a test file whole, or a source file's test.
+    /// Every test in the active file's folder and the folders inside it.
+    RunTestsInDirectory,
+    /// The explorer's highlighted Ruby file (a test file whole, or a source file's test) or folder (every test in it
+    /// and in the folders inside it).
     RunExplorerTests,
     RerunTests,
     RerunFailedTests,
@@ -1116,7 +1119,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 294] = [
+    pub const ALL: [CommandId; 295] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1220,6 +1223,7 @@ impl CommandId {
         Self::CreateTest,
         Self::RunTestAtCaret,
         Self::RunTestsInFile,
+        Self::RunTestsInDirectory,
         Self::RunExplorerTests,
         Self::RerunTests,
         Self::RerunFailedTests,
@@ -1613,6 +1617,7 @@ impl CommandId {
             Self::CreateTest => "Create Test",
             Self::RunTestAtCaret => "Run Test at Caret",
             Self::RunTestsInFile => "Run Tests in File",
+            Self::RunTestsInDirectory => "Run Tests in Directory",
             Self::RunExplorerTests => "Run Tests",
             Self::RerunTests => "Rerun Last Test Run",
             Self::RerunFailedTests => "Rerun Failed Tests",
@@ -4119,7 +4124,7 @@ impl Session {
                 Some(t) if self.state.project.as_ref().and_then(|p| p.relative(&t.source)).is_none() => Some("Open the file's project folder first"),
                 Some(_) => None,
             },
-            CommandId::RunTestAtCaret | CommandId::RunTestsInFile | CommandId::RunExplorerTests | CommandId::RerunTests | CommandId::RerunFailedTests | CommandId::StopTestRun
+            CommandId::RunTestAtCaret | CommandId::RunTestsInFile | CommandId::RunTestsInDirectory | CommandId::RunExplorerTests | CommandId::RerunTests | CommandId::RerunFailedTests | CommandId::StopTestRun
             | CommandId::ShowTestDifference | CommandId::ShowTestResults | CommandId::NextTestFailure | CommandId::PreviousTestFailure
             | CommandId::RunLocalChangesTests | CommandId::RunBranchChangesTests => self.test_disabled(id),
             CommandId::OpenDiffOnMismatch => None,
@@ -4722,7 +4727,7 @@ impl Session {
         if text && tab.is_some_and(|t| self.offers_test_runs(t)) {
             let mut run = Vec::new();
             if tab.and_then(Tab::runnable_tests).is_some() { run.push(C(CommandId::RunTestAtCaret)); }
-            run.extend([C(CommandId::RunTestsInFile), Separator]);
+            run.extend(self.run_file_entries());
             entries.splice(0..0, run);
         }
         if text {
@@ -9114,7 +9119,7 @@ impl Session {
         let say = |s: &mut Self, why: String| { s.state.messages.push(format!("{label}: {why}")); Effect { repaint: true, copy: None, ..Effect::default() } };
         let found = match (ask, method) {
             (Ask::Super, true) => self.state.index.super_methods(&rel, &item),
-            (Ask::Super, false) => self.state.index.supertypes(&item),
+            (Ask::Super, false) => self.state.index.supertypes(&rel, &item),
             (_, true) => self.state.index.overriding_methods(&rel, &item),
             (_, false) if item.decl.kind == highlight::DeclKind::Impl => Vec::new(),
             (_, false) => self.state.index.descendants(&rel, &item),

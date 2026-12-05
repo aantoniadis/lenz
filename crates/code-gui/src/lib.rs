@@ -3458,8 +3458,10 @@ impl ReaderView {
                 let row = self.session.state().tree_rows().nth(at).map(|row| (row.path.clone(), row.dir.is_none()));
                 self.activate_row(at, false, cx);
                 if let Some((path, file)) = row {
-                    // an opened file takes the keys, as in the terminal (browse/retry/up rows keep them)
-                    if file && !self.session.state().archive_tree().is_virtual(&path) { self.tree_focus = false; }
+                    // An opened file leaves the keys in the explorer, as IntelliJ's Project view does (Escape gives
+                    // them to the text). A narrow window shows the explorer only while it has the keys, so there the
+                    // opened file takes them; browse/retry/up rows always keep them.
+                    if file && self.width < 320.0 && !self.session.state().archive_tree().is_virtual(&path) { self.tree_focus = false; }
                     self.focus_archive_member(&path);
                 }
             }

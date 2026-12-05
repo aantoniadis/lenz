@@ -171,6 +171,11 @@ impl Project {
         self.entries.iter().flat_map(|b| b.iter().map(|e| e.path.clone())).collect()
     }
 
+    /// Whether the inventory holds this file (relative to the root): what the project-wide commands will see.
+    pub fn inventoried(&self, rel: &str) -> bool {
+        self.entries.iter().any(|b| b.iter().any(|e| &*e.path == rel))
+    }
+
     pub(crate) fn entries(&self) -> Vec<Arc<[Entry]>> {
         self.entries.clone()
     }

@@ -358,8 +358,8 @@ fn context_menus_run_the_clicked_test_the_file_and_the_explorer_file() {
     fake_rspec(&root);
     let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", SPEC), ("lib/api.rb", "class Api\nend\n"), ("notes.txt", "x\n")], "spec/api_spec.rb");
     let menu = s.context_menu();
-    assert_eq!(menu[..3], [MenuEntry::Command(CommandId::RunTestAtCaret), MenuEntry::Command(CommandId::RunTestsInFile), MenuEntry::Separator]);
-    assert_eq!(s.tab_menu()[..2], [MenuEntry::Command(CommandId::RunTestsInFile), MenuEntry::Separator]);
+    assert_eq!(menu[..4], [MenuEntry::Command(CommandId::RunTestAtCaret), MenuEntry::Command(CommandId::RunTestsInFile), MenuEntry::Command(CommandId::RunTestsInDirectory), MenuEntry::Separator]);
+    assert_eq!(s.tab_menu()[..3], [MenuEntry::Command(CommandId::RunTestsInFile), MenuEntry::Command(CommandId::RunTestsInDirectory), MenuEntry::Separator]);
     caret_to(&mut s, 8);
     let crate::actions::CatalogAction::Command(command) = s.action(CommandId::RunTestAtCaret) else { panic!("disabled") };
     s.dispatch(command);
@@ -375,9 +375,9 @@ fn context_menus_run_the_clicked_test_the_file_and_the_explorer_file() {
     s.dispatch(command);
     settle(&mut s, |s| !s.state().test_results().running());
     assert!(args().ends_with(&format!("spec/api_spec.rb\ncwd={}\n", root.display())), "{}", args());
-    for (selected, why) in [("notes.txt", "Not a Ruby file"), ("spec", "Highlight a Ruby file in the explorer")] {
+    for (selected, why) in [("notes.txt", Some("Not a Ruby file")), ("spec", None), ("gone.rb", Some("Highlight a Ruby file or a folder in the explorer"))] {
         s.dispatch(Command::SetExplorer(crate::workspace::Explorer { visible: true, selected: Some(selected.into()), top: None }));
-        assert_eq!(s.disabled(CommandId::RunExplorerTests), Some(why));
+        assert_eq!(s.disabled(CommandId::RunExplorerTests), why, "{selected}");
     }
 
     // A text file's menus offer no runs.
@@ -385,4 +385,148 @@ fn context_menus_run_the_clicked_test_the_file_and_the_explorer_file() {
     settle(&mut s, |s| s.state().active().is_some_and(|t| t.title() == "notes.txt") && s.state().current_source().is_some());
     assert!(!s.context_menu().contains(&MenuEntry::Command(CommandId::RunTestsInFile)));
     assert!(!s.tab_menu().contains(&MenuEntry::Command(CommandId::RunTestsInFile)));
+    assert!(!s.tab_menu().contains(&MenuEntry::Command(CommandId::RunTestsInDirectory)));
+}
+
+/// A stand-in program at `path`: it appends its own path, its arguments and the Ruby variables it was given to `log`.
+fn stand_in(path: &Path, log: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let script = format!("#!/bin/sh\n{{ printf 'ran=%s\\n' \"$0\"; printf 'arg=%s\\n' \"$@\"; printf 'GEM_HOME=%s\\nGEM_PATH=%s\\nRUBYOPT=%s\\nPATH=%s\\n' \"$GEM_HOME\" \"$GEM_PATH\" \"$RUBYOPT\" \"$PATH\"; }} >> '{}'\n", log.display());
+    std::fs::write(path, script).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// `providers.ruby-lsp` given `env` in the session's settings file, read again as after a restart.
+fn ruby_provider_env(s: &mut Session, dir: &Path, env: serde_json::Value) {
+    let providers = dir.join("config/lenz-code/providers.json");
+    let mut settings: serde_json::Value = serde_json::from_slice(&std::fs::read(&providers).unwrap()).unwrap();
+    settings["providers"]["ruby-lsp"]["env"] = env;
+    std::fs::write(providers, settings.to_string()).unwrap();
+    s.state.semantics.reload_runtime("ruby-lsp");
+}
+
+const UNIT: &str = "require \"minitest/autorun\"\n\nclass CalcTest < Minitest::Test\n  def test_adds\n    assert_equal 2, 1 + 1\n  end\nend\n";
+
+#[test]
+fn test_runs_use_the_ruby_that_providers_ruby_lsp_selects() {
+    let d = tempfile::tempdir().unwrap();
+    // The provider's Ruby lives in a folder that only `providers.ruby-lsp.env.PATH` names (a version manager's, which
+    // a Dock launch never has on its PATH).
+    let (bin, log) = (d.path().join("rubies/3.3/bin"), d.path().join("ran"));
+    for tool in ["ruby", "bundle"] { stand_in(&bin.join(tool), &log); }
+    let path = format!("{}:/usr/bin:/bin", bin.display());
+    let env = serde_json::json!({ "GEM_HOME": "/gems/3.3", "GEM_PATH": "/gems/3.3:/gems/3.3@global", "PATH": path, "RUBYOPT": "-W0" });
+    let ran = |log: &Path| std::fs::read_to_string(log).unwrap_or_default();
+
+    // Plain Minitest in a bundle: `bundle exec ruby …`, the provider's `bundle`, with its gem environment.
+    let gem = d.path().join("gem");
+    let mut s = project_with(&gem, &[("Gemfile", "\n"), ("test/calc_test.rb", UNIT)], "test/calc_test.rb");
+    ruby_provider_env(&mut s, &gem, env.clone());
+    s.dispatch(Command::RunTests(RunScope::File));
+    settle(&mut s, |s| !s.state().test_results().running());
+    let seen = ran(&log);
+    assert!(seen.starts_with(&format!("ran={}\narg=exec\narg=ruby\narg=-Itest\n", bin.join("bundle").display())), "{seen}");
+    assert!(seen.contains("\nGEM_HOME=/gems/3.3\nGEM_PATH=/gems/3.3:/gems/3.3@global\n") && seen.contains(&format!("\nPATH={path}\n")), "{seen}");
+    let rubyopt = seen.lines().find_map(|l| l.strip_prefix("RUBYOPT=")).unwrap();
+    assert!(rubyopt.starts_with("-W0 -r") && rubyopt.contains("lenz-test-reporter"), "the reporter joins the provider's RUBYOPT: {rubyopt}");
+    assert!(s.state().messages.iter().any(|m| m == &format!("Running Minitest: test/calc_test.rb (Ruby from providers.ruby-lsp: {})", bin.join("ruby").display())), "{:?}", s.state().messages);
+    drop(s);
+
+    // Rails: `bin/rails` starts with `#!/usr/bin/env ruby`, which finds the provider's Ruby on the PATH it is given.
+    std::fs::remove_file(&log).unwrap();
+    let app = d.path().join("app");
+    let mut s = project_with(&app, &[("Gemfile", "\n"), ("bin/rails", "#!/usr/bin/env ruby\n"), ("test/models/calc_test.rb", UNIT)], "test/models/calc_test.rb");
+    std::fs::set_permissions(app.join("bin/rails"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    ruby_provider_env(&mut s, &app, env);
+    s.dispatch(Command::RunTests(RunScope::File));
+    settle(&mut s, |s| !s.state().test_results().running());
+    let seen = ran(&log);
+    assert!(seen.starts_with(&format!("ran={}\narg={}\narg=test\narg=test/models/calc_test.rb\n", bin.join("ruby").display(), app.join("bin/rails").display())), "{seen}");
+    assert!(seen.contains("\nGEM_HOME=/gems/3.3\n") && seen.contains("lenz-test-reporter"), "{seen}");
+}
+
+#[test]
+fn without_a_provider_environment_a_test_run_keeps_lenz_s_own() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    // The stand-in runner prints what it was given: nothing of a provider, and the reporter alone in RUBYOPT's tail.
+    let script = "#!/bin/sh\nprintf 'GEM_HOME=%s\\nPATH=%s\\nRUBYOPT=%s\\n' \"$GEM_HOME\" \"$PATH\" \"$RUBYOPT\" > \"$(dirname \"$0\")/../seen\"\n";
+    let mut s = project_with(&root, &[("bin/rspec", script), ("spec/api_spec.rb", SPEC)], "spec/api_spec.rb");
+    std::fs::set_permissions(root.join("bin/rspec"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    s.dispatch(Command::RunTests(RunScope::File));
+    settle(&mut s, |s| !s.state().test_results().running());
+    let seen = std::fs::read_to_string(root.join("seen")).unwrap();
+    let of = |key: &str| seen.lines().find_map(|l| l.strip_prefix(key)).unwrap().to_owned();
+    assert_eq!(of("PATH="), std::env::var("PATH").unwrap_or_default());
+    assert_eq!(of("GEM_HOME="), std::env::var("GEM_HOME").unwrap_or_default());
+    assert!(of("RUBYOPT=").contains("lenz-test-reporter"), "{seen}");
+    assert!(s.state().messages.iter().any(|m| m == "Running RSpec: spec/api_spec.rb"), "no Ruby is named: {:?}", s.state().messages);
+}
+
+#[test]
+fn a_folder_runs_every_test_in_it_and_in_the_folders_inside_it() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    fake_rspec(&root);
+    let files = [
+        ("Gemfile", "\n"), ("spec/api_spec.rb", SPEC), ("spec/models/user_spec.rb", SPEC), ("spec/models/admin/role_spec.rb", SPEC),
+        ("spec/spec_helper.rb", "\n"), ("spec/support/factories.rb", "\n"), ("lib/api.rb", "class Api; end\n"),
+        // a Minitest file under the same folder runs separately; an engine with its own Gemfile is another project
+        ("spec/models/legacy_test.rb", "\n"), ("engines/billing/Gemfile", "\n"), ("engines/billing/spec/invoice_spec.rb", SPEC),
+    ];
+    let mut s = project_with(&root, &files, "spec/models/user_spec.rb");
+    let args = || std::fs::read_to_string(root.join("args")).unwrap();
+    let run = |s: &mut Session, command: Command| {
+        let _ = std::fs::remove_file(root.join("args"));
+        s.dispatch(command);
+        assert!(s.state().test_results().running(), "{:?}", s.state().messages);
+        settle(s, |s| !s.state().test_results().running());
+    };
+
+    // From the editor: the active file's folder, with the folders inside it (not its helpers or support files).
+    assert_eq!(s.disabled(CommandId::RunTestsInDirectory), None);
+    let crate::actions::CatalogAction::Command(command) = s.action(CommandId::RunTestsInDirectory) else { panic!("disabled") };
+    run(&mut s, command);
+    let listed = args();
+    let mut ran: Vec<&str> = listed.lines().filter(|l| !l.starts_with("cwd=")).collect();
+    ran.sort();
+    assert_eq!(ran, ["spec/models/admin/role_spec.rb", "spec/models/user_spec.rb"]);
+    assert!(s.state().messages.iter().any(|m| m == "Running RSpec: spec/models (2 files)"), "{:?}", s.state().messages);
+    assert!(s.state().messages.iter().any(|m| m == "1 test file in spec/models not run with them (another runner or project); run it separately"), "{:?}", s.state().messages);
+    assert_eq!(s.state().terminal().active().unwrap().label(), "RSpec: spec/models (2 files)");
+    // Rerun runs the same files under the same name.
+    run(&mut s, Command::RerunTests { failed: false });
+    assert_eq!(args().lines().filter(|l| l.ends_with("_spec.rb")).count(), 2);
+    assert_eq!(s.state().terminal().active().unwrap().label(), "RSpec: spec/models (2 files)");
+
+    // From the explorer: a highlighted folder, and the open folder itself; the engine's own project is left out.
+    s.dispatch(Command::SetExplorer(crate::workspace::Explorer { visible: true, selected: Some("spec".into()), top: None }));
+    run(&mut s, Command::RunTests(RunScope::Explorer));
+    assert_eq!(args().lines().filter(|l| l.ends_with("_spec.rb")).count(), 3, "{}", args());
+    assert!(args().ends_with(&format!("cwd={}\n", root.display())), "from the project's root");
+    s.dispatch(Command::SetExplorer(crate::workspace::Explorer { visible: true, selected: Some(String::new()), top: None }));
+    run(&mut s, Command::RunTests(RunScope::Explorer));
+    assert_eq!(args().lines().filter(|l| l.ends_with("_spec.rb")).count(), 3, "the engine's spec is another project's: {}", args());
+    assert!(s.state().messages.iter().any(|m| m == "2 test files in . not run with them (another runner or project); run them separately"), "{:?}", s.state().messages);
+    // The engine's folder runs its tests with its own runner, from its own root.
+    let engine = root.join("engines/billing");
+    fake_rspec(&engine);
+    s.dispatch(Command::SetExplorer(crate::workspace::Explorer { visible: true, selected: Some("engines/billing".into()), top: None }));
+    run(&mut s, Command::RunTests(RunScope::Explorer));
+    assert_eq!(std::fs::read_to_string(engine.join("args")).unwrap(), format!("spec/invoice_spec.rb\ncwd={}\n", engine.display()));
+
+    // A folder without tests, and an unsaved test file in the folder, are refused without starting anything.
+    s.dispatch(Command::SetExplorer(crate::workspace::Explorer { visible: true, selected: Some("lib".into()), top: None }));
+    s.dispatch(Command::RunTests(RunScope::Explorer));
+    assert!(!s.state().test_results().running());
+    assert!(s.state().messages.iter().any(|m| m == "Run Tests: No tests in lib"), "{:?}", s.state().messages);
+    let (tab, expected) = (s.state().active().unwrap().id(), s.state().current_source().unwrap().key());
+    s.dispatch(Command::Edit { tab, expected, edits: vec![crate::text::TextEdit { range: 0..0, text: "\n".into() }], kind: crate::text::EditKind::Paste });
+    s.dispatch(Command::SetExplorer(crate::workspace::Explorer { visible: true, selected: Some("spec".into()), top: None }));
+    s.dispatch(Command::RunTests(RunScope::Explorer));
+    assert!(!s.state().test_results().running());
+    assert!(s.state().messages.iter().any(|m| m == "Run Tests: Save user_spec.rb first"), "{:?}", s.state().messages);
 }

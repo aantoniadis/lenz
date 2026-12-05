@@ -26,7 +26,7 @@ fn explorer_new_file_and_folder_use_real_keys_and_the_core_rules() {
     let labels: Vec<String> = app.choices().into_iter().map(|c| c.label).collect();
     assert_eq!(labels, ["New File in Explorer…", "New Folder in Explorer…", "Copy File Name", "Copy Full Path", "Copy Project-Relative Path", "Paste File Path to Terminal…", "Copy File / Folder", "Paste File / Folder…", "Cancel File Copy", "Run Tests", "Rename in Explorer…", "Move in Explorer…", "Delete in Explorer…", "Delete Permanently in Explorer…", "Restore Last Deleted Entry", "Show File / Folder Git History"]);
     // Copy/Paste, cancellation, history and Restore retain their shared prerequisites.
-    assert!(app.choices().iter().all(|c| c.disabled.is_none() == !matches!(c.target, ChoiceTarget::Action(CommandId::RestoreDeleted | CommandId::PasteExplorerEntry | CommandId::CancelExplorerCopy | CommandId::ExplorerHistory | CommandId::PasteTerminalPath | CommandId::RunExplorerTests))));
+    assert!(app.choices().iter().all(|c| c.disabled.is_none() == !matches!(c.target, ChoiceTarget::Action(CommandId::RestoreDeleted | CommandId::PasteExplorerEntry | CommandId::CancelExplorerCopy | CommandId::ExplorerHistory | CommandId::PasteTerminalPath))));
     key(&mut app, KeyCode::Enter, KeyModifiers::NONE);
     assert!(matches!(app.modal.as_ref().map(|m| &m.kind), Some(Prompt::Create { kind: code_core::create::Kind::File, dir }) if dir == "src"));
     assert_eq!(app.modal_title(), "New file in src · Enter creates · Esc cancels");

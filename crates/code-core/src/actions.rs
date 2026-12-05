@@ -400,6 +400,7 @@ impl Session {
             CommandId::CreateTest => return CatalogAction::Interface(InterfaceAction::CreateTest),
             CommandId::RunTestAtCaret => Command::RunTests(crate::session::RunScope::Caret),
             CommandId::RunTestsInFile => Command::RunTests(crate::session::RunScope::File),
+            CommandId::RunTestsInDirectory => Command::RunTests(crate::session::RunScope::Directory),
             CommandId::RunExplorerTests => Command::RunTests(crate::session::RunScope::Explorer),
             CommandId::RerunTests => Command::RerunTests { failed: false },
             CommandId::RerunFailedTests => Command::RerunTests { failed: true },
@@ -719,7 +720,7 @@ impl CommandId {
             Self::InspectChange | Self::ShowChangeDiff | Self::RevertChange | Self::CloseChange => G::Git,
             Self::ConfigureSqlMetadata | Self::ConnectSqlMetadata | Self::RefreshSqlMetadata | Self::DisconnectSqlMetadata | Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectFollowProject
             | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectUnset => G::Sql,
-            Self::RunTestAtCaret | Self::RunTestsInFile | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
+            Self::RunTestAtCaret | Self::RunTestsInFile | Self::RunTestsInDirectory | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
             | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
             | Self::OpenDiffOnMismatch => G::Run,
             Self::ChooseTheme | Self::About | Self::CloseWindow | Self::QuitAll

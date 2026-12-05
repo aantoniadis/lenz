@@ -86,15 +86,18 @@ pub enum Formatted {
     Failed(String),
 }
 
-/// Run `file`'s project erb_lint with `--autocorrect` on `text` (see the module). Runs a tool: call off the UI thread.
-pub fn format(file: &Path, text: &str, root: &Path, path: Option<&OsStr>) -> Formatted {
+/// Run `file`'s project erb_lint with `--autocorrect` on `text` (see the module), in the Ruby provider's environment
+/// `ruby` ([`super::provider::ruby_provider_env`]: its gem variables too, so `bundle` finds the gems of the Ruby on `path`).
+/// Runs a tool: call off the UI thread.
+pub fn format(file: &Path, text: &str, root: &Path, path: Option<&OsStr>, ruby: &[(String, String)]) -> Formatted {
     let Some(lint) = configured(file, root, path) else { return Formatted::Unavailable(NOT_CONFIGURED.into()) };
     let Some(run) = lint.run.clone() else { return Formatted::Unavailable(lint.describe()) };
     // erb_lint reads a template's rules by its path, which must exist.
     if !file.is_file() { return Formatted::Unavailable("erb_lint finds a template's rules by its file, which is not saved yet: save it first".into()); }
     let cwd = lint.config.parent().unwrap_or(root);
     let own = ["--config".to_owned(), lint.config.display().to_string(), "--stdin".into(), file.display().to_string(), "--autocorrect".into()];
-    let mut env: Vec<(String, String)> = path.map(|p| ("PATH".to_owned(), p.to_string_lossy().into_owned())).into_iter().collect();
+    let mut env: Vec<(String, String)> = ruby.iter().filter(|(k, _)| k != "PATH").cloned()
+        .chain(path.map(|p| ("PATH".to_owned(), p.to_string_lossy().into_owned()))).collect();
     let (exe, args) = match run {
         Run::Binstub(b) | Run::Path(b) => (b, own.to_vec()),
         Run::Bundle { bundle, gemfile } => {

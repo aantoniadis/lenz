@@ -128,8 +128,9 @@ pub(crate) fn relation_name(decl: &Declaration) -> std::borrow::Cow<'_, str> {
 }
 
 /// Whether a supertype written `written` can be the type whose namespace path is `qualified`: an unqualified name
-/// matches every type of that name (its last segment already matched); `Admin::Base` matches a path ending in
-/// `Admin::Base`; `::Base` only a top-level `Base`.
+/// can be every type of that name (its last segment already matched); `Admin::Base` matches a path ending in
+/// `Admin::Base`; `::Base` only a top-level `Base`. Which of several such types it is, the namespaces of the type
+/// writing it decide ([`DeclIndex::lexical`]).
 fn written_matches(written: &str, qualified: &str) -> bool {
     match written.strip_prefix("::") {
         Some(root) => qualified == root,
@@ -360,7 +361,10 @@ impl DeclIndex {
     pub fn subtypes(&self, path: &str, target: &Indexed) -> Vec<Found> {
         let name = relation_name(&target.decl);
         let qualified = self.qualified(path, target);
-        self.related(&self.subs, &name, usize::MAX, |_, d| d.decl.supers().iter().any(|s| s.last() == name && written_matches(&s.name, &qualified)))
+        // every namespace path a type of this name has: what a subtype's own namespaces are looked through for
+        let known = self.paths_named(&name);
+        self.related(&self.subs, &name, usize::MAX, |p, d| d.decl.supers().iter().any(|s| s.last() == name && written_matches(&s.name, &qualified)
+            && self.lexical(p, d, s, &known).is_none_or(|named| named == qualified)))
     }
 
     /// The type, module or Rust impl declared in `path` starting, or with its name, on `line`, named `name` (or ending
@@ -393,15 +397,74 @@ impl DeclIndex {
     }
 
     /// The direct supertypes of the type (or Rust impl) `item` in `path`, in the order it names them.
-    pub fn supertypes(&self, item: &Indexed) -> Vec<Found> {
-        let mut found: Vec<Found> = item.decl.supers().iter().flat_map(|s| self.resolve(s)).collect();
+    pub fn supertypes(&self, path: &str, item: &Indexed) -> Vec<Found> {
+        let mut found: Vec<Found> = item.decl.supers().iter().flat_map(|s| self.resolve(path, item, s)).collect();
         found.truncate(RELATION_LIMIT);
         found
     }
 
-    /// The declarations a written supertype names (a reopened class gives one per file that opens it).
-    fn resolve(&self, s: &highlight::Super) -> Vec<Found> {
-        self.related(&self.types, s.last(), RELATION_LIMIT, |p, d| type_like(d.decl.kind) && &*d.decl.name == s.last() && written_matches(&s.name, &self.qualified(p, d)))
+    /// The declarations the supertype `s` written by `item` (in `path`) names (a reopened class gives one per file
+    /// that opens it). Among types of that name in several namespaces, the one `item`'s own namespaces lead to (see
+    /// [`Self::lexical`]); when none of them holds such a type, every type the written name can be.
+    fn resolve(&self, path: &str, item: &Indexed, s: &highlight::Super) -> Vec<Found> {
+        let mut found: Vec<(Found, String)> = self.types.get(s.last()).into_iter().flatten()
+            .filter_map(|p| Some((p, self.files.get(p)?)))
+            .flat_map(|(p, record)| record.1.iter().filter(|d| type_like(d.decl.kind) && &*d.decl.name == s.last()).map(move |d| (p, d)))
+            .filter_map(|(p, d)| { let qualified = self.qualified(p, d); written_matches(&s.name, &qualified).then(|| ((p.clone(), d.clone()), qualified)) })
+            .collect();
+        let known: Vec<&str> = found.iter().map(|(_, q)| q.as_str()).collect();
+        if let Some(named) = self.lexical(path, item, s, &known) { found.retain(|(_, q)| *q == named); }
+        let mut found: Vec<Found> = found.into_iter().map(|(f, _)| f).collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.decl.range.start.cmp(&b.1.decl.range.start)));
+        found.truncate(RELATION_LIMIT);
+        found
+    }
+
+    /// The namespace paths of the types and modules named `name` (by last segment), each once.
+    fn paths_named(&self, name: &str) -> Vec<String> {
+        let mut paths: Vec<String> = self.types.get(name).into_iter().flatten()
+            .filter_map(|p| Some((p, self.files.get(p)?)))
+            .flat_map(|(p, record)| record.1.iter().filter(|d| type_like(d.decl.kind) && &*d.decl.name == name).map(move |d| self.qualified(p, d)))
+            .collect();
+        paths.sort();
+        paths.dedup();
+        paths
+    }
+
+    /// Which of the `known` namespace paths the supertype `s`, written by `item` in `path`, names: the first one found
+    /// looking through `item`'s namespaces from the innermost out, as Ruby looks a constant up (inside `module Admin`,
+    /// `Base` is `Admin::Base` when there is one, else the top-level `Base`). A mixin is looked up from inside the type
+    /// that includes it, a superclass from the namespace around it; the namespace written before the type's own name
+    /// (`class Admin::Dog < Base`) is tried last, since Ruby does not open it. `None`: no namespace of `item` holds
+    /// such a type (it is inherited, imported, or `::`-rooted and already exact), so the name alone decides.
+    fn lexical<S: AsRef<str>>(&self, path: &str, item: &Indexed, s: &highlight::Super, known: &[S]) -> Option<String> {
+        if s.name.starts_with("::") { return None; }
+        let segments = |d: &Declaration, own: bool| -> Vec<String> {
+            let scope = d.scope().trim_start_matches("::");
+            let mut parts: Vec<String> = scope.split("::").filter(|p| !p.is_empty()).map(str::to_owned).collect();
+            if own { parts.push(relation_name(d).into_owned()); }
+            parts
+        };
+        // the types and modules around `item`, outermost first
+        let mut around: Vec<Vec<String>> = Vec::new();
+        if let Some(record) = self.files.get(path) {
+            let mut parent = item.decl.parent;
+            while let Some(owner) = parent.and_then(|p| record.1.get(p as usize)) {
+                if type_like(owner.decl.kind) { around.push(segments(&owner.decl, true)); }
+                parent = owner.decl.parent;
+            }
+        }
+        around.reverse();
+        let opened: Vec<String> = around.into_iter().flatten().collect();
+        let named = |namespace: &[String]| -> Option<String> {
+            let candidate = if namespace.is_empty() { s.name.to_string() } else { format!("{}::{}", namespace.join("::"), s.name) };
+            known.iter().any(|k| k.as_ref() == candidate).then_some(candidate)
+        };
+        let written = segments(&item.decl, false);
+        let inside: Vec<String> = opened.iter().cloned().chain(written.iter().cloned()).chain([relation_name(&item.decl).into_owned()]).collect();
+        s.interface.then(|| named(&inside)).flatten()
+            .or_else(|| (0..=opened.len()).rev().find_map(|n| named(opened.get(..n).unwrap_or_default())))
+            .or_else(|| (opened.len() + 1..inside.len()).rev().find_map(|n| named(inside.get(..n).unwrap_or_default())))
     }
 
     /// A type's namespace path in `path`, its own name last (`Admin::Dog`), from the types and modules enclosing it and
@@ -447,15 +510,15 @@ impl DeclIndex {
         let Some(owner) = self.owner(path, method) else { return Vec::new() };
         if is_ruby(path) {
             let mut seen = std::collections::HashSet::new();
-            return self.ruby_super_method(&owner, method, &mut seen).unwrap_or_default();
+            return self.ruby_super_method(path, &owner, method, &mut seen).unwrap_or_default();
         }
-        let mut level = self.supertypes(&owner);
+        let mut level = self.supertypes(path, &owner);
         let mut seen = std::collections::HashSet::new();
         while !level.is_empty() {
             level.retain(|(p, i)| seen.insert((p.clone(), i.decl.range.start)));
             let found: Vec<Found> = level.iter().flat_map(|(p, t)| self.methods_in(p, t, method)).take(RELATION_LIMIT).collect();
             if !found.is_empty() { return found; }
-            level = level.iter().flat_map(|(_, t)| self.supertypes(t)).take(RELATION_LIMIT).collect();
+            level = level.iter().flat_map(|(p, t)| self.supertypes(p, t)).take(RELATION_LIMIT).collect();
         }
         Vec::new()
     }
@@ -466,14 +529,14 @@ impl DeclIndex {
     /// superclass chain: included modules give instance methods. Shortcut: a module the superclass chain also includes
     /// is visited where the subclass includes it (Ruby skips that include); `prepend`, `extend` and `class << self` are
     /// not recorded.
-    fn ruby_super_method(&self, owner: &Indexed, method: &Indexed, seen: &mut std::collections::HashSet<(Arc<str>, u32)>) -> Option<Vec<Found>> {
+    fn ruby_super_method(&self, path: &str, owner: &Indexed, method: &Indexed, seen: &mut std::collections::HashSet<(Arc<str>, u32)>) -> Option<Vec<Found>> {
         let supers = owner.decl.supers();
         let modules = supers.iter().filter(|s| s.interface && !singleton(method)).rev();
         for s in modules.chain(supers.iter().filter(|s| !s.interface)) {
-            let group: Vec<Found> = self.resolve(s).into_iter().filter(|(p, i)| seen.len() < RELATION_LIMIT && seen.insert((p.clone(), i.decl.range.start))).collect();
+            let group: Vec<Found> = self.resolve(path, owner, s).into_iter().filter(|(p, i)| seen.len() < RELATION_LIMIT && seen.insert((p.clone(), i.decl.range.start))).collect();
             let found: Vec<Found> = group.iter().flat_map(|(p, t)| self.methods_in(p, t, method)).collect();
             if !found.is_empty() { return Some(found); }
-            if let Some(found) = group.iter().find_map(|(_, t)| self.ruby_super_method(t, method, seen)) { return Some(found); }
+            if let Some(found) = group.iter().find_map(|(p, t)| self.ruby_super_method(p, t, method, seen)) { return Some(found); }
         }
         None
     }
@@ -513,7 +576,7 @@ impl DeclIndex {
         for item in record.1.iter() {
             let kind = item.decl.kind;
             let (up, down) = if type_like(kind) || kind == highlight::DeclKind::Impl {
-                (!self.supertypes(item).is_empty(), type_like(kind) && !self.subtypes(path, item).is_empty())
+                (!self.supertypes(path, item).is_empty(), type_like(kind) && !self.subtypes(path, item).is_empty())
             } else if let Some(at) = item.decl.parent.filter(|_| method_like(kind))
                 && let Some(owner) = self.owner(path, item) {
                 let (above, below) = owners.entry(at).or_insert_with(|| {
@@ -542,7 +605,7 @@ impl DeclIndex {
             let mut next = Vec::new();
             for ((p, t), chain) in &level {
                 let near: Vec<(Found, bool)> = if up {
-                    t.decl.supers().iter().flat_map(|s| self.resolve(s).into_iter().map(move |f| (f, *chain && !s.interface))).collect()
+                    t.decl.supers().iter().flat_map(|s| self.resolve(p, t, s).into_iter().map(move |f| (f, *chain && !s.interface))).collect()
                 } else {
                     self.subtypes(p, t).into_iter().map(|f| (f, true)).collect()
                 };
@@ -756,6 +819,7 @@ mod tests {
     fn indexed(dir: &Path, files: &[(&str, &str)]) -> DeclIndex {
         let mut ix = DeclIndex::new(INDEX_BYTES);
         for (path, text) in files {
+            if let Some(parent) = dir.join(path).parent() { std::fs::create_dir_all(parent).unwrap(); }
             std::fs::write(dir.join(path), text).unwrap();
             ix.enqueue([Arc::from(*path)], false);
         }
@@ -786,13 +850,15 @@ mod tests {
         };
         let subs = |ix: &DeclIndex, path: &str, name: &str, line: u32| { let (p, t) = find(ix, path, name, line); names(&ix.subtypes(&p, &t)) };
         assert_eq!(subs(&ix, "animal.rb", "Animal", 0), ["admin.rb:Dog", "dog.rb:Dog"]);
-        assert_eq!(subs(&ix, "dog.rb", "Dog", 4), ["admin.rb:Stray", "puppy.rb:Puppy"], "`Dog` may be either; `::Dog` and `Admin::Dog` decide");
-        assert_eq!(subs(&ix, "admin.rb", "Dog", 1), ["admin.rb:Cat", "puppy.rb:Puppy"]);
+        assert_eq!(subs(&ix, "dog.rb", "Dog", 4), ["admin.rb:Stray", "puppy.rb:Puppy"], "a top-level `Dog` is the top-level one; `::Dog` and `Admin::Dog` say so");
+        assert_eq!(subs(&ix, "admin.rb", "Dog", 1), ["admin.rb:Cat"], "`class Puppy < Dog` outside `Admin` is not `Admin::Dog`'s");
         assert_eq!(subs(&ix, "dog.rb", "Loud", 0), ["dog.rb:Dog"], "a mixin's includers");
         let (_, dog) = find(&ix, "dog.rb", "Dog", 4);
-        assert_eq!(names(&ix.supertypes(&dog)), ["animal.rb:Animal", "dog.rb:Loud"]);
+        assert_eq!(names(&ix.supertypes("dog.rb", &dog)), ["animal.rb:Animal", "dog.rb:Loud"]);
         let (_, cat) = find(&ix, "admin.rb", "Cat", 4);
-        assert_eq!(names(&ix.supertypes(&cat)), ["admin.rb:Dog"], "`Admin::Dog`, not the top-level `Dog`");
+        assert_eq!(names(&ix.supertypes("admin.rb", &cat)), ["admin.rb:Dog"], "`Admin::Dog`, not the top-level `Dog`");
+        let (_, puppy) = find(&ix, "puppy.rb", "Puppy", 0);
+        assert_eq!(names(&ix.supertypes("puppy.rb", &puppy)), ["dog.rb:Dog"], "outside `Admin`, `Dog` is the top-level one");
         let (path, animal_speak) = find(&ix, "animal.rb", "speak", 1);
         assert_eq!(names(&ix.overriding_methods(&path, &animal_speak)), ["dog.rb:speak", "puppy.rb:speak"], "every subtype below");
         let (path, puppy_speak) = find(&ix, "puppy.rb", "speak", 1);
@@ -822,6 +888,48 @@ mod tests {
         assert_eq!(marks, [(0, false, true), (1, false, true), (6, true, false), (7, true, false)], "the trait and its signature ↓, the impl and its method ↑");
         assert!(rank(&ix.snapshot(), "impl", || true).unwrap().0.is_empty(), "impl headers are not names to search for");
         assert_eq!(rank(&ix.snapshot(), "show", || true).unwrap().1, 3, "the trait's signature, its implementation and the trait");
+    }
+
+    #[test]
+    fn a_supertype_is_looked_up_through_the_namespaces_of_the_type_naming_it() {
+        let d = tempfile::tempdir().unwrap();
+        let ruby = [
+            ("base.rb", "class BaseTest\n  def setup; end\nend\nmodule Helpers\n  def help; end\nend\n"),
+            ("admin/base.rb", "module Admin\n  class BaseTest\n    def setup; end\n  end\n  module Helpers\n    def help; end\n  end\nend\n"),
+            ("api/base.rb", "module Api\n  class BaseTest\n    def setup; end\n  end\n  module V1\n    class Other; end\n  end\nend\n"),
+            ("admin/users.rb", "module Admin\n  class UsersTest < BaseTest\n    include Helpers\n    def setup; super; end\n    def help; super; end\n  end\nend\n"),
+            ("api/users.rb", "module Api\n  module V1\n    class UsersTest < BaseTest\n      def setup; super; end\n    end\n  end\nend\n"),
+            ("users.rb", "class UsersTest < BaseTest\n  include Helpers\n  def setup; super; end\nend\n"),
+            // written compactly, Ruby opens no `Admin`: the top-level one, unless only `Admin` has such a type
+            ("admin/compact.rb", "class Admin::CompactTest < BaseTest\nend\nclass Admin::LoneTest < Lone\nend\nmodule Admin\n  class Lone; end\nend\n"),
+            // no namespace of the type holds one: every type of that name, as before
+            ("billing.rb", "module Billing\n  class InvoiceTest < Other\n  end\n  class Nested\n    module Mixin; end\n    include Mixin\n  end\nend\nmodule Mixin; end\n"),
+        ];
+        let ix = indexed(d.path(), &ruby);
+        let item = |path: &str, name: &str| ix.files[path].1.iter().find(|i| &*i.decl.name == name).unwrap_or_else(|| panic!("{path}:{name}")).clone();
+        let supers = |path: &str, name: &str| ix.supertypes(path, &item(path, name)).iter().map(|(p, i)| format!("{p}:{}", i.line)).collect::<Vec<_>>();
+        assert_eq!(supers("admin/users.rb", "UsersTest"), ["admin/base.rb:1", "admin/base.rb:4"], "inside `Admin`: `Admin::BaseTest` and `Admin::Helpers`");
+        assert_eq!(supers("api/users.rb", "UsersTest"), ["api/base.rb:1"], "`Api::V1` holds none: `Api::BaseTest`, the next namespace out");
+        assert_eq!(supers("users.rb", "UsersTest"), ["base.rb:0", "base.rb:3"], "at the top level: the top-level ones");
+        assert_eq!(supers("admin/compact.rb", "CompactTest"), ["base.rb:0"], "`class Admin::X < BaseTest` opens no `Admin`");
+        assert_eq!(supers("admin/compact.rb", "LoneTest"), ["admin/compact.rb:5"], "but finds the only one there is, in the namespace it wrote");
+        assert_eq!(supers("billing.rb", "InvoiceTest"), ["api/base.rb:5"], "`Other` is in none of its namespaces: found by name");
+        assert_eq!(supers("billing.rb", "Nested"), ["billing.rb:4"], "a mixin is looked up from inside the type including it");
+        // the same answers from the other side, for the methods, and for the markers
+        let subs = |path: &str, line: u32| { let t = ix.files[path].1.iter().find(|i| i.line == line).unwrap().clone(); names(&ix.subtypes(path, &t)) };
+        assert_eq!(subs("base.rb", 0), ["admin/compact.rb:CompactTest", "users.rb:UsersTest"]);
+        assert_eq!(subs("admin/base.rb", 1), ["admin/users.rb:UsersTest"]);
+        assert_eq!(subs("api/base.rb", 1), ["api/users.rb:UsersTest"]);
+        assert_eq!(subs("admin/base.rb", 4), ["admin/users.rb:UsersTest"], "`Admin::Helpers`' includer");
+        assert_eq!(subs("base.rb", 3), ["users.rb:UsersTest"]);
+        let method = |path: &str, name: &str| { let p: Arc<str> = path.into(); ix.super_methods(&p, &item(path, name)).iter().map(|f| format!("{}:{}", f.0, f.1.line)).collect::<Vec<_>>() };
+        assert_eq!(method("admin/users.rb", "setup"), ["admin/base.rb:2"]);
+        assert_eq!(method("admin/users.rb", "help"), ["admin/base.rb:5"]);
+        assert_eq!(method("api/users.rb", "setup"), ["api/base.rb:2"]);
+        assert_eq!(method("users.rb", "setup"), ["base.rb:1"]);
+        let base: Arc<str> = "admin/base.rb".into();
+        let overriding = ix.overriding_methods(&base, &item("admin/base.rb", "setup"));
+        assert_eq!(names(&overriding), ["admin/users.rb:setup"], "only the `Admin` test overrides `Admin::BaseTest#setup`");
     }
 
     #[test]

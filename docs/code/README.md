@@ -680,7 +680,9 @@ other hidden or ignored files show beside `.env.example`.
 A single click selects a directory. Click its arrow or double-click its name to expand or collapse it;
 keyboard Left/Right and Enter remain available in both frontends. Left on a file or a closed folder closes the folder
 enclosing it and selects that folder; Right on a file does nothing. Arrow keys in the explorer never move the text's caret;
-Enter on a file opens it and gives the keys to its text (a click keeps them in the explorer).
+Enter on a file opens it and, like a click, leaves the keys in the explorer, as IntelliJ's Project view does; Escape
+gives them to the opened text. A window too narrow to show the explorer beside the text (the desktop below 320 px,
+the terminal below 36 columns) gives them to the text at once, and an archive member always takes them.
 
 **New File** (Ctrl+N) asks for a name inside Lenz and creates in the highlighted explorer folder when a project
 is open. Without a project it starts an untitled document; the first Save asks for its path inside Lenz.

@@ -1083,6 +1083,18 @@ pub fn runs_command(id: &str, command: &str) -> bool {
     COMMANDS.iter().any(|(p, commands)| *p == id && commands.contains(&command))
 }
 
+/// The environment `providers.ruby-lsp` sets: the Ruby that every Ruby program Lenz starts for a project runs on
+/// (Ruby LSP, erb_lint, haml-lint and test runs), so that one setting selects it for all of them. Laid over Lenz's
+/// own environment; empty when the provider sets none.
+pub fn ruby_provider_env(settings: &Settings) -> Vec<(String, String)> {
+    PROVIDERS.iter().find(|p| p.id == "ruby-lsp").map(|p| settings.launch(p).env).unwrap_or_default()
+}
+
+/// The `PATH` in `env`, as [`find_executable`] takes it.
+pub fn path_in(env: &[(String, String)]) -> Option<&std::ffi::OsStr> {
+    env.iter().find(|(k, _)| k == "PATH").map(|(_, v)| std::ffi::OsStr::new(v.as_str()))
+}
+
 pub fn find_executable(name: &Path, path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     if name.components().count() > 1 {
         return name.is_file().then(|| name.to_owned());

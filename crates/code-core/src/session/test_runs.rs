@@ -11,12 +11,17 @@ use crate::test_run::{Runners, Selector, Target};
 /// The terminal tab test runs reuse.
 const REUSE: &str = "lenz-tests";
 
+/// The most bytes of file arguments a folder's run passes: one command line holds them on every system (macOS allows
+/// 1 MiB with the environment). About 5,000 test files; a larger folder is run a subfolder at a time.
+const DIRECTORY_ARGS: usize = 256 << 10;
+
 #[derive(Default)]
 pub(super) struct TestRuns {
     next: u64,
     run: Option<Run>,
-    /// The last run's targets, for Rerun.
+    /// The last run's targets, for Rerun, and what a folder's run was called (`spec/models (12 files)`).
     last: Option<Vec<Target>>,
+    last_what: Option<String>,
     dir: Option<PrivateDir>,
     reporter: Option<PathBuf>,
     /// Lenz Diff opens for this failure (file, name) when the adapter next asks.
@@ -88,8 +93,11 @@ pub enum RunScope {
     Line(usize),
     /// The whole active file (or, for a Ruby source file, its test).
     File,
-    /// The explorer's highlighted Ruby file, as [`RunScope::File`] would run it.
+    /// The explorer's highlighted Ruby file, as [`RunScope::File`] would run it; a highlighted folder, every test in
+    /// it and in the folders inside it.
     Explorer,
+    /// Every test in the active file's folder and in the folders inside it.
+    Directory,
 }
 
 impl State {
@@ -189,6 +197,15 @@ impl Session {
             && (tab.runnable_tests().is_some() || self.project_file(&tab.source))
     }
 
+    /// A Ruby tab's run entries in its menus: its file, then (for a file of the open project) its folder's tests.
+    pub(super) fn run_file_entries(&self) -> Vec<MenuEntry> {
+        let folder = self.state.active().is_some_and(|t| !t.untitled() && self.project_file(&t.source));
+        let mut entries = vec![MenuEntry::Command(CommandId::RunTestsInFile)];
+        if folder { entries.push(MenuEntry::Command(CommandId::RunTestsInDirectory)); }
+        entries.push(MenuEntry::Separator);
+        entries
+    }
+
     pub(super) fn test_disabled(&self, id: CommandId) -> Option<&'static str> {
         let has_tests = || self.state.active().and_then(Tab::runnable_tests).is_some();
         match id {
@@ -206,8 +223,14 @@ impl Session {
                 let Some(rel) = self.state.project.as_ref().and_then(|p| p.relative(&tab.source)) else { return Some("Open the file's project folder first") };
                 crate::test_scaffold::is_test_path(&rel).then_some("No tests in this file")
             }),
+            CommandId::RunTestsInDirectory => self.run_blocked().or_else(|| {
+                let Some(tab) = self.state.active() else { return Some("No file is open") };
+                (tab.untitled() || !self.project_file(&tab.source)).then_some("Open the file's project folder first")
+            }),
             CommandId::RunExplorerTests => {
-                let Some(path) = self.explorer_path().filter(|p| self.project_file(p)) else { return Some("Highlight a Ruby file in the explorer") };
+                // A folder runs every test in it; which those are is found when it runs.
+                if self.explorer_folder().is_some() { return self.run_blocked(); }
+                let Some(path) = self.explorer_path().filter(|p| self.project_file(p)) else { return Some("Highlight a Ruby file or a folder in the explorer") };
                 if path.extension().is_none_or(|e| e != "rb") { return Some("Not a Ruby file"); }
                 self.run_file_blocked(self.state.tabs.iter().any(|t| t.source == path && self.state.view(t.id).is_some_and(|v| v.dirty())))
             }
@@ -225,14 +248,34 @@ impl Session {
         }
     }
 
+    /// The folder the explorer highlights (the open folder itself when nothing is), when it is one of the project's.
+    fn explorer_folder(&self) -> Option<PathBuf> {
+        let project = self.state.project.as_ref()?;
+        let path = self.explorer_path()?;
+        let rel = project.relative(&path)?;
+        (rel.is_empty() || project.has_dir(&rel)).then_some(path)
+    }
+
     pub(super) fn run_tests(&mut self, scope: RunScope) -> Effect {
-        let id = match scope { RunScope::Caret | RunScope::Line(_) => CommandId::RunTestAtCaret, RunScope::File => CommandId::RunTestsInFile, RunScope::Explorer => CommandId::RunExplorerTests };
+        let id = match scope {
+            RunScope::Caret | RunScope::Line(_) => CommandId::RunTestAtCaret,
+            RunScope::File => CommandId::RunTestsInFile,
+            RunScope::Explorer => CommandId::RunExplorerTests,
+            RunScope::Directory => CommandId::RunTestsInDirectory,
+        };
         let refusal = match scope {
             RunScope::Line(_) => self.test_file_disabled(),
             _ => self.disabled(id),
         };
         if let Some(why) = refusal { return self.run_refused(why); }
+        let folder = match scope {
+            RunScope::Explorer => self.explorer_folder(),
+            RunScope::Directory => self.state.active().and_then(|tab| tab.source.parent().map(Path::to_path_buf)),
+            _ => None,
+        };
+        if let Some(folder) = folder { return self.run_directory(&folder); }
         let target = match scope {
+            RunScope::Directory => return Effect::default(),
             RunScope::Explorer => match self.explorer_path() {
                 Some(file) => self.file_target(file),
                 None => return Effect::default(),
@@ -252,9 +295,53 @@ impl Session {
             }
         };
         match target {
-            Ok(target) => self.start_tests(vec![target], None),
+            Ok(target) => self.start_tests(vec![target], None, None),
             Err(why) => self.run_refused(&why),
         }
+    }
+
+    /// Run every test in project folder `dir` and the folders inside it: the test files the project's inventory lists
+    /// there (so nothing its ignore rules leave out), by their names. One run takes one runner in one bundle; when
+    /// the folder holds more (RSpec and Minitest, or several projects), the most numerous runs and the rest is named.
+    fn run_directory(&mut self, dir: &Path) -> Effect {
+        let Some(project) = self.state.project.as_ref() else { return self.run_refused("Open the folder's project first") };
+        let Some(rel) = project.relative(dir) else { return self.run_refused("Open the folder's project first") };
+        let shown = if rel.is_empty() { ".".to_owned() } else { rel.to_string() };
+        let prefix = if rel.is_empty() { String::new() } else { format!("{rel}/") };
+        let root = project.root().to_path_buf();
+        let paths = project.paths();
+        let tests: Vec<(&str, Framework)> = paths.iter().filter(|p| p.starts_with(&prefix)).filter_map(|p| Framework::of_file(p).map(|f| (&**p, f))).collect();
+        if tests.is_empty() { return self.run_refused(&format!("No tests in {shown}")); }
+        // Tests run from the saved files: an unsaved one would run as it was.
+        let dirty = self.state.tabs.iter().find(|t| self.state.view(t.id).is_some_and(|v| v.dirty())
+            && project.relative(&t.source).is_some_and(|r| tests.iter().any(|(p, _)| *p == &*r)));
+        if let Some(tab) = dirty { return self.run_refused(&format!("Save {} first", tab.title())); }
+        // Each file's project (its nearest Gemfile), found once per folder.
+        let mut projects: std::collections::HashMap<&str, PathBuf> = std::collections::HashMap::new();
+        let mut groups: Vec<((PathBuf, Framework), Vec<&str>)> = Vec::new();
+        for (path, framework) in &tests {
+            let folder = path.rsplit_once('/').map_or("", |(folder, _)| folder);
+            let home = projects.entry(folder).or_insert_with(|| Runners::of(&root.join(path), Some(&root)).root).clone();
+            match groups.iter_mut().find(|(key, _)| *key == (home.clone(), *framework)) {
+                Some((_, files)) => files.push(path),
+                None => groups.push(((home, *framework), vec![path])),
+            }
+        }
+        // The most numerous group (the first by path among equals) runs.
+        let Some(most) = groups.iter().map(|(_, files)| files.len()).max() else { return Effect::default() };
+        let Some(at) = groups.iter().position(|(_, files)| files.len() == most) else { return Effect::default() };
+        let ((_, framework), files) = groups.swap_remove(at);
+        if files.iter().map(|f| f.len() + 1).sum::<usize>() > DIRECTORY_ARGS {
+            return self.run_refused(&format!("{shown} holds {} test files, more than one command line takes; run a folder inside it", files.len()));
+        }
+        let left: usize = groups.iter().map(|(_, files)| files.len()).sum();
+        let what = format!("{shown} ({})", if files.len() == 1 { "1 file".to_owned() } else { format!("{} files", files.len()) });
+        let targets = files.iter().map(|rel| Target::whole(root.join(rel), framework)).collect();
+        let effect = self.start_tests(targets, None, Some(what));
+        if left > 0 && self.state.test_results.running() {
+            self.state.messages.push(format!("{left} test {} in {shown} not run with them (another runner or project); run {} separately", if left == 1 { "file" } else { "files" }, if left == 1 { "it" } else { "them" }));
+        }
+        effect
     }
 
     /// The whole of Ruby file `file`: an open test file's parse names its runner, else its name and place do; a
@@ -274,8 +361,8 @@ impl Session {
     }
 
     /// Starts `targets` (one framework) in the Tests terminal tab. `names` are the tests' names for their marks
-    /// (`None`: from the targets' items).
-    pub(super) fn start_tests(&mut self, targets: Vec<Target>, names: Option<Vec<Option<String>>>) -> Effect {
+    /// (`None`: from the targets' items); `what` names the run when its targets alone would not (a folder's).
+    pub(super) fn start_tests(&mut self, targets: Vec<Target>, names: Option<Vec<Option<String>>>, what: Option<String>) -> Effect {
         if let Some(why) = self.run_blocked() { return self.run_refused(why); }
         let Some(first) = targets.first() else { return self.run_refused("No tests to run") };
         let stop = self.state.project.as_ref().map(|p| p.root().to_path_buf());
@@ -285,10 +372,13 @@ impl Session {
             Ok(report) => (Some(report), None),
             Err(why) => (None, Some(format!("Results and Show Difference are unavailable: {why}"))),
         };
-        let plan = match crate::test_run::plan(&runners, &targets, report.as_ref()) {
+        // The Ruby `providers.ruby-lsp` selects: the one Ruby LSP uses for this project (a Dock launch has no other).
+        let ruby = semantics::provider::ruby_provider_env(self.state.semantics.settings());
+        let mut plan = match crate::test_run::plan(&runners, &targets, report.as_ref(), &ruby) {
             Ok(plan) => plan,
             Err(why) => return self.run_refused(&why),
         };
+        if let Some(what) = &what { plan.label = format!("{}: {what}", first.framework.label()); }
         let program = crate::terminal::Program { program: plan.program, args: plan.args, env: plan.env, cwd: plan.cwd.clone(), label: plan.label.clone() };
         // The run shows in the terminal panel; the keys stay where they were, as in other editors' test runners.
         let editing = !self.state.terminal.focused();
@@ -302,12 +392,16 @@ impl Session {
         let marks = targets.iter().zip(names).map(|(t, name)| (t.file.clone(), name)).collect();
         self.state.test_results.start(id, marks);
         self.test_runs.last = Some(targets);
+        self.test_runs.last_what = what;
         self.test_runs.failure = None;
         self.test_runs.run = Some(Run {
             id, terminal, generation, cwd: plan.cwd, reader: report.map(|r| report::Reader::new(r.file)), label: plan.label.clone(),
             counted: Default::default(), finished: false, auto_opened: false,
         });
-        self.state.messages.push(format!("Running {}", plan.label));
+        self.state.messages.push(match &plan.ruby {
+            Some(ruby) => format!("Running {} (Ruby from providers.ruby-lsp: {})", plan.label, ruby.display()),
+            None => format!("Running {}", plan.label),
+        });
         if let Some(note) = note { self.state.messages.push(note); }
         effect.repaint = true;
         effect
@@ -342,7 +436,8 @@ impl Session {
         if let Some(why) = self.disabled(id) { return self.command(Command::Notice(format!("{}: {why}", id.label()))); }
         if !failed {
             let Some(targets) = self.test_runs.last.clone() else { return Effect::default() };
-            return self.start_tests(targets, None);
+            let what = self.test_runs.last_what.clone();
+            return self.start_tests(targets, None, what);
         }
         let framework = self.test_runs.last.as_ref().and_then(|t| t.first()).map(|t| t.framework);
         let failures: Vec<(PathBuf, Entry)> = self.state.test_results.failures().map(|(f, e)| (f.to_path_buf(), e.clone())).collect();
@@ -358,7 +453,7 @@ impl Session {
             targets.push(Target { file, line: Some(entry.line), framework, selector, lines: Vec::new() });
             names.push(Some(entry.name));
         }
-        self.start_tests(targets, Some(names))
+        self.start_tests(targets, Some(names), None)
     }
 
     pub(super) fn stop_tests(&mut self) -> Effect {
@@ -638,7 +733,7 @@ impl Session {
         let (spec, unit): (Vec<_>, Vec<_>) = files.into_iter().partition(|(_, f)| *f == Framework::RSpec);
         let (chosen, framework, left) = if spec.len() >= unit.len() { (spec, Framework::RSpec, unit) } else { (unit, Framework::Minitest, spec) };
         let targets = chosen.iter().map(|(rel, _)| Target::whole(root.join(rel), framework)).collect();
-        let effect = self.start_tests(targets, None);
+        let effect = self.start_tests(targets, None, None);
         if !left.is_empty() { self.state.messages.push(format!("{} not run with them ({}); run them separately", left.len(), if framework == Framework::RSpec { "Minitest" } else { "RSpec" })); }
         effect
     }

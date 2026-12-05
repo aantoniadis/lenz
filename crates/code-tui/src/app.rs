@@ -3190,9 +3190,11 @@ impl App {
                 self.dispatch(Command::ToggleDir(row.path.to_string()));
             }
         } else if key != KeyCode::Left {
-            // Browse/retry/up rows keep the explorer's keys. Opening an ordinary file gives them to
-            // the editor first, so a core archive-browser reveal can take them back when needed.
-            if !virtual_row || self.session.state().archive_tree().is_member(&row.path) { self.focus = Focus::Text; }
+            // Opening an ordinary file leaves the keys in the explorer, as IntelliJ's Project view does (Esc gives
+            // them to the text), unless the window is too narrow to show the explorer beside the text. An archive
+            // member gives them to its text; browse/retry/up rows keep them.
+            let beside = self.layout.tree.width > 0 && self.layout.reading.width > 0;
+            if !virtual_row && !beside || self.session.state().archive_tree().is_member(&row.path) { self.focus = Focus::Text; }
             self.dispatch(Command::ActivateTree { path: row.path, retain: false });
         }
     }

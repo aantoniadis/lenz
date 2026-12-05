@@ -84,7 +84,7 @@ impl State {
             let method = matches!(item.decl.kind, highlight::DeclKind::Method | highlight::DeclKind::Function);
             let found = match (up, method) {
                 (true, true) => self.index.super_methods(&rel, item),
-                (true, false) => self.index.supertypes(item),
+                (true, false) => self.index.supertypes(&rel, item),
                 (false, true) => self.index.overriding_methods(&rel, item),
                 (false, false) => self.index.descendants(&rel, item),
             };

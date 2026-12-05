@@ -1834,11 +1834,19 @@ fn left_on_a_tree_file_closes_its_folder_and_the_arrows_never_move_the_caret(cx:
     v.simulate_keystrokes("left down left");
     draw(&mut v);
     assert_eq!((selected(&v), head(&v)), ("top.rs".to_string(), start));
-    // Enter opens the file and gives the keys to its text, as in the terminal
+    // Enter opens the file and leaves the keys in the explorer, as in IntelliJ and the terminal; Escape gives them to the text
     v.simulate_keystrokes("enter");
     drop(v);
     settle(cx, &f, |v| v.session().state().current_source().is_some_and(|d| d.source().ends_with("top.rs")));
-    assert!(!f.view.read_with(cx, |v, _| v.tree_focus));
+    assert!(f.view.read_with(cx, |v, _| v.tree_focus), "the explorer keeps the keys after Enter");
+    let mut v = visual(cx, &f);
+    v.simulate_keystrokes("up");
+    draw(&mut v);
+    assert_eq!(selected(&v), "src", "Up still moves the explorer's highlight");
+    v.simulate_keystrokes("escape");
+    draw(&mut v);
+    assert!(!f.view.read_with(&v, |v, _| v.tree_focus), "Escape gives the keys to the text");
+    assert!(f.view.read_with(&v, |v, _| v.session().state().current_source().is_some_and(|d| d.source().ends_with("top.rs"))), "and the opened file stays open");
 }
 
 #[gpui::test]

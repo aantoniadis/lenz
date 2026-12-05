@@ -469,7 +469,7 @@ pub(super) fn erb(file: &Path) -> bool { crate::template::Kind::of(file) == Some
 pub(crate) fn erb_formatter(file: &Path, project: Option<&Path>, settings: &semantics::provider::Settings) -> (Option<semantics::erb::ErbLint>, PathBuf, Option<std::ffi::OsString>) {
     // Never above the opened folder (else the trusted folder holding it, else its own folder).
     let root = semantics::provider::lookup_bound(file, project, settings).unwrap_or_else(|| file.parent().unwrap_or(Path::new("/")).to_owned());
-    let path = semantics::provider::PROVIDERS.iter().find(|p| p.id == "ruby-lsp").and_then(|p| settings.launch(p).path().map(std::ffi::OsStr::to_owned)).or_else(|| std::env::var_os("PATH"));
+    let path = semantics::provider::path_in(&semantics::provider::ruby_provider_env(settings)).map(std::ffi::OsStr::to_owned).or_else(|| std::env::var_os("PATH"));
     let lint = semantics::erb::configured(file, &root, path.as_deref());
     let dir = file.parent().unwrap_or(Path::new("/"));
     match lint.as_ref().filter(|l| l.run.is_some()).and_then(|_| semantics::provider::trusted_bound(dir, &root, settings)) {
@@ -493,7 +493,7 @@ fn run_erb_formatter(doc: &Document, organize: bool, project: Option<&Path>, set
         },
         false => root,
     };
-    match semantics::erb::format(doc.source(), doc.text(), &root, path.as_deref()) {
+    match semantics::erb::format(doc.source(), doc.text(), &root, path.as_deref(), &semantics::provider::ruby_provider_env(settings)) {
         semantics::erb::Formatted::Text(out) => ToolResult::Formatted { tool: "erb_lint", edit: difference(doc.text(), out) },
         semantics::erb::Formatted::Unavailable(why) => ToolResult::Unavailable(why),
         semantics::erb::Formatted::Failed(why) => ToolResult::Failed(why),
