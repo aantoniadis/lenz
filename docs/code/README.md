@@ -552,7 +552,12 @@ Java, Kotlin and Ruby files of the open folder. One target opens with its name s
 superclass and its mixins, in the order written) list in the results panel as **Supers**. A method's super is the
 method of that name in the nearest supertypes that define it; in Ruby, the one its `super` calls (the modules a class
 includes, the last included first, before its superclass); in a Rust `impl Trait for Type`, the trait's method
-(its signature too). Targets come from the project's symbol index, so code outside the folder (an installed gem, a
+(its signature too). A supertype's written name is looked up as the language does, through the namespaces around
+it: in `module Api; module V1; class Users < Base`, `Base` is `Api::V1::Base`, else `Api::Base`, else a top-level
+`Base`, so a same-named class in another module (a test's `Base`, an `Admin::Base`) is not taken; a mixin is first
+looked up inside the class itself, and a name no enclosing namespace holds is matched as written (by its last
+segments) as before. Subtypes and hierarchy markers resolve the same way. Targets come from the project's
+symbol index, so code outside the folder (an installed gem, a
 crate in the registry) is not followed: a type whose supertypes are not indexed asks the server's type hierarchy for
 them where it has one (ruby-lsp, JDT LS), and a method that overrides one outside the folder says so. The index reads
 saved files: at a caret in a file it has not read yet, or whose unsaved edits it has not seen, Go to Super says so, and

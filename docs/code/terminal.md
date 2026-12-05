@@ -126,7 +126,9 @@ Some Lenz features run a program in a terminal tab of its own instead of a shell
 (the shared core's `Session::run_in_terminal`). Lenz starts that program directly:
 no shell parses its arguments, so spaces, quotes, `$` and `*` reach it literally.
 Its environment is Lenz's, plus the terminal variables (`TERM=xterm-256color`,
-`COLORTERM`, `TERM_PROGRAM=Lenz`) and whatever the feature adds. When the program
+`COLORTERM`, `TERM_PROGRAM=Lenz`) and whatever the feature adds: the **Tests** tab
+lays `providers.ruby-lsp`'s `env` over Lenz's, so a run uses the Ruby the language
+server does, and finds its program on that `PATH` ([Running Ruby tests](testing.md#how-a-run-starts)). When the program
 exits, the tab keeps its output and scrollback and shows how it ended, for example
 “Exited with status 1” or “Terminated by signal 15 (SIGTERM)”. **Restart Terminal**
 runs the same program again, not a shell. Stop, Close and view-close confirmation

@@ -614,7 +614,8 @@ core's Copy Text command. An SVG can switch between image and source. Images use
 In the Markdown preview, task boxes are □ and ▣ (terminals draw ☑ as a double-width emoji), code blocks sit on a
 band whose first row names the language and holds a clickable **Copy**, tables draw their column separators and a
 rule under the header, and prose wraps at 100 columns at most. Headings differ by weight and underline, not size;
-quotations keep their bar; the outline is **File Outline** (Ctrl+Shift+O) rather than a rail. Reading fonts are the
+quotations keep their bar; the outline is **File Outline** (Ctrl+Shift+O), a list that scrolls, rather than a rail (so the desktop rail's
+scrollbar has no terminal counterpart). Reading fonts are the
 terminal's: `reading_font` and the embedded fonts apply to the GUI only.
 A binary file that is not an image (git's rule: a NUL in its first 8,000 bytes, a UTF-16 BOM aside) opens as
 "Binary file, *size*: contents not shown" in both adapters, never as its bytes decoded as text.

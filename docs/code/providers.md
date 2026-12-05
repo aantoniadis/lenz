@@ -506,7 +506,9 @@ lenz .
 Opening a `.rb` file starts the server. F2 shows its workspace, executable and version. Lenz inherits the
 launch environment and does not read shell startup files. If a Dock launch cannot find your Ruby, set an
 absolute `executable` and the matching `env.PATH`/gem environment in `providers.ruby-lsp` in
-`~/.config/lenz-code/providers.json` (or `$XDG_CONFIG_HOME/lenz-code/providers.json`). With rbenv, for example,
+`~/.config/lenz-code/providers.json` (or `$XDG_CONFIG_HOME/lenz-code/providers.json`). That `env` selects the Ruby for
+everything Ruby Lenz runs, not only the server: [test runs](testing.md#how-a-run-starts), haml-lint and erb_lint
+take its `PATH`, `GEM_HOME` and `GEM_PATH` over Lenz's own. With rbenv, for example,
 the executable can be `/Users/your-name/.rbenv/shims/ruby-lsp`;
 [Ruby LSP's editor instructions](https://shopify.github.io/ruby-lsp/editors.html) explain version-manager setup.
 
@@ -659,8 +661,9 @@ For `app/views/<controller>/...`, a private per-URI class gives the projection `
 `.haml-lint.yml` at or above the template, never above the opened folder (with none open, the template's own folder,
 or the trusted folder holding it), configures them, and only in a folder you trust ([folder trust](#project-tools-and-folder-trust)):
 haml-lint loads the project's bundle and RuboCop configuration. Elsewhere Format Document says "Off until you trust
-this folder" and a save writes the draft unformatted. Install Ruby, `haml` and `haml_lint` yourself; Ruby is selected from
-Lenz's PATH. A project locking `haml_lint` in `Gemfile.lock` uses `bundle exec`; otherwise Ruby's
+this folder" and a save writes the draft unformatted. Install Ruby, `haml` and `haml_lint` yourself; Ruby is the one
+`providers.ruby-lsp` selects: its `env` is laid over Lenz's environment and `ruby`/`bundle` are found on its `PATH`
+(Lenz's own when it sets none). A project locking `haml_lint` in `Gemfile.lock` uses `bundle exec`; otherwise Ruby's
 installed gems are used. The draft goes through stdin, with the original filename for configuration.
 The source file is never a formatter output target. Syntax/tool errors preserve the draft; Escape,
 an edit, or switching away rejects the old result. Save Without Formatting remains available.
