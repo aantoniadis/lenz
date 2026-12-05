@@ -9,6 +9,8 @@ use crate::index::{INDEX_BYTES, Indexed};
 
 const DISK_BYTES: u64 = 64 << 20;
 const PROJECTS: usize = 8;
+/// How often a pass that is still indexing saves what it has parsed (each save rewrites the whole snapshot).
+pub(crate) const SAVE_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Serialize, Deserialize)]
 struct SavedDecl {
@@ -59,6 +61,8 @@ pub(crate) struct Cache {
     dirty: bool,
     bytes: usize,
     clock: u64,
+    /// When the snapshot was last written (or this cache made).
+    saved: std::time::Instant,
 }
 
 pub(crate) fn digest(bytes: &[u8]) -> String { hex(&Sha256::digest(bytes)) }
@@ -69,7 +73,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String { bytes.iter().map(|b| format!("{b:02x
 impl Cache {
     pub fn new(base: &Path, root: &Path) -> Self {
         Self { dir: base.join("declarations-v1").join(digest(root.as_os_str().as_encoded_bytes())), epoch: String::new(),
-            entries: HashMap::new(), loaded: false, dirty: false, bytes: 0, clock: 0 }
+            entries: HashMap::new(), loaded: false, dirty: false, bytes: 0, clock: 0, saved: std::time::Instant::now() }
     }
 
     /// Once per background chunk; another window's rebuild invalidates this window's reusable records too.
@@ -126,9 +130,16 @@ impl Cache {
             && let Some(old) = self.entries.remove(&key) { self.bytes -= old.bytes; }
     }
 
-    /// Only when a background indexing pass settles; warm reads do not rewrite the snapshot.
+    /// While a pass is still indexing: [`Self::flush`] at most once per `every`, so a project closed before the pass
+    /// settles keeps what was parsed.
+    pub fn flush_every(&mut self, every: std::time::Duration, current: impl Fn() -> bool) {
+        if self.saved.elapsed() >= every { self.flush(current); }
+    }
+
+    /// When a background indexing pass settles (and from [`Self::flush_every`]); warm reads do not rewrite the snapshot.
     pub fn flush(&mut self, current: impl Fn() -> bool) {
         if !self.dirty || !current() || self.disk_epoch() != self.epoch { return; }
+        self.saved = std::time::Instant::now();
         loop {
             let saved = Saved { extractor: env!("LENZ_INDEX_EXTRACTOR").into(), epoch: self.epoch.clone(),
                 entries: self.entries.iter().map(|(key, e)| SavedEntry { key: key.clone(), used: e.used,
@@ -221,6 +232,34 @@ mod tests {
         assert_eq!(reopened.entries.len(), 2);
         assert_eq!(read(&mut reopened, &root, "renamed.rb")[0].decl, first[0].decl);
         assert!(matches!(index::index_file_cached(&root, "a.rb", || true, Some(&mut reopened)), FileIndex::Unreadable));
+    }
+
+    /// A pass still indexing saves on its interval, so closing the project then loses at most that much parsing.
+    #[test]
+    fn an_unsettled_pass_saves_on_its_interval() {
+        let d = tempfile::tempdir().unwrap(); let root = d.path(); std::fs::write(root.join("a.rb"), "class Alpha; end\n").unwrap();
+        let mut cache = Cache::new(d.path(), root);
+        let first = read(&mut cache, root, "a.rb");
+        cache.flush_every(std::time::Duration::from_secs(3600), || true);
+        assert!(!cache.dir.join("records").exists(), "not due yet");
+        cache.flush_every(std::time::Duration::ZERO, || true);
+        let mut reopened = Cache::new(d.path(), root);
+        assert_eq!(read(&mut reopened, root, "a.rb")[0].decl, first[0].decl);
+        assert_eq!(reopened.entries.len(), 1); assert!(!reopened.dirty, "reused, not parsed again");
+    }
+
+    /// The saved index's key: a release's own version numbers keep it; a dependency's version or checksum does not.
+    #[test]
+    fn a_release_keeps_the_saved_index_and_a_changed_dependency_does_not() {
+        #[allow(dead_code)]
+        mod build { include!(concat!(env!("CARGO_MANIFEST_DIR"), "/build.rs")); }
+        let lock = |own: &str, vendored: &str, parser: &str, sum: &str| format!("version = 4\n\n[[package]]\nname = \"code-core\"\nversion = \"{own}\"\ndependencies = [\n \"tree-sitter\",\n]\n\n[[package]]\nname = \"vendored\"\nversion = \"{vendored}\"\n\n[[package]]\nname = \"tree-sitter\"\nversion = \"{parser}\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"{sum}\"\n");
+        let base = build::lock_inputs(&lock("0.0.25", "0.2.2", "0.27.0", "aa"), "0.0.25");
+        assert_eq!(base, build::lock_inputs(&lock("0.0.26", "0.2.2", "0.27.0", "aa"), "0.0.26"));
+        assert_ne!(base, build::lock_inputs(&lock("0.0.25", "0.2.3", "0.27.0", "aa"), "0.0.25"), "a vendored crate's version counts");
+        assert_ne!(base, build::lock_inputs(&lock("0.0.25", "0.2.2", "0.27.1", "aa"), "0.0.25"));
+        assert_ne!(base, build::lock_inputs(&lock("0.0.25", "0.2.2", "0.27.0", "bb"), "0.0.25"));
+        assert!(base.contains("code-core") && base.contains("\"tree-sitter\","), "its own packages and their dependencies still count");
     }
 
     #[test]

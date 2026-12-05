@@ -66,3 +66,17 @@ fn an_idle_search_everywhere_holds_its_results() {
         assert_eq!(shown(&s), before, "{scope:?}: an idle search changed what it shows");
     }
 }
+
+/// With the saved index off every open parses the folder again: the indexing status says so, and stops saying it
+/// once the saved index is back on.
+#[test]
+fn indexing_status_says_when_the_saved_index_is_off() {
+    let d = tempfile::tempdir().unwrap();
+    let (_, mut s) = project(d.path());
+    s.dispatch(Command::SearchEverywhere { scope: NavigationScope::Symbols, query: "item".into() });
+    s.dispatch(Command::SetPersistentIndex(false)); // indexes again; nothing is applied before the status is read
+    assert!(s.navigation_status().contains("Indexing symbols: 0/8 files (saved index off)"), "{}", s.navigation_status());
+    s.dispatch(Command::SetPersistentIndex(true));
+    let status = s.navigation_status();
+    assert!(status.contains("Indexing symbols: 0/8 files") && !status.contains("saved index off"), "{status}");
+}

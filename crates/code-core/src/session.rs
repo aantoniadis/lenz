@@ -10094,7 +10094,9 @@ impl Session {
                     if matches!(n.scope, S::All | S::Symbols) {
                         parts.push("Syntactic symbol candidates".into());
                         let c = self.state.index.coverage();
-                        if c.pending > 0 { parts.push(format!("Indexing symbols: {}/{} files", c.indexed, c.candidates)); }
+                        // Without the saved index every open parses the whole folder again: say so where the wait shows.
+                        let saved = if self.state.settings.persistent_index { "" } else { " (saved index off)" };
+                        if c.pending > 0 { parts.push(format!("Indexing symbols: {}/{} files{saved}", c.indexed, c.candidates)); }
                         if c.limited { parts.push("Symbol index reached its size limit".into()); }
                         if c.too_large + c.unreadable > 0 { parts.push(format!("{} files too large or unreadable for symbols", c.too_large + c.unreadable)); }
                         if c.syntax_errors > 0 { parts.push(format!("{} files have syntax errors; symbols may be incomplete", c.syntax_errors)); }
@@ -10765,7 +10767,7 @@ impl Session {
                 let result = index::index_file_cached(&root, &rel, current.clone(), cache.as_deref_mut());
                 part.record(&rel, None, result);
             }
-            if settled && let Some(c) = &mut cache { c.flush(current.clone()); }
+            if let Some(c) = &mut cache { if settled { c.flush(current.clone()); } else { c.flush_every(crate::index_cache::SAVE_EVERY, current.clone()); } }
         });
         }
         batch.seal();

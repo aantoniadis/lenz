@@ -286,6 +286,10 @@ F2 and the Language Servers command group expose the same two controls in GUI an
   checkout and reuses them only after checking current source contents. Turning it off stops cache reads/writes
   and rebuilds local declarations normally; it leaves the saved copy available if you turn reuse back on.
   It also disables content-based filtering of language-server notifications after watcher overflow.
+  While it is off, every open parses the whole folder again, and Search Everywhere's "Indexing symbols" status ends
+  with "(saved index off)". The saved copy is written when indexing settles and every 5 seconds while it runs, so a
+  project closed mid-index keeps what was parsed. A new Lenz version reuses it unless that version changed any
+  dependency or the indexing code; then each folder is parsed once more.
 - **Rebuild Project Index** drops the current project's saved declarations, refreshes open documents, rebuilds
   local declarations from disk and restarts that project's language servers. It works with cache reuse off too.
   It preserves settings and source files. Disabled servers stay disabled. Other servers' own persistent caches

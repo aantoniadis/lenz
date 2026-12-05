@@ -2949,3 +2949,33 @@ project.
 
 Raw samples: ignored `perf-results/hierarchy-markers/` (`ab-gui.log`, `ab-tui.log`, `ab-config.txt`; earlier
 baseline-only runs in `base-gui.log`, `base-tui.log`).
+
+## Saved declaration index: kept across a mid-index close and across releases — 2026-12-05
+
+Question: why does reopening a folder index it again? Measured through the real session (a release probe that
+opens a folder and applies completions until the index settles, private cache, one Linux machine; raw samples in the
+ignored `perf-results/index-cache/`). Workloads: this repository's sources (548 indexed files) and 281 crates copied
+from a Cargo registry (5,123 indexed Rust files, 233 MiB).
+
+| Open | 548 files | 5,123 files |
+| --- | ---: | ---: |
+| Cold (parses) | 2,540 ms | 7,511–7,549 ms |
+| Reopen with the saved index | 38–40 ms | 248–269 ms |
+
+- **Finding:** the saved index already makes a reopen 30–60 times faster; about half of the warm time is reading and
+  hashing files (21 of 40 ms on 548 files, measured apart). Trusting file stamps to skip that was **not built**: it
+  would save too little to trade content validation for.
+- **Gap 1, fixed: nothing was saved until a pass settled.** Closed 6 s into the 5,123-file pass (3,903 files
+  parsed), the next open took 7,510–7,588 ms, the same as cold. The cache is now also written every 5 s while a pass
+  runs: the next open takes 2,662–2,775 ms (3 alternating pairs). Cost: one extra snapshot write per 5 s of
+  indexing; the full cold open measured 7,557–7,604 ms against 7,511–7,549 ms (about +50 ms, +0.7%), the warm reopen
+  252–257 ms against 248–269 ms.
+- **Gap 2, fixed: every release discarded every saved index.** The cache key hashed the whole `Cargo.lock`, which
+  holds the workspace's own version number; in four of the last seven releases those lines were the lock's only
+  change and no other key input changed. The key now leaves out only that version on the workspace's own packages
+  (every dependency's version and checksum, a vendored crate's version and the indexing sources still count).
+  Checked with a real version bump: 11 lock lines changed, same key.
+- **Gap 3, addressed in text only:** with **Reuse Saved Declaration Index** off, every open is a cold one; the
+  indexing status now ends with "(saved index off)".
+- **Not measured:** folders past the 32 MiB record limit, the limit of 8 saved folders, slow disks, native macOS.
+- **Not tried:** parsing chunks in parallel (the cold open still runs one 32-file chunk at a time).
