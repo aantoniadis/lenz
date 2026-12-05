@@ -5136,7 +5136,7 @@ impl ReaderView {
             return Vec::new();
         }
         let id = CommandId::LocateFile;
-        vec![(self.sidebar_w - 4.0 - line_h(), self.sidebar_w - 4.0, id, self.session.disabled(id).is_none(), String::new())]
+        vec![(self.sidebar_w - 4.0 - line_h() * 1.2, self.sidebar_w - 4.0, id, self.session.disabled(id).is_none(), String::new())]
     }
 
     /// Scroll the preview to `to` pixels (clamped), reporting the reading line it now shows to the core.
@@ -7189,7 +7189,7 @@ impl Render for ReaderView {
                             }
                             let color = if *enabled { palette.fg } else { palette.dim };
                             if drawn {
-                                paint_symbol(window, *id, x0 + (bx0 + bx1) / 2.0, by + bh / 2.0, sidebar_w > 0.0, color);
+                                paint_symbol(window, *id, x0 + (bx0 + bx1) / 2.0, by + bh / 2.0, (bx1 - bx0).min(bh), sidebar_w > 0.0, color);
                             } else {
                                 let width = lenz_content::wrap::width(label) as f32 * char_w;
                                 lenz_gpui::text(window, cx, m, x0 + bx0 + (bx1 - bx0 - width) / 2.0, by + (bh - line_h()) / 2.0, label, color);
@@ -8076,7 +8076,15 @@ fn paint_decor<'a>(window: &mut Window, m: Metrics, lx: f32, ty: f32, row_at: im
 
 /// A toolbar button drawn rather than labelled, centred on `(cx, cy)`: the explorer's switch (a window with its
 /// side panel, filled while `shown`) or the select-opened-file target.
-fn paint_symbol(window: &mut Window, id: CommandId, cx: f32, cy: f32, shown: bool, color: u32) {
+/// The Select Opened File target's proportions in a button `side` px square: its half-extent (the ticks' outer
+/// ends), the ring's radius, the stroke and the centre dot's diameter. It scales with the font, as the run marks do.
+fn locate_icon(side: f32) -> (f32, f32, f32, f32) {
+    let half = (side * 0.42).clamp(6.0, 14.0);
+    let stroke = (half / 6.0).clamp(1.2, 2.2);
+    (half, half * 0.6, stroke, half * 0.4)
+}
+
+fn paint_symbol(window: &mut Window, id: CommandId, cx: f32, cy: f32, side: f32, shown: bool, color: u32) {
     let fill = |window: &mut Window, x: f32, y: f32, w: f32, h: f32| lenz_gpui::fill(window, (cx + x).round(), (cy + y).round(), w, h, color);
     match id {
         CommandId::ToggleExplorer => {
@@ -8088,12 +8096,38 @@ fn paint_symbol(window: &mut Window, id: CommandId, cx: f32, cy: f32, shown: boo
             }
         }
         _ => {
-            // A ring with four ticks and a centre dot.
-            for (x, y, w, h) in [(-4.0, -4.0, 8.0, 1.0), (-4.0, 3.0, 8.0, 1.0), (-4.0, -4.0, 1.0, 8.0), (3.0, -4.0, 1.0, 8.0), (-7.0, -0.5, 3.0, 1.0), (4.0, -0.5, 3.0, 1.0), (-0.5, -7.0, 1.0, 3.0), (-0.5, 4.0, 1.0, 3.0), (-1.0, -1.0, 2.0, 2.0)] {
-                fill(window, x, y, w, h);
+            // A crosshair, anti-aliased: a ring, four ticks outside it and a round centre dot, clear of each other.
+            let (half, ring, stroke, dot) = locate_icon(side);
+            let hsla = lenz_gpui::color(color);
+            let circle = |window: &mut Window, d: f32, bg: gpui::Hsla, border: f32| {
+                let bounds = Bounds { origin: gpui::point(px(cx - d / 2.0), px(cy - d / 2.0)), size: gpui::size(px(d), px(d)) };
+                window.paint_quad(gpui::quad(bounds, px(d / 2.0), bg, px(border), hsla, Default::default()));
+            };
+            circle(window, ring * 2.0, gpui::transparent_black(), stroke);
+            circle(window, dot, hsla, 0.0);
+            let inner = ring - stroke / 2.0;
+            let mut ticks = gpui::PathBuilder::stroke(px(stroke));
+            for (dx, dy) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                ticks.move_to(gpui::point(px(cx + dx * inner), px(cy + dy * inner)));
+                ticks.line_to(gpui::point(px(cx + dx * half), px(cy + dy * half)));
             }
+            if let Ok(path) = ticks.build() { window.paint_path(path, hsla); }
         }
     }
+}
+
+#[cfg(test)]
+#[test]
+fn the_locate_target_fits_its_button_and_keeps_its_parts_apart() {
+    for side in [12.0, 20.0, 24.0, 40.0, 80.0] {
+        let (half, ring, stroke, dot) = locate_icon(side);
+        assert!(half * 2.0 <= side.max(12.0), "{side}: fits");
+        assert!(ring < half && ring - stroke > dot / 2.0 + 1.0, "{side}: the dot sits clear inside the ring");
+        assert!(half - ring >= 2.0, "{side}: the ticks show outside the ring");
+        assert!(stroke >= 1.2, "{side}: never thinner than the old 1 px drawing");
+    }
+    let (half, ring, ..) = locate_icon(20.0);
+    assert!(half > 7.0 && ring * 2.0 > 8.0, "larger than the old 7 px reach and 8 px ring");
 }
 
 /// A runtime row in `cols` cells: its name (cut in the middle past three fifths of the row), and where it lives in
