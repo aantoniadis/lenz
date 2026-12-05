@@ -259,6 +259,7 @@ impl Session {
             CommandId::SoftWrap => Command::SetSoftWrap(!state.soft_wrap()),
             CommandId::StickyScroll => Command::SetStickyScroll(!state.sticky_scroll()),
             CommandId::Breadcrumbs => Command::SetBreadcrumbs(!state.breadcrumbs()),
+            CommandId::HierarchyMarkers => Command::SetHierarchyMarkers(!state.hierarchy_markers()),
             CommandId::Outline => Command::Outline,
             CommandId::RerunSearch => Command::RerunSearch,
             CommandId::CloseResults => Command::CloseResults,
@@ -345,6 +346,7 @@ impl Session {
             CommandId::PeekDefinition => Command::Definition { peek: true },
             CommandId::TypeDefinition => Command::TypeDefinition,
             CommandId::Implementation => Command::Implementation,
+            CommandId::GoToSuper => Command::GoToSuper,
             CommandId::Usages => Command::Usages,
             CommandId::CallHierarchy => Command::CallHierarchy(Direction::Callers),
             CommandId::CallHierarchyCallers => Command::HierarchyDirection(Direction::Callers),
@@ -656,7 +658,7 @@ impl CommandId {
             Self::CloseAllTabs | Self::CloseOtherTabs | Self::CloseTabsLeft | Self::CloseTabsRight | Self::PinTab => return G::Tabs,
             Self::CompareWith | Self::CompareSelected | Self::CompareSaved | Self::CloseSavedComparison => return G::Compare,
             Self::SplitRight | Self::SplitDown | Self::Unsplit | Self::FocusOtherPane | Self::MoveTabToOtherPane | Self::ToggleExplorer | Self::WidenExplorer | Self::NarrowExplorer | Self::TallerResults | Self::ShorterResults | Self::EnlargeFirstPane | Self::EnlargeSecondPane | Self::ToggleActivityLog | Self::CopyActivityLog | Self::ClearActivityLog => return G::Layout,
-            Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::FileIcons | Self::ImageSource | Self::MarkdownSource | Self::PreviewBeside => return G::Appearance,
+            Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::HierarchyMarkers | Self::FileIcons | Self::ImageSource | Self::MarkdownSource | Self::PreviewBeside => return G::Appearance,
             Self::Collapse | Self::Expand | Self::CollapseAll | Self::ExpandAll | Self::CollapseCommentsImports => return G::Folding,
             Self::DocumentationOnHover | Self::AutoCompletion | Self::InlayTypes | Self::InlayParameters | Self::SemanticHighlighting => return G::Hints,
             Self::LocateFile | Self::RunExplorerTests | Self::CopyExplorerName | Self::CopyExplorerFullPath | Self::CopyExplorerRelativePath | Self::CopyExplorerEntry | Self::PasteExplorerEntry | Self::CancelExplorerCopy | Self::ExplorerHistory | Self::RenameExplorerEntry | Self::MoveExplorerEntry | Self::DeleteExplorerEntry | Self::DeleteExplorerPermanently | Self::RestoreDeleted | Self::FoldersFirst | Self::AllByName | Self::AlwaysSelectOpenedFile => return G::Explorer,
@@ -666,7 +668,7 @@ impl CommandId {
             Self::CompareWithRevision | Self::CompareWithBase | Self::ShowBranchChanges | Self::CompareWithWorktree => return G::GitCompare,
             Self::InspectChange | Self::ShowChangeDiff | Self::RevertChange | Self::CloseChange => return G::Changes,
             Self::ToggleBookmark | Self::SetBookmarkMnemonic | Self::ShowBookmarks | Self::NextBookmark | Self::PreviousBookmark => return G::Bookmarks,
-            Self::Definition | Self::PeekDefinition | Self::TypeDefinition | Self::Implementation | Self::CallHierarchy | Self::CallHierarchyCallers | Self::CallHierarchyCallees | Self::TypeHierarchy | Self::TypeHierarchySupertypes | Self::TypeHierarchySubtypes | Self::Documentation => return G::CodeNavigation,
+            Self::Definition | Self::PeekDefinition | Self::TypeDefinition | Self::Implementation | Self::GoToSuper | Self::CallHierarchy | Self::CallHierarchyCallers | Self::CallHierarchyCallees | Self::TypeHierarchy | Self::TypeHierarchySupertypes | Self::TypeHierarchySubtypes | Self::Documentation => return G::CodeNavigation,
             Self::NextProblem | Self::PreviousProblem | Self::ShowProblems | Self::CheckProjectSyntax | Self::CancelProjectSyntax => return G::Problems,
             Self::MatchCase | Self::WholeWord | Self::RegularExpression => return G::FindOptions,
             Self::ExtendSelection | Self::ShrinkSelection | Self::AddCursorBelow | Self::AddCursorAbove | Self::SelectNextOccurrence | Self::CollapseSelections => return G::Selections,
@@ -684,7 +686,7 @@ impl CommandId {
             | Self::NewScratch | Self::ScratchFiles | Self::CloseAllTabs | Self::CloseOtherTabs | Self::CloseTabsLeft | Self::CloseTabsRight | Self::Close | Self::PinTab | Self::CopyPath | Self::CopyPathLine | Self::CopyReference | Self::OpenInEditor | Self::OpenWithDefaultApp
             | Self::ReadOnlyMode | Self::CompareWith | Self::CompareSelected | Self::CompareSaved | Self::CloseSavedComparison
             | Self::ResolveExternalChange => G::File,
-            Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal | Self::FocusEditor | Self::SendSelectionToTerminal | Self::PasteTerminalPath | Self::CloseTerminal | Self::StopTerminal | Self::RenameTerminal | Self::RestartTerminal | Self::NextTerminal | Self::PreviousTerminal | Self::CopyTerminalSelection | Self::FindTerminal | Self::ToggleActivityLog | Self::CopyActivityLog | Self::ClearActivityLog | Self::StatusDetails | Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::Outline
+            Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal | Self::FocusEditor | Self::SendSelectionToTerminal | Self::PasteTerminalPath | Self::CloseTerminal | Self::StopTerminal | Self::RenameTerminal | Self::RestartTerminal | Self::NextTerminal | Self::PreviousTerminal | Self::CopyTerminalSelection | Self::FindTerminal | Self::ToggleActivityLog | Self::CopyActivityLog | Self::ClearActivityLog | Self::StatusDetails | Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::HierarchyMarkers | Self::Outline
             | Self::Collapse | Self::Expand | Self::CollapseAll | Self::ExpandAll | Self::CollapseCommentsImports
             | Self::DocumentationOnHover | Self::AutoCompletion | Self::FileIcons | Self::InlayTypes | Self::InlayParameters | Self::SemanticHighlighting
             | Self::CsvTable | Self::CsvHeader | Self::CsvFilter | Self::CsvSort | Self::CsvClearFilter | Self::CsvMoveLeft | Self::CsvMoveRight | Self::CsvDropColumn | Self::CsvEditCell
@@ -698,7 +700,7 @@ impl CommandId {
             Self::GoToLine | Self::GoToTest | Self::CreateTest | Self::FocusBreadcrumbs | Self::Back | Self::Forward | Self::ToggleBookmark
             | Self::SetBookmarkMnemonic | Self::ShowBookmarks | Self::NextBookmark | Self::PreviousBookmark
             | Self::RecentFiles | Self::RecentLocations | Self::NextTab | Self::PreviousTab
-            | Self::Definition | Self::PeekDefinition | Self::TypeDefinition | Self::Implementation
+            | Self::Definition | Self::PeekDefinition | Self::TypeDefinition | Self::Implementation | Self::GoToSuper
             | Self::CallHierarchy | Self::CallHierarchyCallers | Self::CallHierarchyCallees
             | Self::TypeHierarchy | Self::TypeHierarchySupertypes | Self::TypeHierarchySubtypes
             | Self::Documentation | Self::NextProblem | Self::PreviousProblem | Self::ShowProblems | Self::CheckProjectSyntax | Self::CancelProjectSyntax | Self::ShowInSource | Self::FollowLink => G::Navigate,

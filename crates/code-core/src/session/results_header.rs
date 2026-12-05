@@ -125,10 +125,13 @@ impl Session {
                 h.detail = indexing.trim_start_matches(" · ").to_owned();
                 h.hint = format!("Right unfolds · Left folds · Tab shows {other}");
             }
-            kind @ (ResultsKind::Definitions | ResultsKind::Implementations | ResultsKind::TypeDefinitions | ResultsKind::Peek | ResultsKind::Usages | ResultsKind::Symbols) => {
+            kind @ (ResultsKind::Definitions | ResultsKind::Implementations | ResultsKind::Supers | ResultsKind::Subclasses | ResultsKind::Overrides | ResultsKind::TypeDefinitions | ResultsKind::Peek | ResultsKind::Usages | ResultsKind::Symbols) => {
                 let (what, noun) = match kind {
                     ResultsKind::Definitions | ResultsKind::Peek => ("Definitions", "definition"),
                     ResultsKind::Implementations => ("Implementations", "implementation"),
+                    ResultsKind::Supers => ("Supers", "super"),
+                    ResultsKind::Subclasses => ("Subclasses", "subclass"),
+                    ResultsKind::Overrides => ("Overriding methods", "overriding method"),
                     ResultsKind::TypeDefinitions => ("Type definitions", "type definition"),
                     ResultsKind::Usages => ("Usages", "usage"),
                     _ => ("Symbols", "symbol"),

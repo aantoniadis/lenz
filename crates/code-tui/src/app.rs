@@ -3886,6 +3886,24 @@ impl App {
                     self.focus = Focus::Text;
                     return;
                 }
+                // A click on a hierarchy marker: ↑ goes to the super, ↓ to the subtypes or overrides (checked against the
+                // shown tab's markers now, not only the last frame).
+                if !drag
+                    && let Some(mark_x) = pane.mark_x
+                    && (x == mark_x || x == mark_x + 1)
+                    && let Some(&(_, mark)) = pane.marks.iter().find(|(row, _)| *row == y)
+                    && let Some(tab) = self.session.state().shown(pane.pane).map(|t| t.id())
+                {
+                    let up = x == mark_x;
+                    let line = mark.line as usize;
+                    if self.session.state().hierarchy_marks(tab, line..line + 1).first().is_some_and(|m| if up { m.up } else { m.down }) {
+                        let pane = pane.pane;
+                        self.dispatch(Command::FocusPane(pane));
+                        self.dispatch(Command::HierarchyMark { line, up });
+                        self.focus = Focus::Text;
+                        return;
+                    }
+                }
                 // A click on an annotation opens its commit.
                 if !drag
                     && (pane.gutter_x..pane.gutter_x + pane.ann).contains(&x)

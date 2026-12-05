@@ -5,6 +5,7 @@ mod json;
 mod vim;
 mod setup_and_feedback;
 mod test_runs;
+mod hierarchy_marks;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use gpui::{AppContext, TestAppContext, VisualTestContext};
@@ -7430,3 +7431,63 @@ fn save_when_leaving_a_file_writes_it_on_a_tab_switch_in_both_adapters(cx: &mut 
 }
 
 mod workspace_edit;
+
+/// Ctrl+U (Go to Super) from real input in both adapters: on a method it opens the method it overrides, on a class it
+/// lists the superclass then the mixin, from the symbol index (no language server); files stay untouched.
+#[gpui::test]
+fn ctrl_u_goes_to_super_from_the_symbol_index_in_both_adapters(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    let dog = "class Dog < Animal\n  include Loud\n\n  def speak\n    super\n  end\nend\n";
+    let files = [("animal.rb", "class Animal\n  def speak\n  end\nend\n"), ("loud.rb", "module Loud\nend\n"), ("dog.rb", dog)];
+    for (name, text) in files { std::fs::write(root.join(name), text).unwrap(); }
+    let gui = cx.new(|cx| ReaderView::new(Session::new(config(&dir.path().join("gui"))), Some(root.clone()), cx));
+    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    let focus = gui.read_with(&visual, |view, _| view.focus_handle());
+    visual.update(|window, cx| focus.focus(window, cx));
+    let mut tui = App::new(config(&dir.path().join("tui")), Some(root.clone()));
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 36)).unwrap();
+    let wait = |visual: &mut VisualTestContext, tui: &mut App, terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>, done: &dyn Fn(&State) -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            gui.update(visual, |view, cx| view.poll(cx));
+            while let Ok(completion) = tui.session.completions().try_recv() { tui.apply(completion); }
+            visual.update(|window, cx| { let _ = window.draw(cx); });
+            terminal.draw(|frame| tui.draw(frame)).unwrap();
+            if gui.read_with(visual, |view, _| done(view.session().state())) && done(tui.session.state()) { break; }
+            assert!(Instant::now() < deadline, "Go to Super did not settle: GUI {:?} {:?} {:?}; TUI {:?} {:?}", gui.read_with(visual, |view, _| snapshot(view.session().state())), gui.read_with(visual, |view, _| view.session().state().notices().to_vec()), gui.read_with(visual, |view, _| view.session().state().index_coverage().indexed), snapshot(tui.session.state()), tui.session.state().notices());
+            std::thread::yield_now();
+        }
+    };
+    wait(&mut visual, &mut tui, &mut terminal, &|s| s.index_coverage().complete() && s.index_coverage().indexed >= 3);
+    let open = |visual: &mut VisualTestContext, tui: &mut App, terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>, at: usize| {
+        gui.update(visual, |view, cx| { view.dispatch_for_test(Command::Open(root.join("dog.rb")), cx); });
+        tui.session.dispatch(Command::Open(root.join("dog.rb")));
+        wait(visual, tui, terminal, &|s| s.current_source().is_some_and(|d| d.source().ends_with("dog.rb")) && s.loading().is_none());
+        gui.update(visual, |view, cx| view.dispatch_for_test(Command::Select(code_core::session::Selection { anchor: at, head: at }), cx));
+        tui.session.dispatch(Command::Select(code_core::session::Selection { anchor: at, head: at }));
+    };
+    let ctrl_u = |visual: &mut VisualTestContext, tui: &mut App| {
+        visual.simulate_keystrokes("ctrl-u");
+        tui.handle(Event::Key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL)));
+    };
+    // In `Dog#speak`: `Animal#speak` opens with its name selected.
+    open(&mut visual, &mut tui, &mut terminal, dog.find("super").unwrap());
+    ctrl_u(&mut visual, &mut tui);
+    wait(&mut visual, &mut tui, &mut terminal, &|s| s.asking().is_none() && s.current_source().is_some_and(|d| d.source().ends_with("animal.rb")));
+    let at = |s: &State| s.selection().map(|sel| (sel.anchor, sel.head));
+    let speak = "class Animal\n  def ".len();
+    assert_eq!(gui.read_with(&visual, |view, _| at(view.session().state())), Some((speak, speak + "speak".len())));
+    assert_eq!(at(tui.session.state()), Some((speak, speak + "speak".len())));
+    // On `class Dog`: the superclass, then the mixin.
+    open(&mut visual, &mut tui, &mut terminal, dog.find("Dog").unwrap());
+    ctrl_u(&mut visual, &mut tui);
+    let listed = |s: &State| s.results().filter(|r| r.results_kind() == code_core::search::ResultsKind::Supers)
+        .map(|r| r.hits().iter().map(|h| h.path.rsplit('/').next().unwrap_or_default().to_owned()).collect::<Vec<_>>());
+    wait(&mut visual, &mut tui, &mut terminal, &|s| s.asking().is_none() && listed(s).is_some());
+    assert_eq!(gui.read_with(&visual, |view, _| listed(view.session().state())), Some(vec!["animal.rb".to_owned(), "loud.rb".to_owned()]));
+    assert_eq!(listed(tui.session.state()), Some(vec!["animal.rb".to_owned(), "loud.rb".to_owned()]));
+    for (name, text) in files { assert_eq!(std::fs::read_to_string(root.join(name)).unwrap(), text); }
+}

@@ -2918,3 +2918,34 @@ alternating pairs of `run_controls_perf` (600 draws each) on one 4-CPU Linux con
 - **Not measured:** TUI draws, terminal paint with a busy prompt, native macOS.
 
 Raw samples: ignored `perf-results/ruby-tests/tidy/` (`base-N.log`, `change-N.log`).
+
+## Hierarchy markers: gutter arrows from the symbol index — 2026-12-05
+
+Baseline: the `feat/code-hierarchy-navigation` work before the markers (Go to Super and the relation index), with the
+two probes copied in unchanged (test-only: `hierarchy_markers_perf` in the desktop tests, `hierarchy_markers_tui_perf`
+in the terminal's). Change: the same tree with the markers. Normal release profiles, each tree with its own
+`target/`, 5 alternating pairs of each probe (600 draws each) on one Linux machine. Workload: `lib/big.rb`, a
+3,002-line class with 1,000 methods, in `Sub < Big < Base` (every method has ↑ and ↓), after the index has read the
+project.
+
+| Workload (median of each run's median draw) | Baseline | Change |
+| --- | ---: | ---: |
+| Desktop draw while scrolling | 139.3 µs (138.8–139.9) | 151.0 µs (150.8–152.4) (+8%) |
+| Terminal draw while scrolling (160×48) | 219.3 µs (218.9–220.3) | 228.5 µs (227.2–231.0) (+4%) |
+| Desktop open to first draw | 1.37 ms (1.31–1.81) | 1.65 ms (1.58–1.71) |
+| Terminal open to first draw | 0.76 ms (0.74–0.78) | 1.07 ms (1.03–1.15) (+0.3 ms) |
+
+- **Frames:** about +12 µs (desktop) and +9 µs (terminal) per draw with about 15 marked lines in view (every third
+  line): the viewport's markers are a slice of the tab's sorted list (no index lookup per frame); the cost is painting
+  two glyphs per marked row. The terminal's status text for the caret's line reads the index once per tab, line and
+  marker list and is kept (the probe's caret is not on a marked line, so it is not in these numbers).
+- **Opening:** about +0.3 ms. A tab's markers are read from the index when its text is shown and when indexing
+  settles (each type's ancestors and descendants once, then a name lookup per method), on the UI thread. Files with
+  fewer declarations pay less; files of languages without relations, nothing.
+- **Accepted (2026-12-05):** the maintainer agreed to the frame and opening costs above as deliberate tradeoffs of the
+  feature.
+- **Not measured:** settled and peak memory (a tab holds 8 bytes per marked line); the refresh after each reindex
+  with many tabs open; native macOS, Wayland, a hardware GPU.
+
+Raw samples: ignored `perf-results/hierarchy-markers/` (`ab-gui.log`, `ab-tui.log`, `ab-config.txt`; earlier
+baseline-only runs in `base-gui.log`, `base-tui.log`).

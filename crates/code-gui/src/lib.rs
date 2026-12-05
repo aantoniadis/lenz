@@ -61,6 +61,8 @@ fn fold_w() -> f32 { 12.0 * font_size() / 13.0 }
 fn num_w() -> f32 { 56.0 * font_size() / 13.0 + fold_w() }
 /// The Ruby test run controls' column, left of the gutter, in a pane whose tab has tests ([`PaneGeom::run`]).
 fn run_w() -> f32 { 22.0 * font_size() / 13.0 }
+/// The hierarchy markers' column: ↑ in its left half, ↓ in its right.
+fn hier_w() -> f32 { 28.0 * font_size() / 13.0 }
 
 /// A test run mark drawn as a shape filling most of a line, larger than the text (font glyphs such as ▶ and ✓ draw
 /// small and vary by font): not run a triangle, running a dot, passed a check, failed a cross, skipped a ring;
@@ -346,6 +348,8 @@ pub struct ReaderView {
     /// The test run control's tooltip as last painted.
     #[cfg(feature = "test-support")]
     painted_run_tip: Option<String>,
+    #[cfg(feature = "test-support")]
+    painted_marks: Vec<(u8, code_core::index::Mark)>,
     #[cfg(feature = "test-support")]
     painted_inline: Vec<(u8, inline_diagnostics::Annotation)>,
     /// The file-type icons of the open list dialog's rows as last painted (New Scratch File's kinds).
@@ -794,6 +798,8 @@ pub struct PaneGeom {
     pub ann: f32,
     /// The Ruby test run controls' column width, left of the annotation column (0: none; only a tab with tests).
     pub run: f32,
+    /// The hierarchy markers' column width, left of the run controls' (0: none; only a tab with markers).
+    pub hier: f32,
     /// The scrollbar at the pane's right edge, right of `text` (zero-sized: none).
     pub bar_strip: Bounds<Pixels>,
 }
@@ -852,7 +858,7 @@ impl ReaderView {
 
     pub fn new(session: Session, path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let (font, notice) = lenz_gpui::pick_mono(cx, fonts().font_family.as_deref());
-        let mut view = Self { session, frame: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None };
+        let mut view = Self { session, frame: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new() };
         view.layout = view.session.state().layout();
         // macOS: Command is the primary modifier, so labels read Cmd+Opt+L where they read Ctrl+Alt+L elsewhere.
         view.session.set_mac_shortcuts(cfg!(target_os = "macos"));
@@ -1248,7 +1254,7 @@ impl ReaderView {
         }
         // Definition candidates or a peek arrived: keys go to them, as for any result list the user asked for.
         if let Some(r) = self.session.state().results().filter(|r| Some(r.id()) != before)
-            && matches!(r.results_kind(), code_core::search::ResultsKind::Definitions | code_core::search::ResultsKind::Implementations | code_core::search::ResultsKind::TypeDefinitions | code_core::search::ResultsKind::Peek | code_core::search::ResultsKind::Hierarchy)
+            && matches!(r.results_kind(), code_core::search::ResultsKind::Definitions | code_core::search::ResultsKind::Implementations | code_core::search::ResultsKind::Supers | code_core::search::ResultsKind::Subclasses | code_core::search::ResultsKind::Overrides | code_core::search::ResultsKind::TypeDefinitions | code_core::search::ResultsKind::Peek | code_core::search::ResultsKind::Hierarchy)
         {
             self.results_focus = true;
             self.tree_focus = false;
@@ -3753,6 +3759,33 @@ impl ReaderView {
         Some((g.pane, state.test_control(tab.id(), line)?))
     }
 
+    /// The hierarchy marker under the pointer, as laid out now (none while a dialog is open).
+    pub(crate) fn mark_hovered(&self) -> Option<(u8, usize, bool)> {
+        self.run_hover.filter(|_| self.modal.is_none()).and_then(|at| self.hierarchy_mark_at(at))
+    }
+
+    /// The hierarchy marker under a window point: its pane, 0-based line and whether it is the ↑ (left half of the
+    /// column) or the ↓, when that line has it.
+    fn hierarchy_mark_at(&self, at: gpui::Point<Pixels>) -> Option<(u8, usize, bool)> {
+        let (x, g) = self.panes.iter().find_map(|g| {
+            let (x, left) = (f32::from(at.x), f32::from(g.text.origin.x) - g.ann - g.run);
+            (g.hier > 0.0 && (left - g.hier..left).contains(&x) && at.y >= g.text.origin.y && at.y < g.text.origin.y + g.text.size.height).then_some((x - (left - g.hier), g))
+        })?;
+        let state = self.session.state();
+        let tab = state.shown(g.pane)?;
+        if !self.current_source_geometry(tab) { return None; }
+        let line = match self.sticky_hits.iter().find(|(b, pane, _)| *pane == g.pane && at.y >= b.origin.y && at.y < b.origin.y + b.size.height) {
+            Some(&(_, _, line)) => line,
+            None => {
+                let row = ((f32::from(at.y) - f32::from(g.text.origin.y)) / line_h()).floor() as usize;
+                let rows = state.presentation_view(tab.id())?.layout_rows(row + 1, state.wrap_cols(tab)).rows;
+                rows.get(row).filter(|r| r.index == 0)?.line
+            }
+        };
+        let up = x < g.hier / 2.0;
+        state.hierarchy_marks(tab.id(), line..line + 1).first().filter(|m| if up { m.up } else { m.down }).map(|_| (g.pane, line, up))
+    }
+
     fn current_source_geometry(&self, tab: &Tab) -> bool {
         self.session.state().presentation_view(tab.id()).is_some_and(|view| {
             self.source_geometry.get(tab.pane() as usize).and_then(Option::as_ref).is_some_and(|g| g.matches(&view, self))
@@ -4395,6 +4428,13 @@ impl ReaderView {
             return;
         }
         self.tree_focus = false;
+        // A click on a hierarchy marker: ↑ goes to the super, ↓ to the subtypes or overrides (of the active file).
+        if let Some((pane, line, up)) = self.hierarchy_mark_at(ev.position) {
+            if pane != self.session.state().focused_pane() {
+                self.dispatch(Command::FocusPane(pane), cx);
+            }
+            return self.dispatch(Command::HierarchyMark { line, up }, cx);
+        }
         // A click on a test's run control runs that test (its pane first takes focus: the run is of the active file).
         if let Some((pane, control)) = self.run_control_at(ev.position) {
             if pane != self.session.state().focused_pane() {
@@ -4656,7 +4696,7 @@ impl ReaderView {
             Some(Drag::Explorer | Drag::Annotations { .. }) => Some(gpui::CursorStyle::ResizeLeftRight),
             Some(Drag::Split) if self.session.state().split() == Some(Split::Columns) => Some(gpui::CursorStyle::ResizeLeftRight),
             Some(Drag::Split | Drag::Results | Drag::Terminal) => Some(gpui::CursorStyle::ResizeUpDown),
-            None if self.link.is_some() || self.run_hovered().is_some() || self.app_menu_hover || self.commands_hover || self.nav_hover.is_some() || self.preview_hover.is_some() || self.preview_widget_hover => Some(gpui::CursorStyle::PointingHand),
+            None if self.link.is_some() || self.run_hovered().is_some() || self.mark_hovered().is_some() || self.app_menu_hover || self.commands_hover || self.nav_hover.is_some() || self.preview_hover.is_some() || self.preview_widget_hover => Some(gpui::CursorStyle::PointingHand),
             None if self.text_hover && self.modal.is_none() => Some(gpui::CursorStyle::IBeam),
             _ => None,
         }
@@ -4694,10 +4734,11 @@ impl ReaderView {
         }
         self.ann_hover = over.is_some().then_some(ev.position);
         let over_run = self.modal.is_none().then(|| self.run_control_at(ev.position)).flatten();
-        if over_run != self.run_hovered() {
+        let over_mark = self.modal.is_none().then(|| self.hierarchy_mark_at(ev.position)).flatten();
+        if over_run != self.run_hovered() || over_mark != self.mark_hovered() {
             cx.notify();
         }
-        self.run_hover = over_run.is_some().then_some(ev.position);
+        self.run_hover = (over_run.is_some() || over_mark.is_some()).then_some(ev.position);
         let app_menu_hover = self.app_menu_button().contains(&ev.position);
         let commands_hover = self.modal.is_none() && self.commands_button().is_some_and(|(b, _)| b.contains(&ev.position));
         if (app_menu_hover, commands_hover) != (self.app_menu_hover, self.commands_hover) {
@@ -5135,6 +5176,17 @@ impl ReaderView {
             let x = f32::from(b.origin.x) + p.x + f32::from(p.shaped.x_for_index(at + 1));
             Some((x, f32::from(b.origin.y) + r.y - m.top + r.h / 2.0))
         })
+    }
+
+    /// For tests: the window point over pane `pane`'s ↑ (`up`) or ↓ hierarchy marker on 0-based `line`, a shown row.
+    pub fn hierarchy_mark_point(&self, pane: u8, line: usize, up: bool) -> Option<(f32, f32)> {
+        let g = self.panes.iter().find(|g| g.pane == pane && g.hier > 0.0)?;
+        let state = self.session.state();
+        let tab = state.shown(pane)?;
+        let rows = state.presentation_view(tab.id())?.layout_rows(g.rows, state.wrap_cols(tab)).rows;
+        let row = rows.iter().position(|r| r.line == line && r.index == 0)?;
+        let x = f32::from(g.text.origin.x) - g.ann - g.run - g.hier + g.hier * if up { 0.25 } else { 0.75 };
+        Some((x, f32::from(g.text.origin.y) + (row as f32 + 0.5) * line_h()))
     }
 
     /// For tests: the window point over byte `at` of the focused text, on the first shown line, unwrapped, ASCII.
@@ -5831,6 +5883,9 @@ impl ReaderView {
     /// For tests: the test run controls painted in the gutters: pane, 0-based line, glyph and colour.
     #[cfg(feature = "test-support")]
     pub fn run_controls(&self) -> Vec<(u8, usize, char, u32)> { self.painted_runs.clone() }
+    /// For tests: the hierarchy markers painted in the gutters: pane and the line's arrows.
+    #[cfg(feature = "test-support")]
+    pub fn hierarchy_marks_painted(&self) -> Vec<(u8, code_core::index::Mark)> { self.painted_marks.clone() }
     /// For tests: the test run control's tooltip as last painted.
     #[cfg(feature = "test-support")]
     pub fn run_tooltip(&self) -> Option<String> { self.painted_run_tip.clone() }
@@ -6431,21 +6486,21 @@ impl Render for ReaderView {
         let area = |x: f32, y: f32, w: f32, rows: usize| Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px(w.max(0.0)), px(rows as f32 * line_h())) };
         let mut panes = Vec::new();
         match split {
-            None => panes.push(PaneGeom { pane: 0, bar: (nav_end, self.width, toolbar_h()), text: area(fx, body_top, fw, text_rows), rows: text_rows, ann: 0.0, run: 0.0, bar_strip: Bounds::default() }),
+            None => panes.push(PaneGeom { pane: 0, bar: (nav_end, self.width, toolbar_h()), text: area(fx, body_top, fw, text_rows), rows: text_rows, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() }),
             Some(Split::Columns) => {
                 let x = if fw >= 120.0 { (fx + (fw * share).round()).clamp(fx + 60.0, self.width - 60.0) } else { fx + (fw / 2.0).floor() };
                 self.split_at = x;
-                panes.push(PaneGeom { pane: 0, bar: (nav_end, x, toolbar_h()), text: area(fx, body_top, x - fx, text_rows), rows: text_rows, ann: 0.0, run: 0.0, bar_strip: Bounds::default() });
-                panes.push(PaneGeom { pane: 1, bar: (x + 1.0, self.width, toolbar_h()), text: area(x + 1.0, body_top, self.width - x - 1.0, text_rows), rows: text_rows, ann: 0.0, run: 0.0, bar_strip: Bounds::default() });
+                panes.push(PaneGeom { pane: 0, bar: (nav_end, x, toolbar_h()), text: area(fx, body_top, x - fx, text_rows), rows: text_rows, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() });
+                panes.push(PaneGeom { pane: 1, bar: (x + 1.0, self.width, toolbar_h()), text: area(x + 1.0, body_top, self.width - x - 1.0, text_rows), rows: text_rows, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() });
             }
             Some(Split::Rows) => {
                 // Too short for two panes and a bar: the first pane alone, until there is room.
                 let top = if text_rows >= 3 { ((((text_rows - 1) as f32) * share).round() as usize).clamp(1, text_rows - 2) } else { text_rows };
                 let y = body_top + top as f32 * line_h();
                 self.split_at = y;
-                panes.push(PaneGeom { pane: 0, bar: (nav_end, self.width, toolbar_h()), text: area(fx, body_top, fw, top), rows: top, ann: 0.0, run: 0.0, bar_strip: Bounds::default() });
+                panes.push(PaneGeom { pane: 0, bar: (nav_end, self.width, toolbar_h()), text: area(fx, body_top, fw, top), rows: top, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() });
                 if text_rows >= 3 {
-                    panes.push(PaneGeom { pane: 1, bar: (fx, self.width, y), text: area(fx, y + line_h(), fw, text_rows - 1 - top), rows: text_rows - 1 - top, ann: 0.0, run: 0.0, bar_strip: Bounds::default() });
+                    panes.push(PaneGeom { pane: 1, bar: (fx, self.width, y), text: area(fx, y + line_h(), fw, text_rows - 1 - top), rows: text_rows - 1 - top, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() });
                 }
             }
         }
@@ -6474,6 +6529,12 @@ impl Render for ReaderView {
                 g.run = run;
                 g.text.origin.x += px(run);
                 g.text.size.width -= px(run);
+            }
+            // The hierarchy markers' column, left of the run controls', while the tab has markers (same 40 px rule).
+            if text && state.has_hierarchy_marks(t.id()) && f32::from(g.text.size.width) - hier_w() - num_w() - 16.0 >= 40.0 {
+                g.hier = hier_w();
+                g.text.origin.x += px(hier_w());
+                g.text.size.width -= px(hier_w());
             }
             let w = state.annotation_cols(t) as f32 * self.char_w + 12.0;
             if text && w > 12.0 && f32::from(g.text.size.width) - w - num_w() - 16.0 >= 40.0 {
@@ -6635,6 +6696,8 @@ impl Render for ReaderView {
         let mut painted_markers = Vec::new();
         #[cfg(feature = "test-support")]
         let mut painted_runs = Vec::new();
+        #[cfg(feature = "test-support")]
+        let mut painted_marks = Vec::new();
         #[cfg(feature = "test-support")]
         let mut painted_scrollbars = Vec::new();
         // Reused each frame (the test accessor): no allocation once warm.
@@ -6810,6 +6873,25 @@ impl Render for ReaderView {
             };
             #[cfg(feature = "test-support")]
             painted_runs.extend(runs.iter().map(|&(_, line, mark, color)| (g.pane, line, mark.glyph(), color)));
+            // Hierarchy markers (viewport only), the same way: row and the line's arrows.
+            let hier: Vec<(f32, code_core::index::Mark)> = match tab {
+                Some(t) if g.hier > 0.0 && !transient => {
+                    let starts: Vec<(usize, f32)> = rows.iter().filter(|r| r.number > 0 && r.y >= band).map(|r| (r.number as usize - 1, r.y)).collect();
+                    let below: &[code_core::index::Mark] = match (starts.first(), starts.last()) {
+                        (Some(&(lo, _)), Some(&(hi, _))) => state.hierarchy_marks(t.id(), lo..hi + 1),
+                        _ => &[],
+                    };
+                    let below = below.iter().filter_map(|m| {
+                        let at = starts.partition_point(|&(line, _)| line < m.line as usize);
+                        starts.get(at).filter(|&&(line, _)| line == m.line as usize).map(|&(_, y)| (y, *m))
+                    });
+                    let pinned = sticky.iter().filter_map(|(line, row)| state.hierarchy_marks(t.id(), *line..*line + 1).first().map(|m| (row.y, *m)));
+                    pinned.chain(below).collect()
+                }
+                _ => Vec::new(),
+            };
+            #[cfg(feature = "test-support")]
+            painted_marks.extend(hier.iter().map(|&(_, m)| (g.pane, m)));
             let hovered = self.ann_hovered().and_then(|(_, t, line)| Some(self.session.annotation(t, line)?.commit.sha.clone()));
             let ann: Vec<(f32, String, Option<f32>, bool)> = match tab {
                 Some(t) if g.ann > 0.0 && !transient => rows.iter().filter(|r| r.number > 0 && r.y >= band).filter_map(|r| {
@@ -6843,11 +6925,11 @@ impl Render for ReaderView {
             });
             #[cfg(feature = "test-support")]
             painted_markers.extend(change_marks.iter().map(|&(_, glyph, color)| (glyph, color)));
-            frames.push(PaneFrame { relative_caret: tab.and_then(|t| state.relative_number_origin(t.id())), inline: Vec::new(), csv, row_parts, sticky_parts, preview_button: self.preview_button(*g), find: self.find_box(g), geom: *g, focused: g.pane == focused && split.is_some(), tabs, rows, marks, bookmarks, sticky_bookmarks, comparison_marks, change_marks, sticky_change, runs, link, decor, hscroll, picture, markdown, pending, unshowable, hint, start, sticky, sticky_decor, ann, scrollbar });
+            frames.push(PaneFrame { relative_caret: tab.and_then(|t| state.relative_number_origin(t.id())), inline: Vec::new(), csv, row_parts, sticky_parts, preview_button: self.preview_button(*g), find: self.find_box(g), geom: *g, focused: g.pane == focused && split.is_some(), tabs, rows, marks, bookmarks, sticky_bookmarks, comparison_marks, change_marks, sticky_change, runs, hier, link, decor, hscroll, picture, markdown, pending, unshowable, hint, start, sticky, sticky_decor, ann, scrollbar });
             if let Some(frame) = frames.last_mut() { frame.inline = self.inline_annotations(frame, window); }
         }
         #[cfg(feature = "test-support")]
-        { self.painted_markers = painted_markers; self.painted_runs = painted_runs; self.painted_scrollbars = painted_scrollbars; self.painted_inline = frames.iter().flat_map(|frame| frame.inline.iter().cloned().map(|annotation| (frame.geom.pane, annotation))).collect(); }
+        { self.painted_markers = painted_markers; self.painted_runs = painted_runs; self.painted_marks = painted_marks; self.painted_scrollbars = painted_scrollbars; self.painted_inline = frames.iter().flat_map(|frame| frame.inline.iter().cloned().map(|annotation| (frame.geom.pane, annotation))).collect(); }
         self.source_geometry = [0, 1].map(|pane| self.session.state().presentation_shown(pane).filter(|tab| self.session.state().csv(tab.id()).is_none()).and_then(|tab| self.session.state().presentation_view(tab.id())).and_then(|view| SourceGeometry::new(&view, self)));
         self.sticky_hits = sticky_hits;
         self.start_hits = start_hits;
@@ -6969,9 +7051,14 @@ impl Render for ReaderView {
             Some((x, f32::from(at.y) + 16.0, w, lines))
         });
         // The hovered test run control's tooltip, beside the pointer, cut to the window's width.
-        let run_tip = self.run_hovered().zip(self.run_hover).and_then(|((pane, control), at)| {
+        // A hierarchy marker's says what it leads to.
+        let run_tip = self.run_hover.and_then(|at| {
             let state = self.session.state();
-            let tooltip = state.test_control_tooltip(state.shown(pane)?.id(), control.line)?;
+            let tooltip = match (self.run_hovered(), self.mark_hovered()) {
+                (Some((pane, control)), _) => state.test_control_tooltip(state.shown(pane)?.id(), control.line)?,
+                (None, Some((pane, line, up))) => state.hierarchy_tooltip(state.shown(pane)?.id(), line, up)?,
+                (None, None) => return None,
+            };
             let fits = ((self.width - 24.0) / self.char_w).floor().max(1.0) as usize;
             let label = code_core::chrome::ellipsize(&tooltip, fits);
             let w = lenz_content::wrap::width(&label) as f32 * self.char_w + 16.0;
@@ -7259,6 +7346,18 @@ impl Render for ReaderView {
                                 window.with_content_mask(Some(gpui::ContentMask { bounds: column }), |window| {
                                     for &(row, _, mark, color) in &f.runs {
                                         paint_run_mark(window, cx_, ty + (row + 0.5) * m.line_h, m.line_h, mark, color);
+                                    }
+                                });
+                            }
+                            if g.hier > 0.0 {
+                                // The hierarchy markers' column, left of the run controls': ↑ in its left half, ↓ in its right.
+                                let hx = tx - g.ann - g.run - g.hier;
+                                let column = Bounds { origin: gpui::point(px(hx), px(ty)), size: gpui::size(px(g.hier), text.size.height) };
+                                let glyph_x = |half: f32| hx + g.hier * half - char_w / 2.0;
+                                window.with_content_mask(Some(gpui::ContentMask { bounds: column }), |window| {
+                                    for &(row, mark) in &f.hier {
+                                        if mark.up { lenz_gpui::text(window, cx, m, glyph_x(0.25), ty + row * m.line_h, "↑", palette.accent); }
+                                        if mark.down { lenz_gpui::text(window, cx, m, glyph_x(0.75), ty + row * m.line_h, "↓", palette.accent); }
                                     }
                                 });
                             }
@@ -7764,6 +7863,8 @@ struct PaneFrame {
     sticky_change: Vec<(f32, char, u32)>,
     /// Test run controls: row (in lines from the top, sticky lines included), 0-based line, glyph and colour.
     runs: Vec<(f32, usize, code_core::test_results::Mark, u32)>,
+    /// Hierarchy markers: row (as `runs`) and the line's arrows.
+    hier: Vec<(f32, code_core::index::Mark)>,
     /// The linked identifier's row and display range.
     link: Option<(f32, std::ops::Range<usize>)>,
     /// Underlines (mutable) and strikethroughs (deprecated): row, display range, colour, modifier bits.

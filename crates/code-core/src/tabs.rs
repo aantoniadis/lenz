@@ -72,6 +72,8 @@ pub struct Tab {
     pub(crate) declarations: Option<Arc<lenz_content::highlight::Declarations>>,
     /// Ruby tests, from the same parse; kept and moved through edits until the next parse (see [`crate::test_items`]).
     pub(crate) tests: Option<crate::test_items::TabTests>,
+    /// Hierarchy markers from the symbol index, moved through edits until the index reads this text again.
+    pub(crate) hierarchy: Option<crate::session::TabMarks>,
     /// Inlay hints of a document version (shown only while it is the document's).
     pub(crate) hints: Option<(u64, Arc<crate::decor::Hints>)>,
     pub(crate) decor_source: Option<crate::session::SemanticSource>,
@@ -252,6 +254,7 @@ impl Tab {
             folds: None,
             declarations: None,
             tests: None,
+            hierarchy: None,
             hints: None,
             decor_source: None,
             tokens: None,
@@ -370,6 +373,7 @@ impl Tab {
             folds: self.folds.clone(),
             declarations: self.declarations.clone(),
             tests: self.tests.clone(),
+            hierarchy: self.hierarchy.clone(),
             hints: self.hints.clone(),
             decor_source: self.decor_source.clone(),
             tokens: self.tokens.clone(),

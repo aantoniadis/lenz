@@ -145,7 +145,7 @@ fn rust_module(relative: &str) -> Option<String> {
 }
 
 /// The type an `impl` block is for: `impl<T> Show for Box<T>` → `Box`, `impl Session` → `Session`.
-fn impl_type(header: &str) -> String {
+pub(crate) fn impl_type(header: &str) -> String {
     let rest = header.rsplit_once(" for ").map_or_else(|| header.trim_start_matches("impl"), |(_, ty)| ty).trim_start();
     // Generic parameters right after `impl` belong to the block, not the type.
     let rest = if rest.starts_with('<') { skip_generics(rest).trim_start() } else { rest };

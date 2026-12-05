@@ -3,7 +3,8 @@ use super::*;
 use crate::{semantics::Lane, session::SemanticSource};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum ResultSlot { Semantic { server: u64, lane: Lane }, Search, Navigation, Preview, Validate, SavedComparison, /// One buffer's draft change markers.
+pub(crate) enum ResultSlot { Semantic { server: u64, lane: Lane }, /// Go to Super's targets, read from the symbol index.
+    Index, Search, Navigation, Preview, Validate, SavedComparison, /// One buffer's draft change markers.
     Markers(crate::text::BufferId) }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ResultStage { Targets, Retrieved, Hierarchy, SyntaxHierarchy, Search, ProjectSyntax, Outline, Declarations, NavigationRank, NavigationValidate, Preview, Validate, SavedComparison, Markers }

@@ -42,6 +42,8 @@ mod branch_picker;
 mod trust;
 #[path = "input_tests/test_runs.rs"]
 mod test_runs;
+#[path = "input_tests/hierarchy_marks.rs"]
+mod hierarchy_marks;
 use crossterm::event::{KeyEvent, KeyModifiers};
 use lenz_content::theme::{ThemeOverrides, ThemePaths};
 use std::{
@@ -617,7 +619,9 @@ fn declaration_search_follows_a_coarse_checkout_through_keys() {
     settle(&mut a, |a| a.session.state().results().is_some_and(|r| r.done() && r.hits().len() == 1));
     std::fs::write(&path, "class WatchOmega; end\n").unwrap();
     a.apply(Completion::Changed(code_core::watch::Change { overflow: true, ..Default::default() }));
-    settle(&mut a, |a| a.session.state().results().is_some_and(|r| r.done() && r.hits().first().is_some_and(|h| &*h.text == "WatchOmega")));
+    // Indexing settles too: the search reruns over the reindexed file once it does, replacing the list Enter opens from.
+    settle(&mut a, |a| a.session.state().index_coverage().complete() && a.session.state().index_coverage().pending == 0
+        && a.session.state().results().is_some_and(|r| r.done() && r.hits().first().is_some_and(|h| &*h.text == "WatchOmega")));
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     for (w, h) in [(26, 8), (100, 26)] { draw(&mut a, w, h); }
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 26)).unwrap();

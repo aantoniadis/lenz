@@ -105,6 +105,10 @@ pub(crate) struct PaneGeometry {
     /// The test run controls drawn: their column (right of the line numbers) and each one's row and 0-based line.
     pub run_x: Option<u16>,
     pub runs: Vec<(u16, usize)>,
+    /// The hierarchy markers drawn: the ↑ column (↓ is the one right of it) and each marked row's 0-based line and
+    /// arrows.
+    pub mark_x: Option<u16>,
+    pub marks: Vec<(u16, code_core::index::Mark)>,
     pub hits: Vec<TextHit>,
     source: Option<SourceIdentity>,
 }
@@ -900,7 +904,7 @@ impl App {
         );
         let message = self.session.status_message();
         // A terminal has no pointer hover: with nothing more specific to say, the caret line's test run control does.
-        let message = if message.is_empty() { self.session.caret_test_tooltip().unwrap_or(message) } else { message };
+        let message = if message.is_empty() { self.session.caret_test_tooltip().or_else(|| self.session.caret_hierarchy_tooltip()).unwrap_or(message) } else { message };
         line(
             frame.buffer_mut(),
             message_rect,
@@ -2024,6 +2028,16 @@ fn run_cells(state: &State, pane: u8, width: u16) -> u16 {
     u16::from(width >= gutter + 1 + 8 && state.has_test_controls(tab.id()))
 }
 
+/// The hierarchy markers' two cells (↑, ↓) right of the run control's, in a pane showing a file with markers (none
+/// for any other file, so its gutter is unchanged), and none when they would leave the text fewer than 8 columns.
+fn mark_cells(state: &State, pane: u8, width: u16) -> u16 {
+    if marker_cells(state, pane) == 0 { return 0; }
+    let Some(tab) = state.shown(pane) else { return 0 };
+    let Some(view) = state.view(tab.id()) else { return 0 };
+    let gutter = number_cells(view.line_count()) + 3 + MARKER_CELLS + run_cells(state, pane, width);
+    if width >= gutter + 2 + 8 && state.has_hierarchy_marks(tab.id()) { 2 } else { 0 }
+}
+
 /// Pane `pane`'s text within `area`: right of the gutter and left of the scrollbar column, which a pane showing text, a
 /// preview or a table has unless its text would be narrower than 12 columns (the strip goes before the text does).
 fn text_area(state: &State, pane: u8, area: Rect) -> Rect {
@@ -2031,7 +2045,7 @@ fn text_area(state: &State, pane: u8, area: Rect) -> Rect {
     let view = state.shown(pane).and_then(|t| Some((t, state.view(t.id())?)));
     let gutter = view
         .as_ref()
-        .map_or(3 + MARKER_CELLS, |(_, view)| number_cells(view.line_count()) + 3 + marker_cells(state, pane) + run_cells(state, pane, area.width))
+        .map_or(3 + MARKER_CELLS, |(_, view)| number_cells(view.line_count()) + 3 + marker_cells(state, pane) + run_cells(state, pane, area.width) + mark_cells(state, pane, area.width))
         .saturating_add(annotation_cells(state, pane, area.width))
         .min(area.width);
     let scrolls = view.is_some_and(|(tab, view)| view.snapshot().image().is_none() || tab.image_source());
@@ -2556,7 +2570,13 @@ fn draw_pane(
         (1.., Some(first), Some(last)) => state.test_controls(tab.id(), first.line..last.line + 1),
         _ => Vec::new(),
     };
-    if run > 0 { geometry.run_x = geometry.text.x.checked_sub(2); }
+    let hier = mark_cells(state, pane, area.width);
+    let marks = match (hier, rows.first(), rows.last()) {
+        (1.., Some(first), Some(last)) => state.hierarchy_marks(tab.id(), first.line..last.line + 1).to_vec(),
+        _ => Vec::new(),
+    };
+    if run > 0 { geometry.run_x = geometry.text.x.checked_sub(2 + hier); }
+    if hier > 0 { geometry.mark_x = geometry.text.x.checked_sub(3); }
     if rows.is_empty() && layout.pending.is_some() {
         line(frame.buffer_mut(), geometry.text, "Preparing text…", style(p.dim, p.bg));
     }
@@ -2567,6 +2587,8 @@ fn draw_pane(
         extent = extent.zip(native.as_ref().and_then(|row| row.extent)).map(|(a, b)| a.max(b));
         let control = controls.binary_search_by_key(&r.line, |c| c.line).ok().filter(|_| r.index == 0).and_then(|i| controls.get(i));
         if control.is_some() { geometry.runs.push((y, r.line)); }
+        let mark = marks.binary_search_by_key(&r.line, |m| m.line as usize).ok().filter(|_| r.index == 0).map(|i| marks[i]);
+        if let Some(m) = mark { geometry.marks.push((y, m)); }
         draw_source_row(
             frame.buffer_mut(),
             state,
@@ -2578,6 +2600,7 @@ fn draw_pane(
             area.x,
             false,
             (run, control),
+            (hier, mark),
             &mut geometry.hits,
             p,
         );
@@ -2601,8 +2624,11 @@ fn draw_pane(
         geometry.hits.retain(|h| h.y != y);
         geometry.rows.retain(|(cy, ..)| *cy != y);
         geometry.runs.retain(|(cy, _)| *cy != y);
+        geometry.marks.retain(|(cy, _)| *cy != y);
         let control = (run > 0 && r.index == 0).then(|| state.test_control(tab.id(), r.line)).flatten();
         if control.is_some() { geometry.runs.push((y, r.line)); }
+        let mark = (hier > 0 && r.index == 0).then(|| state.hierarchy_marks(tab.id(), r.line..r.line + 1).first().copied()).flatten();
+        if let Some(m) = mark { geometry.marks.push((y, m)); }
         // The pinned line covers the whole row: nothing of the scrolled line beneath shows past its end.
         let row = Rect::new(area.x, y, geometry.text.right().saturating_sub(area.x), 1);
         ratatui::widgets::Widget::render(ratatui::widgets::Clear, row, frame.buffer_mut());
@@ -2618,6 +2644,7 @@ fn draw_pane(
             area.x,
             true,
             (run, control.as_ref()),
+            (hier, mark),
             &mut geometry.hits,
             p,
         );
@@ -2714,6 +2741,7 @@ fn draw_source_row(
     gutter_x: u16,
     sticky: bool,
     (run, control): (u16, Option<&code_core::test_results::Control>),
+    (hier, mark): (u16, Option<code_core::index::Mark>),
     hits: &mut Vec<TextHit>,
     p: &Palette,
 ) {
@@ -2735,11 +2763,11 @@ fn draw_source_row(
     } else {
         None
     };
-    let mark = if changed { "▌" } else if bookmark.is_some() { "●" } else { " " };
+    let mark_glyph = if changed { "▌" } else if bookmark.is_some() { "●" } else { " " };
     let fold_mark = fold.map_or(" ", |(_, shut)| if shut { "▸" } else { "▾" });
     // The blame column first: the line's date and author on its commit's age shade (none on wrapped and sticky rows).
     let digits = number_cells(view.line_count()) as usize + 3;
-    let ann = (area.x.saturating_sub(gutter_x) as usize).saturating_sub(digits + usize::from(MARKER_CELLS + run)) as u16;
+    let ann = (area.x.saturating_sub(gutter_x) as usize).saturating_sub(digits + usize::from(MARKER_CELLS + run + hier)) as u16;
     if ann > 0 {
         let a = matches!(tab.blame_status(), Some(code_core::blame::Status::Ready))
             .then(|| tab.annotation_with_width(r.line, state.layout().annotation_cols())).flatten().filter(|_| r.index == 0 && !sticky);
@@ -2772,13 +2800,19 @@ fn draw_source_row(
         (_, Some(c)) => c.mark.glyph().encode_utf8(&mut glyph),
         (_, None) => " ",
     };
+    // The hierarchy markers right of it: ↑ then ↓ (blank cells on other lines of a file with markers).
+    let arrows = match (hier, mark) {
+        (0, _) => "",
+        (_, Some(m)) => match (m.up, m.down) { (true, true) => "↑↓", (true, false) => "↑ ", (false, true) => " ↓", _ => "  " },
+        (_, None) => "  ",
+    };
     let number = if r.index == 0 {
         format!(
-            "{marker}{}{:>width$}{glyph}{}",
-            mark,
+            "{marker}{}{:>width$}{glyph}{arrows}{}",
+            mark_glyph,
             state.line_number(tab.id(), r.line),
             fold_mark,
-            width = gutter.saturating_sub(2 + usize::from(MARKER_CELLS + run))
+            width = gutter.saturating_sub(2 + usize::from(MARKER_CELLS + run + hier))
         )
     } else {
         " ".repeat(gutter)
@@ -2804,8 +2838,11 @@ fn draw_source_row(
             buf[(gutter_x + 1, y)].set_fg(color(code_core::markers::deleted_color(p)));
         }
     }
-    if let Some(c) = control && run > 0 && area.x >= gutter_x + 2 && let Some(cell) = buf.cell_mut((area.x - 2, y)) {
+    if let Some(c) = control && run > 0 && area.x >= gutter_x + 2 + hier && let Some(cell) = buf.cell_mut((area.x - 2 - hier, y)) {
         cell.set_fg(color(c.color(p, p.gutter_bg)));
+    }
+    if mark.is_some() && hier > 0 && area.x >= gutter_x + 3 {
+        for x in [area.x - 3, area.x - 2] { if let Some(cell) = buf.cell_mut((x, y)) { cell.set_fg(color(p.accent)); } }
     }
     let Some(native) = native.as_ref() else {
         line(buf, Rect::new(area.x, y, area.width, 1), "Preparing text…", style(p.dim, base));

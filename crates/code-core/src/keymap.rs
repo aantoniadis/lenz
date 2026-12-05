@@ -206,6 +206,8 @@ const INTELLIJ: &[Preset] = &[
     (CommandId::PeekDefinition, &["Alt+F12"]),
     (CommandId::TypeDefinition, &["Ctrl+Shift+B"]),
     (CommandId::Implementation, &["Ctrl+Alt+B"]),
+    // IntelliJ's Go to Super Method (Cmd+U on macOS); macOS terminals send Cmd+Backspace as Ctrl+U in the text.
+    (CommandId::GoToSuper, &["Ctrl+U"]),
     (CommandId::AnnotateBlame, &["Alt+B"]),
     (CommandId::Usages, &["Shift+F12"]),
     (CommandId::CallHierarchy, &["Ctrl+Alt+H"]),

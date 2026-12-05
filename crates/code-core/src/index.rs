@@ -30,7 +30,8 @@ pub struct Indexed {
 
 impl Indexed {
     pub fn new(decl: Declaration, line: u32, line_start: u32) -> Self {
-        let lower = decl.name.to_lowercase().into();
+        // an impl is never ranked: no lowercase copy
+        let lower = if decl.kind == highlight::DeclKind::Impl { Box::default() } else { decl.name.to_lowercase().into() };
         Self { decl, line, line_start, lower }
     }
 
@@ -89,6 +90,56 @@ pub struct DeclIndex {
     limited: bool,
     /// A chunk is being indexed.
     pub(crate) running: bool,
+    /// Files declaring a subtype of each supertype name, and files declaring each type name (by last segment).
+    // shortcut: these maps are not counted in the byte budget (a few entries per type); count them if it binds.
+    subs: HashMap<Box<str>, Vec<Arc<str>>>,
+    types: HashMap<Box<str>, Vec<Arc<str>>>,
+}
+
+/// A declaration found through the relations: its file and record.
+pub type Found = (Arc<str>, Indexed);
+
+/// A line's hierarchy markers: ↑ it overrides or extends something, ↓ something overrides or extends it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    pub line: u32,
+    pub up: bool,
+    pub down: bool,
+}
+/// Relations followed at most per question, as a type hierarchy level is.
+pub const RELATION_LIMIT: usize = 200;
+
+fn type_like(kind: highlight::DeclKind) -> bool {
+    matches!(kind, highlight::DeclKind::Module | highlight::DeclKind::Type | highlight::DeclKind::Interface)
+}
+
+fn method_like(kind: highlight::DeclKind) -> bool {
+    matches!(kind, highlight::DeclKind::Method | highlight::DeclKind::Function)
+}
+
+/// The name a type declaration answers to in relations: a Rust impl's type (its last segment), else its name. Indexed
+/// impls already carry that name; an impl header (`impl<T> Show for a::S<T>`) is read for it.
+pub(crate) fn relation_name(decl: &Declaration) -> std::borrow::Cow<'_, str> {
+    if decl.kind != highlight::DeclKind::Impl || !decl.name.strip_prefix("impl").is_some_and(|rest| rest.starts_with([' ', '<'])) { return (&*decl.name).into(); }
+    let ty = crate::reference::impl_type(&decl.name);
+    ty.rsplit("::").next().unwrap_or_default().to_owned().into()
+}
+
+/// Whether a supertype written `written` can be the type whose namespace path is `qualified`: an unqualified name
+/// matches every type of that name (its last segment already matched); `Admin::Base` matches a path ending in
+/// `Admin::Base`; `::Base` only a top-level `Base`.
+fn written_matches(written: &str, qualified: &str) -> bool {
+    match written.strip_prefix("::") {
+        Some(root) => qualified == root,
+        None => !written.contains("::") || qualified == written || qualified.strip_suffix(written).is_some_and(|rest| rest.ends_with("::")),
+    }
+}
+
+/// The relation keys `items` adds under `path`: the supertype names its declarations name, and its type names.
+fn relation_keys(items: &[Indexed]) -> (std::collections::BTreeSet<&str>, std::collections::BTreeSet<&str>) {
+    let subs = items.iter().flat_map(|i| i.decl.supers().iter().map(|s| s.last())).collect();
+    let types = items.iter().filter(|i| type_like(i.decl.kind)).map(|i| &*i.decl.name).collect();
+    (subs, types)
 }
 
 impl DeclIndex {
@@ -103,6 +154,8 @@ impl DeclIndex {
             limit,
             limited: false,
             running: false,
+            subs: HashMap::new(),
+            types: HashMap::new(),
         }
     }
 
@@ -153,6 +206,15 @@ impl DeclIndex {
     pub fn invalidate(&mut self, path: &Arc<str>, exists: bool) {
         if let Some((_, items, _, _, _, _)) = self.files.remove(path) {
             self.bytes -= file_bytes(path, &items);
+            let (subs, types) = relation_keys(&items);
+            for (map, keys) in [(&mut self.subs, subs), (&mut self.types, types)] {
+                for key in keys {
+                    if let Some(files) = map.get_mut(key) {
+                        files.retain(|f| f != path);
+                        if files.is_empty() { map.remove(key); }
+                    }
+                }
+            }
             self.limited = self.limited && self.bytes >= self.limit;
         }
         self.failed.remove(path);
@@ -234,6 +296,10 @@ impl DeclIndex {
                     return;
                 }
                 self.bytes += bytes;
+                let (subs, types) = relation_keys(&items);
+                for (map, keys) in [(&mut self.subs, subs), (&mut self.types, types)] {
+                    for key in keys { map.entry(key.into()).or_default().push(path.clone()); }
+                }
                 self.files.insert(path, (stamp, items, syntax_errors, fingerprint, decoded_digest, None));
             }
             FileIndex::TooLarge => _ = self.failed.insert(path, true),
@@ -271,15 +337,242 @@ impl DeclIndex {
             && Arc::ptr_eq(&record.1, &items) && record.4 == digest { record.5 = Some(source); }
     }
 
+    /// Whether `path` has a record (read, or read from an unsaved draft).
+    pub(crate) fn holds(&self, path: &str) -> bool {
+        self.files.contains_key(path)
+    }
+
+    /// The types, Rust impls and methods named on `line` of `path`.
+    pub(crate) fn named_on(&self, path: &str, line: u32) -> Vec<Indexed> {
+        self.files.get(path).map_or_else(Vec::new, |r| r.1.iter()
+            .filter(|i| i.line == line && (type_like(i.decl.kind) || method_like(i.decl.kind) || i.decl.kind == highlight::DeclKind::Impl)).cloned().collect())
+    }
+
     pub(crate) fn source(&self, path: &str) -> Option<crate::search::DiskSource> {
         let record = self.files.get(path)?;
         Some(crate::search::DiskSource { stamp: record.0?, digest: record.4 })
+    }
+
+    /// The declarations naming the type (or Rust impl) `target` in `path` as a direct supertype (`class X < Target`,
+    /// `include Target`, `impl Target for X`): all of them (a hierarchy level shows its own limit).
+    pub fn subtypes(&self, path: &str, target: &Indexed) -> Vec<Found> {
+        let name = relation_name(&target.decl);
+        let qualified = self.qualified(path, target);
+        self.related(&self.subs, &name, usize::MAX, |_, d| d.decl.supers().iter().any(|s| s.last() == name && written_matches(&s.name, &qualified)))
+    }
+
+    /// The type, module or Rust impl declared in `path` starting, or with its name, on `line`, named `name` (or ending
+    /// in it). Ruby LSP's items start at the `class` keyword.
+    pub fn type_at(&self, path: &str, line: u32, name: &str) -> Option<Indexed> {
+        let last = name.rsplit("::").next().unwrap_or(name);
+        self.files.get(path)?.1.iter().find(|i| (i.line == line || i.decl.first_line == line) && (type_like(i.decl.kind) || i.decl.kind == highlight::DeclKind::Impl)
+            && (&*i.decl.name == last || relation_name(&i.decl) == last)).cloned()
+    }
+
+    /// The innermost type, module, Rust impl or method in `path` whose lines hold `line`.
+    pub fn enclosing(&self, path: &str, line: u32) -> Option<Indexed> {
+        self.files.get(path)?.1.iter().rfind(|i| (type_like(i.decl.kind) || method_like(i.decl.kind) || i.decl.kind == highlight::DeclKind::Impl)
+            && i.decl.first_line <= line && line <= i.decl.last_line).cloned()
+    }
+
+    /// The type and module declarations named `name` (a reopened class gives one per file that opens it).
+    pub fn types_named(&self, name: &str) -> Vec<Found> {
+        self.related(&self.types, name, RELATION_LIMIT, |_, d| type_like(d.decl.kind) && &*d.decl.name == name)
+    }
+
+    fn related(&self, map: &HashMap<Box<str>, Vec<Arc<str>>>, name: &str, limit: usize, keep: impl Fn(&Arc<str>, &Indexed) -> bool) -> Vec<Found> {
+        let mut found: Vec<Found> = map.get(name).into_iter().flatten()
+            .filter_map(|path| Some((path, self.files.get(path)?)))
+            .flat_map(|(path, record)| record.1.iter().filter(|i| keep(path, i)).map(move |i| (path.clone(), i.clone())))
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.decl.range.start.cmp(&b.1.decl.range.start)));
+        found.truncate(limit);
+        found
+    }
+
+    /// The direct supertypes of the type (or Rust impl) `item` in `path`, in the order it names them.
+    pub fn supertypes(&self, item: &Indexed) -> Vec<Found> {
+        let mut found: Vec<Found> = item.decl.supers().iter().flat_map(|s| self.resolve(s)).collect();
+        found.truncate(RELATION_LIMIT);
+        found
+    }
+
+    /// The declarations a written supertype names (a reopened class gives one per file that opens it).
+    fn resolve(&self, s: &highlight::Super) -> Vec<Found> {
+        self.related(&self.types, s.last(), RELATION_LIMIT, |p, d| type_like(d.decl.kind) && &*d.decl.name == s.last() && written_matches(&s.name, &self.qualified(p, d)))
+    }
+
+    /// A type's namespace path in `path`, its own name last (`Admin::Dog`), from the types and modules enclosing it and
+    /// the namespace written before each name.
+    fn qualified(&self, path: &str, item: &Indexed) -> String {
+        let part = |d: &Declaration| -> String {
+            let scope = d.scope().trim_start_matches("::");
+            let name = relation_name(d);
+            if scope.is_empty() { name.into_owned() } else { format!("{scope}::{name}") }
+        };
+        let mut parts = vec![part(&item.decl)];
+        if let Some(record) = self.files.get(path) {
+            let mut parent = item.decl.parent;
+            while let Some(owner) = parent.and_then(|p| record.1.get(p as usize)) {
+                if type_like(owner.decl.kind) { parts.push(part(&owner.decl)); }
+                parent = owner.decl.parent;
+            }
+        }
+        parts.reverse();
+        parts.join("::")
+    }
+
+    /// The methods (or functions) named as `like` directly inside the declaration at `owner` in `path`'s records; in
+    /// Ruby, only class methods for a class method (`def self.x`) and only instance methods for an instance method.
+    fn methods_in(&self, path: &Arc<str>, owner: &Indexed, like: &Indexed) -> Vec<Found> {
+        let Some(record) = self.files.get(path) else { return Vec::new() };
+        let Some(at) = record.1.iter().position(|i| i.decl.range == owner.decl.range && i.decl.name_range == owner.decl.name_range) else { return Vec::new() };
+        let ruby = is_ruby(path);
+        record.1.iter().filter(|i| i.decl.parent == Some(at as u32) && method_like(i.decl.kind) && i.decl.name == like.decl.name
+            && (!ruby || singleton(i) == singleton(like)))
+            .map(|i| (path.clone(), i.clone())).collect()
+    }
+
+    /// The declaration holding `method` in `path`, if it is a type, module or impl.
+    pub(crate) fn owner(&self, path: &Arc<str>, method: &Indexed) -> Option<Indexed> {
+        let owner = self.files.get(path)?.1.get(method.decl.parent? as usize)?;
+        (type_like(owner.decl.kind) || owner.decl.kind == highlight::DeclKind::Impl).then(|| owner.clone())
+    }
+
+    /// The methods `method` (in `path`) overrides: the same name in the nearest supertypes that define it, the
+    /// superclass chain and modules level by level (Ruby: the one method its `super` calls).
+    pub fn super_methods(&self, path: &Arc<str>, method: &Indexed) -> Vec<Found> {
+        let Some(owner) = self.owner(path, method) else { return Vec::new() };
+        if is_ruby(path) {
+            let mut seen = std::collections::HashSet::new();
+            return self.ruby_super_method(&owner, method, &mut seen).unwrap_or_default();
+        }
+        let mut level = self.supertypes(&owner);
+        let mut seen = std::collections::HashSet::new();
+        while !level.is_empty() {
+            level.retain(|(p, i)| seen.insert((p.clone(), i.decl.range.start)));
+            let found: Vec<Found> = level.iter().flat_map(|(p, t)| self.methods_in(p, t, method)).take(RELATION_LIMIT).collect();
+            if !found.is_empty() { return found; }
+            level = level.iter().flat_map(|(_, t)| self.supertypes(t)).take(RELATION_LIMIT).collect();
+        }
+        Vec::new()
+    }
+
+    /// The method Ruby's `super` calls from `owner`'s method `name`: the ancestors in Ruby's order, the included
+    /// modules last included first (each followed by the modules it includes), then the superclass and its own
+    /// ancestors; the first ancestor defining `method`'s name wins. A class method (`def self.x`) looks only up the
+    /// superclass chain: included modules give instance methods. Shortcut: a module the superclass chain also includes
+    /// is visited where the subclass includes it (Ruby skips that include); `prepend`, `extend` and `class << self` are
+    /// not recorded.
+    fn ruby_super_method(&self, owner: &Indexed, method: &Indexed, seen: &mut std::collections::HashSet<(Arc<str>, u32)>) -> Option<Vec<Found>> {
+        let supers = owner.decl.supers();
+        let modules = supers.iter().filter(|s| s.interface && !singleton(method)).rev();
+        for s in modules.chain(supers.iter().filter(|s| !s.interface)) {
+            let group: Vec<Found> = self.resolve(s).into_iter().filter(|(p, i)| seen.len() < RELATION_LIMIT && seen.insert((p.clone(), i.decl.range.start))).collect();
+            let found: Vec<Found> = group.iter().flat_map(|(p, t)| self.methods_in(p, t, method)).collect();
+            if !found.is_empty() { return Some(found); }
+            if let Some(found) = group.iter().find_map(|(_, t)| self.ruby_super_method(t, method, seen)) { return Some(found); }
+        }
+        None
+    }
+
+    /// Every type below `target` (in `path`), nearest first: what a ↓ marker lists, as [`Self::overriding_methods`]
+    /// looks at every level. The type hierarchy unfolds [`Self::subtypes`] one level at a time instead.
+    pub fn descendants(&self, path: &Arc<str>, target: &Indexed) -> Vec<Found> {
+        self.relatives(path, target, false).into_iter().map(|(f, _)| f).collect()
+    }
+
+    /// The methods overriding `method` (in `path`): the same name in every subtype below its owner.
+    pub fn overriding_methods(&self, path: &Arc<str>, method: &Indexed) -> Vec<Found> {
+        let Some(owner) = self.owner(path, method) else { return Vec::new() };
+        let mut level = self.subtypes(path, &owner);
+        let (mut seen, mut found) = (std::collections::HashSet::new(), Vec::new());
+        while !level.is_empty() && found.len() < RELATION_LIMIT {
+            level.retain(|(p, i)| seen.insert((p.clone(), i.decl.range.start)));
+            found.extend(level.iter().flat_map(|(p, t)| self.methods_in(p, t, method)));
+            level = level.iter().flat_map(|(p, t)| self.subtypes(p, t)).take(RELATION_LIMIT).collect();
+        }
+        found.truncate(RELATION_LIMIT);
+        found
+    }
+
+    /// The hierarchy markers of `path`'s declarations, by line: ↑ on a type with an indexed supertype and on a method
+    /// whose super Go to Super finds, ↓ on a type with subtypes and on a method overridden below (as
+    /// [`Self::super_methods`] and [`Self::overriding_methods`] answer, each type's relatives read once).
+    pub fn hierarchy(&self, path: &str) -> Vec<Mark> {
+        use std::collections::HashSet;
+        let Some((path, record)) = self.files.get_key_value(path) else { return Vec::new() };
+        let ruby = is_ruby(path);
+        let key = |m: &Indexed| (m.decl.name.clone(), ruby && singleton(m));
+        // per owner: the (name, class method) of the methods above it and below it
+        type Names = HashSet<(Box<str>, bool)>;
+        let mut owners: HashMap<u32, (Names, Names)> = HashMap::new();
+        let mut marks: Vec<Mark> = Vec::new();
+        for item in record.1.iter() {
+            let kind = item.decl.kind;
+            let (up, down) = if type_like(kind) || kind == highlight::DeclKind::Impl {
+                (!self.supertypes(item).is_empty(), type_like(kind) && !self.subtypes(path, item).is_empty())
+            } else if let Some(at) = item.decl.parent.filter(|_| method_like(kind))
+                && let Some(owner) = self.owner(path, item) {
+                let (above, below) = owners.entry(at).or_insert_with(|| {
+                    // Ruby: instance methods from every ancestor, class methods from the superclass chain only
+                    let above = self.relatives(path, &owner, true).into_iter()
+                        .flat_map(|((p, t), chain)| self.members(&p, &t).into_iter().map(key).filter(move |k| !k.1 || chain).collect::<Vec<_>>()).collect();
+                    let below = self.relatives(path, &owner, false).into_iter()
+                        .flat_map(|((p, t), _)| self.members(&p, &t).into_iter().map(key).collect::<Vec<_>>()).collect();
+                    (above, below)
+                });
+                (above.contains(&key(item)), below.contains(&key(item)))
+            } else { continue };
+            if up || down { marks.push(Mark { line: item.line, up, down }); }
+        }
+        marks.sort_by_key(|m| m.line);
+        marks.dedup_by(|b, a| a.line == b.line && { a.up |= b.up; a.down |= b.down; true });
+        marks
+    }
+
+    /// `owner`'s ancestors (`up`) or descendants, at most [`RELATION_LIMIT`], each with whether it is on the superclass
+    /// chain (no included module on the way).
+    fn relatives(&self, path: &Arc<str>, owner: &Indexed, up: bool) -> Vec<(Found, bool)> {
+        let mut seen = std::collections::HashSet::from([(path.clone(), owner.decl.range.start)]);
+        let (mut found, mut level) = (Vec::new(), vec![((path.clone(), owner.clone()), true)]);
+        while !level.is_empty() && found.len() < RELATION_LIMIT {
+            let mut next = Vec::new();
+            for ((p, t), chain) in &level {
+                let near: Vec<(Found, bool)> = if up {
+                    t.decl.supers().iter().flat_map(|s| self.resolve(s).into_iter().map(move |f| (f, *chain && !s.interface))).collect()
+                } else {
+                    self.subtypes(p, t).into_iter().map(|f| (f, true)).collect()
+                };
+                next.extend(near.into_iter().filter(|(f, _)| seen.insert((f.0.clone(), f.1.decl.range.start))));
+            }
+            found.extend(next.iter().cloned());
+            level = next;
+        }
+        found.truncate(RELATION_LIMIT);
+        found
+    }
+
+    /// The methods directly inside the declaration `owner` in `path`'s records.
+    fn members(&self, path: &Arc<str>, owner: &Indexed) -> Vec<&Indexed> {
+        let Some(record) = self.files.get(path) else { return Vec::new() };
+        let Some(at) = record.1.iter().position(|i| i.decl.range == owner.decl.range && i.decl.name_range == owner.decl.name_range) else { return Vec::new() };
+        record.1.iter().filter(|i| i.decl.parent == Some(at as u32) && method_like(i.decl.kind)).collect()
     }
 
     /// The records as they are now, shared, for a ranking job.
     pub fn snapshot(&self) -> Vec<(Arc<str>, Arc<[Indexed]>)> {
         self.files.iter().map(|(p, (_, items, _, _, _, _))| (p.clone(), items.clone())).collect()
     }
+}
+
+fn is_ruby(path: &str) -> bool {
+    highlight::detect(Path::new(path), "") == Some(highlight::Language::Ruby)
+}
+
+/// Whether a Ruby method is a class method (`def self.x`, `def Name.x`): its name does not follow `def ` directly.
+fn singleton(method: &Indexed) -> bool {
+    method.decl.name_range.start.saturating_sub(method.decl.range.start) > 4
 }
 
 fn file_bytes(path: &str, items: &[Indexed]) -> usize {
@@ -346,13 +639,23 @@ pub(crate) fn index_document(doc: &crate::document::Document, stamp: Option<Stam
 
 fn declaration_records(doc: &crate::document::Document, current: impl Fn() -> bool + Send + Clone + 'static) -> Option<(Arc<[Indexed]>, bool)> {
     let lang = doc.language()?;
-    let found = highlight::declarations_while(lang, doc.text().clone(), current)?;
-    // `impl` blocks and Markdown sections are scopes for sticky lines and breadcrumbs, not names to search for.
+    let found = highlight::declarations_with_supers_while(lang, doc.text().clone(), current)?;
+    // Markdown sections are scopes for sticky lines and breadcrumbs, not names to search for. A trait's `impl` block
+    // stays, for the trait it implements and the methods it holds, named by its type's last segment and never ranked
+    // ([`rank`]); an inherent `impl` relates nothing. Parents are renumbered past the dropped ones.
+    let keep = |d: &Declaration| match d.kind {
+        highlight::DeclKind::Heading => false,
+        highlight::DeclKind::Impl => !d.supers().is_empty(),
+        _ => true,
+    };
+    let kept: Vec<Option<u32>> = found.items.iter().scan(0u32, |n, d| Some(keep(d).then(|| { *n += 1; *n - 1 }))).collect();
     let items: Arc<[Indexed]> = found
         .items
         .into_iter()
-        .filter(|d| !matches!(d.kind, highlight::DeclKind::Impl | highlight::DeclKind::Heading))
-        .map(|d| {
+        .filter(keep)
+        .map(|mut d| {
+            d.parent = d.parent.and_then(|p| kept.get(p as usize).copied().flatten());
+            if d.kind == highlight::DeclKind::Impl { d.name = relation_name(&d).into_owned().into(); }
             let line = doc.line_of(d.name_range.start as usize);
             let start = doc.line_range(line).start;
             Indexed::new(d, line as u32, start as u32)
@@ -371,7 +674,7 @@ pub fn rank(files: &[(Arc<str>, Arc<[Indexed]>)], query: &str, current: impl Fn(
         if i % 256 == 0 && !current() {
             return None;
         }
-        for item in items.iter() {
+        for item in items.iter().filter(|i| ranked(i)) {
             if let Some(s) = lenz_content::fuzzy::score_lowered(&q, &item.lower, item.decl.name.len()) {
                 matched += 1;
                 hits.push((s, path, item));
@@ -391,10 +694,15 @@ pub(crate) fn merge_ranked(previous: Ranked, next: Ranked, query: &str) -> Ranke
     let mut items = previous.0;
     items.extend(next.0);
     let lower = query.to_lowercase();
-    let mut scored: Vec<_> = items.iter().filter_map(|(path, item)|
+    let mut scored: Vec<_> = items.iter().filter(|(_, item)| ranked(item)).filter_map(|(path, item)|
         lenz_content::fuzzy::score_lowered(&lower, &item.lower, item.decl.name.len()).map(|score| (score, path, item))).collect();
     keep_best(&mut scored);
     (scored.into_iter().map(|(_, path, item)| (path.clone(), item.clone())).collect(), matched)
+}
+
+/// Whether a record is a name to search for: `impl` headers are kept for their relations only.
+fn ranked(item: &Indexed) -> bool {
+    item.decl.kind != highlight::DeclKind::Impl
 }
 
 fn keep_best(hits: &mut Vec<(i64, &Arc<str>, &Indexed)>) {
@@ -436,6 +744,124 @@ mod tests {
         ix.invalidate(&path, true); ix.next_chunk(); ix.add(path.clone(), index_file(d.path(), "a.rb", || true)); ix.running = false;
         assert!(ix.fingerprints().is_empty(), "reuse off has no suppression baseline");
         assert_eq!(ix.changed_since(&path, old), Some(true));
+    }
+
+    /// An index of `files` (path, text) written under `dir`.
+    fn indexed(dir: &Path, files: &[(&str, &str)]) -> DeclIndex {
+        let mut ix = DeclIndex::new(INDEX_BYTES);
+        for (path, text) in files {
+            std::fs::write(dir.join(path), text).unwrap();
+            ix.enqueue([Arc::from(*path)], false);
+        }
+        while !ix.next_chunk().is_empty() {}
+        for (path, _) in files { ix.add(Arc::from(*path), index_file(dir, path, || true)); }
+        ix.running = false;
+        ix
+    }
+
+    fn names(found: &[Found]) -> Vec<String> {
+        found.iter().map(|(p, i)| format!("{p}:{}", i.decl.name)).collect()
+    }
+
+    #[test]
+    fn relations_answer_subtypes_supers_and_overrides_and_follow_changes() {
+        let d = tempfile::tempdir().unwrap();
+        let ruby = [
+            ("animal.rb", "class Animal\n  def speak\n    \"...\"\n  end\nend\n"),
+            ("dog.rb", "module Loud\n  def shout; end\nend\n\nclass Dog < Animal\n  include Loud\n\n  def speak\n    super + \"woof\"\n  end\nend\n"),
+            ("puppy.rb", "class Puppy < Dog\n  def speak\n    \"yip\"\n  end\nend\n"),
+            // namespaces: `Admin::Dog` is not the top-level `Dog`
+            ("admin.rb", "module Admin\n  class Dog < ::Animal\n  end\nend\nclass Admin::Cat < Admin::Dog\nend\nclass Stray < ::Dog\nend\n"),
+        ];
+        let mut ix = indexed(d.path(), &ruby);
+        let find = |ix: &DeclIndex, path: &str, name: &str, line: u32| -> (Arc<str>, Indexed) {
+            let record = ix.files.get(path).unwrap();
+            (Arc::from(path), record.1.iter().find(|i| &*i.decl.name == name && i.line == line).unwrap_or_else(|| panic!("{path}:{name}:{line} in {:?}", record.1.iter().map(|i| (&*i.decl.name, i.line)).collect::<Vec<_>>())).clone())
+        };
+        let subs = |ix: &DeclIndex, path: &str, name: &str, line: u32| { let (p, t) = find(ix, path, name, line); names(&ix.subtypes(&p, &t)) };
+        assert_eq!(subs(&ix, "animal.rb", "Animal", 0), ["admin.rb:Dog", "dog.rb:Dog"]);
+        assert_eq!(subs(&ix, "dog.rb", "Dog", 4), ["admin.rb:Stray", "puppy.rb:Puppy"], "`Dog` may be either; `::Dog` and `Admin::Dog` decide");
+        assert_eq!(subs(&ix, "admin.rb", "Dog", 1), ["admin.rb:Cat", "puppy.rb:Puppy"]);
+        assert_eq!(subs(&ix, "dog.rb", "Loud", 0), ["dog.rb:Dog"], "a mixin's includers");
+        let (_, dog) = find(&ix, "dog.rb", "Dog", 4);
+        assert_eq!(names(&ix.supertypes(&dog)), ["animal.rb:Animal", "dog.rb:Loud"]);
+        let (_, cat) = find(&ix, "admin.rb", "Cat", 4);
+        assert_eq!(names(&ix.supertypes(&cat)), ["admin.rb:Dog"], "`Admin::Dog`, not the top-level `Dog`");
+        let (path, animal_speak) = find(&ix, "animal.rb", "speak", 1);
+        assert_eq!(names(&ix.overriding_methods(&path, &animal_speak)), ["dog.rb:speak", "puppy.rb:speak"], "every subtype below");
+        let (path, puppy_speak) = find(&ix, "puppy.rb", "speak", 1);
+        assert_eq!(names(&ix.super_methods(&path, &puppy_speak)), ["dog.rb:speak"], "the nearest");
+        let (path, shout) = find(&ix, "dog.rb", "shout", 1);
+        assert!(ix.super_methods(&path, &shout).is_empty() && ix.overriding_methods(&path, &shout).is_empty());
+        // a rewrite drops and adds relations with the file's records
+        std::fs::write(d.path().join("puppy.rb"), "class Puppy < Animal\nend\n").unwrap();
+        let puppy: Arc<str> = "puppy.rb".into();
+        ix.invalidate(&puppy, true); ix.next_chunk(); ix.add(puppy.clone(), index_file(d.path(), "puppy.rb", || true)); ix.running = false;
+        assert_eq!(subs(&ix, "animal.rb", "Animal", 0), ["admin.rb:Dog", "dog.rb:Dog", "puppy.rb:Puppy"]);
+        assert_eq!(subs(&ix, "dog.rb", "Dog", 4), ["admin.rb:Stray"]);
+        ix.invalidate(&puppy, false);
+        assert_eq!(subs(&ix, "animal.rb", "Animal", 0), ["admin.rb:Dog", "dog.rb:Dog"], "a removed file's relations go");
+        assert!(!ix.subs.values().flatten().any(|p| *p == puppy) && !ix.types.values().flatten().any(|p| *p == puppy));
+
+        // Rust: a trait's implementations and their methods, through impl blocks whose parents survive the index
+        let rust = [("lib.rs", "pub trait Show {\n    fn show(&self);\n}\n\npub struct S;\n\nimpl Show for S {\n    fn show(&self) {}\n}\n\nimpl S {\n    fn new() -> Self { S }\n}\n")];
+        let ix = indexed(d.path(), &rust);
+        assert_eq!(subs(&ix, "lib.rs", "Show", 0), ["lib.rs:S"], "the trait impl, named by its type; the inherent one is not kept");
+        assert_eq!(ix.files["lib.rs"].1.iter().filter(|i| i.decl.kind == highlight::DeclKind::Impl).count(), 1);
+        let (path, trait_show) = find(&ix, "lib.rs", "show", 1);
+        let (_, impl_show) = find(&ix, "lib.rs", "show", 7);
+        assert_eq!(ix.overriding_methods(&path, &trait_show).iter().map(|f| f.1.line).collect::<Vec<_>>(), [7]);
+        assert_eq!(ix.super_methods(&path, &impl_show).iter().map(|f| f.1.line).collect::<Vec<_>>(), [1]);
+        let marks: Vec<(u32, bool, bool)> = ix.hierarchy("lib.rs").iter().map(|m| (m.line, m.up, m.down)).collect();
+        assert_eq!(marks, [(0, false, true), (1, false, true), (6, true, false), (7, true, false)], "the trait and its signature ↓, the impl and its method ↑");
+        assert!(rank(&ix.snapshot(), "impl", || true).unwrap().0.is_empty(), "impl headers are not names to search for");
+        assert_eq!(rank(&ix.snapshot(), "show", || true).unwrap().1, 3, "the trait's signature, its implementation and the trait");
+    }
+
+    #[test]
+    fn a_ruby_method_supers_in_rubys_own_lookup_order() {
+        let d = tempfile::tempdir().unwrap();
+        let ruby = [
+            ("animal.rb", "class Animal\n  include Tame\n  def speak; end\n  def eat; end\nend\n"),
+            ("mods.rb", "module Tame\n  def eat; end\n  def sit; end\nend\nmodule Base\n  def sleep; end\nend\nmodule Loud\n  include Base\n  def speak; end\nend\nmodule Quiet\n  def speak; end\nend\n"),
+            ("dog.rb", "class Dog < Animal\n  include Loud\n  include Quiet\n  def speak; super; end\n  def eat; super; end\n  def sleep; super; end\n  def sit; super; end\n  def self.speak; super; end\n  def self.find; super; end\nend\n"),
+            ("pet.rb", "class Pet\n  def self.find; end\n  def find; end\nend\nclass Cat < Pet\n  def find; super; end\n  def self.find; super; end\nend\n"),
+        ];
+        let ix = indexed(d.path(), &ruby);
+        let path: Arc<str> = "dog.rb".into();
+        let supers = |name: &str| {
+            let method = ix.files["dog.rb"].1.iter().find(|i| &*i.decl.name == name).unwrap().clone();
+            ix.super_methods(&path, &method).iter().map(|f| (f.0.to_string(), f.1.line)).collect::<Vec<_>>()
+        };
+        let at = |path: &str, line: u32| vec![(path.to_string(), line)];
+        assert_eq!(supers("speak"), at("mods.rb", 12), "`Quiet#speak`, included last: before `Loud#speak` and the superclass");
+        assert_eq!(supers("sleep"), at("mods.rb", 5), "a module's own include comes before the superclass");
+        assert_eq!(supers("eat"), at("animal.rb", 3), "the superclass before its own modules");
+        assert_eq!(supers("sit"), at("mods.rb", 2), "then the superclass's modules");
+        let method = |path: &str, line: u32| ix.files[path].1.iter().find(|i| i.line == line && method_like(i.decl.kind)).unwrap().clone();
+        let of = |path: &str, line: u32| { let p: Arc<str> = path.into(); ix.super_methods(&p, &method(path, line)).iter().map(|f| (f.0.to_string(), f.1.line)).collect::<Vec<_>>() };
+        assert_eq!(of("dog.rb", 7), [], "a class method: the modules' and the superclass's instance `speak` are not its super");
+        assert_eq!(of("pet.rb", 5), at("pet.rb", 2), "an instance method's super is an instance method");
+        assert_eq!(of("pet.rb", 6), at("pet.rb", 1), "a class method's super is a class method");
+        let pet: Arc<str> = "pet.rb".into();
+        assert_eq!(ix.overriding_methods(&pet, &method("pet.rb", 1)).iter().map(|f| f.1.line).collect::<Vec<_>>(), [6]);
+        // what tells a class method: never a comment above a method, nor `private def`
+        let notes = [("notes.rb", "class Notes\n  # says hi\n  def hi; end\n  private def hide; end\n  def self.make; end\n  def Notes.build; end\nend\n")];
+        let nx = indexed(d.path(), &notes);
+        let kinds: Vec<(String, bool)> = nx.files["notes.rb"].1.iter().filter(|i| method_like(i.decl.kind)).map(|i| (i.decl.name.to_string(), singleton(i))).collect();
+        assert_eq!(kinds, [("hi".into(), false), ("hide".into(), false), ("make".into(), true), ("build".into(), true)]);
+        let mark = |line, up, down| Mark { line, up, down };
+        assert_eq!(ix.hierarchy("pet.rb"), [mark(0, false, true), mark(1, false, true), mark(2, false, true), mark(4, true, false), mark(5, true, false), mark(6, true, false)]);
+        assert_eq!(ix.hierarchy("dog.rb"), [mark(0, true, false), mark(3, true, false), mark(4, true, false), mark(5, true, false), mark(6, true, false)],
+            "every instance method has a super; the class methods `self.speak` and `self.find` have none");
+        assert_eq!(ix.hierarchy("mods.rb")[..2], [mark(0, false, true), mark(1, false, true)], "a module is included; its `eat` is overridden in `Dog`");
+        // every method's arrows agree with what clicking them finds
+        for (path, record) in &ix.files {
+            for m in record.1.iter().filter(|i| method_like(i.decl.kind)) {
+                let at = ix.hierarchy(path).into_iter().find(|k| k.line == m.line).unwrap_or(mark(m.line, false, false));
+                assert_eq!((at.up, at.down), (!ix.super_methods(path, m).is_empty(), !ix.overriding_methods(path, m).is_empty()), "{path}:{}", m.decl.name);
+            }
+        }
     }
 
     #[test]

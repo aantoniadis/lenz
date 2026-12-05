@@ -991,12 +991,51 @@ pub struct Declaration {
     pub depth: u16,
     /// The innermost enclosing declaration's index in [`Declarations::items`].
     pub parent: Option<u32>,
+    /// Its place among types, when it has one to tell (read only by [`declarations_with_supers_while`]).
+    pub lineage: Option<Box<Lineage>>,
+}
+
+/// What a type declaration says about its place among types.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Lineage {
+    /// The supertypes it names.
+    pub supers: Box<[Super]>,
+    /// The namespace written before its own name: `Admin` in Ruby's `class Admin::Dog`.
+    pub scope: Box<str>,
+}
+
+/// A supertype a declaration names (`class A < B`, `include M`, `impl T for S`), and whether it is an interface, trait
+/// or mixin. Ruby keeps the name as written (`Admin::Base`); other languages keep its last segment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Super {
+    pub name: Box<str>,
+    pub interface: bool,
+}
+
+impl Super {
+    /// The name's last segment, which relations are keyed by.
+    pub fn last(&self) -> &str {
+        self.name.rsplit("::").next().unwrap_or_default()
+    }
+}
+
+impl Declaration {
+    /// The supertypes it names.
+    pub fn supers(&self) -> &[Super] {
+        self.lineage.as_ref().map_or(&[], |l| &l.supers)
+    }
+
+    /// The namespace written before its name.
+    pub fn scope(&self) -> &str {
+        self.lineage.as_ref().map_or("", |l| &l.scope)
+    }
 }
 
 impl Declaration {
     /// Memory this record holds, for index budgets.
     pub fn bytes(&self) -> usize {
-        size_of::<Self>() + self.name.len()
+        size_of::<Self>() + self.name.len() + self.lineage.as_ref().map_or(0, |l| size_of::<Lineage>() + l.scope.len()
+            + l.supers.iter().map(|s| size_of::<Super>() + s.name.len()).sum::<usize>())
     }
 }
 
@@ -1112,8 +1151,12 @@ const HTML_TAGS: &str = "
 const TS_NAMESPACES: &str = "(internal_module name: (_) @name) @definition.module";
 /// CSS rules, by their selectors.
 const CSS_TAGS: &str = "(rule_set (selectors) @name) @definition.selector";
-/// Rust `impl` blocks, which the upstream tags query omits; named by their header.
-const RUST_IMPLS: &str = "(impl_item type: (_) @name) @definition.impl";
+/// Rust `impl` blocks, which the upstream tags query omits, named by their header; and a trait's required methods
+/// (signatures without a body), which implementations override.
+const RUST_IMPLS: &str = "
+(impl_item type: (_) @name) @definition.impl
+(trait_item body: (declaration_list (function_signature_item name: (identifier) @name) @definition.method))
+";
 /// Markdown sections, by their heading's text.
 const MARKDOWN_TAGS: &str = "
 (section (atx_heading heading_content: (_) @name)) @definition.heading
@@ -1131,6 +1174,11 @@ struct Tags {
 /// Whether a parse can list runnable tests ([`Want::tests`]): Ruby's RSpec and Minitest.
 pub fn has_tests(lang: Language) -> bool {
     lang == Language::Ruby
+}
+
+/// Whether [`declarations_with_supers_while`] reads supertypes for `lang`.
+pub fn has_relations(lang: Language) -> bool {
+    relations_query(lang).is_some()
 }
 
 pub fn has_declarations(lang: Language) -> bool {
@@ -1329,6 +1377,11 @@ fn relations_now(lang: Language, text: &str, current: &dyn Fn() -> bool) -> Opti
     parser.set_language(&config(lang)?.language).ok()?;
     let mut progress = |_: &tree_sitter::ParseState| if current() { ControlFlow::Continue(()) } else { ControlFlow::Break(()) };
     let tree = parser.parse_with_options(&mut |offset, _| text.as_bytes().get(offset..).unwrap_or_default(), None, Some(ParseOptions::new().progress_callback(&mut progress)))?;
+    relations_in(rel, text, &tree, current)
+}
+
+/// The relations in `tree`, a parse of `text`; `None` once `current` says the work is obsolete.
+fn relations_in(rel: &Relations, text: &str, tree: &tree_sitter::Tree, current: &dyn Fn() -> bool) -> Option<Vec<Relation>> {
     let mut out = Vec::new();
     {
         let mut cursor = QueryCursor::new();
@@ -1381,11 +1434,20 @@ fn relations_now(lang: Language, text: &str, current: &dyn Fn() -> bool) -> Opti
 /// says the work is obsolete.
 pub fn declarations_while(lang: Language, text: Arc<str>, current: impl Fn() -> bool + Send + 'static) -> Option<Declarations> {
     tags(lang)?;
-    on_worker(move || declarations_now(lang, &text, &within(PARSE_LIMIT, &current)))
+    on_worker(move || declarations_now(lang, &text, &within(PARSE_LIMIT, &current), false))
 }
 
-fn declarations_now(lang: Language, text: &str, current: &dyn Fn() -> bool) -> Option<Declarations> {
+/// [`declarations_while`], each declaration with the supertypes it names, read from the same parse (the project index's
+/// relations: who extends, includes or implements what).
+pub fn declarations_with_supers_while(lang: Language, text: Arc<str>, current: impl Fn() -> bool + Send + 'static) -> Option<Declarations> {
+    tags(lang)?;
+    on_worker(move || declarations_now(lang, &text, &within(PARSE_LIMIT, &current), true))
+}
+
+fn declarations_now(lang: Language, text: &str, current: &dyn Fn() -> bool, supers: bool) -> Option<Declarations> {
     let tags = tags(lang)?;
+    // compiled here, before the arena: a query compiled inside it would be freed with the tree
+    let rel = if supers { relations(lang) } else { None };
     if !current() {
         return None;
     }
@@ -1400,7 +1462,50 @@ fn declarations_now(lang: Language, text: &str, current: &dyn Fn() -> bool) -> O
         None,
         Some(ParseOptions::new().progress_callback(&mut progress)),
     )?;
-    declarations_in(tags, lang, text, &tree, current)
+    let mut found = declarations_in(tags, lang, text, &tree, current)?;
+    if let Some(rel) = rel {
+        attach_supers(&mut found.items, relations_in(rel, text, &tree, current)?, text, lang == Language::Ruby);
+    }
+    Some(found)
+}
+
+/// Each relation's supertype on the declaration it is written in: the innermost one starting where the relation's
+/// site does (a class, module, trait or impl), else the one whose name is the relation's subtype. With `scoped` (Ruby,
+/// whose namespaces are declarations), supertypes keep their written namespace and types the one before their name.
+fn attach_supers(items: &mut [Declaration], relations: Vec<Relation>, text: &str, scoped: bool) {
+    let mut lineage: Vec<Lineage> = vec![Lineage::default(); items.len()];
+    // where declarations start (the innermost wins) and where their names do
+    let mut sites = std::collections::HashMap::new();
+    let mut names = std::collections::HashMap::new();
+    for (i, d) in items.iter().enumerate() {
+        sites.insert(d.range.start as usize, i);
+        names.entry(d.name_range.start as usize).or_insert(i);
+    }
+    for r in relations {
+        let start = if scoped { r.sup.start - written_scope(text, r.sup.start).len() } else { r.sup.start };
+        let Some(name) = text.get(start..r.sup.end) else { continue };
+        let Some(&at) = sites.get(&r.site.start).or_else(|| names.get(&r.sub.start)) else { continue };
+        let sup = Super { name: name.chars().filter(|c| !c.is_whitespace()).take(NAME_CHARS).collect::<String>().into(), interface: r.sup_kind == DeclKind::Interface };
+        if !lineage[at].supers.contains(&sup) { lineage[at].supers = lineage[at].supers.iter().cloned().chain([sup]).collect(); }
+    }
+    for (d, mut l) in items.iter_mut().zip(lineage) {
+        if scoped && matches!(d.kind, DeclKind::Module | DeclKind::Type) {
+            let scope = written_scope(text, d.name_range.start as usize);
+            l.scope = scope.strip_suffix("::").unwrap_or(scope).into();
+        }
+        if l != Lineage::default() { d.lineage = Some(Box::new(l)); }
+    }
+}
+
+/// The `A::B::` path written right before byte `at` (empty when none), a leading `::` included.
+fn written_scope(text: &str, at: usize) -> &str {
+    let mut start = at;
+    while let Some(before) = text.get(..start).and_then(|t| t.strip_suffix("::")) {
+        let segment = before.len() - before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_').len();
+        start -= 2 + segment;
+        if segment == 0 { break; }
+    }
+    text.get(start..at).unwrap_or_default()
 }
 
 /// The declarations in `tree`, a parse of `text`; `None` once `current` says the work is obsolete.
@@ -1462,6 +1567,7 @@ fn declarations_in(tags: &Tags, lang: Language, text: &str, tree: &tree_sitter::
                 last_line,
                 depth: 0,
                 parent: None,
+                lineage: None,
             });
         }
     }
@@ -2340,6 +2446,31 @@ mod tests {
         let kinds = relations(Language::Rust, text);
         assert!(kinds.iter().any(|(s, _, k, sk)| s == "S" && *k == DeclKind::Impl && *sk == DeclKind::Interface));
         assert!(kinds.iter().any(|(s, _, k, _)| s == "Fancy" && *k == DeclKind::Interface));
+    }
+
+    #[test]
+    fn declarations_carry_the_supertypes_they_name_from_one_parse() {
+        let supers = |lang, text: &str| -> Vec<(String, Vec<(String, bool)>)> {
+            let found = declarations_with_supers_while(lang, text.into(), || true).unwrap();
+            assert_eq!(found.items.iter().map(|d| (&d.name, d.kind)).collect::<Vec<_>>(),
+                declarations_while(lang, text.into(), || true).unwrap().items.iter().map(|d| (&d.name, d.kind)).collect::<Vec<_>>(), "the same declarations");
+            found.items.iter().filter(|d| !d.supers().is_empty())
+                .map(|d| (d.name.to_string(), d.supers().iter().map(|s| (s.name.to_string(), s.interface)).collect())).collect()
+        };
+        let ruby = "class Animal\n  def speak; end\nend\nmodule Admin\n  class Dog < Animal\n    include Loud\n    def speak; super; end\n  end\nend\nclass Puppy < Admin::Dog\nend\n";
+        assert_eq!(supers(Language::Ruby, ruby), vec![
+            ("Dog".to_string(), vec![("Animal".to_string(), false), ("Loud".to_string(), true)]),
+            ("Puppy".to_string(), vec![("Admin::Dog".to_string(), false)]),
+        ]);
+        let rust = "trait Show {}\ntrait Fancy: Show {}\nimpl Show for S {\n    fn show(&self) {}\n}\nimpl S {}\n";
+        assert_eq!(supers(Language::Rust, rust), vec![
+            ("Fancy".to_string(), vec![("Show".to_string(), true)]),
+            ("impl Show for S".to_string(), vec![("Show".to_string(), true)]),
+        ]);
+        assert!(declarations_while(Language::Ruby, ruby.into(), || true).unwrap().items.iter().all(|d| d.lineage.is_none()), "only on request");
+        let found = declarations_with_supers_while(Language::Ruby, "class Admin::Cat < ::Base::Pet\nend\nclass Plain\nend\n".into(), || true).unwrap();
+        assert_eq!((found.items[0].scope(), &*found.items[0].supers()[0].name, found.items[0].supers()[0].last()), ("Admin", "::Base::Pet", "Pet"));
+        assert!(found.items[1].lineage.is_none(), "nothing to tell, nothing kept");
     }
 
     #[test]

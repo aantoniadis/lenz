@@ -23,6 +23,7 @@ mod presentation;
 mod selection;
 mod results_bench;
 mod run_controls_bench;
+mod hierarchy_markers_bench;
 mod problems;
 mod inline_diagnostics;
 mod project_syntax;
@@ -2390,7 +2391,9 @@ fn declaration_search_follows_a_coarse_checkout_through_keys(cx: &mut TestAppCon
     settle(cx, &f, |v| v.session().state().results().is_some_and(|r| r.done() && r.hits().len() == 1));
     std::fs::write(&path, "class WatchOmega; end\n").unwrap();
     f.view.update(cx, |v, cx| v.dispatch(Completion::Changed(code_core::watch::Change { paths: [root.join("app")].into(), ..Default::default() }), cx));
-    settle(cx, &f, |v| v.session().state().results().is_some_and(|r| r.done() && r.hits().first().is_some_and(|h| &*h.text == "WatchOmega")));
+    // Indexing settles too: the search reruns over the reindexed file once it does, replacing the list Enter opens from.
+    settle(cx, &f, |v| v.session().state().index_coverage().complete() && v.session().state().index_coverage().pending == 0
+        && v.session().state().results().is_some_and(|r| r.done() && r.hits().first().is_some_and(|h| &*h.text == "WatchOmega")));
     let mut window = visual(cx, &f);
     for (w, h) in [(220., 90.), (900., 500.)] {
         window.simulate_resize(size(px(w), px(h)));

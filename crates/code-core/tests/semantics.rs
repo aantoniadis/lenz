@@ -2141,7 +2141,7 @@ fn the_context_menu_lists_navigation_then_copy_and_copies_paths() {
     use code_core::session::MenuEntry::{Command as C, Separator};
     assert_eq!(f.s.context_menu(), vec![
         C(CommandId::Definition), C(CommandId::PeekDefinition), C(CommandId::TypeDefinition),
-        C(CommandId::Implementation), C(CommandId::Usages), C(CommandId::CallHierarchy),
+        C(CommandId::Implementation), C(CommandId::GoToSuper), C(CommandId::Usages), C(CommandId::CallHierarchy),
         C(CommandId::TypeHierarchy), C(CommandId::Documentation), C(CommandId::RenameSymbol), Separator,
         C(CommandId::Collapse), C(CommandId::Expand), C(CommandId::CollapseAll), C(CommandId::ExpandAll), Separator,
         C(CommandId::Copy), C(CommandId::SendSelectionToTerminal), C(CommandId::Cut), C(CommandId::Paste), C(CommandId::Delete), C(CommandId::ReadOnlyMode),
@@ -2644,6 +2644,232 @@ fn the_server_type_hierarchy_loads_levels_and_switches_direction() {
     f.settle(hierarchy_settled);
     assert_eq!(type_rows(&f.s), vec![(0, "Shape".into())], "Shape has no supertypes");
     assert!(sent(&f.log, "typeHierarchy/subtypes").len() == 1 && sent(&f.log, "typeHierarchy/supertypes").len() == 1);
+}
+
+#[test]
+fn ruby_subtypes_come_from_the_symbol_index_and_supertypes_from_the_server() {
+    // Ruby LSP answers no subtypes: the symbol index's relations do, level by level, and the server is not asked.
+    let mut f = fixture_as("ruby-lsp", &[("FAKE_LSP_TYPE_HIERARCHY", "1")], &[
+        ("Gemfile", ""), ("animal.rb", "class Animal\nend\n"), ("dog.rb", "class Dog < Animal\n  include Loud\nend\n"),
+        ("puppy.rb", "class Puppy < Dog\nend\n"), ("loud.rb", "module Loud\nend\n"),
+    ], serde_json::json!({}), std::sync::Arc::new(Instant::now));
+    f.s.dispatch(Command::OpenRoot(f.root.clone()));
+    f.open("animal.rb");
+    f.settle(|s| s.state().index_coverage().complete() && s.state().index_coverage().indexed >= 4);
+    f.caret("Animal");
+    f.s.dispatch(Command::TypeHierarchy(Direction::Subtypes));
+    f.settle(hierarchy_settled);
+    assert_eq!(type_rows(&f.s), vec![(0, "Animal".into()), (1, "Dog".into())]);
+    f.s.dispatch(Command::ToggleCall(1));
+    f.settle(hierarchy_settled);
+    assert_eq!(type_rows(&f.s), vec![(0, "Animal".into()), (1, "Dog".into()), (2, "Puppy".into())]);
+    assert!(sent(&f.log, "typeHierarchy/subtypes").is_empty(), "the server is not asked");
+    let rows = f.s.state().results().unwrap();
+    assert!(rows.hits()[2].path.ends_with("puppy.rb") && rows.hits()[2].line == 0, "Puppy at its name");
+    f.s.dispatch(Command::HierarchyDirection(Direction::Supertypes));
+    f.settle(hierarchy_settled);
+    assert_eq!(sent(&f.log, "typeHierarchy/supertypes").len(), 1, "supertypes stay with the server");
+    f.open("loud.rb");
+    f.caret("Loud");
+    f.s.dispatch(Command::TypeHierarchy(Direction::Subtypes));
+    f.settle(|s| hierarchy_settled(s) && type_rows(s).first().is_some_and(|r| r.1 == "Loud"));
+    assert_eq!(type_rows(&f.s), vec![(0, "Loud".into()), (1, "Dog".into())], "a module's includers");
+}
+
+#[test]
+fn go_to_super_opens_the_overridden_method_lists_a_class_supers_and_says_when_there_is_none() {
+    let mut f = fixture_as("ruby-lsp", &[("FAKE_LSP_TYPE_HIERARCHY", "1")], &[
+        ("Gemfile", ""), ("animal.rb", "class Animal\n  def speak\n    \"...\"\n  end\nend\n"),
+        ("dog.rb", "class Dog < Animal\n  include Loud\n\n  def speak\n    super + \"woof\"\n  end\nend\n"),
+        ("loud.rb", "module Loud\nend\n"), ("puppy.rb", "class Puppy < Dog\nend\n"),
+        ("record.rb", "class ApplicationRecord < ActiveRecord::Base\nend\n"),
+    ], serde_json::json!({}), std::sync::Arc::new(Instant::now));
+    f.s.dispatch(Command::OpenRoot(f.root.clone()));
+    f.open("dog.rb");
+    f.settle(|s| s.state().index_coverage().complete() && s.state().index_coverage().indexed >= 5);
+    let bytes = |f: &Fixture, name: &str| std::fs::read_to_string(f.root.join(name)).unwrap();
+    let before: Vec<String> = ["animal.rb", "dog.rb", "puppy.rb"].iter().map(|n| bytes(&f, n)).collect();
+    // In `Dog#speak`: `Animal#speak` opens, its name selected.
+    f.caret("super +");
+    f.s.dispatch(Command::GoToSuper);
+    f.settle(|s| s.state().asking().is_none() && s.state().current_source().is_some_and(|d| d.source().ends_with("animal.rb")));
+    assert_eq!(f.s.dispatch(Command::Copy).copy.as_deref(), Some("speak"));
+    assert_eq!(f.s.state().selection().map(|s| s.range().start), Some("class Animal\n  def ".len()));
+    // On `class Dog`: its superclass and its mixin, listed in that order.
+    f.open("dog.rb");
+    f.caret("Dog <");
+    f.s.dispatch(Command::GoToSuper);
+    f.settle(|s| s.state().asking().is_none() && s.state().results().is_some_and(|r| r.results_kind() == ResultsKind::Supers));
+    let r = f.s.state().results().unwrap();
+    assert_eq!(r.hits().iter().map(|h| (h.path.rsplit('/').next().unwrap().to_owned(), h.line)).collect::<Vec<_>>(), [("animal.rb".to_owned(), 0), ("loud.rb".to_owned(), 0)]);
+    assert!(r.kind().starts_with("Supers"), "{}", r.kind());
+    // One super opens: `Puppy`'s `Dog`.
+    f.open("puppy.rb");
+    f.caret("Puppy");
+    f.s.dispatch(Command::GoToSuper);
+    f.settle(|s| s.state().asking().is_none() && s.state().current_source().is_some_and(|d| d.source().ends_with("dog.rb")));
+    assert_eq!(f.s.dispatch(Command::Copy).copy.as_deref(), Some("Dog"));
+    // No super: said so, nothing moves.
+    f.open("animal.rb");
+    f.caret("Animal");
+    f.s.dispatch(Command::GoToSuper);
+    f.settle(|s| s.state().notices().iter().any(|n| n == "Go to Super: `Animal` has no supertype"));
+    assert!(f.s.state().current_source().unwrap().source().ends_with("animal.rb"));
+    // A superclass outside the index (a gem's): the server's supertypes, as Type Hierarchy shows them.
+    f.open("record.rb");
+    f.caret("ApplicationRecord");
+    f.s.dispatch(Command::GoToSuper);
+    f.settle(|s| s.state().results().is_some_and(|r| r.results_kind() == ResultsKind::Hierarchy) && hierarchy_settled(s));
+    assert_eq!(sent(&f.log, "typeHierarchy/supertypes").len(), 1);
+    assert_eq!(["animal.rb", "dog.rb", "puppy.rb"].iter().map(|n| bytes(&f, n)).collect::<Vec<_>>(), before, "navigation writes nothing");
+}
+
+/// Hierarchy markers: ↑ and ↓ where the index finds supers, subclasses and overrides, a tooltip naming them, a click opening one
+/// or listing several; edits move them until the index reads the saved text again; turned off, none show.
+#[test]
+fn hierarchy_markers_show_relations_open_their_targets_and_follow_edits() {
+    let mut f = fixture_as("ruby-lsp", &[], &[
+        ("Gemfile", ""), ("animal.rb", "class Animal\n  def speak\n  end\nend\n"),
+        ("dog.rb", "class Dog < Animal\n  include Loud\n\n  def speak\n    super\n  end\n\n  def fetch\n  end\nend\n"),
+        ("loud.rb", "module Loud\nend\n"), ("puppy.rb", "class Puppy < Dog\n  def speak\n  end\nend\n"), ("cat.rb", "class Cat < Animal\nend\n"),
+    ], serde_json::json!({}), std::sync::Arc::new(Instant::now));
+    f.s.dispatch(Command::OpenRoot(f.root.clone()));
+    f.open("dog.rb");
+    f.settle(|s| s.state().index_coverage().complete() && s.state().index_coverage().indexed >= 5 && s.state().active().is_some_and(|t| s.state().has_hierarchy_marks(t.id())));
+    let marks = |f: &Fixture| { let tab = f.s.state().active().unwrap().id(); f.s.state().hierarchy_marks(tab, 0..100).iter().map(|m| (m.line, m.up, m.down)).collect::<Vec<_>>() };
+    let tip = |f: &Fixture, line: usize, up: bool| { let tab = f.s.state().active().unwrap().id(); f.s.state().hierarchy_tooltip(tab, line, up) };
+    assert_eq!(marks(&f), [(0, true, true), (3, true, true)], "`fetch` overrides nothing and is not overridden");
+    assert_eq!(tip(&f, 0, true).as_deref(), Some("Extends Animal, Loud"));
+    assert_eq!(tip(&f, 0, false).as_deref(), Some("Is subclassed by Puppy"));
+    assert_eq!(tip(&f, 3, true).as_deref(), Some("Overrides `speak` in Animal"));
+    assert_eq!(tip(&f, 3, false).as_deref(), Some("Is overridden in Puppy"));
+    assert_eq!(tip(&f, 7, true), None, "no marker there");
+    // ↑ on `speak`: `Animal#speak` opens with its name selected.
+    f.s.dispatch(Command::HierarchyMark { line: 3, up: true });
+    f.settle(|s| s.state().asking().is_none() && s.state().current_source().is_some_and(|d| d.source().ends_with("animal.rb")));
+    assert_eq!(f.s.dispatch(Command::Copy).copy.as_deref(), Some("speak"));
+    // ↓ on `Animal#speak`: both overrides listed.
+    f.settle(|s| s.state().active().is_some_and(|t| s.state().has_hierarchy_marks(t.id())));
+    assert_eq!(marks(&f), [(0, false, true), (1, false, true)]);
+    assert_eq!(tip(&f, 1, false).as_deref(), Some("Is overridden in Dog, Puppy"));
+    f.s.dispatch(Command::HierarchyMark { line: 1, up: false });
+    f.settle(|s| s.state().asking().is_none() && s.state().results().is_some_and(|r| r.results_kind() == ResultsKind::Overrides));
+    let r = f.s.state().results().unwrap();
+    assert_eq!(r.hits().iter().map(|h| (h.path.rsplit('/').next().unwrap().to_owned(), h.line)).collect::<Vec<_>>(), [("dog.rb".to_owned(), 3), ("puppy.rb".to_owned(), 1)]);
+    assert!(r.kind().starts_with("Overriding methods"), "{}", r.kind());
+    // ↓ on `class Animal`: its subclasses, under their own title.
+    assert_eq!(tip(&f, 0, false).as_deref(), Some("Is subclassed by Cat, Dog, Puppy"), "every level below, as for methods");
+    f.s.dispatch(Command::HierarchyMark { line: 0, up: false });
+    f.settle(|s| s.state().asking().is_none() && s.state().results().is_some_and(|r| r.results_kind() == ResultsKind::Subclasses));
+    let r = f.s.state().results().unwrap();
+    assert_eq!(r.hits().iter().map(|h| (h.path.rsplit('/').next().unwrap().to_owned(), h.line)).collect::<Vec<_>>(), [("cat.rb".to_owned(), 0), ("dog.rb".to_owned(), 0), ("puppy.rb".to_owned(), 0)]);
+    assert!(r.kind().starts_with("Subclasses"), "{}", r.kind());
+    // A click where there is no such marker does nothing.
+    f.s.dispatch(Command::HierarchyMark { line: 1, up: true });
+    assert!(f.s.state().asking().is_none());
+    // An unsaved line above moves the markers with their text; the tooltip no longer names what the index has not read.
+    f.s.dispatch(Command::Select(Selection { anchor: 0, head: 0 }));
+    f.type_text("# zoo\n");
+    assert_eq!(marks(&f), [(1, false, true), (2, false, true)]);
+    assert!(tip(&f, 2, false).unwrap().starts_with("Show subclasses or overriding methods"), "{:?}", tip(&f, 2, false));
+    // Off: no markers (and no column).
+    f.s.dispatch(Command::SetHierarchyMarkers(false));
+    assert!(marks(&f).is_empty() && !f.s.state().has_hierarchy_marks(f.s.state().active().unwrap().id()));
+    f.s.dispatch(Command::SetHierarchyMarkers(true));
+    assert_eq!(marks(&f), [(1, false, true), (2, false, true)], "kept while off");
+    // Saved: the index reads the file again, and the markers are its own once more.
+    let tab = f.s.state().active().unwrap().id();
+    f.s.dispatch(Command::Save { tab });
+    f.settle(|s| s.state().active().is_some_and(|t| s.state().hierarchy_tooltip(t.id(), 2, false).as_deref() == Some("Is overridden in Dog, Puppy")));
+    assert_eq!(marks(&f), [(1, false, true), (2, false, true)]);
+    // A file without relations has none.
+    f.open("loud.rb");
+    f.settle(|s| s.state().active().is_some_and(|t| t.loaded()));
+    assert!(f.s.state().has_hierarchy_marks(f.s.state().active().unwrap().id()), "Loud is included by Dog");
+    std::fs::write(f.root.join("plain.rb"), "class Plain\n  def go\n  end\nend\n").unwrap();
+    f.settle(|s| s.state().index_coverage().complete() && s.state().index_coverage().indexed >= 5);
+    f.open("plain.rb");
+    f.settle(|s| s.state().active().is_some_and(|t| t.loaded()));
+    assert!(!f.s.state().has_hierarchy_marks(f.s.state().active().unwrap().id()));
+}
+
+/// A super in the file the caret is in, and one in a file whose tab has since shown another: each is read as the
+/// editor holds it (or from disk once no tab shows it), never refused as changed.
+#[test]
+fn go_to_super_reads_targets_in_the_open_file_and_in_files_no_longer_shown() {
+    let text = "class Animal\n  def speak\n  end\nend\n\nclass Dog < Animal\n  def speak\n    super\n  end\nend\n";
+    let mut f = fixture_as("ruby-lsp", &[], &[("Gemfile", ""), ("zoo.rb", text), ("cat.rb", "class Cat < Animal\n  def speak\n  end\nend\n")],
+        serde_json::json!({}), std::sync::Arc::new(Instant::now));
+    f.s.dispatch(Command::OpenRoot(f.root.clone()));
+    f.open("zoo.rb");
+    f.settle(|s| s.state().index_coverage().complete() && s.state().index_coverage().indexed >= 3);
+    f.caret("super");
+    f.s.dispatch(Command::GoToSuper);
+    f.settle(|s| s.state().asking().is_none());
+    assert_eq!(f.s.state().notices(), &[] as &[String]);
+    assert_eq!(f.s.state().selection().map(|s| s.range().start), Some("class Animal\n  def ".len()));
+    // `zoo.rb` now in no tab: Cat's super is read from disk.
+    f.open("cat.rb");
+    f.caret("speak");
+    f.s.dispatch(Command::GoToSuper);
+    f.settle(|s| s.state().asking().is_none() && s.state().current_source().is_some_and(|d| d.source().ends_with("zoo.rb")));
+    assert_eq!(f.s.state().notices(), &[] as &[String]);
+    assert_eq!(f.s.state().selection().map(|s| s.range().start), Some("class Animal\n  def ".len()));
+}
+
+/// Unsaved edits the symbol index has not read: at the caret, Go to Super says so instead of reading a moved
+/// declaration; in a target's tab, that target is refused instead of selecting the wrong text. Nothing is written.
+#[test]
+fn go_to_super_refuses_places_unsaved_edits_have_moved() {
+    let zoo = "class Animal\n  def speak\n  end\nend\n\nclass Dog < Animal\n  def speak\n    super\n  end\nend\n";
+    let cat = "class Cat < Animal\n  def speak\n  end\nend\n";
+    let mut f = fixture_as("ruby-lsp", &[], &[("Gemfile", ""), ("zoo.rb", zoo), ("cat.rb", cat)], serde_json::json!({}), std::sync::Arc::new(Instant::now));
+    f.s.dispatch(Command::OpenRoot(f.root.clone()));
+    f.open("zoo.rb");
+    f.settle(|s| s.state().index_coverage().complete() && s.state().index_coverage().indexed >= 3);
+    f.s.dispatch(Command::Select(Selection { anchor: 0, head: 0 }));
+    f.type_text("# zoo\n");
+    f.caret("super");
+    f.s.dispatch(Command::GoToSuper);
+    f.settle(|s| s.state().notices().iter().any(|n| n.starts_with("Go to Super: the symbol index holds another version of this file")));
+    // `zoo.rb` stays open with its edit; from `Cat#speak`, its `Animal#speak` has moved a line.
+    f.open("cat.rb");
+    f.caret("speak");
+    f.s.dispatch(Command::GoToSuper);
+    f.settle(|s| s.state().asking().is_none() && s.state().notices().iter().any(|n| n.contains("has not read its unsaved changes")));
+    assert!(f.s.state().current_source().unwrap().source().ends_with("cat.rb"), "no jump to the wrong text");
+    assert_eq!(std::fs::read_to_string(f.root.join("zoo.rb")).unwrap(), zoo);
+    assert_eq!(std::fs::read_to_string(f.root.join("cat.rb")).unwrap(), cat);
+}
+
+#[test]
+fn go_to_super_from_a_rust_impl_method_opens_the_trait_signature() {
+    let mut f = fixture(&[], &[("src/lib.rs", "pub trait Show {\n    fn show(&self);\n}\n\npub struct S;\n\nimpl Show for S {\n    fn show(&self) {}\n}\n")]);
+    f.s.dispatch(Command::OpenRoot(f.root.clone()));
+    f.open("src/lib.rs");
+    f.settle(|s| s.state().index_coverage().complete() && s.state().index_coverage().indexed >= 1);
+    f.caret("show(&self) {}");
+    f.s.dispatch(Command::GoToSuper);
+    f.settle(|s| s.state().asking().is_none() && s.state().selection().is_some_and(|sel| sel.range().start < 40));
+    assert_eq!(f.s.state().selection().unwrap().range().start, "pub trait Show {\n    fn ".len());
+    // On the impl block's header: the trait.
+    f.caret("Show for S");
+    f.s.dispatch(Command::GoToSuper);
+    f.settle(|s| s.state().asking().is_none() && s.state().selection().is_some_and(|sel| sel.range().start == "pub trait ".len()));
+}
+
+#[test]
+fn a_ruby_level_from_the_index_shows_all_its_subclasses_past_the_usages_limit() {
+    let many: String = (0..250).map(|i| format!("class S{i} < Animal\nend\n")).collect();
+    let mut f = fixture_as("ruby-lsp", &[("FAKE_LSP_TYPE_HIERARCHY", "1")], &[("Gemfile", ""), ("animal.rb", "class Animal\nend\n"), ("many.rb", &many)],
+        serde_json::json!({}), std::sync::Arc::new(Instant::now));
+    f.s.dispatch(Command::OpenRoot(f.root.clone()));
+    f.open("animal.rb");
+    f.settle(|s| s.state().index_coverage().complete() && s.state().index_coverage().indexed >= 2);
+    f.caret("Animal");
+    f.s.dispatch(Command::TypeHierarchy(Direction::Subtypes));
+    f.settle(|s| hierarchy_settled(s) && type_rows(s).len() > 1);
+    assert_eq!(type_rows(&f.s).len(), 251, "the root and every subclass");
 }
 
 #[test]

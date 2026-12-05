@@ -266,8 +266,8 @@ each (**Edit → Lines and Indentation** menu, F10 and the palette in both adapt
 - **Ctrl+Y** (IntelliJ preset), or **Cmd+Backspace** where the terminal reports Cmd (the kitty keyboard protocol in
   kitty, WezTerm, Ghostty), deletes the lines the selections touch in one Undo step, as **Delete Line** in the GUI;
   each caret keeps its column on the line below. Most macOS terminals send Cmd+Backspace as Ctrl+U (iTerm2's Natural
-  Text Editing preset, Ghostty), so on macOS Ctrl+U in the text deletes the line too; elsewhere Ctrl+U is not bound
-  in the text.
+  Text Editing preset, Ghostty), so on macOS Ctrl+U in the text deletes the line too, and Go to Super is reached from
+  the Navigate menu or the right-click menu there; elsewhere Ctrl+U is Go to Super (IntelliJ preset), as in the GUI.
 - **Enter** in code indents the new line as its block calls for, as in the GUI (see
   [Lenz Code](README.md)): one step deeper after `def`, `do |x|`, `{` or Python's `:`, the closer
   of `{|}` on its own line, and a blank line inside a body continues it. With Ruby LSP running, its `end` follows as
@@ -397,6 +397,18 @@ Tests in File, Rerun, Rerun Failed, Stop, Show Difference, Test Results, Next / 
 Test Value Mismatch; there is no separate gutter key. Show Difference runs Lenz Diff's terminal app in this terminal
 until it quits. See [Running Ruby tests](testing.md) for runners, results and limits.
 
+## Hierarchy markers
+
+In a Rust, Python, TypeScript/JavaScript, Java, Kotlin or Ruby file of the open folder, the gutter gains two cells,
+right of the test control's (when the file has one) and left of the fold mark: `↑` where the type or method extends
+or overrides something in the folder, `↓` where something in the folder extends or overrides it. A click on `↑` is Go
+to Super; a click on `↓` lists the subtypes or overriding methods (one opens directly). With the caret on a marked line
+and nothing more specific to report (a notice, a missing language server's status, a test control's text come first),
+the status bar says what the markers lead to, `↑` then `↓` (the desktop shows each as a pointer tooltip). Files without
+markers keep their gutter as before. **Hierarchy Markers** in the F10 View menu turns them off, remembered. The cells
+drop before the text would be narrower than 8 columns. Unsaved edits move the markers with their lines; what they lead
+to is read again once the file is saved and reindexed.
+
 Terminal limits: a pane narrower than its gutter plus 9 columns drops the glyphs (the menu commands still work). The
 glyphs are single-cell characters; a terminal that draws East Asian ambiguous-width characters double width (some CJK
 locale settings) or substitutes an emoji font for `▶` misaligns the gutter, so set ambiguous width to narrow there.
@@ -487,6 +499,7 @@ the Last saved pane remains read-only.
 | Move lines down / up | Ctrl-Shift-Down / Ctrl-Shift-Up (VS Code keymap: Alt-Down / Alt-Up) |
 | Duplicate lines below / above | Alt-Shift-Down / Alt-Shift-Up |
 | Delete line | Ctrl-Y; Cmd-Backspace (sent as Ctrl-U by macOS terminals, which macOS builds take) |
+| Go to super method / supertypes | Ctrl-U (IntelliJ keymap; on macOS terminals Ctrl-U deletes the line, so F10 → Navigate or right-click); one target opens, several list as Supers |
 | Go to test or subject | Ctrl-Shift-T where the terminal reports it (kitty protocol); the F10 menu |
 | Create test (Ruby) | the F10 menu (Navigate) |
 | Run / rerun / stop tests (Ruby) | click a test's gutter glyph; Ctrl-Shift-F10 / Shift-F10 / Ctrl-F2 (IntelliJ keymap) where the terminal reports modified function keys; the F10 menu (Run) |

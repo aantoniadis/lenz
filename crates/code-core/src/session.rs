@@ -64,6 +64,9 @@ mod archive_work;
 mod scratch_work;
 #[path = "session/create.rs"]
 mod create_work;
+#[path = "session/hierarchy_marks.rs"]
+mod hierarchy_marks;
+pub use hierarchy_marks::TabMarks;
 #[path = "session/test_runs.rs"]
 mod test_runs;
 pub use test_runs::RunScope;
@@ -346,6 +349,11 @@ pub enum Command {
     SetStickyScroll(bool),
     /// Show the path and the declarations at the caret above each pane's text (remembered).
     SetBreadcrumbs(bool),
+    /// Show the ↑/↓ hierarchy markers beside declarations (remembered).
+    SetHierarchyMarkers(bool),
+    /// Click the active tab's hierarchy marker on 0-based `line`: ↑ (`up`) is Go to Super, ↓ lists the subtypes or
+    /// overriding methods; one target opens, several list.
+    HierarchyMark { line: usize, up: bool },
     /// Show the language server's type hints (remembered).
     SetInlayTypes(bool),
     /// Show the language server's parameter-name hints (remembered).
@@ -499,6 +507,8 @@ pub enum Command {
     Definition { peek: bool },
     /// Go to the implementations of the trait, interface or abstract member at the caret (several are listed).
     Implementation,
+    /// Go to the method the method at the caret overrides, or the supertypes of the type there (several are listed).
+    GoToSuper,
     /// Go to the definition of the type of the name at the caret.
     TypeDefinition,
     /// The callers (or callees) of the function at the caret, as a tree in the panel.
@@ -753,6 +763,8 @@ pub enum CommandId {
     StickyScroll,
     /// The path and declarations bar above each pane's text; remembered.
     Breadcrumbs,
+    /// The ↑/↓ markers beside types and methods that extend, override or are overridden; remembered.
+    HierarchyMarkers,
     /// Give the keys to the focused pane's breadcrumb bar (Ctrl+Shift+.).
     FocusBreadcrumbs,
     Outline,
@@ -879,6 +891,7 @@ pub enum CommandId {
     PeekDefinition,
     TypeDefinition,
     Implementation,
+    GoToSuper,
     Usages,
     /// The callers of the function at the caret, as a tree (the panel switches to callees).
     CallHierarchy,
@@ -1098,7 +1111,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 292] = [
+    pub const ALL: [CommandId; 294] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1125,6 +1138,7 @@ impl CommandId {
         Self::RankNearbyFiles,
         Self::StickyScroll,
         Self::Breadcrumbs,
+        Self::HierarchyMarkers,
         Self::FocusBreadcrumbs,
         Self::Outline,
         Self::FindDeclarations,
@@ -1244,6 +1258,7 @@ impl CommandId {
         Self::PeekDefinition,
         Self::TypeDefinition,
         Self::Implementation,
+        Self::GoToSuper,
         Self::Usages,
         Self::CallHierarchy,
         Self::CallHierarchyCallers,
@@ -1426,6 +1441,7 @@ impl CommandId {
             Self::VimMode => "Vim Editing",
             Self::StickyScroll => "Sticky Scroll",
             Self::Breadcrumbs => "Breadcrumbs",
+            Self::HierarchyMarkers => "Hierarchy Markers",
             Self::FocusBreadcrumbs => "Focus Breadcrumbs",
             Self::Outline => "File Outline",
             Self::FindDeclarations => "Find Declaration…",
@@ -1521,6 +1537,7 @@ impl CommandId {
             Self::PeekDefinition => "Peek Definition",
             Self::TypeDefinition => "Go to Type Definition",
             Self::Implementation => "Go to Implementation",
+            Self::GoToSuper => "Go to Super",
             Self::CallHierarchy => "Call Hierarchy",
             Self::CallHierarchyCallers => "Call Hierarchy: Callers",
             Self::CallHierarchyCallees => "Call Hierarchy: Callees",
@@ -2246,6 +2263,12 @@ pub enum Ask {
     Usages,
     Symbols,
     FileSymbols,
+    /// Go to Super: answered from the symbol index, never asked of a server.
+    Super,
+    /// A hierarchy marker's ↓ on a type: its subtypes, from the symbol index like [`Ask::Super`].
+    Subclasses,
+    /// A hierarchy marker's ↓ on a method: the methods overriding it, from the symbol index like [`Ask::Super`].
+    Overrides,
 }
 
 impl Ask {
@@ -2259,6 +2282,8 @@ impl Ask {
             Ask::Usages => semantics::Question::Usages,
             Ask::Symbols => semantics::Question::Symbols,
             Ask::FileSymbols => semantics::Question::FileSymbols,
+            // never sent: these read the symbol index
+            Ask::Super | Ask::Subclasses | Ask::Overrides => semantics::Question::Definition,
         }
     }
 
@@ -2273,7 +2298,15 @@ impl Ask {
             Ask::Usages => "Usages",
             Ask::Symbols => "Symbols",
             Ask::FileSymbols => "File symbols",
+            Ask::Super => "Go to Super",
+            Ask::Subclasses => "Subclasses",
+            Ask::Overrides => "Overriding methods",
         }
+    }
+
+    /// Answered from the symbol index, waiting on no language server.
+    fn indexed(self) -> bool {
+        matches!(self, Ask::Super | Ask::Subclasses | Ask::Overrides)
     }
 
     /// The question that produced results of `kind`, if a language server answered it.
@@ -2291,6 +2324,9 @@ impl Ask {
             Ask::Usages => ResultsKind::Usages,
             Ask::Symbols => ResultsKind::Symbols,
             Ask::FileSymbols => ResultsKind::FileSymbols,
+            Ask::Super => ResultsKind::Supers,
+            Ask::Subclasses => ResultsKind::Subclasses,
+            Ask::Overrides => ResultsKind::Overrides,
         }
     }
 }
@@ -3029,6 +3065,7 @@ impl State {
             CommandId::VimMode => Some(self.settings.vim_enabled),
             CommandId::StickyScroll => Some(self.settings.sticky_scroll),
             CommandId::Breadcrumbs => Some(self.settings.breadcrumbs),
+            CommandId::HierarchyMarkers => Some(self.settings.hierarchy_markers),
             CommandId::DocumentationOnHover => Some(self.settings.documentation_on_hover),
             CommandId::AutoCompletion => Some(self.settings.auto_completion),
             CommandId::FileIcons => Some(self.settings.file_icons),
@@ -3168,6 +3205,9 @@ impl State {
             Ask::Usages => "Finding usages",
             Ask::Symbols => "Finding symbols",
             Ask::FileSymbols => "Listing the file's symbols",
+            Ask::Super => "Finding supers",
+            Ask::Subclasses => "Finding subclasses",
+            Ask::Overrides => "Finding overriding methods",
         };
         Some(match self.semantics.waiting() {
             Some(r) if r == a.request => format!("{what}: waiting for the language server to start…"),
@@ -3252,6 +3292,9 @@ pub struct Session {
     maven_sources: semantics::maven::Cache<Vec<(String, Vec<String>)>>,
     /// Each tab's file and caret position as the status bar last drew them, kept while its text reloads.
     pub(crate) shown_position: std::cell::RefCell<std::collections::HashMap<TabId, (PathBuf, String)>>,
+    /// The caret line's hierarchy marker text, kept for the tab, line and marker list it was read for (the terminal
+    /// asks on every draw).
+    pub(crate) hierarchy_tip: std::cell::RefCell<Option<hierarchy_marks::KeptTip>>,
     terminals: terminal_work::Terminals,
     test_runs: test_runs::TestRuns,
     text_input_enabled: bool,
@@ -3564,6 +3607,7 @@ impl Session {
         let recovery = crate::recovery::Recovery::open(recovery_dir.clone());
         let mut session = Self {
             shown_position: Default::default(),
+            hierarchy_tip: Default::default(),
             maven_files: Default::default(),
             maven_sources: Default::default(),
             terminals: terminal_work::Terminals::default(),
@@ -3953,7 +3997,7 @@ impl Session {
                 Some((t, _)) if matches!(self.state.view(t.id).and_then(|v| v.rendering()), Some(Rendering::Preview(_) | Rendering::Pending)) => Some("The preview wraps already; Ctrl+Shift+V shows the source"),
                 _ => None,
             },
-            CommandId::StickyScroll | CommandId::Breadcrumbs | CommandId::PersistentIndex => None,
+            CommandId::StickyScroll | CommandId::Breadcrumbs | CommandId::HierarchyMarkers | CommandId::PersistentIndex => None,
             CommandId::IndentTabs | CommandId::IndentTwoSpaces | CommandId::IndentFourSpaces | CommandId::IndentInherit | CommandId::FormatOnSave => {
                 self.state.project.is_none().then_some("Open a folder to choose its editing preferences")
             }
@@ -4259,6 +4303,13 @@ impl Session {
                     _ if !v.supports.is_empty() && matches!(id, CommandId::TypeHierarchy | CommandId::TypeHierarchySupertypes | CommandId::TypeHierarchySubtypes) && !v.offers(semantics::Question::PrepareTypeHierarchy) && !v.offers(semantics::Question::Usages) => Some(no_type_hierarchy(v.name)),
                     _ => None,
                 },
+            },
+            CommandId::GoToSuper => match current.as_ref() {
+                None => Some("No file is open"),
+                Some(d) if !d.language().is_some_and(highlight::has_relations) => Some("Supertypes are not read for this language"),
+                _ if self.state.project.is_none() => Some("No folder is open: supertypes come from its symbol index"),
+                _ if self.state.selection().is_none() => Some("Place the caret in a type or method first"),
+                _ => None,
             },
             CommandId::WorkspaceRoot => match (current.as_ref(), self.state.project.is_some()) {
                 (None, _) => Some("No file is open"),
@@ -4635,7 +4686,7 @@ impl Session {
         let text = tab.is_some_and(|t| t.loaded) && !matches!(self.state.rendering(), Some(Rendering::Preview(_) | Rendering::Pending));
         let mut entries = Vec::new();
         if text {
-            entries.extend([CommandId::Definition, CommandId::PeekDefinition, CommandId::TypeDefinition, CommandId::Implementation, CommandId::Usages, CommandId::CallHierarchy, CommandId::TypeHierarchy, CommandId::Documentation, CommandId::RenameSymbol].map(C));
+            entries.extend([CommandId::Definition, CommandId::PeekDefinition, CommandId::TypeDefinition, CommandId::Implementation, CommandId::GoToSuper, CommandId::Usages, CommandId::CallHierarchy, CommandId::TypeHierarchy, CommandId::Documentation, CommandId::RenameSymbol].map(C));
             entries.extend([Separator, C(CommandId::Collapse), C(CommandId::Expand), C(CommandId::CollapseAll), C(CommandId::ExpandAll)]);
             entries.extend([Separator, C(CommandId::Copy), C(CommandId::SendSelectionToTerminal), C(CommandId::Cut), C(CommandId::Paste), C(CommandId::Delete), C(CommandId::ReadOnlyMode), C(CommandId::CopyPath), C(CommandId::CopyPathLine), C(CommandId::CopyReference)]);
         } else {
@@ -5186,6 +5237,7 @@ impl Session {
             tab.held_highlights = held_highlights;
             tab.held_tokens = held_tokens;
             tab.tests = tab.tests.take().filter(|t| t.version() == previous.key().version).map(|t| t.edited(&previous, &next, transform));
+            tab.hierarchy = tab.hierarchy.take().filter(|h| h.version == previous.key().version).map(|h| h.edited(&previous, &next, transform));
             tab.edit_selections(transform, (tab.id == edited).then_some(Selection { anchor: top, head: top }));
             tab.set_top(next.line_of(transform(top)), tab.top_row());
             if let Some(restore) = &mut tab.restore { restore.edited(&previous, &next, edits); }
@@ -5652,6 +5704,13 @@ impl Session {
                 self.state.settings.breadcrumbs = on;
                 self.settings_changed_declarations()
             }
+            Command::SetHierarchyMarkers(on) => {
+                self.state.settings.hierarchy_markers = on;
+                self.save_settings();
+                self.refresh_hierarchy(None);
+                Effect { repaint: true, ..Effect::default() }
+            }
+            Command::HierarchyMark { line, up } => self.hierarchy_mark(line, up),
             Command::SetInlayTypes(on) => {
                 self.state.settings.inlay_types = on;
                 self.decorations_changed(Decor::Hints, on)
@@ -5715,6 +5774,17 @@ impl Session {
                     Some(direction) => self.hierarchy_direction(direction),
                     None => Effect::default(),
                 },
+                Some((kind @ (ResultsKind::Supers | ResultsKind::Subclasses | ResultsKind::Overrides), _, _)) => {
+                    let ask = match kind { ResultsKind::Supers => Ask::Super, ResultsKind::Subclasses => Ask::Subclasses, _ => Ask::Overrides };
+                    let asked = self.state.results.as_ref().and_then(|r| r.asked.clone());
+                    match asked.and_then(|(path, offset)| Some((self.state.tabs.iter().find(|t| t.source == path && t.loaded)?.id, offset))) {
+                        Some((tab, offset)) => self.related_at(tab, offset, ask),
+                        None => {
+                            self.state.messages.push(format!("{}: open the file it was asked in to ask again", ask.label()));
+                            Effect { repaint: true, copy: None, ..Effect::default() }
+                        }
+                    }
+                }
                 // The same question: about the place first asked about, in the snapshot a tab holds now.
                 Some((kind @ (ResultsKind::Definitions | ResultsKind::Implementations | ResultsKind::TypeDefinitions | ResultsKind::Peek | ResultsKind::Usages | ResultsKind::FileSymbols), _, _)) => {
                     let ask = Ask::of(kind).unwrap_or(Ask::Definition);
@@ -6447,6 +6517,7 @@ impl Session {
             Command::Definition { peek } => self.ask(if peek { Ask::Peek } else { Ask::Definition }),
             Command::HighlightAt => self.occurrences(),
             Command::Implementation => self.ask(Ask::Implementation),
+            Command::GoToSuper => self.go_to_super(),
             Command::Documentation => {
                 let (Some(t), Some(at)) = (self.state.active(), self.state.selection()) else { return Effect::default() };
                 let id = t.id;
@@ -7356,6 +7427,8 @@ impl Session {
                 && state.results.as_ref().is_some_and(|r| Some(r.id) == fence.result_set && r.selected == fence.node),
             ResultSlot::Validate => fence.project == project && fence.request == open && fence.stage == ResultStage::Validate
                 && state.results.as_ref().is_some_and(|r| Some(r.id) == fence.result_set && fence.node.is_some_and(|i| i < r.hits.len())),
+            ResultSlot::Index => fence.project == state.project.as_ref().map_or(0, |p| p.generation())
+                && state.asking.as_ref().is_some_and(|a| a.request == fence.request && a.ask.indexed() && a.project == fence.project),
             ResultSlot::Semantic { server, lane } => {
                 if fence.project != state.project.as_ref().map_or(0, |p| p.generation()) || !state.semantics.can_ask(server) { return false; }
                 if fence.source.as_ref().is_some_and(|source| !state.sources.buffers.get(&source.key.buffer).and_then(|entry| entry.snapshot.as_ref()).is_some_and(|snapshot| source.matches(snapshot))) { return false; }
@@ -7461,6 +7534,12 @@ impl Session {
             ResultSlot::Validate => {
                 if fence.request == self.open_seq && let (Some(id), Some(index)) = (fence.result_set, fence.node) {
                     return self.complete_source(Completion::Validated { id, open: fence.request, index, result: Err(why) }, None);
+                }
+            }
+            ResultSlot::Index => {
+                if let Some(asking) = self.state.asking.as_ref().filter(|a| a.request == fence.request) {
+                    self.state.messages.push(format!("{}: {why}; try again", asking.ask.label()));
+                    return self.answered(fence.request);
                 }
             }
             ResultSlot::Semantic { server, lane } => match lane {
@@ -8420,12 +8499,16 @@ impl Session {
                     }
                 }
                 let mut checked = Vec::new();
+                let mut added = Vec::new();
                 for (path, result) in files {
                     if self.overflow_fingerprints.contains_key(&path) { checked.push((path.clone(), true)); }
+                    added.push(path.clone());
                     self.state.index.add(path, result);
                 }
                 self.state.index.running = false;
                 let coverage = self.state.index.coverage();
+                // A file's own markers as soon as it is read; everyone's once indexing settles (relations elsewhere).
+                if coverage.pending == 0 { self.refresh_hierarchy(None); } else { self.refresh_hierarchy_of(&added); }
                 if !self.rescan_changes.overflow {
                     if coverage.limited || coverage.pending == 0 {
                         // A byte-budget stop must not leave semantic recovery waiting for unqueued reads.
@@ -8596,12 +8679,12 @@ impl Session {
                 }
                 if self.state.asking.is_some() && !outcome.replies.iter().any(|r| r.lane == semantics::Lane::Foreground) {
                     // A request whose server failed to start (or whose file has no workspace): say why instead of
-                    // waiting forever.
+                    // waiting forever. Go to Super reads the symbol index and waits on no server.
                     if let Some(why) = self.state.provider().and_then(|v| match v.status {
                         semantics::Status::Missing(w) | semantics::Status::Failed(w) => Some(w),
                         semantics::Status::Restricted(_) => Some(semantics::provider::RESTRICTED.to_owned()),
                         _ => None,
-                    }) && self.state.asking.as_ref().is_some_and(|a| a.ask != Ask::Symbols)
+                    }) && self.state.asking.as_ref().is_some_and(|a| a.ask != Ask::Symbols && !a.ask.indexed())
                     {
                         let label = self.state.asking.as_ref().map_or("Definition", |a| a.ask.label());
                         self.state.asking = None;
@@ -8661,7 +8744,8 @@ impl Session {
                 Effect { repaint: true, copy: None, ..Effect::default() }
             }
             Completion::Targets { request, session, provider, origin, indexing, targets } => {
-                if !self.state.semantics.can_ask(session) {
+                let index = self.state.asking.as_ref().is_some_and(|a| a.request == request && a.ask.indexed());
+                if !index && !self.state.semantics.can_ask(session) {
                     return self.answered(request); // its server was stopped or replaced meanwhile: one answer fewer
                 }
                 self.targets_found(request, session, provider, origin, indexing, targets)
@@ -8858,6 +8942,9 @@ impl Session {
                     Ask::Usages => "no usages",
                     Ask::FileSymbols => "no symbols in this file",
                     Ask::Implementation => "no implementations",
+                    Ask::Super => "no super",
+                    Ask::Subclasses => "no subclass",
+                    Ask::Overrides => "no overriding method",
                     Ask::TypeDefinition => "no type definition here",
                     _ => "no definition here",
                 };
@@ -8872,7 +8959,7 @@ impl Session {
             }
             return Effect { repaint: true, copy: None, ..Effect::default() };
         }
-        if found.len() == 1 && matches!(ask, Ask::Definition | Ask::Implementation | Ask::TypeDefinition) {
+        if found.len() == 1 && matches!(ask, Ask::Definition | Ask::Implementation | Ask::TypeDefinition | Ask::Super | Ask::Subclasses | Ask::Overrides) {
             let Some(t) = found.pop() else { return Effect::default() };
             let effect = self.open_at(t.path, &t.hit, t.stamp, t.doc);
             if indexing {
@@ -8890,9 +8977,10 @@ impl Session {
         };
         // Places of one symbol list by file, then by place in it; the panel names the symbol the server matched.
         let mut name = String::new();
-        if matches!(ask, Ask::Usages | Ask::Definition | Ask::Peek | Ask::Implementation | Ask::TypeDefinition) {
+        if matches!(ask, Ask::Usages | Ask::Definition | Ask::Peek | Ask::Implementation | Ask::TypeDefinition | Ask::Super | Ask::Subclasses | Ask::Overrides) {
             let folders_first = self.state.folders_first();
-            found.sort_by(|a, b| search::tree_order(&a.hit.path, &b.hit.path, folders_first).then((a.hit.line, a.hit.range.start).cmp(&(b.hit.line, b.hit.range.start))));
+            // Supers keep the index's order: the superclass, then mixins, as written.
+            if ask != Ask::Super { found.sort_by(|a, b| search::tree_order(&a.hit.path, &b.hit.path, folders_first).then((a.hit.line, a.hit.range.start).cmp(&(b.hit.line, b.hit.range.start)))); }
             // The word asked about, else (its tab since closed) the name a usage matched.
             name = at.as_ref()
                 .and_then(|(path, offset, _)| self.state.tabs.iter().find(|t| &t.source == path).and_then(|t| self.state.source(t.id)).and_then(|snapshot| snapshot.copy_range(snapshot.word_at(*offset))))
@@ -8945,6 +9033,14 @@ impl Session {
         self.semantic_seq += 1;
         let request = self.semantic_seq;
         self.hierarchy_latest.store(request, Ordering::Relaxed);
+        // Ruby providers answer no subtypes (Ruby LSP's are always empty): that level comes from the symbol index.
+        if h.direction == Direction::Subtypes && h.source == hierarchy::Source::Server
+            && h.nodes[node].call.item["uri"].as_str().and_then(semantics::lsp::uri_path).is_some_and(|p| highlight::detect(&p, "") == Some(highlight::Language::Ruby))
+        {
+            h.nodes[node].state = hierarchy::Children::Loading(request);
+            r.rebuild_hierarchy();
+            return self.subtypes_from_index(node, request);
+        }
         let question = match (h.direction, h.source) {
             (Direction::Callers, _) => semantics::Question::IncomingCalls,
             (Direction::Callees, _) => semantics::Question::OutgoingCalls,
@@ -8963,6 +9059,168 @@ impl Session {
             Err(why) => hierarchy::Children::Failed(why),
         };
         r.rebuild_hierarchy();
+        Effect { repaint: true, copy: None, ..Effect::default() }
+    }
+
+    /// Go to Super at the caret: on a method, the methods it overrides (in the nearest supertypes defining it); on a type,
+    /// its supertypes. From the symbol index: one target opens, several list. A type whose supertypes the index does
+    /// not hold (a gem's superclass) asks the server's type hierarchy for them, where it has one.
+    fn go_to_super(&mut self) -> Effect {
+        let (Some(tab), Some(at)) = (self.state.active, self.state.selection()) else { return Effect::default() };
+        self.related_at(tab, at.range().start, Ask::Super)
+    }
+
+    /// [`Ask::Super`] of the type or method around `offset` in `tab`; any other ask lists what is below it: its
+    /// [`Ask::Subclasses`] or, on a method, its [`Ask::Overrides`].
+    fn related_at(&mut self, tab: TabId, offset: usize, ask: Ask) -> Effect {
+        let label = ask.label();
+        let say = |s: &mut Self, why: String| { s.state.messages.push(format!("{label}: {why}")); Effect { repaint: true, copy: None, ..Effect::default() } };
+        let Some(snapshot) = self.state.view(tab).map(|v| v.snapshot().clone()) else { return Effect::default() };
+        let root = self.state.project.as_ref().map(|p| p.root().to_owned());
+        let rel = root.as_ref().and_then(|root| Some(Arc::<str>::from(snapshot.source().strip_prefix(root).ok()?.to_str()?)));
+        let (Some(root), Some(rel)) = (root, rel) else { return say(self, "only the open folder's files are in its symbol index".into()) };
+        let Some(item) = self.state.index.enclosing(&rel, snapshot.line_of(offset) as u32) else {
+            let pending = self.state.index.coverage().pending;
+            return say(self, if pending > 0 { format!("the symbol index has not read this file yet ({pending} files to go); try again shortly") } else { "place the caret in a type or method".into() });
+        };
+        // An impl is named by its type, not by its text; anything else is where the index read it, or the file changed.
+        let name = item.decl.name_range.start as usize..item.decl.name_range.end as usize;
+        if item.decl.kind != highlight::DeclKind::Impl && snapshot.copy_range(name.clone()).as_deref() != Some(&*item.decl.name) {
+            return say(self, "the symbol index holds another version of this file; save it or wait for indexing".into());
+        }
+        let method = matches!(item.decl.kind, highlight::DeclKind::Method | highlight::DeclKind::Function);
+        let ask = match (ask, method) { (Ask::Super, _) => Ask::Super, (_, true) => Ask::Overrides, (_, false) => Ask::Subclasses };
+        let label = ask.label();
+        let say = |s: &mut Self, why: String| { s.state.messages.push(format!("{label}: {why}")); Effect { repaint: true, copy: None, ..Effect::default() } };
+        let found = match (ask, method) {
+            (Ask::Super, true) => self.state.index.super_methods(&rel, &item),
+            (Ask::Super, false) => self.state.index.supertypes(&item),
+            (_, true) => self.state.index.overriding_methods(&rel, &item),
+            (_, false) if item.decl.kind == highlight::DeclKind::Impl => Vec::new(),
+            (_, false) => self.state.index.descendants(&rel, &item),
+        };
+        if found.is_empty() && ask != Ask::Super {
+            return say(self, if method { format!("`{}` is not overridden in this folder", item.decl.name) } else { format!("`{}` has no subtypes in this folder", item.decl.name) });
+        }
+        if found.is_empty() {
+            let named = item.decl.supers().iter().map(|s| &*s.name).collect::<Vec<_>>().join(", ");
+            let server = self.state.active == Some(tab) && self.state.provider().is_some_and(|v| v.offers(semantics::Question::PrepareTypeHierarchy));
+            if !method && !named.is_empty() && server { return self.ask_at(tab, name.start, Ask::TypeHierarchy(Direction::Supertypes)); }
+            return say(self, match (method, named.is_empty()) {
+                (true, _) => format!("`{}` overrides no method in this folder (code outside it, such as a gem, is not indexed)", item.decl.name),
+                (false, true) => format!("`{}` has no supertype", item.decl.name),
+                (false, false) => format!("`{}`'s supertypes ({named}) are not in the symbol index", item.decl.name),
+            });
+        }
+        self.forget_semantic_messages();
+        self.semantic_seq += 1;
+        let request = self.semantic_seq;
+        let project = self.state.project.as_ref().map_or(0, |p| p.generation());
+        // Asked at the declaration's name: the list is named after it, and Rerun asks there again.
+        self.state.asking = Some(Asking { request, ask, at: Some((snapshot.source().to_owned(), name.start, snapshot.key().version)), source: Some(SemanticSource::new(&snapshot)),
+            project, remaining: 1, since: self.state.semantics.now(), retrieving: None, root: None });
+        let locations: Vec<serde_json::Value> = found.iter().map(|(path, i)| {
+            let column = i.decl.name_range.start - i.line_start;
+            let width = if i.decl.kind == highlight::DeclKind::Impl { 0 } else { i.decl.name_range.len() as u32 };
+            serde_json::json!({ "uri": semantics::lsp::file_uri(&root.join(path.as_ref())), "range": { "start": { "line": i.line, "character": column }, "end": { "line": i.line, "character": column + width } } })
+        }).collect();
+        // The name each target must still have where the index read it (an impl is named by its type, not its text).
+        let names: std::collections::HashMap<(PathBuf, usize), Box<str>> = found.iter().filter(|(_, i)| i.decl.kind != highlight::DeclKind::Impl)
+            .map(|(path, i)| ((root.join(path.as_ref()), i.line as usize), i.decl.name.clone())).collect();
+        let fence = crate::analysis::ResultFence { slot: crate::analysis::ResultSlot::Index, project, request, stage: crate::analysis::ResultStage::Targets, result_set: None, node: None, source: None };
+        let versions = self.versions.clone();
+        // A target file open in a tab is read as the tab holds it (the text its target is checked against), else from disk.
+        let shown: Vec<Arc<crate::text::TextSnapshot>> = found.iter().filter_map(|(path, _)| Self::target_source(&self.state, &root.join(path.as_ref())).cloned()).collect();
+        if self.analysis.request_result(fence.clone(), Priority::Visible, || move |lease| {
+            let open: std::collections::HashMap<PathBuf, Arc<Document>> = shown.iter()
+                .filter_map(|snapshot| Some((snapshot.source().to_owned(), Arc::new(snapshot.materialize_while(|| lease.wanted())?)))).collect();
+            let read = |path: &Path| {
+                if !lease.wanted() { return Err("request was cancelled".into()); }
+                match read(path) {
+                    Ok((stamp, bytes)) => Ok((stamp, Arc::new(decode_read(path.to_owned(), versions.fetch_add(1, Ordering::Relaxed) + 1, &bytes)))),
+                    Err(ReadError::Unstable) => Err("it is changing on disk".to_string()),
+                    Err(ReadError::Failed(e)) => Err(e),
+                }
+            };
+            // Index columns are bytes.
+            let mut targets = semantics::targets_while(&serde_json::Value::Array(locations), semantics::USAGE_LIMIT, semantics::lsp::Encoding::Utf8, "the symbol index", 0, &open, &read, &|| lease.wanted());
+            // Unsaved edits above a target move it from where the index read it on disk: refused, not shown at the wrong text.
+            let failed = &mut targets.failed;
+            targets.found.retain(|t| match names.get(&(t.path.clone(), t.hit.line)) {
+                Some(name) if t.doc.text().get(t.at..t.at + name.len()) != Some(&**name) => {
+                    failed.push(format!("{}: the symbol index has not read its unsaved changes; save it or ask again", t.path.display()));
+                    false
+                }
+                _ => true,
+            });
+            semantics::capture_target_digests(targets.found.iter_mut());
+            lease.send(Completion::Targets { request, session: 0, provider: "the symbol index", origin: "symbol index".into(), indexing: false, targets });
+        }).is_err() { return self.result_failed(&fence, "analysis capacity is full".into()); }
+        Effect { repaint: true, copy: None, ..Effect::default() }
+    }
+
+    /// Hierarchy node `node`'s subtypes from the symbol index, as level `request`: each subclass or includer at its name,
+    /// read off the UI thread like a server's level.
+    fn subtypes_from_index(&mut self, node: usize, request: u64) -> Effect {
+        let Some(r) = self.state.results.as_mut() else { return Effect::default() };
+        let result_set = r.id;
+        let Some(h) = r.hierarchy.as_mut() else { return Effect::default() };
+        let session = h.session;
+        let item = &h.nodes[node].call.item;
+        let root = self.state.project.as_ref().map(|p| p.root().to_owned());
+        let rel = item["uri"].as_str().and_then(semantics::lsp::uri_path)
+            .and_then(|path| Some(Arc::<str>::from(path.strip_prefix(root.as_ref()?).ok()?.to_str()?)));
+        let line = item["selectionRange"]["start"]["line"].as_u64().and_then(|l| u32::try_from(l).ok());
+        let target = rel.zip(line).and_then(|(rel, line)| Some((self.state.index.type_at(&rel, line, item["name"].as_str()?)?, rel)));
+        let (Some(root), Some((target, rel))) = (root, target) else {
+            let pending = self.state.index.coverage().pending;
+            h.failed(node, request, if pending > 0 { format!("the symbol index has not read it yet ({pending} files to go); unfold it again shortly") } else { "it is not in the symbol index".into() });
+            r.rebuild_hierarchy();
+            return Effect { repaint: true, copy: None, ..Effect::default() };
+        };
+        let level: Vec<(Call, serde_json::Value)> = self.state.index.subtypes(&rel, &target).into_iter().map(|(path, i)| {
+            let uri = semantics::lsp::file_uri(&root.join(path.as_ref()));
+            let column = i.decl.name_range.start - i.line_start;
+            let range = serde_json::json!({ "start": { "line": i.line, "character": column }, "end": { "line": i.line, "character": column + i.decl.name_range.len() as u32 } });
+            let kind = match i.decl.kind { highlight::DeclKind::Module => 2, highlight::DeclKind::Interface => 11, _ => 5 };
+            let at = serde_json::json!({ "uri": uri, "range": range });
+            let item = serde_json::json!({ "uri": uri, "name": i.decl.name, "kind": kind, "range": range, "selectionRange": range });
+            (Call { source: None, item, name: i.decl.name.to_string(), kind, decl: Some(i.decl.kind), calls: 1, at: at.clone() }, at)
+        }).collect();
+        let fence = crate::analysis::ResultFence { slot: crate::analysis::ResultSlot::Semantic { server: session, lane: semantics::Lane::Hierarchy },
+            project: self.state.project.as_ref().map_or(0, |p| p.generation()), request, stage: crate::analysis::ResultStage::Hierarchy, result_set: Some(result_set), node: Some(node), source: None };
+        let versions = self.versions.clone();
+        let semantics = &self.state.semantics;
+        if self.analysis.request_result(fence.clone(), Priority::Visible, || {
+            let written = semantics.sent(session);
+            let captured = written.iter().map(|(path, doc)| (path.clone(), semantics::SourceVersion::new(doc))).collect();
+            let (open, _) = semantics::target_sources(written, &captured);
+            move |lease| {
+                let read = |path: &Path| {
+                    if !lease.wanted() { return Err("request was cancelled".into()); }
+                    match read(path) {
+                        Ok((stamp, bytes)) => Ok((stamp, Arc::new(decode_read(path.to_owned(), versions.fetch_add(1, Ordering::Relaxed) + 1, &bytes)))),
+                        Err(ReadError::Unstable) => Err("it is changing on disk".to_string()),
+                        Err(ReadError::Failed(e)) => Err(e),
+                    }
+                };
+                // Each file is read once for the whole level (many subclasses can share one).
+                let files = std::cell::RefCell::new(std::collections::HashMap::new());
+                let read = |path: &Path| files.borrow_mut().entry(path.to_owned()).or_insert_with(|| read(path)).clone();
+                let mut error = None;
+                // Index columns are bytes.
+                let level = level.into_iter().take_while(|_| lease.wanted()).filter_map(|(mut call, at)| {
+                    let mut targets = semantics::targets_while(&serde_json::json!([at]), 1, semantics::lsp::Encoding::Utf8, "the symbol index", session, &open, &read, &|| lease.wanted());
+                    if error.is_none() { error = targets.failed.into_iter().next(); }
+                    let target = targets.found.pop()?;
+                    call.source = target.stamp.is_none().then(|| semantics::SourceVersion::new(&target.doc));
+                    Some((call, target))
+                }).collect();
+                let mut level = hierarchy::merge_targets(level);
+                semantics::capture_target_digests(level.iter_mut().map(|(_, target)| target));
+                lease.send(Completion::HierarchyLevel { request, level, limited: false, indexing: false, error });
+            }
+        }).is_err() { return self.result_failed(&fence, "semantic analysis capacity is full".into()); }
         Effect { repaint: true, copy: None, ..Effect::default() }
     }
 
@@ -11187,6 +11445,11 @@ impl Session {
     }
 
     fn show_snapshot(&mut self, id: TabId, snapshot: Arc<crate::text::TextSnapshot>, stamp: Option<Stamp>, reload: bool) {
+        self.show_snapshot_text(id, snapshot, stamp, reload);
+        self.refresh_hierarchy(Some(id));
+    }
+
+    fn show_snapshot_text(&mut self, id: TabId, snapshot: Arc<crate::text::TextSnapshot>, stamp: Option<Stamp>, reload: bool) {
         let buffer = snapshot.key().buffer;
         let retained = !reload && self.state.sources.buffers.get(&buffer).is_some_and(CurrentSource::pinned);
         // Another split may still own this version's delivered analysis. The scheduler
@@ -11212,6 +11475,7 @@ impl Session {
         t.new_content();
         // Tests of another text (a reload) would sit on the wrong lines until the parse: dropped unless current.
         if t.tests.as_ref().is_some_and(|tests| tests.version() != snapshot.key().version) { t.tests = None; }
+        if t.hierarchy.as_ref().is_some_and(|h| h.version != snapshot.key().version) { t.hierarchy = None; }
         if let Some((highlights, source, folds, declarations, tests)) = syntax {
             t.highlights = highlights; t.parsed_source = source; t.folds = folds; t.declarations = declarations; t.tests = tests;
         }
@@ -11560,6 +11824,8 @@ struct Settings {
     sticky_scroll: bool,
     /// A bar above each pane's text shows the path and the declarations at the caret.
     breadcrumbs: bool,
+    /// ↑/↓ markers beside types and methods that extend, override or are overridden.
+    hierarchy_markers: bool,
     /// Language-server inlay hints naming types.
     inlay_types: bool,
     /// Language-server inlay hints naming parameters.
@@ -11589,7 +11855,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, keymap: KeymapPreset::IntelliJ, keybindings: Default::default() }
+        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, keymap: KeymapPreset::IntelliJ, keybindings: Default::default() }
     }
 }
 

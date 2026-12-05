@@ -101,7 +101,7 @@ stop (also Alt+Backspace / Alt+Delete, macOS's Option), Ctrl+W / Ctrl+Shift+W ex
 expand, Ctrl+Shift+- / Ctrl+Shift+= collapse / expand all, arrows move the cursor, PageUp/PageDown/Home/End scroll,
 Ctrl+P find file (`name:line`), Ctrl+G go to line, Ctrl+F find (Tab: replace, Enter replaces, Alt+A replaces all), F3 / Shift+F3 next / previous match, Ctrl+Shift+F search,
 Alt+Z soft wrap, Ctrl+Shift+. breadcrumbs, Ctrl+Shift+O outline, Ctrl+T declarations, F12 / Ctrl-click definition,
-Alt+F12 peek, Ctrl+Shift+B type definition, Ctrl+Alt+B implementations, Shift+F12 usages, Ctrl+Alt+H call hierarchy,
+Alt+F12 peek, Ctrl+Shift+B type definition, Ctrl+Alt+B implementations, Ctrl+U go to super (IntelliJ keymap), Shift+F12 usages, Ctrl+Alt+H call hierarchy,
 Ctrl+H or Alt+H type hierarchy, Ctrl+Q documentation, Alt+Left/Right (or the mouse's side buttons; macOS: also Cmd+[ / Cmd+]) back/forward
 (every jump is a step, a definition in the same file too: Back returns to each place you Ctrl-clicked, in turn),
 F11 toggle bookmark, Ctrl+F11 bookmark key, Shift+F11 bookmarks, Ctrl+Shift+0–9 / Alt+0–9 set / go to a numbered
@@ -532,7 +532,9 @@ opens a menu with every navigation action, Copy Path / Copy Path:Line / Copy Ref
 Compare With… and Split Right / Split Down (Close Split once split). The call hierarchy lists callers (Tab:
 callees) in the results panel, a level loading as it unfolds (Right/Left). Type Hierarchy (Ctrl+H) lists the subtypes of the type at
 the caret the same way (Tab: supertypes). It comes from the server's own type hierarchy where it has one (JDT LS,
-ruby-lsp), else from the server's usages read against the syntax of the files they are in: Rust `impl … for` and
+ruby-lsp), except Ruby subtypes: ruby-lsp answers none, so a Ruby class's subclasses and a module's includers come from
+the project's symbol index (unfolding level by level; `Admin::Base` matches only a type in `Admin`, a plain `Base` every
+`Base`; a file not indexed yet says so). Without a server type hierarchy, it comes from the server's usages read against the syntax of the files they are in: Rust `impl … for` and
 supertraits, Python bases, TypeScript/JavaScript/Java `extends` and `implements`, Kotlin `:`, Ruby `<` and `include`.
 So a Rust struct's supertypes are the traits it has an impl for; names are matched by their last segment, and types
 made by macros or reached through renamed imports are not followed; a Rust trait is labelled "trait". A level built
@@ -540,7 +542,25 @@ from usages reads at most 200 of them and says so when it stops there, or when t
 plain Java source tree (no Maven, Gradle or Eclipse project) JDT LS is told the file that started it and imports the
 folder as a project of its own, kept outside the folder; nothing is written into it. A level takes about as
 long as the server's usages plus reading its files (a warm rust-analyzer: 0.1 s for `Default` across this
-repository; its first query of a session takes seconds); launch and memory are unchanged. Resting the pointer on a name shows its
+repository; its first query of a session takes seconds); launch and memory are unchanged.
+
+**Go to Super** (Ctrl+U in the IntelliJ keymap, macOS Cmd+U; Navigate menu and the right-click menu in both keymaps) goes
+from a method to the method it overrides, and from a type to its supertypes, in Rust, Python, TypeScript/JavaScript,
+Java, Kotlin and Ruby files of the open folder. One target opens with its name selected; several (a Ruby class's
+superclass and its mixins, in the order written) list in the results panel as **Supers**. A method's super is the
+method of that name in the nearest supertypes that define it; in Ruby, the one its `super` calls (the modules a class
+includes, the last included first, before its superclass); in a Rust `impl Trait for Type`, the trait's method
+(its signature too). Targets come from the project's symbol index, so code outside the folder (an installed gem, a
+crate in the registry) is not followed: a type whose supertypes are not indexed asks the server's type hierarchy for
+them where it has one (ruby-lsp, JDT LS), and a method that overrides one outside the folder says so. The index reads
+saved files: at a caret in a file it has not read yet, or whose unsaved edits it has not seen, Go to Super says so, and
+a target that unsaved edits in its tab have moved is left out with a notice, instead of selecting the wrong text.
+**Hierarchy markers** in the gutter, left of the test controls, show the same relations at a glance: `↑` beside a type
+or method that extends or overrides something in the folder (a click is Go to Super), `↓` beside one that something in
+the folder extends or overrides (a click lists the subtypes or overriding methods; one opens directly). Their tooltips
+name what they lead to ("Overrides `speak` in Animal", "Is subclassed by Dog, Puppy"). They come from the symbol index
+too, so a gem's or registry crate's classes add none; unsaved edits move them with their lines until the file is saved
+and reindexed. **View → Hierarchy Markers** turns them off, remembered. Resting the pointer on a name shows its
 documentation in a popup (Documentation on Hover in the command menu turns that off), and the other occurrences of the
 name at the caret are tinted. While editing, typing a name opens the server's completion popup (Ctrl+Space or
 **Code Completion** asks; **Completion While Typing** turns the automatic popup off): Tab or Enter accepts, Escape

@@ -295,7 +295,7 @@ mod tests {
         let files: Arc<[Entry]> = (0..100_000).map(|i| Entry::new(&format!("src/module{i}/ReaderSearchPanel{i}.rs"))).collect::<Vec<_>>().into();
         let symbols: Arc<[Indexed]> = (0..10_000).map(|i| {
             let name = format!("ReaderSearchPanel{i}");
-            Indexed::new(Declaration {kind:DeclKind::Function,name:name.into(),name_range:0..1,range:0..1,first_line:i,last_line:i,depth:0,parent:None},i,0)
+            Indexed::new(Declaration {kind:DeclKind::Function,name:name.into(),name_range:0..1,range:0..1,first_line:i,last_line:i,depth:0,parent:None,lineage:None},i,0)
         }).collect::<Vec<_>>().into();
         let make = || Snapshot {root:Some("/project".into()),files:vec![files.clone()],symbols:vec![(Arc::from("symbols.rs"),symbols.clone())],recent:Vec::new(),actions:Vec::new(),name_letters:false,nearby:false};
         // With the most context ranking uses: ten recent files in different folders.

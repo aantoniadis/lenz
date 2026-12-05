@@ -14,13 +14,18 @@ const PROJECTS: usize = 8;
 struct SavedDecl {
     kind: String, name: Box<str>, name_range: std::ops::Range<u32>, range: std::ops::Range<u32>,
     first_line: u32, last_line: u32, depth: u16, parent: Option<u32>, line: u32, line_start: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    supers: Vec<(Box<str>, bool)>,
+    #[serde(default, skip_serializing_if = "str::is_empty")]
+    scope: Box<str>,
 }
 
 impl SavedDecl {
     fn save(i: &Indexed) -> Self {
         let d = &i.decl;
         Self { kind: d.kind.label().into(), name: d.name.clone(), name_range: d.name_range.clone(), range: d.range.clone(),
-            first_line: d.first_line, last_line: d.last_line, depth: d.depth, parent: d.parent, line: i.line, line_start: i.line_start }
+            first_line: d.first_line, last_line: d.last_line, depth: d.depth, parent: d.parent, line: i.line, line_start: i.line_start,
+            supers: d.supers().iter().map(|s| (s.name.clone(), s.interface)).collect(), scope: d.scope().into() }
     }
 
     fn load(self) -> Option<Indexed> {
@@ -28,10 +33,13 @@ impl SavedDecl {
             "module" => DeclKind::Module, "type" => DeclKind::Type, "interface" => DeclKind::Interface,
             "function" => DeclKind::Function, "method" => DeclKind::Method, "component" => DeclKind::Component,
             "constant" => DeclKind::Constant, "macro" => DeclKind::Macro, "element" => DeclKind::Element,
-            "selector" => DeclKind::Selector, _ => return None,
+            "selector" => DeclKind::Selector, "impl" => DeclKind::Impl, _ => return None,
         };
         Some(Indexed::new(Declaration { kind, name: self.name, name_range: self.name_range, range: self.range,
-            first_line: self.first_line, last_line: self.last_line, depth: self.depth, parent: self.parent }, self.line, self.line_start))
+            first_line: self.first_line, last_line: self.last_line, depth: self.depth, parent: self.parent,
+            lineage: (!self.supers.is_empty() || !self.scope.is_empty()).then(|| Box::new(lenz_content::highlight::Lineage {
+                supers: self.supers.into_iter().map(|(name, interface)| lenz_content::highlight::Super { name, interface }).collect(), scope: self.scope })) },
+            self.line, self.line_start))
     }
 }
 
@@ -213,6 +221,22 @@ mod tests {
         assert_eq!(reopened.entries.len(), 2);
         assert_eq!(read(&mut reopened, &root, "renamed.rb")[0].decl, first[0].decl);
         assert!(matches!(index::index_file_cached(&root, "a.rb", || true, Some(&mut reopened)), FileIndex::Unreadable));
+    }
+
+    #[test]
+    fn relations_and_impl_blocks_survive_a_reopen() {
+        let d = tempfile::tempdir().unwrap(); let root = d.path();
+        std::fs::write(root.join("a.rb"), "class Admin::Dog < ::Animal\n  include Loud\nend\n").unwrap();
+        std::fs::write(root.join("b.rs"), "trait Show { fn show(&self); }\nimpl Show for S { fn show(&self) {} }\n").unwrap();
+        let mut cache = Cache::new(d.path(), root);
+        let (ruby, rust) = (read(&mut cache, root, "a.rb"), read(&mut cache, root, "b.rs"));
+        assert!(ruby[0].decl.lineage.is_some() && rust.iter().any(|i| i.decl.kind == DeclKind::Impl));
+        cache.flush(|| true);
+        let mut reopened = Cache::new(d.path(), root);
+        let again = (read(&mut reopened, root, "a.rb"), read(&mut reopened, root, "b.rs"));
+        assert!(!Arc::ptr_eq(&ruby, &again.0), "read from disk");
+        assert_eq!(again.0.iter().map(|i| &i.decl).collect::<Vec<_>>(), ruby.iter().map(|i| &i.decl).collect::<Vec<_>>());
+        assert_eq!(again.1.iter().map(|i| &i.decl).collect::<Vec<_>>(), rust.iter().map(|i| &i.decl).collect::<Vec<_>>());
     }
 
     #[test]

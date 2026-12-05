@@ -89,6 +89,12 @@ pub enum ResultsKind {
     Definitions,
     /// A semantic provider's implementations of a trait, interface or abstract member.
     Implementations,
+    /// Go to Super's candidates: the supertypes of a type, or the methods a method overrides (the symbol index's).
+    Supers,
+    /// A hierarchy marker's ↓ on a type: its subtypes (the symbol index's).
+    Subclasses,
+    /// A hierarchy marker's ↓ on a method: the methods overriding it (the symbol index's).
+    Overrides,
     /// A semantic provider's definitions of a symbol's type.
     TypeDefinitions,
     /// A definition shown in the panel without moving.
@@ -413,7 +419,7 @@ pub fn still_matches(hit: &Hit, kind: ResultsKind, query: &Query, line: &str) ->
     match kind {
         ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Tests | ResultsKind::Counterparts => true,
         _ if hit.decl.is_some() => line.get(hit.range.clone()) == Some(&*hit.text),
-        ResultsKind::Definitions | ResultsKind::Implementations | ResultsKind::TypeDefinitions | ResultsKind::Peek | ResultsKind::Usages | ResultsKind::Symbols | ResultsKind::FileSymbols | ResultsKind::Hierarchy => line.chars().take(SNIPPET_CHARS).eq(hit.text.chars()),
+        ResultsKind::Definitions | ResultsKind::Implementations | ResultsKind::Supers | ResultsKind::Subclasses | ResultsKind::Overrides | ResultsKind::TypeDefinitions | ResultsKind::Peek | ResultsKind::Usages | ResultsKind::Symbols | ResultsKind::FileSymbols | ResultsKind::Hierarchy => line.chars().take(SNIPPET_CHARS).eq(hit.text.chars()),
         _ => matcher(query).ok().flatten().is_some_and(|m| {
             let mut found = false;
             line_matches(&m, line, &mut |r| {
@@ -578,6 +584,9 @@ impl Results {
             ResultsKind::Declarations => "Declarations (syntactic candidates)".into(),
             ResultsKind::Definitions => format!("Definitions ({provider})"),
             ResultsKind::Implementations => format!("Implementations ({provider})"),
+            ResultsKind::Supers => format!("Supers ({provider})"),
+            ResultsKind::Subclasses => format!("Subclasses ({provider})"),
+            ResultsKind::Overrides => format!("Overriding methods ({provider})"),
             ResultsKind::TypeDefinitions => format!("Type definitions ({provider})"),
             ResultsKind::Peek => format!("Peek definition ({provider})"),
             ResultsKind::Usages => format!("Usages ({provider})"),
@@ -699,7 +708,7 @@ impl Results {
     /// their own order.
     pub fn grouped(&self) -> bool {
         matches!(self.kind, ResultsKind::Text | ResultsKind::Problems | ResultsKind::ProjectSyntax | ResultsKind::Tests | ResultsKind::Usages
-            | ResultsKind::Definitions | ResultsKind::Implementations | ResultsKind::TypeDefinitions | ResultsKind::Peek) && self.scope == Scope::Project
+            | ResultsKind::Definitions | ResultsKind::Implementations | ResultsKind::Supers | ResultsKind::Subclasses | ResultsKind::Overrides | ResultsKind::TypeDefinitions | ResultsKind::Peek) && self.scope == Scope::Project
     }
 
     /// The call-hierarchy row that result `hit` shows.

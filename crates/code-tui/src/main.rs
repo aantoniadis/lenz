@@ -21,3 +21,5 @@ fn main() -> std::process::ExitCode {
 mod explorer_tests;
 #[cfg(test)]
 mod results_bench;
+#[cfg(test)]
+mod hierarchy_bench;

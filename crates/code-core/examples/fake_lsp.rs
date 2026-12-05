@@ -64,7 +64,7 @@ impl Fake {
     fn type_item(&self, name: &str) -> Option<Value> {
         for (uri, text) in self.files() {
             for (l, line) in text.split('\n').enumerate() {
-                for (kw, kind) in [("struct ", 23), ("trait ", 11), ("class ", 5), ("interface ", 11)] {
+                for (kw, kind) in [("struct ", 23), ("trait ", 11), ("class ", 5), ("interface ", 11), ("module ", 2)] {
                     let Some(i) = line.find(&format!("{kw}{name}")) else { continue };
                     let s = i + kw.len();
                     if line[s + name.len()..].chars().next().is_some_and(|c| c.is_alphanumeric() || c == '_') {

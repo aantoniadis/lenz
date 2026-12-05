@@ -51,7 +51,8 @@ fn drawn(a: &App, buf: &Buffer, pane: usize) -> Vec<(usize, String)> {
         assert!(g.runs.is_empty());
         return Vec::new();
     };
-    assert_eq!(x + 2, g.text.x, "the control is right of the numbers, left of the fold mark");
+    let arrows = if g.mark_x.is_some() { 2 } else { 0 };
+    assert_eq!(x + 2 + arrows, g.text.x, "the control is right of the numbers, left of the hierarchy markers and the fold mark");
     let tab = a.session.state().shown(g.pane).unwrap().id();
     for &(y, line, index) in &g.rows {
         let symbol = buf[(x, y)].symbol().to_owned();
