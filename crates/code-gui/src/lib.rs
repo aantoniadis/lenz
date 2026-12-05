@@ -719,6 +719,10 @@ struct PreviewView {
     settle: Option<gpui::Task<()>>,
     /// Selected rendered text: anchor and head, bytes of the preview's text (adapter state: layout coordinates).
     selection: Option<(usize, usize)>,
+    /// The outline rail's own scroll, once the wheel or its thumb moved it.
+    rail: Option<preview::RailScroll>,
+    /// While the rail's thumb is dragged: where on the thumb it was taken.
+    rail_grab: Option<f32>,
 }
 
 /// How long a new width must hold before the preview is reshaped for it, as in Lenz's Preview.
@@ -3588,6 +3592,16 @@ impl ReaderView {
                 ScrollDelta::Pixels(p) => -f32::from(p.y),
                 ScrollDelta::Lines(l) => -l.y * 3.0 * line_h(),
             };
+            // Over the outline rail the wheel scrolls its headings, not the page.
+            if let (Some(layout), Some(b)) = (m.layout.clone(), self.text_bounds)
+                && layout.on_rail(f32::from(ev.position.x) - f32::from(b.origin.x)) && b.contains(&ev.position)
+            {
+                let (top, h) = (m.top, f32::from(b.size.height));
+                let rail = layout.rail_scrolled(top, h, layout.rail_scroll(top, h, m.rail) + dy);
+                let pane = self.session.state().focused_pane() as usize;
+                if let Some(m) = self.markdown[pane].as_mut() { m.rail = Some(rail); }
+                return cx.notify();
+            }
             let to = m.top + dy;
             return self.scroll_preview(self.session.state().focused_pane(), to, cx);
         }
@@ -4481,6 +4495,12 @@ impl ReaderView {
                     let pane = self.session.state().focused_pane();
                     return self.scroll_preview(pane, to - preview::PAD / 2.0, cx);
                 }
+                // The outline rail's thumb: dragging it scrolls the rail's headings, not the page.
+                Some(PreviewHit::RailThumb(grab)) => {
+                    let pane = self.session.state().focused_pane() as usize;
+                    if let Some(m) = self.markdown[pane].as_mut() { m.rail_grab = Some(grab); }
+                    return cx.notify();
+                }
                 // Its Copy chooses the block, then runs the shared command; the button says Copied for a moment.
                 Some(PreviewHit::Copy(block, at)) => {
                     if let Some(point) = self.preview_point(at) { self.dispatch(Command::PointPreview(point), cx); }
@@ -4848,6 +4868,7 @@ impl ReaderView {
             self.drag_to(drag, x, y, cx);
             return cx.notify();
         }
+        if self.rail_drag(y, ev.pressed_button == Some(MouseButton::Left)) { return cx.notify(); }
         if self.preview_drag && ev.pressed_button == Some(MouseButton::Left) {
             let anchor = self.focused_markdown().and_then(|m| m.selection).map(|s| s.0);
             if let (Some(anchor), Some(at)) = (anchor, self.preview_byte(x, y)) {
@@ -4907,6 +4928,7 @@ impl ReaderView {
         if self.modal.is_some() { self.drag = None; self.terminal_ui.explorer_drag = None; self.terminal_ui.mouse_capture = None; return; }
         if self.terminal_drag_end(ev, cx) { self.drag = None; self.tab_drop = None; return; }
         self.preview_drag = false;
+        for m in self.markdown.iter_mut().flatten() { m.rail_grab = None; }
         if let Some(Drag::Scrollbar { pane, shown, moved: false, .. }) = self.drag && self.shown_buffer(pane) == Some(shown) { self.scrollbar_release(pane, f32::from(ev.position.y), cx); }
         self.end_drag(cx);
     }
@@ -5322,6 +5344,21 @@ impl ReaderView {
         style
     }
 
+    /// While the outline rail's thumb is held: the rail follows the pointer. False when no thumb is held (or the
+    /// button was released outside the window, which lets go of it).
+    fn rail_drag(&mut self, y: f32, pressed: bool) -> bool {
+        let pane = self.session.state().focused_pane() as usize;
+        let Some(b) = self.text_bounds else { return false };
+        let Some(m) = self.markdown[pane].as_mut() else { return false };
+        let Some(grab) = m.rail_grab else { return false };
+        if !pressed { m.rail_grab = None; return false; }
+        let Some(layout) = m.layout.clone() else { return false };
+        let h = f32::from(b.size.height);
+        let offset = layout.rail_offset_at(y - f32::from(b.origin.y) - grab, m.top, h, m.rail);
+        m.rail = Some(layout.rail_scrolled(m.top, h, offset));
+        true
+    }
+
     /// What of the focused preview's own controls is at a point: a heading of its outline rail (the place its
     /// section starts), or a code block's Copy (the code).
     fn preview_hit(&self, x: f32, y: f32) -> Option<PreviewHit> {
@@ -5329,7 +5366,10 @@ impl ReaderView {
         let layout = m.layout.as_ref()?;
         let (lx, ly) = (x - f32::from(b.origin.x), y - f32::from(b.origin.y));
         if lx < 0.0 || ly < 0.0 || ly >= f32::from(b.size.height) { return None; }
-        if let Some(item) = layout.outline_at(lx, ly, m.top, f32::from(b.size.height)) {
+        if let Some(grab) = layout.on_rail_thumb(lx, ly, m.top, f32::from(b.size.height), m.rail) {
+            return Some(PreviewHit::RailThumb(grab));
+        }
+        if let Some(item) = layout.outline_at(lx, ly, m.top, f32::from(b.size.height), m.rail) {
             return Some(PreviewHit::Section(item.y));
         }
         let block = layout.copy_at(lx, ly + m.top)?;
@@ -5370,8 +5410,9 @@ impl ReaderView {
                 m.doc = Arc::downgrade(&p.doc);
                 m.selection = None;
                 m.resized = None;
+                m.rail = None; // its headings may have moved
             }
-            _ => self.markdown[i] = Some(PreviewView { tab, doc: Arc::downgrade(&p.doc), layout: None, building: None, top: 0.0, line: usize::MAX, textures: Default::default(), resized: None, settle: None, selection: None }),
+            _ => self.markdown[i] = Some(PreviewView { tab, doc: Arc::downgrade(&p.doc), layout: None, building: None, top: 0.0, line: usize::MAX, textures: Default::default(), resized: None, settle: None, selection: None, rail: None, rail_grab: None }),
         }
         let style = self.reading_style(window);
         let m = self.markdown[i].as_mut()?;
@@ -5448,8 +5489,9 @@ impl ReaderView {
             }
         }
         let selection = m.selection.map(|(a, h)| a.min(h)..a.max(h));
+        let rail = m.rail;
         let copied = self.preview_copied.filter(|_| pane == self.session.state().focused_pane() && self.copied.is_some_and(|t| t.elapsed() < COPIED_SHOWN));
-        Some((layout, m.top, shown, selection, copied))
+        Some((layout, m.top, shown, selection, copied, rail))
     }
 
     /// The preview's rows in view, for tests: each row's source line and text.
@@ -7433,12 +7475,13 @@ impl Render for ReaderView {
                                     let area = Bounds { origin: gpui::point(px(ix), px(iy)), size: gpui::size(px(dw), px(dh)) };
                                     let _ = window.paint_image(text, area, Default::default(), texture.clone(), 0, false);
                                 }
-                                if let Some((layout, top, textures, selection, copied)) = &f.markdown {
+                                if let Some((layout, top, textures, selection, copied, rail)) = &f.markdown {
                                     layout.paint(window, cx, text, *top, selection.clone(), *copied, |window, b, at| {
                                         if let Some((_, t)) = textures.iter().find(|(i, _)| *i == b) {
                                             let _ = window.paint_image(text, at, Default::default(), t.clone(), 0, false);
                                         }
                                     });
+                                    layout.paint_rail(window, cx, text, *top, *rail);
                                 } else if f.pending {
                                     lenz_gpui::text(window, cx, m, tx + 24.0, ty + 24.0, "Rendering the preview…", palette.dim);
                                 }
@@ -7837,10 +7880,12 @@ enum PreviewHit {
     Section(f32),
     /// A code block's Copy: the block, and the rendered byte its code starts at.
     Copy(usize, usize),
+    /// The outline rail's scrollbar thumb, taken this far below its top.
+    RailThumb(f32),
 }
 
 /// A Markdown preview's layout, its scroll and its visible images' textures.
-type PreviewFrame = (Arc<preview::Layout>, f32, Vec<(usize, Arc<gpui::RenderImage>)>, Option<std::ops::Range<usize>>, Option<usize>);
+type PreviewFrame = (Arc<preview::Layout>, f32, Vec<(usize, Arc<gpui::RenderImage>)>, Option<std::ops::Range<usize>>, Option<usize>, Option<preview::RailScroll>);
 /// A tab in its bar: title, kept, shown, x range, unsaved draft marker.
 /// And its Git status letter.
 type TabCell = (String, bool, bool, f32, f32, bool, Option<lenz_content::branches::FileStatus>, bool);

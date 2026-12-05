@@ -106,11 +106,11 @@ fn markdown_preview_lays_out_boxes_titles_checkboxes_and_table_rows_in_source_or
         assert!(copy.x + copy.w <= code.x + code.w);
         assert_eq!(layout.copy_at(copy.x + 2.0, copy.y + 2.0), Some(copy.block));
         assert!(layout.rail && layout.outline.len() == 2 && layout.section_at(0.0, 600.0) == Some(0));
-        let second = layout.outline_at(layout.width - 100.0, 30.0 + 26.0 + 4.0, 0.0, 600.0).expect("the rail's second entry");
+        let second = layout.outline_at(layout.width - 100.0, 30.0 + 26.0 + 4.0, 0.0, 600.0, None).expect("the rail's second entry");
         assert_eq!((second.level, layout.section_at(second.y, 600.0)), (2, Some(1)));
         // At the page's end a short last section cannot reach the top: the last heading in view is the one read.
         assert_eq!(layout.section_at(layout.height - 600.0, 600.0), Some(1));
-        assert!(layout.outline_at(layout.left + 10.0, 60.0, 0.0, 600.0).is_none(), "the column is not the rail");
+        assert!(layout.outline_at(layout.left + 10.0, 60.0, 0.0, 600.0, None).is_none(), "the column is not the rail");
         assert_eq!(layout.y_of_line(0), 0.0, "the page opens at its top");
     });
     // Its Copy runs the shared command on that block; a click on the rail's second heading scrolls to its section.
@@ -147,6 +147,99 @@ fn markdown_preview_lays_out_boxes_titles_checkboxes_and_table_rows_in_source_or
         assert!(!layout.rail && layout.outline.is_empty() && layout.left + layout.column <= layout.width);
     });
     assert_eq!(std::fs::read(f.dir.path().join("rows.md")).unwrap(), source);
+}
+
+/// An outline longer than the window gets a scrollbar on the rail, the popups' thumb. The wheel over the rail scrolls
+/// its headings and leaves the page; its thumb drags them; a heading clicked after either opens that section; once
+/// the reading moves to another section the rail follows it again. A short outline has no thumb.
+#[gpui::test]
+fn the_markdown_outline_rail_scrolls_with_its_own_scrollbar(cx: &mut TestAppContext) {
+    let source: String = (1..=60).map(|i| format!("## Section {i}\n\nBody of section {i}.\n\n")).collect();
+    let f = fixture(cx, Some(("long.md", source.as_bytes())));
+    settle(cx, &f, active_is("long.md"));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1400.0), px(420.0)));
+    f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::MarkdownSource, w, cx));
+    drop(v);
+    settle(cx, &f, |r| r.markdown[0].as_ref().and_then(|m| m.layout.as_ref()).is_some_and(|l| l.rail));
+    let mut v = visual(cx, &f);
+    show(&mut v);
+    let state = |v: &VisualTestContext| f.view.read_with(v, |r, _| {
+        let m = r.markdown[0].as_ref().unwrap();
+        let (layout, b) = (m.layout.clone().unwrap(), r.text_bounds.unwrap());
+        let h = f32::from(b.size.height);
+        (layout.clone(), b, m.top, m.rail, layout.rail_scroll(m.top, h, m.rail), layout.rail_thumb(m.top, h, m.rail))
+    });
+    let (layout, b, top, rail, scroll, thumb) = state(&v);
+    let (tx, ty, th) = thumb.expect("sixty headings overflow the rail: it has a thumb");
+    assert!(tx > layout.width - preview::RAIL && tx < layout.width && th < f32::from(b.size.height), "{tx} {th}");
+    assert_eq!((top, rail, scroll, ty), (0.0, None, 0.0, 0.0));
+    // The wheel over the rail scrolls the headings; the page stays.
+    let over = |x: f32, y: f32| point(px(f32::from(b.origin.x) + x), px(f32::from(b.origin.y) + y));
+    v.simulate_event(ScrollEvent { position: over(layout.width - 120.0, 100.0), delta: ScrollDelta::Pixels(point(px(0.0), px(-300.0))), ..Default::default() });
+    show(&mut v);
+    let (_, _, top, rail, scroll, thumb) = state(&v);
+    assert_eq!(top, 0.0, "the page did not move");
+    assert!(rail.is_some() && (scroll - 300.0).abs() < 1.0, "{scroll}");
+    assert!(thumb.unwrap().1 > 0.0, "the thumb moved down with the headings");
+    // A heading under the pointer now is a later one: clicking it opens its section.
+    let entry = layout.outline_at(layout.width - 120.0, 100.0, 0.0, f32::from(b.size.height), rail).map(|o| o.y).expect("a heading");
+    assert!(entry > layout.outline[5].y, "a scrolled-in heading");
+    v.simulate_click(over(layout.width - 120.0, 100.0), Modifiers::default());
+    show(&mut v);
+    let (_, _, top, _, scroll, _) = state(&v);
+    assert!(top > 0.0 && (top - (entry - preview::PAD / 2.0)).abs() < line_h(), "top {top} for {entry}");
+    let current = layout.section_at(top, f32::from(b.size.height)).unwrap() as f32 * 26.0;
+    assert!(scroll <= current && current < scroll + f32::from(b.size.height), "the entry being read is in the rail");
+    // The thumb drags the headings to the end; the wheel over the page scrolls the page.
+    let (_, _, _, _, _, thumb) = state(&v);
+    let (tx, ty, th) = thumb.unwrap();
+    v.simulate_mouse_down(over(tx + 1.0, ty + th / 2.0), MouseButton::Left, Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| r.markdown[0].as_ref().unwrap().rail_grab.is_some()), "the thumb is taken");
+    // (the pointer at the area's bottom, half a thumb below where it was taken: the thumb's end there)
+    v.simulate_mouse_move(over(tx + 1.0, f32::from(b.size.height) - 1.0), Some(MouseButton::Left), Modifiers::default());
+    v.simulate_mouse_up(over(tx + 1.0, f32::from(b.size.height) - 1.0), MouseButton::Left, Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| r.markdown[0].as_ref().unwrap().rail_grab.is_none()), "released");
+    show(&mut v);
+    let (layout, b, top_before, _, scroll, thumb) = state(&v);
+    let most = 30.0 + 60.0 * 26.0 + preview::PAD - f32::from(b.size.height);
+    assert!((scroll - most).abs() < 1.0, "dragged to the end: {scroll} of {most}");
+    let (_, ty, th) = thumb.unwrap();
+    assert!((ty + th - f32::from(b.size.height)).abs() < 1.0, "the thumb at the bottom");
+    v.simulate_event(ScrollEvent { position: over(layout.left + 20.0, 100.0), delta: ScrollDelta::Pixels(point(px(0.0), px(-200.0))), ..Default::default() });
+    show(&mut v);
+    let (_, _, top, ..) = state(&v);
+    assert!(top > top_before, "the page scrolls under the wheel over its column");
+    // Resized to a short window and back, and in a narrow one, the rail stays within its range.
+    for (w, h) in [(1400.0, 120.0), (1400.0, 900.0), (1400.0, 420.0)] {
+        v.simulate_resize(size(px(w), px(h)));
+        show(&mut v);
+        let (layout, b, top, rail, scroll, thumb) = state(&v);
+        let most = (30.0 + 60.0 * 26.0 + preview::PAD - f32::from(b.size.height)).max(0.0);
+        assert!((0.0..=most + 0.5).contains(&scroll), "{scroll} within {most}");
+        if let Some((_, ty, th)) = thumb { assert!(ty >= 0.0 && ty + th <= f32::from(b.size.height) + 0.5); }
+        let _ = (layout, top, rail);
+    }
+    assert_eq!(std::fs::read_to_string(f.dir.path().join("long.md")).unwrap(), source);
+}
+
+#[gpui::test]
+fn a_short_markdown_outline_has_no_rail_scrollbar(cx: &mut TestAppContext) {
+    let f = fixture(cx, Some(("short.md", b"# One\n\ntext\n\n## Two\n\nmore\n")));
+    settle(cx, &f, active_is("short.md"));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1400.0), px(600.0)));
+    f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::MarkdownSource, w, cx));
+    drop(v);
+    settle(cx, &f, |r| r.markdown[0].as_ref().and_then(|m| m.layout.as_ref()).is_some_and(|l| l.rail));
+    let mut v = visual(cx, &f);
+    show(&mut v);
+    f.view.read_with(&v, |r, _| {
+        let m = r.markdown[0].as_ref().unwrap();
+        let (layout, h) = (m.layout.as_ref().unwrap(), f32::from(r.text_bounds.unwrap().size.height));
+        assert!(layout.rail_thumb(m.top, h, m.rail).is_none());
+        assert_eq!(layout.rail_scrolled(m.top, h, 500.0).offset, 0.0, "nothing to scroll");
+    });
 }
 
 #[gpui::test]

@@ -416,7 +416,9 @@ adapters:
 - **Quotations** are italic (larger and set in, in the GUI; behind a bar in the terminal); an image's description is
   its caption.
 - **Outline.** A GUI pane wide enough for it beside the whole column shows the document's headings at its right:
-  the section being read is marked, a bar runs beside the sections in view, and a click goes to one. In the
+  the section being read is marked, a bar runs beside the sections in view, and a click goes to one. When the
+  headings do not fit, the rail has its own scrollbar: the wheel over the rail scrolls its headings (not the page)
+  and its thumb drags them; once the reading moves to another section the rail keeps that one in view again. In the
   terminal, and in a narrower pane, **File Outline** (Ctrl+Shift+O) lists the same headings and Enter goes to one;
   it works in the GUI too.
 

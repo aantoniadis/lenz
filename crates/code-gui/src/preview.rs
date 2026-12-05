@@ -99,6 +99,14 @@ pub struct OutlineItem {
     current: ShapedLine,
 }
 
+/// The rail's own scroll after the wheel or its thumb moved it (adapter state, like the page's `top`): kept while the
+/// page is read in the same section; once the reading moves on, the rail follows the entry being read again.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RailScroll {
+    pub offset: f32,
+    pub section: Option<usize>,
+}
+
 pub struct Layout {
     pub preview: Arc<Preview>,
     pub width: f32,
@@ -586,18 +594,60 @@ impl Layout {
         self.outline.iter().rposition(|o| o.y <= reach).or((!self.outline.is_empty()).then_some(0))
     }
 
-    /// How far the rail's own list is scrolled so its current entry stays in a view `h` tall.
-    fn rail_scroll(&self, top: f32, h: f32) -> f32 {
-        let total = RAIL_TOP + self.outline.len() as f32 * RAIL_ROW + PAD;
-        let current = self.section_at(top, h).unwrap_or(0) as f32 * RAIL_ROW;
-        (current - (h - RAIL_ROW) / 2.0).clamp(0.0, (total - h).max(0.0))
+    /// The rail's whole list, in pixels.
+    fn rail_total(&self) -> f32 {
+        RAIL_TOP + self.outline.len() as f32 * RAIL_ROW + PAD
+    }
+
+    /// How far the rail's own list is scrolled in a view `h` tall scrolled to `top`: where the wheel or the thumb put
+    /// it while the page is still read in the same section, else so the entry being read stays in view.
+    pub fn rail_scroll(&self, top: f32, h: f32, manual: Option<RailScroll>) -> f32 {
+        let most = (self.rail_total() - h).max(0.0);
+        let section = self.section_at(top, h);
+        if let Some(m) = manual.filter(|m| m.section == section) { return m.offset.clamp(0.0, most); }
+        let current = section.unwrap_or(0) as f32 * RAIL_ROW;
+        (current - (h - RAIL_ROW) / 2.0).clamp(0.0, most)
+    }
+
+    /// The rail scrolled to `offset` (clamped), held while the page stays in its current section.
+    pub fn rail_scrolled(&self, top: f32, h: f32, offset: f32) -> RailScroll {
+        RailScroll { offset: offset.clamp(0.0, (self.rail_total() - h).max(0.0)), section: self.section_at(top, h) }
+    }
+
+    /// The list's extent for the shared scrollbar, in whole pixels.
+    fn rail_list(&self, scroll: f32, h: f32) -> lenz_gpui::popup::Scrolled {
+        lenz_gpui::popup::Scrolled { total: self.rail_total().ceil() as usize, first: scroll.round() as usize, visible: h.floor().max(0.0) as usize }
+    }
+
+    /// The rail's scrollbar thumb (`x`, `y`, height, from the area's origin) when its headings overflow a view `h`
+    /// tall: the popups' thumb, at the rail's right edge.
+    pub fn rail_thumb(&self, top: f32, h: f32, manual: Option<RailScroll>) -> Option<(f32, f32, f32)> {
+        if !self.rail { return None; }
+        lenz_gpui::popup::thumb(self.width - RAIL, 0.0, RAIL, h, self.rail_list(self.rail_scroll(top, h, manual), h))
+    }
+
+    /// Whether (`x`, `y`) is on the rail's thumb, a little wider than drawn so it is easy to take.
+    pub fn on_rail_thumb(&self, x: f32, y: f32, top: f32, h: f32, manual: Option<RailScroll>) -> Option<f32> {
+        let (tx, ty, th) = self.rail_thumb(top, h, manual)?;
+        (x >= tx - 4.0 && x <= self.width && y >= ty && y <= ty + th).then_some(y - ty)
+    }
+
+    /// The rail's offset when its thumb's top is dragged to `thumb_y` in a view `h` tall.
+    pub fn rail_offset_at(&self, thumb_y: f32, top: f32, h: f32, manual: Option<RailScroll>) -> f32 {
+        let list = self.rail_list(self.rail_scroll(top, h, manual), h);
+        lenz_gpui::popup::first_at(thumb_y, h, list) as f32
     }
 
     /// The outline entry at a point of the rail (`x`, `y` from the area's origin), in a view `h` tall scrolled to `top`.
-    pub fn outline_at(&self, x: f32, y: f32, top: f32, h: f32) -> Option<&OutlineItem> {
+    pub fn outline_at(&self, x: f32, y: f32, top: f32, h: f32, manual: Option<RailScroll>) -> Option<&OutlineItem> {
         if !self.rail || x < self.width - RAIL { return None; }
-        let i = ((y + self.rail_scroll(top, h) - RAIL_TOP) / RAIL_ROW).floor();
+        let i = ((y + self.rail_scroll(top, h, manual) - RAIL_TOP) / RAIL_ROW).floor();
         (i >= 0.0).then(|| self.outline.get(i as usize)).flatten()
+    }
+
+    /// Whether `x` (from the area's origin) is over the outline rail.
+    pub fn on_rail(&self, x: f32) -> bool {
+        self.rail && x >= self.width - RAIL && x < self.width
     }
 
     /// Paint the rows meeting the view, scrolled by `top`, inside `area`, with `selection` (rendered-text bytes) over
@@ -668,18 +718,18 @@ impl Layout {
                 let _ = piece.shaped.paint(at, px(row.h), TextAlign::Left, None, window, cx);
             }
         }
-        if self.rail { self.paint_rail(window, cx, area, top); }
     }
 
-    /// The outline rail at the view's right: the headings, the one being read marked, and a bar beside those whose
-    /// sections are in view.
-    fn paint_rail(&self, window: &mut Window, cx: &mut App, area: Bounds<Pixels>, top: f32) {
+    /// The outline rail at the view's right, when the layout has one: the headings, the one being read marked, a bar
+    /// beside those whose sections are in view, and a scrollbar when they overflow it.
+    pub fn paint_rail(&self, window: &mut Window, cx: &mut App, area: Bounds<Pixels>, top: f32, manual: Option<RailScroll>) {
+        if !self.rail { return; }
         let (x0, y0, h) = (f32::from(area.origin.x) + self.width - RAIL, f32::from(area.origin.y), f32::from(area.size.height));
         let (s, p) = (&*self.style, &*self.palette);
         let rail = Bounds { origin: point(px(x0), px(y0)), size: gpui::size(px(RAIL), px(h)) };
         lenz_gpui::fill(window, x0, y0, RAIL, h, p.bg);
         lenz_gpui::fill(window, x0, y0, 1.0, h, s.rule);
-        let scroll = self.rail_scroll(top, h);
+        let scroll = self.rail_scroll(top, h, manual);
         let current = self.section_at(top, h);
         let least = self.outline.iter().map(|o| o.level).min().unwrap_or(1);
         window.with_content_mask(Some(gpui::ContentMask { bounds: rail }), |window| {
@@ -699,6 +749,7 @@ impl Layout {
                 });
             }
         });
+        lenz_gpui::popup::scrollbar(window, x0, y0, RAIL, h, self.rail_list(scroll, h), p);
     }
 }
 
