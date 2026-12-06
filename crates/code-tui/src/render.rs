@@ -3807,3 +3807,6 @@ const HELP: &str = "Lenz Code\n\nF10 opens every shared editor command, includin
 #[cfg(test)]
 #[path = "render_tests.rs"]
 mod render_tests;
+#[cfg(test)]
+#[path = "pane_tests.rs"]
+mod pane_tests;

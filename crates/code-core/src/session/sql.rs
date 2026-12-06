@@ -295,6 +295,8 @@ impl Session {
         }
     }
     pub(super) fn sql_catalog(&self) -> Option<Arc<crate::sql_metadata::Catalog>> {
+        // A host's supplied snapshot: its own connection, never this session's metadata source.
+        if let Some(host) = self.state.active.and_then(|id| self.state.host_sql(id)) { return host.catalog.clone(); }
         let metadata = &self.sql_work.metadata;
         if metadata.scope != self.metadata_scope() { return None; }
         metadata.catalog.as_ref().filter(|(at,_)| at.elapsed() < CATALOG_AGE).filter(|(_,c)| c.file_current()).map(|(_,c)| c.clone())

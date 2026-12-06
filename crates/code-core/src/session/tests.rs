@@ -25,6 +25,7 @@ mod vim_perf;
 mod git_status;
 mod markers;
 mod sql_dialect;
+mod host;
 mod sql_assistance;
 mod env_files;
 mod markdown_authoring;
@@ -1652,13 +1653,15 @@ fn analysis_document(s: &mut Session) -> Arc<Document> {
 
 
 fn session(dir: &Path) -> Session { session_clock(dir, Arc::new(std::time::Instant::now)) }
-fn session_clock(dir: &Path, clock: semantics::Clock) -> Session {
+fn session_clock(dir: &Path, clock: semantics::Clock) -> Session { Session::new(config(dir, clock)) }
+/// A session's folders under `dir`.
+fn config(dir: &Path, clock: semantics::Clock) -> Config {
     // Never a real language server: the settings name one that does not exist.
     let providers = dir.join("config/lenz-code/providers.json");
     std::fs::create_dir_all(providers.parent().unwrap()).unwrap();
     let none: serde_json::Map<String, serde_json::Value> = crate::semantics::provider::PROVIDERS.iter().map(|p| (p.id.to_string(), serde_json::json!({ "executable": format!("/nonexistent/{}", p.id) }))).collect();
     std::fs::write(&providers, serde_json::json!({ "providers": none }).to_string()).unwrap();
-    Session::new(Config {
+    Config {
         themes: ThemePaths::under(&dir.join("config"), &dir.join("state"), "lenz-code"),
         recent: dir.join("state/lenz-code/recent-roots.json"),
         settings: dir.join("state/lenz-code/settings.json"),
@@ -1669,7 +1672,7 @@ fn session_clock(dir: &Path, clock: semantics::Clock) -> Session {
         clock,
         overrides: ThemeOverrides::default(),
         dark: true,
-    })
+    }
 }
 
 /// Apply background results until `done` holds.

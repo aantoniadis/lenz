@@ -8251,6 +8251,7 @@ mod tab_wheel;
 mod csv;
 mod scrollbar;
 mod tree_errors;
+mod host_pane;
 
 #[gpui::test]
 fn project_results_share_a_line_row_with_every_match_emphasized(cx: &mut TestAppContext) {

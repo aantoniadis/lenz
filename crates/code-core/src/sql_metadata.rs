@@ -2,13 +2,13 @@
 use std::{io::Read, collections::BTreeMap, path::Path, time::Duration};
 use serde::Deserialize;
 
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Column { pub name: String, pub data_type: String }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Relation { pub name: String, pub columns: Vec<Column> }
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Function { pub name: String, pub arguments: String, pub result: String }
-#[derive(Clone, Debug, Default, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Catalog { pub relations: Vec<Relation>, pub functions: Vec<Function>, #[serde(skip)] pub file: Option<(FileVersion, std::path::PathBuf, Option<FileVersion>)> }
 impl Catalog {
     pub fn file_current(&self) -> bool { self.file.as_ref().is_none_or(|(file,wal_path,wal)| FileVersion::read(&file.path).as_ref() == Ok(file) && FileVersion::wal(wal_path).as_ref() == wal.as_ref()) }

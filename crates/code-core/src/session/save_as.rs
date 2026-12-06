@@ -7,29 +7,77 @@ type FileIdentity = (u64, u64, u64, Option<std::time::SystemTime>);
 
 impl Session {
     pub(super) fn new_document(&mut self) -> Effect {
-        self.close_saved_comparison();
         self.untitled_seq += 1;
         let n = self.untitled_seq;
-        let source = PathBuf::from(format!("{}{n}", crate::tabs::UNTITLED));
+        self.new_untitled(format!("Untitled-{n}"), None, "", Some(format!("{}-{n}", self.recovery_token)));
+        Effect { repaint: true, copy: None, ..Effect::default() }
+    }
+
+    /// A host's buffer: an untitled document without a recovery identity, so no draft of it is ever recorded.
+    pub(super) fn new_host_buffer(&mut self, name: String, language: Option<Language>, text: &str) -> Effect {
+        self.untitled_seq += 1;
+        self.new_untitled(name, language, text, None);
+        Effect { repaint: true, copy: None, ..Effect::default() }
+    }
+
+    /// Opens an untitled document titled `name` beside the active tab and shows it. Lenz Code's own (`recovery` its
+    /// draft identity) is a history visit; a host's (`recovery` none) is not.
+    fn new_untitled(&mut self, name: String, language: Option<Language>, text: &str, recovery: Option<String>) {
+        self.close_saved_comparison();
+        let source = PathBuf::from(format!("{}{}", crate::tabs::UNTITLED, self.untitled_seq));
         let version = self.versions.fetch_add(1, Ordering::Relaxed) + 1;
-        let doc = Arc::new(Document::retrieved(source.clone(), Path::new(""), version, ""));
+        let doc = Document::retrieved(source.clone(), Path::new(""), version, text);
+        let doc = Arc::new(if recovery.is_some() { doc } else { doc.in_language(language) });
         self.next_tab += 1;
         let id = TabId(self.next_tab);
         let mut tab = Tab::new(id, source, true);
         tab.pane = self.state.focused;
-        tab.display = PathBuf::from(format!("Untitled-{n}"));
-        tab.language = Some(None);
+        tab.display = PathBuf::from(name);
+        tab.language = Some(language);
         tab.loaded = true;
         let at = self.state.active.and_then(|a| self.state.tabs.iter().position(|t| t.id == a)).map_or(self.state.tabs.len(), |i| i + 1);
         self.state.tabs.insert(at, tab);
         let from = self.here();
         self.admit_current(id, &doc, None);
+        let host = recovery.is_none();
         if let Some(entry) = self.state.tabs.iter().find(|t| t.id == id).and_then(|t| t.buffer).and_then(|b| self.state.sources.buffers.get_mut(&b)) {
             entry.untitled = true;
-            entry.recovery = Some(format!("{}-{n}", self.recovery_token));
+            entry.recovery = recovery;
+            if host { entry.host = Some(Box::default()); }
         }
+        if host {
+            let messages = std::mem::take(&mut self.state.messages);
+            self.activate(id);
+            self.state.messages = messages;
+        } else {
+            self.activate(id);
+            if let Some(to) = self.here() { self.visit(from, to); }
+        }
+    }
+
+    /// The host's quiet switch: the active tab changes as Activate Tab would, without a history visit, and the
+    /// messages stay.
+    pub(super) fn show_host_buffer(&mut self, id: TabId) -> Effect {
+        let Some(pane) = self.state.tabs.iter().find(|t| t.id == id).filter(|_| self.state.host_sql(id).is_some()).map(|t| t.pane) else { return Effect::default() };
+        let focused = self.focus_pane(pane);
+        if self.state.active == Some(id) { return Effect { repaint: focused, copy: None, ..Effect::default() }; }
+        self.open_seq += 1;
+        let messages = std::mem::take(&mut self.state.messages);
         self.activate(id);
-        if let Some(to) = self.here() { self.visit(from, to); }
+        self.state.messages = messages;
+        Effect { repaint: true, copy: None, ..Effect::default() }
+    }
+
+    /// Replaces host buffer `id`'s SQL context; replies computed for the old one are dropped.
+    pub(super) fn set_host_sql(&mut self, id: TabId, dialect: Option<crate::sql_dialect::Dialect>, catalog: Option<Arc<crate::sql_metadata::Catalog>>) -> Effect {
+        let Some(buffer) = self.state.tabs.iter().find(|t| t.id == id).and_then(|t| t.buffer) else { return Effect::default() };
+        let Some(host) = self.state.sources.buffers.get_mut(&buffer).and_then(|entry| entry.host.as_mut()) else { return Effect::default() };
+        if host.dialect == dialect && host.catalog == catalog { return Effect::default(); }
+        **host = HostSql { dialect, catalog };
+        if self.state.active == Some(id) {
+            self.sql_generation += 1;
+            self.sql_context_changed();
+        }
         Effect { repaint: true, copy: None, ..Effect::default() }
     }
 

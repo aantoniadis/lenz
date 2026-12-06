@@ -137,7 +137,7 @@ impl Session {
         left.place_selection(clamped);
         right.comparison_side = Some(ComparisonSide::Current); right.markdown_source = true;
         let before = Before { active: self.state.active, other: self.state.other, focused: self.state.focused, split: self.state.settings.split };
-        self.state.sources.buffers.insert(buffer, CurrentSource { read_only: false, untitled: false, recovery: None, document: Default::default(), snapshot: Some(Arc::new(baseline.with_buffer(buffer))), stamp: None, saved: None, draft: None, save: Default::default() });
+        self.state.sources.buffers.insert(buffer, CurrentSource { read_only: false, untitled: false, recovery: None, host: None, document: Default::default(), snapshot: Some(Arc::new(baseline.with_buffer(buffer))), stamp: None, saved: None, draft: None, save: Default::default() });
         self.comparison_seq += 1;
         self.state.comparison = Some(SavedComparison { kind: if marker_label.is_some(){ComparisonKind::Marked}else{ComparisonKind::Saved}, marker: marker_label.map(|label|(baseline.clone(),label)), saved, current: current_id, context: None, context_buffer: None, context_source: None, buffer, before, baseline: SemanticSource::new(&baseline), baseline_backing: Arc::downgrade(&baseline), text: SemanticSource::new(&current), request: self.comparison_seq, pending: true, submitted: false, changes: Vec::new(), line_endings_differ: false, failure: None });
         self.state.tabs.extend([left, right]);
@@ -180,7 +180,7 @@ impl Session {
         let before = Before { active: self.state.active, other: self.state.other, focused: self.state.focused, split: self.state.settings.split };
         for (buffer, text) in [(disk_buffer, &disk.text), (baseline_buffer, &baseline)] {
             let snapshot = Arc::new(text.with_buffer(buffer));
-            self.state.sources.buffers.insert(buffer, CurrentSource { read_only: false, untitled: false, recovery: None, document: Default::default(), snapshot: Some(snapshot), stamp: None, saved: None, draft: None, save: Default::default() });
+            self.state.sources.buffers.insert(buffer, CurrentSource { read_only: false, untitled: false, recovery: None, host: None, document: Default::default(), snapshot: Some(snapshot), stamp: None, saved: None, draft: None, save: Default::default() });
         }
         self.comparison_seq += 1;
         self.state.comparison = Some(SavedComparison {

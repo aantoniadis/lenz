@@ -338,6 +338,12 @@ impl Document {
         doc
     }
 
+    /// The same text shown in `language`, whatever its name says: a host's pathless buffer.
+    pub(crate) fn in_language(mut self, language: Option<Language>) -> Self {
+        Arc::make_mut(&mut self.source).language = language;
+        self
+    }
+
     /// The same snapshot under a new path (a confirmed move): text and offsets are shared, not copied.
     pub fn renamed(&self, source: PathBuf) -> Self {
         let metadata = self.source.renamed(source);

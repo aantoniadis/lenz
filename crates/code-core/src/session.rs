@@ -232,6 +232,15 @@ pub enum Command {
     ChooseReplace { ticket: u64, choice: crate::save::ReplaceChoice },
     /// A new untitled document, retained in the focused pane.
     NewDocument,
+    /// A host-owned buffer, such as another app's notebook cell: pathless and untitled, titled `name`, shown in
+    /// `language`, with `text` as its unedited baseline. It becomes the active tab without a history visit, and is
+    /// never offered by draft recovery or kept in a workspace.
+    NewHostBuffer { name: String, language: Option<Language>, text: String },
+    /// Show host buffer `tab` in its pane: no history visit, and the messages stay. Other tabs are refused.
+    ShowHostBuffer(TabId),
+    /// Host buffer `tab`'s SQL dialect and catalog snapshot, as the host supplies them: never read from settings or
+    /// a database, and not expired.
+    SetHostSql { tab: TabId, dialect: Option<crate::sql_dialect::Dialect>, catalog: Option<Arc<crate::sql_metadata::Catalog>> },
     /// Create a durable personal file in app-owned storage.
     NewScratch(String),
     /// A new scratch file of [`crate::scratch::KINDS`]`[kind]`, named `scratch_N.<extension>` (the next free N), opened
@@ -2359,12 +2368,20 @@ struct CurrentSource {
     untitled: bool,
     /// A New File document's recovery identity, kept while it has no path.
     recovery: Option<String>,
+    /// A host-owned buffer's SQL context (`None`: Lenz Code's own buffer).
+    host: Option<Box<HostSql>>,
     document: std::sync::Weak<Document>,
     snapshot: Option<Arc<crate::text::TextSnapshot>>,
     stamp: Option<Stamp>,
     saved: Option<SemanticSource>,
     draft: Option<crate::draft::Draft>,
     save: crate::save::State,
+}
+/// A host-owned buffer's SQL dialect and supplied catalog.
+#[derive(Default)]
+struct HostSql {
+    dialect: Option<crate::sql_dialect::Dialect>,
+    catalog: Option<Arc<crate::sql_metadata::Catalog>>,
 }
 impl CurrentSource {
     fn pinned(&self) -> bool { self.untitled || self.save.status.busy() || self.save.status.blocked() || self.draft.as_ref().is_some_and(|draft| draft.dirty() || draft.can_undo() || draft.can_redo()) }
@@ -2375,7 +2392,7 @@ impl Sources {
             self.next += 1;
             crate::text::BufferId(self.next)
         }));
-        let entry = self.buffers.entry(id).or_insert_with(|| CurrentSource { read_only: false, untitled: false, recovery: None, document: Default::default(), snapshot: None, stamp, saved: None, draft: None, save: Default::default() });
+        let entry = self.buffers.entry(id).or_insert_with(|| CurrentSource { read_only: false, untitled: false, recovery: None, host: None, document: Default::default(), snapshot: None, stamp, saved: None, draft: None, save: Default::default() });
         if entry.pinned() || entry.snapshot.as_ref().is_some_and(|snapshot| snapshot.key().version >= doc.version()) {
             return id;
         }
@@ -2736,6 +2753,11 @@ impl State {
     }
 
     fn source(&self, id: TabId) -> Option<&Arc<crate::text::TextSnapshot>> { Some(self.view(id)?.snapshot) }
+    /// Tab `id`'s host-owned SQL context (`None`: not a host buffer).
+    fn host_sql(&self, id: TabId) -> Option<&HostSql> {
+        let buffer = self.tabs.iter().find(|t| t.id == id)?.buffer?;
+        self.sources.buffers.get(&buffer)?.host.as_deref()
+    }
     fn location(&self, tab: &Tab) -> Location { tab.location(self.source(tab.id).map(Arc::as_ref)) }
 
     fn current(&self) -> Option<Arc<crate::text::TextSnapshot>> {
@@ -3008,6 +3030,7 @@ impl State {
         self.sql_dialect_for(self.active()?)
     }
     fn sql_dialect_for(&self, tab: &Tab) -> Option<crate::sql_dialect::Selection> {
+        if let Some(host) = self.host_sql(tab.id) { return Some(crate::sql_dialect::Selection::resolve(host.dialect, None)); }
         let file = if tab.is_file() { self.settings.sql_dialects.get(&tab.source).copied() } else { None };
         let project = self.project.as_ref().filter(|p| tab.source.starts_with(p.root())).and(self.project_preferences());
         Some(crate::sql_dialect::Selection::resolve(file, project.and_then(|p| p.sql_dialect)))
@@ -5397,6 +5420,9 @@ impl Session {
             Command::SaveAs { tab, path } => self.save_as(tab, path),
             Command::ChooseReplace { ticket, choice } => self.choose_replace(ticket, choice),
             Command::NewDocument => self.new_document(),
+            Command::NewHostBuffer { name, language, text } => self.new_host_buffer(name, language, &text),
+            Command::ShowHostBuffer(tab) => self.show_host_buffer(tab),
+            Command::SetHostSql { tab, dialect, catalog } => self.set_host_sql(tab, dialect, catalog),
             Command::NewScratch(name) => self.new_scratch(name),
             Command::NewScratchFile(kind) => self.new_scratch_file(kind),
             Command::OpenScratch(path) => self.open_scratch(path),
