@@ -40,7 +40,9 @@ def assets(release):
 
 assert os.environ['GITHUB_REF'] == 'refs/heads/automation/publish-v0.0.28'
 run = api(f"actions/runs/{EXPECTED['build_run']}")
-assert run['conclusion'] == 'success' and run['head_sha'] == EXPECTED['commit']
+# A workflow_dispatch of release.yml on main that builds the tag; the packaged Linux binaries below must embed it.
+assert run['conclusion'] == 'success' and run['head_sha'] == EXPECTED['build_source']
+assert run['event'] == 'workflow_dispatch' and run['head_branch'] == 'main'
 assert run['path'] == '.github/workflows/release.yml'
 jobs = api(f"actions/runs/{EXPECTED['build_run']}/jobs?filter=all&per_page=100")['jobs']
 for runner in ['ubuntu-22.04', 'ubuntu-22.04-arm', 'macos-26', 'windows-2022']:
