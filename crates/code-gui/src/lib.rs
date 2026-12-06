@@ -6485,15 +6485,17 @@ impl ReaderView {
         self.csv_ui.hits_clear();
         let mut drawn = PaneDrawn { folds: std::mem::take(&mut self.fold_marks_drawn), ..PaneDrawn::default() };
         drawn.folds.clear();
-        let frame = self.pane_frame(&g, Vec::new(), &mut drawn, window, cx);
+        // No buffer: an empty pane, never the welcome screen and its click targets.
+        let frame = self.session.state().shown(pane).is_some().then(|| self.pane_frame(&g, Vec::new(), &mut drawn, window, cx));
         (self.sticky_hits, self.start_hits, self.marks_drawn, self.fold_marks_drawn) = (drawn.sticky_hits, drawn.start_hits, drawn.marks, drawn.folds);
         #[cfg(feature = "test-support")]
-        { self.painted_pane_rows = frame.rows.iter().map(|r| r.number).collect(); }
-        self.uploads.keep(frame.picture.iter().map(|(t, _)| t.clone()).chain(frame.markdown.iter().flat_map(|m| m.2.iter().map(|(_, t)| t.clone()))).collect(), window);
+        { self.painted_pane_rows = frame.iter().flat_map(|f| f.rows.iter().map(|r| r.number)).collect(); }
+        self.uploads.keep(frame.iter().flat_map(|f| f.picture.iter().map(|(t, _)| t.clone()).chain(f.markdown.iter().flat_map(|m| m.2.iter().map(|(_, t)| t.clone())))).collect(), window);
         let (font, char_w, palette) = (self.font.clone(), self.char_w, self.session.state().palette().clone());
         div().w(px(w)).h(px(h)).bg(rgb(palette.bg)).child(canvas(|_, _, _| {}, move |bounds, _, window, cx| {
             let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-            window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| paint_pane(window, cx, metrics(&font), &palette, origin, char_w, &frame, None, |_, _| {}));
+            let Some(frame) = &frame else { return };
+            window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| paint_pane(window, cx, metrics(&font), &palette, origin, char_w, frame, None, |_, _| {}));
         }).size_full())
     }
 

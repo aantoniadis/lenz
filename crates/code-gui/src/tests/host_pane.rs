@@ -53,3 +53,14 @@ fn a_hosted_pane_paints_one_buffer_at_the_requested_height(cx: &mut TestAppConte
         assert!(!v.session().state().tab_dirty(v.session().state().active().unwrap().id()));
     });
 }
+
+#[gpui::test]
+fn an_empty_hosted_pane_paints_no_welcome_screen(cx: &mut TestAppContext) {
+    let f = fixture(cx, None);
+    let editor = cx.new(|cx| ReaderView::new(Session::with_text_input((f.make)(true), true), None, cx));
+    let host = cx.new(|_| Host { editor: editor.clone(), size: size(px(600.0), px(0.0)) });
+    cx.update(|cx| cx.open_window(Default::default(), |_, _| host.clone())).unwrap();
+    let (sent, painted) = paint_at(cx, &host, size(px(600.0), px(10.0 * line_h())));
+    assert_eq!((sent.map(|s| s.1), painted), (Some(10), vec![]));
+    editor.read_with(cx, |v, _| assert!(v.start_hits.is_empty(), "the welcome screen's targets are not in a host's pane"));
+}

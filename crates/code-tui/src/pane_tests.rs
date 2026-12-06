@@ -59,3 +59,14 @@ fn a_hosted_pane_draws_one_buffer_at_the_requested_height() {
     let shown = rows(&buf, area);
     assert!(shown.iter().filter(|row| row.contains("xxxx")).count() >= 2, "the long line wraps in the narrow pane: {shown:#?}");
 }
+
+#[test]
+fn an_empty_hosted_pane_draws_only_its_background() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = Session::with_text_input(crate::app::tests::config(dir.path()), true);
+    let mut pane = Pane::default();
+    let mut buf = Buffer::empty(Rect::new(0, 0, 40, 6));
+    let area = Rect::new(2, 1, 30, 4);
+    draw(&mut session, &mut pane, &mut buf, area);
+    assert!(rows(&buf, area).iter().all(|row| row.trim().is_empty()), "{:#?}", rows(&buf, area));
+}

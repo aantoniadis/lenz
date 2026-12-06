@@ -76,6 +76,12 @@ fn a_replaced_catalog_or_dialect_takes_effect_and_a_file_dialect_is_untouched() 
     s.dispatch(Command::SetHostSql { tab, dialect: None, catalog: None });
     assert!(s.sql_catalog().is_none());
     assert!(s.sql_dialect_label().is_some_and(|l| l.starts_with("SQL: not set")), "{:?}", s.sql_dialect_label());
+    let other = new_cell(&mut s, "Cell 2", Some(Language::Sql), "SELECT 2");
+    s.dispatch(Command::SetHostSql { tab, dialect: Some(Dialect::PostgreSql), catalog: Some(orders()) });
+    assert!(s.sql_catalog().is_none(), "the active cell has no catalog of its own");
+    s.dispatch(Command::ShowHostBuffer(tab));
+    assert!(s.sql_catalog().is_some(), "a catalog set while the cell was in the background applies once it is shown");
+    assert_ne!(s.state().active().unwrap().id(), other);
 }
 
 #[test]

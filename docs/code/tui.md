@@ -665,6 +665,17 @@ Results panel and terminal differences from the desktop, by design of a characte
 are not available in the terminal. The terminal restores raw mode, mouse/focus/paste reporting and the alternate
 screen when it exits normally or returns an I/O error; an uncatchable process kill cannot run cleanup.
 
+## Hosted editor panes
+
+Another app can show one Lenz Code buffer through the same editor core: `code-core` host buffers
+(`Command::NewHostBuffer`, `ShowHostBuffer`, `SetHostSql`) are pathless, carry a language, an SQL dialect and a
+supplied catalog, switch without a history visit, and never reach Lenz Code's draft recovery or saved workspace.
+`code_tui::Pane` and the GUI's `ReaderView::pane` paint the focused buffer at the host's size without toolbar, tab
+strip, breadcrumbs or status bar; a pane with no buffer stays empty. Known gaps, to close with the first host:
+both panes only paint, so input, completion and other popups, and closing a buffer with unsaved changes go through
+the host; the terminal pane draws source text only and keeps the scrollbar's column blank, while the GUI pane also
+paints tables, images and previews and reserves no scrollbar column.
+
 ## Verification
 
 ```sh

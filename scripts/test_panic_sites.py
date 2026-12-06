@@ -51,7 +51,7 @@ class ScopeTests(unittest.TestCase):
                 self.assertEqual(sites.current(**flags), dict.fromkeys(sites.LINTS, 0))
                 command = run.call_args.args[0]
                 self.assertEqual(command[3:3 + len(packages)], packages)
-                self.assertEqual('--lib' in command, not flags.get('code_tui', False))
+                self.assertIn('--lib', command, 'code-tui has a library target too')
                 self.assertIn('--bins', command)
 
 

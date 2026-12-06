@@ -26,8 +26,7 @@ impl Session {
         self.close_saved_comparison();
         let source = PathBuf::from(format!("{}{}", crate::tabs::UNTITLED, self.untitled_seq));
         let version = self.versions.fetch_add(1, Ordering::Relaxed) + 1;
-        let doc = Document::retrieved(source.clone(), Path::new(""), version, text);
-        let doc = Arc::new(if recovery.is_some() { doc } else { doc.in_language(language) });
+        let doc = Arc::new(Document::retrieved(source.clone(), Path::new(""), version, text).in_language(language));
         self.next_tab += 1;
         let id = TabId(self.next_tab);
         let mut tab = Tab::new(id, source, true);
@@ -46,9 +45,7 @@ impl Session {
             if host { entry.host = Some(Box::default()); }
         }
         if host {
-            let messages = std::mem::take(&mut self.state.messages);
-            self.activate(id);
-            self.state.messages = messages;
+            self.activate_quietly(id);
         } else {
             self.activate(id);
             if let Some(to) = self.here() { self.visit(from, to); }
@@ -62,10 +59,15 @@ impl Session {
         let focused = self.focus_pane(pane);
         if self.state.active == Some(id) { return Effect { repaint: focused, copy: None, ..Effect::default() }; }
         self.open_seq += 1;
+        self.activate_quietly(id);
+        Effect { repaint: true, copy: None, ..Effect::default() }
+    }
+
+    /// Shows tab `id` keeping the messages, which [`Session::activate`] clears: they answer the host, not a switch.
+    fn activate_quietly(&mut self, id: TabId) {
         let messages = std::mem::take(&mut self.state.messages);
         self.activate(id);
         self.state.messages = messages;
-        Effect { repaint: true, copy: None, ..Effect::default() }
     }
 
     /// Replaces host buffer `id`'s SQL context; replies computed for the old one are dropped.

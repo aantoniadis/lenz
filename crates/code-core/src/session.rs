@@ -5384,7 +5384,7 @@ impl Session {
         }
         if self.state.comparison.is_some()
             && (matches!(&command, Command::Split(_) | Command::OpenRoot(_) | Command::MoveTab { .. } | Command::SetLayout(_) | Command::Back | Command::Forward)
-                || matches!(&command, Command::ActivateTab(id) if self.state.tabs.iter().any(|t| t.id == *id && t.comparison_side.is_none())))
+                || matches!(&command, Command::ActivateTab(id) | Command::ShowHostBuffer(id) if self.state.tabs.iter().any(|t| t.id == *id && t.comparison_side.is_none())))
         { self.close_saved_comparison(); }
 
         let repaint = Effect { repaint: true, copy: None, ..Effect::default() };

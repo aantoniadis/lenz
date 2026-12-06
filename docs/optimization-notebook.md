@@ -4,6 +4,26 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## Editor seams for hosted panes — 2026-12-06
+
+The GUI's per-pane frame building and paint moved out of `ReaderView::render` into `pane_frame` and `paint_pane`,
+the TUI's source rows into `draw_source`, and `code-tui` became a library plus binary; `code-core` gained host-owned
+buffers. Baseline `a09ceac` against the final source, normal release profiles, alternated on one machine:
+`code-launch-bench.py --trials 20` (perf-probe build), `code-tui-bench.py --lines 100000 --rounds 30
+--stress-seconds 10` and `code-editor-gui-bench.py --rounds 30`, three runs each, plus three more launch-only pairs.
+
+- GUI warm launch to readable, median of 20: baseline 154.3–160.5 ms, candidate 158.7–168.9 ms. Paired differences
+  +3.9, +9.7, +4.0, +2.1, +11.4, −1.8 ms: about +4 ms (≈2.5%), likely real but not traced to a cause; the
+  painter-only intermediate measured 158.7 ms once. Fresh-cache launch overlapped (156.4–158.5 against 158.5–162.7).
+- Ten tabs settled RSS 219.3–220.8 MiB against 218.1–219.2 MiB; GUI edit 15.9 ms in every run. GUI Undo and Save
+  latencies are bimodal in both builds (Undo about 2 or 10 ms, Save about 5 or 13 ms), so they show no difference.
+- TUI first content 11.3–14.9 against 12.2–13.1 ms; input first byte median 0.71–0.86 against 0.57–0.64 ms; settled
+  RSS 54.6–55.4 against 54.2–55.2 MiB; peak 62.8–63.4 against 62.1–65.3 MiB.
+- Stripped executables: `lenz-code` +640 bytes, `lenz-code-tui` +9.7 KB.
+
+XDamage and PTY feedback are not physical display latency; RSS samples are not GPU memory or leak proof. Native
+macOS and Windows remain unmeasured. Raw samples are in ignored `perf-results/lenz-sql-01/`.
+
 ## Release 0.0.14 comparison layout — 2026-11-10
 
 The combined candidate `efe382d` failed the existing normal-release 100k-line
