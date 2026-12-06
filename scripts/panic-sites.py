@@ -21,8 +21,7 @@ def current(code=False, code_tui=False) -> dict[str, int]:
         packages = ["-p", "code-tui"]
     elif code:
         packages = ["-p", "code-core", "-p", "code-gui"]
-    targets = ["--bins"] if code_tui else ["--lib", "--bins"]
-    cmd = ["cargo", "clippy", "--locked", *packages, *targets, "--message-format=json", "--"]
+    cmd = ["cargo", "clippy", "--locked", *packages, "--lib", "--bins", "--message-format=json", "--"]
     cmd += [f"-Wclippy::{lint}" for lint in LINTS]
     out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
     sites = {lint: set() for lint in LINTS}

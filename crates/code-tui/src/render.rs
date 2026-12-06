@@ -2048,7 +2048,11 @@ fn mark_cells(state: &State, pane: u8, width: u16) -> u16 {
 /// Pane `pane`'s text within `area`: right of the gutter and left of the scrollbar column, which a pane showing text, a
 /// preview or a table has unless its text would be narrower than 12 columns (the strip goes before the text does).
 fn text_area(state: &State, pane: u8, area: Rect) -> Rect {
-    let bars = 1 + u16::from(state.breadcrumbs());
+    text_below(state, pane, area, 1 + u16::from(state.breadcrumbs()))
+}
+
+/// [`text_area`] under `bars` rows of the pane's own bars (a hosted pane has none).
+fn text_below(state: &State, pane: u8, area: Rect, bars: u16) -> Rect {
     let view = state.shown(pane).and_then(|t| Some((t, state.view(t.id())?)));
     let gutter = view
         .as_ref()
@@ -2180,6 +2184,44 @@ fn draw_scrollbar(buf: &mut Buffer, app: &App, g: &PaneGeometry, p: &Palette) {
             None => ("│", track),
         };
         buf[(strip.x, strip.y + cell)].set_symbol(symbol).set_style(style(fg, if on { thumb_bg } else { lenz_content::scrollbar::track_color(p) }));
+    }
+}
+
+/// A Lenz Code editor pane drawn by another app: the focused pane's buffer in a given area, with its gutter but
+/// without a tab strip, breadcrumbs, scrollbar or status bar. It holds its own row cache, so it needs no [`App`];
+/// the session stays the host's.
+#[derive(Default)]
+pub struct Pane {
+    cache: std::cell::RefCell<crate::source::Cache>,
+    /// The text size last sent to the session.
+    size: Option<(u16, u16)>,
+}
+
+impl Pane {
+    /// Draws the session's focused pane into `area` of `buf`, first telling the session the text's size when it
+    /// changed. Returns whether the session asks for another draw (layout work finished meanwhile).
+    pub fn draw(&mut self, session: &mut code_core::session::Session, buf: &mut Buffer, area: Rect) -> bool {
+        let pane = session.state().focused_pane();
+        let mut redraw = session.dispatch(Command::SetNativeContext { pane, context: 1 }).repaint;
+        let text = text_below(session.state(), pane, area, 0);
+        if self.size != Some((text.width, text.height)) {
+            self.size = Some((text.width, text.height));
+            redraw |= session.dispatch(Command::SetTextSize { pane, cols: text.width as usize, rows: text.height as usize }).repaint;
+        }
+        self.cache.borrow_mut().begin(session.state());
+        let palette = **session.state().palette();
+        fill(buf, area, style(palette.fg, palette.bg));
+        let state = session.state();
+        let mut geometry = PaneGeometry { pane, text, strip: strip_area(text, area), gutter_x: area.x, ann: annotation_cells(state, pane, area.width), ..Default::default() };
+        if !area.is_empty() {
+            match state.shown(pane) {
+                Some(tab) if state.view(tab.id()).is_none() => line(buf, text, "Loading…", style(palette.dim, palette.bg)),
+                Some(_) => draw_source(buf, session, &self.cache, pane, area, &mut geometry, &palette),
+                None => {}
+            }
+        }
+        for command in self.cache.borrow_mut().finish() { redraw |= session.dispatch(command).repaint; }
+        redraw
     }
 }
 
@@ -2560,6 +2602,17 @@ fn draw_pane(
             Rendering::Source => {}
         }
     }
+    draw_source(frame.buffer_mut(), &app.session, &app.source_cache, pane, area, &mut geometry, p);
+    geometry
+}
+
+/// Pane `pane`'s source text in `geometry.text`, its gutter from `area.x`: the rows, sticky lines and marks, without
+/// a tab strip or breadcrumbs. Layout work it finds missing is queued in `cache`.
+#[allow(clippy::too_many_arguments)]
+fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &std::cell::RefCell<crate::source::Cache>, pane: u8, area: Rect, geometry: &mut PaneGeometry, p: &Palette) {
+    let state = session.state();
+    let Some(tab) = state.shown(pane) else { return };
+    let Some(view) = state.view(tab.id()) else { return };
     let cols = state.wrap_cols(tab);
     use code_core::layout::Query;
     let (sticky, sticky_pending) = if state.sticky_scroll() {
@@ -2585,19 +2638,19 @@ fn draw_pane(
     if run > 0 { geometry.run_x = geometry.text.x.checked_sub(2 + hier); }
     if hier > 0 { geometry.mark_x = geometry.text.x.checked_sub(3); }
     if rows.is_empty() && layout.pending.is_some() {
-        line(frame.buffer_mut(), geometry.text, "Preparing text…", style(p.dim, p.bg));
+        line(buf, geometry.text, "Preparing text…", style(p.dim, p.bg));
     }
     let mut extent = Some(0usize);
     for (n, r) in rows.iter().enumerate() {
         let y = geometry.text.y + n as u16;
-        let native = native_source_row(app, pane, &view, r, cols, geometry.text.width);
+        let native = native_source_row(session, cache, pane, &view, r, cols, geometry.text.width);
         extent = extent.zip(native.as_ref().and_then(|row| row.extent)).map(|(a, b)| a.max(b));
         let control = controls.binary_search_by_key(&r.line, |c| c.line).ok().filter(|_| r.index == 0).and_then(|i| controls.get(i));
         if control.is_some() { geometry.runs.push((y, r.line)); }
         let mark = marks.binary_search_by_key(&r.line, |m| m.line as usize).ok().filter(|_| r.index == 0).map(|i| marks[i]);
         if let Some(m) = mark { geometry.marks.push((y, m)); }
         draw_source_row(
-            frame.buffer_mut(),
+            buf,
             state,
             &view,
             r,
@@ -2616,17 +2669,17 @@ fn draw_pane(
     // Past the last line the number column keeps its background down the pane, without numbers.
     if layout.pending.is_none() {
         for y in geometry.text.y + rows.len() as u16..geometry.text.bottom() {
-            fill(frame.buffer_mut(), Rect::new(area.x, y, geometry.text.x.saturating_sub(area.x), 1), style(p.num_fg, p.gutter_bg));
+            fill(buf, Rect::new(area.x, y, geometry.text.x.saturating_sub(area.x), 1), style(p.num_fg, p.gutter_bg));
         }
     }
     for pinned in sticky.iter() {
         let r = match view.layout_row(pinned.line, 0, cols) {
             Query::Ready(Some(row)) => row,
             Query::Ready(None) => continue,
-            Query::Pending(work) => { app.source_cache.borrow_mut().layout(pane, tab.id(), work); continue; }
+            Query::Pending(work) => { cache.borrow_mut().layout(pane, tab.id(), work); continue; }
         };
         let y = geometry.text.y + pinned.row as u16;
-        let native = native_source_row(app, pane, &view, &r, cols, geometry.text.width);
+        let native = native_source_row(session, cache, pane, &view, &r, cols, geometry.text.width);
         extent = extent.zip(native.as_ref().and_then(|row| row.extent)).map(|(a, b)| a.max(b));
         geometry.hits.retain(|h| h.y != y);
         geometry.rows.retain(|(cy, ..)| *cy != y);
@@ -2638,10 +2691,10 @@ fn draw_pane(
         if let Some(m) = mark { geometry.marks.push((y, m)); }
         // The pinned line covers the whole row: nothing of the scrolled line beneath shows past its end.
         let row = Rect::new(area.x, y, geometry.text.right().saturating_sub(area.x), 1);
-        ratatui::widgets::Widget::render(ratatui::widgets::Clear, row, frame.buffer_mut());
-        fill(frame.buffer_mut(), row, style(p.fg, p.header_bg));
+        ratatui::widgets::Widget::render(ratatui::widgets::Clear, row, buf);
+        fill(buf, row, style(p.fg, p.header_bg));
         draw_source_row(
-            frame.buffer_mut(),
+            buf,
             state,
             &view,
             &r,
@@ -2657,34 +2710,33 @@ fn draw_pane(
         );
         geometry.rows.push((y, r.line, r.index));
     }
-    mark_problems(frame.buffer_mut(), state, tab.id(), &geometry.hits, p);
+    mark_problems(buf, state, tab.id(), &geometry.hits, p);
     if let Some(work) = layout.pending.or(sticky_pending) {
-        app.source_cache.borrow_mut().layout(pane, tab.id(), work);
+        cache.borrow_mut().layout(pane, tab.id(), work);
     }
     if layout_complete && let Some(extent) = extent {
-        app.source_cache.borrow_mut().clamp(app.session.native_viewport(pane), &view, geometry.text.width as usize, extent);
+        cache.borrow_mut().clamp(session.native_viewport(pane), &view, geometry.text.width as usize, extent);
     }
-    geometry
 }
 
-fn native_source_row(app: &App, pane: u8, view: &View<'_>, row: &code_core::layout::Row, cols: Option<usize>, width: u16) -> Option<crate::source::Row> {
+fn native_source_row(session: &code_core::session::Session, cache: &std::cell::RefCell<crate::source::Cache>, pane: u8, view: &View<'_>, row: &code_core::layout::Row, cols: Option<usize>, width: u16) -> Option<crate::source::Row> {
     if cols.is_none() {
-        return Some(app.source_cache.borrow_mut().row(pane, view, row.line, view.tab().column(), width as usize, app.session.projection(pane).map(AsRef::as_ref), app.session.native_reveal(pane).filter(|goal| goal.identity.line() == row.line)));
+        return Some(cache.borrow_mut().row(pane, view, row.line, view.tab().column(), width as usize, session.projection(pane).map(AsRef::as_ref), session.native_reveal(pane).filter(|goal| goal.identity.line() == row.line)));
     }
-    let held = app.source_cache.borrow().cursor(pane, view, row.line, row.display.start);
+    let held = cache.borrow().cursor(pane, view, row.line, row.display.start);
     let cursor = if let Some(cursor) = held { cursor } else {
         match view.layout_cursor(row.line, row.display.start, cols) {
             code_core::layout::Query::Ready(cursor) => cursor?,
-            code_core::layout::Query::Pending(work) => { app.source_cache.borrow_mut().layout(pane, view.tab().id(), work); return None; }
+            code_core::layout::Query::Pending(work) => { cache.borrow_mut().layout(pane, view.tab().id(), work); return None; }
         }
     };
-    let goal = app.session.native_reveal(pane).filter(|goal| goal.identity.line() == row.line).filter(|goal| {
+    let goal = session.native_reveal(pane).filter(|goal| goal.identity.line() == row.line).filter(|goal| {
         match view.layout_position(goal.source, cols) {
             code_core::layout::Query::Ready(position) => position.is_some_and(|position| position.row == row.index),
-            code_core::layout::Query::Pending(work) => { app.source_cache.borrow_mut().layout(pane, view.tab().id(), work); false }
+            code_core::layout::Query::Pending(work) => { cache.borrow_mut().layout(pane, view.tab().id(), work); false }
         }
     });
-    Some(app.source_cache.borrow_mut().wrapped(pane, view, cursor, row.display.clone(), row.complete.then(|| row.end_byte()), view.tab().column(), row.indent, width as usize, app.session.projection(pane).map(AsRef::as_ref), goal))
+    Some(cache.borrow_mut().wrapped(pane, view, cursor, row.display.clone(), row.complete.then(|| row.end_byte()), view.tab().column(), row.indent, width as usize, session.projection(pane).map(AsRef::as_ref), goal))
 }
 
 struct SourceCell<'a> {

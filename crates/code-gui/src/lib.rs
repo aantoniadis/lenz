@@ -6455,6 +6455,241 @@ impl ReaderView {
     }
 }
 
+impl ReaderView {
+    /// Pane `g`'s frame for this paint: its text rows and their marks, sticky lines, an image or a preview, and the
+    /// click targets it adds to `drawn`. `tabs` are its tab bar's cells (none for a hosted pane).
+    fn pane_frame(&mut self, g: &PaneGeom, tabs: Vec<TabCell>, drawn: &mut PaneDrawn, window: &mut Window, cx: &mut Context<Self>) -> PaneFrame {
+        let palette = self.session.state().palette().clone();
+        let split = self.session.state().split();
+        let focused = self.session.state().focused_pane();
+        let csv = self.csv_frame(*g);
+        let picture = self.shown_image(g.pane, cx);
+        let markdown = self.preview_frame(g.pane, window, f32::from(g.text.size.width), g.rows, cx);
+        // Its scrollbar: bounded by the marks the core holds and the track's cells.
+        let scrollbar = self.scrollbar(g).map_or_else(Default::default, |(bar, marks)| {
+            let len = f32::from(g.bar_strip.size.height);
+            let placed = scrollbar::place(&marks, bar.total, track_cells(len));
+            (bar.thumb(len, THUMB_MIN), placed.iter().enumerate().filter_map(|(cell, i)| Some((cell, marks[(*i)?].kind))).collect::<Vec<_>>())
+        });
+        #[cfg(feature = "test-support")]
+        if g.bar_strip.size.width > px(0.0) { drawn.scrollbars.push((g.pane, scrollbar.0, scrollbar.1.iter().map(|m| m.1).collect())); }
+        let state = self.session.state();
+        let tab = state.presentation_shown(g.pane);
+        let pending = matches!(tab.and_then(|tab| state.presentation_view(tab.id())).and_then(|v| v.rendering()), Some(Rendering::Pending)) || (self.markdown[g.pane as usize].is_some() && markdown.is_none());
+        let unshowable = tab.and_then(|tab| state.presentation_view(tab.id())).and_then(|view| unshowable_image(&view));
+        let (mut rows, decor) = match tab {
+            Some(t) if csv.is_none() && picture.is_none() && unshowable.is_none() => self.tab_rows(t, g.rows),
+            _ => Default::default(),
+        };
+        // The Ctrl-hovered identifier, in the link colour and underlined.
+        let link = self.link.clone().filter(|l| l.0 == g.pane).and_then(|(_, range)| {
+            let tab = tab?;
+            let view = state.presentation_view(tab.id())?;
+            let logical = view.layout_rows(g.rows, state.wrap_cols(tab)).rows;
+            let (at, r) = logical.iter().enumerate().find(|(_, r)| r.source.start <= range.start && range.start < r.source.end)?;
+            let native = self.source_row(tab, r)?;
+            let shown = native.range(range);
+            if shown.is_empty() { return None; }
+            let row = rows.iter_mut().find(|row| row.y == at as f32)?;
+            let shown = shown.start + r.indent..shown.end + r.indent;
+            row.fg.insert(0, (shown.clone(), state.palette().syntax.link));
+            Some((row.y, shown))
+        });
+        // Nothing open: the welcome screen, a centred column. Its commands and recent projects and files are click
+        // targets; the keys' choice is raised, and the pointer's lightly.
+        let items = if tab.is_none() && g.pane == 0 { state.start_items() } else { Vec::new() };
+        let mut start = Vec::new();
+        if !items.is_empty() {
+            let (pw, ph) = (f32::from(g.text.size.width), f32::from(g.text.size.height));
+            let w = (pw - 48.0).clamp(0.0, 680.0);
+            let x = ((pw - w) / 2.0).max(24.0);
+            let mut y = (ph * 0.08).clamp(16.0, 80.0);
+            let row_h = line_h() + 10.0;
+            start.push(StartRow { kind: StartKind::Title, x, y, w, label: code_core::chrome::APP_NAME.into(), detail: String::new() });
+            y += 2.0 * line_h() + 6.0;
+            start.push(StartRow { kind: StartKind::Text, x, y, w, label: code_core::start::TAGLINE.into(), detail: String::new() });
+            y += 2.0 * line_h();
+            let home = code_core::start::home();
+            let selected = state.start_selected();
+            let mut section = None;
+            for (i, item) in items.iter().enumerate() {
+                let heading = item.heading().unwrap_or("Start");
+                if section != Some(heading) {
+                    if section.is_some() { y += line_h() * 0.75; }
+                    start.push(StartRow { kind: StartKind::Heading, x, y, w, label: heading.into(), detail: String::new() });
+                    y += line_h() + 6.0;
+                    section = Some(heading);
+                }
+                let label = item.label();
+                let detail = item.command().and_then(|id| self.key_hint(id)).or_else(|| item.location(home.as_deref())).unwrap_or_default();
+                // The location gives way first: shortened from its start so the folder nearest the item stays.
+                let room = ((w - 64.0 - (lenz_content::wrap::width(&label) as f32 + 3.0) * self.char_w) / self.char_w).floor().max(0.0) as usize;
+                let detail = if lenz_content::wrap::width(&detail) <= room { detail } else if room < 2 { String::new() } else {
+                    let tail: String = detail.chars().rev().scan(0, |used, c| { *used += lenz_content::wrap::width(&c.to_string()); (*used < room).then_some(c) }).collect::<Vec<_>>().into_iter().rev().collect();
+                    format!("…{tail}")
+                };
+                // Only what the pane shows takes clicks: a row past its edge would cover the panel below.
+                if y + row_h <= ph && w > 0.0 {
+                    let at = gpui::point(g.text.origin.x + px(x), g.text.origin.y + px(y));
+                    drawn.start_hits.push((Bounds { origin: at, size: gpui::size(px(w), px(row_h)) }, i));
+                }
+                let badge = match item {
+                    StartItem::Command(CommandId::OpenFolder) => "▸".to_string(),
+                    StartItem::Command(CommandId::OpenFolderInProjectTab) => "»".to_string(),
+                    StartItem::Command(CommandId::NewDocument) => "+".to_string(),
+                    StartItem::Command(_) => "≡".to_string(),
+                    StartItem::RecentFolder(_) | StartItem::RecentFile(_) => code_core::start::initials(&label),
+                };
+                let tint = match item { StartItem::Command(_) => None, _ => Some(code_core::start::tint(&label)) };
+                start.push(StartRow { kind: StartKind::Item { selected: i == selected, hover: self.start_hover == Some(i), badge, tint }, x, y, w, label, detail });
+                y += row_h;
+            }
+            y += line_h();
+            for line in wrap(&self.session.welcome_tip(), ((w / self.char_w).floor() as usize).max(1)) {
+                if y + line_h() > ph { break; }
+                start.push(StartRow { kind: StartKind::Text, x, y, w, label: line, detail: String::new() });
+                y += line_h();
+            }
+        }
+        #[cfg(all(test, feature = "test-support"))]
+        if g.pane == 0 { self.start_drawn = start.clone(); }
+        let hint = match tab {
+            Some(t) if state.presentation_view(t.id()).is_some() || state.loading().is_some() => None,
+            None if !start.is_empty() => None,
+            None if split.is_some() => Some("Open a file here, or drag a tab to this pane"),
+            _ if state.archive_tree().title().is_some() => Some("Choose an entry in the tree. Enter opens it; the Up row leaves the archive."),
+            _ if state.has_tree() => Some("Pick a file in the tree, or find one with Ctrl+P"),
+            _ => Some("Open a file to read it (Ctrl+O)"),
+        };
+        let hscroll = tab.map_or(0.0, |t| t.column() as f32 * self.char_w);
+        // Fold marks, bright on the caret's row or while the pointer is over this gutter.
+        let caret_line = tab.and_then(|t| Some(state.presentation_view(t.id())?.snapshot().line_of(t.selection()?.head)));
+        let mut marks = match tab {
+            Some(t) if !rows.is_empty() => Self::marks(state, t, g.rows).into_iter().map(|(i, c)| (i, c, self.gutter_hover == Some(g.pane) || rows.get(i).is_some_and(|r| r.number > 0 && Some(r.number as usize - 1) == caret_line))).collect(),
+            _ => Vec::new(),
+        };
+        // Sticky lines: the enclosing declarations' first lines over the top rows (at most a third, none under 6).
+        let (sticky, sticky_decor) = match tab {
+            Some(t) if !rows.is_empty() && state.sticky_scroll() => self.sticky_rows(t, code_core::tabs::sticky_cap(g.rows)),
+            _ => Default::default(),
+        };
+        // Bookmarks: a mark at the gutter's left edge, on text rows and sticky lines (row in lines, key).
+        let mut bookmarks: Vec<(f32, Option<char>)> = match tab {
+            Some(t) if !rows.is_empty() => Self::bookmark_rows(state, t, g.rows).into_iter().map(|(i, k)| (i as f32, k)).collect(),
+            _ => Vec::new(),
+        };
+        let comparison_marks = tab.map_or_else(Vec::new, |t| rows.iter().filter(|row| row.number > 0 && state.comparison_changed_line(t.id(), row.number as usize - 1)).map(|row| (row.y, Some('▌'))).collect());
+        // The draft's change against its baseline: the change's letter, then a deletion above the line.
+        let change_marks = tab.map_or_else(Vec::new, |t| state.markers(t.id()).map_or_else(Vec::new, |markers| {
+            rows.iter().filter(|row| row.number > 0).flat_map(|row| {
+                let line = row.number as usize - 1;
+                let change = markers.change(line).map(|change| (row.y, change.letter().chars().next().unwrap_or(' '), change.color(&palette)));
+                let deleted = (markers.deleted_above(line) > 0).then(|| (row.y, 'D', code_core::markers::deleted_color(&palette)));
+                change.into_iter().chain(deleted)
+            }).collect()
+        }));
+        let mut sticky_bookmarks = Vec::new();
+        let mut sticky_change = Vec::new();
+        for (line, row) in &sticky {
+            let at = gpui::point(g.text.origin.x, g.text.origin.y + px(row.y * line_h()));
+            drawn.sticky_hits.push((Bounds { origin: at, size: gpui::size(g.text.size.width, px(line_h())) }, g.pane, *line));
+            if let Some(m) = tab.and_then(|t| state.places().bookmark(t.source(), *line)) {
+                sticky_bookmarks.push((row.y, m.mnemonic));
+            }
+            if let Some(markers) = tab.and_then(|t| state.markers(t.id())) {
+                if let Some(change) = markers.change(*line) {
+                    sticky_change.push((row.y, change.letter().chars().next().unwrap_or(' '), change.color(&palette)));
+                }
+                if markers.deleted_above(*line) > 0 {
+                    sticky_change.push((row.y, 'D', code_core::markers::deleted_color(&palette)));
+                }
+            }
+        }
+        // Rows under the sticky band are hidden by it; its own marks are painted over it.
+        let band = sticky.iter().map(|(_, r)| r.y + 1.0).reduce(f32::max).unwrap_or(0.0);
+        // Annotations of the rows below the band (a line's first row): row, label, age shade, of the hovered commit.
+        let transient = tab.and_then(|tab| state.view(tab.id()).zip(state.presentation_view(tab.id())))
+            .is_some_and(|(base, shown)| base.snapshot().key() != shown.snapshot().key());
+        // Test run controls (viewport only): beside each test's first line below the band, and beside the sticky
+        // lines over it. Row, 0-based line, mark and colour.
+        let runs: Vec<(f32, usize, code_core::test_results::Mark, u32)> = match tab {
+            Some(t) if g.run > 0.0 && !transient => {
+                // Each shown line's first row, in line order.
+                let starts: Vec<(usize, f32)> = rows.iter().filter(|r| r.number > 0 && r.y >= band).map(|r| (r.number as usize - 1, r.y)).collect();
+                let below = match (starts.first(), starts.last()) {
+                    (Some(&(lo, _)), Some(&(hi, _))) => state.test_controls(t.id(), lo..hi + 1),
+                    _ => Vec::new(),
+                };
+                let below = below.into_iter().filter_map(|c| {
+                    let at = starts.partition_point(|&(line, _)| line < c.line);
+                    starts.get(at).filter(|&&(line, _)| line == c.line).map(|&(_, y)| (y, c))
+                });
+                let pinned = sticky.iter().filter_map(|(line, row)| state.test_control(t.id(), *line).map(|c| (row.y, c)));
+                pinned.chain(below).map(|(y, c)| (y, c.line, c.mark, c.color(&palette, palette.bg))).collect()
+            }
+            _ => Vec::new(),
+        };
+        #[cfg(feature = "test-support")]
+        drawn.runs.extend(runs.iter().map(|&(_, line, mark, color)| (g.pane, line, mark.glyph(), color)));
+        // Hierarchy markers (viewport only), the same way: row and the line's arrows.
+        let hier: Vec<(f32, code_core::index::Mark)> = match tab {
+            Some(t) if g.hier > 0.0 && !transient => {
+                let starts: Vec<(usize, f32)> = rows.iter().filter(|r| r.number > 0 && r.y >= band).map(|r| (r.number as usize - 1, r.y)).collect();
+                let below: &[code_core::index::Mark] = match (starts.first(), starts.last()) {
+                    (Some(&(lo, _)), Some(&(hi, _))) => state.hierarchy_marks(t.id(), lo..hi + 1),
+                    _ => &[],
+                };
+                let below = below.iter().filter_map(|m| {
+                    let at = starts.partition_point(|&(line, _)| line < m.line as usize);
+                    starts.get(at).filter(|&&(line, _)| line == m.line as usize).map(|&(_, y)| (y, *m))
+                });
+                let pinned = sticky.iter().filter_map(|(line, row)| state.hierarchy_marks(t.id(), *line..*line + 1).first().map(|m| (row.y, *m)));
+                pinned.chain(below).collect()
+            }
+            _ => Vec::new(),
+        };
+        #[cfg(feature = "test-support")]
+        drawn.marks_painted.extend(hier.iter().map(|&(_, m)| (g.pane, m)));
+        let hovered = self.ann_hovered().and_then(|(_, t, line)| Some(self.session.annotation(t, line)?.commit.sha.clone()));
+        let ann: Vec<(f32, String, Option<f32>, bool)> = match tab {
+            Some(t) if g.ann > 0.0 && !transient => rows.iter().filter(|r| r.number > 0 && r.y >= band).filter_map(|r| {
+                if let Some(label) = t.blame_status().and_then(code_core::blame::Status::label) {
+                    return Some((r.y, label.into(), None, false));
+                }
+                let a = self.session.annotation(t.id(), r.number as usize - 1)?;
+                let hot = a.shade.is_some() && hovered.as_deref() == Some(a.commit.sha.as_str());
+                Some((r.y, a.label, a.shade, hot))
+            }).collect(),
+            _ => Vec::new(),
+        };
+        #[cfg(test)]
+        self.painted_annotations.extend(ann.iter().map(|(_, label, _, _)| label.clone()));
+        bookmarks.retain(|(y, _)| *y >= band);
+        marks.retain(|&(i, ..)| i as f32 >= band);
+        let sticky_parts = tab.map_or_else(Vec::new, |tab| sticky.iter().map(|(line, row)| {
+            state.presentation_view(tab.id()).and_then(|view| match view.layout_row(*line, 0, state.wrap_cols(tab)) {
+                code_core::layout::Query::Ready(Some(logical)) => Some(self.source_parts(tab, &logical, row, window)),
+                _ => None,
+            }).unwrap_or_default()
+        }).collect());
+        let sticky: Vec<_> = sticky.into_iter().map(|(line, row)| (row, tab.and_then(|t| state.presentation_view(t.id())).and_then(|v| v.fold_at(line)).map(|(_, c)| c))).collect();
+        if g.pane == state.focused_pane() {
+            drawn.marks = decor.clone();
+            drawn.folds.extend(marks.iter().map(|&(i, c, _)| (i as f32, c)).chain(sticky.iter().filter_map(|(r, fold)| fold.map(|c| (r.y, c)))));
+        }
+        let row_parts = tab.filter(|_| csv.is_none()).and_then(|tab| state.presentation_view(tab.id()).map(|view| (tab, view))).map_or_else(Vec::new, |(tab, view)| {
+            let logical = view.layout_rows(g.rows, state.wrap_cols(tab)).rows;
+            rows.iter().map(|row| logical.get(row.y as usize).map(|r| self.source_parts(tab, r, row, window)).unwrap_or_default()).collect()
+        });
+        #[cfg(feature = "test-support")]
+        drawn.markers.extend(change_marks.iter().map(|&(_, glyph, color)| (glyph, color)));
+        let mut frame = PaneFrame { relative_caret: tab.and_then(|t| state.relative_number_origin(t.id())), inline: Vec::new(), csv, row_parts, sticky_parts, preview_button: self.preview_button(*g), find: self.find_box(g), geom: *g, focused: g.pane == focused && split.is_some(), tabs, rows, marks, bookmarks, sticky_bookmarks, comparison_marks, change_marks, sticky_change, runs, hier, link, decor, hscroll, picture, markdown, pending, unshowable, hint, start, sticky, sticky_decor, ann, scrollbar };
+        frame.inline = self.inline_annotations(&frame, window);
+        frame
+    }
+
+}
+
 impl Render for ReaderView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.focus.is_focused(window) && self.field_native.is_marked() { self.cancel_field_native(); }
@@ -6752,245 +6987,14 @@ impl Render for ReaderView {
         // Each pane's content: an image, a Markdown preview laid out for its width, or its text rows.
         let mut frames = Vec::new();
         self.csv_ui.hits_clear();
-        let mut sticky_hits = Vec::new();
-        let mut start_hits = Vec::new();
-        let mut marks_drawn = Vec::new();
-        #[cfg(feature = "test-support")]
-        let mut painted_markers = Vec::new();
-        #[cfg(feature = "test-support")]
-        let mut painted_runs = Vec::new();
-        #[cfg(feature = "test-support")]
-        let mut painted_marks = Vec::new();
-        #[cfg(feature = "test-support")]
-        let mut painted_scrollbars = Vec::new();
         // Reused each frame (the test accessor): no allocation once warm.
-        let mut folds_drawn = std::mem::take(&mut self.fold_marks_drawn);
-        folds_drawn.clear();
+        let mut drawn = PaneDrawn { folds: std::mem::take(&mut self.fold_marks_drawn), ..PaneDrawn::default() };
+        drawn.folds.clear();
         for (g, tabs) in panes.iter().zip(bars) {
-            let csv = self.csv_frame(*g);
-            let picture = self.shown_image(g.pane, cx);
-            let markdown = self.preview_frame(g.pane, window, f32::from(g.text.size.width), g.rows, cx);
-            // Its scrollbar: bounded by the marks the core holds and the track's cells.
-            let scrollbar = self.scrollbar(g).map_or_else(Default::default, |(bar, marks)| {
-                let len = f32::from(g.bar_strip.size.height);
-                let placed = scrollbar::place(&marks, bar.total, track_cells(len));
-                (bar.thumb(len, THUMB_MIN), placed.iter().enumerate().filter_map(|(cell, i)| Some((cell, marks[(*i)?].kind))).collect::<Vec<_>>())
-            });
-            #[cfg(feature = "test-support")]
-            if g.bar_strip.size.width > px(0.0) { painted_scrollbars.push((g.pane, scrollbar.0, scrollbar.1.iter().map(|m| m.1).collect())); }
-            let state = self.session.state();
-            let tab = state.presentation_shown(g.pane);
-            let pending = matches!(tab.and_then(|tab| state.presentation_view(tab.id())).and_then(|v| v.rendering()), Some(Rendering::Pending)) || (self.markdown[g.pane as usize].is_some() && markdown.is_none());
-            let unshowable = tab.and_then(|tab| state.presentation_view(tab.id())).and_then(|view| unshowable_image(&view));
-            let (mut rows, decor) = match tab {
-                Some(t) if csv.is_none() && picture.is_none() && unshowable.is_none() => self.tab_rows(t, g.rows),
-                _ => Default::default(),
-            };
-            // The Ctrl-hovered identifier, in the link colour and underlined.
-            let link = self.link.clone().filter(|l| l.0 == g.pane).and_then(|(_, range)| {
-                let tab = tab?;
-                let view = state.presentation_view(tab.id())?;
-                let logical = view.layout_rows(g.rows, state.wrap_cols(tab)).rows;
-                let (at, r) = logical.iter().enumerate().find(|(_, r)| r.source.start <= range.start && range.start < r.source.end)?;
-                let native = self.source_row(tab, r)?;
-                let shown = native.range(range);
-                if shown.is_empty() { return None; }
-                let row = rows.iter_mut().find(|row| row.y == at as f32)?;
-                let shown = shown.start + r.indent..shown.end + r.indent;
-                row.fg.insert(0, (shown.clone(), state.palette().syntax.link));
-                Some((row.y, shown))
-            });
-            // Nothing open: the welcome screen, a centred column. Its commands and recent projects and files are click
-            // targets; the keys' choice is raised, and the pointer's lightly.
-            let items = if tab.is_none() && g.pane == 0 { state.start_items() } else { Vec::new() };
-            let mut start = Vec::new();
-            if !items.is_empty() {
-                let (pw, ph) = (f32::from(g.text.size.width), f32::from(g.text.size.height));
-                let w = (pw - 48.0).clamp(0.0, 680.0);
-                let x = ((pw - w) / 2.0).max(24.0);
-                let mut y = (ph * 0.08).clamp(16.0, 80.0);
-                let row_h = line_h() + 10.0;
-                start.push(StartRow { kind: StartKind::Title, x, y, w, label: code_core::chrome::APP_NAME.into(), detail: String::new() });
-                y += 2.0 * line_h() + 6.0;
-                start.push(StartRow { kind: StartKind::Text, x, y, w, label: code_core::start::TAGLINE.into(), detail: String::new() });
-                y += 2.0 * line_h();
-                let home = code_core::start::home();
-                let selected = state.start_selected();
-                let mut section = None;
-                for (i, item) in items.iter().enumerate() {
-                    let heading = item.heading().unwrap_or("Start");
-                    if section != Some(heading) {
-                        if section.is_some() { y += line_h() * 0.75; }
-                        start.push(StartRow { kind: StartKind::Heading, x, y, w, label: heading.into(), detail: String::new() });
-                        y += line_h() + 6.0;
-                        section = Some(heading);
-                    }
-                    let label = item.label();
-                    let detail = item.command().and_then(|id| self.key_hint(id)).or_else(|| item.location(home.as_deref())).unwrap_or_default();
-                    // The location gives way first: shortened from its start so the folder nearest the item stays.
-                    let room = ((w - 64.0 - (lenz_content::wrap::width(&label) as f32 + 3.0) * self.char_w) / self.char_w).floor().max(0.0) as usize;
-                    let detail = if lenz_content::wrap::width(&detail) <= room { detail } else if room < 2 { String::new() } else {
-                        let tail: String = detail.chars().rev().scan(0, |used, c| { *used += lenz_content::wrap::width(&c.to_string()); (*used < room).then_some(c) }).collect::<Vec<_>>().into_iter().rev().collect();
-                        format!("…{tail}")
-                    };
-                    // Only what the pane shows takes clicks: a row past its edge would cover the panel below.
-                    if y + row_h <= ph && w > 0.0 {
-                        let at = gpui::point(g.text.origin.x + px(x), g.text.origin.y + px(y));
-                        start_hits.push((Bounds { origin: at, size: gpui::size(px(w), px(row_h)) }, i));
-                    }
-                    let badge = match item {
-                        StartItem::Command(CommandId::OpenFolder) => "▸".to_string(),
-                        StartItem::Command(CommandId::OpenFolderInProjectTab) => "»".to_string(),
-                        StartItem::Command(CommandId::NewDocument) => "+".to_string(),
-                        StartItem::Command(_) => "≡".to_string(),
-                        StartItem::RecentFolder(_) | StartItem::RecentFile(_) => code_core::start::initials(&label),
-                    };
-                    let tint = match item { StartItem::Command(_) => None, _ => Some(code_core::start::tint(&label)) };
-                    start.push(StartRow { kind: StartKind::Item { selected: i == selected, hover: self.start_hover == Some(i), badge, tint }, x, y, w, label, detail });
-                    y += row_h;
-                }
-                y += line_h();
-                for line in wrap(&self.session.welcome_tip(), ((w / self.char_w).floor() as usize).max(1)) {
-                    if y + line_h() > ph { break; }
-                    start.push(StartRow { kind: StartKind::Text, x, y, w, label: line, detail: String::new() });
-                    y += line_h();
-                }
-            }
-            #[cfg(all(test, feature = "test-support"))]
-            if g.pane == 0 { self.start_drawn = start.clone(); }
-            let hint = match tab {
-                Some(t) if state.presentation_view(t.id()).is_some() || state.loading().is_some() => None,
-                None if !start.is_empty() => None,
-                None if split.is_some() => Some("Open a file here, or drag a tab to this pane"),
-                _ if state.archive_tree().title().is_some() => Some("Choose an entry in the tree. Enter opens it; the Up row leaves the archive."),
-                _ if state.has_tree() => Some("Pick a file in the tree, or find one with Ctrl+P"),
-                _ => Some("Open a file to read it (Ctrl+O)"),
-            };
-            let hscroll = tab.map_or(0.0, |t| t.column() as f32 * self.char_w);
-            // Fold marks, bright on the caret's row or while the pointer is over this gutter.
-            let caret_line = tab.and_then(|t| Some(state.presentation_view(t.id())?.snapshot().line_of(t.selection()?.head)));
-            let mut marks = match tab {
-                Some(t) if !rows.is_empty() => Self::marks(state, t, g.rows).into_iter().map(|(i, c)| (i, c, self.gutter_hover == Some(g.pane) || rows.get(i).is_some_and(|r| r.number > 0 && Some(r.number as usize - 1) == caret_line))).collect(),
-                _ => Vec::new(),
-            };
-            // Sticky lines: the enclosing declarations' first lines over the top rows (at most a third, none under 6).
-            let (sticky, sticky_decor) = match tab {
-                Some(t) if !rows.is_empty() && state.sticky_scroll() => self.sticky_rows(t, code_core::tabs::sticky_cap(g.rows)),
-                _ => Default::default(),
-            };
-            // Bookmarks: a mark at the gutter's left edge, on text rows and sticky lines (row in lines, key).
-            let mut bookmarks: Vec<(f32, Option<char>)> = match tab {
-                Some(t) if !rows.is_empty() => Self::bookmark_rows(state, t, g.rows).into_iter().map(|(i, k)| (i as f32, k)).collect(),
-                _ => Vec::new(),
-            };
-            let comparison_marks = tab.map_or_else(Vec::new, |t| rows.iter().filter(|row| row.number > 0 && state.comparison_changed_line(t.id(), row.number as usize - 1)).map(|row| (row.y, Some('▌'))).collect());
-            // The draft's change against its baseline: the change's letter, then a deletion above the line.
-            let change_marks = tab.map_or_else(Vec::new, |t| state.markers(t.id()).map_or_else(Vec::new, |markers| {
-                rows.iter().filter(|row| row.number > 0).flat_map(|row| {
-                    let line = row.number as usize - 1;
-                    let change = markers.change(line).map(|change| (row.y, change.letter().chars().next().unwrap_or(' '), change.color(&palette)));
-                    let deleted = (markers.deleted_above(line) > 0).then(|| (row.y, 'D', code_core::markers::deleted_color(&palette)));
-                    change.into_iter().chain(deleted)
-                }).collect()
-            }));
-            let mut sticky_bookmarks = Vec::new();
-            let mut sticky_change = Vec::new();
-            for (line, row) in &sticky {
-                let at = gpui::point(g.text.origin.x, g.text.origin.y + px(row.y * line_h()));
-                sticky_hits.push((Bounds { origin: at, size: gpui::size(g.text.size.width, px(line_h())) }, g.pane, *line));
-                if let Some(m) = tab.and_then(|t| state.places().bookmark(t.source(), *line)) {
-                    sticky_bookmarks.push((row.y, m.mnemonic));
-                }
-                if let Some(markers) = tab.and_then(|t| state.markers(t.id())) {
-                    if let Some(change) = markers.change(*line) {
-                        sticky_change.push((row.y, change.letter().chars().next().unwrap_or(' '), change.color(&palette)));
-                    }
-                    if markers.deleted_above(*line) > 0 {
-                        sticky_change.push((row.y, 'D', code_core::markers::deleted_color(&palette)));
-                    }
-                }
-            }
-            // Rows under the sticky band are hidden by it; its own marks are painted over it.
-            let band = sticky.iter().map(|(_, r)| r.y + 1.0).reduce(f32::max).unwrap_or(0.0);
-            // Annotations of the rows below the band (a line's first row): row, label, age shade, of the hovered commit.
-            let transient = tab.and_then(|tab| state.view(tab.id()).zip(state.presentation_view(tab.id())))
-                .is_some_and(|(base, shown)| base.snapshot().key() != shown.snapshot().key());
-            // Test run controls (viewport only): beside each test's first line below the band, and beside the sticky
-            // lines over it. Row, 0-based line, mark and colour.
-            let runs: Vec<(f32, usize, code_core::test_results::Mark, u32)> = match tab {
-                Some(t) if g.run > 0.0 && !transient => {
-                    // Each shown line's first row, in line order.
-                    let starts: Vec<(usize, f32)> = rows.iter().filter(|r| r.number > 0 && r.y >= band).map(|r| (r.number as usize - 1, r.y)).collect();
-                    let below = match (starts.first(), starts.last()) {
-                        (Some(&(lo, _)), Some(&(hi, _))) => state.test_controls(t.id(), lo..hi + 1),
-                        _ => Vec::new(),
-                    };
-                    let below = below.into_iter().filter_map(|c| {
-                        let at = starts.partition_point(|&(line, _)| line < c.line);
-                        starts.get(at).filter(|&&(line, _)| line == c.line).map(|&(_, y)| (y, c))
-                    });
-                    let pinned = sticky.iter().filter_map(|(line, row)| state.test_control(t.id(), *line).map(|c| (row.y, c)));
-                    pinned.chain(below).map(|(y, c)| (y, c.line, c.mark, c.color(&palette, palette.bg))).collect()
-                }
-                _ => Vec::new(),
-            };
-            #[cfg(feature = "test-support")]
-            painted_runs.extend(runs.iter().map(|&(_, line, mark, color)| (g.pane, line, mark.glyph(), color)));
-            // Hierarchy markers (viewport only), the same way: row and the line's arrows.
-            let hier: Vec<(f32, code_core::index::Mark)> = match tab {
-                Some(t) if g.hier > 0.0 && !transient => {
-                    let starts: Vec<(usize, f32)> = rows.iter().filter(|r| r.number > 0 && r.y >= band).map(|r| (r.number as usize - 1, r.y)).collect();
-                    let below: &[code_core::index::Mark] = match (starts.first(), starts.last()) {
-                        (Some(&(lo, _)), Some(&(hi, _))) => state.hierarchy_marks(t.id(), lo..hi + 1),
-                        _ => &[],
-                    };
-                    let below = below.iter().filter_map(|m| {
-                        let at = starts.partition_point(|&(line, _)| line < m.line as usize);
-                        starts.get(at).filter(|&&(line, _)| line == m.line as usize).map(|&(_, y)| (y, *m))
-                    });
-                    let pinned = sticky.iter().filter_map(|(line, row)| state.hierarchy_marks(t.id(), *line..*line + 1).first().map(|m| (row.y, *m)));
-                    pinned.chain(below).collect()
-                }
-                _ => Vec::new(),
-            };
-            #[cfg(feature = "test-support")]
-            painted_marks.extend(hier.iter().map(|&(_, m)| (g.pane, m)));
-            let hovered = self.ann_hovered().and_then(|(_, t, line)| Some(self.session.annotation(t, line)?.commit.sha.clone()));
-            let ann: Vec<(f32, String, Option<f32>, bool)> = match tab {
-                Some(t) if g.ann > 0.0 && !transient => rows.iter().filter(|r| r.number > 0 && r.y >= band).filter_map(|r| {
-                    if let Some(label) = t.blame_status().and_then(code_core::blame::Status::label) {
-                        return Some((r.y, label.into(), None, false));
-                    }
-                    let a = self.session.annotation(t.id(), r.number as usize - 1)?;
-                    let hot = a.shade.is_some() && hovered.as_deref() == Some(a.commit.sha.as_str());
-                    Some((r.y, a.label, a.shade, hot))
-                }).collect(),
-                _ => Vec::new(),
-            };
-            #[cfg(test)]
-            self.painted_annotations.extend(ann.iter().map(|(_, label, _, _)| label.clone()));
-            bookmarks.retain(|(y, _)| *y >= band);
-            marks.retain(|&(i, ..)| i as f32 >= band);
-            let sticky_parts = tab.map_or_else(Vec::new, |tab| sticky.iter().map(|(line, row)| {
-                state.presentation_view(tab.id()).and_then(|view| match view.layout_row(*line, 0, state.wrap_cols(tab)) {
-                    code_core::layout::Query::Ready(Some(logical)) => Some(self.source_parts(tab, &logical, row, window)),
-                    _ => None,
-                }).unwrap_or_default()
-            }).collect());
-            let sticky: Vec<_> = sticky.into_iter().map(|(line, row)| (row, tab.and_then(|t| state.presentation_view(t.id())).and_then(|v| v.fold_at(line)).map(|(_, c)| c))).collect();
-            if g.pane == state.focused_pane() {
-                marks_drawn = decor.clone();
-                folds_drawn.extend(marks.iter().map(|&(i, c, _)| (i as f32, c)).chain(sticky.iter().filter_map(|(r, fold)| fold.map(|c| (r.y, c)))));
-            }
-            let row_parts = tab.filter(|_| csv.is_none()).and_then(|tab| state.presentation_view(tab.id()).map(|view| (tab, view))).map_or_else(Vec::new, |(tab, view)| {
-                let logical = view.layout_rows(g.rows, state.wrap_cols(tab)).rows;
-                rows.iter().map(|row| logical.get(row.y as usize).map(|r| self.source_parts(tab, r, row, window)).unwrap_or_default()).collect()
-            });
-            #[cfg(feature = "test-support")]
-            painted_markers.extend(change_marks.iter().map(|&(_, glyph, color)| (glyph, color)));
-            frames.push(PaneFrame { relative_caret: tab.and_then(|t| state.relative_number_origin(t.id())), inline: Vec::new(), csv, row_parts, sticky_parts, preview_button: self.preview_button(*g), find: self.find_box(g), geom: *g, focused: g.pane == focused && split.is_some(), tabs, rows, marks, bookmarks, sticky_bookmarks, comparison_marks, change_marks, sticky_change, runs, hier, link, decor, hscroll, picture, markdown, pending, unshowable, hint, start, sticky, sticky_decor, ann, scrollbar });
-            if let Some(frame) = frames.last_mut() { frame.inline = self.inline_annotations(frame, window); }
+            let frame = self.pane_frame(g, tabs, &mut drawn, window, cx);
+            frames.push(frame);
         }
+        let PaneDrawn { sticky_hits, start_hits, marks: marks_drawn, folds: folds_drawn, #[cfg(feature = "test-support")] markers: painted_markers, #[cfg(feature = "test-support")] runs: painted_runs, #[cfg(feature = "test-support")] marks_painted: painted_marks, #[cfg(feature = "test-support")] scrollbars: painted_scrollbars } = drawn;
         #[cfg(feature = "test-support")]
         { self.painted_markers = painted_markers; self.painted_runs = painted_runs; self.painted_marks = painted_marks; self.painted_scrollbars = painted_scrollbars; self.painted_inline = frames.iter().flat_map(|frame| frame.inline.iter().cloned().map(|annotation| (frame.geom.pane, annotation))).collect(); }
         self.source_geometry = [0, 1].map(|pane| self.session.state().presentation_shown(pane).filter(|tab| self.session.state().csv(tab.id()).is_none()).and_then(|tab| self.session.state().presentation_view(tab.id())).and_then(|view| SourceGeometry::new(&view, self)));
@@ -7377,144 +7381,11 @@ impl Render for ReaderView {
                         #[cfg(feature = "perf-probe")]
                         probe::painted(probe.0, probe.1);
                         for f in &frames {
-                            let g = &f.geom;
-                            let text = Bounds { origin: gpui::point(px(x0) + g.text.origin.x, px(y0) + g.text.origin.y), size: g.text.size };
-                            let (tx, ty, tw) = (f32::from(text.origin.x), f32::from(text.origin.y), f32::from(text.size.width));
                             #[cfg(feature = "test-support")]
-                            let mut record_problem = |bounds, color| painted_problem_bounds.borrow_mut().push((g.pane, bounds, color));
+                            let record_problem = |bounds, color| painted_problem_bounds.borrow_mut().push((f.geom.pane, bounds, color));
                             #[cfg(not(feature = "test-support"))]
-                            let mut record_problem = |_: Bounds<Pixels>, _: u32| {};
-                            if g.ann > 0.0 {
-                                // The blame column: each line's date and author on its commit's age shade.
-                                let (ax, aw) = (tx - g.ann, g.ann - 2.0);
-                                lenz_gpui::fill(window, ax, ty, g.ann, f32::from(text.size.height), palette.gutter_bg);
-                                let column = Bounds { origin: gpui::point(px(ax), px(ty)), size: gpui::size(px(aw), text.size.height) };
-                                window.with_content_mask(Some(gpui::ContentMask { bounds: column }), |window| {
-                                    for (y, label, shade, hot) in &f.ann {
-                                        let bg = match (shade, hot) {
-                                            (_, true) => palette.blame_new,
-                                            (Some(s), false) => lenz_content::theme::mix(palette.gutter_bg, palette.blame_new, *s * 0.6),
-                                            (None, false) => palette.gutter_bg,
-                                        };
-                                        lenz_gpui::fill(window, ax, ty + y * m.line_h, aw, m.line_h, bg);
-                                        lenz_gpui::text(window, cx, m, ax + 6.0, ty + y * m.line_h, label, if *hot || shade.is_some() { palette.fg } else { palette.dim });
-                                    }
-                                });
-                            }
-                            if g.run > 0.0 {
-                                // The test run controls' column, left of the blame column (when shown) and the gutter.
-                                let rx = tx - g.ann - g.run;
-                                let column = Bounds { origin: gpui::point(px(rx), px(ty)), size: gpui::size(px(g.run), text.size.height) };
-                                let cx_ = rx + g.run / 2.0;
-                                window.with_content_mask(Some(gpui::ContentMask { bounds: column }), |window| {
-                                    for &(row, _, mark, color) in &f.runs {
-                                        paint_run_mark(window, cx_, ty + (row + 0.5) * m.line_h, m.line_h, mark, color);
-                                    }
-                                });
-                            }
-                            if g.hier > 0.0 {
-                                // The hierarchy markers' column, left of the run controls': ↑ in its left half, ↓ in its right.
-                                let hx = tx - g.ann - g.run - g.hier;
-                                let column = Bounds { origin: gpui::point(px(hx), px(ty)), size: gpui::size(px(g.hier), text.size.height) };
-                                let glyph_x = |half: f32| hx + g.hier * half - char_w / 2.0;
-                                window.with_content_mask(Some(gpui::ContentMask { bounds: column }), |window| {
-                                    for &(row, mark) in &f.hier {
-                                        if mark.up { lenz_gpui::text(window, cx, m, glyph_x(0.25), ty + row * m.line_h, "↑", palette.accent); }
-                                        if mark.down { lenz_gpui::text(window, cx, m, glyph_x(0.75), ty + row * m.line_h, "↓", palette.accent); }
-                                    }
-                                });
-                            }
-                            if g.bar_strip.size.width > px(0.0) {
-                                // The scrollbar: its track, the thumb, and over both each marked cell (the caret a 1 px line).
-                                let (sx, sy, sw, sh) = (x0 + f32::from(g.bar_strip.origin.x), y0 + f32::from(g.bar_strip.origin.y), f32::from(g.bar_strip.size.width), f32::from(g.bar_strip.size.height));
-                                lenz_gpui::fill(window, sx, sy, sw, sh, scrollbar::track_color(&palette));
-                                if let Some((start, size)) = f.scrollbar.0 { lenz_gpui::fill(window, sx + 2.0, sy + start, sw - 4.0, size, scrollbar_thumb_color(&palette)); }
-                                let cell_h = sh / track_cells(sh).max(1) as f32;
-                                for &(cell, kind) in &f.scrollbar.1 {
-                                    let (y, h) = if kind == MarkKind::Caret { (sy + cell as f32 * cell_h + 1.0, 1.0) } else { (sy + cell as f32 * cell_h, 3.0) };
-                                    lenz_gpui::fill(window, sx + 1.0, y, sw - 2.0, h, scrollbar_mark_color(kind, &palette));
-                                }
-                            }
-                            window.with_content_mask(Some(gpui::ContentMask { bounds: text }), |window| {
-                                if let Some(csv) = &f.csv { csv.paint(window, cx, m, &palette); }
-                                if let Some(hint) = f.hint {
-                                    lenz_gpui::text(window, cx, m, tx + 24.0, ty + 24.0, hint, palette.dim);
-                                }
-                                paint_start(window, cx, m, &palette, tx, ty, char_w, &f.start);
-                                for (i, row) in f.rows.iter().enumerate() {
-                                    paint_source_row(window, cx, m, &palette, text, tx, tw, f.hscroll, row, f.relative_caret, f.row_parts.get(i).map_or(&[], Vec::as_slice));
-                                }
-                                for &(row, collapsed, bright) in &f.marks {
-                                    let color = if bright { palette.fg } else { palette.num_fg };
-                                    lenz_gpui::text(window, cx, m, tx + num_w() - fold_w() + 1.0, ty + row as f32 * m.line_h, if collapsed { "▸" } else { "▾" }, color);
-                                }
-                                paint_bookmarks(window, cx, m, tx + 2.0, ty, &f.bookmarks, palette.accent);
-                                paint_bookmarks(window, cx, m, tx, ty, &f.comparison_marks, palette.edge[2]);
-                                paint_change_marks(window, cx, m, tx, ty, &f.change_marks);
-                                if let Some((ry, shown)) = &f.link
-                                    && let Some(row) = f.rows.iter().find(|r| r.y == *ry)
-                                {
-                                    let parts = f.rows.iter().position(|row| row.y == *ry).and_then(|i| f.row_parts.get(i)).map_or(&[][..], Vec::as_slice);
-                                    let (a, b) = (native_x(window, m, row, parts, shown.start), native_x(window, m, row, parts, shown.end));
-                                    let lx = lenz_gpui::text_x(m, tx, f.hscroll);
-                                    window.with_content_mask(Some(lenz_gpui::clip(text, tx + m.num_w + 4.0, tw - m.num_w - 4.0)), |window| {
-                                        lenz_gpui::fill(window, lx + a, ty + ry * m.line_h + m.line_h - 3.0, b - a, 1.0, palette.syntax.link);
-                                    });
-                                }
-                                window.with_content_mask(Some(lenz_gpui::clip(text, tx + m.num_w + 4.0, tw - m.num_w - 4.0)), |window| {
-                                    paint_decor(window, m, lenz_gpui::text_x(m, tx, f.hscroll), ty, |y| f.rows.iter().enumerate().find(|(_, r)| r.y == y).map(|(i, row)| (row, f.row_parts.get(i).map_or(&[][..], Vec::as_slice))), &f.decor, &mut record_problem);
-                                });
-                                inline_diagnostics::paint(window, cx, m, text, &f.inline, false);
-                                if let Some((texture, (iw, ih))) = &f.picture {
-                                    // Fitted to the view, never enlarged, centred, over a checkerboard.
-                                    let (aw, ah) = ((tw - 16.0).max(1.0), (f32::from(text.size.height) - 16.0).max(1.0));
-                                    let scale = (aw / *iw as f32).min(ah / *ih as f32).min(1.0);
-                                    let (dw, dh) = (*iw as f32 * scale, *ih as f32 * scale);
-                                    let (ix, iy) = (tx + (tw - dw) / 2.0, ty + (f32::from(text.size.height) - dh) / 2.0);
-                                    lenz_gpui::image::checker(window, text, (ix, iy, dw, dh));
-                                    let area = Bounds { origin: gpui::point(px(ix), px(iy)), size: gpui::size(px(dw), px(dh)) };
-                                    let _ = window.paint_image(text, area, Default::default(), texture.clone(), 0, false);
-                                }
-                                if let Some((layout, top, textures, selection, copied, rail)) = &f.markdown {
-                                    layout.paint(window, cx, text, *top, selection.clone(), *copied, |window, b, at| {
-                                        if let Some((_, t)) = textures.iter().find(|(i, _)| *i == b) {
-                                            let _ = window.paint_image(text, at, Default::default(), t.clone(), 0, false);
-                                        }
-                                    });
-                                    layout.paint_rail(window, cx, text, *top, *rail);
-                                } else if f.pending {
-                                    lenz_gpui::text(window, cx, m, tx + 24.0, ty + 24.0, "Rendering the preview…", palette.dim);
-                                }
-                                if let Some(why) = &f.unshowable {
-                                    lenz_gpui::text(window, cx, m, tx + 24.0, ty + 24.0, why, palette.dim);
-                                }
-                                if let Some(n) = f.sticky.iter().map(|(r, _)| r.y + 1.0).reduce(f32::max) {
-                                    lenz_gpui::fill(window, tx, ty, tw, n * m.line_h, palette.header_bg);
-                                    for (i, (row, _)) in f.sticky.iter().enumerate() {
-                                        paint_source_row(window, cx, m, &palette, text, tx, tw, f.hscroll, row, f.relative_caret, f.sticky_parts.get(i).map_or(&[], Vec::as_slice));
-                                    }
-                                    window.with_content_mask(Some(lenz_gpui::clip(text, tx + m.num_w + 4.0, tw - m.num_w - 4.0)), |window| {
-                                        paint_decor(window, m, lenz_gpui::text_x(m, tx, f.hscroll), ty, |y| f.sticky.iter().enumerate().find(|(_, (r, _))| r.y == y).map(|(i, (row, _))| (row, f.sticky_parts.get(i).map_or(&[][..], Vec::as_slice))), &f.sticky_decor, &mut record_problem);
-                                    });
-                                    inline_diagnostics::paint(window, cx, m, text, &f.inline, true);
-                                    // Their own fold marks, over the marks of the rows the band hides (those are not drawn).
-                                    for (row, fold) in &f.sticky {
-                                        if let Some(collapsed) = fold {
-                                            lenz_gpui::text(window, cx, m, tx + num_w() - fold_w() + 1.0, ty + row.y * m.line_h, if *collapsed { "▸" } else { "▾" }, palette.num_fg);
-                                        }
-                                    }
-                                    lenz_gpui::fill(window, tx, ty + n * m.line_h - 1.0, tw, 1.0, palette.border);
-                                    paint_bookmarks(window, cx, m, tx + 2.0, ty, &f.sticky_bookmarks, palette.accent);
-                                    paint_change_marks(window, cx, m, tx, ty, &f.sticky_change);
-                                }
-                                if let Some(b) = &f.find {
-                                    b.paint(window, cx, m, &palette, gpui::point(px(x0), px(y0)), char_w);
-                                }
-                                if let Some((b, action)) = &f.preview_button {
-                                    let hover = preview_hover.filter(|(pane, _)| *pane == f.geom.pane).map(|(_, i)| i);
-                                    paint_switch(window, cx, m, &palette, gpui::point(px(x0), px(y0)), *b, action, hover, char_w);
-                                }
-                            });
+                            let record_problem = |_: Bounds<Pixels>, _: u32| {};
+                            paint_pane(window, cx, m, &palette, (x0, y0), char_w, f, preview_hover, record_problem);
                         }
                         if let Some((tx, ty, tw, lines)) = &ann_tip {
                             let th = lines.len() as f32 * line_h() + 8.0;
@@ -7901,6 +7772,23 @@ struct CrumbCell {
     bg: Option<u32>,
 }
 
+/// What painting the panes adds beside their frames: click targets and marks the view keeps for input and tests.
+#[derive(Default)]
+struct PaneDrawn {
+    sticky_hits: Vec<(Bounds<Pixels>, u8, usize)>,
+    start_hits: Vec<(Bounds<Pixels>, usize)>,
+    marks: Vec<(f32, std::ops::Range<usize>, u32, u8)>,
+    folds: Vec<(f32, bool)>,
+    #[cfg(feature = "test-support")]
+    markers: Vec<(char, u32)>,
+    #[cfg(feature = "test-support")]
+    runs: Vec<(u8, usize, char, u32)>,
+    #[cfg(feature = "test-support")]
+    marks_painted: Vec<(u8, code_core::index::Mark)>,
+    #[cfg(feature = "test-support")]
+    scrollbars: Vec<PaintedScrollbar>,
+}
+
 struct PaneFrame {
     relative_caret: Option<usize>,
     inline: Vec<inline_diagnostics::Annotation>,
@@ -7956,6 +7844,147 @@ type DrawnBar = (Option<(f32, f32)>, Vec<(usize, MarkKind)>);
 /// For tests: a pane's scrollbar as painted: its pane, thumb (start, size) and mark kinds top to bottom.
 #[cfg(feature = "test-support")]
 pub type PaintedScrollbar = (u8, Option<(f32, f32)>, Vec<MarkKind>);
+
+/// One pane's content, as [`ReaderView::pane_frame`] prepared it, in a view whose corner is at `(x0, y0)`: its blame,
+/// run-control and hierarchy columns, scrollbar, text rows and their marks, an image or a preview, the sticky lines,
+/// the find box and the Preview switch. Nothing outside the pane: no tab bar, breadcrumbs or status bar.
+#[allow(clippy::too_many_arguments)]
+fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_content::theme::Palette, (x0, y0): (f32, f32), char_w: f32, f: &PaneFrame, preview_hover: Option<(u8, usize)>, mut record_problem: impl FnMut(Bounds<Pixels>, u32)) {
+    let g = &f.geom;
+    let text = Bounds { origin: gpui::point(px(x0) + g.text.origin.x, px(y0) + g.text.origin.y), size: g.text.size };
+    let (tx, ty, tw) = (f32::from(text.origin.x), f32::from(text.origin.y), f32::from(text.size.width));
+    if g.ann > 0.0 {
+        // The blame column: each line's date and author on its commit's age shade.
+        let (ax, aw) = (tx - g.ann, g.ann - 2.0);
+        lenz_gpui::fill(window, ax, ty, g.ann, f32::from(text.size.height), palette.gutter_bg);
+        let column = Bounds { origin: gpui::point(px(ax), px(ty)), size: gpui::size(px(aw), text.size.height) };
+        window.with_content_mask(Some(gpui::ContentMask { bounds: column }), |window| {
+            for (y, label, shade, hot) in &f.ann {
+                let bg = match (shade, hot) {
+                    (_, true) => palette.blame_new,
+                    (Some(s), false) => lenz_content::theme::mix(palette.gutter_bg, palette.blame_new, *s * 0.6),
+                    (None, false) => palette.gutter_bg,
+                };
+                lenz_gpui::fill(window, ax, ty + y * m.line_h, aw, m.line_h, bg);
+                lenz_gpui::text(window, cx, m, ax + 6.0, ty + y * m.line_h, label, if *hot || shade.is_some() { palette.fg } else { palette.dim });
+            }
+        });
+    }
+    if g.run > 0.0 {
+        // The test run controls' column, left of the blame column (when shown) and the gutter.
+        let rx = tx - g.ann - g.run;
+        let column = Bounds { origin: gpui::point(px(rx), px(ty)), size: gpui::size(px(g.run), text.size.height) };
+        let cx_ = rx + g.run / 2.0;
+        window.with_content_mask(Some(gpui::ContentMask { bounds: column }), |window| {
+            for &(row, _, mark, color) in &f.runs {
+                paint_run_mark(window, cx_, ty + (row + 0.5) * m.line_h, m.line_h, mark, color);
+            }
+        });
+    }
+    if g.hier > 0.0 {
+        // The hierarchy markers' column, left of the run controls': ↑ in its left half, ↓ in its right.
+        let hx = tx - g.ann - g.run - g.hier;
+        let column = Bounds { origin: gpui::point(px(hx), px(ty)), size: gpui::size(px(g.hier), text.size.height) };
+        let glyph_x = |half: f32| hx + g.hier * half - char_w / 2.0;
+        window.with_content_mask(Some(gpui::ContentMask { bounds: column }), |window| {
+            for &(row, mark) in &f.hier {
+                if mark.up { lenz_gpui::text(window, cx, m, glyph_x(0.25), ty + row * m.line_h, "↑", palette.accent); }
+                if mark.down { lenz_gpui::text(window, cx, m, glyph_x(0.75), ty + row * m.line_h, "↓", palette.accent); }
+            }
+        });
+    }
+    if g.bar_strip.size.width > px(0.0) {
+        // The scrollbar: its track, the thumb, and over both each marked cell (the caret a 1 px line).
+        let (sx, sy, sw, sh) = (x0 + f32::from(g.bar_strip.origin.x), y0 + f32::from(g.bar_strip.origin.y), f32::from(g.bar_strip.size.width), f32::from(g.bar_strip.size.height));
+        lenz_gpui::fill(window, sx, sy, sw, sh, scrollbar::track_color(palette));
+        if let Some((start, size)) = f.scrollbar.0 { lenz_gpui::fill(window, sx + 2.0, sy + start, sw - 4.0, size, scrollbar_thumb_color(palette)); }
+        let cell_h = sh / track_cells(sh).max(1) as f32;
+        for &(cell, kind) in &f.scrollbar.1 {
+            let (y, h) = if kind == MarkKind::Caret { (sy + cell as f32 * cell_h + 1.0, 1.0) } else { (sy + cell as f32 * cell_h, 3.0) };
+            lenz_gpui::fill(window, sx + 1.0, y, sw - 2.0, h, scrollbar_mark_color(kind, palette));
+        }
+    }
+    window.with_content_mask(Some(gpui::ContentMask { bounds: text }), |window| {
+        if let Some(csv) = &f.csv { csv.paint(window, cx, m, palette); }
+        if let Some(hint) = f.hint {
+            lenz_gpui::text(window, cx, m, tx + 24.0, ty + 24.0, hint, palette.dim);
+        }
+        paint_start(window, cx, m, palette, tx, ty, char_w, &f.start);
+        for (i, row) in f.rows.iter().enumerate() {
+            paint_source_row(window, cx, m, palette, text, tx, tw, f.hscroll, row, f.relative_caret, f.row_parts.get(i).map_or(&[], Vec::as_slice));
+        }
+        for &(row, collapsed, bright) in &f.marks {
+            let color = if bright { palette.fg } else { palette.num_fg };
+            lenz_gpui::text(window, cx, m, tx + num_w() - fold_w() + 1.0, ty + row as f32 * m.line_h, if collapsed { "▸" } else { "▾" }, color);
+        }
+        paint_bookmarks(window, cx, m, tx + 2.0, ty, &f.bookmarks, palette.accent);
+        paint_bookmarks(window, cx, m, tx, ty, &f.comparison_marks, palette.edge[2]);
+        paint_change_marks(window, cx, m, tx, ty, &f.change_marks);
+        if let Some((ry, shown)) = &f.link
+            && let Some(row) = f.rows.iter().find(|r| r.y == *ry)
+        {
+            let parts = f.rows.iter().position(|row| row.y == *ry).and_then(|i| f.row_parts.get(i)).map_or(&[][..], Vec::as_slice);
+            let (a, b) = (native_x(window, m, row, parts, shown.start), native_x(window, m, row, parts, shown.end));
+            let lx = lenz_gpui::text_x(m, tx, f.hscroll);
+            window.with_content_mask(Some(lenz_gpui::clip(text, tx + m.num_w + 4.0, tw - m.num_w - 4.0)), |window| {
+                lenz_gpui::fill(window, lx + a, ty + ry * m.line_h + m.line_h - 3.0, b - a, 1.0, palette.syntax.link);
+            });
+        }
+        window.with_content_mask(Some(lenz_gpui::clip(text, tx + m.num_w + 4.0, tw - m.num_w - 4.0)), |window| {
+            paint_decor(window, m, lenz_gpui::text_x(m, tx, f.hscroll), ty, |y| f.rows.iter().enumerate().find(|(_, r)| r.y == y).map(|(i, row)| (row, f.row_parts.get(i).map_or(&[][..], Vec::as_slice))), &f.decor, &mut record_problem);
+        });
+        inline_diagnostics::paint(window, cx, m, text, &f.inline, false);
+        if let Some((texture, (iw, ih))) = &f.picture {
+            // Fitted to the view, never enlarged, centred, over a checkerboard.
+            let (aw, ah) = ((tw - 16.0).max(1.0), (f32::from(text.size.height) - 16.0).max(1.0));
+            let scale = (aw / *iw as f32).min(ah / *ih as f32).min(1.0);
+            let (dw, dh) = (*iw as f32 * scale, *ih as f32 * scale);
+            let (ix, iy) = (tx + (tw - dw) / 2.0, ty + (f32::from(text.size.height) - dh) / 2.0);
+            lenz_gpui::image::checker(window, text, (ix, iy, dw, dh));
+            let area = Bounds { origin: gpui::point(px(ix), px(iy)), size: gpui::size(px(dw), px(dh)) };
+            let _ = window.paint_image(text, area, Default::default(), texture.clone(), 0, false);
+        }
+        if let Some((layout, top, textures, selection, copied, rail)) = &f.markdown {
+            layout.paint(window, cx, text, *top, selection.clone(), *copied, |window, b, at| {
+                if let Some((_, t)) = textures.iter().find(|(i, _)| *i == b) {
+                    let _ = window.paint_image(text, at, Default::default(), t.clone(), 0, false);
+                }
+            });
+            layout.paint_rail(window, cx, text, *top, *rail);
+        } else if f.pending {
+            lenz_gpui::text(window, cx, m, tx + 24.0, ty + 24.0, "Rendering the preview…", palette.dim);
+        }
+        if let Some(why) = &f.unshowable {
+            lenz_gpui::text(window, cx, m, tx + 24.0, ty + 24.0, why, palette.dim);
+        }
+        if let Some(n) = f.sticky.iter().map(|(r, _)| r.y + 1.0).reduce(f32::max) {
+            lenz_gpui::fill(window, tx, ty, tw, n * m.line_h, palette.header_bg);
+            for (i, (row, _)) in f.sticky.iter().enumerate() {
+                paint_source_row(window, cx, m, palette, text, tx, tw, f.hscroll, row, f.relative_caret, f.sticky_parts.get(i).map_or(&[], Vec::as_slice));
+            }
+            window.with_content_mask(Some(lenz_gpui::clip(text, tx + m.num_w + 4.0, tw - m.num_w - 4.0)), |window| {
+                paint_decor(window, m, lenz_gpui::text_x(m, tx, f.hscroll), ty, |y| f.sticky.iter().enumerate().find(|(_, (r, _))| r.y == y).map(|(i, (row, _))| (row, f.sticky_parts.get(i).map_or(&[][..], Vec::as_slice))), &f.sticky_decor, &mut record_problem);
+            });
+            inline_diagnostics::paint(window, cx, m, text, &f.inline, true);
+            // Their own fold marks, over the marks of the rows the band hides (those are not drawn).
+            for (row, fold) in &f.sticky {
+                if let Some(collapsed) = fold {
+                    lenz_gpui::text(window, cx, m, tx + num_w() - fold_w() + 1.0, ty + row.y * m.line_h, if *collapsed { "▸" } else { "▾" }, palette.num_fg);
+                }
+            }
+            lenz_gpui::fill(window, tx, ty + n * m.line_h - 1.0, tw, 1.0, palette.border);
+            paint_bookmarks(window, cx, m, tx + 2.0, ty, &f.sticky_bookmarks, palette.accent);
+            paint_change_marks(window, cx, m, tx, ty, &f.sticky_change);
+        }
+        if let Some(b) = &f.find {
+            b.paint(window, cx, m, palette, gpui::point(px(x0), px(y0)), char_w);
+        }
+        if let Some((b, action)) = &f.preview_button {
+            let hover = preview_hover.filter(|(pane, _)| *pane == f.geom.pane).map(|(_, i)| i);
+            paint_switch(window, cx, m, palette, gpui::point(px(x0), px(y0)), *b, action, hover, char_w);
+        }
+    });
+}
 
 fn native_x(window: &Window, metrics: Metrics<'_>, row: &TextRow, parts: &[(std::ops::Range<usize>, f32)], at: usize) -> f32 {
     let Some((range, origin)) = parts.iter().rev().find(|(r, _)| r.start <= at && at <= r.end) else { return 0.0 };
