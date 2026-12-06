@@ -72,6 +72,7 @@ with tempfile.TemporaryDirectory(prefix='lenz-release-verify-') as temporary:
         assert digest(destination / name) == expected, name
         if name.endswith('.sha256'):
             checksum, filename = (destination / name).read_text().strip().split()
+            filename = filename.removeprefix('*')  # sha256sum's binary-mode marker, as Git Bash writes it on Windows
             assert filename == name.removesuffix('.sha256')
             assert 'sha256:' + checksum == EXPECTED['assets'][filename]
             print('CHECKSUM_FILE ' + json.dumps({'name': name, 'content': (destination / name).read_text()}), flush=True)
