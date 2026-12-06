@@ -166,7 +166,8 @@ jobs:
           }
           function Open($name, $exe, [string[]] $arguments) {
             # One app failing to start must not keep the others from their screenshots.
-            try { $process = Start-Process (Join-Path $app $exe) -ArgumentList $arguments -PassThru }
+            # Start-Process refuses an empty -ArgumentList.
+            try { $process = if ($arguments) { Start-Process (Join-Path $app $exe) -ArgumentList $arguments -PassThru } else { Start-Process (Join-Path $app $exe) -PassThru } }
             catch { "$name ($exe): did not start: $_" | Tee-Object -Append "$shots\status.txt"; return }
             Start-Sleep -Seconds 20
             $state = if ($process.HasExited) { "exited with $($process.ExitCode)" } else { 'running' }

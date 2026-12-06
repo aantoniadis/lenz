@@ -20,11 +20,13 @@ sha256sums_aarch64=('1d3e604f3b6ee3992d005e74551e543c05c23e64ec1e93f5ed6488d5b40
 package() {
   cd "lenz-$pkgver-$CARCH-unknown-linux-gnu"
   for executable in lenz lenz-code lenz-code-tui lenz-diff lenz-diff-tui lenz-sql lenz-sql-tui; do
+    # Lenz SQL (releases before it have none)
+    if [[ $executable == lenz-sql* && ! -f $executable ]]; then continue; fi
     install -Dm755 "$executable" "$pkgdir/usr/bin/$executable"
   done
   install -Dm644 lenz.desktop "$pkgdir/usr/share/applications/lenz.desktop"
   install -Dm644 lenz-diff.desktop "$pkgdir/usr/share/applications/lenz-diff.desktop"
-  install -Dm644 lenz-sql.desktop "$pkgdir/usr/share/applications/lenz-sql.desktop"
+  if [[ -f lenz-sql.desktop ]]; then install -Dm644 lenz-sql.desktop "$pkgdir/usr/share/applications/lenz-sql.desktop"; fi
   # one 1024 px PNG: pixmaps is the size-independent location the icon lookup always searches
   install -Dm644 lenz-icon.png "$pkgdir/usr/share/pixmaps/lenz.png"
   install -Dm644 README.md "$pkgdir/usr/share/doc/lenz/README.md"
