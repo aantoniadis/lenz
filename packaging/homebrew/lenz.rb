@@ -27,7 +27,7 @@ class Lenz < Formula
   depends_on "git"
 
   def install
-    executables = %w[lenz lenz-code lenz-code-tui lenz-diff lenz-diff-tui]
+    executables = %w[lenz lenz-code lenz-code-tui lenz-diff lenz-diff-tui lenz-sql lenz-sql-tui]
     if OS.mac?
       # The bundle gives the Dock the Lenz icon from launch to quit; the launcher finds the apps beside its real file.
       prefix.install "Lenz.app"
@@ -39,7 +39,7 @@ class Lenz < Formula
     doc.install "LICENSE-THEMES" if File.exist?("LICENSE-THEMES")
     doc.install "LICENSE-FONTS" if File.exist?("LICENSE-FONTS")
     if OS.linux?
-      (share/"applications").install "lenz.desktop", "lenz-diff.desktop"
+      (share/"applications").install "lenz.desktop", "lenz-diff.desktop", "lenz-sql.desktop"
       # one 1024 px PNG: pixmaps is the size-independent location the icon lookup always searches
       (share/"pixmaps").install "lenz-icon.png" => "lenz.png"
     end
@@ -50,7 +50,7 @@ class Lenz < Formula
       <<~EOS
         The GUI loads the system's libxkbcommon-x11, libxcb and Vulkan loader at runtime
         (Debian/Ubuntu: libxkbcommon-x11-0 libxcb1 libvulkan1; Fedora: libxkbcommon-x11 libxcb vulkan-loader).
-        Desktop installations have them; a minimal server image may not. lenz --tui and lenz diff --tui need none.
+        Desktop installations have them; a minimal server image may not. The --tui apps need none.
       EOS
     end
   end
@@ -60,5 +60,7 @@ class Lenz < Formula
     assert_match "Usage: lenz --tui", shell_output("#{bin}/lenz --tui --help")
     assert_match "usage: lenz diff [options]", shell_output("#{bin}/lenz diff --bogus 2>&1", 2)
     assert_match "usage: lenz diff --tui", shell_output("#{bin}/lenz diff --tui --bogus 2>&1", 2)
+    assert_match "Usage: lenz-sql", shell_output("#{bin}/lenz sql --help")
+    assert_match "Usage: lenz-sql-tui", shell_output("#{bin}/lenz sql --tui --help")
   end
 end

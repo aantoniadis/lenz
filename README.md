@@ -28,8 +28,11 @@ One `lenz` command opens both, each a separate executable:
 | `lenz --tui [file-or-folder]` | Terminal Lenz Code |
 | `lenz diff …` | Desktop Diff |
 | `lenz diff --tui …` | Terminal Diff |
+| `lenz sql` | Lenz SQL (in development: an empty window for now) |
+| `lenz sql --tui` | Terminal Lenz SQL |
 
-`lenz-code`, `lenz-code-tui`, `lenz-diff` and `lenz-diff-tui` run an app directly with the same arguments.
+`lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`, `lenz-sql` and `lenz-sql-tui` run an app directly with the
+same arguments. `diff` and `sql` are reserved after `lenz`: to open a file or folder named `sql`, use `lenz ./sql`.
 
 **Upgrading from 0.0.1:** `lenz` now opens Lenz Code. Comparisons need the `diff` prefix
 (`lenz diff left right`, `lenz diff log`, `lenz diff merge …`), `lenz-tui` is now `lenz diff --tui`
@@ -162,15 +165,15 @@ Builds for macOS (Apple Silicon) and Linux (x86_64, aarch64) are on the [GitHub 
   ln -s "$(brew --prefix lenz)/Lenz.app" /Applications/Lenz.app
   ```
 - **Arch Linux**: `packaging/aur/PKGBUILD` builds `lenz-bin` from the release tarball: `curl -LO https://raw.githubusercontent.com/aantoniadis/lenz/main/packaging/aur/PKGBUILD && makepkg -si`. It will be submitted to the AUR as `lenz-bin` once account registration there reopens.
-- **Tarball**: `lenz-<version>-<target>.tar.gz` from the [releases](https://github.com/aantoniadis/lenz/releases) holds `lenz`, `lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`, this README and the licences; put the five executables on your `PATH`, together. On macOS they are inside `Lenz.app` (so the Dock shows its icon), with a symlink into it for each: keep them with the bundle, or link to `Lenz.app/Contents/MacOS/<name>`.
-- **Windows x64** (from 0.0.28; not yet verified on a Windows machine): `lenz-<version>-x86_64-pc-windows-msvc.zip` holds the five `.exe` files, with the C runtime built in (no Visual C++ Redistributable needed); unpack it and put the folder on your `PATH`. For JetBrains Mono and the terminal icons, install a [Nerd Font](#terminal-icons-nerd-fonts). See [Windows](docs/windows.md).
-- **From source**: build the release package with `packaging/package.sh <version>` and put the five executables from `target/package/lenz-<version>-<target>/` on your `PATH`; see [Build](#build) for the system libraries.
+- **Tarball**: `lenz-<version>-<target>.tar.gz` from the [releases](https://github.com/aantoniadis/lenz/releases) holds `lenz`, `lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`, `lenz-sql`, `lenz-sql-tui`, this README and the licences; put the seven executables on your `PATH`, together. On macOS they are inside `Lenz.app` (so the Dock shows its icon), with a symlink into it for each: keep them with the bundle, or link to `Lenz.app/Contents/MacOS/<name>`.
+- **Windows x64** (from 0.0.28; not yet verified on a Windows machine): `lenz-<version>-x86_64-pc-windows-msvc.zip` holds the seven `.exe` files, with the C runtime built in (no Visual C++ Redistributable needed); unpack it and put the folder on your `PATH`. For JetBrains Mono and the terminal icons, install a [Nerd Font](#terminal-icons-nerd-fonts). See [Windows](docs/windows.md).
+- **From source**: build the release package with `packaging/package.sh <version>` and put the seven executables from `target/package/lenz-<version>-<target>/` on your `PATH`; see [Build](#build) for the system libraries.
 
-Every package installs all five executables; `lenz` finds the others beside it. Linux binaries need glibc 2.35 or later; the GUI also loads the system's libxkbcommon-x11, libxcb and Vulkan loader at runtime (Debian/Ubuntu: `libxkbcommon-x11-0 libxcb1 libvulkan1`), which desktop installations already have.
+Every package installs all seven executables; `lenz` finds the others beside it. Linux binaries need glibc 2.35 or later; the GUI also loads the system's libxkbcommon-x11, libxcb and Vulkan loader at runtime (Debian/Ubuntu: `libxkbcommon-x11-0 libxcb1 libvulkan1`), which desktop installations already have.
 
 Lenz runs the first `git` on its `PATH`, then one installed where an app started from the desktop cannot look: on macOS Homebrew's and MacPorts' prefixes and the Command Line Tools' own `git`, on Linux `/usr/local/bin` and Homebrew's `/home/linuxbrew/.linuxbrew/bin`. macOS's `/usr/bin/git` is Apple's stub and is only run when the Command Line Tools are installed, so an installed Homebrew git is used instead of asking for them; `LENZ_GIT` names an absolute path to run instead.
 
-Linux tarballs include the logo and two desktop entries, **Lenz Code** (`lenz.desktop`) and **Lenz Diff** (`lenz-diff.desktop`, which opens the comparison/repository chooser described below); the AUR and Linux Homebrew packages install them.
+Linux tarballs include the logo and three desktop entries, **Lenz Code** (`lenz.desktop`), **Lenz Diff** (`lenz-diff.desktop`, which opens the comparison/repository chooser described below) and **Lenz SQL** (`lenz-sql.desktop`); the AUR and Linux Homebrew packages install them.
 
 ## Build
 
@@ -178,7 +181,7 @@ Needs a stable Rust toolchain and git 2.30 or later at runtime. Before git 2.35,
 
 ### Command family
 
-With the system libraries listed below, build every app and stage the five commands together:
+With the system libraries listed below, build every app and stage the seven commands together:
 
 ```sh
 scripts/try-launcher.sh
@@ -191,7 +194,7 @@ target/launcher-trial/lenz diff --tui --no-index left.txt right.txt
 
 The script prints the staging directory (which may differ with a custom Cargo target directory).
 It installs nothing globally. Cargo's build names differ from the installed ones: `lenz-launcher` is `lenz`,
-`lenz-code` and `lenz-code-tui` keep their build names, and Diff's `lenz` and `lenz-tui` become
+`lenz-code`, `lenz-code-tui`, `lenz-sql` and `lenz-sql-tui` keep their build names, and Diff's `lenz` and `lenz-tui` become
 `lenz-diff` and `lenz-diff-tui`. To build only Lenz Code, use `cargo build --release --locked -p code-gui`
 and run `target/release/lenz-code`. Lenz Code opens Lenz Diff (Show Diff, test value mismatches) from beside itself
 and, in a Cargo target folder, finds it by its build name, so also build `-p lenz` (and `-p lenz-tui` for the
@@ -219,7 +222,7 @@ See [Windows](docs/windows.md) for the package build, the Linux cross-check, and
 
 ### macOS app bundle
 
-`cargo build` makes bare executables. They work, but the Dock shows a generic icon while they start and quit, and the Lenz logo only once the window is up. For the logo throughout, build the release package, which puts all five executables in `Lenz.app`:
+`cargo build` makes bare executables. They work, but the Dock shows a generic icon while they start and quit, and the Lenz logo only once the window is up. For the logo throughout, build the release package, which puts all seven executables in `Lenz.app`:
 
 ```sh
 packaging/package.sh 0.0.28
@@ -232,7 +235,7 @@ open target/package/lenz-0.0.28-aarch64-apple-darwin/Lenz.app                   
 target/package/lenz-0.0.28-aarch64-apple-darwin/lenz diff path/to/left path/to/right  # a comparison
 ```
 
-To install it, copy `Lenz.app` to `/Applications` and put symlinks to the five executables in `/Applications/Lenz.app/Contents/MacOS/` on your `PATH` (as the Homebrew formula does); launched through them, from a terminal or as a git difftool, it still shows the logo.
+To install it, copy `Lenz.app` to `/Applications` and put symlinks to the seven executables in `/Applications/Lenz.app/Contents/MacOS/` on your `PATH` (as the Homebrew formula does); launched through them, from a terminal or as a git difftool, it still shows the logo.
 
 ## Usage
 

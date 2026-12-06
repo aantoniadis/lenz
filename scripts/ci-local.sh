@@ -19,7 +19,7 @@ fi
 
 step "clippy, warnings as errors"
 cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo clippy --workspace --all-targets --locked --features lenz/gui-test,code-tui/gui-test -- -D warnings
+cargo clippy --workspace --all-targets --locked --features lenz/gui-test,code-tui/gui-test,sql-tui/gui-test -- -D warnings
 if [[ ${LENZ_CHECK_WINDOWS:-} == 1 ]]; then
     step "Windows x64 lint (docs/windows.md)"
     cargo clippy --workspace --locked --target x86_64-pc-windows-gnu -- -D warnings
@@ -29,6 +29,7 @@ step "panic-prone sites"
 python3 scripts/panic-sites.py
 python3 scripts/panic-sites.py --code
 python3 scripts/panic-sites.py --code-tui
+python3 scripts/panic-sites.py --sql
 step "tests"
 cargo test --workspace --locked
 # They read the whole process's memory, which concurrent tests' allocations skew.
@@ -43,10 +44,12 @@ step "GUI adapter tests"
 cargo test -p lenz --features gui-test --locked gui_
 cargo test -p code-gui --features test-support --locked
 cargo test -p code-tui --features gui-test --locked
+cargo test -p sql-gui --locked
+cargo test -p sql-tui --features gui-test --locked
 step "collector tests"
 python3 -m unittest discover -s scripts -p 'test_*.py'
 step "standalone terminal release builds (without GUI features)"
-cargo build --release --locked -p lenz-tui -p code-tui
+cargo build --release --locked -p lenz-tui -p code-tui -p sql-tui
 step "release build and stripped size (≤ 85,000,000 bytes)"
 cargo build --release --locked -p lenz
 stripped=$(mktemp)

@@ -11,7 +11,7 @@ import unittest
 
 # Each installed executable and the Cargo executable it is built as.
 SHIPPED = [('lenz', 'lenz-launcher'), ('lenz-code', 'lenz-code'), ('lenz-code-tui', 'lenz-code-tui'),
-           ('lenz-diff', 'lenz'), ('lenz-diff-tui', 'lenz-tui')]
+           ('lenz-diff', 'lenz'), ('lenz-diff-tui', 'lenz-tui'), ('lenz-sql', 'lenz-sql'), ('lenz-sql-tui', 'lenz-sql-tui')]
 
 
 class PackageTests(unittest.TestCase):
@@ -28,7 +28,7 @@ class PackageTests(unittest.TestCase):
         self.dist = self.root / 'shared-tmp/lenz-dist'
         (self.root / 'packaging/package.sh').write_text(script.replace('/tmp/lenz-dist', str(self.dist)))
         for name in ['README.md', 'LICENSE-MIT', 'LICENSE-THEMES', 'LICENSE-FONTS', 'crates/engine/LICENSE', 'crates/engine/NOTICE',
-                     'packaging/lenz.desktop', 'packaging/lenz-diff.desktop', 'assets/lenz-icon.png', 'assets/lenz.icns']:
+                     'packaging/lenz.desktop', 'packaging/lenz-diff.desktop', 'packaging/lenz-sql.desktop', 'assets/lenz-icon.png', 'assets/lenz.icns']:
             path = self.root / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(name)
@@ -51,7 +51,7 @@ calls.write_text(json.dumps((json.loads(calls.read_text()) if calls.exists() els
 pathlib.Path(os.environ['LENZ_TEST_CALLS']).with_name('flags.json').write_text(json.dumps({k: os.environ.get(k) for k in ('RUSTFLAGS', 'CFLAGS', 'CXXFLAGS', 'CARGO_TARGET_DIR')}))
 package = sys.argv[sys.argv.index('-p') + 1]
 # Cargo names an executable by its bin target, not its package.
-name = {'code-gui': 'lenz-code', 'code-tui': 'lenz-code-tui'}.get(package, package)
+name = {'code-gui': 'lenz-code', 'code-tui': 'lenz-code-tui', 'sql-gui': 'lenz-sql', 'sql-tui': 'lenz-sql-tui'}.get(package, package)
 artifact = pathlib.Path(os.environ['LENZ_TEST_ARTIFACT']).with_name(name)
 artifact.parent.mkdir(parents=True, exist_ok=True)
 artifact.write_bytes(b'fresh ' + name.encode())
@@ -83,11 +83,11 @@ print(json.dumps({'reason': 'build-finished', 'success': True}))''')
             self.assertFalse([n for n in archive.getnames() if n.endswith('/lenz-tui')], 'no old terminal name')
             self.assertEqual(archive.extractfile(name + '/LICENSE-THEMES').read(), b'LICENSE-THEMES')
             self.assertEqual(archive.extractfile(name + '/LICENSE-FONTS').read(), b'LICENSE-FONTS')
-            for desktop in ['lenz.desktop', 'lenz-diff.desktop']:
+            for desktop in ['lenz.desktop', 'lenz-diff.desktop', 'lenz-sql.desktop']:
                 self.assertEqual(archive.extractfile(f'{name}/{desktop}').read(), f'packaging/{desktop}'.encode())
         calls = json.loads((self.root / 'calls.json').read_text())
         self.assertEqual([args[args.index('-p') + 1] for args in calls],
-                         ['lenz-launcher', 'code-gui', 'code-tui', 'lenz', 'lenz-tui'], 'built separately')
+                         ['lenz-launcher', 'code-gui', 'code-tui', 'lenz', 'lenz-tui', 'sql-gui', 'sql-tui'], 'built separately')
         for args in calls:
             self.assertEqual(args[args.index('--target') + 1], 'x86_64-test-linux-gnu')
 
@@ -241,7 +241,7 @@ print(json.dumps({'reason': 'build-finished', 'success': True}))''')
     def test_aur_installs_the_launcher_its_apps_desktop_entries_and_notices(self):
         archive = self.root / 'lenz-0.2.0-x86_64-unknown-linux-gnu'
         archive.mkdir()
-        for name in [installed for installed, _ in SHIPPED] + ['lenz.desktop', 'lenz-diff.desktop', 'lenz-icon.png',
+        for name in [installed for installed, _ in SHIPPED] + ['lenz.desktop', 'lenz-diff.desktop', 'lenz-sql.desktop', 'lenz-icon.png',
                                                              'README.md', 'LICENSE-MIT', 'LICENSE-APACHE', 'NOTICE',
                                                              'LICENSE-THEMES', 'LICENSE-FONTS']:
             (archive / name).write_text(name)
@@ -255,7 +255,7 @@ print(json.dumps({'reason': 'build-finished', 'success': True}))''')
             path = installed / 'usr/bin' / name
             self.assertEqual(path.read_text(), name)
             self.assertTrue(path.stat().st_mode & 0o111, name)
-        for desktop in ['lenz.desktop', 'lenz-diff.desktop']:
+        for desktop in ['lenz.desktop', 'lenz-diff.desktop', 'lenz-sql.desktop']:
             self.assertEqual((installed / 'usr/share/applications' / desktop).read_text(), desktop)
         self.assertEqual((installed / 'usr/share/licenses/lenz/LICENSE-THEMES').read_text(), 'LICENSE-THEMES')
         self.assertEqual((installed / 'usr/share/licenses/lenz/LICENSE-FONTS').read_text(), 'LICENSE-FONTS')

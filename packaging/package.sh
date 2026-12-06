@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build a release tarball for this machine's target into target/package/ (nothing is uploaded):
 #   packaging/package.sh 0.2.0
-# Produces lenz-<version>-<target>.tar.gz (the lenz launcher and its four apps, README, licences) and its .sha256.
+# Produces lenz-<version>-<target>.tar.gz (the lenz launcher and its six apps, README, licences) and its .sha256.
 # On macOS the executables are inside Lenz.app, so the Dock shows the logo from launch to quit, with a top-level
 # symlink into it for each. On Windows (Git Bash) it is a portable lenz-<version>-<target>.zip of the .exe files.
 set -euo pipefail
@@ -98,9 +98,9 @@ if ! $windows; then
     export CFLAGS="${CFLAGS:+$CFLAGS }$cmap" CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }$cmap"
 fi
 # The installed name of each executable, and the package and Cargo executable it comes from.
-names=(lenz lenz-code lenz-code-tui lenz-diff lenz-diff-tui)
-packages=(lenz-launcher code-gui code-tui lenz lenz-tui)
-executables=(lenz-launcher lenz-code lenz-code-tui lenz lenz-tui)
+names=(lenz lenz-code lenz-code-tui lenz-diff lenz-diff-tui lenz-sql lenz-sql-tui)
+packages=(lenz-launcher code-gui code-tui lenz lenz-tui sql-gui sql-tui)
+executables=(lenz-launcher lenz-code lenz-code-tui lenz lenz-tui lenz-sql lenz-sql-tui)
 built=()
 for i in "${!names[@]}"; do
     built+=("$(build "${packages[$i]}" "${executables[$i]}")")
@@ -168,7 +168,7 @@ fi
 cp README.md LICENSE-MIT LICENSE-THEMES LICENSE-FONTS "$out/$name/"
 cp crates/engine/LICENSE "$out/$name/LICENSE-APACHE"
 cp crates/engine/NOTICE "$out/$name/NOTICE"
-if ! $windows; then cp packaging/lenz.desktop packaging/lenz-diff.desktop assets/lenz-icon.png "$out/$name/"; fi
+if ! $windows; then cp packaging/lenz.desktop packaging/lenz-diff.desktop packaging/lenz-sql.desktop assets/lenz-icon.png "$out/$name/"; fi
 if $windows; then
     # Sorted names and a fixed time: the zip records nothing about the builder or the build's moment.
     "$python" - "$out" "$name" <<'PY'

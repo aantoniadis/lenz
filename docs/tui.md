@@ -2,6 +2,13 @@
 
 For the code reader, see the [terminal editor guide](code/tui.md).
 
+**Lenz SQL** (`lenz sql --tui`, installed as `lenz-sql-tui`) is in development. Both adapters show the same empty
+state over `crates/sql-core`: the connection list (empty for now, with where `connections.toml` goes), **Reload**
+(Ctrl+R), **About Lenz SQL**, and the command menu (F10), which lists disabled commands with their reasons; Esc closes
+a dialog and Ctrl+Q quits. The GUI also has Commands and Reload buttons, clickable menu rows, and closes a dialog on
+a click beside it; the terminal app has no mouse support yet. Themes come from the shared Lenz settings (read at
+start and on Reload, not followed live), and About shows text without the logo.
+
 Lenz Code also offers optional **Vim Editing**, independent **Relative Line Numbers**, offline JSON formatting,
 richer Markdown source/preview styling, and explorer type-to-search in both adapters. See the
 [editor controls](code/tui.md) for enabling and using them.

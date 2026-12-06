@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/engine", "crates/content", "crates/archive", "crates/gpui", "crates/app", "crates/tui", "crates/code-core", "crates/code-gui", "crates/code-tui", "crates/launcher", "crates/terminal-ui"]
+members = ["crates/engine", "crates/content", "crates/archive", "crates/gpui", "crates/app", "crates/tui", "crates/code-core", "crates/code-gui", "crates/code-tui", "crates/launcher", "crates/terminal-ui", "crates/sql-core", "crates/sql-tui", "crates/sql-gui"]
 exclude = ["vendor/gpui_linux"]
 
 [workspace.package]

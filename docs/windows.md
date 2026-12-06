@@ -1,10 +1,12 @@
 # Windows (x64)
 
 **Status: builds, packages and passes its automated checks on Windows; no app has been opened there.** The
-workspace's libraries and the five executables (`lenz`, `lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`)
+workspace's libraries and the seven executables (`lenz`, `lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`,
+`lenz-sql`, `lenz-sql-tui`)
 build for Windows x64, and the release workflow packages them as a portable `.zip` (no installer), as asked in
 [issue #76](https://github.com/aantoniadis/lenz/issues/76). The automated checks open no window and no terminal
 session: under Wine the two terminal apps open, show files and quit, and the two desktop apps cannot run (below).
+Lenz SQL's two executables were added after that check and have not been opened under Wine or Windows.
 Opening every app on a Windows machine is still to do.
 
 ## Verified
@@ -28,7 +30,7 @@ there than on Windows; Windows is the reference. Ubuntu's own Wine 9.0 package a
 
 ## The package
 
-`lenz-<version>-x86_64-pc-windows-msvc.zip` holds the five `.exe` files, this README and the licences. Unpack it
+`lenz-<version>-x86_64-pc-windows-msvc.zip` holds the seven `.exe` files, this README and the licences. Unpack it
 anywhere and put that folder on `PATH`; keep the executables together, since `lenz` finds the others beside it.
 `lenz-code` and `lenz-diff` are Windows (GUI-subsystem) programs: started from Explorer they open no console window;
 started from a terminal (or by `lenz` or git) they print `--version`, `--help` and diagnostics to that terminal.

@@ -14,7 +14,7 @@ fn fixture() -> tempfile::TempDir {
     // descriptor and make running them fail with ETXTBSY.
     let script = "#!/bin/sh\nprintf '%s\\0' \"$0\" \"$$\" \"$PWD\" \"$LENZ_LAUNCHER_TEST\" \"$@\"\nexit 37\n";
     let written = Command::new("/bin/sh")
-        .args(["-c", r#"cp "$1" "$2/lenz" && for n in lenz-code lenz-code-tui lenz-diff lenz-diff-tui; do printf '%s' "$3" > "$2/$n" && chmod 755 "$2/$n" || exit 1; done"#, "fixture"])
+        .args(["-c", r#"cp "$1" "$2/lenz" && for n in lenz-code lenz-code-tui lenz-diff lenz-diff-tui lenz-sql lenz-sql-tui; do printf '%s' "$3" > "$2/$n" && chmod 755 "$2/$n" || exit 1; done"#, "fixture"])
         .arg(env!("CARGO_BIN_EXE_lenz-launcher")).arg(dir.path()).arg(script)
         .status().unwrap();
     assert!(written.success());
@@ -45,6 +45,18 @@ fn dispatch_preserves_arguments_directory_environment_pid_and_exit_status() {
         (&["diff", "--tui", "--", "--tui"], "lenz-diff-tui", &["--", "--tui"]),
         (&["diff", "--", "--tui"], "lenz-diff", &["--", "--tui"]),
         (&["diff", "log", "--follow", "code"], "lenz-diff", &["log", "--follow", "code"]),
+        (&["sql"], "lenz-sql", &[]),
+        (&["sql", "--tui"], "lenz-sql-tui", &[]),
+        (&["sql", "--help"], "lenz-sql", &["--help"]),
+        (&["sql", "--tui", "--help"], "lenz-sql-tui", &["--help"]),
+        (&["sql", "--", "--tui"], "lenz-sql", &["--", "--tui"]),
+        (&["sql", "--tui", "--", "--tui"], "lenz-sql-tui", &["--", "--tui"]),
+        (&["sql", "notes.sql", "--tui"], "lenz-sql", &["notes.sql", "--tui"]),
+        (&["./sql"], "lenz-code", &["./sql"]),
+        (&["--tui", "sql"], "lenz-code-tui", &["sql"]),
+        (&["--tui", "./sql"], "lenz-code-tui", &["./sql"]),
+        (&["diff", "sql"], "lenz-diff", &["sql"]),
+        (&["--", "sql"], "lenz-code", &["--", "sql"]),
         (&[], "lenz-code", &[]),
     ];
     for (args, binary, forwarded) in cases {
@@ -78,7 +90,7 @@ fn help_does_not_need_payloads_and_missing_or_unexecutable_payloads_fail_clearly
     let out = run(&["--help"]);
     assert!(out.status.success());
     let help = String::from_utf8(out.stdout).unwrap();
-    for command in ["lenz [file-or-folder]", "lenz --tui [file-or-folder]", "lenz diff", "--tui"] { assert!(help.contains(command)); }
+    for command in ["lenz [file-or-folder]", "lenz --tui [file-or-folder]", "lenz diff", "--tui", "lenz sql", "lenz sql --tui", "lenz ./sql"] { assert!(help.contains(command), "{command}"); }
     let out = run(&["a.rs"]);
     assert_eq!(out.status.code(), Some(127));
     assert!(String::from_utf8_lossy(&out.stderr).contains("lenz-code"));
@@ -90,6 +102,10 @@ fn help_does_not_need_payloads_and_missing_or_unexecutable_payloads_fail_clearly
     let out = run(&["diff"]);
     assert_eq!(out.status.code(), Some(126));
     assert!(String::from_utf8_lossy(&out.stderr).contains("lenz-diff"));
+    fs::remove_file(dir.path().join("lenz-sql-tui")).unwrap();
+    let out = run(&["sql", "--tui"]);
+    assert_eq!(out.status.code(), Some(127));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("lenz-sql-tui"));
 }
 
 #[test]
@@ -98,7 +114,7 @@ fn a_symlinked_launcher_runs_the_apps_beside_its_real_file() {
     let dir = fixture();
     let bin = tempfile::Builder::new().prefix("lenz bin ").tempdir().unwrap();
     std::os::unix::fs::symlink(dir.path().join("lenz"), bin.path().join("lenz")).unwrap();
-    for (args, binary) in [(&["a.rs"][..], "lenz-code"), (&["diff", "--tui"][..], "lenz-diff-tui")] {
+    for (args, binary) in [(&["a.rs"][..], "lenz-code"), (&["diff", "--tui"][..], "lenz-diff-tui"), (&["sql"][..], "lenz-sql"), (&["sql", "--tui"][..], "lenz-sql-tui")] {
         let out = Command::new(bin.path().join("lenz")).args(args).output().unwrap();
         assert_eq!(out.status.code(), Some(37), "{binary}: {}", String::from_utf8_lossy(&out.stderr));
         let first = out.stdout.split(|&b| b == 0).next().unwrap();

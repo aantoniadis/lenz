@@ -6,6 +6,9 @@ import subprocess
 import sys
 
 
+APPS = ['lenz', 'lenz-code', 'lenz-code-tui', 'lenz-diff', 'lenz-diff-tui', 'lenz-sql', 'lenz-sql-tui']
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory', type=Path)
@@ -23,15 +26,19 @@ def main():
             raise RuntimeError(f'{command}: exit {result.returncode}, expected {status}; {output}')
         print(f'passed: {name} {" ".join(flags)}')
 
-    for name in ['lenz', 'lenz-code', 'lenz-code-tui', 'lenz-diff', 'lenz-diff-tui']:
+    for name in APPS:
         run(name, ['--version'], text=args.version)
     run('lenz', ['--help'], text='Usage: lenz [file-or-folder]')
     run('lenz', ['--tui', '--help'], text='Usage: lenz --tui')
     run('lenz', ['diff', '--bogus'], status=2, text='usage: lenz diff')
     run('lenz', ['diff', '--tui', '--bogus'], status=2, text='usage: lenz diff --tui')
+    run('lenz', ['sql', '--help'], text='Usage: lenz-sql')
+    run('lenz', ['sql', '--tui', '--help'], text='Usage: lenz-sql-tui')
+    run('lenz', ['sql', '--bogus'], status=2, text='Usage: lenz-sql')
+    run('lenz', ['sql', '--tui', '--bogus'], status=2, text='Usage: lenz-sql-tui')
     if sys.platform == 'win32':
         # A fresh Windows has no Visual C++ Redistributable: no executable may import its runtime DLLs.
-        for name in ['lenz', 'lenz-code', 'lenz-code-tui', 'lenz-diff', 'lenz-diff-tui']:
+        for name in APPS:
             data = (directory / (name + suffix)).read_bytes().lower()
             for dll in (b'vcruntime140', b'msvcp140'):
                 if dll in data:

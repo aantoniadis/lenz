@@ -47,7 +47,9 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Panic-prone sites stay at or below the baseline
         if: runner.os == 'Linux'
-        run: python3 scripts/panic-sites.py
+        run: |
+          python3 scripts/panic-sites.py
+          python3 scripts/panic-sites.py --sql
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p lenz
 
@@ -71,13 +73,15 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo clippy --workspace --all-targets --locked --features lenz/gui-test,code-tui/gui-test -- -D warnings
+      - run: cargo clippy --workspace --all-targets --locked --features lenz/gui-test,code-tui/gui-test,sql-tui/gui-test -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
       - name: GUI adapter tests
         run: |
           cargo test -p lenz --features gui-test --locked --no-fail-fast gui_
           cargo test -p code-gui --features test-support --locked --no-fail-fast
           cargo test -p code-tui --features gui-test --locked --no-fail-fast
+          cargo test -p sql-gui --locked --no-fail-fast
+          cargo test -p sql-tui --features gui-test --locked --no-fail-fast
 
   # The oldest git Lenz supports: Debian bullseye ships git 2.30.2.
   git-2-30:

@@ -6117,6 +6117,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "sql-core"
+version = "0.0.28"
+dependencies = [
+ "lenz-content",
+ "tempfile",
+]
+
+[[package]]
+name = "sql-gui"
+version = "0.0.28"
+dependencies = [
+ "gpui",
+ "gpui_platform",
+ "lenz-content",
+ "lenz-gpui",
+ "sql-core",
+ "tempfile",
+]
+
+[[package]]
+name = "sql-tui"
+version = "0.0.28"
+dependencies = [
+ "crossterm",
+ "gpui",
+ "lenz-content",
+ "ratatui",
+ "signal-hook 0.4.6",
+ "sql-core",
+ "sql-gui",
+ "tempfile",
+ "unicode-width",
+]
+
+[[package]]
 name = "sqlformat"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

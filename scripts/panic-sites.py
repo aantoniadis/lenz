@@ -7,7 +7,8 @@
 Counts clippy's `unwrap_used`, `expect_used`, `panic`, `unreachable` and `string_slice` over production
 libraries and binaries (tests excluded), each site once. Linux only: counts include platform code.
 The default Diff budget covers its shared Content, GPUI and Engine dependencies. --code owns only
-code-core and code-gui sites; --code-tui owns only terminal-adapter sites and takes precedence.
+code-core and code-gui sites; --code-tui owns only terminal-adapter sites and takes precedence. --sql owns
+Lenz SQL's sql-core, sql-gui and sql-tui sites.
 Shared diagnostics remain in the default budget rather than being counted again as Lenz Code sites.
 """
 import json, pathlib, subprocess, sys
@@ -15,9 +16,14 @@ import json, pathlib, subprocess, sys
 LINTS = ["unwrap_used", "expect_used", "panic", "unreachable", "string_slice"]
 BASELINE = pathlib.Path(__file__).with_name("panic-sites.txt")
 
-def current(code=False, code_tui=False) -> dict[str, int]:
+SQL = ("sql-core", "sql-gui", "sql-tui")
+
+def current(code=False, code_tui=False, sql=False) -> dict[str, int]:
     packages = ["--workspace", "--exclude", "code-core", "--exclude", "code-gui", "--exclude", "code-tui"]
-    if code_tui:
+    packages += [arg for crate in SQL for arg in ("--exclude", crate)]
+    if sql:
+        packages = [arg for crate in SQL for arg in ("-p", crate)]
+    elif code_tui:
         packages = ["-p", "code-tui"]
     elif code:
         packages = ["-p", "code-core", "-p", "code-gui"]
@@ -30,7 +36,10 @@ def current(code=False, code_tui=False) -> dict[str, int]:
         lint = ((msg.get("code") or {}).get("code") or "").removeprefix("clippy::")
         if lint in sites:
             span = next(s for s in msg["spans"] if s["is_primary"])
-            if code_tui:
+            if sql:
+                if not span["file_name"].startswith(tuple(f"crates/{crate}/" for crate in SQL)):
+                    continue  # Shared crates remain enforced by the Diff budget.
+            elif code_tui:
                 if not span["file_name"].startswith("crates/code-tui/"):
                     continue
             elif code and not span["file_name"].startswith(("crates/code-core/", "crates/code-gui/")):
@@ -41,9 +50,10 @@ def current(code=False, code_tui=False) -> dict[str, int]:
 def main() -> int:
     code = "--code" in sys.argv
     code_tui = "--code-tui" in sys.argv
-    suffix = "-code-tui" if code_tui else "-code" if code else ""
+    sql = "--sql" in sys.argv
+    suffix = "-sql" if sql else "-code-tui" if code_tui else "-code" if code else ""
     baseline_path = BASELINE.with_name(f"panic-sites{suffix}.txt")
-    counts = current(code, code_tui)
+    counts = current(code, code_tui, sql)
     if "--update" in sys.argv:
         baseline_path.write_text("".join(f"{lint} {n}\n" for lint, n in counts.items()))
         print(f"wrote {baseline_path}")

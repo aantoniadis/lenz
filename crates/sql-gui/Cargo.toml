@@ -1,0 +1,30 @@
+[package]
+name = "sql-gui"
+description = "Lenz SQL's GPUI window"
+license = "MIT"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "lenz-sql"
+path = "src/main.rs"
+
+[dependencies]
+sql-core = { path = "../sql-core" }
+lenz-content.workspace = true
+lenz-gpui.workspace = true
+gpui.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { workspace = true, features = ["font-kit"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+gpui_platform = { workspace = true, features = ["wayland", "x11"] }
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -1,20 +1,23 @@
 #![forbid(unsafe_code)]
 use std::{env, ffi::OsString, io, path::Path, process::{Command, ExitCode}};
 
-const HELP: &str = "Lenz — code and comparisons
+const HELP: &str = "Lenz — code, comparisons and SQL
 
 Usage: lenz [file-or-folder]
        lenz --tui [file-or-folder]
        lenz --version
        lenz diff [comparison arguments]
        lenz diff --tui [comparison arguments]
+       lenz sql [arguments]
+       lenz sql --tui [arguments]
 
 Use lenz diff --help for comparison options.
 With no path, lenz opens the Lenz Code editor in the current directory.
 Use lenz diff log and lenz diff merge for repository and merge workflows.
 Use lenz diff show <commit> to compare a commit with its first parent.
 Existing difftool/mergetool commands must add the diff prefix, or use lenz-diff directly.
-To open a file or folder named diff, use lenz ./diff.
+lenz sql starts Lenz SQL, for querying and inspecting databases.
+To open a file or folder named diff or sql, use lenz ./diff or lenz ./sql.
 After --, all arguments are passed unchanged (including a file named --tui).";
 
 fn main() -> ExitCode {
@@ -33,12 +36,13 @@ fn main() -> ExitCode {
             args.remove(0);
             "lenz-code-tui"
         }
-        Some("diff") => {
+        Some(app @ ("diff" | "sql")) => {
+            let (gui, tui) = if app == "diff" { ("lenz-diff", "lenz-diff-tui") } else { ("lenz-sql", "lenz-sql-tui") };
             args.remove(0);
             if args.first().is_some_and(|s| s == "--tui") {
                 args.remove(0);
-                "lenz-diff-tui"
-            } else { "lenz-diff" }
+                tui
+            } else { gui }
         }
         _ => "lenz-code",
     };

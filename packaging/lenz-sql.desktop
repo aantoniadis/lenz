@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Lenz SQL
+Comment=Query and inspect databases
+Exec=lenz-sql
+Icon=lenz
+Terminal=false
+Categories=Development;Database;
+StartupWMClass=lenz-sql

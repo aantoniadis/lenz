@@ -2,8 +2,8 @@
 
 Lenz 0.0.2 ships one workspace and a small launcher over four independent applications; this page began
 as the trial that brought the Reader sources into the Lenz workspace, and keeps that record below.
-Release packages install the launcher as `lenz` beside `lenz-code`, `lenz-code-tui`, `lenz-diff` and
-`lenz-diff-tui`; from a checkout, `scripts/try-launcher.sh` stages the same names.
+Release packages install the launcher as `lenz` beside `lenz-code`, `lenz-code-tui`, `lenz-diff`,
+`lenz-diff-tui`, `lenz-sql` and `lenz-sql-tui`; from a checkout, `scripts/try-launcher.sh` stages the same names.
 
 ```sh
 scripts/try-launcher.sh
@@ -16,22 +16,23 @@ target/launcher-trial/lenz diff --tui --no-index left.txt right.txt
 The script prints the actual staging directory, including when Cargo uses a custom target directory.
 For a shell-local trial, prepend that directory to `PATH`; nothing is installed globally.
 
-The staged names are `lenz`, `lenz-code`, `lenz-code-tui`, `lenz-diff` and `lenz-diff-tui`. Each application is a
-separate executable and can also be launched directly. The launcher has no dependencies beyond
-Rust's standard library. It finds its siblings beside its own executable, preserves the working
+The staged names are `lenz`, `lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`, `lenz-sql` and
+`lenz-sql-tui`. Each application is a separate executable and can also be launched directly. The launcher has no
+dependencies beyond Rust's standard library. It finds its siblings beside its own executable, preserves the working
 directory, environment and arguments, and replaces itself with the selected app using Unix `exec`.
-The two terminal apps each build separately without GUI dependencies.
+The three terminal apps each build separately without GUI dependencies.
 
-`--tui` selects the terminal editor immediately after `lenz`, or the terminal comparison app
-immediately after `lenz diff`. Only that first selector is consumed; remaining arguments are
+`--tui` selects the terminal editor immediately after `lenz`, the terminal comparison app
+immediately after `lenz diff`, or terminal Lenz SQL immediately after `lenz sql`. Only that first selector is consumed; remaining arguments are
 forwarded unchanged, including option values and paths named `--tui`.
 For example, `lenz --tui diff` reads a path named `diff` in the terminal;
 `lenz -- --tui` reads a literal `--tui` path in the desktop editor, and
 `lenz diff -- --tui` compares that path in the desktop app.
 `lenz --help` describes the command family; `lenz diff --help` reaches the existing comparison help.
 Bare `lenz` opens Lenz Code in the current directory; a path opens that file or folder.
-Only `diff` is a reserved application selector. Paths named `code`, `log` and `merge` go to
-Lenz Code like other paths; use `lenz ./diff` or an absolute path to read something named `diff`.
+`diff` and `sql` are the reserved application selectors (`sql` from the release after 0.0.28; before it, `lenz sql`
+opened a path named `sql`). Paths named `code`, `log` and `merge` go to Lenz Code like other paths; use `lenz ./diff`,
+`lenz ./sql` or an absolute path to read something named `diff` or `sql`.
 
 ## Migrating from 0.0.1
 
