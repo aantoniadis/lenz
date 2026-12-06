@@ -67,7 +67,7 @@ fn a_replaced_catalog_or_dialect_takes_effect_and_a_file_dialect_is_untouched() 
     let d = tempfile::tempdir().unwrap();
     let mut s = host_session(d.path());
     let tab = new_cell(&mut s, "Cell 1", Some(Language::Sql), "SELECT * FROM ");
-    assert_eq!(s.disabled(CommandId::Completion), Some("Choose an SQL dialect first (SQL Dialect…)"));
+    assert_eq!(s.disabled(CommandId::Completion), Some(HOST_NO_DIALECT), "Code's SQL Dialect menu does not apply to host buffers");
     s.dispatch(Command::SetHostSql { tab, dialect: Some(Dialect::PostgreSql), catalog: None });
     assert!(s.sql_catalog().is_none());
     s.dispatch(Command::SetHostSql { tab, dialect: Some(Dialect::PostgreSql), catalog: Some(orders()) });
@@ -134,4 +134,77 @@ fn host_buffers_are_never_offered_for_recovery_or_kept_in_the_workspace() {
     s.dispatch(Command::OpenRoot(root.clone()));
     settle(&mut s, |s| scanned(s) && s.state.shown(0).is_some_and(|t| t.loaded));
     assert!(s.state.tabs.iter().all(|t| t.title() != "Cell 1"));
+}
+
+#[test]
+fn a_host_discards_its_dirty_buffer_without_a_prompt_while_code_drafts_still_prompt() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = host_session(d.path());
+    let kept = new_cell(&mut s, "Cell 1", Some(Language::Sql), "SELECT 1");
+    let cell = new_cell(&mut s, "Cell 2", Some(Language::Sql), "SELECT 2");
+    replace_all(&mut s, cell, "SELECT 22");
+    s.dispatch(Command::Notice("Cell deleted".into()));
+    s.dispatch(Command::DiscardHostBuffer(cell));
+    assert!(s.close_prompt().is_none(), "no save prompt for a host buffer");
+    assert!(s.state().tabs().iter().all(|t| t.id() != cell));
+    assert_eq!(s.state().active().unwrap().id(), kept);
+    assert!(s.state().notices().iter().any(|n| n == "Cell deleted"), "{:?}", s.state().notices());
+
+    s.dispatch(Command::NewDocument);
+    let ordinary = s.state().active().unwrap().id();
+    replace_all(&mut s, ordinary, "draft");
+    s.dispatch(Command::DiscardHostBuffer(ordinary));
+    assert!(s.state().tabs().iter().any(|t| t.id() == ordinary), "only host buffers are discarded");
+    s.dispatch(Command::CloseTab(ordinary));
+    assert!(s.close_prompt().is_some(), "Lenz Code's own draft still asks");
+}
+
+#[test]
+fn closing_or_saving_a_host_buffer_through_code_commands_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = host_session(d.path());
+    let cell = new_cell(&mut s, "Cell 1", Some(Language::Sql), "SELECT 1");
+    replace_all(&mut s, cell, "SELECT 2");
+    for command in [Command::CloseTab(cell), Command::Close, Command::Save { tab: cell }] {
+        s.dispatch(command);
+        assert!(s.close_prompt().is_none());
+        assert!(s.state().tabs().iter().any(|t| t.id() == cell));
+    }
+    assert!(s.state().notices().iter().any(|n| n == HOST_OWNED), "{:?}", s.state().notices());
+    assert_eq!(cell_text(&s, cell), "SELECT 2");
+}
+
+#[test]
+fn hosted_keys_reach_editing_commands_only() {
+    use crate::keymap::KeyPress;
+    let d = tempfile::tempdir().unwrap();
+    let s = host_session(d.path());
+    let press = |key: &str, ctrl: bool, shift: bool| KeyPress::new(key, ctrl, shift, false).unwrap();
+    assert_eq!(s.host_key_command(&press("/", true, false)), Some(CommandId::ToggleComment));
+    assert_eq!(s.key_command(&press("p", true, false)), Some(CommandId::FindFile));
+    assert_eq!(s.host_key_command(&press("p", true, false)), None, "Find File would open a file tab in the host's session");
+    for id in [CommandId::NewDocument, CommandId::FindFile, CommandId::OpenFolder, CommandId::Close, CommandId::Save, CommandId::SqlDialect, CommandId::GoToLine] {
+        assert!(!id.hosted(), "{id:?}");
+    }
+    for id in [CommandId::Undo, CommandId::Redo, CommandId::Cut, CommandId::Copy, CommandId::Paste, CommandId::SelectAll, CommandId::Completion] {
+        assert!(id.hosted(), "{id:?}");
+    }
+}
+
+#[test]
+fn a_sqlite_host_cell_completes_from_its_catalog_and_an_unset_host_cell_gives_the_hosts_reason() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = host_session(d.path());
+    let query = "SELECT * FROM ";
+    let tab = new_cell(&mut s, "Cell 1", Some(Language::Sql), query);
+    assert_eq!(s.disabled(CommandId::Completion), Some(HOST_NO_DIALECT));
+    let catalog = Arc::new(Catalog { relations: vec![Relation { name: "main.orders".into(), columns: vec![Column { name: "id".into(), data_type: "INTEGER".into() }] }], functions: vec![], file: None });
+    s.dispatch(Command::SetHostSql { tab, dialect: Some(Dialect::Sqlite), catalog: Some(catalog) });
+    assert!(s.sql_dialect_label().is_some_and(|l| l.starts_with("SQL: SQLite")), "{:?}", s.sql_dialect_label());
+    s.dispatch(Command::Select(Selection { anchor: query.len(), head: query.len() }));
+    assert_eq!(s.disabled(CommandId::Completion), None);
+    s.dispatch(Command::Complete);
+    settle(&mut s, |s| s.state().completion().is_some());
+    let labels: Vec<_> = s.state().completion().unwrap().rows().map(|r| r.label.clone()).collect();
+    assert!(labels.iter().any(|l| l == "main.orders"), "{labels:?}");
 }

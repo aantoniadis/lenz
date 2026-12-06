@@ -6,16 +6,18 @@
 pub enum Dialect {
     PostgreSql,
     DuckDb,
+    Sqlite,
 }
 
 impl Dialect {
-    pub const ALL: [Self; 2] = [Self::PostgreSql, Self::DuckDb];
+    pub const ALL: [Self; 3] = [Self::PostgreSql, Self::DuckDb, Self::Sqlite];
 
     /// The remembered name, as the settings file spells it.
     pub fn id(self) -> &'static str {
         match self {
             Self::PostgreSql => "postgresql",
             Self::DuckDb => "duckdb",
+            Self::Sqlite => "sqlite",
         }
     }
 
@@ -23,6 +25,7 @@ impl Dialect {
         match self {
             Self::PostgreSql => "PostgreSQL",
             Self::DuckDb => "DuckDB",
+            Self::Sqlite => "SQLite",
         }
     }
 
@@ -110,6 +113,11 @@ const ASSISTANCE: &[(Dialect, Assistance)] = &[
         offers: "query-local completion; its native parser, formatter and function help need an explicitly chosen executable",
         limits: "native requests use an in-memory engine with external access disabled; no metadata database is opened and no edited statement is executed",
     }),
+    (Dialect::Sqlite, Assistance {
+        name: "SQLite offline assistance",
+        offers: "query-local completion, syntax diagnostics and formatting from sqlparser's SQLite dialect",
+        limits: "syntax and query-local names only, no database is opened and no statement is executed",
+    }),
 ];
 
 /// The offline assistance compiled for `dialect` (`None`: this build has no adapter for it).
@@ -148,9 +156,10 @@ mod tests {
         assert_eq!(Selection::resolve(pg, duck).label(), "PostgreSQL (this file)");
         assert_eq!(Selection::resolve(None, duck).label(), "DuckDB (project default)");
         assert_eq!(Selection::resolve(None, Some(Dialect::PostgreSql)).label(), "PostgreSQL (project default)");
-        assert_eq!(Dialect::ALL.map(Dialect::id), ["postgresql", "duckdb"]);
+        assert_eq!(Dialect::ALL.map(Dialect::id), ["postgresql", "duckdb", "sqlite"]);
         assert_eq!(Dialect::from_id("duckdb"), Some(Dialect::DuckDb));
-        assert_eq!(Dialect::from_id("sqlite"), None);
+        assert_eq!(Dialect::from_id("sqlite"), Some(Dialect::Sqlite));
+        assert_eq!(Dialect::from_id("mysql"), None);
     }
 
     #[test]

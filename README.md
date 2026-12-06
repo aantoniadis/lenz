@@ -96,7 +96,7 @@ medians were **2.33/10.45 ms**; see [validation results and frontend measurement
 - **Keep your keys** with IntelliJ chords by default, a **VS Code** preset and per-command overrides in
   **Keymap…**; menus, palette labels and dispatch come from one keymap in both the window and the
   terminal. A shortcut a terminal cannot deliver leaves its command in the command menu.
-- **Declare an SQL dialect** per project or file in the **SQL** menu: PostgreSQL and DuckDB are distinct, an
+- **Declare an SQL dialect** per project or file in the **SQL** menu: PostgreSQL, DuckDB and SQLite are distinct, an
   unset dialect stays visibly unset (Lenz never assumes PostgreSQL), and the status bar shows which one applies.
   Choosing one writes only Lenz Code settings, never a document or a database connection.
 - **Reconcile an external change**: when a file changes on disk while you have unsaved text, the status bar says so

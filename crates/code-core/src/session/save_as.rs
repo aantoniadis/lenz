@@ -70,6 +70,20 @@ impl Session {
         self.state.messages = messages;
     }
 
+    /// Closes host buffer `id` without the save prompt, keeping the messages; any other tab stays.
+    pub(super) fn discard_host_buffer(&mut self, id: TabId) -> Effect {
+        let Some(pane) = self.state.tabs.iter().find(|t| t.id == id).filter(|_| self.state.host_sql(id).is_some()).map(|t| t.pane) else { return Effect::default() };
+        self.release(id);
+        self.remove_tab(id, true);
+        self.left_pane(pane)
+    }
+
+    /// Lenz Code's save and close commands leave host buffers to their host.
+    pub(super) fn host_owned(&mut self) -> Effect {
+        self.state.messages.push(HOST_OWNED.into());
+        Effect { repaint: true, copy: None, ..Effect::default() }
+    }
+
     /// Replaces host buffer `id`'s SQL context; replies computed for the old one are dropped.
     pub(super) fn set_host_sql(&mut self, id: TabId, dialect: Option<crate::sql_dialect::Dialect>, catalog: Option<Arc<crate::sql_metadata::Catalog>>) -> Effect {
         let Some(buffer) = self.state.tabs.iter().find(|t| t.id == id).and_then(|t| t.buffer) else { return Effect::default() };

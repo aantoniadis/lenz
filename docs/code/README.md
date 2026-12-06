@@ -270,8 +270,8 @@ Object keys, string values, escapes, numbers, literals and structural punctuatio
 
 ### SQL dialect
 
-**Project SQL Dialect: PostgreSQL / DuckDB / Not Set** in the SQL menu sets the open project's default;
-**SQL Dialect for This File: PostgreSQL / DuckDB / Follow Project Default** overrides it for one file, and is
+**Project SQL Dialect: PostgreSQL / DuckDB / SQLite / Not Set** in the SQL menu sets the open project's default;
+**SQL Dialect for This File: PostgreSQL / DuckDB / SQLite / Follow Project Default** overrides it for one file, and is
 the only source for a file outside the open folder. Both adapters show the active choice in the status bar
 for SQL files — `SQL: PostgreSQL (this file)`, `SQL: DuckDB (project)` or `SQL: not set` — and
 **SQL Dialect…** (or clicking that label) shows the effective choice, its source, the project default and

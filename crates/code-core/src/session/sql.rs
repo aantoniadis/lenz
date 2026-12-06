@@ -48,7 +48,9 @@ impl Session {
     }
     pub(super) fn sql_action_disabled(&self, id: CommandId) -> Option<&'static str> {
         match self.state.sql_dialect().and_then(|s| s.dialect) {
+            None if self.state.active.is_some_and(|id| self.state.host_sql(id).is_some()) => Some(HOST_NO_DIALECT),
             None => Some("Choose an SQL dialect first (SQL Dialect…)"),
+            Some(Dialect::Sqlite) => None,
             Some(Dialect::PostgreSql) => None,
             Some(Dialect::DuckDb) if id == CommandId::Completion => None,
             Some(Dialect::DuckDb) if self.sql_work.executable.is_none() => Some("Install DuckDB on PATH or configure duckdb_executable (SQL Dialect…)"),
@@ -115,7 +117,11 @@ impl Session {
             if lane == 0 { Priority::Background } else { Priority::Visible }, move |doc, lease| {
                 if !lease.wanted() { return; }
                 let native = executable.map(|path| crate::duckdb_assistance::DuckDb::new(path).with_cancellation(lease.cancellation()));
-                let output = if identity.dialect == Dialect::DuckDb { evaluate_duck(&doc, caret, operation, indent, native.as_ref(), catalog.as_deref()) } else { evaluate(&doc, caret, operation, indent, catalog.as_deref()) };
+                let output = match identity.dialect {
+                    Dialect::DuckDb => evaluate_duck(&doc, caret, operation, indent, native.as_ref(), catalog.as_deref()),
+                    Dialect::Sqlite => evaluate_sqlite(&doc, caret, operation, indent, catalog.as_deref()),
+                    Dialect::PostgreSql => evaluate(&doc, caret, operation, indent, catalog.as_deref()),
+                };
                 if lease.wanted() { lease.send(Completion::Sql(Box::new(Reply { identity, tab, request, caret, operation, output }))); }
             });
         repaint
@@ -240,16 +246,49 @@ fn evaluate_duck(doc: &Arc<Document>, caret: usize, operation: Operation, indent
     }
 }
 
+/// SQLite through sqlparser's SQLite dialect: syntax, query-local names and formatting, never a database.
+fn evaluate_sqlite(doc: &Arc<Document>, caret: usize, operation: Operation, indent: sqlformat::Indent, catalog: Option<&crate::sql_metadata::Catalog>) -> Output {
+    use sqlparser::dialect::SQLiteDialect;
+    let text = doc.text();
+    if text.len() > 262144 { return Output::Failed("offline SQL assistance is limited to 256 KiB; the draft remains editable".into()); }
+    if let Some(output) = catalog_output(text, caret, operation, catalog, Dialect::Sqlite) { return output; }
+    match operation {
+        Operation::Check => {
+            let items = match sqlparser::parser::Parser::parse_sql(&SQLiteDialect {}, text) {
+                Ok(_) => Vec::new(),
+                Err(error) => {
+                    let message = error.to_string();
+                    // sqlparser ends its messages with " at Line: L, Column: C".
+                    let at = message.rsplit_once(" at Line: ").and_then(|(_, at)| at.split_once(", Column: "))
+                        .and_then(|(line, column)| crate::sql_assistance::source_offset(text, line.trim().parse().ok()?, column.trim().parse().ok()?));
+                    let start = at.unwrap_or(0).min(text.len());
+                    let end = start + text.get(start..).and_then(|s| s.chars().next()).map_or(0, char::len_utf8);
+                    vec![Diagnostic { range: start..end, severity: Severity::Error, message, source: Some("SQLite syntax (offline)".into()), code: None, raw: serde_json::Value::Null }]
+                }
+            };
+            Output::Problems(Arc::new(FileDiagnostics::new(doc, items)))
+        }
+        Operation::Complete(_) => match crate::sql_assistance::completion_range(text, caret).and_then(|range| crate::sql_assistance::complete(&SQLiteDialect {}, &[], text, caret, &Default::default()).map(|names| (range, names))) {
+            Ok((range, names)) => Output::Names { range, names }, Err(why) => Output::Failed(why),
+        },
+        Operation::Signature(_) => Output::Signatures(Vec::new()),
+        Operation::Format(_) => match crate::sql_assistance::format_with_indent(&SQLiteDialect {}, text, indent) {
+            Ok(text) => Output::Formatted(format_work::ToolResult::Formatted { tool: "SQLite offline formatter", edit: format_work::difference(doc.text(), text) }),
+            Err(why) => Output::Formatted(format_work::ToolResult::Failed(why)),
+        },
+    }
+}
+
 fn catalog_output(text: &str, caret: usize, operation: Operation, catalog: Option<&crate::sql_metadata::Catalog>, dialect: Dialect) -> Option<Output> {
     let catalog = catalog?;
-    let parser: &dyn sqlparser::dialect::Dialect = match dialect { Dialect::PostgreSql => &sqlparser::dialect::PostgreSqlDialect {}, Dialect::DuckDb => &crate::duckdb_assistance::editing_dialect() };
+    let parser: &dyn sqlparser::dialect::Dialect = match dialect { Dialect::PostgreSql => &sqlparser::dialect::PostgreSqlDialect {}, Dialect::DuckDb => &crate::duckdb_assistance::editing_dialect(), Dialect::Sqlite => &sqlparser::dialect::SQLiteDialect {} };
     match operation {
         Operation::Complete(_) => {
             let names = catalog.names();
             let funcs = catalog.functions.iter().map(|f| f.name.as_str()).collect::<Vec<_>>();
             Some(match crate::sql_assistance::completion_range(text, caret).and_then(|range| crate::sql_assistance::complete(parser, &funcs, text, caret, &names).map(|names| (range, names))) {
                 Ok((range, mut names)) => {
-                    if let Ok(offline) = match dialect { Dialect::PostgreSql => crate::postgres_assistance::complete(text, caret), Dialect::DuckDb => crate::duckdb_assistance::complete(text, caret) } { names.extend(offline); names.sort(); names.dedup(); }
+                    if let Ok(offline) = match dialect { Dialect::PostgreSql => crate::postgres_assistance::complete(text, caret), Dialect::DuckDb => crate::duckdb_assistance::complete(text, caret), Dialect::Sqlite => Ok(Vec::new()) } { names.extend(offline); names.sort(); names.dedup(); }
                     Output::Names { range, names }
                 }, Err(why) => Output::Failed(why),
             })
@@ -322,6 +361,7 @@ impl Session {
     }
     pub(super) fn sql_metadata_disabled(&self, id: CommandId) -> Option<&'static str> {
         if self.sql_identity().is_none() { return Some("Open an SQL file and select its dialect first"); }
+        if self.sql_identity().is_some_and(|i| i.dialect == Dialect::Sqlite) { return Some("SQLite metadata is not read by Lenz Code; choose DuckDB to read a SQLite file's catalog"); }
         if id != CommandId::ConfigureSqlMetadata && id != CommandId::DisconnectSqlMetadata && self.sql_identity().is_some_and(|i| i.dialect == Dialect::DuckDb) && self.sql_work.executable.is_none() { return Some("Install DuckDB or configure duckdb_executable first"); }
         match id {
             CommandId::ConfigureSqlMetadata => None,

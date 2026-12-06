@@ -9,6 +9,7 @@ mod terminal;
 mod render;
 mod runtime;
 mod source;
+mod keys;
 
 pub use render::Pane;
 pub use runtime::main;

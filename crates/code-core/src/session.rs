@@ -155,6 +155,11 @@ pub const COMPLETIONS: usize = 64;
 pub const RECENT_ROOTS: usize = 10;
 /// How often idle language servers are checked and their memory sampled.
 pub const TICK: std::time::Duration = std::time::Duration::from_secs(5);
+/// Why Lenz Code's save and close commands leave a host buffer alone: its host saves and closes it.
+/// Why SQL assistance is unavailable in a host buffer its host gave no dialect: Lenz Code's SQL Dialect menu does not
+/// apply to host buffers.
+pub const HOST_NO_DIALECT: &str = "No SQL assistance for this buffer: its host set no SQL dialect";
+pub const HOST_OWNED: &str = "This buffer belongs to its host app, which saves and closes it";
 /// How long a load runs before the status bar names it: switching files loads for milliseconds.
 pub const LOADING_QUIET: std::time::Duration = std::time::Duration::from_millis(500);
 /// How long a symbol search waits for the slowest server it asked.
@@ -241,6 +246,9 @@ pub enum Command {
     /// Host buffer `tab`'s SQL dialect and catalog snapshot, as the host supplies them: never read from settings or
     /// a database, and not expired.
     SetHostSql { tab: TabId, dialect: Option<crate::sql_dialect::Dialect>, catalog: Option<Arc<crate::sql_metadata::Catalog>> },
+    /// Close host buffer `tab`, dropping its edits without asking: the host owns them (a deleted cell, a closed
+    /// notebook). Messages stay. Other tabs are refused; Lenz Code's close and save commands refuse host buffers.
+    DiscardHostBuffer(TabId),
     /// Create a durable personal file in app-owned storage.
     NewScratch(String),
     /// A new scratch file of [`crate::scratch::KINDS`]`[kind]`, named `scratch_N.<extension>` (the next free N), opened
@@ -1081,10 +1089,12 @@ pub enum CommandId {
     /// This file's own SQL dialect choice, above the project default.
     SqlDialectPostgreSql,
     SqlDialectDuckDb,
+    SqlDialectSqlite,
     SqlDialectFollowProject,
     /// The open project's SQL dialect default.
     ProjectSqlDialectPostgreSql,
     ProjectSqlDialectDuckDb,
+    ProjectSqlDialectSqlite,
     ProjectSqlDialectUnset,
     /// Every command's chord, its preset origin and any binding an override displaced.
     Keymap,
@@ -1128,7 +1138,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 295] = [
+    pub const ALL: [CommandId; 297] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1384,9 +1394,11 @@ impl CommandId {
         Self::CloseChange,
         Self::SqlDialectPostgreSql,
         Self::SqlDialectDuckDb,
+        Self::SqlDialectSqlite,
         Self::SqlDialectFollowProject,
         Self::ProjectSqlDialectPostgreSql,
         Self::ProjectSqlDialectDuckDb,
+        Self::ProjectSqlDialectSqlite,
         Self::ProjectSqlDialectUnset,
         Self::Keymap,
         Self::KeymapIntelliJ,
@@ -1426,9 +1438,11 @@ impl CommandId {
             Self::CloseChange => "Close Change Inspector",
             Self::SqlDialectPostgreSql => "SQL Dialect for This File: PostgreSQL",
             Self::SqlDialectDuckDb => "SQL Dialect for This File: DuckDB",
+            Self::SqlDialectSqlite => "SQL Dialect for This File: SQLite",
             Self::SqlDialectFollowProject => "SQL Dialect for This File: Follow Project Default",
             Self::ProjectSqlDialectPostgreSql => "Project SQL Dialect: PostgreSQL",
             Self::ProjectSqlDialectDuckDb => "Project SQL Dialect: DuckDB",
+            Self::ProjectSqlDialectSqlite => "Project SQL Dialect: SQLite",
             Self::ProjectSqlDialectUnset => "Project SQL Dialect: Not Set",
             Self::Keymap => "Keymap…",
             Self::KeymapIntelliJ => "Keymap: IntelliJ (Default)",
@@ -3134,20 +3148,22 @@ impl State {
                 Some(indent == match id { CommandId::IndentTabs => Some(Indent::Tabs), CommandId::IndentTwoSpaces => Some(Indent::Spaces(2)), CommandId::IndentFourSpaces => Some(Indent::Spaces(4)), _ => None })
             }
             CommandId::FormatOnSave => Some(self.project_preferences()?.format_on_save),
-            CommandId::SqlDialectFollowProject | CommandId::SqlDialectPostgreSql | CommandId::SqlDialectDuckDb => {
+            CommandId::SqlDialectFollowProject | CommandId::SqlDialectPostgreSql | CommandId::SqlDialectDuckDb | CommandId::SqlDialectSqlite => {
                 self.active().filter(|t| t.is_file())?;
                 let file = self.sql_dialect_override();
                 Some(match id {
                     CommandId::SqlDialectPostgreSql => file == Some(crate::sql_dialect::Dialect::PostgreSql),
                     CommandId::SqlDialectDuckDb => file == Some(crate::sql_dialect::Dialect::DuckDb),
+                    CommandId::SqlDialectSqlite => file == Some(crate::sql_dialect::Dialect::Sqlite),
                     _ => file.is_none(),
                 })
             }
-            CommandId::ProjectSqlDialectPostgreSql | CommandId::ProjectSqlDialectDuckDb | CommandId::ProjectSqlDialectUnset => {
+            CommandId::ProjectSqlDialectPostgreSql | CommandId::ProjectSqlDialectDuckDb | CommandId::ProjectSqlDialectSqlite | CommandId::ProjectSqlDialectUnset => {
                 let dialect = self.project_preferences()?.sql_dialect;
                 Some(match id {
                     CommandId::ProjectSqlDialectPostgreSql => dialect == Some(crate::sql_dialect::Dialect::PostgreSql),
                     CommandId::ProjectSqlDialectDuckDb => dialect == Some(crate::sql_dialect::Dialect::DuckDb),
+                    CommandId::ProjectSqlDialectSqlite => dialect == Some(crate::sql_dialect::Dialect::Sqlite),
                     _ => dialect.is_none(),
                 })
             }
@@ -4063,13 +4079,13 @@ impl Session {
             CommandId::InspectChange | CommandId::ShowChangeDiff | CommandId::RevertChange | CommandId::CloseChange => self.change_action_disabled(id),
             CommandId::ConfigureSqlMetadata | CommandId::ConnectSqlMetadata | CommandId::RefreshSqlMetadata | CommandId::DisconnectSqlMetadata => self.sql_metadata_disabled(id),
             CommandId::EditingPreferences | CommandId::SqlDialect => self.state.current_source().is_none().then_some("No file is open"),
-            CommandId::SqlDialectPostgreSql | CommandId::SqlDialectDuckDb | CommandId::SqlDialectFollowProject => match self.state.active() {
+            CommandId::SqlDialectPostgreSql | CommandId::SqlDialectDuckDb | CommandId::SqlDialectSqlite | CommandId::SqlDialectFollowProject => match self.state.active() {
                 None => Some("No file is open"),
                 Some(t) if t.untitled() => Some("Save this document as a file first"),
                 Some(t) if !t.is_file() => Some("Only an opened file has a SQL dialect"),
                 Some(_) => None,
             },
-            CommandId::ProjectSqlDialectPostgreSql | CommandId::ProjectSqlDialectDuckDb | CommandId::ProjectSqlDialectUnset => {
+            CommandId::ProjectSqlDialectPostgreSql | CommandId::ProjectSqlDialectDuckDb | CommandId::ProjectSqlDialectSqlite | CommandId::ProjectSqlDialectUnset => {
                 self.state.project.is_none().then_some("Open a folder to choose its SQL dialect")
             }
             CommandId::RebuildIndex => if self.state.project.is_none() { Some("Open a project folder first") } else if self.index_rebuilding { Some("The project index is being cleared") } else { None },
@@ -5416,6 +5432,9 @@ impl Session {
             Command::InsertSnippet { tab, expected, range, body } => self.insert_snippet_body(tab, expected, range, &body),
             Command::Undo { tab } => self.undo(tab, false),
             Command::Redo { tab } => self.undo(tab, true),
+            Command::Save { tab } | Command::SaveAs { tab, .. } | Command::CloseTab(tab) if self.state.host_sql(tab).is_some() => self.host_owned(),
+            Command::Close if self.state.active.is_some_and(|id| self.state.host_sql(id).is_some()) => self.host_owned(),
+            Command::CloseTabs { .. } if self.state.tabs.iter().any(|t| self.state.host_sql(t.id).is_some()) => self.host_owned(),
             Command::Save { tab } => self.save_command(tab),
             Command::SaveAs { tab, path } => self.save_as(tab, path),
             Command::ChooseReplace { ticket, choice } => self.choose_replace(ticket, choice),
@@ -5423,6 +5442,7 @@ impl Session {
             Command::NewHostBuffer { name, language, text } => self.new_host_buffer(name, language, &text),
             Command::ShowHostBuffer(tab) => self.show_host_buffer(tab),
             Command::SetHostSql { tab, dialect, catalog } => self.set_host_sql(tab, dialect, catalog),
+            Command::DiscardHostBuffer(tab) => self.discard_host_buffer(tab),
             Command::NewScratch(name) => self.new_scratch(name),
             Command::NewScratchFile(kind) => self.new_scratch_file(kind),
             Command::OpenScratch(path) => self.open_scratch(path),
@@ -11333,6 +11353,12 @@ impl Session {
         self.keymap.command(press)
     }
 
+    /// The command a key press runs in a host's pane: the keymap's, when it only edits the shown buffer
+    /// ([`CommandId::hosted`]). Other commands would open tabs or prompts the host does not show.
+    pub fn host_key_command(&self, press: &keymap::KeyPress) -> Option<CommandId> {
+        self.keymap.command(press).filter(|id| id.hosted())
+    }
+
     fn set_keymap_preset(&mut self, preset: KeymapPreset) -> Effect {
         if preset == self.state.settings.keymap {
             return Effect::default();
@@ -11435,6 +11461,7 @@ impl Session {
         let said = match dialect {
             Some(Dialect::PostgreSql) => "PostgreSQL",
             Some(Dialect::DuckDb) => "DuckDB",
+            Some(Dialect::Sqlite) => "SQLite",
             None => "follows the project default",
         };
         self.state.messages.push(format!("SQL dialect for {name}: {said}"));

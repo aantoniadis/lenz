@@ -70,3 +70,34 @@ fn an_empty_hosted_pane_draws_only_its_background() {
     draw(&mut session, &mut pane, &mut buf, area);
     assert!(rows(&buf, area).iter().all(|row| row.trim().is_empty()), "{:#?}", rows(&buf, area));
 }
+
+#[test]
+fn a_hosted_pane_takes_editing_keys_and_leaves_code_commands_to_the_host() {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = Session::with_text_input(crate::app::tests::config(dir.path()), true);
+    session.dispatch(Command::NewHostBuffer { name: "Cell 1".into(), language: Some(lenz_content::highlight::Language::Sql), text: "SELECT 1".into() });
+    let tab = session.state().active().unwrap().id();
+    let mut pane = Pane::default();
+    let mut buf = Buffer::empty(Rect::new(0, 0, 40, 5));
+    draw(&mut session, &mut pane, &mut buf, Rect::new(0, 0, 40, 5));
+    let text = |s: &Session| s.state().current_source().and_then(|d| d.copy_range(0..d.len_bytes())).unwrap_or_default();
+    let key = |code, modifiers| KeyEvent::new(code, modifiers);
+    assert!(pane.key(&mut session, key(KeyCode::End, KeyModifiers::CONTROL)).is_some());
+    for c in "0;".chars() { assert!(pane.key(&mut session, key(KeyCode::Char(c), KeyModifiers::NONE)).is_some()); }
+    pane.key(&mut session, key(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(text(&session), "SELECT 10;\n");
+    pane.key(&mut session, key(KeyCode::Backspace, KeyModifiers::NONE));
+    pane.key(&mut session, key(KeyCode::Left, KeyModifiers::SHIFT));
+    let copied = pane.key(&mut session, key(KeyCode::Char('c'), KeyModifiers::CONTROL)).and_then(|e| e.copy);
+    assert_eq!(copied.as_deref(), Some(";"));
+    assert!(pane.paste(&mut session, "\nSELECT 2;").is_some());
+    assert_eq!(text(&session), "SELECT 10\nSELECT 2;");
+    pane.key(&mut session, key(KeyCode::Char('z'), KeyModifiers::CONTROL));
+    assert_eq!(text(&session), "SELECT 10;", "Undo goes back one step in this buffer");
+    // Find File (Ctrl+P) would open a file tab in the host's session: the pane leaves it to the host.
+    assert!(pane.key(&mut session, key(KeyCode::Char('p'), KeyModifiers::CONTROL)).is_none());
+    assert!(pane.key(&mut session, key(KeyCode::F(10), KeyModifiers::NONE)).is_none(), "the host's command menu key");
+    assert_eq!(session.state().tabs().len(), 1);
+    assert_eq!(session.state().active().unwrap().id(), tab);
+}

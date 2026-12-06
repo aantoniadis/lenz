@@ -2223,6 +2223,17 @@ impl Pane {
         for command in self.cache.borrow_mut().finish() { redraw |= session.dispatch(command).repaint; }
         redraw
     }
+    /// A key for the pane, as Lenz Code's text takes it (typing, editing, the completion list, the keymap's editing
+    /// commands, caret motions). `None`: the pane leaves the key to the host. Commands that would open Lenz Code's
+    /// tabs, panels or prompts never run here; the effect carries any text for the clipboard.
+    pub fn key(&mut self, session: &mut code_core::session::Session, key: crossterm::event::KeyEvent) -> Option<code_core::session::Effect> {
+        crate::keys::pane_key(session, key)
+    }
+
+    /// Pasted text for the pane; `None` when its buffer takes no text now.
+    pub fn paste(&mut self, session: &mut code_core::session::Session, text: &str) -> Option<code_core::session::Effect> {
+        crate::keys::pane_paste(session, text)
+    }
 }
 
 fn draw_pane(

@@ -437,7 +437,7 @@ pub(crate) fn significant_tokens(
         .collect())
 }
 
-fn source_offset(sql: &str, line: usize, column: usize) -> Option<usize> {
+pub(crate) fn source_offset(sql: &str, line: usize, column: usize) -> Option<usize> {
     let mut current_line = 1;
     let mut current_column = 1;
     for (offset, ch) in sql.char_indices() {

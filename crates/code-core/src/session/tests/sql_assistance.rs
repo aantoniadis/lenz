@@ -385,3 +385,25 @@ fn native_sqlite_backup_connects_and_completes_unqualified_tables_in_the_session
     assert_eq!(std::fs::read_to_string(path).unwrap(), "SELECT 1;");
     eprintln!("Session connected: {} relations; unqualified table completion passed; database and SQL bytes unchanged", catalog.relations.len());
 }
+
+#[test]
+fn a_sqlite_file_gets_offline_syntax_problems_and_query_local_completion_but_no_metadata() {
+    let original = "SELECT x FROM t WHERE;\n";
+    let (_dir, mut s, path, tab) = fixture(original);
+    s.dispatch(Command::SetSqlDialect(Some(Dialect::Sqlite)));
+    assert_eq!(s.sql_dialect_label().as_deref(), Some("SQL: SQLite (this file) · metadata off"));
+    settle(&mut s, |s| s.state().diagnostics(tab).is_some_and(|p| p.items.iter().any(|i| i.source.as_deref() == Some("SQLite syntax (offline)"))));
+    let problems = s.state().diagnostics(tab).unwrap();
+    assert_eq!(problems.items[0].range.start, original.find(';').unwrap(), "{:?}", problems.items);
+    assert_eq!(s.disabled(CommandId::ConfigureSqlMetadata), Some("SQLite metadata is not read by Lenz Code; choose DuckDB to read a SQLite file's catalog"));
+    let expected = s.state().current_source().unwrap().key();
+    let query = "WITH q AS (SELECT 1 AS total) SELECT  FROM q";
+    s.dispatch(Command::Edit { tab, expected, edits: vec![crate::text::TextEdit { range: 0..original.len(), text: query.into() }], kind: crate::text::EditKind::Replace });
+    let at = query.find(" FROM").unwrap();
+    s.dispatch(Command::Select(Selection { anchor: at, head: at }));
+    s.dispatch(Command::Complete);
+    settle(&mut s, |s| s.state().completion().is_some());
+    let labels = s.state().completion().unwrap().rows().map(|r| r.label.clone()).collect::<Vec<_>>();
+    assert!(labels.iter().any(|l| l == "total"), "{labels:?}");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), original);
+}

@@ -723,6 +723,13 @@ and complete overload catalogs remain unsupported. Optional database metadata is
 connection workflow; opening a file does not connect. Native macOS/Wayland and the end-of-epic performance
 campaign remain unverified.
 
+## SQLite offline editing
+
+Choose SQLite in **SQL Dialect…** for query-local completion, syntax problems and formatting from
+`sqlparser`'s SQLite dialect. No database is opened and no tool runs. Lenz Code reads no SQLite metadata for
+this dialect: Configure SQL Metadata says so; choose DuckDB to read a SQLite file's catalog. Lenz SQL notebook
+cells use this dialect with the connected database's tables.
+
 ## DuckDB offline editing
 
 Choose DuckDB in **SQL Dialect…**. Query-local completion works without a database or native tool,

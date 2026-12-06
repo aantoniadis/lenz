@@ -322,8 +322,8 @@ Formatting** (F10 or Find Action) writes it as it is. Lenz formats through the l
 the project configures is used when that server runs it.
 
 **SQL Dialect** (F10 → SQL, in both adapters) declares which SQL dialect an `.sql` file is written for.
-**Project SQL Dialect: PostgreSQL / DuckDB / Not Set** is the project default; **SQL Dialect for This File:
-PostgreSQL / DuckDB / Follow Project Default** overrides it for one file, including a file outside the open
+**Project SQL Dialect: PostgreSQL / DuckDB / SQLite / Not Set** is the project default; **SQL Dialect for This
+File: PostgreSQL / DuckDB / SQLite / Follow Project Default** overrides it for one file, including a file outside the open
 folder. The footer keeps the active choice visible next to the LSP status — `SQL: PostgreSQL (this file)`,
 `SQL: DuckDB (project)` or `SQL: not set` — and clicking it, or **SQL Dialect…**, shows the effective
 choice, the project default and what offline assistance this build has. An unset dialect stays unset: Lenz

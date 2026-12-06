@@ -2111,7 +2111,6 @@ impl ReaderView {
                 return self.scroll_preview(self.session.state().focused_pane(), to, cx);
             }
         }
-        let page = self.rows.max(1);
         match (key, ctrl, shift) {
             ("v", true, true) => self.run(CommandId::MarkdownSource, window, cx),
             ("tab", true, false) => self.run(CommandId::NextTab, window, cx),
@@ -2151,6 +2150,17 @@ impl ReaderView {
             // Several cursors: Escape goes back to one before it closes anything else. The add-cursor and
             // next-occurrence chords come from the keymap, above, so a preset or an override moves them.
             ("escape", false, false) if self.session.disabled(CommandId::CollapseSelections).is_none() => self.run(CommandId::CollapseSelections, window, cx),
+            _ => { self.motion_key(ev, cx); }
+        }
+    }
+
+    /// The caret and scroll keys of the text: line, word and document motions (Shift selects), rows and pages.
+    /// Whether the key was one of them.
+    fn motion_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+        let k = &ev.keystroke;
+        let (key, ctrl, shift) = (k.key.as_str(), k.modifiers.control || k.modifiers.platform, k.modifiers.shift);
+        let page = self.rows.max(1);
+        match (key, ctrl, shift) {
             // macOS: Cmd+Left/Right go to the line's ends and Cmd+Up/Down to the document's, as there natively and in
             // IntelliJ's macOS keymap; Shift selects. With macOS Word Motion, Option+arrows move by word (before Back/Forward).
             (arrow @ ("left" | "right" | "up" | "down"), true, shift) if k.modifiers.platform && !k.modifiers.control => {
@@ -2183,8 +2193,9 @@ impl ReaderView {
                 self.dispatch(Command::ScrollColumn(0), cx);
                 self.dispatch(Command::Scroll(0), cx);
             }
-            _ => {}
+            _ => return false,
         }
+        true
     }
 
     /// The command the session's keymap gives this key press, if any.
@@ -3834,7 +3845,13 @@ impl ReaderView {
     }
 
     fn byte_in(&self, window: &Window, tab: &Tab, bounds: Bounds<Pixels>, x: f32, y: f32) -> Option<(usize, usize)> {
-        if !self.current_source_geometry(tab) || self.view_size(window) != gpui::size(px(self.width), px(self.height)) || y < f32::from(bounds.origin.y) { return None; }
+        if self.view_size(window) != gpui::size(px(self.width), px(self.height)) { return None; }
+        self.byte_in_text(window, tab, bounds, x, y)
+    }
+
+    /// [`Self::byte_in`] without the window's size check: a hosted pane is smaller than its window.
+    fn byte_in_text(&self, window: &Window, tab: &Tab, bounds: Bounds<Pixels>, x: f32, y: f32) -> Option<(usize, usize)> {
+        if !self.current_source_geometry(tab) || y < f32::from(bounds.origin.y) { return None; }
         let state = self.session.state();
         let view = state.presentation_view(tab.id())?;
         let tab = view.tab();
@@ -6488,15 +6505,90 @@ impl ReaderView {
         // No buffer: an empty pane, never the welcome screen and its click targets.
         let frame = self.session.state().shown(pane).is_some().then(|| self.pane_frame(&g, Vec::new(), &mut drawn, window, cx));
         (self.sticky_hits, self.start_hits, self.marks_drawn, self.fold_marks_drawn) = (drawn.sticky_hits, drawn.start_hits, drawn.marks, drawn.folds);
+        // What a click maps against, as the window's render records it.
+        self.source_geometry = [0, 1].map(|p| (p == pane).then(|| self.session.state().presentation_shown(p)).flatten().filter(|tab| self.session.state().csv(tab.id()).is_none()).and_then(|tab| self.session.state().presentation_view(tab.id())).and_then(|view| SourceGeometry::new(&view, self)));
         #[cfg(feature = "test-support")]
         { self.painted_pane_rows = frame.iter().flat_map(|f| f.rows.iter().map(|r| r.number)).collect(); }
         self.uploads.keep(frame.iter().flat_map(|f| f.picture.iter().map(|(t, _)| t.clone()).chain(f.markdown.iter().flat_map(|m| m.2.iter().map(|(_, t)| t.clone())))).collect(), window);
         let (font, char_w, palette) = (self.font.clone(), self.char_w, self.session.state().palette().clone());
-        div().w(px(w)).h(px(h)).bg(rgb(palette.bg)).child(canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+        let (entity, focus) = (cx.entity(), self.focus.clone());
+        let text_input = self.session.text_input_enabled() && self.draft_context();
+        div().w(px(w)).h(px(h)).bg(rgb(palette.bg)).track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| if this.pane_key(ev, window, cx) { cx.stop_propagation(); cx.notify(); }))
+            .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| {
             let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+            if text_input { window.handle_input(&focus, gpui::ElementInputHandler::new(bounds, entity.clone()), cx); }
+            let pointer = entity.clone();
+            window.on_mouse_event(move |ev: &gpui::MouseDownEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Bubble && ev.button == gpui::MouseButton::Left && bounds.contains(&ev.position) {
+                    pointer.update(cx, |v, cx| v.pane_pointer(ev.position - bounds.origin, ev.modifiers.shift, window, cx));
+                }
+            });
+            let pointer = entity.clone();
+            window.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Bubble && ev.pressed_button == Some(gpui::MouseButton::Left) && bounds.contains(&ev.position) && focus_is(&pointer, window, cx) {
+                    pointer.update(cx, |v, cx| v.pane_pointer(ev.position - bounds.origin, true, window, cx));
+                }
+            });
             let Some(frame) = &frame else { return };
             window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| paint_pane(window, cx, metrics(&font), &palette, origin, char_w, frame, None, |_, _| {}));
         }).size_full())
+    }
+
+    /// A key for the hosted pane, as Lenz Code's text takes it: Vim keys, the keymap's editing commands
+    /// ([`CommandId::hosted`]), input-method and completion keys, typing and editing keys, caret motions. Whether the
+    /// pane used it; a key it does not use is the host's. Commands that open Lenz Code's tabs, panels or prompts never
+    /// run here.
+    pub fn pane_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.reset_caret_blink();
+        let k = &ev.keystroke;
+        let ctrl = k.modifiers.control || k.modifiers.platform;
+        if self.input_state.capture.is_none() {
+            let text = k.key_char.as_deref().filter(|text| text.chars().count() == 1 && !text.chars().any(char::is_control));
+            let press = text.map(|text| code_core::keymap::KeyPress { key: text.into(), ctrl, alt: k.modifiers.alt, shift: false })
+                .or_else(|| code_core::keymap::KeyPress::new(&k.key, ctrl, k.modifiers.shift, k.modifiers.alt));
+            if let Some(press) = press.filter(|press| self.session.vim_handles(press)) {
+                self.dispatch(Command::VimKey(press), cx);
+                return true;
+            }
+        }
+        let press = code_core::keymap::KeyPress::new(&k.key, ctrl, k.modifiers.shift, k.modifiers.alt);
+        if let Some(id) = press.and_then(|press| self.session.host_key_command(&press)) {
+            match self.session.disabled(id) {
+                Some(why) => self.dispatch(Command::Notice(why.into()), cx),
+                None => self.run(id, window, cx),
+            }
+            return true;
+        }
+        if k.key == "escape" && self.session.state().documentation().is_some() {
+            self.dispatch(Command::CloseDocumentation, cx);
+            return true;
+        }
+        if self.input_key(ev, window, cx) { return true; }
+        if self.input_state.capture.is_none() && self.completion_key(ev, window, cx) { return true; }
+        if self.draft_key(ev, window, cx) { return true; }
+        let plain = !k.modifiers.alt && !k.modifiers.shift;
+        match (k.key.as_str(), ctrl && plain) {
+            ("a", true) => self.run(CommandId::SelectAll, window, cx),
+            ("c", true) => self.run(CommandId::Copy, window, cx),
+            ("escape", false) if plain && self.session.disabled(CommandId::CollapseSelections).is_none() => self.run(CommandId::CollapseSelections, window, cx),
+            _ if k.modifiers.alt => return false,
+            _ => return self.motion_key(ev, cx),
+        }
+        true
+    }
+
+    /// A press or drag at `at` (relative to the hosted pane): the keys come to the pane, and the caret moves there
+    /// (`extend`: the selection grows to it instead).
+    fn pane_pointer(&mut self, at: gpui::Point<Pixels>, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus.focus(window, cx);
+        self.reset_caret_blink();
+        let (Some(tab), Some(bounds)) = (self.session.state().active(), self.text_bounds) else { return cx.notify() };
+        let Some((line, byte)) = self.byte_in_text(window, tab, bounds, f32::from(at.x), f32::from(at.y)) else { return cx.notify() };
+        let Some(start) = self.session.state().presentation_view(tab.id()).and_then(|v| v.snapshot().line_range(line)).map(|r| r.start) else { return };
+        let head = start + byte;
+        let anchor = if extend { self.session.state().selection().map_or(head, |s| s.anchor) } else { head };
+        self.dispatch(Command::Select(code_core::session::Selection { anchor, head }), cx);
     }
 
     /// Pane `g`'s frame for this paint: its text rows and their marks, sticky lines, an image or a preview, and the
@@ -7892,6 +7984,9 @@ pub type PaintedScrollbar = (u8, Option<(f32, f32)>, Vec<MarkKind>);
 /// run-control and hierarchy columns, scrollbar, text rows and their marks, an image or a preview, the sticky lines,
 /// the find box and the Preview switch. Nothing outside the pane: no tab bar, breadcrumbs or status bar.
 #[allow(clippy::too_many_arguments)]
+/// Whether `view`'s keys are focused: a drag continues only in the hosted pane it started in.
+fn focus_is(view: &gpui::Entity<ReaderView>, window: &Window, cx: &App) -> bool { view.read(cx).focus.is_focused(window) }
+
 fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_content::theme::Palette, (x0, y0): (f32, f32), char_w: f32, f: &PaneFrame, preview_hover: Option<(u8, usize)>, mut record_problem: impl FnMut(Bounds<Pixels>, u32)) {
     let g = &f.geom;
     let text = Bounds { origin: gpui::point(px(x0) + g.text.origin.x, px(y0) + g.text.origin.y), size: g.text.size };

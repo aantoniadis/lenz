@@ -189,9 +189,11 @@ impl Session {
             CommandId::SqlDialect => return CatalogAction::Interface(InterfaceAction::SqlDialect),
             CommandId::SqlDialectPostgreSql => Command::SetSqlDialect(Some(crate::sql_dialect::Dialect::PostgreSql)),
             CommandId::SqlDialectDuckDb => Command::SetSqlDialect(Some(crate::sql_dialect::Dialect::DuckDb)),
+            CommandId::SqlDialectSqlite => Command::SetSqlDialect(Some(crate::sql_dialect::Dialect::Sqlite)),
             CommandId::SqlDialectFollowProject => Command::SetSqlDialect(None),
             CommandId::ProjectSqlDialectPostgreSql => Command::SetProjectSqlDialect(Some(crate::sql_dialect::Dialect::PostgreSql)),
             CommandId::ProjectSqlDialectDuckDb => Command::SetProjectSqlDialect(Some(crate::sql_dialect::Dialect::DuckDb)),
+            CommandId::ProjectSqlDialectSqlite => Command::SetProjectSqlDialect(Some(crate::sql_dialect::Dialect::Sqlite)),
             CommandId::ProjectSqlDialectUnset => Command::SetProjectSqlDialect(None),
             CommandId::SearchEverywhere => return CatalogAction::Interface(InterfaceAction::SearchEverywhere),
             CommandId::FindAction => return CatalogAction::Interface(InterfaceAction::FindAction),
@@ -677,7 +679,7 @@ impl CommandId {
             Self::EditingPreferences | Self::IndentTabs | Self::IndentTwoSpaces | Self::IndentFourSpaces | Self::IndentInherit | Self::FormatOnSave | Self::VimMode | Self::MacWordMotion | Self::SaveOnLeave => return G::EditingSettings,
             Self::WorkspaceRoot | Self::ServerRuntime | Self::MavenProfiles | Self::IncludeInBuild | Self::ExcludeRubyTooling | Self::ResetProjectServerSettings | Self::PersistentIndex | Self::RebuildIndex | Self::TrustProjectTools | Self::UntrustProjectTools | Self::FolderTrust => return G::ServerSetup,
             Self::ConfigureSqlMetadata | Self::ConnectSqlMetadata | Self::RefreshSqlMetadata | Self::DisconnectSqlMetadata => return G::Metadata,
-            Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectFollowProject | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectUnset => return G::Dialect,
+            Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectSqlite | Self::SqlDialectFollowProject | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectSqlite | Self::ProjectSqlDialectUnset => return G::Dialect,
             Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => return G::Keybindings,
             _ => {}
         }
@@ -718,8 +720,8 @@ impl CommandId {
             | Self::RestartServer | Self::ExcludeRubyTooling | Self::ResetProjectServerSettings | Self::PersistentIndex | Self::RebuildIndex
             | Self::DisableServer | Self::EnableServer | Self::TrustProjectTools | Self::UntrustProjectTools | Self::FolderTrust => G::LanguageServers,
             Self::InspectChange | Self::ShowChangeDiff | Self::RevertChange | Self::CloseChange => G::Git,
-            Self::ConfigureSqlMetadata | Self::ConnectSqlMetadata | Self::RefreshSqlMetadata | Self::DisconnectSqlMetadata | Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectFollowProject
-            | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectUnset => G::Sql,
+            Self::ConfigureSqlMetadata | Self::ConnectSqlMetadata | Self::RefreshSqlMetadata | Self::DisconnectSqlMetadata | Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectSqlite | Self::SqlDialectFollowProject
+            | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectSqlite | Self::ProjectSqlDialectUnset => G::Sql,
             Self::RunTestAtCaret | Self::RunTestsInFile | Self::RunTestsInDirectory | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
             | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
             | Self::OpenDiffOnMismatch => G::Run,
@@ -737,6 +739,17 @@ impl CommandId {
             | Self::NextTerminal | Self::PreviousTerminal | Self::FindAction | Self::CloseTerminal | Self::StopTerminal
             | Self::RenameTerminal | Self::RestartTerminal | Self::CopyTerminalSelection | Self::FindTerminal
             | Self::PasteTerminalPath | Self::SendSelectionToTerminal)
+    }
+
+    /// Whether a host's pane runs this command: it edits, selects, folds or assists in the shown buffer alone, and
+    /// opens no tab, panel or prompt the host does not show. Anything not listed is refused (default deny).
+    pub fn hosted(self) -> bool {
+        matches!(self, Self::SelectAll | Self::Copy | Self::Cut | Self::Paste | Self::Delete | Self::Undo | Self::Redo
+            | Self::ExtendSelection | Self::ShrinkSelection | Self::AddCursorBelow | Self::AddCursorAbove
+            | Self::SelectNextOccurrence | Self::CollapseSelections | Self::IndentSelection | Self::OutdentSelection
+            | Self::ToggleComment | Self::MoveLinesUp | Self::MoveLinesDown | Self::DuplicateLinesUp
+            | Self::DuplicateLinesDown | Self::DeleteLine | Self::Collapse | Self::Expand | Self::CollapseAll
+            | Self::ExpandAll | Self::Completion | Self::ParameterInfo)
     }
 
     /// The fixed editing keys adapters map as text input themselves. Semantic commands take their keys from the
