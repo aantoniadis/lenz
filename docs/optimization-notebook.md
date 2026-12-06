@@ -8,13 +8,16 @@ Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsucces
 
 The GUI's per-pane frame building and paint moved out of `ReaderView::render` into `pane_frame` and `paint_pane`,
 the TUI's source rows into `draw_source`, and `code-tui` became a library plus binary; `code-core` gained host-owned
-buffers. Baseline `a09ceac` against the final source, normal release profiles, alternated on one machine:
+buffers. Baseline `a09ceac` against the candidate `4241074` (painter-only intermediate `d8aa073`; review fixes
+`85624d5` measured for launch only), normal release profiles, alternated on one machine:
 `code-launch-bench.py --trials 20` (perf-probe build), `code-tui-bench.py --lines 100000 --rounds 30
 --stress-seconds 10` and `code-editor-gui-bench.py --rounds 30`, three runs each, plus three more launch-only pairs.
 
-- GUI warm launch to readable, median of 20: baseline 154.3–160.5 ms, candidate 158.7–168.9 ms. Paired differences
-  +3.9, +9.7, +4.0, +2.1, +11.4, −1.8 ms: about +4 ms (≈2.5%), likely real but not traced to a cause; the
-  painter-only intermediate measured 158.7 ms once. Fresh-cache launch overlapped (156.4–158.5 against 158.5–162.7).
+- GUI warm launch to readable, median of 20: baseline 154.3–160.5 ms, candidate 158.7–168.9 ms, with paired
+  differences +3.9, +9.7, +4.0, +2.1, +11.4, −1.8 ms, but those pairs always ran the baseline first. Four rounds in
+  rotated order (baseline, `d8aa073`, `85624d5`) measured 157.8–164.0, 157.6–162.7 and 157.5–167.3 ms (medians
+  159.7, 158.2 and 161.8), with per-round differences to the baseline of +0.7, +9.5, −0.8 and −2.2 ms for
+  `85624d5`: inconclusive, ranges overlap. Fresh-cache launch also overlapped.
 - Ten tabs settled RSS 219.3–220.8 MiB against 218.1–219.2 MiB; GUI edit 15.9 ms in every run. GUI Undo and Save
   latencies are bimodal in both builds (Undo about 2 or 10 ms, Save about 5 or 13 ms), so they show no difference.
 - TUI first content 11.3–14.9 against 12.2–13.1 ms; input first byte median 0.71–0.86 against 0.57–0.64 ms; settled
