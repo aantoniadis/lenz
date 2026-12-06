@@ -141,6 +141,10 @@ pub fn parse_theme(text: &str, kind: ThemeInputKind) -> Result<LoadedTheme, Them
     if let Some(value) = table.get("syntax") {
         let overrides = value.as_table().ok_or_else(|| invalid("syntax"))?;
         for (key, value) in overrides {
+            if key == "function_call" {
+                p.syntax.function_call = Some(rgb(value, key)?);
+                continue;
+            }
             macro_rules! roles{($($field:ident),*)=>{match key.as_str(){$(stringify!($field)=>p.syntax.$field=rgb(value,key)?,)*_=>return Err(invalid(key))}}}
             roles!(
                 keyword,

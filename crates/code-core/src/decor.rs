@@ -249,6 +249,8 @@ const STATIC: u8 = 8;
 const DEFAULT_LIBRARY: u8 = 16;
 /// A diagnostic's range, drawn by adapters as a heavier underline in its severity's colour (never a token modifier).
 pub const PROBLEM: u8 = 32;
+/// `declaration` / `definition`: a function token without it is a call.
+const DECLARATION: u8 = 64;
 
 /// The token types and modifiers the reader announces (the protocol's standard ones, and rust-analyzer's `mutable`).
 pub const TOKEN_TYPES: &[&str] = &["namespace", "type", "class", "enum", "interface", "struct", "typeParameter", "parameter", "variable", "property", "enumMember", "event", "function", "method", "macro", "keyword", "modifier", "comment", "string", "number", "regexp", "operator", "decorator", "label"];
@@ -291,6 +293,7 @@ impl Tokens {
 enum Class {
     Variable,
     Type,
+    Function,
     Other,
 }
 
@@ -302,7 +305,7 @@ fn base(ty: &str) -> (Option<Capture>, Class) {
         "variable" => (Some(Capture::Variable), Class::Variable),
         "property" => (Some(Capture::Property), Class::Other),
         "enumMember" => (Some(Capture::Constant), Class::Other),
-        "function" | "method" => (Some(Capture::Function), Class::Other),
+        "function" | "method" => (Some(Capture::Function), Class::Function),
         "macro" => (Some(Capture::Macro), Class::Other),
         "decorator" => (Some(Capture::Attribute), Class::Other),
         _ => (None, Class::Other),
@@ -326,6 +329,7 @@ impl Legend {
             "readonly" => READONLY,
             "static" => STATIC,
             "defaultLibrary" => DEFAULT_LIBRARY,
+            "declaration" | "definition" => DECLARATION,
             _ => 0,
         };
         Self { types: names("tokenTypes").iter().map(|t| base(t)).collect(), modifiers: names("tokenModifiers").iter().map(|m| modifier(m)).collect() }
@@ -338,6 +342,10 @@ impl Legend {
         let capture = match class {
             Class::Variable if flags & (READONLY | STATIC) != 0 => Some(Capture::Constant),
             Class::Type if flags & DEFAULT_LIBRARY != 0 => Some(Capture::TypeBuiltin),
+            // A server that cannot mark declarations, and library functions (rust-analyzer marks all of std), leave
+            // the colour to the syntax rules, which tell calls from declarations and built-ins.
+            Class::Function if !self.modifiers.contains(&DECLARATION) || flags & (DECLARATION | DEFAULT_LIBRARY) == DEFAULT_LIBRARY => None,
+            Class::Function if flags & DECLARATION == 0 => Some(Capture::FunctionCall),
             _ => base,
         };
         let mods = flags & (MUTABLE | DEPRECATED);
@@ -480,7 +488,7 @@ mod tests {
     const ALL: HintFilter = HintFilter { types: true, parameters: true };
 
     fn legend() -> Legend {
-        Legend::new(&json!({ "tokenTypes": ["variable", "function", "keyword", "type", "frobnicator"], "tokenModifiers": ["mutable", "deprecated", "readonly", "defaultLibrary"] }))
+        Legend::new(&json!({ "tokenTypes": ["variable", "function", "keyword", "type", "frobnicator"], "tokenModifiers": ["mutable", "deprecated", "readonly", "defaultLibrary", "declaration"] }))
     }
 
     #[test]
@@ -515,9 +523,9 @@ mod tests {
     #[test]
     fn tokens_decode_relative_positions_through_the_legend() {
         let d = doc("let mut v = old();\nfn old() {}\n");
-        let data = json!({ "data": [0, 8, 1, 0, 0b1, 0, 4, 3, 1, 0b10, 1, 3, 3, 1, 0] });
+        let data = json!({ "data": [0, 8, 1, 0, 0b1, 0, 4, 3, 1, 0b10, 1, 3, 3, 1, 0b10000] });
         let t = dt(&data, &d, Encoding::Utf16, &legend());
-        assert_eq!(t.line(0), &[Token { line: 0, start: 8, end: 9, capture: Some(Capture::Variable), mods: MUTABLE }, Token { line: 0, start: 12, end: 15, capture: Some(Capture::Function), mods: DEPRECATED }]);
+        assert_eq!(t.line(0), &[Token { line: 0, start: 8, end: 9, capture: Some(Capture::Variable), mods: MUTABLE }, Token { line: 0, start: 12, end: 15, capture: Some(Capture::FunctionCall), mods: DEPRECATED }]);
         assert_eq!(t.line(1), &[Token { line: 1, start: 3, end: 6, capture: Some(Capture::Function), mods: 0 }]);
     }
 
@@ -528,6 +536,10 @@ mod tests {
         let data = json!({ "data": [0, 0, 3, 2, 0, 0, 4, 1, 0, 0b100, 0, 3, 2, 3, 0b1000, 0, 5, 1, 4, 0, 0, 0, 1, 9, 0] });
         let t = dt(&data, &d, Encoding::Utf16, &legend());
         assert_eq!(t.line(0).iter().map(|t| (t.start, t.capture)).collect::<Vec<_>>(), vec![(4, Some(Capture::Constant)), (7, Some(Capture::TypeBuiltin))]);
+        // A function: declared, called, from the library; a library call or a legend without a declaration modifier
+        // leaves the syntax colour.
+        assert_eq!([0b10000, 0, 0b1000, 0b11000].map(|bits| legend().class(1, bits)), [Some((Some(Capture::Function), 0)), Some((Some(Capture::FunctionCall), 0)), None, Some((Some(Capture::Function), 0))]);
+        assert_eq!(Legend::new(&json!({ "tokenTypes": ["function"], "tokenModifiers": ["deprecated"] })).class(0, 0), None);
     }
 
     #[test]
@@ -589,9 +601,9 @@ mod tests {
         let d = doc("let mut v = old();\nfn old() {}\n");
         // A: v mutable; B: a string start (dropped); C: old deprecated, counted from A; D: null modifiers (dropped,
         // its line delta still moves to line 1); E: old on line 1, counted from D.
-        let data = json!({ "data": [0, 8, 1, 0, 0b1, 0, "x", 3, 1, 0, 0, 4, 3, 1, 0b10, 1, 3, 3, 1, null, 0, 0, 3, 1, 0] });
+        let data = json!({ "data": [0, 8, 1, 0, 0b1, 0, "x", 3, 1, 0, 0, 4, 3, 1, 0b10, 1, 3, 3, 1, null, 0, 0, 3, 1, 0b10000] });
         let t = dt(&data, &d, Encoding::Utf16, &legend());
-        assert_eq!(t.line(0), &[Token { line: 0, start: 8, end: 9, capture: Some(Capture::Variable), mods: MUTABLE }, Token { line: 0, start: 12, end: 15, capture: Some(Capture::Function), mods: DEPRECATED }]);
+        assert_eq!(t.line(0), &[Token { line: 0, start: 8, end: 9, capture: Some(Capture::Variable), mods: MUTABLE }, Token { line: 0, start: 12, end: 15, capture: Some(Capture::FunctionCall), mods: DEPRECATED }]);
         assert_eq!(t.line(1), &[Token { line: 1, start: 3, end: 6, capture: Some(Capture::Function), mods: 0 }]);
         for bad in [json!(-1), json!(1.5), json!(true), json!([1]), json!({ "a": 1 })] {
             let t = dt(&json!({ "data": [0, 8, 1, 0, 0, 0, 4, 3, 1, bad] }), &d, Encoding::Utf16, &legend());

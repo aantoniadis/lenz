@@ -165,7 +165,10 @@ pub enum Capture {
     Constant,
     /// `true`, `false`, `null`, `nil`, `None`…
     ConstantBuiltin,
+    /// A function's declaration, or a built-in function.
     Function,
+    /// A call: themes draw it apart from declarations, plain by default as in IntelliJ.
+    FunctionCall,
     /// Rust `println!`, C macros.
     Macro,
     Type,
@@ -307,6 +310,76 @@ struct Config {
     captures: Vec<Option<Option<Capture>>>,
 }
 
+/// Each grammar's call patterns again with `@function.call`, so a call draws apart from a declaration. They capture
+/// the node the upstream pattern does, and come after it (the later pattern wins), but before built-in patterns that
+/// should keep the function colour.
+mod calls {
+    pub const RUST: &str = "
+(call_expression function: (identifier) @function.call)
+(call_expression function: (field_expression field: (field_identifier) @function.call))
+(call_expression function: (scoped_identifier \"::\" name: (identifier) @function.call))
+(generic_function function: (identifier) @function.call)
+(generic_function function: (scoped_identifier name: (identifier) @function.call))
+(generic_function function: (field_expression field: (field_identifier) @function.call))";
+    pub const C: &str = "
+(call_expression function: (identifier) @function.call)
+(call_expression function: (field_expression field: (field_identifier) @function.call))";
+    pub const CPP: &str = "
+(call_expression function: (qualified_identifier name: (identifier) @function.call))
+(call_expression function: (template_function name: (identifier) @function.call))
+(call_expression function: (qualified_identifier name: (template_function name: (identifier) @function.call)))
+(call_expression function: (field_expression field: (template_method name: (field_identifier) @function.call)))";
+    // Go's catch-all `(identifier) @variable` follows its function patterns, so declarations and built-ins are
+    // repeated here, after it.
+    pub const GO: &str = "
+(function_declaration name: (identifier) @function)
+(method_declaration name: (field_identifier) @function)
+(call_expression function: (identifier) @function.call)
+(call_expression function: (selector_expression field: (field_identifier) @function.call))
+(call_expression
+  function: (identifier) @function.builtin
+  (#match? @function.builtin \"^(append|cap|close|complex|copy|delete|imag|len|make|new|panic|print|println|real|recover)$\"))";
+    pub const JAVA: &str = "(method_invocation name: (identifier) @function.call)";
+    pub const KOTLIN: &str = "
+(call_expression . (simple_identifier) @function.call)
+(call_expression (navigation_expression (navigation_suffix (simple_identifier) @function.call) . ))
+";
+    pub const C_SHARP: &str = "(invocation_expression (member_access_expression name: (identifier) @function.call))";
+    pub const PYTHON: &str = "
+(call function: (identifier) @function.call)
+";
+    // After the upstream `(attribute attribute: …) @property`, which would otherwise paint `a.meth()` a property; a
+    // decorator's call keeps the decorator's colour.
+    pub const PYTHON_METHODS: &str = "
+(call function: (attribute attribute: (identifier) @function.call))
+(decorator (call function: (identifier) @function))
+(decorator (call function: (attribute attribute: (identifier) @function)))";
+    pub const RUBY: &str = "
+(call method: [(identifier) (constant)] @function.call)
+";
+    pub const PHP: &str = "
+(function_call_expression function: [(qualified_name (name)) (relative_name (name)) (name)] @function.call)
+(scoped_call_expression name: (name) @function.call)
+(member_call_expression name: (name) @function.call)";
+    const JAVASCRIPT: &str = "
+(call_expression function: (identifier) @function.call)
+(call_expression function: (member_expression property: (property_identifier) @function.call))
+";
+
+    /// `query` with `patch` inserted before `marker`, so the built-in patterns from there on still win.
+    pub fn before(query: &'static str, marker: &str, patch: &'static str) -> Vec<&'static str> {
+        match query.find(marker).and_then(|at| query.split_at_checked(at)) {
+            Some((head, tail)) => vec![head, patch, tail],
+            // A grammar update moved the marker: calls still draw apart, built-ins lose their colour (tests catch it).
+            None => vec![query, patch],
+        }
+    }
+
+    pub fn javascript() -> Vec<&'static str> {
+        before(tree_sitter_javascript::HIGHLIGHT_QUERY, "; Special identifiers", JAVASCRIPT)
+    }
+}
+
 /// The grammar and its compiled highlight query, built once per language (tens of ms); `None` for a language
 /// without a grammar (environment and XML files, lexed locally).
 fn config(lang: Language) -> Option<&'static Config> {
@@ -314,53 +387,71 @@ fn config(lang: Language) -> Option<&'static Config> {
     static CONFIGS: [OnceLock<Option<Config>>; Language::ALL.len()] = [const { OnceLock::new() }; Language::ALL.len()];
     crate::syntax_arena::install();
     CONFIGS[lang as usize].get_or_init(|| {
-        let (language, queries): (tree_sitter::Language, &[&str]) = match lang {
+        let (language, queries): (tree_sitter::Language, Vec<&str>) = match lang {
             // Patch: the bundled query captures numbers as `@constant.builtin` (like `true`).
             Rust => (
                 tree_sitter_rust::LANGUAGE.into(),
-                &[tree_sitter_rust::HIGHLIGHTS_QUERY, "[(integer_literal) (float_literal)] @number"],
+                vec![tree_sitter_rust::HIGHLIGHTS_QUERY, "[(integer_literal) (float_literal)] @number", calls::RUST],
             ),
-            C => (tree_sitter_c::LANGUAGE.into(), &[tree_sitter_c::HIGHLIGHT_QUERY]),
-            Cpp => (tree_sitter_cpp::LANGUAGE.into(), &[tree_sitter_c::HIGHLIGHT_QUERY, tree_sitter_cpp::HIGHLIGHT_QUERY]),
-            Go => (tree_sitter_go::LANGUAGE.into(), &[tree_sitter_go::HIGHLIGHTS_QUERY]),
-            Zig => (tree_sitter_zig::LANGUAGE.into(), &[tree_sitter_zig::HIGHLIGHTS_QUERY]),
-            Java => (tree_sitter_java::LANGUAGE.into(), &[tree_sitter_java::HIGHLIGHTS_QUERY]),
-            Kotlin => (tree_sitter_kotlin_sg::LANGUAGE.into(), &[tree_sitter_kotlin_sg::HIGHLIGHTS_QUERY]),
-            CSharp => (tree_sitter_c_sharp::LANGUAGE.into(), &[tree_sitter_c_sharp::HIGHLIGHTS_QUERY]),
-            Python => (tree_sitter_python::LANGUAGE.into(), &[tree_sitter_python::HIGHLIGHTS_QUERY]),
-            Ruby => (tree_sitter_ruby::LANGUAGE.into(), &[tree_sitter_ruby::HIGHLIGHTS_QUERY]),
-            Php => (tree_sitter_php::LANGUAGE_PHP.into(), &[tree_sitter_php::HIGHLIGHTS_QUERY]),
-            Lua => (tree_sitter_lua::LANGUAGE.into(), &[tree_sitter_lua::HIGHLIGHTS_QUERY]),
-            Bash => (tree_sitter_bash::LANGUAGE.into(), &[tree_sitter_bash::HIGHLIGHT_QUERY]),
+            C => (tree_sitter_c::LANGUAGE.into(), vec![tree_sitter_c::HIGHLIGHT_QUERY, calls::C]),
+            Cpp => (
+                tree_sitter_cpp::LANGUAGE.into(),
+                vec![tree_sitter_c::HIGHLIGHT_QUERY, tree_sitter_cpp::HIGHLIGHT_QUERY, calls::C, calls::CPP],
+            ),
+            Go => (tree_sitter_go::LANGUAGE.into(), vec![tree_sitter_go::HIGHLIGHTS_QUERY, calls::GO]),
+            Zig => (tree_sitter_zig::LANGUAGE.into(), vec![tree_sitter_zig::HIGHLIGHTS_QUERY]),
+            Java => (tree_sitter_java::LANGUAGE.into(), vec![tree_sitter_java::HIGHLIGHTS_QUERY, calls::JAVA]),
+            Kotlin => (
+                tree_sitter_kotlin_sg::LANGUAGE.into(),
+                calls::before(tree_sitter_kotlin_sg::HIGHLIGHTS_QUERY, "(call_expression\n\t. (simple_identifier) @function.builtin", calls::KOTLIN),
+            ),
+            CSharp => (tree_sitter_c_sharp::LANGUAGE.into(), vec![tree_sitter_c_sharp::HIGHLIGHTS_QUERY, calls::C_SHARP]),
+            Python => (
+                tree_sitter_python::LANGUAGE.into(),
+                [calls::before(tree_sitter_python::HIGHLIGHTS_QUERY, "; Builtin functions", calls::PYTHON), vec![calls::PYTHON_METHODS]].concat(),
+            ),
+            Ruby => (
+                tree_sitter_ruby::LANGUAGE.into(),
+                calls::before(tree_sitter_ruby::HIGHLIGHTS_QUERY, "((identifier) @function.method.builtin", calls::RUBY),
+            ),
+            Php => (tree_sitter_php::LANGUAGE_PHP.into(), vec![tree_sitter_php::HIGHLIGHTS_QUERY, calls::PHP]),
+            Lua => (tree_sitter_lua::LANGUAGE.into(), vec![tree_sitter_lua::HIGHLIGHTS_QUERY]),
+            Bash => (tree_sitter_bash::LANGUAGE.into(), vec![tree_sitter_bash::HIGHLIGHT_QUERY]),
             JavaScript => (
                 tree_sitter_javascript::LANGUAGE.into(),
-                &[tree_sitter_javascript::HIGHLIGHT_QUERY, tree_sitter_javascript::JSX_HIGHLIGHT_QUERY],
+                [calls::javascript(), vec![tree_sitter_javascript::JSX_HIGHLIGHT_QUERY]].concat(),
             ),
             TypeScript => (
                 tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
-                &[tree_sitter_typescript::HIGHLIGHTS_QUERY, tree_sitter_javascript::HIGHLIGHT_QUERY],
+                [vec![tree_sitter_typescript::HIGHLIGHTS_QUERY], calls::javascript()].concat(),
             ),
             Tsx => (
                 tree_sitter_typescript::LANGUAGE_TSX.into(),
-                &[
-                    tree_sitter_typescript::HIGHLIGHTS_QUERY,
-                    tree_sitter_javascript::JSX_HIGHLIGHT_QUERY,
-                    tree_sitter_javascript::HIGHLIGHT_QUERY,
-                ],
+                [
+                    vec![tree_sitter_typescript::HIGHLIGHTS_QUERY, tree_sitter_javascript::JSX_HIGHLIGHT_QUERY],
+                    calls::javascript(),
+                ].concat(),
             ),
-            Html => (tree_sitter_html::LANGUAGE.into(), &[tree_sitter_html::HIGHLIGHTS_QUERY]),
-            Css => (tree_sitter_css::LANGUAGE.into(), &[tree_sitter_css::HIGHLIGHTS_QUERY]),
-            Json => (tree_sitter_json::LANGUAGE.into(), &[tree_sitter_json::HIGHLIGHTS_QUERY, json::QUERY]),
-            Yaml => (tree_sitter_yaml::LANGUAGE.into(), &[tree_sitter_yaml::HIGHLIGHTS_QUERY]),
-            Toml => (tree_sitter_toml_ng::LANGUAGE.into(), &[tree_sitter_toml_ng::HIGHLIGHTS_QUERY]),
-            Sql => (tree_sitter_sequel::LANGUAGE.into(), &[tree_sitter_sequel::HIGHLIGHTS_QUERY]),
-            Markdown => (tree_sitter_md::LANGUAGE.into(), &[tree_sitter_md::HIGHLIGHT_QUERY_BLOCK, "(code_fence_content) @text.literal"]),
-            Dockerfile => (tree_sitter_containerfile::LANGUAGE.into(), &[tree_sitter_containerfile::HIGHLIGHTS_QUERY]),
-            Makefile => (tree_sitter_make::LANGUAGE.into(), &[tree_sitter_make::HIGHLIGHTS_QUERY]),
+            Html => (tree_sitter_html::LANGUAGE.into(), vec![tree_sitter_html::HIGHLIGHTS_QUERY]),
+            Css => (tree_sitter_css::LANGUAGE.into(), vec![tree_sitter_css::HIGHLIGHTS_QUERY]),
+            Json => (tree_sitter_json::LANGUAGE.into(), vec![tree_sitter_json::HIGHLIGHTS_QUERY, json::QUERY]),
+            Yaml => (tree_sitter_yaml::LANGUAGE.into(), vec![tree_sitter_yaml::HIGHLIGHTS_QUERY]),
+            Toml => (tree_sitter_toml_ng::LANGUAGE.into(), vec![tree_sitter_toml_ng::HIGHLIGHTS_QUERY]),
+            Sql => (tree_sitter_sequel::LANGUAGE.into(), vec![tree_sitter_sequel::HIGHLIGHTS_QUERY]),
+            Markdown => (tree_sitter_md::LANGUAGE.into(), vec![tree_sitter_md::HIGHLIGHT_QUERY_BLOCK, "(code_fence_content) @text.literal"]),
+            Dockerfile => (tree_sitter_containerfile::LANGUAGE.into(), vec![tree_sitter_containerfile::HIGHLIGHTS_QUERY]),
+            Makefile => (tree_sitter_make::LANGUAGE.into(), vec![tree_sitter_make::HIGHLIGHTS_QUERY]),
             Env | Xml => return None,
         };
-        let query =
+        let mut query =
             Query::new(&language, &queries.join("\n")).unwrap_or_else(|e| panic!("{lang:?} highlight query: {e}"));
+        // Ruby's query paints every identifier a method unless the scope check `#is-not? local` rules it out, which
+        // this highlighter never runs: locals and parameter uses went function-coloured.
+        for p in 0..query.pattern_count() {
+            if lang == Ruby && query.property_predicates(p).iter().any(|(q, is)| !is && &*q.key == "local") {
+                query.disable_pattern(p);
+            }
+        }
         let captures = query.capture_names().iter().map(|name| capture(name)).collect();
         Some(Config { language, query, captures })
     }).as_ref()
@@ -382,6 +473,7 @@ fn capture(name: &str) -> Option<Option<Capture>> {
         "variable.parameter" | "parameter" => Parameter,
         "variable.member" | "field" => Property,
         "function.macro" => Macro,
+        "function.call" | "function.method.call" | "method.call" => FunctionCall,
         "text.title" | "markup.heading" => Heading,
         "text.uri" | "text.reference" | "markup.link" => Link,
         "text.literal" => String,
@@ -2102,6 +2194,66 @@ mod tests {
 
     fn has(tokens: &[(String, Capture)], text: &str, capture: Capture) -> bool {
         tokens.iter().any(|(t, c)| t == text && *c == capture)
+    }
+
+    /// The capture covering `needle`'s first occurrence on any line of `src`.
+    fn capture_of(lang: Language, src: &str, needle: &str) -> Option<Capture> {
+        let p = parse(lang, src);
+        let starts = crate::lines::line_starts(src);
+        let at = src.find(needle).unwrap();
+        let line = starts.partition_point(|&s| s <= at) - 1;
+        p.capture_at(line, at - starts[line])
+    }
+
+    #[test]
+    fn calls_draw_apart_from_declarations_and_built_ins() {
+        use Capture::FunctionCall;
+        // (language, source, declared name, called names, built-in call that keeps the function colour)
+        type Case<'a> = (Language, &'a str, &'a str, &'a [&'a str], Option<&'a str>);
+        let cases: &[Case] = &[
+            (Rust, "fn decl() { call(); a.meth(); m::path(); pick::<u8>(); }", "decl", &["call", "meth", "path", "pick"], None),
+            (C, "int decl(void) { return call() + s.meth(); }", "decl", &["call", "meth"], None),
+            (Cpp, "int decl() { return call() + ns::path() + tpl<int>() + s.meth(); }", "decl", &["call", "path", "tpl", "meth"], None),
+            (Go, "package m\nfunc decl() { call(); a.Meth(); len(x) }", "decl", &["call", "Meth"], Some("len")),
+            (Zig, "fn decl() void { call(); a.meth(); }", "decl", &["call", "meth"], None),
+            (Java, "class A { void decl() { call(); a.meth(); } }", "decl", &["call", "meth"], None),
+            (Kotlin, "fun decl() { call(); a.meth(); println(1) }", "decl", &["call", "meth"], Some("println")),
+            (CSharp, "class A { void Decl() { a.Meth(); } }", "Decl", &["Meth"], None),
+            (Python, "def decl():\n    call()\n    a.meth()\n    print(1)\n", "decl", &["call", "meth"], Some("print")),
+            (Ruby, "def decl\n  call(1)\n  a.meth\n  puts 1\n  require 'x'\nend\n", "decl", &["call", "meth", "puts"], Some("require")),
+            (Php, "<?php function decl() { call(); $a->meth(); A::stat(); }", "decl", &["call", "meth", "stat"], None),
+            (Lua, "function decl() call(); a:meth() end", "decl", &["call", "meth"], Some("print")),
+            (JavaScript, "function decl() { call(); a.meth(); require('x'); }", "decl", &["call", "meth"], Some("require")),
+            (TypeScript, "function decl(): void { call(); a.meth(); }", "decl", &["call", "meth"], None),
+            (Tsx, "function decl() { call(); a.meth(); return <div/>; }", "decl", &["call", "meth"], None),
+        ];
+        for &(lang, src, decl, called, builtin) in cases {
+            let src = if lang == Lua { format!("{src}\nprint(1)") } else { src.to_owned() };
+            assert_eq!(capture_of(lang, &src, decl), Some(Function), "{lang:?} declaration {decl}");
+            for name in called {
+                assert_eq!(capture_of(lang, &src, name), Some(FunctionCall), "{lang:?} call {name}");
+            }
+            if let Some(name) = builtin {
+                assert_eq!(capture_of(lang, &src, name), Some(Function), "{lang:?} built-in {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn go_methods_and_python_decorators_keep_the_function_colour() {
+        assert_eq!(capture_of(Go, "package m\nfunc (a A) Meth() {}", "Meth"), Some(Function));
+        for (src, name) in [("@foo(1)\ndef f(): pass\n", "foo"), ("@app.route(\"/\")\ndef f(): pass\n", "route"), ("@plain\ndef f(): pass\n", "plain")] {
+            assert_eq!(capture_of(Python, src, name), Some(Function), "{src}");
+        }
+    }
+
+    #[test]
+    fn ruby_locals_and_parameter_uses_stay_plain() {
+        let src = "def greet(name)\n  msg = build(name)\n  puts msg\nend\n";
+        let p = parse(Ruby, src);
+        assert_eq!(tokens(&p, src, 1), [("msg", Capture::Variable), ("=", Capture::Operator), ("build", Capture::FunctionCall), ("(", Capture::Punctuation), ("name", Capture::Variable), (")", Capture::Punctuation)].map(|(t, c)| (t.to_string(), c)));
+        assert!(has(&tokens(&p, src, 2), "msg", Capture::Variable), "{:?}", tokens(&p, src, 2));
+        assert!(has(&tokens(&p, src, 0), "greet", Function));
     }
 
     #[test]

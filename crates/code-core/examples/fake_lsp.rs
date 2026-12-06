@@ -474,7 +474,7 @@ fn main() {
                 }
                 if env("FAKE_LSP_NO_DECOR").is_none() {
                     caps["inlayHintProvider"] = json!(true);
-                    caps["semanticTokensProvider"] = json!({ "legend": { "tokenTypes": ["variable", "function", "keyword", "property"], "tokenModifiers": ["mutable", "deprecated"] }, "full": true });
+                    caps["semanticTokensProvider"] = json!({ "legend": { "tokenTypes": ["variable", "function", "keyword", "property"], "tokenModifiers": ["mutable", "deprecated", "declaration"] }, "full": true });
                 }
                 reply(&mut out, json!({ "capabilities": caps, "serverInfo": { "name": "fake" } }));
             }
@@ -1067,7 +1067,7 @@ fn main() {
                     if let Some(i) = line.find("fn ") {
                         let name: String = line[i + 3..].chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
                         let deprecated = if name.starts_with("old_") { 2 } else { 0 };
-                        found.push((l, fake.units(&line[..i + 3]), fake.units(&name), 1, deprecated));
+                        found.push((l, fake.units(&line[..i + 3]), fake.units(&name), 1, deprecated | 4));
                     }
                 }
                 found.sort();

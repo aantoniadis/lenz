@@ -125,8 +125,10 @@ bright variants. Without it they come from the theme's `red`, `green`,
 variants blended from its background and foreground.
 
 `[syntax]` accepts `keyword`, `string`, `number`, `comment`, `doc_comment`,
-`function`, `constant`, `macro_`, `type_`, `builtin_var`, `tag`, `attribute`,
-`label` and `link`. Unknown override keys and invalid values are rejected.
+`function`, `function_call`, `constant`, `macro_`, `type_`, `builtin_var`, `tag`,
+`attribute`, `label` and `link`. `function` colors declarations and built-in
+functions; calls use the plain foreground, as in IntelliJ, unless `function_call`
+sets a color. Unknown override keys and invalid values are rejected.
 
 ## Selection and persistence
 

@@ -36,6 +36,10 @@ fn theme_overrides_are_strict_and_optional() {
         "{CUSTOM}\n[palette]\nbg = '#123456'\nblock = ['#010203','#040506','#070809','#0a0b0c']\n[syntax]\nkeyword = '#abcdef'\n"
     );
     let p = parse_theme(&text, ThemeInputKind::User).unwrap().palette;
+    assert_eq!(p.syntax_color(crate::highlight::Capture::FunctionCall), p.fg, "calls are plain unless set");
+    let called = parse_theme(&format!("{text}function_call = '#fedcba'\n"), ThemeInputKind::User).unwrap().palette;
+    assert_eq!(called.syntax_color(crate::highlight::Capture::FunctionCall), 0xfedcba);
+    assert!(parse_theme(&format!("{text}function_call = 'red'\n"), ThemeInputKind::User).is_err());
     assert_eq!(p.bg, 0x123456);
     assert_eq!(p.block, [0x010203, 0x040506, 0x070809, 0x0a0b0c]);
     assert_eq!(p.syntax.keyword, 0xabcdef);

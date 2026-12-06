@@ -1348,6 +1348,7 @@ mod tests {
             Capture::Constant,
             Capture::ConstantBuiltin,
             Capture::Function,
+            Capture::FunctionCall,
             Capture::Macro,
             Capture::Type,
             Capture::TypeBuiltin,
