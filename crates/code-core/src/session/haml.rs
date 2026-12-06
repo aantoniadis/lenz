@@ -166,6 +166,7 @@ mod tests {
         assert_eq!(locked_gemfile(file.parent().unwrap(), &opened), None, "the nearest bundle does not lock haml_lint");
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn haml_lint_runs_on_the_ruby_that_providers_ruby_lsp_selects() {
         use std::os::unix::fs::PermissionsExt;

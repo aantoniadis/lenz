@@ -27,8 +27,8 @@ pub struct BranchBases {
 impl BranchBases {
     /// The file both apps share, under `$XDG_STATE_HOME` (else `~/.local/state`); relative values are ignored.
     pub fn shared() -> Self {
-        let home = std::env::var_os("HOME").map(PathBuf::from).filter(|p| p.is_absolute());
-        let state = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
+        let home = crate::dirs::home().map(PathBuf::from).filter(|p| p.is_absolute());
+        let state = crate::dirs::xdg("XDG_STATE_HOME").map(PathBuf::from).filter(|p| p.is_absolute())
             .or_else(|| home.map(|h| h.join(".local/state")));
         Self { file: state.map(|s| s.join("lenz/branch-bases.json")), read_only: false }
     }

@@ -63,13 +63,12 @@ struct PrivateDir(PathBuf);
 
 impl PrivateDir {
     fn new() -> std::io::Result<Self> {
-        use std::os::unix::fs::DirBuilderExt;
         let base = std::env::temp_dir();
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
         let mut last = None;
         for attempt in 0..8u32 {
             let dir = base.join(format!("lenz-tests-{}-{nanos:x}-{attempt}", std::process::id()));
-            match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+            match lenz_content::write::private_dir_builder().create(&dir) {
                 Ok(()) => return Ok(PrivateDir(dir)),
                 Err(e) => last = Some(e),
             }

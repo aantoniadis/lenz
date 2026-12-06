@@ -1,6 +1,7 @@
 use super::*;
 mod create;
 mod test_items;
+#[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
 mod test_runs;
 mod explorer_history;
 mod explorer;

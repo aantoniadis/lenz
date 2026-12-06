@@ -187,7 +187,7 @@ fn regex_escape(text: &str) -> String {
 
 /// A stand-in `bin/rspec` under `root`, for tests: it appends its arguments (with `cwd`, also `cwd=` its folder) to
 /// `root/args`, writes the `report` lines where Lenz's reporter would, prints `output` and exits failing.
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(unix, any(test, feature = "test-support")))]
 pub fn fake_rspec(root: &Path, report: &[String], cwd: bool, output: &str) {
     use std::os::unix::fs::PermissionsExt;
     let mut script = String::from("#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$(dirname \"$0\")/../args\"\n");
@@ -306,6 +306,7 @@ mod tests {
         assert!(plan(&r, &mixed, None, &[]).is_err());
     }
 
+    #[cfg(unix)] // Unix file semantics (permission bits, symlinks, shell scripts or raw path bytes)
     #[test]
     fn the_project_is_the_nearest_gemfile_and_runners_must_be_executable() {
         let d = tempfile::tempdir().unwrap();
