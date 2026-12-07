@@ -61,7 +61,9 @@ for limits and concurrent-window behavior.
 Dependency definitions reveal the same lazy **Libraries** section as the GUI, including when no project folder
 is open. A single click selects a folder; click its arrow or double-click its name to expand or collapse it.
 Ctrl+Shift+E focuses the explorer; arrows expand or collapse folders and Enter opens a file. Left on a file or a
-closed folder closes the folder enclosing it and selects that folder, as in the desktop. Enter or a click on a file
+closed folder closes the folder enclosing it and selects that folder, as in the desktop. Two keys differ from the
+desktop's explorer: Right on a file opens it here (the desktop leaves it), and Page Up/Down page the explorer here (the
+desktop's reach the text). Enter or a click on a file
 opens it and leaves the keys in the explorer, as in the desktop; Esc gives them to the text. Below 36 columns,
 where the explorer cannot show beside the text, the opened file takes them. Drag the explorer's edge (the `│` in its last column) to resize it; the
 width is remembered and the text keeps at least 24 columns. With two panes, drag the divider (`│`, the first pane's

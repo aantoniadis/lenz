@@ -3460,22 +3460,9 @@ impl ReaderView {
 
     /// Speed-search input stays in the explorer before editor key bindings can use it.
     fn explorer_search_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        use code_core::session::ExplorerSearchInput as Search;
-        let k = &ev.keystroke;
-        if !self.tree_focus || k.modifiers.control || k.modifiers.platform || k.modifiers.alt { return false; }
+        if !self.tree_focus { return false; }
         let active = !self.session.state().explorer_search().query().is_empty();
-        let input = match k.key.as_str() {
-            "escape" if active => Search::Clear,
-            "backspace" if active => Search::Backspace,
-            "up" if active => Search::Step { forward: false },
-            "down" if active => Search::Step { forward: true },
-            "enter" if active => Search::Activate,
-            "space" if !active => return false,
-            _ => match k.key_char.as_ref().filter(|text| !text.is_empty() && !text.chars().any(char::is_control)) {
-                Some(text) => Search::Text(text.clone()),
-                None => return false,
-            },
-        };
+        let Some(input) = lenz_gpui::tree::search_input(&ev.keystroke, active) else { return false };
         self.remember_explorer();
         self.dispatch(Command::ExplorerSearch(input), cx);
         true
@@ -3483,40 +3470,44 @@ impl ReaderView {
 
     /// Keys while the project tree has focus; `false` lets the key fall through to the text.
     fn tree_key(&mut self, key: &str, ctrl: bool, cx: &mut Context<Self>) -> bool {
-        let (len, at) = (self.tree_len(), self.tree_at());
-        let expanded = self.session.state().tree_rows().nth(at).and_then(|r| r.dir);
-        match (key, ctrl) {
-            ("up", false) => self.tree_move(at.saturating_sub(1)),
-            ("down", false) => self.tree_move(at + 1),
-            ("home", false) => self.tree_move(0),
-            ("end", false) => self.tree_move(len.saturating_sub(1)),
-            ("enter", false) => {
-                let row = self.session.state().tree_rows().nth(at).map(|row| (row.path.clone(), row.dir.is_none()));
-                self.activate_row(at, false, cx);
-                if let Some((path, file)) = row {
-                    // An opened file leaves the keys in the explorer, as IntelliJ's Project view does (Escape gives
-                    // them to the text). A narrow window shows the explorer only while it has the keys, so there the
-                    // opened file takes them; browse/retry/up rows always keep them.
-                    if file && self.width < 320.0 && !self.session.state().archive_tree().is_virtual(&path) { self.tree_focus = false; }
-                    self.focus_archive_member(&path);
+        use lenz_content::tree::{Action, Key};
+        if ctrl { return false; }
+        let at = self.tree_at();
+        match lenz_gpui::tree::key(key) {
+            // The page keys reach the text (the terminal's explorer pages its rows).
+            Some(Key::PageUp | Key::PageDown) => return false,
+            Some(key) => match lenz_content::tree::action(self.session.state().tree_rows(), at, key, self.tree_rows) {
+                Action::Select(i) => self.tree_move(i),
+                Action::Toggle(_) | Action::Open(_) if key == Key::Enter => {
+                    let row = self.session.state().tree_rows().nth(at).map(|row| (row.path.clone(), row.dir.is_none()));
+                    self.activate_row(at, false, cx);
+                    if let Some((path, file)) = row {
+                        // An opened file leaves the keys in the explorer, as IntelliJ's Project view does (Escape gives
+                        // them to the text). A narrow window shows the explorer only while it has the keys, so there the
+                        // opened file takes them; browse/retry/up rows always keep them.
+                        if file && self.width < 320.0 && !self.session.state().archive_tree().is_virtual(&path) { self.tree_focus = false; }
+                        self.focus_archive_member(&path);
+                    }
                 }
-            }
-            ("right", false) if expanded == Some(false) => self.activate_row(at, false, cx),
-            ("left", false) if expanded == Some(true) => self.activate_row(at, false, cx),
-            ("left", false) if self.archive_parent_key(cx) => {},
-            // a file or a closed folder: its enclosing folder closes; the keys never reach the text
-            ("left", false) => if let Some(parent) = self.session.state().tree_parent(at) { self.activate_row(parent, false, cx) },
-            ("right", false) => {}
-            ("escape", false) if !self.session.state().tree_marks().is_empty() => self.dispatch(Command::ClearTreeMarks, cx),
-            // Space marks the highlighted entry for Compare Selected (Ctrl+D), as in the terminal.
-            ("space", false) => {
-                let path = self.session.state().tree_rows().nth(at).map(|r| r.path.clone());
-                if let Some(path) = path {
-                    self.dispatch(Command::MarkTreeRow { path, selected: None }, cx);
+                Action::Toggle(i) | Action::Open(i) => self.activate_row(i, false, cx),
+                // an archive's virtual row climbs to its listing
+                Action::Parent(_) | Action::Nothing if key == Key::Left && self.archive_parent_key(cx) => {}
+                // a file or a closed folder: its enclosing folder closes; the keys never reach the text
+                Action::Parent(i) => self.activate_row(i, false, cx),
+                Action::Nothing => {}
+            },
+            None => match key {
+                "escape" if !self.session.state().tree_marks().is_empty() => self.dispatch(Command::ClearTreeMarks, cx),
+                // Space marks the highlighted entry for Compare Selected (Ctrl+D), as in the terminal.
+                "space" => {
+                    let path = self.session.state().tree_rows().nth(at).map(|r| r.path.clone());
+                    if let Some(path) = path {
+                        self.dispatch(Command::MarkTreeRow { path, selected: None }, cx);
+                    }
                 }
-            }
-            ("escape", false) => self.tree_focus = false,
-            _ => return false,
+                "escape" => self.tree_focus = false,
+                _ => return false,
+            },
         }
         cx.notify();
         true
@@ -4478,8 +4469,7 @@ impl ReaderView {
                     self.dispatch(Command::ClearTreeMarks, cx);
                     let clicked = self.session.state().tree_rows().nth(i).map(|row| (row.dir.is_none(), row.depth));
                     if let Some((file, depth)) = clicked {
-                        let arrow = 6.0 + depth as f32 * 2.0 * self.char_w;
-                        let activate = file || (arrow..arrow + 1.5 * self.char_w).contains(&x) || ev.click_count == 2;
+                        let activate = file || lenz_gpui::tree::chevron(depth, self.char_w).contains(&x) || ev.click_count == 2;
                         if activate { self.activate_row(i, file && ev.click_count >= 2, cx); }
                         else { self.tree_move(i); }
                     }
@@ -5090,6 +5080,7 @@ impl ReaderView {
 
     pub fn tree_lines(&self, selected: usize) -> Vec<TreeLine> {
         self.session.state().tree_rows().enumerate().skip(self.tree_scroll).take(self.tree_rows).map(|(i, r)| TreeLine {
+                path: r.path.clone(),
                 depth: r.depth,
                 expanded: r.dir,
                 icon: self.tree_icon(r),
@@ -6977,14 +6968,8 @@ impl Render for ReaderView {
         let cursor = self.pointer();
         // Bring a newly highlighted tree row into view once; the wheel's scroll otherwise stands, within the rows.
         let (tree_len, tree_at) = (self.tree_len(), self.tree_at());
-        if std::mem::take(&mut self.tree_reveal) {
-            if tree_at < self.tree_scroll {
-                self.tree_scroll = tree_at;
-            } else if self.tree_rows > 0 && tree_at >= self.tree_scroll + self.tree_rows {
-                self.tree_scroll = tree_at + 1 - self.tree_rows;
-            }
-        }
-        self.tree_scroll = self.tree_scroll.min(tree_len.saturating_sub(self.tree_rows.max(1)));
+        let reveal = std::mem::take(&mut self.tree_reveal);
+        self.tree_scroll = lenz_content::tree::scroll(self.tree_scroll, tree_at, tree_len, self.tree_rows, reveal);
         let tree = self.tree_lines(tree_at);
         let tree_bar = self.tree_bar();
         #[cfg(test)]
@@ -7388,36 +7373,18 @@ impl Render for ReaderView {
                             });
                             lenz_gpui::fill(window, x0, y0 + body_top, sidebar_w, body_h, palette.sidebar_bg);
                             window.with_content_mask(Some(gpui::ContentMask { bounds: body }), |window| {
-                                for (i, line) in tree.iter().enumerate() {
-                                    let y = y0 + body_top + i as f32 * line_h();
-                                    if line.selected {
-                                        lenz_gpui::fill(window, x0, y, sidebar_w, line_h(), if tree_focus { palette.selected_bg } else { palette.fold_bg });
-                                    } else if line.marked {
-                                        lenz_gpui::fill(window, x0, y, sidebar_w, line_h(), palette.fold_bg);
-                                    }
-                                    // Chevron, icon and name, indented by depth.
-                                    let x = x0 + 6.0 + line.depth as f32 * 2.0 * char_w;
-                                    if let Some(open) = line.expanded {
-                                        lenz_gpui::text(window, cx, m, x, y, if open { "▾" } else { "▸" }, palette.dim);
-                                    }
-                                    if file_icons {
-                                        paint_icon(window, cx, icon_font.as_ref(), &logos, body, &palette, line.icon, x + 1.5 * char_w, y);
-                                    }
-                                    let (match_bg, match_fg) = match_colors(&palette);
-                                    let bg: Vec<_> = line.highlight.iter().map(|range| (range.clone(), match_bg)).collect();
-                                    let fg: Vec<_> = line.highlight.iter().map(|range| (range.clone(), match_fg)).collect();
-                                    lenz_gpui::colored_text(window, cx, m, line.tone.color(&palette), x + 1.5 * char_w + icon_w, y, &line.name, &fg, &bg);
-                                    // At the row's end, right to left: the Compare Selected check, the Git status letter (its
-                                    // color is extra) and the unsaved-draft mark, each over the name if it is long.
-                                    let row_bg = if line.selected { if tree_focus { palette.selected_bg } else { palette.fold_bg } } else if line.marked { palette.fold_bg } else { palette.sidebar_bg };
-                                    let ends = [line.marked.then_some(("✓", palette.fg)), line.status.map(|s| (s.letter(), s.color(&palette))), line.dirty.then_some(("●", palette.accent)), line.error.then_some(("•", palette.error))];
-                                    let mut at = x0 + sidebar_w - 2.0 * char_w;
-                                    for (symbol, color) in ends.into_iter().flatten() {
-                                        lenz_gpui::fill(window, at - char_w * 0.5, y, char_w * 2.0, line_h(), row_bg);
-                                        lenz_gpui::text(window, cx, m, at, y, symbol, color);
-                                        at -= 2.0 * char_w;
-                                    }
-                                }
+                                let frame = lenz_gpui::tree::Frame { x: x0, y: y0 + body_top, width: sidebar_w, char_w, focus: tree_focus, icon_w, matched: match_colors(&palette) };
+                                // At the row's end, right to left: the Compare Selected check, the Git status letter
+                                // (its color is extra), the unsaved-draft mark and the problems mark.
+                                let rows = tree.iter().map(|line| lenz_content::tree::Row {
+                                    id: &line.path, depth: line.depth, label: &line.name, icon: line.icon, expanded: line.expanded,
+                                    tone: line.tone.color(&palette), highlight: &line.highlight, selected: line.selected, marked: line.marked,
+                                    ends: [line.marked.then_some(("✓", palette.fg)), line.status.map(|s| (s.letter(), s.color(&palette))), line.dirty.then_some(("●", palette.accent)), line.error.then_some(("•", palette.error))],
+                                    disabled: None,
+                                });
+                                lenz_gpui::tree::paint(window, cx, m, &palette, &frame, rows, |window, cx, icon, x, y| {
+                                    paint_icon(window, cx, icon_font.as_ref(), &logos, body, &palette, icon, x, y);
+                                });
                             });
                             if let Some((top, h, list)) = tree_bar { lenz_gpui::popup::scrollbar(window, x0, y0 + top, sidebar_w - 1.0, h, list, &palette); }
                             lenz_gpui::fill(window, x0 + sidebar_w - 1.0, y0 + toolbar_h(), 1.0, body_h + tabs_h, palette.border);
@@ -8337,6 +8304,8 @@ fn paint_switch_icon(window: &mut Window, segment: usize, table: bool, cx: f32, 
 /// One visible line of the project tree.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TreeLine {
+    /// The row's stable identity.
+    pub path: Arc<str>,
     pub depth: usize,
     /// `Some(expanded)` for a folder.
     pub expanded: Option<bool>,

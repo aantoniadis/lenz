@@ -10,6 +10,9 @@ publish.workspace = true
 gpui.workspace = true
 lenz-content = { path = "../content" }
 
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dev-dependencies]
 xkbcommon = { version = "0.8", default-features = false }
 

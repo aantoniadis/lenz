@@ -35,5 +35,6 @@ pub mod scrollbar;
 pub mod select;
 mod syntax_arena;
 pub mod theme;
+pub mod tree;
 pub mod wrap;
 pub mod write;

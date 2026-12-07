@@ -48,6 +48,13 @@ pub struct TreeRow {
     pub dir: Option<bool>,
 }
 
+impl lenz_content::tree::Node for TreeRow {
+    fn depth(&self) -> usize { self.depth }
+    fn label(&self) -> &str { &self.name }
+    fn id(&self) -> &str { &self.path }
+    fn expanded(&self) -> Option<bool> { self.dir }
+}
+
 impl TreeRow {
     /// Hidden: its name starts with a dot, or it is inside a folder whose name does.
     pub fn hidden(&self) -> bool {
