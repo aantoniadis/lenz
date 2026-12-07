@@ -8,6 +8,11 @@
 //! path = "/data/orders.db"   # relative paths are read from the list's folder
 //!
 //! [[connection]]
+//! name = "Events"
+//! kind = "duckdb"            # run through the duckdb CLI (PATH, or the editor's duckdb_executable)
+//! path = "events.duckdb"
+//!
+//! [[connection]]
 //! name = "Warehouse"
 //! kind = "postgresql"
 //! host = "db.example.com"
@@ -21,7 +26,7 @@
 //! ```
 use std::path::{Path, PathBuf};
 
-/// A kind of database. SQLite and PostgreSQL connect so far; the Add Connection form lists the rest with their
+/// A kind of database. SQLite, DuckDB and PostgreSQL connect so far; the Add Connection form lists Redshift with its
 /// fields disabled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -46,8 +51,7 @@ impl Kind {
     /// Why Lenz SQL cannot connect to it yet.
     pub fn missing(self) -> Option<&'static str> {
         match self {
-            Kind::Sqlite | Kind::Postgresql => None,
-            Kind::Duckdb => Some("DuckDB arrives with ticket 05"),
+            Kind::Sqlite | Kind::Duckdb | Kind::Postgresql => None,
             Kind::Redshift => Some("Redshift arrives with ticket 09"),
         }
     }

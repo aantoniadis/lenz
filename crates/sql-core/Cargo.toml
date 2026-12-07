@@ -28,6 +28,10 @@ rustls-platform-verifier = "0.7"
 # Passwords in the OS keyring: Secret Service (pure Rust, zbus), Keychain, Credential Manager.
 keyring = "4"
 
+# DuckDB's CLI is interrupted with SIGINT; already in the workspace through code-core.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.4", features = ["process"] }
+
 [dev-dependencies]
 tempfile = "3"
 

@@ -205,6 +205,8 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
     let ((gui_dir, gui_console), (tui_dir, _)) = (workspace(""), workspace(""));
     for dir in [gui_dir.path(), tui_dir.path()] {
         rusqlite::Connection::open(dir.join("config/lenz-sql/b.db")).unwrap().execute_batch(NUMBERS).unwrap();
+        // Save needs the file only to exist; DuckDB itself opens it later.
+        std::fs::write(dir.join("config/lenz-sql/e.duckdb"), "").unwrap();
     }
     let base = gui_dir.path().to_owned();
     let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), None)).unwrap();
@@ -245,6 +247,8 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
         ("renaming it", format!("{} down enter backspace backspace backspace b a r enter", edit.0),
             [edit.1, vec![down, enter, back, back, back], chars("bar"), vec![enter]].concat()),
         ("deleting it, keeping its folder", format!("{} down enter enter", delete.0), [delete.1, vec![down, enter, enter]].concat()),
+        ("adding a DuckDB connection", format!("{} shift-tab right tab e v tab e . d u c k d b enter", add.0),
+            [add.1.clone(), vec![(KeyCode::BackTab, none), (KeyCode::Right, none), tab], chars("ev"), vec![tab], chars("e.duckdb"), vec![enter]].concat()),
         // PostgreSQL: Save needs no server; the password goes to secrets.toml, never to the list.
         ("adding a PostgreSQL connection", format!("{} shift-tab right right tab w h tab h o s t tab tab d tab u tab right tab p w tab left enter", add.0),
             [add.1, vec![(KeyCode::BackTab, none), (KeyCode::Right, none), (KeyCode::Right, none), tab], chars("wh"), vec![tab], chars("host"), vec![tab, tab],
@@ -262,6 +266,7 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
             "saving it" => assert!(g.3.ends_with("\n[[connection]]\nname = \"bee\"\nkind = \"sqlite\"\npath = \"b.db\"\n"), "{g:?}"),
             "renaming it" => assert!(g.3.ends_with("name = \"bar\"\nkind = \"sqlite\"\npath = \"b.db\"\nid = \"bee\"\n"), "{g:?}"),
             "deleting it, keeping its folder" => assert_eq!(g.2, ["Numbers Numbers"]),
+            "adding a DuckDB connection" => assert!(g.3.ends_with("\n[[connection]]\nname = \"ev\"\nkind = \"duckdb\"\npath = \"e.duckdb\"\n"), "{g:?}"),
             "adding a PostgreSQL connection" => assert!(g.3.ends_with("\n[[connection]]\nname = \"wh\"\nkind = \"postgresql\"\nhost = \"host\"\nport = 5432\n\
                 database = \"d\"\nuser = \"u\"\ntls = \"require\"\nsecret = \"plaintext\"\n"), "{g:?}"),
             _ => {}

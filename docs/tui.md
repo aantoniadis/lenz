@@ -3,15 +3,16 @@
 For the code reader, see the [terminal editor guide](code/tui.md).
 
 **Lenz SQL** (`lenz sql --tui [FILE.sql]`, installed as `lenz-sql-tui`) is in development. Both adapters run
-the same `crates/sql-core` over SQLite and PostgreSQL connections listed in `connections.toml` (opened read-only),
+the same `crates/sql-core` over SQLite, DuckDB and PostgreSQL connections listed in `connections.toml` (opened
+read-only),
 inside Lenz Code's whole view:
 
 - **Add Connection…**, **Edit Connection…** and **Delete Connection…** (F7) keep `connections.toml`
   (`$XDG_CONFIG_HOME/lenz-sql/`) without hand editing. The form picks a kind (SQLite, DuckDB, PostgreSQL,
   Redshift; Left/Right or a click), then its fields: Tab and Shift+Tab (or Down and Up) move between those that are
   enabled, Enter saves (or tests, or cancels, on that button), Escape cancels, Ctrl+V in the GUI and a terminal's
-  paste insert text. SQLite and PostgreSQL connect; DuckDB and Redshift show their fields disabled with the ticket
-  that brings them. A PostgreSQL form takes host, port, database, user, where the password lives (**keyring**, the
+  paste insert text. SQLite, DuckDB and PostgreSQL connect; Redshift shows its fields disabled with the ticket
+  that brings it. A PostgreSQL form takes host, port, database, user, where the password lives (**keyring**, the
   OS keyring under service `lenz-sql`; **plaintext**, `secrets.toml` beside the list, written readable by the user
   only, with a warning under the choice; **none**), the password (shown as dots, empty on Edit to keep the stored
   one) and TLS (**verify-full**, the default, with an optional CA file; **require**, encrypted without checking the
@@ -20,7 +21,13 @@ inside Lenz Code's whole view:
   `statement_timeout` (for example `"30s"`) is a list key only. Each PostgreSQL statement runs alone in its own
   `READ ONLY` transaction, paged through a cursor; `COPY … TO` is refused before it is sent; Stop sends the server's
   cancel request. One result keeps its cursor open per connection: running another statement ends it, and fetching
-  more of the earlier one then says so. Save refuses an empty name or path, a name or folder another
+  more of the earlier one then says so. DuckDB runs through the user's own `duckdb` CLI (on `PATH`, or the editor
+  settings' `duckdb_executable`; without one the connection says how to set it): one process per connection with
+  `-readonly`, so settings, attachments and temporary tables carry between statements, and column types come from
+  `DESCRIBE`. `COPY … TO`, `EXPORT DATABASE`, dot commands, a second statement and an unterminated string or comment
+  are refused before they are sent. Stop interrupts the query; the CLI then exits, so its session starts again and
+  the notice says that temporary tables, settings and the open transaction were discarded. Booleans show and export
+  as `true`/`false` on DuckDB and PostgreSQL. Save refuses an empty name or path, a name or folder another
   connection has, an id with `/ \ : * ? " < > |` or a leading dot, and a path with no file, each beside its field,
   and then leaves the file as it was. **Test** opens the database read-only once and says how many tables and views
   it has. Writes keep the list's comments, order and other keys (a deleted connection takes the comment lines right above its
@@ -75,13 +82,14 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   that is not numeric is refused as Y with its reason. Enter on **Show Chart** draws it in place of the table, from
   the fetched rows in the grid's view, with "plotted N rows" under it: the GUI paints it, the terminal draws braille
   lines and points and half-block bars. `c` again (or **Show Table**) returns to the table, scrolled as it was.
-- Export: **Export Result…** (F7, or `e` in the grid) writes CSV (RFC 4180), TSV, JSON (an array of objects, numbers
-  and NULL typed) or JSON Lines. The file path is typed in the dialog (`~/` is the home folder; the home folder is
+- Export: **Export Result…** (F7, or `e` in the grid) writes CSV (RFC 4180), TSV, JSON (an array of objects, numbers,
+  booleans and NULL typed) or JSON Lines. The file path is typed in the dialog (`~/` is the home folder; the home folder is
   offered first), Left/Right change the format and rows; an existing file is replaced only after a second Export.
   The fetched rows (in the view's order) are written at once; **Whole result** runs a plain read (SELECT, VALUES,
   SHOW, EXPLAIN without ANALYZE) again on the connection and streams every row, past the 200,000-row bound, Stop
   ending it with no file written. PostgreSQL reads it through a cursor of its own in a `READ ONLY` transaction (a
-  savepoint when a result's cursor is open, which stays), and Stop sends the server's cancel request. Both write a
+  savepoint when a result's cursor is open, which stays), and Stop sends the server's cancel request; DuckDB runs
+  it in the connection's CLI after reading the open result to its end. All write a
   temporary file beside the target and rename it once complete.
 - Keys: F7 opens Lenz SQL's command menu, which lists disabled commands with their reasons; Lenz Code's own menu
   stays on its keys. F6 moves between the editor and the result grid, and from the Database panel back to the editor (arrows, Page Up/Down, Home/End, `s` sort, `/`

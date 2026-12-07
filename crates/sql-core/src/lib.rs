@@ -16,6 +16,7 @@ pub mod chart;
 pub mod connections;
 pub mod consoles;
 pub mod db;
+pub mod duckdb;
 pub mod export;
 mod gutter;
 pub mod history;
@@ -510,6 +511,8 @@ struct Run {
     /// A statement failed: the rest are skipped.
     failed: bool,
     statements: usize,
+    /// Stop restarted the database's session (DuckDB's CLI exits when interrupted).
+    restarted: bool,
 }
 
 /// The grid cursor after `to`, clamped to the shown result.
@@ -536,6 +539,8 @@ struct Settings {
     clock: Clock,
     trash: Option<PathBuf>,
     exports: Option<PathBuf>,
+    /// The hosted editor's settings file, where `duckdb_executable` goes.
+    editor: PathBuf,
 }
 
 /// What Lenz SQL last told Lenz Code, so it tells it again only on a change.
@@ -587,6 +592,8 @@ pub struct Sql {
     panel_open: HashSet<PathBuf>,
     /// A whole-result export on its way: its number, link and target.
     exporting: Option<(u64, u64, PathBuf)>,
+    /// The editor's `duckdb_executable` setting, as of the last sync.
+    duckdb: Option<PathBuf>,
 }
 
 /// Why a command needs a connection.
@@ -608,7 +615,7 @@ impl Sql {
     /// with the host profile set. The adapter opens the view on [`Sql::consoles`].
     pub fn new(config: Config) -> (Self, Session) {
         let Config { connections: list, history, consoles: root, files, editor, clock, trash, panel, exports } = config;
-        let config = Settings { connections: list, history, clock, trash, exports };
+        let config = Settings { connections: list, history, clock, trash, exports, editor: editor.settings.clone() };
         let (connections, mut problems) = connections::load(config.connections.as_deref());
         problems.extend(consoles::ensure(&root, &connections));
         let mut editor = Session::with_text_input(editor, true);
@@ -619,7 +626,7 @@ impl Sql {
             config, consoles: root, connections, problems, files: consoles::Files::load(files), dialog: None, notice, clipboard: None,
             links: Vec::new(), failed: HashMap::new(), results: HashMap::new(), gutters: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
             outbox, inbox, serial: 0, area: Area::Editor, filtering: false, panel: panel::Panel::load(panel), panel_dirty: true,
-            panel_open: HashSet::new(), exporting: None,
+            panel_open: HashSet::new(), exporting: None, duckdb: editor.state().duckdb_executable().map(Path::to_owned),
         };
         let mut sql = sql;
         sql.panel.read_consoles(&sql.consoles);
@@ -1210,6 +1217,8 @@ impl Sql {
     /// connection, asks for one for a new file outside the consoles folder, drops the results of files that closed,
     /// and tells Lenz Code the files' SQL context, the running statement and the status item, each on a change.
     pub fn sync(&mut self, editor: &mut dyn Editor) {
+        let duckdb = editor.session().state().duckdb_executable();
+        if self.duckdb.as_deref() != duckdb { self.duckdb = duckdb.map(Path::to_owned); }
         let open: HashSet<PathBuf> = editor.session().state().tabs().iter().filter(|t| t.is_file()).map(|t| t.source().to_path_buf()).collect();
         // Results stay until their file closes; a run in a file that closed ends.
         let closed: Vec<PathBuf> = self.results.keys().filter(|p| !open.contains(*p)).cloned().collect();
@@ -1378,10 +1387,13 @@ impl Sql {
     /// `secrets.toml`, beside the connection list.
     fn secrets(&self) -> PathBuf { self.list_folder().join("secrets.toml") }
 
+    /// The DuckDB CLI to run, or how to get one.
+    fn duckdb_cli(&self) -> Result<PathBuf, String> { duckdb::executable(self.duckdb.as_deref(), &self.config.editor) }
+
     /// Test in the connection form: opens its database read-only on a thread; the reply is [`Probe`]'s. An edited
     /// connection's stored password signs in when none is typed.
     fn test_form(&mut self) {
-        let (folder, secrets) = (self.list_folder(), self.secrets());
+        let (folder, secrets, cli) = (self.list_folder(), self.secrets(), self.duckdb_cli());
         let Some(Dialog::Form(form)) = &mut self.dialog else { return };
         let server = match form.check_test(&folder) {
             Ok(server) => server,
@@ -1390,6 +1402,7 @@ impl Sql {
         self.serial += 1;
         form.test = Probe::Testing(self.serial);
         match server {
+            None if form.kind == connections::Kind::Duckdb => duckdb::test(cli, &form.file(&folder), self.serial, self.outbox.clone()),
             None => sqlite::test(&form.file(&folder), self.serial, self.outbox.clone()),
             Some(server) => {
                 let password = match (form.password(), &form.editing, form.stored()) {
@@ -1480,7 +1493,7 @@ impl Sql {
         if self.links.iter().any(|l| l.connection.id == id) || self.failed.contains_key(id) { return; }
         let Some(connection) = self.connections.iter().find(|c| c.id == id).cloned() else { return };
         self.serial += 1;
-        match db::Db::open(&connection, self.serial, &self.secrets(), self.outbox.clone()) {
+        match db::Db::open(&connection, self.serial, &self.secrets(), self.duckdb_cli(), self.outbox.clone()) {
             Ok(db) => {
                 let history = history::History::open(self.config.history.as_deref(), &connection.name);
                 self.links.push(Link { connection, serial: self.serial, db, catalog: None, history, schema: 0 });
@@ -1659,7 +1672,7 @@ impl Sql {
         }).collect();
         if let Some(old) = self.results.insert(file.clone(), Results { statements, shown: 0, connection: name, total: None }) { self.close(&old); }
         self.mark = Some((file.clone(), 0..0, snapshot.key()));
-        self.run = Some(Run { file, link, started: now, sent: None, first, stopping: false, failed: false, statements: 0 });
+        self.run = Some(Run { file, link, started: now, sent: None, first, stopping: false, failed: false, statements: 0, restarted: false });
         self.send_next();
     }
 
@@ -1693,6 +1706,7 @@ impl Sql {
         let total = statement::seconds(now.saturating_duration_since(run.started));
         let n = run.statements;
         self.notice = Some(match (run.stopping, run.failed, n) {
+            (true, _, _) if run.restarted => format!("Stopped after {total}; {}", duckdb::RESTARTED),
             (true, _, _) => format!("Stopped after {total}"),
             (false, true, _) => format!("Failed after {total}"),
             (false, false, 1) => format!("Ran 1 statement in {total} client time"),
@@ -1742,6 +1756,7 @@ impl Sql {
                 self.notice = Some(match outcome {
                     Ok(n) => format!("Exported {n} {} to {}", rows_word(n), target.display()),
                     // SQLite says interrupted; PostgreSQL gives its cancel code.
+                    Err(e) if e.contains(duckdb::RESTARTED) => format!("Export stopped: no file written; {}", duckdb::RESTARTED),
                     Err(e) if e.contains("interrupt") || e.contains("57014") => "Export stopped: no file written".to_owned(),
                     Err(e) => format!("Export failed, no file written: {e}"),
                 });
@@ -1811,9 +1826,15 @@ impl Sql {
                     // A fetch that failed or was stopped: the rows fetched stay.
                     s.fetching = false;
                     s.rows.more = false;
-                    self.notice = Some(if error.contains("interrupt") { "Stopped fetching; the rows fetched stay".to_owned() } else { error });
+                    self.notice = Some(match error {
+                        e if e.contains(duckdb::RESTARTED) => format!("Stopped fetching; the rows fetched stay; {}", duckdb::RESTARTED),
+                        e if e.contains("interrupt") => "Stopped fetching; the rows fetched stay".to_owned(),
+                        e => e,
+                    });
                     return;
                 }
+                if let Some(run) = &mut self.run { run.restarted |= stopping && error.contains(duckdb::RESTARTED); }
+                let Some(s) = self.find(statement) else { return };
                 s.state = if stopping { State::Stopped } else { State::Failed(error) };
                 s.elapsed = Some(elapsed);
                 let sql = s.sql.clone();

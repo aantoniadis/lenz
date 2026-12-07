@@ -380,8 +380,10 @@ mod tests {
         assert_eq!(form.focus, Stop::Cancel);
         form.focus = Stop::Kind;
         form.set_kind(Kind::Duckdb);
+        assert_eq!(form.stops()[..3], [Stop::Kind, Stop::Field(Field::Name), Stop::Field(Field::Path)], "DuckDB takes a file");
+        form.set_kind(Kind::Redshift);
         assert_eq!(form.stops(), [Stop::Kind, Stop::Cancel], "a kind without its driver: its fields are disabled");
-        assert_eq!(form.field_ready(Field::Path), Err("DuckDB arrives with ticket 05"));
+        assert_eq!(form.field_ready(Field::Host), Err("Redshift arrives with ticket 09"));
         form.set_kind(Kind::Postgresql);
         assert_eq!(form.value(Field::Port), "5432");
         assert_eq!(form.stops().iter().filter_map(|s| match s { Stop::Field(f) => Some(*f), _ => None }).collect::<Vec<_>>(),

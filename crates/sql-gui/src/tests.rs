@@ -690,3 +690,45 @@ fn a_result_charts_and_exports_through_keys_and_clicks(cx: &mut TestAppContext) 
     assert_eq!(written.lines().count(), 61);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "select day, total, city from d;", "the keys typed in the dialog reached no file");
 }
+
+/// A DuckDB console through the window's keys, with the `duckdb` CLI on PATH (skipped without one): Ctrl+Enter runs
+/// it with DuckDB's types, Ctrl+F2 stops a long query and the notice says the session restarted.
+#[gpui::test]
+fn a_duckdb_console_runs_and_stop_restarts_its_session(cx: &mut TestAppContext) {
+    let Ok(cli) = sql_core::duckdb::executable(None, Path::new("settings.json")) else { eprintln!("skipped: no duckdb CLI on PATH"); return };
+    let mut f = fixture(cx, None);
+    let dir = f._dir.path().to_owned();
+    let db = dir.join("e.duckdb");
+    assert!(std::process::Command::new(cli).args(["-no-agent", "-init", "/dev/null"]).arg(&db)
+        .arg("create table t(x int, ok boolean); insert into t values (1, true), (2, null);").status().unwrap().success());
+    std::fs::write(dir.join("config/lenz-sql/connections.toml"), format!("[[connection]]\nname = \"Events\"\nkind = \"duckdb\"\npath = {:?}\n", db.display().to_string())).unwrap();
+    f.v.simulate_keystrokes("f7");
+    let reload = sql_core::MENU.iter().position(|c| *c == sql_core::Command::Reload).unwrap();
+    f.v.simulate_keystrokes(&format!("{}enter", "down ".repeat(reload)));
+    settle(&mut f, |w, _| w.sql.connections().len() == 1);
+    let text = "select * from t order by x;\nselect sum(hash(i)) from range(100000000000) r(i);\n";
+    console(&mut f, text, 0);
+    settle(&mut f, |w, cx| w.sql.ready(&sql_core::Command::Run, w.session(cx)) != Err("Still connecting"));
+    f.v.simulate_keystrokes("ctrl-enter");
+    settle(&mut f, |w, cx| w.sql.results(w.session(cx)).is_some());
+    let (columns, rows) = read(&mut f, |w, cx| {
+        let s = w.sql.results(w.session(cx)).unwrap().shown().unwrap();
+        ((0..2).map(|i| s.rows.type_label(i).into_owned()).collect::<Vec<_>>(), s.rows.rows().to_vec())
+    });
+    assert_eq!(columns, ["INTEGER", "BOOLEAN"]);
+    assert_eq!(rows, [vec![sql_core::result::Value::Integer(1), sql_core::result::Value::Boolean(true)], vec![sql_core::result::Value::Integer(2), sql_core::result::Value::Null]]);
+    editor(&mut f, Code::Select(Selection { anchor: text.find("sum(").unwrap(), head: text.find("sum(").unwrap() }));
+    f.v.simulate_keystrokes("ctrl-enter");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while states(&mut f) != [State::Running] {
+        f.window.update(&mut f.v, |w, _, cx| w.poll(cx)).unwrap();
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    f.v.simulate_keystrokes("ctrl-f2");
+    settle(&mut f, |_, _| true);
+    assert_eq!(states(&mut f), [State::Stopped]);
+    assert!(read(&mut f, |w, _| w.sql.notice().is_some_and(|n| n.contains(sql_core::duckdb::RESTARTED))));
+    assert_eq!(text_of(&mut f), text, "running changes no file bytes");
+}

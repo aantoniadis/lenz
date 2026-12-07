@@ -14,6 +14,7 @@ pub enum Value {
     Null,
     Integer(i64),
     Real(f64),
+    Boolean(bool),
     Text(String),
     Blob(Vec<u8>),
 }
@@ -33,6 +34,7 @@ impl Value {
             Value::Null => Cow::Borrowed("NULL"),
             Value::Integer(i) => Cow::Owned(i.to_string()),
             Value::Real(r) => Cow::Owned(real(*r)),
+            Value::Boolean(b) => Cow::Borrowed(if *b { "true" } else { "false" }),
             Value::Text(t) if t.contains(['\n', '\r', '\t']) => Cow::Owned(t.replace("\r\n", "↵").replace(['\n', '\r'], "↵").replace('\t', " ")),
             Value::Text(t) => Cow::Borrowed(t),
             Value::Blob(b) => {
@@ -56,19 +58,21 @@ impl Value {
     fn rank(&self) -> u8 {
         match self {
             Value::Null => 0,
-            Value::Integer(_) | Value::Real(_) => 1,
-            Value::Text(_) => 2,
-            Value::Blob(_) => 3,
+            Value::Boolean(_) => 1,
+            Value::Integer(_) | Value::Real(_) => 2,
+            Value::Text(_) => 3,
+            Value::Blob(_) => 4,
         }
     }
 
-    /// NULL first, then numbers by value, text, blobs: SQLite's own order across storage classes.
+    /// NULL first, then booleans, numbers by value, text, blobs: SQLite's own order across storage classes.
     pub fn compare(&self, other: &Value) -> Ordering {
         match (self, other) {
             (Value::Integer(a), Value::Integer(b)) => a.cmp(b),
             (Value::Integer(a), Value::Real(b)) => (*a as f64).total_cmp(b),
             (Value::Real(a), Value::Integer(b)) => a.total_cmp(&(*b as f64)),
             (Value::Real(a), Value::Real(b)) => a.total_cmp(b),
+            (Value::Boolean(a), Value::Boolean(b)) => a.cmp(b),
             (Value::Text(a), Value::Text(b)) => a.cmp(b),
             (Value::Blob(a), Value::Blob(b)) => a.cmp(b),
             _ => self.rank().cmp(&other.rank()),
@@ -94,8 +98,8 @@ pub struct Rows {
     columns: Vec<Column>,
     rows: Vec<Vec<Value>>,
     bytes: usize,
-    /// Per column, its fetched integers, reals, texts and blobs: kept as pages arrive, so headers need no scan.
-    counts: Vec<[usize; 4]>,
+    /// Per column, its fetched integers, reals, texts, blobs and booleans: kept as pages arrive, so headers need no scan.
+    counts: Vec<[usize; 5]>,
     /// The database has rows not fetched yet.
     pub more: bool,
     /// The bound stopped fetching: the rest of the result is not kept.
@@ -122,13 +126,14 @@ impl Rows {
                 break;
             }
             self.bytes += size;
-            if self.counts.len() < row.len() { self.counts.resize(row.len(), [0; 4]); }
+            if self.counts.len() < row.len() { self.counts.resize(row.len(), [0; 5]); }
             for (value, counts) in row.iter().zip(&mut self.counts) {
                 match value {
                     Value::Integer(_) => counts[0] += 1,
                     Value::Real(_) => counts[1] += 1,
                     Value::Text(_) => counts[2] += 1,
                     Value::Blob(_) => counts[3] += 1,
+                    Value::Boolean(_) => counts[4] += 1,
                     Value::Null => {}
                 }
             }
@@ -143,9 +148,9 @@ impl Rows {
     pub fn type_label(&self, i: usize) -> Cow<'_, str> {
         if let Some(declared) = self.columns.get(i).and_then(|c| c.declared.as_deref()) { return Cow::Borrowed(declared); }
         let counts = self.counts.get(i).copied().unwrap_or_default();
-        let names = ["integer", "real", "text", "blob"];
+        let names = ["integer", "real", "text", "blob", "boolean"];
         // Integers among reals are still numbers: such a column is real.
-        if counts[1] > 0 && counts[2] == 0 && counts[3] == 0 { return Cow::Borrowed("real"); }
+        if counts[1] > 0 && counts[2] == 0 && counts[3] == 0 && counts[4] == 0 { return Cow::Borrowed("real"); }
         counts.iter().enumerate().max_by_key(|(_, n)| **n).filter(|(_, n)| **n > 0).map_or(Cow::Borrowed("null"), |(i, _)| Cow::Borrowed(names[i]))
     }
 

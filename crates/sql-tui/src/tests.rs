@@ -572,3 +572,39 @@ fn a_postgres_form_steps_through_choices_masks_the_password_and_warns_of_plainte
     keys(&mut app, &[KeyCode::Esc]);
     assert!(!dir.path().join("config/lenz-sql/secrets.toml").exists(), "Cancel stores no password");
 }
+
+/// A DuckDB console through the terminal's keys, with the `duckdb` CLI on PATH (skipped without one): F9 runs, the
+/// header shows DuckDB's types, Ctrl+F2 stops a long query and says the session restarted.
+#[test]
+fn a_duckdb_console_runs_and_stop_restarts_its_session() {
+    let Ok(cli) = sql_core::duckdb::executable(None, Path::new("settings.json")) else { eprintln!("skipped: no duckdb CLI on PATH"); return };
+    let dir = folder(None);
+    let db = dir.path().join("e.duckdb");
+    assert!(std::process::Command::new(cli).args(["-no-agent", "-init", "/dev/null"]).arg(&db)
+        .arg("create table t(x int, label varchar, ok boolean); insert into t values (1, 'one', true), (2, '', null);").status().unwrap().success());
+    std::fs::write(dir.path().join("config/lenz-sql/connections.toml"), format!("[[connection]]\nname = \"Events\"\nkind = \"duckdb\"\npath = {:?}\n", db.display().to_string())).unwrap();
+    let mut app = App::new(config(dir.path()));
+    let path = app.sql.consoles().join("Events/console.sql");
+    let text = "select * from t order by x;\nselect sum(hash(i)) from range(100000000000) r(i);\n";
+    std::fs::write(&path, text).unwrap();
+    app.editor.0.dispatch(Code::Open(path.clone()));
+    settle_until(&mut app, |app| app.editor.session().state().active().is_some_and(|t| t.loaded())
+        && app.sql.ready(&Command::Run, app.editor.session()) != Err("Still connecting"));
+    keys(&mut app, &[KeyCode::F(9)]);
+    settle(&mut app);
+    let rows = screen(&mut app, 120, 30);
+    assert!(shows(&rows, "Events · DuckDB · read-only") && shows(&rows, "x INTEGER") && shows(&rows, "ok BOOLEAN") && shows(&rows, "true"), "{rows:#?}");
+    caret(&mut app, text.find("sum(").unwrap());
+    keys(&mut app, &[KeyCode::F(9)]);
+    settle_until(&mut app, |app| states(app) == [State::Running]);
+    std::thread::sleep(Duration::from_millis(200));
+    press(&mut app, KeyCode::F(2), KeyModifiers::CONTROL);
+    settle(&mut app);
+    assert_eq!(states(&app), [State::Stopped]);
+    assert!(app.sql.notice().is_some_and(|n| n.contains(sql_core::duckdb::RESTARTED)), "{:?}", app.sql.notice());
+    caret(&mut app, 0);
+    keys(&mut app, &[KeyCode::F(9)]);
+    settle(&mut app);
+    assert_eq!(states(&app), [State::Done], "the restarted session runs");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}

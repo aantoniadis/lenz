@@ -2781,6 +2781,8 @@ impl State {
     pub fn hidden(&self, id: CommandId) -> bool { self.host.as_ref().is_some_and(|h| h.hides(id)) }
     /// Whether Lenz Code's own status items and start text stay hidden for the host's.
     pub fn plain(&self) -> bool { self.host.as_ref().is_some_and(|h| h.plain) }
+    /// The `duckdb_executable` setting: the DuckDB CLI to run instead of the one on `PATH`.
+    pub fn duckdb_executable(&self) -> Option<&Path> { self.settings.duckdb_executable.as_deref() }
     /// Whether Lenz Code's explorer can show: a folder or library is open and no host draws its own panel there.
     pub fn shows_explorer(&self) -> bool { self.has_tree() && !self.host.as_ref().is_some_and(|h| h.panel) }
     /// The range of `tab` its host marks (the running statement).

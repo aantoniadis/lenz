@@ -6617,6 +6617,7 @@ dependencies = [
  "keyring",
  "lenz-content",
  "rusqlite",
+ "rustix",
  "rustls",
  "rustls-platform-verifier",
  "serde",

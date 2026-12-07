@@ -533,7 +533,7 @@ fn value(text: Option<&str>, ty: Option<&Type>) -> Value {
     let is = |types: &[Type]| ty.is_some_and(|t| types.contains(t));
     if is(&[Type::INT2, Type::INT4, Type::INT8, Type::OID]) { return text.parse().map_or_else(|_| text_value(), Value::Integer); }
     if is(&[Type::FLOAT4, Type::FLOAT8]) { return text.parse().map_or_else(|_| text_value(), Value::Real); }
-    if is(&[Type::BOOL]) { return Value::Text(if text == "t" { "true" } else { "false" }.to_owned()); }
+    if is(&[Type::BOOL]) { return Value::Boolean(text == "t"); }
     if is(&[Type::BYTEA]) { return text.strip_prefix("\\x").and_then(hex).map_or_else(text_value, Value::Blob); }
     text_value()
 }

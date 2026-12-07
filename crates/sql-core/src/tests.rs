@@ -512,12 +512,12 @@ fn the_form_moves_with_tab_lists_every_kind_and_refuses_kinds_without_a_driver()
     assert_eq!(f.form().focus, Stop::Test);
     f.sql.run(Command::FormPrevious, &mut f.editor).unwrap();
     assert_eq!(f.form().focus, Stop::Field(Field::Id));
-    f.sql.run(Command::FormKind(connections::Kind::Duckdb), &mut f.editor).unwrap();
+    f.sql.run(Command::FormKind(connections::Kind::Redshift), &mut f.editor).unwrap();
     assert_eq!(f.form().focus, Stop::Kind, "the focused field was disabled");
-    assert_eq!(f.sql.run(Command::FormSave, &mut f.editor), Err("DuckDB arrives with ticket 05"));
-    assert_eq!(f.sql.run(Command::FormFocus(Stop::Field(Field::Path)), &mut f.editor), Err("DuckDB arrives with ticket 05"));
+    assert_eq!(f.sql.run(Command::FormSave, &mut f.editor), Err("Redshift arrives with ticket 09"));
+    assert_eq!(f.sql.run(Command::FormFocus(Stop::Field(Field::Host)), &mut f.editor), Err("Redshift arrives with ticket 09"));
     assert_eq!(f.sql.run(Command::FormText("x".into()), &mut f.editor), Err("No field has the focus"));
-    assert_eq!(f.form().field_ready(Field::Password), Err("DuckDB arrives with ticket 05"));
+    assert_eq!(f.form().field_ready(Field::Password), Err("Redshift arrives with ticket 09"));
     // A field with choices takes only them.
     f.sql.run(Command::FormKind(connections::Kind::Postgresql), &mut f.editor).unwrap();
     f.sql.run(Command::FormFocus(Stop::Field(Field::Tls)), &mut f.editor).unwrap();

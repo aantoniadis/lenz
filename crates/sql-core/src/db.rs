@@ -5,7 +5,8 @@ use std::{ops::RangeInclusive, path::{Path, PathBuf}, sync::Arc, time::Duration}
 use code_core::sql_metadata::Catalog;
 
 use crate::{
-    connections::Connection,
+    connections::{Connection, Kind},
+    duckdb::Duckdb,
     export::Format,
     postgres::Postgres,
     result::{Column, Value},
@@ -33,13 +34,15 @@ pub enum Event {
 pub enum Db {
     Sqlite(Sqlite),
     Postgres(Postgres),
+    Duckdb(Duckdb),
 }
 
 impl Db {
     /// Opens `connection` read-only on a new thread; [`Event::Opened`] says how that went. A server's password is
-    /// read on that thread from its source, `secrets` being `secrets.toml`.
-    pub fn open(connection: &Connection, serial: u64, secrets: &Path, events: async_channel::Sender<Event>) -> Result<Self, String> {
+    /// read on that thread from its source, `secrets` being `secrets.toml`; DuckDB runs the CLI `duckdb`.
+    pub fn open(connection: &Connection, serial: u64, secrets: &Path, duckdb: Result<PathBuf, String>, events: async_channel::Sender<Event>) -> Result<Self, String> {
         match &connection.server {
+            None if connection.kind == Kind::Duckdb => Duckdb::open(duckdb?, &connection.path, serial, events).map(Db::Duckdb),
             None => Sqlite::open(&connection.path, serial, events).map(Db::Sqlite),
             Some(server) => Postgres::open(server.clone(), crate::postgres::Password::Stored(connection.id.clone(), secrets.to_owned()), serial, events).map(Db::Postgres),
         }
@@ -47,31 +50,31 @@ impl Db {
 
     /// Runs `sql`, one statement; its first page or failure arrives as an event tagged `statement`.
     pub fn run(&self, statement: u64, sql: String) {
-        match self { Db::Sqlite(db) => db.run(statement, sql), Db::Postgres(db) => db.run(statement, sql) }
+        match self { Db::Sqlite(db) => db.run(statement, sql), Db::Postgres(db) => db.run(statement, sql), Db::Duckdb(db) => db.run(statement, sql) }
     }
     /// The next page of `statement`'s result; `fetch` numbers this request for [`Db::stop_fetch`] (never 0).
     pub fn fetch(&self, statement: u64, fetch: u64) {
-        match self { Db::Sqlite(db) => db.fetch(statement, fetch), Db::Postgres(db) => db.fetch(statement, fetch) }
+        match self { Db::Sqlite(db) => db.fetch(statement, fetch), Db::Postgres(db) => db.fetch(statement, fetch), Db::Duckdb(db) => db.fetch(statement, fetch) }
     }
     /// Stops fetch `fetch`, sent or running; it fails and its cursor ends.
     pub fn stop_fetch(&self, fetch: u64) {
-        match self { Db::Sqlite(db) => db.stop_fetch(fetch), Db::Postgres(db) => db.stop_fetch(fetch) }
+        match self { Db::Sqlite(db) => db.stop_fetch(fetch), Db::Postgres(db) => db.stop_fetch(fetch), Db::Duckdb(db) => db.stop_fetch(fetch) }
     }
     /// Ends `statement`'s cursor; its fetched rows stay with the core.
     pub fn close(&self, statement: u64) {
-        match self { Db::Sqlite(db) => db.close(statement), Db::Postgres(db) => db.close(statement) }
+        match self { Db::Sqlite(db) => db.close(statement), Db::Postgres(db) => db.close(statement), Db::Duckdb(db) => db.close(statement) }
     }
     /// Reads the schema again; it arrives as [`Event::Catalog`] numbered `request`.
     pub fn catalog(&self, request: u64) {
-        match self { Db::Sqlite(db) => db.catalog(request), Db::Postgres(db) => db.catalog(request) }
+        match self { Db::Sqlite(db) => db.catalog(request), Db::Postgres(db) => db.catalog(request), Db::Duckdb(db) => db.catalog(request) }
     }
     /// Runs `sql` again and writes all its rows to `target` in `format`, through a temporary file renamed over it at
     /// the end; [`Event::Exported`] numbered `export` says how many. [`Db::stop`] with `export` ends it, no file written.
     pub fn export(&self, export: u64, sql: String, format: Format, target: PathBuf) {
-        match self { Db::Sqlite(db) => db.export(export, sql, format, target), Db::Postgres(db) => db.export(export, sql, format, target) }
+        match self { Db::Sqlite(db) => db.export(export, sql, format, target), Db::Postgres(db) => db.export(export, sql, format, target), Db::Duckdb(db) => db.export(export, sql, format, target) }
     }
     /// Stops statements `ids` when they run, the running one and any sent but not started.
     pub fn stop(&self, ids: RangeInclusive<u64>) {
-        match self { Db::Sqlite(db) => db.stop(ids), Db::Postgres(db) => db.stop(ids) }
+        match self { Db::Sqlite(db) => db.stop(ids), Db::Postgres(db) => db.stop(ids), Db::Duckdb(db) => db.stop(ids) }
     }
 }

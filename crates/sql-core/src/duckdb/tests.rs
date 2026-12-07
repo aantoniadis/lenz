@@ -1,0 +1,197 @@
+//! The DuckDB contract clauses against the installed `duckdb` CLI (PATH); each test says so and returns when there is
+//! none.
+use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
+
+use super::*;
+
+/// The CLI on PATH, or why these tests do not run.
+fn cli() -> Option<PathBuf> {
+    match executable(None, Path::new("settings.json")) {
+        Ok(cli) => Some(cli),
+        Err(e) => { eprintln!("skipped: {e}"); None }
+    }
+}
+
+/// A database file made by the CLI itself, with `sql` run in it.
+fn database(cli: &Path, dir: &Path, sql: &str) -> PathBuf {
+    let path = dir.join("d.duckdb");
+    let status = std::process::Command::new(cli).args(["-no-agent", "-init", NO_INIT]).arg(&path).arg(sql).status().unwrap();
+    assert!(status.success());
+    path
+}
+
+fn next(events: &async_channel::Receiver<Event>) -> Event {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Ok(event) = events.try_recv() { return event; }
+        assert!(Instant::now() < deadline, "no event");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn opened(cli: PathBuf, path: &Path) -> (Duckdb, async_channel::Receiver<Event>, Arc<Catalog>) {
+    let (tx, rx) = async_channel::unbounded();
+    let db = Duckdb::open(cli, path, 7, tx).unwrap();
+    match next(&rx) {
+        Event::Opened { connection: 7, catalog: Ok(catalog) } => (db, rx, catalog),
+        other => panic!("{other:?}"),
+    }
+}
+
+type Page = (Option<Vec<Column>>, Vec<Vec<Value>>, bool);
+
+fn ran(db: &Duckdb, rx: &async_channel::Receiver<Event>, statement: u64, sql: &str) -> Result<Page, String> {
+    db.run(statement, sql.into());
+    match next(rx) {
+        Event::Page { statement: s, columns, rows, more, .. } if s == statement => Ok((columns, rows, more)),
+        Event::Failed { statement: s, error, .. } if s == statement => Err(error),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn values_keep_types_null_and_empty_text_apart_and_survive_quotes_and_line_breaks() {
+    let Some(cli) = cli() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let path = database(&cli, dir.path(), "create table t(a int, b varchar, c double, d boolean, e decimal(10,2), f blob); \
+        insert into t values (1, 'x,y', 1.5, true, 3.14, '\\x5C\\x00A'::blob), (2, '', null, false, null, ''::blob), (3, e'line\\n\"q\" é', 2, null, 1, null);");
+    let (db, rx, catalog) = opened(cli, &path);
+    assert_eq!(catalog.relations.iter().map(|r| (r.name.as_str(), r.columns.len())).collect::<Vec<_>>(), [("t", 6)]);
+    let (columns, rows, more) = ran(&db, &rx, 1, "select * from t order by a").unwrap();
+    let columns = columns.unwrap();
+    assert_eq!(columns.iter().map(|c| (c.name.as_str(), c.declared.as_deref())).collect::<Vec<_>>(),
+        [("a", Some("INTEGER")), ("b", Some("VARCHAR")), ("c", Some("DOUBLE")), ("d", Some("BOOLEAN")), ("e", Some("DECIMAL(10,2)")), ("f", Some("BLOB"))]);
+    assert!(!more);
+    assert_eq!(rows, [
+        vec![Value::Integer(1), Value::Text("x,y".into()), Value::Real(1.5), Value::Boolean(true), Value::Text("3.14".into()), Value::Blob(vec![b'\\', 0, b'A'])],
+        vec![Value::Integer(2), Value::Text(String::new()), Value::Null, Value::Boolean(false), Value::Null, Value::Blob(Vec::new())],
+        vec![Value::Integer(3), Value::Text("line\n\"q\" é".into()), Value::Real(2.0), Value::Null, Value::Text("1.00".into()), Value::Null],
+    ]);
+    // A statement with no result, then one whose session state carries.
+    assert_eq!(ran(&db, &rx, 2, "create temp table k as select 42 as n").unwrap(), (Some(Vec::new()), Vec::new(), false));
+    assert_eq!(ran(&db, &rx, 3, "select n from k").unwrap().1, [vec![Value::Integer(42)]]);
+    // An error is the database's, and the next statement runs.
+    assert!(ran(&db, &rx, 4, "select * from nowhere").unwrap_err().contains("nowhere"));
+    assert!(ran(&db, &rx, 5, "select 1 where false").unwrap().1.is_empty());
+}
+
+#[test]
+fn results_page_and_a_later_statement_closes_an_open_one() {
+    let Some(cli) = cli() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let path = database(&cli, dir.path(), "create table t as select range as x from range(1200);");
+    let (db, rx, _) = opened(cli, &path);
+    let (_, rows, more) = ran(&db, &rx, 1, "select x from t order by x").unwrap();
+    assert!(rows.len() == PAGE && more);
+    db.fetch(1, 10);
+    assert!(matches!(next(&rx), Event::Page { statement: 1, rows, more: true, .. } if rows[0] == vec![Value::Integer(500)]));
+    db.fetch(1, 11);
+    assert!(matches!(next(&rx), Event::Page { statement: 1, rows, more: false, .. } if rows.len() == 200));
+    let (_, _, more) = ran(&db, &rx, 2, "select x from t").unwrap();
+    assert!(more);
+    assert_eq!(ran(&db, &rx, 3, "select 7").unwrap().1, [vec![Value::Integer(7)]], "the open result is read to its end first");
+    db.fetch(2, 12);
+    assert!(matches!(next(&rx), Event::Failed { statement: 2, .. }), "a closed result fetches no more");
+}
+
+#[test]
+fn read_only_refuses_writes_attached_writes_and_file_writes_and_the_file_stays() {
+    let Some(cli) = cli() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let path = database(&cli, dir.path(), "create table t(x int); insert into t values (1);");
+    let other = dir.path().join("other.duckdb");
+    let status = std::process::Command::new(&cli).args(["-no-agent", "-init", NO_INIT]).arg(&other).arg("create table u(y int);").status().unwrap();
+    assert!(status.success());
+    let (before, other_before) = (std::fs::read(&path).unwrap(), std::fs::read(&other).unwrap());
+    let (db, rx, _) = opened(cli, &path);
+    assert!(ran(&db, &rx, 1, "insert into t values (2)").unwrap_err().contains("read-only"));
+    ran(&db, &rx, 2, &format!("attach '{}' as o", other.display())).unwrap();
+    assert!(ran(&db, &rx, 3, "insert into o.u values (1)").unwrap_err().contains("read-only"));
+    let copied = dir.path().join("x.csv");
+    assert_eq!(ran(&db, &rx, 4, &format!("COPY t TO '{}'", copied.display())).unwrap_err(), WRITES_FILE);
+    assert_eq!(ran(&db, &rx, 5, &format!("export database '{}'", dir.path().join("out").display())).unwrap_err(), WRITES_FILE);
+    assert!(!copied.exists() && !dir.path().join("out").exists());
+    // Framing-breaking input is refused before it is sent, and the session stays.
+    assert!(ran(&db, &rx, 6, ".shell touch x").unwrap_err().contains("Dot commands"));
+    assert!(ran(&db, &rx, 7, "select 'unterminated").is_err());
+    assert!(ran(&db, &rx, 8, "select 1; select 2").unwrap_err().contains("One statement"));
+    assert_eq!(ran(&db, &rx, 9, "select count(*) from t").unwrap().1, [vec![Value::Integer(1)]]);
+    drop(db);
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(std::fs::read(&other).unwrap(), other_before);
+}
+
+#[test]
+fn stop_ends_a_long_query_within_a_second_and_the_session_restarts() {
+    let Some(cli) = cli() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let path = database(&cli, dir.path(), "create table t(x int);");
+    let (db, rx, _) = opened(cli, &path);
+    ran(&db, &rx, 1, "create temp table k(a int)").unwrap();
+    db.run(2, "select sum(hash(i)) from range(100000000000) r(i)".into());
+    std::thread::sleep(Duration::from_millis(300));
+    let stopped = Instant::now();
+    db.stop(2..=2);
+    match next(&rx) {
+        Event::Failed { statement: 2, error, .. } => assert!(error.contains("interrupt") && error.contains(RESTARTED), "{error}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(stopped.elapsed() < Duration::from_secs(2), "{:?}", stopped.elapsed());
+    // Stopped before it started: no restart needed.
+    db.run(3, "select 1".into());
+    db.stop(3..=3);
+    assert!(matches!(next(&rx), Event::Failed { statement: 3, .. }));
+    assert!(ran(&db, &rx, 4, "select * from k").unwrap_err().contains('k'), "the temporary table went with the session");
+    assert_eq!(ran(&db, &rx, 5, "select 2").unwrap().1, [vec![Value::Integer(2)]]);
+}
+
+#[test]
+fn a_whole_result_exports_and_a_stopped_export_leaves_no_file() {
+    let Some(cli) = cli() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let path = database(&cli, dir.path(), "create table t as select range as x, range % 2 = 0 as even from range(200100);");
+    let (db, rx, _) = opened(cli, &path);
+    let exported = |rx: &async_channel::Receiver<Event>, id: u64| match next(rx) {
+        Event::Exported { export, outcome, .. } if export == id => outcome,
+        other => panic!("{other:?}"),
+    };
+    let one = dir.path().join("one.json");
+    db.export(1, "select 1 as a, true as b, null::varchar as c, 2.5::double as e".into(), export::Format::Json, one.clone());
+    assert_eq!(exported(&rx, 1), Ok(1));
+    assert_eq!(std::fs::read_to_string(&one).unwrap(), "[\n{\"a\":1,\"b\":true,\"c\":null,\"e\":2.5}\n]\n");
+    let all = dir.path().join("all.csv");
+    db.export(2, "select x, even from t order by x".into(), export::Format::Csv, all.clone());
+    assert_eq!(exported(&rx, 2), Ok(200_100));
+    let slow = dir.path().join("slow.csv");
+    db.export(3, "select sum(hash(i)) from range(100000000000) r(i)".into(), export::Format::Csv, slow.clone());
+    std::thread::sleep(Duration::from_millis(300));
+    db.stop(3..=3);
+    assert!(exported(&rx, 3).unwrap_err().contains(RESTARTED));
+    assert!(!slow.exists());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 3, "no temporary file stays");
+    assert_eq!(ran(&db, &rx, 4, "select 3").unwrap().1, [vec![Value::Integer(3)]]);
+}
+
+#[test]
+fn a_missing_file_or_cli_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(executable(Some(&dir.path().join("nope")), Path::new("settings.json")).unwrap_err().contains("duckdb_executable"));
+    let Some(cli) = cli() else { return };
+    let (tx, rx) = async_channel::unbounded();
+    let _db = Duckdb::open(cli.clone(), &dir.path().join("none.duckdb"), 7, tx.clone()).unwrap();
+    match next(&rx) {
+        Event::Opened { catalog: Err(e), .. } => assert!(e.contains("does not exist"), "{e}"),
+        other => panic!("{other:?}"),
+    }
+    test(Ok(cli), &database(&executable(None, Path::new("s")).unwrap(), dir.path(), "create table a(x int); create view b as select 1;"), 9, tx);
+    assert!(matches!(next(&rx), Event::Tested { test: 9, outcome: Ok(text) } if text == "Opened read-only: 2 tables and views"));
+}
+
+#[test]
+fn blobs_and_refusals_without_the_cli() {
+    assert_eq!(blob("\\x5C\\x00A\\xC3"), [b'\\', 0, b'A', 0xc3]);
+    assert_eq!(refused("select ';' -- ; trailing\n;"), None);
+    assert_eq!(refused("  -- c\n.read x"), Some("Dot commands belong to the DuckDB CLI: Lenz SQL sends SQL only".into()));
+    assert_eq!(refused("copy (select 1) to 'x.parquet'"), Some(WRITES_FILE.into()));
+    assert_eq!(refused("copy t from 'x.csv'"), None, "the database refuses it");
+}

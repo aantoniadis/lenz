@@ -105,7 +105,7 @@ fn postgres_in_a_disposable_container() {
 
     // Typed values from the text the server prints.
     let (rows, more, _) = ran(&pg, &rx, 1, "select * from t").unwrap();
-    assert_eq!(rows, [vec![Value::Integer(1), Value::Real(1.5), Value::Text("true".into()), Value::Blob(vec![0x0a, 0xff]), Value::Text("12.50".into()), Value::Null]]);
+    assert_eq!(rows, [vec![Value::Integer(1), Value::Real(1.5), Value::Boolean(true), Value::Blob(vec![0x0a, 0xff]), Value::Text("12.50".into()), Value::Null]]);
     assert!(!more);
     // A statement no cursor holds runs as itself.
     let (rows, _, _) = ran(&pg, &rx, 2, "show server_version").unwrap();
@@ -173,13 +173,13 @@ fn postgres_in_a_disposable_container() {
     let ca = Server { ca_file: Some(db.certs.path().join("ca.pem")), ..db.server(Tls::VerifyFull) };
     let (pg, rx, opened) = open(ca.clone());
     assert!(opened.is_ok(), "{opened:?}");
-    assert_eq!(ran(&pg, &rx, 60, "select ssl from pg_stat_ssl where pid = pg_backend_pid()").unwrap().0, [vec![Value::Text("true".into())]]);
+    assert_eq!(ran(&pg, &rx, 60, "select ssl from pg_stat_ssl where pid = pg_backend_pid()").unwrap().0, [vec![Value::Boolean(true)]]);
     let (_, _, refused) = open(Server { host: "127.0.0.1".into(), ..ca });
     assert!(refused.unwrap_err().contains("not valid for name"));
     // require encrypts without checking.
     let (pg, rx, opened) = open(db.server(Tls::Require));
     assert!(opened.is_ok(), "{opened:?}");
-    assert_eq!(ran(&pg, &rx, 61, "select ssl from pg_stat_ssl where pid = pg_backend_pid()").unwrap().0, [vec![Value::Text("true".into())]]);
+    assert_eq!(ran(&pg, &rx, 61, "select ssl from pg_stat_ssl where pid = pg_backend_pid()").unwrap().0, [vec![Value::Boolean(true)]]);
 
     // statement_timeout through the startup options.
     let (pg, rx, _) = open(Server { statement_timeout: Some("300ms".into()), ..db.server(Tls::Disable) });
@@ -208,10 +208,10 @@ fn a_whole_result_exports_in_its_own_read_only_cursor_and_stops_leaving_no_file(
     let (pg, rx, _) = open(db.server(Tls::Disable));
     let dir = tempfile::tempdir().unwrap();
     let file = |name: &str| dir.path().join(name);
-    // Typed by the column; a boolean is the text PostgreSQL prints.
+    // Typed by the column, a boolean too.
     pg.export(1, "select 1 as a, true as b, null::text as c, '\\x0aff'::bytea as d, 2.5::float8 as e".into(), Format::Json, file("one.json"));
     assert_eq!(exported(&rx, 1), Ok(1));
-    assert_eq!(std::fs::read_to_string(file("one.json")).unwrap(), "[\n{\"a\":1,\"b\":\"true\",\"c\":null,\"d\":\"x'0aff'\",\"e\":2.5}\n]\n");
+    assert_eq!(std::fs::read_to_string(file("one.json")).unwrap(), "[\n{\"a\":1,\"b\":true,\"c\":null,\"d\":\"x'0aff'\",\"e\":2.5}\n]\n");
     // Past the rows a result keeps, while another result's cursor is open: that cursor still fetches after.
     let (rows, more, _) = ran(&pg, &rx, 2, "select x from big").unwrap();
     assert!(rows.len() == PAGE && more);
@@ -261,7 +261,7 @@ fn copy_to_is_found_by_its_words() {
 fn values_keep_their_types_from_text() {
     assert_eq!(value(Some("-7"), Some(&Type::INT8)), Value::Integer(-7));
     assert_eq!(value(Some("NaN"), Some(&Type::FLOAT8)).display(), "NaN");
-    assert_eq!(value(Some("f"), Some(&Type::BOOL)), Value::Text("false".into()));
+    assert_eq!(value(Some("f"), Some(&Type::BOOL)), Value::Boolean(false));
     assert_eq!(value(Some("\\x00ff"), Some(&Type::BYTEA)), Value::Blob(vec![0, 255]));
     assert_eq!(value(Some("1.10"), Some(&Type::NUMERIC)), Value::Text("1.10".into()), "numeric keeps its digits");
     assert_eq!(value(None, Some(&Type::TEXT)), Value::Null);
