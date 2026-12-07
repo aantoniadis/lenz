@@ -362,3 +362,77 @@ fn at_caret_picks_the_statement_in_or_before_the_caret() {
     assert_eq!(at_caret(&s, 99), Some(12..20));
     assert_eq!(at_caret(&[], 3), None);
 }
+
+/// The active file's gutter controls as Lenz Code's view shows them: line and glyph.
+fn gutter(f: &Fixture) -> Vec<(usize, char)> {
+    let tab = f.editor.state().active().unwrap().id();
+    f.editor.state().test_controls(tab, 0..1000).iter().map(|c| (c.line, c.mark.glyph())).collect()
+}
+
+#[test]
+fn the_run_gutter_runs_one_statement_and_keeps_its_outcome_through_edits() {
+    let mut f = fixture(&[("a", NUMBERS)]);
+    let console = f.console("a");
+    let text = "select 1;\n\nselect nope;\nselect 3;\n";
+    f.open(&console, text);
+    assert_eq!(gutter(&f), [(0, '▶'), (2, '▶'), (3, '▶')], "a control on each statement's first line");
+    // A click on a control reaches Lenz SQL as Lenz Code's test click on that line; the caret does not move.
+    f.caret(0);
+    f.editor.dispatch(Code::RunTests(code_core::session::RunScope::Line(3)));
+    f.sql.sync(&mut f.editor);
+    f.settle(|s, _| !s.busy());
+    assert_eq!(f.sqls(), ["select 3"], "only the clicked statement ran");
+    assert_eq!(f.editor.state().selection().map(|s| s.head), Some(0));
+    assert_eq!(gutter(&f), [(0, '▶'), (2, '▶'), (3, '✓')]);
+    f.editor.dispatch(Code::RunTests(code_core::session::RunScope::Line(2)));
+    f.settle(|s, _| !s.busy());
+    assert_eq!(gutter(&f), [(0, '▶'), (2, '✗'), (3, '▶')], "a run replaces the file's results, and so the marks");
+    // Lines inserted above move the mark with its statement; an edit inside it returns it to ▶.
+    f.caret(0);
+    f.editor.dispatch(Code::InsertText { text: "-- note\n".into(), kind: code_core::text::EditKind::Typing });
+    f.sql.sync(&mut f.editor);
+    assert_eq!(gutter(&f), [(1, '▶'), (3, '✗'), (4, '▶')]);
+    let nope = text.find("nope").unwrap() + "-- note\n".len();
+    f.caret(nope);
+    f.editor.dispatch(Code::InsertText { text: "x".into(), kind: code_core::text::EditKind::Typing });
+    f.sql.sync(&mut f.editor);
+    assert_eq!(gutter(&f), [(1, '▶'), (3, '▶'), (4, '▶')]);
+    assert_eq!(std::fs::read_to_string(&console).unwrap(), text, "the gutter writes nothing");
+}
+
+#[test]
+fn the_run_gutter_follows_run_file_and_stop_and_an_outcome_shows_its_result() {
+    let mut f = fixture(&[("a", NUMBERS)]);
+    let console = f.console("a");
+    f.open(&console, &format!("select 1;\n{ENDLESS};\nselect 2;\n"));
+    f.sql.run(Command::RunFile, &mut f.editor).unwrap();
+    f.settle(|s, _| s.running().is_some_and(|(_, r)| r.start > 0));
+    assert_eq!(gutter(&f), [(0, '✓'), (1, '●'), (2, '▶')], "the running statement shows it; the queued one runs later");
+    f.editor.dispatch(Code::RunTests(code_core::session::RunScope::Line(2)));
+    f.sql.sync(&mut f.editor);
+    assert_eq!(f.sql.notice(), Some(RUNNING), "▶ waits for the run like Run does");
+    f.sql.run(Command::Stop, &mut f.editor).unwrap();
+    f.settle(|s, _| !s.busy());
+    assert_eq!(gutter(&f), [(0, '✓'), (1, '○'), (2, '○')], "stopped and skipped");
+    let tab = f.editor.state().active().unwrap().id();
+    assert!(f.editor.state().test_control_tooltip(tab, 1).unwrap().starts_with("Stopped after"));
+    // A click on an outcome shows that statement's result tab, running nothing.
+    for line in [2, 0] {
+        f.editor.dispatch(Code::RunTests(code_core::session::RunScope::Line(line)));
+        f.sql.sync(&mut f.editor);
+        assert_eq!((f.results().shown, f.states()), (line, vec![State::Done, State::Stopped, State::Skipped]));
+    }
+    assert!(!f.sql.busy());
+}
+
+#[test]
+fn a_file_without_statements_has_no_gutter() {
+    let mut f = fixture(&[("a", NUMBERS)]);
+    let console = f.console("a");
+    f.open(&console, "-- nothing yet\n");
+    let tab = f.editor.state().active().unwrap().id();
+    assert!(!f.editor.state().has_test_controls(tab));
+    f.editor.dispatch(Code::InsertText { text: "select 1;".into(), kind: code_core::text::EditKind::Typing });
+    f.sql.sync(&mut f.editor);
+    assert!(f.editor.state().has_test_controls(tab));
+}

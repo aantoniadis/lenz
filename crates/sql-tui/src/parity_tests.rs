@@ -135,6 +135,24 @@ fn a_console_session_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     assert_eq!(statements[0].2, 2 * sql_core::result::PAGE, "a second page was fetched");
     assert_eq!((statements[0].3, statements[0].4), (Some((0, false)), Some(2 * sql_core::result::PAGE - 1)), "descending");
 
+    // A click on the 1st statement's gutter control runs it alone, and marks it.
+    gui.v.update(|w, cx| { let _ = w.draw(cx); });
+    let (x, y) = gui.window.read_with(&gui.v, |w, cx| w.editor().read(cx).run_control_point(0, 0)).unwrap().expect("a GUI run column");
+    gui.v.simulate_click(gpui::point(px(x), px(y)), gpui::Modifiers::none());
+    gui.settle();
+    crate::tests::screen(&mut tui, 100, 30);
+    let (column, row) = tui.editor.0.run_control_cell(0).expect("a terminal run column");
+    for kind in [crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left), crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left)] {
+        tui.handle(crossterm::event::Event::Mouse(crossterm::event::MouseEvent { kind, column, row, modifiers: none }));
+    }
+    settle_until(&mut tui, |app| !app.sql.busy());
+    let (statements, ..) = compare(&mut gui, &mut tui, "a click on the 1st statement's gutter control");
+    assert_eq!(statements.iter().map(|s| (s.0.as_str(), s.1.clone())).collect::<Vec<_>>(), [("select 1", State::Done)]);
+    let tab = tui.editor.session().state().active().unwrap().id();
+    let marks = |session: &Session| session.state().test_controls(tab, 0..10).iter().map(|c| c.mark.glyph()).collect::<String>();
+    assert_eq!(gui.window.read_with(&gui.v, |w, cx| { let s = w.session(cx); let t = s.state().active().unwrap().id(); s.state().test_controls(t, 0..10).iter().map(|c| c.mark.glyph()).collect::<String>() }).unwrap(), marks(tui.editor.session()));
+    assert_eq!(marks(tui.editor.session()), "✓▶▶▶");
+
     // Run File reaches the endless statement; Stop ends it and skips nothing after it.
     gui.v.simulate_keystrokes("ctrl-shift-enter");
     tui_keys(&mut tui, &[(KeyCode::F(9), shift)]);

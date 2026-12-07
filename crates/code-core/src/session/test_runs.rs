@@ -106,6 +106,9 @@ impl State {
 
     /// The run controls a tab shows on lines `rows`: one per line with a test, with the test's last result.
     pub fn test_controls(&self, tab: TabId, rows: std::ops::Range<usize>) -> Vec<crate::test_results::Control> {
+        if let Some(runs) = self.host_runs(tab) {
+            return runs.iter().filter(|r| rows.contains(&r.line)).map(|r| crate::test_results::Control { line: r.line, group: false, mark: r.mark, stale: false }).collect();
+        }
         let Some(t) = self.tabs.iter().find(|t| t.id == tab) else { return Vec::new() };
         let Some(tests) = t.runnable_tests() else { return Vec::new() };
         self.test_results.controls(&t.source, tests, rows)
@@ -118,6 +121,7 @@ impl State {
 
     /// What the run control on `line` of a tab says when pointed at (or the caret is on its line).
     pub fn test_control_tooltip(&self, tab: TabId, line: usize) -> Option<String> {
+        if let Some(runs) = self.host_runs(tab) { return runs.iter().find(|r| r.line == line).map(|r| r.tip.clone()); }
         let t = self.tabs.iter().find(|t| t.id == tab)?;
         self.test_results.tooltip(&t.source, t.tests.as_ref()?, line)
     }
@@ -125,7 +129,7 @@ impl State {
     /// Whether a tab shows run controls on any line: a view reserves their gutter column only then, so other files'
     /// text never moves. Cheap enough to ask on every layout.
     pub fn has_test_controls(&self, tab: TabId) -> bool {
-        self.tabs.iter().find(|t| t.id == tab).and_then(Tab::runnable_tests).is_some()
+        self.host_runs(tab).is_some() || self.tabs.iter().find(|t| t.id == tab).and_then(Tab::runnable_tests).is_some()
     }
 
     /// Whether to open Lenz Diff by itself for a run's first value mismatch.
@@ -256,6 +260,14 @@ impl Session {
     }
 
     pub(super) fn run_tests(&mut self, scope: RunScope) -> Effect {
+        // A click on a host's run control (both adapters send the line clicked) is the host's to act on.
+        if let RunScope::Line(line) = scope
+            && let Some(tab) = self.state.active().filter(|t| self.state.host_runs(t.id).is_some_and(|runs| runs.iter().any(|r| r.line == line)))
+        {
+            let n = self.state.host_run_click.as_ref().map_or(0, |c| c.0) + 1;
+            self.state.host_run_click = Some((n, tab.source.clone(), line));
+            return Effect { repaint: true, ..Effect::default() };
+        }
         let id = match scope {
             RunScope::Caret | RunScope::Line(_) => CommandId::RunTestAtCaret,
             RunScope::File => CommandId::RunTestsInFile,

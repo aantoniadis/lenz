@@ -442,3 +442,55 @@ fn the_pane_edge_drags_over_lenz_codes_view_and_leaves_it_alone(cx: &mut TestApp
     let line = read(&mut f, |w, _| w.line_h());
     assert!(read(&mut f, |w, _| w.pane_h) >= 3.0 * line - 0.5);
 }
+
+/// The run controls painted in Lenz Code's gutter: line and glyph.
+fn gutter(f: &mut Fixture) -> Vec<(usize, char)> {
+    draw(&mut f.v);
+    read(f, |w, cx| w.editor.read(cx).run_controls().iter().map(|&(_, line, glyph, _)| (line, glyph)).collect())
+}
+
+fn click_gutter(f: &mut Fixture, line: usize) {
+    draw(&mut f.v);
+    let (x, y) = read(f, |w, cx| w.editor.read(cx).run_control_point(0, line)).expect("a run column");
+    f.v.simulate_click(gpui::point(px(x), px(y)), Modifiers::none());
+    settle(f, |_, _| true);
+}
+
+#[gpui::test]
+fn a_click_on_a_statements_gutter_control_runs_it_and_an_outcome_shows_its_result(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    let text = "select 1;\nselect nope;\nselect 3;";
+    let path = console(&mut f, text, 0);
+    assert_eq!(gutter(&mut f), [(0, '▶'), (1, '▶'), (2, '▶')]);
+    click_gutter(&mut f, 1);
+    assert_eq!(read(&mut f, |w, cx| w.sql.results(w.session(cx)).unwrap().statements.iter().map(|s| s.sql.clone()).collect::<Vec<_>>()), ["select nope"]);
+    assert_eq!(gutter(&mut f), [(0, '▶'), (1, '✗'), (2, '▶')]);
+    click_gutter(&mut f, 2);
+    assert_eq!(gutter(&mut f), [(0, '▶'), (1, '▶'), (2, '✓')], "only the last run's outcomes show");
+    assert_eq!(read(&mut f, |w, cx| w.session(cx).state().selection().map(|s| s.head)), Some(0), "the caret stays");
+    // Lenz Code's own test runs never started.
+    assert!(!read(&mut f, |w, cx| w.session(cx).state().test_results().running()));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+}
+
+#[gpui::test]
+fn the_gutter_marks_the_running_statement_and_an_outcome_click_shows_its_tab(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    console(&mut f, &format!("select 1;\n{ENDLESS};\nselect 3;"), 0);
+    f.v.simulate_keystrokes("ctrl-shift-enter");
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while read(&mut f, |w, _| w.sql.running().is_none_or(|(_, r)| r.start == 0)) {
+        f.window.update(&mut f.v, |w, _, cx| w.poll(cx)).unwrap();
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert_eq!(gutter(&mut f), [(0, '✓'), (1, '●'), (2, '▶')]);
+    f.v.simulate_keystrokes("ctrl-f2");
+    settle(&mut f, |_, _| true);
+    assert_eq!(gutter(&mut f), [(0, '✓'), (1, '○'), (2, '○')]);
+    click_gutter(&mut f, 0);
+    assert_eq!(read(&mut f, |w, cx| w.sql.results(w.session(cx)).unwrap().shown), 0);
+    click_gutter(&mut f, 2);
+    assert_eq!(read(&mut f, |w, cx| w.sql.results(w.session(cx)).unwrap().shown), 2);
+    assert_eq!(states(&mut f), [State::Done, State::Stopped, State::Skipped], "an outcome's click runs nothing");
+}

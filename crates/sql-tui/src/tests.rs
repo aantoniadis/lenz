@@ -67,7 +67,7 @@ pub(crate) fn settle_until(app: &mut App, done: impl Fn(&App) -> bool) {
 pub(crate) fn settle(app: &mut App) { settle_until(app, |app| !app.sql.busy()); }
 
 /// The screen's text, one string per row.
-fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
+pub(crate) fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     terminal.draw(|frame| app.draw(frame)).unwrap();
     let buffer = terminal.backend().buffer();
@@ -307,4 +307,51 @@ fn quit_goes_through_lenz_codes_close_and_asks_about_unsaved_files() {
     assert!(app.editor.0.modal(), "Lenz Code's close question is open");
     assert!(!press(&mut app, KeyCode::Esc, KeyModifiers::NONE), "cancelled");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;");
+}
+
+/// The run controls drawn in Lenz Code's gutter, by line: the glyph in the run column's cell.
+fn gutter(app: &mut App, lines: usize) -> Vec<(usize, String)> {
+    let rows = screen(app, 100, 30);
+    (0..lines).filter_map(|line| {
+        let (x, y) = app.editor.0.run_control_cell(line)?;
+        Some((line, rows[y as usize].chars().nth(x as usize)?.to_string()))
+    }).collect()
+}
+
+fn click_gutter(app: &mut App, line: usize) {
+    let (column, row) = app.editor.0.run_control_cell(line).expect("a run control");
+    for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {
+        app.handle(Event::Mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE }));
+    }
+    settle_until(app, |app| !app.sql.busy());
+}
+
+#[test]
+fn a_click_on_a_statements_gutter_control_runs_it_and_an_outcome_shows_its_result() {
+    let text = "select 1;\nselect nope;\nselect 3;";
+    let (_dir, mut app, path) = console(text);
+    caret(&mut app, 0);
+    let marks = |app: &mut App| gutter(app, 3).into_iter().map(|(l, g)| format!("{l}{g}")).collect::<Vec<_>>();
+    assert_eq!(marks(&mut app), ["0▶", "1▶", "2▶"]);
+    click_gutter(&mut app, 1);
+    assert_eq!(sqls(&app), ["select nope"]);
+    assert_eq!(marks(&mut app), ["0▶", "1✗", "2▶"]);
+    click_gutter(&mut app, 2);
+    assert_eq!(marks(&mut app), ["0▶", "1▶", "2✓"]);
+    assert_eq!(app.editor.session().state().selection().map(|s| s.head), Some(0), "the caret stays");
+    assert!(!app.editor.session().state().test_results().running());
+    // Run File, then Stop: the stopped and skipped marks, and an outcome's click shows its tab.
+    let endless = format!("select 1;\n{ENDLESS};\nselect 3;");
+    app.editor.0.dispatch(Code::SelectAll);
+    app.editor.0.dispatch(Code::InsertText { text: endless, kind: code_core::text::EditKind::Paste });
+    press(&mut app, KeyCode::Home, KeyModifiers::CONTROL);
+    press(&mut app, KeyCode::F(9), KeyModifiers::SHIFT);
+    settle_until(&mut app, |app| app.sql.running().is_some_and(|(_, r)| r.start > 0));
+    assert_eq!(marks(&mut app), ["0✓", "1●", "2▶"]);
+    press(&mut app, KeyCode::F(2), KeyModifiers::CONTROL);
+    settle_until(&mut app, |app| !app.sql.busy());
+    assert_eq!(marks(&mut app), ["0✓", "1○", "2○"]);
+    click_gutter(&mut app, 2);
+    assert_eq!((app.sql.results(app.editor.session()).unwrap().shown, states(&app)), (2, vec![State::Done, State::Stopped, State::Skipped]));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), text, "nothing was saved");
 }

@@ -246,6 +246,8 @@ pub enum Command {
     SetHostMark { path: PathBuf, range: Option<std::ops::Range<usize>> },
     /// The host's status item (its connection's state), shown where Lenz Code's SQL item goes.
     SetHostStatus(String),
+    /// The run controls the host puts in the gutter of the file at `path`, in place of test controls; empty: none.
+    SetHostRuns { path: PathBuf, runs: Vec<crate::host::HostRun> },
     /// Create a durable personal file in app-owned storage.
     NewScratch(String),
     /// A new scratch file of [`crate::scratch::KINDS`]`[kind]`, named `scratch_N.<extension>` (the next free N), opened
@@ -2087,6 +2089,9 @@ pub struct State {
     host_mark: Option<(PathBuf, std::ops::Range<usize>)>,
     /// The host's status item.
     host_status: String,
+    /// The host's run controls per file, by line, and the last one clicked: a count of clicks, its file and line.
+    host_runs: std::collections::HashMap<PathBuf, Vec<crate::host::HostRun>>,
+    host_run_click: Option<(u64, PathBuf, usize)>,
     /// The start screen's keyboard selection (see [`State::start_selected`]).
     start_selected: usize,
     /// The git branch of each recent project, as last read off the UI thread.
@@ -2779,6 +2784,16 @@ impl State {
     /// The range of `tab` its host marks (the running statement).
     pub fn host_mark(&self, tab: &Tab) -> Option<std::ops::Range<usize>> {
         self.host_mark.as_ref().filter(|(path, _)| *path == tab.source).map(|(_, range)| range.clone())
+    }
+    /// The host's run control last clicked: how many were clicked so far (a host acts on each count once), its file and
+    /// its 0-based line.
+    pub fn host_run_click(&self) -> Option<(u64, &Path, usize)> {
+        self.host_run_click.as_ref().map(|(n, path, line)| (*n, path.as_path(), *line))
+    }
+    /// Tab `id`'s run controls from the host, when it supplied any for its file.
+    pub(crate) fn host_runs(&self, id: TabId) -> Option<&[crate::host::HostRun]> {
+        let tab = self.tabs.iter().find(|t| t.id == id)?;
+        self.host_runs.get(&tab.source).map(Vec::as_slice)
     }
     /// Tab `id`'s SQL context from the host (`None`: no host, or none supplied for its file).
     fn host_sql(&self, id: TabId) -> Option<&HostSql> {
@@ -3709,6 +3724,8 @@ impl Session {
                 host_sql: Default::default(),
                 host_mark: None,
                 host_status: String::new(),
+                host_runs: Default::default(),
+                host_run_click: None,
                 start_selected: 0,
                 recent_branches: Default::default(),
                 terminal: crate::terminal::State::default(),
@@ -5497,6 +5514,11 @@ impl Session {
             Command::SetHostStatus(status) => {
                 let changed = self.state.host_status != status;
                 self.state.host_status = status;
+                Effect { repaint: changed, ..Effect::default() }
+            }
+            Command::SetHostRuns { path, runs } => {
+                let changed = self.state.host_runs.get(&path).map_or(!runs.is_empty(), |old| *old != runs);
+                if runs.is_empty() { self.state.host_runs.remove(&path); } else { self.state.host_runs.insert(path, runs); }
                 Effect { repaint: changed, ..Effect::default() }
             }
             Command::SetHostMark { path, range } => {

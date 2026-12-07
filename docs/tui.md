@@ -17,6 +17,11 @@ Code's whole view:
   skips the rest, or ends a Fetch More (the pages before it stay). Lenz Code's status bar shows the connection, or
   the statement and time while one runs, and the running statement is marked in the editor until it ends or the
   file is edited.
+- The run gutter, in Lenz Code's test-run column of each open `.sql` file, puts a control on each statement's first
+  line: ▶ until it ran, then its last run's outcome as the results tabs show it (● running, ✓ done, ✗ failed, ○
+  stopped or skipped; pointing at it in the GUI says which). Clicking ▶ runs that statement alone without moving the
+  caret (refused, with the reason, while a run is in progress); clicking an outcome shows its result tab. Marks move
+  with lines added above; an edit inside a statement returns it to ▶. A file without statements has no column.
 - The results pane under the editor shows the active file's last run, a tab per statement: a table (names with
   dimmed types, row numbers, column lines; GUI columns resize by their header's edge) of 500-row pages (Fetch More, or moving past the last row), bounded at 200,000 rows or 64 MiB with a notice;
   view-only sort and filter; NULL dimmed and distinct from empty text; a value viewer (Enter); statement and fetch

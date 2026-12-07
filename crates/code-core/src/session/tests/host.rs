@@ -100,3 +100,32 @@ fn the_host_mark_and_status_show_while_code_status_items_hide() {
     s.dispatch(Command::SetHostMark { path: a, range: None });
     assert_eq!(mark(&s), None);
 }
+
+#[test]
+fn a_hosts_run_controls_take_the_test_column_and_their_clicks_are_the_hosts() {
+    use crate::host::HostRun;
+    use crate::test_results::{Mark, Outcome};
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, root) = consoles(d.path());
+    let a = root.join("a/console.sql");
+    let tab = s.state().active().unwrap().id();
+    assert!(!s.state().has_test_controls(tab), "an SQL file has no test controls of its own");
+    s.dispatch(Command::SetHost(Some(sql_host())));
+    let runs = vec![HostRun { line: 0, mark: Mark::NotRun, tip: "Run statement".into() }, HostRun { line: 2, mark: Mark::Ended(Outcome::Passed), tip: "Done".into() }];
+    assert!(s.dispatch(Command::SetHostRuns { path: a.clone(), runs: runs.clone() }).repaint);
+    assert!(!s.dispatch(Command::SetHostRuns { path: a.clone(), runs }).repaint, "the same controls change nothing");
+    assert!(s.state().has_test_controls(tab));
+    let shown: Vec<_> = s.state().test_controls(tab, 0..10).iter().map(|c| (c.line, c.mark.glyph())).collect();
+    assert_eq!(shown, [(0, '▶'), (2, '✓')]);
+    assert_eq!(s.state().test_control_tooltip(tab, 2).as_deref(), Some("Done"));
+    // Both adapters send a click as a run of that line: the host takes it, and no test run starts.
+    s.dispatch(Command::RunTests(RunScope::Line(2)));
+    assert_eq!(s.state().host_run_click(), Some((1, a.as_path(), 2)));
+    assert!(!s.state().test_results().running());
+    s.dispatch(Command::RunTests(RunScope::Line(1)));
+    assert_eq!(s.state().host_run_click(), Some((1, a.as_path(), 2)), "a line without a control is no click");
+    s.dispatch(Command::RunTests(RunScope::Line(0)));
+    assert_eq!(s.state().host_run_click(), Some((2, a.as_path(), 0)));
+    s.dispatch(Command::SetHostRuns { path: a, runs: Vec::new() });
+    assert!(!s.state().has_test_controls(tab));
+}

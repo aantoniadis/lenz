@@ -2,6 +2,17 @@
 //! Lenz Code's own status items and start text show. Lenz Code itself runs without a host.
 use crate::{actions::CommandGroup, session::CommandId};
 
+/// A run control the host puts in a file's gutter, in the column of Lenz Code's test controls (Lenz SQL: one per
+/// statement). A click on it is the host's ([`crate::session::State::host_run_click`]), never a test run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HostRun {
+    /// 0-based line it sits on.
+    pub line: usize,
+    pub mark: crate::test_results::Mark,
+    /// What pointing at it says.
+    pub tip: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Host {
     /// Command groups hidden from both menus and refused from keys.

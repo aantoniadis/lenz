@@ -14,6 +14,7 @@ use std::{
 
 pub mod connections;
 pub mod consoles;
+mod gutter;
 pub mod history;
 pub mod result;
 pub mod split;
@@ -152,6 +153,8 @@ pub enum Command {
     Run,
     /// Run every statement of the active file, top to bottom, stopping at the first error.
     RunFile,
+    /// Run the active file's statement whose gutter control is on this 0-based line (a click on its ▶).
+    RunStatement(usize),
     /// Interrupt the running statement and skip the queued ones, or stop the shown result's fetch.
     Stop,
     /// The shown result's next page.
@@ -243,6 +246,7 @@ impl Command {
             Command::MenuRun | Command::MenuPick(_) => "Choose",
             Command::Run => "Run Statement",
             Command::RunFile => "Run File",
+            Command::RunStatement(_) => "Run This Statement",
             Command::Stop => "Stop",
             Command::FetchMore => "Fetch More",
             Command::ShowResult(_) => "Show Result",
@@ -316,6 +320,8 @@ struct Link {
 pub enum RunKind {
     /// The statement at the caret.
     Statement,
+    /// The statement starting at this offset (its gutter control).
+    At(usize),
     Selection,
     File,
 }
@@ -385,6 +391,9 @@ struct Told {
     mark: Option<(PathBuf, Range<usize>)>,
     status: String,
     notice: Option<String>,
+    /// The gutter controls told per file, and the count of control clicks acted on.
+    runs: HashSet<PathBuf>,
+    click: u64,
 }
 
 pub struct Sql {
@@ -402,6 +411,8 @@ pub struct Sql {
     /// Why a connection could not be opened, until Reload.
     failed: HashMap<String, String>,
     results: HashMap<PathBuf, Results>,
+    /// Each open SQL file's run gutter.
+    gutters: HashMap<PathBuf, gutter::Gutter>,
     run: Option<Run>,
     /// The running statement's file, range and the file's text identity when the run read it.
     mark: Option<(PathBuf, Range<usize>, code_core::text::SnapshotKey)>,
@@ -435,7 +446,7 @@ impl Sql {
         let notice = problems.first().map(|p| format!("connections: {p}"));
         let sql = Self {
             config, consoles: root, connections, problems, files: consoles::Files::load(files), dialog: None, notice, clipboard: None,
-            links: Vec::new(), failed: HashMap::new(), results: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
+            links: Vec::new(), failed: HashMap::new(), results: HashMap::new(), gutters: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
             outbox, inbox, serial: 0, area: Area::Editor, filtering: false,
         };
         (sql, editor)
@@ -594,6 +605,10 @@ impl Sql {
                 Some(_) => Ok(()),
             },
             Command::Run | Command::RunFile => runnable(),
+            Command::RunStatement(line) => runnable().and_then(|()| {
+                let file = active_file(editor).unwrap_or_default();
+                self.gutters.get(&file).and_then(|g| g.at(*line)).map(|_| ()).ok_or("No statement starts on this line")
+            }),
             Command::Stop if self.run.is_some() || shown.is_some_and(|s| s.fetching) => Ok(()),
             Command::Stop => Err("Nothing is running"),
             Command::FetchMore => match shown {
@@ -690,6 +705,12 @@ impl Sql {
                 if let Some(tab) = editor.session().state().active().map(|t| t.id()) { editor.dispatch(Code::Pin(tab)); }
                 let kind = match command { Command::RunFile => RunKind::File, _ if selection(editor.session()).is_some() => RunKind::Selection, _ => RunKind::Statement };
                 self.start(kind, editor.session());
+            }
+            Command::RunStatement(line) => {
+                if let Some(tab) = editor.session().state().active().map(|t| t.id()) { editor.dispatch(Code::Pin(tab)); }
+                let at = active_file(editor.session()).and_then(|f| self.gutters.get(&f)?.at(line)).map(|(start, _)| start);
+                let Some(at) = at else { return Effect::None };
+                self.start(RunKind::At(at), editor.session());
             }
             Command::Stop => self.stop(editor.session()),
             Command::FetchMore => {
@@ -795,7 +816,56 @@ impl Sql {
         }
         if self.results(editor.session()).and_then(Results::shown).is_none() { (self.area, self.filtering) = (Area::Editor, false); }
         self.tell_sql(editor, &open);
+        self.click(editor);
+        self.tell_runs(editor, &open);
         self.tell(editor);
+    }
+
+    /// A click on a gutter control: an outcome shows its result tab; ▶ runs its statement.
+    fn click(&mut self, editor: &mut dyn Editor) {
+        let Some((n, path, line)) = editor.session().state().host_run_click().map(|(n, p, l)| (n, p.to_owned(), l)) else { return };
+        if n == self.told.click { return; }
+        self.told.click = n;
+        if active_file(editor.session()).as_deref() != Some(path.as_path()) { return; }
+        let command = match self.gutters.get(&path).and_then(|g| g.at(line)) {
+            Some((_, Some(i))) => Command::ShowResult(i),
+            Some((_, None)) => Command::RunStatement(line),
+            None => return,
+        };
+        let _ = self.run(command, editor);
+    }
+
+    /// Each open SQL file's gutter controls, placed again when its text changed and marked again when its results did.
+    fn tell_runs(&mut self, editor: &mut dyn Editor, open: &HashSet<PathBuf>) {
+        self.gutters.retain(|p, _| open.contains(p));
+        let gone: Vec<PathBuf> = self.told.runs.iter().filter(|p| !open.contains(*p)).cloned().collect();
+        for path in gone {
+            self.told.runs.remove(&path);
+            editor.dispatch(Code::SetHostRuns { path, runs: Vec::new() });
+        }
+        let state = editor.session().state();
+        let mut changed = Vec::new();
+        for tab in state.tabs().iter().filter(|t| t.is_file() && is_sql(t.source())) {
+            let Some(view) = state.view(tab.id()) else { continue };
+            let (path, snapshot) = (tab.source(), view.snapshot());
+            let results = self.results.get(path);
+            match self.gutters.get_mut(path) {
+                Some(g) if g.key == snapshot.key() => {
+                    if g.results == gutter::signature(results) { continue; }
+                    g.mark(results);
+                }
+                _ => {
+                    let Some(text) = snapshot.copy_range(0..snapshot.len_bytes()) else { continue };
+                    self.gutters.insert(path.to_owned(), gutter::Gutter::new(snapshot.key(), &text, results));
+                }
+            }
+            changed.push(path.to_owned());
+        }
+        for path in changed {
+            let runs = self.gutters[&path].runs.clone();
+            if runs.is_empty() { self.told.runs.remove(&path); } else { self.told.runs.insert(path.clone()); }
+            editor.dispatch(Code::SetHostRuns { path, runs });
+        }
     }
 
     /// Each open file's dialect and catalog, once per change of its link or its schema.
@@ -915,9 +985,10 @@ impl Sql {
             _ => (0, text.as_str()),
         };
         let mut ranges = split::statements(part);
-        if kind == RunKind::Statement {
-            let caret = state.selection().map_or(0, |s| s.head);
-            ranges = at_caret(&ranges, caret).into_iter().collect();
+        match kind {
+            RunKind::Statement => ranges = at_caret(&ranges, state.selection().map_or(0, |s| s.head)).into_iter().collect(),
+            RunKind::At(start) => ranges = gutter::starting(&ranges, start).into_iter().collect(),
+            RunKind::Selection | RunKind::File => {}
         }
         if ranges.is_empty() { self.notice = Some("No statement to run here".into()); return; }
         let Some(link) = self.connection_of(&file).and_then(|c| self.links.iter().find(|l| l.connection.id == c.id)) else { return };

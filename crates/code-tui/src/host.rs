@@ -95,6 +95,11 @@ impl Editor {
     pub fn pointer_text(&self) -> bool { self.app.pointer_text }
 
     /// Writes text the view copied to the terminal's clipboard (OSC 52), once its copy is still current.
+    /// The cell of the run control drawn beside 0-based `line` in the last frame, for a host's tests and replays.
+    pub fn run_control_cell(&self, line: usize) -> Option<(u16, u16)> {
+        self.app.layout.panes.iter().find_map(|p| Some((p.run_x?, p.runs.iter().find(|&&(_, l)| l == line)?.0)))
+    }
+
     /// Puts the host's text on the clipboard at the next [`Editor::flush_clipboard`].
     pub fn copy(&mut self, text: String) { (self.app.copy, self.app.copy_ticket) = (Some(text), None); }
 

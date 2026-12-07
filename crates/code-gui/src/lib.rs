@@ -5991,6 +5991,13 @@ impl ReaderView {
     /// For tests: the test run controls painted in the gutters: pane, 0-based line, glyph and colour.
     #[cfg(feature = "test-support")]
     pub fn run_controls(&self) -> Vec<(u8, usize, char, u32)> { self.painted_runs.clone() }
+    /// For tests: the window point in the middle of a pane's run control column, beside its text row `row` (from the
+    /// top), for real clicks from a host's tests.
+    #[cfg(feature = "test-support")]
+    pub fn run_control_point(&self, pane: u8, row: usize) -> Option<(f32, f32)> {
+        let g = self.panes.iter().find(|g| g.pane == pane && g.run > 0.0)?;
+        Some((f32::from(g.text.origin.x) - g.ann - g.run / 2.0, f32::from(g.text.origin.y) + line_h() * (row as f32 + 0.5)))
+    }
     /// For tests: the hierarchy markers painted in the gutters: pane and the line's arrows.
     #[cfg(feature = "test-support")]
     pub fn hierarchy_marks_painted(&self) -> Vec<(u8, code_core::index::Mark)> { self.painted_marks.clone() }
