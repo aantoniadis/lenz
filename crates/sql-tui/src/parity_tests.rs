@@ -31,7 +31,7 @@ fn untimed(text: impl AsRef<str>) -> String {
     let (mut out, mut at) = (String::new(), 0);
     while let Some(i) = text[at..].find(" s").map(|i| at + i) {
         let start = text[..i].trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').len();
-        let end = text[i + 2..].starts_with(|c: char| c.is_alphanumeric()).then_some(i + 2).unwrap_or(i);
+        let end = if text[i + 2..].starts_with(|c: char| c.is_alphanumeric()) { i + 2 } else { i };
         out.push_str(&text[at..start]);
         out.push_str(if start < i && end == i { "#" } else { &text[start..end] });
         out.push_str(&text[end..i + 2]);
