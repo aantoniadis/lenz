@@ -21,7 +21,7 @@ use std::{
 
 use rusqlite::{Connection, OpenFlags, Rows};
 
-use crate::{db::Event, export, result::{Column, PAGE, Value}};
+use crate::{db::{Event, READ_ROWS, Table}, export, result::{Column, PAGE, Value}};
 
 /// Why `VACUUM INTO` is refused: a read-only connection still writes its new file.
 pub const WRITES_FILE: &str = "VACUUM INTO writes a new file, which read-only mode does not allow";
@@ -66,6 +66,7 @@ enum Request {
     CloseAll,
     Catalog { request: u64 },
     Export { export: u64, sql: String, format: export::Format, target: std::path::PathBuf },
+    Read { request: u64, queries: Vec<String> },
 }
 
 /// A connection's thread and how to reach it. Dropping it stops any query and ends the thread.
@@ -128,6 +129,8 @@ impl Sqlite {
     /// Reads the schema again; it arrives as [`Event::Catalog`] numbered `request`, after the requests sent before it.
     /// An open cursor's read transaction still shows its snapshot.
     pub fn catalog(&self, request: u64) { let _ = self.requests.send(Request::Catalog { request }); }
+    /// Runs the catalog `queries`; their rows arrive as [`Event::Read`] numbered `request`.
+    pub fn read(&self, request: u64, queries: Vec<String>) { let _ = self.requests.send(Request::Read { request, queries }); }
     /// Runs `sql` again and writes every row to `target` in `format`, through a temporary file; the outcome arrives as
     /// [`Event::Exported`]. [`Sqlite::stop`] with `export` ends it, leaving no file. The connection is read-only, so
     /// the statement reads only.
@@ -147,6 +150,29 @@ impl Drop for Sqlite {
         // The running statement ends; the thread ends when its request channel closes.
         self.stop(0..=u64::MAX);
     }
+}
+
+/// Each query's rows as text, a blob as hexadecimal; at most [`READ_ROWS`] rows a query.
+fn read(conn: &Connection, queries: &[String]) -> Result<Vec<Table>, String> {
+    use rusqlite::types::ValueRef;
+    let text = |v: ValueRef<'_>| match v {
+        ValueRef::Null => None,
+        ValueRef::Integer(n) => Some(n.to_string()),
+        ValueRef::Real(r) => Some(r.to_string()),
+        ValueRef::Text(t) => Some(String::from_utf8_lossy(t).into_owned()),
+        ValueRef::Blob(b) => Some(b.iter().map(|b| format!("{b:02x}")).collect()),
+    };
+    queries.iter().map(|sql| {
+        let mut statement = conn.prepare(sql).map_err(|e| e.to_string())?;
+        let width = statement.column_count();
+        let mut rows = statement.query([]).map_err(|e| e.to_string())?;
+        let mut table = Table::new();
+        while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            if table.len() == READ_ROWS { return Err(format!("The schema has more than {READ_ROWS} rows to compare")); }
+            table.push((0..width).map(|i| row.get_ref(i).ok().and_then(text)).collect());
+        }
+        Ok(table)
+    }).collect()
 }
 
 /// The schema's tables and views with their columns, for completion. Bounded: a huge schema completes partly.
@@ -277,6 +303,10 @@ fn serve(link: &Link<'_>, open: &mut dyn Open, depth: usize) {
             Request::Catalog { request } => {
                 let catalog = catalog(link.conn).map(Arc::new).map_err(|e| e.to_string());
                 let _ = link.events.send_blocking(Event::Catalog { connection: link.connection, request, catalog });
+            }
+            Request::Read { request, queries } => {
+                let tables = read(link.conn, &queries);
+                let _ = link.events.send_blocking(Event::Read { connection: link.connection, request, tables });
             }
             Request::Export { export, sql, format, target } => {
                 link.current.store(export, Ordering::Relaxed);

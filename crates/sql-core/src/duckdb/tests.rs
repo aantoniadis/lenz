@@ -195,3 +195,36 @@ fn blobs_and_refusals_without_the_cli() {
     assert_eq!(refused("copy (select 1) to 'x.parquet'"), Some(WRITES_FILE.into()));
     assert_eq!(refused("copy t from 'x.csv'"), None, "the database refuses it");
 }
+
+/// The schema as Compare Schemas writes it, read through `db` as request `request`.
+fn objects(db: &Duckdb, rx: &async_channel::Receiver<Event>, request: u64) -> Vec<crate::compare::Object> {
+    use crate::{compare, connections::Kind};
+    db.read(request, compare::queries(Kind::Duckdb).unwrap());
+    match next(rx) {
+        Event::Read { request: r, tables: Ok(tables), .. } if r == request => compare::objects(Kind::Duckdb, &tables),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn compare_schemas_reads_each_kind_of_object_the_same_twice_and_one_column_changes_one_table() {
+    let Some(cli) = cli() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let path = database(&cli, dir.path(), "create table t(id integer primary key, name varchar not null default 'x', c double check (c > 0)); \
+        create view v as select id from t where id > 1; create index ix on t(c); create sequence sq start 5; \
+        create macro add2(a, b) as a + b; create schema s2; create table s2.w(a int);");
+    let (db, rx, _) = opened(cli.clone(), &path);
+    let first = objects(&db, &rx, 1);
+    let names: Vec<String> = first.iter().map(|o| format!("{}/{}", o.folder, o.name)).collect();
+    assert_eq!(names, ["functions/main.add2(a, b)", "indexes/main.ix", "sequences/main.sq", "tables/main.t", "tables/s2.w", "views/main.v"]);
+    let t = first.iter().find(|o| o.name == "main.t").unwrap();
+    assert_eq!(t.ddl, "CREATE TABLE t (\n  id INTEGER PRIMARY KEY,\n  \"name\" VARCHAR DEFAULT ('x') NOT NULL,\n  c DOUBLE,\n  CHECK ((c > 0))\n);\n");
+    assert_eq!(objects(&db, &rx, 2), first, "the same schema reads the same");
+    drop(db);
+    let status = std::process::Command::new(&cli).args(["-no-agent", "-init", NO_INIT]).arg(&path).arg("alter table t add column note varchar").status().unwrap();
+    assert!(status.success());
+    let (db, rx, _) = opened(cli, &path);
+    let after = objects(&db, &rx, 3);
+    let changed: Vec<_> = after.iter().filter(|o| !first.contains(o)).map(|o| o.name.as_str()).collect();
+    assert_eq!(changed, ["main.t"]);
+}

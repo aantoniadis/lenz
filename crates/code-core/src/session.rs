@@ -3640,7 +3640,10 @@ const MARK_TWO: &str = "Mark two files or folders in the explorer (Ctrl+click, o
 /// `lenz-diff`; in a Cargo build folder (marked by Cargo's `CACHEDIR.TAG` above the profile folder), where `lenz-code`
 /// runs straight from `target/release`, it keeps its build name `lenz` (`lenz-tui`). Only there: installed, `lenz` is
 /// the launcher.
-pub(crate) fn lenz_diff(exe: &Path, terminal: bool, what: &str) -> Result<String, String> {
+pub(crate) fn lenz_diff(exe: &Path, terminal: bool, what: &str) -> Result<String, String> { lenz_diff_beside(exe, terminal, what, "Lenz Code") }
+
+/// [`lenz_diff`] for the Lenz app `app` running as `exe`, which its messages name.
+pub fn lenz_diff_beside(exe: &Path, terminal: bool, what: &str, app: &str) -> Result<String, String> {
     // The build name is also the Cargo package's.
     let (installed, built) = if terminal { ("lenz-diff-tui", "lenz-tui") } else { ("lenz-diff", "lenz") };
     let program = exe.with_file_name(installed);
@@ -3649,11 +3652,11 @@ pub(crate) fn lenz_diff(exe: &Path, terminal: bool, what: &str) -> Result<String
     }
     let cargo = exe.parent().and_then(Path::parent).is_some_and(|target| target.join("CACHEDIR.TAG").is_file());
     if !cargo {
-        return Err(format!("{what}: Lenz Diff is not beside Lenz Code ({}); reinstall Lenz", program.display()));
+        return Err(format!("{what}: Lenz Diff is not beside {app} ({}); reinstall Lenz", program.display()));
     }
     let program = exe.with_file_name(built);
     if !program.is_file() {
-        return Err(format!("{what}: Lenz Diff is not beside Lenz Code ({}); build it with `cargo build --release -p {built}`", program.display()));
+        return Err(format!("{what}: Lenz Diff is not beside {app} ({}); build it with `cargo build --release -p {built}`", program.display()));
     }
     Ok(program.to_string_lossy().into_owned())
 }

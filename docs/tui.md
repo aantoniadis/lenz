@@ -91,6 +91,19 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   savepoint when a result's cursor is open, which stays), and Stop sends the server's cancel request; DuckDB runs
   it in the connection's CLI after reading the open result to its end. All write a
   temporary file beside the target and rename it once complete.
+- Schema compare: **Compare Schemas…** (F7) picks a left and right side with Left/Right: two connections, or a
+  connection and a folder of `.sql` files (typed or pasted; `~/` is the home folder, a relative path starts there).
+  Each connection's schema is read on its own worker, in a read-only transaction on PostgreSQL (a savepoint, rolled
+  back, when a result's cursor is open); DuckDB's open result fetches no more rows. Stop drops the replies; the read
+  itself runs to its end. Normalized DDL is written one file per object to
+  `<cache>/lenz-sql/compare/<connection>/{tables,views,indexes,sequences,functions}/<schema.name>.sql`, each folder
+  emptied first, so an unchanged schema writes the same bytes and one added column changes one table file. SQLite
+  and DuckDB's stored statements are pretty-printed one column a line; PostgreSQL's tables are built from its catalog
+  (columns, defaults, NOT NULL, constraints) and its views, indexes and functions come from `pg_get_*def`. Lenz
+  Diff opens on the two folders: the GUI starts `lenz-diff` in its own window, the terminal app runs `lenz-diff-tui`
+  in the same terminal and returns when it quits. Both are looked for beside Lenz SQL; when missing, a dialog
+  names the path. Not compared: SQLite triggers, DuckDB macro defaults, PostgreSQL tables without columns, and
+  Redshift (refused). A folder side must use the same layout.
 - Keys: F7 opens Lenz SQL's command menu, which lists disabled commands with their reasons; Lenz Code's own menu
   stays on its keys. F6 moves between the editor and the result grid, and from the Database panel back to the editor (arrows, Page Up/Down, Home/End, `s` sort, `/`
   filter, `f` fetch, `[` `]` tabs, Esc back). A Lenz SQL dialog, then a Lenz Code dialog, holds the keys.

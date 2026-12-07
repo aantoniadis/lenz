@@ -12,7 +12,7 @@ mod source;
 mod host;
 
 pub use host::Editor;
-pub use runtime::{Restore, main, pointer, take_terminal};
+pub use runtime::{Restore, main, pointer, run_in_terminal, take_terminal};
 
 #[cfg(all(test, feature = "gui-test"))]
 mod parity_tests;

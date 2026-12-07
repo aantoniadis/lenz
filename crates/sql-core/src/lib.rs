@@ -13,6 +13,7 @@ use std::{
 };
 
 pub mod chart;
+pub mod compare;
 pub mod connections;
 pub mod consoles;
 pub mod db;
@@ -103,6 +104,11 @@ pub struct Config {
     pub panel: Option<PathBuf>,
     /// The folder Export Result offers first: the home folder.
     pub exports: Option<PathBuf>,
+    /// Where Compare Schemas writes each side's DDL, `$XDG_CACHE_HOME/lenz-sql/compare`.
+    pub compare: PathBuf,
+    /// This executable, beside which Lenz Diff is found; the terminal app opens Lenz Diff's terminal app.
+    pub exe: Option<PathBuf>,
+    pub terminal: bool,
 }
 
 impl Config {
@@ -137,6 +143,9 @@ impl Config {
             trash: data.as_ref().and_then(|d| d.parent()).map(|d| d.join("Trash")),
             panel: state.as_ref().map(|d| d.join("panel.json")),
             exports: lenz_content::dirs::home().map(PathBuf::from),
+            compare: at(&cache, "compare"),
+            exe: std::env::current_exe().ok(),
+            terminal: false,
         }
     }
 }
@@ -273,6 +282,10 @@ pub enum Command {
     NewConsole,
     /// Select the active console in the Database panel.
     LocateConsole,
+    /// Compare two connections' schemas, or one with a folder of `.sql` files, in Lenz Diff.
+    CompareSchemas,
+    /// The compare dialog's folder path is now this.
+    ComparePath(String),
 }
 
 /// A move of the grid's selection; a page is the rows the adapter shows.
@@ -312,6 +325,7 @@ pub const MENU: &[Command] = &[
     Command::Run, Command::RunFile, Command::Stop, Command::FetchMore, Command::ViewValue, Command::Copy,
     Command::CopyWithHeaders, Command::ChartResult, Command::ShowTable, Command::ExportResult, Command::ChooseConnection, Command::AddConnection, Command::EditConnection, Command::DeleteConnection,
     Command::History, Command::FocusPanel, Command::TogglePanel, Command::NewConsole, Command::LocateConsole, Command::RefreshSchema,
+    Command::CompareSchemas,
     Command::Reload, Command::About, Command::Quit,
 ];
 
@@ -346,6 +360,8 @@ impl Command {
             Command::ExportResult => "Export Result…",
             Command::MenuCycle(_) => "Change Value",
             Command::ExportPath(_) => "Type File Path",
+            Command::CompareSchemas => "Compare Schemas…",
+            Command::ComparePath(_) => "Type Folder Path",
             Command::SwitchArea => "Switch Editor and Results",
             Command::EditFilter => "Filter Result…",
             Command::EndFilter => "Done Filtering",
@@ -421,6 +437,8 @@ pub enum Dialog {
     Chart { selected: usize, chart: chart::Chart },
     /// Where and how to export the shown result, as rows to choose ([`Sql::choices`]), the last one writing it.
     Export(Export),
+    /// Compare Schemas' sides, as rows to choose ([`Sql::choices`]), the last one comparing them.
+    Compare(Compare),
     About,
 }
 
@@ -434,6 +452,17 @@ pub struct Export {
     pub whole: bool,
     /// The file exists and Export was chosen once: the next replaces it.
     pub replace: bool,
+}
+
+/// The compare dialog's choices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Compare {
+    pub selected: usize,
+    /// The left side's connection, by its index in the list.
+    pub left: usize,
+    /// The right side's connection; the list's length: a folder of `.sql` files.
+    pub right: usize,
+    pub folder: String,
 }
 
 /// A list dialog's title, rows (each with why it cannot be chosen) and selected row.
@@ -541,6 +570,9 @@ struct Settings {
     exports: Option<PathBuf>,
     /// The hosted editor's settings file, where `duckdb_executable` goes.
     editor: PathBuf,
+    compare: PathBuf,
+    exe: Option<PathBuf>,
+    terminal: bool,
 }
 
 /// What Lenz SQL last told Lenz Code, so it tells it again only on a change.
@@ -594,7 +626,22 @@ pub struct Sql {
     exporting: Option<(u64, u64, PathBuf)>,
     /// The editor's `duckdb_executable` setting, as of the last sync.
     duckdb: Option<PathBuf>,
+    /// Compare Schemas reading its sides.
+    comparing: Option<Comparing>,
+    /// Lenz Diff to start, for the adapter.
+    launch: Option<lenz_content::open::Launch>,
 }
+
+/// A schema compare on its way: its number, the connections it reads (each with its link serial, once written its
+/// folder) and the folder of `.sql` files it compares with instead of a second connection.
+struct Comparing {
+    request: u64,
+    sides: Vec<(u64, Connection, Option<Written>)>,
+    folder: Option<PathBuf>,
+}
+
+/// A side's written folder and its object count.
+type Written = (PathBuf, usize);
 
 /// Why a command needs a connection.
 const NO_CONNECTION: &str = "This file has no connection: choose one (Choose Connection…)";
@@ -605,6 +652,9 @@ const NO_FORM: &str = "No connection form is open";
 const PANEL_HIDDEN: &str = "The Database panel is hidden: show it with Alt+1";
 const NO_ROW: &str = "No such row in the Database panel";
 const EXPORTING: &str = "An export is in progress: Stop it first";
+const COMPARING: &str = "A schema compare is reading its sides: wait for it or Stop it";
+const NO_COMPARE: &str = "No schema compare is open";
+const RIGHT_CONNECTION: &str = "The right side is a connection: choose Folder of .sql files to type one";
 /// Why a statement exports only its fetched rows.
 const NOT_PLAIN: &str = "Only plain reads (SELECT, VALUES, SHOW, EXPLAIN) run again: export the fetched rows";
 /// Delete Connection's choices: keep the folder, trash it, cancel.
@@ -614,8 +664,8 @@ impl Sql {
     /// Lenz SQL: its consoles folder with one folder per connection, and the editor's session for Lenz Code's view,
     /// with the host profile set. The adapter opens the view on [`Sql::consoles`].
     pub fn new(config: Config) -> (Self, Session) {
-        let Config { connections: list, history, consoles: root, files, editor, clock, trash, panel, exports } = config;
-        let config = Settings { connections: list, history, clock, trash, exports, editor: editor.settings.clone() };
+        let Config { connections: list, history, consoles: root, files, editor, clock, trash, panel, exports, compare, exe, terminal } = config;
+        let config = Settings { connections: list, history, clock, trash, exports, editor: editor.settings.clone(), compare, exe, terminal };
         let (connections, mut problems) = connections::load(config.connections.as_deref());
         problems.extend(consoles::ensure(&root, &connections));
         let mut editor = Session::with_text_input(editor, true);
@@ -627,6 +677,7 @@ impl Sql {
             links: Vec::new(), failed: HashMap::new(), results: HashMap::new(), gutters: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
             outbox, inbox, serial: 0, area: Area::Editor, filtering: false, panel: panel::Panel::load(panel), panel_dirty: true,
             panel_open: HashSet::new(), exporting: None, duckdb: editor.state().duckdb_executable().map(Path::to_owned),
+            comparing: None, launch: None,
         };
         let mut sql = sql;
         sql.panel.read_consoles(&sql.consoles);
@@ -771,7 +822,7 @@ impl Sql {
     /// Whether `command` can run now, else why not.
     pub fn availability(&self, command: &Command, editor: &Session) -> Result<(), &'static str> {
         let list = matches!(self.dialog, Some(Dialog::Commands { .. } | Dialog::Connections { .. } | Dialog::History { .. } | Dialog::Delete { .. }
-            | Dialog::Chart { .. } | Dialog::Export(_)));
+            | Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)));
         match command {
             Command::Quit => Ok(()),
             Command::Stop => self.ready(command, editor),
@@ -783,7 +834,7 @@ impl Sql {
                 let pick = match (command, &self.dialog) {
                     (Command::MenuPick(i), _) => *i,
                     (_, Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. } | Dialog::Delete { selected, .. }
-                        | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }))) => *selected,
+                        | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. }))) => *selected,
                     _ => 0,
                 };
                 match &self.dialog {
@@ -791,15 +842,22 @@ impl Sql {
                     Some(Dialog::Connections { .. }) => self.connections.get(pick).map(|_| ()).ok_or("No such connection"),
                     Some(Dialog::History { .. }) => self.history(editor).get(pick).map(|_| ()).ok_or("No such entry"),
                     Some(Dialog::Delete { .. }) => self.delete_choices(editor).get(pick).map_or(Err("No such choice"), |(_, ready)| *ready),
-                    Some(Dialog::Chart { .. } | Dialog::Export(_)) => self.choices(editor).and_then(|(_, rows, _)| rows.get(pick).map(|r| r.1)).unwrap_or(Err("No such choice")),
+                    Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)) =>
+                        self.choices(editor).and_then(|(_, rows, _)| rows.get(pick).map(|r| r.1)).unwrap_or(Err("No such choice")),
                     _ => Err("No list is open"),
                 }
             }
             Command::Filter(_) if matches!(self.dialog, Some(Dialog::History { .. })) => Ok(()),
             Command::ExportPath(_) if matches!(self.dialog, Some(Dialog::Export(_))) => Ok(()),
             Command::ExportPath(_) => Err("No export is open"),
+            Command::ComparePath(_) => match &self.dialog {
+                Some(Dialog::Compare(c)) if c.right == self.connections.len() => Ok(()),
+                Some(Dialog::Compare(_)) => Err(RIGHT_CONNECTION),
+                _ => Err(NO_COMPARE),
+            },
             Command::MenuCycle(_) => match (&self.dialog, self.choices(editor)) {
                 (Some(Dialog::Chart { .. }), Some((_, rows, at))) if at < 3 => rows[at].1,
+                (Some(Dialog::Compare(_)), Some((_, rows, at))) if at < 2 => rows[at].1,
                 (Some(Dialog::Export(_)), Some((_, rows, at))) if (1..3).contains(&at) => rows[at].1,
                 _ => Err("Nothing to change here"),
             },
@@ -847,6 +905,7 @@ impl Sql {
             // Saving reopens a changed connection, which would end its run or drop a page on its way.
             Command::EditConnection | Command::DeleteConnection if self.run.is_some() => Err(RUNNING),
             Command::EditConnection | Command::DeleteConnection if self.exporting.is_some() => Err(EXPORTING),
+            Command::EditConnection | Command::DeleteConnection if self.comparing.is_some() => Err(COMPARING),
             Command::EditConnection | Command::DeleteConnection if self.results.values().any(|r| r.statements.iter().any(|s| s.fetching)) =>
                 Err("A page is on its way: wait for it or Stop it first"),
             Command::EditConnection | Command::DeleteConnection => Ok(()),
@@ -863,7 +922,7 @@ impl Sql {
                 let file = active_file(editor).unwrap_or_default();
                 self.gutters.get(&file).and_then(|g| g.at(*line)).map(|_| ()).ok_or("No statement starts on this line")
             }),
-            Command::Stop if self.run.is_some() || self.exporting.is_some() || shown.is_some_and(|s| s.fetching) => Ok(()),
+            Command::Stop if self.run.is_some() || self.exporting.is_some() || self.comparing.is_some() || shown.is_some_and(|s| s.fetching) => Ok(()),
             Command::Stop => Err("Nothing is running"),
             Command::FetchMore => match shown {
                 Some(s) if s.fetching => Err("The next page is on its way"),
@@ -886,6 +945,10 @@ impl Sql {
             Command::ExportResult => shown.filter(|s| !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result to export"),
             Command::MenuCycle(_) => Err("Nothing to change here"),
             Command::ExportPath(_) => Err("No export is open"),
+            Command::CompareSchemas if self.connections.is_empty() => Err(NO_CONNECTIONS),
+            Command::CompareSchemas if self.comparing.is_some() => Err(COMPARING),
+            Command::CompareSchemas => Ok(()),
+            Command::ComparePath(_) => Err(NO_COMPARE),
             Command::SwitchArea if self.area != Area::Editor => Ok(()),
             Command::SwitchArea => shown.map(|_| ()).ok_or("This file has no result yet"),
             Command::EditFilter => shown.filter(|s| !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result to filter"),
@@ -983,7 +1046,7 @@ impl Sql {
             Command::Dismiss => self.dialog = None,
             Command::MenuMove(to) => {
                 let rows = match &self.dialog {
-                    Some(Dialog::Chart { .. } | Dialog::Export(_)) => self.choices(editor.session()).map_or(0, |c| c.1.len()),
+                    Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)) => self.choices(editor.session()).map_or(0, |c| c.1.len()),
                     Some(Dialog::Commands { .. }) => MENU.len(),
                     Some(Dialog::Connections { .. }) => self.connections.len(),
                     Some(Dialog::Delete { .. }) => DELETE_CHOICES,
@@ -991,7 +1054,7 @@ impl Sql {
                     _ => 0,
                 };
                 if let Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. } | Dialog::Delete { selected, .. }
-                    | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. })) = &mut self.dialog {
+                    | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })) = &mut self.dialog {
                     let last = rows.saturating_sub(1);
                     *selected = match to {
                         Move::Up => selected.saturating_sub(1),
@@ -1001,8 +1064,9 @@ impl Sql {
                     };
                 }
             }
-            Command::MenuRun | Command::MenuPick(_) if matches!(self.dialog, Some(Dialog::Chart { .. } | Dialog::Export(_))) => {
-                if let (Command::MenuPick(i), Some(Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }))) = (&command, &mut self.dialog) { *selected = *i; }
+            Command::MenuRun | Command::MenuPick(_) if matches!(self.dialog, Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_))) => {
+                if let (Command::MenuPick(i), Some(Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })))
+                    = (&command, &mut self.dialog) { *selected = *i; }
                 self.choose(None, editor);
             }
             Command::MenuRun | Command::MenuPick(_) => {
@@ -1122,6 +1186,13 @@ impl Sql {
                 self.dialog = Some(Dialog::Export(Export { selected: 3, path, format: export::Format::Csv, whole: false, replace: false }));
             }
             Command::ExportPath(text) => if let Some(Dialog::Export(e)) = &mut self.dialog { (e.path, e.replace) = (text, false); },
+            Command::CompareSchemas => {
+                // The active console's connection on the left, the next one on the right; Enter compares them.
+                let left = active_file(editor.session()).and_then(|f| self.connection_of(&f)).and_then(|c| self.connections.iter().position(|o| o.id == c.id)).unwrap_or(0);
+                let right = if self.connections.len() > 1 { (left + 1) % self.connections.len() } else { self.connections.len() };
+                self.dialog = Some(Dialog::Compare(Compare { selected: 3, left, right, folder: String::new() }));
+            }
+            Command::ComparePath(text) => if let Some(Dialog::Compare(c)) = &mut self.dialog { c.folder = text; },
             Command::MenuCycle(forward) => self.choose(Some(forward), editor),
             Command::Copy | Command::CopyWithHeaders => {
                 let headers = matches!(command, Command::CopyWithHeaders);
@@ -1371,6 +1442,7 @@ impl Sql {
         let schemas: Vec<String> = self.panel.schemas_shown().map(str::to_owned).collect();
         for id in schemas { self.open(&id); }
         self.panel_dirty = true;
+        self.compare_lost();
     }
 
     /// `file` runs against `connection` from now on, also after a restart.
@@ -1514,6 +1586,17 @@ impl Sql {
 
     /// The chart or export dialog's rows: each with why it cannot be chosen.
     pub fn choices(&self, editor: &Session) -> Option<Choices> {
+        if let Some(Dialog::Compare(c)) = &self.dialog {
+            let folder = c.right == self.connections.len();
+            let name = |i: usize| self.connections.get(i).map_or(String::new(), |c| format!("{} ({})", c.name, c.kind.label()));
+            let rows = vec![
+                (format!("Left: ‹ {} ›", name(c.left)), Ok(())),
+                (format!("Right: ‹ {} ›", if folder { "Folder of .sql files".to_owned() } else { name(c.right) }), Ok(())),
+                (format!("Folder: {}", c.folder), if folder { Ok(()) } else { Err(RIGHT_CONNECTION) }),
+                ("Compare".to_owned(), self.compare_ready(c)),
+            ];
+            return Some(("Compare Schemas".to_owned(), rows, c.selected));
+        }
         let s = self.results(editor).and_then(Results::shown)?;
         let columns = s.rows.columns();
         match self.dialog.as_ref()? {
@@ -1553,6 +1636,19 @@ impl Sql {
 
     /// The chart or export dialog's selected row chosen (`None`) or its value changed (`Some(forward)`).
     fn choose(&mut self, cycle: Option<bool>, editor: &mut dyn Editor) {
+        if let Some(Dialog::Compare(c)) = &mut self.dialog {
+            let n = self.connections.len();
+            let step = |at: usize, n: usize| if cycle == Some(false) { (at + n - 1) % n } else { (at + 1) % n };
+            match c.selected {
+                0 => c.left = step(c.left, n.max(1)),
+                // The last choice past the connections: a folder of `.sql` files.
+                1 => c.right = step(c.right, n + 1),
+                _ if cycle.is_some() => {}
+                2 => {}
+                _ => self.compare(),
+            }
+            return;
+        }
         let Some(dialog) = &mut self.dialog else { return };
         let Some(s) = active_file(editor.session()).and_then(|f| self.results.get_mut(&f)?.shown_mut()) else { return };
         let width = s.rows.columns().len();
@@ -1588,6 +1684,111 @@ impl Sql {
                 _ => self.export(editor.session()),
             },
             _ => {}
+        }
+    }
+
+    /// Whether the compare dialog's sides can be compared now, else why not.
+    fn compare_ready(&self, c: &Compare) -> Result<(), &'static str> {
+        if self.comparing.is_some() { return Err(COMPARING); }
+        let folder = c.right == self.connections.len();
+        if !folder && c.left == c.right { return Err("Pick two different sides"); }
+        for i in [Some(c.left), (!folder).then_some(c.right)].into_iter().flatten() {
+            let connection = self.connections.get(i).ok_or("No such connection")?;
+            compare::queries(connection.kind)?;
+            if let Some(why) = connection.kind.missing() { return Err(why); }
+            if self.failed.contains_key(&connection.id) { return Err("A side's connection could not be opened: fix it, then Reload Connections"); }
+        }
+        match folder {
+            true if c.folder.trim().is_empty() => Err("Type the folder of .sql files to compare with"),
+            true if !self.compare_folder(&c.folder).is_dir() => Err("No such folder"),
+            _ => Ok(()),
+        }
+    }
+
+    /// The compare dialog's folder: `~` is the home folder, a relative path is in the home folder.
+    fn compare_folder(&self, text: &str) -> PathBuf {
+        let text = text.trim();
+        let home = self.config.exports.clone().unwrap_or_default();
+        match text.strip_prefix("~/").or((text == "~").then_some("")) {
+            Some(rest) => home.join(rest),
+            None => home.join(text),
+        }
+    }
+
+    /// Starts the compare dialog's compare: each connection side's schema is read on its own thread.
+    fn compare(&mut self) {
+        let Some(Dialog::Compare(c)) = self.dialog.clone() else { return };
+        if self.compare_ready(&c).is_err() { return; }
+        let folder = (c.right == self.connections.len()).then(|| self.compare_folder(&c.folder));
+        let ids: Vec<String> = [Some(c.left), folder.is_none().then_some(c.right)].into_iter().flatten().map(|i| self.connections[i].id.clone()).collect();
+        self.serial += 1;
+        let request = self.serial;
+        let mut sides = Vec::new();
+        for id in &ids {
+            self.open(id);
+            let Some(link) = self.links.iter().find(|l| &l.connection.id == id) else { return };
+            let Ok(queries) = compare::queries(link.connection.kind) else { return };
+            link.db.read(request, queries);
+            sides.push((link.serial, link.connection.clone(), None));
+        }
+        let names: Vec<String> = sides.iter().map(|s: &(u64, Connection, _)| s.1.name.clone()).chain(folder.iter().map(|f| f.display().to_string())).collect();
+        self.notice = Some(format!("Reading the schemas of {}…", names.join(" and ")));
+        self.comparing = Some(Comparing { request, sides, folder });
+        self.dialog = None;
+    }
+
+    /// A side's schema rows arrived: written to its folder, and once every side is in, Lenz Diff opened on them.
+    fn compared(&mut self, serial: u64, request: u64, tables: Result<Vec<db::Table>, String>) {
+        let Some(c) = self.comparing.as_mut().filter(|c| c.request == request) else { return };
+        let Some(side) = c.sides.iter_mut().find(|s| s.0 == serial && s.2.is_none()) else { return };
+        let name = side.1.name.clone();
+        let written = tables.and_then(|tables| {
+            let objects = compare::objects(side.1.kind, &tables);
+            let folder = compare::side(&self.config.compare, &side.1.id);
+            compare::write(&objects, &folder).map_err(|e| format!("cannot write {}: {e}", folder.display()))?;
+            Ok((folder, objects.len()))
+        });
+        match written {
+            Ok(done) => side.2 = Some(done),
+            Err(e) => {
+                self.comparing = None;
+                self.notice = Some(format!("Compare Schemas: {name}: {e}"));
+                return;
+            }
+        }
+        if c.sides.iter().any(|s| s.2.is_none()) { return; }
+        let Some(c) = self.comparing.take() else { return };
+        let mut folders = c.sides.iter().filter_map(|s| s.2.clone().map(|(f, n)| (f, format!("{} ({n} objects)", s.1.name))));
+        let Some(left) = folders.next() else { return };
+        let Some(right) = folders.next().or(c.folder.map(|f| { let name = f.display().to_string(); (f, name) })) else { return };
+        let exe = self.config.exe.clone().unwrap_or_default();
+        match code_core::session::lenz_diff_beside(&exe, self.config.terminal, "Compare Schemas", "Lenz SQL") {
+            Ok(program) => {
+                let args = vec!["--no-index".to_owned(), left.0.to_string_lossy().into_owned(), right.0.to_string_lossy().into_owned()];
+                self.launch = Some(lenz_content::open::Launch { program, args, cwd: None });
+                self.notice = Some(format!("Comparing {} with {} in Lenz Diff", left.1, right.1));
+            }
+            Err(e) => {
+                // The status bar cuts a long path short: the dialog shows where Lenz looked in full.
+                self.dialog = Some(Dialog::Value { title: "Compare Schemas".into(), text: e.clone() });
+                self.notice = Some(e);
+            }
+        }
+    }
+
+    /// Lenz Diff on a finished schema compare, for the adapter to start: in its own window from the GUI, in this
+    /// terminal from the terminal app.
+    pub fn take_launch(&mut self) -> Option<lenz_content::open::Launch> { self.launch.take() }
+
+    /// What became of a launch the adapter started, shown as the notice.
+    pub fn report(&mut self, notice: String) { self.notice = Some(notice); }
+
+    /// A compare waiting on a connection that closed ends: its reply would never come.
+    fn compare_lost(&mut self) {
+        let links = &self.links;
+        if self.comparing.as_ref().is_some_and(|c| c.sides.iter().any(|s| s.2.is_none() && !links.iter().any(|l| l.serial == s.0))) {
+            self.comparing = None;
+            self.notice = Some("Compare Schemas stopped: a side's connection closed".into());
         }
     }
 
@@ -1723,6 +1924,11 @@ impl Sql {
     }
 
     fn stop(&mut self, editor: &Session) {
+        if self.comparing.take().is_some() {
+            // Its replies are dropped by their number.
+            self.notice = Some("Schema compare stopped".into());
+            return;
+        }
         if let Some((id, link, _)) = &self.exporting {
             if let Some(link) = self.links.iter().find(|l| l.serial == *link) { link.db.stop(*id..=*id); }
             self.notice = Some("Stopping the export…".into());
@@ -1749,6 +1955,11 @@ impl Sql {
         let serial = match &event {
             Event::Opened { connection, .. } | Event::Page { connection, .. } | Event::Failed { connection, .. }
                 | Event::Catalog { connection, .. } => *connection,
+            Event::Read { .. } => {
+                let Event::Read { connection, request, tables } = event else { return };
+                self.compared(connection, request, tables);
+                return;
+            }
             Event::Exported { .. } => {
                 let Event::Exported { export, outcome, .. } = event else { return };
                 // Also when its link closed meanwhile: the export ends either way.
@@ -1795,6 +2006,7 @@ impl Sql {
                     self.notice = Some(format!("Cannot open {}: {e}", link.connection.name));
                     self.failed.insert(link.connection.id, e);
                     self.panel_dirty = true;
+                    self.compare_lost();
                 }
             },
             Event::Page { statement, columns, rows, more, changes, elapsed, .. } => {
@@ -1817,7 +2029,7 @@ impl Sql {
                 if first { self.remember(at, sql, elapsed, Some(count), history::Outcome::Done); }
                 if sent == Some(statement) { self.statement_ended(); }
             }
-            Event::Tested { .. } | Event::Exported { .. } => {}
+            Event::Tested { .. } | Event::Exported { .. } | Event::Read { .. } => {}
             Event::Failed { statement, error, elapsed, .. } => {
                 let stopping = self.run.as_ref().is_some_and(|r| r.stopping);
                 let running = sent == Some(statement);

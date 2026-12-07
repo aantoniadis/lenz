@@ -28,7 +28,14 @@ pub enum Event {
     Catalog { connection: u64, request: u64, catalog: Result<Arc<Catalog>, String> },
     /// A whole-result export, numbered `export`: the rows written, or why none were (the target unchanged).
     Exported { connection: u64, export: u64, outcome: Result<usize, String> },
+    /// The rows of [`Db::read`]'s queries, numbered `request`, each value as text; or the first failure.
+    Read { connection: u64, request: u64, tables: Result<Vec<Table>, String> },
 }
+
+/// A query's rows, each value as its text (`None`: NULL).
+pub type Table = Vec<Vec<Option<String>>>;
+/// The rows one [`Db::read`] query may return: a schema past it is refused rather than read in part.
+pub const READ_ROWS: usize = 100_000;
 
 /// An open connection of any kind. Dropping it stops its query and ends its thread.
 pub enum Db {
@@ -72,6 +79,11 @@ impl Db {
     /// the end; [`Event::Exported`] numbered `export` says how many. [`Db::stop`] with `export` ends it, no file written.
     pub fn export(&self, export: u64, sql: String, format: Format, target: PathBuf) {
         match self { Db::Sqlite(db) => db.export(export, sql, format, target), Db::Postgres(db) => db.export(export, sql, format, target), Db::Duckdb(db) => db.export(export, sql, format, target) }
+    }
+    /// Runs the catalog `queries` read-only, in order; their rows arrive as [`Event::Read`] numbered `request`. A query
+    /// past [`READ_ROWS`] rows fails the read.
+    pub fn read(&self, request: u64, queries: Vec<String>) {
+        match self { Db::Sqlite(db) => db.read(request, queries), Db::Postgres(db) => db.read(request, queries), Db::Duckdb(db) => db.read(request, queries) }
     }
     /// Stops statements `ids` when they run, the running one and any sent but not started.
     pub fn stop(&self, ids: RangeInclusive<u64>) {

@@ -12,6 +12,8 @@ pub(crate) fn config(dir: &Path) -> Config {
     let mut c = Config::under(Some(config.join("lenz-sql")), Some(state.join("lenz-sql")), Some(dir.join("cache/lenz-sql")), Some(dir.join("data/lenz-sql")),
         lenz_content::theme::ThemePaths::shared_under(&config, &state), Default::default(), true);
     c.exports = Some(dir.to_owned());
+    // Lenz Diff's terminal app is looked for beside this, as the terminal app's `main` sets.
+    (c.exe, c.terminal) = (Some(dir.join("bin/lenz-sql")), true);
     c
 }
 
@@ -607,4 +609,45 @@ fn a_duckdb_console_runs_and_stop_restarts_its_session() {
     settle(&mut app);
     assert_eq!(states(&app), [State::Done], "the restarted session runs");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
+
+/// Compare Schemas through the terminal's keys and a paste: the connection with a folder of `.sql` files; the core
+/// hands Lenz Diff's terminal app to the run loop, and the typing reached no file.
+#[test]
+fn compare_schemas_writes_the_connections_ddl_and_hands_over_lenz_diff() {
+    let (dir, mut app, path) = console("select 1;");
+    let dir = dir.path().to_owned();
+    std::fs::create_dir_all(dir.join("snap/tables")).unwrap();
+    let row = MENU.iter().position(|c| *c == Command::CompareSchemas).unwrap();
+    press(&mut app, KeyCode::F(7), KeyModifiers::NONE);
+    keys(&mut app, &[KeyCode::Down].repeat(row));
+    keys(&mut app, &[KeyCode::Enter]);
+    assert!(matches!(app.sql.dialog(), Some(Dialog::Compare(c)) if (c.left, c.right) == (0, 1)));
+    keys(&mut app, &[KeyCode::Up, KeyCode::Char('s')]);
+    app.handle(Event::Paste("nap\n".into()));
+    assert!(matches!(app.sql.dialog(), Some(Dialog::Compare(c)) if c.folder == "snap"));
+    let rows = screen(&mut app, 80, 24);
+    assert!(shows(&rows, "Right: ‹ Folder of .sql files ›") && shows(&rows, "Folder: snap"), "{rows:#?}");
+    // Without Lenz Diff the notice says where Lenz looked.
+    keys(&mut app, &[KeyCode::Down, KeyCode::Enter]);
+    settle_until(&mut app, |app| app.sql.notice().is_some_and(|n| n.contains("Lenz Diff")));
+    assert!(app.sql.notice().unwrap().contains(&dir.join("bin/lenz-diff-tui").display().to_string()), "{:?}", app.sql.notice());
+    // The status bar cuts the path short; the dialog shows it, wrapped.
+    assert!(matches!(app.sql.dialog(), Some(Dialog::Value { text, .. }) if Some(text.as_str()) == app.sql.notice()));
+    let rows = screen(&mut app, 80, 24);
+    let flat: String = rows.iter().map(|r| r.replace('│', "").trim().to_owned()).collect();
+    assert!(flat.contains(&dir.join("bin/lenz-diff-tui").display().to_string()), "{rows:#?}");
+    keys(&mut app, &[KeyCode::Esc]);
+    assert_eq!(app.sql.take_launch(), None);
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    std::fs::write(dir.join("bin/lenz-diff-tui"), "").unwrap();
+    press(&mut app, KeyCode::F(7), KeyModifiers::NONE);
+    keys(&mut app, &[KeyCode::Down].repeat(row));
+    keys(&mut app, &[KeyCode::Enter]);
+    keys(&mut app, &[KeyCode::Up, KeyCode::Char('s'), KeyCode::Char('n'), KeyCode::Char('a'), KeyCode::Char('p'), KeyCode::Down, KeyCode::Enter]);
+    settle_until(&mut app, |app| app.sql.notice().is_some_and(|n| n.starts_with("Comparing")));
+    let launch = app.sql.take_launch().expect("Lenz Diff's terminal app");
+    assert_eq!(launch.program, dir.join("bin/lenz-diff-tui").display().to_string());
+    assert_eq!(launch.args[2], dir.join("snap").display().to_string());
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;", "the keys typed in the dialog reached no file");
 }

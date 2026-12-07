@@ -22,6 +22,8 @@ fn config(dir: &Path, dark: bool) -> Config {
     let mut c = Config::under(Some(config.join("lenz-sql")), Some(state.join("lenz-sql")), Some(dir.join("cache/lenz-sql")), Some(dir.join("data/lenz-sql")),
         lenz_content::theme::ThemePaths::shared_under(&config, &state), Default::default(), dark);
     c.exports = Some(dir.to_owned());
+    // Lenz Diff is looked for beside this.
+    c.exe = Some(dir.join("bin/lenz-sql"));
     c
 }
 
@@ -312,7 +314,8 @@ fn quit_asks_lenz_code_about_unsaved_files_before_the_window_goes(cx: &mut TestA
     let path = console(&mut f, "select 1;", 0);
     editor(&mut f, Code::InsertText { text: "-- ".into(), kind: code_core::text::EditKind::Typing });
     let quit = MENU.iter().position(|c| *c == Command::Quit).unwrap();
-    f.v.simulate_keystrokes("f7");
+    // End scrolls the menu to Quit, its last row.
+    f.v.simulate_keystrokes("f7 end");
     click(&mut f, &format!("command-{quit}"));
     cx.run_until_parked();
     assert!(read(&mut f, |w, cx| w.editor.read(cx).modal.is_some()), "Lenz Code asks about the unsaved file");
@@ -326,7 +329,7 @@ fn quit_asks_lenz_code_about_unsaved_files_before_the_window_goes(cx: &mut TestA
     let tab = read(&mut f, |w, cx| w.session(cx).state().active().unwrap().id());
     editor(&mut f, Code::Save { tab });
     settle(&mut f, |w, cx| w.session(cx).state().active().is_some_and(|t| !w.session(cx).state().tab_dirty(t.id())));
-    f.v.simulate_keystrokes("f7");
+    f.v.simulate_keystrokes("f7 end");
     click(&mut f, &format!("command-{quit}"));
     cx.run_until_parked();
     assert!(cx.update(|cx| cx.windows().is_empty()), "an unchanged workspace quits");
@@ -353,7 +356,8 @@ fn a_dialog_holds_the_pointer_over_lenz_codes_view_and_a_question_of_lenz_codes_
     // Lenz Code's question about an unsaved file: the pane's buttons and grid wait, and the question keeps the keys.
     editor(&mut f, Code::InsertText { text: "-- ".into(), kind: code_core::text::EditKind::Typing });
     let quit = MENU.iter().position(|c| *c == Command::Quit).unwrap();
-    f.v.simulate_keystrokes("f7");
+    // End scrolls the menu to Quit, its last row.
+    f.v.simulate_keystrokes("f7 end");
     click(&mut f, &format!("command-{quit}"));
     f.v.run_until_parked();
     assert!(read(&mut f, |w, cx| w.session(cx).close_prompt().is_some()));
@@ -362,7 +366,7 @@ fn a_dialog_holds_the_pointer_over_lenz_codes_view_and_a_question_of_lenz_codes_
     f.v.simulate_keystrokes("escape");
     assert!(read(&mut f, |w, cx| w.editor.read(cx).modal.is_none()), "Escape reached the question");
     // Quit again and discard: the window goes and the file stays as it was on disk.
-    f.v.simulate_keystrokes("f7");
+    f.v.simulate_keystrokes("f7 end");
     click(&mut f, &format!("command-{quit}"));
     f.v.run_until_parked();
     draw(&mut f.v);
@@ -731,4 +735,38 @@ fn a_duckdb_console_runs_and_stop_restarts_its_session(cx: &mut TestAppContext) 
     assert_eq!(states(&mut f), [State::Stopped]);
     assert!(read(&mut f, |w, _| w.sql.notice().is_some_and(|n| n.contains(sql_core::duckdb::RESTARTED))));
     assert_eq!(text_of(&mut f), text, "running changes no file bytes");
+}
+
+/// Compare Schemas through the window's keys and a click: the connection with a folder of `.sql` files, Lenz Diff
+/// started on its written folder and the typed one; the typing reached no file.
+#[gpui::test]
+fn compare_schemas_writes_the_connections_ddl_and_starts_lenz_diff(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    let dir = f._dir.path().to_owned();
+    std::fs::create_dir_all(dir.join("bin")).unwrap();
+    std::fs::write(dir.join("bin/lenz-diff"), "").unwrap();
+    std::fs::create_dir_all(dir.join("snap/tables")).unwrap();
+    let path = console(&mut f, "select 1;", 0);
+    f.v.simulate_keystrokes("f7");
+    let row = MENU.iter().position(|c| *c == Command::CompareSchemas).unwrap();
+    f.v.simulate_keystrokes(&format!("{}enter", "down ".repeat(row)));
+    let Some(Dialog::Compare(c)) = dialog(&mut f) else { panic!("the compare dialog") };
+    // One connection: the folder is on the right, its path still to type.
+    assert_eq!((c.left, c.right, c.selected), (0, 1, 3));
+    // Right on the right side picks the connection again, which is refused on Compare; again, the folder.
+    f.v.simulate_keystrokes("up up right");
+    let reason = read(&mut f, |w, cx| w.sql.choices(w.session(cx)).unwrap().1[3].1);
+    assert_eq!(reason, Err("Pick two different sides"));
+    f.v.simulate_keystrokes("right down s n a p x backspace");
+    let Some(Dialog::Compare(c)) = dialog(&mut f) else { panic!("the compare dialog") };
+    assert_eq!((c.right, c.folder.as_str()), (1, "snap"));
+    click(&mut f, "choice-3");
+    settle(&mut f, |w, _| !w.launched.is_empty());
+    let launched = read(&mut f, |w, _| w.launched.clone());
+    let written = dir.join("cache/lenz-sql/compare/Numbers");
+    assert_eq!((launched[0].program.as_str(), launched[0].args.clone()), (dir.join("bin/lenz-diff").to_str().unwrap(),
+        vec!["--no-index".to_owned(), written.display().to_string(), dir.join("snap").display().to_string()]));
+    assert_eq!(std::fs::read_to_string(written.join("tables/t.sql")).unwrap(), "CREATE TABLE t (\n  x INTEGER,\n  label TEXT\n);\n");
+    assert_eq!(dialog(&mut f), None);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;", "the keys typed in the dialog reached no file");
 }

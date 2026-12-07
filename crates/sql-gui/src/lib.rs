@@ -91,6 +91,8 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
                 panel_page: 1,
                 panel_drag: None,
                 ticker: None,
+                #[cfg(any(test, feature = "test-support"))]
+                launched: Vec::new(),
                 _replies: replies,
                 _observed: observed,
                 font,
@@ -168,6 +170,9 @@ pub struct SqlWindow {
     _observed: Subscription,
     font: gpui::Font,
     font_size: f32,
+    /// Lenz Diff launches, recorded instead of started.
+    #[cfg(any(test, feature = "test-support"))]
+    pub launched: Vec<lenz_content::open::Launch>,
 }
 
 impl SqlWindow {
@@ -201,7 +206,15 @@ impl SqlWindow {
     fn with_editor<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Sql, &mut dyn Editor) -> R) -> R {
         let editor = self.editor.clone();
         let sql = &mut self.sql;
-        editor.update(cx, |view, cx| f(sql, &mut Hosted { view, cx }))
+        let r = editor.update(cx, |view, cx| f(sql, &mut Hosted { view, cx }));
+        // A finished schema compare opens Lenz Diff in its own window.
+        if let Some(launch) = self.sql.take_launch() {
+            #[cfg(any(test, feature = "test-support"))]
+            self.launched.push(launch);
+            #[cfg(not(any(test, feature = "test-support")))]
+            if let Err(e) = lenz_content::open::spawn(&launch) { self.sql.report(format!("Cannot start {}: {e}", launch.program)); }
+        }
+        r
     }
 
     /// Lenz Code's view changed: the core follows it (connections, results of closed files, the status item).
@@ -244,7 +257,8 @@ impl SqlWindow {
         self.settle_focus(window, cx);
         match self.sql.dialog() {
             Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. } | Dialog::Delete { selected, .. }
-                | Dialog::Chart { selected, .. } | Dialog::Export(sql_core::Export { selected, .. })) => self.menu.scroll_to_item(*selected),
+                | Dialog::Chart { selected, .. } | Dialog::Export(sql_core::Export { selected, .. }) | Dialog::Compare(sql_core::Compare { selected, .. }))
+                => self.menu.scroll_to_item(*selected),
             // The form's note is its first item, the kind its second, then its fields; the buttons stay below.
             Some(Dialog::Form(form)) => match form.focus {
                 Stop::Kind => self.menu.scroll_to_item(1),
@@ -294,6 +308,11 @@ impl SqlWindow {
             else if let Dialog::Export(e) = &dialog && ctrl && !alt && key == "v" {
                 if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                     self.command(Command::ExportPath(format!("{}{}", e.path, text.replace(['\r', '\n'], ""))), window, cx);
+                }
+            }
+            else if let Dialog::Compare(c) = &dialog && ctrl && !alt && key == "v" {
+                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    self.command(Command::ComparePath(format!("{}{}", c.folder, text.replace(['\r', '\n'], ""))), window, cx);
                 }
             }
             else if !ctrl && !alt { self.dialog_key(&dialog, key, typed, k.modifiers.shift, window, cx); }
@@ -469,13 +488,15 @@ impl SqlWindow {
         };
         let command = match dialog {
             Dialog::Commands { .. } | Dialog::Connections { .. } | Dialog::Delete { .. } => list(key),
-            Dialog::Chart { .. } | Dialog::Export(_) => match (key, typed, dialog) {
+            Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) => match (key, typed, dialog) {
                 ("left", ..) => Some(Command::MenuCycle(false)),
                 ("right", ..) => Some(Command::MenuCycle(true)),
                 ("space", _, Dialog::Chart { .. }) => Some(Command::MenuRun),
                 ("backspace", _, Dialog::Export(e)) => { let mut path = e.path.clone(); path.pop(); Some(Command::ExportPath(path)) }
+                ("backspace", _, Dialog::Compare(c)) => { let mut path = c.folder.clone(); path.pop(); Some(Command::ComparePath(path)) }
                 (k, ..) if list(k).is_some() => list(k),
                 (_, Some(text), Dialog::Export(e)) => Some(Command::ExportPath(format!("{}{text}", e.path))),
+                (_, Some(text), Dialog::Compare(c)) => Some(Command::ComparePath(format!("{}{text}", c.folder))),
                 _ => None,
             },
             Dialog::Form(form) => form_key(form, key, typed, shift),
@@ -1053,7 +1074,7 @@ impl Render for SqlWindow {
                 let rows = self.sql.delete_choices(self.session(cx)).iter().map(|(label, ready)| (label.to_string(), ready.err())).collect();
                 div().id("delete").child(Self::title(format!("Delete {name}"))).child(self.list("choice", rows, *selected, &palette, cx))
             }
-            Dialog::Chart { .. } | Dialog::Export(_) => {
+            Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) => {
                 let (title, rows, selected) = self.sql.choices(self.session(cx)).unwrap_or_default();
                 let rows = rows.into_iter().map(|(label, ready)| (label, ready.err())).collect();
                 div().id("choices").child(Self::title(title)).child(self.list("choice", rows, selected, &palette, cx))

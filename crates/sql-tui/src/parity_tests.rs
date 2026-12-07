@@ -422,3 +422,56 @@ fn the_database_panel_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read(gui_dir.path().join("state/lenz-sql/panel.json")).unwrap(), std::fs::read(tui_dir.path().join("state/lenz-sql/panel.json")).unwrap(),
         "both keep the same panel state");
 }
+
+/// Compare Schemas through both adapters' keys: the connection with a folder of `.sql` files. Each step leaves the
+/// same dialog and notice; both write the same DDL bytes and start Lenz Diff on the same folders (each adapter's
+/// own folder left out of paths).
+#[gpui::test]
+fn a_schema_compare_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let ((gui_dir, gui_console), (tui_dir, tui_console)) = (workspace("select 1;\n"), workspace("select 1;\n"));
+    for dir in [gui_dir.path(), tui_dir.path()] {
+        std::fs::create_dir_all(dir.join("snap/tables")).unwrap();
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        for name in ["lenz-diff", "lenz-diff-tui"] { std::fs::write(dir.join("bin").join(name), "").unwrap(); }
+    }
+    let base = gui_dir.path().to_owned();
+    let path = gui_console.clone();
+    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| sql_core::Config { terminal: false, ..config(&base) }, Default::default(), Some(path))).unwrap();
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_console };
+    gui.v.simulate_resize(size(px(900.0), px(700.0)));
+    let mut tui = App::new(config(tui_dir.path()));
+    tui.editor.0.dispatch(Code::Open(tui_console.clone()));
+    let connected = |sql: &Sql, session: &Session| session.state().active().is_some_and(|t| t.loaded()) && sql.status(session).starts_with("Numbers · SQLite");
+    gui.until(move |w, cx| connected(w.sql(), w.session(cx)));
+    settle_until(&mut tui, move |app| connected(&app.sql, app.editor.session()));
+    let state = |sql: &Sql, dir: &Path| (sql.dialog().cloned(), sql.notice().map(|n| n.replace(&dir.display().to_string(), "")));
+    let none = KeyModifiers::NONE;
+    let key = |c: KeyCode| (c, none);
+    let row = sql_core::MENU.iter().position(|c| *c == sql_core::Command::CompareSchemas).unwrap();
+    let steps: Vec<(&str, String, Keys)> = vec![
+        ("the compare dialog", format!("f7 {}enter", "down ".repeat(row)), [key(KeyCode::F(7))].into_iter().chain(vec![key(KeyCode::Down); row]).chain([key(KeyCode::Enter)]).collect()),
+        ("the connection on the right, refused", "up up right".into(), vec![key(KeyCode::Up), key(KeyCode::Up), key(KeyCode::Right)]),
+        ("the folder typed", "right down s n a p".into(), vec![key(KeyCode::Right), key(KeyCode::Down), key(KeyCode::Char('s')), key(KeyCode::Char('n')), key(KeyCode::Char('a')), key(KeyCode::Char('p'))]),
+        ("compared", "down enter".into(), vec![key(KeyCode::Down), key(KeyCode::Enter)]),
+    ];
+    for (step, keys, terminal) in steps {
+        gui.v.simulate_keystrokes(&keys);
+        gui.settle();
+        tui_keys(&mut tui, &terminal);
+        settle_until(&mut tui, |app| !app.sql.busy());
+        if step == "compared" {
+            gui.until(|w, _| !w.launched.is_empty());
+            settle_until(&mut tui, |app| app.sql.notice().is_some_and(|n| n.starts_with("Comparing")));
+        }
+        let g = gui.window.read_with(&gui.v, |w, _| state(w.sql(), gui_dir.path())).unwrap();
+        assert_eq!(g, state(&tui.sql, tui_dir.path()), "after {step}");
+    }
+    let gui_launch = gui.window.read_with(&gui.v, |w, _| w.launched.clone()).unwrap().remove(0);
+    let tui_launch = tui.sql.take_launch().unwrap();
+    let args = |args: &[String], dir: &Path| args.iter().map(|a| a.replace(&dir.display().to_string(), "")).collect::<Vec<_>>();
+    assert_eq!(args(&gui_launch.args, gui_dir.path()), args(&tui_launch.args, tui_dir.path()));
+    assert_eq!((gui_launch.program.ends_with("lenz-diff"), tui_launch.program.ends_with("lenz-diff-tui")), (true, true));
+    let ddl = |dir: &Path| std::fs::read(dir.join("cache/lenz-sql/compare/Numbers/tables/t.sql")).unwrap();
+    assert_eq!(ddl(gui_dir.path()), ddl(tui_dir.path()));
+}

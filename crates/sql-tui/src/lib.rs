@@ -62,7 +62,8 @@ pub fn main() -> ExitCode {
         eprintln!("lenz sql --tui needs an interactive terminal on stdin and stdout");
         return ExitCode::from(2);
     }
-    let mut app = App::new(Config::from_env(true));
+    // Lenz Diff opens in this terminal too.
+    let mut app = App::new(Config { terminal: true, ..Config::from_env(true) });
     if let Some(path) = path {
         // Relative to where it was started, as Lenz Code opens it.
         app.editor.0.dispatch(code_core::session::Command::Open(std::path::absolute(&path).unwrap_or(path)));
@@ -144,6 +145,14 @@ fn run(mut app: App) -> io::Result<()> {
             Wake::Closed => return Ok(()),
         };
         draw |= app.sql.drain(&mut app.editor);
+        if let Some(launch) = app.sql.take_launch() {
+            // Lenz Diff's terminal app reads the keys until it quits.
+            drop(input);
+            if let Some(message) = code_tui::run_in_terminal(&mut terminal, &launch)? { app.sql.report(message); }
+            input = EventStream::new();
+            draw = true;
+            continue;
+        }
         io::stdout().flush()?;
     }
 }
@@ -237,9 +246,16 @@ impl App {
             },
             Event::Mouse(mouse) => self.mouse(mouse),
             // A paste into the connection form's focused field, on one line.
-            Event::Paste(text) => if let Some(Dialog::Form(form)) = self.sql.dialog() && let Stop::Field(field) = form.focus {
-                let text = format!("{}{}", form.value(field), text.replace(['\r', '\n'], ""));
-                self.command(Command::FormText(text));
+            Event::Paste(text) => match self.sql.dialog() {
+                Some(Dialog::Form(form)) => if let Stop::Field(field) = form.focus {
+                    let text = format!("{}{}", form.value(field), text.replace(['\r', '\n'], ""));
+                    self.command(Command::FormText(text));
+                },
+                Some(Dialog::Compare(c)) => {
+                    let text = format!("{}{}", c.folder, text.replace(['\r', '\n'], ""));
+                    self.command(Command::ComparePath(text));
+                }
+                _ => {}
             },
             event => { self.editor.0.handle(event); }
         }
@@ -449,13 +465,16 @@ impl App {
         };
         let command = match dialog {
             Dialog::Commands { .. } | Dialog::Connections { .. } | Dialog::Delete { .. } => list(key.code),
-            Dialog::Chart { .. } | Dialog::Export(_) => match (key.code, dialog) {
+            Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) => match (key.code, dialog) {
                 (KeyCode::Left, _) => Some(Command::MenuCycle(false)),
                 (KeyCode::Right, _) => Some(Command::MenuCycle(true)),
                 (KeyCode::Char(' '), Dialog::Chart { .. }) => Some(Command::MenuRun),
                 (KeyCode::Backspace, Dialog::Export(e)) => { let mut path = e.path.clone(); path.pop(); Some(Command::ExportPath(path)) }
                 (KeyCode::Char(c), Dialog::Export(e)) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
                     Some(Command::ExportPath(format!("{}{c}", e.path))),
+                (KeyCode::Backspace, Dialog::Compare(d)) => { let mut path = d.folder.clone(); path.pop(); Some(Command::ComparePath(path)) }
+                (KeyCode::Char(c), Dialog::Compare(d)) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                    Some(Command::ComparePath(format!("{}{c}", d.folder))),
                 (code, _) => list(code),
             },
             Dialog::Form(form) => {
@@ -780,7 +799,7 @@ impl App {
                 }).collect();
                 list(rows, *at, &format!("Delete {name}"), frame);
             }
-            Dialog::Chart { .. } | Dialog::Export(_) => {
+            Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) => {
                 let Some((title, rows, at)) = self.sql.choices(session) else { return };
                 let rows = rows.into_iter().map(|(label, ready)| match ready {
                     Ok(()) => (label, true),

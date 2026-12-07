@@ -834,3 +834,83 @@ fn a_postgres_connection_from_the_form_runs_its_console_and_delete_takes_its_pas
     assert!(f.sql.notice().unwrap().starts_with("Deleted Warehouse; its consoles stay"), "{:?}", f.sql.notice());
     assert!(!std::fs::read_to_string(&secrets).unwrap().contains("Warehouse"));
 }
+
+/// Every file under `dir`, by its path inside it, with its text.
+fn files_under(dir: &Path) -> std::collections::BTreeMap<String, String> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut todo = vec![dir.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            if e.path().is_dir() { todo.push(e.path()); continue; }
+            files.insert(e.path().strip_prefix(dir).unwrap().display().to_string(), std::fs::read_to_string(e.path()).unwrap());
+        }
+    }
+    files
+}
+
+impl Fixture {
+    /// Compare Schemas with the dialog's sides as `set` leaves them, until it ends; Lenz Diff's launch, if any.
+    fn compare(&mut self, set: impl FnOnce(&mut Compare)) -> Option<lenz_content::open::Launch> {
+        self.sql.run(Command::CompareSchemas, &mut self.editor).unwrap();
+        if let Some(Dialog::Compare(c)) = &mut self.sql.dialog { set(c); }
+        self.sql.run(Command::MenuRun, &mut self.editor).unwrap();
+        self.settle(|s, _| s.comparing.is_none());
+        self.sql.take_launch()
+    }
+}
+
+#[test]
+fn compare_schemas_writes_one_normalized_file_per_object_and_opens_lenz_diff_on_both_folders() {
+    let left = "create table t(id integer primary key, name text not null); create index t_name on t(name); create view v as select id from t;";
+    let right = "CREATE TABLE t (\n  id INTEGER PRIMARY KEY,\n  name TEXT NOT NULL\n);\nCREATE INDEX t_name ON t (name);\nCREATE VIEW v AS SELECT id FROM t;";
+    let mut f = fixture(&[("A", left), ("B", right)]);
+    let bin = f.dir.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    f.sql.config.exe = Some(bin.join("lenz-sql"));
+
+    // Without Lenz Diff the folders are written and the notice says where Lenz looked.
+    assert_eq!(f.compare(|_| {}), None);
+    let notice = f.sql.notice().unwrap().to_owned();
+    assert!(notice.contains("Lenz Diff is not beside Lenz SQL") && notice.contains(&bin.join("lenz-diff").display().to_string()), "{notice}");
+    // The status bar cuts a long notice short: a dialog shows it whole.
+    assert_eq!(f.sql.dialog(), Some(&Dialog::Value { title: "Compare Schemas".into(), text: notice }));
+    f.sql.run(Command::Dismiss, &mut f.editor).unwrap();
+
+    std::fs::write(bin.join("lenz-diff"), "").unwrap();
+    let launch = f.compare(|_| {}).expect("Lenz Diff starts");
+    let (a, b) = (PathBuf::from(&launch.args[1]), PathBuf::from(&launch.args[2]));
+    assert_eq!((launch.program.as_str(), launch.args[0].as_str()), (bin.join("lenz-diff").to_str().unwrap(), "--no-index"));
+    assert_eq!(f.sql.notice(), Some("Comparing A (3 objects) with B (3 objects) in Lenz Diff"));
+    let (first, second) = (files_under(&a), files_under(&b));
+    assert_eq!(first.keys().collect::<Vec<_>>(), ["indexes/t_name.sql", "tables/t.sql", "views/v.sql"]);
+    assert_eq!(first, second, "spacing and keyword case make no difference");
+
+    // The same schema writes the same bytes; one added column changes one table file.
+    rusqlite::Connection::open(f.dir.path().join("B.db")).unwrap().execute_batch("alter table t add column note text").unwrap();
+    f.compare(|_| {}).unwrap();
+    assert_eq!(files_under(&a), first);
+    let changed: Vec<_> = files_under(&b).into_iter().filter(|(k, v)| first.get(k) != Some(v)).map(|(k, _)| k).collect();
+    assert_eq!(changed, ["tables/t.sql"]);
+
+    // A connection with a folder of .sql files: the folder as it is.
+    let snapshot = f.dir.path().join("snapshot");
+    std::fs::create_dir_all(snapshot.join("tables")).unwrap();
+    std::fs::write(snapshot.join("tables/t.sql"), &first["tables/t.sql"]).unwrap();
+    let launch = f.compare(|c| { c.right = 2; c.folder = "snapshot".into(); }).unwrap();
+    assert_eq!(launch.args[2], snapshot.to_string_lossy());
+    f.sql.run(Command::CompareSchemas, &mut f.editor).unwrap();
+    if let Some(Dialog::Compare(c)) = &mut f.sql.dialog { c.right = 2; c.folder = "missing".into(); }
+    assert_eq!(f.sql.run(Command::MenuRun, &mut f.editor), Err("No such folder"));
+    if let Some(Dialog::Compare(c)) = &mut f.sql.dialog { (c.right, c.left) = (0, 0); }
+    assert_eq!(f.sql.run(Command::MenuRun, &mut f.editor), Err("Pick two different sides"));
+    f.sql.run(Command::Dismiss, &mut f.editor).unwrap();
+
+    // Stopped before its replies come: they are dropped, and Lenz Diff does not start.
+    f.sql.run(Command::CompareSchemas, &mut f.editor).unwrap();
+    f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
+    assert_eq!(f.sql.run(Command::EditConnection, &mut f.editor), Err(COMPARING));
+    f.sql.run(Command::Stop, &mut f.editor).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    f.sql.drain(&mut f.editor);
+    assert_eq!((f.sql.take_launch(), f.sql.notice()), (None, Some("Schema compare stopped")));
+}

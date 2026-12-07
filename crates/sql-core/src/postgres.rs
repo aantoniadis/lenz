@@ -37,7 +37,7 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::{
     connections::{Secret, Server, Tls},
-    db::Event,
+    db::{Event, READ_ROWS, Table},
     export::{self, Format},
     result::{Column, PAGE, Value},
 };
@@ -87,6 +87,7 @@ enum Request {
     Close { statement: u64 },
     Catalog { request: u64 },
     Export { export: u64, sql: String, format: Format, target: PathBuf },
+    Read { request: u64, queries: Vec<String> },
 }
 
 /// A connection's thread and how to reach it. Dropping it stops any query and ends the thread.
@@ -164,6 +165,8 @@ impl Postgres {
     pub fn close(&self, statement: u64) { let _ = self.requests.send(Request::Close { statement }); }
     /// Reads the schema again; it arrives as [`Event::Catalog`] numbered `request`.
     pub fn catalog(&self, request: u64) { let _ = self.requests.send(Request::Catalog { request }); }
+    /// Runs the catalog `queries` read-only; their rows arrive as [`Event::Read`] numbered `request`.
+    pub fn read(&self, request: u64, queries: Vec<String>) { let _ = self.requests.send(Request::Read { request, queries }); }
     /// Runs `sql` again and writes all its rows to `target`; [`Event::Exported`] numbered `export` says how many.
     /// [`Postgres::stop`] with `export` cancels it, and no file is written.
     pub fn export(&self, export: u64, sql: String, format: Format, target: PathBuf) {
@@ -323,6 +326,10 @@ impl Session {
             Request::Catalog { request } => {
                 let catalog = self.catalog().await.map(Arc::new);
                 self.send(Event::Catalog { connection: self.connection, request, catalog }).await;
+            }
+            Request::Read { request, queries } => {
+                let tables = self.read(&queries).await;
+                self.send(Event::Read { connection: self.connection, request, tables }).await;
             }
             Request::Export { export, sql, format, target } => {
                 let outcome = self.export(export, &sql, format, &target).await;
@@ -495,6 +502,37 @@ impl Session {
                 self.fail(statement, e, started).await;
             }
         }
+    }
+
+    /// Each query's rows as PostgreSQL prints them, in one read-only transaction (a savepoint in the open cursor's,
+    /// rolled back so its locks go).
+    async fn read(&self, queries: &[String]) -> Result<Vec<Table>, String> {
+        let client = self.client();
+        let (begin, ok, failed) = if self.open.is_some() {
+            // Rolled back even when it read: a released savepoint would keep its locks until the cursor ends,
+            // holding up other sessions' changes to the tables it read.
+            ("SAVEPOINT lenz_read", "ROLLBACK TO SAVEPOINT lenz_read; RELEASE SAVEPOINT lenz_read", "ROLLBACK TO SAVEPOINT lenz_read; RELEASE SAVEPOINT lenz_read")
+        } else {
+            ("BEGIN READ ONLY", "COMMIT", "ROLLBACK")
+        };
+        client.batch_execute(begin).await.map_err(|e| error(&e))?;
+        let mut tables = Vec::with_capacity(queries.len());
+        let mut outcome = Ok(());
+        for sql in queries {
+            match client.simple_query(sql).await {
+                Ok(messages) => {
+                    let table: Table = messages.into_iter().filter_map(|m| match m {
+                        SimpleQueryMessage::Row(r) => Some((0..r.len()).map(|i| r.get(i).map(str::to_owned)).collect()),
+                        _ => None,
+                    }).collect();
+                    if table.len() > READ_ROWS { outcome = Err(format!("The schema has more than {READ_ROWS} rows to compare")); break; }
+                    tables.push(table);
+                }
+                Err(e) => { outcome = Err(error(&e)); break; }
+            }
+        }
+        let _ = client.batch_execute(if outcome.is_ok() { ok } else { failed }).await;
+        outcome.map(|()| tables)
     }
 
     /// The schema's relations and functions from the catalog, read-only; inside the open cursor's transaction when one

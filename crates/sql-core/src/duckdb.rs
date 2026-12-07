@@ -22,7 +22,7 @@ use std::{
 
 use code_core::sql_metadata::{Catalog, Column as Named, Relation};
 
-use crate::{db::Event, export, result::{Column, PAGE, Value}};
+use crate::{db::{self, Event, READ_ROWS}, export, result::{Column, PAGE, Value}};
 
 /// What a stopped statement's session lost: the piped CLI exits after an interrupted query.
 pub const RESTARTED: &str = "session restarted: temporary tables, settings and the open transaction were discarded";
@@ -258,6 +258,19 @@ impl Cli {
         Ok(self.query(&format!("describe {sql}"), 10_000)?.map_or_else(|_| Vec::new(), |(_, rows)| rows.into_iter().map(|r| r.get(1).cloned().unwrap_or_default()).collect()))
     }
 
+    /// Each query's rows as text, at most [`READ_ROWS`] a query.
+    fn read(&mut self, queries: &[String]) -> Result<Result<Vec<db::Table>, String>, Ended> {
+        let mut tables = Vec::with_capacity(queries.len());
+        for sql in queries {
+            match self.query(sql, READ_ROWS + 1)? {
+                Err(e) => return Ok(Err(e)),
+                Ok((_, rows)) if rows.len() > READ_ROWS => return Ok(Err(format!("The schema has more than {READ_ROWS} rows to compare"))),
+                Ok((_, rows)) => tables.push(rows.into_iter().map(|r| r.into_iter().map(|v| (v != NULL).then_some(v)).collect()).collect()),
+            }
+        }
+        Ok(Ok(tables))
+    }
+
     /// The schema's tables and views with their columns, for completion.
     fn catalog(&mut self) -> Result<Result<Catalog, String>, Ended> {
         let sql = "select table_schema, table_name, column_name, data_type from information_schema.columns \
@@ -350,6 +363,7 @@ enum Request {
     Close { statement: u64 },
     Catalog { request: u64 },
     Export { export: u64, sql: String, format: export::Format, target: PathBuf },
+    Read { request: u64, queries: Vec<String> },
 }
 
 /// A connection's thread and how to reach it. Dropping it stops any query, ends the CLI and the thread.
@@ -389,6 +403,9 @@ impl Duckdb {
     pub fn close(&self, statement: u64) { let _ = self.requests.send(Request::Close { statement }); }
     /// Reads the schema again; it arrives as [`Event::Catalog`] numbered `request`.
     pub fn catalog(&self, request: u64) { let _ = self.requests.send(Request::Catalog { request }); }
+    /// Runs the catalog `queries`; their rows arrive as [`Event::Read`] numbered `request`. The open result fetches no
+    /// more, as before another statement.
+    pub fn read(&self, request: u64, queries: Vec<String>) { let _ = self.requests.send(Request::Read { request, queries }); }
     /// Runs `sql` again and writes every row to `target` in `format`, through a temporary file; the outcome arrives as
     /// [`Event::Exported`]. [`Duckdb::stop`] with `export` ends it, leaving no file.
     pub fn export(&self, export: u64, sql: String, format: export::Format, target: PathBuf) {
@@ -555,6 +572,13 @@ impl Worker {
                     Err(Ended) => Err(self.ended(0)),
                 };
                 self.send(Event::Catalog { connection: self.connection, request, catalog });
+            }
+            Request::Read { request, queries } => {
+                let tables = match self.settle().and_then(|()| self.session().map_or_else(|e| Ok(Err(e)), |cli| cli.read(&queries))) {
+                    Ok(tables) => tables,
+                    Err(Ended) => Err(self.ended(0)),
+                };
+                self.send(Event::Read { connection: self.connection, request, tables });
             }
             Request::Export { export, sql, format, target } => {
                 let outcome = if let Some(why) = refused(&sql) {

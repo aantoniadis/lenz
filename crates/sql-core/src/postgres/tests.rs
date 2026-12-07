@@ -267,3 +267,42 @@ fn values_keep_their_types_from_text() {
     assert_eq!(value(None, Some(&Type::TEXT)), Value::Null);
     assert!(catalog_query().starts_with("WITH rels") && catalog_query().ends_with("::json))"), "{}", catalog_query());
 }
+
+/// The schema as Compare Schemas writes it, read through `pg` as request `request`.
+fn objects(pg: &Postgres, rx: &async_channel::Receiver<Event>, request: u64) -> Vec<crate::compare::Object> {
+    use crate::{compare, connections::Kind};
+    pg.read(request, compare::queries(Kind::Postgresql).unwrap());
+    match next(rx) {
+        Event::Read { request: r, tables: Ok(tables), .. } if r == request => compare::objects(Kind::Postgresql, &tables),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn compare_schemas_reads_each_kind_of_object_the_same_twice_and_one_column_changes_one_table() {
+    let Some(db) = Container::start() else { return };
+    db.sql("create table p(id int generated always as identity primary key, code text unique); \
+        create table t(id serial primary key, p int references p(id), n numeric(10,2) default 0 check (n >= 0), \"Mixed\" text not null); \
+        create index t_n on t(n); create view v as select id, n from t where n > 1; create materialized view m as select count(*) from t; \
+        create sequence s start 10 increment 5; create function f(a int) returns int language sql as $$ select a + 1 $$; \
+        create table big as select x from generate_series(1, 2000) x").unwrap();
+    let (pg, rx, _) = open(db.server(Tls::Disable));
+    // An open cursor still fetches after the read: its transaction keeps it.
+    assert!(ran(&pg, &rx, 1, "select x from big").unwrap().1);
+    let first = objects(&pg, &rx, 2);
+    pg.fetch(1, 3);
+    assert!(matches!(next(&rx), Event::Page { statement: 1, .. }));
+    let names: Vec<String> = first.iter().map(|o| format!("{}/{}", o.folder, o.name)).collect();
+    assert_eq!(names, ["functions/public.f(a integer)", "indexes/public.t_n", "sequences/public.p_id_seq", "sequences/public.s", "sequences/public.t_id_seq",
+        "tables/public.big", "tables/public.p", "tables/public.t", "views/public.m", "views/public.v"]);
+    let table = |objects: &[crate::compare::Object]| objects.iter().find(|o| o.name == "public.t").unwrap().ddl.clone();
+    assert_eq!(table(&first), "CREATE TABLE public.t (\n    id integer DEFAULT nextval('t_id_seq'::regclass) NOT NULL,\n    p integer,\n    \
+        n numeric(10,2) DEFAULT 0,\n    \"Mixed\" text NOT NULL,\n    CONSTRAINT t_n_check CHECK (n >= 0::numeric),\n    \
+        CONSTRAINT t_p_fkey FOREIGN KEY (p) REFERENCES p(id),\n    CONSTRAINT t_pkey PRIMARY KEY (id)\n);\n");
+    assert!(first.iter().any(|o| o.name == "public.s" && o.ddl == "CREATE SEQUENCE public.s AS bigint START 10 MINVALUE 1 MAXVALUE 9223372036854775807 INCREMENT BY 5 NO CYCLE;\n"));
+    assert_eq!(objects(&pg, &rx, 4), first, "the same schema reads the same");
+    db.sql("alter table t add column note text").unwrap();
+    let after = objects(&pg, &rx, 5);
+    let changed: Vec<_> = after.iter().filter(|o| !first.contains(o)).map(|o| o.name.as_str()).collect();
+    assert_eq!((changed, after.len()), (vec!["public.t"], first.len()));
+}

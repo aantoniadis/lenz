@@ -127,7 +127,7 @@ fn leave() {
 }
 
 /// Runs `launch` in this terminal until it exits, then takes the terminal back. Input reading must have stopped.
-fn run_in_terminal(terminal: &mut ratatui::DefaultTerminal, launch: &lenz_content::open::Launch) -> io::Result<Option<String>> {
+pub fn run_in_terminal(terminal: &mut ratatui::DefaultTerminal, launch: &lenz_content::open::Launch) -> io::Result<Option<String>> {
     leave();
     let mut command = std::process::Command::new(&launch.program);
     command.args(&launch.args);
