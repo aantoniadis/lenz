@@ -3047,7 +3047,7 @@ hosted panes in Lenz Code. Release builds of both, one Linux machine; 3 rotated 
 | --- | ---: | ---: |
 | Lenz SQL desktop idle, CPU per 10 s | 0.01–0.02 s | 0.02 s (with a notebook, too) |
 | Lenz SQL desktop idle, wakeups per second | 66.5–66.6 | 66.7–67.0 |
-| Lenz SQL terminal idle, wakeups per second / bytes written per 10 s | 0 / 0 | 0.4 / 0 |
+| Lenz SQL terminal idle, wakeups per second / bytes written per 10 s | 0 / 0 | 0.4 / 0 (one run; 50 bytes before the fix) |
 | Lenz Code launch to readable, median of 20 | 154.5–156.5 ms | 156.4–162.7 ms |
 | Lenz Code ten tabs, settled RSS | 213.2–214.1 MiB | 213.0–214.1 MiB |
 | Lenz Code terminal, first content / input median | 12.0–12.8 / 0.56–0.85 ms | 12.8–13.0 / 0.62–1.02 ms |
@@ -3057,8 +3057,9 @@ hosted panes in Lenz Code. Release builds of both, one Linux machine; 3 rotated 
 - **Fixed: terminal redraws while idle.** The hosted editor's 5 s tick woke the terminal app, which redrew the
   screen each time (50 bytes per 10 s). It now draws only when something changed; the tick's own wakeups remain,
   as in Lenz Code's terminal app.
-- **Caret blink:** the focused cell's caret adds about 0.3 wakeups a second on the desktop, within the window's
-  existing rate; CPU did not change measurably.
+- **Caret blink: not measured.** The caret blinks (two repaints a second) only while the window is active and the
+  cell's editor has focus; the private display had no window manager, so the window was never active. The idle
+  rise of about 0.3 wakeups a second matches Lenz Code's 5 s tick instead.
 - **Inconclusive:** Lenz Code's launch was 2–7 ms slower in two of three rounds, and the editor workload's RSS
   3–7 MiB higher with wide spread. Nothing changed runs at launch; further rounds were stopped before they
   settled it. The demo app was open on the desktop during these rounds.
