@@ -2,12 +2,39 @@
 
 For the code reader, see the [terminal editor guide](code/tui.md).
 
-**Lenz SQL** (`lenz sql --tui`, installed as `lenz-sql-tui`) is in development. Both adapters show the same empty
-state over `crates/sql-core`: the connection list (empty for now, with where `connections.toml` goes), **Reload**
-(Ctrl+R), **About Lenz SQL**, and the command menu (F10), which lists disabled commands with their reasons; Esc closes
-a dialog and Ctrl+Q quits. The GUI also has Commands and Reload buttons, clickable menu rows, and closes a dialog on
-a click beside it; the terminal app has no mouse support yet. Themes come from the shared Lenz settings (read at
-start and on Reload, not followed live), and About shows text without the logo.
+**Lenz SQL** (`lenz sql --tui [NOTEBOOK.sql]`, installed as `lenz-sql-tui`) is in development. Both adapters run
+the same `crates/sql-core` notebook over SQLite connections listed in `connections.toml` (opened read-only):
+
+- A `.sql` file is a notebook: `-- %%` starts an SQL cell and `-- %% md` a Markdown cell; a file without markers is
+  one cell. The focused cell is a hosted Lenz Code editor (editing, undo, the completion list and parameter
+  information, with the connection's dialect and catalog); other cells show highlighted SQL or Markdown with
+  headings set off. Save (Ctrl+S) rewrites only edited cells, keeping markers and the file's line endings (lines
+  typed into a CRLF notebook are written with CRLF), and refuses a file changed on disk.
+- **Run** (F5, or Ctrl+Enter in the GUI) runs the cell, or the selection when there is one; **Run All** is
+  Shift+F5; **Stop** is Ctrl+F2 and skips queued statements, or ends a Fetch More (the pages before it stay). The status line names the cell, the statement and the
+  time while it runs; the running statement is marked in cells other than the focused one.
+- Each statement has a result tab: a typed grid of 500-row pages (Fetch More, or moving past the last row), bounded
+  at 200,000 rows or 64 MiB with a notice; view-only sort and filter; NULL dimmed and distinct from empty text; a
+  value viewer (Enter); statement and fetch times. A filter matches values' shown text, never NULL. **Query
+  History** keeps 1,000 statements per connection, newest first, with when, how long, rows and outcome, and no
+  result values; typing filters it.
+- Keys: Alt+Up / Alt+Down (or Up on a cell's first line, Down on its last) move between cells; F6 moves between the
+  editor and the result grid (arrows, Page Up/Down, Home/End, `s` sort, `/` filter, `f` fetch, `[` `]` tabs, Esc
+  back); F10 opens the command menu, which lists disabled commands with their reasons; a dialog holds every key but
+  Ctrl+Q (which asks about unsaved cells) and Ctrl+F2. The GUI also has buttons, clickable cells, tabs, values and
+  column headers (sort); the wheel moves the grid's selection and scrolls a cell longer than its editor.
+
+A result with rows left keeps its cursor open for Fetch More until it is fetched to the end or its cell runs again:
+meanwhile later statements on that connection read the same snapshot, and a database in rollback-journal mode (not
+WAL) makes writers in other programs wait.
+
+Gaps, in both adapters unless named: Markdown cells set off headings but are not otherwise rendered; the terminal
+app has no mouse support; an untitled notebook cannot be saved (start with a path); a notebook does not remember
+its connection; the focused cell's editor does not mark the running statement; the completion list and parameter
+information take keys only (no clicks, no documentation scrolling); the terminal editor keeps Lenz Code's
+one-column scrollbar gap at its right edge (not drawn); Ctrl+Enter reaches the terminal app only where the terminal
+reports modified keys (F5 always runs). Themes
+come from the shared Lenz settings (read at start, not followed live), and About shows text without the logo.
 
 Lenz Code also offers optional **Vim Editing**, independent **Relative Line Numbers**, offline JSON formatting,
 richer Markdown source/preview styling, and explorer type-to-search in both adapters. See the

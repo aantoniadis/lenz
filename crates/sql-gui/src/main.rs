@@ -2,9 +2,9 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
-use std::{ffi::OsString, process::ExitCode};
+use std::{ffi::OsString, path::PathBuf, process::ExitCode};
 
-const USAGE: &str = "Usage: lenz-sql
+const USAGE: &str = "Usage: lenz-sql [NOTEBOOK.sql]
        lenz-sql --help | --version
 lenz sql takes the same arguments.";
 
@@ -15,17 +15,18 @@ fn main() -> ExitCode {
         println!("{}", lenz_content::about::version_line("lenz-sql"));
         return ExitCode::SUCCESS;
     }
-    match args.as_slice() {
-        [] => {}
+    let path = match args.as_slice() {
+        [] => None,
         [a] if a == "--help" || a == "-h" => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
+        [a] if !a.to_string_lossy().starts_with('-') => Some(PathBuf::from(a)),
         _ => {
             eprintln!("lenz-sql: unexpected arguments\n{USAGE}");
             return ExitCode::from(2);
         }
-    }
-    sql_gui::run();
+    };
+    sql_gui::run(path);
     ExitCode::SUCCESS
 }

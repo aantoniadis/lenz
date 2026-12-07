@@ -10,8 +10,14 @@ publish.workspace = true
 name = "lenz-sql"
 path = "src/main.rs"
 
+[features]
+# Tests drive database replies themselves (`SqlWindow::poll`); never in a shipped build.
+test-support = ["gpui/test-support", "code-gui/test-support"]
+
 [dependencies]
 sql-core = { path = "../sql-core" }
+code-core = { path = "../code-core" }
+code-gui = { path = "../code-gui" }
 lenz-content.workspace = true
 lenz-gpui.workspace = true
 gpui.workspace = true
@@ -24,7 +30,9 @@ gpui_platform = { workspace = true, features = ["wayland", "x11"] }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+code-gui = { path = "../code-gui", features = ["test-support"] }
 tempfile = "3"
+rusqlite = { version = "0.37", features = ["bundled"] }
 
 [lints]
 workspace = true
