@@ -21,8 +21,23 @@ fn seen(sql: &Sql, session: &Session, console: &Path) -> Seen {
     let results = sql.results(session);
     let statements = results.map_or(Vec::new(), |r| r.statements.iter().map(|s| (s.sql.clone(), s.state.clone(), s.rows.len(), s.view.sort, s.order.first().copied())).collect());
     let active = session.state().active().map(|t| t.source().strip_prefix(sql.consoles()).unwrap_or(t.source()).to_owned());
-    (statements, results.map(|r| r.shown), sql.notice().map(str::to_owned), sql.status(session), sql.area(), sql.dialog().cloned(), active,
-        std::fs::read_to_string(console).unwrap())
+    (statements, results.map(|r| r.shown), sql.notice().map(untimed), untimed(sql.status(session)), sql.area(), sql.dialog().cloned(),
+        active, std::fs::read_to_string(console).unwrap())
+}
+
+/// `text` with each duration ("0.1 s") as "# s": the adapters' wall clocks differ by a tick on a busy machine.
+fn untimed(text: impl AsRef<str>) -> String {
+    let text = text.as_ref();
+    let (mut out, mut at) = (String::new(), 0);
+    while let Some(i) = text[at..].find(" s").map(|i| at + i) {
+        let start = text[..i].trim_end_matches(|c: char| c.is_ascii_digit() || c == '.').len();
+        let end = text[i + 2..].starts_with(|c: char| c.is_alphanumeric()).then_some(i + 2).unwrap_or(i);
+        out.push_str(&text[at..start]);
+        out.push_str(if start < i && end == i { "#" } else { &text[start..end] });
+        out.push_str(&text[end..i + 2]);
+        at = i + 2;
+    }
+    out + &text[at..]
 }
 
 /// A folder with the connection "Numbers" and its console holding `text`, written before the app starts.
@@ -247,4 +262,10 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
         }
     }
     for dir in [gui_dir.path(), tui_dir.path()] { assert!(dir.join("data/lenz-sql/consoles/bee/console.sql").exists()); }
+}
+
+#[test]
+fn untimed_hides_only_durations() {
+    assert_eq!(untimed("Ran 3 statements in 0.12 s client time · 5 sorts"), "Ran 3 statements in # s client time · 5 sorts");
+    assert_eq!(untimed("Stopped after 0.1 s"), "Stopped after # s");
 }
