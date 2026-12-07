@@ -4,6 +4,34 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## Shared tree component — 2026-12-07
+
+Lenz Code's explorer moved onto a tree component shared with Lenz SQL: row model, key actions, scrolling and speed
+search in `lenz-content`, painting and key mapping in the GPUI and terminal toolkit crates. Baseline `be5376c` against
+the candidate `5d80ed4`, normal release profiles (the terminal app built alone), six rounds in ABBA order (baseline,
+candidate, candidate, baseline, baseline, candidate) of the ticket 12 collectors plus two ad-hoc explorer probes: a
+folder of 20 subfolders × 50 files and 2,000 root files; with the explorer focused, Home, expand, collapse, Down, End
+and a one-letter speed search (the terminal also Page Up/Down), 30 measured rounds after 3 warm-up rounds.
+
+- GUI warm launch median of 20: baseline 158.3–158.8 ms, candidate 156.3–158.6 ms; fresh-cache 157.6–160.5 against
+  156.4–158.4 ms. Ten tabs settled RSS 218.0–220.7 against 217.9–219.3 MiB.
+- GUI explorer keys: every key's first damage 15.0–16.0 ms in both builds. That is the frame cadence, so this probe
+  only shows that no key misses a frame; it cannot show sub-frame work.
+- GUI edit 15.9 ms and Save 13.3 ms in both. Undo medians first read 2.2 ms against 2.7–5.4 ms; three more pairs read
+  2.2–6.5 against 2.2–2.8 ms. Undo samples spread from 1 to 16 ms in both builds, so this shows no difference.
+- TUI first content 10.5–11.7 against 10.8–12.9 ms; input first byte median 0.75–1.17 against 0.73–0.95 ms; stress
+  median 0.83–0.85 against 0.80–0.97 ms; idle CPU 0 in both; settled RSS 53.5–55.9 against 45.8–53.8 MiB.
+- TUI explorer first PTY bytes (per-run medians): Down 0.57–0.60 against 0.60–0.64 ms, Page Down 0.65–0.80 against
+  0.69–0.89 ms, expand 1.10–1.17 against 1.12–1.26 ms, speed search 0.72–0.88 against 0.71–0.89 ms; RSS after the
+  probe 22.3–23.3 against 23.2–23.5 MiB, process CPU 0.22–0.23 against 0.22–0.25 s. Down leans about 0.05 ms slower
+  in every run (the terminal explorer now builds the visible rows' list each frame); within the run-to-run spread elsewhere.
+- Stripped executables: `lenz-code` +26.9 KB, `lenz-code-tui` −8.1 KB.
+
+Both builds open the terminal explorer on this folder scrolled down to about `file_0945.rs` rather than at the top;
+that predates the change and is left open. XDamage and PTY feedback are not physical display latency; RSS samples are
+not GPU memory or leak proof. Native macOS and Windows remain unmeasured. Raw samples, the probes and the run script
+are in ignored `perf-results/lenz-sql-16/`.
+
 ## Host profile for Lenz SQL's workspace — 2026-12-07
 
 Lenz SQL now hosts Lenz Code's whole view; the hosted-pane seams below were removed again and `code-core` gained a
