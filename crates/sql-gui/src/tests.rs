@@ -130,6 +130,10 @@ fn the_window_draws_empty_and_connected_at_any_size_with_only_lenz_sqls_chrome(c
     assert_eq!(read(&mut f, |w, cx| w.sql.status(w.session(cx))), "Numbers · SQLite · read-only");
     assert!(f.v.debug_bounds("results-hint").is_some());
     assert_host_chrome(&mut f);
+    // Lenz Code's view lays out in the room above the pane, so its painted status bar is not under the pane.
+    let pane = f.v.debug_bounds("pane").unwrap();
+    let commands = read(&mut f, |w, cx| w.editor.read(cx).commands_button_for_test()).unwrap();
+    assert!(commands.bottom() <= pane.top(), "Lenz Code's status bar {commands:?} is above the pane {pane:?}");
     for (w, h) in [(240.0, 160.0), (80.0, 40.0)] {
         f.v.simulate_resize(size(px(w), px(h)));
         draw(&mut f.v);

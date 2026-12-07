@@ -22,7 +22,7 @@ pub mod statement;
 
 use code_core::session::{Command as Code, CommandId, Session};
 use code_core::sql_metadata::Catalog;
-use lenz_content::theme::{Palette, ThemeOverrides, ThemePaths, ThemeService};
+use lenz_content::theme::{ThemeOverrides, ThemePaths};
 
 pub use connections::Connection;
 pub use statement::{State, Statement};
@@ -64,13 +64,9 @@ pub fn host() -> code_core::host::Host {
 /// The time, for run timers (tests drive it).
 pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
-/// Where Lenz SQL reads its settings: themes and fonts shared with the other Lenz apps, its own files under
-/// `lenz-sql` folders, the hosted editor's too.
+/// Where Lenz SQL reads its settings: its own files under `lenz-sql` folders, the hosted editor's too, which also
+/// holds the themes shared with the other Lenz apps.
 pub struct Config {
-    pub themes: ThemePaths,
-    pub overrides: ThemeOverrides,
-    /// The desktop's or terminal's appearance, for the System theme.
-    pub dark: bool,
     /// The connection list, `$XDG_CONFIG_HOME/lenz-sql/connections.toml`; none without a home folder.
     pub connections: Option<PathBuf>,
     /// Query history, `$XDG_STATE_HOME/lenz-sql/history`; none: kept in memory only.
@@ -96,20 +92,17 @@ impl Config {
         let fallback = std::env::temp_dir().join(APP_ID);
         let at = |d: &Option<PathBuf>, name: &str| d.clone().unwrap_or_else(|| fallback.clone()).join(name);
         let editor = code_core::session::Config {
-            themes: themes.clone(),
+            themes,
             recent: at(&state, "editor/recent-roots.json"),
             settings: at(&config, "editor/settings.json"),
             providers: at(&config, "editor/providers.json"),
             cache: at(&cache, "editor"),
             idle: code_core::semantics::IDLE,
             clock: Arc::new(Instant::now),
-            overrides: overrides.clone(),
+            overrides,
             dark,
         };
         Self {
-            themes,
-            overrides,
-            dark,
             connections: config.as_ref().map(|d| d.join("connections.toml")),
             history: state.as_ref().map(|d| d.join("history")),
             consoles: at(&data, "consoles"),
@@ -344,9 +337,6 @@ struct Run {
 
 /// The settings Lenz SQL keeps after handing the editor its own.
 struct Settings {
-    themes: ThemePaths,
-    overrides: ThemeOverrides,
-    dark: bool,
     connections: Option<PathBuf>,
     history: Option<PathBuf>,
     clock: Clock,
@@ -364,7 +354,6 @@ struct Told {
 
 pub struct Sql {
     config: Settings,
-    themes: ThemeService,
     consoles: PathBuf,
     connections: Vec<Connection>,
     /// Why entries of the connection list were skipped, or a folder could not be made.
@@ -399,8 +388,8 @@ impl Sql {
     /// Lenz SQL: its consoles folder with one folder per connection, and the editor's session for Lenz Code's view,
     /// with the host profile set. The adapter opens the view on [`Sql::consoles`].
     pub fn new(config: Config) -> (Self, Session) {
-        let Config { themes: theme_paths, overrides, dark, connections: list, history, consoles: root, files, editor, clock } = config;
-        let config = Settings { themes: theme_paths, overrides, dark, connections: list, history, clock };
+        let Config { connections: list, history, consoles: root, files, editor, clock } = config;
+        let config = Settings { connections: list, history, clock };
         let (connections, mut problems) = connections::load(config.connections.as_deref());
         problems.extend(consoles::ensure(&root, &connections));
         let mut editor = Session::with_text_input(editor, true);
@@ -408,7 +397,7 @@ impl Sql {
         let (outbox, inbox) = async_channel::unbounded();
         let notice = problems.first().map(|p| format!("connections: {p}"));
         let sql = Self {
-            themes: themes(&config), config, consoles: root, connections, problems, files: consoles::Files::load(files), dialog: None, notice,
+            config, consoles: root, connections, problems, files: consoles::Files::load(files), dialog: None, notice,
             links: Vec::new(), failed: HashMap::new(), results: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
             outbox, inbox, serial: 0, area: Area::Editor, filtering: false,
         };
@@ -425,7 +414,6 @@ impl Sql {
     pub fn dialog(&self) -> Option<&Dialog> { self.dialog.as_ref() }
     /// The last command's outcome or refusal.
     pub fn notice(&self) -> Option<&str> { self.notice.as_deref() }
-    pub fn palette(&self) -> Arc<Palette> { self.themes.snapshot().palette }
 
     /// Where to add a connection, for the empty state.
     pub fn connections_hint(&self) -> String {
@@ -657,8 +645,12 @@ impl Sql {
                     other => self.dialog = other,
                 }
             }
-            Command::Run => self.start(if selection(editor.session()).is_some() { RunKind::Selection } else { RunKind::Statement }, editor.session()),
-            Command::RunFile => self.start(RunKind::File, editor.session()),
+            Command::Run | Command::RunFile => {
+                // A preview tab that ran is kept: the next file opened beside it, rather than in it, keeps its results.
+                if let Some(tab) = editor.session().state().active().map(|t| t.id()) { editor.dispatch(Code::Pin(tab)); }
+                let kind = match command { Command::RunFile => RunKind::File, _ if selection(editor.session()).is_some() => RunKind::Selection, _ => RunKind::Statement };
+                self.start(kind, editor.session());
+            }
             Command::Stop => self.stop(editor.session()),
             Command::FetchMore => {
                 self.serial += 1;
@@ -802,7 +794,6 @@ impl Sql {
         self.links.retain(|l| connections.contains(&l.connection));
         self.failed.clear();
         (self.connections, self.problems) = (connections, problems);
-        self.themes = themes(&self.config);
         self.asked.clear();
         self.notice = Some(match (self.connections.len(), self.problems.first()) {
             (_, Some(problem)) => format!("Reloaded; connections: {problem}"),
@@ -1055,11 +1046,6 @@ fn value(s: &Statement) -> Option<(String, String)> {
     let value = s.rows.rows().get(index)?.get(column)?;
     let name = s.rows.columns().get(column).map_or("", |c| c.name.as_str());
     Some((format!("{name} · row {}", index + 1), value.full()))
-}
-
-fn themes(config: &Settings) -> ThemeService {
-    // Deferred: startup colours only, no theme thread or saved selection; Reload reads the shared settings again.
-    ThemeService::new_deferred(config.themes.clone(), config.overrides.clone(), config.dark)
 }
 
 #[cfg(test)]

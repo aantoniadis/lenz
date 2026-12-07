@@ -1172,6 +1172,10 @@ impl ReaderView {
     /// moves): how a host (Lenz SQL) drives the session it handed this view.
     pub fn host_dispatch(&mut self, command: Command, cx: &mut Context<Self>) { self.dispatch(command, cx); }
 
+    /// The part of the window a host gives this view: its layout, painted buttons and pointer use it rather than the
+    /// whole window.
+    pub fn host_frame(&mut self, frame: Bounds<Pixels>) { self.frame = Some(frame); }
+
     fn dispatch(&mut self, input: impl Into<code_core::session::Input>, cx: &mut Context<Self>) {
         let terminal_before = (self.session.state().terminal().focused(), self.session.state().terminal().active().map(|t| t.id()));
         let before = self.session.state().results().map(|r| r.id());
@@ -5964,6 +5968,10 @@ impl ReaderView {
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn status_cells_for_test(&self) -> [String; 4] { let (server, message, position, sql, _) = self.status_segments(); [server.1, message.1, position.1, sql.1] }
+    /// Where the status bar's Commands button is painted, in the view's own coordinates.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn commands_button_for_test(&self) -> Option<Bounds<Pixels>> { self.commands_button().map(|(b, _)| b) }
 
     /// Characters that fit across `width` pixels of text.
     fn columns(&self, width: f32) -> usize {

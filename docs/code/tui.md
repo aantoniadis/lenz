@@ -670,13 +670,15 @@ screen when it exits normally or returns an I/O error; an uncatchable process ki
 Lenz SQL hosts Lenz Code's whole view, both adapters, on its consoles folder. `Command::SetHost` gives the session a
 host profile (`code_core::host::Host`): the command groups and commands it hides leave both command menus, Find
 Action, the toolbar, the tab, editor and explorer menus and the keymaps, and `Session::disabled` refuses them from any
-other path; a plain profile also hides Lenz Code's language server, SQL, Restricted and start text items, and the
-status bar's SQL item shows the host's text (`Command::SetHostStatus`). The host supplies each file's SQL dialect and
+other path; a plain profile also hides Lenz Code's language server, SQL, Restricted, Logs and Details items and the start
+screen's heading and text, and the status bar's SQL item shows the host's text (`Command::SetHostStatus`). The host supplies each file's SQL dialect and
 catalog by path (`Command::SetHostSql`; Lenz Code's own SQL Dialect and metadata do not apply there) and marks a
 range of a file (`Command::SetHostMark`, Lenz SQL's running statement), painted under occurrence marks in both
-adapters. The terminal adapter's `code_tui::Editor` draws the view into a part of the host's screen and takes the
-events the host leaves it; the desktop host places `ReaderView` in its own layout. Lenz Code without a host is
-unchanged.
+adapters. The terminal adapter's `code_tui::Editor` draws the view into a part of the host's screen, takes the
+events the host leaves it and runs Lenz Code's close flow on quit; the host enters and restores the terminal with
+`code_tui::take_terminal`. On the desktop the host places `ReaderView` in its own layout, gives it that area
+(`ReaderView::host_frame`) and its window's theme and close flow (`ReaderView::host_in`), and runs commands through
+`ReaderView::host_dispatch`. Lenz Code without a host is unchanged.
 
 ## Verification
 

@@ -232,10 +232,9 @@ fn results_page_sort_filter_and_view_values_per_file() {
     f.sql.run(Command::Filter("99".into()), &mut f.editor).unwrap();
     assert_eq!(f.sql.filtering(&f.editor), Some("99"));
     f.sql.run(Command::EndFilter, &mut f.editor).unwrap();
-    // Another file shows its own results (none yet), and keys return to the editor. The first stays open: a preview
-    // tab another file replaces is a file that closed.
-    let tab = f.editor.state().active().unwrap().id();
-    f.editor.dispatch(Code::Pin(tab));
+    // Another file shows its own results (none yet), and keys return to the editor. The first stays open: running
+    // in a preview tab kept it, so the next file opens beside it.
+    assert!(f.editor.state().active().unwrap().retained(), "a file that ran is no longer a preview");
     f.open(&two, "select 1 union all select 2; select 3;");
     assert!(f.sql.results(&f.editor).is_none());
     assert_eq!(f.sql.area(), Area::Editor);

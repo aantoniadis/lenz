@@ -19,6 +19,8 @@ use sql_core::{Area, Command, Config, Dialog, Editor, Effect, GridMove, MENU, Mo
 #[cfg(test)]
 mod tests;
 
+/// The height of the edge between Lenz Code's view and the results pane, dragged to resize the pane.
+const EDGE: f32 = 4.0;
 /// How often the run timer repaints while something runs; never when idle.
 const TICK: Duration = Duration::from_millis(100);
 
@@ -569,16 +571,20 @@ fn chord(k: &gpui::Keystroke) -> String {
 
 impl Render for SqlWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let palette = self.sql.palette();
+        let palette = self.session(cx).state().palette().clone();
         // The pane keeps at least three lines and leaves Lenz Code's view room, also after a resize.
         let height = f32::from(window.viewport_size().height);
         self.pane_h = self.pane_h.min(height - 6.0 * self.line_h()).max(3.0 * self.line_h());
+        // Lenz Code's view lays out and places its own painted buttons in the room above the pane, not the window.
+        let editor_h = (height - self.pane_h - EDGE).max(0.0);
+        let frame = gpui::Bounds { origin: gpui::point(px(0.0), px(0.0)), size: gpui::size(window.viewport_size().width, px(editor_h)) };
+        self.editor.update(cx, |v, _| v.host_frame(frame));
         let (pane, grid) = self.pane(&palette, cx);
         if let Some(grid) = grid { self.grid = grid; }
         let divider = div()
             .id("pane-edge")
             .debug_selector(|| "pane-edge".into())
-            .h(px(4.0))
+            .h(px(EDGE))
             .flex_none()
             .cursor_row_resize()
             .bg(color(palette.border))
@@ -609,7 +615,7 @@ impl Render for SqlWindow {
             .text_color(color(palette.fg))
             .font(self.font.clone())
             .text_size(px(self.font_size))
-            .child(div().flex_1().min_h(px(0.0)).child(self.editor.clone()))
+            .child(div().h(px(editor_h)).flex_none().child(self.editor.clone()))
             .child(divider)
             .child(div().id("pane").debug_selector(|| "pane".into()).h(px(self.pane_h)).flex_none().overflow_hidden().child(pane));
         let Some(dialog) = self.sql.dialog().cloned() else { return root };

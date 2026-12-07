@@ -15,7 +15,8 @@ impl ReaderView {
         ((available / 3.0 / line_h()).floor().min(9.0).max(if available >= 3.0 * line_h() { 2.0 } else { 0.0 })) * line_h()
     }
     pub(super) fn activity_button(&self) -> Option<(Bounds<Pixels>, String)> {
-        if self.status_h() == 0.0 || self.width < 100.0 { return None; }
+        // A plain host's status bar keeps its own item; the log stays in the menus, as in the terminal.
+        if self.status_h() == 0.0 || self.width < 100.0 || self.session.state().plain() { return None; }
         let right = self.commands_button().map_or(self.width - STATUS_PAD, |(b, _)| f32::from(b.left()) - STATUS_PAD);
         let width = (if self.width < 640.0 { 6.0 } else { 10.0 } * self.char_w).min(right.max(0.0));
         Some((Bounds { origin: point(px(right - width), px(self.height - self.status_h())), size: size(px(width), px(self.status_h())) }, (if self.width < 640.0 { "Logs".into() } else { format!("Logs ({})", self.session.state().activity_log().len()) })))

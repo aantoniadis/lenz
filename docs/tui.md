@@ -20,7 +20,8 @@ Code's whole view:
 - The results pane under the editor shows the active file's last run, a tab per statement: a typed grid of
   500-row pages (Fetch More, or moving past the last row), bounded at 200,000 rows or 64 MiB with a notice;
   view-only sort and filter; NULL dimmed and distinct from empty text; a value viewer (Enter); statement and fetch
-  times. Results stay until their file closes; closing a file while it runs stops the run. A filter matches
+  times. Results stay until their file closes; closing a file while it runs stops the run. Running in Lenz Code's
+preview tab keeps the tab, so the next file opened does not replace it. A filter matches
   values' shown text, never NULL. **Query History** keeps 1,000 statements per connection, newest first, with
   when, how long, rows and outcome, and no result values; typing filters it, and choosing one inserts it at the
   caret.
@@ -38,8 +39,8 @@ mode (not WAL) makes writers in other programs wait.
 Gaps, in both adapters unless named: the explorer shows a connection's folder by its id, not its name; renaming a
 connection keeps its folder only when the list gives it an `id`; a removed connection's folder stays (Lenz SQL
 never deletes it); there is no schema section yet; Ctrl+Enter reaches the terminal app only where the terminal
-reports modified keys (F9 always runs). Themes come from the shared Lenz settings (read at start, not followed
-live), and About shows text without the logo.
+reports modified keys, and some terminals do not report Shift+F9 (F9 always runs a statement, and Run File stays in
+the F7 menu). The results pane uses Lenz Code's theme. About shows text without the logo.
 
 Lenz Code also offers optional **Vim Editing**, independent **Relative Line Numbers**, offline JSON formatting,
 richer Markdown source/preview styling, and explorer type-to-search in both adapters. See the
