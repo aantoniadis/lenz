@@ -135,7 +135,8 @@ fn run_in_terminal(terminal: &mut ratatui::DefaultTerminal, launch: &lenz_conten
     })
 }
 
-fn clipboard(out: &mut impl Write, text: &str) -> io::Result<()> {
+/// Sends `text` to the terminal's clipboard (OSC 52); a host of the hosted pane copies its effects' text with it.
+pub fn clipboard(out: &mut impl Write, text: &str) -> io::Result<()> {
     write!(
         out,
         "\x1b]52;c;{}\x07",

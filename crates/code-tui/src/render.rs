@@ -352,75 +352,120 @@ fn clamp(at: &mut usize, top: &mut usize, len: usize, height: usize) {
 /// The most suggestions the completion popup shows at once (Page Up/Down moves by this many).
 pub(crate) const COMPLETION_ROWS: usize = 8;
 
+/// The completion popup within `area`, anchored to `geometry`'s panes; `previous` keeps the documentation's layout
+/// and scroll from the last frame. The full view and a host's pane draw it alike.
+pub(crate) fn completion_popup(state: &State, previous: &Geometry, buf: &mut Buffer, area: Rect, geometry: &mut Geometry, p: &Palette) {
+    let Some(c) = state.completion() else { return };
+    let Some(pane) = geometry.panes.iter().find(|g| state.shown(g.pane).is_some_and(|t| t.id() == c.tab)) else { return };
+    let Some((at_line, word)) = line_byte(state, c.tab, c.word()) else { return };
+    let at_line = Some(at_line);
+    let anchor = pane.hits.iter().filter(|h| Some(h.line) == at_line && h.byte <= word)
+        .max_by_key(|h| h.byte).map(|h| if h.byte == word { (h.x, h.y) } else { (h.x + h.width, h.y) });
+    let Some((x, y)) = anchor.or_else(|| pane.hits.iter().find(|h| Some(h.line) == at_line).map(|h| (h.x, h.y))) else { return };
+    let n = c.rows().len();
+    let below = area.bottom().saturating_sub(y + 1);
+    let room = below.max(y.saturating_sub(area.y)) as usize;
+    let room=if c.documentation_preview().is_some() && area.width<72 {room.min((area.height as usize/2).max(1))}else{room};
+    let shown = n.min(COMPLETION_ROWS).min(room);
+    if shown == 0 || area.width == 0 { return; }
+    let first = c.selected().saturating_sub(shown - 1).min(n - shown);
+    let label = |r: &code_core::session::Suggestion| match &r.detail { Some(d) => format!(" {}  {d} ", r.label), None => format!(" {} ", r.label) };
+    let width = c.rows().skip(first).take(shown).map(|r| label(r).width()+r.kind.map_or(0,str::len)+2).max().unwrap_or(1).min(area.width as usize).min(48) as u16;
+    let top = if below as usize >= shown { y + 1 } else { y - shown as u16 };
+    let left = x.min(area.right().saturating_sub(width));
+    let stack=c.documentation_preview().is_some() && area.right().saturating_sub(left+width)<12 && left.saturating_sub(area.x)<12;
+    let top=if stack {top.min(area.bottom().saturating_sub(shown as u16+(area.height/2).max(1)))}else{top};
+    let popup = Rect::new(left, top, width, shown as u16);
+    ratatui::widgets::Widget::render(Clear, popup, buf);
+    for (i, r) in c.rows().enumerate().skip(first).take(shown) {
+        let selected = i == c.selected();
+        let bg = if selected { p.menu_selected(p.status_bg) } else { p.status_bg };
+        let at = row(popup, (i - first) as u16);
+        fill(buf, at, style(p.fg, bg));
+        let group = i > 0 && c.rows().nth(i-1).is_some_and(|previous|previous.kind != r.kind);
+        let kind = r.kind.unwrap_or("");
+        let kind_width = (kind.width() as u16+1).min(at.width/2);
+        let label_area = Rect::new(at.x+1,at.y,at.width.saturating_sub(kind_width+1),1);
+        if selected { line(buf,Rect::new(at.x,at.y,1,1),"›",style(p.accent,bg).add_modifier(Modifier::BOLD)); }
+        let matches = c.matches(&r.label);
+        let mut spans = Vec::new(); let mut offset=0;
+        for matched in matches {
+            if offset < matched.start { spans.push(ratatui::text::Span::styled(r.label.get(offset..matched.start).unwrap_or_default(),style(if r.unavailable.is_some(){p.dim}else{p.fg},bg))); }
+            spans.push(ratatui::text::Span::styled(r.label.get(matched.clone()).unwrap_or_default(),style(p.accent,bg).add_modifier(Modifier::BOLD|Modifier::UNDERLINED))); offset=matched.end;
+        }
+        if offset < r.label.len() { spans.push(ratatui::text::Span::styled(r.label.get(offset..).unwrap_or_default(),style(if r.unavailable.is_some(){p.dim}else{p.fg},bg))); }
+        if let Some(detail)=&r.detail { spans.push(ratatui::text::Span::styled(format!("  {detail}"),style(p.dim,bg))); }
+        ratatui::widgets::Widget::render(ratatui::widgets::Paragraph::new(ratatui::text::Line::from(spans)), label_area, buf);
+        if kind_width>0 { line(buf,Rect::new(at.right()-kind_width,at.y,kind_width,1),kind,style(p.accent,bg).add_modifier(if group {Modifier::UNDERLINED}else{Modifier::empty()})); }
+    }
+    geometry.completion = popup;
+    geometry.completion_first = first;
+    let Some(preview) = c.documentation_preview() else { return };
+    let right = area.right().saturating_sub(popup.right());
+    let left = popup.x.saturating_sub(area.x);
+    let (dx, cols, stacked) = if right >= 12 { (popup.right(), right.min(60), false) } else if left >= 12 { (popup.x-left.min(60),left.min(60),false) } else { (area.x,area.width,true) };
+    if cols==0 {return;}
+    let Some(view)=state.view(c.tab) else{return};
+    let layout = previous.completion_doc_layout.as_ref().filter(|l|Arc::ptr_eq(&l.preview,preview)&&l.width==cols).cloned()
+        .unwrap_or_else(||Arc::new(MarkdownLayout::doc(preview.clone(),cols,view.snapshot())));
+    let height = layout.rows.len().min((area.height as usize/2).max(1)) as u16;
+    let top = if previous.completion_doc_layout.as_ref().is_some_and(|l|Arc::ptr_eq(&l.preview,preview)) {previous.completion_doc_top}else{0};
+    let top = top.min(layout.rows.len().saturating_sub(height as usize));
+    let dy = if stacked { if popup.bottom().saturating_add(height)<=area.bottom(){popup.bottom()}else{popup.y.saturating_sub(height)} }else{popup.y.min(area.bottom().saturating_sub(height))};
+    let rect=Rect::new(dx,dy,cols,height);
+    ratatui::widgets::Widget::render(Clear, rect, buf); fill(buf,rect,style(p.fg,p.bg));
+    let mut doc_geometry=PaneGeometry{text:rect,preview_top:top,..Default::default()};
+    draw_markdown(buf,&mut doc_geometry,None,&layout,p);
+    geometry.completion_doc=rect; geometry.completion_doc_top=top; geometry.completion_doc_rows=layout.rows.len(); geometry.completion_doc_layout=Some(layout);
+
+}
+
+/// Parameter information within `area`, anchored to `geometry`'s panes; the full view and a host's pane draw it alike.
+pub(crate) fn signature_popup(state: &State, buf: &mut Buffer, area: Rect, geometry: &mut Geometry, p: &Palette) {
+    let Some(h) = state.signature_help() else { return };
+    let Some(sig) = h.active_signature() else { return };
+    let Some(pane) = geometry.panes.iter().find(|g| state.shown(g.pane).is_some_and(|t| t.id() == h.tab)) else { return };
+    let Some((at_line, caret)) = line_byte(state, h.tab, h.caret()) else { return };
+    let at_line = Some(at_line);
+    let Some((x, y)) = pane.hits.iter().filter(|hit| Some(hit.line) == at_line && hit.byte <= caret).max_by_key(|hit| hit.byte).map(|hit| (hit.x, hit.y))
+        .or_else(|| pane.hits.iter().find(|hit| Some(hit.line) == at_line).map(|hit| (hit.x, hit.y))) else { return };
+    if area.width < 3 || area.height == 0 { return; }
+    let cols = area.width.min(80);
+    let mut lines: Vec<(String, Option<std::ops::Range<usize>>, bool)> = vec![(sig.label.clone(), sig.active_parameter.map(|i| sig.parameters[i].label.clone()).filter(|r| !r.is_empty()), false)];
+    if h.signatures.len() > 1 { lines.push((format!("{} of {} signatures", h.active + 1, h.signatures.len()), None, true)); }
+    if let Some(doc) = sig.active_parameter.and_then(|i| sig.parameters[i].documentation.as_deref()) { lines.extend(wrap(doc, cols.saturating_sub(2) as usize, 3).into_iter().map(|l| (l, None, false))); }
+    if let Some(doc) = sig.documentation.as_deref() { lines.extend(wrap(doc, cols.saturating_sub(2) as usize, 3).into_iter().map(|l| (l, None, true))); }
+    let width = (lines.iter().map(|l| l.0.width() + 2).max().unwrap_or(1) as u16).min(cols);
+    let above = y.saturating_sub(area.y);
+    let below = area.bottom().saturating_sub(y + 1);
+    let shown = (lines.len() as u16).min(above.max(below));
+    if shown == 0 { return; }
+    let top = if above >= shown { y - shown } else { y + 1 };
+    let rect = Rect::new(x.min(area.right().saturating_sub(width)), top, width, shown);
+    ratatui::widgets::Widget::render(Clear, rect, buf);
+    for (i, (text, active, dim)) in lines.iter().enumerate().take(shown as usize) {
+        let at = row(rect, i as u16);
+        fill(buf, at, style(p.fg, p.status_bg));
+        line(buf, at, &format!(" {text}"), style(if *dim { p.dim } else { p.fg }, p.status_bg));
+        // The active parameter: its cells take the selection colour (and keep their text), not colour alone.
+        if let Some((before, param)) = active.as_ref().and_then(|r| Some((text.get(..r.start)?, text.get(r.clone())?))) {
+            let start = at.x + 1 + before.width() as u16;
+            let len = param.width() as u16;
+            for cx in start..(start + len).min(at.right()) {
+                let cell = &mut buf[(cx, at.y)];
+                cell.set_style(style(p.fg, p.selected_bg).add_modifier(ratatui::style::Modifier::UNDERLINED));
+            }
+        }
+    }
+    geometry.signature = rect;
+}
+
 impl App {
     /// The completion popup: under the name being completed (above it without room), clamped to the terminal,
     /// scrolled to the selection. Unavailable suggestions are dim.
     fn draw_completion(&self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
-        let state = self.session.state();
-        let Some(c) = state.completion() else { return };
         let area = frame.area();
-        let Some(pane) = geometry.panes.iter().find(|g| state.shown(g.pane).is_some_and(|t| t.id() == c.tab)) else { return };
-        let Some((at_line, word)) = line_byte(state, c.tab, c.word()) else { return };
-        let at_line = Some(at_line);
-        let anchor = pane.hits.iter().filter(|h| Some(h.line) == at_line && h.byte <= word)
-            .max_by_key(|h| h.byte).map(|h| if h.byte == word { (h.x, h.y) } else { (h.x + h.width, h.y) });
-        let Some((x, y)) = anchor.or_else(|| pane.hits.iter().find(|h| Some(h.line) == at_line).map(|h| (h.x, h.y))) else { return };
-        let n = c.rows().len();
-        let below = area.bottom().saturating_sub(y + 1);
-        let room = below.max(y.saturating_sub(area.y)) as usize;
-        let room=if c.documentation_preview().is_some() && area.width<72 {room.min((area.height as usize/2).max(1))}else{room};
-        let shown = n.min(COMPLETION_ROWS).min(room);
-        if shown == 0 || area.width == 0 { return; }
-        let first = c.selected().saturating_sub(shown - 1).min(n - shown);
-        let label = |r: &code_core::session::Suggestion| match &r.detail { Some(d) => format!(" {}  {d} ", r.label), None => format!(" {} ", r.label) };
-        let width = c.rows().skip(first).take(shown).map(|r| label(r).width()+r.kind.map_or(0,str::len)+2).max().unwrap_or(1).min(area.width as usize).min(48) as u16;
-        let top = if below as usize >= shown { y + 1 } else { y - shown as u16 };
-        let left = x.min(area.right().saturating_sub(width));
-        let stack=c.documentation_preview().is_some() && area.right().saturating_sub(left+width)<12 && left.saturating_sub(area.x)<12;
-        let top=if stack {top.min(area.bottom().saturating_sub(shown as u16+(area.height/2).max(1)))}else{top};
-        let popup = Rect::new(left, top, width, shown as u16);
-        frame.render_widget(Clear, popup);
-        for (i, r) in c.rows().enumerate().skip(first).take(shown) {
-            let selected = i == c.selected();
-            let bg = if selected { p.menu_selected(p.status_bg) } else { p.status_bg };
-            let at = row(popup, (i - first) as u16);
-            fill(frame.buffer_mut(), at, style(p.fg, bg));
-            let group = i > 0 && c.rows().nth(i-1).is_some_and(|previous|previous.kind != r.kind);
-            let kind = r.kind.unwrap_or("");
-            let kind_width = (kind.width() as u16+1).min(at.width/2);
-            let label_area = Rect::new(at.x+1,at.y,at.width.saturating_sub(kind_width+1),1);
-            if selected { line(frame.buffer_mut(),Rect::new(at.x,at.y,1,1),"›",style(p.accent,bg).add_modifier(Modifier::BOLD)); }
-            let matches = c.matches(&r.label);
-            let mut spans = Vec::new(); let mut offset=0;
-            for matched in matches {
-                if offset < matched.start { spans.push(ratatui::text::Span::styled(r.label.get(offset..matched.start).unwrap_or_default(),style(if r.unavailable.is_some(){p.dim}else{p.fg},bg))); }
-                spans.push(ratatui::text::Span::styled(r.label.get(matched.clone()).unwrap_or_default(),style(p.accent,bg).add_modifier(Modifier::BOLD|Modifier::UNDERLINED))); offset=matched.end;
-            }
-            if offset < r.label.len() { spans.push(ratatui::text::Span::styled(r.label.get(offset..).unwrap_or_default(),style(if r.unavailable.is_some(){p.dim}else{p.fg},bg))); }
-            if let Some(detail)=&r.detail { spans.push(ratatui::text::Span::styled(format!("  {detail}"),style(p.dim,bg))); }
-            frame.render_widget(ratatui::widgets::Paragraph::new(ratatui::text::Line::from(spans)),label_area);
-            if kind_width>0 { line(frame.buffer_mut(),Rect::new(at.right()-kind_width,at.y,kind_width,1),kind,style(p.accent,bg).add_modifier(if group {Modifier::UNDERLINED}else{Modifier::empty()})); }
-        }
-        geometry.completion = popup;
-        geometry.completion_first = first;
-        let Some(preview) = c.documentation_preview() else { return };
-        let right = area.right().saturating_sub(popup.right());
-        let left = popup.x.saturating_sub(area.x);
-        let (dx, cols, stacked) = if right >= 12 { (popup.right(), right.min(60), false) } else if left >= 12 { (popup.x-left.min(60),left.min(60),false) } else { (area.x,area.width,true) };
-        if cols==0 {return;}
-        let Some(view)=state.view(c.tab) else{return};
-        let layout = self.layout.completion_doc_layout.as_ref().filter(|l|Arc::ptr_eq(&l.preview,preview)&&l.width==cols).cloned()
-            .unwrap_or_else(||Arc::new(MarkdownLayout::doc(preview.clone(),cols,view.snapshot())));
-        let height = layout.rows.len().min((area.height as usize/2).max(1)) as u16;
-        let top = if self.layout.completion_doc_layout.as_ref().is_some_and(|l|Arc::ptr_eq(&l.preview,preview)) {self.layout.completion_doc_top}else{0};
-        let top = top.min(layout.rows.len().saturating_sub(height as usize));
-        let dy = if stacked { if popup.bottom().saturating_add(height)<=area.bottom(){popup.bottom()}else{popup.y.saturating_sub(height)} }else{popup.y.min(area.bottom().saturating_sub(height))};
-        let rect=Rect::new(dx,dy,cols,height);
-        frame.render_widget(Clear,rect); fill(frame.buffer_mut(),rect,style(p.fg,p.bg));
-        let mut doc_geometry=PaneGeometry{text:rect,preview_top:top,..Default::default()};
-        draw_markdown(frame.buffer_mut(),&mut doc_geometry,None,&layout,p);
-        geometry.completion_doc=rect; geometry.completion_doc_top=top; geometry.completion_doc_rows=layout.rows.len(); geometry.completion_doc_layout=Some(layout);
-
+        completion_popup(self.session.state(), &self.layout, frame.buffer_mut(), area, geometry, p);
     }
 
     /// The quick fixes: under the caret's row (above it without room), scrolled to the selection; actions that are
@@ -466,44 +511,8 @@ impl App {
     /// Parameter information: above the caret's row (under it without room), the active parameter marked with the
     /// selection colour, then the overload count and the documentation.
     fn draw_signature(&self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
-        let state = self.session.state();
-        let Some(h) = state.signature_help() else { return };
-        let Some(sig) = h.active_signature() else { return };
         let area = frame.area();
-        let Some(pane) = geometry.panes.iter().find(|g| state.shown(g.pane).is_some_and(|t| t.id() == h.tab)) else { return };
-        let Some((at_line, caret)) = line_byte(state, h.tab, h.caret()) else { return };
-        let at_line = Some(at_line);
-        let Some((x, y)) = pane.hits.iter().filter(|hit| Some(hit.line) == at_line && hit.byte <= caret).max_by_key(|hit| hit.byte).map(|hit| (hit.x, hit.y))
-            .or_else(|| pane.hits.iter().find(|hit| Some(hit.line) == at_line).map(|hit| (hit.x, hit.y))) else { return };
-        if area.width < 3 || area.height == 0 { return; }
-        let cols = area.width.min(80);
-        let mut lines: Vec<(String, Option<std::ops::Range<usize>>, bool)> = vec![(sig.label.clone(), sig.active_parameter.map(|i| sig.parameters[i].label.clone()).filter(|r| !r.is_empty()), false)];
-        if h.signatures.len() > 1 { lines.push((format!("{} of {} signatures", h.active + 1, h.signatures.len()), None, true)); }
-        if let Some(doc) = sig.active_parameter.and_then(|i| sig.parameters[i].documentation.as_deref()) { lines.extend(wrap(doc, cols.saturating_sub(2) as usize, 3).into_iter().map(|l| (l, None, false))); }
-        if let Some(doc) = sig.documentation.as_deref() { lines.extend(wrap(doc, cols.saturating_sub(2) as usize, 3).into_iter().map(|l| (l, None, true))); }
-        let width = (lines.iter().map(|l| l.0.width() + 2).max().unwrap_or(1) as u16).min(cols);
-        let above = y.saturating_sub(area.y);
-        let below = area.bottom().saturating_sub(y + 1);
-        let shown = (lines.len() as u16).min(above.max(below));
-        if shown == 0 { return; }
-        let top = if above >= shown { y - shown } else { y + 1 };
-        let rect = Rect::new(x.min(area.right().saturating_sub(width)), top, width, shown);
-        frame.render_widget(Clear, rect);
-        for (i, (text, active, dim)) in lines.iter().enumerate().take(shown as usize) {
-            let at = row(rect, i as u16);
-            fill(frame.buffer_mut(), at, style(p.fg, p.status_bg));
-            line(frame.buffer_mut(), at, &format!(" {text}"), style(if *dim { p.dim } else { p.fg }, p.status_bg));
-            // The active parameter: its cells take the selection colour (and keep their text), not colour alone.
-            if let Some((before, param)) = active.as_ref().and_then(|r| Some((text.get(..r.start)?, text.get(r.clone())?))) {
-                let start = at.x + 1 + before.width() as u16;
-                let len = param.width() as u16;
-                for cx in start..(start + len).min(at.right()) {
-                    let cell = &mut frame.buffer_mut()[(cx, at.y)];
-                    cell.set_style(style(p.fg, p.selected_bg).add_modifier(ratatui::style::Modifier::UNDERLINED));
-                }
-            }
-        }
-        geometry.signature = rect;
+        signature_popup(self.session.state(), frame.buffer_mut(), area, geometry, p);
     }
 
     pub fn draw(&mut self, frame: &mut ratatui::Frame) {
@@ -2195,6 +2204,8 @@ pub struct Pane {
     cache: std::cell::RefCell<crate::source::Cache>,
     /// The text size last sent to the session.
     size: Option<(u16, u16)>,
+    /// The last draw's pane and popups, where the next popups anchor.
+    layout: Geometry,
 }
 
 impl Pane {
@@ -2221,8 +2232,20 @@ impl Pane {
             }
         }
         for command in self.cache.borrow_mut().finish() { redraw |= session.dispatch(command).repaint; }
+        self.layout.panes = vec![geometry];
         redraw
     }
+
+    /// Draws the completion list and parameter information for the last drawn pane anywhere within `area` (the
+    /// host's screen, so a list taller than the pane stays whole); call it after everything they may cover.
+    pub fn popups(&mut self, session: &code_core::session::Session, buf: &mut Buffer, area: Rect) {
+        let palette = **session.state().palette();
+        let mut next = Geometry { panes: std::mem::take(&mut self.layout.panes), ..Geometry::default() };
+        signature_popup(session.state(), buf, area, &mut next, &palette);
+        completion_popup(session.state(), &self.layout, buf, area, &mut next, &palette);
+        self.layout = next;
+    }
+
     /// A key for the pane, as Lenz Code's text takes it (typing, editing, the completion list, the keymap's editing
     /// commands, caret motions). `None`: the pane leaves the key to the host. Commands that would open Lenz Code's
     /// tabs, panels or prompts never run here; the effect carries any text for the clipboard.

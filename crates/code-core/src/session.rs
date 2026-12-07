@@ -155,10 +155,10 @@ pub const COMPLETIONS: usize = 64;
 pub const RECENT_ROOTS: usize = 10;
 /// How often idle language servers are checked and their memory sampled.
 pub const TICK: std::time::Duration = std::time::Duration::from_secs(5);
-/// Why Lenz Code's save and close commands leave a host buffer alone: its host saves and closes it.
 /// Why SQL assistance is unavailable in a host buffer its host gave no dialect: Lenz Code's SQL Dialect menu does not
 /// apply to host buffers.
 pub const HOST_NO_DIALECT: &str = "No SQL assistance for this buffer: its host set no SQL dialect";
+/// Why Lenz Code's save and close commands leave a host buffer alone: its host saves and closes it.
 pub const HOST_OWNED: &str = "This buffer belongs to its host app, which saves and closes it";
 /// How long a load runs before the status bar names it: switching files loads for milliseconds.
 pub const LOADING_QUIET: std::time::Duration = std::time::Duration::from_millis(500);

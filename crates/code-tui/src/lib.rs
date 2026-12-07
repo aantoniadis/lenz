@@ -12,7 +12,7 @@ mod source;
 mod keys;
 
 pub use render::Pane;
-pub use runtime::main;
+pub use runtime::{clipboard, main};
 
 #[cfg(all(test, feature = "gui-test"))]
 mod parity_tests;

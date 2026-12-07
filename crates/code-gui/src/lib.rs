@@ -678,6 +678,14 @@ mod probe {
     }
 }
 
+/// A host's font preferences for its hosted panes, before it opens them; the first call wins.
+pub fn use_fonts(preferences: lenz_content::appearance::FontPreferences) {
+    let _ = FONTS.set(preferences);
+}
+
+/// A hosted pane's line height in pixels: a host sizes the pane in whole lines.
+pub fn pane_line_height() -> f32 { line_h() }
+
 /// Run the reader, opening `path` when given.
 pub fn run(path: Option<PathBuf>) {
     let (preferences, notices) = lenz_content::appearance::load();
@@ -3621,6 +3629,11 @@ impl ReaderView {
             let to = m.top + dy;
             return self.scroll_preview(self.session.state().focused_pane(), to, cx);
         }
+        self.wheel_text(ev, cx);
+    }
+
+    /// The wheel over the focused pane's text: rows and columns, as the text scrolls.
+    fn wheel_text(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = lenz_gpui::scroll::shifted(lenz_gpui::scroll::pixels(ev.delta, line_h(), self.char_w), ev.modifiers.shift);
         let pane = self.session.state().focused_pane() as usize;
         let tab = self.session.state().active().and_then(|t| Some((t.id(), self.session.state().view(t.id())?.snapshot().key().version)));
@@ -6513,8 +6526,20 @@ impl ReaderView {
         let (font, char_w, palette) = (self.font.clone(), self.char_w, self.session.state().palette().clone());
         let (entity, focus) = (cx.entity(), self.focus.clone());
         let text_input = self.session.text_input_enabled() && self.draft_context();
-        div().w(px(w)).h(px(h)).bg(rgb(palette.bg)).track_focus(&self.focus)
+        let popups = entity.clone();
+        // The completion list and parameter information may reach below the pane, down to the window's bottom; they
+        // paint after everything else, so the host's later content does not cover them.
+        let popups = gpui::deferred(canvas(|_, _, _| {}, move |bounds, _, window, cx| {
+            let room = (f32::from(window.viewport_size().height) - f32::from(bounds.origin.y)).max(h);
+            let Some((font, char_w, palette, signature, completion, list)) = popups.update(cx, |v, cx| v.pane_popups(room, window, cx)) else { return };
+            paint_popups(window, cx, metrics(&font), &palette, (f32::from(bounds.origin.x), f32::from(bounds.origin.y)), char_w, &signature, &completion, list);
+        }).absolute().top_0().left_0().size_full()).with_priority(1);
+        // The wheel scrolls a buffer longer than the pane; a shorter one leaves it to the host (its page scrolls).
+        let longer = self.session.state().shown(pane).and_then(|t| self.session.state().view(t.id())).is_some_and(|v| v.snapshot().line_count() > rows);
+        div().relative().w(px(w)).h(px(h)).bg(rgb(palette.bg)).track_focus(&self.focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| if this.pane_key(ev, window, cx) { cx.stop_propagation(); cx.notify(); }))
+            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| if longer { this.wheel_text(ev, cx); cx.stop_propagation(); cx.notify(); }))
+            .child(popups)
             .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| {
             let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
             if text_input { window.handle_input(&focus, gpui::ElementInputHandler::new(bounds, entity.clone()), cx); }
@@ -6533,6 +6558,20 @@ impl ReaderView {
             let Some(frame) = &frame else { return };
             window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| paint_pane(window, cx, metrics(&font), &palette, origin, char_w, frame, None, |_, _| {}));
         }).size_full())
+    }
+
+    /// The hosted pane's popups as last laid out, given `room` px below the pane's top: the font, cell width and
+    /// palette to paint them with, the parameter information, the completion list and its length and selection.
+    #[allow(clippy::type_complexity)]
+    fn pane_popups(&mut self, room: f32, window: &Window, cx: &mut Context<Self>) -> Option<(gpui::Font, f32, lenz_content::theme::Palette, Option<(Bounds<Pixels>, Vec<SignatureLine>)>, Option<CompletionFrame>, Option<(usize, usize)>)> {
+        let state = self.session.state();
+        if state.completion().is_none() && state.signature_help().is_none() { return None; }
+        let height = std::mem::replace(&mut self.height, room);
+        let completion = self.completion_frame(window, cx);
+        let signature = self.signature_frame(window);
+        self.height = height;
+        let list = self.session.state().completion().map(|c| (c.rows().len(), c.selected()));
+        (completion.is_some() || signature.is_some()).then(|| (self.font.clone(), self.char_w, **self.session.state().palette(), signature, completion, list))
     }
 
     /// A key for the hosted pane, as Lenz Code's text takes it: Vim keys, the keymap's editing commands
@@ -7752,67 +7791,7 @@ impl Render for ReaderView {
                             let area = Bounds { origin: gpui::point(px(bx), px(by)), size: b.size };
                             window.with_content_mask(Some(gpui::ContentMask { bounds: area }), |window| layout.paint(window, cx, area, *top, None, None, |_, _, _| {}));
                         }
-                        if let Some((b, lines)) = &signature_frame {
-                            let (mx, my, mw, mh) = (x0 + f32::from(b.origin.x), y0 + f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
-                            let bg = palette.raised().0;
-                            lenz_gpui::popup::surface(window, mx, my, mw, mh, &palette);
-                            let clip = Bounds { origin: gpui::point(px(mx), px(my)), size: b.size };
-                            window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-                                for (i, (text, active, dim)) in lines.iter().enumerate() {
-                                    let y = my + 2.0 + i as f32 * line_h();
-                                    if let Some((before, param)) = active.as_ref().and_then(|r| Some((text.get(..r.start)?, text.get(r.clone())?))) {
-                                        let start = before.chars().count() as f32;
-                                        lenz_gpui::fill(window, mx + (start + 1.0) * char_w, y, param.chars().count() as f32 * char_w, line_h(), palette.menu_selected(bg));
-                                    }
-                                    lenz_gpui::text(window, cx, m, mx + char_w, y, text, if *dim { palette.dim } else { palette.fg });
-                                }
-                            });
-                        }
-                        if let Some((b, rows, doc)) = &completion_frame {
-                            let (mx, my, mw, mh) = (x0 + f32::from(b.origin.x), y0 + f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
-                            let (bg, border) = palette.raised();
-                            lenz_gpui::popup::surface(window, mx, my, mw, mh, &palette);
-                            let clip = Bounds { origin: gpui::point(px(mx), px(my)), size: b.size };
-                            window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-                                for (i, ((label, detail, selected, unavailable), matches, kind, group)) in rows.iter().enumerate() {
-                                    let y = my + 2.0 + i as f32 * line_h();
-                                    if *group { lenz_gpui::fill(window, mx, y, mw, 1.0, border); }
-                                    if *selected { lenz_gpui::popup::row(window, mx, y, mw, line_h(), palette.menu_selected(bg)); }
-                                    let colors: Vec<_> = matches.iter().cloned().map(|range| (range, palette.accent)).collect();
-                                    let label_x = mx + 2.0 * char_w;
-                                    let kind = kind.unwrap_or("");
-                                    let kind_width = (kind.chars().count() as f32 + 2.0) * char_w;
-                                    let kind_x = (mx + mw - kind_width).max(mx + mw * 0.55);
-                                    // a long label stops short of the kind column rather than running under it
-                                    let label_w = if kind.is_empty() { mw } else { (kind_x - label_x).max(0.0) };
-                                    let label_clip = Bounds { origin: gpui::point(px(label_x), px(y)), size: gpui::size(px(label_w), px(line_h())) };
-                                    let shaped = window.with_content_mask(Some(gpui::ContentMask { bounds: label_clip }), |window| lenz_gpui::colored_text(window, cx, m, if *unavailable {palette.dim} else {palette.fg}, label_x, y, label, &colors, &[]));
-                                    let end = label_x + shaped.map_or(label.chars().count() as f32 * char_w, |line| f32::from(line.width));
-                                    if !kind.is_empty() {
-                                        lenz_gpui::text(window, cx, m, kind_x + char_w, y, kind, palette.dim);
-                                    }
-                                    let right = mx + mw - kind_width;
-                                    if !detail.is_empty() && end + 3.0 * char_w < right {
-                                        let detail_clip = Bounds {origin:gpui::point(px(end+2.0*char_w),px(y)), size:gpui::size(px((right-end-2.0*char_w).max(0.0)),px(line_h()))};
-                                        window.with_content_mask(Some(gpui::ContentMask{bounds:detail_clip}), |window| lenz_gpui::text(window,cx,m,end+2.0*char_w,y,detail,palette.dim));
-                                    }
-                                }
-                            });
-                            if let Some((total, selected)) = completion_list.filter(|(total, _)| *total > rows.len() && !rows.is_empty()) {
-                                let first = selected.saturating_sub(rows.len() - 1).min(total - rows.len());
-                                lenz_gpui::popup::scrollbar(window, mx, my + 2.0, mw, rows.len() as f32 * line_h(), lenz_gpui::popup::Scrolled { total, first, visible: rows.len() }, &palette);
-                            }
-                            if let Some((d, layout, top)) = doc {
-                                let (dx, dy, dw, dh) = (x0 + f32::from(d.origin.x), y0 + f32::from(d.origin.y), f32::from(d.size.width), f32::from(d.size.height));
-                                lenz_gpui::fill(window, dx - 1.0, dy - 1.0, dw + 2.0, dh + 2.0, border);
-                                lenz_gpui::fill(window, dx, dy, dw, dh, bg);
-                                let clip = Bounds { origin: gpui::point(px(dx), px(dy)), size: d.size };
-                                window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-                                    if let Some(layout)=layout {layout.paint(window, cx, clip, *top, None, None, |_, _, _| {});}
-                                    else {lenz_gpui::text(window,cx,m,dx+char_w,dy+2.0,"Loading documentation…",palette.dim);}
-                                });
-                            }
-                        }
+                        paint_popups(window, cx, m, &palette, (x0, y0), char_w, &signature_frame, &completion_frame, completion_list);
                         if let Some((b, rows, reason)) = &code_actions_frame {
                             let (mx, my, mw, mh) = (x0 + f32::from(b.origin.x), y0 + f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
                             let bg = palette.raised().0;
@@ -7987,6 +7966,74 @@ pub type PaintedScrollbar = (u8, Option<(f32, f32)>, Vec<MarkKind>);
 /// Whether `view`'s keys are focused: a drag continues only in the hosted pane it started in.
 fn focus_is(view: &gpui::Entity<ReaderView>, window: &Window, cx: &App) -> bool { view.read(cx).focus.is_focused(window) }
 
+/// The parameter information, then the completion list with its scrollbar and the browsed suggestion's documentation,
+/// at frames relative to `(x0, y0)`. The full view and a host's pane paint them alike.
+#[allow(clippy::too_many_arguments)]
+fn paint_popups(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_content::theme::Palette, (x0, y0): (f32, f32), char_w: f32, signature_frame: &Option<(Bounds<Pixels>, Vec<SignatureLine>)>, completion_frame: &Option<CompletionFrame>, completion_list: Option<(usize, usize)>) {
+    if let Some((b, lines)) = &signature_frame {
+        let (mx, my, mw, mh) = (x0 + f32::from(b.origin.x), y0 + f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
+        let bg = palette.raised().0;
+        lenz_gpui::popup::surface(window, mx, my, mw, mh, palette);
+        let clip = Bounds { origin: gpui::point(px(mx), px(my)), size: b.size };
+        window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+            for (i, (text, active, dim)) in lines.iter().enumerate() {
+                let y = my + 2.0 + i as f32 * line_h();
+                if let Some((before, param)) = active.as_ref().and_then(|r| Some((text.get(..r.start)?, text.get(r.clone())?))) {
+                    let start = before.chars().count() as f32;
+                    lenz_gpui::fill(window, mx + (start + 1.0) * char_w, y, param.chars().count() as f32 * char_w, line_h(), palette.menu_selected(bg));
+                }
+                lenz_gpui::text(window, cx, m, mx + char_w, y, text, if *dim { palette.dim } else { palette.fg });
+            }
+        });
+    }
+    if let Some((b, rows, doc)) = &completion_frame {
+        let (mx, my, mw, mh) = (x0 + f32::from(b.origin.x), y0 + f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
+        let (bg, border) = palette.raised();
+        lenz_gpui::popup::surface(window, mx, my, mw, mh, palette);
+        let clip = Bounds { origin: gpui::point(px(mx), px(my)), size: b.size };
+        window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+            for (i, ((label, detail, selected, unavailable), matches, kind, group)) in rows.iter().enumerate() {
+                let y = my + 2.0 + i as f32 * line_h();
+                if *group { lenz_gpui::fill(window, mx, y, mw, 1.0, border); }
+                if *selected { lenz_gpui::popup::row(window, mx, y, mw, line_h(), palette.menu_selected(bg)); }
+                let colors: Vec<_> = matches.iter().cloned().map(|range| (range, palette.accent)).collect();
+                let label_x = mx + 2.0 * char_w;
+                let kind = kind.unwrap_or("");
+                let kind_width = (kind.chars().count() as f32 + 2.0) * char_w;
+                let kind_x = (mx + mw - kind_width).max(mx + mw * 0.55);
+                // a long label stops short of the kind column rather than running under it
+                let label_w = if kind.is_empty() { mw } else { (kind_x - label_x).max(0.0) };
+                let label_clip = Bounds { origin: gpui::point(px(label_x), px(y)), size: gpui::size(px(label_w), px(line_h())) };
+                let shaped = window.with_content_mask(Some(gpui::ContentMask { bounds: label_clip }), |window| lenz_gpui::colored_text(window, cx, m, if *unavailable {palette.dim} else {palette.fg}, label_x, y, label, &colors, &[]));
+                let end = label_x + shaped.map_or(label.chars().count() as f32 * char_w, |line| f32::from(line.width));
+                if !kind.is_empty() {
+                    lenz_gpui::text(window, cx, m, kind_x + char_w, y, kind, palette.dim);
+                }
+                let right = mx + mw - kind_width;
+                if !detail.is_empty() && end + 3.0 * char_w < right {
+                    let detail_clip = Bounds {origin:gpui::point(px(end+2.0*char_w),px(y)), size:gpui::size(px((right-end-2.0*char_w).max(0.0)),px(line_h()))};
+                    window.with_content_mask(Some(gpui::ContentMask{bounds:detail_clip}), |window| lenz_gpui::text(window,cx,m,end+2.0*char_w,y,detail,palette.dim));
+                }
+            }
+        });
+        if let Some((total, selected)) = completion_list.filter(|(total, _)| *total > rows.len() && !rows.is_empty()) {
+            let first = selected.saturating_sub(rows.len() - 1).min(total - rows.len());
+            lenz_gpui::popup::scrollbar(window, mx, my + 2.0, mw, rows.len() as f32 * line_h(), lenz_gpui::popup::Scrolled { total, first, visible: rows.len() }, palette);
+        }
+        if let Some((d, layout, top)) = doc {
+            let (dx, dy, dw, dh) = (x0 + f32::from(d.origin.x), y0 + f32::from(d.origin.y), f32::from(d.size.width), f32::from(d.size.height));
+            lenz_gpui::fill(window, dx - 1.0, dy - 1.0, dw + 2.0, dh + 2.0, border);
+            lenz_gpui::fill(window, dx, dy, dw, dh, bg);
+            let clip = Bounds { origin: gpui::point(px(dx), px(dy)), size: d.size };
+            window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+                if let Some(layout)=layout {layout.paint(window, cx, clip, *top, None, None, |_, _, _| {});}
+                else {lenz_gpui::text(window,cx,m,dx+char_w,dy+2.0,"Loading documentation…",palette.dim);}
+            });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_content::theme::Palette, (x0, y0): (f32, f32), char_w: f32, f: &PaneFrame, preview_hover: Option<(u8, usize)>, mut record_problem: impl FnMut(Bounds<Pixels>, u32)) {
     let g = &f.geom;
     let text = Bounds { origin: gpui::point(px(x0) + g.text.origin.x, px(y0) + g.text.origin.y), size: g.text.size };
