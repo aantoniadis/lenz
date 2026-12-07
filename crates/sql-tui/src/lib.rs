@@ -362,6 +362,9 @@ impl App {
             _ if to.is_some() => Command::MoveValue(to.unwrap_or(GridMove::Up)),
             KeyCode::Enter => Command::ViewValue,
             KeyCode::Char('s') => Command::Sort(column),
+            KeyCode::Char('c') if self.sql.ready(&Command::ShowTable, self.editor.session()).is_ok() => Command::ShowTable,
+            KeyCode::Char('c') => Command::ChartResult,
+            KeyCode::Char('e') => Command::ExportResult,
             KeyCode::Char('f') => Command::FetchMore,
             KeyCode::Char('/') => Command::EditFilter,
             KeyCode::Char('[') => Command::PreviousResult,
@@ -446,6 +449,15 @@ impl App {
         };
         let command = match dialog {
             Dialog::Commands { .. } | Dialog::Connections { .. } | Dialog::Delete { .. } => list(key.code),
+            Dialog::Chart { .. } | Dialog::Export(_) => match (key.code, dialog) {
+                (KeyCode::Left, _) => Some(Command::MenuCycle(false)),
+                (KeyCode::Right, _) => Some(Command::MenuCycle(true)),
+                (KeyCode::Char(' '), Dialog::Chart { .. }) => Some(Command::MenuRun),
+                (KeyCode::Backspace, Dialog::Export(e)) => { let mut path = e.path.clone(); path.pop(); Some(Command::ExportPath(path)) }
+                (KeyCode::Char(c), Dialog::Export(e)) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+                    Some(Command::ExportPath(format!("{}{c}", e.path))),
+                (code, _) => list(code),
+            },
             Dialog::Form(form) => {
                 let field = match form.focus { Stop::Field(field) => Some(field), _ => None };
                 let ctrl = key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
@@ -579,7 +591,7 @@ impl App {
             tabs_at.push((x..x + w, n));
             x += w;
         }
-        let hint = if self.sql.area() == Area::Results { "Shift+arrows select · y copy · Y with headers · Enter value · s sort · / filter · f more · Esc" } else { "F6 results · F9 run · Shift+F9 file · Alt+1 panel · F7 SQL" };
+        let hint = if self.sql.area() == Area::Results { "Shift+arrows select · y copy · Y with headers · Enter value · s sort · / filter · f more · c chart · e export · Esc" } else { "F6 results · F9 run · Shift+F9 file · Alt+1 panel · F7 SQL" };
         if hint.width() as u16 + 2 <= head.right().saturating_sub(x) {
             put(buf, Rect { x: head.right() - hint.width() as u16 - 1, ..head }, hint, style(p.dim, p.header_bg));
         }
@@ -591,13 +603,35 @@ impl App {
                 for (n, line) in e.lines().take(usize::from(content.height)).enumerate() { put(buf, row(content, n as u16), &format!(" {line}"), base.fg(Color::from_u32(p.error))); }
             }
             _ if s.rows.columns().is_empty() => {}
+            // The grid's scroll stays as it was, for the table's return.
+            _ if s.plot.is_some() => if let Some(plot) = &s.plot { draw_chart(buf, content, plot, p) },
             _ => grid = Some(draw_grid(buf, content, s, self.sql.area() == Area::Results, p, self.grid, &mut self.cells_at)),
         }
         let filter = match self.sql.filtering(self.editor.session()) { Some(f) => format!(" · filter: {f}▏"), None if !s.view.filter.is_empty() => format!(" · filter: {}", s.view.filter), None => String::new() };
-        if area.height >= 2 { put(buf, row(area, area.height - 1), &format!(" {}{filter}", s.summary()), base.fg(Color::from_u32(p.dim))); }
+        let summary = s.plot.as_ref().map_or_else(|| s.summary(), |plot| plot.summary());
+        if area.height >= 2 { put(buf, row(area, area.height - 1), &format!(" {summary}{filter}"), base.fg(Color::from_u32(p.dim))); }
         self.tabs_at = tabs_at;
         if let Some((at, page)) = grid { (self.grid, self.grid_page) = (at, page); }
     }
+}
+
+/// The shown result's chart in braille (lines and points) or half blocks (bars), with the theme's series colours,
+/// the axis ranges at their ends and middles, and a legend.
+fn draw_chart(buf: &mut Buffer, area: Rect, plot: &sql_core::chart::Plot, p: &Palette) {
+    use ratatui::{symbols::Marker, widgets::{Axis, Chart, Dataset, GraphType, Widget}};
+    use sql_core::chart::Kind as ChartKind;
+    if area.height < 3 || area.width < 8 { return; }
+    let graph = match plot.kind { ChartKind::Line => GraphType::Line, ChartKind::Scatter => GraphType::Scatter, ChartKind::Bar | ChartKind::Histogram => GraphType::Bar };
+    let marker = if graph == GraphType::Bar { Marker::HalfBlock } else { Marker::Braille };
+    let datasets = plot.series.iter().enumerate().map(|(i, s)| Dataset::default().name(s.name.as_str()).marker(marker).graph_type(graph)
+        .style(Style::default().fg(Color::from_u32(sql_core::chart::color(p, i)))).data(&s.points)).collect();
+    let mid = |(a, b): (f64, f64)| (a + b) / 2.0;
+    let dim = style(p.dim, p.bg);
+    Chart::new(datasets)
+        .style(style(p.fg, p.bg))
+        .x_axis(Axis::default().bounds([plot.x.0, plot.x.1]).style(dim).labels([plot.x_label(plot.x.0), plot.x_label(mid(plot.x)), plot.x_label(plot.x.1)]))
+        .y_axis(Axis::default().bounds([plot.y.0, plot.y.1]).style(dim).labels([plot.y_label(plot.y.0), plot.y_label(mid(plot.y)), plot.y_label(plot.y.1)]))
+        .render(area, buf);
 }
 
 /// Lenz SQL's command for `key`, by the keys [`Command::key`] names (the GUI's too, where the terminal reports them).
@@ -741,6 +775,14 @@ impl App {
                     Err(why) => (format!("{label} — {why}"), false),
                 }).collect();
                 list(rows, *at, &format!("Delete {name}"), frame);
+            }
+            Dialog::Chart { .. } | Dialog::Export(_) => {
+                let Some((title, rows, at)) = self.sql.choices(session) else { return };
+                let rows = rows.into_iter().map(|(label, ready)| match ready {
+                    Ok(()) => (label, true),
+                    Err(why) => (format!("{label} — {why}"), false),
+                }).collect();
+                list(rows, at, &title, frame);
             }
             Dialog::Form(form) => {
                 let (dim, error) = (base.fg(Color::from_u32(p.dim)), base.fg(Color::from_u32(p.error)));

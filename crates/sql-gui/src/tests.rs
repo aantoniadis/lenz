@@ -19,8 +19,10 @@ struct Fixture {
 
 fn config(dir: &Path, dark: bool) -> Config {
     let (config, state) = (dir.join("config"), dir.join("state"));
-    Config::under(Some(config.join("lenz-sql")), Some(state.join("lenz-sql")), Some(dir.join("cache/lenz-sql")), Some(dir.join("data/lenz-sql")),
-        lenz_content::theme::ThemePaths::shared_under(&config, &state), Default::default(), dark)
+    let mut c = Config::under(Some(config.join("lenz-sql")), Some(state.join("lenz-sql")), Some(dir.join("cache/lenz-sql")), Some(dir.join("data/lenz-sql")),
+        lenz_content::theme::ThemePaths::shared_under(&config, &state), Default::default(), dark);
+    c.exports = Some(dir.to_owned());
+    c
 }
 
 /// The production window, with a connection "Numbers" to a database built by `setup` (none: no connection).
@@ -632,4 +634,48 @@ fn the_database_panel_opens_a_console_reads_the_schema_and_hides_by_clicks_and_k
     // The + in its title opens the connection form.
     click(&mut f, "panel-add");
     assert!(matches!(dialog(&mut f), Some(Dialog::Form(_))));
+}
+
+pub(crate) const SALES: &str = "create table d(day text, total real, city text); with recursive n(i) as (select 0 union all select i + 1 from n where i < 59) \
+    insert into d select date('2026-01-01', '+' || i || ' days'), i * 1.5, case i % 2 when 0 then 'Oslo' else 'Kyoto' end from n;";
+
+#[gpui::test]
+fn a_result_charts_and_exports_through_keys_and_clicks(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(SALES));
+    let path = console(&mut f, "select day, total, city from d;", 0);
+    f.v.simulate_keystrokes("ctrl-enter");
+    settle(&mut f, |_, _| true);
+    click(&mut f, "value-0-0");
+    f.v.simulate_keystrokes("end");
+    draw(&mut f.v);
+    let scrolled = read(&mut f, |w, _| w.grid);
+    assert!(scrolled.1 > 0, "the grid scrolled to its last row");
+    f.v.simulate_keystrokes("c");
+    assert!(matches!(dialog(&mut f), Some(Dialog::Chart { .. })));
+    // Text as Y is refused with its reason, and the dialog stays as it was.
+    let before = dialog(&mut f);
+    click(&mut f, "choice-5");
+    assert_eq!(dialog(&mut f), before);
+    assert_eq!(read(&mut f, |w, _| w.sql.notice().map(str::to_owned)).as_deref(), Some(sql_core::chart::NOT_NUMERIC));
+    f.v.simulate_keystrokes("enter");
+    draw(&mut f.v);
+    let plot = read(&mut f, |w, cx| w.sql.results(w.session(cx)).and_then(|r| r.shown()).and_then(|s| s.plot.clone())).expect("a chart");
+    assert_eq!((plot.kind, plot.series.len(), plot.plotted), (sql_core::chart::Kind::Line, 1, 60));
+    assert!(f.v.debug_bounds("chart").is_some() && f.v.debug_bounds("value-59-0").is_none(), "the chart replaces the table");
+    // Back to the table, scrolled as it was.
+    f.v.simulate_keystrokes("c");
+    draw(&mut f.v);
+    assert_eq!(read(&mut f, |w, _| w.grid), scrolled);
+    assert!(f.v.debug_bounds("value-59-0").is_some() && f.v.debug_bounds("chart").is_none());
+    // Export: TSV by Right, a typed name, a click on Export.
+    f.v.simulate_keystrokes("e up up right backspace backspace backspace t x t");
+    let dir = read(&mut f, |w, _| w.sql.consoles().to_owned()).ancestors().nth(3).unwrap().to_owned();
+    let Some(Dialog::Export(e)) = dialog(&mut f) else { panic!("the export dialog") };
+    assert_eq!((e.format, e.path), (sql_core::export::Format::Tsv, dir.join("console-1.txt").display().to_string()));
+    click(&mut f, "choice-3");
+    assert_eq!(dialog(&mut f), None);
+    let written = std::fs::read_to_string(dir.join("console-1.txt")).unwrap();
+    assert!(written.starts_with("day\ttotal\tcity\n2026-01-01\t0.0\tOslo\n"), "{written}");
+    assert_eq!(written.lines().count(), 61);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select day, total, city from d;", "the keys typed in the dialog reached no file");
 }

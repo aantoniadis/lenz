@@ -21,7 +21,7 @@ use std::{
 
 use rusqlite::{Connection, OpenFlags, Rows};
 
-use crate::result::{Column, PAGE, Value};
+use crate::{export, result::{Column, PAGE, Value}};
 
 /// Why `VACUUM INTO` is refused: a read-only connection still writes its new file.
 pub const WRITES_FILE: &str = "VACUUM INTO writes a new file, which read-only mode does not allow";
@@ -54,6 +54,8 @@ pub enum Event {
     Tested { test: u64, outcome: Result<String, String> },
     /// The schema read again for Refresh, numbered `request`.
     Catalog { connection: u64, request: u64, catalog: Result<Arc<code_core::sql_metadata::Catalog>, String> },
+    /// A whole-result export, numbered `export`: the rows written, or why none were (the target unchanged).
+    Exported { connection: u64, export: u64, outcome: Result<usize, String> },
 }
 
 /// Opens `path` read-only on a thread of its own and reads its schema once, as a connection would; the outcome
@@ -80,6 +82,7 @@ enum Request {
     Close { statement: u64 },
     CloseAll,
     Catalog { request: u64 },
+    Export { export: u64, sql: String, format: export::Format, target: std::path::PathBuf },
 }
 
 /// A connection's thread and how to reach it. Dropping it stops any query and ends the thread.
@@ -142,6 +145,12 @@ impl Sqlite {
     /// Reads the schema again; it arrives as [`Event::Catalog`] numbered `request`, after the requests sent before it.
     /// An open cursor's read transaction still shows its snapshot.
     pub fn catalog(&self, request: u64) { let _ = self.requests.send(Request::Catalog { request }); }
+    /// Runs `sql` again and writes every row to `target` in `format`, through a temporary file; the outcome arrives as
+    /// [`Event::Exported`]. [`Sqlite::stop`] with `export` ends it, leaving no file. The connection is read-only, so
+    /// the statement reads only.
+    pub fn export(&self, export: u64, sql: String, format: export::Format, target: std::path::PathBuf) {
+        let _ = self.requests.send(Request::Export { export, sql, format, target });
+    }
 
     /// Stops statements `ids` when they run, the running one and any sent but not started; each fails as
     /// interrupted. Other results' cursors stay open.
@@ -236,20 +245,38 @@ impl Open for Frame<'_, '_> {
 
 /// Up to a page of rows, and whether more remain.
 fn page(rows: &mut Rows<'_>, width: usize) -> rusqlite::Result<(Vec<Vec<Value>>, bool)> {
-    use rusqlite::types::ValueRef;
     let mut out = Vec::with_capacity(PAGE.min(64));
     while out.len() < PAGE {
         let Some(row) = rows.next()? else { return Ok((out, false)) };
-        let values = (0..width).map(|i| Ok(match row.get_ref(i)? {
-            ValueRef::Null => Value::Null,
-            ValueRef::Integer(n) => Value::Integer(n),
-            ValueRef::Real(r) => Value::Real(r),
-            ValueRef::Text(t) => Value::Text(String::from_utf8_lossy(t).into_owned()),
-            ValueRef::Blob(b) => Value::Blob(b.to_vec()),
-        })).collect::<rusqlite::Result<Vec<_>>>()?;
-        out.push(values);
+        out.push(values(row, width)?);
     }
     Ok((out, true))
+}
+
+fn values(row: &rusqlite::Row<'_>, width: usize) -> rusqlite::Result<Vec<Value>> {
+    use rusqlite::types::ValueRef;
+    (0..width).map(|i| Ok(match row.get_ref(i)? {
+        ValueRef::Null => Value::Null,
+        ValueRef::Integer(n) => Value::Integer(n),
+        ValueRef::Real(r) => Value::Real(r),
+        ValueRef::Text(t) => Value::Text(String::from_utf8_lossy(t).into_owned()),
+        ValueRef::Blob(b) => Value::Blob(b.to_vec()),
+    })).collect()
+}
+
+/// Every row of `sql` to `target`; the temporary file goes on any error, a stop included.
+fn export_all(conn: &Connection, sql: &str, format: export::Format, target: &Path) -> Result<usize, String> {
+    let mut prepared = conn.prepare(sql).map_err(|e| e.to_string())?;
+    let names: Vec<String> = prepared.column_names().into_iter().map(str::to_owned).collect();
+    let (pending, file) = export::Pending::create(target).map_err(|e| e.to_string())?;
+    let mut writer = export::Writer::new(file, format, &names).map_err(|e| e.to_string())?;
+    let mut rows = prepared.query([]).map_err(|e| e.to_string())?;
+    while let Some(row) = rows.next().map_err(|e| e.to_string())? {
+        writer.row(&values(row, names.len()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    }
+    let (n, file) = writer.finish().map_err(|e| e.to_string())?;
+    pending.keep(file).map_err(|e| e.to_string())?;
+    Ok(n)
 }
 
 /// Serves requests until the channel closes or this frame's cursor ends; `depth`: cursors open below.
@@ -267,6 +294,12 @@ fn serve(link: &Link<'_>, open: &mut dyn Open, depth: usize) {
             Request::Catalog { request } => {
                 let catalog = catalog(link.conn).map(Arc::new).map_err(|e| e.to_string());
                 let _ = link.events.send_blocking(Event::Catalog { connection: link.connection, request, catalog });
+            }
+            Request::Export { export, sql, format, target } => {
+                link.current.store(export, Ordering::Relaxed);
+                let outcome = export_all(link.conn, &sql, format, &target);
+                link.current.store(0, Ordering::Relaxed);
+                let _ = link.events.send_blocking(Event::Exported { connection: link.connection, export, outcome });
             }
             Request::Run { statement, sql } => {
                 let started = Instant::now();

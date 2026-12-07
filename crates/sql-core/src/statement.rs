@@ -1,7 +1,9 @@
 //! One statement of a run and what came of it: its state, typed rows, the grid's view and timing.
 use std::time::Duration;
 
-use crate::result::{Rows, Value, View};
+use std::sync::Arc;
+
+use crate::{chart::{Chart, Plot}, export, result::{Rows, View}};
 
 /// One statement of a run, and what came of it.
 #[derive(Debug)]
@@ -30,6 +32,10 @@ pub struct Statement {
     pub fetching: bool,
     /// The number of the last fetch asked for, to stop it alone.
     pub(crate) fetch: u64,
+    /// The chart last chosen for this result, kept while the table shows.
+    pub chart: Option<Chart>,
+    /// The chart drawn in place of the table, computed again when the rows or the view change; `None`: the table.
+    pub plot: Option<Arc<Plot>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,13 +51,20 @@ pub enum State {
 
 impl Statement {
     pub(crate) fn new(id: u64, range: std::ops::Range<usize>, sql: String) -> Self {
-        Self { id, range, sql, state: State::Queued, rows: Rows::default(), view: View::default(), order: Vec::new(), cursor: (0, 0), anchor: None, changes: None, elapsed: None, fetched: None, fetching: false, fetch: 0 }
+        Self { id, range, sql, state: State::Queued, rows: Rows::default(), view: View::default(), order: Vec::new(), cursor: (0, 0), anchor: None, changes: None, elapsed: None, fetched: None, fetching: false, fetch: 0,
+            chart: None, plot: None }
     }
 
     /// Recomputes [`Statement::order`] after the rows or the view changed, keeping the cursor in it.
     pub(crate) fn reorder(&mut self) {
         self.order = self.view.order(&self.rows);
         self.cursor.0 = self.cursor.0.min(self.order.len().saturating_sub(1));
+        if self.plot.is_some() { self.replot(); }
+    }
+
+    /// Draws [`Statement::chart`] from the rows in the view.
+    pub(crate) fn replot(&mut self) {
+        self.plot = self.chart.as_ref().map(|c| Arc::new(c.plot(&self.rows, &self.order)));
     }
 
     /// The selected rows (in the view's order) and columns.
@@ -71,9 +84,9 @@ impl Statement {
     pub fn copy_text(&self, headers: bool) -> String {
         let (rows, columns) = self.selection();
         let columns = columns.start..columns.end.min(self.rows.columns().len());
-        let cell = |r: usize, c: usize| self.order.get(r).and_then(|&r| self.rows.rows().get(r)?.get(c)).map_or(String::new(), copied);
+        let cell = |r: usize, c: usize| self.order.get(r).and_then(|&r| self.rows.rows().get(r)?.get(c)).map_or(String::new(), export::text);
         if !headers && rows.len() == 1 && columns.len() == 1 { return cell(rows.start, columns.start); }
-        let field = |text: String| if text.contains(['\t', '\n', '\r', '"']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text };
+        let field = |text: String| export::field(&text, '\t');
         let names = headers.then(|| columns.clone().map(|c| field(self.rows.columns()[c].name.clone())).collect::<Vec<_>>().join("\t"));
         let lines = rows.filter(|&r| r < self.order.len()).map(|r| columns.clone().map(|c| field(cell(r, c))).collect::<Vec<_>>().join("\t"));
         names.into_iter().chain(lines).collect::<Vec<_>>().join("\n")
@@ -99,16 +112,6 @@ impl Statement {
                 format!("{rows}{more} rows · {time} client time{fetched}")
             }
         }
-    }
-}
-
-/// A value as copied: NULL empty, text as it is, a blob in full hexadecimal.
-fn copied(value: &Value) -> String {
-    match value {
-        Value::Null => String::new(),
-        Value::Text(t) => t.clone(),
-        Value::Blob(b) => format!("x'{}'", b.iter().map(|byte| format!("{byte:02x}")).collect::<String>()),
-        other => other.display().into_owned(),
     }
 }
 

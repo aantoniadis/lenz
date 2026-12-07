@@ -60,6 +60,17 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   cursor's value. Ctrl+C copies it tab-separated (NULL empty, fields with tabs, line breaks or quotes quoted);
   **Copy with Headers** (Ctrl+Shift+C in the GUI, `Y` in the terminal, both in F7) adds the column names; `y`
   copies in the terminal too, through OSC 52.
+- Charts: **Chart Result…** (F7, or `c` in the grid) opens a dialog: Kind (bar, line, scatter, histogram), X,
+  Series and a Y row per column, changed with Left/Right or Enter (Space in the terminal toggles a Y); a column
+  that is not numeric is refused as Y with its reason. Enter on **Show Chart** draws it in place of the table, from
+  the fetched rows in the grid's view, with "plotted N rows" under it: the GUI paints it, the terminal draws braille
+  lines and points and half-block bars. `c` again (or **Show Table**) returns to the table, scrolled as it was.
+- Export: **Export Result…** (F7, or `e` in the grid) writes CSV (RFC 4180), TSV, JSON (an array of objects, numbers
+  and NULL typed) or JSON Lines. The file path is typed in the dialog (`~/` is the home folder; the home folder is
+  offered first), Left/Right change the format and rows; an existing file is replaced only after a second Export.
+  The fetched rows (in the view's order) are written at once; **Whole result** runs a plain read (SELECT, VALUES,
+  SHOW, EXPLAIN without ANALYZE) again on the connection and streams every row, past the 200,000-row bound, Stop
+  ending it with no file written. Both write a temporary file beside the target and rename it once complete.
 - Keys: F7 opens Lenz SQL's command menu, which lists disabled commands with their reasons; Lenz Code's own menu
   stays on its keys. F6 moves between the editor and the result grid, and from the Database panel back to the editor (arrows, Page Up/Down, Home/End, `s` sort, `/`
   filter, `f` fetch, `[` `]` tabs, Esc back). A Lenz SQL dialog, then a Lenz Code dialog, holds the keys.

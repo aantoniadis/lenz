@@ -243,7 +243,8 @@ impl SqlWindow {
         if let Some(text) = self.sql.take_clipboard() { cx.write_to_clipboard(ClipboardItem::new_string(text)); }
         self.settle_focus(window, cx);
         match self.sql.dialog() {
-            Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. } | Dialog::Delete { selected, .. }) => self.menu.scroll_to_item(*selected),
+            Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. } | Dialog::Delete { selected, .. }
+                | Dialog::Chart { selected, .. } | Dialog::Export(sql_core::Export { selected, .. })) => self.menu.scroll_to_item(*selected),
             // The form's note is its first item, the kind its second, then its fields; the buttons stay below.
             Some(Dialog::Form(form)) => match form.focus {
                 Stop::Kind => self.menu.scroll_to_item(1),
@@ -288,6 +289,11 @@ impl SqlWindow {
                 if let (Stop::Field(field), Some(text)) = (form.focus, cx.read_from_clipboard().and_then(|c| c.text())) {
                     let text = format!("{}{}", form.value(field), text.replace(['\r', '\n'], ""));
                     self.command(Command::FormText(text), window, cx);
+                }
+            }
+            else if let Dialog::Export(e) = &dialog && ctrl && !alt && key == "v" {
+                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    self.command(Command::ExportPath(format!("{}{}", e.path, text.replace(['\r', '\n'], ""))), window, cx);
                 }
             }
             else if !ctrl && !alt { self.dialog_key(&dialog, key, typed, k.modifiers.shift, window, cx); }
@@ -438,6 +444,9 @@ impl SqlWindow {
             _ if to.is_some() => Command::MoveValue(to.unwrap_or(GridMove::Up)),
             ("enter", _) => Command::ViewValue,
             (_, Some("s")) => Command::Sort(column),
+            (_, Some("c")) if self.sql.ready(&Command::ShowTable, self.session(cx)).is_ok() => Command::ShowTable,
+            (_, Some("c")) => Command::ChartResult,
+            (_, Some("e")) => Command::ExportResult,
             (_, Some("f")) => Command::FetchMore,
             (_, Some("/")) => Command::EditFilter,
             (_, Some("[")) => Command::PreviousResult,
@@ -460,6 +469,15 @@ impl SqlWindow {
         };
         let command = match dialog {
             Dialog::Commands { .. } | Dialog::Connections { .. } | Dialog::Delete { .. } => list(key),
+            Dialog::Chart { .. } | Dialog::Export(_) => match (key, typed, dialog) {
+                ("left", ..) => Some(Command::MenuCycle(false)),
+                ("right", ..) => Some(Command::MenuCycle(true)),
+                ("space", _, Dialog::Chart { .. }) => Some(Command::MenuRun),
+                ("backspace", _, Dialog::Export(e)) => { let mut path = e.path.clone(); path.pop(); Some(Command::ExportPath(path)) }
+                (k, ..) if list(k).is_some() => list(k),
+                (_, Some(text), Dialog::Export(e)) => Some(Command::ExportPath(format!("{}{text}", e.path))),
+                _ => None,
+            },
             Dialog::Form(form) => form_key(form, key, typed, shift),
             Dialog::History { filter, .. } => match (key, typed) {
                 ("backspace", _) => { let mut f = filter.clone(); f.pop(); Some(Command::Filter(f)) }
@@ -699,6 +717,8 @@ impl SqlWindow {
         let content = match &s.state {
             State::Failed(e) => Some(div().text_color(color(palette.error)).child(SharedString::from(e.clone())).into_any_element()),
             _ if s.rows.columns().is_empty() => None,
+            // The grid's scroll stays as it was, for the table's return.
+            _ if s.plot.is_some() => s.plot.clone().map(|plot| self.chart(plot, palette).into_any_element()),
             _ => {
                 let (grid, scroll) = self.grid(s, palette, cx);
                 kept = Some(scroll);
@@ -710,9 +730,70 @@ impl SqlWindow {
             None if !s.view.filter.is_empty() => format!(" · filter: {}", s.view.filter),
             None => String::new(),
         };
-        let summary = div().flex().flex_row().gap_2().text_color(dim).child(div().debug_selector(|| "summary".into()).child(format!("{}{filter}", s.summary())))
+        let summary = s.plot.as_ref().map_or_else(|| s.summary(), |plot| plot.summary());
+        let summary = div().flex().flex_row().gap_2().text_color(dim).child(div().debug_selector(|| "summary".into()).child(format!("{summary}{filter}")))
             .when(more, |d| d.child(self.button("FetchMore", Command::FetchMore, palette, cx)));
         (div().flex().flex_col().size_full().child(header).child(body.child(div().flex_1().min_h(px(0.0)).children(content)).child(summary)), kept)
+    }
+
+    /// The shown result's chart, painted: axes with their ranges' ends and middles, the series in the theme's
+    /// colours as lines, points or bars, and a legend.
+    fn chart(&self, plot: std::sync::Arc<sql_core::chart::Plot>, palette: &Palette) -> Div {
+        let (font, font_size, line_h, pal) = (self.font.clone(), self.font_size, self.line_h(), *palette);
+        let canvas = gpui::canvas(|_, _, _| (), move |bounds, _, window, cx| {
+            use sql_core::chart::Kind as ChartKind;
+            let m = lenz_gpui::Metrics { font: &font, font_size, line_h, num_w: 0.0 };
+            let char_w = lenz_gpui::cell_w(font_size);
+            let mid = |(a, b): (f64, f64)| (a + b) / 2.0;
+            let ys = [plot.y.1, mid(plot.y), plot.y.0].map(|v| plot.y_label(v));
+            let label_w = ys.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32 * char_w + char_w;
+            let (x0, y0) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
+            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+            // The legend's line, the plot, the X labels' line.
+            let (left, top, right, bottom) = (x0 + label_w, y0 + line_h, x0 + w - char_w, y0 + h - line_h);
+            if right - left < 10.0 || bottom - top < 10.0 { return; }
+            let sx = |x: f64| left + ((x - plot.x.0) / (plot.x.1 - plot.x.0)) as f32 * (right - left);
+            let sy = |y: f64| bottom - ((y - plot.y.0) / (plot.y.1 - plot.y.0)) as f32 * (bottom - top);
+            let mut at = left;
+            for (i, s) in plot.series.iter().enumerate() {
+                lenz_gpui::text(window, cx, m, at, y0, &format!("■ {}", s.name), sql_core::chart::color(&pal, i));
+                at += (s.name.chars().count() + 4) as f32 * char_w;
+            }
+            lenz_gpui::fill(window, left, top, 1.0, bottom - top, pal.dim);
+            lenz_gpui::fill(window, left, bottom, right - left, 1.0, pal.dim);
+            for (n, label) in ys.iter().enumerate() {
+                let y = top + (bottom - top) * n as f32 / 2.0 - line_h / 2.0;
+                lenz_gpui::text(window, cx, m, left - (label.chars().count() as f32 + 0.5) * char_w, y.clamp(top - line_h / 2.0, bottom - line_h / 2.0), label, pal.dim);
+            }
+            for (n, v) in [plot.x.0, mid(plot.x), plot.x.1].into_iter().enumerate() {
+                let label = plot.x_label(v);
+                let width = label.chars().count() as f32 * char_w;
+                lenz_gpui::text(window, cx, m, (sx(v) - width * n as f32 / 2.0).max(x0), bottom + 1.0, &label, pal.dim);
+            }
+            // shortcut: every point is painted, up to the result's 200,000 rows; thin them per pixel if that is slow.
+            let bars = plot.series.len().max(1) as f32;
+            let unit = if plot.kind == ChartKind::Histogram { (plot.x.1 - plot.x.0) / sql_core::chart::BINS as f64 } else { 1.0 };
+            let band = (sx(plot.x.0 + unit) - sx(plot.x.0)) * 0.8;
+            for (i, s) in plot.series.iter().enumerate() {
+                let c = sql_core::chart::color(&pal, i);
+                match plot.kind {
+                    ChartKind::Line => {
+                        let mut path = gpui::PathBuilder::stroke(px(1.5));
+                        for (n, &(x, y)) in s.points.iter().enumerate() {
+                            let p = point(px(sx(x)), px(sy(y)));
+                            if n == 0 { path.move_to(p) } else { path.line_to(p) }
+                        }
+                        if s.points.len() > 1 && let Ok(path) = path.build() { window.paint_path(path, color(c)); }
+                    }
+                    ChartKind::Scatter => for &(x, y) in &s.points { lenz_gpui::fill(window, sx(x) - 1.5, sy(y) - 1.5, 3.0, 3.0, c); },
+                    ChartKind::Bar | ChartKind::Histogram => for &(x, y) in &s.points {
+                        let (a, b) = (sy(y.max(0.0)), sy(y.min(0.0)));
+                        lenz_gpui::fill(window, sx(x) - band / 2.0 + band / bars * i as f32, a, band / bars, (b - a).max(1.0), c);
+                    },
+                }
+            }
+        }).size_full();
+        div().debug_selector(|| "chart".into()).size_full().child(canvas)
     }
 
     /// The result as a table: a header row of names with dimmed types, a row-number column, lines between cells,
@@ -959,6 +1040,11 @@ impl Render for SqlWindow {
             Dialog::Delete { selected, name, .. } => {
                 let rows = self.sql.delete_choices(self.session(cx)).iter().map(|(label, ready)| (label.to_string(), ready.err())).collect();
                 div().id("delete").child(Self::title(format!("Delete {name}"))).child(self.list("choice", rows, *selected, &palette, cx))
+            }
+            Dialog::Chart { .. } | Dialog::Export(_) => {
+                let (title, rows, selected) = self.sql.choices(self.session(cx)).unwrap_or_default();
+                let rows = rows.into_iter().map(|(label, ready)| (label, ready.err())).collect();
+                div().id("choices").child(Self::title(title)).child(self.list("choice", rows, selected, &palette, cx))
             }
             Dialog::Form(form) => self.form(form, &palette, cx),
             Dialog::History { selected, filter } => {

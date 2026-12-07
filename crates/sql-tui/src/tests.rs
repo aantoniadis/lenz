@@ -9,8 +9,10 @@ use crate::{App, Area};
 
 pub(crate) fn config(dir: &Path) -> Config {
     let (config, state) = (dir.join("config"), dir.join("state"));
-    Config::under(Some(config.join("lenz-sql")), Some(state.join("lenz-sql")), Some(dir.join("cache/lenz-sql")), Some(dir.join("data/lenz-sql")),
-        lenz_content::theme::ThemePaths::shared_under(&config, &state), Default::default(), true)
+    let mut c = Config::under(Some(config.join("lenz-sql")), Some(state.join("lenz-sql")), Some(dir.join("cache/lenz-sql")), Some(dir.join("data/lenz-sql")),
+        lenz_content::theme::ThemePaths::shared_under(&config, &state), Default::default(), true);
+    c.exports = Some(dir.to_owned());
+    c
 }
 
 pub(crate) const NUMBERS: &str = "create table t(x integer, label text); insert into t values (1, 'one'), (2, ''), (3, null);";
@@ -489,4 +491,58 @@ fn the_database_panel_opens_a_console_reads_the_schema_and_hides_by_keys_and_the
     screen(&mut app, 100, 30);
     click(&mut app, 36, 0);
     assert!(matches!(app.sql.dialog(), Some(Dialog::Form(_))));
+}
+
+pub(crate) const SALES: &str = "create table d(day text, total real, city text); with recursive n(i) as (select 0 union all select i + 1 from n where i < 59) \
+    insert into d select date('2026-01-01', '+' || i || ' days'), i * 1.5, case i % 2 when 0 then 'Oslo' else 'Kyoto' end from n;";
+
+#[test]
+fn a_result_charts_in_braille_and_exports_through_keys() {
+    let dir = folder(Some(SALES));
+    let mut app = App::new(config(dir.path()));
+    let path = app.sql.consoles().join("Numbers/console.sql");
+    std::fs::write(&path, "select day, total, city from d;").unwrap();
+    app.editor.0.dispatch(Code::Open(path.clone()));
+    let p = path.clone();
+    settle_until(&mut app, move |app| app.editor.session().state().active().is_some_and(|t| t.source() == p && t.loaded())
+        && app.sql.ready(&Command::Run, app.editor.session()) != Err("Still connecting"));
+    caret(&mut app, 0);
+    press(&mut app, KeyCode::F(9), KeyModifiers::NONE);
+    settle(&mut app);
+    keys(&mut app, &[KeyCode::F(6), KeyCode::End]);
+    screen(&mut app, 100, 30);
+    let scrolled = app.grid;
+    assert!(scrolled.1 > 0, "the grid scrolled to its last row");
+    keys(&mut app, &[KeyCode::Char('c')]);
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "Show Chart") && shows(&rows, "[ ] Y: city — Not numeric"), "{rows:#?}");
+    // Text as Y is refused and changes nothing.
+    let before = app.sql.dialog().cloned();
+    keys(&mut app, &[KeyCode::Up, KeyCode::Char(' ')]);
+    assert_eq!(app.sql.dialog().cloned().map(|d| matches!(d, Dialog::Chart { .. })), Some(true));
+    assert_eq!(app.sql.notice(), Some(sql_core::chart::NOT_NUMERIC));
+    keys(&mut app, &[KeyCode::Down]);
+    assert_eq!(app.sql.dialog().cloned(), before);
+    keys(&mut app, &[KeyCode::Enter]);
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "Line chart · plotted 60 rows") && shows(&rows, "2026-01-01") && shows(&rows, "2026-03-01"), "{rows:#?}");
+    assert!(rows.iter().any(|r| r.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))), "braille: {rows:#?}");
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+    // Back to the table, scrolled as it was.
+    keys(&mut app, &[KeyCode::Char('c')]);
+    let rows = screen(&mut app, 100, 30);
+    assert_eq!(app.grid, scrolled);
+    assert!(shows(&rows, "2026-03-01") && !shows(&rows, "plotted"), "{rows:#?}");
+    // Export: TSV by Right, a typed name, Enter on Export.
+    keys(&mut app, &[KeyCode::Char('e'), KeyCode::Up, KeyCode::Up, KeyCode::Right, KeyCode::Backspace, KeyCode::Backspace, KeyCode::Backspace,
+        KeyCode::Char('t'), KeyCode::Char('x'), KeyCode::Char('t'), KeyCode::Down, KeyCode::Down]);
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "Format: ‹ TSV ›") && shows(&rows, "console-1.txt"), "{rows:#?}");
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+    keys(&mut app, &[KeyCode::Enter]);
+    assert_eq!(app.sql.dialog(), None);
+    let written = std::fs::read_to_string(dir.path().join("console-1.txt")).unwrap();
+    assert!(written.starts_with("day\ttotal\tcity\n2026-01-01\t0.0\tOslo\n"), "{written}");
+    assert_eq!(written.lines().count(), 61);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select day, total, city from d;", "the keys typed in the dialog reached no file");
 }

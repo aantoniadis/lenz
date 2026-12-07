@@ -1,0 +1,5 @@
+[
+{"id":1,"name, \"nick\"":"Zoë","score":2.5,"note":null},
+{"id":2,"name, \"nick\"":"a,b","score":3.0,"note":"line\nbreak \"q\"\tt"},
+{"id":-3,"name, \"nick\"":"","score":null,"note":"x'00ff'"}
+]

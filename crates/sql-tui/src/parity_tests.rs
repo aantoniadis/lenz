@@ -264,6 +264,72 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
     for dir in [gui_dir.path(), tui_dir.path()] { assert!(dir.join("data/lenz-sql/consoles/bee/console.sql").exists()); }
 }
 
+/// A chart drawn and dropped, then an export, through both adapters' keys: the same plot, dialog, notice and
+/// file bytes.
+#[gpui::test]
+fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let text = "select day, total, city from d;\n";
+    let space = || {
+        let dir = folder(Some(crate::tests::SALES));
+        let console = dir.path().join("data/lenz-sql/consoles/Numbers/console.sql");
+        std::fs::create_dir_all(console.parent().unwrap()).unwrap();
+        std::fs::write(&console, text).unwrap();
+        (dir, console)
+    };
+    let ((gui_dir, gui_console), (tui_dir, tui_console)) = (space(), space());
+    let base = gui_dir.path().to_owned();
+    let path = gui_console.clone();
+    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path))).unwrap();
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_console };
+    gui.v.simulate_resize(size(px(900.0), px(700.0)));
+    let mut tui = App::new(config(tui_dir.path()));
+    tui.editor.0.dispatch(Code::Open(tui_console.clone()));
+    let connected = |sql: &Sql, session: &Session| session.state().active().is_some_and(|t| t.loaded()) && sql.status(session).starts_with("Numbers · SQLite");
+    gui.until(move |w, cx| connected(w.sql(), w.session(cx)));
+    settle_until(&mut tui, move |app| connected(&app.sql, app.editor.session()));
+    // Each adapter's own folder is left out of paths, so the rest compares.
+    type Both = (Seen, Option<sql_core::chart::Plot>);
+    let both = |sql: &Sql, session: &Session, console: &Path, dir: &Path| -> Both {
+        let mut seen = seen(sql, session, console);
+        let dir = dir.display().to_string();
+        seen.2 = seen.2.map(|n| n.replace(&dir, ""));
+        if let Some(Dialog::Export(e)) = &mut seen.5 { e.path = e.path.replace(&dir, ""); }
+        (seen, sql.results(session).and_then(|r| r.shown()).and_then(|s| s.plot.as_deref().cloned()))
+    };
+    let none = KeyModifiers::NONE;
+    let key = |c: KeyCode| (c, none);
+    let steps: Vec<(&str, &str, Keys)> = vec![
+        ("running the statement", "ctrl-enter", vec![key(KeyCode::F(9))]),
+        ("the chart dialog", "f6 c", vec![key(KeyCode::F(6)), key(KeyCode::Char('c'))]),
+        ("a histogram", "home left left end enter", vec![key(KeyCode::Home), key(KeyCode::Left), key(KeyCode::Left), key(KeyCode::End), key(KeyCode::Enter)]),
+        // C shows the table, a second C the dialog again.
+        ("a line again", "c c home right right end enter",
+            vec![key(KeyCode::Char('c')), key(KeyCode::Char('c')), key(KeyCode::Home), key(KeyCode::Right), key(KeyCode::Right), key(KeyCode::End), key(KeyCode::Enter)]),
+        ("the table", "c", vec![key(KeyCode::Char('c'))]),
+        ("the export dialog, JSON", "e up up right right", vec![key(KeyCode::Char('e')), key(KeyCode::Up), key(KeyCode::Up), key(KeyCode::Right), key(KeyCode::Right)]),
+        ("exporting", "down down enter", vec![key(KeyCode::Down), key(KeyCode::Down), key(KeyCode::Enter)]),
+    ];
+    for (step, keys, terminal) in steps {
+        gui.v.simulate_keystrokes(keys);
+        gui.settle();
+        tui_keys(&mut tui, &terminal);
+        settle_until(&mut tui, |app| !app.sql.busy());
+        let g = gui.window.read_with(&gui.v, |w, cx| both(w.sql(), w.session(cx), &gui.console, gui_dir.path())).unwrap();
+        let t = both(&tui.sql, tui.editor.session(), &tui_console, tui_dir.path());
+        assert_eq!(g, t, "after {step}");
+        match step {
+            "a histogram" => assert_eq!(t.1.as_ref().map(|p| p.kind), Some(sql_core::chart::Kind::Histogram), "{step}"),
+            "a line again" => assert_eq!(t.1.as_ref().map(|p| (p.kind, p.plotted)), Some((sql_core::chart::Kind::Line, 60)), "{step}"),
+            "exporting" => assert_eq!(t.0.2.as_deref(), Some("Exported 60 rows to /console-1.json")),
+            _ => {}
+        }
+    }
+    let bytes = |dir: &Path| std::fs::read(dir.join("console-1.json")).unwrap();
+    assert_eq!(bytes(gui_dir.path()), bytes(tui_dir.path()));
+    assert!(String::from_utf8(bytes(tui_dir.path())).unwrap().ends_with("{\"day\":\"2026-03-01\",\"total\":88.5,\"city\":\"Kyoto\"}\n]\n"));
+}
+
 #[test]
 fn untimed_hides_only_durations() {
     assert_eq!(untimed("Ran 3 statements in 0.12 s client time · 5 sorts"), "Ran 3 statements in # s client time · 5 sorts");

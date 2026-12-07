@@ -12,8 +12,10 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub mod chart;
 pub mod connections;
 pub mod consoles;
+pub mod export;
 mod gutter;
 pub mod history;
 pub mod panel;
@@ -94,6 +96,8 @@ pub struct Config {
     /// The Database panel's shown state, width and expansion, `$XDG_STATE_HOME/lenz-sql/panel.json`; none: kept in
     /// memory only.
     pub panel: Option<PathBuf>,
+    /// The folder Export Result offers first: the home folder.
+    pub exports: Option<PathBuf>,
 }
 
 impl Config {
@@ -127,6 +131,7 @@ impl Config {
             clock: Arc::new(Instant::now),
             trash: data.as_ref().and_then(|d| d.parent()).map(|d| d.join("Trash")),
             panel: state.as_ref().map(|d| d.join("panel.json")),
+            exports: lenz_content::dirs::home().map(PathBuf::from),
         }
     }
 }
@@ -198,6 +203,16 @@ pub enum Command {
     Copy,
     /// As [`Command::Copy`], with the column names first.
     CopyWithHeaders,
+    /// Choose the shown result's chart: its kind, X, Y and series columns.
+    ChartResult,
+    /// The shown result as its table again, its grid as it was.
+    ShowTable,
+    /// Write the shown result to a file.
+    ExportResult,
+    /// Change the selected row's value in the chart or export dialog: the next one, or the previous (`false`).
+    MenuCycle(bool),
+    /// The export dialog's file path is now this.
+    ExportPath(String),
     /// Keys to the results pane's grid, or back to Lenz Code's view.
     SwitchArea,
     /// Start typing the shown result's filter ([`Command::Filter`] then changes it).
@@ -290,7 +305,7 @@ pub enum Move {
 /// Lenz SQL's command menu rows, in order. Lenz Code's own commands stay in its menus.
 pub const MENU: &[Command] = &[
     Command::Run, Command::RunFile, Command::Stop, Command::FetchMore, Command::ViewValue, Command::Copy,
-    Command::CopyWithHeaders, Command::ChooseConnection, Command::AddConnection, Command::EditConnection, Command::DeleteConnection,
+    Command::CopyWithHeaders, Command::ChartResult, Command::ShowTable, Command::ExportResult, Command::ChooseConnection, Command::AddConnection, Command::EditConnection, Command::DeleteConnection,
     Command::History, Command::FocusPanel, Command::TogglePanel, Command::NewConsole, Command::LocateConsole, Command::RefreshSchema,
     Command::Reload, Command::About, Command::Quit,
 ];
@@ -321,6 +336,11 @@ impl Command {
             Command::SelectAllValues => "Select All Values",
             Command::Copy => "Copy",
             Command::CopyWithHeaders => "Copy with Headers",
+            Command::ChartResult => "Chart Result…",
+            Command::ShowTable => "Show Table",
+            Command::ExportResult => "Export Result…",
+            Command::MenuCycle(_) => "Change Value",
+            Command::ExportPath(_) => "Type File Path",
             Command::SwitchArea => "Switch Editor and Results",
             Command::EditFilter => "Filter Result…",
             Command::EndFilter => "Done Filtering",
@@ -392,8 +412,27 @@ pub enum Dialog {
     History { selected: usize, filter: String },
     /// A value in full, from the cell viewer.
     Value { title: String, text: String },
+    /// The chart's settings as rows to choose ([`Sql::choices`]), the last one drawing it.
+    Chart { selected: usize, chart: chart::Chart },
+    /// Where and how to export the shown result, as rows to choose ([`Sql::choices`]), the last one writing it.
+    Export(Export),
     About,
 }
+
+/// The export dialog's choices.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Export {
+    pub selected: usize,
+    pub path: String,
+    pub format: export::Format,
+    /// Run the statement again for every row, rather than write the fetched ones.
+    pub whole: bool,
+    /// The file exists and Export was chosen once: the next replaces it.
+    pub replace: bool,
+}
+
+/// A list dialog's title, rows (each with why it cannot be chosen) and selected row.
+pub type Choices = (String, Vec<(String, Result<(), &'static str>)>, usize);
 
 /// What a choice in the connection list does.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -492,6 +531,7 @@ struct Settings {
     history: Option<PathBuf>,
     clock: Clock,
     trash: Option<PathBuf>,
+    exports: Option<PathBuf>,
 }
 
 /// What Lenz SQL last told Lenz Code, so it tells it again only on a change.
@@ -541,6 +581,8 @@ pub struct Sql {
     panel_dirty: bool,
     /// The files open at the last sync: a change may have added a console.
     panel_open: HashSet<PathBuf>,
+    /// A whole-result export on its way: its number, link and target.
+    exporting: Option<(u64, u64, PathBuf)>,
 }
 
 /// Why a command needs a connection.
@@ -551,6 +593,9 @@ const NO_CONNECTIONS: &str = "No connections yet: add one (Add Connection…)";
 const NO_FORM: &str = "No connection form is open";
 const PANEL_HIDDEN: &str = "The Database panel is hidden: show it with Alt+1";
 const NO_ROW: &str = "No such row in the Database panel";
+const EXPORTING: &str = "An export is in progress: Stop it first";
+/// Why a statement exports only its fetched rows.
+const NOT_PLAIN: &str = "Only plain reads (SELECT, VALUES, SHOW, EXPLAIN) run again: export the fetched rows";
 /// Delete Connection's choices: keep the folder, trash it, cancel.
 pub const DELETE_CHOICES: usize = 3;
 
@@ -558,8 +603,8 @@ impl Sql {
     /// Lenz SQL: its consoles folder with one folder per connection, and the editor's session for Lenz Code's view,
     /// with the host profile set. The adapter opens the view on [`Sql::consoles`].
     pub fn new(config: Config) -> (Self, Session) {
-        let Config { connections: list, history, consoles: root, files, editor, clock, trash, panel } = config;
-        let config = Settings { connections: list, history, clock, trash };
+        let Config { connections: list, history, consoles: root, files, editor, clock, trash, panel, exports } = config;
+        let config = Settings { connections: list, history, clock, trash, exports };
         let (connections, mut problems) = connections::load(config.connections.as_deref());
         problems.extend(consoles::ensure(&root, &connections));
         let mut editor = Session::with_text_input(editor, true);
@@ -570,7 +615,7 @@ impl Sql {
             config, consoles: root, connections, problems, files: consoles::Files::load(files), dialog: None, notice, clipboard: None,
             links: Vec::new(), failed: HashMap::new(), results: HashMap::new(), gutters: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
             outbox, inbox, serial: 0, area: Area::Editor, filtering: false, panel: panel::Panel::load(panel), panel_dirty: true,
-            panel_open: HashSet::new(),
+            panel_open: HashSet::new(), exporting: None,
         };
         let mut sql = sql;
         sql.panel.read_consoles(&sql.consoles);
@@ -714,7 +759,8 @@ impl Sql {
 
     /// Whether `command` can run now, else why not.
     pub fn availability(&self, command: &Command, editor: &Session) -> Result<(), &'static str> {
-        let list = matches!(self.dialog, Some(Dialog::Commands { .. } | Dialog::Connections { .. } | Dialog::History { .. } | Dialog::Delete { .. }));
+        let list = matches!(self.dialog, Some(Dialog::Commands { .. } | Dialog::Connections { .. } | Dialog::History { .. } | Dialog::Delete { .. }
+            | Dialog::Chart { .. } | Dialog::Export(_)));
         match command {
             Command::Quit => Ok(()),
             Command::Stop => self.ready(command, editor),
@@ -725,7 +771,8 @@ impl Sql {
             Command::MenuRun | Command::MenuPick(_) => {
                 let pick = match (command, &self.dialog) {
                     (Command::MenuPick(i), _) => *i,
-                    (_, Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. } | Dialog::Delete { selected, .. })) => *selected,
+                    (_, Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. } | Dialog::Delete { selected, .. }
+                        | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }))) => *selected,
                     _ => 0,
                 };
                 match &self.dialog {
@@ -733,10 +780,18 @@ impl Sql {
                     Some(Dialog::Connections { .. }) => self.connections.get(pick).map(|_| ()).ok_or("No such connection"),
                     Some(Dialog::History { .. }) => self.history(editor).get(pick).map(|_| ()).ok_or("No such entry"),
                     Some(Dialog::Delete { .. }) => self.delete_choices(editor).get(pick).map_or(Err("No such choice"), |(_, ready)| *ready),
+                    Some(Dialog::Chart { .. } | Dialog::Export(_)) => self.choices(editor).and_then(|(_, rows, _)| rows.get(pick).map(|r| r.1)).unwrap_or(Err("No such choice")),
                     _ => Err("No list is open"),
                 }
             }
             Command::Filter(_) if matches!(self.dialog, Some(Dialog::History { .. })) => Ok(()),
+            Command::ExportPath(_) if matches!(self.dialog, Some(Dialog::Export(_))) => Ok(()),
+            Command::ExportPath(_) => Err("No export is open"),
+            Command::MenuCycle(_) => match (&self.dialog, self.choices(editor)) {
+                (Some(Dialog::Chart { .. }), Some((_, rows, at))) if at < 3 => rows[at].1,
+                (Some(Dialog::Export(_)), Some((_, rows, at))) if (1..3).contains(&at) => rows[at].1,
+                _ => Err("Nothing to change here"),
+            },
             Command::FormNext | Command::FormPrevious | Command::FormFocus(_) | Command::FormText(_) | Command::FormKind(_) | Command::FormTest
                 | Command::FormSave | Command::FormSubmit => {
                 let Some(Dialog::Form(form)) = &self.dialog else { return Err(NO_FORM) };
@@ -762,6 +817,7 @@ impl Sql {
             let file = active_file(editor).filter(|f| is_sql(f)).ok_or(NO_FILE)?;
             let connection = self.connection_of(&file).ok_or(NO_CONNECTION)?;
             if self.run.is_some() { return Err(RUNNING); }
+            if self.exporting.is_some() { return Err(EXPORTING); }
             if self.failed.contains_key(&connection.id) { return Err("The connection could not be opened: fix it, then Reload Connections"); }
             match self.links.iter().find(|l| l.connection.id == connection.id) {
                 Some(l) if l.catalog.is_some() => Ok(()),
@@ -776,6 +832,7 @@ impl Sql {
             Command::EditConnection | Command::DeleteConnection if self.connections.is_empty() => Err(NO_CONNECTIONS),
             // Saving reopens a changed connection, which would end its run or drop a page on its way.
             Command::EditConnection | Command::DeleteConnection if self.run.is_some() => Err(RUNNING),
+            Command::EditConnection | Command::DeleteConnection if self.exporting.is_some() => Err(EXPORTING),
             Command::EditConnection | Command::DeleteConnection if self.results.values().any(|r| r.statements.iter().any(|s| s.fetching)) =>
                 Err("A page is on its way: wait for it or Stop it first"),
             Command::EditConnection | Command::DeleteConnection => Ok(()),
@@ -792,7 +849,7 @@ impl Sql {
                 let file = active_file(editor).unwrap_or_default();
                 self.gutters.get(&file).and_then(|g| g.at(*line)).map(|_| ()).ok_or("No statement starts on this line")
             }),
-            Command::Stop if self.run.is_some() || shown.is_some_and(|s| s.fetching) => Ok(()),
+            Command::Stop if self.run.is_some() || self.exporting.is_some() || shown.is_some_and(|s| s.fetching) => Ok(()),
             Command::Stop => Err("Nothing is running"),
             Command::FetchMore => match shown {
                 Some(s) if s.fetching => Err("The next page is on its way"),
@@ -809,6 +866,12 @@ impl Sql {
             Command::ExtendTo { row, column } => shown.filter(|s| *row < s.order.len() && *column < s.rows.columns().len()).map(|_| ()).ok_or("No such value"),
             Command::SelectRow(row) => shown.filter(|s| *row < s.order.len() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No such row"),
             Command::Copy | Command::CopyWithHeaders => shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result rows to copy"),
+            Command::ChartResult => shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result rows to chart"),
+            Command::ShowTable => shown.filter(|s| s.plot.is_some()).map(|_| ()).ok_or("The table is shown"),
+            Command::ExportResult if self.exporting.is_some() => Err(EXPORTING),
+            Command::ExportResult => shown.filter(|s| !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result to export"),
+            Command::MenuCycle(_) => Err("Nothing to change here"),
+            Command::ExportPath(_) => Err("No export is open"),
             Command::SwitchArea if self.area != Area::Editor => Ok(()),
             Command::SwitchArea => shown.map(|_| ()).ok_or("This file has no result yet"),
             Command::EditFilter => shown.filter(|s| !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result to filter"),
@@ -906,13 +969,15 @@ impl Sql {
             Command::Dismiss => self.dialog = None,
             Command::MenuMove(to) => {
                 let rows = match &self.dialog {
+                    Some(Dialog::Chart { .. } | Dialog::Export(_)) => self.choices(editor.session()).map_or(0, |c| c.1.len()),
                     Some(Dialog::Commands { .. }) => MENU.len(),
                     Some(Dialog::Connections { .. }) => self.connections.len(),
                     Some(Dialog::Delete { .. }) => DELETE_CHOICES,
                     Some(Dialog::History { .. }) => self.history(editor.session()).len(),
                     _ => 0,
                 };
-                if let Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. } | Dialog::Delete { selected, .. }) = &mut self.dialog {
+                if let Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. } | Dialog::Delete { selected, .. }
+                    | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. })) = &mut self.dialog {
                     let last = rows.saturating_sub(1);
                     *selected = match to {
                         Move::Up => selected.saturating_sub(1),
@@ -921,6 +986,10 @@ impl Sql {
                         Move::Last => last,
                     };
                 }
+            }
+            Command::MenuRun | Command::MenuPick(_) if matches!(self.dialog, Some(Dialog::Chart { .. } | Dialog::Export(_))) => {
+                if let (Command::MenuPick(i), Some(Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }))) = (&command, &mut self.dialog) { *selected = *i; }
+                self.choose(None, editor);
             }
             Command::MenuRun | Command::MenuPick(_) => {
                 let pick = |selected: usize| match command { Command::MenuPick(i) => i, _ => selected };
@@ -1024,6 +1093,22 @@ impl Sql {
                 self.with_shown(editor.session(), |s| (s.anchor, s.cursor) = (Some((row, 0)), (row, s.rows.columns().len() - 1)));
             }
             Command::SelectAllValues => self.with_shown(editor.session(), |s| (s.anchor, s.cursor) = (Some((0, 0)), (s.order.len() - 1, s.rows.columns().len() - 1))),
+            Command::ChartResult => {
+                let Some(s) = self.results(editor.session()).and_then(Results::shown) else { return Effect::None };
+                let chart = s.chart.clone().unwrap_or_else(|| chart::Chart::guess(&s.rows));
+                // Enter draws it at once.
+                self.dialog = Some(Dialog::Chart { selected: 3 + s.rows.columns().len(), chart });
+            }
+            Command::ShowTable => self.with_shown(editor.session(), |s| s.plot = None),
+            Command::ExportResult => {
+                let file = active_file(editor.session()).unwrap_or_default();
+                let n = self.results(editor.session()).map_or(1, |r| r.shown + 1);
+                let stem = file.file_stem().map_or_else(|| "result".into(), |s| s.to_string_lossy().into_owned());
+                let path = self.config.exports.as_ref().map(|d| d.join(format!("{stem}-{n}.csv")).to_string_lossy().into_owned()).unwrap_or_default();
+                self.dialog = Some(Dialog::Export(Export { selected: 3, path, format: export::Format::Csv, whole: false, replace: false }));
+            }
+            Command::ExportPath(text) => if let Some(Dialog::Export(e)) = &mut self.dialog { (e.path, e.replace) = (text, false); },
+            Command::MenuCycle(forward) => self.choose(Some(forward), editor),
             Command::Copy | Command::CopyWithHeaders => {
                 let headers = matches!(command, Command::CopyWithHeaders);
                 if let Some(s) = self.results(editor.session()).and_then(Results::shown) {
@@ -1372,6 +1457,118 @@ impl Sql {
 
     fn shown_mut(&mut self, editor: &Session) -> Option<&mut Statement> { self.results.get_mut(&active_file(editor)?)?.shown_mut() }
 
+    /// The chart or export dialog's rows: each with why it cannot be chosen.
+    pub fn choices(&self, editor: &Session) -> Option<Choices> {
+        let s = self.results(editor).and_then(Results::shown)?;
+        let columns = s.rows.columns();
+        match self.dialog.as_ref()? {
+            Dialog::Chart { selected, chart } => {
+                let histogram = chart.kind == chart::Kind::Histogram;
+                let name = |i: usize| columns.get(i).map_or(String::new(), |c| c.name.clone());
+                let mut rows = vec![
+                    (format!("Kind: ‹ {} ›", chart.kind.label()), Ok(())),
+                    (format!("X: ‹ {} ›", if histogram { "—".to_owned() } else { name(chart.x) }), if histogram { Err("A histogram bins its Y columns") } else { Ok(()) }),
+                    (format!("Series: ‹ {} ›", chart.series.map_or("none".to_owned(), name)), Ok(())),
+                ];
+                rows.extend((0..columns.len()).map(|i| {
+                    let ready = if i == chart.x && !histogram { Err("This is the X column") }
+                        else if !chart::numeric(&s.rows, i) { Err(chart::NOT_NUMERIC) } else { Ok(()) };
+                    (format!("[{}] Y: {}", if chart.ys.contains(&i) { "x" } else { " " }, name(i)), ready)
+                }));
+                rows.push(("Show Chart".to_owned(), chart.ready(&s.rows)));
+                Some(("Chart".to_owned(), rows, *selected))
+            }
+            Dialog::Export(e) => {
+                let target = export_target(&e.path, self.config.exports.as_deref()).map(|_| ());
+                let whole = if export::plain_read(&s.sql) { Ok(()) } else { Err(NOT_PLAIN) };
+                let go = target.and_then(|()| if !e.whole { Ok(()) } else if self.run.is_some() { Err(RUNNING) }
+                    else if self.active_link(editor).is_none_or(|l| l.catalog.is_none()) { Err("Still connecting") } else { whole });
+                let file = Path::new(&e.path).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+                let rows = vec![
+                    (format!("File: {}", e.path), target),
+                    (format!("Format: ‹ {} ›", e.format.label()), Ok(())),
+                    (if e.whole { "Rows: ‹ Whole result, run again ›".to_owned() } else { format!("Rows: ‹ Fetched rows ({}) ›", s.order.len()) }, whole),
+                    (if e.replace { format!("Replace {file}") } else { "Export".to_owned() }, go),
+                ];
+                Some(("Export Result".to_owned(), rows, e.selected))
+            }
+            _ => None,
+        }
+    }
+
+    /// The chart or export dialog's selected row chosen (`None`) or its value changed (`Some(forward)`).
+    fn choose(&mut self, cycle: Option<bool>, editor: &mut dyn Editor) {
+        let Some(dialog) = &mut self.dialog else { return };
+        let Some(s) = active_file(editor.session()).and_then(|f| self.results.get_mut(&f)?.shown_mut()) else { return };
+        let width = s.rows.columns().len();
+        let step = |at: usize, n: usize| if cycle == Some(false) { (at + n - 1) % n } else { (at + 1) % n };
+        match dialog {
+            Dialog::Chart { selected, chart } => match *selected {
+                0 => chart.kind = chart::Kind::ALL[step(chart::Kind::ALL.iter().position(|k| *k == chart.kind).unwrap_or(0), 4)],
+                1 => chart.x = step(chart.x, width.max(1)),
+                2 => chart.series = match step(chart.series.map_or(0, |c| c + 1), width + 1) { 0 => None, c => Some(c - 1) },
+                _ if cycle.is_some() => {}
+                y if y < 3 + width => {
+                    let y = y - 3;
+                    if let Some(at) = chart.ys.iter().position(|c| *c == y) { chart.ys.remove(at); } else { chart.ys.push(y); chart.ys.sort_unstable(); }
+                }
+                _ => {
+                    s.chart = Some(chart.clone());
+                    s.replot();
+                    self.dialog = None;
+                    self.area = Area::Results;
+                }
+            },
+            Dialog::Export(e) => match e.selected {
+                1 => {
+                    e.format = export::Format::ALL[step(export::Format::ALL.iter().position(|f| *f == e.format).unwrap_or(0), 4)];
+                    // A path ending in an export's extension takes the new one.
+                    if let Some((stem, ext)) = e.path.rsplit_once('.') && export::Format::ALL.iter().any(|f| f.extension() == ext) {
+                        e.path = format!("{stem}.{}", e.format.extension());
+                        e.replace = false;
+                    }
+                }
+                2 => e.whole = !e.whole,
+                _ if cycle.is_some() => {}
+                _ => self.export(editor.session()),
+            },
+            _ => {}
+        }
+    }
+
+    /// Writes the shown result as the export dialog says: the fetched rows at once, the whole result on the
+    /// connection's thread. An existing file is replaced only when Export is chosen a second time.
+    fn export(&mut self, editor: &Session) {
+        let Some(Dialog::Export(e)) = self.dialog.clone() else { return };
+        let Ok(target) = export_target(&e.path, self.config.exports.as_deref()) else { return };
+        if target.exists() && !e.replace {
+            if let Some(Dialog::Export(e)) = &mut self.dialog { e.replace = true; }
+            self.notice = Some(format!("{} exists: choose Replace to write over it", target.display()));
+            return;
+        }
+        let Some(s) = self.results(editor).and_then(Results::shown) else { return };
+        if e.whole {
+            let Some(link) = self.active_link(editor) else { return };
+            let (id, sql) = (self.serial + 1, s.sql.clone());
+            link.db.export(id, sql, e.format, target.clone());
+            self.exporting = Some((id, link.serial, target.clone()));
+            self.serial = id;
+            self.notice = Some(format!("Exporting the whole result to {}… (Stop ends it)", target.display()));
+            self.dialog = None;
+            return;
+        }
+        let names: Vec<String> = s.rows.columns().iter().map(|c| c.name.clone()).collect();
+        let rows = s.order.iter().filter_map(|&r| s.rows.rows().get(r)).map(Vec::as_slice);
+        let only = if export::plain_read(&s.sql) { "" } else { " (only the fetched rows: the statement is not a plain read)" };
+        match export::write(&target, e.format, &names, rows) {
+            Ok(n) => {
+                self.notice = Some(format!("Exported {n} {} to {}{only}", rows_word(n), target.display()));
+                self.dialog = None;
+            }
+            Err(error) => self.notice = Some(format!("Cannot export: {error}")),
+        }
+    }
+
     /// Text a copy left for the adapter to put on the clipboard.
     pub fn take_clipboard(&mut self) -> Option<String> { self.clipboard.take() }
 
@@ -1470,6 +1667,11 @@ impl Sql {
     }
 
     fn stop(&mut self, editor: &Session) {
+        if let Some((id, link, _)) = &self.exporting {
+            if let Some(link) = self.links.iter().find(|l| l.serial == *link) { link.db.stop(*id..=*id); }
+            self.notice = Some("Stopping the export…".into());
+            return;
+        }
         let Some(run) = &mut self.run else {
             // No run: the shown result's fetch.
             if let (Some(link), Some(s)) = (self.active_link(editor), self.results(editor).and_then(Results::shown).filter(|s| s.fetching)) { link.db.stop_fetch(s.fetch); }
@@ -1491,6 +1693,17 @@ impl Sql {
         let serial = match &event {
             sqlite::Event::Opened { connection, .. } | sqlite::Event::Page { connection, .. } | sqlite::Event::Failed { connection, .. }
                 | sqlite::Event::Catalog { connection, .. } => *connection,
+            sqlite::Event::Exported { .. } => {
+                let sqlite::Event::Exported { export, outcome, .. } = event else { return };
+                // Also when its link closed meanwhile: the export ends either way.
+                let Some((_, _, target)) = self.exporting.take_if(|e| e.0 == export) else { return };
+                self.notice = Some(match outcome {
+                    Ok(n) => format!("Exported {n} {} to {}", rows_word(n), target.display()),
+                    Err(e) if e.contains("interrupt") => "Export stopped: no file written".to_owned(),
+                    Err(e) => format!("Export failed, no file written: {e}"),
+                });
+                return;
+            }
             sqlite::Event::Tested { .. } => {
                 let sqlite::Event::Tested { test, outcome } = event else { return };
                 // A Test of a path since changed, or of a form since closed, is dropped.
@@ -1546,7 +1759,7 @@ impl Sql {
                 if first { self.remember(at, sql, elapsed, Some(count), history::Outcome::Done); }
                 if sent == Some(statement) { self.statement_ended(); }
             }
-            sqlite::Event::Tested { .. } => {}
+            sqlite::Event::Tested { .. } | sqlite::Event::Exported { .. } => {}
             sqlite::Event::Failed { statement, error, elapsed, .. } => {
                 let stopping = self.run.as_ref().is_some_and(|r| r.stopping);
                 let running = sent == Some(statement);
@@ -1585,6 +1798,23 @@ impl Sql {
             self.notice = Some(format!("History not saved: {e}"));
         }
     }
+}
+
+fn rows_word(n: usize) -> &'static str { if n == 1 { "row" } else { "rows" } }
+
+/// The export dialog's path as a file to write: `~/` is the home folder; it must be a full path in a folder that
+/// exists, and not a folder itself.
+pub fn export_target(path: &str, home: Option<&Path>) -> Result<PathBuf, &'static str> {
+    let path = path.trim();
+    if path.is_empty() { return Err("Give the file a name"); }
+    let path = match (path.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(path),
+    };
+    if !path.is_absolute() { return Err("Give a full path, or one starting with ~/"); }
+    if path.is_dir() || path.as_os_str().to_string_lossy().ends_with(std::path::MAIN_SEPARATOR) { return Err("This is a folder: give a file name"); }
+    if !path.parent().is_some_and(Path::is_dir) { return Err("No such folder"); }
+    Ok(path)
 }
 
 /// The active tab's file, as Lenz Code reports its path.

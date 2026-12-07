@@ -12,8 +12,10 @@ struct Fixture {
 
 fn config(dir: &Path) -> Config {
     let (config, state) = (dir.join("config"), dir.join("state"));
-    Config::under(Some(config.join(APP_ID)), Some(state.join(APP_ID)), Some(dir.join("cache").join(APP_ID)), Some(dir.join("data").join(APP_ID)),
-        ThemePaths::shared_under(&config, &state), ThemeOverrides::default(), true)
+    let mut c = Config::under(Some(config.join(APP_ID)), Some(state.join(APP_ID)), Some(dir.join("cache").join(APP_ID)), Some(dir.join("data").join(APP_ID)),
+        ThemePaths::shared_under(&config, &state), ThemeOverrides::default(), true);
+    c.exports = Some(dir.to_owned());
+    c
 }
 
 /// Writes connections to the given databases (name, setup SQL) and starts Lenz SQL with Lenz Code's view on the
@@ -655,4 +657,131 @@ fn without_connections_the_panel_offers_add_connection_and_locates_the_active_co
     assert_eq!(f.sql.panel().selected_row().map(|r| r.label.as_str()), Some("console.sql"));
     f.run(Command::SwitchArea);
     assert_eq!(f.sql.area(), Area::Editor, "F6 leaves the panel for the editor");
+}
+
+const SALES: &str = "create table d(day text, total real, city text); insert into d values ('2026-01-03', 5, 'Oslo'), ('2026-01-01', 2, 'Kyoto'), ('2026-01-02', null, 'Oslo');";
+
+#[test]
+fn a_result_draws_as_a_chart_refuses_text_as_y_and_returns_to_its_table() {
+    let mut f = fixture(&[("s", SALES)]);
+    let console = f.console("s");
+    f.open(&console, "select day, total, city from d;\n");
+    f.run(Command::Run);
+    f.sql.run(Command::SelectValue { row: 2, column: 1 }, &mut f.editor).unwrap();
+    assert_eq!(f.sql.run(Command::ShowTable, &mut f.editor), Err("The table is shown"));
+    f.sql.run(Command::ChartResult, &mut f.editor).unwrap();
+    let (_, rows, selected) = f.sql.choices(&f.editor).unwrap();
+    let labels: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(labels, ["Kind: ‹ Line ›", "X: ‹ day ›", "Series: ‹ none ›", "[ ] Y: day", "[x] Y: total", "[ ] Y: city", "Show Chart"]);
+    assert_eq!(selected, 6, "Enter draws the guessed chart");
+    // Text as Y is refused with its reason, and nothing changes.
+    assert_eq!(rows[5].1, Err(chart::NOT_NUMERIC));
+    let before = f.sql.dialog().cloned();
+    assert_eq!(f.sql.run(Command::MenuPick(5), &mut f.editor), Err(chart::NOT_NUMERIC));
+    assert_eq!(f.sql.dialog().cloned(), before);
+    f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
+    assert_eq!((f.sql.dialog(), f.sql.area()), (None, Area::Results));
+    let s = f.results().shown().unwrap();
+    let plot = s.plot.clone().unwrap();
+    let day = |d: &str| chart::date(d).unwrap();
+    assert_eq!(plot.kind, chart::Kind::Line);
+    assert_eq!(plot.series.len(), 1);
+    assert_eq!(plot.series[0].points, [(day("2026-01-01"), 2.0), (day("2026-01-03"), 5.0)]);
+    assert_eq!((plot.x, plot.y, plot.plotted), ((day("2026-01-01"), day("2026-01-03")), (2.0, 5.0), 2));
+    // The view's filter narrows the chart, which is drawn again.
+    f.sql.run(Command::Filter("Kyoto".into()), &mut f.editor).unwrap();
+    assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().plotted, 1);
+    f.sql.run(Command::Filter(String::new()), &mut f.editor).unwrap();
+    f.sql.run(Command::SelectValue { row: 2, column: 1 }, &mut f.editor).unwrap();
+    assert!(f.results().shown().unwrap().plot.is_some(), "selecting a value keeps the chart");
+    // Back to the table: the cursor and the chart's settings stay.
+    f.sql.run(Command::ShowTable, &mut f.editor).unwrap();
+    let s = f.results().shown().unwrap();
+    assert!(s.plot.is_none() && s.chart.is_some());
+    assert_eq!(s.cursor, (2, 1));
+    // The dialog's values change with Left and Right; the X row of a histogram has none.
+    f.sql.run(Command::ChartResult, &mut f.editor).unwrap();
+    f.sql.run(Command::MenuMove(Move::First), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuCycle(false), &mut f.editor).unwrap();
+    assert_eq!(f.sql.choices(&f.editor).unwrap().1[0].0, "Kind: ‹ Bar ›");
+    f.sql.run(Command::MenuCycle(false), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuMove(Move::Down), &mut f.editor).unwrap();
+    assert_eq!(f.sql.run(Command::MenuCycle(true), &mut f.editor), Err("A histogram bins its Y columns"));
+    f.sql.run(Command::MenuMove(Move::Last), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
+    assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().kind, chart::Kind::Histogram);
+}
+
+#[test]
+fn a_result_exports_its_fetched_rows_or_runs_again_for_all_of_them() {
+    let big = "create table big(i integer, label text); with recursive n(i) as (select 1 union all select i + 1 from n where i < 200100) insert into big select i, 'r' || i from n;";
+    let mut f = fixture(&[("b", big)]);
+    let console = f.console("b");
+    f.open(&console, "select i, label from big;\npragma table_info(big);\nwith recursive n(i) as (select 1 union all select i + 1 from n) select i from n;\n");
+    f.caret(0);
+    f.run(Command::Run);
+    let dir = f.dir.path().to_owned();
+    let lines = |name: &str| std::fs::read_to_string(dir.join(name)).unwrap().lines().count();
+    f.sql.run(Command::ExportResult, &mut f.editor).unwrap();
+    let Some(Dialog::Export(e)) = f.sql.dialog().cloned() else { panic!() };
+    assert_eq!((e.path.as_str(), e.selected), (dir.join("console-1.csv").to_str().unwrap(), 3));
+    // A relative path is refused, and nothing is written.
+    f.sql.run(Command::ExportPath("out.csv".into()), &mut f.editor).unwrap();
+    assert_eq!(f.sql.run(Command::MenuRun, &mut f.editor), Err("Give a full path, or one starting with ~/"));
+    // The fetched rows: a page.
+    f.sql.run(Command::ExportPath(dir.join("page.csv").display().to_string()), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
+    assert_eq!(lines("page.csv"), 1 + result::PAGE);
+    assert_eq!(f.sql.dialog(), None);
+    // The whole result, past the bound a result keeps, as JSON Lines.
+    f.sql.run(Command::ExportResult, &mut f.editor).unwrap();
+    f.sql.run(Command::ExportPath(dir.join("all.csv").display().to_string()), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuPick(1), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuCycle(true), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuCycle(true), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuPick(2), &mut f.editor).unwrap();
+    let (_, rows, _) = f.sql.choices(&f.editor).unwrap();
+    assert_eq!((rows[0].0.as_str(), rows[1].0.as_str(), rows[2].0.as_str()), (format!("File: {}", dir.join("all.jsonl").display()).as_str(),
+        "Format: ‹ JSON Lines ›", "Rows: ‹ Whole result, run again ›"));
+    f.sql.run(Command::MenuPick(3), &mut f.editor).unwrap();
+    assert_eq!(f.sql.run(Command::Run, &mut f.editor), Err(EXPORTING));
+    f.settle(|s, _| s.exporting.is_none());
+    assert_eq!(f.sql.notice(), Some(format!("Exported 200100 rows to {}", dir.join("all.jsonl").display()).as_str()));
+    assert_eq!(lines("all.jsonl"), 200_100);
+    // An existing file is replaced only on a second choice.
+    std::fs::write(dir.join("keep.csv"), "before").unwrap();
+    f.sql.run(Command::ExportResult, &mut f.editor).unwrap();
+    f.sql.run(Command::ExportPath(dir.join("keep.csv").display().to_string()), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
+    assert_eq!(std::fs::read_to_string(dir.join("keep.csv")).unwrap(), "before");
+    assert_eq!(f.sql.choices(&f.editor).unwrap().1[3].0, "Replace keep.csv");
+    f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
+    assert_eq!(lines("keep.csv"), 1 + result::PAGE);
+    // A statement that is not a plain read exports its fetched rows only, and says so.
+    f.caret(console_offset(&f, "pragma"));
+    f.run(Command::Run);
+    f.sql.run(Command::ExportResult, &mut f.editor).unwrap();
+    assert_eq!(f.sql.choices(&f.editor).unwrap().1[2].1, Err(NOT_PLAIN));
+    assert_eq!(f.sql.run(Command::MenuPick(2), &mut f.editor), Err(NOT_PLAIN));
+    f.sql.run(Command::ExportPath(dir.join("pragma.tsv").display().to_string()), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuPick(3), &mut f.editor).unwrap();
+    assert!(f.sql.notice().unwrap().ends_with("(only the fetched rows: the statement is not a plain read)"), "{:?}", f.sql.notice());
+    assert_eq!(lines("pragma.tsv"), 3);
+    // A stopped whole-result export leaves no file at its target, nor a temporary one.
+    f.caret(console_offset(&f, "with recursive"));
+    f.run(Command::Run);
+    f.sql.run(Command::ExportResult, &mut f.editor).unwrap();
+    f.sql.run(Command::ExportPath(dir.join("endless.csv").display().to_string()), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuPick(2), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuPick(3), &mut f.editor).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    f.sql.run(Command::Stop, &mut f.editor).unwrap();
+    f.settle(|s, _| s.exporting.is_none());
+    assert_eq!(f.sql.notice(), Some("Export stopped: no file written"));
+    assert!(!dir.join("endless.csv").exists());
+    assert!(std::fs::read_dir(&dir).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains("lenz-export")));
+}
+
+fn console_offset(f: &Fixture, text: &str) -> usize {
+    std::fs::read_to_string(f.console("b")).unwrap().find(text).unwrap()
 }
