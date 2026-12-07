@@ -91,12 +91,11 @@ fn lexical(text: &str, dollar: bool) -> Vec<Range<usize>> {
                 continue;
             }
             '$' if dollar => {
-                let rest = &text[at + 1..];
-                let tag = rest.find(|n: char| !(n.is_alphanumeric() || n == '_')).filter(|&i| rest[i..].starts_with('$'));
-                if let Some(tag) = tag {
-                    let delimiter = &text[at..at + tag + 2];
+                let rest = text.get(at + 1..).unwrap_or_default();
+                let tag = rest.find(|n: char| !(n.is_alphanumeric() || n == '_')).filter(|&i| rest.get(i..).is_some_and(|r| r.starts_with('$')));
+                if let Some(delimiter) = tag.and_then(|tag| text.get(at..at + tag + 2)) {
                     let body = at + delimiter.len();
-                    end = text[body..].find(delimiter).map_or(text.len(), |i| body + i + delimiter.len());
+                    end = text.get(body..).and_then(|b| b.find(delimiter)).map_or(text.len(), |i| body + i + delimiter.len());
                     while chars.next_if(|&(n, _)| n < end).is_some() {}
                 }
                 None
