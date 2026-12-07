@@ -251,8 +251,12 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
             [add.1.clone(), vec![(KeyCode::BackTab, none), (KeyCode::Right, none), tab], chars("ev"), vec![tab], chars("e.duckdb"), vec![enter]].concat()),
         // PostgreSQL: Save needs no server; the password goes to secrets.toml, never to the list.
         ("adding a PostgreSQL connection", format!("{} shift-tab right right tab w h tab h o s t tab tab d tab u tab right tab p w tab left enter", add.0),
-            [add.1, vec![(KeyCode::BackTab, none), (KeyCode::Right, none), (KeyCode::Right, none), tab], chars("wh"), vec![tab], chars("host"), vec![tab, tab],
+            [add.1.clone(), vec![(KeyCode::BackTab, none), (KeyCode::Right, none), (KeyCode::Right, none), tab], chars("wh"), vec![tab], chars("host"), vec![tab, tab],
                 chars("d"), vec![tab], chars("u"), vec![tab, (KeyCode::Right, none), tab], chars("pw"), vec![tab, (KeyCode::Left, none), enter]].concat()),
+        // Redshift: port 5439, keyring or plaintext only, verify-full as left.
+        ("adding a Redshift connection", format!("{} shift-tab right right right tab r s tab h o s t tab tab d tab u tab right tab p w enter", add.0),
+            [add.1, vec![(KeyCode::BackTab, none), (KeyCode::Right, none), (KeyCode::Right, none), (KeyCode::Right, none), tab], chars("rs"), vec![tab],
+                chars("host"), vec![tab, tab], chars("d"), vec![tab], chars("u"), vec![tab, (KeyCode::Right, none), tab], chars("pw"), vec![enter]].concat()),
     ];
     for (step, keys, terminal) in steps {
         gui.v.simulate_keystrokes(&keys);
@@ -269,12 +273,14 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
             "adding a DuckDB connection" => assert!(g.3.ends_with("\n[[connection]]\nname = \"ev\"\nkind = \"duckdb\"\npath = \"e.duckdb\"\n"), "{g:?}"),
             "adding a PostgreSQL connection" => assert!(g.3.ends_with("\n[[connection]]\nname = \"wh\"\nkind = \"postgresql\"\nhost = \"host\"\nport = 5432\n\
                 database = \"d\"\nuser = \"u\"\ntls = \"require\"\nsecret = \"plaintext\"\n"), "{g:?}"),
+            "adding a Redshift connection" => assert!(g.3.ends_with("\n[[connection]]\nname = \"rs\"\nkind = \"redshift\"\nhost = \"host\"\nport = 5439\n\
+                database = \"d\"\nuser = \"u\"\ntls = \"verify-full\"\nsecret = \"plaintext\"\n"), "{g:?}"),
             _ => {}
         }
     }
     let secrets = |dir: &Path| std::fs::read_to_string(dir.join("config/lenz-sql/secrets.toml")).unwrap();
     assert_eq!(secrets(gui_dir.path()), secrets(tui_dir.path()));
-    assert!(secrets(gui_dir.path()).contains("wh = \"pw\""));
+    assert!(secrets(gui_dir.path()).contains("wh = \"pw\"") && secrets(gui_dir.path()).contains("rs = \"pw\""));
     for dir in [gui_dir.path(), tui_dir.path()] { assert!(dir.join("data/lenz-sql/consoles/bee/console.sql").exists()); }
 }
 

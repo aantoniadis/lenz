@@ -574,6 +574,16 @@ fn a_postgres_form_steps_through_choices_masks_the_password_and_warns_of_plainte
     assert_eq!(form(&app).value(sql_core::Field::Tls), "require");
     keys(&mut app, &[KeyCode::Esc]);
     assert!(!dir.path().join("config/lenz-sql/secrets.toml").exists(), "Cancel stores no password");
+    // Redshift: port 5439, and its password only in the keyring or secrets.toml.
+    keys(&mut app, &menu_row(&Command::AddConnection));
+    press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT);
+    keys(&mut app, &[KeyCode::Right, KeyCode::Right, KeyCode::Right]);
+    assert_eq!((form(&app).kind, form(&app).value(sql_core::Field::Port)), (sql_core::connections::Kind::Redshift, "5439"));
+    keys(&mut app, &[KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Left]);
+    assert_eq!(form(&app).value(sql_core::Field::Secret), "plaintext", "keyring steps back to plaintext, never none");
+    keys(&mut app, &[KeyCode::Left]);
+    assert_eq!(form(&app).value(sql_core::Field::Secret), "keyring");
+    keys(&mut app, &[KeyCode::Esc]);
 }
 
 /// A DuckDB console through the terminal's keys, with the `duckdb` CLI on PATH (skipped without one): F9 runs, the

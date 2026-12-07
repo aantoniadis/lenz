@@ -95,7 +95,10 @@ impl Db {
         match &connection.server {
             None if connection.kind == Kind::Duckdb => Duckdb::open(duckdb?, &connection.path, serial, writes, events).map(Db::Duckdb),
             None => Sqlite::open(&connection.path, serial, writes, events).map(Db::Sqlite),
-            Some(server) => Postgres::open(server.clone(), crate::postgres::Password::Stored(connection.id.clone(), secrets.to_owned()), serial, writes, events).map(Db::Postgres),
+            Some(server) => {
+                let password = crate::postgres::Password::Stored(connection.id.clone(), secrets.to_owned());
+                Postgres::open(server.clone(), password, serial, writes, connection.kind == Kind::Redshift, events).map(Db::Postgres)
+            }
         }
     }
 

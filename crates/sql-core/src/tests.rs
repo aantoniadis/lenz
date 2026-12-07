@@ -505,7 +505,7 @@ fn add_connection_tests_and_saves_keeping_the_lists_comments_and_makes_its_conso
 }
 
 #[test]
-fn the_form_moves_with_tab_lists_every_kind_and_refuses_kinds_without_a_driver() {
+fn the_form_moves_with_tab_and_lists_every_kind() {
     let mut f = fixture(&[]);
     assert_eq!(f.sql.run(Command::EditConnection, &mut f.editor), Err(NO_CONNECTIONS));
     f.sql.run(Command::AddConnection, &mut f.editor).unwrap();
@@ -515,11 +515,11 @@ fn the_form_moves_with_tab_lists_every_kind_and_refuses_kinds_without_a_driver()
     f.sql.run(Command::FormPrevious, &mut f.editor).unwrap();
     assert_eq!(f.form().focus, Stop::Field(Field::Id));
     f.sql.run(Command::FormKind(connections::Kind::Redshift), &mut f.editor).unwrap();
-    assert_eq!(f.form().focus, Stop::Kind, "the focused field was disabled");
-    assert_eq!(f.sql.run(Command::FormSave, &mut f.editor), Err("Redshift arrives with ticket 09"));
-    assert_eq!(f.sql.run(Command::FormFocus(Stop::Field(Field::Host)), &mut f.editor), Err("Redshift arrives with ticket 09"));
+    assert_eq!(f.form().focus, Stop::Field(Field::Id), "every kind connects: the field stays");
+    f.sql.run(Command::FormFocus(Stop::Field(Field::Secret)), &mut f.editor).unwrap();
+    assert!(f.sql.run(Command::FormText("none".into()), &mut f.editor).is_err(), "Redshift signs in with a password");
+    f.sql.run(Command::FormFocus(Stop::Kind), &mut f.editor).unwrap();
     assert_eq!(f.sql.run(Command::FormText("x".into()), &mut f.editor), Err("No field has the focus"));
-    assert_eq!(f.form().field_ready(Field::Password), Err("Redshift arrives with ticket 09"));
     // A field with choices takes only them.
     f.sql.run(Command::FormKind(connections::Kind::Postgresql), &mut f.editor).unwrap();
     f.sql.run(Command::FormFocus(Stop::Field(Field::Tls)), &mut f.editor).unwrap();
@@ -835,6 +835,53 @@ fn a_postgres_connection_from_the_form_runs_its_console_and_delete_takes_its_pas
     f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
     assert!(f.sql.notice().unwrap().starts_with("Deleted Warehouse; its consoles stay"), "{:?}", f.sql.notice());
     assert!(!std::fs::read_to_string(&secrets).unwrap().contains("Warehouse"));
+}
+
+/// A Redshift connection through the form, against a disposable PostgreSQL container with stand-in `SVV_*` views
+/// (`LENZ_PG_TESTS=1`): Stop cancels a query, and one that outlives cancel ends its session from a second one, which
+/// the notice says, and the next statement runs on the new session.
+#[test]
+fn stop_on_redshift_cancels_and_ends_a_session_that_outlives_cancel() {
+    let Some(db) = crate::postgres::tests::Container::start() else { return };
+    db.sql(crate::postgres::tests::SVV).unwrap();
+    // The function catches cancel and sleeps again; only ending the session stops it.
+    db.sql("create table t(a int); insert into t values (7); create function spin() returns int language plpgsql as $$ begin loop \
+        begin perform pg_sleep(1); exception when query_canceled then null; end; end loop; end $$").unwrap();
+    let mut f = fixture(&[]);
+    f.sql.run(Command::AddConnection, &mut f.editor).unwrap();
+    f.sql.run(Command::FormKind(connections::Kind::Redshift), &mut f.editor).unwrap();
+    let port = db.port.to_string();
+    for (field, text) in [(Field::Name, "Rs"), (Field::Host, "localhost"), (Field::Port, port.as_str()), (Field::Database, "lenz"), (Field::User, "lenz"),
+        (Field::Secret, "plaintext"), (Field::Password, "pw"), (Field::Tls, "disable")] {
+        f.type_in(field, text);
+    }
+    f.sql.run(Command::FormSave, &mut f.editor).unwrap();
+    let console = f.console("Rs");
+    let text = "select pg_sleep(30);\nselect spin();\nselect a from t;\n";
+    f.open(&console, text);
+    assert_eq!(f.editor.sql_dialect_label().as_deref(), Some("Rs · Redshift · read-only"));
+    let pid = || db.sql("select string_agg(pid::text, ',') from pg_stat_activity where usename = 'lenz' and application_name <> 'psql' and pid <> pg_backend_pid()").unwrap();
+    let stop = |f: &mut Fixture, at: usize| {
+        f.caret(at);
+        f.sql.run(Command::Run, &mut f.editor).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        f.sql.run(Command::Stop, &mut f.editor).unwrap();
+        let stopped = Instant::now();
+        f.settle(|s, _| !s.busy());
+        stopped.elapsed()
+    };
+    f.settle(|s, _| s.links.first().is_some_and(|l| l.catalog.is_some()));
+    let before = pid();
+    assert!(stop(&mut f, 0) < Duration::from_secs(2));
+    assert_eq!(f.states(), [State::Stopped]);
+    assert!(f.sql.notice().unwrap().starts_with("Stopped after") && !f.sql.notice().unwrap().contains("Redshift"), "{:?}", f.sql.notice());
+    assert_eq!(pid(), before, "cancel ended the query, not the session");
+    assert!(stop(&mut f, text.find("spin").unwrap()) < Duration::from_secs(6));
+    assert!(f.sql.notice().unwrap().ends_with(crate::postgres::RESTARTED), "{:?}", f.sql.notice());
+    assert_ne!(pid(), before, "a new session");
+    f.caret(text.find("select a").unwrap());
+    f.run(Command::Run);
+    assert_eq!(f.results().shown().unwrap().rows.rows(), [vec![result::Value::Integer(7)]]);
 }
 
 /// Every file under `dir`, by its path inside it, with its text.

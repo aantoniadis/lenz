@@ -619,7 +619,6 @@ impl SqlWindow {
         let small = px(self.font_size * 0.9);
         let label_w = px(self.font_size * 0.6 * 15.0);
         let focus_bg = color(lenz_gpui::popup::selected(palette));
-        let missing = form.kind.missing();
         let kinds = Kind::ALL.into_iter().map(|kind| {
             let id = kind.key();
             div()
@@ -630,7 +629,6 @@ impl SqlWindow {
                 .cursor_pointer()
                 .border_1()
                 .border_color(color(if kind == form.kind { palette.fg } else { palette.border }))
-                .when(kind.missing().is_some(), |k| k.text_color(dim))
                 .child(kind.label())
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::FormKind(kind), window, cx)))
         }).collect::<Vec<_>>();
@@ -642,19 +640,17 @@ impl SqlWindow {
             .rounded_sm()
             .when(form.focus == Stop::Kind, |row| row.bg(focus_bg))
             .child(div().flex().items_center().child(div().w(label_w).flex_none().child("Kind")).child(div().flex().flex_wrap().gap_1().children(kinds)))
-            .when_some(missing, |row, why| row.child(div().pl(label_w).text_size(small).text_color(dim).child(why)))
             .on_click(cx.listener(|this, _, window, cx| this.command(Command::FormFocus(Stop::Kind), window, cx)));
         let fields = form.fields().iter().map(|&field| {
             let focused = form.focus == Stop::Field(field);
             let ready = form.field_ready(field);
             let below = match (form.error(field), ready) {
                 (Some(e), _) => Some((e.to_owned(), error)),
-                (None, Err(why)) if Some(why) != missing => Some((why.to_owned(), dim)),
+                (None, Err(why)) => Some((why.to_owned(), dim)),
                 (None, Ok(())) => form.hint(field).map(|h| (h.to_owned(), dim)),
-                _ => None,
             };
             let name = format!("{field:?}").to_lowercase();
-            let value = match Form::choices(field) {
+            let value = match form.choices(field) {
                 Some(_) => format!("‹ {} ›", form.value(field)),
                 None => format!("{}{}", form.shown(field), if focused { "▏" } else { "" }),
             };
@@ -978,8 +974,8 @@ fn form_key(form: &Form, key: &str, typed: Option<&str>, shift: bool) -> Option<
         ("left", _) if form.focus == Stop::Kind => Some(kind(Kind::ALL.len() - 1)),
         ("right" | "space", _) if form.focus == Stop::Kind => Some(kind(1)),
         // A field with choices steps through them; it takes no typing.
-        ("left" | "right" | "space", _) if field.and_then(Form::choices).is_some() => field.and_then(|f| form.cycled(f, key != "left")).map(Command::FormText),
-        _ if field.and_then(Form::choices).is_some() => None,
+        ("left" | "right" | "space", _) if field.and_then(|f| form.choices(f)).is_some() => field.and_then(|f| form.cycled(f, key != "left")).map(Command::FormText),
+        _ if field.and_then(|f| form.choices(f)).is_some() => None,
         ("backspace", _) => field.map(|f| { let mut text = form.value(f).to_owned(); text.pop(); Command::FormText(text) }),
         (_, Some(text)) => field.map(|f| Command::FormText(format!("{}{text}", form.value(f)))),
         _ => None,

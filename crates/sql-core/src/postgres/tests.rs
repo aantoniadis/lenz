@@ -76,7 +76,7 @@ fn open(server: Server) -> (Postgres, async_channel::Receiver<Event>, Result<Arc
 
 fn open_with(server: Server, writes: bool) -> (Postgres, async_channel::Receiver<Event>, Result<Arc<Catalog>, String>) {
     let (tx, rx) = async_channel::unbounded();
-    let pg = Postgres::open(server, Password::Given(Some("pw".into())), 7, writes, tx).unwrap();
+    let pg = Postgres::open(server, Password::Given(Some("pw".into())), 7, writes, false, tx).unwrap();
     match next(&rx) {
         Event::Opened { connection: 7, catalog } => (pg, rx, catalog),
         other => panic!("{other:?}"),
@@ -189,9 +189,9 @@ fn postgres_in_a_disposable_container() {
 
     // The form's Test, with a wrong password and the right one.
     let (tx, trx) = async_channel::unbounded();
-    test(db.server(Tls::Disable), Password::Given(Some("wrong".into())), 1, tx.clone());
+    test(db.server(Tls::Disable), Password::Given(Some("wrong".into())), false, 1, tx.clone());
     assert!(matches!(next(&trx), Event::Tested { test: 1, outcome: Err(e) } if e.contains("28P01")));
-    test(db.server(Tls::Require), Password::Given(Some("pw".into())), 2, tx);
+    test(db.server(Tls::Require), Password::Given(Some("pw".into())), false, 2, tx);
     assert!(matches!(next(&trx), Event::Tested { test: 2, outcome: Ok(t) } if t.starts_with("Connected: PostgreSQL 18") && t.contains(", encrypted")));
 }
 
@@ -341,12 +341,38 @@ fn reads_beside_an_open_cursor_leave_no_lock_behind() {
 
 #[test]
 fn copy_to_is_found_by_its_words() {
-    assert!(writes_file("COPY t TO '/tmp/x.csv'"));
-    assert!(writes_file("copy (select 'to') to stdout"));
-    assert!(writes_file("/* c */ copy t to program 'x'"));
-    assert!(!writes_file("copy t from '/tmp/x'"));
-    assert!(!writes_file("select 'copy t to x'"));
-    assert!(!writes_file("select 1 as to_do"));
+    let writes = |sql| writes_file(sql, false).is_some();
+    assert!(writes("COPY t TO '/tmp/x.csv'"));
+    assert!(writes("copy (select 'to') to stdout"));
+    assert!(writes("/* c */ copy t to program 'x'"));
+    assert!(!writes("copy t from '/tmp/x'"));
+    assert!(!writes("select 'copy t to x'"));
+    assert!(!writes("select 1 as to_do"));
+}
+
+#[test]
+fn redshift_refuses_unload_and_sends_only_queries_through_a_cursor() {
+    assert_eq!(writes_file("unload ('select 1') to 's3://b/p'", true), Some(UNLOADS));
+    assert_eq!(writes_file("unload ('select 1') to 's3://b/p'", false), None, "PostgreSQL has no UNLOAD");
+    assert!(cursor_holds("/* c */ select 1") && cursor_holds("with a as (select 1) select * from a"));
+    assert!(!cursor_holds("show search_path") && !cursor_holds("explain select 1") && !cursor_holds("insert into t select 1"));
+    assert_eq!(redshift_version("PostgreSQL 8.0.2 on i686-pc-linux-gnu, compiled by GCC gcc (GCC) 3.4.2, Redshift 1.0.12103"), "1.0.12103");
+    assert_eq!(redshift_version("PostgreSQL 18.1"), "PostgreSQL 18.1");
+}
+
+#[test]
+fn redshift_catalog_rows_build_its_relations_and_functions() {
+    let rows = |rows: &[&[&str]]| -> Table { rows.iter().map(|r| r.iter().map(|v| Some((*v).to_owned())).collect()).collect() };
+    // As SVV_ALL_TABLES, SVV_ALL_COLUMNS and SVV_REDSHIFT_FUNCTIONS return them for the catalog queries.
+    let catalog = redshift_catalog(&[rows(&[&["public.sales"], &["public.empty"]]),
+        rows(&[&["public.sales", "id", "integer"], &["public.sales", "note", "character varying(256)"], &["public.gone", "x", "integer"]]),
+        rows(&[&["public.f_add", "integer, integer", "integer"]])]).unwrap();
+    assert_eq!(catalog.relations.iter().map(|r| (r.name.as_str(), r.columns.len())).collect::<Vec<_>>(), [("public.sales", 2), ("public.empty", 0)]);
+    assert_eq!(catalog.relations[0].columns[1].data_type, "character varying(256)");
+    assert_eq!((catalog.functions[0].name.as_str(), catalog.functions[0].arguments.as_str()), ("public.f_add", "integer, integer"));
+    let many: Table = (0..513).map(|i| vec![Some(format!("public.t{i}"))]).collect();
+    assert!(redshift_catalog(&[many]).is_err(), "more than 512 relations is refused");
+    assert!(redshift_catalog_queries().iter().all(|q| !q.to_ascii_lowercase().contains("json") && !q.contains("pg_class")));
 }
 
 #[test]
@@ -363,7 +389,7 @@ fn values_keep_their_types_from_text() {
 /// The schema as Compare Schemas writes it, read through `pg` as request `request`.
 fn objects(pg: &Postgres, rx: &async_channel::Receiver<Event>, request: u64) -> Vec<crate::compare::Object> {
     use crate::{compare, connections::Kind};
-    pg.read(request, compare::queries(Kind::Postgresql).unwrap());
+    pg.read(request, compare::queries(Kind::Postgresql));
     match next(rx) {
         Event::Read { request: r, tables: Ok(tables), .. } if r == request => compare::objects(Kind::Postgresql, &tables),
         other => panic!("{other:?}"),
@@ -397,4 +423,82 @@ fn compare_schemas_reads_each_kind_of_object_the_same_twice_and_one_column_chang
     let after = objects(&pg, &rx, 5);
     let changed: Vec<_> = after.iter().filter(|o| !first.contains(o)).map(|o| o.name.as_str()).collect();
     assert_eq!((changed, after.len()), (vec!["public.t"], first.len()));
+}
+
+/// Stand-ins for Redshift's `SVV_*` views over PostgreSQL's own catalog, in a schema Lenz SQL leaves out, so the
+/// Redshift path runs against the container. Redshift itself is untested: these mimic the documented columns.
+pub(crate) const SVV: &str = "create view information_schema.svv_all_tables as select table_catalog::text as database_name, table_schema::text as schema_name, \
+    table_name::text, case table_type when 'BASE TABLE' then 'TABLE' else table_type end::text as table_type from information_schema.tables; \
+    create view information_schema.svv_all_columns as select table_catalog::text as database_name, table_schema::text as schema_name, table_name::text, \
+    column_name::text, ordinal_position::int, column_default::text, is_nullable::text, data_type::text, character_maximum_length::int, \
+    numeric_precision::int, numeric_scale::int from information_schema.columns; \
+    create view information_schema.svv_redshift_functions as select current_database()::text as database_name, n.nspname::text as schema_name, \
+    p.proname::text as function_name, 'REGULAR FUNCTION'::text as function_type, pg_get_function_identity_arguments(p.oid) as argument_type, \
+    pg_get_function_result(p.oid) as result_type from pg_proc p join pg_namespace n on n.oid = p.pronamespace where p.prokind = 'f'; \
+    alter database lenz set search_path = \"$user\", public, information_schema";
+
+/// A Redshift-path session on `db`: the cancel requests sent before a second session ends the first, `terminate`.
+fn redshift(db: &Container, writes: bool, terminate: u32) -> (Postgres, async_channel::Receiver<Event>, Result<Arc<Catalog>, String>) {
+    let (tx, rx) = async_channel::unbounded();
+    let pg = Postgres::start(db.server(Tls::Disable), Password::Given(Some("pw".into())), 7, writes, Some(terminate), tx).unwrap();
+    match next(&rx) {
+        Event::Opened { connection: 7, catalog } => (pg, rx, catalog),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_redshift_path_reads_svv_views_without_savepoints_and_stop_ends_the_session() {
+    use crate::{compare, connections::Kind};
+    let Some(db) = Container::start() else { return };
+    db.sql(SVV).unwrap();
+    db.sql("create table sales(id int not null, note varchar(256) default 'x'); insert into sales select g, null from generate_series(1, 1200) g; \
+        create view recent as select id from sales where id > 1000; create function f_add(a int, b int) returns int language sql as $$ select a + b $$").unwrap();
+    let (pg, rx, catalog) = redshift(&db, false, 0);
+    let catalog = catalog.unwrap();
+    assert_eq!(catalog.relations.iter().map(|r| (r.name.as_str(), r.columns.len())).collect::<Vec<_>>(), [("public.recent", 1), ("public.sales", 2)]);
+    assert_eq!(catalog.relations[1].columns[1].data_type, "character varying(256)");
+    assert_eq!(catalog.functions.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["public.f_add"]);
+
+    // Read-only, the database's refusal; a query pages through a cursor; anything else runs as itself.
+    assert!(ran(&pg, &rx, 1, "create table e(x int)").unwrap_err().contains("25006"));
+    assert_eq!(ran(&pg, &rx, 2, "unload ('select 1') to 's3://b/p'"), Err(UNLOADS.into()));
+    assert!(matches!(ran(&pg, &rx, 3, "show search_path"), Ok((rows, false, _)) if rows.len() == 1));
+    assert!(ran(&pg, &rx, 4, "select id from sales order by id").unwrap().1, "more rows remain in the cursor");
+    // Without savepoints, a schema read ends the open result's cursor first.
+    pg.catalog(1);
+    assert!(matches!(next(&rx), Event::Catalog { request: 1, catalog: Ok(_), .. }));
+    pg.fetch(4, 5);
+    assert!(matches!(next(&rx), Event::Failed { statement: 4, error, .. } if error == ONE_CURSOR));
+    pg.read(2, compare::queries(Kind::Redshift));
+    let objects = match next(&rx) {
+        Event::Read { request: 2, tables: Ok(tables), .. } => compare::objects(Kind::Redshift, &tables),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(objects.iter().map(|o| format!("{}/{}", o.folder, o.name)).collect::<Vec<_>>(),
+        ["functions/public.f_add(a integer, b integer)", "tables/public.sales", "views/public.recent"]);
+    assert_eq!(objects[1].ddl, "CREATE TABLE public.sales (\n    id integer NOT NULL,\n    note character varying(256) DEFAULT 'x'::character varying\n);\n");
+
+    // Stop: when cancel does not end the query (here at once), a second session ends the first and Lenz SQL connects
+    // again.
+    pg.run(6, "select pg_sleep(30)".into());
+    std::thread::sleep(Duration::from_millis(500));
+    let stopped = Instant::now();
+    pg.stop(6..=6);
+    assert!(matches!(next(&rx), Event::Failed { statement: 6, error, .. } if error.ends_with(RESTARTED)), "the session restarted");
+    assert!(stopped.elapsed() < Duration::from_secs(5));
+    assert_eq!(ran(&pg, &rx, 7, "select 1").unwrap().0, [vec![Value::Integer(1)]], "the new session works");
+    assert_eq!(db.sql("select count(*) from pg_stat_activity where query like '%pg_sleep(30)%' and pid <> pg_backend_pid()").unwrap(), "0");
+
+    // Write mode: reads beside the write transaction wait for Commit or Rollback.
+    let (pg, rx, _) = redshift(&db, true, 8);
+    assert_eq!(wrote(&pg, &rx, 1, "insert into sales values (0, 'w')"), (vec![Tx::Open], Ok(vec![])));
+    pg.catalog(1);
+    assert!(matches!(next(&rx), Event::Catalog { request: 1, catalog: Err(e), .. } if e == NO_SAVEPOINTS));
+    assert_eq!(wrote(&pg, &rx, 2, "select id from sales where id = 0"), (vec![], Ok(vec![vec![Value::Integer(0)]])));
+    assert_eq!(ended(&pg, &rx, true), (Tx::None, Done::Committed));
+    assert_eq!(db.sql("select note from sales where id = 0").unwrap(), "w");
+    let (tx, trx) = async_channel::unbounded();
+    test(db.server(Tls::Disable), Password::Given(Some("pw".into())), true, 3, tx);
+    assert!(matches!(next(&trx), Event::Tested { test: 3, outcome: Ok(t) } if t.starts_with("Connected: Redshift PostgreSQL 18")), "version() without Redshift's");
 }

@@ -14,7 +14,7 @@
 //!
 //! [[connection]]
 //! name = "Warehouse"
-//! kind = "postgresql"
+//! kind = "postgresql"        # or "redshift": port 5439 by default, keyring or plaintext only
 //! host = "db.example.com"
 //! port = 5432
 //! database = "sales"
@@ -22,13 +22,12 @@
 //! tls = "verify-full"        # disable, require (encrypts, checks no certificate) or verify-full (the default)
 //! ca_file = "warehouse-ca.pem"  # trusted with the OS's certificates, for verify-full
 //! secret = "keyring"         # where its password is: keyring, plaintext (secrets.toml) or none
-//! statement_timeout = "5min" # optional, as PostgreSQL's setting takes it
+//! statement_timeout = "5min" # optional, as PostgreSQL's setting takes it (Redshift: milliseconds)
 //! production = true          # tags it Production: coloured, and Allow Writes asks for its name
 //! ```
 use std::path::{Path, PathBuf};
 
-/// A kind of database. SQLite, DuckDB and PostgreSQL connect so far; the Add Connection form lists Redshift with its
-/// fields disabled.
+/// A kind of database. Redshift goes through the PostgreSQL driver, with what Redshift lacks done another way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Sqlite,
@@ -47,14 +46,6 @@ impl Kind {
     /// Its `kind` value in the list.
     pub fn key(self) -> &'static str {
         match self { Kind::Sqlite => "sqlite", Kind::Duckdb => "duckdb", Kind::Postgresql => "postgresql", Kind::Redshift => "redshift" }
-    }
-
-    /// Why Lenz SQL cannot connect to it yet.
-    pub fn missing(self) -> Option<&'static str> {
-        match self {
-            Kind::Sqlite | Kind::Duckdb | Kind::Postgresql => None,
-            Kind::Redshift => Some("Redshift arrives with ticket 09"),
-        }
     }
 
     /// A kind whose database is one file.
@@ -102,6 +93,9 @@ impl Secret {
     }
     pub fn from_key(key: &str) -> Option<Secret> { Secret::ALL.into_iter().find(|s| s.key() == key) }
 }
+
+/// Why a Redshift connection needs a stored password: it signs in with one (IAM credentials come later).
+pub const REDSHIFT_PASSWORD: &str = "Redshift signs in with a password: secret keyring or plaintext";
 
 /// A server connection's address and how it signs in.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -198,10 +192,7 @@ pub(crate) fn entries(text: &str, folder: &Path) -> Result<(Vec<Found>, Vec<Stri
             None
         };
         let kind = Kind::from_key(&entry.kind);
-        let problem = problem.or_else(|| match kind {
-            None => Some(format!("{name}: kind {:?} is unknown (sqlite, duckdb, postgresql or redshift)", entry.kind)),
-            Some(kind) => kind.missing().map(|why| format!("{name}: {why}")),
-        });
+        let problem = problem.or_else(|| kind.is_none().then(|| format!("{name}: kind {:?} is unknown (sqlite, duckdb, postgresql or redshift)", entry.kind)));
         let Some(kind) = kind.filter(|_| problem.is_none()) else { problems.extend(problem); continue };
         match server(&name, kind, &entry, folder) {
             Err(problem) => problems.push(problem),
@@ -223,6 +214,7 @@ fn server(name: &str, kind: Kind, entry: &Entry, folder: &Path) -> Result<Option
         .ok_or_else(|| format!("{name}: a {} connection needs a {key}", kind.label()));
     let tls = entry.tls.as_deref().map_or(Ok(Tls::VerifyFull), |t| Tls::from_key(t).ok_or_else(|| format!("{name}: tls {t:?} is not disable, require or verify-full")))?;
     let secret = entry.secret.as_deref().map_or(Ok(Secret::None), |s| Secret::from_key(s).ok_or_else(|| format!("{name}: secret {s:?} is not keyring, plaintext or none")))?;
+    if kind == Kind::Redshift && secret == Secret::None { return Err(format!("{name}: {REDSHIFT_PASSWORD}")); }
     let statement_timeout = entry.statement_timeout.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
     if let Some(t) = &statement_timeout && !timeout_ok(t) { return Err(format!("{name}: statement_timeout {t:?} is not a duration such as \"30s\"")); }
     Ok(Some(Server {
@@ -437,6 +429,18 @@ mod tests {
         std::fs::write(&list, "[[connection]\n").unwrap();
         let (found, problems) = load(Some(&list));
         assert!(found.is_empty() && problems.len() == 1, "{problems:?}");
+    }
+
+    #[test]
+    fn redshift_entries_take_port_5439_and_need_a_stored_password() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = dir.path().join("connections.toml");
+        let entry = |name: &str, secret: &str| format!("[[connection]]\nname = \"{name}\"\nkind = \"redshift\"\nhost = \"h\"\ndatabase = \"dev\"\nuser = \"u\"\n{secret}\n");
+        std::fs::write(&list, [entry("Rs", "secret = \"keyring\""), entry("Open", "secret = \"none\""), entry("Unsaid", "")].join("\n")).unwrap();
+        let (found, problems) = load(Some(&list));
+        assert_eq!(found.iter().map(|c| (c.name.as_str(), c.kind, c.server.as_ref().map(|s| (s.port, s.tls)))).collect::<Vec<_>>(),
+            [("Rs", Kind::Redshift, Some((5439, Tls::VerifyFull)))]);
+        assert_eq!(problems, [format!("Open: {REDSHIFT_PASSWORD}"), format!("Unsaid: {REDSHIFT_PASSWORD}")]);
     }
 
     const COMMENTED: &str = "# My databases.\n\n# The shop.\n[[connection]]\nname = \"Orders\"  # the live copy\nkind = \"sqlite\"\npath = \"orders.db\"\ncolour = \"red\"  # not Lenz SQL's\n\n[[connection]]\nname = \"Pg\"\nkind = \"postgresql\"\n# The end.\n";

@@ -13,17 +13,24 @@ pub struct Object {
     pub ddl: String,
 }
 
-/// Why Redshift is not compared yet.
-pub const REDSHIFT: &str = "Schema compare for Redshift comes with its own support";
-
 /// PostgreSQL's user schemas, by the namespace alias `n`.
 const PG_SCHEMAS: &str = "n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_toast%' \
     AND n.nspname NOT LIKE 'pg\\_temp\\_%'";
 
-/// The catalog queries [`objects`] reads `kind`'s schema with, in its order; or why the kind is not compared.
-pub fn queries(kind: Kind) -> Result<Vec<String>, &'static str> {
+/// Redshift's user schemas, by their name: what its `SVV_ALL_*` views list of this database only.
+pub(crate) fn redshift_schemas(name: &str) -> String {
+    format!("{name} NOT IN ('pg_catalog', 'information_schema', 'pg_internal', 'pg_automv') AND LEFT({name}, 8) <> 'pg_temp_'")
+}
+
+/// A Redshift column's type as `SVV_ALL_COLUMNS` describes it, with its length or precision, by the alias `c`.
+pub(crate) const REDSHIFT_TYPE: &str = "c.data_type || CASE WHEN c.character_maximum_length IS NOT NULL \
+    THEN '(' || CAST(c.character_maximum_length AS VARCHAR) || ')' WHEN c.data_type = 'numeric' AND c.numeric_precision IS NOT NULL \
+    THEN '(' || CAST(c.numeric_precision AS VARCHAR) || ',' || CAST(c.numeric_scale AS VARCHAR) || ')' ELSE '' END";
+
+/// The catalog queries [`objects`] reads `kind`'s schema with, in its order.
+pub fn queries(kind: Kind) -> Vec<String> {
     let ext = |oid: &str| format!("NOT EXISTS (SELECT 1 FROM pg_depend e WHERE e.objid = {oid} AND e.deptype = 'e')");
-    Ok(match kind {
+    match kind {
         Kind::Sqlite => vec![
             "SELECT type, name, sql FROM sqlite_schema WHERE type IN ('table', 'view', 'index') AND sql IS NOT NULL \
              AND name NOT LIKE 'sqlite_%' ORDER BY type, name".to_owned(),
@@ -65,8 +72,18 @@ pub fn queries(kind: Kind) -> Result<Vec<String>, &'static str> {
                 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE p.prokind IN ('f', 'p') AND {PG_SCHEMAS} AND {} \
                 ORDER BY n.nspname, p.proname, 3", ext("p.oid")),
         ],
-        Kind::Redshift => return Err(REDSHIFT),
-    })
+        // Redshift has no indexes or sequences; its views' text comes from pg_views, the rest from SVV_* views.
+        Kind::Redshift => vec![
+            format!("SELECT quote_ident(c.schema_name), quote_ident(c.table_name), quote_ident(c.column_name), {REDSHIFT_TYPE}, c.is_nullable, \
+                c.column_default FROM svv_all_columns c JOIN svv_all_tables t ON t.database_name = c.database_name AND t.schema_name = c.schema_name \
+                AND t.table_name = c.table_name WHERE c.database_name = current_database() AND t.table_type = 'TABLE' AND {} \
+                ORDER BY c.schema_name, c.table_name, c.ordinal_position", redshift_schemas("c.schema_name")),
+            format!("SELECT quote_ident(schemaname), quote_ident(viewname), definition FROM pg_views WHERE {} ORDER BY schemaname, viewname",
+                redshift_schemas("schemaname")),
+            format!("SELECT quote_ident(schema_name), quote_ident(function_name), argument_type, result_type FROM svv_redshift_functions \
+                WHERE database_name = current_database() AND {} ORDER BY schema_name, function_name, argument_type", redshift_schemas("schema_name")),
+        ],
+    }
 }
 
 /// `kind`'s objects from the rows of its [`queries`], sorted by folder and name.
@@ -93,7 +110,7 @@ pub fn objects(kind: Kind, tables: &[Table]) -> Vec<Object> {
             }
         }
         Kind::Postgresql => postgres(tables, &cell, &mut push),
-        Kind::Redshift => {}
+        Kind::Redshift => redshift(tables, &cell, &mut push),
     }
     objects.sort_by(|a, b| (a.folder, &a.name).cmp(&(b.folder, &b.name)));
     objects
@@ -140,6 +157,34 @@ fn postgres(tables: &[Table], cell: &dyn Fn(&[Option<String>], usize) -> String,
     }
     for row in functions {
         push("functions", format!("{}.{}({})", cell(row, 0), cell(row, 1), cell(row, 2)), format!("{}\n", lines_of(&cell(row, 3))));
+    }
+}
+
+/// Redshift's objects: tables built from their columns, views as the server prints them, functions by signature.
+/// shortcut: no constraints, distribution or sort keys, encodings or function bodies; add them from `SHOW TABLE` when
+/// field reports ask.
+fn redshift(tables: &[Table], cell: &dyn Fn(&[Option<String>], usize) -> String, push: &mut dyn FnMut(&'static str, String, String)) {
+    let [columns, views, functions] = [0, 1, 2].map(|i| tables.get(i).map_or(&[][..], Vec::as_slice));
+    // Rows come ordered by schema and table: each table's lines are one run of rows.
+    let mut lines: Vec<(String, Vec<String>)> = Vec::new();
+    for row in columns {
+        let name = format!("{}.{}", cell(row, 0), cell(row, 1));
+        let mut line = format!("{} {}", cell(row, 2), cell(row, 3));
+        if row.get(5).is_some_and(Option::is_some) { line.push_str(&format!(" DEFAULT {}", cell(row, 5))); }
+        if cell(row, 4) == "NO" { line.push_str(" NOT NULL"); }
+        match lines.last_mut() {
+            Some((at, l)) if *at == name => l.push(line),
+            _ => lines.push((name, vec![line])),
+        }
+    }
+    for (name, l) in lines { push("tables", name.clone(), format!("CREATE TABLE {name} (\n    {}\n);\n", l.join(",\n    "))); }
+    for row in views {
+        let name = format!("{}.{}", cell(row, 0), cell(row, 1));
+        push("views", name.clone(), format!("CREATE VIEW {name} AS\n{}\n", lines_of(&cell(row, 2))));
+    }
+    for row in functions {
+        let signature = format!("{}.{}({})", cell(row, 0), cell(row, 1), cell(row, 2));
+        push("functions", signature.clone(), format!("CREATE FUNCTION {signature} RETURNS {};\n", cell(row, 3)));
     }
 }
 
@@ -217,6 +262,26 @@ mod tests {
             CONSTRAINT t_pkey PRIMARY KEY (id)\n);\n");
         assert_eq!(objects[3].ddl, "CREATE VIEW public.v AS\n SELECT id\n   FROM t;\n");
         assert!(objects[0].ddl.ends_with("LANGUAGE sql;\n"), "{}", objects[0].ddl);
+    }
+
+    #[test]
+    fn redshift_tables_join_their_columns_from_recorded_svv_rows() {
+        fn t(n: &str) -> Option<&str> { Some(n) }
+        // As SVV_ALL_COLUMNS, pg_views and SVV_REDSHIFT_FUNCTIONS return them.
+        let tables = [
+            rows(&[&[t("public"), t("sales"), t("id"), t("integer"), t("NO"), t("\"identity\"(101, 0, '1,1'::text)")],
+                &[t("public"), t("sales"), t("note"), t("character varying(256)"), t("YES"), None]]),
+            rows(&[&[t("public"), t("recent"), t(" SELECT sales.id FROM sales;")]]),
+            rows(&[&[t("public"), t("f_add"), t("integer, integer"), t("integer")]]),
+        ];
+        let objects = objects(Kind::Redshift, &tables);
+        let names: Vec<_> = objects.iter().map(|o| format!("{}/{}", o.folder, o.name)).collect();
+        assert_eq!(names, ["functions/public.f_add(integer, integer)", "tables/public.sales", "views/public.recent"]);
+        assert_eq!(objects[1].ddl, "CREATE TABLE public.sales (\n    id integer DEFAULT \"identity\"(101, 0, '1,1'::text) NOT NULL,\n    \
+            note character varying(256)\n);\n");
+        assert_eq!(objects[0].ddl, "CREATE FUNCTION public.f_add(integer, integer) RETURNS integer;\n");
+        assert_eq!(objects[2].ddl, "CREATE VIEW public.recent AS\n SELECT sales.id FROM sales;\n");
+        assert!(queries(Kind::Redshift).iter().all(|q| !q.contains("json")), "no JSON functions on Redshift");
     }
 
     #[test]

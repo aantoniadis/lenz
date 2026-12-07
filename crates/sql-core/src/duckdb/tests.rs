@@ -273,7 +273,7 @@ fn blobs_and_refusals_without_the_cli() {
 /// The schema as Compare Schemas writes it, read through `db` as request `request`.
 fn objects(db: &Duckdb, rx: &async_channel::Receiver<Event>, request: u64) -> Vec<crate::compare::Object> {
     use crate::{compare, connections::Kind};
-    db.read(request, compare::queries(Kind::Duckdb).unwrap());
+    db.read(request, compare::queries(Kind::Duckdb));
     match next(rx) {
         Event::Read { request: r, tables: Ok(tables), .. } if r == request => compare::objects(Kind::Duckdb, &tables),
         other => panic!("{other:?}"),

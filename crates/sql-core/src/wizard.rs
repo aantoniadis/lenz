@@ -1,9 +1,8 @@
-//! The Add and Edit Connection form: its kind, fields, focus and validation. SQLite and PostgreSQL connect so far: the
-//! other kinds are listed with their fields disabled and the reason. No password is ever written to the list: it goes
-//! to the source the form names, the OS keyring or `secrets.toml`.
+//! The Add and Edit Connection form: its kind, fields, focus and validation. No password is ever written to the list:
+//! it goes to the source the form names, the OS keyring or `secrets.toml`.
 use std::path::{Path, PathBuf};
 
-use crate::connections::{Connection, Kind, Secret, Server, Tls, Written, folder_name};
+use crate::connections::{Connection, Kind, REDSHIFT_PASSWORD, Secret, Server, Tls, Written, folder_name};
 
 /// A field of the form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -47,6 +46,8 @@ const SERVER_FIELDS: &[Field] = &[Field::Name, Field::Host, Field::Port, Field::
     Field::Tls, Field::CaFile, Field::Production, Field::Id];
 const TLS: &[&str] = &["disable", "require", "verify-full"];
 const SECRETS: &[&str] = &["keyring", "plaintext", "none"];
+/// Redshift signs in with a password; IAM credentials come later.
+const REDSHIFT_SECRETS: &[&str] = &["keyring", "plaintext"];
 const YES_NO: &[&str] = &["no", "yes"];
 
 /// Where the form's keys go: Tab and Shift+Tab move between the stops that are enabled.
@@ -138,21 +139,26 @@ impl Form {
     }
 
     /// A field's values to choose from, when it has a fixed set: Left, Right and Space step through them.
-    pub fn choices(field: Field) -> Option<&'static [&'static str]> {
-        match field { Field::Tls => Some(TLS), Field::Secret => Some(SECRETS), Field::Production => Some(YES_NO), _ => None }
+    pub fn choices(&self, field: Field) -> Option<&'static [&'static str]> {
+        match field {
+            Field::Tls => Some(TLS),
+            Field::Secret => Some(if self.kind == Kind::Redshift { REDSHIFT_SECRETS } else { SECRETS }),
+            Field::Production => Some(YES_NO),
+            _ => None,
+        }
     }
 
     /// The next (`forward`) or previous value of a field with choices, wrapping.
     pub fn cycled(&self, field: Field, forward: bool) -> Option<String> {
-        let choices = Self::choices(field)?;
+        let choices = self.choices(field)?;
         let at = choices.iter().position(|c| *c == self.value(field)).unwrap_or(0);
         let n = choices.len();
         Some(choices[if forward { (at + 1) % n } else { (at + n - 1) % n }].to_owned())
     }
 
     /// Whether `text` can be a field's value: a field with choices takes only them.
-    pub fn accepts(field: Field, text: &str) -> Result<(), &'static str> {
-        match Self::choices(field) {
+    pub fn accepts(&self, field: Field, text: &str) -> Result<(), &'static str> {
+        match self.choices(field) {
             Some(choices) if !choices.contains(&text) => Err("Choose one of the field's values (Left, Right or Space)"),
             _ => Ok(()),
         }
@@ -191,7 +197,6 @@ impl Form {
 
     /// Whether a field can be typed in, else why not.
     pub fn field_ready(&self, field: Field) -> Result<(), &'static str> {
-        if let Some(why) = self.kind.missing() { return Err(why); }
         match field {
             Field::Password if self.value(Field::Secret) == "none" => Err("No password: the server signs this user in another way"),
             Field::CaFile if self.value(Field::Tls) != "verify-full" => Err("Used with verify-full only"),
@@ -206,9 +211,8 @@ impl Form {
             Stop::Kind | Stop::Cancel => Ok(()),
             Stop::Field(field) if !self.fields().contains(&field) => Err("Not a field of this kind"),
             Stop::Field(field) => self.field_ready(field),
-            Stop::Save => self.kind.missing().map_or(Ok(()), Err),
             Stop::Test if matches!(self.test, Probe::Testing(_)) => Err("Testing…"),
-            Stop::Test => self.kind.missing().map_or(Ok(()), Err),
+            Stop::Save | Stop::Test => Ok(()),
         }
     }
 
@@ -235,6 +239,9 @@ impl Form {
         if kind == self.kind { return; }
         self.kind = kind;
         self.put(Field::Port, kind.port().to_string());
+        if self.value(Field::Secret) == "none" && self.choices(Field::Secret).is_some_and(|c| !c.contains(&"none")) {
+            self.put(Field::Secret, Secret::Keyring.key().to_owned());
+        }
         self.errors.clear();
         self.test = Probe::Idle;
         if self.stop_ready(self.focus).is_err() { self.focus = Stop::Kind; }
@@ -268,6 +275,7 @@ impl Form {
         if port.is_none() { errors.push((Field::Port, "A port number from 1 to 65535".to_owned())); }
         let tls = Tls::from_key(self.value(Field::Tls)).unwrap_or(Tls::VerifyFull);
         let secret = Secret::from_key(self.value(Field::Secret)).unwrap_or(Secret::Keyring);
+        if self.kind == Kind::Redshift && secret == Secret::None { errors.push((Field::Secret, REDSHIFT_PASSWORD.to_owned())); }
         let ca = self.value(Field::CaFile).trim();
         let ca_file = (tls == Tls::VerifyFull && !ca.is_empty()).then(|| list_folder.join(ca));
         if let Some(file) = &ca_file && !file.is_file() { errors.push((Field::CaFile, format!("No file at {}", file.display()))); }
@@ -353,7 +361,8 @@ impl Form {
                 Ok(server) => {
                     // A new password is needed where none is stored yet.
                     let kept = self.stored == Some(server.secret);
-                    if server.secret != Secret::None && !kept && self.password().is_none() { errors.push((Field::Password, "Required, or choose none".to_owned())); }
+                    let why = if self.kind == Kind::Redshift { "Required" } else { "Required, or choose none" };
+                    if server.secret != Secret::None && !kept && self.password().is_none() { errors.push((Field::Password, why.to_owned())); }
                     Some(server)
                 }
                 Err(e) => { errors.extend(e); None }
@@ -384,15 +393,16 @@ mod tests {
         form.focus = Stop::Kind;
         form.set_kind(Kind::Duckdb);
         assert_eq!(form.stops()[..3], [Stop::Kind, Stop::Field(Field::Name), Stop::Field(Field::Path)], "DuckDB takes a file");
-        form.set_kind(Kind::Redshift);
-        assert_eq!(form.stops(), [Stop::Kind, Stop::Cancel], "a kind without its driver: its fields are disabled");
-        assert_eq!(form.field_ready(Field::Host), Err("Redshift arrives with ticket 09"));
         form.set_kind(Kind::Postgresql);
         assert_eq!(form.value(Field::Port), "5432");
         assert_eq!(form.stops().iter().filter_map(|s| match s { Stop::Field(f) => Some(*f), _ => None }).collect::<Vec<_>>(),
             [Field::Name, Field::Host, Field::Port, Field::Database, Field::User, Field::Secret, Field::Password, Field::Tls, Field::CaFile, Field::Production, Field::Id]);
+        form.put(Field::Secret, "none".into());
         form.set_kind(Kind::Redshift);
         assert_eq!(form.value(Field::Port), "5439");
+        assert_eq!((form.value(Field::Secret), form.choices(Field::Secret)), ("keyring", Some(REDSHIFT_SECRETS)), "Redshift signs in with a password");
+        assert_eq!(form.cycled(Field::Secret, false).as_deref(), Some("plaintext"));
+        assert!(form.accepts(Field::Secret, "none").is_err());
     }
 
     #[test]
@@ -401,7 +411,7 @@ mod tests {
         form.set_kind(Kind::Postgresql);
         assert_eq!(form.cycled(Field::Tls, true).as_deref(), Some("disable"), "verify-full wraps to disable");
         assert_eq!(form.cycled(Field::Secret, false).as_deref(), Some("none"));
-        assert_eq!(Form::accepts(Field::Tls, "prefer"), Err("Choose one of the field's values (Left, Right or Space)"));
+        assert_eq!(form.accepts(Field::Tls, "prefer"), Err("Choose one of the field's values (Left, Right or Space)"));
         form.put(Field::Password, "pässword".into());
         assert_eq!(form.shown(Field::Password), "••••••••");
         form.put(Field::Secret, "none".into());

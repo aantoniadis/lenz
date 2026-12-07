@@ -3,7 +3,7 @@
 For the code reader, see the [terminal editor guide](code/tui.md).
 
 **Lenz SQL** (`lenz sql --tui [FILE.sql]`, installed as `lenz-sql-tui`) is in development. Both adapters run
-the same `crates/sql-core` over SQLite, DuckDB and PostgreSQL connections listed in `connections.toml` (opened
+the same `crates/sql-core` over SQLite, DuckDB, PostgreSQL and Redshift connections listed in `connections.toml` (opened
 read-only until **Allow Writes…**),
 inside Lenz Code's whole view:
 
@@ -11,18 +11,25 @@ inside Lenz Code's whole view:
   (`$XDG_CONFIG_HOME/lenz-sql/`) without hand editing. The form picks a kind (SQLite, DuckDB, PostgreSQL,
   Redshift; Left/Right or a click), then its fields: Tab and Shift+Tab (or Down and Up) move between those that are
   enabled, Enter saves (or tests, or cancels, on that button), Escape cancels, Ctrl+V in the GUI and a terminal's
-  paste insert text. SQLite, DuckDB and PostgreSQL connect; Redshift shows its fields disabled with the ticket
-  that brings it. A PostgreSQL form takes host, port, database, user, where the password lives (**keyring**, the
+  paste insert text. A PostgreSQL or Redshift form takes host, port, database, user, where the password lives (**keyring**, the
   OS keyring under service `lenz-sql`; **plaintext**, `secrets.toml` beside the list, written readable by the user
-  only, with a warning under the choice; **none**), the password (shown as dots, empty on Edit to keep the stored
+  only, with a warning under the choice; **none**, not for Redshift), the password (shown as dots, empty on Edit to keep the stored
   one) and TLS (**verify-full**, the default, with an optional CA file; **require**, encrypted without checking the
   certificate; **disable**). Every kind has **Production** (no/yes): yes is written as `production = true` and
   tags the connection (below). Fields with choices step with Left/Right/Space, or a click on the focused field in the
   GUI, and take no typing. Passwords never go into the list, a notice or the history; Delete removes the stored one.
-  `statement_timeout` (for example `"30s"`) is a list key only. Read-only, each PostgreSQL statement runs alone in
+  `statement_timeout` (for example `"30s"`; milliseconds on Redshift) is a list key only. Read-only, each PostgreSQL statement runs alone in
   its own `READ ONLY` transaction, paged through a cursor, and `COPY … TO` is refused before it is sent; Stop sends the server's
   cancel request. One result keeps its cursor open per connection: running another statement ends it, and fetching
-  more of the earlier one then says so. DuckDB runs through the user's own `duckdb` CLI (on `PATH`, or the editor
+  more of the earlier one then says so. **Redshift is untested**: it is built from AWS's documentation without a
+  cluster to try it on, through the PostgreSQL driver (port 5439, verify-full by default), so please report what you
+  find. Each statement runs in its own `READ ONLY` transaction; Redshift has no savepoints, so a query (by its first
+  word, `SELECT` or `WITH`) pages through a cursor and anything else runs as itself, Refresh Schema and Compare end
+  an open result's cursor first, and reads wait for a write transaction's Commit or Rollback. `UNLOAD` is refused
+  read-only like `COPY … TO`. The schema comes from `SVV_ALL_TABLES`, `SVV_ALL_COLUMNS` and `SVV_REDSHIFT_FUNCTIONS`.
+  When Stop's cancel requests have not ended a query after 2 s, a second session ends the first with
+  `PG_TERMINATE_BACKEND` and Lenz SQL connects again; the notice says the session restarted. IAM credentials are not
+  supported yet. DuckDB runs through the user's own `duckdb` CLI (on `PATH`, or the editor
   settings' `duckdb_executable`; without one the connection says how to set it): one process per connection, with
   `-readonly` until Allow Writes, so settings, attachments and temporary tables carry between statements, and column types come from
   `DESCRIBE`. Read-only, `COPY … TO` and `EXPORT DATABASE` are refused; dot commands, a second statement and an unterminated string or comment
@@ -89,7 +96,8 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   The fetched rows (in the view's order) are written at once; **Whole result** runs a plain read (SELECT, VALUES,
   SHOW, EXPLAIN without ANALYZE) again on the connection and streams every row, past the 200,000-row bound, Stop
   ending it with no file written. PostgreSQL reads it through a cursor of its own in a `READ ONLY` transaction (a
-  savepoint when a result's cursor is open, which stays), and Stop sends the server's cancel request; DuckDB runs
+  savepoint when a result's cursor is open, which stays; Redshift ends that cursor first and waits for a write
+  transaction's end), and Stop sends the server's cancel request; DuckDB runs
   it in the connection's CLI after reading the open result to its end. All write a
   temporary file beside the target and rename it once complete.
 - Writes: **Allow Writes…** (F7) reopens the active file's connection writable; it is off again on reconnect,
@@ -108,16 +116,18 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
 - Schema compare: **Compare Schemas…** (F7) picks a left and right side with Left/Right: two connections, or a
   connection and a folder of `.sql` files (typed or pasted; `~/` is the home folder, a relative path starts there).
   Each connection's schema is read on its own worker, in a read-only transaction on PostgreSQL (a savepoint, rolled
-  back, when a result's cursor is open); DuckDB's open result fetches no more rows. Stop drops the replies; the read
+  back, when a result's cursor is open; Redshift ends that cursor first); DuckDB's open result fetches no more rows. Stop drops the replies; the read
   itself runs to its end. Normalized DDL is written one file per object to
   `<cache>/lenz-sql/compare/<connection>/{tables,views,indexes,sequences,functions}/<schema.name>.sql`, each folder
   emptied first, so an unchanged schema writes the same bytes and one added column changes one table file. SQLite
   and DuckDB's stored statements are pretty-printed one column a line; PostgreSQL's tables are built from its catalog
-  (columns, defaults, NOT NULL, constraints) and its views, indexes and functions come from `pg_get_*def`. Lenz
+  (columns, defaults, NOT NULL, constraints) and its views, indexes and functions come from `pg_get_*def`.
+  Redshift's tables are built from `SVV_ALL_COLUMNS` (columns, defaults, NOT NULL), its views come from `pg_views`
+  and its functions by signature from `SVV_REDSHIFT_FUNCTIONS`. Lenz
   Diff opens on the two folders: the GUI starts `lenz-diff` in its own window, the terminal app runs `lenz-diff-tui`
   in the same terminal and returns when it quits. Both are looked for beside Lenz SQL; when missing, a dialog
   names the path. Not compared: SQLite triggers, DuckDB macro defaults, PostgreSQL tables without columns, and
-  Redshift (refused). A folder side must use the same layout. A side with a write transaction open is refused
+  Redshift's constraints, distribution and sort keys, encodings and function bodies. A folder side must use the same layout. A side with a write transaction open is refused
   until Commit or Rollback; Allow Writes and Read-Only wait for a running compare.
 - Keys: F7 opens Lenz SQL's command menu, which lists disabled commands with their reasons; Lenz Code's own menu
   stays on its keys. F6 moves between the editor and the result grid, and from the Database panel back to the editor (arrows, Page Up/Down, Home/End, `s` sort, `/`

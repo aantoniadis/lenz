@@ -567,8 +567,9 @@ struct Run {
     /// A statement failed: the rest are skipped.
     failed: bool,
     statements: usize,
-    /// Stop restarted the database's session (DuckDB's CLI exits when interrupted).
-    restarted: bool,
+    /// Why Stop restarted the database's session (DuckDB's CLI exits when interrupted; Redshift's query may outlive
+    /// cancel).
+    restarted: Option<&'static str>,
 }
 
 /// The grid cursor after `to`, clamped to the shown result.
@@ -865,7 +866,6 @@ impl Sql {
     /// Whether the target connection can open again for writing (`writes`) or read-only, else why not.
     fn switchable(&self, editor: &Session, writes: bool) -> Result<(), &'static str> {
         let c = self.target(editor).ok_or("Open a file with a connection, or select one in the Database panel, first")?;
-        if let Some(why) = c.kind.missing() { return Err(why); }
         if self.failed.contains_key(&c.id) { return Err("The connection could not be opened: fix it, then Reload Connections"); }
         if self.run.is_some() { return Err(RUNNING); }
         if self.exporting.is_some() { return Err(EXPORTING); }
@@ -959,7 +959,7 @@ impl Sql {
                 match command {
                     Command::FormFocus(stop) => form.stop_ready(*stop),
                     Command::FormText(text) => match form.focus {
-                        Stop::Field(field) => form.field_ready(field).and_then(|()| Form::accepts(field, text)),
+                        Stop::Field(field) => form.field_ready(field).and_then(|()| form.accepts(field, text)),
                         _ => Err("No field has the focus"),
                     },
                     Command::FormTest => form.stop_ready(Stop::Test),
@@ -1077,7 +1077,6 @@ impl Sql {
             Command::RefreshSchema | Command::NewConsole => match self.target(editor) {
                 None => Err("Select a connection in the Database panel first"),
                 Some(c) if command == &Command::RefreshSchema && self.links.iter().any(|l| l.connection.id == c.id && l.tx == Tx::Aborted) => Err(ABORTED),
-                Some(c) if command == &Command::RefreshSchema => c.kind.missing().map_or(Ok(()), Err),
                 Some(_) => Ok(()),
             },
             Command::LocateConsole => match active_file(editor) {
@@ -1622,7 +1621,7 @@ impl Sql {
                     (None, Some(id), Some(stored)) if stored == server.secret => postgres::Password::Stored(id.clone(), secrets),
                     (None, _, _) => postgres::Password::Given(None),
                 };
-                postgres::test(server, password, self.serial, self.outbox.clone());
+                postgres::test(server, password, form.kind == connections::Kind::Redshift, self.serial, self.outbox.clone());
             }
         }
     }
@@ -1861,8 +1860,6 @@ impl Sql {
         if !folder && c.left == c.right { return Err("Pick two different sides"); }
         for i in [Some(c.left), (!folder).then_some(c.right)].into_iter().flatten() {
             let connection = self.connections.get(i).ok_or("No such connection")?;
-            compare::queries(connection.kind)?;
-            if let Some(why) = connection.kind.missing() { return Err(why); }
             if self.failed.contains_key(&connection.id) { return Err("A side's connection could not be opened: fix it, then Reload Connections"); }
             // A write transaction's uncommitted changes are not the schema others see; its locks stay out of the read.
             if self.links.iter().any(|l| l.connection.id == connection.id && l.tx != Tx::None) { return Err(COMPARE_IN_TRANSACTION); }
@@ -1896,7 +1893,7 @@ impl Sql {
         for id in &ids {
             self.open(id);
             let Some(link) = self.links.iter().find(|l| &l.connection.id == id) else { return };
-            let Ok(queries) = compare::queries(link.connection.kind) else { return };
+            let queries = compare::queries(link.connection.kind);
             link.db.read(request, queries);
             sides.push((link.serial, link.connection.clone(), None));
         }
@@ -2042,7 +2039,7 @@ impl Sql {
         }).collect();
         if let Some(old) = self.results.insert(file.clone(), Results { statements, shown: 0, connection: name, total: None }) { self.close(&old); }
         self.mark = Some((file.clone(), 0..0, snapshot.key()));
-        self.run = Some(Run { file, link, started: now, sent: None, first, stopping: false, failed: false, statements: 0, restarted: false });
+        self.run = Some(Run { file, link, started: now, sent: None, first, stopping: false, failed: false, statements: 0, restarted: None });
         self.send_next();
     }
 
@@ -2083,8 +2080,10 @@ impl Sql {
         let total = statement::seconds(now.saturating_duration_since(run.started));
         let n = run.statements;
         let notice = match (run.stopping, run.failed, n) {
-            (true, _, _) if run.restarted => format!("Stopped after {total}; {}", duckdb::RESTARTED),
-            (true, _, _) => format!("Stopped after {total}"),
+            (true, _, _) => match run.restarted {
+                Some(why) => format!("Stopped after {total}; {why}"),
+                None => format!("Stopped after {total}"),
+            },
             (false, true, _) => format!("Failed after {total}"),
             (false, false, 1) => format!("Ran 1 statement in {total} client time"),
             (false, false, n) => format!("Ran {n} statements in {total} client time"),
@@ -2146,9 +2145,11 @@ impl Sql {
                 self.notice = Some(match outcome {
                     Ok(n) => format!("Exported {n} {} to {}", rows_word(n), target.display()),
                     // SQLite says interrupted; PostgreSQL gives its cancel code.
-                    Err(e) if e.contains(duckdb::RESTARTED) => format!("Export stopped: no file written; {}", duckdb::RESTARTED),
-                    Err(e) if e.contains("interrupt") || e.contains("57014") => "Export stopped: no file written".to_owned(),
-                    Err(e) => format!("Export failed, no file written: {e}"),
+                    Err(e) => match restarted(&e) {
+                        Some(why) => format!("Export stopped: no file written; {why}"),
+                        None if e.contains("interrupt") || e.contains("57014") => "Export stopped: no file written".to_owned(),
+                        None => format!("Export failed, no file written: {e}"),
+                    },
                 });
                 return;
             }
@@ -2238,14 +2239,14 @@ impl Sql {
                     // A fetch that failed or was stopped: the rows fetched stay.
                     s.fetching = false;
                     s.rows.more = false;
-                    self.notice = Some(match error {
-                        e if e.contains(duckdb::RESTARTED) => format!("Stopped fetching; the rows fetched stay; {}", duckdb::RESTARTED),
-                        e if e.contains("interrupt") => "Stopped fetching; the rows fetched stay".to_owned(),
-                        e => e,
+                    self.notice = Some(match restarted(&error) {
+                        Some(why) => format!("Stopped fetching; the rows fetched stay; {why}"),
+                        None if error.contains("interrupt") => "Stopped fetching; the rows fetched stay".to_owned(),
+                        None => error,
                     });
                     return;
                 }
-                if let Some(run) = &mut self.run { run.restarted |= stopping && error.contains(duckdb::RESTARTED); }
+                if let Some(run) = &mut self.run && stopping { run.restarted = run.restarted.or(restarted(&error)); }
                 let Some(s) = self.find(statement) else { return };
                 s.state = if stopping { State::Stopped } else { State::Failed(error) };
                 s.elapsed = Some(elapsed);
@@ -2275,6 +2276,9 @@ impl Sql {
         }
     }
 }
+
+/// What a driver's error says its session restarted, to repeat in the notice.
+fn restarted(error: &str) -> Option<&'static str> { [duckdb::RESTARTED, postgres::RESTARTED].into_iter().find(|r| error.contains(r)) }
 
 fn rows_word(n: usize) -> &'static str { if n == 1 { "row" } else { "rows" } }
 

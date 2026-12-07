@@ -21,10 +21,16 @@
 //! A whole-result export runs its statement again through a cursor of its own, a page at a time into a temporary
 //! file renamed over the target at the end: in a `READ ONLY` transaction, or under a savepoint in the open cursor's
 //! transaction so that cursor stays. Stop cancels it as a statement, and no file is left.
+//!
+//! Redshift speaks the same protocol, built from AWS's documentation without a cluster to try it on (see
+//! `docs/tui.md`). It has no savepoints: a query, by its first word, goes through a cursor, anything else runs as
+//! itself; a schema read or whole-result export ends the open result's cursor first and waits for Commit or Rollback.
+//! Its schema comes from the `SVV_ALL_*` views, `UNLOAD` is refused like `COPY … TO`, and when cancel requests do not
+//! end a query, a second session ends the first with `PG_TERMINATE_BACKEND` and Lenz SQL connects again.
 use std::{
     ops::RangeInclusive,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}},
+    sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}},
     time::{Duration, Instant},
 };
 
@@ -36,10 +42,11 @@ use rustls::{
     pki_types::{CertificateDer, ServerName, UnixTime, pem::PemObject},
 };
 use tokio::sync::mpsc;
-use tokio_postgres::{Client, SimpleQueryMessage, config::SslMode, types::Type};
+use tokio_postgres::{CancelToken, Client, SimpleQueryMessage, config::SslMode, types::Type};
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::{
+    compare::{REDSHIFT_TYPE, redshift_schemas},
     connections::{Secret, Server, Tls},
     db::{Done, Event, READ_ROWS, Table, Tx},
     export::{self, Format},
@@ -49,6 +56,19 @@ use crate::{
 /// Why `COPY … TO` is refused.
 pub const WRITES_FILE: &str = "COPY … TO writes a file or runs a program on the server, which read-only mode does not \
      allow: Allow Writes first";
+
+/// Why `UNLOAD` is refused on a read-only Redshift connection.
+pub const UNLOADS: &str = "UNLOAD writes files to Amazon S3, which read-only mode does not allow: Allow Writes first";
+
+/// Why Redshift reads nothing beside a write transaction.
+pub const NO_SAVEPOINTS: &str = "Redshift has no savepoints, so this read would end the write transaction: Commit or Rollback first";
+
+/// What Stop did when Redshift did not cancel the query.
+pub const RESTARTED: &str = "Redshift did not cancel the query, so Lenz SQL ended its session from a second one and connected \
+     again: session settings and any open transaction were discarded";
+
+/// Cancel requests sent to Redshift, 250 ms apart, before a second session ends the first.
+const TERMINATE_AFTER: u32 = 8;
 
 /// Why the schema is not read in an aborted transaction.
 pub const ABORTED: &str = "The transaction was aborted: Rollback first";
@@ -112,8 +132,16 @@ pub struct Postgres {
 }
 
 impl Postgres {
-    /// Connects on a new thread, read-only unless `writes`; [`Event::Opened`] says how that went.
-    pub fn open(server: Server, password: Password, connection: u64, writes: bool, events: async_channel::Sender<Event>) -> Result<Self, String> {
+    /// Connects on a new thread, read-only unless `writes`, to PostgreSQL or `redshift`; [`Event::Opened`] says how
+    /// that went.
+    pub fn open(server: Server, password: Password, connection: u64, writes: bool, redshift: bool, events: async_channel::Sender<Event>) -> Result<Self, String> {
+        Self::start(server, password, connection, writes, redshift.then_some(TERMINATE_AFTER), events)
+    }
+
+    /// As [`Postgres::open`]; Redshift when `terminate` is set: the cancel requests sent before a second session ends
+    /// the first.
+    pub(crate) fn start(server: Server, password: Password, connection: u64, writes: bool, terminate: Option<u32>, events: async_channel::Sender<Event>) -> Result<Self, String> {
+        let redshift = terminate.is_some();
         let (requests, mut rx) = mpsc::unbounded_channel();
         let (cancel, mut cancels) = mpsc::unbounded_channel::<u64>();
         #[expect(clippy::reversed_empty_ranges, reason = "no statement is to stop yet")]
@@ -134,18 +162,26 @@ impl Postgres {
                     Ok(password) => password,
                     Err(e) => return fail(e),
                 };
-                let (client, tls) = match connect(&server, password.as_deref()).await {
+                let (client, tls) = match connect(&server, password.as_deref(), redshift).await {
                     Ok(connected) => connected,
                     Err(e) => return fail(e),
                 };
                 // Cancel requests go on their own connection while the session waits for the server.
-                let token = client.cancel_token();
-                let session = Session { client, events: events.clone(), connection, stop: window, halt: halted, current: running.clone(), open: None, writes, tx: Tx::None };
+                let link = Arc::new(Mutex::new((client.cancel_token(), if redshift { backend(&client).await } else { 0 })));
+                let terminated = Arc::new(AtomicBool::new(false));
+                let session = Session { client, events: events.clone(), connection, stop: window, halt: halted, current: running.clone(), open: None, writes, tx: Tx::None,
+                    redshift, server: server.clone(), password: password.clone(), link: link.clone(), terminated: terminated.clone() };
                 tokio::spawn(async move {
                     while let Some(id) = cancels.recv().await {
                         // A request that reaches the server before the statement does is lost: send it again.
-                        for _ in 0..20 {
+                        for attempt in 0..20 {
                             if running.load(Ordering::SeqCst) != id { break; }
+                            let Ok((token, pid)) = link.lock().map(|l| (*l).clone()) else { break };
+                            if terminate == Some(attempt) {
+                                terminated.store(true, Ordering::SeqCst);
+                                end_backend(&server, password.as_deref(), pid).await;
+                                break;
+                            }
                             let _ = token.cancel_query(tls.clone()).await;
                             tokio::time::sleep(Duration::from_millis(250)).await;
                         }
@@ -200,17 +236,18 @@ impl Drop for Postgres {
 
 /// Tests the form's connection on a thread of its own: the server's version and whether it is encrypted, or why it
 /// did not connect. The outcome arrives as [`Event::Tested`].
-pub fn test(server: Server, password: Password, test: u64, events: async_channel::Sender<Event>) {
+pub fn test(server: Server, password: Password, redshift: bool, test: u64, events: async_channel::Sender<Event>) {
     let spawned = std::thread::Builder::new().name("lenz-sql-test".into()).spawn({
         let events = events.clone();
         move || {
             let outcome = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string()).and_then(|runtime| runtime.block_on(async {
                 let password = password.read(server.secret)?;
-                let (client, _) = connect(&server, password.as_deref()).await?;
-                let rows = client.simple_query("SHOW server_version").await.map_err(|e| error(&e))?;
+                let (client, _) = connect(&server, password.as_deref(), redshift).await?;
+                let rows = client.simple_query(if redshift { "SELECT version()" } else { "SHOW server_version" }).await.map_err(|e| error(&e))?;
                 let version = rows.iter().find_map(|m| match m { SimpleQueryMessage::Row(r) => r.get(0).map(str::to_owned), _ => None }).unwrap_or_default();
                 let tls = if server.tls == Tls::Disable { "not encrypted" } else { "encrypted" };
-                Ok(format!("Connected: PostgreSQL {version}, {tls}, read-only"))
+                let product = if redshift { format!("Redshift {}", redshift_version(&version)) } else { format!("PostgreSQL {version}") };
+                Ok(format!("Connected: {product}, {tls}, read-only"))
             }));
             let _ = events.send_blocking(Event::Tested { test, outcome });
         }
@@ -218,15 +255,32 @@ pub fn test(server: Server, password: Password, test: u64, events: async_channel
     if let Err(e) = spawned { let _ = events.send_blocking(Event::Tested { test, outcome: Err(e.to_string()) }); }
 }
 
-/// Connects to `server`, with the TLS connector its cancel requests use.
-async fn connect(server: &Server, password: Option<&str>) -> Result<(Client, MakeRustlsConnect), String> {
+/// Redshift's version in `SELECT version()`'s text ("… Redshift 1.0.12103"), or that text.
+fn redshift_version(text: &str) -> &str {
+    text.split_once("Redshift ").map_or(text, |(_, v)| v.split_whitespace().next().unwrap_or(v))
+}
+
+/// The session's backend, which a second session ends when cancel requests do not end its query.
+async fn backend(client: &Client) -> i32 {
+    let rows = client.simple_query("SELECT pg_backend_pid()").await.unwrap_or_default();
+    rows.iter().find_map(|m| match m { SimpleQueryMessage::Row(r) => r.get(0).and_then(|p| p.parse().ok()), _ => None }).unwrap_or(0)
+}
+
+/// Ends Redshift session `pid` from a second session, when its query did not end on cancel.
+async fn end_backend(server: &Server, password: Option<&str>, pid: i32) {
+    if let Ok((client, _)) = connect(server, password, true).await { let _ = client.simple_query(&format!("SELECT pg_terminate_backend({pid})")).await; }
+}
+
+/// Connects to `server`, with the TLS connector its cancel requests use. Redshift takes `statement_timeout` (in
+/// milliseconds) by SET, not as a startup option.
+async fn connect(server: &Server, password: Option<&str>, redshift: bool) -> Result<(Client, MakeRustlsConnect), String> {
     let tls = tls(server)?;
     let mut config = tokio_postgres::Config::new();
     config.host(&server.host).port(server.port).dbname(&server.database).user(&server.user).application_name("lenz-sql")
         .connect_timeout(Duration::from_secs(10))
         .ssl_mode(if server.tls == Tls::Disable { SslMode::Disable } else { SslMode::Require });
     if let Some(password) = password { config.password(password); }
-    if let Some(timeout) = &server.statement_timeout { config.options(format!("-c statement_timeout={timeout}")); }
+    if let Some(timeout) = server.statement_timeout.as_ref().filter(|_| !redshift) { config.options(format!("-c statement_timeout={timeout}")); }
     let (client, connection) = config.connect(tls.clone()).await.map_err(|e| {
         let why = error(&e);
         match (server.secret, password) {
@@ -235,6 +289,10 @@ async fn connect(server: &Server, password: Option<&str>) -> Result<(Client, Mak
         }
     })?;
     tokio::spawn(async move { let _ = connection.await; });
+    // The list allows digits and letters only.
+    if let Some(timeout) = server.statement_timeout.as_ref().filter(|_| redshift) {
+        client.batch_execute(&format!("SET statement_timeout TO {timeout}")).await.map_err(|e| error(&e))?;
+    }
     Ok((client, tls))
 }
 
@@ -292,20 +350,27 @@ fn error(e: &tokio_postgres::Error) -> String {
     out
 }
 
-/// Whether `sql` is `COPY … TO`, by its words outside quotes and comments (lexically when the tokenizer refuses).
-fn writes_file(sql: &str) -> bool {
+/// `sql`'s words outside quotes and comments, in upper case; split lexically when the tokenizer refuses.
+fn words(sql: &str) -> Vec<String> {
     use sqlparser::tokenizer::{Token, Tokenizer};
     match Tokenizer::new(&sqlparser::dialect::PostgreSqlDialect {}, sql).tokenize() {
-        Ok(tokens) => {
-            let mut words = tokens.iter().filter_map(|t| match t { Token::Word(w) if w.quote_style.is_none() => Some(w.value.to_ascii_uppercase()), _ => None });
-            words.next().as_deref() == Some("COPY") && words.any(|w| w == "TO")
-        }
-        Err(_) => {
-            let lower = sql.trim_start().to_ascii_lowercase();
-            lower.starts_with("copy") && lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| w == "to")
-        }
+        Ok(tokens) => tokens.iter().filter_map(|t| match t { Token::Word(w) if w.quote_style.is_none() => Some(w.value.to_ascii_uppercase()), _ => None }).collect(),
+        Err(_) => sql.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|w| !w.is_empty()).map(str::to_ascii_uppercase).collect(),
     }
 }
+
+/// Why `sql` writes outside the database, which read-only mode refuses: `COPY … TO`, and on Redshift `UNLOAD`.
+fn writes_file(sql: &str, redshift: bool) -> Option<&'static str> {
+    let words = words(sql);
+    match words.first().map(String::as_str) {
+        Some("COPY") if words.iter().any(|w| w == "TO") => Some(WRITES_FILE),
+        Some("UNLOAD") if redshift => Some(UNLOADS),
+        _ => None,
+    }
+}
+
+/// Whether a Redshift cursor takes `sql`: a query, by its first word. Without savepoints a DECLARE cannot be tried.
+fn cursor_holds(sql: &str) -> bool { matches!(words(sql).first().map(String::as_str), Some("SELECT" | "WITH")) }
 
 /// The connection on its thread.
 struct Session {
@@ -320,15 +385,52 @@ struct Session {
     writes: bool,
     /// The write transaction, as last told to the core.
     tx: Tx,
+    redshift: bool,
+    /// How to connect again after Redshift's session is ended.
+    server: Server,
+    password: Option<String>,
+    /// The session's cancel token and backend, which the cancel task reads.
+    link: Arc<Mutex<(CancelToken, i32)>>,
+    /// Set by the cancel task when it ended the session.
+    terminated: Arc<AtomicBool>,
 }
 
 impl Session {
     fn client(&self) -> &Client { &self.client }
 
+    /// A cursor's DECLARE word PostgreSQL takes; Redshift documents a plain `CURSOR`.
+    fn no_scroll(&self) -> &'static str { if self.redshift { "" } else { "NO SCROLL " } }
+
     async fn send(&self, event: Event) { let _ = self.events.send(event).await; }
 
-    async fn fail(&self, statement: u64, error: String, started: Instant) {
+    async fn fail(&mut self, statement: u64, error: String, started: Instant) {
+        let error = self.restarted(error).await;
         self.send(Event::Failed { connection: self.connection, statement, error, elapsed: started.elapsed() }).await;
+    }
+
+    /// `error`, and when Stop ended Redshift's session from a second one, a new session and the note that says so.
+    async fn restarted(&mut self, error: String) -> String {
+        if !self.terminated.swap(false, Ordering::SeqCst) { return error; }
+        self.open = None;
+        if self.tx != Tx::None { self.tell(Tx::None, Some(Done::RolledBack)).await; }
+        match connect(&self.server, self.password.as_deref(), true).await {
+            Ok((client, _)) => {
+                let pid = backend(&client).await;
+                if let Ok(mut link) = self.link.lock() { *link = (client.cancel_token(), pid); }
+                self.client = client;
+                format!("{error}\n{RESTARTED}")
+            }
+            Err(e) => format!("{error}\n{RESTARTED}, but connecting failed: {e}. Reload Connections to try again"),
+        }
+    }
+
+    /// Redshift has no savepoints: a read beside the open result ends its cursor first, and one beside a write
+    /// transaction waits for Commit or Rollback.
+    async fn alone(&mut self) -> Result<(), String> {
+        if !self.redshift { return Ok(()); }
+        if self.tx == Tx::Open { return Err(NO_SAVEPOINTS.into()); }
+        self.end().await;
+        Ok(())
     }
 
     async fn tell(&mut self, tx: Tx, done: Option<Done>) {
@@ -359,15 +461,16 @@ impl Session {
             Request::Fetch { statement, fetch } => self.fetch(statement, fetch).await,
             Request::Close { statement } => if self.open.as_ref().is_some_and(|(s, _)| *s == statement) { self.end().await; },
             Request::Catalog { request } => {
-                let catalog = self.catalog().await.map(Arc::new);
+                let catalog = match self.alone().await { Ok(()) => self.catalog().await.map(Arc::new), Err(e) => Err(e) };
                 self.send(Event::Catalog { connection: self.connection, request, catalog }).await;
             }
             Request::Read { request, queries } => {
-                let tables = self.read(&queries).await;
+                let tables = match self.alone().await { Ok(()) => self.read(&queries).await, Err(e) => Err(e) };
                 self.send(Event::Read { connection: self.connection, request, tables }).await;
             }
             Request::Export { export, sql, format, target } => {
-                let outcome = self.export(export, &sql, format, &target).await;
+                let outcome = match self.alone().await { Ok(()) => self.export(export, &sql, format, &target).await, Err(e) => Err(e) };
+                let outcome = match outcome { Err(e) => Err(self.restarted(e).await), written => written };
                 self.send(Event::Exported { connection: self.connection, export, outcome }).await;
             }
         }
@@ -379,7 +482,7 @@ impl Session {
     /// A whole-result export: in a read-only transaction of its own, or under a savepoint in the open cursor's, rolled
     /// back so the transaction keeps none of its locks.
     async fn export(&self, export: u64, sql: &str, format: Format, target: &Path) -> Result<usize, String> {
-        if writes_file(sql) { return Err(WRITES_FILE.into()); }
+        if let Some(why) = writes_file(sql, self.redshift) { return Err(why.into()); }
         self.current.store(export, Ordering::SeqCst);
         if self.stopped(export) {
             self.current.store(0, Ordering::SeqCst);
@@ -419,9 +522,11 @@ impl Session {
             }
             Ok(n)
         };
-        client.batch_execute("SAVEPOINT lenz_declare").await.map_err(|e| error(&e))?;
-        match client.batch_execute(&format!("DECLARE {EXPORT_CURSOR} NO SCROLL CURSOR FOR {sql}")).await {
-            Ok(()) => {
+        let cursor = !self.redshift || cursor_holds(sql);
+        if cursor && !self.redshift { client.batch_execute("SAVEPOINT lenz_declare").await.map_err(|e| error(&e))?; }
+        let declared = if cursor { client.batch_execute(&format!("DECLARE {EXPORT_CURSOR} {}CURSOR FOR {sql}", self.no_scroll())).await.map(|()| true) } else { Ok(false) };
+        match declared {
+            Ok(true) => {
                 loop {
                     // Between pages no query runs for the cancel request to end.
                     if self.stopped(export) { return Err(CANCELED.into()); }
@@ -432,7 +537,8 @@ impl Session {
                 client.batch_execute(&format!("CLOSE {EXPORT_CURSOR}")).await.map_err(|e| error(&e))?;
             }
             // Not a query a cursor holds (SHOW, EXPLAIN, …): it runs as itself, its rows together.
-            Err(e) if e.code() == Some(&tokio_postgres::error::SqlState::SYNTAX_ERROR) => {
+            Ok(false) => { write(client.simple_query(sql).await.map_err(|e| error(&e))?)?; }
+            Err(e) if !self.redshift && e.code() == Some(&tokio_postgres::error::SqlState::SYNTAX_ERROR) => {
                 client.batch_execute("ROLLBACK TO SAVEPOINT lenz_declare").await.map_err(|e| error(&e))?;
                 write(client.simple_query(sql).await.map_err(|e| error(&e))?)?;
             }
@@ -465,7 +571,7 @@ impl Session {
     async fn run(&mut self, statement: u64, sql: &str) {
         let started = Instant::now();
         self.end().await;
-        if !self.writes && writes_file(sql) { return self.fail(statement, WRITES_FILE.into(), started).await; }
+        if let Some(why) = writes_file(sql, self.redshift).filter(|_| !self.writes) { return self.fail(statement, why.into(), started).await; }
         self.current.store(statement, Ordering::SeqCst);
         if self.stop.lock().is_ok_and(|w| w.contains(&statement)) {
             self.current.store(0, Ordering::SeqCst);
@@ -506,12 +612,14 @@ impl Session {
         let prepared = client.prepare(sql).await.map_err(|e| error(&e))?;
         let columns: Vec<Column> = prepared.columns().iter().map(|c| Column { name: c.name().to_owned(), declared: Some(c.type_().name().to_owned()) }).collect();
         let types: Vec<Type> = prepared.columns().iter().map(|c| c.type_().clone()).collect();
-        if !columns.is_empty() {
+        if !columns.is_empty() && (!self.redshift || cursor_holds(sql)) {
             // Its own message: a batch that does not parse runs none of its statements.
-            client.batch_execute("SAVEPOINT lenz_declare").await.map_err(|e| error(&e))?;
+            if !self.redshift { client.batch_execute("SAVEPOINT lenz_declare").await.map_err(|e| error(&e))?; }
             // A write transaction keeps no savepoint behind: released, the cursor stays.
-            let release = || async { if self.writes { client.batch_execute("RELEASE SAVEPOINT lenz_declare").await.map_err(|e| error(&e)) } else { Ok(()) } };
-            match client.batch_execute(&format!("DECLARE {CURSOR} NO SCROLL CURSOR FOR {sql}")).await {
+            let release = || async {
+                if self.writes && !self.redshift { client.batch_execute("RELEASE SAVEPOINT lenz_declare").await.map_err(|e| error(&e)) } else { Ok(()) }
+            };
+            match client.batch_execute(&format!("DECLARE {CURSOR} {}CURSOR FOR {sql}", self.no_scroll())).await {
                 Ok(()) => {
                     release().await?;
                     let (rows, more) = self.page(&types).await?;
@@ -522,8 +630,15 @@ impl Session {
                 // Not a query a cursor holds (SHOW, EXPLAIN, UPDATE … RETURNING, a WITH that writes): it runs as
                 // itself below.
                 Err(e) if e.code().is_some_and(|c| [tokio_postgres::error::SqlState::SYNTAX_ERROR, tokio_postgres::error::SqlState::FEATURE_NOT_SUPPORTED].contains(c)) => {
-                    client.batch_execute("ROLLBACK TO SAVEPOINT lenz_declare").await.map_err(|e| error(&e))?;
-                    release().await?;
+                    if self.redshift {
+                        // Without a savepoint the failed DECLARE aborted the transaction: read-only, the statement runs
+                        // in a new one; a write transaction stays aborted.
+                        if self.writes { return Err(error(&e)); }
+                        client.batch_execute("ROLLBACK; BEGIN READ ONLY").await.map_err(|e| error(&e))?;
+                    } else {
+                        client.batch_execute("ROLLBACK TO SAVEPOINT lenz_declare").await.map_err(|e| error(&e))?;
+                        release().await?;
+                    }
                 }
                 Err(e) => return Err(error(&e)),
             }
@@ -613,6 +728,7 @@ impl Session {
     /// transaction when one is open, so it stays, under a savepoint rolled back so that transaction keeps none of the
     /// read's locks (a released one would hold them until it ends).
     async fn catalog(&self) -> Result<Catalog, String> {
+        if self.redshift { return redshift_catalog(&self.read(&redshift_catalog_queries()).await?); }
         let query = catalog_query();
         let client = self.client();
         if self.tx == Tx::Aborted { return Err(ABORTED.into()); }
@@ -629,6 +745,39 @@ impl Session {
         if catalog.relations.len() > 512 || catalog.functions.len() > 512 { return Err("The schema has more than 512 relations or functions; Lenz SQL lists up to 512".into()); }
         Ok(catalog)
     }
+}
+
+/// Redshift's relations and their columns, then its functions, from its `SVV_*` views: up to 513 of each, so more is
+/// refused as PostgreSQL's catalog is.
+fn redshift_catalog_queries() -> Vec<String> {
+    vec![
+        format!("SELECT quote_ident(schema_name) || '.' || quote_ident(table_name) FROM svv_all_tables WHERE database_name = current_database() \
+            AND {} ORDER BY schema_name, table_name LIMIT 513", redshift_schemas("schema_name")),
+        format!("WITH r AS (SELECT schema_name, table_name FROM svv_all_tables WHERE database_name = current_database() AND {} \
+            ORDER BY schema_name, table_name LIMIT 513) SELECT quote_ident(c.schema_name) || '.' || quote_ident(c.table_name), \
+            quote_ident(c.column_name), {REDSHIFT_TYPE} FROM svv_all_columns c JOIN r ON r.schema_name = c.schema_name AND r.table_name = c.table_name \
+            WHERE c.database_name = current_database() ORDER BY c.schema_name, c.table_name, c.ordinal_position", redshift_schemas("schema_name")),
+        format!("SELECT quote_ident(schema_name) || '.' || quote_ident(function_name), argument_type, result_type FROM svv_redshift_functions \
+            WHERE database_name = current_database() AND {} ORDER BY schema_name, function_name, argument_type LIMIT 513", redshift_schemas("schema_name")),
+    ]
+}
+
+/// The catalog from the rows of [`redshift_catalog_queries`].
+fn redshift_catalog(tables: &[Table]) -> Result<Catalog, String> {
+    use code_core::sql_metadata::{Column, Function, Relation};
+    let cell = |row: &[Option<String>], i: usize| row.get(i).cloned().flatten().unwrap_or_default();
+    let [relations, columns, functions] = [0, 1, 2].map(|i| tables.get(i).map_or(&[][..], Vec::as_slice));
+    let mut catalog = Catalog {
+        relations: relations.iter().map(|r| Relation { name: cell(r, 0), columns: Vec::new() }).collect(),
+        functions: functions.iter().map(|r| Function { name: cell(r, 0), arguments: cell(r, 1), result: cell(r, 2) }).collect(),
+        file: None,
+    };
+    for row in columns {
+        let name = cell(row, 0);
+        if let Some(r) = catalog.relations.iter_mut().find(|r| r.name == name) { r.columns.push(Column { name: cell(row, 1), data_type: cell(row, 2) }); }
+    }
+    if catalog.relations.len() > 512 || catalog.functions.len() > 512 { return Err("The schema has more than 512 relations or functions; Lenz SQL lists up to 512".into()); }
+    Ok(catalog)
 }
 
 /// The catalog query Lenz Code reads PostgreSQL's schema with, without its own transaction and settings.

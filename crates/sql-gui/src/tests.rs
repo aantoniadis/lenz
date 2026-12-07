@@ -561,6 +561,16 @@ fn the_connection_form_adds_tests_edits_and_deletes_through_clicks_and_keys(cx: 
     f.v.simulate_keystrokes("escape");
     assert_eq!(dialog(&mut f), None);
     assert!(!config.join("secrets.toml").exists(), "Cancel stores no password");
+    // Redshift: port 5439; a click steps its password's source between the keyring and secrets.toml only.
+    menu(&mut f, &Command::AddConnection);
+    click(&mut f, "kind-redshift");
+    assert_eq!(form(&mut f).value(sql_core::Field::Port), "5439");
+    click(&mut f, "field-secret");
+    click(&mut f, "field-secret");
+    assert_eq!(form(&mut f).value(sql_core::Field::Secret), "plaintext");
+    click(&mut f, "field-secret");
+    assert_eq!(form(&mut f).value(sql_core::Field::Secret), "keyring", "never none");
+    f.v.simulate_keystrokes("escape");
     // Edit renames, keeping the folder by its id.
     menu(&mut f, &Command::EditConnection);
     click(&mut f, "connection-1");

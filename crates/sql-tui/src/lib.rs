@@ -25,7 +25,7 @@ use ratatui::{
 };
 use lenz_content::tree::Row;
 use lenz_terminal_ui::tree;
-use sql_core::{Area, Command, Config, Dialog, Effect, Form, GridMove, MENU, Move, Probe, Sql, State, Statement, Stop, Tx, connections::Kind, panel::Item};
+use sql_core::{Area, Command, Config, Dialog, Effect, GridMove, MENU, Move, Probe, Sql, State, Statement, Stop, Tx, connections::Kind, panel::Item};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[cfg(test)]
@@ -510,9 +510,9 @@ impl App {
                     KeyCode::Left if form.focus == Stop::Kind => Some(kind(Kind::ALL.len() - 1)),
                     KeyCode::Right | KeyCode::Char(' ') if form.focus == Stop::Kind => Some(kind(1)),
                     // A field with choices steps through them; it takes no typing.
-                    KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if field.and_then(Form::choices).is_some() =>
+                    KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') if field.and_then(|f| form.choices(f)).is_some() =>
                         field.and_then(|f| form.cycled(f, key.code != KeyCode::Left)).map(Command::FormText),
-                    _ if field.and_then(Form::choices).is_some() => None,
+                    _ if field.and_then(|f| form.choices(f)).is_some() => None,
                     KeyCode::Backspace => field.map(|f| { let mut text = form.value(f).to_owned(); text.pop(); Command::FormText(text) }),
                     KeyCode::Char(c) if !ctrl => field.map(|f| Command::FormText(format!("{}{c}", form.value(f)))),
                     _ => None,
@@ -882,18 +882,16 @@ impl App {
                     if let Some((text, st)) = below { lines.extend(wrap(&text, room).into_iter().map(|l| Line::styled(format!("{:LABEL$}{l}", ""), st))); }
                     if form.focus == stop { chosen = start..lines.len(); }
                 };
-                let missing = form.kind.missing();
-                field(&mut lines, "Kind", &format!("‹ {} ›", form.kind.label()), Stop::Kind, true, missing.map(|m| (m.to_owned(), dim)));
+                field(&mut lines, "Kind", &format!("‹ {} ›", form.kind.label()), Stop::Kind, true, None);
                 for f in form.fields() {
                     let caret = if form.focus == Stop::Field(*f) { "▏" } else { "" };
                     let ready = form.field_ready(*f);
                     let below = match (form.error(*f), ready) {
                         (Some(e), _) => Some((e.to_owned(), error)),
-                        (None, Err(why)) if Some(why) != missing => Some((why.to_owned(), dim)),
+                        (None, Err(why)) => Some((why.to_owned(), dim)),
                         (None, Ok(())) => form.hint(*f).map(|h| (h.to_owned(), dim)),
-                        _ => None,
                     };
-                    let value = match Form::choices(*f) { Some(_) => format!("‹ {} ›", form.value(*f)), None => format!("{}{caret}", form.shown(*f)) };
+                    let value = match form.choices(*f) { Some(_) => format!("‹ {} ›", form.value(*f)), None => format!("{}{caret}", form.shown(*f)) };
                     field(&mut lines, f.label(), &value, Stop::Field(*f), ready.is_ok(), below);
                 }
                 lines.push(Line::raw(""));

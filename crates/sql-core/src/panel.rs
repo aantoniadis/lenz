@@ -206,7 +206,7 @@ impl Panel {
         let note = |id: String, depth, label: String, connection: &str| Row { id, depth, label, item: Item::Note, connection: connection.to_owned(), expanded: None, problem: None };
         for c in connections {
             let id = c.id.clone();
-            let problem = c.kind.missing().map(str::to_owned).or_else(|| problems(c));
+            let problem = problems(c);
             rows.push(Row { id: id.clone(), depth: 0, label: c.name.clone(), item: Item::Connection(c.kind), connection: id.clone(), expanded: Some(open(&id)), problem });
             if !open(&id) { continue; }
             let consoles = format!("{id}/consoles");
@@ -221,11 +221,10 @@ impl Panel {
             let tables = format!("{id}/schema");
             rows.push(Row { id: tables.clone(), depth: 1, label: "Schema".into(), item: Item::Schema, connection: id.clone(), expanded: Some(open(&tables)), problem: None });
             if !open(&tables) { continue; }
-            let catalog = match (c.kind.missing(), schema(&id)) {
-                (Some(why), _) => { rows.push(note(format!("{tables}/"), 2, why.into(), &id)); continue; }
-                (None, Schema::Closed | Schema::Loading) => { rows.push(note(format!("{tables}/"), 2, "Loading…".into(), &id)); continue; }
-                (None, Schema::Failed(e)) => { rows.push(note(format!("{tables}/"), 2, e.to_owned(), &id)); continue; }
-                (None, Schema::Ready(catalog)) => catalog,
+            let catalog = match schema(&id) {
+                Schema::Closed | Schema::Loading => { rows.push(note(format!("{tables}/"), 2, "Loading…".into(), &id)); continue; }
+                Schema::Failed(e) => { rows.push(note(format!("{tables}/"), 2, e.to_owned(), &id)); continue; }
+                Schema::Ready(catalog) => catalog,
             };
             if catalog.relations.is_empty() { rows.push(note(format!("{tables}/"), 2, "No tables or views".into(), &id)); }
             // A server's relations come qualified by their schema, which gets a node of its own.
