@@ -1488,14 +1488,15 @@ impl Sql {
             let Some(view) = state.view(tab.id()) else { continue };
             let (path, snapshot) = (tab.source(), view.snapshot());
             let results = self.results.get(path);
+            let kind = self.connection_of(path).map_or(connections::Kind::Sqlite, |c| c.kind);
             match self.gutters.get_mut(path) {
-                Some(g) if g.key == snapshot.key() => {
+                Some(g) if g.key == snapshot.key() && g.kind == kind => {
                     if g.results == gutter::signature(results) { continue; }
                     g.mark(results);
                 }
                 _ => {
                     let Some(text) = snapshot.copy_range(0..snapshot.len_bytes()) else { continue };
-                    self.gutters.insert(path.to_owned(), gutter::Gutter::new(snapshot.key(), &text, results));
+                    self.gutters.insert(path.to_owned(), gutter::Gutter::new(snapshot.key(), kind, &text, results));
                 }
             }
             changed.push(path.to_owned());
@@ -2022,7 +2023,8 @@ impl Sql {
             (RunKind::Selection, Some(r)) => (r.start, text.get(r).unwrap_or_default()),
             _ => (0, text.as_str()),
         };
-        let mut ranges = split::statements(part);
+        let dialect = self.connection_of(&file).map_or(connections::Kind::Sqlite, |c| c.kind);
+        let mut ranges = split::statements(part, dialect);
         match kind {
             RunKind::Statement => ranges = at_caret(&ranges, state.selection().map_or(0, |s| s.head)).into_iter().collect(),
             RunKind::At(start) => ranges = gutter::starting(&ranges, start).into_iter().collect(),

@@ -430,6 +430,19 @@ fn the_run_gutter_follows_run_file_and_stop_and_an_outcome_shows_its_result() {
 }
 
 #[test]
+fn statements_split_by_their_connections_dialect() {
+    let mut f = fixture(&[("a", NUMBERS)]);
+    let console = f.console("a");
+    f.open(&console, "select $$ a;\nb $$;\nselect 2;\n");
+    assert_eq!(gutter(&f), [(0, '▶'), (1, '▶'), (2, '▶')], "SQLite has no dollar quoting");
+    let list = std::fs::read_to_string(f.list()).unwrap().replace("kind = \"sqlite\"", "kind = \"duckdb\"");
+    std::fs::write(f.list(), list).unwrap();
+    f.sql.run(Command::Reload, &mut f.editor).unwrap();
+    f.sql.sync(&mut f.editor);
+    assert_eq!(gutter(&f), [(0, '▶'), (2, '▶')], "a DuckDB console keeps the $$ body whole");
+}
+
+#[test]
 fn a_file_without_statements_has_no_gutter() {
     let mut f = fixture(&[("a", NUMBERS)]);
     let console = f.console("a");

@@ -8,12 +8,15 @@ use std::ops::Range;
 use code_core::host::HostRun;
 use code_core::test_results::{Mark, Outcome};
 
+use crate::connections::Kind;
 use crate::{Results, State, Statement};
 
 /// One file's statements as last placed, and the controls they show.
 pub(crate) struct Gutter {
-    /// The text they were placed in and the results they were matched with (see [`signature`]).
+    /// The text they were placed in, the kind of connection that split it, and the results they were matched with
+    /// (see [`signature`]).
     pub key: code_core::text::SnapshotKey,
+    pub kind: Kind,
     pub results: u64,
     statements: Vec<Placed>,
     pub runs: Vec<HostRun>,
@@ -29,14 +32,14 @@ struct Placed {
 
 impl Gutter {
     /// The statements of `text` and their controls against `results`.
-    pub fn new(key: code_core::text::SnapshotKey, text: &str, results: Option<&Results>) -> Self {
+    pub fn new(key: code_core::text::SnapshotKey, kind: Kind, text: &str, results: Option<&Results>) -> Self {
         let mut line = (0, 0);
-        let statements = crate::split::statements(text).into_iter().map(|r| {
+        let statements = crate::split::statements(text, kind).into_iter().map(|r| {
             line.0 += text.get(line.1..r.start).map_or(0, |t| t.matches('\n').count());
             line.1 = r.start;
             Placed { start: r.start, line: line.0, sql: text.get(r).unwrap_or_default().to_owned() }
         }).collect();
-        let mut gutter = Self { key, results: 0, statements, runs: Vec::new(), shown: Vec::new() };
+        let mut gutter = Self { key, kind, results: 0, statements, runs: Vec::new(), shown: Vec::new() };
         gutter.mark(results);
         gutter
     }
