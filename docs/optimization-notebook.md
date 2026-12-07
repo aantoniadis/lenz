@@ -3034,3 +3034,32 @@ chunk's files one by one from a shared list; the third stays for visible work. S
 - **Not measured:** the desktop and terminal apps themselves (frames while indexing), time to syntax colours for a
   file opened while indexing (the probe times its load), a slow disk, native macOS.
 - **Not tried:** a third worker, a dedicated pool sized to the machine, larger chunks.
+
+## Lenz SQL notebooks: idle cost and Lenz Code preserved — 2026-12-07
+
+Baseline: the Lenz SQL app shell (empty window, no notebooks), whose Lenz Code equals the ticket before it. Change:
+SQLite notebooks with a hosted Lenz Code editor in the focused cell, plus shared popup painters and a wheel for
+hosted panes in Lenz Code. Release builds of both, one Linux machine; 3 rotated rounds for Lenz Code, 3 runs of
+10 s each for idle (after 3 s settling, private display or owned terminal). Raw samples in the ignored
+`perf-results/lenz-sql-03/`.
+
+| Measure | Before | After |
+| --- | ---: | ---: |
+| Lenz SQL desktop idle, CPU per 10 s | 0.01–0.02 s | 0.02 s (with a notebook, too) |
+| Lenz SQL desktop idle, wakeups per second | 66.5–66.6 | 66.7–67.0 |
+| Lenz SQL terminal idle, wakeups per second / bytes written per 10 s | 0 / 0 | 0.4 / 0 |
+| Lenz Code launch to readable, median of 20 | 154.5–156.5 ms | 156.4–162.7 ms |
+| Lenz Code ten tabs, settled RSS | 213.2–214.1 MiB | 213.0–214.1 MiB |
+| Lenz Code terminal, first content / input median | 12.0–12.8 / 0.56–0.85 ms | 12.8–13.0 / 0.62–1.02 ms |
+| Lenz Code editor, edit / save median | 15.9 / 6.9–13.4 ms | 15.9 / 13.3–13.4 ms |
+| Lenz Code editor, RSS sample median | 204–210 MiB | 209–217 MiB |
+
+- **Fixed: terminal redraws while idle.** The hosted editor's 5 s tick woke the terminal app, which redrew the
+  screen each time (50 bytes per 10 s). It now draws only when something changed; the tick's own wakeups remain,
+  as in Lenz Code's terminal app.
+- **Caret blink:** the focused cell's caret adds about 0.3 wakeups a second on the desktop, within the window's
+  existing rate; CPU did not change measurably.
+- **Inconclusive:** Lenz Code's launch was 2–7 ms slower in two of three rounds, and the editor workload's RSS
+  3–7 MiB higher with wide spread. Nothing changed runs at launch; further rounds were stopped before they
+  settled it. The demo app was open on the desktop during these rounds.
+- **Not measured:** notebook workloads (run, fetch, scroll of large results), memory of a long session, native macOS.
