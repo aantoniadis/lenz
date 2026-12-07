@@ -107,6 +107,8 @@ fn a_console_session_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
             &["with recursive n(i) as (select 1 union all select i + 1 from n where i < 2000) select i, 'row ' || i from n"], Area::Editor),
         ("Fetch More in the grid", "f6 f", vec![(KeyCode::F(6), none), (KeyCode::Char('f'), none)], &[], Area::Results),
         ("sorting by the first column twice", "s s", vec![(KeyCode::Char('s'), none), (KeyCode::Char('s'), none)], &[], Area::Results),
+        ("selecting two rows and columns and copying them", "shift-down shift-right ctrl-c",
+            vec![(KeyCode::Down, shift), (KeyCode::Right, shift), (KeyCode::Char('c'), ctrl)], &[], Area::Results),
         ("returning to the editor", "escape", vec![(KeyCode::Esc, none)], &[], Area::Editor),
     ];
     for (step, keys, terminal, sqls, area) in steps {
@@ -119,6 +121,16 @@ fn a_console_session_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
         assert!(statements.iter().all(|s| s.1 == State::Done), "{step}: {statements:?}");
         assert_eq!(now, area, "{step}");
     }
+    // Both put the same text on the clipboard: the GUI's own, the terminal's through OSC 52.
+    let gui_copy = gui.v.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+    let mut out = Vec::new();
+    tui.editor.0.flush_clipboard(&mut out).unwrap();
+    let out = String::from_utf8(out).unwrap();
+    let encoded = out.strip_prefix("\x1b]52;c;").and_then(|o| o.strip_suffix('\x07')).unwrap_or_default();
+    use base64::Engine;
+    let tui_copy = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(encoded).unwrap()).unwrap();
+    assert_eq!(gui_copy, tui_copy, "copied text");
+    assert_eq!(gui_copy.lines().count(), 2);
     let (statements, ..) = compare(&mut gui, &mut tui, "the grid");
     assert_eq!(statements[0].2, 2 * sql_core::result::PAGE, "a second page was fetched");
     assert_eq!((statements[0].3, statements[0].4), (Some((0, false)), Some(2 * sql_core::result::PAGE - 1)), "descending");

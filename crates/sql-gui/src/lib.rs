@@ -8,7 +8,7 @@ use std::{path::PathBuf, time::Duration};
 use code_core::session::{Command as Code, CommandId, Session};
 use code_gui::ReaderView;
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    App, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ScrollEvent, ScrollHandle, SharedString, Stateful, Subscription, Task, TitlebarOptions, Window,
     WindowHandle, WindowOptions, div, point, prelude::*, px,
 };
@@ -21,6 +21,8 @@ mod tests;
 
 /// The height of the edge between Lenz Code's view and the results pane, dragged to resize the pane.
 const EDGE: f32 = 4.0;
+/// The grid's statement, first shown row and the cursor then.
+type GridScroll = (u64, usize, (usize, usize));
 /// How often the run timer repaints while something runs; never when idle.
 const TICK: Duration = Duration::from_millis(100);
 
@@ -76,11 +78,14 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
                 sql,
                 editor,
                 focus: cx.focus_handle(),
-                grid: (0, 0),
+                grid: (0, 0, (0, 0)),
                 about: ScrollHandle::new(),
                 menu: ScrollHandle::new(),
                 pane_h: line * 12.0,
                 resizing: None,
+                selecting: false,
+                widths: Default::default(),
+                column_drag: None,
                 ticker: None,
                 _replies: replies,
                 _observed: observed,
@@ -132,14 +137,21 @@ pub struct SqlWindow {
     /// Lenz Code's whole view.
     pub(crate) editor: Entity<ReaderView>,
     focus: FocusHandle,
-    /// The grid's statement and first shown row.
-    grid: (u64, usize),
+    /// The grid's statement, first shown row, and the cursor it last showed: the rows follow the cursor when it
+    /// moves, and the wheel scrolls them alone.
+    grid: GridScroll,
     /// The About and value dialogs' scroll, and the lists'.
     pub(crate) about: ScrollHandle,
     menu: ScrollHandle,
     /// The results pane's height in pixels, and where a drag of its edge started (pointer y, height).
     pub(crate) pane_h: f32,
     resizing: Option<(f32, f32)>,
+    /// A drag over the grid extends its selection.
+    selecting: bool,
+    /// Grid column widths the user dragged, per statement and column, and the drag (statement, column, start x,
+    /// start width).
+    widths: std::collections::HashMap<(u64, usize), f32>,
+    column_drag: Option<(u64, usize, f32, f32)>,
     /// Repaints the run timer while something runs.
     ticker: Option<Task<()>>,
     _replies: Task<()>,
@@ -218,6 +230,7 @@ impl SqlWindow {
             self.editor.read(cx).focus_handle().focus(window, cx);
             return self.editor.update(cx, |v, cx| v.run(CommandId::QuitAll, window, cx));
         }
+        if let Some(text) = self.sql.take_clipboard() { cx.write_to_clipboard(ClipboardItem::new_string(text)); }
         self.settle_focus(window, cx);
         if let Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }) = self.sql.dialog() { self.menu.scroll_to_item(*selected); }
         if self.sql.dialog().is_none() { self.about.set_offset(point(px(0.0), px(0.0))); }
@@ -272,7 +285,7 @@ impl SqlWindow {
             self.command(command.clone(), window, cx);
             return true;
         }
-        if self.sql.area() == Area::Results { return self.result_key(key, typed, window, cx); }
+        if self.sql.area() == Area::Results { return self.result_key(key, typed, (ctrl, k.modifiers.shift), window, cx); }
         false
     }
 
@@ -281,19 +294,27 @@ impl SqlWindow {
         ((self.pane_h / self.line_h()).floor() as usize).saturating_sub(3).max(1)
     }
 
-    fn result_key(&mut self, key: &str, typed: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn result_key(&mut self, key: &str, typed: Option<&str>, (ctrl, shift): (bool, bool), window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(column) = self.sql.results(self.session(cx)).and_then(Results::shown).map(|s| s.cursor.1) else { return false };
         let page = self.rows_shown();
+        let to = match key {
+            "up" => Some(GridMove::Up),
+            "down" => Some(GridMove::Down),
+            "pageup" => Some(GridMove::PageUp(page)),
+            "pagedown" => Some(GridMove::PageDown(page)),
+            "home" => Some(GridMove::First),
+            "end" => Some(GridMove::Last),
+            "left" => Some(GridMove::Left),
+            "right" => Some(GridMove::Right),
+            _ => None,
+        };
         let command = match (key, typed) {
+            _ if ctrl && key == "c" => if shift { Command::CopyWithHeaders } else { Command::Copy },
+            _ if ctrl && key == "a" => Command::SelectAllValues,
+            _ if ctrl => return false,
             ("escape", _) => Command::SwitchArea,
-            ("up", _) => Command::MoveValue(GridMove::Up),
-            ("down", _) => Command::MoveValue(GridMove::Down),
-            ("pageup", _) => Command::MoveValue(GridMove::PageUp(page)),
-            ("pagedown", _) => Command::MoveValue(GridMove::PageDown(page)),
-            ("home", _) => Command::MoveValue(GridMove::First),
-            ("end", _) => Command::MoveValue(GridMove::Last),
-            ("left", _) => Command::MoveValue(GridMove::Left),
-            ("right", _) => Command::MoveValue(GridMove::Right),
+            _ if to.is_some() && shift => Command::ExtendSelection(to.unwrap_or(GridMove::Up)),
+            _ if to.is_some() => Command::MoveValue(to.unwrap_or(GridMove::Up)),
             ("enter", _) => Command::ViewValue,
             (_, Some("s")) => Command::Sort(column),
             (_, Some("f")) => Command::FetchMore,
@@ -419,7 +440,7 @@ impl SqlWindow {
 
     /// The results pane: the active file's result tabs and Lenz SQL's buttons, then the shown result (its error or
     /// its grid) and its summary; a hint while the file has none. Returns the grid's statement and first row shown.
-    fn pane(&self, palette: &Palette, cx: &mut Context<Self>) -> (Div, Option<(u64, usize)>) {
+    fn pane(&self, palette: &Palette, cx: &mut Context<Self>) -> (Div, Option<GridScroll>) {
         let dim = color(palette.dim);
         let results = self.sql.results(self.session(cx));
         let filtering = self.sql.filtering(self.session(cx)).map(str::to_owned);
@@ -479,25 +500,42 @@ impl SqlWindow {
         (div().flex().flex_col().size_full().child(header).child(body.child(div().flex_1().min_h(px(0.0)).children(content)).child(summary)), kept)
     }
 
-    /// Column names with their types, then rows in the view's order around the cursor; numbers right-aligned, NULL
-    /// dimmed. Clicking a value selects it, a header sorts by it, the wheel moves the selection. Returns the grid's
-    /// statement and first row as shown.
-    fn grid(&self, s: &Statement, palette: &Palette, cx: &mut Context<Self>) -> (Stateful<Div>, (u64, usize)) {
+    /// The result as a table: a header row of names with dimmed types, a row-number column, lines between cells,
+    /// numbers right-aligned, NULL dimmed, the selected rectangle highlighted. A click selects a value (Shift
+    /// extends), a drag extends, a row number selects its row, a header sorts and its right edge resizes the column,
+    /// the wheel moves the selection. Returns the grid's statement and first row as shown.
+    fn grid(&self, s: &Statement, palette: &Palette, cx: &mut Context<Self>) -> (Stateful<Div>, GridScroll) {
         let shown = self.rows_shown();
-        let (row_at, column_at) = s.cursor;
-        let mut top = if self.grid.0 == s.id { self.grid.1 } else { 0 };
-        if row_at < top { top = row_at; }
-        if row_at >= top + shown { top = row_at + 1 - shown; }
+        let row_at = s.cursor.0;
+        let same = self.grid.0 == s.id;
+        let mut top = if same { self.grid.1 } else { 0 };
+        if !same || self.grid.2 != s.cursor {
+            if row_at < top { top = row_at; }
+            if row_at >= top + shown { top = row_at + 1 - shown; }
+        }
         top = top.min(s.order.len().saturating_sub(shown));
         let active = self.sql.area() == Area::Results;
+        let selected_bg = color(if active { palette.sel_bg } else { palette.selected_bg });
+        let (line, dim) = (color(palette.border), color(palette.dim));
         let char_w = self.font_size * 0.6;
-        let columns = s.rows.columns();
-        let mut cols = Vec::with_capacity(columns.len());
-        for (c, column) in columns.iter().enumerate() {
-            let head = format!("{} {}", column.name, s.rows.type_label(c));
+        let h = px(self.line_h());
+        let id = s.id;
+        let cell = |d: Div| d.h(h).px_1().overflow_hidden().whitespace_nowrap().border_r_1().border_b_1().border_color(line);
+        let numbers = (top + 1..=top + shown.min(s.order.len().saturating_sub(top))).map(|n| n.to_string()).collect::<Vec<_>>();
+        let number_w = numbers.last().map_or(1, String::len).max(1) as f32 * char_w + 10.0;
+        let mut cols = vec![div().flex().flex_col().flex_none().w(px(number_w)).text_color(dim)
+            .child(cell(div()).bg(color(palette.header_bg)))
+            .children(numbers.into_iter().enumerate().map(|(n, label)| {
+                let row = top + n;
+                cell(div()).flex().justify_end().cursor_pointer().child(label).id(("row", row)).debug_selector(move || format!("row-{row}"))
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, _: &MouseDownEvent, window, cx| this.command(Command::SelectRow(row), window, cx)))
+            }))];
+        for (c, column) in s.rows.columns().iter().enumerate() {
+            let kind = s.rows.type_label(c).into_owned();
             let sort = match s.view.sort { Some((sc, true)) if sc == c => " ↑", Some((sc, false)) if sc == c => " ↓", _ => "" };
-            let width = s.order.iter().skip(top).take(shown).filter_map(|&r| s.rows.rows().get(r)?.get(c)).map(|v| v.display().chars().count())
-                .chain([head.chars().count() + sort.chars().count()]).max().unwrap_or(4).clamp(4, 30);
+            let fit = s.order.iter().skip(top).take(shown).filter_map(|&r| s.rows.rows().get(r)?.get(c)).map(|v| v.display().chars().count())
+                .chain([column.name.chars().count() + kind.chars().count() + sort.chars().count() + 1]).max().unwrap_or(4).clamp(4, 40);
+            let width = self.widths.get(&(id, c)).copied().unwrap_or(fit as f32 * char_w + 10.0);
             let numeric = s.rows.numeric(c);
             let mut cells = Vec::with_capacity(shown);
             for (n, &r) in s.order.iter().skip(top).take(shown).enumerate() {
@@ -505,33 +543,42 @@ impl SqlWindow {
                 let null = matches!(value, Some(sql_core::result::Value::Null));
                 let text = value.map(|v| v.display().into_owned()).unwrap_or_default();
                 let row = top + n;
-                let selected = active && row == row_at && c == column_at;
-                cells.push(div()
+                cells.push(cell(div())
                     .id(("value", c * 1_000_000 + row))
                     .debug_selector(move || format!("value-{row}-{c}"))
-                    .h(px(self.line_h()))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
                     .when(numeric, |d| d.flex().justify_end())
-                    .when(null, |d| d.text_color(color(palette.dim)).italic())
-                    .when(selected, |d| d.bg(color(palette.selected_bg)))
+                    .when(null, |d| d.text_color(dim).italic())
+                    .when(s.selected(row, c), |d| d.bg(selected_bg))
                     .child(text)
-                    .on_click(cx.listener(move |this, _, window, cx| this.command(Command::SelectValue { row, column: c }, window, cx))));
+                    .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        this.selecting = true;
+                        let command = if ev.modifiers.shift { Command::ExtendTo { row, column: c } } else { Command::SelectValue { row, column: c } };
+                        this.command(command, window, cx);
+                    }))
+                    .on_mouse_move(cx.listener(move |this, ev: &MouseMoveEvent, window, cx| {
+                        let at = this.sql.results(this.session(cx)).and_then(Results::shown).map(|s| s.cursor);
+                        if this.selecting && ev.dragging() && at != Some((row, c)) { this.command(Command::ExtendTo { row, column: c }, window, cx); }
+                    })));
             }
+            let edge = div().id(("edge", c)).debug_selector(move || format!("edge-{c}")).absolute().right(px(0.0)).top(px(0.0)).w(px(4.0)).h(h).cursor_col_resize()
+                .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.column_drag = Some((id, c, f32::from(ev.position.x), width));
+                    cx.stop_propagation();
+                }));
             cols.push(div()
                 .flex()
                 .flex_col()
-                .w(px(width as f32 * char_w + 8.0))
+                .w(px(width))
                 .flex_none()
-                .child(div()
+                .child(cell(div())
                     .id(("head", c))
                     .debug_selector(move || format!("head-{c}"))
-                    .h(px(self.line_h()))
-                    .overflow_hidden()
-                    .whitespace_nowrap()
+                    .relative()
+                    .bg(color(palette.header_bg))
                     .font_weight(FontWeight::BOLD)
                     .cursor_pointer()
-                    .child(format!("{head}{sort}"))
+                    .child(div().flex().flex_row().gap_1().child(column.name.clone()).child(div().text_color(dim).font_weight(FontWeight::NORMAL).child(kind)).child(sort))
+                    .child(edge)
                     .on_click(cx.listener(move |this, _, window, cx| this.command(Command::Sort(c), window, cx))))
                 .children(cells));
         }
@@ -539,18 +586,24 @@ impl SqlWindow {
             .id("grid")
             .flex()
             .flex_row()
-            .gap_3()
+            .border_t_1()
+            .border_l_1()
+            .border_color(line)
             .overflow_x_scroll()
             .children(cols)
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
                 let dy = f32::from(ev.delta.pixel_delta(px(this.line_h())).y);
                 if dy == 0.0 { return; }
                 let rows = (dy.abs() / this.line_h()).round().max(1.0) as usize;
-                let to = if dy < 0.0 { GridMove::PageDown(rows) } else { GridMove::PageUp(rows) };
-                this.command(Command::MoveValue(to), window, cx);
+                let (shown, len) = (this.rows_shown(), this.sql.results(this.session(cx)).and_then(Results::shown).map_or(0, |s| s.order.len()));
+                let top = if dy < 0.0 { this.grid.1 + rows } else { this.grid.1.saturating_sub(rows) };
+                this.grid.1 = top.min(len.saturating_sub(shown));
+                // Scrolling to the last fetched rows asks for the next page, as moving there does.
+                if top + shown >= len && this.sql.ready(&Command::FetchMore, this.session(cx)).is_ok() { this.command(Command::FetchMore, window, cx); }
+                cx.notify();
                 cx.stop_propagation();
             }));
-        (grid, (s.id, top))
+        (grid, (s.id, top, s.cursor))
     }
 }
 
@@ -597,12 +650,18 @@ impl Render for SqlWindow {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::capture_key))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if let Some((id, column, from, w)) = this.column_drag {
+                    this.widths.insert((id, column), (w + f32::from(ev.position.x) - from).max(3.0 * this.font_size * 0.6));
+                    return cx.notify();
+                }
                 let Some((from, h)) = this.resizing else { return };
                 this.pane_h = h + from - f32::from(ev.position.y);
                 cx.notify();
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, window, cx| {
                 this.resizing = None;
+                this.selecting = false;
+                this.column_drag = None;
                 // A click on the pane's background took the keys from where the core says they are.
                 if this.focus.is_focused(window) { this.settle_focus(window, cx); }
             }))

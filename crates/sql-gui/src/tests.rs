@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use code_core::session::{Command as Code, CommandId, Selection};
-use gpui::{Modifiers, TestAppContext, VisualTestContext, WindowHandle, point, px, size};
+use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, WindowHandle, point, px, size};
 use sql_core::{Area, Command, Config, Dialog, MENU, State};
 
 use crate::{SqlWindow, open_window};
@@ -219,6 +219,50 @@ fn the_grid_sorts_by_header_clicks_and_pages_by_keys(cx: &mut TestAppContext) {
     click(&mut f, "head-0");
     let (sort, first) = read(&mut f, |w, cx| { let s = &w.sql.results(w.session(cx)).unwrap().statements[0]; (s.view.sort, s.order[0]) });
     assert_eq!((sort, first), (Some((0, false)), 2 * sql_core::result::PAGE - 1), "descending");
+}
+
+#[gpui::test]
+fn the_grid_is_a_table_whose_selection_copies_and_survives_the_wheel(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    console(&mut f, "with recursive n(i) as (select 1 union all select i + 1 from n where i < 300) select i, 'row ' || i as label from n", 0);
+    f.v.simulate_keystrokes("ctrl-enter");
+    settle(&mut f, |_, _| true);
+    let clipboard = |f: &mut Fixture| f.v.read_from_clipboard().and_then(|item| item.text());
+    click(&mut f, "value-0-0");
+    draw(&mut f.v);
+    let to = f.v.debug_bounds("value-2-1").unwrap().center();
+    f.v.simulate_click(to, Modifiers::shift());
+    f.v.simulate_keystrokes("ctrl-c");
+    assert_eq!(clipboard(&mut f).as_deref(), Some("1\trow 1\n2\trow 2\n3\trow 3"));
+    assert_eq!(read(&mut f, |w, _| w.sql.notice().map(str::to_owned)).as_deref(), Some("Copied 3 × 2 values"));
+    f.v.simulate_keystrokes("ctrl-shift-c");
+    assert_eq!(clipboard(&mut f).as_deref(), Some("i\tlabel\n1\trow 1\n2\trow 2\n3\trow 3"));
+    // Shift+arrows extend from the cursor; Ctrl+C in the grid never reaches Lenz Code's text.
+    f.v.simulate_keystrokes("shift-down");
+    f.v.simulate_keystrokes("ctrl-c");
+    assert_eq!(clipboard(&mut f).unwrap().lines().count(), 4);
+    // The wheel scrolls the rows and keeps the selection.
+    draw(&mut f.v);
+    let grid = f.v.debug_bounds("value-0-0").unwrap().center();
+    f.v.simulate_event(gpui::ScrollEvent { position: grid, delta: gpui::ScrollDelta::Lines(point(0.0, -5.0)), ..Default::default() });
+    draw(&mut f.v);
+    assert!(f.v.debug_bounds("value-0-0").is_none(), "the rows scrolled");
+    f.v.simulate_keystrokes("ctrl-c");
+    assert_eq!(clipboard(&mut f).unwrap().lines().count(), 4, "the selection stayed");
+    // A row number selects its row.
+    f.v.simulate_event(gpui::ScrollEvent { position: grid, delta: gpui::ScrollDelta::Lines(point(0.0, 50.0)), ..Default::default() });
+    click(&mut f, "row-1");
+    f.v.simulate_keystrokes("ctrl-c");
+    assert_eq!(clipboard(&mut f).as_deref(), Some("2\trow 2"));
+    // A header's edge resizes its column.
+    draw(&mut f.v);
+    let before = f.v.debug_bounds("head-1").unwrap().size.width;
+    let edge = f.v.debug_bounds("edge-1").unwrap().center();
+    f.v.simulate_mouse_down(edge, MouseButton::Left, Modifiers::none());
+    f.v.simulate_mouse_move(point(edge.x + px(60.0), edge.y), Some(MouseButton::Left), Modifiers::none());
+    f.v.simulate_mouse_up(point(edge.x + px(60.0), edge.y), MouseButton::Left, Modifiers::none());
+    draw(&mut f.v);
+    assert!(f.v.debug_bounds("head-1").unwrap().size.width > before + px(50.0));
 }
 
 #[gpui::test]

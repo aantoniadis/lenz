@@ -166,6 +166,18 @@ pub enum Command {
     SelectValue { row: usize, column: usize },
     /// Move the grid's selection, clamped to the view; reaching the last fetched row asks for the next page.
     MoveValue(GridMove),
+    /// Move the cursor as [`Command::MoveValue`] does, keeping the other corner: a rectangle of values.
+    ExtendSelection(GridMove),
+    /// Extend the selection to this cell (a Shift+click).
+    ExtendTo { row: usize, column: usize },
+    /// Select every value of this row (in the view's order).
+    SelectRow(usize),
+    /// Select every fetched value of the shown result.
+    SelectAllValues,
+    /// Put the selected values on the clipboard, tab-separated.
+    Copy,
+    /// As [`Command::Copy`], with the column names first.
+    CopyWithHeaders,
     /// Keys to the results pane's grid, or back to Lenz Code's view.
     SwitchArea,
     /// Start typing the shown result's filter ([`Command::Filter`] then changes it).
@@ -212,7 +224,8 @@ pub enum Move {
 
 /// Lenz SQL's command menu rows, in order. Lenz Code's own commands stay in its menus.
 pub const MENU: &[Command] = &[
-    Command::Run, Command::RunFile, Command::Stop, Command::FetchMore, Command::ViewValue, Command::ChooseConnection,
+    Command::Run, Command::RunFile, Command::Stop, Command::FetchMore, Command::ViewValue, Command::Copy,
+    Command::CopyWithHeaders, Command::ChooseConnection,
     Command::History, Command::Reload, Command::About, Command::Quit,
 ];
 
@@ -236,6 +249,11 @@ impl Command {
             Command::Sort(_) => "Sort by Column",
             Command::Filter(_) => "Filter",
             Command::SelectValue { .. } | Command::MoveValue(_) => "Select Value",
+            Command::ExtendSelection(_) | Command::ExtendTo { .. } => "Extend Selection",
+            Command::SelectRow(_) => "Select Row",
+            Command::SelectAllValues => "Select All Values",
+            Command::Copy => "Copy",
+            Command::CopyWithHeaders => "Copy with Headers",
             Command::SwitchArea => "Switch Editor and Results",
             Command::EditFilter => "Filter Result…",
             Command::EndFilter => "Done Filtering",
@@ -335,6 +353,23 @@ struct Run {
     statements: usize,
 }
 
+/// The grid cursor after `to`, clamped to the shown result.
+fn moved(s: &Statement, to: GridMove) -> (usize, usize) {
+    let (rows, columns) = (s.order.len().saturating_sub(1), s.rows.columns().len().saturating_sub(1));
+    let (row, column) = s.cursor;
+    let (row, column) = match to {
+        GridMove::Up => (row.saturating_sub(1), column),
+        GridMove::Down => (row + 1, column),
+        GridMove::Left => (row, column.saturating_sub(1)),
+        GridMove::Right => (row, column + 1),
+        GridMove::PageUp(page) => (row.saturating_sub(page.max(1)), column),
+        GridMove::PageDown(page) => (row.saturating_add(page.max(1)), column),
+        GridMove::First => (0, column),
+        GridMove::Last => (rows, column),
+    };
+    (row.min(rows), column.min(columns))
+}
+
 /// The settings Lenz SQL keeps after handing the editor its own.
 struct Settings {
     connections: Option<PathBuf>,
@@ -361,6 +396,8 @@ pub struct Sql {
     files: consoles::Files,
     dialog: Option<Dialog>,
     notice: Option<String>,
+    /// Copied text the adapter has not put on the clipboard yet.
+    clipboard: Option<String>,
     links: Vec<Link>,
     /// Why a connection could not be opened, until Reload.
     failed: HashMap<String, String>,
@@ -397,7 +434,7 @@ impl Sql {
         let (outbox, inbox) = async_channel::unbounded();
         let notice = problems.first().map(|p| format!("connections: {p}"));
         let sql = Self {
-            config, consoles: root, connections, problems, files: consoles::Files::load(files), dialog: None, notice,
+            config, consoles: root, connections, problems, files: consoles::Files::load(files), dialog: None, notice, clipboard: None,
             links: Vec::new(), failed: HashMap::new(), results: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
             outbox, inbox, serial: 0, area: Area::Editor, filtering: false,
         };
@@ -570,7 +607,10 @@ impl Sql {
             Command::Sort(column) => shown.filter(|s| *column < s.rows.columns().len()).map(|_| ()).ok_or("No such column"),
             Command::Filter(_) => shown.filter(|s| !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result to filter"),
             Command::SelectValue { row, column } => shown.filter(|s| *row < s.order.len() && *column < s.rows.columns().len()).map(|_| ()).ok_or("No such value"),
-            Command::MoveValue(_) => shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No value to select"),
+            Command::MoveValue(_) | Command::ExtendSelection(_) | Command::SelectAllValues => shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No value to select"),
+            Command::ExtendTo { row, column } => shown.filter(|s| *row < s.order.len() && *column < s.rows.columns().len()).map(|_| ()).ok_or("No such value"),
+            Command::SelectRow(row) => shown.filter(|s| *row < s.order.len() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No such row"),
+            Command::Copy | Command::CopyWithHeaders => shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result rows to copy"),
             Command::SwitchArea if self.area == Area::Results => Ok(()),
             Command::SwitchArea => shown.map(|_| ()).ok_or("This file has no result yet"),
             Command::EditFilter => shown.filter(|s| !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result to filter"),
@@ -676,34 +716,45 @@ impl Sql {
                     Some((c, false)) if c == column => None,
                     _ => Some((column, true)),
                 };
+                // A sorted view puts other rows under the selection: it narrows to the cursor's value.
+                s.anchor = None;
                 s.reorder();
             }),
             Command::Filter(text) => match &mut self.dialog {
                 Some(Dialog::History { selected, filter }) => { *filter = text; *selected = 0; }
-                _ => self.with_shown(editor.session(), |s| { s.view.filter = text; s.reorder(); }),
+                _ => self.with_shown(editor.session(), |s| { s.view.filter = text; s.anchor = None; s.reorder(); }),
             },
             Command::SelectValue { row, column } => {
                 self.area = Area::Results;
-                self.with_shown(editor.session(), |s| s.cursor = (row, column));
+                self.with_shown(editor.session(), |s| (s.cursor, s.anchor) = ((row, column), None));
                 self.fetch_at_end(editor);
             }
-            Command::MoveValue(to) => {
+            Command::ExtendTo { row, column } => {
+                self.area = Area::Results;
+                self.with_shown(editor.session(), |s| { s.anchor.get_or_insert(s.cursor); s.cursor = (row, column); });
+                self.fetch_at_end(editor);
+            }
+            Command::MoveValue(to) | Command::ExtendSelection(to) => {
+                let extend = matches!(command, Command::ExtendSelection(_));
                 self.with_shown(editor.session(), |s| {
-                    let (rows, columns) = (s.order.len().saturating_sub(1), s.rows.columns().len().saturating_sub(1));
-                    let (row, column) = s.cursor;
-                    let (row, column) = match to {
-                        GridMove::Up => (row.saturating_sub(1), column),
-                        GridMove::Down => (row + 1, column),
-                        GridMove::Left => (row, column.saturating_sub(1)),
-                        GridMove::Right => (row, column + 1),
-                        GridMove::PageUp(page) => (row.saturating_sub(page.max(1)), column),
-                        GridMove::PageDown(page) => (row.saturating_add(page.max(1)), column),
-                        GridMove::First => (0, column),
-                        GridMove::Last => (rows, column),
-                    };
-                    s.cursor = (row.min(rows), column.min(columns));
+                    if extend { s.anchor.get_or_insert(s.cursor); } else { s.anchor = None; }
+                    s.cursor = moved(s, to);
                 });
                 self.fetch_at_end(editor);
+            }
+            Command::SelectRow(row) => {
+                self.area = Area::Results;
+                self.with_shown(editor.session(), |s| (s.anchor, s.cursor) = (Some((row, 0)), (row, s.rows.columns().len() - 1)));
+            }
+            Command::SelectAllValues => self.with_shown(editor.session(), |s| (s.anchor, s.cursor) = (Some((0, 0)), (s.order.len() - 1, s.rows.columns().len() - 1))),
+            Command::Copy | Command::CopyWithHeaders => {
+                let headers = matches!(command, Command::CopyWithHeaders);
+                if let Some(s) = self.results(editor.session()).and_then(Results::shown) {
+                    let (rows, columns) = s.selection();
+                    let n = rows.len() * columns.len();
+                    self.clipboard = Some(s.copy_text(headers));
+                    self.notice = Some(if n == 1 { "Copied 1 value".to_owned() } else { format!("Copied {} × {} values", rows.len(), columns.len()) });
+                }
             }
             Command::SwitchArea => {
                 self.area = if self.area == Area::Editor { Area::Results } else { Area::Editor };
@@ -831,6 +882,9 @@ impl Sql {
     }
 
     fn shown_mut(&mut self, editor: &Session) -> Option<&mut Statement> { self.results.get_mut(&active_file(editor)?)?.shown_mut() }
+
+    /// Text a copy left for the adapter to put on the clipboard.
+    pub fn take_clipboard(&mut self) -> Option<String> { self.clipboard.take() }
 
     fn with_shown(&mut self, editor: &Session, change: impl FnOnce(&mut Statement)) {
         if let Some(s) = self.shown_mut(editor) { change(s); }

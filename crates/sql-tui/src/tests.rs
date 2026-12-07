@@ -160,6 +160,65 @@ fn the_grid_moves_sorts_filters_pages_and_opens_a_value() {
 }
 
 #[test]
+fn the_grid_is_a_table_whose_selection_copies_and_survives_the_wheel() {
+    use base64::Engine;
+    let many = "with recursive n(i) as (select 1 union all select i + 1 from n where i < 300) select i, 'row ' || i as label from n";
+    let (_dir, mut app, _) = console(many);
+    keys(&mut app, &[KeyCode::F(9)]);
+    settle(&mut app);
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "1│") && shows(&rows, "│"), "row numbers and column lines: {rows:#?}");
+    let at = |app: &App, cell: crate::Cell| app.cells_at.iter().find(|(_, c)| *c == cell).map(|(r, _)| (r.x, r.y)).unwrap_or_else(|| panic!("{cell:?} is drawn"));
+    let mouse = |app: &mut App, kind: MouseEventKind, (column, row): (u16, u16), modifiers: KeyModifiers| { app.handle(Event::Mouse(MouseEvent { kind, column, row, modifiers })); };
+    let copied = |app: &mut App| {
+        let mut out = Vec::new();
+        app.editor.0.flush_clipboard(&mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        let encoded = out.strip_prefix("\x1b]52;c;").and_then(|o| o.strip_suffix('\x07')).unwrap_or_else(|| panic!("an OSC 52 copy: {out:?}"));
+        String::from_utf8(base64::engine::general_purpose::STANDARD.decode(encoded).unwrap()).unwrap()
+    };
+    // A click selects, a Shift+click extends, Ctrl+C copies; Y adds the names.
+    let first = at(&app, crate::Cell::Value(0, 0));
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), first, KeyModifiers::NONE);
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), first, KeyModifiers::NONE);
+    assert_eq!(app.sql.area(), Area::Results);
+    let corner = at(&app, crate::Cell::Value(2, 1));
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), corner, KeyModifiers::SHIFT);
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), corner, KeyModifiers::NONE);
+    press(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(copied(&mut app), "1\trow 1\n2\trow 2\n3\trow 3");
+    press(&mut app, KeyCode::Char('Y'), KeyModifiers::SHIFT);
+    assert_eq!(copied(&mut app), "i\tlabel\n1\trow 1\n2\trow 2\n3\trow 3");
+    // Shift+Down extends; a drag extends to where it ends.
+    press(&mut app, KeyCode::Down, KeyModifiers::SHIFT);
+    keys(&mut app, &[KeyCode::Char('y')]);
+    assert_eq!(copied(&mut app).lines().count(), 4);
+    screen(&mut app, 100, 30);
+    let (start, end) = (at(&app, crate::Cell::Value(1, 0)), at(&app, crate::Cell::Value(4, 0)));
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), start, KeyModifiers::NONE);
+    mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), end, KeyModifiers::NONE);
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), end, KeyModifiers::NONE);
+    keys(&mut app, &[KeyCode::Char('y')]);
+    assert_eq!(copied(&mut app), "2\n3\n4\n5");
+    // The wheel scrolls the rows and keeps the selection.
+    mouse(&mut app, MouseEventKind::ScrollDown, end, KeyModifiers::NONE);
+    mouse(&mut app, MouseEventKind::ScrollDown, end, KeyModifiers::NONE);
+    let rows = screen(&mut app, 100, 30);
+    assert!(!rows.iter().any(|r| r.contains(" 1│")), "the rows scrolled: {rows:#?}");
+    keys(&mut app, &[KeyCode::Char('y')]);
+    assert_eq!(copied(&mut app), "2\n3\n4\n5", "the selection stayed");
+    // A row number selects its row; a header sorts.
+    let row = at(&app, crate::Cell::Row(7));
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), row, KeyModifiers::NONE);
+    keys(&mut app, &[KeyCode::Char('y')]);
+    assert_eq!(copied(&mut app), "8\trow 8");
+    let head = at(&app, crate::Cell::Head(0));
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), head, KeyModifiers::NONE);
+    assert_eq!(app.sql.results(app.editor.session()).unwrap().statements[0].view.sort, Some((0, true)));
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+}
+
+#[test]
 fn f7_lists_lenz_sqls_commands_with_their_reasons_and_about_scrolls_in_a_tiny_terminal() {
     let dir = folder(None);
     let mut app = App::new(config(dir.path()));

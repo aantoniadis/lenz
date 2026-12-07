@@ -95,6 +95,9 @@ impl Editor {
     pub fn pointer_text(&self) -> bool { self.app.pointer_text }
 
     /// Writes text the view copied to the terminal's clipboard (OSC 52), once its copy is still current.
+    /// Puts the host's text on the clipboard at the next [`Editor::flush_clipboard`].
+    pub fn copy(&mut self, text: String) { (self.app.copy, self.app.copy_ticket) = (Some(text), None); }
+
     pub fn flush_clipboard(&mut self, out: &mut impl io::Write) -> io::Result<()> {
         crate::runtime::flush_clipboards(std::slice::from_mut(&mut self.app), out)
     }

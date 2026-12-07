@@ -251,6 +251,37 @@ fn results_page_sort_filter_and_view_values_per_file() {
 }
 
 #[test]
+fn a_selected_rectangle_copies_as_tab_separated_text() {
+    let mut f = fixture(&[("a", NUMBERS)]);
+    let console = f.console("a");
+    f.open(&console, "select x, label, 'a\tb' as tab from t order by x;");
+    f.run(Command::Run);
+    let copy = |f: &mut Fixture, command: Command| { f.sql.run(command, &mut f.editor).unwrap(); f.sql.take_clipboard() };
+    // One value is its text; NULL and empty text both copy as nothing.
+    f.sql.run(Command::SelectValue { row: 0, column: 1 }, &mut f.editor).unwrap();
+    assert_eq!(copy(&mut f, Command::Copy).as_deref(), Some("one"));
+    assert_eq!(f.sql.notice(), Some("Copied 1 value"));
+    f.sql.run(Command::ExtendTo { row: 2, column: 2 }, &mut f.editor).unwrap();
+    assert_eq!(copy(&mut f, Command::Copy).as_deref(), Some("one\t\"a\tb\"\n\t\"a\tb\"\n\t\"a\tb\""));
+    assert_eq!(f.sql.notice(), Some("Copied 3 × 2 values"));
+    assert_eq!(copy(&mut f, Command::CopyWithHeaders).as_deref(), Some("label\ttab\none\t\"a\tb\"\n\t\"a\tb\"\n\t\"a\tb\""));
+    // Keys extend from the cursor; a plain move drops the rectangle.
+    f.sql.run(Command::SelectValue { row: 1, column: 0 }, &mut f.editor).unwrap();
+    f.sql.run(Command::ExtendSelection(GridMove::Down), &mut f.editor).unwrap();
+    assert_eq!(copy(&mut f, Command::Copy).as_deref(), Some("2\n3"));
+    f.sql.run(Command::MoveValue(GridMove::Up), &mut f.editor).unwrap();
+    assert_eq!(copy(&mut f, Command::Copy).as_deref(), Some("2"));
+    f.sql.run(Command::SelectRow(2), &mut f.editor).unwrap();
+    assert_eq!(copy(&mut f, Command::Copy).as_deref(), Some("3\t\t\"a\tb\""));
+    f.sql.run(Command::SelectAllValues, &mut f.editor).unwrap();
+    assert_eq!(copy(&mut f, Command::CopyWithHeaders).unwrap().lines().count(), 4);
+    // Sorting puts other rows under the rectangle: it narrows to the cursor's value.
+    f.sql.run(Command::Sort(0), &mut f.editor).unwrap();
+    assert_eq!(f.results().shown().unwrap().anchor, None);
+    assert!(f.sql.take_clipboard().is_none(), "nothing waits once taken");
+}
+
+#[test]
 fn writes_are_refused_by_the_database() {
     let mut f = fixture(&[("a", NUMBERS)]);
     let db = f.dir.path().join("a.db");

@@ -163,8 +163,13 @@ impl View {
 pub struct App {
     pub(crate) sql: Sql,
     pub(crate) editor: View,
-    /// The grid's first shown row and column, for the statement they were last clamped for.
-    grid: (u64, usize, usize),
+    /// The grid's first shown row and column, for the statement they were last clamped for, and the cursor then:
+    /// the rows follow the cursor when it moves, and the wheel scrolls them alone.
+    grid: (u64, usize, usize, (usize, usize)),
+    /// Where the last draw put the grid's values, row numbers and headers, for the pointer.
+    cells_at: Vec<(Rect, Cell)>,
+    /// A drag over the grid extends its selection.
+    selecting: bool,
     /// Rows of the grid at the last draw (Page Up/Down).
     grid_page: usize,
     /// A dialog's first shown line, the largest that still fills its box, and its height at the last draw.
@@ -186,7 +191,9 @@ impl App {
         let mut app = Self {
             sql,
             editor: View(code_tui::Editor::with_session(session, Some(root))),
-            grid: (0, 0, 0),
+            grid: (0, 0, 0, (0, 0)),
+            cells_at: Vec::new(),
+            selecting: false,
             grid_page: 1,
             dialog_top: 0,
             dialog_max: 0,
@@ -203,6 +210,7 @@ impl App {
     fn command(&mut self, command: Command) {
         // A refused command leaves its reason as the core's notice.
         if self.sql.run(command, &mut self.editor) == Ok(Effect::Quit) { self.editor.0.begin_quit(); }
+        if let Some(text) = self.sql.take_clipboard() { self.editor.0.copy(text); }
     }
 
     /// Terminal input: returns whether the app quits now.
@@ -256,16 +264,27 @@ impl App {
     fn result_key(&mut self, key: KeyEvent) {
         let Some(column) = self.sql.results(self.editor.session()).and_then(|r| r.shown()).map(|s| s.cursor.1) else { return };
         let page = self.grid_page;
+        let to = match key.code {
+            KeyCode::Up => Some(GridMove::Up),
+            KeyCode::Down => Some(GridMove::Down),
+            KeyCode::PageUp => Some(GridMove::PageUp(page)),
+            KeyCode::PageDown => Some(GridMove::PageDown(page)),
+            KeyCode::Home => Some(GridMove::First),
+            KeyCode::End => Some(GridMove::Last),
+            KeyCode::Left => Some(GridMove::Left),
+            KeyCode::Right => Some(GridMove::Right),
+            _ => None,
+        };
+        let (ctrl, shift) = (key.modifiers.contains(KeyModifiers::CONTROL), key.modifiers.contains(KeyModifiers::SHIFT));
         let command = match key.code {
+            KeyCode::Char('c' | 'C') if ctrl => if shift { Command::CopyWithHeaders } else { Command::Copy },
+            KeyCode::Char('a' | 'A') if ctrl => Command::SelectAllValues,
+            _ if ctrl => return,
+            KeyCode::Char('y') => Command::Copy,
+            KeyCode::Char('Y') => Command::CopyWithHeaders,
             KeyCode::Esc => Command::SwitchArea,
-            KeyCode::Up => Command::MoveValue(GridMove::Up),
-            KeyCode::Down => Command::MoveValue(GridMove::Down),
-            KeyCode::PageUp => Command::MoveValue(GridMove::PageUp(page)),
-            KeyCode::PageDown => Command::MoveValue(GridMove::PageDown(page)),
-            KeyCode::Home => Command::MoveValue(GridMove::First),
-            KeyCode::End => Command::MoveValue(GridMove::Last),
-            KeyCode::Left => Command::MoveValue(GridMove::Left),
-            KeyCode::Right => Command::MoveValue(GridMove::Right),
+            _ if shift && to.is_some() => Command::ExtendSelection(to.unwrap_or(GridMove::Up)),
+            _ if to.is_some() => Command::MoveValue(to.unwrap_or(GridMove::Up)),
             KeyCode::Enter => Command::ViewValue,
             KeyCode::Char('s') => Command::Sort(column),
             KeyCode::Char('f') => Command::FetchMore,
@@ -288,6 +307,35 @@ impl App {
                 return;
             }
             MouseEventKind::Up(MouseButton::Left) if self.dragging => { self.dragging = false; return; }
+            MouseEventKind::Up(MouseButton::Left) if self.selecting => { self.selecting = false; return; }
+            MouseEventKind::Drag(MouseButton::Left) if self.selecting => {
+                if let Some(Cell::Value(row, column)) = self.cell_at(mouse) {
+                    let at = self.sql.results(self.editor.session()).and_then(|r| r.shown()).map(|s| s.cursor);
+                    if at != Some((row, column)) { self.command(Command::ExtendTo { row, column }); }
+                }
+                return;
+            }
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp if inside && self.sql.dialog().is_none() => {
+                let len = self.sql.results(self.editor.session()).and_then(|r| r.shown()).map_or(0, |s| s.order.len());
+                let top = if mouse.kind == MouseEventKind::ScrollDown { self.grid.1 + 3 } else { self.grid.1.saturating_sub(3) };
+                self.grid.1 = top.min(len.saturating_sub(self.grid_page));
+                // Scrolling to the last fetched rows asks for the next page, as moving there does.
+                if top + self.grid_page >= len && self.sql.ready(&Command::FetchMore, self.editor.session()).is_ok() { self.command(Command::FetchMore); }
+                return;
+            }
+            MouseEventKind::Down(MouseButton::Left) if inside && self.sql.dialog().is_none() && self.cell_at(mouse).is_some() => {
+                let shift = mouse.modifiers.contains(KeyModifiers::SHIFT);
+                match self.cell_at(mouse) {
+                    Some(Cell::Value(row, column)) => {
+                        self.selecting = true;
+                        self.command(if shift { Command::ExtendTo { row, column } } else { Command::SelectValue { row, column } });
+                    }
+                    Some(Cell::Row(row)) => self.command(Command::SelectRow(row)),
+                    Some(Cell::Head(column)) => self.command(Command::Sort(column)),
+                    None => {}
+                }
+                return;
+            }
             MouseEventKind::Down(MouseButton::Left) if inside && self.sql.dialog().is_none() => {
                 if mouse.row == pane.y {
                     match self.tabs_at.iter().find(|(x, _)| x.contains(&mouse.column)).map(|(_, i)| *i) {
@@ -304,6 +352,10 @@ impl App {
             _ => {}
         }
         if self.sql.dialog().is_none() { self.editor.0.handle(Event::Mouse(mouse)); }
+    }
+
+    fn cell_at(&self, mouse: crossterm::event::MouseEvent) -> Option<Cell> {
+        self.cells_at.iter().find(|(r, _)| mouse.row >= r.y && mouse.row < r.bottom() && mouse.column >= r.x && mouse.column < r.right()).map(|(_, c)| *c)
     }
 
     fn dialog_key(&mut self, dialog: &Dialog, key: KeyEvent) {
@@ -394,18 +446,19 @@ impl App {
             tabs_at.push((x..x + w, n));
             x += w;
         }
-        let hint = if self.sql.area() == Area::Results { "Arrows · Enter value · s sort · / filter · f more · [ ] · Esc" } else { "F6 results · F9 run · Shift+F9 file · F7 SQL" };
+        let hint = if self.sql.area() == Area::Results { "Shift+arrows select · y copy · Y with headers · Enter value · s sort · / filter · f more · Esc" } else { "F6 results · F9 run · Shift+F9 file · F7 SQL" };
         if hint.width() as u16 + 2 <= head.right().saturating_sub(x) {
             put(buf, Rect { x: head.right() - hint.width() as u16 - 1, ..head }, hint, style(p.dim, p.header_bg));
         }
         let content = Rect { y: area.y + 1, height: area.height.saturating_sub(2), ..area };
         let mut grid = None;
+        self.cells_at.clear();
         match &s.state {
             State::Failed(e) => {
                 for (n, line) in e.lines().take(usize::from(content.height)).enumerate() { put(buf, row(content, n as u16), &format!(" {line}"), base.fg(Color::from_u32(p.error))); }
             }
             _ if s.rows.columns().is_empty() => {}
-            _ => grid = Some(draw_grid(buf, content, s, self.sql.area() == Area::Results, p, self.grid)),
+            _ => grid = Some(draw_grid(buf, content, s, self.sql.area() == Area::Results, p, self.grid, &mut self.cells_at)),
         }
         let filter = match self.sql.filtering(self.editor.session()) { Some(f) => format!(" · filter: {f}▏"), None if !s.view.filter.is_empty() => format!(" · filter: {}", s.view.filter), None => String::new() };
         if area.height >= 2 { put(buf, row(area, area.height - 1), &format!(" {}{filter}", s.summary()), base.fg(Color::from_u32(p.dim))); }
@@ -429,52 +482,87 @@ fn host_command(key: KeyEvent) -> Option<Command> {
         .find(|c| c.key(true) == Some(&label) || c.key(false) == Some(&label))
 }
 
-/// Column names with their types, then the rows in the view's order from the first that keeps the cursor in view;
-/// numbers right-aligned, NULL dimmed. `scroll`: the statement, first row and first column last shown; returns them
-/// as now shown, with the rows shown.
-fn draw_grid(buf: &mut Buffer, area: Rect, s: &Statement, active: bool, p: &Palette, scroll: (u64, usize, usize)) -> ((u64, usize, usize), usize) {
+/// A place in the drawn grid: a value (row in the view's order, column), a row number, a column header.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cell {
+    Value(usize, usize),
+    Row(usize),
+    Head(usize),
+}
+
+/// The result as a table: a header row of names with dimmed types, a row-number column, `│` between columns,
+/// numbers right-aligned, NULL dimmed, the selected rectangle highlighted. The rows follow the cursor when it moved
+/// since `scroll` (statement, first row, first column, cursor) was drawn; returns them as now drawn, with the rows
+/// shown, and records where values, row numbers and headers went in `cells`.
+fn draw_grid(buf: &mut Buffer, area: Rect, s: &Statement, active: bool, p: &Palette, scroll: (u64, usize, usize, (usize, usize)), cells: &mut Vec<(Rect, Cell)>) -> ((u64, usize, usize, (usize, usize)), usize) {
     if area.height < 2 || area.width == 0 { return (scroll, 1); }
     let base = style(p.fg, p.bg);
+    let (dim, line) = (base.fg(Color::from_u32(p.dim)), base.fg(Color::from_u32(p.border)));
+    let head_style = style(p.fg, p.header_bg);
+    let picked = Color::from_u32(if active { p.sel_bg } else { p.selected_bg });
     let shown = usize::from(area.height - 1);
     let (row_at, column_at) = s.cursor;
-    let (mut top, mut left) = if scroll.0 == s.id { (scroll.1, scroll.2) } else { (0, 0) };
-    if row_at < top { top = row_at; }
-    if row_at >= top + shown { top = row_at + 1 - shown; }
+    let same = scroll.0 == s.id;
+    let (mut top, mut left) = if same { (scroll.1, scroll.2) } else { (0, 0) };
+    if !same || scroll.3 != s.cursor {
+        if row_at < top { top = row_at; }
+        if row_at >= top + shown { top = row_at + 1 - shown; }
+        left = left.min(column_at);
+    }
     top = top.min(s.order.len().saturating_sub(shown));
-    left = left.min(column_at);
     let columns = s.rows.columns();
     let width_of = |c: usize| -> usize {
-        let head = columns[c].name.width() + 1 + s.rows.type_label(c).width();
+        let head = columns[c].name.width() + 1 + s.rows.type_label(c).width() + 1;
         s.order.iter().skip(top).take(shown).filter_map(|&r| s.rows.rows().get(r)?.get(c)).map(|v| v.display().width()).chain([head]).max().unwrap_or(4).clamp(4, 30)
     };
-    // The cursor's column stays in view.
-    loop {
-        let used: usize = (left..=column_at.min(columns.len().saturating_sub(1))).map(|c| width_of(c) + 3).sum();
-        if used <= usize::from(area.width) || left >= column_at { break; }
-        left += 1;
+    let rows_drawn = shown.min(s.order.len().saturating_sub(top));
+    let number_w = (top + rows_drawn).max(1).to_string().len() as u16;
+    // The row numbers, then a line; the header row has the full width.
+    fill(buf, Rect { height: 1, ..area }, head_style);
+    for n in 0..rows_drawn {
+        let y = area.y + 1 + n as u16;
+        let label = format!("{:>w$}", top + n + 1, w = usize::from(number_w));
+        buf.set_stringn(area.x, y, label, usize::from(number_w), dim);
+        buf.set_stringn(area.x + number_w, y, "│", 1, line);
+        cells.push((Rect { x: area.x, y, width: number_w, height: 1 }, Cell::Row(top + n)));
     }
-    let mut x = area.x + 1;
+    // The cursor's column stays in view when it moved.
+    let room = usize::from(area.width.saturating_sub(number_w + 1));
+    if !same || scroll.3 != s.cursor {
+        loop {
+            let used: usize = (left..=column_at.min(columns.len().saturating_sub(1))).map(|c| width_of(c) + 3).sum();
+            if used <= room || left >= column_at { break; }
+            left += 1;
+        }
+    }
+    let mut x = area.x + number_w + 2;
     for (c, column) in columns.iter().enumerate().skip(left) {
         if x >= area.right() { break; }
         let w = width_of(c) as u16;
         let room = area.right() - x;
-        let head = format!("{} {}", column.name, s.rows.type_label(c));
         let sort = match s.view.sort { Some((sc, true)) if sc == c => "↑", Some((sc, false)) if sc == c => "↓", _ => "" };
-        buf.set_stringn(x, area.y, format!("{head}{sort}"), usize::from(w.min(room)), base.add_modifier(Modifier::BOLD | Modifier::UNDERLINED));
+        let name = format!("{}{sort}", column.name);
+        buf.set_stringn(x, area.y, &name, usize::from(w.min(room)), head_style.add_modifier(Modifier::BOLD));
+        let after = x.saturating_add(name.width() as u16 + 1);
+        if after < x + w.min(room) { buf.set_stringn(after, area.y, s.rows.type_label(c), usize::from(x + w.min(room) - after), head_style.fg(Color::from_u32(p.dim))); }
+        cells.push((Rect { x, y: area.y, width: w.min(room), height: 1 }, Cell::Head(c)));
         let numeric = s.rows.numeric(c);
         for (n, &r) in s.order.iter().skip(top).take(shown).enumerate() {
             let Some(value) = s.rows.rows().get(r).and_then(|row| row.get(c)) else { continue };
             let text = value.display();
             let text = clip(&text, usize::from(w));
             let pad = usize::from(w).saturating_sub(text.width());
-            let cell = if numeric { format!("{}{text}", " ".repeat(pad)) } else { text.into_owned() };
-            let mut st = if matches!(value, sql_core::result::Value::Null) { base.fg(Color::from_u32(p.dim)).add_modifier(Modifier::ITALIC) } else { base };
-            if active && top + n == row_at && c == column_at { st = st.bg(Color::from_u32(p.selected_bg)); }
-            buf.set_stringn(x, area.y + 1 + n as u16, cell, usize::from(w.min(room)), st);
+            let cell = if numeric { format!("{}{text}", " ".repeat(pad)) } else { format!("{text}{}", " ".repeat(pad)) };
+            let mut st = if matches!(value, sql_core::result::Value::Null) { dim.add_modifier(Modifier::ITALIC) } else { base };
+            if s.selected(top + n, c) { st = st.bg(picked); }
+            let y = area.y + 1 + n as u16;
+            buf.set_stringn(x, y, cell, usize::from(w.min(room)), st);
+            cells.push((Rect { x, y, width: w.min(room), height: 1 }, Cell::Value(top + n, c)));
+            if x + w + 1 < area.right() { buf.set_stringn(x + w + 1, y, "│", 1, line); }
         }
         x = x.saturating_add(w + 3);
     }
-    ((s.id, top, left), shown)
+    ((s.id, top, left, s.cursor), shown)
 }
 
 impl App {

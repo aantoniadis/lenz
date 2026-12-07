@@ -17,14 +17,19 @@ Code's whole view:
   skips the rest, or ends a Fetch More (the pages before it stay). Lenz Code's status bar shows the connection, or
   the statement and time while one runs, and the running statement is marked in the editor until it ends or the
   file is edited.
-- The results pane under the editor shows the active file's last run, a tab per statement: a typed grid of
-  500-row pages (Fetch More, or moving past the last row), bounded at 200,000 rows or 64 MiB with a notice;
+- The results pane under the editor shows the active file's last run, a tab per statement: a table (names with
+  dimmed types, row numbers, column lines; GUI columns resize by their header's edge) of 500-row pages (Fetch More, or moving past the last row), bounded at 200,000 rows or 64 MiB with a notice;
   view-only sort and filter; NULL dimmed and distinct from empty text; a value viewer (Enter); statement and fetch
   times. Results stay until their file closes; closing a file while it runs stops the run. Running in Lenz Code's
 preview tab keeps the tab, so the next file opened does not replace it. A filter matches
   values' shown text, never NULL. **Query History** keeps 1,000 statements per connection, newest first, with
   when, how long, rows and outcome, and no result values; typing filters it, and choosing one inserts it at the
   caret.
+- Selection and copy: a click selects a value, Shift+click, Shift+arrows or a drag a rectangle, a row number its
+  row, Ctrl+A every fetched value; the wheel scrolls without changing it, and sorting or filtering narrows it to the
+  cursor's value. Ctrl+C copies it tab-separated (NULL empty, fields with tabs, line breaks or quotes quoted);
+  **Copy with Headers** (Ctrl+Shift+C in the GUI, `Y` in the terminal, both in F7) adds the column names; `y`
+  copies in the terminal too, through OSC 52.
 - Keys: F7 opens Lenz SQL's command menu, which lists disabled commands with their reasons; Lenz Code's own menu
   stays on its keys. F6 moves between the editor and the result grid (arrows, Page Up/Down, Home/End, `s` sort, `/`
   filter, `f` fetch, `[` `]` tabs, Esc back). A Lenz SQL dialog, then a Lenz Code dialog, holds the keys.

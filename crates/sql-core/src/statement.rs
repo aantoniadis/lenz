@@ -1,7 +1,7 @@
 //! One statement of a run and what came of it: its state, typed rows, the grid's view and timing.
 use std::time::Duration;
 
-use crate::result::{Rows, View};
+use crate::result::{Rows, Value, View};
 
 /// One statement of a run, and what came of it.
 #[derive(Debug)]
@@ -18,6 +18,8 @@ pub struct Statement {
     pub order: Vec<usize>,
     /// The grid's selected row (in the view's order) and column.
     pub cursor: (usize, usize),
+    /// The other corner of a selected rectangle, the cursor being one; `None`: the cursor's cell alone.
+    pub anchor: Option<(usize, usize)>,
     /// Rows changed, for a statement without columns.
     pub changes: Option<u64>,
     /// Client time until it finished or its first page arrived.
@@ -43,13 +45,38 @@ pub enum State {
 
 impl Statement {
     pub(crate) fn new(id: u64, range: std::ops::Range<usize>, sql: String) -> Self {
-        Self { id, range, sql, state: State::Queued, rows: Rows::default(), view: View::default(), order: Vec::new(), cursor: (0, 0), changes: None, elapsed: None, fetched: None, fetching: false, fetch: 0 }
+        Self { id, range, sql, state: State::Queued, rows: Rows::default(), view: View::default(), order: Vec::new(), cursor: (0, 0), anchor: None, changes: None, elapsed: None, fetched: None, fetching: false, fetch: 0 }
     }
 
     /// Recomputes [`Statement::order`] after the rows or the view changed, keeping the cursor in it.
     pub(crate) fn reorder(&mut self) {
         self.order = self.view.order(&self.rows);
         self.cursor.0 = self.cursor.0.min(self.order.len().saturating_sub(1));
+    }
+
+    /// The selected rows (in the view's order) and columns.
+    pub fn selection(&self) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
+        let (a, c) = (self.anchor.unwrap_or(self.cursor), self.cursor);
+        (a.0.min(c.0)..a.0.max(c.0) + 1, a.1.min(c.1)..a.1.max(c.1) + 1)
+    }
+
+    pub fn selected(&self, row: usize, column: usize) -> bool {
+        let (rows, columns) = self.selection();
+        rows.contains(&row) && columns.contains(&column)
+    }
+
+    /// The selection as tab-separated text, a line per row, with the column names first when `headers`: NULL is an
+    /// empty field, a field holding a tab, a line break or a quote is quoted. A single value without headers is its
+    /// text as it is.
+    pub fn copy_text(&self, headers: bool) -> String {
+        let (rows, columns) = self.selection();
+        let columns = columns.start..columns.end.min(self.rows.columns().len());
+        let cell = |r: usize, c: usize| self.order.get(r).and_then(|&r| self.rows.rows().get(r)?.get(c)).map_or(String::new(), copied);
+        if !headers && rows.len() == 1 && columns.len() == 1 { return cell(rows.start, columns.start); }
+        let field = |text: String| if text.contains(['\t', '\n', '\r', '"']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text };
+        let names = headers.then(|| columns.clone().map(|c| field(self.rows.columns()[c].name.clone())).collect::<Vec<_>>().join("\t"));
+        let lines = rows.filter(|&r| r < self.order.len()).map(|r| columns.clone().map(|c| field(cell(r, c))).collect::<Vec<_>>().join("\t"));
+        names.into_iter().chain(lines).collect::<Vec<_>>().join("\n")
     }
 
     /// The line under the result: rows, its client time, and later fetches.
@@ -72,6 +99,16 @@ impl Statement {
                 format!("{rows}{more} rows · {time} client time{fetched}")
             }
         }
+    }
+}
+
+/// A value as copied: NULL empty, text as it is, a blob in full hexadecimal.
+fn copied(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::Text(t) => t.clone(),
+        Value::Blob(b) => format!("x'{}'", b.iter().map(|byte| format!("{byte:02x}")).collect::<String>()),
+        other => other.display().into_owned(),
     }
 }
 

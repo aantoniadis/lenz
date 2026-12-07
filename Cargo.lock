@@ -6213,6 +6213,7 @@ version = "0.0.28"
 dependencies = [
  "async-channel",
  "async-io",
+ "base64 0.23.1",
  "code-core",
  "code-tui",
  "crossterm",
