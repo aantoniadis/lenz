@@ -14,7 +14,7 @@ use gpui::{
 };
 use lenz_content::{appearance::FontPreferences, theme::Palette, tree::Row};
 use lenz_gpui::{color, tree};
-use sql_core::{Area, Command, Config, Dialog, Editor, Effect, Form, GridMove, MENU, Move, Probe, Results, Sql, State, Statement, Stop, connections::Kind, panel::Item};
+use sql_core::{Area, Command, Config, Dialog, Editor, Effect, Form, GridMove, MENU, Move, Probe, Results, Sql, State, Statement, Stop, Tx, connections::Kind, panel::Item};
 
 #[cfg(test)]
 mod tests;
@@ -291,6 +291,11 @@ impl SqlWindow {
                     self.command(Command::FormText(text), window, cx);
                 }
             }
+            else if let Dialog::AllowWrites { typed, .. } = &dialog && ctrl && !alt && key == "v" {
+                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                    self.command(Command::WritesText(format!("{typed}{}", text.replace(['\r', '\n'], ""))), window, cx);
+                }
+            }
             else if let Dialog::Export(e) = &dialog && ctrl && !alt && key == "v" {
                 if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
                     self.command(Command::ExportPath(format!("{}{}", e.path, text.replace(['\r', '\n'], ""))), window, cx);
@@ -364,15 +369,17 @@ impl SqlWindow {
         let shown: Vec<_> = p.rows().iter().enumerate().skip(self.panel_top).take(page + 1).map(|(i, r)| {
             let icon = r.icon();
             let icon = (icon.glyph != ' ').then(|| (icon.glyph.to_string(), icon.color_on(palette, palette.sidebar_bg)));
-            (r.id.clone(), r.depth, r.label.clone(), icon, r.expanded, p.highlight(&r.label), Some(i) == selected, r.problem.is_some(), r.item == Item::Note)
+            // A Production connection's row in the error colour.
+            let tone = if matches!(r.item, Item::Connection(_)) && self.sql.production(&r.connection) { palette.error } else { palette.fg };
+            (r.id.clone(), r.depth, r.label.clone(), icon, r.expanded, p.highlight(&r.label), Some(i) == selected, r.problem.is_some(), r.item == Item::Note, tone)
         }).collect();
         let (font, font_size, pal) = (self.font.clone(), self.font_size, *palette);
         let rows = gpui::canvas(|_, _, _| (), move |bounds, _, window, cx| {
             let m = lenz_gpui::Metrics { font: &font, font_size, line_h, num_w: 0.0 };
             let f = tree::Frame { x: f32::from(bounds.origin.x), y: f32::from(bounds.origin.y), width: f32::from(bounds.size.width), char_w, focus,
                 icon_w: 2.0 * char_w, matched: (pal.accent, pal.bg) };
-            let rows = shown.iter().map(|(id, depth, label, icon, expanded, highlight, selected, problem, note)| Row {
-                id, depth: *depth, label, icon: icon.as_ref(), expanded: *expanded, tone: pal.fg, highlight, selected: *selected, marked: false,
+            let rows = shown.iter().map(|(id, depth, label, icon, expanded, highlight, selected, problem, note, tone)| Row {
+                id, depth: *depth, label, icon: icon.as_ref(), expanded: *expanded, tone: *tone, highlight, selected: *selected, marked: false,
                 ends: [problem.then_some(("!", pal.error)), None, None, None], disabled: note.then_some(""),
             });
             tree::paint(window, cx, m, &pal, &f, rows, |window, cx, icon, x, y| {
@@ -479,6 +486,13 @@ impl SqlWindow {
                 _ => None,
             },
             Dialog::Form(form) => form_key(form, key, typed, shift),
+            Dialog::AllowWrites { typed: name, .. } => match (key, typed) {
+                ("enter", _) => Some(Command::ConfirmWrites),
+                ("escape", _) => Some(Command::Dismiss),
+                ("backspace", _) => { let mut t = name.clone(); t.pop(); Some(Command::WritesText(t)) }
+                (_, Some(text)) => Some(Command::WritesText(format!("{name}{text}"))),
+                _ => None,
+            },
             Dialog::History { filter, .. } => match (key, typed) {
                 ("backspace", _) => { let mut f = filter.clone(); f.pop(); Some(Command::Filter(f)) }
                 (k, _) if list(k).is_some() => list(k),
@@ -713,6 +727,20 @@ impl SqlWindow {
             .child(self.button("Stop", Command::Stop, palette, cx))
             .child(self.button("Panel", Command::FocusPanel, palette, cx))
             .child(self.button("Commands", Command::ShowCommands, palette, cx));
+        // An open write transaction keeps a row with Commit and Rollback first, whatever file is active; its text
+        // takes the room left.
+        let header = match self.sql.transaction(self.session(cx)).map(|(name, tx)| (name.to_owned(), tx)) {
+            Some((name, tx)) => {
+                let text = match tx { Tx::Aborted => format!("Transaction on {name} aborted: Rollback"), _ => format!("Transaction open on {name}") };
+                let bar = div().flex().flex_row().items_center().gap_1().px_2().bg(color(palette.header_bg))
+                    .child(self.button("Commit", Command::Commit, palette, cx))
+                    .child(self.button("Rollback", Command::Rollback, palette, cx))
+                    .child(div().debug_selector(|| "transaction".into()).flex_1().min_w(px(0.0)).overflow_hidden().whitespace_nowrap()
+                        .text_color(color(palette.error)).font_weight(FontWeight::BOLD).child(text));
+                div().flex().flex_col().child(bar).child(header)
+            }
+            None => div().child(header),
+        };
         let body = div().flex_1().min_h(px(0.0)).px_2().flex().flex_col().overflow_hidden();
         let Some(s) = results.and_then(Results::shown) else {
             let hint = if self.sql.connections().is_empty() { self.sql.connections_hint() } else {
@@ -1059,6 +1087,16 @@ impl Render for SqlWindow {
                 div().id("choices").child(Self::title(title)).child(self.list("choice", rows, selected, &palette, cx))
             }
             Dialog::Form(form) => self.form(form, &palette, cx),
+            Dialog::AllowWrites { name, typed, .. } => {
+                let note = format!("{name} is tagged Production. Type its name to allow writes; its statements then run in a transaction until Commit or Rollback.");
+                let field = div().id("writes-name").debug_selector(|| "writes-name".into()).mx_3().px_1().border_1().border_color(color(palette.error))
+                    .min_h(px(self.line_h())).child(format!("{typed}▏"));
+                let buttons = div().flex().justify_end().gap_2().p_2()
+                    .child(self.button("writes-allow", Command::ConfirmWrites, &palette, cx))
+                    .child(self.button("writes-cancel", Command::Dismiss, &palette, cx));
+                div().id("allow-writes").child(Self::title(format!("Allow Writes on {name}")).text_color(color(palette.error)))
+                    .child(div().px_3().pb_1().child(note)).child(field).child(buttons)
+            }
             Dialog::History { selected, filter } => {
                 let mut rows: Vec<(String, Option<&'static str>)> = self.sql.history_rows(self.session(cx)).into_iter().map(|row| (row, None)).collect();
                 if rows.is_empty() { rows.push(("No statements yet".into(), Some("Run a statement on this connection first"))); }

@@ -23,6 +23,7 @@
 //! ca_file = "warehouse-ca.pem"  # trusted with the OS's certificates, for verify-full
 //! secret = "keyring"         # where its password is: keyring, plaintext (secrets.toml) or none
 //! statement_timeout = "5min" # optional, as PostgreSQL's setting takes it
+//! production = true          # tags it Production: coloured, and Allow Writes asks for its name
 //! ```
 use std::path::{Path, PathBuf};
 
@@ -128,6 +129,8 @@ pub struct Connection {
     pub path: PathBuf,
     /// A server kind's address and sign-in.
     pub server: Option<Server>,
+    /// Tagged Production: shown in the error colour, and Allow Writes asks for its name.
+    pub production: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -150,6 +153,8 @@ struct Entry {
     ca_file: Option<PathBuf>,
     secret: Option<String>,
     statement_timeout: Option<String>,
+    #[serde(default)]
+    production: bool,
 }
 
 /// The list at `path`, and why any entry was skipped. A missing file is an empty list.
@@ -202,7 +207,7 @@ pub(crate) fn entries(text: &str, folder: &Path) -> Result<(Vec<Found>, Vec<Stri
             Err(problem) => problems.push(problem),
             Ok(server) => {
                 let path = entry.path.unwrap_or_default();
-                found.push(Found { at, path: path.to_string_lossy().into_owned(), connection: Connection { id, name, kind, path: folder.join(path), server } });
+                found.push(Found { at, path: path.to_string_lossy().into_owned(), connection: Connection { id, name, kind, path: folder.join(path), server, production: entry.production } });
             }
         }
     }
@@ -255,6 +260,8 @@ pub struct Written {
     pub id: Option<String>,
     /// A server kind's address, its CA file as typed.
     pub server: Option<Server>,
+    /// Written only when true.
+    pub production: bool,
 }
 
 /// Sets a server's keys on `table`, each only when it differs from `old` (the entry as loaded from `folder`): other
@@ -285,6 +292,7 @@ pub fn add(list: &Path, entry: &Written) -> Result<(), String> {
             Some(server) => put_server(&mut table, server, None, Path::new("")),
             None => { table.insert("path", toml_edit::value(entry.path.as_str())); }
         }
+        if entry.production { table.insert("production", toml_edit::value(true)); }
         tables.push(table);
         Ok(Some(tables.len() - 1))
     })
@@ -296,7 +304,7 @@ pub fn edit(list: &Path, id: &str, entry: &Written) -> Result<(), String> {
     let folder = list.parent().unwrap_or(Path::new("")).to_owned();
     change(list, |doc, found| {
         let at = found.iter().find(|f| f.connection.id == id).ok_or(GONE)?;
-        let (name, path, kind, old) = (at.connection.name.clone(), at.path.clone(), at.connection.kind, at.connection.server.clone());
+        let (name, path, kind, old, production) = (at.connection.name.clone(), at.path.clone(), at.connection.kind, at.connection.server.clone(), at.connection.production);
         let table = tables(doc, false)?.get_mut(at.at).ok_or(GONE)?;
         if entry.name != name {
             set(table, "name", &entry.name);
@@ -312,6 +320,11 @@ pub fn edit(list: &Path, id: &str, entry: &Written) -> Result<(), String> {
                 for key in ["host", "port", "database", "user", "tls", "ca_file", "secret", "statement_timeout"] { table.remove(key); }
                 if entry.path != path || kind != entry.kind { set(table, "path", &entry.path); }
             }
+        }
+        match entry.production {
+            _ if entry.production == production => {}
+            true => { table.insert("production", toml_edit::value(true)); }
+            false => { table.remove("production"); }
         }
         Ok(Some(at.at))
     })
@@ -409,8 +422,8 @@ mod tests {
         std::fs::write(&list, "[[connection]]\nname = \"Orders\"\nkind = \"sqlite\"\npath = \"orders.db\"\n\n[[connection]]\nname = \"Abs\"\nkind = \"sqlite\"\npath = \"/data/a.db\"\n\n[[connection]]\nname = \"Orders\"\nkind = \"sqlite\"\npath = \"x.db\"\n\n[[connection]]\nname = \"Pg\"\nkind = \"postgresql\"\n").unwrap();
         let (found, problems) = load(Some(&list));
         assert_eq!(found, [
-            Connection { id: "Orders".into(), name: "Orders".into(), kind: Kind::Sqlite, path: dir.path().join("orders.db"), server: None },
-            Connection { id: "Abs".into(), name: "Abs".into(), kind: Kind::Sqlite, path: "/data/a.db".into(), server: None },
+            Connection { id: "Orders".into(), name: "Orders".into(), kind: Kind::Sqlite, path: dir.path().join("orders.db"), server: None, production: false },
+            Connection { id: "Abs".into(), name: "Abs".into(), kind: Kind::Sqlite, path: "/data/a.db".into(), server: None, production: false },
         ]);
         assert_eq!(problems, ["Orders: the name is used twice", "Pg: a PostgreSQL connection needs a host"]);
         std::fs::write(&list, "[[connection]]\nid = \"../up\"\nname = \"A\"\nkind = \"sqlite\"\npath = \"a.db\"\n\n[[connection]]\nname = \"up\"\nkind = \"sqlite\"\npath = \"b.db\"\n\n[[connection]]\nid = \"..\"\nname = \"C\"\nkind = \"sqlite\"\npath = \"c.db\"\n").unwrap();
@@ -428,7 +441,7 @@ mod tests {
 
     const COMMENTED: &str = "# My databases.\n\n# The shop.\n[[connection]]\nname = \"Orders\"  # the live copy\nkind = \"sqlite\"\npath = \"orders.db\"\ncolour = \"red\"  # not Lenz SQL's\n\n[[connection]]\nname = \"Pg\"\nkind = \"postgresql\"\n# The end.\n";
 
-    fn entry(name: &str, path: &str) -> Written { Written { name: name.into(), kind: Kind::Sqlite, path: path.into(), id: None, server: None } }
+    fn entry(name: &str, path: &str) -> Written { Written { name: name.into(), kind: Kind::Sqlite, path: path.into(), id: None, server: None, production: false } }
 
     #[test]
     fn writes_keep_comments_order_and_unknown_keys() {
@@ -451,6 +464,18 @@ mod tests {
         // The first entry goes with the comment above its header; the file's own first comment stays.
         remove(&list, "Orders").unwrap();
         assert_eq!(std::fs::read_to_string(&list).unwrap(), "# My databases.\n\n[[connection]]\nname = \"Pg\"\nkind = \"postgresql\"\n# The end.\n");
+    }
+
+    #[test]
+    fn the_production_tag_is_written_only_when_set_and_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = dir.path().join("connections.toml");
+        add(&list, &Written { production: true, ..entry("Live", "live.db") }).unwrap();
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), "[[connection]]\nname = \"Live\"\nkind = \"sqlite\"\npath = \"live.db\"\nproduction = true\n");
+        assert!(load(Some(&list)).0[0].production);
+        edit(&list, "Live", &entry("Live", "live.db")).unwrap();
+        assert_eq!(std::fs::read_to_string(&list).unwrap(), "[[connection]]\nname = \"Live\"\nkind = \"sqlite\"\npath = \"live.db\"\n");
+        assert!(!load(Some(&list)).0[0].production);
     }
 
     #[test]

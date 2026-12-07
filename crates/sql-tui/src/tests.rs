@@ -387,7 +387,7 @@ fn the_connection_form_adds_tests_and_edits_through_keys_and_holds_every_key() {
     type_text(&mut app, "Bee");
     keys(&mut app, &[KeyCode::Tab]);
     app.handle(Event::Paste("b.\ndb".into()));
-    keys(&mut app, &[KeyCode::Tab, KeyCode::Tab, KeyCode::Enter]);
+    keys(&mut app, &[KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Enter]);
     settle_until(&mut app, |app| !matches!(app.sql.dialog(), Some(Dialog::Form(f)) if matches!(f.test, sql_core::Probe::Testing(_) | sql_core::Probe::Idle)));
     let rows = screen(&mut app, 100, 30);
     assert!(shows(&rows, "Opened read-only: 1 table or view"), "{rows:#?}");
@@ -607,4 +607,79 @@ fn a_duckdb_console_runs_and_stop_restarts_its_session() {
     settle(&mut app);
     assert_eq!(states(&app), [State::Done], "the restarted session runs");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+}
+
+#[test]
+fn a_production_connection_asks_for_its_name_and_commit_and_rollback_stay_in_view() {
+    let text = "update t set label = 'changed' where x = 1;";
+    let (dir, mut app, path) = console(text);
+    let list = dir.path().join("config/lenz-sql/connections.toml");
+    std::fs::write(&list, std::fs::read_to_string(&list).unwrap() + "production = true\n").unwrap();
+    keys(&mut app, &menu_row(&Command::Reload));
+    settle(&mut app);
+    let db = dir.path().join("a.db");
+    let label = || -> String {
+        rusqlite::Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+            .query_row("select label from t where x = 1", [], |r| r.get(0)).unwrap()
+    };
+    let before = std::fs::read(&db).unwrap();
+    assert_eq!(app.sql.status(app.editor.session()), "Numbers · SQLite · Production · read-only");
+    assert!(app.editor.session().state().host_warns_active());
+    // The panel's connection row, the tab and the status item take the error colour.
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    let error = Color::from_u32(app.editor.session().state().palette().error);
+    let buffer = terminal.backend().buffer().clone();
+    let at = |text: &str| (0..30).find_map(|y| { let row: String = (0..100).map(|x| buffer[(x, y)].symbol()).collect(); row.find(text).map(|x| (row[..x].chars().count() as u16, y)) }).unwrap();
+    let (x, y) = at("Numbers");
+    assert_eq!(buffer[(x, y)].fg, error, "the Production connection's row");
+    keys(&mut app, &menu_row(&Command::AllowWrites));
+    // The question holds every key: grid letters, Run, the panel's and Lenz Code's keys only type or do nothing.
+    type_text(&mut app, "scef/");
+    keys(&mut app, &[KeyCode::F(9), KeyCode::F(6), KeyCode::Tab]);
+    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    press(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL);
+    assert_eq!(app.sql.dialog(), Some(&Dialog::AllowWrites { id: "Numbers".into(), name: "Numbers".into(), typed: "scef/".into() }));
+    assert_eq!((active_text(&app), app.sql.area(), app.sql.panel().selected()), (text.to_owned(), Area::Editor, None));
+    assert!(app.sql.results(app.editor.session()).is_none_or(|r| r.statements.is_empty()), "nothing ran under the question");
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+    let rows = screen(&mut app, 20, 6);
+    assert!(shows(&rows, "scef/▏"), "a short box keeps the name in view: {rows:#?}");
+    keys(&mut app, &[KeyCode::Enter]);
+    assert_eq!(app.sql.notice(), Some("The name does not match: Numbers stays read-only"));
+    keys(&mut app, &menu_row(&Command::AllowWrites));
+    type_text(&mut app, "x");
+    keys(&mut app, &[KeyCode::Esc]);
+    assert_eq!((app.sql.dialog(), app.sql.status(app.editor.session())), (None, "Numbers · SQLite · Production · read-only".to_owned()));
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+
+    keys(&mut app, &menu_row(&Command::AllowWrites));
+    app.handle(Event::Paste("Num\nbers".into()));
+    keys(&mut app, &[KeyCode::Enter]);
+    settle_until(&mut app, |app| app.sql.status(app.editor.session()).ends_with("writes allowed"));
+    keys(&mut app, &[KeyCode::F(9)]);
+    settle(&mut app);
+    assert_eq!(states(&app), [State::Done]);
+    assert_eq!(label(), "one");
+    let rows = screen(&mut app, 100, 30);
+    let bar = rows.iter().position(|r| r.contains("Transaction open on Numbers")).unwrap_or_else(|| panic!("{rows:#?}"));
+    assert!(rows[bar].contains("[ Rollback ]"));
+    // A narrow terminal keeps Rollback, giving the bar's text what room is left.
+    for width in [60, 40, 30] {
+        let rows = screen(&mut app, width, 12);
+        assert!(shows(&rows, "[ Rollback ]"), "{width} columns: {rows:#?}");
+    }
+    let rows = screen(&mut app, 100, 30);
+    // A click on Rollback ends the transaction; the row is unchanged.
+    let column = rows[bar].find("[ Rollback ]").map(|x| rows[bar][..x].chars().count() as u16 + 2).unwrap();
+    click(&mut app, column, bar as u16);
+    settle_until(&mut app, |app| app.sql.notice() == Some("Rolled back Numbers"));
+    assert!(!shows(&screen(&mut app, 100, 30), "Transaction open"));
+    assert_eq!(label(), "one");
+    keys(&mut app, &[KeyCode::F(9)]);
+    settle(&mut app);
+    keys(&mut app, &menu_row(&Command::Commit));
+    settle_until(&mut app, |app| app.sql.notice() == Some("Committed Numbers"));
+    assert_eq!(label(), "changed");
 }

@@ -6786,6 +6786,8 @@ impl Render for ReaderView {
         let (server_cell, message_cell, position_cell, sql_cell, server_action) = self.status_segments();
         let attention = self.session.state().provider().is_some_and(|v| matches!(v.status, code_core::semantics::Status::Missing(_) | code_core::semantics::Status::Failed(_) | code_core::semantics::Status::Disabled | code_core::semantics::Status::Restricted(_)));
         let server_color = if attention { palette.error } else { palette.accent };
+        // A host's warning about the active file (Lenz SQL's Production connections) colours its status item.
+        let sql_color = if self.session.state().host_warns_active() { palette.error } else { palette.accent };
         // The toolbar row on top: the explorer's title over the tree; over the text the buttons, then the first
         // pane's tabs.
         let tabs_h = line_h();
@@ -6930,7 +6932,7 @@ impl Render for ReaderView {
                 let recovered = t.recovered();
                 let w = (title.chars().count() as f32 + 5.0 + if dirty { 2.0 } else { 0.0 } + if recovered { 2.0 } else { 0.0 } + if status.is_some() { 2.0 } else { 0.0 }) * self.char_w + icon_w(state.file_icons());
                 x += w;
-                ((title, t.retained(), Some(t.id()) == shown, x - w, x, dirty, status, recovered), t.id())
+                ((title, t.retained(), Some(t.id()) == shown, x - w, x, dirty, status, recovered, state.host_warned(t)), t.id())
             }).collect();
             let right = g.bar.1;
             let pane = usize::from(g.pane);
@@ -7291,7 +7293,7 @@ impl Render for ReaderView {
                             let tab_end = bx1;
                             let bar = Bounds { origin: gpui::point(px(x0 + bx0), px(y)), size: gpui::size(px((tab_end - bx0).max(0.0)), px(tabs_h)) };
                             window.with_content_mask(Some(gpui::ContentMask { bounds: bar }), |window| {
-                                for (title, retained, shown, tx0, tx1, dirty, status, recovered) in &f.tabs {
+                                for (title, retained, shown, tx0, tx1, dirty, status, recovered, warned) in &f.tabs {
                                     if *tx1 <= bx0 { continue; }
                                     if *tx0 >= tab_end { break; }
                                     if *shown {
@@ -7300,7 +7302,8 @@ impl Render for ReaderView {
                                             lenz_gpui::fill(window, x0 + tx0, y, tx1 - tx0, 2.0, palette.accent);
                                         }
                                     }
-                                    let color = if *retained { palette.fg } else { palette.dim };
+                                    // A host's warning (Lenz SQL's Production connections) colours the title.
+                                    let color = if *warned { palette.error } else if *retained { palette.fg } else { palette.dim };
                                     if file_icons {
                                         paint_icon(window, cx, icon_font.as_ref(), &logos, bar, &palette, icons::file(title), x0 + tx0 + char_w, y);
                                     }
@@ -7331,7 +7334,7 @@ impl Render for ReaderView {
                             lenz_gpui::fill(window, x0, status_y, w, 1.0, palette.border);
                             let message_action = (!message_cell.1.is_empty()).then_some(CommandId::StatusDetails);
                             let position_action = (!position_cell.1.is_empty()).then_some(CommandId::GoToLine);
-                            for ((b, label), color, action) in [(&server_cell, server_color, Some(server_action)), (&sql_cell, palette.accent, Some(CommandId::SqlDialect)), (&message_cell, palette.fg, message_action), (&position_cell, palette.dim, position_action)] {
+                            for ((b, label), color, action) in [(&server_cell, server_color, Some(server_action)), (&sql_cell, sql_color, Some(CommandId::SqlDialect)), (&message_cell, palette.fg, message_action), (&position_cell, palette.dim, position_action)] {
                                 let clip = Bounds { origin: gpui::point(px(x0 + f32::from(b.origin.x)), px(status_y)), size: b.size };
                                 window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
                                     if action.is_some() && nav_hover == action { lenz_gpui::fill(window, f32::from(clip.origin.x), status_y + 2.0, f32::from(clip.size.width), status_h - 4.0, palette.selected_bg); }
@@ -7779,8 +7782,8 @@ enum PreviewHit {
 /// A Markdown preview's layout, its scroll and its visible images' textures.
 type PreviewFrame = (Arc<preview::Layout>, f32, Vec<(usize, Arc<gpui::RenderImage>)>, Option<std::ops::Range<usize>>, Option<usize>, Option<preview::RailScroll>);
 /// A tab in its bar: title, kept, shown, x range, unsaved draft marker.
-/// And its Git status letter.
-type TabCell = (String, bool, bool, f32, f32, bool, Option<lenz_content::branches::FileStatus>, bool);
+/// And its Git status letter, recovered draft, and the host's warning.
+type TabCell = (String, bool, bool, f32, f32, bool, Option<lenz_content::branches::FileStatus>, bool, bool);
 
 /// One pane's frame to paint: where it is, its tabs (title, kept, shown, x range), and what it shows.
 /// A piece of a breadcrumb bar to paint.

@@ -25,7 +25,7 @@ use ratatui::{
 };
 use lenz_content::tree::Row;
 use lenz_terminal_ui::tree;
-use sql_core::{Area, Command, Config, Dialog, Effect, Form, GridMove, MENU, Move, Probe, Sql, State, Statement, Stop, connections::Kind, panel::Item};
+use sql_core::{Area, Command, Config, Dialog, Effect, Form, GridMove, MENU, Move, Probe, Sql, State, Statement, Stop, Tx, connections::Kind, panel::Item};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[cfg(test)]
@@ -191,6 +191,8 @@ pub struct App {
     panel_seen: u64,
     panel_page: usize,
     panel_drag: bool,
+    /// The write transaction's bar at the last draw, with its Commit and Rollback buttons' columns.
+    tx_at: (Rect, Vec<(std::ops::Range<u16>, Command)>),
 }
 
 impl App {
@@ -216,6 +218,7 @@ impl App {
             panel_seen: 0,
             panel_page: 1,
             panel_drag: false,
+            tx_at: (Rect::default(), Vec::new()),
         };
         app.sql.sync(&mut app.editor);
         app
@@ -236,10 +239,17 @@ impl App {
                 None => { self.editor.0.handle(Event::Paste(text)); }
             },
             Event::Mouse(mouse) => self.mouse(mouse),
-            // A paste into the connection form's focused field, on one line.
-            Event::Paste(text) => if let Some(Dialog::Form(form)) = self.sql.dialog() && let Stop::Field(field) = form.focus {
-                let text = format!("{}{}", form.value(field), text.replace(['\r', '\n'], ""));
-                self.command(Command::FormText(text));
+            // A paste into the connection form's focused field, or Allow Writes' name, on one line.
+            Event::Paste(text) => match self.sql.dialog() {
+                Some(Dialog::Form(form)) if let Stop::Field(field) = form.focus => {
+                    let text = format!("{}{}", form.value(field), text.replace(['\r', '\n'], ""));
+                    self.command(Command::FormText(text));
+                }
+                Some(Dialog::AllowWrites { typed, .. }) => {
+                    let text = format!("{typed}{}", text.replace(['\r', '\n'], ""));
+                    self.command(Command::WritesText(text));
+                }
+                _ => {}
             },
             event => { self.editor.0.handle(event); }
         }
@@ -378,6 +388,14 @@ impl App {
     /// view takes the pointer, and the keys back.
     fn mouse(&mut self, mouse: crossterm::event::MouseEvent) {
         if self.panel_mouse(mouse) { return; }
+        // The transaction bar's Commit and Rollback.
+        let (bar, buttons) = &self.tx_at;
+        if self.sql.dialog().is_none() && !bar.is_empty() && mouse.row == bar.y && mouse.column >= bar.x && mouse.column < bar.right() {
+            if mouse.kind == MouseEventKind::Down(MouseButton::Left) && let Some((_, command)) = buttons.iter().find(|(x, _)| x.contains(&mouse.column)) {
+                self.command(command.clone());
+            }
+            return;
+        }
         let pane = self.pane_at;
         let inside = !pane.is_empty() && mouse.row >= pane.y && mouse.row < pane.bottom() && mouse.column < pane.right();
         match mouse.kind {
@@ -484,6 +502,13 @@ impl App {
                     _ => None,
                 }
             }
+            Dialog::AllowWrites { typed, .. } => match key.code {
+                KeyCode::Enter => Some(Command::ConfirmWrites),
+                KeyCode::Esc => Some(Command::Dismiss),
+                KeyCode::Backspace => { let mut t = typed.clone(); t.pop(); Some(Command::WritesText(t)) }
+                KeyCode::Char(c) if !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => Some(Command::WritesText(format!("{typed}{c}"))),
+                _ => None,
+            },
             Dialog::History { filter, .. } => match key.code {
                 KeyCode::Backspace => { let mut f = filter.clone(); f.pop(); Some(Command::Filter(f)) }
                 KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => Some(Command::Filter(format!("{filter}{c}"))),
@@ -524,6 +549,15 @@ impl App {
             for y in line.y..line.bottom() { put(frame.buffer_mut(), Rect { y, height: 1, ..line }, "│", style(p.border, p.bg)); }
             Rect { x: full.x + panel_w + 1, width: full.width - panel_w - 1, ..full }
         } else { full };
+        // An open write transaction keeps a bar with Commit and Rollback at the bottom, whatever file is active.
+        let area = match self.sql.transaction(self.editor.session()).map(|(name, tx)| (name.to_owned(), tx)) {
+            Some((name, tx)) if area.height >= 4 => {
+                let bar = Rect { y: area.bottom() - 1, height: 1, ..area };
+                self.draw_tx(frame.buffer_mut(), bar, &name, tx, p);
+                Rect { height: area.height - 1, ..area }
+            }
+            _ => { self.tx_at = (Rect::default(), Vec::new()); area }
+        };
         let shown = self.sql.results(self.editor.session()).is_some_and(|r| !r.statements.is_empty());
         let empty = self.sql.connections().is_empty();
         // The pane takes a share of the screen while the active file has results; Lenz Code keeps at least 3 rows.
@@ -546,6 +580,30 @@ impl App {
         self.draw_dialog(frame, full, p);
     }
 
+    /// The write transaction's bar: Commit (dimmed when aborted) and Rollback at its right end, Rollback alone when
+    /// both do not fit, then its connection and state in the room left.
+    fn draw_tx(&mut self, buf: &mut Buffer, bar: Rect, name: &str, tx: Tx, p: &Palette) {
+        let warn = style(p.error, p.header_bg);
+        fill(buf, bar, warn);
+        let label = |c: &Command| format!("[ {} ]", c.label());
+        let both = label(&Command::Commit).width() + label(&Command::Rollback).width() + 1;
+        let shown: &[Command] = if both <= usize::from(bar.width) { &[Command::Commit, Command::Rollback] } else { &[Command::Rollback] };
+        let mut x = bar.right();
+        let mut buttons = Vec::new();
+        for command in shown.iter().rev() {
+            let text = label(command);
+            let w = (text.width() as u16).min(x - bar.x);
+            x -= w;
+            let ready = self.sql.ready(command, self.editor.session()).is_ok();
+            put(buf, Rect { x, width: w, ..bar }, &text, style(if ready { p.fg } else { p.dim }, p.status_bg));
+            buttons.push((x..x + w, command.clone()));
+            x = x.saturating_sub(1).max(bar.x);
+        }
+        let text = match tx { Tx::Aborted => format!(" Transaction on {name} aborted: Rollback "), _ => format!(" Transaction open on {name} ") };
+        put(buf, Rect { width: x - bar.x, ..bar }, &text, warn.add_modifier(Modifier::BOLD));
+        self.tx_at = (bar, buttons);
+    }
+
     /// The panel's title with + (Add Connection) and × (hide), then its rows, scrolled to show the selection when it
     /// moved.
     fn draw_panel(&mut self, buf: &mut Buffer, p: &Palette) {
@@ -564,8 +622,10 @@ impl App {
         (self.panel_seen, self.panel_page) = (reveal, page);
         let shown: Vec<_> = panel.rows().iter().enumerate().skip(self.panel_top).take(page).collect();
         let highlights: Vec<_> = shown.iter().map(|(_, r)| panel.highlight(&r.label)).collect();
+        // A Production connection's row in the error colour.
+        let tone = |r: &sql_core::panel::Row| if matches!(r.item, Item::Connection(_)) && self.sql.production(&r.connection) { p.error } else { p.fg };
         let rows = shown.iter().zip(&highlights).map(|((i, r), highlight)| Row {
-            id: &r.id, depth: r.depth, label: &r.label, icon: r.icon(), expanded: r.expanded, tone: p.fg, highlight, selected: Some(*i) == selected,
+            id: &r.id, depth: r.depth, label: &r.label, icon: r.icon(), expanded: r.expanded, tone: tone(r), highlight, selected: Some(*i) == selected,
             marked: false, ends: [r.problem.as_ref().map(|_| ("!", p.error)), None, None, None], disabled: (r.item == Item::Note).then_some(""),
         });
         tree::paint(buf, rows_at, rows, p, self.sql.area() == Area::Panel, true);
@@ -837,6 +897,20 @@ impl App {
                 let inner = dialog(frame, area, form.title(), lines.len(), base, p.border);
                 let first = chosen.end.saturating_sub(usize::from(inner.height)).min(chosen.start);
                 frame.render_widget(Paragraph::new(lines.split_off(first.min(lines.len()))).style(base), inner);
+            }
+            Dialog::AllowWrites { name, typed, .. } => {
+                let dim = base.fg(Color::from_u32(p.dim));
+                let mut lines: Vec<Line> = wrap(&format!("{name} is tagged Production. Type its name to allow writes; its statements then run in a \
+                    transaction until Commit or Rollback."), width).into_iter().map(|l| Line::styled(l, base)).collect();
+                lines.push(Line::raw(""));
+                let name_at = lines.len();
+                lines.extend(wrap(&format!("Name: {typed}▏"), width).into_iter().map(|l| Line::styled(l, selected)));
+                lines.push(Line::raw(""));
+                lines.extend(wrap("Enter allows writes · Esc keeps it read-only", width).into_iter().map(|l| Line::styled(l, dim)));
+                let inner = dialog(frame, area, &format!("Allow Writes on {name}"), lines.len(), base.fg(Color::from_u32(p.error)), p.error);
+                // The name stays in view however short the box.
+                let first = if lines.len() > usize::from(inner.height) { name_at } else { 0 };
+                frame.render_widget(Paragraph::new(lines.split_off(first)).style(base), inner);
             }
             Dialog::History { selected: at, filter } => {
                 let mut rows: Vec<(String, bool)> = vec![(format!("Filter: {filter}▏"), true)];

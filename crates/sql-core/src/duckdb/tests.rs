@@ -31,7 +31,7 @@ fn next(events: &async_channel::Receiver<Event>) -> Event {
 
 fn opened(cli: PathBuf, path: &Path) -> (Duckdb, async_channel::Receiver<Event>, Arc<Catalog>) {
     let (tx, rx) = async_channel::unbounded();
-    let db = Duckdb::open(cli, path, 7, tx).unwrap();
+    let db = Duckdb::open(cli, path, 7, false, tx).unwrap();
     match next(&rx) {
         Event::Opened { connection: 7, catalog: Ok(catalog) } => (db, rx, catalog),
         other => panic!("{other:?}"),
@@ -172,13 +172,87 @@ fn a_whole_result_exports_and_a_stopped_export_leaves_no_file() {
     assert_eq!(ran(&db, &rx, 4, "select 3").unwrap().1, [vec![Value::Integer(3)]]);
 }
 
+/// A statement's outcome in write mode, with the transaction states told before it.
+fn wrote(db: &Duckdb, rx: &async_channel::Receiver<Event>, statement: u64, sql: &str) -> (Vec<Tx>, Result<Vec<Vec<Value>>, String>) {
+    db.run(statement, sql.into());
+    let mut told = Vec::new();
+    loop {
+        match next(rx) {
+            Event::Transaction { tx, done: None, .. } => told.push(tx),
+            Event::Page { statement: s, rows, .. } if s == statement => return (told, Ok(rows)),
+            Event::Failed { statement: s, error, .. } if s == statement => return (told, Err(error)),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+/// Commit or Rollback's outcome and the transaction after it.
+fn ended(db: &Duckdb, rx: &async_channel::Receiver<Event>, commit: bool) -> (Tx, Done) {
+    db.end(commit);
+    match next(rx) {
+        Event::Transaction { tx, done: Some(done), .. } => (tx, done),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn write_mode_runs_in_a_transaction_that_errors_and_stop_abort_and_rollback_ends() {
+    let Some(cli) = cli() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let (tx, rx) = async_channel::unbounded();
+    let missing = dir.path().join("missing.duckdb");
+    let _none = Duckdb::open(cli.clone(), &missing, 7, true, tx).unwrap();
+    assert!(matches!(next(&rx), Event::Opened { catalog: Err(e), .. } if e.starts_with("No database file at")));
+    assert!(!missing.exists(), "no database is made");
+    let path = database(&cli, dir.path(), "create table t(x int primary key, label varchar); insert into t values (1, 'one');");
+    let open = |cli: PathBuf| {
+        let (tx, rx) = async_channel::unbounded();
+        let db = Duckdb::open(cli, &path, 7, true, tx).unwrap();
+        assert!(matches!(next(&rx), Event::Opened { catalog: Ok(_), .. }));
+        (db, rx)
+    };
+    let (db, rx) = open(cli.clone());
+    let one = || vec![vec![Value::Text("one".into())]];
+    assert_eq!(wrote(&db, &rx, 1, "update t set label = 'x' where x = 1"), (vec![Tx::Open], Ok(vec![])));
+    assert_eq!(wrote(&db, &rx, 2, "select label from t"), (vec![], Ok(vec![vec![Value::Text("x".into())]])), "seen inside the transaction");
+    assert_eq!(ended(&db, &rx, false), (Tx::None, Done::RolledBack));
+    assert_eq!(wrote(&db, &rx, 3, "select label from t"), (vec![Tx::Open], Ok(one())), "Rollback restored it");
+    // A parser error leaves the transaction; a constraint error aborts it.
+    let (told, outcome) = wrote(&db, &rx, 4, "selec 1");
+    assert!(told.is_empty() && outcome.is_err());
+    let (told, outcome) = wrote(&db, &rx, 5, "insert into t values (1, 'again')");
+    assert_eq!(told, [Tx::Aborted]);
+    assert!(outcome.unwrap_err().contains("onstraint"));
+    assert_eq!(ended(&db, &rx, false), (Tx::None, Done::RolledBack));
+    // A DESCRIBE that aborts stands for its statement.
+    let (told, outcome) = wrote(&db, &rx, 6, "select * from missing");
+    assert_eq!(told, [Tx::Open, Tx::Aborted]);
+    assert!(outcome.unwrap_err().contains("missing"));
+    assert_eq!(ended(&db, &rx, false), (Tx::None, Done::RolledBack));
+    // Stop restarts the CLI, which loses the transaction: aborted until Rollback, which has nothing left to do.
+    assert_eq!(wrote(&db, &rx, 7, "update t set label = 'y'").0, [Tx::Open]);
+    db.run(8, "select sum(hash(i)) from range(100000000000) r(i)".into());
+    std::thread::sleep(Duration::from_millis(300));
+    db.stop(8..=8);
+    assert!(matches!(next(&rx), Event::Transaction { tx: Tx::Aborted, done: None, .. }));
+    assert!(matches!(next(&rx), Event::Failed { statement: 8, error, .. } if error.contains(RESTARTED)));
+    assert_eq!(ended(&db, &rx, false), (Tx::None, Done::RolledBack));
+    assert_eq!(wrote(&db, &rx, 9, "update t set label = 'z'").0, [Tx::Open]);
+    assert_eq!(ended(&db, &rx, true), (Tx::None, Done::Committed));
+    // Dropped, the CLI ends at once: the file opens again for writing.
+    drop(db);
+    let (db, rx) = open(cli);
+    assert_eq!(wrote(&db, &rx, 10, "select label from t"), (vec![Tx::Open], Ok(vec![vec![Value::Text("z".into())]])));
+    assert_eq!(refused("copy t to 'x.csv'", true), None, "files are written in write mode");
+}
+
 #[test]
 fn a_missing_file_or_cli_says_why() {
     let dir = tempfile::tempdir().unwrap();
     assert!(executable(Some(&dir.path().join("nope")), Path::new("settings.json")).unwrap_err().contains("duckdb_executable"));
     let Some(cli) = cli() else { return };
     let (tx, rx) = async_channel::unbounded();
-    let _db = Duckdb::open(cli.clone(), &dir.path().join("none.duckdb"), 7, tx.clone()).unwrap();
+    let _db = Duckdb::open(cli.clone(), &dir.path().join("none.duckdb"), 7, false, tx.clone()).unwrap();
     match next(&rx) {
         Event::Opened { catalog: Err(e), .. } => assert!(e.contains("does not exist"), "{e}"),
         other => panic!("{other:?}"),
@@ -190,8 +264,8 @@ fn a_missing_file_or_cli_says_why() {
 #[test]
 fn blobs_and_refusals_without_the_cli() {
     assert_eq!(blob("\\x5C\\x00A\\xC3"), [b'\\', 0, b'A', 0xc3]);
-    assert_eq!(refused("select ';' -- ; trailing\n;"), None);
-    assert_eq!(refused("  -- c\n.read x"), Some("Dot commands belong to the DuckDB CLI: Lenz SQL sends SQL only".into()));
-    assert_eq!(refused("copy (select 1) to 'x.parquet'"), Some(WRITES_FILE.into()));
-    assert_eq!(refused("copy t from 'x.csv'"), None, "the database refuses it");
+    assert_eq!(refused("select ';' -- ; trailing\n;", false), None);
+    assert_eq!(refused("  -- c\n.read x", false), Some("Dot commands belong to the DuckDB CLI: Lenz SQL sends SQL only".into()));
+    assert_eq!(refused("copy (select 1) to 'x.parquet'", false), Some(WRITES_FILE.into()));
+    assert_eq!(refused("copy t from 'x.csv'", false), None, "the database refuses it");
 }

@@ -14,6 +14,10 @@
 //! Stop sends the server's cancel request for the statement or fetch running (`57014`), again until it ends; a
 //! statement not started yet is not sent.
 //!
+//! With writes allowed, the first statement after a Commit or Rollback begins a read-write transaction that every
+//! later statement runs in, cursors included, until Commit or Rollback; any error in it, a Stop's cancel too, aborts
+//! it on the server until Rollback. `COPY … TO` is allowed then.
+//!
 //! A whole-result export runs its statement again through a cursor of its own, a page at a time into a temporary
 //! file renamed over the target at the end: in a `READ ONLY` transaction, or under a savepoint in the open cursor's
 //! transaction so that cursor stays. Stop cancels it as a statement, and no file is left.
@@ -37,14 +41,17 @@ use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::{
     connections::{Secret, Server, Tls},
-    db::Event,
+    db::{Done, Event, Tx},
     export::{self, Format},
     result::{Column, PAGE, Value},
 };
 
 /// Why `COPY … TO` is refused.
 pub const WRITES_FILE: &str = "COPY … TO writes a file or runs a program on the server, which read-only mode does not \
-     allow; a connection allows writes once Write mode arrives (ticket 06)";
+     allow: Allow Writes first";
+
+/// Why the schema is not read in an aborted transaction.
+pub const ABORTED: &str = "The transaction was aborted: Rollback first";
 
 /// Why a fetch finds no cursor: another statement ended it.
 const ONE_CURSOR: &str = "PostgreSQL keeps one result open per connection, and a later statement ended this one: run it \
@@ -87,6 +94,7 @@ enum Request {
     Close { statement: u64 },
     Catalog { request: u64 },
     Export { export: u64, sql: String, format: Format, target: PathBuf },
+    End { commit: bool },
 }
 
 /// A connection's thread and how to reach it. Dropping it stops any query and ends the thread.
@@ -103,8 +111,8 @@ pub struct Postgres {
 }
 
 impl Postgres {
-    /// Connects on a new thread; [`Event::Opened`] says how that went.
-    pub fn open(server: Server, password: Password, connection: u64, events: async_channel::Sender<Event>) -> Result<Self, String> {
+    /// Connects on a new thread, read-only unless `writes`; [`Event::Opened`] says how that went.
+    pub fn open(server: Server, password: Password, connection: u64, writes: bool, events: async_channel::Sender<Event>) -> Result<Self, String> {
         let (requests, mut rx) = mpsc::unbounded_channel();
         let (cancel, mut cancels) = mpsc::unbounded_channel::<u64>();
         #[expect(clippy::reversed_empty_ranges, reason = "no statement is to stop yet")]
@@ -131,7 +139,7 @@ impl Postgres {
                 };
                 // Cancel requests go on their own connection while the session waits for the server.
                 let token = client.cancel_token();
-                let session = Session { client, events: events.clone(), connection, stop: window, halt: halted, current: running.clone(), open: None };
+                let session = Session { client, events: events.clone(), connection, stop: window, halt: halted, current: running.clone(), open: None, writes, tx: Tx::None };
                 tokio::spawn(async move {
                     while let Some(id) = cancels.recv().await {
                         // A request that reaches the server before the statement does is lost: send it again.
@@ -169,6 +177,8 @@ impl Postgres {
     pub fn export(&self, export: u64, sql: String, format: Format, target: PathBuf) {
         let _ = self.requests.send(Request::Export { export, sql, format, target });
     }
+    /// Commits (`commit`) or rolls back the open transaction; its cursor ends with it.
+    pub fn end(&self, commit: bool) { let _ = self.requests.send(Request::End { commit }); }
     /// Stops statements `ids`: the running one through the server's cancel request, those not started before they are
     /// sent.
     pub fn stop(&self, ids: RangeInclusive<u64>) {
@@ -304,6 +314,9 @@ struct Session {
     current: Arc<AtomicU64>,
     /// The statement whose cursor is open, in its transaction, and its columns' types.
     open: Option<(u64, Vec<Type>)>,
+    writes: bool,
+    /// The write transaction, as last told to the core.
+    tx: Tx,
 }
 
 impl Session {
@@ -315,8 +328,30 @@ impl Session {
         self.send(Event::Failed { connection: self.connection, statement, error, elapsed: started.elapsed() }).await;
     }
 
+    async fn tell(&mut self, tx: Tx, done: Option<Done>) {
+        if tx == self.tx && done.is_none() { return; }
+        self.tx = tx;
+        self.send(Event::Transaction { connection: self.connection, tx, done }).await;
+    }
+
     async fn serve(&mut self, request: Request) {
         match request {
+            Request::End { commit } => {
+                // The cursor ends with its transaction; an aborted one only rolls back.
+                self.open = None;
+                let done = match self.tx {
+                    Tx::Aborted if commit => Done::Failed(ABORTED.into()),
+                    Tx::None => if commit { Done::Committed } else { Done::RolledBack },
+                    _ => match self.client().batch_execute(if commit { "COMMIT" } else { "ROLLBACK" }).await {
+                        Ok(()) if commit => Done::Committed,
+                        Ok(()) => Done::RolledBack,
+                        Err(e) => Done::Failed(error(&e)),
+                    },
+                };
+                // A failed COMMIT ends the transaction too, rolled back.
+                let tx = if matches!(done, Done::Failed(_)) && self.tx == Tx::Aborted { Tx::Aborted } else { Tx::None };
+                self.tell(tx, Some(done)).await;
+            }
             Request::Run { statement, sql } => self.run(statement, &sql).await,
             Request::Fetch { statement, fetch } => self.fetch(statement, fetch).await,
             Request::Close { statement } => if self.open.as_ref().is_some_and(|(s, _)| *s == statement) { self.end().await; },
@@ -334,7 +369,8 @@ impl Session {
     /// Whether Stop names `id`.
     fn stopped(&self, id: u64) -> bool { self.stop.lock().is_ok_and(|w| w.contains(&id)) }
 
-    /// A whole-result export: in a read-only transaction of its own, or under a savepoint in the open cursor's.
+    /// A whole-result export: in a read-only transaction of its own, or under a savepoint in the open cursor's, rolled
+    /// back so the transaction keeps none of its locks.
     async fn export(&self, export: u64, sql: &str, format: Format, target: &Path) -> Result<usize, String> {
         if writes_file(sql) { return Err(WRITES_FILE.into()); }
         self.current.store(export, Ordering::SeqCst);
@@ -342,8 +378,9 @@ impl Session {
             self.current.store(0, Ordering::SeqCst);
             return Err(CANCELED.into());
         }
-        let (begin, ok, failed) = if self.open.is_some() {
-            ("SAVEPOINT lenz_export", "RELEASE SAVEPOINT lenz_export", "ROLLBACK TO SAVEPOINT lenz_export")
+        if self.tx == Tx::Aborted { return Err(ABORTED.into()); }
+        let (begin, ok, failed) = if self.open.is_some() || self.tx == Tx::Open {
+            ("SAVEPOINT lenz_export", "ROLLBACK TO SAVEPOINT lenz_export; RELEASE SAVEPOINT lenz_export", "ROLLBACK TO SAVEPOINT lenz_export")
         } else {
             ("BEGIN READ ONLY", "COMMIT", "ROLLBACK")
         };
@@ -400,26 +437,50 @@ impl Session {
         Ok(n)
     }
 
-    /// Ends the open cursor's transaction; its result keeps the rows fetched.
+    /// Ends the open cursor: with its read-only transaction, or alone in a write transaction. Its result keeps the
+    /// rows fetched.
     async fn end(&mut self) {
-        if self.open.take().is_some() { let _ = self.client().batch_execute("COMMIT").await; }
+        if self.open.take().is_none() { return; }
+        let sql = match self.tx {
+            _ if !self.writes => "COMMIT".to_owned(),
+            Tx::Open => format!("CLOSE {CURSOR}"),
+            // An aborted transaction keeps it until Rollback.
+            Tx::Aborted | Tx::None => return,
+        };
+        let _ = self.client().batch_execute(&sql).await;
+    }
+
+    /// In write mode after a server error: the transaction is aborted until Rollback.
+    async fn aborted(&mut self) {
+        if self.writes && self.tx == Tx::Open { self.tell(Tx::Aborted, None).await; }
     }
 
     async fn run(&mut self, statement: u64, sql: &str) {
         let started = Instant::now();
         self.end().await;
-        if writes_file(sql) { return self.fail(statement, WRITES_FILE.into(), started).await; }
+        if !self.writes && writes_file(sql) { return self.fail(statement, WRITES_FILE.into(), started).await; }
         self.current.store(statement, Ordering::SeqCst);
         if self.stop.lock().is_ok_and(|w| w.contains(&statement)) {
             self.current.store(0, Ordering::SeqCst);
             return self.fail(statement, CANCELED.into(), started).await;
         }
+        if self.writes && self.tx == Tx::None {
+            if let Err(e) = self.client().batch_execute("BEGIN").await {
+                self.current.store(0, Ordering::SeqCst);
+                return self.fail(statement, error(&e), started).await;
+            }
+            self.tell(Tx::Open, None).await;
+        }
         let outcome = self.first_page(sql).await;
         self.current.store(0, Ordering::SeqCst);
         match outcome {
             Ok((columns, types, rows, more, changes)) => {
-                if more { self.open = Some((statement, types)); } else { let _ = self.client().batch_execute("COMMIT").await; }
+                if more { self.open = Some((statement, types)); } else if !self.writes { let _ = self.client().batch_execute("COMMIT").await; }
                 self.send(Event::Page { connection: self.connection, statement, columns: Some(columns), rows, more, changes, elapsed: started.elapsed() }).await;
+            }
+            Err(e) if self.writes => {
+                self.aborted().await;
+                self.fail(statement, e, started).await;
             }
             Err(e) => {
                 let _ = self.client().batch_execute("ROLLBACK").await;
@@ -428,11 +489,12 @@ impl Session {
         }
     }
 
-    /// Runs `sql` in a new read-only transaction: its columns, their types, the first page and whether more remain,
-    /// or the rows changed by a statement without columns. The transaction stays open when more remain.
+    /// Runs `sql`, in a new read-only transaction unless writes are allowed (then in the open write transaction): its
+    /// columns, their types, the first page and whether more remain, or the rows changed by a statement without
+    /// columns. The transaction stays open when more remain.
     async fn first_page(&self, sql: &str) -> Result<(Vec<Column>, Vec<Type>, Vec<Vec<Value>>, bool, Option<u64>), String> {
         let client = self.client();
-        client.batch_execute("BEGIN READ ONLY").await.map_err(|e| error(&e))?;
+        if !self.writes { client.batch_execute("BEGIN READ ONLY").await.map_err(|e| error(&e))?; }
         // Exactly one statement: the extended protocol refuses more.
         let prepared = client.prepare(sql).await.map_err(|e| error(&e))?;
         let columns: Vec<Column> = prepared.columns().iter().map(|c| Column { name: c.name().to_owned(), declared: Some(c.type_().name().to_owned()) }).collect();
@@ -440,14 +502,21 @@ impl Session {
         if !columns.is_empty() {
             // Its own message: a batch that does not parse runs none of its statements.
             client.batch_execute("SAVEPOINT lenz_declare").await.map_err(|e| error(&e))?;
+            // A write transaction keeps no savepoint behind: released, the cursor stays.
+            let release = || async { if self.writes { client.batch_execute("RELEASE SAVEPOINT lenz_declare").await.map_err(|e| error(&e)) } else { Ok(()) } };
             match client.batch_execute(&format!("DECLARE {CURSOR} NO SCROLL CURSOR FOR {sql}")).await {
                 Ok(()) => {
+                    release().await?;
                     let (rows, more) = self.page(&types).await?;
+                    // Read to its end, the cursor closes; read-only, its transaction ends with it.
+                    if !more && self.writes { client.batch_execute(&format!("CLOSE {CURSOR}")).await.map_err(|e| error(&e))?; }
                     return Ok((columns, types, rows, more, None));
                 }
-                // Not a query a cursor holds (SHOW, EXPLAIN, …): it runs as itself below.
-                Err(e) if e.code() == Some(&tokio_postgres::error::SqlState::SYNTAX_ERROR) => {
+                // Not a query a cursor holds (SHOW, EXPLAIN, UPDATE … RETURNING, a WITH that writes): it runs as
+                // itself below.
+                Err(e) if e.code().is_some_and(|c| [tokio_postgres::error::SqlState::SYNTAX_ERROR, tokio_postgres::error::SqlState::FEATURE_NOT_SUPPORTED].contains(c)) => {
                     client.batch_execute("ROLLBACK TO SAVEPOINT lenz_declare").await.map_err(|e| error(&e))?;
+                    release().await?;
                 }
                 Err(e) => return Err(error(&e)),
             }
@@ -489,6 +558,11 @@ impl Session {
                 if !more { self.end().await; }
                 self.send(Event::Page { connection: self.connection, statement, columns: None, rows, more, changes: None, elapsed: started.elapsed() }).await;
             }
+            Err(e) if self.writes => {
+                self.open = None;
+                self.aborted().await;
+                self.fail(statement, e, started).await;
+            }
             Err(e) => {
                 self.open = None;
                 let _ = self.client().batch_execute("ROLLBACK").await;
@@ -497,13 +571,15 @@ impl Session {
         }
     }
 
-    /// The schema's relations and functions from the catalog, read-only; inside the open cursor's transaction when one
-    /// is open, so the cursor stays.
+    /// The schema's relations and functions from the catalog, read-only; inside the open cursor's or write
+    /// transaction when one is open, so it stays, under a savepoint rolled back so that transaction keeps none of the
+    /// read's locks (a released one would hold them until it ends).
     async fn catalog(&self) -> Result<Catalog, String> {
         let query = catalog_query();
         let client = self.client();
-        let (begin, ok, failed) = if self.open.is_some() {
-            ("SAVEPOINT lenz_catalog", "RELEASE SAVEPOINT lenz_catalog", "ROLLBACK TO SAVEPOINT lenz_catalog")
+        if self.tx == Tx::Aborted { return Err(ABORTED.into()); }
+        let (begin, ok, failed) = if self.open.is_some() || self.tx == Tx::Open {
+            ("SAVEPOINT lenz_catalog", "ROLLBACK TO SAVEPOINT lenz_catalog; RELEASE SAVEPOINT lenz_catalog", "ROLLBACK TO SAVEPOINT lenz_catalog")
         } else {
             ("BEGIN READ ONLY", "COMMIT", "ROLLBACK")
         };

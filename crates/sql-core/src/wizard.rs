@@ -42,11 +42,12 @@ impl Field {
     }
 }
 
-const FILE_FIELDS: &[Field] = &[Field::Name, Field::Path, Field::Id];
+const FILE_FIELDS: &[Field] = &[Field::Name, Field::Path, Field::Production, Field::Id];
 const SERVER_FIELDS: &[Field] = &[Field::Name, Field::Host, Field::Port, Field::Database, Field::User, Field::Secret, Field::Password,
     Field::Tls, Field::CaFile, Field::Production, Field::Id];
 const TLS: &[&str] = &["disable", "require", "verify-full"];
 const SECRETS: &[&str] = &["keyring", "plaintext", "none"];
+const YES_NO: &[&str] = &["no", "yes"];
 
 /// Where the form's keys go: Tab and Shift+Tab move between the stops that are enabled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +111,7 @@ impl Form {
         form.editing = Some(connection.id.clone());
         form.kind = connection.kind;
         form.values.extend([(Field::Name, connection.name.clone()), (Field::Path, path.to_owned()), (Field::Id, connection.id.clone())]);
+        form.put(Field::Production, if connection.production { "yes" } else { "no" }.to_owned());
         if let Some(server) = &connection.server {
             form.stored = Some(server.secret);
             for (field, value) in [(Field::Host, server.host.clone()), (Field::Port, server.port.to_string()), (Field::Database, server.database.clone()),
@@ -126,18 +128,18 @@ impl Form {
     /// The line under the title.
     pub fn note(&self) -> &'static str {
         match (self.kind.file(), self.editing.is_some()) {
-            (true, _) => "Lenz SQL opens databases read-only. A relative path starts in connections.toml's folder; the folder id \
+            (true, _) => "Lenz SQL opens databases read-only until Allow Writes. A relative path starts in connections.toml's folder; the folder id \
                 names the consoles folder (the name when left empty).",
-            (false, false) => "Lenz SQL opens databases read-only. The password goes to the OS keyring or secrets.toml, never to \
+            (false, false) => "Lenz SQL opens databases read-only until Allow Writes. The password goes to the OS keyring or secrets.toml, never to \
                 connections.toml; the folder id names the consoles folder (the name when left empty).",
-            (false, true) => "Lenz SQL opens databases read-only. Leave Password empty to keep the one stored; the password goes \
+            (false, true) => "Lenz SQL opens databases read-only until Allow Writes. Leave Password empty to keep the one stored; the password goes \
                 to the OS keyring or secrets.toml, never to connections.toml.",
         }
     }
 
     /// A field's values to choose from, when it has a fixed set: Left, Right and Space step through them.
     pub fn choices(field: Field) -> Option<&'static [&'static str]> {
-        match field { Field::Tls => Some(TLS), Field::Secret => Some(SECRETS), _ => None }
+        match field { Field::Tls => Some(TLS), Field::Secret => Some(SECRETS), Field::Production => Some(YES_NO), _ => None }
     }
 
     /// The next (`forward`) or previous value of a field with choices, wrapping.
@@ -170,6 +172,7 @@ impl Form {
             (Field::Secret, "plaintext") => Some(crate::secrets::PLAINTEXT),
             (Field::Tls, "require") => Some("Encrypts without checking the server's certificate"),
             (Field::Tls, "disable") => Some("Sends everything, the password too, unencrypted"),
+            (Field::Production, "yes") => Some("Shown in red; Allow Writes asks for the connection's name"),
             _ => None,
         }
     }
@@ -192,7 +195,6 @@ impl Form {
         match field {
             Field::Password if self.value(Field::Secret) == "none" => Err("No password: the server signs this user in another way"),
             Field::CaFile if self.value(Field::Tls) != "verify-full" => Err("Used with verify-full only"),
-            Field::Production => Err("The Production tag arrives with ticket 06"),
             Field::Id if self.editing.is_some() => Err("The id names the consoles folder, so it stays"),
             _ => Ok(()),
         }
@@ -362,7 +364,7 @@ impl Form {
         // The id is written only when the name's folder would differ; the CA file as typed.
         let id = (!id.is_empty() && editing.is_none() && folder_name(&name) != id).then_some(id);
         let server = server.map(|s| Server { ca_file: s.ca_file.as_ref().map(|_| PathBuf::from(self.value(Field::CaFile).trim())), ..s });
-        Ok(Written { name, kind: self.kind, path: self.value(Field::Path).trim().to_owned(), id, server })
+        Ok(Written { name, kind: self.kind, path: self.value(Field::Path).trim().to_owned(), id, server, production: self.value(Field::Production) == "yes" })
     }
 }
 
@@ -374,8 +376,9 @@ mod tests {
     fn tab_skips_disabled_fields_and_wraps() {
         let mut form = Form::add();
         let mut seen = vec![form.focus];
-        for _ in 0..6 { form.step(true); seen.push(form.focus); }
-        assert_eq!(seen, [Stop::Field(Field::Name), Stop::Field(Field::Path), Stop::Field(Field::Id), Stop::Test, Stop::Save, Stop::Cancel, Stop::Kind]);
+        for _ in 0..7 { form.step(true); seen.push(form.focus); }
+        assert_eq!(seen, [Stop::Field(Field::Name), Stop::Field(Field::Path), Stop::Field(Field::Production), Stop::Field(Field::Id), Stop::Test, Stop::Save, Stop::Cancel,
+            Stop::Kind]);
         form.step(false);
         assert_eq!(form.focus, Stop::Cancel);
         form.focus = Stop::Kind;
@@ -387,8 +390,7 @@ mod tests {
         form.set_kind(Kind::Postgresql);
         assert_eq!(form.value(Field::Port), "5432");
         assert_eq!(form.stops().iter().filter_map(|s| match s { Stop::Field(f) => Some(*f), _ => None }).collect::<Vec<_>>(),
-            [Field::Name, Field::Host, Field::Port, Field::Database, Field::User, Field::Secret, Field::Password, Field::Tls, Field::CaFile, Field::Id],
-            "the Production tag waits for ticket 06");
+            [Field::Name, Field::Host, Field::Port, Field::Database, Field::User, Field::Secret, Field::Password, Field::Tls, Field::CaFile, Field::Production, Field::Id]);
         form.set_kind(Kind::Redshift);
         assert_eq!(form.value(Field::Port), "5439");
     }
@@ -427,6 +429,10 @@ mod tests {
         std::fs::write(dir.path().join("ca.pem"), "").unwrap();
         form.put(Field::Password, "p".into());
         let written = form.check(&[], dir.path()).unwrap();
+        assert!(!written.production, "untagged unless chosen");
+        form.focus = Stop::Field(Field::Production);
+        form.type_text(form.cycled(Field::Production, true).unwrap());
+        assert!(form.check(&[], dir.path()).unwrap().production);
         assert_eq!(written.server, Some(Server { host: "h".into(), port: 6543, database: "d".into(), user: "u".into(), tls: Tls::VerifyFull,
             ca_file: Some("ca.pem".into()), secret: Secret::Keyring, statement_timeout: None }), "the CA file as typed");
     }

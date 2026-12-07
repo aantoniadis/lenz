@@ -242,7 +242,7 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
         ("opening Add Connection", add.0.clone(), add.1.clone()),
         ("saving an empty form", "enter".into(), vec![enter]),
         ("typing the name and path", "b e e tab b . d b".into(), [chars("bee"), vec![tab], chars("b.db")].concat()),
-        ("testing it", "tab tab enter".into(), vec![tab, tab, enter]),
+        ("testing it", "tab tab tab enter".into(), vec![tab, tab, tab, enter]),
         ("saving it", "tab enter".into(), vec![tab, enter]),
         ("renaming it", format!("{} down enter backspace backspace backspace b a r enter", edit.0),
             [edit.1, vec![down, enter, back, back, back], chars("bar"), vec![enter]].concat()),
@@ -421,4 +421,78 @@ fn the_database_panel_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(&gui.console).unwrap(), std::fs::read_to_string(&tui_console).unwrap());
     assert_eq!(std::fs::read(gui_dir.path().join("state/lenz-sql/panel.json")).unwrap(), std::fs::read(tui_dir.path().join("state/lenz-sql/panel.json")).unwrap(),
         "both keep the same panel state");
+}
+
+/// Allow Writes on a Production connection, refused by a wrong name and by Esc, then granted; a write rolled back,
+/// then committed, through both adapters' keys: the same state, console and database rows after every step.
+#[gpui::test]
+fn write_mode_on_a_production_connection_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let text = "update t set label = 'changed' where x = 1;\n";
+    let space = || {
+        let (dir, console) = workspace(text);
+        let list = dir.path().join("config/lenz-sql/connections.toml");
+        std::fs::write(&list, std::fs::read_to_string(&list).unwrap() + "production = true\n").unwrap();
+        (dir, console)
+    };
+    let ((gui_dir, gui_console), (tui_dir, tui_console)) = (space(), space());
+    let base = gui_dir.path().to_owned();
+    let path = gui_console.clone();
+    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path))).unwrap();
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_console };
+    gui.v.simulate_resize(size(px(900.0), px(700.0)));
+    let mut tui = App::new(config(tui_dir.path()));
+    tui.editor.0.dispatch(Code::Open(tui_console.clone()));
+    let connected = |sql: &Sql, session: &Session| session.state().active().is_some_and(|t| t.loaded()) && sql.status(session).starts_with("Numbers · SQLite");
+    gui.until(move |w, cx| connected(w.sql(), w.session(cx)));
+    settle_until(&mut tui, move |app| connected(&app.sql, app.editor.session()));
+    let label = |dir: &Path| -> String {
+        rusqlite::Connection::open_with_flags(dir.join("a.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+            .query_row("select label from t where x = 1", [], |r| r.get(0)).unwrap()
+    };
+
+    let none = KeyModifiers::NONE;
+    let chars = |text: &str| text.chars().map(|c| (KeyCode::Char(c), none)).collect::<Keys>();
+    let menu = |command: sql_core::Command| -> (String, Keys) {
+        let n = sql_core::MENU.iter().position(|c| *c == command).unwrap();
+        let mut tui = vec![(KeyCode::F(7), none)];
+        tui.extend(std::iter::repeat_n((KeyCode::Down, none), n));
+        tui.push((KeyCode::Enter, none));
+        (format!("f7 {}enter", "down ".repeat(n)), tui)
+    };
+    let (allow, commit, rollback) = (menu(sql_core::Command::AllowWrites), menu(sql_core::Command::Commit), menu(sql_core::Command::Rollback));
+    let (enter, esc, run) = ((KeyCode::Enter, none), (KeyCode::Esc, none), (KeyCode::F(9), none));
+    // (step, GUI keystrokes, terminal keys, the row's label then)
+    let steps: Vec<(&str, String, Keys, &str)> = vec![
+        ("asking for the name", allow.0.clone(), allow.1.clone(), "one"),
+        ("typing grid and run keys into it", "s c e f ctrl-enter f6".into(), [chars("scef"), vec![run, (KeyCode::F(6), none)]].concat(), "one"),
+        ("a wrong name", "enter".into(), vec![enter], "one"),
+        ("dismissing it", format!("{} x escape", allow.0), [allow.1.clone(), chars("x"), vec![esc]].concat(), "one"),
+        ("running read-only", "ctrl-enter".into(), vec![run], "one"),
+        ("the right name", format!("{} N u m b e r s enter", allow.0), [allow.1, chars("Numbers"), vec![enter]].concat(), "one"),
+        ("writing", "ctrl-enter".into(), vec![run], "one"),
+        ("rolling back", rollback.0, rollback.1, "one"),
+        ("writing again", "ctrl-enter".into(), vec![run], "one"),
+        ("committing", commit.0, commit.1, "changed"),
+    ];
+    for (step, keys, terminal, row) in steps {
+        gui.v.simulate_keystrokes(&keys);
+        gui.settle();
+        tui_keys(&mut tui, &terminal);
+        settle_until(&mut tui, |app| !app.sql.busy());
+        let t = seen(&tui.sql, tui.editor.session(), &tui_console);
+        assert_eq!(gui.seen(), t, "after {step}");
+        assert_eq!((label(gui_dir.path()), label(tui_dir.path())), (row.to_owned(), row.to_owned()), "after {step}");
+        match step {
+            "a wrong name" => assert_eq!(t.2.as_deref(), Some("The name does not match: Numbers stays read-only")),
+            "dismissing it" => assert_eq!(t.2.as_deref(), Some("Numbers stays read-only")),
+            "running read-only" => assert!(matches!(&t.0[..], [(_, State::Failed(_), ..)]), "{t:?}"),
+            "the right name" => assert!(t.3.ends_with("· Production · writes allowed"), "{t:?}"),
+            "writing" => assert!(t.3.ends_with("transaction open: Commit or Rollback"), "{t:?}"),
+            "rolling back" => assert_eq!(t.2.as_deref(), Some("Rolled back Numbers")),
+            "committing" => assert_eq!(t.2.as_deref(), Some("Committed Numbers")),
+            _ => {}
+        }
+    }
+    assert_eq!(std::fs::read_to_string(&tui_console).unwrap(), text);
 }

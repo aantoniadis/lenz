@@ -248,6 +248,9 @@ pub enum Command {
     SetHostStatus(String),
     /// The run controls the host puts in the gutter of the file at `path`, in place of test controls; empty: none.
     SetHostRuns { path: PathBuf, runs: Vec<crate::host::HostRun> },
+    /// The files the host warns about (Lenz SQL's Production connections): their tabs, and the host's status item
+    /// while one is active, take the error colour.
+    SetHostWarn(Vec<PathBuf>),
     /// Create a durable personal file in app-owned storage.
     NewScratch(String),
     /// A new scratch file of [`crate::scratch::KINDS`]`[kind]`, named `scratch_N.<extension>` (the next free N), opened
@@ -2089,6 +2092,8 @@ pub struct State {
     host_mark: Option<(PathBuf, std::ops::Range<usize>)>,
     /// The host's status item.
     host_status: String,
+    /// The files the host warns about.
+    host_warn: Vec<PathBuf>,
     /// The host's run controls per file, by line, and the last one clicked: a count of clicks, its file and line.
     host_runs: std::collections::HashMap<PathBuf, Vec<crate::host::HostRun>>,
     host_run_click: Option<(u64, PathBuf, usize)>,
@@ -2789,6 +2794,11 @@ impl State {
     pub fn host_mark(&self, tab: &Tab) -> Option<std::ops::Range<usize>> {
         self.host_mark.as_ref().filter(|(path, _)| *path == tab.source).map(|(_, range)| range.clone())
     }
+    /// Whether the host warns about the file `tab` shows: its title, and the host's status item while it is active,
+    /// take the error colour.
+    pub fn host_warned(&self, tab: &Tab) -> bool { self.host_warn.contains(&tab.source) }
+    /// Whether the host warns about the active tab's file.
+    pub fn host_warns_active(&self) -> bool { self.active().is_some_and(|t| self.host_warned(t)) }
     /// The host's run control last clicked: how many were clicked so far (a host acts on each count once), its file and
     /// its 0-based line.
     pub fn host_run_click(&self) -> Option<(u64, &Path, usize)> {
@@ -3722,6 +3732,7 @@ impl Session {
                 host_sql: Default::default(),
                 host_mark: None,
                 host_status: String::new(),
+                host_warn: Vec::new(),
                 host_runs: Default::default(),
                 host_run_click: None,
                 start_selected: 0,
@@ -5512,6 +5523,11 @@ impl Session {
             Command::SetHostStatus(status) => {
                 let changed = self.state.host_status != status;
                 self.state.host_status = status;
+                Effect { repaint: changed, ..Effect::default() }
+            }
+            Command::SetHostWarn(files) => {
+                let changed = self.state.host_warn != files;
+                self.state.host_warn = files;
                 Effect { repaint: changed, ..Effect::default() }
             }
             Command::SetHostRuns { path, runs } => {

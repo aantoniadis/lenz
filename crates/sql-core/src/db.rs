@@ -13,10 +13,30 @@ use crate::{
     sqlite::Sqlite,
 };
 
+/// A writable connection's transaction. Statements in write mode run in one explicit transaction, begun by the first
+/// statement after the last Commit or Rollback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tx {
+    /// None open: the next statement begins one.
+    None,
+    Open,
+    /// The database ended or aborted it (an error on PostgreSQL or DuckDB, a Stop): only Rollback goes on.
+    Aborted,
+}
+
+/// How a Commit or Rollback ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Done {
+    Committed,
+    RolledBack,
+    /// The database's message; the transaction is as [`Event::Transaction`]'s `tx` says.
+    Failed(String),
+}
+
 /// What a connection thread reports to the core, each tagged with the core's connection number.
 #[derive(Debug)]
 pub enum Event {
-    /// Opened read-only, with the schema for completion; or why not.
+    /// Opened (read-only unless writes were asked for), with the schema for completion; or why not.
     Opened { connection: u64, catalog: Result<Arc<Catalog>, String> },
     /// A statement's first page (`columns` set) or a later one; `more`: rows remain and the cursor stays open.
     Page { connection: u64, statement: u64, columns: Option<Vec<Column>>, rows: Vec<Vec<Value>>, more: bool, changes: Option<u64>, elapsed: Duration },
@@ -28,6 +48,28 @@ pub enum Event {
     Catalog { connection: u64, request: u64, catalog: Result<Arc<Catalog>, String> },
     /// A whole-result export, numbered `export`: the rows written, or why none were (the target unchanged).
     Exported { connection: u64, export: u64, outcome: Result<usize, String> },
+    /// A writable connection's transaction is now `tx`: sent before the Page or Failed of the statement that changed
+    /// it, and with `done` set after a Commit or Rollback.
+    Transaction { connection: u64, tx: Tx, done: Option<Done> },
+}
+
+/// Why a writable connection does not send `sql`: it would end Lenz SQL's transaction (`BEGIN`, `COMMIT`, `END`,
+/// `ABORT`, `START TRANSACTION`, `PREPARE TRANSACTION`, `ROLLBACK` but not `ROLLBACK TO`), or attach another database
+/// to write. Read by its words outside quotes and comments; lexically when the tokenizer refuses.
+pub fn refused_in_writes(sql: &str) -> Option<&'static str> {
+    use sqlparser::tokenizer::{Token, Tokenizer};
+    let words: Vec<String> = match Tokenizer::new(&sqlparser::dialect::GenericDialect {}, sql).tokenize() {
+        Ok(tokens) => tokens.iter().filter_map(|t| match t { Token::Word(w) if w.quote_style.is_none() => Some(w.value.to_ascii_uppercase()), _ => None }).collect(),
+        Err(_) => sql.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|w| !w.is_empty()).map(str::to_ascii_uppercase).collect(),
+    };
+    let mut words = words.into_iter();
+    match words.next()?.as_str() {
+        "BEGIN" | "COMMIT" | "END" | "ABORT" | "START" => Some(crate::TX_CONTROL),
+        "ROLLBACK" if !words.any(|w| w == "TO") => Some(crate::TX_CONTROL),
+        "PREPARE" if words.next().as_deref() == Some("TRANSACTION") => Some(crate::TX_CONTROL),
+        "ATTACH" => Some(crate::ATTACH),
+        _ => None,
+    }
 }
 
 /// An open connection of any kind. Dropping it stops its query and ends its thread.
@@ -38,14 +80,22 @@ pub enum Db {
 }
 
 impl Db {
-    /// Opens `connection` read-only on a new thread; [`Event::Opened`] says how that went. A server's password is
-    /// read on that thread from its source, `secrets` being `secrets.toml`; DuckDB runs the CLI `duckdb`.
-    pub fn open(connection: &Connection, serial: u64, secrets: &Path, duckdb: Result<PathBuf, String>, events: async_channel::Sender<Event>) -> Result<Self, String> {
+    /// Opens `connection` on a new thread, read-only unless `writes`; [`Event::Opened`] says how that went. A
+    /// server's password is read on that thread from its source, `secrets` being `secrets.toml`; DuckDB runs the CLI
+    /// `duckdb`. A writable connection runs its statements in a transaction ([`Event::Transaction`]) and never makes a
+    /// database file that is not there.
+    pub fn open(connection: &Connection, serial: u64, secrets: &Path, duckdb: Result<PathBuf, String>, writes: bool, events: async_channel::Sender<Event>) -> Result<Self, String> {
         match &connection.server {
-            None if connection.kind == Kind::Duckdb => Duckdb::open(duckdb?, &connection.path, serial, events).map(Db::Duckdb),
-            None => Sqlite::open(&connection.path, serial, events).map(Db::Sqlite),
-            Some(server) => Postgres::open(server.clone(), crate::postgres::Password::Stored(connection.id.clone(), secrets.to_owned()), serial, events).map(Db::Postgres),
+            None if connection.kind == Kind::Duckdb => Duckdb::open(duckdb?, &connection.path, serial, writes, events).map(Db::Duckdb),
+            None => Sqlite::open(&connection.path, serial, writes, events).map(Db::Sqlite),
+            Some(server) => Postgres::open(server.clone(), crate::postgres::Password::Stored(connection.id.clone(), secrets.to_owned()), serial, writes, events).map(Db::Postgres),
         }
+    }
+
+    /// Commits (`commit`) or rolls back the open transaction, ending the open cursors first; [`Event::Transaction`]
+    /// with `done` says how it went.
+    pub fn end(&self, commit: bool) {
+        match self { Db::Sqlite(db) => db.end(commit), Db::Postgres(db) => db.end(commit), Db::Duckdb(db) => db.end(commit) }
     }
 
     /// Runs `sql`, one statement; its first page or failure arrives as an event tagged `statement`.

@@ -882,7 +882,8 @@ impl App {
                 frame.buffer_mut(),
                 sql_rect,
                 &code_core::chrome::ellipsize(&sql, sql_width as usize),
-                style(p.accent, p.status_bg).add_modifier(Modifier::UNDERLINED),
+                // A host's warning about the active file (Lenz SQL's Production connections) colours it.
+                style(if state.host_warns_active() { p.error } else { p.accent }, p.status_bg).add_modifier(Modifier::UNDERLINED),
             );
             if !state.hidden(CommandId::SqlDialect) { geometry.controls.push((CommandId::SqlDialect, sql_rect)); }
         }
@@ -2249,7 +2250,10 @@ fn draw_pane(
             r,
             &text,
             style(
-                if Some(tab.id()) == active {
+                // A host's warning (Lenz SQL's Production connections) colours the title.
+                if state.host_warned(tab) {
+                    p.error
+                } else if Some(tab.id()) == active {
                     p.accent
                 } else {
                     p.dim
