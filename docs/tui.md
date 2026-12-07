@@ -2,7 +2,7 @@
 
 For the code reader, see the [terminal editor guide](code/tui.md).
 
-**Lenz SQL** (`lenz sql --tui [FILE.sql]`, installed as `lenz-sql-tui`) is in development. Both adapters run
+**Lenz SQL** (`lenz sql --tui [FILE.sql]`, installed as `lenz-sql-tui`; start with the [Lenz SQL guide](sql.md)). Both adapters run
 the same `crates/sql-core` over SQLite, DuckDB, PostgreSQL and Redshift connections listed in `connections.toml` (opened
 read-only until **Allow Writes…**),
 inside Lenz Code's whole view:

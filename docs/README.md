@@ -9,6 +9,7 @@ Start with the [project README](../README.md) for installation and usage. Screen
 | Document | Covers |
 |---|---|
 | [Code Reader](code/README.md) | Desktop code browsing, navigation, search, splits and language servers |
+| [Lenz SQL](sql.md) | Connections, consoles, results, writes, schema compare and limits |
 | [Command-family trial](launcher-trial.md) | Building and using the Reader/desktop Diff/terminal Diff launcher |
 | [Terminal frontend](tui.md) | TUI controls, architecture, verification and capability limits |
 | [Markdown Preview](markdown.md) | Source, Inline and Side by side views, source fidelity and preparation limits |

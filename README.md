@@ -9,7 +9,8 @@
 ![Lenz GUI comparing working-tree changes in a Rust project, with the changed files on the left and word-level highlights between the two sides](docs/images/gui-comparison.png)
 
 A native code editor, diff viewer, git client and merge tool, built in Rust.
-**Lenz Code** reads and edits code; **Lenz Diff** compares and merges. Both have native
+**Lenz Code** reads and edits code; **Lenz Diff** compares and merges; **Lenz SQL** runs SQL against
+databases in Lenz Code's editor. All have native
 windows and terminal adapters. The desktop apps use [GPUI](https://github.com/zed-industries/zed);
 the terminal uses [Ratatui](https://ratatui.rs) and has no GUI dependencies.
 
@@ -20,7 +21,7 @@ one window as tabs or side by side, rich Markdown previews and explorer speed se
 On Linux, the [integrated terminal](docs/code/terminal.md) adds independent shell tabs,
 selected-draft paste and quoted file-path drops for SQL clients, scripts and terminal agents.
 
-One `lenz` command opens both, each a separate executable:
+One `lenz` command opens all three, each a separate executable:
 
 | Command | Opens |
 |---|---|
@@ -28,7 +29,7 @@ One `lenz` command opens both, each a separate executable:
 | `lenz --tui [file-or-folder]` | Terminal Lenz Code |
 | `lenz diff …` | Desktop Diff |
 | `lenz diff --tui …` | Terminal Diff |
-| `lenz sql [file.sql]` | Lenz SQL (in development: SQLite consoles in Lenz Code's editor, read-only; see the [terminal guide](docs/tui.md)) |
+| `lenz sql [file.sql]` | Lenz SQL: consoles for SQLite, DuckDB, PostgreSQL and Redshift; see the [Lenz SQL guide](docs/sql.md) |
 | `lenz sql --tui [file.sql]` | Terminal Lenz SQL |
 
 `lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`, `lenz-sql` and `lenz-sql-tui` run an app directly with the
@@ -140,6 +141,21 @@ Explorer copy/history checks include actual Wayland/Nautilus file paste and a ch
 Matched GUI typing CPU remained **5.21→5.21 s**; repeated terminal arrow-key feedback was **0.659→0.651 ms** to first
 PTY bytes. See the [explorer measurements](docs/optimization-notebook.md#explorer-commands-and-file-clipboard--2026-10-29)
 for memory, workload scope and unverified platforms.
+
+### Lenz SQL
+
+- **Connections** to SQLite, DuckDB (through your own `duckdb` CLI), PostgreSQL and Redshift (untested against a live
+  cluster), added and edited in a form; passwords stay in the OS keyring or a file only you can read, and TLS
+  defaults to verify-full.
+- **Read-only by default**, enforced by the database. **Allow Writes** opens one explicit transaction until Commit
+  or Rollback, and a **Production** connection asks for its name first.
+- **Consoles** are `.sql` files edited by Lenz Code, with a **run gutter** (▶ per statement, then its outcome) and
+  completion from the schema; the **Database panel** lists connections, their consoles and their schema.
+- **Results** as a table of 500-row pages with sort, filter, rectangle selection and tab-separated copy; charts;
+  export to CSV, TSV, JSON or JSON Lines; per-connection query history.
+- **Schema compare** writes two schemas as normalized DDL and opens Lenz Diff on them.
+
+See the [Lenz SQL guide](docs/sql.md).
 
 ### Diff and merge
 
@@ -685,6 +701,7 @@ See the [performance overview](docs/performance.md) for method and accepted cost
 |---|---|
 | [Lenz Code](docs/code/README.md) | Navigation, search, splits, Markdown and language-server controls |
 | [Terminal Lenz Code](docs/code/tui.md) | Lenz Code TUI controls and capability limits |
+| [Lenz SQL](docs/sql.md) | Connections, consoles, results, writes, schema compare and limits |
 | [Command family](docs/launcher-trial.md) | How `lenz` dispatches to the four apps, migrating 0.0.1 commands, and the trial record |
 | [Lenz Code performance](docs/code/performance.md) | Startup and memory measurements, raw samples and limits |
 | [Terminal frontend](docs/tui.md) | TUI controls, architecture and capability limits |

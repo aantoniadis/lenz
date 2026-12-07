@@ -1,0 +1,69 @@
+# Lenz SQL
+
+Lenz SQL is a database console in the Lenz family: SQL files in Lenz Code's editor, run against a connection, with
+the results in a pane under the editor. It has a desktop window (`lenz sql`, installed as `lenz-sql`) and a terminal
+app (`lenz sql --tui`, `lenz-sql-tui`) over the same core, so every command below works in both; where keys or
+looks differ, the [terminal guide](tui.md) says so and lists every detail and limit.
+
+It reads SQLite files, DuckDB files through your own `duckdb` CLI, PostgreSQL servers, and Redshift clusters (built
+from AWS's documentation and **untested against a live cluster**). Every connection opens read-only.
+
+## First steps
+
+1. Start it with `lenz sql`, or `lenz sql path/to/file.sql` to open a file.
+2. Press F7 and choose **Add Connection…**. Pick a kind with Left/Right, fill in its fields (Tab moves between
+   them), press **Test**, then **Save**. The connection appears in the **Database panel** on the left with an empty
+   `console.sql`.
+3. Type a statement in the console and press Ctrl+Enter (F9 in the terminal) to run the statement at the caret, or
+   Ctrl+Shift+Enter (Shift+F9) to run the whole file. Stop is Ctrl+F2.
+
+Connections are kept in `$XDG_CONFIG_HOME/lenz-sql/connections.toml`, which you may also edit by hand (F7 →
+**Reload Connections**). Passwords never go into that file: a server connection keeps its password in the OS keyring
+(service `lenz-sql`), in a `secrets.toml` beside it readable by you only, or nowhere. TLS defaults to verify-full.
+
+## Consoles and the Database panel
+
+A **console file** is an ordinary `.sql` file in the connection's folder under
+`$XDG_DATA_HOME/lenz-sql/consoles/`; its folder decides its connection. Lenz Code edits, saves and closes it, with
+completion from the connection's schema. **New Console** (F7) adds another. Any other `.sql` file asks once which
+connection it uses.
+
+The **Database panel** lists each connection with its consoles and its schema (tables and views with their columns
+and types), read when you first expand it and again on **Refresh Schema**. Alt+1 shows it or hides it.
+
+## Running and results
+
+Each statement gets a **run gutter** control on its first line: ▶ runs that statement alone, and after a run the
+control shows its outcome (✓ done, ✗ failed, ○ stopped or skipped); clicking an outcome shows its result.
+
+The **results pane** keeps a tab per statement of the last run: a table fetched 500 rows at a time (Fetch More, or
+moving past the last row), bounded at 200,000 rows or 64 MiB, with view-only sort and filter and a value viewer.
+NULL is dimmed and distinct from empty text. Select values by click, drag or Shift+arrows and copy them as
+tab-separated text with Ctrl+C (with column names: Ctrl+Shift+C, `Y` in the terminal). **Chart Result…** draws a
+bar, line, scatter or histogram chart of the fetched rows; **Export Result…** writes CSV, TSV, JSON or JSON Lines,
+either the fetched rows or the whole result read again. **Query History** keeps each connection's last 1,000
+statements, without their values.
+
+## Writing
+
+Read-only is enforced by the database, not by guessing at SQL: SQLite and DuckDB open their files read-only, and
+PostgreSQL and Redshift run each statement in a `READ ONLY` transaction. **Allow Writes…** (F7) reopens the
+connection writable until reconnect or restart; statements then run in one transaction until **Commit** or
+**Rollback**. A connection tagged **Production** in its form shows in the error colour, and Allow Writes on it asks
+you to type its name.
+
+## Comparing schemas
+
+**Compare Schemas…** (F7) reads two connections, or a connection and a folder of `.sql` files, writes each object as
+normalized DDL, and opens Lenz Diff on the two folders.
+
+## Limits
+
+- Redshift has not been tried on a live cluster, and IAM sign-in is not supported.
+- Windows: `secrets.toml` is not limited to your user, the keyring and DuckDB's Stop have not been run there, and
+  the `duckdb` CLI may show a console window. See [Windows](windows.md).
+- Native macOS is unverified.
+- The terminal reports Ctrl+Enter only where the terminal sends modified keys, and some terminals do not send
+  Shift+F9; F9 and the F7 menu always work. Charts in the terminal are braille lines and half-block bars.
+
+The [terminal guide](tui.md) has the full reference: every command, key, refusal and gap in both adapters.

@@ -1,6 +1,6 @@
 # Context
 
-Lenz — a side-by-side diff viewer, git client and merge tool, in a native window or the terminal, that shows the differences between two versions with IntelliJ-grade clarity.
+Lenz — a side-by-side diff viewer, git client and merge tool, a code editor (Lenz Code) and a database console (Lenz SQL), in a native window or the terminal; the diff shows the differences between two versions with IntelliJ-grade clarity.
 
 ## Language
 
@@ -145,12 +145,42 @@ _Avoid_: workspace (that is the saved tab/place state of one project), independe
 Formatting only the selected JSON or XML in place, by the file's type or, in any other file, by what the selection starts with.
 _Avoid_: reformat (IntelliJ's verb)
 
+**Connection**:
+One database Lenz SQL can open, as listed in `connections.toml`: a kind (SQLite, DuckDB, PostgreSQL or Redshift), where it is, and how to sign in. Opened read-only until **Write Mode**.
+_Avoid_: data source, database (that is what the Connection reaches), session (that is one open link to it)
+
+**Console File**:
+A `.sql` file belonging to one **Connection**: by its folder under Lenz SQL's consoles folder, or by the choice made for any other `.sql` file. Edited by Lenz Code; running it sends its statements to that Connection.
+_Avoid_: notebook (cells; superseded), worksheet, query tab
+
+**Results Pane**:
+The pane under the editor that shows the active **Console File**'s last run, one tab per statement, as a table (or a chart) of fetched rows.
+_Avoid_: grid (the table inside it), output, data view
+
+**Database Panel**:
+Lenz SQL's left panel, in place of Lenz Code's explorer: each **Connection** with its **Console Files** and its schema.
+_Avoid_: schema browser, explorer (Lenz Code's file tree)
+
+**Run Gutter**:
+The column beside a **Console File**'s text with a control on each statement's first line: run it, then its last outcome.
+_Avoid_: run marker, play button
+
+**Write Mode**:
+A **Connection** reopened writable by Allow Writes, its statements in one explicit transaction until Commit or Rollback; it ends on reconnect, Read-Only or restart.
+_Avoid_: unsafe mode, edit mode
+
+**Production Tag**:
+A **Connection**'s mark (`production = true`) that shows it in the error colour and asks for its name before **Write Mode**.
+_Avoid_: prod flag, danger mode
+
 ## Relationships
 
 - A **Change Set** holds one or more **Comparisons**
 - A **Comparison** has exactly two **Sides**, each from one **Source**
 - A **Comparison** has zero or more **Change Blocks**; a modified **Change Block** has zero or more **Inline Changes**
 - Each **Change Block** has exactly one **Connector**
+- A **Console File** belongs to exactly one **Connection**; a **Connection** has one or more **Console Files**
+- The **Results Pane** shows the last run of the active **Console File**
 - A **Repository Window** shows one **Change Set** at a time, picked in its **Change Set Picker** (in the **Overview**) or given on the command line
 
 ## Flagged ambiguities
