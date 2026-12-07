@@ -39,7 +39,7 @@ Icons: Nerd Font glyphs by default (configure a Nerd Font Mono in your terminal)
 View > File Icons turns them off, and LENZ_ICONS=plain|nerd overrides it for one run.";
 
 /// An owned terminal's input modes are restored on success, I/O failure and panic.
-struct Restore;
+pub struct Restore;
 impl Drop for Restore {
     fn drop(&mut self) {
         leave();
@@ -66,6 +66,14 @@ fn restore_on_signal() {
 /// no terminal left to give back.
 #[cfg(not(unix))]
 fn restore_on_signal() {}
+
+/// The terminal as Lenz Code takes it, for a host app (Lenz SQL) that draws Lenz Code's view: the alternate screen
+/// with mouse, paste, focus and full key reporting, given back when the guard drops, on a panic or on SIGTERM/SIGHUP.
+pub fn take_terminal() -> io::Result<(ratatui::DefaultTerminal, Restore)> {
+    let terminal = enter()?;
+    restore_on_signal();
+    Ok((terminal, Restore))
+}
 
 /// The alternate screen in raw mode, with mouse, paste, focus and full key reporting.
 fn enter() -> io::Result<ratatui::DefaultTerminal> {
@@ -97,7 +105,7 @@ fn enter() -> io::Result<ratatui::DefaultTerminal> {
 }
 
 /// OSC 22: the terminal's pointer shape by its CSS name (foot, kitty, Ghostty and others; the rest ignore it).
-fn pointer(output: &mut impl io::Write, text: bool) -> io::Result<()> {
+pub fn pointer(output: &mut impl io::Write, text: bool) -> io::Result<()> {
     write!(output, "\x1b]22;{}\x1b\\", if text { "text" } else { "default" })?;
     output.flush()
 }
@@ -135,8 +143,7 @@ fn run_in_terminal(terminal: &mut ratatui::DefaultTerminal, launch: &lenz_conten
     })
 }
 
-/// Sends `text` to the terminal's clipboard (OSC 52); a host of the hosted pane copies its effects' text with it.
-pub fn clipboard(out: &mut impl Write, text: &str) -> io::Result<()> {
+pub(crate) fn clipboard(out: &mut impl Write, text: &str) -> io::Result<()> {
     write!(
         out,
         "\x1b]52;c;{}\x07",

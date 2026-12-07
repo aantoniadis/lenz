@@ -665,16 +665,18 @@ Results panel and terminal differences from the desktop, by design of a characte
 are not available in the terminal. The terminal restores raw mode, mouse/focus/paste reporting and the alternate
 screen when it exits normally or returns an I/O error; an uncatchable process kill cannot run cleanup.
 
-## Hosted editor panes
+## Hosting Lenz Code's view
 
-Another app can show one Lenz Code buffer through the same editor core: `code-core` host buffers
-(`Command::NewHostBuffer`, `ShowHostBuffer`, `SetHostSql`) are pathless, carry a language, an SQL dialect and a
-supplied catalog, switch without a history visit, and never reach Lenz Code's draft recovery or saved workspace.
-`code_tui::Pane` and the GUI's `ReaderView::pane` paint the focused buffer at the host's size without toolbar, tab
-strip, breadcrumbs or status bar; a pane with no buffer stays empty. Known gaps, to close with the first host:
-both panes only paint, so input, completion and other popups, and closing a buffer with unsaved changes go through
-the host; the terminal pane draws source text only and keeps the scrollbar's column blank, while the GUI pane also
-paints tables, images and previews and reserves no scrollbar column.
+Lenz SQL hosts Lenz Code's whole view, both adapters, on its consoles folder. `Command::SetHost` gives the session a
+host profile (`code_core::host::Host`): the command groups and commands it hides leave both command menus, Find
+Action, the toolbar, the tab, editor and explorer menus and the keymaps, and `Session::disabled` refuses them from any
+other path; a plain profile also hides Lenz Code's language server, SQL, Restricted and start text items, and the
+status bar's SQL item shows the host's text (`Command::SetHostStatus`). The host supplies each file's SQL dialect and
+catalog by path (`Command::SetHostSql`; Lenz Code's own SQL Dialect and metadata do not apply there) and marks a
+range of a file (`Command::SetHostMark`, Lenz SQL's running statement), painted under occurrence marks in both
+adapters. The terminal adapter's `code_tui::Editor` draws the view into a part of the host's screen and takes the
+events the host leaves it; the desktop host places `ReaderView` in its own layout. Lenz Code without a host is
+unchanged.
 
 ## Verification
 

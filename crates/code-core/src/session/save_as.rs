@@ -7,90 +7,42 @@ type FileIdentity = (u64, u64, u64, Option<std::time::SystemTime>);
 
 impl Session {
     pub(super) fn new_document(&mut self) -> Effect {
+        self.close_saved_comparison();
         self.untitled_seq += 1;
         let n = self.untitled_seq;
-        self.new_untitled(format!("Untitled-{n}"), None, "", Some(format!("{}-{n}", self.recovery_token)));
-        Effect { repaint: true, copy: None, ..Effect::default() }
-    }
-
-    /// A host's buffer: an untitled document without a recovery identity, so no draft of it is ever recorded.
-    pub(super) fn new_host_buffer(&mut self, name: String, language: Option<Language>, text: &str) -> Effect {
-        self.untitled_seq += 1;
-        self.new_untitled(name, language, text, None);
-        Effect { repaint: true, copy: None, ..Effect::default() }
-    }
-
-    /// Opens an untitled document titled `name` beside the active tab and shows it. Lenz Code's own (`recovery` its
-    /// draft identity) is a history visit; a host's (`recovery` none) is not.
-    fn new_untitled(&mut self, name: String, language: Option<Language>, text: &str, recovery: Option<String>) {
-        self.close_saved_comparison();
-        let source = PathBuf::from(format!("{}{}", crate::tabs::UNTITLED, self.untitled_seq));
+        let source = PathBuf::from(format!("{}{n}", crate::tabs::UNTITLED));
         let version = self.versions.fetch_add(1, Ordering::Relaxed) + 1;
-        let doc = Arc::new(Document::retrieved(source.clone(), Path::new(""), version, text).in_language(language));
+        let doc = Arc::new(Document::retrieved(source.clone(), Path::new(""), version, ""));
         self.next_tab += 1;
         let id = TabId(self.next_tab);
         let mut tab = Tab::new(id, source, true);
         tab.pane = self.state.focused;
-        tab.display = PathBuf::from(name);
-        tab.language = Some(language);
+        tab.display = PathBuf::from(format!("Untitled-{n}"));
+        tab.language = Some(None);
         tab.loaded = true;
         let at = self.state.active.and_then(|a| self.state.tabs.iter().position(|t| t.id == a)).map_or(self.state.tabs.len(), |i| i + 1);
         self.state.tabs.insert(at, tab);
         let from = self.here();
         self.admit_current(id, &doc, None);
-        let host = recovery.is_none();
         if let Some(entry) = self.state.tabs.iter().find(|t| t.id == id).and_then(|t| t.buffer).and_then(|b| self.state.sources.buffers.get_mut(&b)) {
             entry.untitled = true;
-            entry.recovery = recovery;
-            if host { entry.host = Some(Box::default()); }
+            entry.recovery = Some(format!("{}-{n}", self.recovery_token));
         }
-        if host {
-            self.activate_quietly(id);
-        } else {
-            self.activate(id);
-            if let Some(to) = self.here() { self.visit(from, to); }
-        }
-    }
-
-    /// The host's quiet switch: the active tab changes as Activate Tab would, without a history visit, and the
-    /// messages stay.
-    pub(super) fn show_host_buffer(&mut self, id: TabId) -> Effect {
-        let Some(pane) = self.state.tabs.iter().find(|t| t.id == id).filter(|_| self.state.host_sql(id).is_some()).map(|t| t.pane) else { return Effect::default() };
-        let focused = self.focus_pane(pane);
-        if self.state.active == Some(id) { return Effect { repaint: focused, copy: None, ..Effect::default() }; }
-        self.open_seq += 1;
-        self.activate_quietly(id);
-        Effect { repaint: true, copy: None, ..Effect::default() }
-    }
-
-    /// Shows tab `id` keeping the messages, which [`Session::activate`] clears: they answer the host, not a switch.
-    fn activate_quietly(&mut self, id: TabId) {
-        let messages = std::mem::take(&mut self.state.messages);
         self.activate(id);
-        self.state.messages = messages;
-    }
-
-    /// Closes host buffer `id` without the save prompt, keeping the messages; any other tab stays.
-    pub(super) fn discard_host_buffer(&mut self, id: TabId) -> Effect {
-        let Some(pane) = self.state.tabs.iter().find(|t| t.id == id).filter(|_| self.state.host_sql(id).is_some()).map(|t| t.pane) else { return Effect::default() };
-        self.release(id);
-        self.remove_tab(id, true);
-        self.left_pane(pane)
-    }
-
-    /// Lenz Code's save and close commands leave host buffers to their host.
-    pub(super) fn host_owned(&mut self) -> Effect {
-        self.state.messages.push(HOST_OWNED.into());
+        if let Some(to) = self.here() { self.visit(from, to); }
         Effect { repaint: true, copy: None, ..Effect::default() }
     }
 
-    /// Replaces host buffer `id`'s SQL context; replies computed for the old one are dropped.
-    pub(super) fn set_host_sql(&mut self, id: TabId, dialect: Option<crate::sql_dialect::Dialect>, catalog: Option<Arc<crate::sql_metadata::Catalog>>) -> Effect {
-        let Some(buffer) = self.state.tabs.iter().find(|t| t.id == id).and_then(|t| t.buffer) else { return Effect::default() };
-        let Some(host) = self.state.sources.buffers.get_mut(&buffer).and_then(|entry| entry.host.as_mut()) else { return Effect::default() };
-        if host.dialect == dialect && host.catalog == catalog { return Effect::default(); }
-        **host = HostSql { dialect, catalog };
-        if self.state.active == Some(id) {
+    /// Replaces the host's SQL dialect and catalog for the file at `path`; replies computed for the old ones are
+    /// dropped. `None` for both forgets the file.
+    pub(super) fn set_host_sql(&mut self, path: PathBuf, dialect: Option<crate::sql_dialect::Dialect>, catalog: Option<Arc<crate::sql_metadata::Catalog>>) -> Effect {
+        let new = (dialect.is_some() || catalog.is_some()).then_some(HostSql { dialect, catalog });
+        if self.state.host_sql.get(&path) == new.as_ref() { return Effect::default(); }
+        match new {
+            Some(new) => { self.state.host_sql.insert(path.clone(), new); }
+            None => { self.state.host_sql.remove(&path); }
+        }
+        if self.state.active().is_some_and(|t| t.source == path) {
             self.sql_generation += 1;
             self.sql_context_changed();
         }

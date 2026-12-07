@@ -4,7 +4,7 @@
 
 use std::{ffi::OsString, path::PathBuf, process::ExitCode};
 
-const USAGE: &str = "Usage: lenz-sql [NOTEBOOK.sql]
+const USAGE: &str = "Usage: lenz-sql [FILE.sql]
        lenz-sql --help | --version
 lenz sql takes the same arguments.";
 

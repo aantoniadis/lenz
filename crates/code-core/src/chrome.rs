@@ -85,6 +85,7 @@ impl Session {
             }
         }
         if self.branch_label().is_some() { controls.push((CommandId::GitBranches, "Branches")); }
+        controls.retain(|(id, _)| !self.state().hidden(*id));
         controls
     }
 
@@ -93,12 +94,12 @@ impl Session {
     pub fn menu(&self, group: Option<CommandGroup>) -> Vec<MenuRow> {
         let row = |label, disabled, target| MenuRow { label, disabled, target };
         let commands = |g: CommandGroup| self.actions().into_iter().filter(move |a| a.id.group() == g).map(|a| row(toggle_text(a.label, a.on), a.disabled, MenuTarget::Run(a.id)));
-        let children = |g: CommandGroup| CommandGroup::ALL.iter().filter(move |child| child.parent() == Some(g)).map(|&child| row(format!("{} ›", child.label()), None, MenuTarget::Group(child)));
+        let children = |g: CommandGroup| CommandGroup::ALL.iter().filter(move |child| child.parent() == Some(g) && self.group_shown(**child)).map(|&child| row(format!("{} ›", child.label()), None, MenuTarget::Group(child)));
         match group {
             None => {
                 // Closing comes last, after the application's settings and About.
                 let (quit, app): (Vec<_>, Vec<_>) = commands(CommandGroup::Application).partition(|r| matches!(r.target, MenuTarget::Run(CommandId::CloseWindow | CommandId::QuitAll)));
-                CommandGroup::ALL.iter().filter(|g| g.parent().is_none() && **g != CommandGroup::Application)
+                CommandGroup::ALL.iter().filter(|g| g.parent().is_none() && **g != CommandGroup::Application && self.group_shown(**g))
                     .map(|&g| row(format!("{} ›", g.label()), None, MenuTarget::Group(g)))
                     .chain([row("All commands…".to_string(), None, MenuTarget::AllCommands), row(String::new(), None, MenuTarget::Separator)])
                     .chain(app)

@@ -1,5 +1,8 @@
-//! The core through its command seam, with real notebook files and real SQLite databases.
+//! The core through its command seam, with Lenz Code's session on a real consoles folder and real SQLite databases.
 use super::*;
+
+pub(crate) const NUMBERS: &str = "create table t(x integer, label text); insert into t values (1, 'one'), (2, ''), (3, null);";
+const ENDLESS: &str = "with recursive n(i) as (select 1 union all select i + 1 from n) select max(i) from n";
 
 struct Fixture {
     dir: tempfile::TempDir,
@@ -9,11 +12,13 @@ struct Fixture {
 
 fn config(dir: &Path) -> Config {
     let (config, state) = (dir.join("config"), dir.join("state"));
-    Config::under(Some(config.join(APP_ID)), Some(state.join(APP_ID)), Some(dir.join("cache").join(APP_ID)), ThemePaths::shared_under(&config, &state), ThemeOverrides::default(), true)
+    Config::under(Some(config.join(APP_ID)), Some(state.join(APP_ID)), Some(dir.join("cache").join(APP_ID)), Some(dir.join("data").join(APP_ID)),
+        ThemePaths::shared_under(&config, &state), ThemeOverrides::default(), true)
 }
 
-/// Lenz SQL on notebook `text` (none: no file argument), with connections to the given databases.
-fn fixture(text: Option<&str>, databases: &[(&str, &str)]) -> Fixture {
+/// Writes connections to the given databases (name, setup SQL) and starts Lenz SQL with Lenz Code's view on the
+/// consoles folder.
+fn fixture(databases: &[(&str, &str)]) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let mut list = String::new();
     for (name, setup) in databases {
@@ -23,31 +28,37 @@ fn fixture(text: Option<&str>, databases: &[(&str, &str)]) -> Fixture {
     }
     std::fs::create_dir_all(dir.path().join("config/lenz-sql")).unwrap();
     std::fs::write(dir.path().join("config/lenz-sql/connections.toml"), list).unwrap();
-    let path = dir.path().join("notes.sql");
-    if let Some(text) = text { std::fs::write(&path, text).unwrap(); }
-    let (sql, editor) = Sql::new(config(dir.path()), text.map(|_| path.as_path()));
-    Fixture { dir, sql, editor }
+    let (sql, mut editor) = Sql::new(config(dir.path()));
+    editor.dispatch(Code::OpenRoot(sql.consoles().to_path_buf()));
+    let mut f = Fixture { dir, sql, editor };
+    f.settle(|_, e| e.state().tree_rows().next().is_some() || databases.is_empty());
+    f
 }
 
 impl Fixture {
-    fn path(&self) -> PathBuf { self.dir.path().join("notes.sql") }
+    fn console(&self, connection: &str) -> PathBuf { self.sql.consoles().join(connection).join(consoles::CONSOLE) }
 
-    /// Applies replies until `done` holds.
+    /// Applies replies and completions, syncing Lenz SQL with the session, until `done` holds.
     fn settle(&mut self, done: impl Fn(&Sql, &Session) -> bool) {
         let until = Instant::now() + Duration::from_secs(10);
         loop {
             self.sql.drain(&mut self.editor);
             while let Ok(c) = self.editor.completions().try_recv() { self.editor.dispatch(c); }
+            self.sql.sync(&mut self.editor);
             if done(&self.sql, &self.editor) { return; }
-            assert!(Instant::now() < until, "not settled; status {:?}", self.sql.status());
+            assert!(Instant::now() < until, "not settled; status {:?}", self.sql.status(&self.editor));
             std::thread::sleep(Duration::from_millis(1));
         }
     }
 
-    fn connect(&mut self, i: usize) {
-        self.sql.run(Command::Connect, &mut self.editor).unwrap();
-        self.sql.run(Command::MenuPick(i), &mut self.editor).unwrap();
-        self.settle(|s, _| s.connection().is_some_and(|(_, opening)| !opening));
+    /// Opens `path` with `text` in Lenz Code's view and waits for its connection, if it has one.
+    fn open(&mut self, path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+        self.editor.dispatch(Code::Open(path.to_path_buf()));
+        let path = path.to_path_buf();
+        self.settle(move |s, e| e.state().active().is_some_and(|t| t.source() == path && t.loaded())
+            && s.connection_of(&path).is_none_or(|c| s.links.iter().any(|l| l.connection.id == c.id && l.catalog.is_some())));
     }
 
     fn run(&mut self, command: Command) {
@@ -55,220 +66,211 @@ impl Fixture {
         self.settle(|s, _| !s.busy());
     }
 
-    /// Replaces the focused cell's text through its editor, as typing would.
-    fn type_text(&mut self, text: &str) {
-        let tab = self.editor.state().active().unwrap().id();
-        let snapshot = self.editor.state().view(tab).unwrap().snapshot().clone();
-        self.editor.dispatch(Code::Edit { tab, expected: snapshot.key(), edits: vec![code_core::text::TextEdit { range: 0..snapshot.len_bytes(), text: text.into() }], kind: code_core::text::EditKind::Replace });
-    }
+    fn caret(&mut self, at: usize) { self.select(at..at); }
 
-    fn select(&mut self, range: std::ops::Range<usize>) {
+    fn select(&mut self, range: Range<usize>) {
         self.editor.dispatch(Code::Select(code_core::session::Selection { anchor: range.start, head: range.end }));
     }
 
-    fn states(&self, cell: usize) -> Vec<State> { self.sql.book().cells()[cell].results.iter().map(|s| s.state.clone()).collect() }
+    fn results(&self) -> &Results { self.sql.results(&self.editor).expect("results") }
+    fn states(&self) -> Vec<State> { self.results().statements.iter().map(|s| s.state.clone()).collect() }
+    fn sqls(&self) -> Vec<&str> { self.results().statements.iter().map(|s| s.sql.as_str()).collect() }
 }
 
-const NUMBERS: &str = "create table t(x integer, label text); insert into t values (1, 'one'), (2, ''), (3, null);";
+#[test]
+fn first_start_makes_a_folder_with_a_console_per_connection_and_hides_lenz_codes_own_tools() {
+    let f = fixture(&[("a", NUMBERS), ("b", NUMBERS)]);
+    assert_eq!(std::fs::read_to_string(f.console("a")).unwrap(), "");
+    assert!(f.console("b").exists());
+    let rows: Vec<String> = f.editor.state().tree_rows().map(|r| r.name.to_string()).collect();
+    assert!(rows.iter().any(|n| n == "a") && rows.iter().any(|n| n == "b"), "{rows:?}");
+    let host = host();
+    assert!(f.editor.command_menu().iter().all(|a| !host.hides(a.id)));
+    assert_eq!(f.editor.disabled(CommandId::GitBranches), Some(code_core::session::HOST_HIDDEN));
+    assert!(f.editor.actions().iter().any(|a| a.id == CommandId::Save));
+    for dir in ["config/lenz-code", "state/lenz-code", "cache/lenz-code"] { assert!(!f.dir.path().join(dir).exists(), "{dir}"); }
+    assert!(f.dir.path().join("state/lenz-sql/editor/recent-roots.json").exists() || !f.dir.path().join("state/lenz-code").exists());
+}
 
 #[test]
-fn the_empty_state_says_why_commands_wait_and_renders_one_empty_cell() {
-    let mut f = fixture(None, &[]);
-    assert!(f.sql.connections().is_empty());
-    assert_eq!(f.sql.book().cells().len(), 1);
-    assert_eq!(&*f.sql.cell_text(0, &f.editor), "");
-    assert_eq!(f.sql.availability(&Command::Connect, &f.editor), Err("No connections yet: add one to connections.toml"));
-    assert_eq!(f.sql.run(Command::Run, &mut f.editor), Err(NOT_CONNECTED));
-    assert_eq!(f.sql.run(Command::Save, &mut f.editor), Err(book::NO_FILE));
+fn without_a_file_or_connection_commands_say_why() {
+    let mut f = fixture(&[]);
+    assert_eq!(f.sql.run(Command::Run, &mut f.editor), Err(NO_FILE));
     assert_eq!(f.sql.run(Command::Stop, &mut f.editor), Err("Nothing is running"));
-    assert_eq!(f.sql.run(Command::DeleteCell, &mut f.editor), Err("A notebook keeps at least one cell"));
+    assert_eq!(f.sql.run(Command::ChooseConnection, &mut f.editor), Err("No connections yet: add one to connections.toml"));
     assert_eq!(f.sql.run(Command::Dismiss, &mut f.editor), Err("No dialog is open"));
-    assert_eq!(f.sql.run(Command::Quit, &mut f.editor), Ok(Effect::Quit), "nothing to save");
+    assert_eq!(f.sql.run(Command::Quit, &mut f.editor), Ok(Effect::Quit));
     f.sql.run(Command::ShowCommands, &mut f.editor).unwrap();
     let rows: Vec<_> = MENU.iter().map(|c| (c.label(), f.sql.ready(c, &f.editor).is_ok())).collect();
-    assert!(rows.contains(&("Run Cell", false)) && rows.contains(&("New SQL Cell", true)) && rows.contains(&("Quit", true)), "{rows:?}");
+    assert!(rows.contains(&("Run Statement", false)) && rows.contains(&("About Lenz SQL", true)), "{rows:?}");
     f.sql.run(Command::MenuMove(Move::Last), &mut f.editor).unwrap();
-    assert_eq!(f.sql.dialog(), Some(&Dialog::Commands { selected: MENU.len() - 1 }));
     f.sql.run(Command::MenuMove(Move::Down), &mut f.editor).unwrap();
     assert_eq!(f.sql.dialog(), Some(&Dialog::Commands { selected: MENU.len() - 1 }), "clamped");
     assert_eq!(f.sql.run(Command::MenuPick(MENU.len()), &mut f.editor), Err("No such command"));
-    assert_eq!(f.sql.run(Command::NewSqlCell, &mut f.editor), Err("Close the dialog first"), "a dialog holds the notebook's commands");
-    f.sql.run(Command::Dismiss, &mut f.editor).unwrap();
-    assert!(!f.dir.path().join("config/lenz-code").exists() && !f.dir.path().join("state/lenz-code").exists(), "the editor keeps out of Lenz Code's folders");
+    assert_eq!(f.sql.run(Command::Run, &mut f.editor), Err("Close the dialog first"));
 }
 
 #[test]
-fn saving_changes_only_edited_cells_and_a_file_changed_on_disk_is_not_overwritten() {
-    let text = "-- intro\r\n-- %%\r\nselect 1;\r\n-- %% md\r\n# Notes\r\n-- %%\r\nselect 3;\r\n";
-    let mut f = fixture(Some(text), &[]);
-    assert_eq!(f.sql.book().cells().iter().map(|c| c.kind).collect::<Vec<_>>(), [CellKind::Sql, CellKind::Sql, CellKind::Markdown, CellKind::Sql]);
-    assert_eq!(f.sql.run(Command::Save, &mut f.editor), Err("No changes to save"));
-    f.sql.run(Command::FocusCell(1), &mut f.editor).unwrap();
-    // Enter in the editor gives a bare LF; the file keeps CRLF.
-    f.type_text("select 10;\nselect 11;");
-    f.sql.run(Command::FocusCell(3), &mut f.editor).unwrap();
-    f.type_text("select 30;");
-    f.sql.run(Command::PreviousCell, &mut f.editor).unwrap();
-    assert_eq!(&*f.sql.cell_text(1, &f.editor), "select 10;\nselect 11;", "a cell keeps its text when it stops being the editor");
-    f.sql.run(Command::Save, &mut f.editor).unwrap();
-    assert_eq!(std::fs::read_to_string(f.path()).unwrap(), "-- intro\r\n-- %%\r\nselect 10;\r\nselect 11;\r\n-- %% md\r\n# Notes\r\n-- %%\r\nselect 30;\r\n");
-    assert_eq!(f.sql.run(Command::Save, &mut f.editor), Err("No changes to save"));
-
-    f.type_text("# Changed");
-    std::fs::write(f.path(), "someone else's text").unwrap();
-    assert!(f.sql.run(Command::Save, &mut f.editor).is_ok());
-    assert!(f.sql.notice().unwrap().contains("changed on disk"), "{:?}", f.sql.notice());
-    assert_eq!(std::fs::read_to_string(f.path()).unwrap(), "someone else's text");
-    assert_eq!(f.sql.run(Command::Quit, &mut f.editor), Ok(Effect::None));
-    assert_eq!(f.sql.dialog(), Some(&Dialog::Unsaved), "unsaved cells ask before quitting");
-    assert_eq!(f.sql.run(Command::DiscardAndQuit, &mut f.editor), Ok(Effect::Quit));
-}
-
-#[test]
-fn a_new_file_is_created_on_save_and_deleting_a_cell_discards_its_buffer() {
-    let mut f = fixture(None, &[]);
-    let path = f.path();
-    (f.sql, f.editor) = Sql::new(config(f.dir.path()), Some(&path));
-    f.type_text("select 1;");
-    f.sql.run(Command::NewMarkdownCell, &mut f.editor).unwrap();
-    f.type_text("# Notes");
-    f.sql.run(Command::NewSqlCell, &mut f.editor).unwrap();
-    f.type_text("select 2;");
-    f.sql.run(Command::PreviousCell, &mut f.editor).unwrap();
-    f.sql.run(Command::DeleteCell, &mut f.editor).unwrap();
-    assert_eq!(f.sql.book().focused(), 1);
-    assert_eq!(f.editor.state().tabs().len(), 2, "the deleted cell's buffer is gone without a prompt");
-    f.sql.run(Command::Save, &mut f.editor).unwrap();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;\n-- %%\nselect 2;");
-}
-
-#[test]
-fn a_failing_statement_stops_its_cell_and_results_keep_values_and_types() {
-    let mut f = fixture(Some("select x, label from t order by x; select nope; select 3;"), &[("a", NUMBERS)]);
-    assert_eq!(f.sql.run(Command::Run, &mut f.editor), Err("Still connecting").or(Err(NOT_CONNECTED)));
-    f.connect(0);
+fn run_takes_the_statement_at_the_caret_or_the_selection_and_marks_it_while_it_runs() {
+    let text = "select 1;\nselect 2 + 2;\nselect 3;\n";
+    let mut f = fixture(&[("a", NUMBERS)]);
+    let console = f.console("a");
+    f.open(&console, text);
+    assert_eq!(f.editor.sql_dialect_label().as_deref(), Some("a · SQLite · read-only"), "the status item names the connection");
+    let second = text.find("select 2").unwrap();
+    f.caret(second + 3);
     f.run(Command::Run);
-    assert!(matches!(&f.states(0)[..], [State::Done, State::Failed(e), State::Skipped] if e.contains("no such column")), "{:?}", f.states(0));
-    let cell = &f.sql.book().cells()[0];
-    let first = &cell.results[0];
+    assert_eq!(f.sqls(), ["select 2 + 2"]);
+    assert_eq!(f.results().statements[0].range, second..second + "select 2 + 2".len(), "the range is in the file's text");
+    assert_eq!(f.results().statements[0].rows.rows()[0][0], result::Value::Integer(4));
+    // After a statement's `;`, and on a blank line after it, the caret still means that statement.
+    f.caret(text.find("\nselect 3").unwrap());
+    f.run(Command::Run);
+    assert_eq!(f.sqls(), ["select 2 + 2"]);
+    f.select(second..second + "select 2".len());
+    f.run(Command::Run);
+    assert_eq!(f.results().statements[0].rows.rows()[0][0], result::Value::Integer(2), "a selection sends exactly that text");
+    f.select(0..text.len());
+    f.run(Command::Run);
+    assert_eq!(f.sqls(), ["select 1", "select 2 + 2", "select 3"], "a selection splits into statements");
+    assert_eq!(std::fs::read_to_string(&console).unwrap(), text, "running changes no file bytes");
+    assert_eq!(f.editor.state().host_mark(f.editor.state().active().unwrap()), None, "the mark ends with the run");
+}
+
+#[test]
+fn run_file_stops_at_the_first_error_and_keeps_values_types_and_history() {
+    let mut f = fixture(&[("a", NUMBERS)]);
+    let console = f.console("a");
+    f.open(&console, "select x, label from t order by x; select nope; select 3;");
+    f.run(Command::RunFile);
+    assert!(matches!(&f.states()[..], [State::Done, State::Failed(e), State::Skipped] if e.contains("no such column")), "{:?}", f.states());
+    let first = &f.results().statements[0];
     assert_eq!(first.rows.len(), 3);
     assert_eq!(first.rows.type_label(0), "INTEGER");
     assert_eq!(first.rows.rows()[1][1], result::Value::Text(String::new()));
     assert_eq!(first.rows.rows()[2][1], result::Value::Null);
     assert!(first.summary().starts_with("3 rows · ") && first.summary().contains("client time"), "{}", first.summary());
-    assert!(cell.total.unwrap() >= first.elapsed.unwrap());
-    assert!(f.sql.notice().unwrap().starts_with("Ran 2 statements in"), "{:?}", f.sql.notice());
-    // History: newest first, statements and timings only.
+    assert!(f.sql.notice().unwrap().starts_with("Failed after"), "{:?}", f.sql.notice());
     f.sql.run(Command::History, &mut f.editor).unwrap();
-    assert_eq!(f.sql.history().iter().map(|e| e.sql.as_str()).collect::<Vec<_>>(), ["select nope", "select x, label from t order by x"]);
+    assert_eq!(f.sql.history(&f.editor).iter().map(|e| e.sql.as_str()).collect::<Vec<_>>(), ["select nope", "select x, label from t order by x"]);
     f.sql.run(Command::Filter("LABEL".into()), &mut f.editor).unwrap();
-    assert_eq!(f.sql.history().len(), 1);
+    assert_eq!(f.sql.history(&f.editor).len(), 1);
+    f.caret(0);
     f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
-    assert_eq!(f.sql.book().focused(), 1, "a history entry opens as a new cell");
-    assert_eq!(&*f.sql.cell_text(1, &f.editor), "select x, label from t order by x");
+    let view = f.editor.state().view(f.editor.state().active().unwrap().id()).unwrap();
+    assert!(view.snapshot().copy_range(0..view.snapshot().len_bytes()).unwrap().starts_with("select x, label from t order by xselect x"), "a history entry is inserted at the caret");
     let files: Vec<_> = std::fs::read_dir(f.dir.path().join("state/lenz-sql/history")).unwrap().map(|e| e.unwrap().path()).collect();
     let saved = std::fs::read_to_string(&files[0]).unwrap();
     assert!(saved.contains("select nope") && !saved.contains("\"one\""), "{saved}");
 }
 
 #[test]
-fn run_selection_sends_only_the_selected_text() {
-    let text = "select 1; select 2 + 2; select 3;";
-    let mut f = fixture(Some(text), &[("a", NUMBERS)]);
-    f.connect(0);
-    assert_eq!(f.sql.availability(&Command::RunSelection, &f.editor), Err("Select text in the focused cell first"));
-    let second = text.find("select 2").unwrap();
-    f.select(second..second + "select 2 + 2;".len());
-    f.run(Command::Run);
-    let results = &f.sql.book().cells()[0].results;
-    assert_eq!(results.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>(), ["select 2 + 2"]);
-    assert_eq!(results[0].range, second..second + "select 2 + 2".len(), "the range is in the cell's text");
-    assert_eq!(results[0].rows.rows()[0][0], result::Value::Integer(4));
-    f.select(second..second + "select 2".len());
-    f.run(Command::RunSelection);
-    assert_eq!(f.sql.book().cells()[0].results[0].rows.rows()[0][0], result::Value::Integer(2), "a partial selection sends exactly that text");
-}
-
-#[test]
-fn stop_during_run_all_ends_the_query_skips_later_cells_and_keeps_earlier_results() {
-    let long = "with recursive n(i) as (select 1 union all select i + 1 from n) select max(i) from n";
-    let text = format!("-- %%\nselect x from t;\n-- %% md\n# Notes\n-- %%\nselect 1; {long}; select 2;\n-- %%\nselect 4;\n");
-    let mut f = fixture(Some(&text), &[("a", NUMBERS)]);
-    f.connect(0);
-    f.sql.run(Command::RunAll, &mut f.editor).unwrap();
-    f.settle(|s, _| s.running().is_some_and(|(cell, _)| cell == s.book().cells()[2].id));
+fn stop_during_run_file_ends_the_query_skips_the_rest_and_keeps_finished_results() {
+    let mut f = fixture(&[("a", NUMBERS)]);
+    let console = f.console("a");
+    let text = format!("select 1; {ENDLESS}; select 2;");
+    f.open(&console, &text);
+    f.sql.run(Command::RunFile, &mut f.editor).unwrap();
+    f.settle(|s, _| s.running().is_some_and(|(_, r)| r.start > 0));
     std::thread::sleep(Duration::from_millis(150));
     f.sql.drain(&mut f.editor);
-    let status = f.sql.status().unwrap();
-    assert!(status.starts_with("Cell 3 · Running statement 2 of 3 · "), "{status}");
+    let status = f.sql.status(&f.editor);
+    assert!(status.starts_with("Running statement 2 of 3 · "), "{status}");
     let (_, range) = f.sql.running().unwrap();
-    assert_eq!(&f.sql.book().cells()[2].ran[range], long, "the running statement's text, for highlighting");
+    assert_eq!(&text[range.clone()], ENDLESS);
+    assert_eq!(f.editor.state().host_mark(f.editor.state().active().unwrap()), Some(range), "the running statement is marked");
     let stopped = Instant::now();
     f.sql.run(Command::Stop, &mut f.editor).unwrap();
     f.settle(|s, _| !s.busy());
     assert!(stopped.elapsed() < Duration::from_secs(1), "{:?}", stopped.elapsed());
-    assert_eq!(f.states(0), [State::Done], "earlier results stay");
-    assert_eq!(f.states(2), [State::Done, State::Stopped, State::Skipped]);
-    assert!(f.sql.book().cells()[2].results[1].summary().starts_with("Stopped after"));
-    assert!(f.states(3).is_empty(), "a later cell does not run");
+    assert_eq!(f.states(), [State::Done, State::Stopped, State::Skipped]);
+    assert!(f.results().statements[1].summary().starts_with("Stopped after"));
     assert!(f.sql.notice().unwrap().starts_with("Stopped after"));
-    f.run(Command::RunCell);
-    assert_eq!((f.states(0), f.sql.notice()), (vec![State::Done], Some("Ran 1 statement in 0.0 s client time")), "the connection runs again after Stop");
+    f.caret(0);
+    f.run(Command::Run);
+    assert_eq!(f.states(), [State::Done], "the connection runs again after Stop");
 }
 
 #[test]
-fn results_page_on_demand_and_keep_their_cursor_through_another_cells_stop() {
+fn closing_a_file_mid_run_ends_the_run_and_drops_its_results() {
+    let mut f = fixture(&[("a", NUMBERS)]);
+    let console = f.console("a");
+    f.open(&console, ENDLESS);
+    f.sql.run(Command::Run, &mut f.editor).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let tab = f.editor.state().active().unwrap().id();
+    f.editor.dispatch(Code::CloseTab(tab));
+    f.settle(|s, _| !s.busy());
+    assert!(f.sql.results.is_empty(), "results go with their file");
+    assert!(f.sql.notice().unwrap().starts_with("Stopped after"));
+    f.open(&console, "select 7");
+    f.run(Command::Run);
+    assert_eq!(f.states(), [State::Done]);
+}
+
+#[test]
+fn results_page_sort_filter_and_view_values_per_file() {
     let many = "with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000000) select i, 'row ' || i from n";
-    let mut f = fixture(Some(&format!("{many};\n-- %%\nselect 1;")), &[("a", NUMBERS)]);
-    f.connect(0);
-    f.run(Command::RunCell);
-    let first = &f.sql.book().cells()[0].results[0];
-    assert_eq!((first.rows.len(), first.rows.more), (result::PAGE, true));
-    assert_eq!(first.rows.type_label(0), "integer", "derived from values without a declared type");
+    let mut f = fixture(&[("a", NUMBERS)]);
+    let (one, two) = (f.console("a"), f.sql.consoles().join("a/two.sql"));
+    f.open(&one, many);
+    f.run(Command::Run);
+    assert_eq!((f.results().statements[0].rows.len(), f.results().statements[0].rows.more), (result::PAGE, true));
     f.run(Command::FetchMore);
-    let first = &f.sql.book().cells()[0].results[0];
+    let first = &f.results().statements[0];
     assert_eq!(first.rows.len(), 2 * result::PAGE);
     assert!(first.summary().contains(" + fetched in "), "{}", first.summary());
     f.sql.run(Command::Sort(0), &mut f.editor).unwrap();
     f.sql.run(Command::Sort(0), &mut f.editor).unwrap();
-    assert_eq!(f.sql.book().cells()[0].results[0].order[0], 2 * result::PAGE - 1, "descending");
+    assert_eq!(f.results().statements[0].order[0], 2 * result::PAGE - 1, "descending");
     f.sql.run(Command::SelectValue { row: 0, column: 1 }, &mut f.editor).unwrap();
+    assert_eq!(f.sql.area(), Area::Results);
     f.sql.run(Command::ViewValue, &mut f.editor).unwrap();
     assert_eq!(f.sql.dialog(), Some(&Dialog::Value { title: "'row ' || i · row 1000".into(), text: "row 1000".into() }));
     f.sql.run(Command::Dismiss, &mut f.editor).unwrap();
-    // A long run in another cell, stopped: cell 1's open result still fetches.
-    f.sql.run(Command::NextCell, &mut f.editor).unwrap();
-    f.type_text("with recursive n(i) as (select 1 union all select i + 1 from n) select max(i) from n");
-    f.sql.run(Command::RunCell, &mut f.editor).unwrap();
-    std::thread::sleep(Duration::from_millis(100));
-    f.sql.run(Command::Stop, &mut f.editor).unwrap();
-    f.settle(|s, _| !s.busy());
-    assert_eq!(f.states(1), [State::Stopped]);
-    f.sql.run(Command::PreviousCell, &mut f.editor).unwrap();
+    f.sql.run(Command::EditFilter, &mut f.editor).unwrap();
+    f.sql.run(Command::Filter("99".into()), &mut f.editor).unwrap();
+    assert_eq!(f.sql.filtering(&f.editor), Some("99"));
+    f.sql.run(Command::EndFilter, &mut f.editor).unwrap();
+    // Another file shows its own results (none yet), and keys return to the editor. The first stays open: a preview
+    // tab another file replaces is a file that closed.
+    let tab = f.editor.state().active().unwrap().id();
+    f.editor.dispatch(Code::Pin(tab));
+    f.open(&two, "select 1 union all select 2; select 3;");
+    assert!(f.sql.results(&f.editor).is_none());
+    assert_eq!(f.sql.area(), Area::Editor);
+    assert_eq!(f.sql.ready(&Command::SwitchArea, &f.editor), Err("This file has no result yet"));
+    f.run(Command::RunFile);
+    f.sql.run(Command::NextResult, &mut f.editor).unwrap();
+    assert_eq!(f.sql.ready(&Command::NextResult, &f.editor), Err("This is the last result"));
+    // The first file's result still fetches its next page.
+    f.editor.dispatch(Code::Open(one.clone()));
+    f.settle(|_, e| e.state().active().is_some_and(|t| t.source() == one));
+    assert_eq!(f.results().statements[0].view.filter, "99", "a file's results keep their view");
     f.run(Command::FetchMore);
-    assert_eq!(f.sql.book().cells()[0].results[0].rows.len(), 3 * result::PAGE);
+    assert_eq!(f.results().statements[0].rows.len(), 3 * result::PAGE);
 }
 
 #[test]
-fn writes_are_refused_by_the_database_and_the_files_bytes_stay() {
-    let mut f = fixture(Some("insert into t values (4, 'four');"), &[("a", NUMBERS)]);
+fn writes_are_refused_by_the_database() {
+    let mut f = fixture(&[("a", NUMBERS)]);
     let db = f.dir.path().join("a.db");
     let before = std::fs::read(&db).unwrap();
-    f.connect(0);
+    let console = f.console("a");
+    f.open(&console, "insert into t values (4, 'four');");
     f.run(Command::Run);
-    assert!(matches!(&f.states(0)[..], [State::Failed(e)] if e.contains("readonly")), "{:?}", f.states(0));
+    assert!(matches!(&f.states()[..], [State::Failed(e)] if e.contains("readonly")), "{:?}", f.states());
     drop(f.sql);
     assert_eq!(std::fs::read(&db).unwrap(), before);
 }
 
 #[test]
-fn the_focused_cell_completes_from_the_connected_schema() {
-    let mut f = fixture(Some("select * from "), &[("a", NUMBERS)]);
-    assert_eq!(f.editor.disabled(code_core::session::CommandId::Completion), Some(code_core::session::HOST_NO_DIALECT));
-    f.connect(0);
-    f.sql.run(Command::FocusCell(0), &mut f.editor).unwrap();
-    f.select(14..14);
-    assert_eq!(f.editor.disabled(code_core::session::CommandId::Completion), None);
+fn a_console_completes_from_its_connections_schema() {
+    let mut f = fixture(&[("a", NUMBERS)]);
+    let console = f.console("a");
+    f.open(&console, "select * from ");
+    f.caret(14);
+    assert_eq!(f.editor.disabled(CommandId::Completion), None);
     f.editor.dispatch(Code::Complete);
     f.settle(|_, e| e.state().completion().is_some());
     let labels: Vec<_> = f.editor.state().completion().unwrap().rows().map(|r| r.label.clone()).collect();
@@ -276,72 +278,57 @@ fn the_focused_cell_completes_from_the_connected_schema() {
 }
 
 #[test]
-fn grid_moves_clamp_fetch_at_the_last_row_and_keys_return_to_the_editor_without_a_result() {
-    let many = "with recursive n(i) as (select 1 union all select i + 1 from n where i < 1000) select i, i * 2 from n";
-    let mut f = fixture(Some(&format!("-- %%\nselect 1;\n-- %%\n{many};\nselect 5;\n")), &[("a", NUMBERS)]);
-    f.connect(0);
-    assert_eq!(f.sql.ready(&Command::SwitchArea, &f.editor), Err("This cell has no result yet"));
-    // Up on the first line of the second cell goes to the first; Down on the last line comes back.
-    f.sql.run(Command::NextCell, &mut f.editor).unwrap();
-    f.select(0..0);
-    f.sql.run(Command::EdgeUp, &mut f.editor).unwrap();
-    assert_eq!(f.sql.book().focused(), 0);
-    assert_eq!(f.sql.ready(&Command::EdgeUp, &f.editor), Err("This is the first cell"));
-    f.sql.run(Command::EdgeDown, &mut f.editor).unwrap();
-    assert_eq!(f.sql.ready(&Command::EdgeDown, &f.editor), Err("The caret is not on the cell's last line"), "the caret starts on line 1 of 3");
-    f.run(Command::RunCell);
-    f.sql.run(Command::SwitchArea, &mut f.editor).unwrap();
-    assert_eq!(f.sql.area(), Area::Results);
-    f.sql.run(Command::MoveValue(GridMove::Left), &mut f.editor).unwrap();
-    f.sql.run(Command::MoveValue(GridMove::Up), &mut f.editor).unwrap();
-    assert_eq!(f.sql.book().cells()[1].results[0].cursor, (0, 0), "clamped at the top left");
-    f.sql.run(Command::MoveValue(GridMove::Right), &mut f.editor).unwrap();
-    f.sql.run(Command::MoveValue(GridMove::Right), &mut f.editor).unwrap();
-    f.sql.run(Command::MoveValue(GridMove::PageDown(12)), &mut f.editor).unwrap();
-    assert_eq!(f.sql.book().cells()[1].results[0].cursor, (12, 1), "clamped to the last column");
-    // The last fetched row asks for the next page, once.
-    f.sql.run(Command::MoveValue(GridMove::Last), &mut f.editor).unwrap();
-    assert!(f.sql.book().cells()[1].results[0].fetching);
-    f.settle(|s, _| !s.book().cells()[1].results[0].fetching);
-    assert_eq!(f.sql.book().cells()[1].results[0].rows.len(), 1000);
-    assert_eq!(f.sql.book().cells()[1].results[0].cursor.0, result::PAGE - 1, "the selection stays where it was");
-    // The filter is typed in the grid and kept when done.
-    f.sql.run(Command::EditFilter, &mut f.editor).unwrap();
-    f.sql.run(Command::Filter("99".into()), &mut f.editor).unwrap();
-    assert_eq!(f.sql.filtering(), Some("99"));
-    f.sql.run(Command::EndFilter, &mut f.editor).unwrap();
-    assert_eq!((f.sql.filtering(), f.sql.book().cells()[1].results[0].view.filter.as_str()), (None, "99"));
-    f.sql.run(Command::NextResult, &mut f.editor).unwrap();
-    assert_eq!(f.sql.ready(&Command::NextResult, &f.editor), Err("This is the last result"));
-    f.sql.run(Command::PreviousResult, &mut f.editor).unwrap();
-    assert_eq!(f.sql.book().cells()[1].shown, 0);
-    // Another cell without results takes the keys back to its editor.
-    f.sql.run(Command::PreviousCell, &mut f.editor).unwrap();
-    assert_eq!(f.sql.area(), Area::Editor);
+fn a_file_outside_the_consoles_asks_for_a_connection_once_and_keeps_it_after_a_restart() {
+    let mut f = fixture(&[("a", NUMBERS), ("b", "create table only_b(y);")]);
+    let outside = f.dir.path().join("work/report.sql");
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    std::fs::write(&outside, "select * from only_b").unwrap();
+    f.editor.dispatch(Code::Open(outside.clone()));
+    f.settle(|s, _| s.dialog().is_some());
+    assert_eq!(f.sql.dialog(), Some(&Dialog::Connections { selected: 0, file: outside.clone() }));
+    assert_eq!(f.sql.ready(&Command::Run, &f.editor), Err(NO_CONNECTION));
+    f.sql.run(Command::Dismiss, &mut f.editor).unwrap();
+    f.sql.sync(&mut f.editor);
+    assert_eq!(f.sql.dialog(), None, "asked once");
+    f.sql.run(Command::ChooseConnection, &mut f.editor).unwrap();
+    f.sql.run(Command::MenuPick(1), &mut f.editor).unwrap();
+    f.settle(|s, e| s.ready(&Command::Run, e).is_ok());
+    f.run(Command::Run);
+    assert_eq!(f.states(), [State::Done]);
+    let (sql, _) = Sql::new(config(f.dir.path()));
+    assert_eq!(sql.connection_of(&outside).map(|c| c.name.as_str()), Some("b"), "remembered after a restart");
+    assert_eq!(f.sql.ready(&Command::ChooseConnection, &f.editor), Ok(()));
+    f.editor.dispatch(Code::Open(f.console("a")));
+    f.settle(|_, e| e.state().active().is_some_and(|t| t.source().ends_with("a/console.sql")));
+    assert_eq!(f.sql.ready(&Command::ChooseConnection, &f.editor), Err("A console's connection is its folder"));
 }
 
 #[test]
-fn stop_ends_a_slow_fetch_and_the_rows_fetched_stay() {
-    // 599 rows at once, then a search that never ends: the second page never fills.
-    let sparse = "with recursive n(i) as (select 1 union all select i + 1 from n) select i from n where i < 600 or i % 1000000000000 = 0";
-    let mut f = fixture(Some(&format!("{sparse};\n-- %%\nselect 1 union all select 2;")), &[("a", NUMBERS)]);
-    f.connect(0);
-    f.run(Command::RunCell);
-    assert_eq!(f.sql.ready(&Command::Stop, &f.editor), Err("Nothing is running"));
-    f.sql.run(Command::FetchMore, &mut f.editor).unwrap();
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(f.sql.busy());
-    let stopped = Instant::now();
-    f.sql.run(Command::Stop, &mut f.editor).unwrap();
-    f.settle(|s, _| !s.busy());
-    assert!(stopped.elapsed() < Duration::from_secs(1), "{:?}", stopped.elapsed());
-    let s = &f.sql.book().cells()[0].results[0];
-    // The stopped page is dropped; the pages before it stay.
-    assert_eq!((s.rows.len(), s.rows.more, s.state.clone()), (result::PAGE, false, State::Done));
-    assert_eq!(f.sql.notice(), Some("Stopped fetching; the rows fetched stay"));
-    // The connection runs on, and that stop does not end a later fetch.
-    f.sql.run(Command::NextCell, &mut f.editor).unwrap();
-    f.run(Command::RunCell);
-    assert_eq!(f.states(1), [State::Done]);
-    assert_eq!(f.sql.book().cells()[1].results[0].rows.len(), 2);
+fn the_host_keys_are_bound_to_no_command_lenz_code_shows() {
+    use code_core::keymap::KeyPress;
+    let mut f = fixture(&[]);
+    let press = |text: &str| {
+        let mut parts: Vec<&str> = text.split('+').collect();
+        let key = parts.pop().unwrap().to_ascii_lowercase();
+        KeyPress::new(&key, parts.contains(&"Ctrl"), parts.contains(&"Shift"), parts.contains(&"Alt")).unwrap()
+    };
+    for preset in code_core::keymap::KeymapPreset::ALL {
+        f.editor.dispatch(Code::SetKeymapPreset(preset));
+        for command in MENU.iter().chain([&Command::ShowCommands, &Command::SwitchArea]) {
+            for key in [command.key(false), command.key(true)].into_iter().flatten() {
+                assert_eq!(f.editor.key_command(&press(key)), None, "{key} for {command:?} shadows a visible Lenz Code command ({preset:?})");
+            }
+        }
+    }
+}
+
+#[test]
+fn at_caret_picks_the_statement_in_or_before_the_caret() {
+    let s = [2..10, 12..20];
+    assert_eq!(at_caret(&s, 0), Some(2..10), "before the first: the first");
+    assert_eq!(at_caret(&s, 5), Some(2..10));
+    assert_eq!(at_caret(&s, 11), Some(2..10), "between: the one before");
+    assert_eq!(at_caret(&s, 12), Some(12..20));
+    assert_eq!(at_caret(&s, 99), Some(12..20));
+    assert_eq!(at_caret(&[], 3), None);
 }

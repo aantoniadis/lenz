@@ -48,7 +48,7 @@ impl Session {
     }
     pub(super) fn sql_action_disabled(&self, id: CommandId) -> Option<&'static str> {
         match self.state.sql_dialect().and_then(|s| s.dialect) {
-            None if self.state.active.is_some_and(|id| self.state.host_sql(id).is_some()) => Some(HOST_NO_DIALECT),
+            None if self.state.host.is_some() => Some(HOST_NO_DIALECT),
             None => Some("Choose an SQL dialect first (SQL Dialect…)"),
             Some(Dialect::Sqlite) => None,
             Some(Dialect::PostgreSql) => None,
@@ -334,8 +334,8 @@ impl Session {
         }
     }
     pub(super) fn sql_catalog(&self) -> Option<Arc<crate::sql_metadata::Catalog>> {
-        // A host's supplied snapshot: its own connection, never this session's metadata source.
-        if let Some(host) = self.state.active.and_then(|id| self.state.host_sql(id)) { return host.catalog.clone(); }
+        // A host's snapshot: its own connection, never this session's metadata source.
+        if self.state.host.is_some() { return self.state.active.and_then(|id| self.state.host_sql(id)).and_then(|h| h.catalog.clone()); }
         let metadata = &self.sql_work.metadata;
         if metadata.scope != self.metadata_scope() { return None; }
         metadata.catalog.as_ref().filter(|(at,_)| at.elapsed() < CATALOG_AGE).filter(|(_,c)| c.file_current()).map(|(_,c)| c.clone())

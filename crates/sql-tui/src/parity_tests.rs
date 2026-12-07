@@ -1,84 +1,154 @@
-//! One scenario replayed through both adapters' real input mapping: the core state and the notebook file after each
-//! step must match.
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use gpui::{TestAppContext, VisualTestContext, px, size};
-use sql_core::{Dialog, State};
+//! One session replayed through both adapters' real input mapping, each on its own consoles folder and SQLite
+//! database: after every step the core state both present and the console's bytes must match.
+use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
 
-use crate::tests::{NUMBERS, config, folder, settle};
+use code_core::session::{Command as Code, Session};
+use crossterm::event::{KeyCode, KeyModifiers};
+use gpui::{TestAppContext, VisualTestContext, WindowHandle, px, size};
+use sql_core::{Area, Dialog, Sql, State};
+use sql_gui::SqlWindow;
 
-/// What both adapters must agree on: the dialog, the notice, where keys go, the filter being typed, the focused cell,
-/// each cell's text and its results' states, row counts, sort, filter and selected value.
-type Seen = (Option<Dialog>, Option<String>, (sql_core::Area, Option<String>), usize, Vec<(String, Vec<(State, usize, Option<(usize, bool)>, String, (usize, usize))>)>);
+use crate::{App, tests::{NUMBERS, config, folder, settle_until}};
 
-fn seen(sql: &sql_core::Sql, editor: &code_core::session::Session) -> Seen {
-    let cells = sql.book().cells().iter().enumerate().map(|(i, c)| {
-        let results = c.results.iter().map(|s| (s.state.clone(), s.rows.len(), s.view.sort, s.view.filter.clone(), s.cursor)).collect();
-        (sql.cell_text(i, editor).to_string(), results)
-    }).collect();
-    (sql.dialog().cloned(), sql.notice().map(str::to_owned), (sql.area(), sql.filtering().map(str::to_owned)), sql.book().focused(), cells)
+const ENDLESS: &str = "with recursive n(i) as (select 1 union all select i + 1 from n) select max(i) from n";
+
+/// What both adapters must agree on: each result's statement, state, rows fetched, sort and first shown row; the
+/// shown result; the notice and status; where keys go; the dialog; the active file (in the consoles folder) and the
+/// console's bytes.
+type Seen = (Vec<(String, State, usize, Option<(usize, bool)>, Option<usize>)>, Option<usize>, Option<String>, String, Area, Option<Dialog>, Option<PathBuf>, String);
+
+fn seen(sql: &Sql, session: &Session, console: &Path) -> Seen {
+    let results = sql.results(session);
+    let statements = results.map_or(Vec::new(), |r| r.statements.iter().map(|s| (s.sql.clone(), s.state.clone(), s.rows.len(), s.view.sort, s.order.first().copied())).collect());
+    let active = session.state().active().map(|t| t.source().strip_prefix(sql.consoles()).unwrap_or(t.source()).to_owned());
+    (statements, results.map(|r| r.shown), sql.notice().map(str::to_owned), sql.status(session), sql.area(), sql.dialog().cloned(), active,
+        std::fs::read_to_string(console).unwrap())
+}
+
+/// A folder with the connection "Numbers" and its console holding `text`, written before the app starts.
+fn workspace(text: &str) -> (tempfile::TempDir, PathBuf) {
+    let dir = folder(Some(NUMBERS));
+    let console = dir.path().join("data/lenz-sql/consoles/Numbers/console.sql");
+    std::fs::create_dir_all(console.parent().unwrap()).unwrap();
+    std::fs::write(&console, text).unwrap();
+    (dir, console)
+}
+
+struct Gui {
+    window: WindowHandle<SqlWindow>,
+    v: VisualTestContext,
+    console: PathBuf,
+}
+
+impl Gui {
+    fn seen(&mut self) -> Seen {
+        let console = self.console.clone();
+        self.window.read_with(&self.v, |w, cx| seen(w.sql(), w.session(cx), &console)).unwrap()
+    }
+
+    fn poll(&mut self) {
+        self.v.run_until_parked();
+        self.window.update(&mut self.v, |w, _, cx| w.poll(cx)).unwrap();
+    }
+
+    fn until(&mut self, done: impl Fn(&SqlWindow, &gpui::App) -> bool) {
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            self.poll();
+            if self.window.read_with(&self.v, |w, cx| done(w, cx)).unwrap() { break; }
+            assert!(Instant::now() < until, "GUI not settled: {:?}", self.seen());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.v.update(|w, cx| { let _ = w.draw(cx); });
+    }
+
+    fn settle(&mut self) { self.until(|w, _| !w.sql().busy()); }
+}
+
+type Keys = Vec<(KeyCode, KeyModifiers)>;
+
+fn tui_keys(app: &mut App, keys: &[(KeyCode, KeyModifiers)]) {
+    for &(code, modifiers) in keys { app.handle(crossterm::event::Event::Key(crossterm::event::KeyEvent::new(code, modifiers))); }
 }
 
 #[gpui::test]
-fn a_notebook_session_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
-    let text = "-- %%\nselect x, label from t order by x;\n-- %% md\n# Notes\n";
-    let (gui_dir, tui_dir) = (folder(Some(text), Some(NUMBERS)), folder(Some(text), Some(NUMBERS)));
-    let (base, notebook) = (gui_dir.path().to_owned(), gui_dir.path().join("notes.sql"));
-    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(notebook))).unwrap();
-    let mut v = VisualTestContext::from_window(window.into(), cx);
-    v.simulate_resize(size(px(900.0), px(700.0)));
-    let mut tui = crate::App::new(config(tui_dir.path()), Some(tui_dir.path().join("notes.sql")));
-    let connect = sql_core::MENU.iter().position(|c| *c == sql_core::Command::Connect).unwrap();
-    // (GUI keystrokes, terminal keys)
-    let mut steps: Vec<(String, Vec<(KeyCode, KeyModifiers)>)> = vec![("f10".into(), vec![(KeyCode::F(10), KeyModifiers::NONE)])];
-    for _ in 0..connect { steps.push(("down".into(), vec![(KeyCode::Down, KeyModifiers::NONE)])); }
+fn a_console_session_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let text = format!("select 1;\nselect x, label from t order by x;\nwith recursive n(i) as (select 1 union all select i + 1 from n where i < 2000) select i, 'row ' || i from n;\n{ENDLESS};\n");
+    let ((_gui_dir, gui_console), (_tui_dir, tui_console)) = (workspace(&text), workspace(&text));
+
+    // Both open the console as their command line does.
+    let base = _gui_dir.path().to_owned();
+    let path = gui_console.clone();
+    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path))).unwrap();
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_console };
+    gui.v.simulate_resize(size(px(900.0), px(700.0)));
+    let mut tui = App::new(config(_tui_dir.path()));
+    tui.editor.0.dispatch(Code::Open(tui_console.clone()));
+    let connected = |sql: &Sql, session: &Session| session.state().active().is_some_and(|t| t.loaded()) && sql.status(session).starts_with("Numbers · SQLite");
+    gui.until(move |w, cx| connected(w.sql(), w.session(cx)));
+    settle_until(&mut tui, move |app| connected(&app.sql, app.editor.session()));
+    let compare = |gui: &mut Gui, tui: &mut App, step: &str| {
+        let t = seen(&tui.sql, tui.editor.session(), &tui_console);
+        assert_eq!(gui.seen(), t, "after {step}");
+        t
+    };
+    compare(&mut gui, &mut tui, "opening the console");
+
     let none = KeyModifiers::NONE;
-    steps.extend([
-        ("enter enter".to_owned(), vec![(KeyCode::Enter, none), (KeyCode::Enter, none)]),
-        ("f5".into(), vec![(KeyCode::F(5), none)]),
-        ("shift-f5".into(), vec![(KeyCode::F(5), KeyModifiers::SHIFT)]),
-        ("f6 down right".into(), vec![(KeyCode::F(6), none), (KeyCode::Down, none), (KeyCode::Right, none)]),
-        ("s s".into(), vec![(KeyCode::Char('s'), none), (KeyCode::Char('s'), none)]),
-        ("/ o".into(), vec![(KeyCode::Char('/'), none), (KeyCode::Char('o'), none)]),
-        ("enter".into(), vec![(KeyCode::Enter, none)]),
-        ("home enter".into(), vec![(KeyCode::Home, none), (KeyCode::Enter, none)]),
-        ("escape escape".into(), vec![(KeyCode::Esc, none), (KeyCode::Esc, none)]),
-        ("alt-down".into(), vec![(KeyCode::Down, KeyModifiers::ALT)]),
-        ("x".into(), vec![(KeyCode::Char('x'), none)]),
-        ("alt-up".into(), vec![(KeyCode::Up, KeyModifiers::ALT)]),
-        ("f10 escape".into(), vec![(KeyCode::F(10), none), (KeyCode::Esc, none)]),
-        ("ctrl-s".into(), vec![(KeyCode::Char('s'), KeyModifiers::CONTROL)]),
-        // Before this step another program rewrites both files: neither adapter overwrites them.
-        ("alt-down y ctrl-s".into(), vec![(KeyCode::Down, KeyModifiers::ALT), (KeyCode::Char('y'), none), (KeyCode::Char('s'), KeyModifiers::CONTROL)]),
-    ]);
-    let saved = "-- %%\nselect x, label from t order by x;\n-- %% md\nx# Notes\n";
-    let files = || [gui_dir.path(), tui_dir.path()].map(|d| std::fs::read_to_string(d.join("notes.sql")).unwrap());
-    for (keystrokes, keys) in &steps {
-        if keystrokes.starts_with("alt-down y") {
-            assert_eq!(files(), [saved, saved], "Save wrote the edited cell alike");
-            for d in [gui_dir.path(), tui_dir.path()] { std::fs::write(d.join("notes.sql"), "changed elsewhere\n").unwrap(); }
-        }
-        v.simulate_keystrokes(keystrokes);
-        for &(code, modifiers) in keys { tui.key(KeyEvent::new(code, modifiers)); }
-        // Replies from both databases, then the state each adapter shows.
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            v.run_until_parked();
-            window.update(&mut v, |w, _, cx| w.poll(cx)).unwrap();
-            settle(&mut tui);
-            if !window.read_with(&v, |w, _| w.sql().busy()).unwrap() { break; }
-            assert!(std::time::Instant::now() < until);
-        }
-        v.update(|w, cx| { let _ = w.draw(cx); });
-        let gui = window.read_with(&v, |w, cx| seen(w.sql(), w.session(cx))).unwrap();
-        // Times and folders differ between the runs; the rest must not.
-        let strip = |mut s: Seen, dir: &std::path::Path| {
-            s.1 = s.1.map(|n| n.replace(&dir.display().to_string(), "<dir>").split(" in ").next().unwrap_or_default().to_owned());
-            s
-        };
-        assert_eq!(strip(gui, gui_dir.path()), strip(seen(&tui.sql, &tui.editor), tui_dir.path()), "after {keystrokes}");
-        let [gui, tui] = files();
-        assert_eq!(gui, tui, "after {keystrokes}");
+    let (ctrl, shift) = (KeyModifiers::CONTROL, KeyModifiers::SHIFT);
+    // (step, GUI keystrokes, terminal keys, the statements then shown and where keys go)
+    let steps: Vec<(&str, &str, Keys, &[&str], Area)> = vec![
+        ("Run at the caret in the 2nd statement", "ctrl-home down ctrl-enter", vec![(KeyCode::Home, ctrl), (KeyCode::Down, none), (KeyCode::F(9), none)],
+            &["select x, label from t order by x"], Area::Editor),
+        ("Run of a selection of two statements", "ctrl-home shift-down shift-down ctrl-enter",
+            vec![(KeyCode::Home, ctrl), (KeyCode::Down, shift), (KeyCode::Down, shift), (KeyCode::F(9), none)], &["select 1", "select x, label from t order by x"], Area::Editor),
+        ("Run of the 3rd statement", "escape ctrl-home down down ctrl-enter", vec![(KeyCode::Esc, none), (KeyCode::Home, ctrl), (KeyCode::Down, none), (KeyCode::Down, none), (KeyCode::F(9), none)],
+            &["with recursive n(i) as (select 1 union all select i + 1 from n where i < 2000) select i, 'row ' || i from n"], Area::Editor),
+        ("Fetch More in the grid", "f6 f", vec![(KeyCode::F(6), none), (KeyCode::Char('f'), none)], &[], Area::Results),
+        ("sorting by the first column twice", "s s", vec![(KeyCode::Char('s'), none), (KeyCode::Char('s'), none)], &[], Area::Results),
+        ("returning to the editor", "escape", vec![(KeyCode::Esc, none)], &[], Area::Editor),
+    ];
+    for (step, keys, terminal, sqls, area) in steps {
+        gui.v.simulate_keystrokes(keys);
+        gui.settle();
+        tui_keys(&mut tui, &terminal);
+        settle_until(&mut tui, |app| !app.sql.busy());
+        let (statements, _, _, _, now, ..) = compare(&mut gui, &mut tui, step);
+        if !sqls.is_empty() { assert_eq!(statements.iter().map(|s| s.0.as_str()).collect::<Vec<_>>(), sqls, "{step}"); }
+        assert!(statements.iter().all(|s| s.1 == State::Done), "{step}: {statements:?}");
+        assert_eq!(now, area, "{step}");
     }
-    assert_eq!(files(), ["changed elsewhere\n", "changed elsewhere\n"]);
-    assert!(window.read_with(&v, |w, _| w.sql().notice().is_some_and(|n| n.contains("changed on disk"))).unwrap());
+    let (statements, ..) = compare(&mut gui, &mut tui, "the grid");
+    assert_eq!(statements[0].2, 2 * sql_core::result::PAGE, "a second page was fetched");
+    assert_eq!((statements[0].3, statements[0].4), (Some((0, false)), Some(2 * sql_core::result::PAGE - 1)), "descending");
+
+    // Run File reaches the endless statement; Stop ends it and skips nothing after it.
+    gui.v.simulate_keystrokes("ctrl-shift-enter");
+    tui_keys(&mut tui, &[(KeyCode::F(9), shift)]);
+    let running = |sql: &Sql, session: &Session| sql.running().is_some() && sql.results(session).is_some_and(|r| r.statements.len() == 4 && r.statements[3].state == State::Running);
+    gui.until(move |w, cx| running(w.sql(), w.session(cx)));
+    settle_until(&mut tui, move |app| running(&app.sql, app.editor.session()));
+    compare(&mut gui, &mut tui, "Run File up to the endless statement");
+    gui.v.simulate_keystrokes("ctrl-f2");
+    gui.settle();
+    tui_keys(&mut tui, &[(KeyCode::F(2), ctrl)]);
+    settle_until(&mut tui, |app| !app.sql.busy());
+    let (statements, ..) = compare(&mut gui, &mut tui, "Stop");
+    assert_eq!(statements.iter().map(|s| s.1.clone()).collect::<Vec<_>>(), [State::Done, State::Done, State::Done, State::Stopped]);
+
+    // Closing the console and opening it again.
+    gui.v.simulate_keystrokes("ctrl-f4");
+    gui.settle();
+    tui_keys(&mut tui, &[(KeyCode::F(4), ctrl)]);
+    settle_until(&mut tui, |app| !app.sql.busy());
+    let (.., active, _) = compare(&mut gui, &mut tui, "closing the console");
+    assert_eq!(active, None);
+    let path = gui.console.clone();
+    gui.window.update(&mut gui.v, |w, _, cx| w.editor().update(cx, |v, cx| v.host_dispatch(Code::Open(path), cx))).unwrap();
+    gui.until(|w, cx| w.session(cx).state().active().is_some_and(|t| t.loaded()));
+    tui.editor.0.dispatch(Code::Open(tui_console.clone()));
+    settle_until(&mut tui, |app| app.editor.session().state().active().is_some_and(|t| t.loaded()));
+    let (.., file) = compare(&mut gui, &mut tui, "opening the console again");
+    assert_eq!(file, text, "no step changed the file");
 }

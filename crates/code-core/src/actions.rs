@@ -741,17 +741,6 @@ impl CommandId {
             | Self::PasteTerminalPath | Self::SendSelectionToTerminal)
     }
 
-    /// Whether a host's pane runs this command: it edits, selects, folds or assists in the shown buffer alone, and
-    /// opens no tab, panel or prompt the host does not show. Anything not listed is refused (default deny).
-    pub fn hosted(self) -> bool {
-        matches!(self, Self::SelectAll | Self::Copy | Self::Cut | Self::Paste | Self::Delete | Self::Undo | Self::Redo
-            | Self::ExtendSelection | Self::ShrinkSelection | Self::AddCursorBelow | Self::AddCursorAbove
-            | Self::SelectNextOccurrence | Self::CollapseSelections | Self::IndentSelection | Self::OutdentSelection
-            | Self::ToggleComment | Self::MoveLinesUp | Self::MoveLinesDown | Self::DuplicateLinesUp
-            | Self::DuplicateLinesDown | Self::DeleteLine | Self::Collapse | Self::Expand | Self::CollapseAll
-            | Self::ExpandAll | Self::Completion | Self::ParameterInfo)
-    }
-
     /// The fixed editing keys adapters map as text input themselves. Semantic commands take their keys from the
     /// session's keymap instead, so a preset or an override changes what menus show and what keys run.
     pub fn input_hint(self) -> Option<&'static str> {

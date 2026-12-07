@@ -1,81 +1,70 @@
-use std::{path::Path, time::{Duration, Instant}};
+use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
 
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::{Terminal, backend::TestBackend};
-use sql_core::{Config, Dialog, Effect, State};
+use code_core::session::{Command as Code, CommandId, Selection};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ratatui::{Terminal, backend::TestBackend, style::Color};
+use sql_core::{Command, Config, Dialog, State};
 
 use crate::{App, Area};
 
 pub(crate) fn config(dir: &Path) -> Config {
     let (config, state) = (dir.join("config"), dir.join("state"));
-    Config::under(Some(config.join("lenz-sql")), Some(state.join("lenz-sql")), Some(dir.join("cache/lenz-sql")),
+    Config::under(Some(config.join("lenz-sql")), Some(state.join("lenz-sql")), Some(dir.join("cache/lenz-sql")), Some(dir.join("data/lenz-sql")),
         lenz_content::theme::ThemePaths::shared_under(&config, &state), Default::default(), true)
 }
 
 pub(crate) const NUMBERS: &str = "create table t(x integer, label text); insert into t values (1, 'one'), (2, ''), (3, null);";
+const ENDLESS: &str = "with recursive n(i) as (select 1 union all select i + 1 from n) select max(i) from n";
 
-/// A folder with a connection list naming one SQLite database built by `setup`, and notebook `text` when given.
-pub(crate) fn folder(text: Option<&str>, setup: Option<&str>) -> tempfile::TempDir {
+/// A folder with a connection list naming one SQLite database built by `setup` (none: no connections).
+pub(crate) fn folder(setup: Option<&str>) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(dir.path().join("config/lenz-sql")).unwrap();
     if let Some(setup) = setup {
         let db = dir.path().join("a.db");
-        rusqlite_setup(&db, setup);
+        rusqlite::Connection::open(&db).unwrap().execute_batch(setup).unwrap();
         std::fs::write(dir.path().join("config/lenz-sql/connections.toml"), format!("[[connection]]\nname = \"Numbers\"\nkind = \"sqlite\"\npath = {:?}\n", db.display().to_string())).unwrap();
     }
-    if let Some(text) = text { std::fs::write(dir.path().join("notes.sql"), text).unwrap(); }
     dir
 }
 
-fn rusqlite_setup(path: &Path, sql: &str) {
-    rusqlite::Connection::open(path).unwrap().execute_batch(sql).unwrap();
+/// Lenz SQL with one connection, its console holding `text`, open.
+pub(crate) fn console(text: &str) -> (tempfile::TempDir, App, PathBuf) {
+    let dir = folder(Some(NUMBERS));
+    let mut app = App::new(config(dir.path()));
+    let path = app.sql.consoles().join("Numbers/console.sql");
+    std::fs::write(&path, text).unwrap();
+    app.editor.0.dispatch(Code::Open(path.clone()));
+    let p = path.clone();
+    settle_until(&mut app, move |app| app.editor.session().state().active().is_some_and(|t| t.source() == p && t.loaded())
+        && app.sql.ready(&Command::Run, app.editor.session()) != Err("Still connecting"));
+    (dir, app, path)
 }
 
-fn app() -> (tempfile::TempDir, App) {
-    let dir = folder(None, None);
-    let app = App::new(config(dir.path()), None);
-    (dir, app)
-}
-
-pub(crate) fn notebook(text: &str) -> (tempfile::TempDir, App) {
-    let dir = folder(Some(text), Some(NUMBERS));
-    let app = App::new(config(dir.path()), Some(dir.path().join("notes.sql")));
-    (dir, app)
-}
-
-fn press(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> Option<Effect> {
-    app.key(KeyEvent::new(code, modifiers))
+fn press(app: &mut App, code: KeyCode, modifiers: KeyModifiers) -> bool {
+    app.handle(Event::Key(KeyEvent::new(code, modifiers)))
 }
 
 fn keys(app: &mut App, codes: &[KeyCode]) {
     for &code in codes { press(app, code, KeyModifiers::NONE); }
 }
 
-fn type_text(app: &mut App, text: &str) {
-    for c in text.chars() { press(app, if c == '\n' { KeyCode::Enter } else { KeyCode::Char(c) }, KeyModifiers::NONE); }
-}
+fn caret(app: &mut App, at: usize) { app.editor.0.dispatch(Code::Select(Selection { anchor: at, head: at })); }
 
-/// Applies replies until nothing is in flight.
-pub(crate) fn settle(app: &mut App) {
+/// Applies replies and the editor's work until `done` holds.
+pub(crate) fn settle_until(app: &mut App, done: impl Fn(&App) -> bool) {
     let until = Instant::now() + Duration::from_secs(10);
     loop {
         app.sql.drain(&mut app.editor);
-        while let Ok(c) = app.editor.completions().try_recv() { app.editor.dispatch(c); }
-        if !app.sql.busy() { return; }
-        assert!(Instant::now() < until, "still busy: {:?}", app.sql.status());
+        while let Ok(c) = app.editor.session().completions().try_recv() { app.editor.0.apply(c); }
+        app.sql.sync(&mut app.editor);
+        if done(app) { return; }
+        assert!(Instant::now() < until, "not settled: {:?}", app.sql.status(app.editor.session()));
         std::thread::sleep(Duration::from_millis(1));
     }
 }
 
-/// Connects through the command menu: Commands, the Connect… row, the first connection.
-pub(crate) fn connect(app: &mut App) {
-    keys(app, &[KeyCode::F(10)]);
-    let at = sql_core::MENU.iter().position(|c| *c == sql_core::Command::Connect).unwrap();
-    for _ in 0..at { keys(app, &[KeyCode::Down]); }
-    keys(app, &[KeyCode::Enter, KeyCode::Enter]);
-    settle(app);
-    assert_eq!(app.sql.connection(), Some(("Numbers", false)));
-}
+pub(crate) fn settle(app: &mut App) { settle_until(app, |app| !app.sql.busy()); }
 
 /// The screen's text, one string per row.
 fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
@@ -85,234 +74,178 @@ fn screen(app: &mut App, width: u16, height: u16) -> Vec<String> {
     (0..height).map(|y| (0..width).map(|x| buffer[(x, y)].symbol()).collect()).collect()
 }
 
-fn shows(rows: &[String], text: &str) -> bool {
-    rows.iter().any(|row| row.contains(text))
-}
+fn shows(rows: &[String], text: &str) -> bool { rows.iter().any(|row| row.contains(text)) }
 
-const SIZES: &[(u16, u16)] = &[(0, 0), (1, 1), (2, 1), (5, 2), (12, 3), (20, 5), (30, 8), (80, 24)];
+const SIZES: &[(u16, u16)] = &[(0, 0), (1, 1), (2, 1), (5, 2), (12, 3), (20, 6), (40, 10), (100, 30)];
+
+fn sqls(app: &App) -> Vec<String> { app.sql.results(app.editor.session()).unwrap().statements.iter().map(|s| s.sql.clone()).collect() }
+fn states(app: &App) -> Vec<State> { app.sql.results(app.editor.session()).unwrap().statements.iter().map(|s| s.state.clone()).collect() }
 
 #[test]
-fn the_empty_notebook_renders_at_every_size_and_says_how_to_connect() {
-    let (_dir, mut app) = app();
+fn without_connections_every_size_renders_and_says_how_to_add_one() {
+    let dir = folder(None);
+    let mut app = App::new(config(dir.path()));
     for &(w, h) in SIZES { screen(&mut app, w, h); }
-    let rows = screen(&mut app, 100, 24);
-    assert!(shows(&rows, "Lenz SQL: Untitled notebook — not connected"), "{rows:#?}");
-    assert!(shows(&rows, "[1] SQL"), "{rows:#?}");
-    assert!(shows(&rows, "F5 Run"), "{rows:#?}");
-    assert_eq!(press(&mut app, KeyCode::F(5), KeyModifiers::NONE), Some(Effect::None));
-    assert!(shows(&screen(&mut app, 100, 24), "Connect to a database first"), "F5 says why it waits");
-}
-
-#[test]
-fn the_command_menu_shows_disabled_reasons_and_runs_about_then_escape_dismisses() {
-    let (_dir, mut app) = app();
-    keys(&mut app, &[KeyCode::F(10)]);
-    assert_eq!(app.sql.dialog(), Some(&Dialog::Commands { selected: 0 }));
-    let rows = screen(&mut app, 100, 40);
-    assert!(shows(&rows, "Run Selection — Connect to a database first"), "{rows:#?}");
-    assert!(shows(&rows, "Connect… — No connections yet"), "{rows:#?}");
-    for &(w, h) in SIZES { screen(&mut app, w, h); }
-    // Enter on a disabled row keeps the menu; End, Up chooses About.
-    keys(&mut app, &[KeyCode::Enter]);
-    assert_eq!(app.sql.dialog(), Some(&Dialog::Commands { selected: 0 }));
-    keys(&mut app, &[KeyCode::End, KeyCode::Up, KeyCode::Enter]);
-    assert_eq!(app.sql.dialog(), Some(&Dialog::About));
-    let rows = screen(&mut app, 80, 24);
-    assert!(shows(&rows, "About Lenz SQL") && shows(&rows, env!("CARGO_PKG_VERSION")), "{rows:#?}");
-    keys(&mut app, &[KeyCode::Esc]);
-    assert_eq!(app.sql.dialog(), None);
-    assert!(shows(&screen(&mut app, 24, 4), "Lenz SQL"));
-}
-
-#[test]
-fn the_command_menu_keeps_the_selection_in_a_short_box() {
-    let (_dir, mut app) = app();
-    keys(&mut app, &[KeyCode::F(10), KeyCode::End]);
-    assert!(shows(&screen(&mut app, 24, 4), "Quit"), "the selected last row is in view");
-    keys(&mut app, &[KeyCode::Home]);
-    assert!(shows(&screen(&mut app, 24, 4), "Run Cell"), "the selected first row is in view");
-}
-
-#[test]
-fn about_scrolls_in_a_tiny_terminal_and_closes_from_a_scrolled_position() {
-    let (_dir, mut app) = app();
-    keys(&mut app, &[KeyCode::F(10), KeyCode::End, KeyCode::Up, KeyCode::Enter]);
-    let top = screen(&mut app, 16, 5);
-    keys(&mut app, &[KeyCode::End]);
-    let end = screen(&mut app, 16, 5);
-    assert_ne!(top, end, "End scrolls a dialog taller than the terminal");
-    keys(&mut app, &[KeyCode::End, KeyCode::End, KeyCode::Up]);
-    let up = screen(&mut app, 16, 5);
-    assert_ne!(up, end, "Up after End moves at once: the scroll was clamped to the last page");
-    for &(w, h) in SIZES { screen(&mut app, w, h); }
-    keys(&mut app, &[KeyCode::PageDown, KeyCode::Esc]);
-    assert_eq!(app.sql.dialog(), None);
-}
-
-#[test]
-fn a_dialog_holds_the_keys_and_a_release_does_nothing() {
-    let (_dir, mut app) = app();
-    keys(&mut app, &[KeyCode::F(10), KeyCode::Down, KeyCode::Down]);
-    // F5 and typing are held by the menu: nothing runs, nothing is typed.
-    press(&mut app, KeyCode::F(5), KeyModifiers::NONE);
-    type_text(&mut app, "x");
-    assert_eq!(app.sql.dialog(), Some(&Dialog::Commands { selected: 2 }));
-    assert_eq!(&*app.sql.cell_text(0, &app.editor), "");
-    keys(&mut app, &[KeyCode::Esc]);
-    assert_eq!(app.key(KeyEvent::new_with_kind(KeyCode::F(10), KeyModifiers::NONE, KeyEventKind::Release)), None);
-    assert_eq!(app.sql.dialog(), None);
-    assert_eq!(press(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL), Some(Effect::Quit));
-}
-
-#[test]
-fn f5_runs_the_typed_cell_and_the_grid_shows_types_null_and_empty_text() {
-    let (dir, mut app) = notebook("");
-    connect(&mut app);
-    type_text(&mut app, "select x, label from t order by x;\nselect nope;\nselect 3");
-    keys(&mut app, &[KeyCode::F(5)]);
-    settle(&mut app);
-    let states: Vec<State> = app.sql.book().cells()[0].results.iter().map(|s| s.state.clone()).collect();
-    assert!(matches!(&states[..], [State::Done, State::Failed(_), State::Skipped]), "{states:?}");
     let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, "[1 ✓] 2 ✗  3 –"), "{rows:#?}");
-    assert!(shows(&rows, "[1] SQL · 2 of 3 statements ran in"), "{rows:#?}");
-    assert!(shows(&rows, "x INTEGER") && shows(&rows, "label TEXT"), "{rows:#?}");
-    assert!(shows(&rows, "one") && shows(&rows, "NULL"), "{rows:#?}");
-    assert!(shows(&rows, "3 rows · "), "{rows:#?}");
-    assert!(shows(&rows, "Ran 2 statements in"), "{rows:#?}");
-    // The second tab shows the database's error.
-    keys(&mut app, &[KeyCode::F(6), KeyCode::Char(']')]);
-    assert!(shows(&screen(&mut app, 100, 30), "no such column: nope"));
-    for &(w, h) in SIZES { screen(&mut app, w, h); }
-    assert_eq!(press(&mut app, KeyCode::Char('s'), KeyModifiers::CONTROL), Some(Effect::None));
-    assert_eq!(std::fs::read_to_string(dir.path().join("notes.sql")).unwrap(), "select x, label from t order by x;\nselect nope;\nselect 3");
+    assert!(shows(&rows, "No connections yet") && shows(&rows, "connections.toml"), "{rows:#?}");
 }
 
 #[test]
-fn the_result_grid_moves_sorts_filters_and_opens_a_value() {
-    let (_dir, mut app) = notebook("select x, label from t order by x");
-    connect(&mut app);
-    keys(&mut app, &[KeyCode::F(5)]);
+fn f9_runs_the_statement_at_the_caret_and_the_pane_shows_its_result() {
+    let text = "select 1;\nselect x, label from t order by x;\nselect 3;\n";
+    let (_dir, mut app, path) = console(text);
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "Numbers · SQLite · read-only"), "the status item is Lenz SQL's: {rows:#?}");
+    assert!(!shows(&rows, "LSP"), "no language server item");
+    caret(&mut app, text.find("select x").unwrap() + 3);
+    keys(&mut app, &[KeyCode::F(9)]);
+    settle(&mut app);
+    assert_eq!(sqls(&app), ["select x, label from t order by x"]);
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, " 1 ✓ ") && shows(&rows, "3 rows · "), "{rows:#?}");
+    assert!(shows(&rows, "x INTEGER") && shows(&rows, "NULL"), "{rows:#?}");
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text, "running changes no file bytes");
+}
+
+#[test]
+fn shift_f9_runs_the_file_and_ctrl_f2_stops_it_with_the_running_statement_marked() {
+    let text = format!("select 1;\n{ENDLESS};\nselect 2;\n");
+    let (_dir, mut app, _) = console(&text);
+    press(&mut app, KeyCode::F(9), KeyModifiers::SHIFT);
+    settle_until(&mut app, |app| app.sql.running().is_some_and(|(_, r)| r.start > 0));
+    let rows = screen(&mut app, 120, 30);
+    assert!(shows(&rows, "Running statement 2 of 3"), "{rows:#?}");
+    // The running statement's text is painted with the mark's colour.
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    let mark = app.editor.session().state().palette().banner_bg;
+    let buffer = terminal.backend().buffer();
+    let y = (0..30).find(|&y| (0..120).map(|x| buffer[(x, y)].symbol()).collect::<String>().contains("with recursive")).unwrap();
+    let x = (0..120u16).find(|&x| buffer[(x, y)].symbol() == "w").unwrap();
+    assert_eq!(buffer[(x, y)].bg, Color::Rgb((mark >> 16) as u8, (mark >> 8) as u8, mark as u8));
+    press(&mut app, KeyCode::F(2), KeyModifiers::CONTROL);
+    settle(&mut app);
+    assert_eq!(states(&app), [State::Done, State::Stopped, State::Skipped]);
+    assert_eq!(app.editor.session().state().host_mark(app.editor.session().state().active().unwrap()), None);
+}
+
+#[test]
+fn the_grid_moves_sorts_filters_pages_and_opens_a_value() {
+    let many = "with recursive n(i) as (select 1 union all select i + 1 from n where i < 2000) select i, 'row ' || i from n";
+    let (_dir, mut app, _) = console(many);
+    keys(&mut app, &[KeyCode::F(9)]);
     settle(&mut app);
     keys(&mut app, &[KeyCode::F(6)]);
     assert_eq!(app.sql.area(), Area::Results);
+    screen(&mut app, 80, 24);
+    keys(&mut app, &[KeyCode::PageDown, KeyCode::PageDown, KeyCode::PageUp]);
+    let cursor = |app: &App| app.sql.results(app.editor.session()).unwrap().statements[0].cursor;
+    assert_eq!(cursor(&app).0, app.grid_page, "a page is the rows the grid showed");
+    keys(&mut app, &[KeyCode::Home]);
+    assert_eq!(cursor(&app).0, 0);
     keys(&mut app, &[KeyCode::Char('s'), KeyCode::Char('s')]);
-    let s = &app.sql.book().cells()[0].results[0];
-    assert_eq!(s.view.sort, Some((0, false)));
+    assert_eq!(app.sql.results(app.editor.session()).unwrap().statements[0].order[0], sql_core::result::PAGE - 1, "descending");
+    keys(&mut app, &[KeyCode::Char('f')]);
+    settle(&mut app);
+    assert_eq!(app.sql.results(app.editor.session()).unwrap().statements[0].rows.len(), 2 * sql_core::result::PAGE);
+    keys(&mut app, &[KeyCode::Char('/'), KeyCode::Char('9'), KeyCode::Char('9'), KeyCode::Enter]);
+    assert_eq!(app.sql.results(app.editor.session()).unwrap().statements[0].view.filter, "99");
     keys(&mut app, &[KeyCode::Right, KeyCode::Enter]);
-    assert_eq!(app.sql.dialog(), Some(&Dialog::Value { title: "label · row 3".into(), text: "NULL".into() }));
-    keys(&mut app, &[KeyCode::Esc, KeyCode::Char('/')]);
-    type_text(&mut app, "one");
-    keys(&mut app, &[KeyCode::Enter]);
-    assert_eq!(app.sql.book().cells()[0].results[0].order.len(), 1);
-    assert!(shows(&screen(&mut app, 100, 30), "filter: one"));
-    keys(&mut app, &[KeyCode::Esc]);
-    assert_eq!(app.sql.area(), Area::Editor);
-}
-
-#[test]
-fn shift_f5_runs_all_cells_and_ctrl_f2_stops_a_long_one() {
-    let long = "with recursive n(i) as (select 1 union all select i + 1 from n) select max(i) from n";
-    let (_dir, mut app) = notebook(&format!("-- %%\nselect 1;\n-- %%\n{long};\n-- %%\nselect 3;\n"));
-    connect(&mut app);
-    press(&mut app, KeyCode::F(5), KeyModifiers::SHIFT);
-    let until = Instant::now() + Duration::from_secs(10);
-    while app.sql.running().is_none_or(|(cell, _)| cell != app.sql.book().cells()[1].id) {
-        app.sql.drain(&mut app.editor);
-        assert!(Instant::now() < until);
-    }
-    let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, "Cell 2 · Running statement 1 of 1 · "), "{rows:#?}");
-    press(&mut app, KeyCode::F(2), KeyModifiers::CONTROL);
-    settle(&mut app);
-    let cells = app.sql.book().cells();
-    assert_eq!(cells[0].results[0].state, State::Done);
-    assert_eq!(cells[1].results[0].state, State::Stopped);
-    assert!(cells[2].results.is_empty());
-}
-
-#[test]
-fn moving_past_a_cells_last_line_focuses_the_next_and_quit_asks_about_unsaved_cells() {
-    let (dir, mut app) = notebook("-- %%\nselect 1;\n-- %% md\n# Notes\n");
-    keys(&mut app, &[KeyCode::Down, KeyCode::Down]);
-    assert_eq!(app.sql.book().focused(), 1);
-    keys(&mut app, &[KeyCode::Up]);
-    assert_eq!(app.sql.book().focused(), 0);
-    press(&mut app, KeyCode::Down, KeyModifiers::ALT);
-    assert_eq!(app.sql.book().focused(), 1);
-    type_text(&mut app, "x");
-    let rows = screen(&mut app, 80, 24);
-    assert!(shows(&rows, "notes.sql •"), "{rows:#?}");
-    assert_eq!(press(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL), Some(Effect::None));
-    assert_eq!(app.sql.dialog(), Some(&Dialog::Unsaved));
-    assert!(shows(&screen(&mut app, 80, 24), "Quit without saving"));
-    keys(&mut app, &[KeyCode::Esc]);
-    assert_eq!(app.sql.dialog(), None);
-    assert_eq!(press(&mut app, KeyCode::Char('q'), KeyModifiers::CONTROL), Some(Effect::None));
-    assert_eq!(press(&mut app, KeyCode::Char('d'), KeyModifiers::NONE), Some(Effect::Quit));
-    assert_eq!(std::fs::read_to_string(dir.path().join("notes.sql")).unwrap(), "-- %%\nselect 1;\n-- %% md\n# Notes\n", "discarding writes nothing");
-}
-
-#[test]
-fn run_selection_waits_for_a_selection() {
-    let (_dir, mut app) = notebook("select 1; select 2;");
-    connect(&mut app);
-    keys(&mut app, &[KeyCode::F(10)]);
-    assert!(shows(&screen(&mut app, 100, 40), "Run Selection — Select text in the focused cell first"));
-    keys(&mut app, &[KeyCode::Esc]);
-    // Shift+End from the start selects the whole line: Run sends exactly that text.
-    press(&mut app, KeyCode::Home, KeyModifiers::CONTROL);
-    for _ in 0.."select 1;".len() { press(&mut app, KeyCode::Right, KeyModifiers::SHIFT); }
-    keys(&mut app, &[KeyCode::F(5)]);
-    settle(&mut app);
-    let results = &app.sql.book().cells()[0].results;
-    assert_eq!(results.iter().map(|s| s.sql.as_str()).collect::<Vec<_>>(), ["select 1"]);
-}
-
-#[test]
-fn completion_opens_over_the_notebook_and_enter_takes_the_suggestion() {
-    let (_dir, mut app) = notebook("-- %%\n\n-- %%\nselect 2;\n");
-    connect(&mut app);
-    for c in "select * from t".chars() { keys(&mut app, &[KeyCode::Char(c)]); }
-    // The editor's SQL worker answers on its own thread.
-    let until = Instant::now() + Duration::from_secs(10);
-    while app.editor.state().completion().is_none_or(|c| c.rows().next().is_none()) {
-        settle(&mut app);
-        assert!(Instant::now() < until, "no suggestions");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let rows = screen(&mut app, 80, 12);
-    let completion = app.editor.state().completion().map(|c| c.rows().map(|r| r.label.clone()).collect::<Vec<_>>());
-    assert!(completion.as_ref().is_some_and(|rows| rows.iter().any(|r| r == "t")), "{completion:?}");
-    // The list is drawn, below the one-line cell over the next cell's text.
-    assert!(rows.iter().any(|r| r.contains("›t  Explicit catalog snapshot")), "{rows:#?}");
-    keys(&mut app, &[KeyCode::Enter]);
-    assert!(app.editor.state().completion().is_none());
-    assert_eq!(app.sql.cell_text(0, &app.editor).as_ref(), "select * from t");
-    // A dialog draws over the list.
-    for c in " x".chars() { keys(&mut app, &[KeyCode::Char(c)]); }
-    keys(&mut app, &[KeyCode::F(10)]);
+    assert!(matches!(app.sql.dialog(), Some(Dialog::Value { .. })), "{:?}", app.sql.dialog());
+    assert!(shows(&screen(&mut app, 80, 24), "row 99"));
+    keys(&mut app, &[KeyCode::Esc, KeyCode::Esc]);
+    assert_eq!((app.sql.dialog(), app.sql.area()), (None, Area::Editor));
     for &(w, h) in SIZES { screen(&mut app, w, h); }
 }
 
 #[test]
-fn history_lists_run_statements_and_typing_filters_them() {
-    let (_dir, mut app) = notebook("select 1;\nselect label from t;");
-    connect(&mut app);
-    keys(&mut app, &[KeyCode::F(5)]);
-    settle(&mut app);
-    keys(&mut app, &[KeyCode::F(10)]);
-    let at = sql_core::MENU.iter().position(|c| *c == sql_core::Command::History).unwrap();
+fn f7_lists_lenz_sqls_commands_with_their_reasons_and_about_scrolls_in_a_tiny_terminal() {
+    let dir = folder(None);
+    let mut app = App::new(config(dir.path()));
+    keys(&mut app, &[KeyCode::F(7)]);
+    let rows = screen(&mut app, 120, 30);
+    assert!(shows(&rows, "Run Statement  F9 — Open an SQL file first"), "{rows:#?}");
+    assert!(shows(&rows, "About Lenz SQL"));
+    let at = sql_core::MENU.iter().position(|c| *c == Command::About).unwrap();
     for _ in 0..at { keys(&mut app, &[KeyCode::Down]); }
     keys(&mut app, &[KeyCode::Enter]);
-    let rows = screen(&mut app, 100, 20);
-    assert!(shows(&rows, "select label from t · just now · ") && shows(&rows, "3 rows · done"), "{rows:#?}");
-    type_text(&mut app, "label");
-    assert_eq!(app.sql.dialog(), Some(&Dialog::History { selected: 0, filter: "label".into() }));
-    let rows = screen(&mut app, 100, 20);
-    assert!(!shows(&rows, "select 1 ·"), "{rows:#?}");
-    for &(w, h) in SIZES { screen(&mut app, w, h); }
+    assert_eq!(app.sql.dialog(), Some(&Dialog::About));
+    screen(&mut app, 20, 5);
+    keys(&mut app, &[KeyCode::End]);
+    assert!(app.dialog_top > 0 && app.dialog_top == app.dialog_max);
+    keys(&mut app, &[KeyCode::Up]);
+    assert_eq!(app.dialog_top, app.dialog_max - 1);
     keys(&mut app, &[KeyCode::Esc]);
-    assert_eq!(app.sql.dialog(), None);
-    assert_eq!(app.sql.cell_text(0, &app.editor).as_ref(), "select 1;\nselect label from t;", "typing went to the list");
+    assert_eq!((app.sql.dialog(), app.dialog_top), (None, 0));
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+}
+
+#[test]
+fn a_dialog_holds_the_keys_and_the_file_stays_unchanged() {
+    let (_dir, mut app, path) = console("select 1;");
+    keys(&mut app, &[KeyCode::F(7)]);
+    for c in "drop".chars() { keys(&mut app, &[KeyCode::Char(c)]); }
+    keys(&mut app, &[KeyCode::Backspace, KeyCode::Delete]);
+    app.handle(Event::Paste("xyz".into()));
+    app.key(KeyEvent { kind: KeyEventKind::Release, ..KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE) });
+    assert!(matches!(app.sql.dialog(), Some(Dialog::Commands { .. })));
+    keys(&mut app, &[KeyCode::Esc]);
+    let view = app.editor.session().state().view(app.editor.session().state().active().unwrap().id()).unwrap();
+    assert_eq!(view.snapshot().copy_range(0..view.snapshot().len_bytes()).unwrap(), "select 1;", "nothing reached the editor");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;");
+}
+
+#[test]
+fn lenz_codes_menu_and_status_under_the_host_show_no_hidden_command() {
+    let (_dir, mut app, _) = console("select 1;");
+    let host = sql_core::host();
+    keys(&mut app, &[KeyCode::F(10)]);
+    let rows = screen(&mut app, 120, 40);
+    assert!(!shows(&rows, code_core::chrome::ABOUT_TITLE), "{rows:#?}");
+    keys(&mut app, &[KeyCode::Esc]);
+    for id in [CommandId::GitBranches, CommandId::About, CommandId::ShowTerminal] {
+        assert!(host.hides(id));
+        assert!(app.editor.session().command_menu().iter().all(|a| a.id != id));
+    }
+    // Lenz Code's keys for hidden commands do nothing: Ctrl+Alt+T would show its terminal.
+    press(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL | KeyModifiers::ALT);
+    assert!(!app.editor.session().state().terminal().shown(), "the terminal stays hidden");
+}
+
+#[test]
+fn the_pane_heading_resizes_and_its_tabs_show_a_result() {
+    let (_dir, mut app, _) = console("select 1; select 2;");
+    press(&mut app, KeyCode::F(9), KeyModifiers::SHIFT);
+    settle(&mut app);
+    screen(&mut app, 100, 30);
+    let pane = app.pane_at;
+    let mouse = |kind, column, row| Event::Mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE });
+    let (tab, _) = app.tabs_at[1].clone();
+    app.handle(mouse(MouseEventKind::Down(MouseButton::Left), tab.start, pane.y));
+    assert_eq!(app.sql.results(app.editor.session()).unwrap().shown, 1);
+    app.handle(mouse(MouseEventKind::Down(MouseButton::Left), 99, pane.y));
+    app.handle(mouse(MouseEventKind::Drag(MouseButton::Left), 99, 10));
+    app.handle(mouse(MouseEventKind::Up(MouseButton::Left), 99, 10));
+    screen(&mut app, 100, 30);
+    assert_eq!(app.pane_at.y, 10, "dragged up to row 10");
+    app.handle(mouse(MouseEventKind::Down(MouseButton::Left), 5, app.pane_at.y + 2));
+    assert_eq!(app.sql.area(), Area::Results, "a click in the grid gives it the keys");
+    app.handle(mouse(MouseEventKind::Down(MouseButton::Left), 50, 3));
+    assert_eq!(app.sql.area(), Area::Editor, "a click in Lenz Code's view takes them back");
+}
+
+#[test]
+fn quit_goes_through_lenz_codes_close_and_asks_about_unsaved_files() {
+    let (_dir, mut app, path) = console("select 1;");
+    caret(&mut app, 9);
+    keys(&mut app, &[KeyCode::Char(' ')]);
+    assert!(app.editor.session().state().tab_dirty(app.editor.session().state().active().unwrap().id()));
+    keys(&mut app, &[KeyCode::F(7)]);
+    let at = sql_core::MENU.iter().position(|c| *c == Command::Quit).unwrap();
+    for _ in 0..at { keys(&mut app, &[KeyCode::Down]); }
+    assert!(!press(&mut app, KeyCode::Enter, KeyModifiers::NONE), "unsaved: asked first");
+    assert!(app.editor.0.modal(), "Lenz Code's close question is open");
+    assert!(!press(&mut app, KeyCode::Esc, KeyModifiers::NONE), "cancelled");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;");
 }

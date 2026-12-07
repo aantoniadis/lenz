@@ -25,6 +25,7 @@ mod results_bench;
 mod run_controls_bench;
 mod hierarchy_markers_bench;
 mod problems;
+mod host;
 mod inline_diagnostics;
 mod project_syntax;
 #[cfg(target_os = "linux")]
@@ -8251,7 +8252,6 @@ mod tab_wheel;
 mod csv;
 mod scrollbar;
 mod tree_errors;
-mod host_pane;
 
 #[gpui::test]
 fn project_results_share_a_line_row_with_every_match_emphasized(cx: &mut TestAppContext) {

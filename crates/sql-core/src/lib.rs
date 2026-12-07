@@ -1,41 +1,44 @@
 //! Lenz SQL's headless core: the state both adapters present, the commands that change it, and each command's
-//! availability with the reason it is unavailable. The GUI (`lenz-sql`) and terminal (`lenz-sql-tui`) adapters
-//! translate input into [`Command`]s and draw [`Sql`]'s state; neither changes it another way.
+//! availability with the reason it is unavailable. Lenz SQL hosts Lenz Code's whole view on the consoles folder; the
+//! GUI (`lenz-sql`) and terminal (`lenz-sql-tui`) adapters translate input into [`Command`]s, draw [`Sql`]'s state in
+//! the results pane below Lenz Code's view, and call [`Sql::sync`] after Lenz Code's session changed.
 #![forbid(unsafe_code)]
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, HashSet},
+    ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub mod book;
 pub mod connections;
+pub mod consoles;
 pub mod history;
-pub mod notebook;
 pub mod result;
 pub mod split;
 pub mod sqlite;
+pub mod statement;
 
-use code_core::session::{Command as Code, Session};
+use code_core::session::{Command as Code, CommandId, Session};
 use code_core::sql_metadata::Catalog;
 use lenz_content::theme::{Palette, ThemeOverrides, ThemePaths, ThemeService};
 
-pub use book::{Book, Cell, State, Statement};
 pub use connections::Connection;
-pub use notebook::CellKind;
+pub use statement::{State, Statement};
 
 pub const APP_NAME: &str = "Lenz SQL";
 /// The window's application ID and the desktop entry's `StartupWMClass`.
 pub const APP_ID: &str = "lenz-sql";
 
-/// The cell editor: Lenz Code's hosted session. The terminal adapter owns it; the GUI's lives in its editor view,
-/// whose own dispatch keeps the view in step.
+/// Lenz Code's hosted view, as Lenz SQL reaches it. The terminal adapter's is a `code_tui::Editor`; the GUI's lives
+/// in its editor view, whose own dispatch keeps the view in step.
 pub trait Editor {
     fn session(&self) -> &Session;
     /// Runs one of Lenz Code's commands on it.
     fn dispatch(&mut self, command: Code);
+    /// One of Lenz Code's dialogs holds the keys: Lenz SQL opens none of its own meanwhile.
+    fn modal(&self) -> bool { false }
 }
 
 impl Editor for Session {
@@ -43,11 +46,26 @@ impl Editor for Session {
     fn dispatch(&mut self, command: Code) { Session::dispatch(self, command); }
 }
 
+/// What Lenz SQL keeps of Lenz Code's view: editing, find, files, tabs, splits, themes, keymaps, Vim and completion.
+/// Version control, language servers, Lenz Code's own SQL dialect and metadata, its terminal, tests, project tabs,
+/// CSV and Markdown tools and its About are hidden from both menus and keys, as are its status items.
+pub fn host() -> code_core::host::Host {
+    use code_core::actions::CommandGroup as G;
+    code_core::host::Host {
+        hidden_groups: vec![G::Terminal, G::Git, G::Run, G::LanguageServers, G::ServerSetup, G::Sql, G::Metadata, G::Dialect, G::Csv,
+            G::Annotations, G::Branches, G::GitCompare, G::Changes, G::Projects, G::CodeNavigation],
+        hidden: vec![CommandId::About, CommandId::OpenFolder, CommandId::OpenRecent, CommandId::OpenFolderInProjectTab, CommandId::CloseProjectTab,
+            CommandId::NewWindow, CommandId::FolderTrust, CommandId::TrustProjectTools, CommandId::UntrustProjectTools, CommandId::MarkdownSource,
+            CommandId::OpenInEditor, CommandId::GoToTest, CommandId::CreateTest],
+        plain: true,
+    }
+}
+
 /// The time, for run timers (tests drive it).
 pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
 
 /// Where Lenz SQL reads its settings: themes and fonts shared with the other Lenz apps, its own files under
-/// `lenz-sql` folders, the cell editor's too.
+/// `lenz-sql` folders, the hosted editor's too.
 pub struct Config {
     pub themes: ThemePaths,
     pub overrides: ThemeOverrides,
@@ -57,23 +75,26 @@ pub struct Config {
     pub connections: Option<PathBuf>,
     /// Query history, `$XDG_STATE_HOME/lenz-sql/history`; none: kept in memory only.
     pub history: Option<PathBuf>,
-    /// The cell editor's settings, under Lenz SQL's folders so Lenz Code's stay its own.
+    /// The consoles folder, `$XDG_DATA_HOME/lenz-sql/consoles`: Lenz Code's view opens it.
+    pub consoles: PathBuf,
+    /// The connections picked for other files, `$XDG_STATE_HOME/lenz-sql/files.json`; none: kept in memory only.
+    pub files: Option<PathBuf>,
+    /// The hosted editor's settings, under Lenz SQL's folders so Lenz Code's stay its own.
     pub editor: code_core::session::Config,
     pub clock: Clock,
 }
 
 impl Config {
     pub fn from_env(dark: bool) -> Self {
-        let (config, state, cache) = (dir("XDG_CONFIG_HOME"), dir("XDG_STATE_HOME"), dir("XDG_CACHE_HOME"));
-        Self::under(config, state, cache, ThemePaths::shared(), ThemeOverrides::shared_from_env(), dark)
+        let (config, state, cache, data) = (dir("XDG_CONFIG_HOME"), dir("XDG_STATE_HOME"), dir("XDG_CACHE_HOME"), dir("XDG_DATA_HOME"));
+        Self::under(config, state, cache, data, ThemePaths::shared(), ThemeOverrides::shared_from_env(), dark)
     }
 
-    /// Lenz SQL's files in folders `config`, `state` and `cache` (its own, already ending in `lenz-sql`).
-    pub fn under(config: Option<PathBuf>, state: Option<PathBuf>, cache: Option<PathBuf>, themes: ThemePaths, overrides: ThemeOverrides, dark: bool) -> Self {
+    /// Lenz SQL's files in folders `config`, `state`, `cache` and `data` (its own, already ending in `lenz-sql`).
+    pub fn under(config: Option<PathBuf>, state: Option<PathBuf>, cache: Option<PathBuf>, data: Option<PathBuf>, themes: ThemePaths, overrides: ThemeOverrides, dark: bool) -> Self {
         // Without a home folder the editor keeps its settings in a temporary folder rather than the working one.
         let fallback = std::env::temp_dir().join(APP_ID);
         let at = |d: &Option<PathBuf>, name: &str| d.clone().unwrap_or_else(|| fallback.clone()).join(name);
-        let clock: Clock = Arc::new(Instant::now);
         let editor = code_core::session::Config {
             themes: themes.clone(),
             recent: at(&state, "editor/recent-roots.json"),
@@ -91,19 +112,22 @@ impl Config {
             dark,
             connections: config.as_ref().map(|d| d.join("connections.toml")),
             history: state.as_ref().map(|d| d.join("history")),
+            consoles: at(&data, "consoles"),
+            files: state.as_ref().map(|d| d.join("files.json")),
             editor,
-            clock,
+            clock: Arc::new(Instant::now),
         }
     }
 }
 
-/// Lenz SQL's own folder under an XDG base directory (`XDG_CONFIG_HOME`, `XDG_STATE_HOME` or `XDG_CACHE_HOME`), or
-/// under its default in the home folder. Relative values are ignored, as for the other Lenz apps.
+/// Lenz SQL's own folder under an XDG base directory (`XDG_CONFIG_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` or
+/// `XDG_DATA_HOME`), or under its default in the home folder. Relative values are ignored, as for the other Lenz apps.
 pub fn dir(var: &str) -> Option<PathBuf> {
     let default = match var {
         "XDG_CONFIG_HOME" => ".config",
         "XDG_STATE_HOME" => ".local/state",
         "XDG_CACHE_HOME" => ".cache",
+        "XDG_DATA_HOME" => ".local/share",
         _ => return None,
     };
     let base = lenz_content::dirs::xdg(var).map(PathBuf::from).filter(|p| p.is_absolute())
@@ -114,14 +138,14 @@ pub fn dir(var: &str) -> Option<PathBuf> {
 /// The commands both adapters offer. Each adapter maps its input to these and handles every [`Effect`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    /// Open the command menu.
+    /// Open Lenz SQL's command menu.
     ShowCommands,
-    /// Choose a connection for the notebook.
-    Connect,
-    /// Read the connection list and the shared theme again.
+    /// Choose the connection the active file runs against (a file outside the consoles folder).
+    ChooseConnection,
+    /// Read the connection list and the shared theme again, and reopen connections that failed.
     Reload,
     About,
-    /// Quit, asking first when the notebook has unsaved changes.
+    /// Quit through Lenz Code's close, which asks about unsaved files.
     Quit,
     /// Close the open dialog.
     Dismiss,
@@ -131,24 +155,15 @@ pub enum Command {
     MenuRun,
     /// Select and choose the open list's row at this index (a pointer's choice).
     MenuPick(usize),
-    /// Run the focused cell's selection, or the whole cell without one (Ctrl+Enter, F5).
+    /// Run the active file's selection, or the statement at the caret.
     Run,
-    RunCell,
-    RunSelection,
-    RunAll,
-    /// Interrupt the running statement and skip the queued ones.
+    /// Run every statement of the active file, top to bottom, stopping at the first error.
+    RunFile,
+    /// Interrupt the running statement and skip the queued ones, or stop the shown result's fetch.
     Stop,
     /// The shown result's next page.
     FetchMore,
-    Save,
-    NewSqlCell,
-    NewMarkdownCell,
-    DeleteCell,
-    NextCell,
-    PreviousCell,
-    /// Make the cell at this index the editor.
-    FocusCell(usize),
-    /// Show the focused cell's result tab at this index.
+    /// Show the active file's result tab at this index.
     ShowResult(usize),
     /// Sort the shown result by this column: ascending, then descending, then as fetched.
     Sort(usize),
@@ -158,7 +173,7 @@ pub enum Command {
     SelectValue { row: usize, column: usize },
     /// Move the grid's selection, clamped to the view; reaching the last fetched row asks for the next page.
     MoveValue(GridMove),
-    /// Keys to the shown result's grid, or back to the cell's editor.
+    /// Keys to the results pane's grid, or back to Lenz Code's view.
     SwitchArea,
     /// Start typing the shown result's filter ([`Command::Filter`] then changes it).
     EditFilter,
@@ -166,17 +181,10 @@ pub enum Command {
     EndFilter,
     PreviousResult,
     NextResult,
-    /// The previous cell, from the editor's first line (Up there), and the next from its last (Down).
-    EdgeUp,
-    EdgeDown,
     /// Open the selected value in full.
     ViewValue,
-    /// The connection's query history.
+    /// The active file's connection's query history; choosing an entry inserts it at the caret.
     History,
-    /// Quit without saving (from the unsaved-changes question).
-    DiscardAndQuit,
-    /// Save, then quit if that worked.
-    SaveAndQuit,
 }
 
 /// A move of the grid's selection; a page is the rows the adapter shows.
@@ -192,12 +200,12 @@ pub enum GridMove {
     Last,
 }
 
-/// Where the notebook's keys go when no dialog is open.
+/// Where keys go when no dialog is open.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Area {
-    /// The focused cell's editor.
+    /// Lenz Code's view.
     Editor,
-    /// The focused cell's shown result.
+    /// The results pane's grid.
     Results,
 }
 
@@ -209,38 +217,28 @@ pub enum Move {
     Last,
 }
 
-/// The command menu's rows, in order.
+/// Lenz SQL's command menu rows, in order. Lenz Code's own commands stay in its menus.
 pub const MENU: &[Command] = &[
-    Command::RunCell, Command::RunSelection, Command::RunAll, Command::Stop, Command::FetchMore, Command::ViewValue,
-    Command::Save, Command::NewSqlCell, Command::NewMarkdownCell, Command::DeleteCell, Command::NextCell,
-    Command::PreviousCell, Command::Connect, Command::History, Command::Reload, Command::About, Command::Quit,
+    Command::Run, Command::RunFile, Command::Stop, Command::FetchMore, Command::ViewValue, Command::ChooseConnection,
+    Command::History, Command::Reload, Command::About, Command::Quit,
 ];
 
 impl Command {
     /// The name both command menus show.
     pub fn label(&self) -> &'static str {
         match self {
-            Command::ShowCommands => "Show Commands",
-            Command::Connect => "Connect…",
-            Command::Reload => "Reload",
+            Command::ShowCommands => "SQL Commands",
+            Command::ChooseConnection => "Choose Connection…",
+            Command::Reload => "Reload Connections",
             Command::About => "About Lenz SQL",
             Command::Quit => "Quit",
             Command::Dismiss => "Close Dialog",
             Command::MenuMove(_) => "Move in List",
             Command::MenuRun | Command::MenuPick(_) => "Choose",
-            Command::Run => "Run",
-            Command::RunCell => "Run Cell",
-            Command::RunSelection => "Run Selection",
-            Command::RunAll => "Run All",
+            Command::Run => "Run Statement",
+            Command::RunFile => "Run File",
             Command::Stop => "Stop",
             Command::FetchMore => "Fetch More",
-            Command::Save => "Save",
-            Command::NewSqlCell => "New SQL Cell",
-            Command::NewMarkdownCell => "New Markdown Cell",
-            Command::DeleteCell => "Delete Cell",
-            Command::NextCell => "Next Cell",
-            Command::PreviousCell => "Previous Cell",
-            Command::FocusCell(_) => "Edit Cell",
             Command::ShowResult(_) => "Show Result",
             Command::Sort(_) => "Sort by Column",
             Command::Filter(_) => "Filter",
@@ -250,12 +248,23 @@ impl Command {
             Command::EndFilter => "Done Filtering",
             Command::PreviousResult => "Previous Result",
             Command::NextResult => "Next Result",
-            Command::EdgeUp => "Previous Cell",
-            Command::EdgeDown => "Next Cell",
             Command::ViewValue => "View Value",
             Command::History => "Query History…",
-            Command::DiscardAndQuit => "Quit Without Saving",
-            Command::SaveAndQuit => "Save and Quit",
+        }
+    }
+
+    /// The key that runs it, as the menus show it: in a terminal (`terminal`) or the GUI. Lenz SQL looks at these
+    /// before Lenz Code's view does; none is bound to a command Lenz Code shows under [`host`].
+    pub fn key(&self, terminal: bool) -> Option<&'static str> {
+        match self {
+            Command::ShowCommands => Some("F7"),
+            Command::Run if terminal => Some("F9"),
+            Command::Run => Some("Ctrl+Enter"),
+            Command::RunFile if terminal => Some("Shift+F9"),
+            Command::RunFile => Some("Ctrl+Shift+Enter"),
+            Command::Stop => Some("Ctrl+F2"),
+            Command::SwitchArea => Some("F6"),
+            _ => None,
         }
     }
 }
@@ -264,7 +273,7 @@ impl Command {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     None,
-    /// Close the window or leave the terminal.
+    /// Quit through Lenz Code's close, which asks about unsaved files.
     Quit,
 }
 
@@ -273,18 +282,16 @@ pub enum Effect {
 pub enum Dialog {
     /// The command menu, with the row index of [`MENU`] selected.
     Commands { selected: usize },
-    /// The connection list, to choose the notebook's connection.
-    Connections { selected: usize },
+    /// The connection list, to choose `file`'s connection.
+    Connections { selected: usize, file: PathBuf },
     /// The connection's history, newest first, narrowed by `filter`.
     History { selected: usize, filter: String },
     /// A value in full, from the cell viewer.
     Value { title: String, text: String },
-    /// Quit with unsaved changes: save, discard or stay.
-    Unsaved,
     About,
 }
 
-/// The notebook's connection.
+/// An open connection.
 struct Link {
     connection: Connection,
     serial: u64,
@@ -296,24 +303,42 @@ struct Link {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunKind {
-    Cell,
+    /// The statement at the caret.
+    Statement,
     Selection,
-    All,
+    File,
+}
+
+/// A file's results: one tab per statement of its last run, kept until the file closes.
+#[derive(Debug)]
+pub struct Results {
+    pub statements: Vec<Statement>,
+    /// The tab shown.
+    pub shown: usize,
+    /// The connection's name the run used.
+    pub connection: String,
+    /// Client time of the whole run, once it ended.
+    pub total: Option<Duration>,
+}
+
+impl Results {
+    pub fn shown(&self) -> Option<&Statement> { self.statements.get(self.shown) }
+    fn shown_mut(&mut self) -> Option<&mut Statement> { self.statements.get_mut(self.shown) }
 }
 
 /// A run in progress.
 struct Run {
-    kind: RunKind,
+    file: PathBuf,
+    /// The link it runs on.
+    link: u64,
     started: Instant,
-    /// Cells still to run after the current one (Run All).
-    queue: VecDeque<u64>,
-    cell: u64,
-    cell_started: Instant,
     /// The statement sent and when.
     sent: Option<(u64, Instant)>,
     /// The run's first statement: Stop ends it and every later one.
     first: u64,
     stopping: bool,
+    /// A statement failed: the rest are skipped.
+    failed: bool,
     statements: usize,
 }
 
@@ -327,17 +352,36 @@ struct Settings {
     clock: Clock,
 }
 
+/// What Lenz SQL last told Lenz Code, so it tells it again only on a change.
+#[derive(Default)]
+struct Told {
+    /// Each file's link serial and whether its catalog went with it.
+    sql: HashMap<PathBuf, (u64, bool)>,
+    mark: Option<(PathBuf, Range<usize>)>,
+    status: String,
+    notice: Option<String>,
+}
+
 pub struct Sql {
     config: Settings,
     themes: ThemeService,
+    consoles: PathBuf,
     connections: Vec<Connection>,
-    /// Why entries of the connection list were skipped.
+    /// Why entries of the connection list were skipped, or a folder could not be made.
     problems: Vec<String>,
+    files: consoles::Files,
     dialog: Option<Dialog>,
     notice: Option<String>,
-    book: Book,
-    link: Option<Link>,
+    links: Vec<Link>,
+    /// Why a connection could not be opened, until Reload.
+    failed: HashMap<String, String>,
+    results: HashMap<PathBuf, Results>,
     run: Option<Run>,
+    /// The running statement's file, range and the file's text identity when the run read it.
+    mark: Option<(PathBuf, Range<usize>, code_core::text::SnapshotKey)>,
+    /// Files whose connection was asked for once already.
+    asked: HashSet<PathBuf>,
+    told: Told,
     outbox: async_channel::Sender<sqlite::Event>,
     inbox: async_channel::Receiver<sqlite::Event>,
     serial: u64,
@@ -347,37 +391,41 @@ pub struct Sql {
 }
 
 /// Why a command needs a connection.
-const NOT_CONNECTED: &str = "Connect to a database first (Connect…)";
+const NO_CONNECTION: &str = "This file has no connection: choose one (Choose Connection…)";
+const NO_FILE: &str = "Open an SQL file first";
 const RUNNING: &str = "A run is in progress: Stop it first";
 
 impl Sql {
-    /// Lenz SQL with the notebook at `path` (a new file when nothing is there yet), or an untitled one, and its cell
-    /// editor, its first cell shown.
-    pub fn new(config: Config, path: Option<&Path>) -> (Self, Session) {
-        let Config { themes: theme_paths, overrides, dark, connections: list, history, editor, clock } = config;
+    /// Lenz SQL: its consoles folder with one folder per connection, and the editor's session for Lenz Code's view,
+    /// with the host profile set. The adapter opens the view on [`Sql::consoles`].
+    pub fn new(config: Config) -> (Self, Session) {
+        let Config { themes: theme_paths, overrides, dark, connections: list, history, consoles: root, files, editor, clock } = config;
         let config = Settings { themes: theme_paths, overrides, dark, connections: list, history, clock };
-        let (connections, problems) = connections::load(config.connections.as_deref());
+        let (connections, mut problems) = connections::load(config.connections.as_deref());
+        problems.extend(consoles::ensure(&root, &connections));
         let mut editor = Session::with_text_input(editor, true);
-        let (mut book, notice) = match path.map(Book::open) {
-            None => (Book::untitled(), None),
-            Some(Ok(book)) => (book, None),
-            Some(Err(e)) => (Book::untitled(), Some(e)),
-        };
-        book.focus(&mut editor, 0);
+        editor.dispatch(Code::SetHost(Some(host())));
         let (outbox, inbox) = async_channel::unbounded();
-        let notice = notice.or_else(|| problems.first().map(|p| format!("connections.toml: {p}")));
-        (Self { themes: themes(&config), config, connections, problems, dialog: None, notice, book, link: None, run: None, outbox, inbox, serial: 0, area: Area::Editor, filtering: false }, editor)
+        let notice = problems.first().map(|p| format!("connections: {p}"));
+        let sql = Self {
+            themes: themes(&config), config, consoles: root, connections, problems, files: consoles::Files::load(files), dialog: None, notice,
+            links: Vec::new(), failed: HashMap::new(), results: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
+            outbox, inbox, serial: 0, area: Area::Editor, filtering: false,
+        };
+        (sql, editor)
     }
 
+    /// The folder Lenz Code's view opens.
+    pub fn consoles(&self) -> &Path { &self.consoles }
     pub fn connections(&self) -> &[Connection] { &self.connections }
-    /// Where the notebook's keys go when no dialog is open.
-    pub fn area(&self) -> Area { self.area }
-    /// The shown result's filter while it is being typed.
-    pub fn filtering(&self) -> Option<&str> {
-        self.focused().and_then(Cell::shown).filter(|_| self.filtering).map(|s| s.view.filter.as_str())
-    }
     /// Why entries of the connection list were skipped.
     pub fn problems(&self) -> &[String] { &self.problems }
+    /// Where keys go when no dialog is open.
+    pub fn area(&self) -> Area { self.area }
+    pub fn dialog(&self) -> Option<&Dialog> { self.dialog.as_ref() }
+    /// The last command's outcome or refusal.
+    pub fn notice(&self) -> Option<&str> { self.notice.as_deref() }
+    pub fn palette(&self) -> Arc<Palette> { self.themes.snapshot().palette }
 
     /// Where to add a connection, for the empty state.
     pub fn connections_hint(&self) -> String {
@@ -387,97 +435,86 @@ impl Sql {
         }
     }
 
-    pub fn dialog(&self) -> Option<&Dialog> { self.dialog.as_ref() }
+    /// The active file's results, for the results pane.
+    pub fn results(&self, editor: &Session) -> Option<&Results> { self.results.get(&active_file(editor)?) }
 
-    /// The last command's outcome or refusal.
-    pub fn notice(&self) -> Option<&str> { self.notice.as_deref() }
-
-    pub fn palette(&self) -> Arc<Palette> { self.themes.snapshot().palette }
-
-    pub fn book(&self) -> &Book { &self.book }
-
-    /// The connection in use and whether it is still opening.
-    pub fn connection(&self) -> Option<(&str, bool)> {
-        self.link.as_ref().map(|l| (l.connection.name.as_str(), l.catalog.is_none()))
+    /// The shown result's filter while it is being typed.
+    pub fn filtering(&self, editor: &Session) -> Option<&str> {
+        self.results(editor).and_then(Results::shown).filter(|_| self.filtering).map(|s| s.view.filter.as_str())
     }
 
-    /// The focused cell's line count and the caret's line, to size its editor and to move past its first or last
-    /// line into the next cell.
-    pub fn editor_lines(&self, editor: &Session) -> Option<(usize, usize)> {
-        let tab = self.focused()?.tab?;
-        let state = editor.state();
-        let snapshot = state.view(tab)?.snapshot().clone();
-        let caret = state.active().filter(|t| t.id() == tab).and_then(|_| state.selection()).map_or(0, |s| s.head);
-        Some((snapshot.line_count(), snapshot.line_of(caret)))
+    /// The connection `file` runs against, by its folder or the user's pick.
+    pub fn connection_of(&self, file: &Path) -> Option<&Connection> {
+        let id = consoles::folder_of(&self.consoles, file).or_else(|| self.files.get(file).map(str::to_owned))?;
+        self.connections.iter().find(|c| c.id == id)
     }
 
-    /// Cell `i`'s text now.
-    pub fn cell_text(&self, i: usize, editor: &Session) -> Arc<str> { self.book.text(editor, i) }
-
-    /// The connection's history, newest first, narrowed by the history list's filter.
     /// The history list's rows, as [`Sql::history`] gives the entries.
-    pub fn history_rows(&self) -> Vec<String> {
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        self.history().iter().map(|e| e.label(now)).collect()
+    pub fn history_rows(&self, editor: &Session) -> Vec<String> {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        self.history(editor).iter().map(|e| e.label(now)).collect()
     }
 
-    pub fn history(&self) -> Vec<&history::Entry> {
+    /// The active file's connection's history, newest first, narrowed by the history list's filter.
+    pub fn history(&self, editor: &Session) -> Vec<&history::Entry> {
         let filter = match &self.dialog { Some(Dialog::History { filter, .. }) => filter.to_lowercase(), _ => String::new() };
-        self.link.iter().flat_map(|l| l.history.entries()).filter(|e| filter.is_empty() || e.sql.to_lowercase().contains(&filter)).collect()
+        self.active_link(editor).into_iter().flat_map(|l| l.history.entries()).filter(|e| filter.is_empty() || e.sql.to_lowercase().contains(&filter)).collect()
     }
 
-    /// The running statement: its cell and its bytes in [`Cell::ran`].
-    pub fn running(&self) -> Option<(u64, std::ops::Range<usize>)> {
+    /// The running statement: its file and its bytes there.
+    pub fn running(&self) -> Option<(&Path, Range<usize>)> {
         let run = self.run.as_ref()?;
         let (id, _) = run.sent?;
-        let cell = self.book.cells.iter().find(|c| c.id == run.cell)?;
-        cell.results.iter().find(|s| s.id == id).map(|s| (cell.id, s.range.clone()))
+        self.results.get(&run.file)?.statements.iter().find(|s| s.id == id).map(|s| (run.file.as_path(), s.range.clone()))
     }
 
     /// Whether something is in flight, so the adapter repaints the timer and waits for replies.
     pub fn busy(&self) -> bool {
-        self.run.is_some() || self.link.as_ref().is_some_and(|l| l.catalog.is_none())
-            || self.book.cells.iter().any(|c| c.results.iter().any(|s| s.fetching))
+        self.run.is_some() || self.links.iter().any(|l| l.catalog.is_none())
+            || self.results.values().any(|r| r.statements.iter().any(|s| s.fetching))
     }
 
-    /// The status line: a run's progress with its timer, else the last notice.
-    pub fn status(&self) -> Option<String> {
+    /// Lenz SQL's status item in Lenz Code's status bar: a run's progress with its timer, else the active file's
+    /// connection and its state.
+    pub fn status(&self, editor: &Session) -> String {
         if let Some(run) = &self.run {
             let now = (self.config.clock)();
-            let index = self.book.index(run.cell);
-            let cell = index.and_then(|i| self.book.cells.get(i));
-            let (n, k) = cell.map_or((0, 0), |c| (c.results.len(), c.results.iter().position(|s| s.state == State::Running).map_or(0, |k| k + 1)));
+            let (n, k) = self.results.get(&run.file).map_or((0, 0), |r| (r.statements.len(), r.statements.iter().position(|s| s.state == State::Running).map_or(0, |k| k + 1)));
             let time = run.sent.map_or(Duration::ZERO, |(_, at)| now.saturating_duration_since(at));
-            let place = if run.kind == RunKind::All { format!("Cell {} · ", index.map_or(0, |i| i + 1)) } else { String::new() };
-            let stopping = if run.stopping { "Stopping " } else { "Running " };
-            return Some(format!("{place}{stopping}statement {k} of {n} · {}", book::seconds(time)));
+            let stopping = if run.stopping { "Stopping" } else { "Running" };
+            return format!("{stopping} statement {k} of {n} · {}", statement::seconds(time));
         }
-        if let Some(link) = &self.link && link.catalog.is_none() { return Some(format!("Connecting to {}…", link.connection.name)); }
-        self.notice.clone()
+        let Some(file) = active_file(editor) else { return String::new() };
+        if !is_sql(&file) { return String::new(); }
+        match self.connection_of(&file) {
+            None => "No connection".to_owned(),
+            Some(c) if self.failed.contains_key(&c.id) => format!("{} · not connected", c.name),
+            Some(c) => match self.links.iter().find(|l| l.connection.id == c.id) {
+                Some(l) if l.catalog.is_none() => format!("Connecting to {}…", c.name),
+                Some(_) => format!("{} · SQLite · read-only", c.name),
+                None => format!("{} · SQLite", c.name),
+            },
+        }
     }
 
-    /// Replies from the database thread, for the adapter to wait on; hand each to [`Sql::receive`].
+    /// Replies from the database threads, for the adapter to wait on; hand each to [`Sql::receive`].
     pub fn events(&self) -> async_channel::Receiver<sqlite::Event> { self.inbox.clone() }
 
     /// Applies every reply already waiting; returns whether any arrived.
     pub fn drain(&mut self, editor: &mut dyn Editor) -> bool {
         let mut any = false;
         while let Ok(event) = self.inbox.try_recv() {
-            self.receive(event, editor);
+            self.apply_event(event);
             any = true;
         }
+        if any { self.sync(editor); }
         any
     }
 
-    /// The focused cell's selection, when it has text selected.
-    fn selection(&self, editor: &Session) -> Option<std::ops::Range<usize>> {
-        let tab = self.book.cells.get(self.book.focused())?.tab?;
-        let state = editor.state();
-        state.active().filter(|t| t.id() == tab)?;
-        state.selection().map(|s| s.range()).filter(|r| !r.is_empty())
+    fn active_link(&self, editor: &Session) -> Option<&Link> {
+        let id = &self.connection_of(&active_file(editor)?)?.id;
+        self.links.iter().find(|l| &l.connection.id == id)
     }
-
-    fn focused(&self) -> Option<&Cell> { self.book.cells.get(self.book.focused()) }
 
     /// Whether `command` can run now, else why not.
     pub fn availability(&self, command: &Command, editor: &Session) -> Result<(), &'static str> {
@@ -489,22 +526,20 @@ impl Sql {
             Command::Dismiss => Ok(()),
             Command::MenuMove(_) | Command::MenuRun | Command::MenuPick(_) if !list => Err("No list is open"),
             Command::MenuMove(_) => Ok(()),
-            Command::MenuRun => match &self.dialog {
-                Some(Dialog::Commands { selected }) => MENU.get(*selected).map_or(Err("No such command"), |c| self.ready(c, editor)),
-                Some(Dialog::Connections { selected }) => self.connections.get(*selected).map(|_| ()).ok_or("No such connection"),
-                Some(Dialog::History { selected, .. }) => self.history().get(*selected).map(|_| ()).ok_or("No such entry"),
-                _ => Err("No list is open"),
-            },
-            Command::MenuPick(i) => match &self.dialog {
-                Some(Dialog::Commands { .. }) => MENU.get(*i).map_or(Err("No such command"), |c| self.ready(c, editor)),
-                Some(Dialog::Connections { .. }) => self.connections.get(*i).map(|_| ()).ok_or("No such connection"),
-                Some(Dialog::History { .. }) => self.history().get(*i).map(|_| ()).ok_or("No such entry"),
-                _ => Err("No list is open"),
-            },
+            Command::MenuRun | Command::MenuPick(_) => {
+                let pick = match (command, &self.dialog) {
+                    (Command::MenuPick(i), _) => *i,
+                    (_, Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. })) => *selected,
+                    _ => 0,
+                };
+                match &self.dialog {
+                    Some(Dialog::Commands { .. }) => MENU.get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
+                    Some(Dialog::Connections { .. }) => self.connections.get(pick).map(|_| ()).ok_or("No such connection"),
+                    Some(Dialog::History { .. }) => self.history(editor).get(pick).map(|_| ()).ok_or("No such entry"),
+                    _ => Err("No list is open"),
+                }
+            }
             Command::Filter(_) if matches!(self.dialog, Some(Dialog::History { .. })) => Ok(()),
-            Command::DiscardAndQuit | Command::SaveAndQuit if self.dialog != Some(Dialog::Unsaved) => Err("Nothing is waiting to quit"),
-            Command::DiscardAndQuit => Ok(()),
-            Command::SaveAndQuit => self.book.path().map(|_| ()).ok_or(book::NO_FILE),
             _ if self.dialog.is_some() => Err("Close the dialog first"),
             _ => self.ready(command, editor),
         }
@@ -512,75 +547,52 @@ impl Sql {
 
     /// A command's availability with no dialog open: how the command menu shows its rows.
     pub fn ready(&self, command: &Command, editor: &Session) -> Result<(), &'static str> {
-        let shown = self.focused().and_then(Cell::shown);
+        let results = self.results(editor);
+        let shown = results.and_then(Results::shown);
         let runnable = || -> Result<(), &'static str> {
-            match &self.link {
-                None => Err(NOT_CONNECTED),
-                Some(link) if link.catalog.is_none() => Err("Still connecting"),
-                Some(_) if self.run.is_some() => Err(RUNNING),
-                Some(_) => Ok(()),
+            let file = active_file(editor).filter(|f| is_sql(f)).ok_or(NO_FILE)?;
+            let connection = self.connection_of(&file).ok_or(NO_CONNECTION)?;
+            if self.run.is_some() { return Err(RUNNING); }
+            if self.failed.contains_key(&connection.id) { return Err("The connection could not be opened: fix it, then Reload Connections"); }
+            match self.links.iter().find(|l| l.connection.id == connection.id) {
+                Some(l) if l.catalog.is_some() => Ok(()),
+                _ => Err("Still connecting"),
             }
-        };
-        let sql_cell = || match self.focused() {
-            Some(cell) if cell.kind == CellKind::Sql => Ok(()),
-            _ => Err("This is a Markdown cell"),
         };
         match command {
             Command::Quit | Command::ShowCommands | Command::Reload | Command::About => Ok(()),
-            Command::Connect if self.connections.is_empty() => Err("No connections yet: add one to connections.toml"),
-            Command::Connect if self.run.is_some() => Err(RUNNING),
-            Command::Connect => Ok(()),
-            Command::Run | Command::RunCell => runnable().and_then(|_| sql_cell()),
-            Command::RunSelection => runnable().and_then(|_| sql_cell()).and_then(|_| self.selection(editor).map(|_| ()).ok_or("Select text in the focused cell first")),
-            Command::RunAll => runnable(),
+            Command::ChooseConnection if self.connections.is_empty() => Err("No connections yet: add one to connections.toml"),
+            Command::ChooseConnection => match active_file(editor) {
+                None => Err(NO_FILE),
+                Some(f) if consoles::folder_of(&self.consoles, &f).is_some() => Err("A console's connection is its folder"),
+                Some(_) if self.run.is_some() => Err(RUNNING),
+                Some(_) => Ok(()),
+            },
+            Command::Run | Command::RunFile => runnable(),
             Command::Stop if self.run.is_some() || shown.is_some_and(|s| s.fetching) => Ok(()),
             Command::Stop => Err("Nothing is running"),
             Command::FetchMore => match shown {
-                _ if self.link.is_none() => Err(NOT_CONNECTED),
                 Some(s) if s.fetching => Err("The next page is on its way"),
-                Some(s) if s.rows.more => Ok(()),
+                Some(s) if s.rows.more && self.active_link(editor).is_some() => Ok(()),
                 Some(s) if s.rows.truncated => Err("This result reached its bound of 200,000 rows or 64 MiB"),
                 _ => Err("This result has no more rows"),
             },
             Command::ViewValue => shown.and_then(value).map(|_| ()).ok_or("No value is selected"),
-            Command::Save if self.book.path().is_none() => Err(book::NO_FILE),
-            Command::Save if !self.book.dirty(editor) => Err("No changes to save"),
-            Command::Save => Ok(()),
-            Command::NewSqlCell | Command::NewMarkdownCell => Ok(()),
-            Command::DeleteCell if self.run.is_some() => Err(RUNNING),
-            Command::DeleteCell if self.book.cells.len() < 2 => Err("A notebook keeps at least one cell"),
-            Command::DeleteCell => Ok(()),
-            Command::NextCell if self.book.focused() + 1 >= self.book.cells.len() => Err("This is the last cell"),
-            Command::PreviousCell if self.book.focused() == 0 => Err("This is the first cell"),
-            Command::NextCell | Command::PreviousCell => Ok(()),
-            Command::FocusCell(i) => self.book.cells.get(*i).map(|_| ()).ok_or("No such cell"),
-            Command::ShowResult(i) => self.focused().and_then(|c| c.results.get(*i)).map(|_| ()).ok_or("No such result"),
+            Command::ShowResult(i) => results.and_then(|r| r.statements.get(*i)).map(|_| ()).ok_or("No such result"),
             Command::Sort(column) => shown.filter(|s| *column < s.rows.columns().len()).map(|_| ()).ok_or("No such column"),
             Command::Filter(_) => shown.filter(|s| !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result to filter"),
             Command::SelectValue { row, column } => shown.filter(|s| *row < s.order.len() && *column < s.rows.columns().len()).map(|_| ()).ok_or("No such value"),
             Command::MoveValue(_) => shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No value to select"),
             Command::SwitchArea if self.area == Area::Results => Ok(()),
-            Command::SwitchArea => shown.map(|_| ()).ok_or("This cell has no result yet"),
+            Command::SwitchArea => shown.map(|_| ()).ok_or("This file has no result yet"),
             Command::EditFilter => shown.filter(|s| !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result to filter"),
-            Command::EndFilter => self.filtering().map(|_| ()).ok_or("No filter is being typed"),
-            Command::PreviousResult => self.focused().filter(|c| c.shown > 0 && shown.is_some()).map(|_| ()).ok_or("This is the first result"),
-            Command::NextResult => self.focused().filter(|c| c.shown + 1 < c.results.len()).map(|_| ()).ok_or("This is the last result"),
-            Command::EdgeUp | Command::EdgeDown if editor.state().completion().is_some() => Err("The completion list takes the keys"),
-            Command::EdgeUp => match self.editor_lines(editor) {
-                Some((_, 0)) if self.book.focused() > 0 => Ok(()),
-                Some((_, 0)) => Err("This is the first cell"),
-                _ => Err("The caret is not on the cell's first line"),
-            },
-            Command::EdgeDown => match self.editor_lines(editor) {
-                Some((lines, line)) if line + 1 >= lines && self.book.focused() + 1 < self.book.cells.len() => Ok(()),
-                Some((lines, line)) if line + 1 >= lines => Err("This is the last cell"),
-                _ => Err("The caret is not on the cell's last line"),
-            },
-            Command::History if self.link.is_none() => Err(NOT_CONNECTED),
-            Command::History => Ok(()),
+            Command::EndFilter => self.filtering(editor).map(|_| ()).ok_or("No filter is being typed"),
+            Command::PreviousResult => results.filter(|r| r.shown > 0 && shown.is_some()).map(|_| ()).ok_or("This is the first result"),
+            Command::NextResult => results.filter(|r| r.shown + 1 < r.statements.len()).map(|_| ()).ok_or("This is the last result"),
+            Command::History if self.active_link(editor).is_none() => Err("Open a file with a connection first"),
+            Command::History => editor.state().active().and_then(|t| editor.state().view(t.id())).and_then(|v| v.edit_disabled()).map_or(Ok(()), Err),
             Command::Dismiss => Err("No dialog is open"),
             Command::MenuMove(_) | Command::MenuRun | Command::MenuPick(_) => Err("No list is open"),
-            Command::DiscardAndQuit | Command::SaveAndQuit => Err("Nothing is waiting to quit"),
         }
     }
 
@@ -588,50 +600,36 @@ impl Sql {
     pub fn run(&mut self, command: Command, editor: &mut dyn Editor) -> Result<Effect, &'static str> {
         if let Err(why) = self.availability(&command, editor.session()) {
             self.notice = Some(why.to_owned());
+            self.tell(editor);
             return Err(why);
         }
         self.notice = None;
         let effect = self.apply(command, editor);
-        self.sync_editor(editor);
-        self.settle_area();
+        self.sync(editor);
         Ok(effect)
     }
 
     fn apply(&mut self, command: Command, editor: &mut dyn Editor) -> Effect {
         match command {
             Command::ShowCommands => self.dialog = Some(Dialog::Commands { selected: 0 }),
-            Command::Connect => self.dialog = Some(Dialog::Connections { selected: 0 }),
+            Command::ChooseConnection => {
+                let file = active_file(editor.session()).unwrap_or_default();
+                let selected = self.connection_of(&file).and_then(|c| self.connections.iter().position(|x| x.id == c.id)).unwrap_or(0);
+                self.dialog = Some(Dialog::Connections { selected, file });
+            }
             Command::History => self.dialog = Some(Dialog::History { selected: 0, filter: String::new() }),
-            Command::Reload => {
-                let (connections, problems) = connections::load(self.config.connections.as_deref());
-                (self.connections, self.problems) = (connections, problems);
-                self.themes = themes(&self.config);
-                self.notice = Some(match (self.connections.len(), self.problems.first()) {
-                    (_, Some(problem)) => format!("Reloaded; connections.toml: {problem}"),
-                    (0, None) => "Reloaded: no connections".to_owned(),
-                    (n, None) => format!("Reloaded: {n} connections"),
-                });
-            }
+            Command::Reload => self.reload(),
             Command::About => self.dialog = Some(Dialog::About),
-            Command::Quit if self.dialog == Some(Dialog::Unsaved) => {}
-            Command::Quit if self.book.dirty(editor.session()) => self.dialog = Some(Dialog::Unsaved),
-            Command::Quit | Command::DiscardAndQuit => return Effect::Quit,
-            Command::SaveAndQuit => {
-                self.dialog = None;
-                match self.book.save(editor.session()) {
-                    Ok(()) => return Effect::Quit,
-                    Err(e) => self.notice = Some(e),
-                }
-            }
+            Command::Quit => return Effect::Quit,
             Command::Dismiss => self.dialog = None,
             Command::MenuMove(to) => {
                 let rows = match &self.dialog {
                     Some(Dialog::Commands { .. }) => MENU.len(),
                     Some(Dialog::Connections { .. }) => self.connections.len(),
-                    Some(Dialog::History { .. }) => self.history().len(),
+                    Some(Dialog::History { .. }) => self.history(editor.session()).len(),
                     _ => 0,
                 };
-                if let Some(Dialog::Commands { selected } | Dialog::Connections { selected } | Dialog::History { selected, .. }) = &mut self.dialog {
+                if let Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }) = &mut self.dialog {
                     let last = rows.saturating_sub(1);
                     *selected = match to {
                         Move::Up => selected.saturating_sub(1),
@@ -646,62 +644,41 @@ impl Sql {
                 match self.dialog.take() {
                     Some(Dialog::Commands { selected }) => {
                         if let Some(chosen) = MENU.get(pick(selected)).cloned() {
-                            return match self.run(chosen, editor) { Ok(effect) => effect, Err(_) => Effect::None };
+                            return self.run(chosen, editor).unwrap_or(Effect::None);
                         }
                     }
-                    Some(Dialog::Connections { selected }) => self.connect(pick(selected)),
+                    Some(Dialog::Connections { selected, file }) => self.pick(file, pick(selected)),
                     Some(dialog @ Dialog::History { selected, .. }) => {
                         self.dialog = Some(dialog);
-                        let sql = self.history().get(pick(selected)).map(|e| e.sql.clone());
+                        let sql = self.history(editor.session()).get(pick(selected)).map(|e| e.sql.clone());
                         self.dialog = None;
-                        if let Some(sql) = sql {
-                            let at = self.book.insert(CellKind::Sql, &sql);
-                            self.book.focus(editor, at);
-                        }
+                        if let Some(sql) = sql { editor.dispatch(Code::InsertText { text: sql, kind: code_core::text::EditKind::Paste }); }
                     }
                     other => self.dialog = other,
                 }
             }
-            Command::Run => match self.selection(editor.session()) {
-                Some(_) => self.start(RunKind::Selection, editor.session()),
-                None => self.start(RunKind::Cell, editor.session()),
-            },
-            Command::RunCell => self.start(RunKind::Cell, editor.session()),
-            Command::RunSelection => self.start(RunKind::Selection, editor.session()),
-            Command::RunAll => self.start(RunKind::All, editor.session()),
+            Command::Run => self.start(if selection(editor.session()).is_some() { RunKind::Selection } else { RunKind::Statement }, editor.session()),
+            Command::RunFile => self.start(RunKind::File, editor.session()),
             Command::Stop => self.stop(editor.session()),
             Command::FetchMore => {
-                let focused = self.book.focused();
                 self.serial += 1;
-                if let (Some(link), Some(s)) = (&self.link, self.book.cells.get_mut(focused).and_then(Cell::shown_mut)) {
-                    (s.fetching, s.fetch) = (true, self.serial);
-                    link.db.fetch(s.id, s.fetch);
+                let serial = self.serial;
+                let link = self.active_link(editor.session()).map(|l| l.serial);
+                if let Some(s) = self.shown_mut(editor.session()) {
+                    (s.fetching, s.fetch) = (true, serial);
+                    let (id, fetch) = (s.id, s.fetch);
+                    if let Some(link) = link.and_then(|serial| self.links.iter().find(|l| l.serial == serial)) { link.db.fetch(id, fetch); }
                 }
             }
             Command::ViewValue => {
-                if let Some((title, text)) = self.focused().and_then(Cell::shown).and_then(value) {
+                if let Some((title, text)) = self.results(editor.session()).and_then(Results::shown).and_then(value) {
                     self.dialog = Some(Dialog::Value { title, text });
                 }
             }
-            Command::Save => match self.book.save(editor.session()) {
-                Ok(()) => self.notice = Some(format!("Saved {}", self.book.path().map(|p| p.display().to_string()).unwrap_or_default())),
-                Err(e) => self.notice = Some(e),
-            },
-            Command::NewSqlCell | Command::NewMarkdownCell => {
-                let kind = if command == Command::NewSqlCell { CellKind::Sql } else { CellKind::Markdown };
-                let at = self.book.insert(kind, "");
-                self.book.focus(editor, at);
-            }
-            Command::DeleteCell => {
-                if let Some(cell) = self.book.remove(editor, self.book.focused()) { self.close(&cell); }
-            }
-            Command::NextCell | Command::EdgeDown => { self.book.focus(editor, self.book.focused() + 1); }
-            Command::PreviousCell | Command::EdgeUp => { self.book.focus(editor, self.book.focused().saturating_sub(1)); }
-            Command::FocusCell(i) => { self.book.focus(editor, i); }
-            Command::ShowResult(i) => self.show_result(i),
-            Command::PreviousResult => self.show_result(self.focused().map_or(0, |c| c.shown.saturating_sub(1))),
-            Command::NextResult => self.show_result(self.focused().map_or(0, |c| c.shown + 1)),
-            Command::Sort(column) => self.with_shown(|s| {
+            Command::ShowResult(i) => self.show_result(editor.session(), |_| i),
+            Command::PreviousResult => self.show_result(editor.session(), |r| r.shown.saturating_sub(1)),
+            Command::NextResult => self.show_result(editor.session(), |r| r.shown + 1),
+            Command::Sort(column) => self.with_shown(editor.session(), |s| {
                 s.view.sort = match s.view.sort {
                     Some((c, true)) if c == column => Some((column, false)),
                     Some((c, false)) if c == column => None,
@@ -711,15 +688,15 @@ impl Sql {
             }),
             Command::Filter(text) => match &mut self.dialog {
                 Some(Dialog::History { selected, filter }) => { *filter = text; *selected = 0; }
-                _ => self.with_shown(|s| { s.view.filter = text; s.reorder(); }),
+                _ => self.with_shown(editor.session(), |s| { s.view.filter = text; s.reorder(); }),
             },
             Command::SelectValue { row, column } => {
                 self.area = Area::Results;
-                self.with_shown(|s| s.cursor = (row, column));
+                self.with_shown(editor.session(), |s| s.cursor = (row, column));
                 self.fetch_at_end(editor);
             }
             Command::MoveValue(to) => {
-                self.with_shown(|s| {
+                self.with_shown(editor.session(), |s| {
                     let (rows, columns) = (s.order.len().saturating_sub(1), s.rows.columns().len().saturating_sub(1));
                     let (row, column) = s.cursor;
                     let (row, column) = match to {
@@ -746,181 +723,251 @@ impl Sql {
         Effect::None
     }
 
-    fn show_result(&mut self, i: usize) {
-        let focused = self.book.focused();
-        if let Some(cell) = self.book.cells.get_mut(focused) { cell.shown = i; }
+    /// Lenz Code's session changed (a key, a click, a file opened or closed, a reply): opens the active file's
+    /// connection, asks for one for a new file outside the consoles folder, drops the results of files that closed,
+    /// and tells Lenz Code the files' SQL context, the running statement and the status item, each on a change.
+    pub fn sync(&mut self, editor: &mut dyn Editor) {
+        let open: HashSet<PathBuf> = editor.session().state().tabs().iter().filter(|t| t.is_file()).map(|t| t.source().to_path_buf()).collect();
+        // Results stay until their file closes; a run in a file that closed ends.
+        let closed: Vec<PathBuf> = self.results.keys().filter(|p| !open.contains(*p)).cloned().collect();
+        for file in closed {
+            if self.run.as_ref().is_some_and(|r| r.file == file) { self.abandon(); }
+            if let Some(results) = self.results.remove(&file) { self.close(&results); }
+        }
+        if let Some(file) = active_file(editor.session()).filter(|f| is_sql(f)) {
+            match self.connection_of(&file).map(|c| c.id.clone()) {
+                Some(id) => self.open(&id),
+                None if consoles::folder_of(&self.consoles, &file).is_none() && !self.connections.is_empty() && self.dialog.is_none()
+                    && !editor.modal() && self.asked.insert(file.clone()) => {
+                    self.dialog = Some(Dialog::Connections { selected: 0, file });
+                }
+                None => {}
+            }
+        }
+        // The mark leaves a statement once its file was edited.
+        if let Some((file, _, key)) = &self.mark {
+            let state = editor.session().state();
+            let now = state.tabs().iter().find(|t| t.source() == file.as_path()).and_then(|t| state.view(t.id())).map(|v| v.snapshot().key());
+            if now.as_ref() != Some(key) { self.mark = None; }
+        }
+        if self.results(editor.session()).and_then(Results::shown).is_none() { (self.area, self.filtering) = (Area::Editor, false); }
+        self.tell_sql(editor, &open);
+        self.tell(editor);
     }
 
-    /// Reaching the last fetched row asks for the next page, as scrolling there does.
-    fn fetch_at_end(&mut self, editor: &mut dyn Editor) {
-        let at_end = self.focused().and_then(Cell::shown).is_some_and(|s| s.cursor.0 + 1 >= s.order.len());
-        if at_end && self.ready(&Command::FetchMore, editor.session()).is_ok() { self.apply(Command::FetchMore, editor); }
+    /// Each open file's dialect and catalog, once per change of its link or its schema.
+    fn tell_sql(&mut self, editor: &mut dyn Editor, open: &HashSet<PathBuf>) {
+        let gone: Vec<PathBuf> = self.told.sql.keys().filter(|p| !open.contains(*p)).cloned().collect();
+        for path in gone {
+            self.told.sql.remove(&path);
+            editor.dispatch(Code::SetHostSql { path, dialect: None, catalog: None });
+        }
+        for path in open.iter().filter(|p| is_sql(p)) {
+            let link = self.connection_of(path).and_then(|c| self.links.iter().find(|l| l.connection.id == c.id));
+            let now = link.map(|l| (l.serial, l.catalog.is_some()));
+            if self.told.sql.get(path).copied() == now { continue; }
+            let (dialect, catalog) = link.map_or((None, None), |l| (Some(code_core::sql_dialect::Dialect::Sqlite), l.catalog.clone()));
+            match now { Some(now) => { self.told.sql.insert(path.clone(), now); } None => { self.told.sql.remove(path); } }
+            editor.dispatch(Code::SetHostSql { path: path.clone(), dialect, catalog });
+        }
     }
 
-    /// Keys return to the editor once the focused cell shows no result.
-    fn settle_area(&mut self) {
-        if self.focused().and_then(Cell::shown).is_none() { (self.area, self.filtering) = (Area::Editor, false); }
+    /// The mark, the status item and a new notice, each once per change.
+    fn tell(&mut self, editor: &mut dyn Editor) {
+        let mark = self.mark.as_ref().map(|(f, r, _)| (f.clone(), r.clone()));
+        if mark != self.told.mark {
+            let (path, range) = match (&mark, &self.told.mark) {
+                (Some((f, r)), _) => (f.clone(), Some(r.clone())),
+                (None, Some((f, _))) => (f.clone(), None),
+                (None, None) => (PathBuf::new(), None),
+            };
+            editor.dispatch(Code::SetHostMark { path, range });
+            self.told.mark = mark;
+        }
+        let status = self.status(editor.session());
+        if status != self.told.status {
+            editor.dispatch(Code::SetHostStatus(status.clone()));
+            self.told.status = status;
+        }
+        if self.notice != self.told.notice {
+            if let Some(notice) = &self.notice { editor.dispatch(Code::Notice(notice.clone())); }
+            self.told.notice = self.notice.clone();
+        }
     }
 
-    fn with_shown(&mut self, change: impl FnOnce(&mut Statement)) {
-        let focused = self.book.focused();
-        if let Some(s) = self.book.cells.get_mut(focused).and_then(Cell::shown_mut) { change(s); }
+    fn reload(&mut self) {
+        let (connections, mut problems) = connections::load(self.config.connections.as_deref());
+        problems.extend(consoles::ensure(&self.consoles, &connections));
+        // A link whose connection changed or went away closes; a failed one may open now.
+        self.links.retain(|l| connections.contains(&l.connection));
+        self.failed.clear();
+        (self.connections, self.problems) = (connections, problems);
+        self.themes = themes(&self.config);
+        self.asked.clear();
+        self.notice = Some(match (self.connections.len(), self.problems.first()) {
+            (_, Some(problem)) => format!("Reloaded; connections: {problem}"),
+            (0, None) => "Reloaded: no connections".to_owned(),
+            (n, None) => format!("Reloaded: {n} connections"),
+        });
     }
 
-    /// Gives the editor the connection's dialect and schema for the focused cell, once per change.
-    fn sync_editor(&mut self, editor: &mut dyn Editor) {
-        let Some(cell) = self.focused() else { return };
-        let Some(tab) = cell.tab.filter(|_| cell.kind == CellKind::Sql) else { return };
-        let (dialect, catalog) = match &self.link {
-            Some(link) => (Some(code_core::sql_dialect::Dialect::Sqlite), link.catalog.clone()),
-            None => (None, None),
-        };
-        editor.dispatch(Code::SetHostSql { tab, dialect, catalog });
-    }
-
-    /// Opens connection `i` for the notebook; the previous one's open results fetch no more.
-    fn connect(&mut self, i: usize) {
+    /// `file` runs against connection `i` from now on, also after a restart.
+    fn pick(&mut self, file: PathBuf, i: usize) {
         let Some(connection) = self.connections.get(i).cloned() else { return };
-        self.disconnect();
+        if let Err(e) = self.files.set(file, connection.id.clone()) { self.notice = Some(format!("The choice is kept until Lenz SQL quits: {e}")); }
+        self.open(&connection.id);
+    }
+
+    /// Opens connection `id` unless it is open or failed.
+    fn open(&mut self, id: &str) {
+        if self.links.iter().any(|l| l.connection.id == id) || self.failed.contains_key(id) { return; }
+        let Some(connection) = self.connections.iter().find(|c| c.id == id).cloned() else { return };
         self.serial += 1;
         match sqlite::Sqlite::open(&connection.path, self.serial, self.outbox.clone()) {
             Ok(db) => {
                 let history = history::History::open(self.config.history.as_deref(), &connection.name);
-                self.link = Some(Link { connection, serial: self.serial, db, catalog: None, history });
+                self.links.push(Link { connection, serial: self.serial, db, catalog: None, history });
             }
-            Err(e) => self.notice = Some(format!("Cannot open {}: {e}", connection.name)),
+            Err(e) => {
+                self.notice = Some(format!("Cannot open {}: {e}", connection.name));
+                self.failed.insert(connection.id, e);
+            }
         }
     }
 
-    fn disconnect(&mut self) {
-        self.link = None;
-        for s in self.book.cells.iter_mut().flat_map(|c| c.results.iter_mut()) {
-            s.rows.more = false;
-            s.fetching = false;
+    fn show_result(&mut self, editor: &Session, to: impl FnOnce(&Results) -> usize) {
+        if let Some(r) = active_file(editor).and_then(|f| self.results.get_mut(&f)) { r.shown = to(r).min(r.statements.len().saturating_sub(1)); }
+    }
+
+    fn shown_mut(&mut self, editor: &Session) -> Option<&mut Statement> { self.results.get_mut(&active_file(editor)?)?.shown_mut() }
+
+    fn with_shown(&mut self, editor: &Session, change: impl FnOnce(&mut Statement)) {
+        if let Some(s) = self.shown_mut(editor) { change(s); }
+    }
+
+    /// Reaching the last fetched row asks for the next page, as scrolling there does.
+    fn fetch_at_end(&mut self, editor: &mut dyn Editor) {
+        let at_end = self.results(editor.session()).and_then(Results::shown).is_some_and(|s| s.cursor.0 + 1 >= s.order.len());
+        if at_end && self.ready(&Command::FetchMore, editor.session()).is_ok() { self.apply(Command::FetchMore, editor); }
+    }
+
+    /// Ends the cursors of `results` still open.
+    fn close(&self, results: &Results) {
+        for s in results.statements.iter().filter(|s| s.rows.more) {
+            for link in &self.links { link.db.close(s.id); }
         }
     }
 
-    /// Closes the cursors of `cell`'s results.
-    fn close(&self, cell: &Cell) {
-        if let Some(link) = &self.link {
-            for s in cell.results.iter().filter(|s| s.rows.more) { link.db.close(s.id); }
-        }
-    }
-
-    /// Starts a run of the focused cell, its selection, or every SQL cell.
+    /// Starts a run of the active file: the statement at the caret, the selection, or every statement.
     fn start(&mut self, kind: RunKind, editor: &Session) {
         let now = (self.config.clock)();
-        let focused = self.book.focused();
-        let mut queue: VecDeque<u64> = match kind {
-            RunKind::All => self.book.cells.iter().filter(|c| c.kind == CellKind::Sql).map(|c| c.id).collect(),
-            _ => self.book.cells.get(focused).map(|c| c.id).into_iter().collect(),
+        let state = editor.state();
+        let Some((file, view)) = state.active().and_then(|t| Some((t.source().to_path_buf(), state.view(t.id())?))) else { return };
+        let snapshot = view.snapshot();
+        let Some(text) = snapshot.copy_range(0..snapshot.len_bytes()) else { return };
+        let (offset, part) = match (kind, selection(editor)) {
+            (RunKind::Selection, Some(r)) => (r.start, text.get(r).unwrap_or_default()),
+            _ => (0, text.as_str()),
         };
-        let selection = if kind == RunKind::Selection { self.selection(editor) } else { None };
-        let Some(first) = queue.pop_front() else { self.notice = Some("No SQL cells to run".into()); return };
-        self.run = Some(Run { kind, started: now, queue, cell: first, cell_started: now, sent: None, first: self.serial + 1, stopping: false, statements: 0 });
-        self.begin_cell(first, selection, editor);
-    }
-
-    /// Prepares cell `id`'s statements (all of them, or those of `selection`) and sends the first.
-    fn begin_cell(&mut self, id: u64, selection: Option<std::ops::Range<usize>>, editor: &Session) {
-        let Some(index) = self.book.index(id) else { return self.finish() };
-        let text = self.book.text(editor, index);
-        let (offset, part) = match &selection {
-            Some(r) => (r.start, text.get(r.clone()).unwrap_or_default()),
-            None => (0, &*text),
-        };
-        let ranges = split::statements(part);
-        let mut statements = Vec::with_capacity(ranges.len());
-        for r in ranges {
+        let mut ranges = split::statements(part);
+        if kind == RunKind::Statement {
+            let caret = state.selection().map_or(0, |s| s.head);
+            ranges = at_caret(&ranges, caret).into_iter().collect();
+        }
+        if ranges.is_empty() { self.notice = Some("No statement to run here".into()); return; }
+        let Some(link) = self.connection_of(&file).and_then(|c| self.links.iter().find(|l| l.connection.id == c.id)) else { return };
+        let (link, name) = (link.serial, link.connection.name.clone());
+        let first = self.serial + 1;
+        let statements = ranges.into_iter().map(|r| {
             self.serial += 1;
             let sql = part.get(r.clone()).unwrap_or_default().to_owned();
-            statements.push(Statement::new(self.serial, r.start + offset..r.end + offset, sql));
-        }
-        if let Some(cell) = self.book.cells.get(index) { self.close(cell); }
-        let now = (self.config.clock)();
-        if let Some(cell) = self.book.cells.get_mut(index) {
-            cell.results = statements;
-            cell.ran = text.clone();
-            cell.shown = 0;
-            cell.total = None;
-        }
-        if let Some(run) = &mut self.run { run.cell = id; run.cell_started = now; }
-        self.send_next(editor);
+            Statement::new(self.serial, r.start + offset..r.end + offset, sql)
+        }).collect();
+        if let Some(old) = self.results.insert(file.clone(), Results { statements, shown: 0, connection: name, total: None }) { self.close(&old); }
+        self.mark = Some((file.clone(), 0..0, snapshot.key()));
+        self.run = Some(Run { file, link, started: now, sent: None, first, stopping: false, failed: false, statements: 0 });
+        self.send_next();
     }
 
-    /// Sends the running cell's next queued statement; at the cell's end, the next cell or the end of the run.
-    fn send_next(&mut self, editor: &Session) {
+    /// Sends the run's next queued statement; at the end, finishes the run.
+    fn send_next(&mut self) {
         let Some(run) = &self.run else { return };
-        let (cell_id, stopping) = (run.cell, run.stopping);
+        let (file, link, stop) = (run.file.clone(), run.link, run.stopping || run.failed);
         let now = (self.config.clock)();
-        let next = self.book.cell_mut(cell_id).and_then(|c| c.results.iter_mut().find(|s| s.state == State::Queued));
-        match (next, &self.link) {
-            (Some(s), Some(link)) if !stopping => {
+        let link = self.links.iter().find(|l| l.serial == link);
+        let next = self.results.get_mut(&file).and_then(|r| r.statements.iter_mut().find(|s| s.state == State::Queued));
+        match (next, link) {
+            (Some(s), Some(link)) if !stop => {
                 s.state = State::Running;
                 link.db.run(s.id, s.sql.clone());
+                let range = s.range.clone();
                 if let Some(run) = &mut self.run { run.sent = Some((s.id, now)); run.statements += 1; }
+                if let Some((_, r, _)) = &mut self.mark { *r = range; }
             }
-            _ => {
-                let started = self.run.as_ref().map_or(now, |r| r.cell_started);
-                let failed = self.book.cell_mut(cell_id).map(|cell| {
-                    for s in cell.results.iter_mut().filter(|s| s.state == State::Queued) { s.state = State::Skipped; }
-                    cell.total = Some(now.saturating_duration_since(started));
-                    cell.results.iter().any(|s| matches!(s.state, State::Failed(_) | State::Stopped))
-                }).unwrap_or(false);
-                let next = self.run.as_mut().filter(|r| !failed && !r.stopping).and_then(|r| r.queue.pop_front());
-                match next {
-                    Some(id) => self.begin_cell(id, None, editor),
-                    None => self.finish(),
-                }
-            }
+            _ => self.finish(),
         }
     }
 
     fn finish(&mut self) {
         let Some(run) = self.run.take() else { return };
-        let total = book::seconds((self.config.clock)().saturating_duration_since(run.started));
+        let now = (self.config.clock)();
+        if let Some(results) = self.results.get_mut(&run.file) {
+            for s in results.statements.iter_mut().filter(|s| s.state == State::Queued) { s.state = State::Skipped; }
+            results.total = Some(now.saturating_duration_since(run.started));
+        }
+        self.mark = None;
+        let total = statement::seconds(now.saturating_duration_since(run.started));
         let n = run.statements;
-        self.notice = Some(match (run.stopping, n) {
-            (true, _) => format!("Stopped after {total}"),
-            (false, 1) => format!("Ran 1 statement in {total} client time"),
-            (false, n) => format!("Ran {n} statements in {total} client time"),
+        self.notice = Some(match (run.stopping, run.failed, n) {
+            (true, _, _) => format!("Stopped after {total}"),
+            (false, true, _) => format!("Failed after {total}"),
+            (false, false, 1) => format!("Ran 1 statement in {total} client time"),
+            (false, false, n) => format!("Ran {n} statements in {total} client time"),
         });
+    }
+
+    /// Ends the run at once (its file closed): the running statement is interrupted and the rest skipped.
+    fn abandon(&mut self) {
+        let Some(run) = &mut self.run else { return };
+        run.stopping = true;
+        if let Some(link) = self.links.iter().find(|l| l.serial == run.link) { link.db.stop(run.first..=self.serial); }
+        self.finish();
     }
 
     fn stop(&mut self, editor: &Session) {
         let Some(run) = &mut self.run else {
             // No run: the shown result's fetch.
-            if let (Some(link), Some(s)) = (&self.link, self.focused().and_then(Cell::shown).filter(|s| s.fetching)) { link.db.stop_fetch(s.fetch); }
+            if let (Some(link), Some(s)) = (self.active_link(editor), self.results(editor).and_then(Results::shown).filter(|s| s.fetching)) { link.db.stop_fetch(s.fetch); }
             return;
         };
         run.stopping = true;
-        if let Some(link) = &self.link { link.db.stop(run.first..=self.serial); }
-        if run.sent.is_none() { self.send_next(editor); }
+        if let Some(link) = self.links.iter().find(|l| l.serial == run.link) { link.db.stop(run.first..=self.serial); }
+        if run.sent.is_none() { self.send_next(); }
     }
 
-    /// Applies a reply from the database thread; a reply for another connection or a statement no longer shown is
+    /// Applies a reply from a database thread; a reply for a closed connection or a statement no longer shown is
     /// dropped.
     pub fn receive(&mut self, event: sqlite::Event, editor: &mut dyn Editor) {
-        self.apply_event(event, editor);
-        self.settle_area();
+        self.apply_event(event);
+        self.sync(editor);
     }
 
-    fn apply_event(&mut self, event: sqlite::Event, editor: &mut dyn Editor) {
+    fn apply_event(&mut self, event: sqlite::Event) {
         let serial = match &event {
             sqlite::Event::Opened { connection, .. } | sqlite::Event::Page { connection, .. } | sqlite::Event::Failed { connection, .. } => *connection,
         };
-        if self.link.as_ref().is_none_or(|l| l.serial != serial) { return; }
-        let sent = self.run.as_ref().and_then(|r| r.sent).map(|(id, _)| id);
+        let Some(at) = self.links.iter().position(|l| l.serial == serial) else { return };
+        let sent = self.run.as_ref().filter(|r| r.link == serial).and_then(|r| r.sent).map(|(id, _)| id);
         match event {
             sqlite::Event::Opened { catalog, .. } => match catalog {
                 Ok(catalog) => {
-                    if let Some(link) = &mut self.link { link.catalog = Some(catalog); }
-                    self.notice = self.link.as_ref().map(|l| format!("Connected to {} (read-only)", l.connection.name));
-                    self.sync_editor(editor);
+                    self.links[at].catalog = Some(catalog);
+                    self.notice = Some(format!("Connected to {} (read-only)", self.links[at].connection.name));
                 }
                 Err(e) => {
-                    self.notice = Some(format!("Cannot open {}: {e}", self.link.as_ref().map(|l| l.connection.name.as_str()).unwrap_or_default()));
-                    self.link = None;
+                    let link = self.links.remove(at);
+                    self.notice = Some(format!("Cannot open {}: {e}", link.connection.name));
+                    self.failed.insert(link.connection.id, e);
                 }
             },
             sqlite::Event::Page { statement, columns, rows, more, changes, elapsed, .. } => {
@@ -939,9 +986,9 @@ impl Sql {
                 s.reorder();
                 let (count, sql) = (s.changes.unwrap_or(s.rows.len() as u64), s.sql.clone());
                 // A result past its bound, or one Stop already closed, ends its cursor.
-                if more && !keep && let Some(link) = &self.link { link.db.close(statement); }
-                if first { self.remember(sql, elapsed, Some(count), history::Outcome::Done); }
-                if sent == Some(statement) { self.statement_ended(editor.session()); }
+                if more && !keep { self.links[at].db.close(statement); }
+                if first { self.remember(at, sql, elapsed, Some(count), history::Outcome::Done); }
+                if sent == Some(statement) { self.statement_ended(); }
             }
             sqlite::Event::Failed { statement, error, elapsed, .. } => {
                 let stopping = self.run.as_ref().is_some_and(|r| r.stopping);
@@ -957,33 +1004,48 @@ impl Sql {
                 s.state = if stopping { State::Stopped } else { State::Failed(error) };
                 s.elapsed = Some(elapsed);
                 let sql = s.sql.clone();
-                // The cell stops at its first failure.
-                if let Some(cell) = self.run.as_ref().map(|r| r.cell).and_then(|id| self.book.cell_mut(id)) {
-                    for s in cell.results.iter_mut().filter(|s| s.state == State::Queued) { s.state = State::Skipped; }
-                }
-                self.remember(sql, elapsed, None, if stopping { history::Outcome::Stopped } else { history::Outcome::Failed });
-                self.statement_ended(editor.session());
+                // A run stops at its first failure.
+                if let Some(run) = &mut self.run { run.failed |= !stopping; }
+                self.remember(at, sql, elapsed, None, if stopping { history::Outcome::Stopped } else { history::Outcome::Failed });
+                self.statement_ended();
             }
         }
     }
 
-    fn statement_ended(&mut self, editor: &Session) {
+    fn statement_ended(&mut self) {
         if let Some(run) = &mut self.run { run.sent = None; }
-        self.send_next(editor);
+        self.send_next();
     }
 
     fn find(&mut self, statement: u64) -> Option<&mut Statement> {
-        self.book.cells.iter_mut().flat_map(|c| c.results.iter_mut()).find(|s| s.id == statement)
+        self.results.values_mut().flat_map(|r| r.statements.iter_mut()).find(|s| s.id == statement)
     }
 
-    fn remember(&mut self, sql: String, elapsed: Duration, rows: Option<u64>, outcome: history::Outcome) {
-        let Some(link) = &mut self.link else { return };
+    fn remember(&mut self, link: usize, sql: String, elapsed: Duration, rows: Option<u64>, outcome: history::Outcome) {
         let at = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let millis = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
-        if let Err(e) = link.history.add(history::Entry { at, sql, millis, rows, outcome }) {
+        if let Err(e) = self.links[link].history.add(history::Entry { at, sql, millis, rows, outcome }) {
             self.notice = Some(format!("History not saved: {e}"));
         }
     }
+}
+
+/// The active tab's file, as Lenz Code reports its path.
+fn active_file(editor: &Session) -> Option<PathBuf> {
+    editor.state().active().filter(|t| t.is_file()).map(|t| t.source().to_path_buf())
+}
+
+fn is_sql(path: &Path) -> bool { path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sql")) }
+
+/// The active file's selection, when text is selected.
+fn selection(editor: &Session) -> Option<Range<usize>> {
+    editor.state().active()?;
+    editor.state().selection().map(|s| s.range()).filter(|r| !r.is_empty())
+}
+
+/// The statement the caret is in or right after; between statements, the one before it; before the first, the first.
+pub fn at_caret(statements: &[Range<usize>], caret: usize) -> Option<Range<usize>> {
+    statements.iter().rev().find(|r| r.start <= caret).or_else(|| statements.first()).cloned()
 }
 
 /// The selected value of `s` with a title naming its column and row.

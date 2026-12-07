@@ -283,24 +283,21 @@ pub(crate) struct App {
     pub(crate) copied: bool,
     pub(crate) preview_scroll: HashMap<TabId, (PreviewSource, usize)>,
 }
-impl crate::keys::Keys for App {
-    fn session(&self) -> &Session { &self.session }
-    fn dispatch(&mut self, command: Command) { App::dispatch(self, command) }
-    fn run(&mut self, id: CommandId) { App::run(self, id) }
-    fn draft_context(&self) -> bool { App::draft_context(self) }
-}
-
 impl App {
     pub fn new(config: Config, path: Option<PathBuf>) -> Self {
         Self::with_text_input(config, path, cfg!(any(target_os = "linux", target_os = "macos")))
     }
     fn with_text_input(config: Config, path: Option<PathBuf>, enabled: bool) -> Self {
+        Self::with_session(Session::with_text_input(config, enabled), path)
+    }
+    /// The view of `session` (a host's, already set up), opened on `path`.
+    pub(crate) fn with_session(session: Session, path: Option<PathBuf>) -> Self {
         let mut app = Self {
             // Unit tests read plain labels unless they choose glyphs (the default has its own test).
             icons_override: if cfg!(test) { Some(false) } else { std::env::var("LENZ_ICONS").ok().map(|v| v == "nerd") },
             mac_keys: cfg!(target_os = "macos"),
             follow_seen: 0,
-            session: Session::with_text_input(config, enabled),
+            session,
             modal: None,
             focus: Focus::Text,
             tree_at: 0,
@@ -721,6 +718,8 @@ impl App {
     }
 
     pub fn run(&mut self, id: CommandId) {
+        // A command the host hides runs from no button, key or menu either.
+        if self.session.state().hidden(id) { return; }
         if matches!(id, CommandId::CopyRevision | CommandId::CopyActivityLog | CommandId::CopyServerDetails) && self.session.disabled(id).is_none() {
             self.run_command(id);
             self.copied = true;
@@ -2626,15 +2625,106 @@ impl App {
             && self.session.state().active().and_then(|t| self.session.state().view(t.id())).is_some_and(|v| !matches!(v.rendering(), Some(Rendering::Preview(_) | Rendering::Pending)))
     }
 
+    fn draft_target(&self) -> Option<(TabId, SnapshotKey, std::ops::Range<usize>)> {
+        if !self.draft_context() { return None; }
+        let state = self.session.state();
+        let view = state.view(state.active()?.id())?;
+        if view.edit_disabled().is_some() || matches!(view.rendering(), Some(Rendering::Preview(_) | Rendering::Pending)) { return None; }
+        let range = if let Some(selection) = view.tab().selection() { selection.range() }
+            else { let start = view.snapshot().line_range(view.tab().top_line())?.start; start..start };
+        Some((view.tab().id(), view.snapshot().key(), range))
+    }
+
     /// Typed text replaces every selection of the focused view; the core makes it one transaction.
-    fn replace_draft_input(&mut self, text: &str, kind: EditKind) -> bool { crate::keys::replace_draft_input(self, text, kind) }
+    fn replace_draft_input(&mut self, text: &str, kind: EditKind) -> bool {
+        if self.draft_target().is_none() {
+            if self.draft_context() && self.session.disabled(CommandId::Paste).is_some() { return true; }
+            return false;
+        }
+        self.dispatch(Command::InsertText { text: text.to_owned(), kind });
+        true
+    }
 
-    fn draft_key(&mut self, key: KeyEvent) -> bool { crate::keys::draft_key(self, key) }
+    fn draft_key(&mut self, key: KeyEvent) -> bool {
+        if !self.draft_context() { return false; }
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        let other = key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SUPER | KeyModifiers::META);
+        match key.code {
+            KeyCode::Home | KeyCode::End if !other => {
+                let motion=match (control,key.code) { (true,KeyCode::Home)=>Motion::DocumentStart,(true,_)=>Motion::DocumentEnd,(false,KeyCode::Home)=>Motion::LineStart,_=>Motion::LineEnd };
+                self.dispatch(if key.modifiers.contains(KeyModifiers::SHIFT){Command::Extend(motion)}else{Command::MoveCaret(motion)});
+                true
+            }
+            KeyCode::Char('z') if control && !other => {
+                if self.draft_target().is_none() { return false; }
+                self.run(if key.modifiers.contains(KeyModifiers::SHIFT) { CommandId::Redo } else { CommandId::Undo });
+                true
+            }
+            // Ctrl+Shift+V is Markdown Source / Preview, as in the GUI, not Paste.
+            KeyCode::Char('x' | 'v') if control && !other && !(key.code == KeyCode::Char('v') && key.modifiers.contains(KeyModifiers::SHIFT)) => {
+                if !self.session.text_input_enabled() { return false; }
+                self.run(if key.code == KeyCode::Char('x') { CommandId::Cut } else { CommandId::Paste }); true
+            }
+            // Cmd+Backspace, where the terminal reports Cmd (the kitty keyboard protocol), deletes the lines the
+            // selections touch, as in the GUI and IntelliJ's macOS keymap. Most macOS terminals send it as Ctrl+U
+            // instead (iTerm2's Natural Text Editing, Ghostty), so on macOS Ctrl+U in the text does the same.
+            KeyCode::Backspace if key.modifiers.contains(KeyModifiers::SUPER) && !control && !key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::META | KeyModifiers::SHIFT) => {
+                if self.draft_target().is_none() { return false; }
+                self.run(CommandId::DeleteLine); true
+            }
+            KeyCode::Char('u') if control && !other && !key.modifiers.contains(KeyModifiers::SHIFT) && CMD_BACKSPACE_IS_CTRL_U => {
+                if self.draft_target().is_none() { return false; }
+                self.run(CommandId::DeleteLine); true
+            }
+            // Ctrl (where the terminal reports it with Backspace) or Alt deletes to the word stop, as IntelliJ's
+            // Ctrl+Backspace / Ctrl+Delete; a Ctrl+Backspace sent as Ctrl+H or Ctrl+W stays that key's command.
+            KeyCode::Backspace | KeyCode::Delete if !key.modifiers.intersects(KeyModifiers::SUPER | KeyModifiers::META) => {
+                if self.draft_target().is_none() { return false; }
+                let word = key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+                self.dispatch(Command::Delete { backward: key.code == KeyCode::Backspace, word }); true
+            }
+            KeyCode::Enter if !control && !other => {
+                let newline = self.session.state().active().and_then(|t| self.session.state().view(t.id())).map_or("\n", |v| v.input_newline());
+                self.replace_draft_input(newline, EditKind::Typing)
+            }
+            // Tab indents what is selected (or inserts the file's step); Shift+Tab, sent as BackTab or Tab+Shift,
+            // takes a step back. A completion popup took the key before this.
+            KeyCode::Tab | KeyCode::BackTab if !control && !key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SUPER | KeyModifiers::META) => {
+                if self.draft_target().is_none() { return false; }
+                let outdent = key.code == KeyCode::BackTab || key.modifiers.contains(KeyModifiers::SHIFT);
+                self.run(if outdent { CommandId::OutdentSelection } else { CommandId::IndentSelection });
+                true
+            }
+            KeyCode::Char(character) if !control && !other && !character.is_control() => self.replace_draft_input(&character.to_string(), EditKind::Typing),
+            _ => false,
+        }
+    }
 
-    /// The completion keys ([`crate::keys::completion_key`]), and Alt+Page/Home/End scrolling the completion's
-    /// documentation beside its list, whose size only this view knows.
+    /// Ctrl+Space (or the terminal's NUL for it) asks for completion; while its popup shows, it takes Up/Down/Page
+    /// keys, Tab/Enter (accept) and Esc. Every other key, punctuation included, types as usual.
     fn completion_key(&mut self, key: KeyEvent) -> bool {
         if !self.draft_context() { return false; }
+        let control = key.modifiers.contains(KeyModifiers::CONTROL);
+        let other = key.modifiers.intersects(KeyModifiers::ALT | KeyModifiers::SHIFT | KeyModifiers::SUPER | KeyModifiers::META);
+        if !other && (key.code == KeyCode::Null || (control && key.code == KeyCode::Char(' '))) { self.run(CommandId::Completion); return true; }
+        // The quick-fix list takes the same keys while it shows.
+        if !control && !other && self.session.state().code_actions().is_some() {
+            let command = match key.code {
+                KeyCode::Up => Command::MoveCodeAction(-1),
+                KeyCode::Down => Command::MoveCodeAction(1),
+                KeyCode::PageUp => Command::MoveCodeAction(-(crate::render::COMPLETION_ROWS as isize)),
+                KeyCode::PageDown => Command::MoveCodeAction(crate::render::COMPLETION_ROWS as isize),
+                KeyCode::Enter | KeyCode::Tab => Command::ApplyCodeAction,
+                KeyCode::Esc => Command::CloseCodeActions,
+                _ => return false,
+            };
+            self.dispatch(command);
+            return true;
+        }
+        if !control && !other && key.code == KeyCode::Esc && self.session.state().completion().is_none() && self.session.state().signature_help().is_some() {
+            self.dispatch(Command::CloseSignature);
+            return true;
+        }
         if key.modifiers==KeyModifiers::ALT && self.session.state().completion().is_some() && matches!(key.code,KeyCode::PageUp|KeyCode::PageDown|KeyCode::Home|KeyCode::End) {
             let height=self.layout.completion_doc.height as usize;
             let maximum=self.layout.completion_doc_rows.saturating_sub(height);
@@ -2642,7 +2732,18 @@ impl App {
             self.layout.completion_doc_top=match key.code {KeyCode::Home=>0,KeyCode::End=>maximum,KeyCode::PageUp=>top.saturating_sub(height),_=>top.saturating_add(height).min(maximum)};
             return true;
         }
-        crate::keys::completion_key(self, key)
+        if control || other || self.session.state().completion().is_none() { return false; }
+        let command = match key.code {
+            KeyCode::Up => Command::MoveCompletion(-1),
+            KeyCode::Down => Command::MoveCompletion(1),
+            KeyCode::PageUp => Command::MoveCompletion(-(crate::render::COMPLETION_ROWS as isize)),
+            KeyCode::PageDown => Command::MoveCompletion(crate::render::COMPLETION_ROWS as isize),
+            KeyCode::Enter | KeyCode::Tab => Command::AcceptCompletion,
+            KeyCode::Esc => Command::CloseCompletion,
+            _ => return false,
+        };
+        self.dispatch(command);
+        true
     }
 
     fn explorer_search_key(&mut self, key: KeyEvent) -> bool {

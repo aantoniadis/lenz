@@ -2,39 +2,44 @@
 
 For the code reader, see the [terminal editor guide](code/tui.md).
 
-**Lenz SQL** (`lenz sql --tui [NOTEBOOK.sql]`, installed as `lenz-sql-tui`) is in development. Both adapters run
-the same `crates/sql-core` notebook over SQLite connections listed in `connections.toml` (opened read-only):
+**Lenz SQL** (`lenz sql --tui [FILE.sql]`, installed as `lenz-sql-tui`) is in development. Both adapters run
+the same `crates/sql-core` over SQLite connections listed in `connections.toml` (opened read-only), inside Lenz
+Code's whole view:
 
-- A `.sql` file is a notebook: `-- %%` starts an SQL cell and `-- %% md` a Markdown cell; a file without markers is
-  one cell. The focused cell is a hosted Lenz Code editor (editing, undo, the completion list and parameter
-  information, with the connection's dialect and catalog); other cells show highlighted SQL or Markdown with
-  headings set off. Save (Ctrl+S) rewrites only edited cells, keeping markers and the file's line endings (lines
-  typed into a CRLF notebook are written with CRLF), and refuses a file changed on disk.
-- **Run** (F5, or Ctrl+Enter in the GUI) runs the cell, or the selection when there is one; **Run All** is
-  Shift+F5; **Stop** is Ctrl+F2 and skips queued statements, or ends a Fetch More (the pages before it stay). The status line names the cell, the statement and the
-  time while it runs; the running statement is marked in cells other than the focused one.
-- Each statement has a result tab: a typed grid of 500-row pages (Fetch More, or moving past the last row), bounded
-  at 200,000 rows or 64 MiB with a notice; view-only sort and filter; NULL dimmed and distinct from empty text; a
-  value viewer (Enter); statement and fetch times. A filter matches values' shown text, never NULL. **Query
-  History** keeps 1,000 statements per connection, newest first, with when, how long, rows and outcome, and no
-  result values; typing filters it.
-- Keys: Alt+Up / Alt+Down (or Up on a cell's first line, Down on its last) move between cells; F6 moves between the
-  editor and the result grid (arrows, Page Up/Down, Home/End, `s` sort, `/` filter, `f` fetch, `[` `]` tabs, Esc
-  back); F10 opens the command menu, which lists disabled commands with their reasons; a dialog holds every key but
-  Ctrl+Q (which asks about unsaved cells) and Ctrl+F2. The GUI also has buttons, clickable cells, tabs, values and
-  column headers (sort); the wheel moves the grid's selection and scrolls a cell longer than its editor.
+- The explorer shows the consoles folder, `$XDG_DATA_HOME/lenz-sql/consoles/`: one folder per connection, named by
+  its `id` (its name when the list gives none), starting with an empty `console.sql`; Lenz SQL never writes into an
+  existing folder. A file's connection is its folder. Any other `.sql` file asks once for a connection when it
+  becomes active (or with **Choose Connection…**); the choice is kept in `$XDG_STATE_HOME/lenz-sql/files.json`.
+  Files are edited, saved and closed by Lenz Code itself, with its completion from the connection's catalog.
+- **Run Statement** (Ctrl+Enter in the GUI, F9 in the terminal) runs the selection, split into statements, or the
+  statement at the caret (between statements, the one before it); **Run File** (Ctrl+Shift+Enter, Shift+F9) runs
+  every statement top to bottom and stops at the first error; **Stop** (Ctrl+F2) ends the running statement and
+  skips the rest, or ends a Fetch More (the pages before it stay). Lenz Code's status bar shows the connection, or
+  the statement and time while one runs, and the running statement is marked in the editor until it ends or the
+  file is edited.
+- The results pane under the editor shows the active file's last run, a tab per statement: a typed grid of
+  500-row pages (Fetch More, or moving past the last row), bounded at 200,000 rows or 64 MiB with a notice;
+  view-only sort and filter; NULL dimmed and distinct from empty text; a value viewer (Enter); statement and fetch
+  times. Results stay until their file closes; closing a file while it runs stops the run. A filter matches
+  values' shown text, never NULL. **Query History** keeps 1,000 statements per connection, newest first, with
+  when, how long, rows and outcome, and no result values; typing filters it, and choosing one inserts it at the
+  caret.
+- Keys: F7 opens Lenz SQL's command menu, which lists disabled commands with their reasons; Lenz Code's own menu
+  stays on its keys. F6 moves between the editor and the result grid (arrows, Page Up/Down, Home/End, `s` sort, `/`
+  filter, `f` fetch, `[` `]` tabs, Esc back). A Lenz SQL dialog, then a Lenz Code dialog, holds the keys.
+- Lenz Code's version control, language servers, its own SQL dialect and metadata, terminal, tests, project tabs,
+  CSV and Markdown tools and About are hidden from its menus, keys and status bar in Lenz SQL. Lenz Code's
+  settings, recent folders and drafts for Lenz SQL are kept under Lenz SQL's own folders.
 
-A result with rows left keeps its cursor open for Fetch More until it is fetched to the end or its cell runs again:
-meanwhile later statements on that connection read the same snapshot, and a database in rollback-journal mode (not
-WAL) makes writers in other programs wait.
+A result with rows left keeps its cursor open for Fetch More until it is fetched to the end, its file runs again or
+closes: meanwhile later statements on that connection read the same snapshot, and a database in rollback-journal
+mode (not WAL) makes writers in other programs wait.
 
-Gaps, in both adapters unless named: Markdown cells set off headings but are not otherwise rendered; the terminal
-app has no mouse support; an untitled notebook cannot be saved (start with a path); a notebook does not remember
-its connection; the focused cell's editor does not mark the running statement; the completion list and parameter
-information take keys only (no clicks, no documentation scrolling); the terminal editor keeps Lenz Code's
-one-column scrollbar gap at its right edge (not drawn); Ctrl+Enter reaches the terminal app only where the terminal
-reports modified keys (F5 always runs). Themes
-come from the shared Lenz settings (read at start, not followed live), and About shows text without the logo.
+Gaps, in both adapters unless named: the explorer shows a connection's folder by its id, not its name; renaming a
+connection keeps its folder only when the list gives it an `id`; a removed connection's folder stays (Lenz SQL
+never deletes it); there is no schema section yet; Ctrl+Enter reaches the terminal app only where the terminal
+reports modified keys (F9 always runs). Themes come from the shared Lenz settings (read at start, not followed
+live), and About shows text without the logo.
 
 Lenz Code also offers optional **Vim Editing**, independent **Relative Line Numbers**, offline JSON formatting,
 richer Markdown source/preview styling, and explorer type-to-search in both adapters. See the

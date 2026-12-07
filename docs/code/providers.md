@@ -727,8 +727,8 @@ campaign remain unverified.
 
 Choose SQLite in **SQL Dialect…** for query-local completion, syntax problems and formatting from
 `sqlparser`'s SQLite dialect. No database is opened and no tool runs. Lenz Code reads no SQLite metadata for
-this dialect: Configure SQL Metadata says so; choose DuckDB to read a SQLite file's catalog. Lenz SQL notebook
-cells use this dialect with the connected database's tables.
+this dialect: Configure SQL Metadata says so; choose DuckDB to read a SQLite file's catalog. Lenz SQL's console
+files use this dialect with the connected database's tables.
 
 ## DuckDB offline editing
 

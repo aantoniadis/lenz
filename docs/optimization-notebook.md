@@ -4,6 +4,24 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## Host profile for Lenz SQL's workspace — 2026-12-07
+
+Lenz SQL now hosts Lenz Code's whole view; the hosted-pane seams below were removed again and `code-core` gained a
+host profile (hidden commands and status items, SQL context and a marked range per file path). Baseline `a09ceac`
+(the same binaries as below) against the ticket 12 tree, normal release profiles, three rounds in alternating order
+(baseline first, candidate first, baseline first) of the same three collectors.
+
+- GUI warm launch median of 20: baseline 158.6, 160.4, 158.7 ms; candidate 157.6, 158.3, 159.6 ms. Fresh-cache
+  launch 158.7–159.7 against 157.1–158.7 ms. Ten tabs settled RSS 218.8–219.3 against 217.7–218.7 MiB.
+- GUI edit 15.9 ms in every run; Undo 2.2–2.3 ms and Save 13.3–13.4 ms in both.
+- TUI first content 12.9–14.8 against 13.6–14.7 ms; input first byte median 0.76–0.92 against 0.77–0.92 ms;
+  stress median 0.84–0.91 against 0.86–0.89 ms; idle CPU 0 in both; settled RSS 54.7–55.7 against 53.2–54.9 MiB.
+- No difference beyond the run-to-run spread. Stripped executables against the baseline: `lenz-code` +485 KiB,
+  `lenz-code-tui` +525 KiB (the SQLite dialect, the host profile and the `code-tui` library target together).
+
+Lenz SQL itself has no earlier baseline. Native macOS and Windows remain unmeasured. Raw samples are in ignored
+`perf-results/lenz-sql-12/`.
+
 ## Editor seams for hosted panes — 2026-12-06
 
 The GUI's per-pane frame building and paint moved out of `ReaderView::render` into `pane_frame` and `paint_pane`,

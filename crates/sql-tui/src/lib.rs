@@ -1,33 +1,29 @@
-//! Lenz SQL's terminal adapter: translates keys into `sql-core` commands (and the focused cell's editing keys into
-//! the hosted Lenz Code pane) and draws the notebook with Ratatui. The `lenz-sql-tui` binary runs [`main`]. No GUI
-//! dependency. No mouse: every action has a key or a command menu row.
+//! Lenz SQL's terminal adapter: Lenz Code's whole view on the consoles folder in the top rows, the results pane
+//! below. Lenz SQL's keys are looked at first, then Lenz Code's view takes the rest; both change state only through
+//! their commands. The `lenz-sql-tui` binary runs [`main`]. No GUI dependency.
 #![forbid(unsafe_code)]
 
 use std::{
-    collections::HashMap,
     ffi::OsString,
     io::{self, IsTerminal, Write},
-    path::PathBuf,
     pin::Pin,
     process::ExitCode,
-    sync::Arc,
     task::Poll,
     time::{Duration, Instant},
 };
 
-use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use futures_lite::{StreamExt, future::block_on};
-use lenz_content::highlight::{Language, Parsed};
 use lenz_content::theme::Palette;
 use ratatui::{
     Frame,
     buffer::Buffer,
-    layout::{Constraint, Layout, Rect},
+    layout::Rect,
     style::{Color, Modifier, Style},
     text::Line,
     widgets::{Block, Borders, Clear, Paragraph},
 };
-use sql_core::{Area, CellKind, Command, Config, Dialog, Effect, GridMove, MENU, Move, Sql, State, Statement};
+use sql_core::{Area, Command, Config, Dialog, Effect, GridMove, MENU, Move, Sql, State, Statement};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[cfg(test)]
@@ -35,7 +31,7 @@ mod tests;
 #[cfg(all(test, feature = "gui-test"))]
 mod parity_tests;
 
-const HELP: &str = "Usage: lenz-sql-tui [NOTEBOOK.sql]
+const HELP: &str = "Usage: lenz-sql-tui [FILE.sql]
        lenz-sql-tui --help | --version
 lenz sql --tui takes the same arguments.";
 
@@ -54,7 +50,7 @@ pub fn main() -> ExitCode {
             println!("{} terminal\n{HELP}", sql_core::APP_NAME);
             return ExitCode::SUCCESS;
         }
-        [a] if !a.to_string_lossy().starts_with('-') => Some(PathBuf::from(a)),
+        [a] if !a.to_string_lossy().starts_with('-') => Some(std::path::PathBuf::from(a)),
         _ => {
             eprintln!("lenz-sql-tui: unexpected arguments\n{HELP}");
             return ExitCode::from(2);
@@ -64,7 +60,12 @@ pub fn main() -> ExitCode {
         eprintln!("lenz sql --tui needs an interactive terminal on stdin and stdout");
         return ExitCode::from(2);
     }
-    match run(App::new(Config::from_env(true), path)) {
+    let mut app = App::new(Config::from_env(true));
+    if let Some(path) = path {
+        // Relative to where it was started, as Lenz Code opens it.
+        app.editor.0.dispatch(code_core::session::Command::Open(std::path::absolute(&path).unwrap_or(path)));
+    }
+    match run(app) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("lenz-sql-tui: {e}");
@@ -82,17 +83,20 @@ enum Wake {
     Closed,
 }
 
-/// Wait for a key, a database reply, the editor's background work, or the next timer tick while something runs.
+/// Wait for input, a database reply, the editor's background work or theme, or the next timer: the editor's own
+/// deadline, and the run timer while something runs.
 async fn wait(input: &mut EventStream, app: &App) -> Wake {
-    let (sql, editor, themes) = (app.sql.events(), app.editor.completions(), app.editor.theme_updates());
-    let tick = (app.sql.busy() || app.redraw).then(|| Instant::now() + if app.redraw { Duration::ZERO } else { TICK });
+    let session = app.editor.session();
+    let (sql, editor, themes) = (app.sql.events(), session.completions(), session.theme_updates());
+    let tick = app.sql.busy().then(|| Instant::now() + TICK);
+    let deadline = [tick, app.editor.0.next_deadline()].into_iter().flatten().min();
     let mut pending: Vec<Pin<Box<dyn Future<Output = Wake> + '_>>> = vec![
         Box::pin(async { input.next().await.map_or(Wake::Closed, Wake::Input) }),
         Box::pin(async move { match sql.recv().await { Ok(e) => Wake::Sql(e), Err(_) => std::future::pending().await } }),
         Box::pin(async move { match editor.recv().await { Ok(c) => Wake::Editor(c), Err(_) => std::future::pending().await } }),
         Box::pin(async move { match themes.recv().await { Ok(t) => Wake::Theme(t), Err(_) => std::future::pending().await } }),
     ];
-    if let Some(at) = tick {
+    if let Some(at) = deadline {
         pending.push(Box::pin(async move {
             async_io::Timer::at(at).await;
             Wake::Tick
@@ -106,89 +110,59 @@ async fn wait(input: &mut EventStream, app: &App) -> Wake {
     }).await
 }
 
-/// Draw, then wait: an idle notebook neither polls nor repaints; a run repaints its timer ten times a second.
+/// Draw only after something changed, then wait: idle, nothing polls or repaints.
 fn run(mut app: App) -> io::Result<()> {
-    let mut terminal = ratatui::try_init()?;
-    let _restore = Restore;
-    restore_on_signal();
-    // Ctrl+Enter and other modified keys where the terminal reports them (as Lenz Code asks), and pastes whole.
-    #[cfg(not(windows))]
-    crossterm::execute!(io::stdout(), crossterm::event::EnableBracketedPaste, crossterm::event::PushKeyboardEnhancementFlags(
-        crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES
-            | crossterm::event::KeyboardEnhancementFlags::REPORT_EVENT_TYPES
-            | crossterm::event::KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES,
-    ))?;
-    // Windows' console reports modifiers itself; crossterm refuses the protocol there.
-    #[cfg(windows)]
-    crossterm::execute!(io::stdout(), crossterm::event::EnableBracketedPaste)?;
+    let (mut terminal, _restore) = code_tui::take_terminal()?;
     let mut input = EventStream::new();
-    let mut draw = true;
+    let (mut draw, mut pointer_text) = (true, false);
     loop {
-        if draw { terminal.draw(|frame| app.draw(frame))?; }
-        if let Some(text) = app.copy.take() { code_tui::clipboard(&mut io::stdout(), &text)?; }
-        draw = true;
-        match block_on(wait(&mut input, &app)) {
-            Wake::Input(event) => match event? {
-                Event::Key(key) => if app.key(key) == Some(Effect::Quit) { return Ok(()) },
-                Event::Paste(text) => app.paste(&text),
-                _ => {}
-            },
-            Wake::Sql(event) => app.sql.receive(event, &mut app.editor),
-            // Background work for the editor (its idle tick, every 5 s): drawn only when it changed what shows.
-            Wake::Editor(c) => draw = app.editor.dispatch(c).repaint,
-            Wake::Theme(t) => { app.editor.dispatch(code_core::session::Completion::Theme(Box::new(t))); }
-            Wake::Tick => {}
-            Wake::Closed => return Ok(()),
+        if draw {
+            terminal.draw(|frame| app.draw(frame))?;
+            app.editor.0.start_themes();
         }
+        app.editor.0.flush_clipboard(&mut io::stdout().lock())?;
+        if app.editor.0.pointer_text() != pointer_text {
+            pointer_text = app.editor.0.pointer_text();
+            code_tui::pointer(&mut io::stdout(), pointer_text)?;
+        }
+        draw = match block_on(wait(&mut input, &app)) {
+            Wake::Input(event) => {
+                if app.handle(event?) { return Ok(()); }
+                true
+            }
+            Wake::Sql(event) => { app.sql.receive(event, &mut app.editor); true }
+            // Background work for the editor: drawn only when it changed what shows.
+            Wake::Editor(c) => {
+                let shown = app.editor.0.apply(c);
+                app.sql.sync(&mut app.editor);
+                shown
+            }
+            Wake::Theme(t) => app.editor.0.apply(code_core::session::Completion::Theme(Box::new(t))),
+            Wake::Tick => app.editor.0.tick(Instant::now()) || app.sql.busy(),
+            Wake::Closed => return Ok(()),
+        };
         draw |= app.sql.drain(&mut app.editor);
         io::stdout().flush()?;
     }
 }
 
-struct Restore;
-impl Drop for Restore {
-    fn drop(&mut self) {
-        leave();
-    }
+/// Lenz Code's terminal view as Lenz SQL's core reaches it.
+pub struct View(pub code_tui::Editor);
+
+impl sql_core::Editor for View {
+    fn session(&self) -> &code_core::session::Session { self.0.session() }
+    fn dispatch(&mut self, command: code_core::session::Command) { self.0.dispatch(command); }
+    fn modal(&self) -> bool { self.0.modal() }
 }
 
-/// Gives the terminal back as it was.
-fn leave() {
-    #[cfg(not(windows))]
-    let _ = crossterm::execute!(io::stdout(), crossterm::event::PopKeyboardEnhancementFlags);
-    let _ = crossterm::execute!(io::stdout(), crossterm::event::DisableBracketedPaste);
-    ratatui::restore();
+impl View {
+    pub fn session(&self) -> &code_core::session::Session { self.0.session() }
 }
 
-/// SIGTERM or SIGHUP: give the terminal back, as quitting does, instead of leaving it in the alternate screen. One
-/// idle thread; a handler can't take the stdout lock.
-#[cfg(unix)]
-fn restore_on_signal() {
-    use signal_hook::consts::{SIGHUP, SIGTERM};
-    let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGTERM, SIGHUP]) else { return };
-    std::thread::spawn(move || {
-        if let Some(signal) = signals.forever().next() {
-            // held to exit: no frame is drawn after the terminal is restored
-            let _stdout = io::stdout().lock();
-            leave();
-            std::process::exit(128 + signal);
-        }
-    });
-}
-
-/// Windows ends a console program on Ctrl+Break or closing its window, which takes the console with it: there is
-/// no terminal left to give back.
-#[cfg(not(unix))]
-fn restore_on_signal() {}
-
-/// The terminal app: the core, the hosted editor pane, and what depends on the terminal's size.
+/// The terminal app: the core, Lenz Code's view, and the results pane's layout.
 pub struct App {
     pub(crate) sql: Sql,
-    /// The focused cell's editor, Lenz Code's hosted session.
-    pub(crate) editor: code_core::session::Session,
-    pane: code_tui::Pane,
-    /// Whether this frame drew the editor (its cell may be scrolled out of view).
-    pane_drawn: bool,
+    pub(crate) editor: View,
     /// The grid's first shown row and column, for the statement they were last clamped for.
     grid: (u64, usize, usize),
     /// Rows of the grid at the last draw (Page Up/Down).
@@ -197,99 +171,90 @@ pub struct App {
     dialog_top: usize,
     dialog_max: usize,
     dialog_page: usize,
-    /// Highlighted cells, by cell id, for the text they were parsed from.
-    syntax: HashMap<u64, (Arc<str>, Parsed)>,
-    /// Text the editor copied, for the terminal's clipboard.
-    copy: Option<String>,
-    /// The pane asked for another draw.
-    redraw: bool,
+    /// The results pane's rows as last dragged; 0 until then (a share of the screen).
+    pane_rows: u16,
+    /// The pane at the last draw, its result tabs' columns, and whether its heading is being dragged.
+    pane_at: Rect,
+    tabs_at: Vec<(std::ops::Range<u16>, usize)>,
+    dragging: bool,
 }
 
 impl App {
-    pub fn new(config: Config, path: Option<PathBuf>) -> Self {
-        let (sql, editor) = Sql::new(config, path.as_deref());
-        Self {
+    pub fn new(config: Config) -> Self {
+        let (sql, session) = Sql::new(config);
+        let root = sql.consoles().to_path_buf();
+        let mut app = Self {
             sql,
-            editor,
-            pane: code_tui::Pane::default(),
-            pane_drawn: false,
+            editor: View(code_tui::Editor::with_session(session, Some(root))),
             grid: (0, 0, 0),
             grid_page: 1,
             dialog_top: 0,
             dialog_max: 0,
             dialog_page: 1,
-            syntax: HashMap::new(),
-            copy: None,
-            redraw: false,
-        }
+            pane_rows: 0,
+            pane_at: Rect::default(),
+            tabs_at: Vec::new(),
+            dragging: false,
+        };
+        app.sql.sync(&mut app.editor);
+        app
     }
 
-    fn command(&mut self, command: Command) -> Option<Effect> {
+    fn command(&mut self, command: Command) {
         // A refused command leaves its reason as the core's notice.
-        Some(self.sql.run(command, &mut self.editor).unwrap_or(Effect::None))
+        if self.sql.run(command, &mut self.editor) == Ok(Effect::Quit) { self.editor.0.begin_quit(); }
     }
 
-    pub fn paste(&mut self, text: &str) {
-        if self.sql.dialog().is_none() && self.sql.area() == Area::Editor && self.sql.filtering().is_none() && let Some(effect) = self.pane.paste(&mut self.editor, text) {
-            self.copy = effect.copy.or(self.copy.take());
+    /// Terminal input: returns whether the app quits now.
+    pub fn handle(&mut self, event: Event) -> bool {
+        match event {
+            Event::Key(key) => self.key(key),
+            Event::Paste(text) if self.sql.dialog().is_none() => match self.sql.filtering(self.editor.session()).map(str::to_owned) {
+                Some(filter) => self.command(Command::Filter(filter + &text)),
+                None => { self.editor.0.handle(Event::Paste(text)); }
+            },
+            Event::Mouse(mouse) => self.mouse(mouse),
+            Event::Paste(_) => {}
+            event => { self.editor.0.handle(event); }
         }
+        self.sql.sync(&mut self.editor);
+        if self.editor.0.take_quit() { self.editor.0.begin_quit(); }
+        self.editor.0.closing() == Some(true)
     }
 
-    /// Route a key to the open dialog first, then to the notebook's keys, then to the focused cell's editor or
-    /// result. `None`: the key does nothing here.
-    pub fn key(&mut self, key: KeyEvent) -> Option<Effect> {
-        if key.kind == KeyEventKind::Release { return None; }
-        let (ctrl, shift, alt) = (key.modifiers.contains(KeyModifiers::CONTROL), key.modifiers.contains(KeyModifiers::SHIFT), key.modifiers.contains(KeyModifiers::ALT));
-        // Through any dialog: quit, and stop a run.
-        match key.code {
-            KeyCode::Char('q') if ctrl => return self.command(Command::Quit),
-            KeyCode::F(2) if ctrl => return self.command(Command::Stop),
-            _ => {}
+    /// Route a key to Lenz SQL's dialog, then to Lenz Code's, then to Lenz SQL's keys, then to the results grid or
+    /// Lenz Code's view.
+    pub fn key(&mut self, key: KeyEvent) {
+        if key.kind == KeyEventKind::Release {
+            if self.sql.dialog().is_none() { self.editor.0.handle(Event::Key(key)); }
+            return;
         }
-        if let Some(dialog) = self.sql.dialog().cloned() { return self.dialog_key(&dialog, key); }
-        if let Some(filter) = self.sql.filtering() {
+        if let Some(dialog) = self.sql.dialog().cloned() {
+            // Stop reaches a run through any dialog of Lenz SQL's.
+            if host_command(key) == Some(Command::Stop) { return self.command(Command::Stop); }
+            return self.dialog_key(&dialog, key);
+        }
+        if self.editor.0.modal() { self.editor.0.handle(Event::Key(key)); return; }
+        let (ctrl, alt) = (key.modifiers.contains(KeyModifiers::CONTROL), key.modifiers.contains(KeyModifiers::ALT));
+        if let Some(filter) = self.sql.filtering(self.editor.session()) {
             let mut text = filter.to_owned();
             match key.code {
                 KeyCode::Esc | KeyCode::Enter => return self.command(Command::EndFilter),
                 KeyCode::Backspace => { text.pop(); }
                 KeyCode::Char(c) if !ctrl && !alt => text.push(c),
-                _ => return None,
+                _ => return,
             }
             return self.command(Command::Filter(text));
         }
-        let command = match key.code {
-            KeyCode::F(10) => Some(Command::ShowCommands),
-            KeyCode::F(5) if shift => Some(Command::RunAll),
-            KeyCode::F(5) => Some(Command::Run),
-            KeyCode::Enter if ctrl => Some(Command::Run),
-            KeyCode::Char('s') if ctrl => Some(Command::Save),
-            KeyCode::Up if alt => Some(Command::PreviousCell),
-            KeyCode::Down if alt => Some(Command::NextCell),
-            KeyCode::F(6) => Some(Command::SwitchArea),
-            _ => None,
-        };
-        if let Some(command) = command { return self.command(command); }
+        if let Some(command) = host_command(key) { return self.command(command); }
         match self.sql.area() {
             Area::Results => self.result_key(key),
-            Area::Editor => self.editor_key(key),
+            Area::Editor => { self.editor.0.handle(Event::Key(key)); }
         }
     }
 
-    fn editor_key(&mut self, key: KeyEvent) -> Option<Effect> {
-        // Up on the first line and Down on the last move to the neighbouring cell, as the next line would.
-        let edge = match key.code {
-            KeyCode::Up if key.modifiers.is_empty() => Some(Command::EdgeUp),
-            KeyCode::Down if key.modifiers.is_empty() => Some(Command::EdgeDown),
-            _ => None,
-        };
-        if let Some(edge) = edge.filter(|c| self.sql.ready(c, &self.editor).is_ok()) { return self.command(edge); }
-        let effect = self.pane.key(&mut self.editor, key)?;
-        if let Some(text) = effect.copy { self.copy = Some(text); }
-        Some(Effect::None)
-    }
-
-    fn result_key(&mut self, key: KeyEvent) -> Option<Effect> {
-        let column = self.sql.book().cells().get(self.sql.book().focused()).and_then(|c| c.shown())?.cursor.1;
+    fn result_key(&mut self, key: KeyEvent) {
+        let Some(column) = self.sql.results(self.editor.session()).and_then(|r| r.shown()).map(|s| s.cursor.1) else { return };
         let page = self.grid_page;
         let command = match key.code {
             KeyCode::Esc => Command::SwitchArea,
@@ -307,33 +272,56 @@ impl App {
             KeyCode::Char('/') => Command::EditFilter,
             KeyCode::Char('[') => Command::PreviousResult,
             KeyCode::Char(']') => Command::NextResult,
-            _ => return None,
+            _ => return,
         };
-        self.command(command)
+        self.command(command);
     }
 
-    fn dialog_key(&mut self, dialog: &Dialog, key: KeyEvent) -> Option<Effect> {
+    /// The pane's heading drags its size, its tabs show a result, its grid takes the keys; elsewhere Lenz Code's
+    /// view takes the pointer, and the keys back.
+    fn mouse(&mut self, mouse: crossterm::event::MouseEvent) {
+        let pane = self.pane_at;
+        let inside = !pane.is_empty() && mouse.row >= pane.y && mouse.row < pane.bottom() && mouse.column < pane.right();
+        match mouse.kind {
+            MouseEventKind::Drag(MouseButton::Left) if self.dragging => {
+                self.pane_rows = self.pane_at.bottom().saturating_sub(mouse.row).max(3);
+                return;
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.dragging => { self.dragging = false; return; }
+            MouseEventKind::Down(MouseButton::Left) if inside && self.sql.dialog().is_none() => {
+                if mouse.row == pane.y {
+                    match self.tabs_at.iter().find(|(x, _)| x.contains(&mouse.column)).map(|(_, i)| *i) {
+                        Some(i) => self.command(Command::ShowResult(i)),
+                        None => self.dragging = true,
+                    }
+                } else if self.sql.area() == Area::Editor && self.sql.ready(&Command::SwitchArea, self.editor.session()).is_ok() {
+                    self.command(Command::SwitchArea);
+                }
+                return;
+            }
+            _ if inside => return,
+            MouseEventKind::Down(_) if self.sql.area() == Area::Results && self.sql.dialog().is_none() => self.command(Command::SwitchArea),
+            _ => {}
+        }
+        if self.sql.dialog().is_none() { self.editor.0.handle(Event::Mouse(mouse)); }
+    }
+
+    fn dialog_key(&mut self, dialog: &Dialog, key: KeyEvent) {
         let list = |code| match code {
             KeyCode::Up => Some(Command::MenuMove(Move::Up)),
             KeyCode::Down => Some(Command::MenuMove(Move::Down)),
             KeyCode::Home | KeyCode::PageUp => Some(Command::MenuMove(Move::First)),
             KeyCode::End | KeyCode::PageDown => Some(Command::MenuMove(Move::Last)),
             KeyCode::Enter => Some(Command::MenuRun),
-            KeyCode::Esc | KeyCode::F(10) => Some(Command::Dismiss),
+            KeyCode::Esc | KeyCode::F(7) => Some(Command::Dismiss),
             _ => None,
         };
         let command = match dialog {
-            Dialog::Commands { .. } | Dialog::Connections { .. } => list(key.code)?,
+            Dialog::Commands { .. } | Dialog::Connections { .. } => list(key.code),
             Dialog::History { filter, .. } => match key.code {
-                KeyCode::Backspace => { let mut f = filter.clone(); f.pop(); Command::Filter(f) }
-                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => Command::Filter(format!("{filter}{c}")),
-                code => list(code)?,
-            },
-            Dialog::Unsaved => match key.code {
-                KeyCode::Char('s') | KeyCode::Enter => Command::SaveAndQuit,
-                KeyCode::Char('d') => Command::DiscardAndQuit,
-                KeyCode::Esc | KeyCode::Char('c') => Command::Dismiss,
-                _ => return None,
+                KeyCode::Backspace => { let mut f = filter.clone(); f.pop(); Some(Command::Filter(f)) }
+                KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => Some(Command::Filter(format!("{filter}{c}"))),
+                code => list(code),
             },
             Dialog::About | Dialog::Value { .. } => {
                 let top = match key.code {
@@ -347,185 +335,69 @@ impl App {
                         self.dialog_top = 0;
                         return self.command(Command::Dismiss);
                     }
-                    _ => return None,
+                    _ => return,
                 };
                 self.dialog_top = top.min(self.dialog_max);
-                return Some(Effect::None);
+                return;
             }
         };
-        self.command(command)
+        if let Some(command) = command { self.command(command); }
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
-        self.pane_drawn = false;
-        let palette = self.sql.palette();
-        let p = &*palette;
-        let base = style(p.fg, p.bg);
-        frame.render_widget(Block::default().style(base), area);
-        let [title, body, status] = Layout::vertical([Constraint::Length(1), Constraint::Fill(1), Constraint::Length(1)]).areas(area);
-        let book = self.sql.book();
-        let name = book.path().and_then(|p| p.file_name()).map_or("Untitled notebook".into(), |n| n.to_string_lossy().into_owned());
-        let dirty = if book.dirty(&self.editor) { " •" } else { "" };
-        let connection = match self.sql.connection() {
-            Some((name, true)) => format!(" — connecting to {name}…"),
-            Some((name, false)) => format!(" — {name} (read-only)"),
-            None => " — not connected".into(),
-        };
-        put(frame.buffer_mut(), title, &format!(" {}: {name}{dirty}{connection}", sql_core::APP_NAME), style(p.fg, p.header_bg).add_modifier(Modifier::BOLD));
-        self.redraw = false;
-        self.draw_notebook(frame, body, p);
-        let hint = if self.sql.filtering().is_some() { "Type to filter · Enter done" } else if self.sql.area() == Area::Results {
-            "Arrows move · Enter view · s sort · / filter · f more · [ ] results · Esc editor"
-        } else { "F5 Run · Shift+F5 Run All · Ctrl+F2 Stop · F6 Results · F10 Commands" };
-        let left = self.sql.status().unwrap_or_default();
-        let status_style = style(p.fg, p.status_bg);
-        fill(frame.buffer_mut(), status, status_style);
-        put(frame.buffer_mut(), status, &format!(" {left}"), status_style);
-        let room = usize::from(status.width).saturating_sub(left.width() + 4);
-        if hint.width() <= room {
-            let at = Rect { x: status.right().saturating_sub(hint.width() as u16 + 1), width: hint.width() as u16, ..status };
-            put(frame.buffer_mut(), at, hint, style(p.dim, p.status_bg));
+        let palette = **self.editor.session().state().palette();
+        let p = &palette;
+        let shown = self.sql.results(self.editor.session()).is_some_and(|r| !r.statements.is_empty());
+        let empty = self.sql.connections().is_empty();
+        // The pane takes a share of the screen while the active file has results; Lenz Code keeps at least 3 rows.
+        let rows = if shown {
+            let wanted = if self.pane_rows == 0 { area.height * 2 / 5 } else { self.pane_rows };
+            wanted.max(3).min(area.height.saturating_sub(3))
+        } else if empty { 2.min(area.height / 2) } else { 0 };
+        let code = Rect { height: area.height - rows, ..area };
+        let pane = Rect { y: code.bottom(), height: rows, ..area };
+        self.pane_at = pane;
+        self.tabs_at.clear();
+        let focused = self.sql.dialog().is_none() && self.sql.area() == Area::Editor;
+        self.editor.0.draw(frame, code, focused);
+        if shown { self.draw_results(frame.buffer_mut(), pane, p); }
+        else if !pane.is_empty() {
+            fill(frame.buffer_mut(), pane, style(p.fg, p.header_bg));
+            put(frame.buffer_mut(), row(pane, 0), " No connections yet", style(p.fg, p.header_bg).add_modifier(Modifier::BOLD));
+            put(frame.buffer_mut(), row(pane, 1), &format!(" {}", self.sql.connections_hint()), style(p.dim, p.header_bg));
         }
-        // The editor's popups over cells and results, under any dialog; none once the cell scrolled out of view.
-        if self.pane_drawn { self.pane.popups(&self.editor, frame.buffer_mut(), area); }
         self.draw_dialog(frame, area, p);
     }
 
-    /// The cells from the first that lets the focused one show whole (or from the focused one), each with its
-    /// results under it.
-    fn draw_notebook(&mut self, frame: &mut Frame, body: Rect, p: &Palette) {
-        if body.is_empty() { return; }
-        let book = self.sql.book();
-        let focused = book.focused();
-        let lines = self.sql.editor_lines(&self.editor).map_or(1, |(n, _)| n);
-        let editor = (lines + 1).min(usize::from(body.height) * 2 / 3).max(3).min(usize::from(body.height)) as u16;
-        let heights: Vec<u16> = (0..book.cells().len()).map(|i| self.cell_height(i, i == focused, editor)).collect();
-        let mut first = focused;
-        let mut used = heights.get(focused).copied().unwrap_or(0);
-        while first > 0 && used.saturating_add(heights[first - 1]) <= body.height {
-            first -= 1;
-            used += heights[first];
-        }
-        let mut y = body.y;
-        for (i, &height) in heights.iter().enumerate().skip(first) {
-            if y >= body.bottom() { break; }
-            let height = height.min(body.bottom() - y);
-            let at = Rect { y, height, ..body };
-            self.draw_cell(frame, at, i, i == focused, editor, p);
-            y += height;
-        }
-    }
-
-    /// Rows cell `i` takes: its header, its text (the editor's rows when focused, up to 10 lines else), its results.
-    fn cell_height(&self, i: usize, focused: bool, editor: u16) -> u16 {
-        1 + self.text_rows(i, focused, editor) + self.result_rows(i, focused)
-    }
-
-    fn text_rows(&self, i: usize, focused: bool, editor: u16) -> u16 {
-        let Some(cell) = self.sql.book().cells().get(i) else { return 0 };
-        if focused { return editor; }
-        let lines = cell.stored().split('\n').count();
-        lines.min(10) as u16
-    }
-
-    /// The result tabs, the shown result (its error's first lines, or its grid) and its summary.
-    fn result_rows(&self, i: usize, focused: bool) -> u16 {
-        let Some(s) = self.sql.book().cells().get(i).and_then(|c| c.shown()) else { return 0 };
-        2 + match &s.state {
-            State::Failed(e) => e.lines().count().min(4) as u16,
-            _ if s.rows.columns().is_empty() => 0,
-            _ => 1 + s.order.len().min(if focused { 10 } else { 5 }) as u16,
-        }
-    }
-
-    fn draw_cell(&mut self, frame: &mut Frame, at: Rect, i: usize, focused: bool, editor: u16, p: &Palette) {
-        let Some(cell) = self.sql.book().cells().get(i) else { return };
-        let (id, kind) = (cell.id, cell.kind);
+    /// The heading with the active file's result tabs and the keys, then the shown result: its error, or its grid,
+    /// and its summary.
+    fn draw_results(&mut self, buf: &mut Buffer, area: Rect, p: &Palette) {
+        let Some(results) = self.sql.results(self.editor.session()) else { return };
+        let Some(s) = results.shown() else { return };
         let base = style(p.fg, p.bg);
-        let kind_name = if kind == CellKind::Sql { "SQL" } else { "Markdown" };
-        let marker = if focused { "▌" } else { " " };
-        let mut header = format!("{marker}[{}] {kind_name}", i + 1);
-        if let Some(total) = cell.total { header += &format!(" · {}", cell.ran_summary(total)); }
-        put(frame.buffer_mut(), row(at, 0), &header, base.fg(Color::from_u32(if focused { p.accent } else { p.dim })));
-        let mut y = at.y + 1;
-        let text_rows = self.text_rows(i, focused, editor);
-        let text_area = Rect { x: at.x + 1, y, width: at.width.saturating_sub(1), height: text_rows.min(at.bottom().saturating_sub(y)) };
-        if focused {
-            self.pane_drawn = !text_area.is_empty();
-            self.redraw |= self.pane.draw(&mut self.editor, frame.buffer_mut(), text_area);
-        } else {
-            self.draw_text(frame.buffer_mut(), text_area, i, p);
-        }
-        y += text_area.height;
-        if y < at.bottom() { self.draw_results(frame.buffer_mut(), Rect { y, height: at.bottom() - y, ..at }, id, focused, p); }
-    }
-
-    /// A cell that is not the editor: highlighted SQL, or Markdown with its headings set off; the running statement
-    /// marked while its text is the text that ran.
-    fn draw_text(&mut self, buf: &mut Buffer, area: Rect, i: usize, p: &Palette) {
-        let Some(cell) = self.sql.book().cells().get(i) else { return };
-        let (id, kind, text) = (cell.id, cell.kind, cell.stored().clone());
-        let running = self.sql.running().filter(|(c, _)| *c == id && *cell.ran == *text).map(|(_, r)| r);
-        let base = style(p.fg, p.bg);
-        if kind == CellKind::Markdown {
-            for (n, line) in text.lines().take(usize::from(area.height)).enumerate() {
-                let heading = line.starts_with('#');
-                let shown = line.trim_start_matches('#').trim_start();
-                let s = if heading { base.fg(Color::from_u32(p.accent)).add_modifier(Modifier::BOLD) } else { base };
-                put(buf, row(area, n as u16), if heading { shown } else { line }, s);
-            }
-            return;
-        }
-        // Parsed once per text: a cell's stored text changes only when it stops being the editor.
-        if !self.syntax.get(&id).is_some_and(|(t, _)| Arc::ptr_eq(t, &text)) {
-            match lenz_content::highlight::parse_while(Language::Sql, text.clone(), || true) {
-                Some(parsed) => { self.syntax.insert(id, (text.clone(), parsed)); }
-                None => { self.syntax.remove(&id); }
-            }
-        }
-        let parsed = self.syntax.get(&id).map(|(_, parsed)| parsed);
-        let lines: Vec<&str> = text.split('\n').collect();
-        let shown = usize::from(area.height).min(lines.len());
-        let spans = parsed.map(|p| p.spans(0..shown)).unwrap_or_default();
-        let mut start = 0;
-        for (n, line) in lines.iter().enumerate() {
-            if n >= shown { break; }
-            let line = line.strip_suffix('\r').unwrap_or(line);
-            let at = row(area, n as u16);
-            if n + 1 == usize::from(area.height) && lines.len() > shown {
-                put(buf, at, &format!("… {} more lines", lines.len() - n), base.fg(Color::from_u32(p.dim)));
-                break;
-            }
-            let (mut x, mut byte) = (at.x, 0);
-            for c in line.chars() {
-                let w = if c == '\t' { 4 } else { c.width().unwrap_or(0) as u16 };
-                if x + w > at.right() { break; }
-                let capture = spans.get(n).and_then(|s| s.iter().find(|(r, _)| r.contains(&byte))).map(|(_, c)| *c);
-                let mut s = capture.map_or(base, |c| base.fg(Color::from_u32(p.syntax_color(c))));
-                if running.as_ref().is_some_and(|r| r.contains(&(start + byte))) { s = s.bg(Color::from_u32(p.selected_bg)); }
-                let symbol = if c == '\t' { "    ".to_owned() } else { c.to_string() };
-                buf.set_stringn(x, at.y, &symbol, usize::from(w), s);
-                x += w;
-                byte += c.len_utf8();
-            }
-            start += lines[n].len() + 1;
-        }
-    }
-
-    /// The cell's result tabs, then the shown result: its error, or its grid, and its summary.
-    fn draw_results(&mut self, buf: &mut Buffer, area: Rect, cell_id: u64, focused: bool, p: &Palette) {
-        let Some(cell) = self.sql.book().cells().iter().find(|c| c.id == cell_id) else { return };
-        let Some(s) = cell.shown() else { return };
-        let base = style(p.fg, p.bg);
-        let mut tabs = String::from(" ");
-        for (n, r) in cell.results.iter().enumerate() {
+        fill(buf, area, base);
+        let head = row(area, 0);
+        fill(buf, head, style(p.fg, p.header_bg));
+        let mut x = head.x;
+        let title = format!(" {} ", results.connection);
+        put(buf, Rect { x, ..head }, &title, style(p.dim, p.header_bg));
+        x = x.saturating_add(title.width() as u16);
+        let mut tabs_at = Vec::new();
+        for (n, r) in results.statements.iter().enumerate() {
             let mark = match &r.state { State::Done => "✓", State::Failed(_) => "✗", State::Running => "…", State::Stopped => "■", State::Queued | State::Skipped => "–" };
-            let open = if n == cell.shown { "[" } else { " " };
-            let close = if n == cell.shown { "]" } else { " " };
-            tabs += &format!("{open}{} {mark}{close}", n + 1);
+            let label = format!(" {} {mark} ", n + 1);
+            let w = label.width() as u16;
+            if x.saturating_add(w) > head.right() { break; }
+            let st = if n == results.shown { style(p.fg, p.bg).add_modifier(Modifier::BOLD) } else { style(p.dim, p.header_bg) };
+            put(buf, Rect { x, width: w, ..head }, &label, st);
+            tabs_at.push((x..x + w, n));
+            x += w;
         }
-        put(buf, row(area, 0), &tabs, base.fg(Color::from_u32(p.dim)));
+        let hint = if self.sql.area() == Area::Results { "Arrows · Enter value · s sort · / filter · f more · [ ] · Esc" } else { "F6 results · F9 run · Shift+F9 file · F7 SQL" };
+        if hint.width() as u16 + 2 <= head.right().saturating_sub(x) {
+            put(buf, Rect { x: head.right() - hint.width() as u16 - 1, ..head }, hint, style(p.dim, p.header_bg));
+        }
         let content = Rect { y: area.y + 1, height: area.height.saturating_sub(2), ..area };
         let mut grid = None;
         match &s.state {
@@ -533,14 +405,28 @@ impl App {
                 for (n, line) in e.lines().take(usize::from(content.height)).enumerate() { put(buf, row(content, n as u16), &format!(" {line}"), base.fg(Color::from_u32(p.error))); }
             }
             _ if s.rows.columns().is_empty() => {}
-            _ => grid = Some(draw_grid(buf, content, s, focused && self.sql.area() == Area::Results, p, self.grid)),
+            _ => grid = Some(draw_grid(buf, content, s, self.sql.area() == Area::Results, p, self.grid)),
         }
-        let filter = match (self.sql.filtering(), focused) { (Some(f), true) => format!(" · filter: {f}▏"), _ if !s.view.filter.is_empty() => format!(" · filter: {}", s.view.filter), _ => String::new() };
+        let filter = match self.sql.filtering(self.editor.session()) { Some(f) => format!(" · filter: {f}▏"), None if !s.view.filter.is_empty() => format!(" · filter: {}", s.view.filter), None => String::new() };
         if area.height >= 2 { put(buf, row(area, area.height - 1), &format!(" {}{filter}", s.summary()), base.fg(Color::from_u32(p.dim))); }
-        // The focused cell's grid keeps its scroll for the keys.
-        if let Some((at, page)) = grid.filter(|_| focused) { (self.grid, self.grid_page) = (at, page); }
+        self.tabs_at = tabs_at;
+        if let Some((at, page)) = grid { (self.grid, self.grid_page) = (at, page); }
     }
+}
 
+/// Lenz SQL's command for `key`, by the keys [`Command::key`] names (the GUI's too, where the terminal reports them).
+fn host_command(key: KeyEvent) -> Option<Command> {
+    let mut label = String::new();
+    if key.modifiers.contains(KeyModifiers::CONTROL) { label += "Ctrl+"; }
+    if key.modifiers.contains(KeyModifiers::ALT) { label += "Alt+"; }
+    if key.modifiers.contains(KeyModifiers::SHIFT) { label += "Shift+"; }
+    label += &match key.code {
+        KeyCode::F(n) => format!("F{n}"),
+        KeyCode::Enter => "Enter".into(),
+        _ => return None,
+    };
+    [Command::ShowCommands, Command::Run, Command::RunFile, Command::Stop, Command::SwitchArea].into_iter()
+        .find(|c| c.key(true) == Some(&label) || c.key(false) == Some(&label))
 }
 
 /// Column names with their types, then the rows in the view's order from the first that keeps the cursor in view;
@@ -611,32 +497,28 @@ impl App {
             let first = chosen.end.saturating_sub(usize::from(inner.height)).min(chosen.start);
             frame.render_widget(Paragraph::new(lines.split_off(first.min(lines.len()))).style(base), inner);
         };
+        let session = self.editor.session();
         match &open {
             Dialog::Commands { selected: at } => {
-                let rows = MENU.iter().map(|c| match self.sql.ready(c, &self.editor) {
-                    Ok(()) => (c.label().to_owned(), true),
-                    Err(why) => (format!("{} — {why}", c.label()), false),
+                let rows = MENU.iter().map(|c| {
+                    let key = c.key(true).map(|k| format!("  {k}")).unwrap_or_default();
+                    match self.sql.ready(c, session) {
+                        Ok(()) => (format!("{}{key}", c.label()), true),
+                        Err(why) => (format!("{}{key} — {why}", c.label()), false),
+                    }
                 }).collect();
-                list(rows, *at, "Commands", frame);
+                list(rows, *at, "SQL Commands", frame);
             }
-            Dialog::Connections { selected: at } => {
+            Dialog::Connections { selected: at, file } => {
                 let rows = self.sql.connections().iter().map(|c| (format!("{} — {}", c.name, c.path.display()), true)).collect();
-                list(rows, *at, "Connect", frame);
+                let name = file.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+                list(rows, *at, &format!("Connection for {name}"), frame);
             }
             Dialog::History { selected: at, filter } => {
                 let mut rows: Vec<(String, bool)> = vec![(format!("Filter: {filter}▏"), true)];
-                rows.extend(self.sql.history_rows().into_iter().map(|row| (row, true)));
+                rows.extend(self.sql.history_rows(session).into_iter().map(|row| (row, true)));
                 if rows.len() == 1 { rows.push(("No statements yet".into(), false)); }
                 list(rows, at + 1, "Query History", frame);
-            }
-            Dialog::Unsaved => {
-                let rows = vec![
-                    ("The notebook has unsaved changes.".to_owned(), true),
-                    ("s  Save and quit".to_owned(), true),
-                    ("d  Quit without saving".to_owned(), true),
-                    ("Esc  Keep editing".to_owned(), true),
-                ];
-                list(rows, usize::MAX, "Quit", frame);
             }
             Dialog::About | Dialog::Value { .. } => {
                 let (title, text): (String, Vec<String>) = match &open {

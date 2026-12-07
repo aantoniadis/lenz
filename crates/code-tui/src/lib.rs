@@ -1,5 +1,5 @@
-//! Lenz Code's terminal adapter. The `lenz-code-tui` binary runs [`main`]; another app can draw an editor pane
-//! with [`Pane`].
+//! Lenz Code's terminal adapter. The `lenz-code-tui` binary runs [`main`]; another app (Lenz SQL) hosts the whole
+//! view through [`Editor`].
 #![forbid(unsafe_code)]
 
 mod app;
@@ -9,10 +9,10 @@ mod terminal;
 mod render;
 mod runtime;
 mod source;
-mod keys;
+mod host;
 
-pub use render::Pane;
-pub use runtime::{clipboard, main};
+pub use host::Editor;
+pub use runtime::{Restore, main, pointer, take_terminal};
 
 #[cfg(all(test, feature = "gui-test"))]
 mod parity_tests;

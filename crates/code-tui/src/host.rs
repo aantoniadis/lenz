@@ -1,0 +1,152 @@
+//! Lenz Code's whole terminal view inside another app (Lenz SQL): the host draws it into part of its screen, gives it
+//! the keys it does not take itself, and reads its session. What the host hides it sets with
+//! [`code_core::session::Command::SetHost`]; the view's own state stays private.
+use std::{io, path::PathBuf, time::Instant};
+
+use code_core::session::{Command, Completion, Config, Session};
+use crossterm::event::Event;
+use ratatui::{Frame, layout::Rect};
+
+use crate::app::App;
+
+pub struct Editor {
+    app: App,
+    /// Where the view last drew, for pointer events in its own coordinates.
+    area: Rect,
+    /// Quitting asks about unsaved files through Lenz Code's close.
+    closing: code_core::close::CloseCoordinator,
+}
+
+impl Editor {
+    /// The view on `root` (Lenz SQL's consoles folder), with its settings under `config`'s folders.
+    pub fn new(config: Config, root: Option<PathBuf>) -> Self { Self::from(App::new(config, root)) }
+
+    /// The view of the host's `session` (its host profile already set), opened on `root`.
+    pub fn with_session(session: Session, root: Option<PathBuf>) -> Self { Self::from(App::with_session(session, root)) }
+
+    fn from(app: App) -> Self { Self { app, area: Rect::default(), closing: Default::default() } }
+
+    pub fn session(&self) -> &Session { &self.app.session }
+
+    pub fn dispatch(&mut self, command: Command) { self.app.dispatch(command); }
+
+    /// Terminal input for the view: a pointer event in the host's coordinates (one outside the view's area is not
+    /// its), a resize as the view's own area. Returns whether it asks for a redraw.
+    pub fn handle(&mut self, event: Event) -> bool {
+        match event {
+            Event::Mouse(mut mouse) => {
+                let Rect { x, y, width, height } = self.area;
+                if mouse.column < x || mouse.row < y || mouse.column >= x + width || mouse.row >= y + height { return false; }
+                mouse.column -= x;
+                mouse.row -= y;
+                self.app.handle(Event::Mouse(mouse))
+            }
+            Event::Resize(..) => self.app.handle(Event::Resize(self.area.width, self.area.height)),
+            event => self.app.handle(event),
+        }
+    }
+
+    pub fn apply(&mut self, completion: Completion) -> bool { self.app.apply(completion) }
+
+    pub fn tick(&mut self, now: Instant) -> bool { self.app.tick(now) }
+
+    pub fn next_deadline(&self) -> Option<Instant> { self.app.next_deadline() }
+
+    /// Starts the theme work a drawn view needs (as Lenz Code's runtime does after each draw).
+    pub fn start_themes(&mut self) { self.app.session.start_themes(); }
+
+    /// Draws the view into `area` of `frame`; with `focused`, its cursor too.
+    pub fn draw(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+        if self.area.width != area.width || self.area.height != area.height {
+            self.area = area;
+            self.app.handle(Event::Resize(area.width, area.height));
+        }
+        self.area = area;
+        crate::projects::draw_offscreen(frame, &mut self.app, area, focused);
+    }
+
+    /// One of Lenz Code's dialogs holds the keys: the host's own keys wait.
+    pub fn modal(&self) -> bool { self.app.modal.is_some() }
+
+    /// Lenz Code's Quit asked to end the app; the host asks about its own work first.
+    pub fn take_quit(&mut self) -> bool { std::mem::take(&mut self.app.quit) | std::mem::take(&mut self.app.quit_all) }
+
+    /// Begins quitting: Lenz Code asks about unsaved files first, in its own dialog.
+    pub fn begin_quit(&mut self) {
+        self.closing.register(self.app.session.id());
+        self.closing.begin(&mut [&mut self.app.session]);
+    }
+
+    /// How quitting goes: `Some(true)` quit now, `Some(false)` the user kept editing, `None` still asking (or not
+    /// quitting). Call after every input while a quit is under way.
+    pub fn closing(&mut self) -> Option<bool> {
+        use code_core::close::Progress;
+        if !self.closing.pending() { return None; }
+        self.app.remember_explorer();
+        match self.closing.progress(&mut [&mut self.app.session]) {
+            Progress::Pending(_) => { self.app.clamp(); None }
+            Progress::Committed(_) => Some(true),
+            Progress::Cancelled => { self.app.clamp(); Some(false) }
+            Progress::Idle => None,
+        }
+    }
+
+    /// The pointer is over text, for the terminal's I-beam.
+    pub fn pointer_text(&self) -> bool { self.app.pointer_text }
+
+    /// Writes text the view copied to the terminal's clipboard (OSC 52), once its copy is still current.
+    pub fn flush_clipboard(&mut self, out: &mut impl io::Write) -> io::Result<()> {
+        crate::runtime::flush_clipboards(std::slice::from_mut(&mut self.app), out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use code_core::{actions::CommandGroup, host::Host, session::CommandId};
+    use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+    use ratatui::{Terminal, backend::TestBackend};
+
+    use super::*;
+    use crate::app::tests::{config, settle};
+
+    fn sql_host() -> Host {
+        Host { hidden_groups: vec![CommandGroup::Git, CommandGroup::Metadata, CommandGroup::Dialect, CommandGroup::Terminal], hidden: vec![CommandId::About], plain: true }
+    }
+
+    #[test]
+    fn the_view_draws_in_its_rect_takes_pointer_events_there_and_hides_the_hosts_controls() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("consoles");
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a/console.sql"), "select 1;\nselect 2;\n").unwrap();
+        let mut editor = Editor::with_session(Session::with_text_input(config(dir.path()), true), Some(root.clone()));
+        editor.dispatch(Command::SetHost(Some(sql_host())));
+        editor.dispatch(Command::SetHostStatus("Numbers · SQLite".into()));
+        editor.dispatch(Command::Open(root.join("a/console.sql")));
+        settle(&mut editor.app, |a| a.session.state().active().is_some_and(|t| t.loaded()));
+        let area = Rect::new(6, 4, 90, 22);
+        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|frame| editor.draw(frame, area, true)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        let text = |y: u16, xs: std::ops::Range<u16>| xs.map(|x| buffer[(x, y)].symbol()).collect::<String>();
+        assert!((0..30).all(|y| text(y, 0..6).trim().is_empty() && text(y, 96..100).trim().is_empty()), "nothing left of or right of it");
+        assert!((0..4).chain(26..30).all(|y| text(y, 0..100).trim().is_empty()), "nothing above or below it");
+        assert!((4..26).any(|y| text(y, 6..96).contains("Numbers · SQLite")), "the host's status item shows");
+        for hidden in ["LSP", "Logs (", code_core::start::TAGLINE] { assert!(!(4..26).any(|y| text(y, 6..96).contains(hidden)), "{hidden}"); }
+        let host = sql_host();
+        let controls = &editor.app.layout.controls;
+        assert!(!controls.is_empty() && controls.iter().all(|&(id, _)| !host.hides(id)), "{controls:?}");
+        assert!(!controls.iter().any(|&(id, _)| id == CommandId::SqlDialect));
+
+        // A click in the host's coordinates lands on the view's own row: the second line's start.
+        let pane = &editor.app.layout.panes[0];
+        let (y, ..) = *pane.rows.iter().find(|&&(_, line, _)| line == 1).unwrap();
+        let click = |column, row| Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column, row, modifiers: KeyModifiers::NONE });
+        let (x, y) = (area.x + pane.text.x, area.y + y);
+        editor.handle(click(x, y));
+        editor.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Up(MouseButton::Left), column: x, row: y, modifiers: KeyModifiers::NONE }));
+        assert_eq!(editor.session().state().selection().map(|s| s.head), Some(10));
+        assert!(!editor.handle(click(2, 2)), "a click outside the view is not its");
+        assert_eq!(editor.session().state().selection().map(|s| s.head), Some(10));
+    }
+}

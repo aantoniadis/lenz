@@ -423,7 +423,7 @@ impl Tab {
     /// A New File document with no path yet: its session buffer is the only copy until Save As succeeds.
     pub fn untitled(&self) -> bool { self.retrieved.is_none() && self.source.to_str().is_some_and(|s| s.starts_with(UNTITLED)) }
     /// A view of an actual disk file (not a read-only comparison side, retrieved source or untitled document).
-    pub(crate) fn is_file(&self) -> bool { self.read_only_side().is_none() && self.retrieved.is_none() && !self.untitled() }
+    pub fn is_file(&self) -> bool { self.read_only_side().is_none() && self.retrieved.is_none() && !self.untitled() }
     pub fn title(&self) -> String {
         if let Some(side) = self.comparison_side { return side.label().into(); }
         if let Some(location) = crate::archive::Location::from_uri(&self.source) {

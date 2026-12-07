@@ -197,7 +197,7 @@ impl Session {
         let draft_snapshot = Arc::new(crate::text::TextSnapshot::from_document(buffer, &draft));
         let stamp = disk.as_ref().map(|(stamp, _)| *stamp);
         let entry = self.state.sources.buffers.entry(buffer).or_insert_with(|| CurrentSource {
-            read_only: false, untitled: false, recovery: None, host: None, document: Default::default(), snapshot: None, stamp, saved: None, draft: None, save: Default::default(),
+            read_only: false, untitled: false, recovery: None, document: Default::default(), snapshot: None, stamp, saved: None, draft: None, save: Default::default(),
         });
         entry.read_only = false;
         entry.untitled = false;

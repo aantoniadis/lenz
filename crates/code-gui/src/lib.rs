@@ -342,9 +342,6 @@ pub struct ReaderView {
     /// The change-marker letters painted in the gutters, in order, with the colour each was painted in.
     #[cfg(feature = "test-support")]
     painted_markers: Vec<(char, u32)>,
-    /// The hosted pane's painted text rows, by line number (0: a continuation row), from its last paint.
-    #[cfg(feature = "test-support")]
-    painted_pane_rows: Vec<u32>,
     /// The test run controls painted in the gutters: pane, 0-based line, glyph and colour, in order.
     #[cfg(feature = "test-support")]
     painted_runs: Vec<(u8, usize, char, u32)>,
@@ -678,13 +675,10 @@ mod probe {
     }
 }
 
-/// A host's font preferences for its hosted panes, before it opens them; the first call wins.
+/// A host's font preferences (Lenz SQL's) for the view it opens, before it opens it; the first call wins.
 pub fn use_fonts(preferences: lenz_content::appearance::FontPreferences) {
     let _ = FONTS.set(preferences);
 }
-
-/// A hosted pane's line height in pixels: a host sizes the pane in whole lines.
-pub fn pane_line_height() -> f32 { line_h() }
 
 /// Run the reader, opening `path` when given.
 pub fn run(path: Option<PathBuf>) {
@@ -875,7 +869,7 @@ impl ReaderView {
 
     pub fn new(session: Session, path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let (font, notice) = lenz_gpui::pick_mono(cx, fonts().font_family.as_deref());
-        let mut view = Self { session, frame: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_pane_rows: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new() };
+        let mut view = Self { session, frame: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new() };
         view.layout = view.session.state().layout();
         // macOS: Command is the primary modifier, so labels read Cmd+Opt+L where they read Ctrl+Alt+L elsewhere.
         view.session.set_mac_shortcuts(cfg!(target_os = "macos"));
@@ -968,6 +962,23 @@ impl ReaderView {
     /// The active tab's horizontal scroll in pixels.
     fn hscroll(&self) -> f32 {
         self.session.state().column() as f32 * self.char_w
+    }
+
+    /// A host's window (Lenz SQL's) holding this view among its own content: the view follows the window's
+    /// appearance and activation as a project tab does, and closing the window or Quit asks about its unsaved files
+    /// before the window goes.
+    pub fn host_in(view: &gpui::Entity<Self>, window: &mut Window, cx: &mut App) {
+        view.update(cx, |_, cx| {
+            cx.observe_window_appearance(window, |v, window, cx| v.dispatch(Command::Theme(ThemeCommand::NativeAppearance(dark(window))), cx)).detach();
+            cx.observe_window_activation(window, |v, window, cx| if window.is_window_active() { v.dispatch(Command::Recheck, cx); }).detach();
+        });
+        close::register(view, window, cx);
+        let view = view.downgrade();
+        window.on_window_should_close(cx, move |window, cx| view.update(cx, |v, cx| {
+            if v.session.closed() { return true; }
+            if v.modal.is_none() { close::request_window(window.window_handle(), cx); }
+            false
+        }).unwrap_or(true));
     }
 
     fn scroll_to_x(&mut self, x: f32, cx: &mut Context<Self>) {
@@ -1157,9 +1168,11 @@ impl ReaderView {
         metrics(&self.font)
     }
 
-    /// Applies a command or completion to the session with the view's own bookkeeping (repaint, clipboard, the
-    /// view state it moves): how a host drives the session it handed this view.
-    pub fn dispatch(&mut self, input: impl Into<code_core::session::Input>, cx: &mut Context<Self>) {
+    /// Runs one of Lenz Code's commands with the view's own bookkeeping (repaint, clipboard, the view state it
+    /// moves): how a host (Lenz SQL) drives the session it handed this view.
+    pub fn host_dispatch(&mut self, command: Command, cx: &mut Context<Self>) { self.dispatch(command, cx); }
+
+    fn dispatch(&mut self, input: impl Into<code_core::session::Input>, cx: &mut Context<Self>) {
         let terminal_before = (self.session.state().terminal().focused(), self.session.state().terminal().active().map(|t| t.id()));
         let before = self.session.state().results().map(|r| r.id());
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -1397,6 +1410,8 @@ impl ReaderView {
     }
 
     pub fn run(&mut self, id: CommandId, window: &mut Window, cx: &mut Context<Self>) {
+        // A command the host hides runs from no button, key or menu either.
+        if self.session.state().hidden(id) { return; }
         if matches!(id, CommandId::CopyRevision | CommandId::CopyActivityLog | CommandId::CopyServerDetails) && self.session.disabled(id).is_none() {
             self.run_command(id, window, cx);
             return self.mark_copied(cx);
@@ -2119,6 +2134,7 @@ impl ReaderView {
                 return self.scroll_preview(self.session.state().focused_pane(), to, cx);
             }
         }
+        let page = self.rows.max(1);
         match (key, ctrl, shift) {
             ("v", true, true) => self.run(CommandId::MarkdownSource, window, cx),
             ("tab", true, false) => self.run(CommandId::NextTab, window, cx),
@@ -2158,17 +2174,6 @@ impl ReaderView {
             // Several cursors: Escape goes back to one before it closes anything else. The add-cursor and
             // next-occurrence chords come from the keymap, above, so a preset or an override moves them.
             ("escape", false, false) if self.session.disabled(CommandId::CollapseSelections).is_none() => self.run(CommandId::CollapseSelections, window, cx),
-            _ => { self.motion_key(ev, cx); }
-        }
-    }
-
-    /// The caret and scroll keys of the text: line, word and document motions (Shift selects), rows and pages.
-    /// Whether the key was one of them.
-    fn motion_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        let k = &ev.keystroke;
-        let (key, ctrl, shift) = (k.key.as_str(), k.modifiers.control || k.modifiers.platform, k.modifiers.shift);
-        let page = self.rows.max(1);
-        match (key, ctrl, shift) {
             // macOS: Cmd+Left/Right go to the line's ends and Cmd+Up/Down to the document's, as there natively and in
             // IntelliJ's macOS keymap; Shift selects. With macOS Word Motion, Option+arrows move by word (before Back/Forward).
             (arrow @ ("left" | "right" | "up" | "down"), true, shift) if k.modifiers.platform && !k.modifiers.control => {
@@ -2201,9 +2206,8 @@ impl ReaderView {
                 self.dispatch(Command::ScrollColumn(0), cx);
                 self.dispatch(Command::Scroll(0), cx);
             }
-            _ => return false,
+            _ => {}
         }
-        true
     }
 
     /// The command the session's keymap gives this key press, if any.
@@ -3629,11 +3633,6 @@ impl ReaderView {
             let to = m.top + dy;
             return self.scroll_preview(self.session.state().focused_pane(), to, cx);
         }
-        self.wheel_text(ev, cx);
-    }
-
-    /// The wheel over the focused pane's text: rows and columns, as the text scrolls.
-    fn wheel_text(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = lenz_gpui::scroll::shifted(lenz_gpui::scroll::pixels(ev.delta, line_h(), self.char_w), ev.modifiers.shift);
         let pane = self.session.state().focused_pane() as usize;
         let tab = self.session.state().active().and_then(|t| Some((t.id(), self.session.state().view(t.id())?.snapshot().key().version)));
@@ -3858,13 +3857,7 @@ impl ReaderView {
     }
 
     fn byte_in(&self, window: &Window, tab: &Tab, bounds: Bounds<Pixels>, x: f32, y: f32) -> Option<(usize, usize)> {
-        if self.view_size(window) != gpui::size(px(self.width), px(self.height)) { return None; }
-        self.byte_in_text(window, tab, bounds, x, y)
-    }
-
-    /// [`Self::byte_in`] without the window's size check: a hosted pane is smaller than its window.
-    fn byte_in_text(&self, window: &Window, tab: &Tab, bounds: Bounds<Pixels>, x: f32, y: f32) -> Option<(usize, usize)> {
-        if !self.current_source_geometry(tab) || y < f32::from(bounds.origin.y) { return None; }
+        if !self.current_source_geometry(tab) || self.view_size(window) != gpui::size(px(self.width), px(self.height)) || y < f32::from(bounds.origin.y) { return None; }
         let state = self.session.state();
         let view = state.presentation_view(tab.id())?;
         let tab = view.tab();
@@ -5129,8 +5122,8 @@ impl ReaderView {
         let (label, server_action) = self.session.language_server_control();
         // The SQL dialect (or "not set") beside the server status, never assumed.
         let sql = self.session.sql_dialect_label().unwrap_or_default();
-        let server_w = ((lenz_content::wrap::width(&label) as f32 + 2.0) * self.char_w).min(room * if sql.is_empty() { 0.5 } else { 0.4 }).min(room - position_w);
-        let sql_w = if sql.is_empty() { 0.0 } else { ((lenz_content::wrap::width(&sql) as f32 + 2.0) * self.char_w).min(room * 0.35).min((room - position_w - server_w).max(0.0)) };
+        let server_w = if label.is_empty() { 0.0 } else { (lenz_content::wrap::width(&label) as f32 + 2.0) * self.char_w }.min(room * if sql.is_empty() { 0.5 } else { 0.4 }).min(room - position_w);
+        let sql_w = if sql.is_empty() { 0.0 } else { ((lenz_content::wrap::width(&sql) as f32 + 2.0) * self.char_w).min(room * if self.session.state().host().is_some_and(|h| h.plain) { 0.6 } else { 0.35 }).min((room - position_w - server_w).max(0.0)) };
         let cell = |x: f32, w: f32, text: &str| {
             let cols = (w.max(0.0) / self.char_w).floor() as usize;
             (Bounds { origin: gpui::point(px(x), px(self.height - self.status_h())), size: gpui::size(px(w.max(0.0)), px(self.status_h())) }, code_core::chrome::ellipsize(text, cols))
@@ -5145,7 +5138,9 @@ impl ReaderView {
     /// something (its details), and the position (Go to Line). Blank space is no control.
     fn status_action_at(&self, at: gpui::Point<Pixels>) -> Option<CommandId> {
         let (server, message, position, sql, server_action) = self.status_segments();
-        if server.0.contains(&at) && !server.1.is_empty() { Some(server_action) }
+        let hidden = |id: CommandId| self.session.state().hidden(id);
+        if server.0.contains(&at) && hidden(server_action) || sql.0.contains(&at) && hidden(CommandId::SqlDialect) { None }
+        else if server.0.contains(&at) && !server.1.is_empty() { Some(server_action) }
         else if sql.0.contains(&at) && !sql.1.is_empty() { Some(CommandId::SqlDialect) }
         else if message.0.contains(&at) && !message.1.is_empty() { Some(CommandId::StatusDetails) }
         else if position.0.contains(&at) && !position.1.is_empty() { Some(CommandId::GoToLine) }
@@ -5852,6 +5847,8 @@ impl ReaderView {
             }).collect()
         };
         let mut bg: Vec<_> = occurrences.map_or_else(Vec::new, |o| o.ranges.iter().filter_map(|(r, w)| { let r = projected.range(r.clone()); (!r.is_empty()).then_some((r, if *w { write } else { read })) }).collect());
+        // The host's mark (Lenz SQL's running statement) under everything else.
+        if let Some(mark) = state.host_mark(tab).filter(|_| !transient).map(|m| projected.range(m)).filter(|m| !m.is_empty()) { bg.insert(0, (mark, palette.banner_bg)); }
         if !sticky { bg.extend(tab.find().map_or(&[][..], |f| f.in_line(r.line)).iter().filter_map(|(_, r)| { let r = projected.range(range.start + r.start..range.start + r.end); (!r.is_empty()).then_some((r, palette.found_bg)) })); }
         if !transient && self.session.state().comparison_changed_line(tab.id(), r.line) { bg.insert(0, (0..projected.text.len(), palette.block[2])); }
         let mut row = TextRow { y, number: if r.index == 0 { r.line as u32 + 1 } else { 0 }, text: projected.text.clone(), fg, bg, selected, caret, extra };
@@ -5961,6 +5958,12 @@ impl ReaderView {
 
     /// Full diagnostic status, retained for adapter checks and troubleshooting.
     pub fn status(&self) -> String { self.session.status_details() }
+
+    /// The status bar's cells as last laid out: the language server item, the message, the position and the SQL
+    /// item (a host's status under a host).
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn status_cells_for_test(&self) -> [String; 4] { let (server, message, position, sql, _) = self.status_segments(); [server.1, message.1, position.1, sql.1] }
 
     /// Characters that fit across `width` pixels of text.
     fn columns(&self, width: f32) -> usize {
@@ -6491,147 +6494,8 @@ impl ReaderView {
 }
 
 impl ReaderView {
-    /// The focused pane's buffer alone, painted at `size` for a host that places it: the text with its gutter and
-    /// marks, without a toolbar, tab bar, breadcrumbs, explorer, scrollbar or status bar. The session is told the
-    /// text's size as the window's render tells it. Input stays with the host.
-    pub fn pane(&mut self, size: gpui::Size<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let run = gpui::TextRun { len: 10, font: self.font.clone(), color: gpui::Hsla::default(), background_color: None, underline: None, strikethrough: None };
-        let shaped = window.text_system().shape_line("0123456789".into(), px(font_size()), &[run], None);
-        self.char_w = (f32::from(shaped.width) / 10.0).max(1.0);
-        let (w, h) = (f32::from(size.width).max(0.0), f32::from(size.height).max(0.0));
-        (self.width, self.height, self.sidebar_w) = (w, h, 0.0);
-        let pane = self.session.state().focused_pane();
-        let rows = (h / line_h()).floor() as usize;
-        let text = Bounds { origin: gpui::point(px(0.0), px(0.0)), size: gpui::size(px(w), px(rows as f32 * line_h())) };
-        let g = PaneGeom { pane, bar: (0.0, 0.0, 0.0), text, rows, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() };
-        let cols = ((w - num_w() - 16.0) / self.char_w).floor().max(1.0) as usize;
-        if let Some(sent) = self.sent_size.get_mut(pane as usize).filter(|s| **s != (cols, rows)) {
-            *sent = (cols, rows);
-            let _ = self.session.dispatch(Command::SetTextSize { pane, cols, rows });
-        }
-        (self.panes, self.rows, self.text_bounds, self.tab_hits) = (vec![g], rows, Some(text), Vec::new());
-        self.prepare_source(&[g], window);
-        self.sync_caret_blink(window, cx);
-        self.csv_ui.hits_clear();
-        let mut drawn = PaneDrawn { folds: std::mem::take(&mut self.fold_marks_drawn), ..PaneDrawn::default() };
-        drawn.folds.clear();
-        // No buffer: an empty pane, never the welcome screen and its click targets.
-        let frame = self.session.state().shown(pane).is_some().then(|| self.pane_frame(&g, Vec::new(), &mut drawn, window, cx));
-        (self.sticky_hits, self.start_hits, self.marks_drawn, self.fold_marks_drawn) = (drawn.sticky_hits, drawn.start_hits, drawn.marks, drawn.folds);
-        // What a click maps against, as the window's render records it.
-        self.source_geometry = [0, 1].map(|p| (p == pane).then(|| self.session.state().presentation_shown(p)).flatten().filter(|tab| self.session.state().csv(tab.id()).is_none()).and_then(|tab| self.session.state().presentation_view(tab.id())).and_then(|view| SourceGeometry::new(&view, self)));
-        #[cfg(feature = "test-support")]
-        { self.painted_pane_rows = frame.iter().flat_map(|f| f.rows.iter().map(|r| r.number)).collect(); }
-        self.uploads.keep(frame.iter().flat_map(|f| f.picture.iter().map(|(t, _)| t.clone()).chain(f.markdown.iter().flat_map(|m| m.2.iter().map(|(_, t)| t.clone())))).collect(), window);
-        let (font, char_w, palette) = (self.font.clone(), self.char_w, self.session.state().palette().clone());
-        let (entity, focus) = (cx.entity(), self.focus.clone());
-        let text_input = self.session.text_input_enabled() && self.draft_context();
-        let popups = entity.clone();
-        // The completion list and parameter information may reach below the pane, down to the window's bottom; they
-        // paint after everything else, so the host's later content does not cover them.
-        let popups = gpui::deferred(canvas(|_, _, _| {}, move |bounds, _, window, cx| {
-            let room = (f32::from(window.viewport_size().height) - f32::from(bounds.origin.y)).max(h);
-            let Some((font, char_w, palette, signature, completion, list)) = popups.update(cx, |v, cx| v.pane_popups(room, window, cx)) else { return };
-            paint_popups(window, cx, metrics(&font), &palette, (f32::from(bounds.origin.x), f32::from(bounds.origin.y)), char_w, &signature, &completion, list);
-        }).absolute().top_0().left_0().size_full()).with_priority(1);
-        // The wheel scrolls a buffer longer than the pane; a shorter one leaves it to the host (its page scrolls).
-        let longer = self.session.state().shown(pane).and_then(|t| self.session.state().view(t.id())).is_some_and(|v| v.snapshot().line_count() > rows);
-        div().relative().w(px(w)).h(px(h)).bg(rgb(palette.bg)).track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| if this.pane_key(ev, window, cx) { cx.stop_propagation(); cx.notify(); }))
-            .on_scroll(cx.listener(move |this, ev: &ScrollEvent, _, cx| if longer { this.wheel_text(ev, cx); cx.stop_propagation(); cx.notify(); }))
-            .child(popups)
-            .child(canvas(|_, _, _| {}, move |bounds, _, window, cx| {
-            let origin = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-            if text_input { window.handle_input(&focus, gpui::ElementInputHandler::new(bounds, entity.clone()), cx); }
-            let pointer = entity.clone();
-            window.on_mouse_event(move |ev: &gpui::MouseDownEvent, phase, window, cx| {
-                if phase == gpui::DispatchPhase::Bubble && ev.button == gpui::MouseButton::Left && bounds.contains(&ev.position) {
-                    pointer.update(cx, |v, cx| v.pane_pointer(ev.position - bounds.origin, ev.modifiers.shift, window, cx));
-                }
-            });
-            let pointer = entity.clone();
-            window.on_mouse_event(move |ev: &gpui::MouseMoveEvent, phase, window, cx| {
-                if phase == gpui::DispatchPhase::Bubble && ev.pressed_button == Some(gpui::MouseButton::Left) && bounds.contains(&ev.position) && focus_is(&pointer, window, cx) {
-                    pointer.update(cx, |v, cx| v.pane_pointer(ev.position - bounds.origin, true, window, cx));
-                }
-            });
-            let Some(frame) = &frame else { return };
-            window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| paint_pane(window, cx, metrics(&font), &palette, origin, char_w, frame, None, |_, _| {}));
-        }).size_full())
-    }
-
-    /// The hosted pane's popups as last laid out, given `room` px below the pane's top: the font, cell width and
-    /// palette to paint them with, the parameter information, the completion list and its length and selection.
-    #[allow(clippy::type_complexity)]
-    fn pane_popups(&mut self, room: f32, window: &Window, cx: &mut Context<Self>) -> Option<(gpui::Font, f32, lenz_content::theme::Palette, Option<(Bounds<Pixels>, Vec<SignatureLine>)>, Option<CompletionFrame>, Option<(usize, usize)>)> {
-        let state = self.session.state();
-        if state.completion().is_none() && state.signature_help().is_none() { return None; }
-        let height = std::mem::replace(&mut self.height, room);
-        let completion = self.completion_frame(window, cx);
-        let signature = self.signature_frame(window);
-        self.height = height;
-        let list = self.session.state().completion().map(|c| (c.rows().len(), c.selected()));
-        (completion.is_some() || signature.is_some()).then(|| (self.font.clone(), self.char_w, **self.session.state().palette(), signature, completion, list))
-    }
-
-    /// A key for the hosted pane, as Lenz Code's text takes it: Vim keys, the keymap's editing commands
-    /// ([`CommandId::hosted`]), input-method and completion keys, typing and editing keys, caret motions. Whether the
-    /// pane used it; a key it does not use is the host's. Commands that open Lenz Code's tabs, panels or prompts never
-    /// run here.
-    pub fn pane_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        self.reset_caret_blink();
-        let k = &ev.keystroke;
-        let ctrl = k.modifiers.control || k.modifiers.platform;
-        if self.input_state.capture.is_none() {
-            let text = k.key_char.as_deref().filter(|text| text.chars().count() == 1 && !text.chars().any(char::is_control));
-            let press = text.map(|text| code_core::keymap::KeyPress { key: text.into(), ctrl, alt: k.modifiers.alt, shift: false })
-                .or_else(|| code_core::keymap::KeyPress::new(&k.key, ctrl, k.modifiers.shift, k.modifiers.alt));
-            if let Some(press) = press.filter(|press| self.session.vim_handles(press)) {
-                self.dispatch(Command::VimKey(press), cx);
-                return true;
-            }
-        }
-        let press = code_core::keymap::KeyPress::new(&k.key, ctrl, k.modifiers.shift, k.modifiers.alt);
-        if let Some(id) = press.and_then(|press| self.session.host_key_command(&press)) {
-            match self.session.disabled(id) {
-                Some(why) => self.dispatch(Command::Notice(why.into()), cx),
-                None => self.run(id, window, cx),
-            }
-            return true;
-        }
-        if k.key == "escape" && self.session.state().documentation().is_some() {
-            self.dispatch(Command::CloseDocumentation, cx);
-            return true;
-        }
-        if self.input_key(ev, window, cx) { return true; }
-        if self.input_state.capture.is_none() && self.completion_key(ev, window, cx) { return true; }
-        if self.draft_key(ev, window, cx) { return true; }
-        let plain = !k.modifiers.alt && !k.modifiers.shift;
-        match (k.key.as_str(), ctrl && plain) {
-            ("a", true) => self.run(CommandId::SelectAll, window, cx),
-            ("c", true) => self.run(CommandId::Copy, window, cx),
-            ("escape", false) if plain && self.session.disabled(CommandId::CollapseSelections).is_none() => self.run(CommandId::CollapseSelections, window, cx),
-            _ if k.modifiers.alt => return false,
-            _ => return self.motion_key(ev, cx),
-        }
-        true
-    }
-
-    /// A press or drag at `at` (relative to the hosted pane): the keys come to the pane, and the caret moves there
-    /// (`extend`: the selection grows to it instead).
-    fn pane_pointer(&mut self, at: gpui::Point<Pixels>, extend: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.focus.focus(window, cx);
-        self.reset_caret_blink();
-        let (Some(tab), Some(bounds)) = (self.session.state().active(), self.text_bounds) else { return cx.notify() };
-        let Some((line, byte)) = self.byte_in_text(window, tab, bounds, f32::from(at.x), f32::from(at.y)) else { return cx.notify() };
-        let Some(start) = self.session.state().presentation_view(tab.id()).and_then(|v| v.snapshot().line_range(line)).map(|r| r.start) else { return };
-        let head = start + byte;
-        let anchor = if extend { self.session.state().selection().map_or(head, |s| s.anchor) } else { head };
-        self.dispatch(Command::Select(code_core::session::Selection { anchor, head }), cx);
-    }
-
     /// Pane `g`'s frame for this paint: its text rows and their marks, sticky lines, an image or a preview, and the
-    /// click targets it adds to `drawn`. `tabs` are its tab bar's cells (none for a hosted pane).
+    /// click targets it adds to `drawn`. `tabs` are its tab bar's cells.
     fn pane_frame(&mut self, g: &PaneGeom, tabs: Vec<TabCell>, drawn: &mut PaneDrawn, window: &mut Window, cx: &mut Context<Self>) -> PaneFrame {
         let palette = self.session.state().palette().clone();
         let split = self.session.state().split();
@@ -7791,7 +7655,67 @@ impl Render for ReaderView {
                             let area = Bounds { origin: gpui::point(px(bx), px(by)), size: b.size };
                             window.with_content_mask(Some(gpui::ContentMask { bounds: area }), |window| layout.paint(window, cx, area, *top, None, None, |_, _, _| {}));
                         }
-                        paint_popups(window, cx, m, &palette, (x0, y0), char_w, &signature_frame, &completion_frame, completion_list);
+                        if let Some((b, lines)) = &signature_frame {
+                            let (mx, my, mw, mh) = (x0 + f32::from(b.origin.x), y0 + f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
+                            let bg = palette.raised().0;
+                            lenz_gpui::popup::surface(window, mx, my, mw, mh, &palette);
+                            let clip = Bounds { origin: gpui::point(px(mx), px(my)), size: b.size };
+                            window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+                                for (i, (text, active, dim)) in lines.iter().enumerate() {
+                                    let y = my + 2.0 + i as f32 * line_h();
+                                    if let Some((before, param)) = active.as_ref().and_then(|r| Some((text.get(..r.start)?, text.get(r.clone())?))) {
+                                        let start = before.chars().count() as f32;
+                                        lenz_gpui::fill(window, mx + (start + 1.0) * char_w, y, param.chars().count() as f32 * char_w, line_h(), palette.menu_selected(bg));
+                                    }
+                                    lenz_gpui::text(window, cx, m, mx + char_w, y, text, if *dim { palette.dim } else { palette.fg });
+                                }
+                            });
+                        }
+                        if let Some((b, rows, doc)) = &completion_frame {
+                            let (mx, my, mw, mh) = (x0 + f32::from(b.origin.x), y0 + f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
+                            let (bg, border) = palette.raised();
+                            lenz_gpui::popup::surface(window, mx, my, mw, mh, &palette);
+                            let clip = Bounds { origin: gpui::point(px(mx), px(my)), size: b.size };
+                            window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+                                for (i, ((label, detail, selected, unavailable), matches, kind, group)) in rows.iter().enumerate() {
+                                    let y = my + 2.0 + i as f32 * line_h();
+                                    if *group { lenz_gpui::fill(window, mx, y, mw, 1.0, border); }
+                                    if *selected { lenz_gpui::popup::row(window, mx, y, mw, line_h(), palette.menu_selected(bg)); }
+                                    let colors: Vec<_> = matches.iter().cloned().map(|range| (range, palette.accent)).collect();
+                                    let label_x = mx + 2.0 * char_w;
+                                    let kind = kind.unwrap_or("");
+                                    let kind_width = (kind.chars().count() as f32 + 2.0) * char_w;
+                                    let kind_x = (mx + mw - kind_width).max(mx + mw * 0.55);
+                                    // a long label stops short of the kind column rather than running under it
+                                    let label_w = if kind.is_empty() { mw } else { (kind_x - label_x).max(0.0) };
+                                    let label_clip = Bounds { origin: gpui::point(px(label_x), px(y)), size: gpui::size(px(label_w), px(line_h())) };
+                                    let shaped = window.with_content_mask(Some(gpui::ContentMask { bounds: label_clip }), |window| lenz_gpui::colored_text(window, cx, m, if *unavailable {palette.dim} else {palette.fg}, label_x, y, label, &colors, &[]));
+                                    let end = label_x + shaped.map_or(label.chars().count() as f32 * char_w, |line| f32::from(line.width));
+                                    if !kind.is_empty() {
+                                        lenz_gpui::text(window, cx, m, kind_x + char_w, y, kind, palette.dim);
+                                    }
+                                    let right = mx + mw - kind_width;
+                                    if !detail.is_empty() && end + 3.0 * char_w < right {
+                                        let detail_clip = Bounds {origin:gpui::point(px(end+2.0*char_w),px(y)), size:gpui::size(px((right-end-2.0*char_w).max(0.0)),px(line_h()))};
+                                        window.with_content_mask(Some(gpui::ContentMask{bounds:detail_clip}), |window| lenz_gpui::text(window,cx,m,end+2.0*char_w,y,detail,palette.dim));
+                                    }
+                                }
+                            });
+                            if let Some((total, selected)) = completion_list.filter(|(total, _)| *total > rows.len() && !rows.is_empty()) {
+                                let first = selected.saturating_sub(rows.len() - 1).min(total - rows.len());
+                                lenz_gpui::popup::scrollbar(window, mx, my + 2.0, mw, rows.len() as f32 * line_h(), lenz_gpui::popup::Scrolled { total, first, visible: rows.len() }, &palette);
+                            }
+                            if let Some((d, layout, top)) = doc {
+                                let (dx, dy, dw, dh) = (x0 + f32::from(d.origin.x), y0 + f32::from(d.origin.y), f32::from(d.size.width), f32::from(d.size.height));
+                                lenz_gpui::fill(window, dx - 1.0, dy - 1.0, dw + 2.0, dh + 2.0, border);
+                                lenz_gpui::fill(window, dx, dy, dw, dh, bg);
+                                let clip = Bounds { origin: gpui::point(px(dx), px(dy)), size: d.size };
+                                window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
+                                    if let Some(layout)=layout {layout.paint(window, cx, clip, *top, None, None, |_, _, _| {});}
+                                    else {lenz_gpui::text(window,cx,m,dx+char_w,dy+2.0,"Loading documentation…",palette.dim);}
+                                });
+                            }
+                        }
                         if let Some((b, rows, reason)) = &code_actions_frame {
                             let (mx, my, mw, mh) = (x0 + f32::from(b.origin.x), y0 + f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
                             let bg = palette.raised().0;
@@ -7962,77 +7886,6 @@ pub type PaintedScrollbar = (u8, Option<(f32, f32)>, Vec<MarkKind>);
 /// One pane's content, as [`ReaderView::pane_frame`] prepared it, in a view whose corner is at `(x0, y0)`: its blame,
 /// run-control and hierarchy columns, scrollbar, text rows and their marks, an image or a preview, the sticky lines,
 /// the find box and the Preview switch. Nothing outside the pane: no tab bar, breadcrumbs or status bar.
-#[allow(clippy::too_many_arguments)]
-/// Whether `view`'s keys are focused: a drag continues only in the hosted pane it started in.
-fn focus_is(view: &gpui::Entity<ReaderView>, window: &Window, cx: &App) -> bool { view.read(cx).focus.is_focused(window) }
-
-/// The parameter information, then the completion list with its scrollbar and the browsed suggestion's documentation,
-/// at frames relative to `(x0, y0)`. The full view and a host's pane paint them alike.
-#[allow(clippy::too_many_arguments)]
-fn paint_popups(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_content::theme::Palette, (x0, y0): (f32, f32), char_w: f32, signature_frame: &Option<(Bounds<Pixels>, Vec<SignatureLine>)>, completion_frame: &Option<CompletionFrame>, completion_list: Option<(usize, usize)>) {
-    if let Some((b, lines)) = &signature_frame {
-        let (mx, my, mw, mh) = (x0 + f32::from(b.origin.x), y0 + f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
-        let bg = palette.raised().0;
-        lenz_gpui::popup::surface(window, mx, my, mw, mh, palette);
-        let clip = Bounds { origin: gpui::point(px(mx), px(my)), size: b.size };
-        window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-            for (i, (text, active, dim)) in lines.iter().enumerate() {
-                let y = my + 2.0 + i as f32 * line_h();
-                if let Some((before, param)) = active.as_ref().and_then(|r| Some((text.get(..r.start)?, text.get(r.clone())?))) {
-                    let start = before.chars().count() as f32;
-                    lenz_gpui::fill(window, mx + (start + 1.0) * char_w, y, param.chars().count() as f32 * char_w, line_h(), palette.menu_selected(bg));
-                }
-                lenz_gpui::text(window, cx, m, mx + char_w, y, text, if *dim { palette.dim } else { palette.fg });
-            }
-        });
-    }
-    if let Some((b, rows, doc)) = &completion_frame {
-        let (mx, my, mw, mh) = (x0 + f32::from(b.origin.x), y0 + f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
-        let (bg, border) = palette.raised();
-        lenz_gpui::popup::surface(window, mx, my, mw, mh, palette);
-        let clip = Bounds { origin: gpui::point(px(mx), px(my)), size: b.size };
-        window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-            for (i, ((label, detail, selected, unavailable), matches, kind, group)) in rows.iter().enumerate() {
-                let y = my + 2.0 + i as f32 * line_h();
-                if *group { lenz_gpui::fill(window, mx, y, mw, 1.0, border); }
-                if *selected { lenz_gpui::popup::row(window, mx, y, mw, line_h(), palette.menu_selected(bg)); }
-                let colors: Vec<_> = matches.iter().cloned().map(|range| (range, palette.accent)).collect();
-                let label_x = mx + 2.0 * char_w;
-                let kind = kind.unwrap_or("");
-                let kind_width = (kind.chars().count() as f32 + 2.0) * char_w;
-                let kind_x = (mx + mw - kind_width).max(mx + mw * 0.55);
-                // a long label stops short of the kind column rather than running under it
-                let label_w = if kind.is_empty() { mw } else { (kind_x - label_x).max(0.0) };
-                let label_clip = Bounds { origin: gpui::point(px(label_x), px(y)), size: gpui::size(px(label_w), px(line_h())) };
-                let shaped = window.with_content_mask(Some(gpui::ContentMask { bounds: label_clip }), |window| lenz_gpui::colored_text(window, cx, m, if *unavailable {palette.dim} else {palette.fg}, label_x, y, label, &colors, &[]));
-                let end = label_x + shaped.map_or(label.chars().count() as f32 * char_w, |line| f32::from(line.width));
-                if !kind.is_empty() {
-                    lenz_gpui::text(window, cx, m, kind_x + char_w, y, kind, palette.dim);
-                }
-                let right = mx + mw - kind_width;
-                if !detail.is_empty() && end + 3.0 * char_w < right {
-                    let detail_clip = Bounds {origin:gpui::point(px(end+2.0*char_w),px(y)), size:gpui::size(px((right-end-2.0*char_w).max(0.0)),px(line_h()))};
-                    window.with_content_mask(Some(gpui::ContentMask{bounds:detail_clip}), |window| lenz_gpui::text(window,cx,m,end+2.0*char_w,y,detail,palette.dim));
-                }
-            }
-        });
-        if let Some((total, selected)) = completion_list.filter(|(total, _)| *total > rows.len() && !rows.is_empty()) {
-            let first = selected.saturating_sub(rows.len() - 1).min(total - rows.len());
-            lenz_gpui::popup::scrollbar(window, mx, my + 2.0, mw, rows.len() as f32 * line_h(), lenz_gpui::popup::Scrolled { total, first, visible: rows.len() }, palette);
-        }
-        if let Some((d, layout, top)) = doc {
-            let (dx, dy, dw, dh) = (x0 + f32::from(d.origin.x), y0 + f32::from(d.origin.y), f32::from(d.size.width), f32::from(d.size.height));
-            lenz_gpui::fill(window, dx - 1.0, dy - 1.0, dw + 2.0, dh + 2.0, border);
-            lenz_gpui::fill(window, dx, dy, dw, dh, bg);
-            let clip = Bounds { origin: gpui::point(px(dx), px(dy)), size: d.size };
-            window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-                if let Some(layout)=layout {layout.paint(window, cx, clip, *top, None, None, |_, _, _| {});}
-                else {lenz_gpui::text(window,cx,m,dx+char_w,dy+2.0,"Loading documentation…",palette.dim);}
-            });
-        }
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_content::theme::Palette, (x0, y0): (f32, f32), char_w: f32, f: &PaneFrame, preview_hover: Option<(u8, usize)>, mut record_problem: impl FnMut(Bounds<Pixels>, u32)) {
     let g = &f.geom;

@@ -14,6 +14,7 @@ pub mod create;
 pub mod relocate;
 pub mod trash;
 pub mod external;
+pub mod host;
 mod explorer_copy;
 pub mod blame;
 pub mod branches;

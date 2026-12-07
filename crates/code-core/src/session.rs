@@ -155,11 +155,10 @@ pub const COMPLETIONS: usize = 64;
 pub const RECENT_ROOTS: usize = 10;
 /// How often idle language servers are checked and their memory sampled.
 pub const TICK: std::time::Duration = std::time::Duration::from_secs(5);
-/// Why SQL assistance is unavailable in a host buffer its host gave no dialect: Lenz Code's SQL Dialect menu does not
-/// apply to host buffers.
-pub const HOST_NO_DIALECT: &str = "No SQL assistance for this buffer: its host set no SQL dialect";
-/// Why Lenz Code's save and close commands leave a host buffer alone: its host saves and closes it.
-pub const HOST_OWNED: &str = "This buffer belongs to its host app, which saves and closes it";
+/// Why SQL assistance is unavailable in a host's file it gave no dialect: Lenz Code's SQL Dialect menu is hidden there.
+/// Why a command the host app hides does not run.
+pub const HOST_HIDDEN: &str = "Not available in this app";
+pub const HOST_NO_DIALECT: &str = "No SQL assistance for this file: it has no connection";
 /// How long a load runs before the status bar names it: switching files loads for milliseconds.
 pub const LOADING_QUIET: std::time::Duration = std::time::Duration::from_millis(500);
 /// How long a symbol search waits for the slowest server it asked.
@@ -237,18 +236,16 @@ pub enum Command {
     ChooseReplace { ticket: u64, choice: crate::save::ReplaceChoice },
     /// A new untitled document, retained in the focused pane.
     NewDocument,
-    /// A host-owned buffer, such as another app's notebook cell: pathless and untitled, titled `name`, shown in
-    /// `language`, with `text` as its unedited baseline. It becomes the active tab without a history visit, and is
-    /// never offered by draft recovery or kept in a workspace.
-    NewHostBuffer { name: String, language: Option<Language>, text: String },
-    /// Show host buffer `tab` in its pane: no history visit, and the messages stay. Other tabs are refused.
-    ShowHostBuffer(TabId),
-    /// Host buffer `tab`'s SQL dialect and catalog snapshot, as the host supplies them: never read from settings or
-    /// a database, and not expired.
-    SetHostSql { tab: TabId, dialect: Option<crate::sql_dialect::Dialect>, catalog: Option<Arc<crate::sql_metadata::Catalog>> },
-    /// Close host buffer `tab`, dropping its edits without asking: the host owns them (a deleted cell, a closed
-    /// notebook). Messages stay. Other tabs are refused; Lenz Code's close and save commands refuse host buffers.
-    DiscardHostBuffer(TabId),
+    /// A host app's view of the session (Lenz SQL): the commands it hides and whether Lenz Code's own status shows;
+    /// `None` is Lenz Code's own.
+    SetHost(Option<crate::host::Host>),
+    /// The SQL dialect and catalog snapshot the host supplies for the file at `path`: never read from settings or a
+    /// database, and not expired. Both `None` forget the file.
+    SetHostSql { path: PathBuf, dialect: Option<crate::sql_dialect::Dialect>, catalog: Option<Arc<crate::sql_metadata::Catalog>> },
+    /// The range of the file at `path` the host marks (the running statement), or none.
+    SetHostMark { path: PathBuf, range: Option<std::ops::Range<usize>> },
+    /// The host's status item (its connection's state), shown where Lenz Code's SQL item goes.
+    SetHostStatus(String),
     /// Create a durable personal file in app-owned storage.
     NewScratch(String),
     /// A new scratch file of [`crate::scratch::KINDS`]`[kind]`, named `scratch_N.<extension>` (the next free N), opened
@@ -2082,6 +2079,14 @@ pub struct Effect {
 
 /// The state adapters present.
 pub struct State {
+    /// A host app's view of the session (Lenz SQL); `None` for Lenz Code's own.
+    host: Option<crate::host::Host>,
+    /// The SQL context the host supplies per file.
+    host_sql: std::collections::HashMap<PathBuf, HostSql>,
+    /// The host's marked range (the running statement) and its file.
+    host_mark: Option<(PathBuf, std::ops::Range<usize>)>,
+    /// The host's status item.
+    host_status: String,
     /// The start screen's keyboard selection (see [`State::start_selected`]).
     start_selected: usize,
     /// The git branch of each recent project, as last read off the UI thread.
@@ -2382,8 +2387,6 @@ struct CurrentSource {
     untitled: bool,
     /// A New File document's recovery identity, kept while it has no path.
     recovery: Option<String>,
-    /// A host-owned buffer's SQL context (`None`: Lenz Code's own buffer).
-    host: Option<Box<HostSql>>,
     document: std::sync::Weak<Document>,
     snapshot: Option<Arc<crate::text::TextSnapshot>>,
     stamp: Option<Stamp>,
@@ -2391,8 +2394,8 @@ struct CurrentSource {
     draft: Option<crate::draft::Draft>,
     save: crate::save::State,
 }
-/// A host-owned buffer's SQL dialect and supplied catalog.
-#[derive(Default)]
+/// The SQL dialect and catalog a host supplies for one of its files.
+#[derive(Default, PartialEq)]
 struct HostSql {
     dialect: Option<crate::sql_dialect::Dialect>,
     catalog: Option<Arc<crate::sql_metadata::Catalog>>,
@@ -2406,7 +2409,7 @@ impl Sources {
             self.next += 1;
             crate::text::BufferId(self.next)
         }));
-        let entry = self.buffers.entry(id).or_insert_with(|| CurrentSource { read_only: false, untitled: false, recovery: None, host: None, document: Default::default(), snapshot: None, stamp, saved: None, draft: None, save: Default::default() });
+        let entry = self.buffers.entry(id).or_insert_with(|| CurrentSource { read_only: false, untitled: false, recovery: None, document: Default::default(), snapshot: None, stamp, saved: None, draft: None, save: Default::default() });
         if entry.pinned() || entry.snapshot.as_ref().is_some_and(|snapshot| snapshot.key().version >= doc.version()) {
             return id;
         }
@@ -2767,10 +2770,20 @@ impl State {
     }
 
     fn source(&self, id: TabId) -> Option<&Arc<crate::text::TextSnapshot>> { Some(self.view(id)?.snapshot) }
-    /// Tab `id`'s host-owned SQL context (`None`: not a host buffer).
+    /// The host app's view of the session (`None`: Lenz Code's own).
+    pub fn host(&self) -> Option<&crate::host::Host> { self.host.as_ref() }
+    /// Whether the host hides command `id` from menus and keys.
+    pub fn hidden(&self, id: CommandId) -> bool { self.host.as_ref().is_some_and(|h| h.hides(id)) }
+    /// Whether Lenz Code's own status items and start text stay hidden for the host's.
+    pub fn plain(&self) -> bool { self.host.as_ref().is_some_and(|h| h.plain) }
+    /// The range of `tab` its host marks (the running statement).
+    pub fn host_mark(&self, tab: &Tab) -> Option<std::ops::Range<usize>> {
+        self.host_mark.as_ref().filter(|(path, _)| *path == tab.source).map(|(_, range)| range.clone())
+    }
+    /// Tab `id`'s SQL context from the host (`None`: no host, or none supplied for its file).
     fn host_sql(&self, id: TabId) -> Option<&HostSql> {
-        let buffer = self.tabs.iter().find(|t| t.id == id)?.buffer?;
-        self.sources.buffers.get(&buffer)?.host.as_deref()
+        let tab = self.tabs.iter().find(|t| t.id == id)?;
+        self.host_sql.get(&tab.source)
     }
     fn location(&self, tab: &Tab) -> Location { tab.location(self.source(tab.id).map(Arc::as_ref)) }
 
@@ -3044,7 +3057,8 @@ impl State {
         self.sql_dialect_for(self.active()?)
     }
     fn sql_dialect_for(&self, tab: &Tab) -> Option<crate::sql_dialect::Selection> {
-        if let Some(host) = self.host_sql(tab.id) { return Some(crate::sql_dialect::Selection::resolve(host.dialect, None)); }
+        // A host's files take only the dialect it supplies; Lenz Code's per-file and project choices do not apply.
+        if self.host.is_some() { return Some(crate::sql_dialect::Selection::resolve(self.host_sql(tab.id).and_then(|h| h.dialect), None)); }
         let file = if tab.is_file() { self.settings.sql_dialects.get(&tab.source).copied() } else { None };
         let project = self.project.as_ref().filter(|p| tab.source.starts_with(p.root())).and(self.project_preferences());
         Some(crate::sql_dialect::Selection::resolve(file, project.and_then(|p| p.sql_dialect)))
@@ -3691,6 +3705,10 @@ impl Session {
             comparison_seq: 0,
             id: crate::close::SessionId::allocate(), external_seq: 0, external_pending: None, reconcile_seq: 0, reconcile: None, close_seq: 0, closing: None, closed: false, last_close: None, projects_info: crate::projects::Info { count: 1, position: 0, layout: crate::projects::Layout::Tabs }, mac_shortcuts: false, line_clipboard: None, open_prompt: None, open_project_seq: 0, project_tab_request: None,
             state: State {
+                host: None,
+                host_sql: Default::default(),
+                host_mark: None,
+                host_status: String::new(),
                 start_selected: 0,
                 recent_branches: Default::default(),
                 terminal: crate::terminal::State::default(),
@@ -3958,13 +3976,39 @@ impl Session {
         self.state.view(t.id).is_none_or(|v| v.folds().is_none()).then_some("Folds are not ready yet")
     }
 
-    pub fn actions(&self) -> Vec<Action> {
-        CommandId::ALL.iter().map(|&id| self.menu_action(id)).collect()
+    /// `entries` without the commands a host hides, and without a separator left first, last or doubled.
+    pub(crate) fn shown_entries(&self, entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
+        if self.state.host.is_none() { return entries; }
+        let mut out: Vec<MenuEntry> = Vec::with_capacity(entries.len());
+        for entry in entries {
+            match entry {
+                MenuEntry::Command(id) if self.state.hidden(id) => {}
+                MenuEntry::Separator if out.last().is_none_or(|e| matches!(e, MenuEntry::Separator)) => {}
+                entry => out.push(entry),
+            }
+        }
+        if matches!(out.last(), Some(MenuEntry::Separator)) { out.pop(); }
+        out
     }
 
-    /// The full command menu's rows in both adapters: every command, grouped ([`CommandId::grouped`]).
+    /// Whether menu group `g` holds a command the host does not hide, itself or in a group under it.
+    pub(crate) fn group_shown(&self, g: crate::actions::CommandGroup) -> bool {
+        let under = |mut group: crate::actions::CommandGroup| loop {
+            if group == g { return true; }
+            match group.parent() { Some(parent) => group = parent, None => return false }
+        };
+        CommandId::ALL.iter().any(|&id| !self.state.hidden(id) && under(id.group()))
+    }
+
+    /// Every command the menus offer: all of Lenz Code's, less those a host hides.
+    pub fn actions(&self) -> Vec<Action> {
+        CommandId::ALL.iter().filter(|&&id| !self.state.hidden(id)).map(|&id| self.menu_action(id)).collect()
+    }
+
+    /// The full command menu's rows in both adapters: every command, grouped ([`CommandId::grouped`]), less those a
+    /// host hides.
     pub fn command_menu(&self) -> Vec<Action> {
-        CommandId::grouped().into_iter().map(|id| self.menu_action(id)).collect()
+        CommandId::grouped().into_iter().filter(|&id| !self.state.hidden(id)).map(|id| self.menu_action(id)).collect()
     }
 
     fn menu_action(&self, id: CommandId) -> Action {
@@ -3989,6 +4033,7 @@ impl Session {
 
     pub fn disabled(&self, id: CommandId) -> Option<&'static str> {
         if self.closed {return Some("This reader view is closed");}
+        if self.state.hidden(id) { return Some(HOST_HIDDEN); }
         if self.state.explorer.selected.as_deref().is_some_and(|path| self.state.archive_tree.is_virtual(path)) && matches!(id,
             CommandId::NewExplorerFile | CommandId::NewExplorerFolder | CommandId::RenameExplorerEntry | CommandId::MoveExplorerEntry
             | CommandId::DeleteExplorerEntry | CommandId::DeleteExplorerPermanently | CommandId::CopyExplorerEntry | CommandId::PasteExplorerEntry) {
@@ -4530,7 +4575,11 @@ impl Session {
     }
 
     /// The active SQL file's dialect for a status bar (`None`: the file is not SQL). An unset dialect stays visible.
-    pub fn sql_dialect_label(&self) -> Option<String> { self.state.sql_dialect_label().map(|s| format!("{s} · {}", self.sql_metadata_status())) }
+    /// Under a plain host, the host's own status item instead (`None` while it is empty).
+    pub fn sql_dialect_label(&self) -> Option<String> {
+        if self.state.plain() { return Some(self.state.host_status.clone()).filter(|s| !s.is_empty()); }
+        self.state.sql_dialect_label().map(|s| format!("{s} · {}", self.sql_metadata_status()))
+    }
 
     /// The active file's SQL dialect, its project default and what can assist it, each with its source, for either
     /// adapter. Settings and paths only: never document contents, credentials or a connection.
@@ -4752,7 +4801,8 @@ impl Session {
 
     /// The context menu for the active tab: navigation and copying for text; for an image or a Markdown preview
     /// only its path and its place in the explorer. Then opening elsewhere, comparing and splitting.
-    pub fn context_menu(&self) -> Vec<MenuEntry> {
+    pub fn context_menu(&self) -> Vec<MenuEntry> { self.shown_entries(self.context_menu_entries()) }
+    fn context_menu_entries(&self) -> Vec<MenuEntry> {
         use MenuEntry::{Command as C, Separator};
         let tab = self.state.active();
         if tab.is_some_and(|tab| tab.csv.is_some()) {
@@ -4800,7 +4850,8 @@ impl Session {
 
     /// The explorer's row menu, shared by both adapters: what can be made in the highlighted folder, and what can be
     /// done with the highlighted entry.
-    pub fn tree_menu(&self) -> Vec<MenuEntry> {
+    pub fn tree_menu(&self) -> Vec<MenuEntry> { self.shown_entries(self.tree_menu_entries()) }
+    fn tree_menu_entries(&self) -> Vec<MenuEntry> {
         use MenuEntry::{Command as C, Separator};
         vec![C(CommandId::NewExplorerFile), C(CommandId::NewExplorerFolder), Separator,
             C(CommandId::CopyExplorerName), C(CommandId::CopyExplorerFullPath), C(CommandId::CopyExplorerRelativePath), C(CommandId::PasteTerminalPath), Separator,
@@ -5400,7 +5451,7 @@ impl Session {
         }
         if self.state.comparison.is_some()
             && (matches!(&command, Command::Split(_) | Command::OpenRoot(_) | Command::MoveTab { .. } | Command::SetLayout(_) | Command::Back | Command::Forward)
-                || matches!(&command, Command::ActivateTab(id) | Command::ShowHostBuffer(id) if self.state.tabs.iter().any(|t| t.id == *id && t.comparison_side.is_none())))
+                || matches!(&command, Command::ActivateTab(id) if self.state.tabs.iter().any(|t| t.id == *id && t.comparison_side.is_none())))
         { self.close_saved_comparison(); }
 
         let repaint = Effect { repaint: true, copy: None, ..Effect::default() };
@@ -5432,17 +5483,28 @@ impl Session {
             Command::InsertSnippet { tab, expected, range, body } => self.insert_snippet_body(tab, expected, range, &body),
             Command::Undo { tab } => self.undo(tab, false),
             Command::Redo { tab } => self.undo(tab, true),
-            Command::Save { tab } | Command::SaveAs { tab, .. } | Command::CloseTab(tab) if self.state.host_sql(tab).is_some() => self.host_owned(),
-            Command::Close if self.state.active.is_some_and(|id| self.state.host_sql(id).is_some()) => self.host_owned(),
-            Command::CloseTabs { .. } if self.state.tabs.iter().any(|t| self.state.host_sql(t.id).is_some()) => self.host_owned(),
             Command::Save { tab } => self.save_command(tab),
             Command::SaveAs { tab, path } => self.save_as(tab, path),
             Command::ChooseReplace { ticket, choice } => self.choose_replace(ticket, choice),
             Command::NewDocument => self.new_document(),
-            Command::NewHostBuffer { name, language, text } => self.new_host_buffer(name, language, &text),
-            Command::ShowHostBuffer(tab) => self.show_host_buffer(tab),
-            Command::SetHostSql { tab, dialect, catalog } => self.set_host_sql(tab, dialect, catalog),
-            Command::DiscardHostBuffer(tab) => self.discard_host_buffer(tab),
+            Command::SetHost(host) => {
+                let changed = self.state.host != host;
+                self.state.host = host;
+                if changed { self.sql_generation += 1; self.sql_context_changed(); }
+                Effect { repaint: changed, ..Effect::default() }
+            }
+            Command::SetHostSql { path, dialect, catalog } => self.set_host_sql(path, dialect, catalog),
+            Command::SetHostStatus(status) => {
+                let changed = self.state.host_status != status;
+                self.state.host_status = status;
+                Effect { repaint: changed, ..Effect::default() }
+            }
+            Command::SetHostMark { path, range } => {
+                let mark = range.map(|r| (path, r));
+                let changed = self.state.host_mark != mark;
+                self.state.host_mark = mark;
+                Effect { repaint: changed, ..Effect::default() }
+            }
             Command::NewScratch(name) => self.new_scratch(name),
             Command::NewScratchFile(kind) => self.new_scratch_file(kind),
             Command::OpenScratch(path) => self.open_scratch(path),
@@ -11329,6 +11391,7 @@ impl Session {
 
     /// The welcome screen's tip, with the project-tab keys as this keymap and platform spell them.
     pub fn welcome_tip(&self) -> String {
+        if self.state.plain() { return String::new(); }
         crate::start::tip(self.key_hint(CommandId::NextProjectTab).as_deref(), self.key_hint(CommandId::PreviousProjectTab).as_deref())
     }
 
@@ -11348,15 +11411,9 @@ impl Session {
         });
     }
 
-    /// The command this key press runs under the current keymap, if any.
+    /// The command this key press runs under the current keymap, if any; none for a command the host hides.
     pub fn key_command(&self, press: &keymap::KeyPress) -> Option<CommandId> {
-        self.keymap.command(press)
-    }
-
-    /// The command a key press runs in a host's pane: the keymap's, when it only edits the shown buffer
-    /// ([`CommandId::hosted`]). Other commands would open tabs or prompts the host does not show.
-    pub fn host_key_command(&self, press: &keymap::KeyPress) -> Option<CommandId> {
-        self.keymap.command(press).filter(|id| id.hosted())
+        self.keymap.command(press).filter(|&id| !self.state.hidden(id))
     }
 
     fn set_keymap_preset(&mut self, preset: KeymapPreset) -> Effect {

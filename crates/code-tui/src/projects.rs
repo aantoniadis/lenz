@@ -134,7 +134,7 @@ fn draw_strip(buf: &mut Buffer, area: Rect, views: &[App], projects: &Projects, 
 }
 
 /// Draw `view` as if the terminal were `rect`, then copy it into place; the active view's cursor goes with it.
-fn draw_offscreen(frame: &mut Frame, view: &mut App, rect: Rect, active: bool) {
+pub(crate) fn draw_offscreen(frame: &mut Frame, view: &mut App, rect: Rect, active: bool) {
     if rect.is_empty() { return; }
     let mut terminal = match view.offscreen.take() {
         Some(mut t) => {

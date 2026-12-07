@@ -73,7 +73,7 @@ impl Session {
 
     /// The status bar's Restricted item, shown while the open folder is not trusted; it opens the dialog.
     pub fn restricted_label(&self) -> Option<&'static str> {
-        self.folder_trust().filter(|t| *t != Trust::Trusted).map(|_| "Restricted")
+        self.folder_trust().filter(|t| *t != Trust::Trusted && !self.state.plain()).map(|_| "Restricted")
     }
 
     /// The folder-trust dialog's text, the same in both frontends; `None` while it is closed.

@@ -28,8 +28,8 @@ One `lenz` command opens both, each a separate executable:
 | `lenz --tui [file-or-folder]` | Terminal Lenz Code |
 | `lenz diff …` | Desktop Diff |
 | `lenz diff --tui …` | Terminal Diff |
-| `lenz sql [notebook.sql]` | Lenz SQL (in development: SQLite notebooks, read-only; see the [terminal guide](docs/tui.md)) |
-| `lenz sql --tui [notebook.sql]` | Terminal Lenz SQL |
+| `lenz sql [file.sql]` | Lenz SQL (in development: SQLite consoles in Lenz Code's editor, read-only; see the [terminal guide](docs/tui.md)) |
+| `lenz sql --tui [file.sql]` | Terminal Lenz SQL |
 
 `lenz-code`, `lenz-code-tui`, `lenz-diff`, `lenz-diff-tui`, `lenz-sql` and `lenz-sql-tui` run an app directly with the
 same arguments. `diff` and `sql` are reserved after `lenz`: to open a file or folder named `sql`, use `lenz ./sql`.
