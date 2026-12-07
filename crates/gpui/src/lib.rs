@@ -15,6 +15,7 @@ pub mod image;
 pub mod markdown;
 pub mod popup;
 pub mod scroll;
+pub mod tree;
 
 use std::ops::Range;
 

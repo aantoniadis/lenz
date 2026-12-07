@@ -1,4 +1,6 @@
 //! Terminal transport and cell placement for the shared one-line editor. No GUI dependency.
+pub mod tree;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use lenz_content::field_edit::{Command, Cursor, Key};
 use ratatui::{Frame, layout::Rect, style::Style};

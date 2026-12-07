@@ -2748,18 +2748,9 @@ impl App {
 
     fn explorer_search_key(&mut self, key: KeyEvent) -> bool {
         use code_core::session::ExplorerSearchInput as Search;
-        if self.focus != Focus::Tree || key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) { return false; }
+        if self.focus != Focus::Tree { return false; }
         let active = !self.session.state().explorer_search().query().is_empty();
-        let input = match key.code {
-            KeyCode::Esc if active => Search::Clear,
-            KeyCode::Backspace if active => Search::Backspace,
-            KeyCode::Up if active => Search::Step { forward: false },
-            KeyCode::Down if active => Search::Step { forward: true },
-            KeyCode::Enter if active => Search::Activate,
-            KeyCode::Char(' ') if !active => return false,
-            KeyCode::Char(c) if !c.is_control() => Search::Text(c.to_string()),
-            _ => return false,
-        };
+        let Some(input) = lenz_terminal_ui::tree::search_input(key, active) else { return false };
         self.remember_explorer();
         if matches!(&input, Search::Activate) && self.session.state().tree_rows().nth(self.tree_at)
             .is_some_and(|row| self.session.state().archive_tree().is_member(&row.path)) {
@@ -3045,22 +3036,15 @@ impl App {
         }
         match self.focus {
             Focus::Tree => {
-                let len = self.session.state().tree_rows().count();
                 // Space marks the entry for Compare Selected (Ctrl+D); Esc forgets the marks.
                 if key.code == KeyCode::Char(' ') {
                     let path = self.session.state().tree_rows().nth(self.tree_at).map(|r| r.path.clone());
                     if let Some(path) = path {
                         self.dispatch(Command::MarkTreeRow { path, selected: None });
                     }
-                } else if matches!(key.code, KeyCode::Enter | KeyCode::Right | KeyCode::Left) {
-                    self.tree_activate(key.code);
-                } else {
-                    self.tree_at = stepped(
-                        self.tree_at,
-                        len,
-                        key.code,
-                        self.layout.tree.height.max(1) as usize,
-                    );
+                // j/k step too (plain letters go to speed search; held with Alt they reach here)
+                } else if let Some(key) = lenz_terminal_ui::tree::key(match key.code { KeyCode::Char('j') => KeyCode::Down, KeyCode::Char('k') => KeyCode::Up, code => code }) {
+                    self.tree_key(key);
                 }
             }
             Focus::Results => {
@@ -3175,34 +3159,41 @@ impl App {
         }
         self.clamp();
     }
-    fn tree_activate(&mut self, key: KeyCode) {
-        let Some(row) = self.session.state().tree_rows().nth(self.tree_at).cloned() else { return };
-        let virtual_row = self.session.state().archive_tree().is_virtual(&row.path);
-        if key == KeyCode::Left && virtual_row && row.dir != Some(true) {
-            self.dispatch(Command::ArchiveTreeParent { path: row.path });
+    /// A tree key: moves, folds and opens as the shared tree has them, an archive's virtual rows climbing to their
+    /// listing.
+    fn tree_key(&mut self, key: lenz_content::tree::Key) {
+        use lenz_content::tree::{Action, Key};
+        let state = self.session.state();
+        let row = state.tree_rows().nth(self.tree_at).cloned();
+        let virtual_row = row.as_ref().is_some_and(|row| state.archive_tree().is_virtual(&row.path));
+        if key == Key::Left && virtual_row && let Some(row) = row.as_ref().filter(|row| row.dir != Some(true)) {
+            self.dispatch(Command::ArchiveTreeParent { path: row.path.clone() });
             return;
         }
-        if key == KeyCode::Left && row.dir != Some(true) {
+        let page = self.layout.tree.height.max(1) as usize;
+        let path = |state: &code_core::session::State, i: usize| state.tree_rows().nth(i).map(|r| r.path.clone());
+        match lenz_content::tree::action(state.tree_rows(), self.tree_at, key, page) {
+            Action::Select(i) => self.tree_at = i,
+            Action::Toggle(i) => if let Some(path) = path(state, i) { self.dispatch(Command::ToggleDir(path.to_string())) },
             // a file or a closed folder: its enclosing folder closes and takes the selection
-            if let Some(parent) = self.session.state().tree_parent(self.tree_at) {
-                self.tree_at = parent;
-                let path = self.session.state().tree_rows().nth(parent).map(|r| r.path.to_string());
-                if let Some(path) = path { self.dispatch(Command::ToggleDir(path)); }
+            Action::Parent(i) => {
+                self.tree_at = i;
+                if let Some(path) = path(state, i) { self.dispatch(Command::ToggleDir(path.to_string())); }
             }
-            return;
+            Action::Open(_) => self.tree_open(row, virtual_row),
+            // Right opens a file here too (the desktop's explorer leaves it be).
+            Action::Nothing if key == Key::Right && row.as_ref().is_some_and(|row| row.dir.is_none()) => self.tree_open(row, virtual_row),
+            Action::Nothing => {}
         }
-        if let Some(open) = row.dir {
-            if !(key == KeyCode::Left && !open || key == KeyCode::Right && open) {
-                self.dispatch(Command::ToggleDir(row.path.to_string()));
-            }
-        } else if key != KeyCode::Left {
-            // Opening an ordinary file leaves the keys in the explorer, as IntelliJ's Project view does (Esc gives
-            // them to the text), unless the window is too narrow to show the explorer beside the text. An archive
-            // member gives them to its text; browse/retry/up rows keep them.
-            let beside = self.layout.tree.width > 0 && self.layout.reading.width > 0;
-            if !virtual_row && !beside || self.session.state().archive_tree().is_member(&row.path) { self.focus = Focus::Text; }
-            self.dispatch(Command::ActivateTree { path: row.path, retain: false });
-        }
+    }
+    fn tree_open(&mut self, row: Option<code_core::project::TreeRow>, virtual_row: bool) {
+        let Some(row) = row else { return };
+        // Opening an ordinary file leaves the keys in the explorer, as IntelliJ's Project view does (Esc gives them to
+        // the text), unless the window is too narrow to show the explorer beside the text. An archive member gives
+        // them to its text; browse/retry/up rows keep them.
+        let beside = self.layout.tree.width > 0 && self.layout.reading.width > 0;
+        if !virtual_row && !beside || self.session.state().archive_tree().is_member(&row.path) { self.focus = Focus::Text; }
+        self.dispatch(Command::ActivateTree { path: row.path, retain: false });
     }
     /// What Tab does in the results panel: the outline's other view, or the hierarchy's other direction.
     fn results_tab_command(&self) -> Option<CommandId> {
@@ -3883,7 +3874,7 @@ impl App {
                     let now = Instant::now();
                     let double = tree_click.is_some_and(|(when, prior)| path.as_ref() == Some(&prior) && now.duration_since(when) < Duration::from_millis(400));
                     if entry.dir.is_none() || x == arrow || double {
-                        self.tree_activate(KeyCode::Enter);
+                        self.tree_key(lenz_content::tree::Key::Enter);
                         // As in the desktop, a clicked file opens and the explorer keeps the keys (Enter moves them).
                         self.focus = Focus::Tree;
                     } else if let Some(path) = path { self.tree_click = Some((now, path)); }
@@ -4359,7 +4350,8 @@ impl App {
         // lose their title row, as drawn.
         let tree = self.session.state().tree_rows().count();
         let reveal = self.tree_at != self.tree_seen;
-        clamp_list(&mut self.tree_at, &mut self.tree_top, tree, self.layout.tree.height.saturating_sub(1) as usize, reveal);
+        self.tree_at = self.tree_at.min(tree.saturating_sub(1));
+        self.tree_top = lenz_content::tree::scroll(self.tree_top, self.tree_at, tree, self.layout.tree.height.saturating_sub(1).max(1) as usize, reveal);
         self.tree_seen = self.tree_at;
         let results = self.session.state().results().map_or(0, |r| r.rows().len());
         let reveal = self.results_at != self.results_seen;

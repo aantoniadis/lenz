@@ -945,90 +945,44 @@ impl App {
             )
             .add_modifier(Modifier::BOLD),
         );
+        // A moved highlight comes into view; a wheel-scrolled view keeps it where it is.
         let rows = self.session.state().tree_rows();
-        clamp_moved(
-            &mut self.tree_at,
-            &mut self.tree_top,
-            &mut self.tree_seen,
-            rows.clone().count(),
-            area.height.saturating_sub(1) as usize,
-        );
-        for (i, entry) in rows
-            .enumerate()
-            .skip(self.tree_top)
-            .take(area.height.saturating_sub(1) as usize)
-        {
-            let marked = self.session.state().tree_marks().contains(&entry.path);
-            let bg = if i == self.tree_at && self.focus == Focus::Tree {
-                p.selected_bg
-            } else if marked {
-                p.fold_bg
-            } else {
-                p.sidebar_bg
-            };
-            let r = row(area, (i - self.tree_top + 1) as u16);
-            fill(frame.buffer_mut(), r, style(p.fg, bg));
-            let mark = match entry.dir {
-                Some(true) => "▾",
-                Some(false) => "▸",
-                None => " ",
-            };
-            let icon = match entry.dir {
-                Some(open) => lenz_content::file_icons::folder(open),
-                None => lenz_content::file_icons::file(&entry.name),
-            };
-            let name = icon.label(self.nerd_icons(), &entry.name);
-            let error = self.session.state().row_problem_count(entry) > 0;
-            line(
-                frame.buffer_mut(),
-                r,
-                &format!(" {}{mark} {}", "  ".repeat(entry.depth.min(20)), name),
-                style(self.session.state().row_tone(entry).color(p), bg).add_modifier(
-                    if i == self.tree_at && self.focus == Focus::Tree {
-                        Modifier::BOLD
-                    } else {
-                        Modifier::empty()
-                    },
-                ),
-            );
-            let prefix = format!(" {}{mark} {}", "  ".repeat(entry.depth.min(20)), icon.label(self.nerd_icons(), ""));
-            let name_x = r.x.saturating_add(unicode_width::UnicodeWidthStr::width(prefix.as_str()) as u16);
-            for range in self.session.state().explorer_search().ranges(&entry.name) {
-                let Some(matched) = entry.name.get(range.clone()) else { continue };
-                let x = name_x.saturating_add(unicode_width::UnicodeWidthStr::width(entry.name.get(..range.start).unwrap_or_default()) as u16);
-                if x < r.right() {
-                    line(frame.buffer_mut(), Rect { x, width: r.right() - x, ..r }, matched, style(p.bg, p.accent).add_modifier(Modifier::BOLD));
-                }
+        let (len, height) = (rows.clone().count(), area.height.saturating_sub(1) as usize);
+        let moved = self.tree_at.min(len.saturating_sub(1)) != self.tree_seen;
+        self.tree_at = self.tree_at.min(len.saturating_sub(1));
+        self.tree_top = lenz_content::tree::scroll(self.tree_top, self.tree_at, len, height, moved);
+        self.tree_seen = self.tree_at;
+        let state = self.session.state();
+        let visible: Vec<_> = rows.enumerate().skip(self.tree_top).take(height)
+            .map(|(i, entry)| (i, entry, state.explorer_search().ranges(&entry.name).collect::<Vec<_>>())).collect();
+        // At the row's end, right to left: the Compare Selected check, the Git status letter (its color is extra), the
+        // unsaved-draft mark and the problems mark.
+        let painted = visible.iter().map(|(i, entry, highlight)| {
+            let marked = state.tree_marks().contains(&entry.path);
+            lenz_content::tree::Row {
+                id: &entry.path,
+                depth: entry.depth,
+                label: &entry.name,
+                icon: match entry.dir {
+                    Some(open) => lenz_content::file_icons::folder(open),
+                    None => lenz_content::file_icons::file(&entry.name),
+                },
+                expanded: entry.dir,
+                tone: state.row_tone(entry).color(p),
+                highlight,
+                selected: *i == self.tree_at,
+                marked,
+                ends: [
+                    marked.then_some(("✓", p.fg)),
+                    state.row_status(entry).map(|s| (s.letter(), s.color(p))),
+                    state.row_dirty(entry).then_some(("●", p.accent)),
+                    (state.row_problem_count(entry) > 0).then_some(("•", p.error)),
+                ],
+                disabled: None,
             }
-            // At the row's end, right to left: the Compare Selected check, the Git status letter (its color is
-            // extra), and the unsaved-draft mark; each over the name if it is long.
-            let state = self.session.state();
-            let marks = [
-                marked.then_some(("✓", p.fg)),
-                state.row_status(entry).map(|s| (s.letter(), s.color(p))),
-                state.row_dirty(entry).then_some(("●", p.accent)),
-                error.then_some(("•", p.error)),
-            ];
-            // Each mark keeps a blank cell on both sides, so a long name never runs into or past it.
-            let mut at = r.right().saturating_sub(2);
-            let mut drawn = false;
-            for (symbol, fg) in marks.into_iter().flatten() {
-                if at <= r.x {
-                    break;
-                }
-                frame.buffer_mut()[(at, r.y)].set_symbol(symbol).set_style(style(fg, bg));
-                frame.buffer_mut()[(at + 1, r.y)].set_symbol(" ");
-                drawn = true;
-                at -= 2;
-            }
-            if drawn && at + 1 > r.x {
-                frame.buffer_mut()[(at + 1, r.y)].set_symbol(" ");
-            }
-            let icon_x = r.x.saturating_add(3 + 2 * entry.depth.min(20) as u16);
-            if self.nerd_icons() && icon_x < r.right() {
-                frame.buffer_mut()[(icon_x, r.y)].set_fg(color(icon.color_on(p, bg)));
-            }
-        }
+        });
+        let list = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
+        lenz_terminal_ui::tree::paint(frame.buffer_mut(), list, painted, p, self.focus == Focus::Tree, self.nerd_icons());
     }
 
     /// The results list's width in a panel `width` wide: a share of it while the preview sits beside the list (64
