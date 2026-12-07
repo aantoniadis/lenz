@@ -673,7 +673,9 @@ Lenz SQL hosts Lenz Code's whole view, both adapters, on its consoles folder. `C
 host profile (`code_core::host::Host`): the command groups and commands it hides leave both command menus, Find
 Action, the toolbar, the tab, editor and explorer menus and the keymaps, and `Session::disabled` refuses them from any
 other path; a plain profile also hides Lenz Code's language server, SQL, Restricted, Logs and Details items and the start
-screen's heading and text, and the status bar's SQL item shows the host's text (`Command::SetHostStatus`). The host supplies each file's SQL dialect and
+screen's heading and text, and the status bar's SQL item shows the host's text (`Command::SetHostStatus`). A profile
+with `panel` set draws its own panel on the left: Lenz Code's explorer, its toggle, width and entry commands are
+hidden (`State::shows_explorer`) while the folder still serves Quick Open. The host supplies each file's SQL dialect and
 catalog by path (`Command::SetHostSql`; Lenz Code's own SQL Dialect and metadata do not apply there) and marks a
 range of a file (`Command::SetHostMark`, Lenz SQL's running statement), painted under occurrence marks in both
 adapters. Its run controls for a file (`Command::SetHostRuns`, each a `code_core::host::HostRun` line, mark and

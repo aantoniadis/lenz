@@ -19,9 +19,21 @@ Code's whole view:
   folder and `console.sql` appear at once. Edit keeps the id, so a rename writes it and the consoles stay. Delete asks
   whether to keep the consoles folder or move it to the trash (Linux only, once its consoles are closed). A list
   with an error, or with connections as an inline array, is refused until it is fixed by hand.
-- The explorer shows the consoles folder, `$XDG_DATA_HOME/lenz-sql/consoles/`: one folder per connection, named by
-  its `id` (its name when the list gives none), starting with an empty `console.sql`; Lenz SQL never writes into an
-  existing folder. A file's connection is its folder. Any other `.sql` file asks once for a connection when it
+- The **Database panel** on the left, in place of Lenz Code's explorer, holds a node per connection with its kind's
+  mark (S SQLite, D DuckDB, P PostgreSQL, R Redshift; `!` after a connection with a problem). Its **Consoles** are
+  the `.sql` files of the connection's folder in `$XDG_DATA_HOME/lenz-sql/consoles/` (one folder per connection,
+  named by its `id`, or its name when the list gives none, starting with an empty `console.sql`; Lenz SQL never
+  writes into an existing folder); activating one opens it in Lenz Code's view, and **New Console** (F7) adds
+  `console 2.sql` and so on. Its **Schema** lists tables and views with their columns and types, read on the
+  connection's worker when first expanded and again on **Refresh Schema** (F7); a reply to an earlier read is
+  dropped. Alt+1 shows the panel with the keys, or hides it when it has them (also the pane's **Panel** button and
+  the × in the panel's title; the + there runs Add Connection…); hidden, it gives Lenz Code's view the width. Keys
+  in it: arrows, Home/End, Page Up/Down, Left/Right to collapse or expand, Enter to activate, typing to speed
+  search, Esc back to the editor. **Select Opened Console** reveals the active console. A click on a chevron
+  expands, on a node or console activates; the wheel scrolls it and its edge drags its width. With no connections it
+  offers **Add Connection…**. Edit and Delete Connection act on the panel's selected connection while it has the
+  keys. Its shown state, width and expanded nodes are kept in `$XDG_STATE_HOME/lenz-sql/panel.json`, and an
+  expanded schema is read again at start. A file's connection is its folder. Any other `.sql` file asks once for a connection when it
   becomes active (or with **Choose Connection…**); the choice is kept in `$XDG_STATE_HOME/lenz-sql/files.json`.
   Files are edited, saved and closed by Lenz Code itself, with its completion from the connection's catalog.
 - **Run Statement** (Ctrl+Enter in the GUI, F9 in the terminal) runs the selection, split into statements, or the
@@ -49,7 +61,7 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   **Copy with Headers** (Ctrl+Shift+C in the GUI, `Y` in the terminal, both in F7) adds the column names; `y`
   copies in the terminal too, through OSC 52.
 - Keys: F7 opens Lenz SQL's command menu, which lists disabled commands with their reasons; Lenz Code's own menu
-  stays on its keys. F6 moves between the editor and the result grid (arrows, Page Up/Down, Home/End, `s` sort, `/`
+  stays on its keys. F6 moves between the editor and the result grid, and from the Database panel back to the editor (arrows, Page Up/Down, Home/End, `s` sort, `/`
   filter, `f` fetch, `[` `]` tabs, Esc back). A Lenz SQL dialog, then a Lenz Code dialog, holds the keys.
 - Lenz Code's version control, language servers, its own SQL dialect and metadata, terminal, tests, project tabs,
   CSV and Markdown tools and About are hidden from its menus, keys and status bar in Lenz SQL. Lenz Code's
@@ -59,10 +71,10 @@ A result with rows left keeps its cursor open for Fetch More until it is fetched
 closes: meanwhile later statements on that connection read the same snapshot, and a database in rollback-journal
 mode (not WAL) makes writers in other programs wait.
 
-Gaps, in both adapters unless named: the explorer shows a connection's folder by its id, not its name; a
+Gaps, in both adapters unless named: the panel's schema has no indexes, constraints, sequences or functions, and
+activating a table inserts nothing; the panel cannot rename or delete a console; the terminal has no Panel button (Alt+1 and the title's × do it); a
 connection renamed by hand keeps its folder only when the list gives it an `id`; query history is kept by the
-connection's name, so a rename starts a new one; the terminal's form takes keys only, not the pointer; there is no
-schema section yet; Ctrl+Enter reaches the terminal app only where the terminal
+connection's name, so a rename starts a new one; the terminal's form takes keys only, not the pointer; Ctrl+Enter reaches the terminal app only where the terminal
 reports modified keys, and some terminals do not report Shift+F9 (F9 always runs a statement, and Run File stays in
 the F7 menu). The results pane uses Lenz Code's theme. About shows text without the logo.
 
