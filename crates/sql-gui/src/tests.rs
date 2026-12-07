@@ -538,12 +538,23 @@ fn the_connection_form_adds_tests_edits_and_deletes_through_clicks_and_keys(cx: 
     assert_eq!(dialog(&mut f), None);
     assert_eq!(std::fs::read_to_string(&list).unwrap(), format!("{before}\n[[connection]]\nname = \"bee\"\nkind = \"sqlite\"\npath = \"b.db\"\n"));
     assert!(read(&mut f, |w, _| w.sql.consoles().join("bee/console.sql").exists()));
-    // A kind without its driver: its fields are disabled.
+    // PostgreSQL: a click on a focused field with choices takes the next; the password shows as dots.
     menu(&mut f, &Command::AddConnection);
     click(&mut f, "kind-postgresql");
     assert!(f.v.debug_bounds("field-host").is_some());
-    f.v.simulate_keystrokes("x escape");
+    click(&mut f, "field-tls");
+    f.v.simulate_keystrokes("x");
+    assert_eq!(form(&mut f).value(sql_core::Field::Tls), "verify-full", "a field with choices takes no typing");
+    click(&mut f, "field-tls");
+    assert_eq!(form(&mut f).value(sql_core::Field::Tls), "disable");
+    f.v.simulate_keystrokes("left");
+    assert_eq!(form(&mut f).value(sql_core::Field::Tls), "verify-full");
+    click(&mut f, "field-password");
+    f.v.simulate_keystrokes("p w");
+    assert_eq!((form(&mut f).value(sql_core::Field::Password), form(&mut f).shown(sql_core::Field::Password)), ("pw", "••".into()));
+    f.v.simulate_keystrokes("escape");
     assert_eq!(dialog(&mut f), None);
+    assert!(!config.join("secrets.toml").exists(), "Cancel stores no password");
     // Edit renames, keeping the folder by its id.
     menu(&mut f, &Command::EditConnection);
     click(&mut f, "connection-1");

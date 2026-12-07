@@ -1,0 +1,269 @@
+//! Against a disposable `postgres:18-alpine` container with `ssl=on` and a throwaway CA, run only with
+//! `LENZ_PG_TESTS=1` (and Docker): `scripts/ci-local.sh` stays without a server. The container is named
+//! `lenz-test-<pid>-…` and removed when the test ends, whatever its outcome; no other container is touched.
+use std::{path::Path, process::Command};
+
+use super::*;
+use crate::connections::{Secret, Server, Tls};
+
+pub(crate) struct Container {
+    name: String,
+    pub(crate) port: u16,
+    /// The CA, its key and the server's certificate.
+    certs: tempfile::TempDir,
+}
+
+impl Drop for Container {
+    fn drop(&mut self) { let _ = Command::new("docker").args(["rm", "-f", &self.name]).output(); }
+}
+
+fn run(program: &str, args: &[&str], dir: &Path) {
+    let out = Command::new(program).args(args).current_dir(dir).output().unwrap();
+    assert!(out.status.success(), "{program} {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+impl Container {
+    /// A new server with a certificate for `localhost` signed by a new CA, or none without `LENZ_PG_TESTS`.
+    pub(crate) fn start() -> Option<Self> {
+        std::env::var_os("LENZ_PG_TESTS")?;
+        let certs = tempfile::tempdir().unwrap();
+        let dir = certs.path();
+        run("openssl", &["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", "ca.key", "-out", "ca.pem", "-days", "1", "-subj", "/CN=lenz-test-ca"], dir);
+        run("openssl", &["req", "-newkey", "rsa:2048", "-nodes", "-keyout", "server.key", "-out", "server.csr", "-subj", "/CN=localhost"], dir);
+        std::fs::write(dir.join("ext"), "subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\n").unwrap();
+        run("openssl", &["x509", "-req", "-in", "server.csr", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial", "-out", "server.pem", "-days", "1", "-extfile", "ext"], dir);
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let name = format!("lenz-test-{}-pg{}", std::process::id(), COUNT.fetch_add(1, Ordering::SeqCst));
+        let mount = format!("{}:/certs:ro", dir.display());
+        let start = "cp /certs/server.pem /certs/server.key /tmp/ && chown postgres /tmp/server.* && chmod 600 /tmp/server.key && \
+            exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/tmp/server.pem -c ssl_key_file=/tmp/server.key";
+        run("docker", &["run", "-d", "--rm", "--name", &name, "-e", "POSTGRES_USER=lenz", "-e", "POSTGRES_PASSWORD=pw", "-e", "POSTGRES_DB=lenz",
+            "-p", "127.0.0.1::5432", "-v", &mount, "--entrypoint", "sh", "postgres:18-alpine", "-c", start], dir);
+        let port = Command::new("docker").args(["port", &name, "5432/tcp"]).output().unwrap();
+        let mut container = Container { name, port: 0, certs };
+        container.port = String::from_utf8_lossy(&port.stdout).lines().next().and_then(|l| l.rsplit(':').next()).and_then(|p| p.trim().parse().ok()).unwrap();
+        // The first server the image starts initializes the database without TCP: a TCP connection reaches the final one.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while container.sql("select 1").is_err() {
+            assert!(Instant::now() < deadline, "the server did not start");
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        Some(container)
+    }
+
+    fn server(&self, tls: Tls) -> Server {
+        Server { host: "localhost".into(), port: self.port, database: "lenz".into(), user: "lenz".into(), tls, ca_file: None, secret: Secret::Plaintext, statement_timeout: None }
+    }
+
+    /// `sql` through `psql` in the container, as the owner: its output, unaligned.
+    pub(crate) fn sql(&self, sql: &str) -> Result<String, String> {
+        let out = Command::new("docker").args(["exec", &self.name, "psql", "-h", "127.0.0.1", "-U", "lenz", "-d", "lenz", "-XAtc", sql])
+            .env("PGPASSWORD", "pw").output().map_err(|e| e.to_string())?;
+        if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned()) } else { Err(String::from_utf8_lossy(&out.stderr).into_owned()) }
+    }
+}
+
+fn next(events: &async_channel::Receiver<Event>) -> Event {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if let Ok(event) = events.try_recv() { return event; }
+        assert!(Instant::now() < deadline, "no event");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn open(server: Server) -> (Postgres, async_channel::Receiver<Event>, Result<Arc<Catalog>, String>) {
+    let (tx, rx) = async_channel::unbounded();
+    let pg = Postgres::open(server, Password::Given(Some("pw".into())), 7, tx).unwrap();
+    match next(&rx) {
+        Event::Opened { connection: 7, catalog } => (pg, rx, catalog),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A first page: its rows, whether more remain and the rows changed.
+type Page = (Vec<Vec<Value>>, bool, Option<u64>);
+
+/// A statement's first page, or its error.
+fn ran(pg: &Postgres, rx: &async_channel::Receiver<Event>, id: u64, sql: &str) -> Result<Page, String> {
+    pg.run(id, sql.into());
+    match next(rx) {
+        Event::Page { statement, rows, more, changes, .. } if statement == id => Ok((rows, more, changes)),
+        Event::Failed { statement, error, .. } if statement == id => Err(error),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn postgres_in_a_disposable_container() {
+    let Some(db) = Container::start() else { return };
+    db.sql("create table t(a int, b float8, c boolean, d bytea, e numeric, f text); insert into t values (1, 1.5, true, '\\x0aff', 12.50, null); \
+        create sequence s; create table big as select generate_series(1, 5000000) as x").unwrap();
+    let (pg, rx, catalog) = open(db.server(Tls::Disable));
+    let catalog = catalog.unwrap();
+    assert!(catalog.relations.iter().any(|r| r.name == "public.t" && r.columns.len() == 6), "{:?}", catalog.relations);
+
+    // Typed values from the text the server prints.
+    let (rows, more, _) = ran(&pg, &rx, 1, "select * from t").unwrap();
+    assert_eq!(rows, [vec![Value::Integer(1), Value::Real(1.5), Value::Text("true".into()), Value::Blob(vec![0x0a, 0xff]), Value::Text("12.50".into()), Value::Null]]);
+    assert!(!more);
+    // A statement no cursor holds runs as itself.
+    let (rows, _, _) = ran(&pg, &rx, 2, "show server_version").unwrap();
+    assert!(matches!(&rows[0][0], Value::Text(v) if v.starts_with("18")), "{rows:?}");
+
+    // Read-only: each escape attempt, then CREATE TABLE, leaves no table; each refusal is the server's.
+    let escapes = ["set transaction read write", "commit", "set default_transaction_read_only = off",
+        "do $$ begin perform set_config('transaction_read_only', 'off', true); create table e0(x int); end $$", "select nextval('s')", "create temp table e1(x int)"];
+    let mut id = 10;
+    for escape in escapes {
+        id += 1;
+        let _ = ran(&pg, &rx, id, escape);
+        id += 1;
+        let refused = ran(&pg, &rx, id, &format!("create table e{id}(x int)")).unwrap_err();
+        assert!(refused.contains("read-only transaction") && refused.contains("25006"), "{escape}: {refused}");
+    }
+    assert!(ran(&pg, &rx, 30, "select nextval('s')").unwrap_err().contains("25006"));
+    assert!(ran(&pg, &rx, 31, "set transaction read write; create table e2(x int)").unwrap_err().contains("42601"), "one statement only");
+    assert_eq!(db.sql("select count(*) from pg_tables where tablename like 'e%'").unwrap(), "0");
+
+    // COPY … TO is refused before it is sent: no file appears on the server.
+    assert_eq!(ran(&pg, &rx, 32, "COPY t TO '/tmp/x.csv'"), Err(WRITES_FILE.into()));
+    assert_eq!(ran(&pg, &rx, 33, "copy (select 1) to program 'touch /tmp/y'"), Err(WRITES_FILE.into()));
+    assert!(Command::new("docker").args(["exec", &db.name, "test", "-e", "/tmp/x.csv"]).status().unwrap().code() == Some(1));
+
+    // The first page of five million rows, without the rest; another statement ends its cursor and runs.
+    let started = Instant::now();
+    let (rows, more, _) = ran(&pg, &rx, 40, "select x from big").unwrap();
+    assert!(rows.len() == PAGE && more && started.elapsed() < Duration::from_secs(3), "{:?}", started.elapsed());
+    pg.fetch(40, 1);
+    assert!(matches!(next(&rx), Event::Page { statement: 40, more: true, .. }));
+    assert_eq!(ran(&pg, &rx, 41, "select 1").unwrap().0, [vec![Value::Integer(1)]], "the connection stays usable");
+    pg.fetch(40, 2);
+    assert!(matches!(next(&rx), Event::Failed { statement: 40, error, .. } if error == ONE_CURSOR));
+    // Paging to the end ends the transaction.
+    let (rows, more, _) = ran(&pg, &rx, 42, "select x from generate_series(1, 1200) x").unwrap();
+    assert!(rows.len() == PAGE && more);
+    pg.fetch(42, 3);
+    assert!(matches!(next(&rx), Event::Page { more: true, .. }));
+    pg.fetch(42, 4);
+    assert!(matches!(next(&rx), Event::Page { rows, more: false, .. } if rows.len() == 200));
+
+    // Stop: the server's cancel request ends the query, and none of it stays active.
+    pg.run(50, "select pg_sleep(30)".into());
+    std::thread::sleep(Duration::from_millis(500));
+    let stopped = Instant::now();
+    pg.stop(50..=50);
+    match next(&rx) {
+        Event::Failed { statement: 50, error, .. } => assert!(error.contains("57014"), "{error}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(stopped.elapsed() < Duration::from_secs(3), "{:?}", stopped.elapsed());
+    assert_eq!(db.sql("select count(*) from pg_stat_activity where query like 'select pg_sleep%' and state = 'active'").unwrap(), "0");
+    // A fetch stopped while it runs, and a statement stopped before it starts.
+    pg.stop(51..=51);
+    assert!(ran(&pg, &rx, 51, "select 1").unwrap_err().contains("57014"));
+    assert_eq!(ran(&pg, &rx, 52, "select 2").unwrap().0, [vec![Value::Integer(2)]]);
+    pg.catalog(9);
+    assert!(matches!(next(&rx), Event::Catalog { request: 9, catalog: Ok(_), .. }));
+    drop(pg);
+
+    // TLS: verify-full refuses a certificate no trusted CA signed, trusts the CA file, and checks the host name.
+    let (_, _, refused) = open(db.server(Tls::VerifyFull));
+    assert!(refused.unwrap_err().contains("UnknownIssuer"));
+    let ca = Server { ca_file: Some(db.certs.path().join("ca.pem")), ..db.server(Tls::VerifyFull) };
+    let (pg, rx, opened) = open(ca.clone());
+    assert!(opened.is_ok(), "{opened:?}");
+    assert_eq!(ran(&pg, &rx, 60, "select ssl from pg_stat_ssl where pid = pg_backend_pid()").unwrap().0, [vec![Value::Text("true".into())]]);
+    let (_, _, refused) = open(Server { host: "127.0.0.1".into(), ..ca });
+    assert!(refused.unwrap_err().contains("not valid for name"));
+    // require encrypts without checking.
+    let (pg, rx, opened) = open(db.server(Tls::Require));
+    assert!(opened.is_ok(), "{opened:?}");
+    assert_eq!(ran(&pg, &rx, 61, "select ssl from pg_stat_ssl where pid = pg_backend_pid()").unwrap().0, [vec![Value::Text("true".into())]]);
+
+    // statement_timeout through the startup options.
+    let (pg, rx, _) = open(Server { statement_timeout: Some("300ms".into()), ..db.server(Tls::Disable) });
+    assert!(ran(&pg, &rx, 70, "select pg_sleep(2)").unwrap_err().contains("57014"));
+
+    // The form's Test, with a wrong password and the right one.
+    let (tx, trx) = async_channel::unbounded();
+    test(db.server(Tls::Disable), Password::Given(Some("wrong".into())), 1, tx.clone());
+    assert!(matches!(next(&trx), Event::Tested { test: 1, outcome: Err(e) } if e.contains("28P01")));
+    test(db.server(Tls::Require), Password::Given(Some("pw".into())), 2, tx);
+    assert!(matches!(next(&trx), Event::Tested { test: 2, outcome: Ok(t) } if t.starts_with("Connected: PostgreSQL 18") && t.contains(", encrypted")));
+}
+
+/// The export's outcome numbered `id`.
+fn exported(rx: &async_channel::Receiver<Event>, id: u64) -> Result<usize, String> {
+    match next(rx) {
+        Event::Exported { export, outcome, .. } if export == id => outcome,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_whole_result_exports_in_its_own_read_only_cursor_and_stops_leaving_no_file() {
+    let Some(db) = Container::start() else { return };
+    db.sql("create table big as select x, 'r' || x as label from generate_series(1, 200100) x").unwrap();
+    let (pg, rx, _) = open(db.server(Tls::Disable));
+    let dir = tempfile::tempdir().unwrap();
+    let file = |name: &str| dir.path().join(name);
+    // Typed by the column; a boolean is the text PostgreSQL prints.
+    pg.export(1, "select 1 as a, true as b, null::text as c, '\\x0aff'::bytea as d, 2.5::float8 as e".into(), Format::Json, file("one.json"));
+    assert_eq!(exported(&rx, 1), Ok(1));
+    assert_eq!(std::fs::read_to_string(file("one.json")).unwrap(), "[\n{\"a\":1,\"b\":\"true\",\"c\":null,\"d\":\"x'0aff'\",\"e\":2.5}\n]\n");
+    // Past the rows a result keeps, while another result's cursor is open: that cursor still fetches after.
+    let (rows, more, _) = ran(&pg, &rx, 2, "select x from big").unwrap();
+    assert!(rows.len() == PAGE && more);
+    pg.export(3, "select x, label from big".into(), Format::JsonLines, file("all.jsonl"));
+    assert_eq!(exported(&rx, 3), Ok(200_100));
+    let all = std::fs::read_to_string(file("all.jsonl")).unwrap();
+    assert_eq!((all.lines().count(), all.lines().last()), (200_100, Some("{\"x\":200100,\"label\":\"r200100\"}")));
+    pg.fetch(2, 1);
+    assert!(matches!(next(&rx), Event::Page { statement: 2, rows, more: true, .. } if rows[0] == [Value::Integer(501)]));
+    // A statement no cursor holds runs as itself.
+    pg.export(4, "show server_version".into(), Format::Csv, file("show.csv"));
+    assert_eq!(exported(&rx, 4), Ok(1));
+    // A write is refused by the server and leaves no file.
+    pg.export(5, "with d as (delete from big returning x) select x from d".into(), Format::Csv, file("delete.csv"));
+    assert!(exported(&rx, 5).is_err());
+    assert!(!file("delete.csv").exists());
+    assert_eq!(db.sql("select count(*) from big").unwrap(), "200100");
+    // Stop: the cancel request ends the page being read; no file at the target, nor a temporary one.
+    pg.export(6, "select x, pg_sleep(0.001) from generate_series(1, 100000) x".into(), Format::Csv, file("slow.csv"));
+    std::thread::sleep(Duration::from_millis(500));
+    let stopped = Instant::now();
+    pg.stop(6..=6);
+    assert!(exported(&rx, 6).unwrap_err().contains("57014"));
+    assert!(stopped.elapsed() < Duration::from_secs(3), "{:?}", stopped.elapsed());
+    assert!(!file("slow.csv").exists());
+    assert!(std::fs::read_dir(dir.path()).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().contains("lenz-export")));
+    assert_eq!(db.sql("select count(*) from pg_stat_activity where query like 'FETCH%' and state = 'active'").unwrap(), "0");
+    // An export stopped before it starts, then the connection runs again.
+    pg.stop(7..=7);
+    pg.export(7, "select 1".into(), Format::Csv, file("never.csv"));
+    assert!(exported(&rx, 7).unwrap_err().contains("57014"));
+    assert!(!file("never.csv").exists());
+    assert_eq!(ran(&pg, &rx, 8, "select 2").unwrap().0, [vec![Value::Integer(2)]]);
+}
+
+#[test]
+fn copy_to_is_found_by_its_words() {
+    assert!(writes_file("COPY t TO '/tmp/x.csv'"));
+    assert!(writes_file("copy (select 'to') to stdout"));
+    assert!(writes_file("/* c */ copy t to program 'x'"));
+    assert!(!writes_file("copy t from '/tmp/x'"));
+    assert!(!writes_file("select 'copy t to x'"));
+    assert!(!writes_file("select 1 as to_do"));
+}
+
+#[test]
+fn values_keep_their_types_from_text() {
+    assert_eq!(value(Some("-7"), Some(&Type::INT8)), Value::Integer(-7));
+    assert_eq!(value(Some("NaN"), Some(&Type::FLOAT8)).display(), "NaN");
+    assert_eq!(value(Some("f"), Some(&Type::BOOL)), Value::Text("false".into()));
+    assert_eq!(value(Some("\\x00ff"), Some(&Type::BYTEA)), Value::Blob(vec![0, 255]));
+    assert_eq!(value(Some("1.10"), Some(&Type::NUMERIC)), Value::Text("1.10".into()), "numeric keeps its digits");
+    assert_eq!(value(None, Some(&Type::TEXT)), Value::Null);
+    assert!(catalog_query().starts_with("WITH rels") && catalog_query().ends_with("::json))"), "{}", catalog_query());
+}

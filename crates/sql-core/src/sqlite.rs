@@ -21,7 +21,7 @@ use std::{
 
 use rusqlite::{Connection, OpenFlags, Rows};
 
-use crate::{export, result::{Column, PAGE, Value}};
+use crate::{db::Event, export, result::{Column, PAGE, Value}};
 
 /// Why `VACUUM INTO` is refused: a read-only connection still writes its new file.
 pub const WRITES_FILE: &str = "VACUUM INTO writes a new file, which read-only mode does not allow";
@@ -40,23 +40,6 @@ fn writes_file(sql: &str) -> bool {
 
 /// Open cursors one connection keeps at most; a result past this many shows its first page only.
 pub const MAX_OPEN: usize = 64;
-
-/// What the connection thread reports to the core, each tagged with the core's connection number.
-#[derive(Debug)]
-pub enum Event {
-    /// Opened read-only, with the schema for completion; or why not.
-    Opened { connection: u64, catalog: Result<Arc<code_core::sql_metadata::Catalog>, String> },
-    /// A statement's first page (`columns` set) or a later one; `more`: rows remain and the cursor stays open.
-    Page { connection: u64, statement: u64, columns: Option<Vec<Column>>, rows: Vec<Vec<Value>>, more: bool, changes: Option<u64>, elapsed: Duration },
-    /// A statement or fetch failed with the database's message.
-    Failed { connection: u64, statement: u64, error: String, elapsed: Duration },
-    /// A connection form's Test, numbered `test`: what the file holds, or why it did not open.
-    Tested { test: u64, outcome: Result<String, String> },
-    /// The schema read again for Refresh, numbered `request`.
-    Catalog { connection: u64, request: u64, catalog: Result<Arc<code_core::sql_metadata::Catalog>, String> },
-    /// A whole-result export, numbered `export`: the rows written, or why none were (the target unchanged).
-    Exported { connection: u64, export: u64, outcome: Result<usize, String> },
-}
 
 /// Opens `path` read-only on a thread of its own and reads its schema once, as a connection would; the outcome
 /// arrives as [`Event::Tested`]. Opening alone succeeds for any file: the read finds one that is not a database.

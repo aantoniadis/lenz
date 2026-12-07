@@ -18,6 +18,15 @@ serde_json = "1"
 toml = "1.1.8"
 # Writes the connection list keeping its comments, order and unknown keys.
 toml_edit = "0.25"
+# PostgreSQL: the native protocol (typed columns, cursors, protocol cancel) on a small runtime per connection.
+tokio = { version = "1", default-features = false, features = ["rt", "sync", "time"] }
+tokio-postgres = "0.7"
+# TLS for PostgreSQL, linked only into Lenz SQL: rustls with ring, the OS trust store plus an optional CA file.
+tokio-postgres-rustls = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-platform-verifier = "0.7"
+# Passwords in the OS keyring: Secret Service (pure Rust, zbus), Keychain, Credential Manager.
+keyring = "4"
 
 [dev-dependencies]
 tempfile = "3"

@@ -512,12 +512,18 @@ fn the_form_moves_with_tab_lists_every_kind_and_refuses_kinds_without_a_driver()
     assert_eq!(f.form().focus, Stop::Test);
     f.sql.run(Command::FormPrevious, &mut f.editor).unwrap();
     assert_eq!(f.form().focus, Stop::Field(Field::Id));
-    f.sql.run(Command::FormKind(connections::Kind::Postgresql), &mut f.editor).unwrap();
+    f.sql.run(Command::FormKind(connections::Kind::Duckdb), &mut f.editor).unwrap();
     assert_eq!(f.form().focus, Stop::Kind, "the focused field was disabled");
-    assert_eq!(f.sql.run(Command::FormSave, &mut f.editor), Err("PostgreSQL arrives with ticket 04"));
-    assert_eq!(f.sql.run(Command::FormFocus(Stop::Field(Field::Host)), &mut f.editor), Err("PostgreSQL arrives with ticket 04"));
+    assert_eq!(f.sql.run(Command::FormSave, &mut f.editor), Err("DuckDB arrives with ticket 05"));
+    assert_eq!(f.sql.run(Command::FormFocus(Stop::Field(Field::Path)), &mut f.editor), Err("DuckDB arrives with ticket 05"));
     assert_eq!(f.sql.run(Command::FormText("x".into()), &mut f.editor), Err("No field has the focus"));
-    assert_eq!(f.form().field_ready(Field::Password), Err("PostgreSQL arrives with ticket 04"));
+    assert_eq!(f.form().field_ready(Field::Password), Err("DuckDB arrives with ticket 05"));
+    // A field with choices takes only them.
+    f.sql.run(Command::FormKind(connections::Kind::Postgresql), &mut f.editor).unwrap();
+    f.sql.run(Command::FormFocus(Stop::Field(Field::Tls)), &mut f.editor).unwrap();
+    assert!(f.sql.run(Command::FormText("prefer".into()), &mut f.editor).is_err());
+    f.sql.run(Command::FormText("require".into()), &mut f.editor).unwrap();
+    assert_eq!(f.form().value(Field::Tls), "require");
     f.sql.run(Command::FormKind(connections::Kind::Sqlite), &mut f.editor).unwrap();
     f.sql.run(Command::FormFocus(Stop::Cancel), &mut f.editor).unwrap();
     f.sql.run(Command::FormSubmit, &mut f.editor).unwrap();
@@ -612,7 +618,7 @@ fn the_database_panel_shows_consoles_and_a_schema_read_once_expanded_and_refresh
     f.settle(|s, _| panel_rows(s).iter().any(|r| r == "    ▸ u"));
     let (serial, request) = (f.sql.links[0].serial, f.sql.links[0].schema);
     let empty = Arc::new(Catalog::default());
-    f.sql.apply_event(sqlite::Event::Catalog { connection: serial, request: request - 1, catalog: Ok(empty) });
+    f.sql.apply_event(Event::Catalog { connection: serial, request: request - 1, catalog: Ok(empty) });
     f.sql.sync(&mut f.editor);
     assert!(panel_rows(&f.sql).iter().any(|r| r == "    ▸ u"), "stale schema dropped");
     // New Console makes the next free name in the connection's folder and opens it.
@@ -784,4 +790,47 @@ fn a_result_exports_its_fetched_rows_or_runs_again_for_all_of_them() {
 
 fn console_offset(f: &Fixture, text: &str) -> usize {
     std::fs::read_to_string(f.console("b")).unwrap().find(text).unwrap()
+}
+
+/// A PostgreSQL connection through the form, against a disposable container (`LENZ_PG_TESTS=1`): Test, Save with
+/// its password in `secrets.toml` only, a console run, its schema under its schemas, then Delete takes the password.
+#[test]
+fn a_postgres_connection_from_the_form_runs_its_console_and_delete_takes_its_password() {
+    let Some(db) = crate::postgres::tests::Container::start() else { return };
+    db.sql("create schema sales; create table sales.orders(id int); create table t(a int); insert into t values (7)").unwrap();
+    let mut f = fixture(&[]);
+    f.sql.run(Command::AddConnection, &mut f.editor).unwrap();
+    f.sql.run(Command::FormKind(connections::Kind::Postgresql), &mut f.editor).unwrap();
+    let port = db.port.to_string();
+    for (field, text) in [(Field::Name, "Warehouse"), (Field::Host, "localhost"), (Field::Port, port.as_str()), (Field::Database, "lenz"), (Field::User, "lenz"),
+        (Field::Secret, "plaintext"), (Field::Password, "pw"), (Field::Tls, "disable")] {
+        f.type_in(field, text);
+    }
+    f.sql.run(Command::FormTest, &mut f.editor).unwrap();
+    f.settle(|s, _| matches!(s.dialog(), Some(Dialog::Form(form)) if !matches!(form.test, Probe::Testing(_))));
+    assert!(matches!(&f.form().test, Probe::Passed(t) if t.starts_with("Connected: PostgreSQL 18")), "{:?}", f.form().test);
+    f.sql.run(Command::FormSave, &mut f.editor).unwrap();
+    assert_eq!(f.sql.notice(), Some("Added Warehouse"));
+    let list = std::fs::read_to_string(f.list()).unwrap();
+    assert_eq!(list, format!("[[connection]]\nname = \"Warehouse\"\nkind = \"postgresql\"\nhost = \"localhost\"\nport = {port}\ndatabase = \"lenz\"\nuser = \"lenz\"\ntls = \"disable\"\nsecret = \"plaintext\"\n"));
+    let secrets = f.dir.path().join("config/lenz-sql/secrets.toml");
+    assert!(std::fs::read_to_string(&secrets).unwrap().contains("Warehouse = \"pw\""));
+    #[cfg(unix)]
+    assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&secrets).unwrap().permissions()) & 0o777, 0o600);
+    let console = f.console("Warehouse");
+    f.open(&console, "select a from t;\nselect id from sales.orders;\n");
+    assert_eq!(f.editor.sql_dialect_label().as_deref(), Some("Warehouse · PostgreSQL · read-only"));
+    f.caret(0);
+    f.run(Command::Run);
+    assert_eq!(f.states(), [State::Done]);
+    assert_eq!(f.results().shown().unwrap().rows.rows(), [vec![result::Value::Integer(7)]]);
+    let tables = f.sql.links[0].catalog.as_ref().unwrap().relations.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+    assert_eq!(tables, ["public.t", "sales.orders"]);
+    // Delete: the password goes with the entry.
+    f.editor.dispatch(Code::CloseTab(f.editor.state().active().unwrap().id()));
+    f.sql.run(Command::DeleteConnection, &mut f.editor).unwrap();
+    f.sql.run(Command::MenuPick(0), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
+    assert!(f.sql.notice().unwrap().starts_with("Deleted Warehouse; its consoles stay"), "{:?}", f.sql.notice());
+    assert!(!std::fs::read_to_string(&secrets).unwrap().contains("Warehouse"));
 }

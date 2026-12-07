@@ -237,7 +237,7 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
     let back = (KeyCode::Backspace, none);
     let down = (KeyCode::Down, none);
     let steps: Vec<(&str, String, Keys)> = vec![
-        ("opening Add Connection", add.0, add.1),
+        ("opening Add Connection", add.0.clone(), add.1.clone()),
         ("saving an empty form", "enter".into(), vec![enter]),
         ("typing the name and path", "b e e tab b . d b".into(), [chars("bee"), vec![tab], chars("b.db")].concat()),
         ("testing it", "tab tab enter".into(), vec![tab, tab, enter]),
@@ -245,6 +245,10 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
         ("renaming it", format!("{} down enter backspace backspace backspace b a r enter", edit.0),
             [edit.1, vec![down, enter, back, back, back], chars("bar"), vec![enter]].concat()),
         ("deleting it, keeping its folder", format!("{} down enter enter", delete.0), [delete.1, vec![down, enter, enter]].concat()),
+        // PostgreSQL: Save needs no server; the password goes to secrets.toml, never to the list.
+        ("adding a PostgreSQL connection", format!("{} shift-tab right right tab w h tab h o s t tab tab d tab u tab right tab p w tab left enter", add.0),
+            [add.1, vec![(KeyCode::BackTab, none), (KeyCode::Right, none), (KeyCode::Right, none), tab], chars("wh"), vec![tab], chars("host"), vec![tab, tab],
+                chars("d"), vec![tab], chars("u"), vec![tab, (KeyCode::Right, none), tab], chars("pw"), vec![tab, (KeyCode::Left, none), enter]].concat()),
     ];
     for (step, keys, terminal) in steps {
         gui.v.simulate_keystrokes(&keys);
@@ -258,9 +262,14 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
             "saving it" => assert!(g.3.ends_with("\n[[connection]]\nname = \"bee\"\nkind = \"sqlite\"\npath = \"b.db\"\n"), "{g:?}"),
             "renaming it" => assert!(g.3.ends_with("name = \"bar\"\nkind = \"sqlite\"\npath = \"b.db\"\nid = \"bee\"\n"), "{g:?}"),
             "deleting it, keeping its folder" => assert_eq!(g.2, ["Numbers Numbers"]),
+            "adding a PostgreSQL connection" => assert!(g.3.ends_with("\n[[connection]]\nname = \"wh\"\nkind = \"postgresql\"\nhost = \"host\"\nport = 5432\n\
+                database = \"d\"\nuser = \"u\"\ntls = \"require\"\nsecret = \"plaintext\"\n"), "{g:?}"),
             _ => {}
         }
     }
+    let secrets = |dir: &Path| std::fs::read_to_string(dir.join("config/lenz-sql/secrets.toml")).unwrap();
+    assert_eq!(secrets(gui_dir.path()), secrets(tui_dir.path()));
+    assert!(secrets(gui_dir.path()).contains("wh = \"pw\""));
     for dir in [gui_dir.path(), tui_dir.path()] { assert!(dir.join("data/lenz-sql/consoles/bee/console.sql").exists()); }
 }
 

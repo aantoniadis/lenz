@@ -3,15 +3,24 @@
 For the code reader, see the [terminal editor guide](code/tui.md).
 
 **Lenz SQL** (`lenz sql --tui [FILE.sql]`, installed as `lenz-sql-tui`) is in development. Both adapters run
-the same `crates/sql-core` over SQLite connections listed in `connections.toml` (opened read-only), inside Lenz
-Code's whole view:
+the same `crates/sql-core` over SQLite and PostgreSQL connections listed in `connections.toml` (opened read-only),
+inside Lenz Code's whole view:
 
 - **Add Connection…**, **Edit Connection…** and **Delete Connection…** (F7) keep `connections.toml`
   (`$XDG_CONFIG_HOME/lenz-sql/`) without hand editing. The form picks a kind (SQLite, DuckDB, PostgreSQL,
   Redshift; Left/Right or a click), then its fields: Tab and Shift+Tab (or Down and Up) move between those that are
   enabled, Enter saves (or tests, or cancels, on that button), Escape cancels, Ctrl+V in the GUI and a terminal's
-  paste insert text. Only SQLite connects so far: the other kinds show their fields disabled with the ticket that
-  brings them, and passwords never go into the list. Save refuses an empty name or path, a name or folder another
+  paste insert text. SQLite and PostgreSQL connect; DuckDB and Redshift show their fields disabled with the ticket
+  that brings them. A PostgreSQL form takes host, port, database, user, where the password lives (**keyring**, the
+  OS keyring under service `lenz-sql`; **plaintext**, `secrets.toml` beside the list, written readable by the user
+  only, with a warning under the choice; **none**), the password (shown as dots, empty on Edit to keep the stored
+  one) and TLS (**verify-full**, the default, with an optional CA file; **require**, encrypted without checking the
+  certificate; **disable**). Fields with choices step with Left/Right/Space, or a click on the focused field in the
+  GUI, and take no typing. Passwords never go into the list, a notice or the history; Delete removes the stored one.
+  `statement_timeout` (for example `"30s"`) is a list key only. Each PostgreSQL statement runs alone in its own
+  `READ ONLY` transaction, paged through a cursor; `COPY … TO` is refused before it is sent; Stop sends the server's
+  cancel request. One result keeps its cursor open per connection: running another statement ends it, and fetching
+  more of the earlier one then says so. Save refuses an empty name or path, a name or folder another
   connection has, an id with `/ \ : * ? " < > |` or a leading dot, and a path with no file, each beside its field,
   and then leaves the file as it was. **Test** opens the database read-only once and says how many tables and views
   it has. Writes keep the list's comments, order and other keys (a deleted connection takes the comment lines right above its
@@ -24,7 +33,8 @@ Code's whole view:
   the `.sql` files of the connection's folder in `$XDG_DATA_HOME/lenz-sql/consoles/` (one folder per connection,
   named by its `id`, or its name when the list gives none, starting with an empty `console.sql`; Lenz SQL never
   writes into an existing folder); activating one opens it in Lenz Code's view, and **New Console** (F7) adds
-  `console 2.sql` and so on. Its **Schema** lists tables and views with their columns and types, read on the
+  `console 2.sql` and so on. Its **Schema** lists tables and views with their columns and types (on PostgreSQL,
+  under their schema), read on the
   connection's worker when first expanded and again on **Refresh Schema** (F7); a reply to an earlier read is
   dropped. Alt+1 shows the panel with the keys, or hides it when it has them (also the pane's **Panel** button and
   the × in the panel's title; the + there runs Add Connection…); hidden, it gives Lenz Code's view the width. Keys
@@ -70,7 +80,9 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   offered first), Left/Right change the format and rows; an existing file is replaced only after a second Export.
   The fetched rows (in the view's order) are written at once; **Whole result** runs a plain read (SELECT, VALUES,
   SHOW, EXPLAIN without ANALYZE) again on the connection and streams every row, past the 200,000-row bound, Stop
-  ending it with no file written. Both write a temporary file beside the target and rename it once complete.
+  ending it with no file written. PostgreSQL reads it through a cursor of its own in a `READ ONLY` transaction (a
+  savepoint when a result's cursor is open, which stays), and Stop sends the server's cancel request. Both write a
+  temporary file beside the target and rename it once complete.
 - Keys: F7 opens Lenz SQL's command menu, which lists disabled commands with their reasons; Lenz Code's own menu
   stays on its keys. F6 moves between the editor and the result grid, and from the Database panel back to the editor (arrows, Page Up/Down, Home/End, `s` sort, `/`
   filter, `f` fetch, `[` `]` tabs, Esc back). A Lenz SQL dialog, then a Lenz Code dialog, holds the keys.
