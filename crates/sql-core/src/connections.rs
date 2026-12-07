@@ -6,11 +6,23 @@
 //! name = "Orders"
 //! kind = "sqlite"
 //! path = "/data/orders.db"   # relative paths are read from the list's folder
+//!
+//! [[connection]]
+//! name = "Warehouse"
+//! kind = "postgresql"
+//! host = "db.example.com"
+//! port = 5432
+//! database = "sales"
+//! user = "reader"
+//! tls = "verify-full"        # disable, require (encrypts, checks no certificate) or verify-full (the default)
+//! ca_file = "warehouse-ca.pem"  # trusted with the OS's certificates, for verify-full
+//! secret = "keyring"         # where its password is: keyring, plaintext (secrets.toml) or none
+//! statement_timeout = "5min" # optional, as PostgreSQL's setting takes it
 //! ```
 use std::path::{Path, PathBuf};
 
-/// A kind of database. Only SQLite connects so far; the Add Connection form lists the rest with their fields
-/// disabled.
+/// A kind of database. SQLite and PostgreSQL connect so far; the Add Connection form lists the rest with their
+/// fields disabled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Sqlite,
@@ -34,15 +46,71 @@ impl Kind {
     /// Why Lenz SQL cannot connect to it yet.
     pub fn missing(self) -> Option<&'static str> {
         match self {
-            Kind::Sqlite => None,
+            Kind::Sqlite | Kind::Postgresql => None,
             Kind::Duckdb => Some("DuckDB arrives with ticket 05"),
-            Kind::Postgresql => Some("PostgreSQL arrives with ticket 04"),
             Kind::Redshift => Some("Redshift arrives with ticket 09"),
         }
     }
 
     /// A kind whose database is one file.
     pub fn file(self) -> bool { matches!(self, Kind::Sqlite | Kind::Duckdb) }
+
+    fn from_key(key: &str) -> Option<Kind> { Kind::ALL.into_iter().find(|k| k.key() == key) }
+
+    /// A server kind's usual port.
+    pub fn port(self) -> u16 { if self == Kind::Redshift { 5439 } else { 5432 } }
+}
+
+/// How a server connection encrypts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tls {
+    Disable,
+    /// Encrypts without checking the server's certificate.
+    Require,
+    /// Checks the certificate against the OS's trusted ones and the CA file, and the host name against it.
+    VerifyFull,
+}
+
+impl Tls {
+    pub const ALL: [Tls; 3] = [Tls::Disable, Tls::Require, Tls::VerifyFull];
+    pub fn key(self) -> &'static str {
+        match self { Tls::Disable => "disable", Tls::Require => "require", Tls::VerifyFull => "verify-full" }
+    }
+    pub fn from_key(key: &str) -> Option<Tls> { Tls::ALL.into_iter().find(|t| t.key() == key) }
+}
+
+/// Where a server connection's password lives: never in the connection list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Secret {
+    /// The OS keyring, service `lenz-sql`, the connection's id.
+    Keyring,
+    /// `secrets.toml` beside the list, readable by the user only.
+    Plaintext,
+    /// No password: the server trusts the user some other way.
+    None,
+}
+
+impl Secret {
+    pub const ALL: [Secret; 3] = [Secret::Keyring, Secret::Plaintext, Secret::None];
+    pub fn key(self) -> &'static str {
+        match self { Secret::Keyring => "keyring", Secret::Plaintext => "plaintext", Secret::None => "none" }
+    }
+    pub fn from_key(key: &str) -> Option<Secret> { Secret::ALL.into_iter().find(|s| s.key() == key) }
+}
+
+/// A server connection's address and how it signs in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Server {
+    pub host: String,
+    pub port: u16,
+    pub database: String,
+    pub user: String,
+    pub tls: Tls,
+    /// Read from the list's folder when relative; as written in [`Written`].
+    pub ca_file: Option<PathBuf>,
+    pub secret: Secret,
+    /// PostgreSQL's `statement_timeout`, sent when the connection starts.
+    pub statement_timeout: Option<String>,
 }
 
 /// A saved connection.
@@ -54,6 +122,8 @@ pub struct Connection {
     pub kind: Kind,
     /// The database file of a file-based kind.
     pub path: PathBuf,
+    /// A server kind's address and sign-in.
+    pub server: Option<Server>,
 }
 
 #[derive(serde::Deserialize)]
@@ -68,6 +138,14 @@ struct Entry {
     name: String,
     kind: String,
     path: Option<PathBuf>,
+    host: Option<String>,
+    port: Option<u16>,
+    database: Option<String>,
+    user: Option<String>,
+    tls: Option<String>,
+    ca_file: Option<PathBuf>,
+    secret: Option<String>,
+    statement_timeout: Option<String>,
 }
 
 /// The list at `path`, and why any entry was skipped. A missing file is an empty list.
@@ -107,20 +185,53 @@ pub(crate) fn entries(text: &str, folder: &Path) -> Result<(Vec<Found>, Vec<Stri
             Some(format!("{name}: its id names no folder"))
         } else if found.iter().any(|f| f.connection.id.eq_ignore_ascii_case(&id)) {
             Some(format!("{name}: its folder {id:?} belongs to another connection; give it its own id"))
-        } else if entry.kind != "sqlite" {
-            Some(format!("{name}: kind {:?} is not supported yet (sqlite is)", entry.kind))
-        } else if entry.path.is_none() {
-            Some(format!("{name}: a SQLite connection needs a path"))
         } else {
             None
         };
-        match (problem, entry.path) {
-            (Some(problem), _) => problems.push(problem),
-            (None, Some(file)) => found.push(Found { at, path: file.to_string_lossy().into_owned(), connection: Connection { id, name, kind: Kind::Sqlite, path: folder.join(file) } }),
-            (None, None) => {}
+        let kind = Kind::from_key(&entry.kind);
+        let problem = problem.or_else(|| match kind {
+            None => Some(format!("{name}: kind {:?} is unknown (sqlite, duckdb, postgresql or redshift)", entry.kind)),
+            Some(kind) => kind.missing().map(|why| format!("{name}: {why}")),
+        });
+        let Some(kind) = kind.filter(|_| problem.is_none()) else { problems.extend(problem); continue };
+        match server(&name, kind, &entry, folder) {
+            Err(problem) => problems.push(problem),
+            Ok(server) => {
+                let path = entry.path.unwrap_or_default();
+                found.push(Found { at, path: path.to_string_lossy().into_owned(), connection: Connection { id, name, kind, path: folder.join(path), server } });
+            }
         }
     }
     Ok((found, problems))
+}
+
+/// A server kind's address from `entry`, none for a file kind; or why the entry is skipped.
+fn server(name: &str, kind: Kind, entry: &Entry, folder: &Path) -> Result<Option<Server>, String> {
+    if kind.file() {
+        return if entry.path.is_some() { Ok(None) } else { Err(format!("{name}: a {} connection needs a path", kind.label())) };
+    }
+    let given = |key: &str, value: &Option<String>| value.as_deref().map(str::trim).filter(|v| !v.is_empty()).map(str::to_owned)
+        .ok_or_else(|| format!("{name}: a {} connection needs a {key}", kind.label()));
+    let tls = entry.tls.as_deref().map_or(Ok(Tls::VerifyFull), |t| Tls::from_key(t).ok_or_else(|| format!("{name}: tls {t:?} is not disable, require or verify-full")))?;
+    let secret = entry.secret.as_deref().map_or(Ok(Secret::None), |s| Secret::from_key(s).ok_or_else(|| format!("{name}: secret {s:?} is not keyring, plaintext or none")))?;
+    let statement_timeout = entry.statement_timeout.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(str::to_owned);
+    if let Some(t) = &statement_timeout && !timeout_ok(t) { return Err(format!("{name}: statement_timeout {t:?} is not a duration such as \"30s\"")); }
+    Ok(Some(Server {
+        host: given("host", &entry.host)?,
+        port: entry.port.unwrap_or(kind.port()),
+        database: given("database", &entry.database)?,
+        user: given("user", &entry.user)?,
+        tls,
+        ca_file: entry.ca_file.as_ref().filter(|f| !f.as_os_str().is_empty()).map(|f| folder.join(f)),
+        secret,
+        statement_timeout,
+    }))
+}
+
+/// A `statement_timeout` value goes into the connection's startup options, which spaces split: digits and letters
+/// only.
+fn timeout_ok(text: &str) -> bool {
+    text.starts_with(|c: char| c.is_ascii_digit()) && text.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
 /// Connection `id`'s path as the list at `list` writes it.
@@ -138,6 +249,24 @@ pub struct Written {
     pub path: String,
     /// Written only when it differs from the name's folder.
     pub id: Option<String>,
+    /// A server kind's address, its CA file as typed.
+    pub server: Option<Server>,
+}
+
+/// Sets a server's keys on `table`, each only when it differs from `old` (the entry as loaded from `folder`): other
+/// keys and comments stay.
+fn put_server(table: &mut toml_edit::Table, server: &Server, old: Option<&Server>, folder: &Path) {
+    let text = |table: &mut toml_edit::Table, key: &str, value: &str, same: bool| if !same { set(table, key, value); };
+    text(table, "host", &server.host, old.is_some_and(|o| o.host == server.host));
+    if old.is_none_or(|o| o.port != server.port) { table.insert("port", toml_edit::value(i64::from(server.port))); }
+    text(table, "database", &server.database, old.is_some_and(|o| o.database == server.database));
+    text(table, "user", &server.user, old.is_some_and(|o| o.user == server.user));
+    text(table, "tls", server.tls.key(), old.is_some_and(|o| o.tls == server.tls));
+    match &server.ca_file {
+        Some(file) => text(table, "ca_file", &file.to_string_lossy(), old.is_some_and(|o| o.ca_file.as_ref() == Some(&folder.join(file)))),
+        None => { table.remove("ca_file"); }
+    }
+    text(table, "secret", server.secret.key(), old.is_some_and(|o| o.secret == server.secret));
 }
 
 /// Adds `entry` at the end of the list at `list`, creating the list when there is none.
@@ -148,24 +277,38 @@ pub fn add(list: &Path, entry: &Written) -> Result<(), String> {
         if let Some(id) = &entry.id { table.insert("id", toml_edit::value(id.as_str())); }
         table.insert("name", toml_edit::value(entry.name.as_str()));
         table.insert("kind", toml_edit::value(entry.kind.key()));
-        table.insert("path", toml_edit::value(entry.path.as_str()));
+        match &entry.server {
+            Some(server) => put_server(&mut table, server, None, Path::new("")),
+            None => { table.insert("path", toml_edit::value(entry.path.as_str())); }
+        }
         tables.push(table);
         Ok(Some(tables.len() - 1))
     })
 }
 
-/// Changes connection `id`'s name and path to `entry`'s, writing only what changed: its comments, other keys and
-/// place stay. A new name keeps the consoles folder by writing the id.
+/// Changes connection `id` to `entry`, writing only what changed: its comments, other keys and place stay. A new
+/// name keeps the consoles folder by writing the id.
 pub fn edit(list: &Path, id: &str, entry: &Written) -> Result<(), String> {
+    let folder = list.parent().unwrap_or(Path::new("")).to_owned();
     change(list, |doc, found| {
         let at = found.iter().find(|f| f.connection.id == id).ok_or(GONE)?;
-        let (name, path) = (at.connection.name.clone(), at.path.clone());
+        let (name, path, kind, old) = (at.connection.name.clone(), at.path.clone(), at.connection.kind, at.connection.server.clone());
         let table = tables(doc, false)?.get_mut(at.at).ok_or(GONE)?;
         if entry.name != name {
             set(table, "name", &entry.name);
             if !table.contains_key("id") && folder_name(&entry.name) != id { set(table, "id", id); }
         }
-        if entry.path != path { set(table, "path", &entry.path); }
+        if entry.kind != kind { set(table, "kind", entry.kind.key()); }
+        match &entry.server {
+            Some(server) => {
+                table.remove("path");
+                put_server(table, server, old.as_ref(), &folder);
+            }
+            None => {
+                for key in ["host", "port", "database", "user", "tls", "ca_file", "secret", "statement_timeout"] { table.remove(key); }
+                if entry.path != path || kind != entry.kind { set(table, "path", &entry.path); }
+            }
+        }
         Ok(Some(at.at))
     })
 }
@@ -262,10 +405,10 @@ mod tests {
         std::fs::write(&list, "[[connection]]\nname = \"Orders\"\nkind = \"sqlite\"\npath = \"orders.db\"\n\n[[connection]]\nname = \"Abs\"\nkind = \"sqlite\"\npath = \"/data/a.db\"\n\n[[connection]]\nname = \"Orders\"\nkind = \"sqlite\"\npath = \"x.db\"\n\n[[connection]]\nname = \"Pg\"\nkind = \"postgresql\"\n").unwrap();
         let (found, problems) = load(Some(&list));
         assert_eq!(found, [
-            Connection { id: "Orders".into(), name: "Orders".into(), kind: Kind::Sqlite, path: dir.path().join("orders.db") },
-            Connection { id: "Abs".into(), name: "Abs".into(), kind: Kind::Sqlite, path: "/data/a.db".into() },
+            Connection { id: "Orders".into(), name: "Orders".into(), kind: Kind::Sqlite, path: dir.path().join("orders.db"), server: None },
+            Connection { id: "Abs".into(), name: "Abs".into(), kind: Kind::Sqlite, path: "/data/a.db".into(), server: None },
         ]);
-        assert_eq!(problems, ["Orders: the name is used twice", "Pg: kind \"postgresql\" is not supported yet (sqlite is)"]);
+        assert_eq!(problems, ["Orders: the name is used twice", "Pg: a PostgreSQL connection needs a host"]);
         std::fs::write(&list, "[[connection]]\nid = \"../up\"\nname = \"A\"\nkind = \"sqlite\"\npath = \"a.db\"\n\n[[connection]]\nname = \"up\"\nkind = \"sqlite\"\npath = \"b.db\"\n\n[[connection]]\nid = \"..\"\nname = \"C\"\nkind = \"sqlite\"\npath = \"c.db\"\n").unwrap();
         let (found, problems) = load(Some(&list));
         assert_eq!(found.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["_up", "up"], "an id never leaves the consoles folder");
@@ -281,7 +424,7 @@ mod tests {
 
     const COMMENTED: &str = "# My databases.\n\n# The shop.\n[[connection]]\nname = \"Orders\"  # the live copy\nkind = \"sqlite\"\npath = \"orders.db\"\ncolour = \"red\"  # not Lenz SQL's\n\n[[connection]]\nname = \"Pg\"\nkind = \"postgresql\"\n# The end.\n";
 
-    fn entry(name: &str, path: &str) -> Written { Written { name: name.into(), kind: Kind::Sqlite, path: path.into(), id: None } }
+    fn entry(name: &str, path: &str) -> Written { Written { name: name.into(), kind: Kind::Sqlite, path: path.into(), id: None, server: None } }
 
     #[test]
     fn writes_keep_comments_order_and_unknown_keys() {

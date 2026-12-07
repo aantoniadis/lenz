@@ -490,3 +490,29 @@ fn the_database_panel_opens_a_console_reads_the_schema_and_hides_by_keys_and_the
     click(&mut app, 36, 0);
     assert!(matches!(app.sql.dialog(), Some(Dialog::Form(_))));
 }
+
+#[test]
+fn a_postgres_form_steps_through_choices_masks_the_password_and_warns_of_plaintext() {
+    let (dir, mut app, _) = console("select 1;\n");
+    keys(&mut app, &menu_row(&Command::AddConnection));
+    press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT);
+    keys(&mut app, &[KeyCode::Right, KeyCode::Right]);
+    let form = |app: &App| match app.sql.dialog() { Some(Dialog::Form(f)) => f.clone(), other => panic!("{other:?}") };
+    assert_eq!(form(&app).kind, sql_core::connections::Kind::Postgresql);
+    // Name, Host, Port, Database, User, then the password's source.
+    keys(&mut app, &[KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Tab, KeyCode::Tab]);
+    assert_eq!(form(&app).focus, sql_core::Stop::Field(sql_core::Field::Secret));
+    type_text(&mut app, "x");
+    assert_eq!(form(&app).value(sql_core::Field::Secret), "keyring", "a field with choices takes no typing");
+    keys(&mut app, &[KeyCode::Right, KeyCode::Tab]);
+    type_text(&mut app, "hunter2");
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+    let rows = screen(&mut app, 120, 40);
+    assert!(shows(&rows, "‹ plaintext ›") && shows(&rows, "•••••••") && !shows(&rows, "hunter2"), "{rows:#?}");
+    assert!(shows(&rows, "Stored unencrypted in secrets.toml"), "{rows:#?}");
+    assert!(shows(&rows, "‹ verify-full ›"), "{rows:#?}");
+    keys(&mut app, &[KeyCode::Tab, KeyCode::Left]);
+    assert_eq!(form(&app).value(sql_core::Field::Tls), "require");
+    keys(&mut app, &[KeyCode::Esc]);
+    assert!(!dir.path().join("config/lenz-sql/secrets.toml").exists(), "Cancel stores no password");
+}

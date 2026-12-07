@@ -1,0 +1,69 @@
+//! The drivers behind one connection handle. Each runs a connection on a thread of its own and reports through the
+//! same [`Event`]s, tagged with the core's numbers; the core never waits on a database.
+use std::{ops::RangeInclusive, path::Path, sync::Arc, time::Duration};
+
+use code_core::sql_metadata::Catalog;
+
+use crate::{
+    connections::Connection,
+    postgres::Postgres,
+    result::{Column, Value},
+    sqlite::Sqlite,
+};
+
+/// What a connection thread reports to the core, each tagged with the core's connection number.
+#[derive(Debug)]
+pub enum Event {
+    /// Opened read-only, with the schema for completion; or why not.
+    Opened { connection: u64, catalog: Result<Arc<Catalog>, String> },
+    /// A statement's first page (`columns` set) or a later one; `more`: rows remain and the cursor stays open.
+    Page { connection: u64, statement: u64, columns: Option<Vec<Column>>, rows: Vec<Vec<Value>>, more: bool, changes: Option<u64>, elapsed: Duration },
+    /// A statement or fetch failed with the database's message.
+    Failed { connection: u64, statement: u64, error: String, elapsed: Duration },
+    /// A connection form's Test, numbered `test`: what it reached, or why it did not open.
+    Tested { test: u64, outcome: Result<String, String> },
+    /// The schema read again for Refresh, numbered `request`.
+    Catalog { connection: u64, request: u64, catalog: Result<Arc<Catalog>, String> },
+}
+
+/// An open connection of any kind. Dropping it stops its query and ends its thread.
+pub enum Db {
+    Sqlite(Sqlite),
+    Postgres(Postgres),
+}
+
+impl Db {
+    /// Opens `connection` read-only on a new thread; [`Event::Opened`] says how that went. A server's password is
+    /// read on that thread from its source, `secrets` being `secrets.toml`.
+    pub fn open(connection: &Connection, serial: u64, secrets: &Path, events: async_channel::Sender<Event>) -> Result<Self, String> {
+        match &connection.server {
+            None => Sqlite::open(&connection.path, serial, events).map(Db::Sqlite),
+            Some(server) => Postgres::open(server.clone(), crate::postgres::Password::Stored(connection.id.clone(), secrets.to_owned()), serial, events).map(Db::Postgres),
+        }
+    }
+
+    /// Runs `sql`, one statement; its first page or failure arrives as an event tagged `statement`.
+    pub fn run(&self, statement: u64, sql: String) {
+        match self { Db::Sqlite(db) => db.run(statement, sql), Db::Postgres(db) => db.run(statement, sql) }
+    }
+    /// The next page of `statement`'s result; `fetch` numbers this request for [`Db::stop_fetch`] (never 0).
+    pub fn fetch(&self, statement: u64, fetch: u64) {
+        match self { Db::Sqlite(db) => db.fetch(statement, fetch), Db::Postgres(db) => db.fetch(statement, fetch) }
+    }
+    /// Stops fetch `fetch`, sent or running; it fails and its cursor ends.
+    pub fn stop_fetch(&self, fetch: u64) {
+        match self { Db::Sqlite(db) => db.stop_fetch(fetch), Db::Postgres(db) => db.stop_fetch(fetch) }
+    }
+    /// Ends `statement`'s cursor; its fetched rows stay with the core.
+    pub fn close(&self, statement: u64) {
+        match self { Db::Sqlite(db) => db.close(statement), Db::Postgres(db) => db.close(statement) }
+    }
+    /// Reads the schema again; it arrives as [`Event::Catalog`] numbered `request`.
+    pub fn catalog(&self, request: u64) {
+        match self { Db::Sqlite(db) => db.catalog(request), Db::Postgres(db) => db.catalog(request) }
+    }
+    /// Stops statements `ids` when they run, the running one and any sent but not started.
+    pub fn stop(&self, ids: RangeInclusive<u64>) {
+        match self { Db::Sqlite(db) => db.stop(ids), Db::Postgres(db) => db.stop(ids) }
+    }
+}

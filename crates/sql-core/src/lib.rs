@@ -14,10 +14,13 @@ use std::{
 
 pub mod connections;
 pub mod consoles;
+pub mod db;
 mod gutter;
 pub mod history;
 pub mod panel;
+pub mod postgres;
 pub mod result;
+pub mod secrets;
 pub mod split;
 pub mod sqlite;
 pub mod statement;
@@ -28,6 +31,7 @@ use code_core::sql_metadata::Catalog;
 use lenz_content::theme::{ThemeOverrides, ThemePaths};
 
 pub use connections::Connection;
+pub use db::Event;
 pub use statement::{State, Statement};
 pub use wizard::{Field, Form, Probe, Stop};
 
@@ -418,7 +422,7 @@ impl Choose {
 struct Link {
     connection: Connection,
     serial: u64,
-    db: sqlite::Sqlite,
+    db: db::Db,
     /// The schema once open; `None` while opening.
     catalog: Option<Arc<Catalog>>,
     history: history::History,
@@ -530,8 +534,8 @@ pub struct Sql {
     /// Files whose connection was asked for once already.
     asked: HashSet<PathBuf>,
     told: Told,
-    outbox: async_channel::Sender<sqlite::Event>,
-    inbox: async_channel::Receiver<sqlite::Event>,
+    outbox: async_channel::Sender<Event>,
+    inbox: async_channel::Receiver<Event>,
     serial: u64,
     area: Area,
     /// Whether the shown result's filter is being typed.
@@ -687,14 +691,14 @@ impl Sql {
             Some(c) if self.failed.contains_key(&c.id) => format!("{} · not connected", c.name),
             Some(c) => match self.links.iter().find(|l| l.connection.id == c.id) {
                 Some(l) if l.catalog.is_none() => format!("Connecting to {}…", c.name),
-                Some(_) => format!("{} · SQLite · read-only", c.name),
-                None => format!("{} · SQLite", c.name),
+                Some(_) => format!("{} · {} · read-only", c.name, c.kind.label()),
+                None => format!("{} · {}", c.name, c.kind.label()),
             },
         }
     }
 
     /// Replies from the database threads, for the adapter to wait on; hand each to [`Sql::receive`].
-    pub fn events(&self) -> async_channel::Receiver<sqlite::Event> { self.inbox.clone() }
+    pub fn events(&self) -> async_channel::Receiver<Event> { self.inbox.clone() }
 
     /// Applies every reply already waiting; returns whether any arrived.
     pub fn drain(&mut self, editor: &mut dyn Editor) -> bool {
@@ -742,7 +746,10 @@ impl Sql {
                 let Some(Dialog::Form(form)) = &self.dialog else { return Err(NO_FORM) };
                 match command {
                     Command::FormFocus(stop) => form.stop_ready(*stop),
-                    Command::FormText(_) => match form.focus { Stop::Field(field) => form.field_ready(field), _ => Err("No field has the focus") },
+                    Command::FormText(text) => match form.focus {
+                        Stop::Field(field) => form.field_ready(field).and_then(|()| Form::accepts(field, text)),
+                        _ => Err("No field has the focus"),
+                    },
                     Command::FormTest => form.stop_ready(Stop::Test),
                     Command::FormSave => form.stop_ready(Stop::Save),
                     Command::FormSubmit => match form.focus { Stop::Cancel => Ok(()), Stop::Test => form.stop_ready(Stop::Test), _ => form.stop_ready(Stop::Save) },
@@ -1214,7 +1221,12 @@ impl Sql {
             let link = self.connection_of(path).and_then(|c| self.links.iter().find(|l| l.connection.id == c.id));
             let now = link.map(|l| (l.serial, l.catalog.as_ref().map_or(0, |c| Arc::as_ptr(c) as usize)));
             if self.told.sql.get(path).copied() == now { continue; }
-            let (dialect, catalog) = link.map_or((None, None), |l| (Some(code_core::sql_dialect::Dialect::Sqlite), l.catalog.clone()));
+            let dialect = |kind: connections::Kind| match kind {
+                connections::Kind::Sqlite => code_core::sql_dialect::Dialect::Sqlite,
+                connections::Kind::Duckdb => code_core::sql_dialect::Dialect::DuckDb,
+                connections::Kind::Postgresql | connections::Kind::Redshift => code_core::sql_dialect::Dialect::PostgreSql,
+            };
+            let (dialect, catalog) = link.map_or((None, None), |l| (Some(dialect(l.connection.kind)), l.catalog.clone()));
             match now { Some(now) => { self.told.sql.insert(path.clone(), now); } None => { self.told.sql.remove(path); } }
             editor.dispatch(Code::SetHostSql { path: path.clone(), dialect, catalog });
         }
@@ -1278,17 +1290,31 @@ impl Sql {
         self.config.connections.as_deref().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default()
     }
 
-    /// Test in the connection form: opens its database read-only on a thread; the reply is [`Probe`]'s.
+    /// `secrets.toml`, beside the connection list.
+    fn secrets(&self) -> PathBuf { self.list_folder().join("secrets.toml") }
+
+    /// Test in the connection form: opens its database read-only on a thread; the reply is [`Probe`]'s. An edited
+    /// connection's stored password signs in when none is typed.
     fn test_form(&mut self) {
-        let folder = self.list_folder();
+        let (folder, secrets) = (self.list_folder(), self.secrets());
         let Some(Dialog::Form(form)) = &mut self.dialog else { return };
-        if let Err(e) = form.check_path(&folder) {
-            self.notice = Some(format!("{}: {e}", Field::Path.label()));
-            return;
-        }
+        let server = match form.check_test(&folder) {
+            Ok(server) => server,
+            Err(e) => { self.notice = Some(e); return; }
+        };
         self.serial += 1;
         form.test = Probe::Testing(self.serial);
-        sqlite::test(&form.file(&folder), self.serial, self.outbox.clone());
+        match server {
+            None => sqlite::test(&form.file(&folder), self.serial, self.outbox.clone()),
+            Some(server) => {
+                let password = match (form.password(), &form.editing, form.stored()) {
+                    (Some(typed), _, _) => postgres::Password::Given(Some(typed)),
+                    (None, Some(id), Some(stored)) if stored == server.secret => postgres::Password::Stored(id.clone(), secrets),
+                    (None, _, _) => postgres::Password::Given(None),
+                };
+                postgres::test(server, password, self.serial, self.outbox.clone());
+            }
+        }
     }
 
     /// Save in the connection form: the list keeps its comments and other entries; a refused field keeps the form
@@ -1301,6 +1327,16 @@ impl Sql {
             Ok(written) => written,
             Err(e) => { self.notice = Some(e); return; }
         };
+        // The password first: a list entry never points at a password that was not stored.
+        let id = form.editing.clone().unwrap_or_else(|| folder_name_of(&written));
+        let secrets = folder.join("secrets.toml");
+        let (password, stored) = (form.password(), form.stored());
+        let kept = written.server.as_ref().map(|s| s.secret);
+        if let (Some(source), Some(password)) = (kept, &password) && let Err(e) = secrets::write(source, &id, &secrets, password) {
+            form.refused = Some(e.clone());
+            self.notice = Some(e);
+            return;
+        }
         let saved = match &form.editing {
             Some(id) => connections::edit(&list, id, &written),
             None => connections::add(&list, &written),
@@ -1311,9 +1347,12 @@ impl Sql {
             self.notice = Some(e);
             return;
         }
+        // A password moved to another source, or a connection that no longer has one, leaves none behind.
+        let mut notice = format!("{verb} {}", written.name);
+        if let Some(old) = stored && Some(old) != kept && let Err(e) = secrets::remove(old, &id, &secrets) { notice = format!("{notice}; its old password stays: {e}"); }
         self.dialog = None;
         self.refresh();
-        self.notice = Some(format!("{verb} {}", written.name));
+        self.notice = Some(notice);
     }
 
     /// Delete Connection's choices, each with why it cannot be chosen.
@@ -1338,7 +1377,10 @@ impl Sql {
             return;
         }
         let folder = self.consoles.join(id);
+        let secret = self.connections.iter().find(|c| c.id == id).and_then(|c| c.server.as_ref()).map(|s| s.secret);
+        let kept = secret.and_then(|s| secrets::remove(s, id, &self.secrets()).err());
         self.refresh();
+        let name = match kept { Some(e) => format!("{name} (its password stays: {e})"), None => name.to_owned() };
         self.notice = Some(match trash && folder.exists() {
             false => format!("Deleted {name}; its consoles stay in {}", folder.display()),
             true => match code_core::trash::trash(&folder, self.config.trash.as_deref()) {
@@ -1353,7 +1395,7 @@ impl Sql {
         if self.links.iter().any(|l| l.connection.id == id) || self.failed.contains_key(id) { return; }
         let Some(connection) = self.connections.iter().find(|c| c.id == id).cloned() else { return };
         self.serial += 1;
-        match sqlite::Sqlite::open(&connection.path, self.serial, self.outbox.clone()) {
+        match db::Db::open(&connection, self.serial, &self.secrets(), self.outbox.clone()) {
             Ok(db) => {
                 let history = history::History::open(self.config.history.as_deref(), &connection.name);
                 self.links.push(Link { connection, serial: self.serial, db, catalog: None, history, schema: 0 });
@@ -1482,17 +1524,17 @@ impl Sql {
 
     /// Applies a reply from a database thread; a reply for a closed connection or a statement no longer shown is
     /// dropped.
-    pub fn receive(&mut self, event: sqlite::Event, editor: &mut dyn Editor) {
+    pub fn receive(&mut self, event: Event, editor: &mut dyn Editor) {
         self.apply_event(event);
         self.sync(editor);
     }
 
-    fn apply_event(&mut self, event: sqlite::Event) {
+    fn apply_event(&mut self, event: Event) {
         let serial = match &event {
-            sqlite::Event::Opened { connection, .. } | sqlite::Event::Page { connection, .. } | sqlite::Event::Failed { connection, .. }
-                | sqlite::Event::Catalog { connection, .. } => *connection,
-            sqlite::Event::Tested { .. } => {
-                let sqlite::Event::Tested { test, outcome } = event else { return };
+            Event::Opened { connection, .. } | Event::Page { connection, .. } | Event::Failed { connection, .. }
+                | Event::Catalog { connection, .. } => *connection,
+            Event::Tested { .. } => {
+                let Event::Tested { test, outcome } = event else { return };
                 // A Test of a path since changed, or of a form since closed, is dropped.
                 if let Some(Dialog::Form(form)) = &mut self.dialog && form.test == Probe::Testing(test) {
                     form.test = match outcome { Ok(text) => Probe::Passed(text), Err(e) => Probe::Failed(e) };
@@ -1503,7 +1545,7 @@ impl Sql {
         let Some(at) = self.links.iter().position(|l| l.serial == serial) else { return };
         let sent = self.run.as_ref().filter(|r| r.link == serial).and_then(|r| r.sent).map(|(id, _)| id);
         match event {
-            sqlite::Event::Catalog { request, catalog, .. } => {
+            Event::Catalog { request, catalog, .. } => {
                 // A later Refresh's schema is on its way: this one is dropped.
                 if self.links[at].schema != request { return; }
                 let name = self.links[at].connection.name.clone();
@@ -1513,7 +1555,7 @@ impl Sql {
                 }
                 self.panel_dirty = true;
             }
-            sqlite::Event::Opened { catalog, .. } => match catalog {
+            Event::Opened { catalog, .. } => match catalog {
                 Ok(catalog) => {
                     self.links[at].catalog = Some(catalog);
                     self.notice = Some(format!("Connected to {} (read-only)", self.links[at].connection.name));
@@ -1526,7 +1568,7 @@ impl Sql {
                     self.panel_dirty = true;
                 }
             },
-            sqlite::Event::Page { statement, columns, rows, more, changes, elapsed, .. } => {
+            Event::Page { statement, columns, rows, more, changes, elapsed, .. } => {
                 let Some(s) = self.find(statement) else { return };
                 let first = columns.is_some();
                 if let Some(columns) = columns {
@@ -1546,8 +1588,8 @@ impl Sql {
                 if first { self.remember(at, sql, elapsed, Some(count), history::Outcome::Done); }
                 if sent == Some(statement) { self.statement_ended(); }
             }
-            sqlite::Event::Tested { .. } => {}
-            sqlite::Event::Failed { statement, error, elapsed, .. } => {
+            Event::Tested { .. } => {}
+            Event::Failed { statement, error, elapsed, .. } => {
                 let stopping = self.run.as_ref().is_some_and(|r| r.stopping);
                 let running = sent == Some(statement);
                 let Some(s) = self.find(statement) else { return };
@@ -1585,6 +1627,11 @@ impl Sql {
             self.notice = Some(format!("History not saved: {e}"));
         }
     }
+}
+
+/// The id the list gives a written connection: its consoles folder.
+fn folder_name_of(written: &connections::Written) -> String {
+    written.id.clone().unwrap_or_else(|| connections::folder_name(&written.name))
 }
 
 /// The active tab's file, as Lenz Code reports its path.

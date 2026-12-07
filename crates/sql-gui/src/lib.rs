@@ -597,10 +597,16 @@ impl SqlWindow {
             let below = match (form.error(field), ready) {
                 (Some(e), _) => Some((e.to_owned(), error)),
                 (None, Err(why)) if Some(why) != missing => Some((why.to_owned(), dim)),
+                (None, Ok(())) => form.hint(field).map(|h| (h.to_owned(), dim)),
                 _ => None,
             };
             let name = format!("{field:?}").to_lowercase();
-            let value = format!("{}{}", form.value(field), if focused { "▏" } else { "" });
+            let value = match Form::choices(field) {
+                Some(_) => format!("‹ {} ›", form.value(field)),
+                None => format!("{}{}", form.shown(field), if focused { "▏" } else { "" }),
+            };
+            // A click on a focused field with choices takes the next one.
+            let next = form.cycled(field, true).filter(|_| focused);
             div()
                 .id(SharedString::from(format!("field-{name}")))
                 .debug_selector(move || format!("field-{name}"))
@@ -612,7 +618,10 @@ impl SqlWindow {
                 .child(div().flex().items_start().child(div().w(label_w).flex_none().child(field.label()))
                     .child(div().flex_1().min_w(px(0.0)).px_1().border_1().border_color(color(palette.border)).min_h(px(self.line_h())).child(value)))
                 .when_some(below, |row, (text, c)| row.child(div().pl(label_w).text_size(small).text_color(c).child(text)))
-                .on_click(cx.listener(move |this, _, window, cx| this.command(Command::FormFocus(Stop::Field(field)), window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let command = next.clone().map_or(Command::FormFocus(Stop::Field(field)), Command::FormText);
+                    this.command(command, window, cx);
+                }))
         }).collect::<Vec<_>>();
         let body = div()
             .id("form")
@@ -823,7 +832,7 @@ impl SqlWindow {
 }
 
 /// The connection form's command for a key: Tab and Shift+Tab (or Down and Up) move, Left, Right and Space change the
-/// kind, Enter submits, Escape cancels; typing edits the focused field.
+/// kind or a field with choices, Enter submits, Escape cancels; typing edits the focused field.
 fn form_key(form: &Form, key: &str, typed: Option<&str>, shift: bool) -> Option<Command> {
     let field = match form.focus { Stop::Field(field) => Some(field), _ => None };
     let kind = |by: usize| {
@@ -838,6 +847,9 @@ fn form_key(form: &Form, key: &str, typed: Option<&str>, shift: bool) -> Option<
         ("escape", _) => Some(Command::Dismiss),
         ("left", _) if form.focus == Stop::Kind => Some(kind(Kind::ALL.len() - 1)),
         ("right" | "space", _) if form.focus == Stop::Kind => Some(kind(1)),
+        // A field with choices steps through them; it takes no typing.
+        ("left" | "right" | "space", _) if field.and_then(Form::choices).is_some() => field.and_then(|f| form.cycled(f, key != "left")).map(Command::FormText),
+        _ if field.and_then(Form::choices).is_some() => None,
         ("backspace", _) => field.map(|f| { let mut text = form.value(f).to_owned(); text.pop(); Command::FormText(text) }),
         (_, Some(text)) => field.map(|f| Command::FormText(format!("{}{text}", form.value(f)))),
         _ => None,

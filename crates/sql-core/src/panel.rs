@@ -28,7 +28,9 @@ pub enum Item {
     /// A console file.
     Console(PathBuf),
     Schema,
-    /// A table or view, by its name.
+    /// A server database's schema (namespace), by its name, holding its tables and views.
+    Namespace(String),
+    /// A table or view, by its name (qualified by its schema on a server).
     Relation(String),
     Column,
     /// No connections yet: activating it opens the connection form.
@@ -226,13 +228,27 @@ impl Panel {
                 (None, Schema::Ready(catalog)) => catalog,
             };
             if catalog.relations.is_empty() { rows.push(note(format!("{tables}/"), 2, "No tables or views".into(), &id)); }
+            // A server's relations come qualified by their schema, which gets a node of its own.
+            let mut namespace: Option<&str> = None;
             for r in &catalog.relations {
-                let table = format!("{tables}/{}", r.name);
-                rows.push(Row { id: table.clone(), depth: 2, label: r.name.clone(), item: Item::Relation(r.name.clone()), connection: id.clone(), expanded: Some(open(&table)), problem: None });
+                let (parent, depth, label) = match split_schema(&r.name).filter(|_| !c.kind.file()) {
+                    Some((schema, name)) => {
+                        let node = format!("{tables}/{schema}");
+                        if namespace != Some(schema) {
+                            namespace = Some(schema);
+                            rows.push(Row { id: node.clone(), depth: 2, label: schema.to_owned(), item: Item::Namespace(schema.to_owned()), connection: id.clone(), expanded: Some(open(&node)), problem: None });
+                        }
+                        if !open(&node) { continue; }
+                        (node, 3, name.to_owned())
+                    }
+                    None => (tables.clone(), 2, r.name.clone()),
+                };
+                let table = format!("{parent}/{label}");
+                rows.push(Row { id: table.clone(), depth, label, item: Item::Relation(r.name.clone()), connection: id.clone(), expanded: Some(open(&table)), problem: None });
                 if !open(&table) { continue; }
                 for column in &r.columns {
                     let label = if column.data_type.is_empty() { column.name.clone() } else { format!("{} {}", column.name, column.data_type) };
-                    rows.push(Row { id: format!("{table}/{}", column.name), depth: 3, label, item: Item::Column, connection: id.clone(), expanded: None, problem: None });
+                    rows.push(Row { id: format!("{table}/{}", column.name), depth: depth + 1, label, item: Item::Column, connection: id.clone(), expanded: None, problem: None });
                 }
             }
         }
@@ -255,7 +271,40 @@ impl Panel {
     }
 }
 
+/// A qualified name's schema and the rest, split at the first dot outside double quotes.
+fn split_schema(name: &str) -> Option<(&str, &str)> {
+    let mut quoted = false;
+    let mut parts = name.splitn(2, |c| { if c == '"' { quoted = !quoted; } c == '.' && !quoted });
+    Some((parts.next()?, parts.next()?))
+}
+
 /// A console name not yet in `folder`: `console.sql`, then `console 2.sql`, `console 3.sql`, …
 pub fn new_console_name(folder: &Path) -> String {
     (1..).map(|n| if n == 1 { crate::consoles::CONSOLE.to_owned() } else { format!("console {n}.sql") }).find(|n| !folder.join(n).exists()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connections::{Secret, Server, Tls};
+    use code_core::sql_metadata::{Column, Relation};
+
+    #[test]
+    fn a_servers_tables_sit_under_their_schemas() {
+        let server = Server { host: "h".into(), port: 5432, database: "d".into(), user: "u".into(), tls: Tls::Disable, ca_file: None, secret: Secret::None, statement_timeout: None };
+        let connections = [Connection { id: "w".into(), name: "W".into(), kind: Kind::Postgresql, path: PathBuf::new(), server: Some(server) }];
+        let relation = |name: &str| Relation { name: name.into(), columns: vec![Column { name: "id".into(), data_type: "integer".into() }] };
+        let catalog = Catalog { relations: vec![relation("\"a.b\".t"), relation("public.t"), relation("public.u")], functions: Vec::new(), file: None };
+        let mut panel = Panel::load(None);
+        let build = |panel: &mut Panel| panel.build(&connections, |_| None, Path::new("/c"), |_| Schema::Ready(&catalog));
+        build(&mut panel);
+        for id in ["w", "w/schema", "w/schema/public", "w/schema/public/u"] {
+            let i = panel.rows().iter().position(|r| r.id == id).unwrap();
+            panel.toggle(i);
+            build(&mut panel);
+        }
+        let rows: Vec<(usize, &str)> = panel.rows().iter().skip(2).map(|r| (r.depth, r.label.as_str())).collect();
+        assert_eq!(rows, [(1, "Schema"), (2, "\"a.b\""), (2, "public"), (3, "t"), (3, "u"), (4, "id integer")]);
+        assert_eq!(panel.rows().iter().find(|r| r.label == "u").unwrap().item, Item::Relation("public.u".into()));
+    }
 }

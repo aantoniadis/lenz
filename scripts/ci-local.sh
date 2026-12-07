@@ -3,6 +3,8 @@
 #   scripts/ci-local.sh            # lint, panic-site ratchet, tests, GUI adapter tests, release build size
 #   LENZ_CHECK_WINDOWS=1 scripts/ci-local.sh  # also lint the Windows build (docs/windows.md: Rust target, MinGW-w64)
 #   scripts/ci-local.sh --old-git  # also the core tests against git 2.30 (Debian bullseye) in podman or docker
+#   LENZ_CHECK_POSTGRES=1 scripts/ci-local.sh  # also Lenz SQL against a disposable PostgreSQL container (docker,
+#                                              openssl) and the OS keyring on a private Secret Service bus
 # Skip once with `git push --no-verify`.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -40,6 +42,11 @@ cargo test -p lenz-content --lib --locked -- --ignored --exact --test-threads=1 
     highlight::tests::fold_parses_return_the_trees_memory_to_the_system \
     highlight::tests::selection_steps_return_the_trees_memory_to_the_system \
     syntax_arena::tests::ending_a_scope_returns_touched_pages
+if [[ ${LENZ_CHECK_POSTGRES:-} == 1 ]]; then
+    step "Lenz SQL: PostgreSQL in a disposable container, the keyring on a private bus"
+    LENZ_PG_TESTS=1 cargo test -p sql-core --lib --locked postgres::
+    scripts/sql-keyring-test.sh
+fi
 step "GUI adapter tests"
 cargo test -p lenz --features gui-test --locked gui_
 cargo test -p code-gui --features test-support --locked
