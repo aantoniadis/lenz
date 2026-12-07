@@ -122,9 +122,11 @@ fn run(mut app: App) -> io::Result<()> {
     #[cfg(windows)]
     crossterm::execute!(io::stdout(), crossterm::event::EnableBracketedPaste)?;
     let mut input = EventStream::new();
+    let mut draw = true;
     loop {
-        terminal.draw(|frame| app.draw(frame))?;
+        if draw { terminal.draw(|frame| app.draw(frame))?; }
         if let Some(text) = app.copy.take() { code_tui::clipboard(&mut io::stdout(), &text)?; }
+        draw = true;
         match block_on(wait(&mut input, &app)) {
             Wake::Input(event) => match event? {
                 Event::Key(key) => if app.key(key) == Some(Effect::Quit) { return Ok(()) },
@@ -132,12 +134,13 @@ fn run(mut app: App) -> io::Result<()> {
                 _ => {}
             },
             Wake::Sql(event) => app.sql.receive(event, &mut app.editor),
-            Wake::Editor(c) => { app.editor.dispatch(c); }
+            // Background work for the editor (its idle tick, every 5 s): drawn only when it changed what shows.
+            Wake::Editor(c) => draw = app.editor.dispatch(c).repaint,
             Wake::Theme(t) => { app.editor.dispatch(code_core::session::Completion::Theme(Box::new(t))); }
             Wake::Tick => {}
             Wake::Closed => return Ok(()),
         }
-        app.sql.drain(&mut app.editor);
+        draw |= app.sql.drain(&mut app.editor);
         io::stdout().flush()?;
     }
 }
