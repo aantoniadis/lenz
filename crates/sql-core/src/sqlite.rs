@@ -50,6 +50,26 @@ pub enum Event {
     Page { connection: u64, statement: u64, columns: Option<Vec<Column>>, rows: Vec<Vec<Value>>, more: bool, changes: Option<u64>, elapsed: Duration },
     /// A statement or fetch failed with the database's message.
     Failed { connection: u64, statement: u64, error: String, elapsed: Duration },
+    /// A connection form's Test, numbered `test`: what the file holds, or why it did not open.
+    Tested { test: u64, outcome: Result<String, String> },
+}
+
+/// Opens `path` read-only on a thread of its own and reads its schema once, as a connection would; the outcome
+/// arrives as [`Event::Tested`]. Opening alone succeeds for any file: the read finds one that is not a database.
+pub fn test(path: &Path, test: u64, events: async_channel::Sender<Event>) {
+    let path = path.to_owned();
+    let spawned = std::thread::Builder::new().name("lenz-sql-test".into()).spawn({
+        let events = events.clone();
+        move || {
+            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+            let outcome = Connection::open_with_flags(&path, flags)
+                .and_then(|conn| conn.query_row("SELECT count(*) FROM sqlite_master WHERE type IN ('table', 'view')", [], |r| r.get::<_, i64>(0)))
+                .map(|n| format!("Opened read-only: {n} {}", if n == 1 { "table or view" } else { "tables and views" }))
+                .map_err(|e| e.to_string());
+            let _ = events.send_blocking(Event::Tested { test, outcome });
+        }
+    });
+    if let Err(e) = spawned { let _ = events.send_blocking(Event::Tested { test, outcome: Err(e.to_string()) }); }
 }
 
 enum Request {

@@ -23,7 +23,7 @@ use ratatui::{
     text::Line,
     widgets::{Block, Borders, Clear, Paragraph},
 };
-use sql_core::{Area, Command, Config, Dialog, Effect, GridMove, MENU, Move, Sql, State, Statement};
+use sql_core::{Area, Command, Config, Dialog, Effect, GridMove, MENU, Move, Probe, Sql, State, Statement, Stop, connections::Kind};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[cfg(test)]
@@ -222,7 +222,11 @@ impl App {
                 None => { self.editor.0.handle(Event::Paste(text)); }
             },
             Event::Mouse(mouse) => self.mouse(mouse),
-            Event::Paste(_) => {}
+            // A paste into the connection form's focused field, on one line.
+            Event::Paste(text) => if let Some(Dialog::Form(form)) = self.sql.dialog() && let Stop::Field(field) = form.focus {
+                let text = format!("{}{}", form.value(field), text.replace(['\r', '\n'], ""));
+                self.command(Command::FormText(text));
+            },
             event => { self.editor.0.handle(event); }
         }
         self.sql.sync(&mut self.editor);
@@ -369,7 +373,29 @@ impl App {
             _ => None,
         };
         let command = match dialog {
-            Dialog::Commands { .. } | Dialog::Connections { .. } => list(key.code),
+            Dialog::Commands { .. } | Dialog::Connections { .. } | Dialog::Delete { .. } => list(key.code),
+            Dialog::Form(form) => {
+                let field = match form.focus { Stop::Field(field) => Some(field), _ => None };
+                let ctrl = key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+                let kind = |by: usize| {
+                    let all = Kind::ALL;
+                    let at = all.iter().position(|k| *k == form.kind).unwrap_or(0);
+                    Command::FormKind(all[(at + by) % all.len()])
+                };
+                match key.code {
+                    KeyCode::BackTab => Some(Command::FormPrevious),
+                    KeyCode::Tab if key.modifiers.contains(KeyModifiers::SHIFT) => Some(Command::FormPrevious),
+                    KeyCode::Tab | KeyCode::Down => Some(Command::FormNext),
+                    KeyCode::Up => Some(Command::FormPrevious),
+                    KeyCode::Enter => Some(Command::FormSubmit),
+                    KeyCode::Esc => Some(Command::Dismiss),
+                    KeyCode::Left if form.focus == Stop::Kind => Some(kind(Kind::ALL.len() - 1)),
+                    KeyCode::Right | KeyCode::Char(' ') if form.focus == Stop::Kind => Some(kind(1)),
+                    KeyCode::Backspace => field.map(|f| { let mut text = form.value(f).to_owned(); text.pop(); Command::FormText(text) }),
+                    KeyCode::Char(c) if !ctrl => field.map(|f| Command::FormText(format!("{}{c}", form.value(f)))),
+                    _ => None,
+                }
+            }
             Dialog::History { filter, .. } => match key.code {
                 KeyCode::Backspace => { let mut f = filter.clone(); f.pop(); Some(Command::Filter(f)) }
                 KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => Some(Command::Filter(format!("{filter}{c}"))),
@@ -597,10 +623,64 @@ impl App {
                 }).collect();
                 list(rows, *at, "SQL Commands", frame);
             }
-            Dialog::Connections { selected: at, file } => {
+            Dialog::Connections { selected: at, to } => {
                 let rows = self.sql.connections().iter().map(|c| (format!("{} — {}", c.name, c.path.display()), true)).collect();
-                let name = file.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-                list(rows, *at, &format!("Connection for {name}"), frame);
+                list(rows, *at, &to.title(), frame);
+            }
+            Dialog::Delete { selected: at, name, .. } => {
+                let rows = self.sql.delete_choices(session).iter().map(|(label, ready)| match ready {
+                    Ok(()) => (label.to_string(), true),
+                    Err(why) => (format!("{label} — {why}"), false),
+                }).collect();
+                list(rows, *at, &format!("Delete {name}"), frame);
+            }
+            Dialog::Form(form) => {
+                let (dim, error) = (base.fg(Color::from_u32(p.dim)), base.fg(Color::from_u32(p.error)));
+                let mut lines: Vec<Line> = wrap(form.note(), width).into_iter().map(|l| Line::styled(l, dim)).collect();
+                lines.push(Line::raw(""));
+                let mut chosen = 0..0;
+                const LABEL: usize = 15;
+                let room = width.saturating_sub(LABEL).max(1);
+                // A row: its label and value, wrapped beside the label; the focused row is kept in view.
+                let mut field = |lines: &mut Vec<Line>, label: &str, value: &str, stop: Stop, ready: bool, below: Option<(String, Style)>| {
+                    let style = if form.focus == stop { selected } else if ready { base } else { dim };
+                    let start = lines.len();
+                    for (n, part) in wrap(value, room).into_iter().enumerate() {
+                        let head = if n == 0 { label } else { "" };
+                        lines.push(Line::styled(format!("{head:<LABEL$}{part}"), style));
+                    }
+                    if let Some((text, st)) = below { lines.extend(wrap(&text, room).into_iter().map(|l| Line::styled(format!("{:LABEL$}{l}", ""), st))); }
+                    if form.focus == stop { chosen = start..lines.len(); }
+                };
+                let missing = form.kind.missing();
+                field(&mut lines, "Kind", &format!("‹ {} ›", form.kind.label()), Stop::Kind, true, missing.map(|m| (m.to_owned(), dim)));
+                for f in form.fields() {
+                    let caret = if form.focus == Stop::Field(*f) { "▏" } else { "" };
+                    let ready = form.field_ready(*f);
+                    let below = match (form.error(*f), ready) {
+                        (Some(e), _) => Some((e.to_owned(), error)),
+                        (None, Err(why)) if Some(why) != missing => Some((why.to_owned(), dim)),
+                        _ => None,
+                    };
+                    field(&mut lines, f.label(), &format!("{}{caret}", form.value(*f)), Stop::Field(*f), ready.is_ok(), below);
+                }
+                lines.push(Line::raw(""));
+                match &form.test {
+                    Probe::Idle => {}
+                    Probe::Testing(_) => lines.push(Line::styled("Testing…", dim)),
+                    Probe::Passed(text) => lines.extend(wrap(text, width).into_iter().map(|l| Line::styled(l, base))),
+                    Probe::Failed(e) => lines.extend(wrap(&format!("Test failed: {e}"), width).into_iter().map(|l| Line::styled(l, error))),
+                }
+                if let Some(e) = &form.refused { lines.extend(wrap(e, width).into_iter().map(|l| Line::styled(l, error))); }
+                let buttons = [Stop::Test, Stop::Save, Stop::Cancel].into_iter().flat_map(|b| {
+                    let st = if form.focus == b { selected } else if form.stop_ready(b).is_ok() { base } else { dim };
+                    [ratatui::text::Span::styled(format!("[ {} ]", b.label()), st), ratatui::text::Span::styled(" ", base)]
+                }).collect::<Vec<_>>();
+                if matches!(form.focus, Stop::Test | Stop::Save | Stop::Cancel) { chosen = lines.len()..lines.len() + 1; }
+                lines.push(Line::from(buttons));
+                let inner = dialog(frame, area, form.title(), lines.len(), base, p.border);
+                let first = chosen.end.saturating_sub(usize::from(inner.height)).min(chosen.start);
+                frame.render_widget(Paragraph::new(lines.split_off(first.min(lines.len()))).style(base), inner);
             }
             Dialog::History { selected: at, filter } => {
                 let mut rows: Vec<(String, bool)> = vec![(format!("Filter: {filter}▏"), true)];

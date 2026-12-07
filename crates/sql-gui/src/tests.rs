@@ -120,7 +120,7 @@ fn the_window_draws_empty_and_connected_at_any_size_with_only_lenz_sqls_chrome(c
         draw(&mut f.v);
     }
     assert!(f.v.debug_bounds("results-hint").is_some(), "the empty pane says where connections go");
-    assert!(read(&mut f, |w, _| w.sql.connections_hint()).contains("connections.toml"));
+    assert!(read(&mut f, |w, _| w.sql.connections_hint()).contains("Add Connection"));
     f.v.simulate_keystrokes("ctrl-enter");
     assert!(read(&mut f, |w, _| w.sql.notice().is_some()), "Run without a file says why");
     assert_host_chrome(&mut f);
@@ -341,7 +341,8 @@ fn a_dialog_holds_the_pointer_over_lenz_codes_view_and_a_question_of_lenz_codes_
     f.v.simulate_keystrokes("f7");
     draw(&mut f.v);
     // Over Lenz Code's text: the wheel scrolls nothing, a click only closes the menu.
-    let over = point(px(400.0), px(150.0));
+    // Beside the menu, which is taller than this point is high.
+    let over = point(px(800.0), px(150.0));
     f.v.simulate_event(gpui::ScrollEvent { position: over, delta: gpui::ScrollDelta::Lines(point(0.0, -3.0)), ..Default::default() });
     draw(&mut f.v);
     assert_eq!(dialog(&mut f), Some(Dialog::Commands { selected: 0 }));
@@ -405,7 +406,7 @@ fn a_file_outside_the_consoles_runs_on_the_connection_picked_for_it(cx: &mut Tes
     assert_eq!(read(&mut f, |w, cx| w.sql.status(w.session(cx))), "No connection");
     f.v.simulate_keystrokes("ctrl-enter");
     let file = read(&mut f, |w, cx| w.session(cx).state().active().unwrap().source().to_path_buf());
-    let picking = Some(Dialog::Connections { selected: 0, file: file.clone() });
+    let picking = Some(Dialog::Connections { selected: 0, to: sql_core::Choose::File(file.clone()) });
     if dialog(&mut f) != picking {
         let at = MENU.iter().position(|c| *c == Command::ChooseConnection).unwrap();
         f.v.simulate_keystrokes("f7");
@@ -493,4 +494,65 @@ fn the_gutter_marks_the_running_statement_and_an_outcome_click_shows_its_tab(cx:
     click_gutter(&mut f, 2);
     assert_eq!(read(&mut f, |w, cx| w.sql.results(w.session(cx)).unwrap().shown), 2);
     assert_eq!(states(&mut f), [State::Done, State::Stopped, State::Skipped], "an outcome's click runs nothing");
+}
+
+fn menu(f: &mut Fixture, command: &Command) {
+    f.v.simulate_keystrokes("f7");
+    click(f, &format!("command-{}", MENU.iter().position(|c| c == command).unwrap()));
+}
+
+fn form(f: &mut Fixture) -> sql_core::Form {
+    match dialog(f) { Some(Dialog::Form(form)) => form, other => panic!("no form: {other:?}") }
+}
+
+#[gpui::test]
+fn the_connection_form_adds_tests_edits_and_deletes_through_clicks_and_keys(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    console(&mut f, "select 1;", 0);
+    let config = f._dir.path().join("config/lenz-sql");
+    let list = config.join("connections.toml");
+    rusqlite::Connection::open(config.join("b.db")).unwrap().execute_batch(NUMBERS).unwrap();
+    let before = std::fs::read_to_string(&list).unwrap();
+    menu(&mut f, &Command::AddConnection);
+    // Save with nothing typed: refused with the field's reason, no bytes written.
+    click(&mut f, "form-save");
+    assert_eq!(form(&mut f).error(sql_core::Field::Name), Some("Required"));
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), before);
+    f.v.simulate_keystrokes("b e e tab");
+    f.v.write_to_clipboard(gpui::ClipboardItem::new_string("b.\ndb".into()));
+    f.v.simulate_keystrokes("ctrl-v");
+    assert_eq!(form(&mut f).value(sql_core::Field::Path), "b.db", "a paste on one line");
+    click(&mut f, "form-test");
+    settle(&mut f, |w, _| !matches!(w.sql.dialog(), Some(Dialog::Form(form)) if matches!(form.test, sql_core::Probe::Testing(_))));
+    assert_eq!(form(&mut f).test, sql_core::Probe::Passed("Opened read-only: 1 table or view".into()));
+    // A narrow window still draws the form and its buttons; Shift+Tab moves back.
+    f.v.simulate_resize(size(px(240.0), px(160.0)));
+    draw(&mut f.v);
+    assert!(f.v.debug_bounds("form-save").is_some());
+    f.v.simulate_keystrokes("shift-tab");
+    assert_eq!(form(&mut f).focus, sql_core::Stop::Field(sql_core::Field::Name));
+    f.v.simulate_resize(size(px(900.0), px(700.0)));
+    f.v.simulate_keystrokes("enter");
+    assert_eq!(dialog(&mut f), None);
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), format!("{before}\n[[connection]]\nname = \"bee\"\nkind = \"sqlite\"\npath = \"b.db\"\n"));
+    assert!(read(&mut f, |w, _| w.sql.consoles().join("bee/console.sql").exists()));
+    // A kind without its driver: its fields are disabled.
+    menu(&mut f, &Command::AddConnection);
+    click(&mut f, "kind-postgresql");
+    assert!(f.v.debug_bounds("field-host").is_some());
+    f.v.simulate_keystrokes("x escape");
+    assert_eq!(dialog(&mut f), None);
+    // Edit renames, keeping the folder by its id.
+    menu(&mut f, &Command::EditConnection);
+    click(&mut f, "connection-1");
+    f.v.simulate_keystrokes("backspace backspace backspace b a r enter");
+    assert_eq!(read(&mut f, |w, _| w.sql.notice().map(str::to_owned)), Some("Saved bar".into()));
+    assert!(std::fs::read_to_string(&list).unwrap().ends_with("name = \"bar\"\nkind = \"sqlite\"\npath = \"b.db\"\nid = \"bee\"\n"));
+    assert_eq!(text_of(&mut f), "select 1;", "keys typed in the form never reached the console");
+    // Delete, keeping the consoles folder.
+    menu(&mut f, &Command::DeleteConnection);
+    click(&mut f, "connection-1");
+    click(&mut f, "choice-0");
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), before);
+    assert!(read(&mut f, |w, _| w.sql.consoles().join("bee/console.sql").exists()));
 }

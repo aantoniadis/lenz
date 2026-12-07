@@ -3,7 +3,7 @@ use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
 use code_core::session::{Command as Code, CommandId, Selection};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{Terminal, backend::TestBackend, style::Color};
-use sql_core::{Command, Config, Dialog, State};
+use sql_core::{Command, Config, Dialog, MENU, State};
 
 use crate::{App, Area};
 
@@ -87,7 +87,7 @@ fn without_connections_every_size_renders_and_says_how_to_add_one() {
     let mut app = App::new(config(dir.path()));
     for &(w, h) in SIZES { screen(&mut app, w, h); }
     let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, "No connections yet") && shows(&rows, "connections.toml"), "{rows:#?}");
+    assert!(shows(&rows, "No connections yet") && shows(&rows, "Add Connection… (F7)"), "{rows:#?}");
 }
 
 #[test]
@@ -354,4 +354,74 @@ fn a_click_on_a_statements_gutter_control_runs_it_and_an_outcome_shows_its_resul
     click_gutter(&mut app, 2);
     assert_eq!((app.sql.results(app.editor.session()).unwrap().shown, states(&app)), (2, vec![State::Done, State::Stopped, State::Skipped]));
     assert_eq!(std::fs::read_to_string(path).unwrap(), text, "nothing was saved");
+}
+
+/// Types `text` into the focused field as keys.
+fn type_text(app: &mut App, text: &str) {
+    for c in text.chars() { press(app, KeyCode::Char(c), KeyModifiers::NONE); }
+}
+
+fn menu_row(command: &Command) -> Vec<KeyCode> {
+    let mut codes = vec![KeyCode::F(7)];
+    codes.extend(std::iter::repeat_n(KeyCode::Down, MENU.iter().position(|c| c == command).unwrap()));
+    codes.push(KeyCode::Enter);
+    codes
+}
+
+#[test]
+fn the_connection_form_adds_tests_and_edits_through_keys_and_holds_every_key() {
+    let (dir, mut app, path) = console("select 1;\n");
+    let list = dir.path().join("config/lenz-sql/connections.toml");
+    rusqlite::Connection::open(dir.path().join("config/lenz-sql/b.db")).unwrap().execute_batch(NUMBERS).unwrap();
+    let before = std::fs::read_to_string(&list).unwrap();
+    keys(&mut app, &menu_row(&Command::AddConnection));
+    assert!(matches!(app.sql.dialog(), Some(Dialog::Form(_))));
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+    // Enter with nothing typed: refused with the field's reason, no bytes written.
+    keys(&mut app, &[KeyCode::Enter]);
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "Add Connection") && shows(&rows, "Required"), "{rows:#?}");
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), before);
+    type_text(&mut app, "Bee");
+    keys(&mut app, &[KeyCode::Tab]);
+    app.handle(Event::Paste("b.\ndb".into()));
+    keys(&mut app, &[KeyCode::Tab, KeyCode::Tab, KeyCode::Enter]);
+    settle_until(&mut app, |app| !matches!(app.sql.dialog(), Some(Dialog::Form(f)) if matches!(f.test, sql_core::Probe::Testing(_) | sql_core::Probe::Idle)));
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "Opened read-only: 1 table or view"), "{rows:#?}");
+    // Shift+Tab back to Id, then forward to Save; a narrow box keeps the focused button in view.
+    press(&mut app, KeyCode::BackTab, KeyModifiers::SHIFT);
+    keys(&mut app, &[KeyCode::Tab, KeyCode::Tab]);
+    let rows = screen(&mut app, 30, 8);
+    assert!(shows(&rows, "[ Save ]"), "{rows:#?}");
+    keys(&mut app, &[KeyCode::Enter]);
+    assert_eq!(app.sql.dialog(), None);
+    assert_eq!(std::fs::read_to_string(&list).unwrap(), format!("{before}\n[[connection]]\nname = \"Bee\"\nkind = \"sqlite\"\npath = \"b.db\"\n"));
+    assert!(app.sql.consoles().join("Bee/console.sql").exists());
+    // Edit: a rename writes the id; Esc in a form closes it.
+    keys(&mut app, &menu_row(&Command::EditConnection));
+    keys(&mut app, &[KeyCode::Down, KeyCode::Enter]);
+    keys(&mut app, &[KeyCode::Backspace, KeyCode::Backspace]);
+    type_text(&mut app, "ar");
+    keys(&mut app, &[KeyCode::Enter]);
+    assert_eq!(app.sql.notice(), Some("Saved Bar"));
+    assert!(std::fs::read_to_string(&list).unwrap().ends_with("name = \"Bar\"\nkind = \"sqlite\"\npath = \"b.db\"\nid = \"Bee\"\n"));
+    keys(&mut app, &menu_row(&Command::AddConnection));
+    type_text(&mut app, "x");
+    keys(&mut app, &[KeyCode::Esc]);
+    assert_eq!(app.sql.dialog(), None);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;\n", "keys typed in the form never reached the console");
+    assert_eq!(app.editor.session().state().active().and_then(|t| app.editor.session().state().view(t.id())).map(|v| v.snapshot().len_bytes()), Some(10));
+}
+
+#[test]
+fn delete_asks_whether_to_keep_the_consoles_folder() {
+    let (dir, mut app, _) = console("select 1;\n");
+    keys(&mut app, &menu_row(&Command::DeleteConnection));
+    keys(&mut app, &[KeyCode::Enter]);
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "Delete Numbers") && shows(&rows, "— Close its consol") || !cfg!(target_os = "linux"), "{rows:#?}");
+    keys(&mut app, &[KeyCode::Enter]);
+    assert_eq!(std::fs::read_to_string(dir.path().join("config/lenz-sql/connections.toml")).unwrap(), "");
+    assert!(app.sql.consoles().join("Numbers/console.sql").exists());
 }

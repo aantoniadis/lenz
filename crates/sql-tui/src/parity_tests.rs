@@ -182,3 +182,69 @@ fn a_console_session_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     let (.., file) = compare(&mut gui, &mut tui, "opening the console again");
     assert_eq!(file, text, "no step changed the file");
 }
+
+/// The connection form through both adapters' keys: each step leaves the same dialog, notice and connections, and
+/// the same `connections.toml` bytes (each folder's own path aside).
+#[gpui::test]
+fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(cx: &mut TestAppContext) {
+    let ((gui_dir, gui_console), (tui_dir, _)) = (workspace(""), workspace(""));
+    for dir in [gui_dir.path(), tui_dir.path()] {
+        rusqlite::Connection::open(dir.join("config/lenz-sql/b.db")).unwrap().execute_batch(NUMBERS).unwrap();
+    }
+    let base = gui_dir.path().to_owned();
+    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), None)).unwrap();
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_console };
+    gui.v.simulate_resize(size(px(900.0), px(700.0)));
+    gui.settle();
+    let mut tui = App::new(config(tui_dir.path()));
+    type State = (Option<Dialog>, Option<String>, Vec<String>, String);
+    let state = |sql: &Sql, dir: &Path| -> State {
+        let strip = |text: &str| text.replace(&dir.display().to_string(), "");
+        (sql.dialog().cloned(), sql.notice().map(strip), sql.connections().iter().map(|c| format!("{} {}", c.id, c.name)).collect(),
+            strip(&std::fs::read_to_string(dir.join("config/lenz-sql/connections.toml")).unwrap()))
+    };
+    let tested = |sql: &Sql| !matches!(sql.dialog(), Some(Dialog::Form(f)) if matches!(f.test, sql_core::Probe::Testing(_)));
+    let row = |command: sql_core::Command| sql_core::MENU.iter().position(|c| *c == command).unwrap();
+    let none = KeyModifiers::NONE;
+    let chars = |text: &str| text.chars().map(|c| (KeyCode::Char(c), none)).collect::<Keys>();
+    let menu = |command: sql_core::Command| -> (String, Keys) {
+        let n = row(command);
+        let gui = format!("f7 {}enter", "down ".repeat(n));
+        let mut tui = vec![(KeyCode::F(7), none)];
+        tui.extend(std::iter::repeat_n((KeyCode::Down, none), n));
+        tui.push((KeyCode::Enter, none));
+        (gui, tui)
+    };
+    let (add, edit, delete) = (menu(sql_core::Command::AddConnection), menu(sql_core::Command::EditConnection), menu(sql_core::Command::DeleteConnection));
+    let tab = (KeyCode::Tab, none);
+    let enter = (KeyCode::Enter, none);
+    let back = (KeyCode::Backspace, none);
+    let down = (KeyCode::Down, none);
+    let steps: Vec<(&str, String, Keys)> = vec![
+        ("opening Add Connection", add.0, add.1),
+        ("saving an empty form", "enter".into(), vec![enter]),
+        ("typing the name and path", "b e e tab b . d b".into(), [chars("bee"), vec![tab], chars("b.db")].concat()),
+        ("testing it", "tab tab enter".into(), vec![tab, tab, enter]),
+        ("saving it", "tab enter".into(), vec![tab, enter]),
+        ("renaming it", format!("{} down enter backspace backspace backspace b a r enter", edit.0),
+            [edit.1, vec![down, enter, back, back, back], chars("bar"), vec![enter]].concat()),
+        ("deleting it, keeping its folder", format!("{} down enter enter", delete.0), [delete.1, vec![down, enter, enter]].concat()),
+    ];
+    for (step, keys, terminal) in steps {
+        gui.v.simulate_keystrokes(&keys);
+        gui.until(|w, _| tested(w.sql()));
+        tui_keys(&mut tui, &terminal);
+        settle_until(&mut tui, |app| tested(&app.sql));
+        let g = gui.window.read_with(&gui.v, |w, _| state(w.sql(), gui_dir.path())).unwrap();
+        assert_eq!(g, state(&tui.sql, tui_dir.path()), "after {step}");
+        match step {
+            "testing it" => assert!(matches!(&g.0, Some(Dialog::Form(f)) if f.test == sql_core::Probe::Passed("Opened read-only: 1 table or view".into())), "{g:?}"),
+            "saving it" => assert!(g.3.ends_with("\n[[connection]]\nname = \"bee\"\nkind = \"sqlite\"\npath = \"b.db\"\n"), "{g:?}"),
+            "renaming it" => assert!(g.3.ends_with("name = \"bar\"\nkind = \"sqlite\"\npath = \"b.db\"\nid = \"bee\"\n"), "{g:?}"),
+            "deleting it, keeping its folder" => assert_eq!(g.2, ["Numbers Numbers"]),
+            _ => {}
+        }
+    }
+    for dir in [gui_dir.path(), tui_dir.path()] { assert!(dir.join("data/lenz-sql/consoles/bee/console.sql").exists()); }
+}

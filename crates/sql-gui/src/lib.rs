@@ -14,7 +14,7 @@ use gpui::{
 };
 use lenz_content::{appearance::FontPreferences, theme::Palette};
 use lenz_gpui::color;
-use sql_core::{Area, Command, Config, Dialog, Editor, Effect, GridMove, MENU, Move, Results, Sql, State, Statement};
+use sql_core::{Area, Command, Config, Dialog, Editor, Effect, Form, GridMove, MENU, Move, Probe, Results, Sql, State, Statement, Stop, connections::Kind};
 
 #[cfg(test)]
 mod tests;
@@ -232,7 +232,16 @@ impl SqlWindow {
         }
         if let Some(text) = self.sql.take_clipboard() { cx.write_to_clipboard(ClipboardItem::new_string(text)); }
         self.settle_focus(window, cx);
-        if let Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }) = self.sql.dialog() { self.menu.scroll_to_item(*selected); }
+        match self.sql.dialog() {
+            Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. } | Dialog::Delete { selected, .. }) => self.menu.scroll_to_item(*selected),
+            // The form's note is its first item, the kind its second, then its fields; the buttons stay below.
+            Some(Dialog::Form(form)) => match form.focus {
+                Stop::Kind => self.menu.scroll_to_item(1),
+                Stop::Field(field) => self.menu.scroll_to_item(2 + form.fields().iter().position(|f| *f == field).unwrap_or(0)),
+                Stop::Test | Stop::Save | Stop::Cancel => {}
+            },
+            _ => {}
+        }
         if self.sql.dialog().is_none() { self.about.set_offset(point(px(0.0), px(0.0))); }
         self.tick(cx);
         cx.notify();
@@ -264,7 +273,14 @@ impl SqlWindow {
             // A dialog holds every key: none reaches the results pane or Lenz Code's view under it. Stop still stops
             // a run; other chords do nothing (Ctrl+Enter is not Enter).
             if Command::Stop.key(false) == Some(chord(k).as_str()) { self.command(Command::Stop, window, cx); }
-            else if !ctrl && !alt { self.dialog_key(&dialog, key, typed, window, cx); }
+            else if let Dialog::Form(form) = &dialog && ctrl && !alt && key == "v" {
+                // A paste into the focused field, on one line.
+                if let (Stop::Field(field), Some(text)) = (form.focus, cx.read_from_clipboard().and_then(|c| c.text())) {
+                    let text = format!("{}{}", form.value(field), text.replace(['\r', '\n'], ""));
+                    self.command(Command::FormText(text), window, cx);
+                }
+            }
+            else if !ctrl && !alt { self.dialog_key(&dialog, key, typed, k.modifiers.shift, window, cx); }
             return true;
         }
         // Keys went back to Lenz Code's view by a click there.
@@ -327,7 +343,7 @@ impl SqlWindow {
         true
     }
 
-    fn dialog_key(&mut self, dialog: &Dialog, key: &str, typed: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
+    fn dialog_key(&mut self, dialog: &Dialog, key: &str, typed: Option<&str>, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
         let list = |key: &str| match key {
             "up" => Some(Command::MenuMove(Move::Up)),
             "down" => Some(Command::MenuMove(Move::Down)),
@@ -338,7 +354,8 @@ impl SqlWindow {
             _ => None,
         };
         let command = match dialog {
-            Dialog::Commands { .. } | Dialog::Connections { .. } => list(key),
+            Dialog::Commands { .. } | Dialog::Connections { .. } | Dialog::Delete { .. } => list(key),
+            Dialog::Form(form) => form_key(form, key, typed, shift),
             Dialog::History { filter, .. } => match (key, typed) {
                 ("backspace", _) => { let mut f = filter.clone(); f.pop(); Some(Command::Filter(f)) }
                 (k, _) if list(k).is_some() => list(k),
@@ -436,6 +453,98 @@ impl SqlWindow {
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::MenuPick(i), window, cx)))
         }).collect::<Vec<_>>();
         div().id("menu").flex_1().min_h(px(0.0)).overflow_y_scroll().track_scroll(&self.menu).pb_1().children(rows)
+    }
+
+    /// The connection form: its note, kind and fields scroll; its outcome and buttons stay below them.
+    fn form(&self, form: &Form, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (dim, error) = (color(palette.dim), color(palette.error));
+        let small = px(self.font_size * 0.9);
+        let label_w = px(self.font_size * 0.6 * 15.0);
+        let focus_bg = color(lenz_gpui::popup::selected(palette));
+        let missing = form.kind.missing();
+        let kinds = Kind::ALL.into_iter().map(|kind| {
+            let id = kind.key();
+            div()
+                .id(id)
+                .debug_selector(move || format!("kind-{id}"))
+                .px_2()
+                .rounded_sm()
+                .cursor_pointer()
+                .border_1()
+                .border_color(color(if kind == form.kind { palette.fg } else { palette.border }))
+                .when(kind.missing().is_some(), |k| k.text_color(dim))
+                .child(kind.label())
+                .on_click(cx.listener(move |this, _, window, cx| this.command(Command::FormKind(kind), window, cx)))
+        }).collect::<Vec<_>>();
+        let kind = div()
+            .id("form-kind")
+            .debug_selector(|| "form-kind".into())
+            .py_1()
+            .px_1()
+            .rounded_sm()
+            .when(form.focus == Stop::Kind, |row| row.bg(focus_bg))
+            .child(div().flex().items_center().child(div().w(label_w).flex_none().child("Kind")).child(div().flex().flex_wrap().gap_1().children(kinds)))
+            .when_some(missing, |row, why| row.child(div().pl(label_w).text_size(small).text_color(dim).child(why)))
+            .on_click(cx.listener(|this, _, window, cx| this.command(Command::FormFocus(Stop::Kind), window, cx)));
+        let fields = form.fields().iter().map(|&field| {
+            let focused = form.focus == Stop::Field(field);
+            let ready = form.field_ready(field);
+            let below = match (form.error(field), ready) {
+                (Some(e), _) => Some((e.to_owned(), error)),
+                (None, Err(why)) if Some(why) != missing => Some((why.to_owned(), dim)),
+                _ => None,
+            };
+            let name = format!("{field:?}").to_lowercase();
+            let value = format!("{}{}", form.value(field), if focused { "▏" } else { "" });
+            div()
+                .id(SharedString::from(format!("field-{name}")))
+                .debug_selector(move || format!("field-{name}"))
+                .py_1()
+                .px_1()
+                .rounded_sm()
+                .when(focused, |row| row.bg(focus_bg))
+                .when(ready.is_err(), |row| row.text_color(dim))
+                .child(div().flex().items_start().child(div().w(label_w).flex_none().child(field.label()))
+                    .child(div().flex_1().min_w(px(0.0)).px_1().border_1().border_color(color(palette.border)).min_h(px(self.line_h())).child(value)))
+                .when_some(below, |row, (text, c)| row.child(div().pl(label_w).text_size(small).text_color(c).child(text)))
+                .on_click(cx.listener(move |this, _, window, cx| this.command(Command::FormFocus(Stop::Field(field)), window, cx)))
+        }).collect::<Vec<_>>();
+        let body = div()
+            .id("form")
+            .flex_1()
+            .min_h(px(0.0))
+            .overflow_y_scroll()
+            .track_scroll(&self.menu)
+            .px_2()
+            .child(div().px_1().pb_1().text_size(small).text_color(dim).child(form.note()))
+            .child(kind)
+            .children(fields);
+        let outcome = match &form.test {
+            Probe::Idle => None,
+            Probe::Testing(_) => Some(("Testing…".to_owned(), dim)),
+            Probe::Passed(text) => Some((text.clone(), color(palette.fg))),
+            Probe::Failed(e) => Some((format!("Test failed: {e}"), error)),
+        };
+        let buttons = [(Stop::Test, Command::FormTest), (Stop::Save, Command::FormSave), (Stop::Cancel, Command::Dismiss)].into_iter().map(|(stop, command)| {
+            let id = format!("form-{}", stop.label().to_lowercase());
+            div()
+                .id(SharedString::from(id.clone()))
+                .debug_selector(move || id.clone())
+                .px_2()
+                .rounded_sm()
+                .cursor_pointer()
+                .bg(color(if form.focus == stop { lenz_gpui::popup::selected(palette) } else { palette.status_bg }))
+                .when(form.stop_ready(stop).is_err(), |b| b.text_color(dim))
+                .child(stop.label())
+                .on_click(cx.listener(move |this, _, window, cx| this.command(command.clone(), window, cx)))
+        }).collect::<Vec<_>>();
+        div()
+            .id("form-box")
+            .child(Self::title(form.title()))
+            .child(body)
+            .when_some(outcome, |b, (text, c)| b.child(div().px_3().pt_1().text_color(c).child(text)))
+            .when_some(form.refused.clone(), |b, e| b.child(div().px_3().pt_1().text_color(error).child(e)))
+            .child(div().flex().justify_end().gap_2().p_2().children(buttons))
     }
 
     /// The results pane: the active file's result tabs and Lenz SQL's buttons, then the shown result (its error or
@@ -607,6 +716,28 @@ impl SqlWindow {
     }
 }
 
+/// The connection form's command for a key: Tab and Shift+Tab (or Down and Up) move, Left, Right and Space change the
+/// kind, Enter submits, Escape cancels; typing edits the focused field.
+fn form_key(form: &Form, key: &str, typed: Option<&str>, shift: bool) -> Option<Command> {
+    let field = match form.focus { Stop::Field(field) => Some(field), _ => None };
+    let kind = |by: usize| {
+        let at = Kind::ALL.iter().position(|k| *k == form.kind).unwrap_or(0);
+        Command::FormKind(Kind::ALL[(at + by) % Kind::ALL.len()])
+    };
+    match (key, typed) {
+        ("tab", _) if shift => Some(Command::FormPrevious),
+        ("tab" | "down", _) => Some(Command::FormNext),
+        ("up", _) => Some(Command::FormPrevious),
+        ("enter", _) => Some(Command::FormSubmit),
+        ("escape", _) => Some(Command::Dismiss),
+        ("left", _) if form.focus == Stop::Kind => Some(kind(Kind::ALL.len() - 1)),
+        ("right" | "space", _) if form.focus == Stop::Kind => Some(kind(1)),
+        ("backspace", _) => field.map(|f| { let mut text = form.value(f).to_owned(); text.pop(); Command::FormText(text) }),
+        (_, Some(text)) => field.map(|f| Command::FormText(format!("{}{text}", form.value(f)))),
+        _ => None,
+    }
+}
+
 /// A key as [`Command::key`] spells it: `Ctrl+Shift+Enter`, `F9`.
 fn chord(k: &gpui::Keystroke) -> String {
     let mut out = String::new();
@@ -686,11 +817,15 @@ impl Render for SqlWindow {
                 }).collect();
                 div().id("commands").child(Self::title("SQL Commands")).child(self.list("command", rows, *selected, &palette, cx))
             }
-            Dialog::Connections { selected, file } => {
+            Dialog::Connections { selected, to } => {
                 let rows = self.sql.connections().iter().map(|c| (format!("{} — {}", c.name, c.path.display()), None)).collect();
-                let name = file.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
-                div().id("connections").child(Self::title(format!("Connection for {name}"))).child(self.list("connection", rows, *selected, &palette, cx))
+                div().id("connections").child(Self::title(to.title())).child(self.list("connection", rows, *selected, &palette, cx))
             }
+            Dialog::Delete { selected, name, .. } => {
+                let rows = self.sql.delete_choices(self.session(cx)).iter().map(|(label, ready)| (label.to_string(), ready.err())).collect();
+                div().id("delete").child(Self::title(format!("Delete {name}"))).child(self.list("choice", rows, *selected, &palette, cx))
+            }
+            Dialog::Form(form) => self.form(form, &palette, cx),
             Dialog::History { selected, filter } => {
                 let mut rows: Vec<(String, Option<&'static str>)> = self.sql.history_rows(self.session(cx)).into_iter().map(|row| (row, None)).collect();
                 if rows.is_empty() { rows.push(("No statements yet".into(), Some("Run a statement on this connection first"))); }

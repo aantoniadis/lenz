@@ -16,6 +16,8 @@ sqlparser = "0.64"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1.1.8"
+# Writes the connection list keeping its comments, order and unknown keys.
+toml_edit = "0.25"
 
 [dev-dependencies]
 tempfile = "3"

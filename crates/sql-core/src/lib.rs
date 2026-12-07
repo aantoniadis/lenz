@@ -20,6 +20,7 @@ pub mod result;
 pub mod split;
 pub mod sqlite;
 pub mod statement;
+pub mod wizard;
 
 use code_core::session::{Command as Code, CommandId, Session};
 use code_core::sql_metadata::Catalog;
@@ -27,6 +28,7 @@ use lenz_content::theme::{ThemeOverrides, ThemePaths};
 
 pub use connections::Connection;
 pub use statement::{State, Statement};
+pub use wizard::{Field, Form, Probe, Stop};
 
 pub const APP_NAME: &str = "Lenz SQL";
 /// The window's application ID and the desktop entry's `StartupWMClass`.
@@ -79,6 +81,8 @@ pub struct Config {
     /// The hosted editor's settings, under Lenz SQL's folders so Lenz Code's stay its own.
     pub editor: code_core::session::Config,
     pub clock: Clock,
+    /// The home trash, `$XDG_DATA_HOME/Trash`, where Delete Connection can move a consoles folder.
+    pub trash: Option<PathBuf>,
 }
 
 impl Config {
@@ -110,6 +114,7 @@ impl Config {
             files: state.as_ref().map(|d| d.join("files.json")),
             editor,
             clock: Arc::new(Instant::now),
+            trash: data.as_ref().and_then(|d| d.parent()).map(|d| d.join("Trash")),
         }
     }
 }
@@ -193,6 +198,27 @@ pub enum Command {
     ViewValue,
     /// The active file's connection's query history; choosing an entry inserts it at the caret.
     History,
+    /// Open the connection form for a new connection.
+    AddConnection,
+    /// Choose a connection, then change it in the connection form.
+    EditConnection,
+    /// Choose a connection, then remove it from the list, keeping or trashing its consoles folder.
+    DeleteConnection,
+    /// The connection form's next enabled stop (Tab), or its previous one (Shift+Tab).
+    FormNext,
+    FormPrevious,
+    /// Focus this stop of the connection form (a click).
+    FormFocus(Stop),
+    /// The focused field's whole text is now this.
+    FormText(String),
+    /// The connection form's kind.
+    FormKind(connections::Kind),
+    /// Open the form's database read-only once, to see that it works.
+    FormTest,
+    /// Check the form and write it to the connection list.
+    FormSave,
+    /// Enter: the focused button, else Save.
+    FormSubmit,
 }
 
 /// A move of the grid's selection; a page is the rows the adapter shows.
@@ -228,7 +254,7 @@ pub enum Move {
 /// Lenz SQL's command menu rows, in order. Lenz Code's own commands stay in its menus.
 pub const MENU: &[Command] = &[
     Command::Run, Command::RunFile, Command::Stop, Command::FetchMore, Command::ViewValue, Command::Copy,
-    Command::CopyWithHeaders, Command::ChooseConnection,
+    Command::CopyWithHeaders, Command::ChooseConnection, Command::AddConnection, Command::EditConnection, Command::DeleteConnection,
     Command::History, Command::Reload, Command::About, Command::Quit,
 ];
 
@@ -265,6 +291,17 @@ impl Command {
             Command::NextResult => "Next Result",
             Command::ViewValue => "View Value",
             Command::History => "Query History…",
+            Command::AddConnection => "Add Connection…",
+            Command::EditConnection => "Edit Connection…",
+            Command::DeleteConnection => "Delete Connection…",
+            Command::FormNext => "Next Field",
+            Command::FormPrevious => "Previous Field",
+            Command::FormFocus(_) => "Focus Field",
+            Command::FormText(_) => "Type in Field",
+            Command::FormKind(_) => "Choose Kind",
+            Command::FormTest => "Test",
+            Command::FormSave => "Save",
+            Command::FormSubmit => "Submit",
         }
     }
 
@@ -297,13 +334,36 @@ pub enum Effect {
 pub enum Dialog {
     /// The command menu, with the row index of [`MENU`] selected.
     Commands { selected: usize },
-    /// The connection list, to choose `file`'s connection.
-    Connections { selected: usize, file: PathBuf },
+    /// The connection list, to choose one `to` use.
+    Connections { selected: usize, to: Choose },
+    /// The Add or Edit Connection form.
+    Form(Form),
+    /// Delete Connection's question: keep the consoles folder, trash it, or cancel ([`Sql::delete_choices`]).
+    Delete { selected: usize, id: String, name: String },
     /// The connection's history, newest first, narrowed by `filter`.
     History { selected: usize, filter: String },
     /// A value in full, from the cell viewer.
     Value { title: String, text: String },
     About,
+}
+
+/// What a choice in the connection list does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Choose {
+    /// `file` runs against it.
+    File(PathBuf),
+    Edit,
+    Delete,
+}
+
+impl Choose {
+    pub fn title(&self) -> String {
+        match self {
+            Choose::File(file) => format!("Connection for {}", file.file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned())),
+            Choose::Edit => "Edit Connection".to_owned(),
+            Choose::Delete => "Delete Connection".to_owned(),
+        }
+    }
 }
 
 /// An open connection.
@@ -381,6 +441,7 @@ struct Settings {
     connections: Option<PathBuf>,
     history: Option<PathBuf>,
     clock: Clock,
+    trash: Option<PathBuf>,
 }
 
 /// What Lenz SQL last told Lenz Code, so it tells it again only on a change.
@@ -431,13 +492,17 @@ pub struct Sql {
 const NO_CONNECTION: &str = "This file has no connection: choose one (Choose Connection…)";
 const NO_FILE: &str = "Open an SQL file first";
 const RUNNING: &str = "A run is in progress: Stop it first";
+const NO_CONNECTIONS: &str = "No connections yet: add one (Add Connection…)";
+const NO_FORM: &str = "No connection form is open";
+/// Delete Connection's choices: keep the folder, trash it, cancel.
+pub const DELETE_CHOICES: usize = 3;
 
 impl Sql {
     /// Lenz SQL: its consoles folder with one folder per connection, and the editor's session for Lenz Code's view,
     /// with the host profile set. The adapter opens the view on [`Sql::consoles`].
     pub fn new(config: Config) -> (Self, Session) {
-        let Config { connections: list, history, consoles: root, files, editor, clock } = config;
-        let config = Settings { connections: list, history, clock };
+        let Config { connections: list, history, consoles: root, files, editor, clock, trash } = config;
+        let config = Settings { connections: list, history, clock, trash };
         let (connections, mut problems) = connections::load(config.connections.as_deref());
         problems.extend(consoles::ensure(&root, &connections));
         let mut editor = Session::with_text_input(editor, true);
@@ -466,7 +531,7 @@ impl Sql {
     /// Where to add a connection, for the empty state.
     pub fn connections_hint(&self) -> String {
         match &self.config.connections {
-            Some(path) => format!("Add one to {}", path.display()),
+            Some(_) => "Add one with Add Connection… (F7)".to_owned(),
             None => "Add one to connections.toml in Lenz SQL's settings folder".to_owned(),
         }
     }
@@ -554,7 +619,7 @@ impl Sql {
 
     /// Whether `command` can run now, else why not.
     pub fn availability(&self, command: &Command, editor: &Session) -> Result<(), &'static str> {
-        let list = matches!(self.dialog, Some(Dialog::Commands { .. } | Dialog::Connections { .. } | Dialog::History { .. }));
+        let list = matches!(self.dialog, Some(Dialog::Commands { .. } | Dialog::Connections { .. } | Dialog::History { .. } | Dialog::Delete { .. }));
         match command {
             Command::Quit => Ok(()),
             Command::Stop => self.ready(command, editor),
@@ -565,17 +630,30 @@ impl Sql {
             Command::MenuRun | Command::MenuPick(_) => {
                 let pick = match (command, &self.dialog) {
                     (Command::MenuPick(i), _) => *i,
-                    (_, Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. })) => *selected,
+                    (_, Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. } | Dialog::Delete { selected, .. })) => *selected,
                     _ => 0,
                 };
                 match &self.dialog {
                     Some(Dialog::Commands { .. }) => MENU.get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
                     Some(Dialog::Connections { .. }) => self.connections.get(pick).map(|_| ()).ok_or("No such connection"),
                     Some(Dialog::History { .. }) => self.history(editor).get(pick).map(|_| ()).ok_or("No such entry"),
+                    Some(Dialog::Delete { .. }) => self.delete_choices(editor).get(pick).map_or(Err("No such choice"), |(_, ready)| *ready),
                     _ => Err("No list is open"),
                 }
             }
             Command::Filter(_) if matches!(self.dialog, Some(Dialog::History { .. })) => Ok(()),
+            Command::FormNext | Command::FormPrevious | Command::FormFocus(_) | Command::FormText(_) | Command::FormKind(_) | Command::FormTest
+                | Command::FormSave | Command::FormSubmit => {
+                let Some(Dialog::Form(form)) = &self.dialog else { return Err(NO_FORM) };
+                match command {
+                    Command::FormFocus(stop) => form.stop_ready(*stop),
+                    Command::FormText(_) => match form.focus { Stop::Field(field) => form.field_ready(field), _ => Err("No field has the focus") },
+                    Command::FormTest => form.stop_ready(Stop::Test),
+                    Command::FormSave => form.stop_ready(Stop::Save),
+                    Command::FormSubmit => match form.focus { Stop::Cancel => Ok(()), Stop::Test => form.stop_ready(Stop::Test), _ => form.stop_ready(Stop::Save) },
+                    _ => Ok(()),
+                }
+            }
             _ if self.dialog.is_some() => Err("Close the dialog first"),
             _ => self.ready(command, editor),
         }
@@ -597,7 +675,17 @@ impl Sql {
         };
         match command {
             Command::Quit | Command::ShowCommands | Command::Reload | Command::About => Ok(()),
-            Command::ChooseConnection if self.connections.is_empty() => Err("No connections yet: add one to connections.toml"),
+            Command::ChooseConnection if self.connections.is_empty() => Err(NO_CONNECTIONS),
+            Command::AddConnection | Command::EditConnection | Command::DeleteConnection if self.config.connections.is_none() => Err("Lenz SQL has no settings folder for connections.toml"),
+            Command::AddConnection => Ok(()),
+            Command::EditConnection | Command::DeleteConnection if self.connections.is_empty() => Err(NO_CONNECTIONS),
+            // Saving reopens a changed connection, which would end its run or drop a page on its way.
+            Command::EditConnection | Command::DeleteConnection if self.run.is_some() => Err(RUNNING),
+            Command::EditConnection | Command::DeleteConnection if self.results.values().any(|r| r.statements.iter().any(|s| s.fetching)) =>
+                Err("A page is on its way: wait for it or Stop it first"),
+            Command::EditConnection | Command::DeleteConnection => Ok(()),
+            Command::FormNext | Command::FormPrevious | Command::FormFocus(_) | Command::FormText(_) | Command::FormKind(_) | Command::FormTest
+                | Command::FormSave | Command::FormSubmit => Err(NO_FORM),
             Command::ChooseConnection => match active_file(editor) {
                 None => Err(NO_FILE),
                 Some(f) if consoles::folder_of(&self.consoles, &f).is_some() => Err("A console's connection is its folder"),
@@ -655,11 +743,31 @@ impl Sql {
     fn apply(&mut self, command: Command, editor: &mut dyn Editor) -> Effect {
         match command {
             Command::ShowCommands => self.dialog = Some(Dialog::Commands { selected: 0 }),
-            Command::ChooseConnection => {
+            Command::ChooseConnection | Command::EditConnection | Command::DeleteConnection => {
                 let file = active_file(editor.session()).unwrap_or_default();
                 let selected = self.connection_of(&file).and_then(|c| self.connections.iter().position(|x| x.id == c.id)).unwrap_or(0);
-                self.dialog = Some(Dialog::Connections { selected, file });
+                let to = match command { Command::EditConnection => Choose::Edit, Command::DeleteConnection => Choose::Delete, _ => Choose::File(file) };
+                self.dialog = Some(Dialog::Connections { selected, to });
             }
+            Command::AddConnection => self.dialog = Some(Dialog::Form(Form::add())),
+            Command::FormNext | Command::FormPrevious | Command::FormFocus(_) | Command::FormText(_) | Command::FormKind(_) => {
+                let Some(Dialog::Form(form)) = &mut self.dialog else { return Effect::None };
+                match command {
+                    Command::FormNext => form.step(true),
+                    Command::FormPrevious => form.step(false),
+                    Command::FormFocus(stop) => form.focus = stop,
+                    Command::FormText(text) => form.type_text(text),
+                    Command::FormKind(kind) => form.set_kind(kind),
+                    _ => {}
+                }
+            }
+            Command::FormTest => self.test_form(),
+            Command::FormSave => self.save_form(),
+            Command::FormSubmit => match &self.dialog {
+                Some(Dialog::Form(form)) if form.focus == Stop::Cancel => self.dialog = None,
+                Some(Dialog::Form(form)) if form.focus == Stop::Test => self.test_form(),
+                _ => self.save_form(),
+            },
             Command::History => self.dialog = Some(Dialog::History { selected: 0, filter: String::new() }),
             Command::Reload => self.reload(),
             Command::About => self.dialog = Some(Dialog::About),
@@ -669,10 +777,11 @@ impl Sql {
                 let rows = match &self.dialog {
                     Some(Dialog::Commands { .. }) => MENU.len(),
                     Some(Dialog::Connections { .. }) => self.connections.len(),
+                    Some(Dialog::Delete { .. }) => DELETE_CHOICES,
                     Some(Dialog::History { .. }) => self.history(editor.session()).len(),
                     _ => 0,
                 };
-                if let Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }) = &mut self.dialog {
+                if let Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. } | Dialog::Delete { selected, .. }) = &mut self.dialog {
                     let last = rows.saturating_sub(1);
                     *selected = match to {
                         Move::Up => selected.saturating_sub(1),
@@ -690,7 +799,23 @@ impl Sql {
                             return self.run(chosen, editor).unwrap_or(Effect::None);
                         }
                     }
-                    Some(Dialog::Connections { selected, file }) => self.pick(file, pick(selected)),
+                    Some(Dialog::Connections { selected, to }) => {
+                        let Some(connection) = self.connections.get(pick(selected)).cloned() else { return Effect::None };
+                        match to {
+                            Choose::File(file) => self.pick(file, &connection),
+                            Choose::Edit => {
+                                let path = self.config.connections.as_deref().and_then(|list| connections::written_path(list, &connection.id));
+                                let path = path.unwrap_or_else(|| connection.path.to_string_lossy().into_owned());
+                                self.dialog = Some(Dialog::Form(Form::edit(&connection, &path)));
+                            }
+                            Choose::Delete => self.dialog = Some(Dialog::Delete { selected: 0, id: connection.id, name: connection.name }),
+                        }
+                    }
+                    Some(Dialog::Delete { selected, id, name }) => match pick(selected) {
+                        0 => self.delete(&id, &name, false),
+                        1 => self.delete(&id, &name, true),
+                        _ => {}
+                    },
                     Some(dialog @ Dialog::History { selected, .. }) => {
                         self.dialog = Some(dialog);
                         let sql = self.history(editor.session()).get(pick(selected)).map(|e| e.sql.clone());
@@ -803,7 +928,7 @@ impl Sql {
                 Some(id) => self.open(&id),
                 None if consoles::folder_of(&self.consoles, &file).is_none() && !self.connections.is_empty() && self.dialog.is_none()
                     && !editor.modal() && self.asked.insert(file.clone()) => {
-                    self.dialog = Some(Dialog::Connections { selected: 0, file });
+                    self.dialog = Some(Dialog::Connections { selected: 0, to: Choose::File(file) });
                 }
                 None => {}
             }
@@ -909,13 +1034,7 @@ impl Sql {
     }
 
     fn reload(&mut self) {
-        let (connections, mut problems) = connections::load(self.config.connections.as_deref());
-        problems.extend(consoles::ensure(&self.consoles, &connections));
-        // A link whose connection changed or went away closes; a failed one may open now.
-        self.links.retain(|l| connections.contains(&l.connection));
-        self.failed.clear();
-        (self.connections, self.problems) = (connections, problems);
-        self.asked.clear();
+        self.refresh();
         self.notice = Some(match (self.connections.len(), self.problems.first()) {
             (_, Some(problem)) => format!("Reloaded; connections: {problem}"),
             (0, None) => "Reloaded: no connections".to_owned(),
@@ -923,11 +1042,96 @@ impl Sql {
         });
     }
 
-    /// `file` runs against connection `i` from now on, also after a restart.
-    fn pick(&mut self, file: PathBuf, i: usize) {
-        let Some(connection) = self.connections.get(i).cloned() else { return };
+    /// Reads the connection list again and makes the folders of new connections.
+    fn refresh(&mut self) {
+        let (connections, mut problems) = connections::load(self.config.connections.as_deref());
+        problems.extend(consoles::ensure(&self.consoles, &connections));
+        // A link whose connection changed or went away closes; a failed one may open now.
+        self.links.retain(|l| connections.contains(&l.connection));
+        self.failed.clear();
+        (self.connections, self.problems) = (connections, problems);
+        self.asked.clear();
+    }
+
+    /// `file` runs against `connection` from now on, also after a restart.
+    fn pick(&mut self, file: PathBuf, connection: &Connection) {
         if let Err(e) = self.files.set(file, connection.id.clone()) { self.notice = Some(format!("The choice is kept until Lenz SQL quits: {e}")); }
         self.open(&connection.id);
+    }
+
+    /// The folder relative paths of the connection list start in.
+    fn list_folder(&self) -> PathBuf {
+        self.config.connections.as_deref().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default()
+    }
+
+    /// Test in the connection form: opens its database read-only on a thread; the reply is [`Probe`]'s.
+    fn test_form(&mut self) {
+        let folder = self.list_folder();
+        let Some(Dialog::Form(form)) = &mut self.dialog else { return };
+        if let Err(e) = form.check_path(&folder) {
+            self.notice = Some(format!("{}: {e}", Field::Path.label()));
+            return;
+        }
+        self.serial += 1;
+        form.test = Probe::Testing(self.serial);
+        sqlite::test(&form.file(&folder), self.serial, self.outbox.clone());
+    }
+
+    /// Save in the connection form: the list keeps its comments and other entries; a refused field keeps the form
+    /// open with its reason, and the file its bytes.
+    fn save_form(&mut self) {
+        let (Some(list), folder) = (self.config.connections.clone(), self.list_folder()) else { return };
+        let Some(Dialog::Form(form)) = &mut self.dialog else { return };
+        form.refused = None;
+        let written = match form.check(&self.connections, &folder) {
+            Ok(written) => written,
+            Err(e) => { self.notice = Some(e); return; }
+        };
+        let saved = match &form.editing {
+            Some(id) => connections::edit(&list, id, &written),
+            None => connections::add(&list, &written),
+        };
+        let verb = if form.editing.is_some() { "Saved" } else { "Added" };
+        if let Err(e) = saved {
+            form.refused = Some(e.clone());
+            self.notice = Some(e);
+            return;
+        }
+        self.dialog = None;
+        self.refresh();
+        self.notice = Some(format!("{verb} {}", written.name));
+    }
+
+    /// Delete Connection's choices, each with why it cannot be chosen.
+    pub fn delete_choices(&self, editor: &Session) -> [(&'static str, Result<(), &'static str>); DELETE_CHOICES] {
+        let trash = match &self.dialog {
+            _ if !cfg!(target_os = "linux") => Err("This platform has no trash Lenz SQL can use"),
+            Some(Dialog::Delete { id, .. }) => {
+                let folder = self.consoles.join(id);
+                let open = editor.state().tabs().iter().any(|t| t.is_file() && t.source().starts_with(&folder));
+                if open { Err("Close its consoles first") } else { Ok(()) }
+            }
+            _ => Err("No connection is being deleted"),
+        };
+        [("Delete it; keep its consoles folder", Ok(())), ("Delete it and move its consoles folder to the trash", trash), ("Cancel", Ok(()))]
+    }
+
+    /// Removes connection `id` from the list, then trashes its consoles folder when `trash`.
+    fn delete(&mut self, id: &str, name: &str, trash: bool) {
+        let Some(list) = self.config.connections.clone() else { return };
+        if let Err(e) = connections::remove(&list, id) {
+            self.notice = Some(e);
+            return;
+        }
+        let folder = self.consoles.join(id);
+        self.refresh();
+        self.notice = Some(match trash && folder.exists() {
+            false => format!("Deleted {name}; its consoles stay in {}", folder.display()),
+            true => match code_core::trash::trash(&folder, self.config.trash.as_deref()) {
+                Ok(_) => format!("Deleted {name}; its consoles folder is in the trash"),
+                Err(e) => format!("Deleted {name}; its consoles folder stays: {e}"),
+            },
+        });
     }
 
     /// Opens connection `id` unless it is open or failed.
@@ -1071,6 +1275,14 @@ impl Sql {
     fn apply_event(&mut self, event: sqlite::Event) {
         let serial = match &event {
             sqlite::Event::Opened { connection, .. } | sqlite::Event::Page { connection, .. } | sqlite::Event::Failed { connection, .. } => *connection,
+            sqlite::Event::Tested { .. } => {
+                let sqlite::Event::Tested { test, outcome } = event else { return };
+                // A Test of a path since changed, or of a form since closed, is dropped.
+                if let Some(Dialog::Form(form)) = &mut self.dialog && form.test == Probe::Testing(test) {
+                    form.test = match outcome { Ok(text) => Probe::Passed(text), Err(e) => Probe::Failed(e) };
+                }
+                return;
+            }
         };
         let Some(at) = self.links.iter().position(|l| l.serial == serial) else { return };
         let sent = self.run.as_ref().filter(|r| r.link == serial).and_then(|r| r.sent).map(|(id, _)| id);
@@ -1106,6 +1318,7 @@ impl Sql {
                 if first { self.remember(at, sql, elapsed, Some(count), history::Outcome::Done); }
                 if sent == Some(statement) { self.statement_ended(); }
             }
+            sqlite::Event::Tested { .. } => {}
             sqlite::Event::Failed { statement, error, elapsed, .. } => {
                 let stopping = self.run.as_ref().is_some_and(|r| r.stopping);
                 let running = sent == Some(statement);

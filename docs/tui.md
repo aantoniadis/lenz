@@ -6,6 +6,19 @@ For the code reader, see the [terminal editor guide](code/tui.md).
 the same `crates/sql-core` over SQLite connections listed in `connections.toml` (opened read-only), inside Lenz
 Code's whole view:
 
+- **Add Connection…**, **Edit Connection…** and **Delete Connection…** (F7) keep `connections.toml`
+  (`$XDG_CONFIG_HOME/lenz-sql/`) without hand editing. The form picks a kind (SQLite, DuckDB, PostgreSQL,
+  Redshift; Left/Right or a click), then its fields: Tab and Shift+Tab (or Down and Up) move between those that are
+  enabled, Enter saves (or tests, or cancels, on that button), Escape cancels, Ctrl+V in the GUI and a terminal's
+  paste insert text. Only SQLite connects so far: the other kinds show their fields disabled with the ticket that
+  brings them, and passwords never go into the list. Save refuses an empty name or path, a name or folder another
+  connection has, an id with `/ \ : * ? " < > |` or a leading dot, and a path with no file, each beside its field,
+  and then leaves the file as it was. **Test** opens the database read-only once and says how many tables and views
+  it has. Writes keep the list's comments, order and other keys (a deleted connection takes the comment lines right above its
+  header), and replace it in one step; a new connection's
+  folder and `console.sql` appear at once. Edit keeps the id, so a rename writes it and the consoles stay. Delete asks
+  whether to keep the consoles folder or move it to the trash (Linux only, once its consoles are closed). A list
+  with an error, or with connections as an inline array, is refused until it is fixed by hand.
 - The explorer shows the consoles folder, `$XDG_DATA_HOME/lenz-sql/consoles/`: one folder per connection, named by
   its `id` (its name when the list gives none), starting with an empty `console.sql`; Lenz SQL never writes into an
   existing folder. A file's connection is its folder. Any other `.sql` file asks once for a connection when it
@@ -46,9 +59,10 @@ A result with rows left keeps its cursor open for Fetch More until it is fetched
 closes: meanwhile later statements on that connection read the same snapshot, and a database in rollback-journal
 mode (not WAL) makes writers in other programs wait.
 
-Gaps, in both adapters unless named: the explorer shows a connection's folder by its id, not its name; renaming a
-connection keeps its folder only when the list gives it an `id`; a removed connection's folder stays (Lenz SQL
-never deletes it); there is no schema section yet; Ctrl+Enter reaches the terminal app only where the terminal
+Gaps, in both adapters unless named: the explorer shows a connection's folder by its id, not its name; a
+connection renamed by hand keeps its folder only when the list gives it an `id`; query history is kept by the
+connection's name, so a rename starts a new one; the terminal's form takes keys only, not the pointer; there is no
+schema section yet; Ctrl+Enter reaches the terminal app only where the terminal
 reports modified keys, and some terminals do not report Shift+F9 (F9 always runs a statement, and Run File stays in
 the F7 menu). The results pane uses Lenz Code's theme. About shows text without the logo.
 

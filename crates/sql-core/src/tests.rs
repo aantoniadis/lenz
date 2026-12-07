@@ -97,7 +97,7 @@ fn without_a_file_or_connection_commands_say_why() {
     let mut f = fixture(&[]);
     assert_eq!(f.sql.run(Command::Run, &mut f.editor), Err(NO_FILE));
     assert_eq!(f.sql.run(Command::Stop, &mut f.editor), Err("Nothing is running"));
-    assert_eq!(f.sql.run(Command::ChooseConnection, &mut f.editor), Err("No connections yet: add one to connections.toml"));
+    assert_eq!(f.sql.run(Command::ChooseConnection, &mut f.editor), Err(NO_CONNECTIONS));
     assert_eq!(f.sql.run(Command::Dismiss, &mut f.editor), Err("No dialog is open"));
     assert_eq!(f.sql.run(Command::Quit, &mut f.editor), Ok(Effect::Quit));
     f.sql.run(Command::ShowCommands, &mut f.editor).unwrap();
@@ -315,7 +315,7 @@ fn a_file_outside_the_consoles_asks_for_a_connection_once_and_keeps_it_after_a_r
     std::fs::write(&outside, "select * from only_b").unwrap();
     f.editor.dispatch(Code::Open(outside.clone()));
     f.settle(|s, _| s.dialog().is_some());
-    assert_eq!(f.sql.dialog(), Some(&Dialog::Connections { selected: 0, file: outside.clone() }));
+    assert_eq!(f.sql.dialog(), Some(&Dialog::Connections { selected: 0, to: Choose::File(outside.clone()) }));
     assert_eq!(f.sql.ready(&Command::Run, &f.editor), Err(NO_CONNECTION));
     f.sql.run(Command::Dismiss, &mut f.editor).unwrap();
     f.sql.sync(&mut f.editor);
@@ -435,4 +435,134 @@ fn a_file_without_statements_has_no_gutter() {
     f.editor.dispatch(Code::InsertText { text: "select 1;".into(), kind: code_core::text::EditKind::Typing });
     f.sql.sync(&mut f.editor);
     assert!(f.editor.state().has_test_controls(tab));
+}
+
+impl Fixture {
+    fn list(&self) -> PathBuf { self.dir.path().join("config/lenz-sql/connections.toml") }
+    fn form(&self) -> &Form { match self.sql.dialog() { Some(Dialog::Form(form)) => form, other => panic!("no form: {other:?}") } }
+
+    /// Types `text` into the form's `field`, as an adapter does: focus, then the whole new text.
+    fn type_in(&mut self, field: Field, text: &str) {
+        self.sql.run(Command::FormFocus(Stop::Field(field)), &mut self.editor).unwrap();
+        self.sql.run(Command::FormText(text.to_owned()), &mut self.editor).unwrap();
+    }
+}
+
+#[test]
+fn add_connection_tests_and_saves_keeping_the_lists_comments_and_makes_its_console() {
+    let mut f = fixture(&[("a", NUMBERS)]);
+    let commented = format!("# Mine.\n{}# The end.\n", std::fs::read_to_string(f.list()).unwrap());
+    std::fs::write(f.list(), &commented).unwrap();
+    rusqlite::Connection::open(f.dir.path().join("config/lenz-sql/sales.db")).unwrap().execute_batch(NUMBERS).unwrap();
+    std::fs::write(f.dir.path().join("config/lenz-sql/notes.txt"), "not a database, longer than a header ".repeat(4)).unwrap();
+    f.sql.run(Command::AddConnection, &mut f.editor).unwrap();
+    assert_eq!(f.form().focus, Stop::Field(Field::Name));
+    // Refused with the field's reason; the list keeps its bytes.
+    assert_eq!(f.sql.run(Command::FormSave, &mut f.editor), Ok(Effect::None));
+    assert_eq!(f.sql.notice(), Some("Name: Required"));
+    assert_eq!((f.form().error(Field::Name), f.form().error(Field::Path)), (Some("Required"), Some("Required")));
+    f.type_in(Field::Name, "a");
+    f.type_in(Field::Path, "missing.db");
+    f.sql.run(Command::FormSave, &mut f.editor).unwrap();
+    assert_eq!(f.form().error(Field::Name), Some("Another connection has this name"));
+    assert!(f.form().error(Field::Path).unwrap().starts_with("No file at"), "{:?}", f.form().error(Field::Path));
+    assert_eq!(std::fs::read_to_string(f.list()).unwrap(), commented);
+    // Test opens it read-only; a file that is not a database fails.
+    f.type_in(Field::Path, "notes.txt");
+    f.sql.run(Command::FormTest, &mut f.editor).unwrap();
+    assert!(matches!(f.form().test, Probe::Testing(_)));
+    assert_eq!(f.sql.run(Command::FormTest, &mut f.editor), Err("Testing…"));
+    f.settle(|s, _| !matches!(s.dialog(), Some(Dialog::Form(Form { test: Probe::Testing(_), .. }))));
+    assert!(matches!(&f.form().test, Probe::Failed(e) if e.contains("not a database")), "{:?}", f.form().test);
+    f.type_in(Field::Path, "sales.db");
+    assert_eq!(f.form().test, Probe::Idle, "a Test of another path no longer counts");
+    f.sql.run(Command::FormTest, &mut f.editor).unwrap();
+    f.settle(|s, _| !matches!(s.dialog(), Some(Dialog::Form(Form { test: Probe::Testing(_), .. }))));
+    assert_eq!(f.form().test, Probe::Passed("Opened read-only: 1 table or view".into()));
+    // A reply for a path since retyped is dropped.
+    f.sql.run(Command::FormTest, &mut f.editor).unwrap();
+    f.type_in(Field::Path, "sales.db ");
+    f.settle(|_, _| true);
+    std::thread::sleep(Duration::from_millis(50));
+    f.settle(|_, _| true);
+    assert_eq!(f.form().test, Probe::Idle);
+    f.type_in(Field::Path, "sales.db");
+    // A Test reply after the form closed is dropped.
+    f.sql.run(Command::FormTest, &mut f.editor).unwrap();
+    f.type_in(Field::Name, "Sales");
+    f.sql.run(Command::FormFocus(Stop::Save), &mut f.editor).unwrap();
+    f.sql.run(Command::FormSubmit, &mut f.editor).unwrap();
+    assert_eq!(f.sql.dialog(), None);
+    assert_eq!(f.sql.notice(), Some("Added Sales"));
+    f.settle(|_, _| true);
+    assert_eq!(std::fs::read_to_string(f.list()).unwrap(), commented.replace("# The end.\n", "\n[[connection]]\nname = \"Sales\"\nkind = \"sqlite\"\npath = \"sales.db\"\n# The end.\n"));
+    assert_eq!(f.sql.connections().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["a", "Sales"]);
+    assert!(f.console("Sales").exists(), "its folder and console appear without Reload");
+}
+
+#[test]
+fn the_form_moves_with_tab_lists_every_kind_and_refuses_kinds_without_a_driver() {
+    let mut f = fixture(&[]);
+    assert_eq!(f.sql.run(Command::EditConnection, &mut f.editor), Err(NO_CONNECTIONS));
+    f.sql.run(Command::AddConnection, &mut f.editor).unwrap();
+    assert_eq!(f.sql.run(Command::Run, &mut f.editor), Err("Close the dialog first"));
+    for _ in 0..3 { f.sql.run(Command::FormNext, &mut f.editor).unwrap(); }
+    assert_eq!(f.form().focus, Stop::Test);
+    f.sql.run(Command::FormPrevious, &mut f.editor).unwrap();
+    assert_eq!(f.form().focus, Stop::Field(Field::Id));
+    f.sql.run(Command::FormKind(connections::Kind::Postgresql), &mut f.editor).unwrap();
+    assert_eq!(f.form().focus, Stop::Kind, "the focused field was disabled");
+    assert_eq!(f.sql.run(Command::FormSave, &mut f.editor), Err("PostgreSQL arrives with ticket 04"));
+    assert_eq!(f.sql.run(Command::FormFocus(Stop::Field(Field::Host)), &mut f.editor), Err("PostgreSQL arrives with ticket 04"));
+    assert_eq!(f.sql.run(Command::FormText("x".into()), &mut f.editor), Err("No field has the focus"));
+    assert_eq!(f.form().field_ready(Field::Password), Err("PostgreSQL arrives with ticket 04"));
+    f.sql.run(Command::FormKind(connections::Kind::Sqlite), &mut f.editor).unwrap();
+    f.sql.run(Command::FormFocus(Stop::Cancel), &mut f.editor).unwrap();
+    f.sql.run(Command::FormSubmit, &mut f.editor).unwrap();
+    assert_eq!(f.sql.dialog(), None);
+    assert!(!f.list().exists() || std::fs::read_to_string(f.list()).unwrap().is_empty(), "Cancel writes nothing");
+    assert_eq!(f.sql.run(Command::FormNext, &mut f.editor), Err(NO_FORM));
+}
+
+#[test]
+fn edit_renames_keeping_the_folder_and_delete_keeps_or_trashes_it() {
+    let mut f = fixture(&[("a", NUMBERS), ("b", NUMBERS)]);
+    let before = std::fs::read_to_string(f.list()).unwrap();
+    f.sql.run(Command::EditConnection, &mut f.editor).unwrap();
+    assert_eq!(f.sql.dialog(), Some(&Dialog::Connections { selected: 0, to: Choose::Edit }));
+    f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
+    assert_eq!((f.form().title(), f.form().value(Field::Name)), ("Edit Connection", "a"));
+    assert_eq!(f.form().field_ready(Field::Id), Err("The id names the consoles folder, so it stays"));
+    f.sql.run(Command::FormSave, &mut f.editor).unwrap();
+    assert_eq!(std::fs::read_to_string(f.list()).unwrap(), before, "saved unchanged: the same bytes");
+    f.sql.run(Command::EditConnection, &mut f.editor).unwrap();
+    f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
+    f.type_in(Field::Name, "Alpha");
+    f.sql.run(Command::FormSave, &mut f.editor).unwrap();
+    assert_eq!(f.sql.notice(), Some("Saved Alpha"));
+    assert_eq!(std::fs::read_to_string(f.list()).unwrap(), before.replacen("name = \"a\"", "name = \"Alpha\"", 1).replacen(".db\"\n", ".db\"\nid = \"a\"\n", 1));
+    let alpha = f.sql.connections().iter().find(|c| c.name == "Alpha").unwrap();
+    assert_eq!(alpha.id, "a", "the folder stays");
+    // Delete, keeping the folder.
+    f.sql.run(Command::DeleteConnection, &mut f.editor).unwrap();
+    f.sql.run(Command::MenuPick(0), &mut f.editor).unwrap();
+    assert_eq!(f.sql.dialog(), Some(&Dialog::Delete { selected: 0, id: "a".into(), name: "Alpha".into() }));
+    f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
+    assert!(f.sql.notice().unwrap().starts_with("Deleted Alpha; its consoles stay in"), "{:?}", f.sql.notice());
+    assert!(f.console("a").exists());
+    assert_eq!(f.sql.connections().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["b"]);
+    // Delete, trashing the folder: refused while one of its consoles is open.
+    let console = f.console("b");
+    f.open(&console, "select 1;");
+    f.sql.run(Command::DeleteConnection, &mut f.editor).unwrap();
+    f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
+    if cfg!(target_os = "linux") {
+        assert_eq!(f.sql.run(Command::MenuPick(1), &mut f.editor), Err("Close its consoles first"));
+        f.editor.dispatch(Code::CloseTab(f.editor.state().active().unwrap().id()));
+        f.sql.run(Command::MenuPick(1), &mut f.editor).unwrap();
+        assert_eq!(f.sql.notice(), Some("Deleted b; its consoles folder is in the trash"));
+        assert!(!console.parent().unwrap().exists());
+        assert!(f.dir.path().join("data/Trash/files/b/console.sql").exists());
+        assert!(f.sql.connections().is_empty());
+    }
 }
