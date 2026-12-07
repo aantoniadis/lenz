@@ -3,8 +3,9 @@
 //! (`-readonly`, which also covers databases attached later) and prints CSV; `DESCRIBE` gives each result's column
 //! types.
 //!
-//! Each statement goes down the CLI's input framed by two markers: `select error('<mark>')` puts the mark on standard
-//! error after any error of the statement, and `.print <mark>` on standard output after its rows. A result with rows
+//! Each statement goes down the CLI's input framed by two markers: `.print <mark>` with output sent to standard error
+//! puts the mark there after any error of the statement, and `.print <mark>` on standard output after its rows. Dot
+//! commands, unlike a query, leave an open transaction as it was. A result with rows
 //! left waits in the pipe for Fetch More (the CLI blocks writing meanwhile); the next statement first reads the rest
 //! of it and drops it.
 //!
@@ -178,7 +179,7 @@ impl Cli {
     fn send(&mut self, sql: &str) -> Result<String, Ended> {
         self.sync += 1;
         let mark = format!("{MARK}{}", self.sync);
-        let framed = format!("{sql}\n;\nselect error('{mark}');\n.print {mark}\n");
+        let framed = format!("{sql}\n;\n.output stderr\n.print {mark}\n.output\n.print {mark}\n");
         self.stdin.write_all(framed.as_bytes()).and_then(|()| self.stdin.flush()).map_err(|_| Ended)?;
         Ok(mark)
     }
@@ -214,8 +215,6 @@ impl Cli {
         let record = self.record().ok_or(Ended)?;
         match record.as_slice() {
             [only] if only == mark => Ok(Step::End),
-            // The framing query's header: its `.print` line follows.
-            [only] if only.contains(mark) => { self.record().ok_or(Ended)?; Ok(Step::End) }
             _ => Ok(Step::Row(record)),
         }
     }
