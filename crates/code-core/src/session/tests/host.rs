@@ -89,6 +89,13 @@ fn the_host_mark_and_status_show_while_code_status_items_hide() {
     assert_eq!(s.welcome_tip(), "");
     assert!(s.dispatch(Command::SetHostStatus("local · connected".into())).repaint);
     assert_eq!(s.sql_dialect_label().as_deref(), Some("local · connected"));
+    assert!(!s.state().host_warns_active());
+    let active = s.state().active().unwrap().source().to_path_buf();
+    assert!(s.dispatch(Command::SetHostWarn(vec![active.clone()])).repaint);
+    assert!(s.state().host_warns_active(), "a Production connection's file");
+    assert!(!s.dispatch(Command::SetHostWarn(vec![active])).repaint, "the same files change nothing");
+    s.dispatch(Command::SetHostWarn(Vec::new()));
+    assert!(!s.state().host_warns_active());
 
     let a = root.join("a/console.sql");
     let mark = |s: &Session| s.state().host_mark(s.state().active().unwrap());

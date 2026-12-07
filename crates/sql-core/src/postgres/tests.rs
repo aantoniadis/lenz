@@ -72,9 +72,11 @@ fn next(events: &async_channel::Receiver<Event>) -> Event {
     }
 }
 
-fn open(server: Server) -> (Postgres, async_channel::Receiver<Event>, Result<Arc<Catalog>, String>) {
+fn open(server: Server) -> (Postgres, async_channel::Receiver<Event>, Result<Arc<Catalog>, String>) { open_with(server, false) }
+
+fn open_with(server: Server, writes: bool) -> (Postgres, async_channel::Receiver<Event>, Result<Arc<Catalog>, String>) {
     let (tx, rx) = async_channel::unbounded();
-    let pg = Postgres::open(server, Password::Given(Some("pw".into())), 7, tx).unwrap();
+    let pg = Postgres::open(server, Password::Given(Some("pw".into())), 7, writes, tx).unwrap();
     match next(&rx) {
         Event::Opened { connection: 7, catalog } => (pg, rx, catalog),
         other => panic!("{other:?}"),
@@ -193,6 +195,68 @@ fn postgres_in_a_disposable_container() {
     assert!(matches!(next(&trx), Event::Tested { test: 2, outcome: Ok(t) } if t.starts_with("Connected: PostgreSQL 18") && t.contains(", encrypted")));
 }
 
+/// A statement's rows or error in write mode, with the transaction states told before it.
+fn wrote(pg: &Postgres, rx: &async_channel::Receiver<Event>, id: u64, sql: &str) -> (Vec<Tx>, Result<Vec<Vec<Value>>, String>) {
+    pg.run(id, sql.into());
+    let mut told = Vec::new();
+    loop {
+        match next(rx) {
+            Event::Transaction { tx, done: None, .. } => told.push(tx),
+            Event::Page { statement, rows, .. } if statement == id => return (told, Ok(rows)),
+            Event::Failed { statement, error, .. } if statement == id => return (told, Err(error)),
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn ended(pg: &Postgres, rx: &async_channel::Receiver<Event>, commit: bool) -> (Tx, Done) {
+    pg.end(commit);
+    match next(rx) {
+        Event::Transaction { tx, done: Some(done), .. } => (tx, done),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn write_mode_in_a_disposable_container() {
+    let Some(db) = Container::start() else { return };
+    db.sql("create table t(x int primary key, label text); insert into t values (1, 'one')").unwrap();
+    let (pg, rx, opened) = open_with(db.server(Tls::Disable), true);
+    assert!(opened.is_ok(), "{opened:?}");
+    let label = || db.sql("select label from t where x = 1").unwrap();
+    assert_eq!(wrote(&pg, &rx, 1, "update t set label = 'x' where x = 1"), (vec![Tx::Open], Ok(vec![])));
+    assert_eq!(label(), "one", "another session sees nothing before Commit");
+    assert_eq!(wrote(&pg, &rx, 2, "select label from t"), (vec![], Ok(vec![vec![Value::Text("x".into())]])));
+    // A cursor in the transaction ends alone: the next statement runs in the same transaction.
+    pg.run(3, "select g from generate_series(1, 1200) g".into());
+    match next(&rx) { Event::Page { statement: 3, more: true, .. } => {} other => panic!("{other:?}") }
+    assert_eq!(wrote(&pg, &rx, 4, "update t set label = 'y' where x = 1 returning x"), (vec![], Ok(vec![vec![Value::Integer(1)]])), "no cursor holds it");
+    assert_eq!(wrote(&pg, &rx, 5, "with u as (update t set label = 'z' returning x) select x from u"), (vec![], Ok(vec![vec![Value::Integer(1)]])));
+    pg.catalog(1);
+    assert!(matches!(next(&rx), Event::Catalog { request: 1, catalog: Ok(_), .. }), "read under a savepoint");
+    assert_eq!(ended(&pg, &rx, true), (Tx::None, Done::Committed));
+    assert_eq!(label(), "z");
+    // An error aborts the transaction on the server: only Rollback goes on.
+    assert_eq!(wrote(&pg, &rx, 6, "update t set label = 'w'").0, [Tx::Open]);
+    let (told, outcome) = wrote(&pg, &rx, 7, "insert into t values (1, 'again')");
+    assert!(told == [Tx::Aborted] && outcome.unwrap_err().contains("23505"));
+    pg.catalog(2);
+    assert!(matches!(next(&rx), Event::Catalog { request: 2, catalog: Err(e), .. } if e == ABORTED));
+    assert_eq!(ended(&pg, &rx, true), (Tx::Aborted, Done::Failed(ABORTED.into())), "Commit would only roll back");
+    assert_eq!(ended(&pg, &rx, false), (Tx::None, Done::RolledBack));
+    assert_eq!(label(), "z");
+    // Stop cancels the statement, which aborts the transaction; Rollback ends it.
+    assert_eq!(wrote(&pg, &rx, 8, "update t set label = 's'").0, [Tx::Open]);
+    pg.run(9, "select pg_sleep(30)".into());
+    std::thread::sleep(Duration::from_millis(500));
+    pg.stop(9..=9);
+    assert!(matches!(next(&rx), Event::Transaction { tx: Tx::Aborted, done: None, .. }));
+    assert!(matches!(next(&rx), Event::Failed { statement: 9, error, .. } if error.contains("57014")));
+    assert_eq!(ended(&pg, &rx, false), (Tx::None, Done::RolledBack));
+    assert_eq!(label(), "z");
+    assert_eq!(db.sql("select count(*) from pg_stat_activity where state like 'idle in transaction%'").unwrap(), "0");
+}
+
 /// The export's outcome numbered `id`.
 fn exported(rx: &async_channel::Receiver<Event>, id: u64) -> Result<usize, String> {
     match next(rx) {
@@ -245,6 +309,34 @@ fn a_whole_result_exports_in_its_own_read_only_cursor_and_stops_leaving_no_file(
     assert!(exported(&rx, 7).unwrap_err().contains("57014"));
     assert!(!file("never.csv").exists());
     assert_eq!(ran(&pg, &rx, 8, "select 2").unwrap().0, [vec![Value::Integer(2)]]);
+}
+
+#[test]
+fn reads_beside_an_open_cursor_leave_no_lock_behind() {
+    let Some(db) = Container::start() else { return };
+    db.sql("create table big as select generate_series(1, 2000) as x; create table other(a int)").unwrap();
+    // Another session's ALTER TABLE, given 2 s to take its lock.
+    let alter = |column: &str| db.sql(&format!("set lock_timeout = '2s'; alter table other add column {column} int"));
+    let (pg, rx, _) = open(db.server(Tls::Disable));
+    let (_, more, _) = ran(&pg, &rx, 1, "select x from big").unwrap();
+    assert!(more, "the result's cursor stays open");
+    // The relation locks Lenz's session holds: those of the cursor's transaction.
+    let locks = || db.sql("select count(*) from pg_locks l join pg_stat_activity a using (pid) where a.state = 'idle in transaction' \
+        and l.locktype = 'relation'").unwrap();
+    let held = locks();
+    // The panel's schema, read under a savepoint in the cursor's transaction.
+    pg.catalog(2);
+    assert!(matches!(next(&rx), Event::Catalog { request: 2, catalog: Ok(c), .. } if c.relations.iter().any(|r| r.name == "public.other")));
+    assert_eq!(locks(), held, "the schema read keeps no lock on the catalog");
+    assert_eq!(alter("b"), Ok("SET\nALTER TABLE".into()));
+    // A whole-result export of another table, under a savepoint too.
+    let dir = tempfile::tempdir().unwrap();
+    pg.export(3, "select * from other".into(), Format::Csv, dir.path().join("other.csv"));
+    assert_eq!(exported(&rx, 3), Ok(0));
+    assert_eq!(alter("c"), Ok("SET\nALTER TABLE".into()), "the export keeps no lock");
+    // The cursor still fetches.
+    pg.fetch(1, 4);
+    assert!(matches!(next(&rx), Event::Page { statement: 1, rows, .. } if rows[0] == [Value::Integer(501)]));
 }
 
 #[test]

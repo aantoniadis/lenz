@@ -1,6 +1,7 @@
-//! SQLite through `rusqlite`: one read-only connection per Lenz SQL connection, on its own thread, so settings,
-//! `ATTACH` and temporary tables carry from one statement to the next. Each statement runs on its own (autocommit
-//! read transaction). A result with rows left keeps its cursor open for Fetch More: an open cursor borrows the
+//! SQLite through `rusqlite`: one connection per Lenz SQL connection, on its own thread, so settings, `ATTACH` and
+//! temporary tables carry from one statement to the next. Read-only, each statement runs on its own (autocommit read
+//! transaction); with writes allowed, the file is opened for writing (never created) and statements run in one
+//! explicit transaction until Commit or Rollback. A Stop inside it rolls it back, so the core shows it aborted. A result with rows left keeps its cursor open for Fetch More: an open cursor borrows the
 //! connection, so each one lives in a stack frame of the thread ([`serve`] recursing), and closing the newest frame
 //! returns to the one before. Nothing here uses `unsafe`.
 //!
@@ -21,7 +22,7 @@ use std::{
 
 use rusqlite::{Connection, OpenFlags, Rows};
 
-use crate::{db::{Event, READ_ROWS, Table}, export, result::{Column, PAGE, Value}};
+use crate::{db::{Done, Event, READ_ROWS, Table, Tx}, export, result::{Column, PAGE, Value}};
 
 /// Why `VACUUM INTO` is refused: a read-only connection still writes its new file.
 pub const WRITES_FILE: &str = "VACUUM INTO writes a new file, which read-only mode does not allow";
@@ -67,6 +68,7 @@ enum Request {
     Catalog { request: u64 },
     Export { export: u64, sql: String, format: export::Format, target: std::path::PathBuf },
     Read { request: u64, queries: Vec<String> },
+    End { commit: bool },
 }
 
 /// A connection's thread and how to reach it. Dropping it stops any query and ends the thread.
@@ -85,16 +87,19 @@ const FETCH: u64 = 1 << 63;
 const CHECK_EVERY: std::ffi::c_int = 1000;
 
 impl Sqlite {
-    /// Opens `path` read-only on a new thread; [`Event::Opened`] says how that went.
-    pub fn open(path: &Path, connection: u64, events: async_channel::Sender<Event>) -> Result<Self, String> {
+    /// Opens `path` on a new thread, read-only unless `writes` (an existing file only); [`Event::Opened`] says how
+    /// that went.
+    pub fn open(path: &Path, connection: u64, writes: bool, events: async_channel::Sender<Event>) -> Result<Self, String> {
         let (requests, rx) = mpsc::channel();
         #[expect(clippy::reversed_empty_ranges, reason = "no statement is to stop yet")]
         let stop = Arc::new(Mutex::new(1..=0));
         let halt = Arc::new(AtomicU64::new(0));
         let (path, window, halted) = (path.to_owned(), stop.clone(), halt.clone());
         std::thread::Builder::new().name("lenz-sql-sqlite".into()).spawn(move || {
-            // Read-only: SQLite refuses every write, and the file's bytes stay as they are.
-            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_EXRESCODE;
+            // Read-only: SQLite refuses every write, and the file's bytes stay as they are. Without CREATE, a missing
+            // file is never made, nor one ATTACH names.
+            let mode = if writes { OpenFlags::SQLITE_OPEN_READ_WRITE } else { OpenFlags::SQLITE_OPEN_READ_ONLY };
+            let flags = mode | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_EXRESCODE;
             let conn = match Connection::open_with_flags(&path, flags) {
                 Ok(conn) => conn,
                 Err(e) => { let _ = events.send_blocking(Event::Opened { connection, catalog: Err(e.to_string()) }); return; }
@@ -108,7 +113,7 @@ impl Sqlite {
                 id => window.lock().is_ok_and(|w| w.contains(&id)),
             }));
             let _ = events.send_blocking(Event::Opened { connection, catalog: catalog(&conn).map(Arc::new).map_err(|e| e.to_string()) });
-            let link = Link { conn: &conn, rx: &rx, events: &events, connection, current: &current };
+            let link = Link { conn: &conn, rx: &rx, events: &events, connection, current: &current, writes, tx: std::cell::Cell::new(Tx::None) };
             serve(&link, &mut Root, 0);
         }).map_err(|e| e.to_string())?;
         Ok(Self { requests, stop, halt })
@@ -138,8 +143,11 @@ impl Sqlite {
         let _ = self.requests.send(Request::Export { export, sql, format, target });
     }
 
+    /// Commits (`commit`) or rolls back the open transaction after ending every open cursor.
+    pub fn end(&self, commit: bool) { let _ = self.requests.send(Request::End { commit }); }
+
     /// Stops statements `ids` when they run, the running one and any sent but not started; each fails as
-    /// interrupted. Other results' cursors stay open.
+    /// interrupted. Other results' cursors stay open, unless a write transaction was open: it rolls back.
     pub fn stop(&self, ids: RangeInclusive<u64>) {
         if let Ok(mut window) = self.stop.lock() { *window = ids; }
     }
@@ -195,6 +203,36 @@ struct Link<'a> {
     events: &'a async_channel::Sender<Event>,
     connection: u64,
     current: &'a AtomicU64,
+    writes: bool,
+    /// The transaction as last told to the core.
+    tx: std::cell::Cell<Tx>,
+}
+
+impl Link<'_> {
+    fn tell(&self, tx: Tx, done: Option<Done>) {
+        if tx == self.tx.get() && done.is_none() { return; }
+        self.tx.set(tx);
+        let _ = self.events.send_blocking(Event::Transaction { connection: self.connection, tx, done });
+    }
+
+    /// In write mode, a transaction for the next statement: SQLite's own `BEGIN` when none is open.
+    fn begin(&self) -> rusqlite::Result<()> {
+        if !self.writes || !self.conn.is_autocommit() { return Ok(()); }
+        self.conn.execute_batch("BEGIN")?;
+        self.tell(Tx::Open, None);
+        Ok(())
+    }
+
+    /// In write mode, the transaction after a statement: a Stop (`stopped`) rolls it back, and SQLite rolls it back
+    /// itself after some errors; either way it is aborted until Rollback.
+    fn settle(&self, open: &mut dyn Open, stopped: bool) {
+        if !self.writes || self.tx.get() != Tx::Open { return; }
+        if stopped && !self.conn.is_autocommit() {
+            open.close_all();
+            let _ = self.conn.execute_batch("ROLLBACK");
+        }
+        if self.conn.is_autocommit() { self.tell(Tx::Aborted, None); }
+    }
 }
 
 /// The open cursors, newest first along the chain of frames.
@@ -314,23 +352,38 @@ fn serve(link: &Link<'_>, open: &mut dyn Open, depth: usize) {
                 link.current.store(0, Ordering::Relaxed);
                 let _ = link.events.send_blocking(Event::Exported { connection: link.connection, export, outcome });
             }
+            Request::End { commit } => {
+                open.close_all();
+                // An aborted transaction was rolled back already.
+                let outcome = if link.conn.is_autocommit() { Ok(()) } else { link.conn.execute_batch(if commit { "COMMIT" } else { "ROLLBACK" }) };
+                let committed = commit && link.tx.get() == Tx::Open;
+                let tx = if link.conn.is_autocommit() { Tx::None } else { Tx::Open };
+                link.tell(tx, Some(match outcome {
+                    Ok(()) if committed => Done::Committed,
+                    Ok(()) => Done::RolledBack,
+                    Err(e) => Done::Failed(e.to_string()),
+                }));
+            }
             Request::Run { statement, sql } => {
                 let started = Instant::now();
-                if writes_file(&sql) {
+                if !link.writes && writes_file(&sql) {
                     let _ = link.events.send_blocking(Event::Failed { connection: link.connection, statement, error: WRITES_FILE.into(), elapsed: Duration::ZERO });
                     continue;
                 }
                 link.current.store(statement, Ordering::Relaxed);
-                let fail = |e: rusqlite::Error| {
+                let fail = |e: rusqlite::Error, open: &mut dyn Open| {
                     link.current.store(0, Ordering::Relaxed);
+                    link.settle(open, e.sqlite_error_code() == Some(rusqlite::ErrorCode::OperationInterrupted));
                     let _ = link.events.send_blocking(Event::Failed { connection: link.connection, statement, error: e.to_string(), elapsed: started.elapsed() });
                 };
-                let mut prepared = match link.conn.prepare(&sql) { Ok(p) => p, Err(e) => { fail(e); continue } };
+                if let Err(e) = link.begin() { fail(e, open); continue }
+                let mut prepared = match link.conn.prepare(&sql) { Ok(p) => p, Err(e) => { fail(e, open); continue } };
                 let columns: Vec<Column> = prepared.columns().iter().map(|c| Column { name: c.name().to_owned(), declared: c.decl_type().map(str::to_owned) }).collect();
                 let width = columns.len();
-                let mut rows = match prepared.query([]) { Ok(rows) => rows, Err(e) => { fail(e); continue } };
-                let (first, more) = match page(&mut rows, width) { Ok(page) => page, Err(e) => { fail(e); continue } };
+                let mut rows = match prepared.query([]) { Ok(rows) => rows, Err(e) => { fail(e, open); continue } };
+                let (first, more) = match page(&mut rows, width) { Ok(page) => page, Err(e) => { drop(rows); fail(e, open); continue } };
                 link.current.store(0, Ordering::Relaxed);
+                link.settle(open, false);
                 let changes = (width == 0).then(|| link.conn.changes());
                 let keep = more && depth < MAX_OPEN;
                 let _ = link.events.send_blocking(Event::Page { connection: link.connection, statement, columns: Some(columns), rows: first, more: keep, changes, elapsed: started.elapsed() });
@@ -366,7 +419,7 @@ mod tests {
 
     fn opened(path: &Path) -> (Sqlite, async_channel::Receiver<Event>) {
         let (tx, rx) = async_channel::unbounded();
-        let sqlite = Sqlite::open(path, 7, tx).unwrap();
+        let sqlite = Sqlite::open(path, 7, false, tx).unwrap();
         match next(&rx) {
             Event::Opened { connection: 7, catalog: Ok(_) } => {}
             other => panic!("{other:?}"),
@@ -425,6 +478,29 @@ mod tests {
         assert!(!dir.path().join("copy.db").exists(), "read-only SQLite would still write VACUUM INTO's file");
         drop(sqlite);
         assert_eq!(std::fs::read(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn write_mode_opens_an_existing_file_only_and_ends_its_transaction_on_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.db");
+        let (tx, rx) = async_channel::unbounded();
+        let _sqlite = Sqlite::open(&missing, 7, true, tx).unwrap();
+        assert!(matches!(next(&rx), Event::Opened { catalog: Err(_), .. }));
+        assert!(!missing.exists(), "no database is made");
+        let path = database(dir.path(), "a.db", "create table t(x);");
+        let (tx, rx) = async_channel::unbounded();
+        let sqlite = Sqlite::open(&path, 7, true, tx).unwrap();
+        assert!(matches!(next(&rx), Event::Opened { catalog: Ok(_), .. }));
+        sqlite.run(1, "insert into t values (1)".into());
+        assert!(matches!(next(&rx), Event::Transaction { tx: Tx::Open, done: None, .. }), "told before the statement's page");
+        assert_eq!(page(next(&rx)), (1, 0, false));
+        sqlite.run(2, "insert into t values ('a', 'b')".into());
+        assert!(matches!(next(&rx), Event::Failed { statement: 2, .. }), "an error leaves SQLite's transaction open");
+        sqlite.end(true);
+        assert!(matches!(next(&rx), Event::Transaction { tx: Tx::None, done: Some(Done::Committed), .. }));
+        let count: i64 = Connection::open(&path).unwrap().query_row("select count(*) from t", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 1);
     }
 
     #[test]

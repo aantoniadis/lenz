@@ -4,7 +4,7 @@ For the code reader, see the [terminal editor guide](code/tui.md).
 
 **Lenz SQL** (`lenz sql --tui [FILE.sql]`, installed as `lenz-sql-tui`) is in development. Both adapters run
 the same `crates/sql-core` over SQLite, DuckDB and PostgreSQL connections listed in `connections.toml` (opened
-read-only),
+read-only until **Allow Writes…**),
 inside Lenz Code's whole view:
 
 - **Add Connection…**, **Edit Connection…** and **Delete Connection…** (F7) keep `connections.toml`
@@ -16,15 +16,16 @@ inside Lenz Code's whole view:
   OS keyring under service `lenz-sql`; **plaintext**, `secrets.toml` beside the list, written readable by the user
   only, with a warning under the choice; **none**), the password (shown as dots, empty on Edit to keep the stored
   one) and TLS (**verify-full**, the default, with an optional CA file; **require**, encrypted without checking the
-  certificate; **disable**). Fields with choices step with Left/Right/Space, or a click on the focused field in the
+  certificate; **disable**). Every kind has **Production** (no/yes): yes is written as `production = true` and
+  tags the connection (below). Fields with choices step with Left/Right/Space, or a click on the focused field in the
   GUI, and take no typing. Passwords never go into the list, a notice or the history; Delete removes the stored one.
-  `statement_timeout` (for example `"30s"`) is a list key only. Each PostgreSQL statement runs alone in its own
-  `READ ONLY` transaction, paged through a cursor; `COPY … TO` is refused before it is sent; Stop sends the server's
+  `statement_timeout` (for example `"30s"`) is a list key only. Read-only, each PostgreSQL statement runs alone in
+  its own `READ ONLY` transaction, paged through a cursor, and `COPY … TO` is refused before it is sent; Stop sends the server's
   cancel request. One result keeps its cursor open per connection: running another statement ends it, and fetching
   more of the earlier one then says so. DuckDB runs through the user's own `duckdb` CLI (on `PATH`, or the editor
-  settings' `duckdb_executable`; without one the connection says how to set it): one process per connection with
-  `-readonly`, so settings, attachments and temporary tables carry between statements, and column types come from
-  `DESCRIBE`. `COPY … TO`, `EXPORT DATABASE`, dot commands, a second statement and an unterminated string or comment
+  settings' `duckdb_executable`; without one the connection says how to set it): one process per connection, with
+  `-readonly` until Allow Writes, so settings, attachments and temporary tables carry between statements, and column types come from
+  `DESCRIBE`. Read-only, `COPY … TO` and `EXPORT DATABASE` are refused; dot commands, a second statement and an unterminated string or comment
   are refused before they are sent. Stop interrupts the query; the CLI then exits, so its session starts again and
   the notice says that temporary tables, settings and the open transaction were discarded. Booleans show and export
   as `true`/`false` on DuckDB and PostgreSQL. Save refuses an empty name or path, a name or folder another
@@ -91,6 +92,19 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   savepoint when a result's cursor is open, which stays), and Stop sends the server's cancel request; DuckDB runs
   it in the connection's CLI after reading the open result to its end. All write a
   temporary file beside the target and rename it once complete.
+- Writes: **Allow Writes…** (F7) reopens the active file's connection writable; it is off again on reconnect,
+  on restart and when Reload Connections finds the connection changed. A SQLite or DuckDB file must exist (none is made). The first statement then
+  begins an explicit transaction that stays open until **Commit** or **Rollback** (F7, and buttons in a row above the
+  result tabs in the GUI, in a bar on the bottom row in the terminal, shown whatever file is active while it is
+  open, Rollback kept in a narrow window); other
+  programs see the changes only after Commit. Transaction control (`BEGIN`, `COMMIT`, `ROLLBACK`, `END`, `ABORT`,
+  `START`, `PREPARE TRANSACTION`, but not `ROLLBACK TO` a savepoint) and `ATTACH` are refused unsent; Edit and
+  Delete wait for the transaction's end, and the whole-result export for Read-Only. A failed statement or Stop inside it leaves
+  the transaction aborted where the database does (PostgreSQL always, SQLite and DuckDB when they roll it back):
+  Lenz says so, and only Rollback goes on. **Read-Only** reopens the connection read-only, rolling back an open
+  transaction. A **Production** connection's panel row, its console tabs and the status item show in the error
+  colour, the status says "Production", and Allow Writes on it asks for the connection's name: a wrong name or Esc
+  leaves it read-only.
 - Schema compare: **Compare Schemas…** (F7) picks a left and right side with Left/Right: two connections, or a
   connection and a folder of `.sql` files (typed or pasted; `~/` is the home folder, a relative path starts there).
   Each connection's schema is read on its own worker, in a read-only transaction on PostgreSQL (a savepoint, rolled
@@ -103,7 +117,8 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   Diff opens on the two folders: the GUI starts `lenz-diff` in its own window, the terminal app runs `lenz-diff-tui`
   in the same terminal and returns when it quits. Both are looked for beside Lenz SQL; when missing, a dialog
   names the path. Not compared: SQLite triggers, DuckDB macro defaults, PostgreSQL tables without columns, and
-  Redshift (refused). A folder side must use the same layout.
+  Redshift (refused). A folder side must use the same layout. A side with a write transaction open is refused
+  until Commit or Rollback; Allow Writes and Read-Only wait for a running compare.
 - Keys: F7 opens Lenz SQL's command menu, which lists disabled commands with their reasons; Lenz Code's own menu
   stays on its keys. F6 moves between the editor and the result grid, and from the Database panel back to the editor (arrows, Page Up/Down, Home/End, `s` sort, `/`
   filter, `f` fetch, `[` `]` tabs, Esc back). A Lenz SQL dialog, then a Lenz Code dialog, holds the keys.
@@ -120,7 +135,10 @@ activating a table inserts nothing; the panel cannot rename or delete a console;
 connection renamed by hand keeps its folder only when the list gives it an `id`; query history is kept by the
 connection's name, so a rename starts a new one; the terminal's form takes keys only, not the pointer; Ctrl+Enter reaches the terminal app only where the terminal
 reports modified keys, and some terminals do not report Shift+F9 (F9 always runs a statement, and Run File stays in
-the F7 menu). The results pane uses Lenz Code's theme. About shows text without the logo.
+the F7 menu); quitting, Read-Only, or Reload Connections that changed the connection, with a write transaction open,
+roll it back without asking;
+a write transaction on DuckDB is seen by no other program, since the CLI holds the file's lock. The results pane
+uses Lenz Code's theme. About shows text without the logo.
 
 Lenz Code also offers optional **Vim Editing**, independent **Relative Line Numbers**, offline JSON formatting,
 richer Markdown source/preview styling, and explorer type-to-search in both adapters. See the

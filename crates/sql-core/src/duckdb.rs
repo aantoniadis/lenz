@@ -1,10 +1,16 @@
 //! DuckDB through the user's own `duckdb` CLI: one long-lived process per connection, on a thread of its own, so
 //! settings, `ATTACH` and temporary tables carry from one statement to the next. The CLI runs read-only
-//! (`-readonly`, which also covers databases attached later) and prints CSV; `DESCRIBE` gives each result's column
-//! types.
+//! (`-readonly`, which also covers databases attached later) unless writes are allowed, and prints CSV; `DESCRIBE`
+//! gives each result's column types.
 //!
-//! Each statement goes down the CLI's input framed by two markers: `select error('<mark>')` puts the mark on standard
-//! error after any error of the statement, and `.print <mark>` on standard output after its rows. A result with rows
+//! With writes allowed, the CLI opens an existing file only, and the first statement after a Commit or Rollback
+//! begins a transaction the later ones run in. Errors that abort it (DuckDB's catalog and constraint errors) leave it
+//! aborted until Rollback, as does a Stop, whose restart loses it. A `DESCRIBE` that fails that way stands for its
+//! statement, which is not sent.
+//!
+//! Each statement goes down the CLI's input framed by two markers: `.print <mark>` with output sent to standard error
+//! puts the mark there after any error of the statement, and `.print <mark>` on standard output after its rows. Dot
+//! commands, unlike a query, leave an open transaction as it was. A result with rows
 //! left waits in the pipe for Fetch More (the CLI blocks writing meanwhile); the next statement first reads the rest
 //! of it and drops it.
 //!
@@ -22,12 +28,13 @@ use std::{
 
 use code_core::sql_metadata::{Catalog, Column as Named, Relation};
 
-use crate::{db::{self, Event, READ_ROWS}, export, result::{Column, PAGE, Value}};
+use crate::{db::{self, Done, Event, READ_ROWS, Tx}, export, result::{Column, PAGE, Value}};
 
 /// What a stopped statement's session lost: the piped CLI exits after an interrupted query.
 pub const RESTARTED: &str = "session restarted: temporary tables, settings and the open transaction were discarded";
 /// Why `COPY … TO` and `EXPORT DATABASE` are refused: `-readonly` still writes their files.
-pub const WRITES_FILE: &str = "COPY … TO and EXPORT DATABASE write files, which read-only mode does not allow";
+pub const WRITES_FILE: &str = "COPY … TO and EXPORT DATABASE write files, which read-only mode does not allow: Allow \
+     Writes first";
 /// How the CLI prints NULL, apart from any text a database holds.
 const NULL: &str = "\u{1}N";
 /// Starts each framing mark; the statement's number follows.
@@ -55,8 +62,8 @@ pub fn executable(setting: Option<&Path>, settings: &Path) -> Result<PathBuf, St
     })
 }
 
-/// Why `sql` is not sent: it would break the framing, or write a file in read-only mode.
-fn refused(sql: &str) -> Option<String> {
+/// Why `sql` is not sent: it would break the framing, or write a file in read-only mode (`writes` off).
+fn refused(sql: &str, writes: bool) -> Option<String> {
     use sqlparser::tokenizer::{Token, Tokenizer};
     let tokens = match Tokenizer::new(&sqlparser::dialect::DuckDbDialect {}, sql).tokenize() {
         Ok(tokens) => tokens,
@@ -69,6 +76,7 @@ fn refused(sql: &str) -> Option<String> {
     }
     let mut words = significant.iter().filter_map(|t| match t { Token::Word(w) if w.quote_style.is_none() => Some(w.value.to_ascii_uppercase()), _ => None });
     match words.next().as_deref() {
+        _ if writes => None,
         Some("COPY") if words.any(|w| w == "TO") => Some(WRITES_FILE.into()),
         Some("EXPORT") if words.next().as_deref() == Some("DATABASE") => Some(WRITES_FILE.into()),
         _ => None,
@@ -85,6 +93,8 @@ struct Shared {
     current: u64,
     /// The CLI, which Stop signals.
     child: Option<Child>,
+    /// The connection closed: no CLI starts again, so its file is free once [`Duckdb`] is dropped.
+    closed: bool,
 }
 
 impl Shared {
@@ -119,7 +129,7 @@ fn lock(stop: &Stop) -> std::sync::MutexGuard<'_, Shared> { stop.lock().unwrap_o
 fn shared() -> Stop {
     #[expect(clippy::reversed_empty_ranges, reason = "no statement is to stop yet")]
     let window = 1..=0;
-    Arc::new(Mutex::new(Shared { window, halt: 0, current: 0, child: None }))
+    Arc::new(Mutex::new(Shared { window, halt: 0, current: 0, child: None, closed: false }))
 }
 
 /// The CLI's process ended (interrupted, or failed): the session is gone.
@@ -146,10 +156,17 @@ enum Step {
 }
 
 impl Cli {
-    /// Starts the CLI on `path`, read-only, its process in `stop` for Stop.
-    fn start(cli: &Path, path: &Path, stop: &Stop) -> Result<Self, String> {
+    /// Starts the CLI on `path`, read-only unless `writes`, its process in `stop` for Stop. A closed connection
+    /// starts none.
+    fn start(cli: &Path, path: &Path, writes: bool, stop: &Stop) -> Result<Self, String> {
+        // Held while spawning: a close waits for it, and none starts after.
+        let mut shared = lock(stop);
+        if shared.closed { return Err("The connection closed".into()); }
+        // The CLI would make a database that is not there.
+        if writes && !path.is_file() { return Err(format!("No database file at {}", path.display())); }
         let mut child = Command::new(cli)
-            .args(["-no-agent", "-init", NO_INIT, "-csv", "-nullvalue", NULL, "-readonly"])
+            .args(["-no-agent", "-init", NO_INIT, "-csv", "-nullvalue", NULL])
+            .args(if writes { None } else { Some("-readonly") })
             .arg(path)
             .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
             .spawn().map_err(|e| format!("Cannot start {}: {e}", cli.display()))?;
@@ -170,7 +187,7 @@ impl Cli {
             let _ = child.wait();
             return Err(e.to_string());
         }
-        lock(stop).child = Some(child);
+        shared.child = Some(child);
         Ok(Self { stdin, out: BufReader::new(stdout), errs, sync: 0 })
     }
 
@@ -178,7 +195,7 @@ impl Cli {
     fn send(&mut self, sql: &str) -> Result<String, Ended> {
         self.sync += 1;
         let mark = format!("{MARK}{}", self.sync);
-        let framed = format!("{sql}\n;\nselect error('{mark}');\n.print {mark}\n");
+        let framed = format!("{sql}\n;\n.output stderr\n.print {mark}\n.output\n.print {mark}\n");
         self.stdin.write_all(framed.as_bytes()).and_then(|()| self.stdin.flush()).map_err(|_| Ended)?;
         Ok(mark)
     }
@@ -214,8 +231,6 @@ impl Cli {
         let record = self.record().ok_or(Ended)?;
         match record.as_slice() {
             [only] if only == mark => Ok(Step::End),
-            // The framing query's header: its `.print` line follows.
-            [only] if only.contains(mark) => { self.record().ok_or(Ended)?; Ok(Step::End) }
             _ => Ok(Step::Row(record)),
         }
     }
@@ -253,9 +268,14 @@ impl Cli {
         })
     }
 
-    /// `sql`'s column types, by position; none when `DESCRIBE` does not take it.
-    fn types(&mut self, sql: &str) -> Result<Vec<String>, Ended> {
-        Ok(self.query(&format!("describe {sql}"), 10_000)?.map_or_else(|_| Vec::new(), |(_, rows)| rows.into_iter().map(|r| r.get(1).cloned().unwrap_or_default()).collect()))
+    /// `sql`'s column types, by position, or why `DESCRIBE` does not take it.
+    fn types(&mut self, sql: &str) -> Result<Result<Vec<String>, String>, Ended> {
+        Ok(self.query(&format!("describe {sql}"), 10_000)?.map(|(_, rows)| rows.into_iter().map(|r| r.get(1).cloned().unwrap_or_default()).collect()))
+    }
+
+    /// Whether the open transaction is aborted: then every query fails until Rollback.
+    fn aborted(&mut self) -> Result<bool, Ended> {
+        Ok(self.query("select 1", 1)?.is_err_and(|e| e.contains("aborted")))
     }
 
     /// Each query's rows as text, at most [`READ_ROWS`] a query.
@@ -337,7 +357,7 @@ pub fn test(cli: Result<PathBuf, String>, path: &Path, test: u64, events: async_
         move || {
             let stop = shared();
             let outcome = cli.and_then(|cli| {
-                let mut session = Cli::start(&cli, &path, &stop)?;
+                let mut session = Cli::start(&cli, &path, false, &stop)?;
                 let sql = "select count(*) from information_schema.tables where table_catalog = current_database()";
                 let outcome = match session.query(sql, 1) {
                     Ok(Ok((_, rows))) => {
@@ -364,22 +384,25 @@ enum Request {
     Catalog { request: u64 },
     Export { export: u64, sql: String, format: export::Format, target: PathBuf },
     Read { request: u64, queries: Vec<String> },
+    End { commit: bool },
 }
 
-/// A connection's thread and how to reach it. Dropping it stops any query, ends the CLI and the thread.
+/// A connection's thread and how to reach it. Dropping it stops any query, ends the CLI (so its file is free) and
+/// the thread.
 pub struct Duckdb {
     requests: mpsc::Sender<Request>,
     stop: Stop,
 }
 
 impl Duckdb {
-    /// Starts `cli` on `path` read-only on a new thread; [`Event::Opened`] says how that went.
-    pub fn open(cli: PathBuf, path: &Path, connection: u64, events: async_channel::Sender<Event>) -> Result<Self, String> {
+    /// Starts `cli` on `path` on a new thread, read-only unless `writes` (an existing file only); [`Event::Opened`]
+    /// says how that went.
+    pub fn open(cli: PathBuf, path: &Path, connection: u64, writes: bool, events: async_channel::Sender<Event>) -> Result<Self, String> {
         let (requests, rx) = mpsc::channel();
         let stop = shared();
-        let mut worker = Worker { cli, path: path.to_owned(), stop: stop.clone(), events, connection, session: None, open: None };
+        let mut worker = Worker { cli, path: path.to_owned(), stop: stop.clone(), events, connection, session: None, open: None, writes, tx: Tx::None, began: false };
         std::thread::Builder::new().name("lenz-sql-duckdb".into()).spawn(move || {
-            let catalog = match Cli::start(&worker.cli, &worker.path, &worker.stop) {
+            let catalog = match Cli::start(&worker.cli, &worker.path, writes, &worker.stop) {
                 Err(e) => Err(e),
                 Ok(mut session) => match session.catalog() {
                     Ok(catalog) => { worker.session = Some(session); catalog.map(Arc::new) }
@@ -412,6 +435,9 @@ impl Duckdb {
         let _ = self.requests.send(Request::Export { export, sql, format, target });
     }
 
+    /// Commits (`commit`) or rolls back the open transaction, after reading the rest of an open result.
+    pub fn end(&self, commit: bool) { let _ = self.requests.send(Request::End { commit }); }
+
     /// Stops statements `ids` when they run, the running one and any sent but not started. Interrupting a running
     /// one restarts the session.
     pub fn stop(&self, ids: RangeInclusive<u64>) {
@@ -430,8 +456,12 @@ impl Duckdb {
 
 impl Drop for Duckdb {
     fn drop(&mut self) {
-        // The running query ends; the thread ends when its request channel closes, and reaps the CLI.
+        // The running query ends, and the CLI now: its file's lock goes with it, for the next connection to it. The
+        // thread ends when its request channel closes.
         self.stop(0..=u64::MAX);
+        let mut shared = lock(&self.stop);
+        shared.closed = true;
+        shared.reap();
     }
 }
 
@@ -456,6 +486,11 @@ struct Worker {
     /// The CLI; none after a failed restart (each request tries again).
     session: Option<Cli>,
     open: Option<Open>,
+    writes: bool,
+    /// The write transaction, as last told to the core.
+    tx: Tx,
+    /// The CLI's session has a transaction begun (a restart loses it).
+    began: bool,
 }
 
 impl Worker {
@@ -474,15 +509,24 @@ impl Worker {
 
     fn end(&self) { lock(&self.stop).current = 0; }
 
-    /// The CLI ended under `id`: why, and a new session. An open result went with it.
+    fn tell(&mut self, tx: Tx, done: Option<Done>) {
+        if tx == self.tx && done.is_none() { return; }
+        self.tx = tx;
+        self.send(Event::Transaction { connection: self.connection, tx, done });
+    }
+
+    /// The CLI ended under `id`: why, and a new session. An open result went with it, and an open transaction, which
+    /// is aborted until Rollback.
     fn ended(&mut self, id: u64) -> String {
         let words = self.session.as_mut().map(Cli::last_words).unwrap_or_default();
         let stopped = lock(&self.stop).stopped(id);
         self.session = None;
         self.open = None;
+        self.began = false;
+        if self.tx == Tx::Open { self.tell(Tx::Aborted, None); }
         lock(&self.stop).reap();
         let why = if stopped { "Query interrupted".to_owned() } else if words.is_empty() { "DuckDB exited".to_owned() } else { format!("DuckDB exited: {words}") };
-        match Cli::start(&self.cli, &self.path, &self.stop) {
+        match Cli::start(&self.cli, &self.path, self.writes, &self.stop) {
             Ok(session) => { self.session = Some(session); format!("{why}; {RESTARTED}") }
             Err(e) => format!("{why}; the session did not start again: {e}"),
         }
@@ -492,7 +536,7 @@ impl Worker {
     fn session(&mut self) -> Result<&mut Cli, String> {
         if self.session.is_none() {
             lock(&self.stop).reap();
-            self.session = Some(Cli::start(&self.cli, &self.path, &self.stop)?);
+            self.session = Some(Cli::start(&self.cli, &self.path, self.writes, &self.stop)?);
         }
         self.session.as_mut().ok_or_else(String::new)
     }
@@ -529,11 +573,42 @@ impl Worker {
         Ok((rows, false, error))
     }
 
+    /// In write mode after a statement failed: whether DuckDB aborted the transaction.
+    fn settle_tx(&mut self) -> Result<(), Ended> {
+        if !self.writes || self.tx != Tx::Open { return Ok(()); }
+        let Some(session) = self.session.as_mut() else { return Ok(()) };
+        if session.aborted()? { self.tell(Tx::Aborted, None); }
+        Ok(())
+    }
+
+    /// Commits or rolls back what the CLI's session has begun; nothing to do after a restart lost it.
+    fn finish(&mut self, commit: bool) -> Result<Done, Ended> {
+        self.settle()?;
+        if !self.began { return Ok(if commit && self.tx == Tx::Open { Done::Committed } else { Done::RolledBack }); }
+        let session = match self.session() { Ok(session) => session, Err(e) => return Ok(Done::Failed(e)) };
+        Ok(match session.query(if commit { "commit" } else { "rollback" }, 0)? {
+            Ok(_) => { self.began = false; if commit { Done::Committed } else { Done::RolledBack } }
+            Err(e) => {
+                // A failed commit rolls back.
+                self.began = !commit;
+                Done::Failed(e)
+            }
+        })
+    }
+
     fn serve(&mut self, request: Request) {
         match request {
+            Request::End { commit } => {
+                let done = match self.finish(commit) {
+                    Ok(done) => done,
+                    Err(Ended) => { let why = self.ended(0); self.began = false; Done::Failed(why) }
+                };
+                let tx = if self.began { self.tx } else { Tx::None };
+                self.tell(tx, Some(done));
+            }
             Request::Run { statement, sql } => {
                 let started = Instant::now();
-                if let Some(why) = refused(&sql) { return self.failed(statement, why, started); }
+                if let Some(why) = refused(&sql, self.writes) { return self.failed(statement, why, started); }
                 if !self.begin(statement) { self.end(); return self.failed(statement, "interrupted".into(), started); }
                 let outcome = self.run(statement, &sql, started);
                 self.end();
@@ -581,7 +656,7 @@ impl Worker {
                 self.send(Event::Read { connection: self.connection, request, tables });
             }
             Request::Export { export, sql, format, target } => {
-                let outcome = if let Some(why) = refused(&sql) {
+                let outcome = if let Some(why) = refused(&sql, self.writes) {
                     Err(why)
                 } else if !self.begin(export) {
                     Err("interrupted".into())
@@ -600,11 +675,27 @@ impl Worker {
     /// Sends `sql` and reports its first page, keeping its rest open; `Ended` when the CLI exited meanwhile.
     fn run(&mut self, statement: u64, sql: &str, started: Instant) -> Result<(), Ended> {
         self.settle()?;
+        let (writes, began) = (self.writes, self.began);
         let session = match self.session() {
             Ok(session) => session,
             Err(e) => { self.failed(statement, e, started); return Ok(()); }
         };
-        let types = session.types(sql)?;
+        if writes && !began {
+            if let Err(e) = session.query("begin transaction", 0)? { self.failed(statement, e, started); return Ok(()); }
+            self.began = true;
+            self.tell(Tx::Open, None);
+        }
+        let Some(session) = self.session.as_mut() else { return Ok(()) };
+        let types = match session.types(sql)? {
+            Ok(types) => types,
+            // A DESCRIBE that aborted the transaction: the statement would have failed the same way.
+            Err(e) if writes && session.aborted()? => {
+                self.tell(Tx::Aborted, None);
+                self.failed(statement, e, started);
+                return Ok(());
+            }
+            Err(_) => Vec::new(),
+        };
         let mark = session.send(sql)?;
         let header = match session.step(&mark)? {
             Step::Row(header) => Some(header),
@@ -613,7 +704,7 @@ impl Worker {
         let Some(header) = header else {
             // No result: a setting, an attachment, a temporary table.
             match session.error(&mark) {
-                Some(error) => self.failed(statement, error, started),
+                Some(error) => { self.settle_tx()?; self.failed(statement, error, started) }
                 None => self.send(Event::Page { connection: self.connection, statement, columns: Some(Vec::new()), rows: Vec::new(), more: false, changes: None, elapsed: started.elapsed() }),
             }
             return Ok(());
@@ -624,7 +715,7 @@ impl Worker {
         self.open = Some(Open { statement, mark, types, ahead: None, closed: false });
         let (rows, more, error) = self.page()?;
         match error {
-            Some(error) => self.failed(statement, error, started),
+            Some(error) => { self.settle_tx()?; self.failed(statement, error, started) }
             None => self.send(Event::Page { connection: self.connection, statement, columns: Some(columns), rows, more, changes: None, elapsed: started.elapsed() }),
         }
         Ok(())
@@ -637,7 +728,7 @@ impl Worker {
             Ok(session) => session,
             Err(e) => return Ok(Err(e)),
         };
-        let types = session.types(sql)?;
+        let types = session.types(sql)?.unwrap_or_default();
         let mark = session.send(sql)?;
         let names = match session.step(&mark)? {
             Step::Row(header) => header,

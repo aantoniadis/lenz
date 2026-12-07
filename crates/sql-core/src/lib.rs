@@ -35,7 +35,7 @@ use code_core::sql_metadata::Catalog;
 use lenz_content::theme::{ThemeOverrides, ThemePaths};
 
 pub use connections::Connection;
-pub use db::Event;
+pub use db::{Event, Tx};
 pub use statement::{State, Statement};
 pub use wizard::{Field, Form, Probe, Stop};
 
@@ -286,6 +286,19 @@ pub enum Command {
     CompareSchemas,
     /// The compare dialog's folder path is now this.
     ComparePath(String),
+    /// Let the target connection write: it opens again for writing, its statements in a transaction until Commit or
+    /// Rollback. A Production connection first asks for its name.
+    AllowWrites,
+    /// The name typed in Allow Writes' question.
+    WritesText(String),
+    /// Answer Allow Writes' question with the name typed: writes only when it is the connection's.
+    ConfirmWrites,
+    /// The target connection opens read-only again.
+    ReadOnly,
+    /// Commit the open write transaction.
+    Commit,
+    /// Roll back the open write transaction, also an aborted one.
+    Rollback,
 }
 
 /// A move of the grid's selection; a page is the rows the adapter shows.
@@ -324,6 +337,7 @@ pub enum Move {
 pub const MENU: &[Command] = &[
     Command::Run, Command::RunFile, Command::Stop, Command::FetchMore, Command::ViewValue, Command::Copy,
     Command::CopyWithHeaders, Command::ChartResult, Command::ShowTable, Command::ExportResult, Command::ChooseConnection, Command::AddConnection, Command::EditConnection, Command::DeleteConnection,
+    Command::AllowWrites, Command::ReadOnly, Command::Commit, Command::Rollback,
     Command::History, Command::FocusPanel, Command::TogglePanel, Command::NewConsole, Command::LocateConsole, Command::RefreshSchema,
     Command::CompareSchemas,
     Command::Reload, Command::About, Command::Quit,
@@ -390,6 +404,12 @@ impl Command {
             Command::RefreshSchema => "Refresh Schema",
             Command::NewConsole => "New Console",
             Command::LocateConsole => "Select Opened Console",
+            Command::AllowWrites => "Allow Writes…",
+            Command::WritesText(_) => "Type Connection Name",
+            Command::ConfirmWrites => "Allow Writes",
+            Command::ReadOnly => "Read-Only",
+            Command::Commit => "Commit",
+            Command::Rollback => "Rollback",
         }
     }
 
@@ -439,6 +459,8 @@ pub enum Dialog {
     Export(Export),
     /// Compare Schemas' sides, as rows to choose ([`Sql::choices`]), the last one comparing them.
     Compare(Compare),
+    /// Allow Writes on a Production connection: its name must be typed first.
+    AllowWrites { id: String, name: String, typed: String },
     About,
 }
 
@@ -497,6 +519,11 @@ struct Link {
     history: history::History,
     /// The last Refresh's number: an older one's schema is dropped.
     schema: u64,
+    /// Opened for writing: statements run in a transaction.
+    writes: bool,
+    tx: Tx,
+    /// A Commit (`true`) or Rollback on its way.
+    ending: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -586,6 +613,8 @@ struct Told {
     /// The gutter controls told per file, and the count of control clicks acted on.
     runs: HashSet<PathBuf>,
     click: u64,
+    /// The files told to be warned about: Production connections'.
+    warn: Vec<PathBuf>,
 }
 
 pub struct Sql {
@@ -649,16 +678,28 @@ const NO_FILE: &str = "Open an SQL file first";
 const RUNNING: &str = "A run is in progress: Stop it first";
 const NO_CONNECTIONS: &str = "No connections yet: add one (Add Connection…)";
 const NO_FORM: &str = "No connection form is open";
+const NO_QUESTION: &str = "Allow Writes is not asking for a name";
 const PANEL_HIDDEN: &str = "The Database panel is hidden: show it with Alt+1";
 const NO_ROW: &str = "No such row in the Database panel";
 const EXPORTING: &str = "An export is in progress: Stop it first";
 const COMPARING: &str = "A schema compare is reading its sides: wait for it or Stop it";
 const NO_COMPARE: &str = "No schema compare is open";
+pub const COMPARE_IN_TRANSACTION: &str = "A side has a write transaction open: Commit or Rollback it first";
 const RIGHT_CONNECTION: &str = "The right side is a connection: choose Folder of .sql files to type one";
 /// Why a statement exports only its fetched rows.
 const NOT_PLAIN: &str = "Only plain reads (SELECT, VALUES, SHOW, EXPLAIN) run again: export the fetched rows";
 /// Delete Connection's choices: keep the folder, trash it, cancel.
 pub const DELETE_CHOICES: usize = 3;
+/// Why a command waits for the end of a write transaction.
+pub const IN_TRANSACTION: &str = "A transaction is open: Commit or Rollback first";
+/// Why only Rollback goes on.
+pub const ABORTED: &str = "The transaction was aborted: Rollback first";
+/// Why a writable connection's whole result is not run again.
+pub const WRITABLE_EXPORT: &str = "Writes are allowed: the statement does not run again; export the fetched rows";
+/// Why a statement is not sent in write mode: Commit and Rollback end the transaction.
+pub const TX_CONTROL: &str = "Lenz SQL runs writes in its own transaction: use Commit or Rollback, not the statement";
+/// Why ATTACH is not sent in write mode.
+pub const ATTACH: &str = "Writes are allowed on this connection's database only: attach other databases on a read-only connection";
 
 impl Sql {
     /// Lenz SQL: its consoles folder with one folder per connection, and the editor's session for Lenz Code's view,
@@ -773,7 +814,7 @@ impl Sql {
 
     /// Whether something is in flight, so the adapter repaints the timer and waits for replies.
     pub fn busy(&self) -> bool {
-        self.run.is_some() || self.links.iter().any(|l| l.catalog.is_none())
+        self.run.is_some() || self.links.iter().any(|l| l.catalog.is_none() || l.ending.is_some())
             || self.results.values().any(|r| r.statements.iter().any(|s| s.fetching))
     }
 
@@ -789,15 +830,64 @@ impl Sql {
         }
         let Some(file) = active_file(editor) else { return String::new() };
         if !is_sql(&file) { return String::new(); }
-        match self.connection_of(&file) {
-            None => "No connection".to_owned(),
-            Some(c) if self.failed.contains_key(&c.id) => format!("{} · not connected", c.name),
-            Some(c) => match self.links.iter().find(|l| l.connection.id == c.id) {
-                Some(l) if l.catalog.is_none() => format!("Connecting to {}…", c.name),
-                Some(_) => format!("{} · {} · read-only", c.name, c.kind.label()),
-                None => format!("{} · {}", c.name, c.kind.label()),
-            },
+        let Some(c) = self.connection_of(&file) else { return "No connection".to_owned() };
+        // The tag in words as well as colour.
+        let tag = if c.production { " · Production" } else { "" };
+        match self.links.iter().find(|l| l.connection.id == c.id) {
+            _ if self.failed.contains_key(&c.id) => format!("{}{tag} · not connected", c.name),
+            Some(l) if l.catalog.is_none() => format!("Connecting to {}…{tag}", c.name),
+            Some(l) => {
+                let mode = match (l.writes, l.tx) {
+                    (false, _) => "read-only",
+                    (true, Tx::None) => "writes allowed",
+                    (true, Tx::Open) => "transaction open: Commit or Rollback",
+                    (true, Tx::Aborted) => "transaction aborted: Rollback",
+                };
+                format!("{} · {}{tag} · {mode}", c.name, c.kind.label())
+            }
+            None => format!("{} · {}{tag}", c.name, c.kind.label()),
         }
+    }
+
+    /// Whether connection `id` is tagged Production: both adapters colour its panel row.
+    pub fn production(&self, id: &str) -> bool { self.connections.iter().any(|c| c.id == id && c.production) }
+
+    /// The write transaction Commit and Rollback end, which both adapters keep in view with them while it lasts: its
+    /// connection's name and state.
+    pub fn transaction(&self, editor: &Session) -> Option<(&str, Tx)> { self.tx_link(editor).map(|l| (l.connection.name.as_str(), l.tx)) }
+
+    /// The write transaction Commit and Rollback act on: the target connection's when it has one, else any.
+    fn tx_link(&self, editor: &Session) -> Option<&Link> {
+        let open = |l: &&Link| l.tx != Tx::None;
+        self.target(editor).and_then(|c| self.links.iter().find(|l| l.connection.id == c.id)).filter(open).or_else(|| self.links.iter().find(open))
+    }
+
+    /// Whether the target connection can open again for writing (`writes`) or read-only, else why not.
+    fn switchable(&self, editor: &Session, writes: bool) -> Result<(), &'static str> {
+        let c = self.target(editor).ok_or("Open a file with a connection, or select one in the Database panel, first")?;
+        if let Some(why) = c.kind.missing() { return Err(why); }
+        if self.failed.contains_key(&c.id) { return Err("The connection could not be opened: fix it, then Reload Connections"); }
+        if self.run.is_some() { return Err(RUNNING); }
+        if self.exporting.is_some() { return Err(EXPORTING); }
+        // Reopening would drop a side's link and its reply.
+        if self.comparing.is_some() { return Err(COMPARING); }
+        if self.results.values().any(|r| r.statements.iter().any(|s| s.fetching)) { return Err("A page is on its way: wait for it or Stop it first"); }
+        match self.links.iter().find(|l| l.connection.id == c.id) {
+            Some(l) if l.catalog.is_none() => Err("Still connecting"),
+            Some(l) if l.writes == writes => Err(if writes { "Writes are allowed already" } else { "The connection is read-only already" }),
+            Some(l) if l.tx != Tx::None => Err(IN_TRANSACTION),
+            None if !writes => Err("The connection is read-only already"),
+            _ => Ok(()),
+        }
+    }
+
+    /// Whether Commit (`commit`) or Rollback can end a write transaction, else why not.
+    fn endable(&self, editor: &Session, commit: bool) -> Result<(), &'static str> {
+        let l = self.tx_link(editor).ok_or("No transaction is open")?;
+        if l.ending.is_some() { return Err("A Commit or Rollback is on its way"); }
+        if self.run.as_ref().is_some_and(|r| r.link == l.serial) { return Err(RUNNING); }
+        if commit && l.tx == Tx::Aborted { return Err(ABORTED); }
+        Ok(())
     }
 
     /// Replies from the database threads, for the adapter to wait on; hand each to [`Sql::receive`].
@@ -847,6 +937,8 @@ impl Sql {
                     _ => Err("No list is open"),
                 }
             }
+            Command::WritesText(_) | Command::ConfirmWrites if matches!(self.dialog, Some(Dialog::AllowWrites { .. })) => Ok(()),
+            Command::WritesText(_) | Command::ConfirmWrites => Err(NO_QUESTION),
             Command::Filter(_) if matches!(self.dialog, Some(Dialog::History { .. })) => Ok(()),
             Command::ExportPath(_) if matches!(self.dialog, Some(Dialog::Export(_))) => Ok(()),
             Command::ExportPath(_) => Err("No export is open"),
@@ -892,6 +984,7 @@ impl Sql {
             if self.exporting.is_some() { return Err(EXPORTING); }
             if self.failed.contains_key(&connection.id) { return Err("The connection could not be opened: fix it, then Reload Connections"); }
             match self.links.iter().find(|l| l.connection.id == connection.id) {
+                Some(l) if l.tx == Tx::Aborted => Err(ABORTED),
                 Some(l) if l.catalog.is_some() => Ok(()),
                 _ => Err("Still connecting"),
             }
@@ -908,6 +1001,8 @@ impl Sql {
             Command::EditConnection | Command::DeleteConnection if self.comparing.is_some() => Err(COMPARING),
             Command::EditConnection | Command::DeleteConnection if self.results.values().any(|r| r.statements.iter().any(|s| s.fetching)) =>
                 Err("A page is on its way: wait for it or Stop it first"),
+            // Saving or deleting closes the connection, which would roll the transaction back.
+            Command::EditConnection | Command::DeleteConnection if self.links.iter().any(|l| l.tx != Tx::None) => Err(IN_TRANSACTION),
             Command::EditConnection | Command::DeleteConnection => Ok(()),
             Command::FormNext | Command::FormPrevious | Command::FormFocus(_) | Command::FormText(_) | Command::FormKind(_) | Command::FormTest
                 | Command::FormSave | Command::FormSubmit => Err(NO_FORM),
@@ -981,6 +1076,7 @@ impl Sql {
             },
             Command::RefreshSchema | Command::NewConsole => match self.target(editor) {
                 None => Err("Select a connection in the Database panel first"),
+                Some(c) if command == &Command::RefreshSchema && self.links.iter().any(|l| l.connection.id == c.id && l.tx == Tx::Aborted) => Err(ABORTED),
                 Some(c) if command == &Command::RefreshSchema => c.kind.missing().map_or(Ok(()), Err),
                 Some(_) => Ok(()),
             },
@@ -988,6 +1084,11 @@ impl Sql {
                 Some(f) if consoles::folder_of(&self.consoles, &f).is_some() => Ok(()),
                 _ => Err("The active file is not a console"),
             },
+            Command::AllowWrites => self.switchable(editor, true),
+            Command::ReadOnly => self.switchable(editor, false),
+            Command::Commit => self.endable(editor, true),
+            Command::Rollback => self.endable(editor, false),
+            Command::WritesText(_) | Command::ConfirmWrites => Err(NO_QUESTION),
         }
     }
 
@@ -1043,7 +1144,32 @@ impl Sql {
             Command::Reload => self.reload(),
             Command::About => self.dialog = Some(Dialog::About),
             Command::Quit => return Effect::Quit,
-            Command::Dismiss => self.dialog = None,
+            Command::Dismiss => {
+                if let Some(Dialog::AllowWrites { name, .. }) = self.dialog.take() { self.notice = Some(format!("{name} stays read-only")); }
+            }
+            Command::AllowWrites => {
+                let Some(c) = self.target(editor.session()).cloned() else { return Effect::None };
+                // A Production connection asks for its name first.
+                if c.production { self.dialog = Some(Dialog::AllowWrites { id: c.id, name: c.name, typed: String::new() }); } else { self.reopen(&c, true); }
+            }
+            Command::WritesText(text) => if let Some(Dialog::AllowWrites { typed, .. }) = &mut self.dialog { *typed = text; },
+            Command::ConfirmWrites => if let Some(Dialog::AllowWrites { id, name, typed }) = self.dialog.take() {
+                match self.connections.iter().find(|c| c.id == id).cloned() {
+                    Some(c) if typed == name => self.reopen(&c, true),
+                    _ => self.notice = Some(format!("The name does not match: {name} stays read-only")),
+                }
+            },
+            Command::ReadOnly => if let Some(c) = self.target(editor.session()).cloned() { self.reopen(&c, false); },
+            Command::Commit | Command::Rollback => {
+                let commit = command == Command::Commit;
+                let Some(serial) = self.tx_link(editor.session()).map(|l| l.serial) else { return Effect::None };
+                let Some(link) = self.links.iter_mut().find(|l| l.serial == serial) else { return Effect::None };
+                link.ending = Some(commit);
+                link.db.end(commit);
+                let name = link.connection.name.clone();
+                self.end_cursors(&name);
+                self.notice = Some(format!("{} {name}…", if commit { "Committing" } else { "Rolling back" }));
+            }
             Command::MenuMove(to) => {
                 let rows = match &self.dialog {
                     Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)) => self.choices(editor.session()).map_or(0, |c| c.1.len()),
@@ -1325,6 +1451,13 @@ impl Sql {
         self.tell_sql(editor, &open);
         self.click(editor);
         self.tell_runs(editor, &open);
+        // Production connections' open files: their tabs and the status item take the error colour.
+        let mut warn: Vec<PathBuf> = open.iter().filter(|p| is_sql(p) && self.connection_of(p).is_some_and(|c| c.production)).cloned().collect();
+        warn.sort();
+        if warn != self.told.warn {
+            editor.dispatch(Code::SetHostWarn(warn.clone()));
+            self.told.warn = warn;
+        }
         self.tell(editor);
     }
 
@@ -1421,18 +1554,24 @@ impl Sql {
     }
 
     fn reload(&mut self) {
-        self.refresh();
-        self.notice = Some(match (self.connections.len(), self.problems.first()) {
+        let lost = self.refresh();
+        let notice = match (self.connections.len(), self.problems.first()) {
             (_, Some(problem)) => format!("Reloaded; connections: {problem}"),
             (0, None) => "Reloaded: no connections".to_owned(),
             (n, None) => format!("Reloaded: {n} connections"),
+        };
+        self.notice = Some(match lost.as_slice() {
+            [] => notice,
+            names => format!("{notice}; changed in the list, {} closed and rolled back its transaction", names.join(", ")),
         });
     }
 
-    /// Reads the connection list again and makes the folders of new connections.
-    fn refresh(&mut self) {
+    /// Reads the connection list again and makes the folders of new connections; the names of connections whose
+    /// write transaction closed with them because they changed.
+    fn refresh(&mut self) -> Vec<String> {
         let (connections, mut problems) = connections::load(self.config.connections.as_deref());
         problems.extend(consoles::ensure(&self.consoles, &connections));
+        let lost = self.links.iter().filter(|l| l.tx != Tx::None && !connections.contains(&l.connection)).map(|l| l.connection.name.clone()).collect();
         // A link whose connection changed or went away closes; a failed one may open now.
         self.links.retain(|l| connections.contains(&l.connection));
         self.failed.clear();
@@ -1443,6 +1582,7 @@ impl Sql {
         for id in schemas { self.open(&id); }
         self.panel_dirty = true;
         self.compare_lost();
+        lost
     }
 
     /// `file` runs against `connection` from now on, also after a restart.
@@ -1560,21 +1700,47 @@ impl Sql {
         });
     }
 
-    /// Opens connection `id` unless it is open or failed.
-    fn open(&mut self, id: &str) {
+    /// Opens connection `id` read-only unless it is open or failed.
+    fn open(&mut self, id: &str) { self.open_with(id, false); }
+
+    /// Opens connection `id` unless it is open or failed, for writing when `writes`.
+    fn open_with(&mut self, id: &str, writes: bool) {
         if self.links.iter().any(|l| l.connection.id == id) || self.failed.contains_key(id) { return; }
         let Some(connection) = self.connections.iter().find(|c| c.id == id).cloned() else { return };
         self.serial += 1;
-        match db::Db::open(&connection, self.serial, &self.secrets(), self.duckdb_cli(), self.outbox.clone()) {
+        match db::Db::open(&connection, self.serial, &self.secrets(), self.duckdb_cli(), writes, self.outbox.clone()) {
             Ok(db) => {
                 let history = history::History::open(self.config.history.as_deref(), &connection.name);
-                self.links.push(Link { connection, serial: self.serial, db, catalog: None, history, schema: 0 });
+                self.links.push(Link { connection, serial: self.serial, db, catalog: None, history, schema: 0, writes, tx: Tx::None, ending: None });
             }
             Err(e) => {
                 self.notice = Some(format!("Cannot open {}: {e}", connection.name));
                 self.failed.insert(connection.id, e);
                 self.panel_dirty = true;
             }
+        }
+    }
+
+    /// Closes connection `c` and opens it again, for writing when `writes`. Its results keep their rows; their
+    /// cursors end.
+    fn reopen(&mut self, c: &Connection, writes: bool) {
+        // Dropped first: a DuckDB file is free again for the new process.
+        self.links.retain(|l| l.connection.id != c.id);
+        self.end_cursors(&c.name);
+        self.failed.remove(&c.id);
+        self.open_with(&c.id, writes);
+        self.compare_lost();
+        self.panel_dirty = true;
+        if self.links.iter().any(|l| l.connection.id == c.id) {
+            self.notice = Some(if writes { format!("Opening {} for writing…", c.name) } else { format!("Opening {} read-only…", c.name) });
+        }
+    }
+
+    /// The results run on connection `name` fetch no more: their cursors ended, the rows fetched stay.
+    fn end_cursors(&mut self, name: &str) {
+        for s in self.results.values_mut().filter(|r| r.connection == name).flat_map(|r| r.statements.iter_mut()) {
+            s.rows.more = false;
+            s.fetching = false;
         }
     }
 
@@ -1618,7 +1784,8 @@ impl Sql {
             }
             Dialog::Export(e) => {
                 let target = export_target(&e.path, self.config.exports.as_deref()).map(|_| ());
-                let whole = if export::plain_read(&s.sql) { Ok(()) } else { Err(NOT_PLAIN) };
+                let whole = if self.active_link(editor).is_some_and(|l| l.writes) { Err(WRITABLE_EXPORT) }
+                    else if export::plain_read(&s.sql) { Ok(()) } else { Err(NOT_PLAIN) };
                 let go = target.and_then(|()| if !e.whole { Ok(()) } else if self.run.is_some() { Err(RUNNING) }
                     else if self.active_link(editor).is_none_or(|l| l.catalog.is_none()) { Err("Still connecting") } else { whole });
                 let file = Path::new(&e.path).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
@@ -1697,6 +1864,8 @@ impl Sql {
             compare::queries(connection.kind)?;
             if let Some(why) = connection.kind.missing() { return Err(why); }
             if self.failed.contains_key(&connection.id) { return Err("A side's connection could not be opened: fix it, then Reload Connections"); }
+            // A write transaction's uncommitted changes are not the schema others see; its locks stay out of the read.
+            if self.links.iter().any(|l| l.connection.id == connection.id && l.tx != Tx::None) { return Err(COMPARE_IN_TRANSACTION); }
         }
         match folder {
             true if c.folder.trim().is_empty() => Err("Type the folder of .sql files to compare with"),
@@ -1885,6 +2054,13 @@ impl Sql {
         let link = self.links.iter().find(|l| l.serial == link);
         let next = self.results.get_mut(&file).and_then(|r| r.statements.iter_mut().find(|s| s.state == State::Queued));
         match (next, link) {
+            (Some(s), Some(link)) if !stop && link.writes && let Some(why) = db::refused_in_writes(&s.sql) => {
+                // Not sent: it fails as the database would, and the run stops there.
+                s.state = State::Failed(why.to_owned());
+                s.elapsed = Some(Duration::ZERO);
+                if let Some(run) = &mut self.run { run.failed = true; run.statements += 1; }
+                self.send_next();
+            }
             (Some(s), Some(link)) if !stop => {
                 s.state = State::Running;
                 link.db.run(s.id, s.sql.clone());
@@ -1906,13 +2082,16 @@ impl Sql {
         self.mark = None;
         let total = statement::seconds(now.saturating_duration_since(run.started));
         let n = run.statements;
-        self.notice = Some(match (run.stopping, run.failed, n) {
+        let notice = match (run.stopping, run.failed, n) {
             (true, _, _) if run.restarted => format!("Stopped after {total}; {}", duckdb::RESTARTED),
             (true, _, _) => format!("Stopped after {total}"),
             (false, true, _) => format!("Failed after {total}"),
             (false, false, 1) => format!("Ran 1 statement in {total} client time"),
             (false, false, n) => format!("Ran {n} statements in {total} client time"),
-        });
+        };
+        // A Stop or an error that aborted the write transaction: only Rollback goes on.
+        let aborted = self.links.iter().any(|l| l.serial == run.link && l.tx == Tx::Aborted);
+        self.notice = Some(if aborted { format!("{notice}; the transaction was aborted: Rollback") } else { notice });
     }
 
     /// Ends the run at once (its file closed): the running statement is interrupted and the rest skipped.
@@ -1954,7 +2133,7 @@ impl Sql {
     fn apply_event(&mut self, event: Event) {
         let serial = match &event {
             Event::Opened { connection, .. } | Event::Page { connection, .. } | Event::Failed { connection, .. }
-                | Event::Catalog { connection, .. } => *connection,
+                | Event::Catalog { connection, .. } | Event::Transaction { connection, .. } => *connection,
             Event::Read { .. } => {
                 let Event::Read { connection, request, tables } = event else { return };
                 self.compared(connection, request, tables);
@@ -1995,10 +2174,31 @@ impl Sql {
                 }
                 self.panel_dirty = true;
             }
+            Event::Transaction { tx, done, .. } => {
+                let link = &mut self.links[at];
+                link.tx = tx;
+                let name = link.connection.name.clone();
+                match done {
+                    Some(done) => {
+                        let verb = if link.ending.take() == Some(true) { "Commit" } else { "Rollback" };
+                        self.notice = Some(match done {
+                            db::Done::Committed => format!("Committed {name}"),
+                            db::Done::RolledBack => format!("Rolled back {name}"),
+                            db::Done::Failed(e) if tx == Tx::None => format!("{verb} failed: {e}; the transaction was rolled back"),
+                            db::Done::Failed(e) => format!("{verb} failed: {e}"),
+                        });
+                        self.end_cursors(&name);
+                    }
+                    None if tx == Tx::Aborted => self.notice = Some(format!("The transaction on {name} was aborted: Rollback")),
+                    None => {}
+                }
+            }
             Event::Opened { catalog, .. } => match catalog {
                 Ok(catalog) => {
                     self.links[at].catalog = Some(catalog);
-                    self.notice = Some(format!("Connected to {} (read-only)", self.links[at].connection.name));
+                    let name = &self.links[at].connection.name;
+                    self.notice = Some(if self.links[at].writes { format!("Connected to {name}: writes allowed, in a transaction until Commit or Rollback") }
+                        else { format!("Connected to {name} (read-only)") });
                     self.panel_dirty = true;
                 }
                 Err(e) => {

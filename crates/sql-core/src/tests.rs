@@ -1,6 +1,8 @@
 //! The core through its command seam, with Lenz Code's session on a real consoles folder and real SQLite databases.
 use super::*;
 
+mod writes;
+
 pub(crate) const NUMBERS: &str = "create table t(x integer, label text); insert into t values (1, 'one'), (2, ''), (3, null);";
 const ENDLESS: &str = "with recursive n(i) as (select 1 union all select i + 1 from n) select max(i) from n";
 
@@ -508,7 +510,7 @@ fn the_form_moves_with_tab_lists_every_kind_and_refuses_kinds_without_a_driver()
     assert_eq!(f.sql.run(Command::EditConnection, &mut f.editor), Err(NO_CONNECTIONS));
     f.sql.run(Command::AddConnection, &mut f.editor).unwrap();
     assert_eq!(f.sql.run(Command::Run, &mut f.editor), Err("Close the dialog first"));
-    for _ in 0..3 { f.sql.run(Command::FormNext, &mut f.editor).unwrap(); }
+    for _ in 0..4 { f.sql.run(Command::FormNext, &mut f.editor).unwrap(); }
     assert_eq!(f.form().focus, Stop::Test);
     f.sql.run(Command::FormPrevious, &mut f.editor).unwrap();
     assert_eq!(f.form().focus, Stop::Field(Field::Id));

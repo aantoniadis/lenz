@@ -678,7 +678,8 @@ with `panel` set draws its own panel on the left: Lenz Code's explorer, its togg
 hidden (`State::shows_explorer`) while the folder still serves Quick Open. The host supplies each file's SQL dialect and
 catalog by path (`Command::SetHostSql`; Lenz Code's own SQL Dialect and metadata do not apply there) and marks a
 range of a file (`Command::SetHostMark`, Lenz SQL's running statement), painted under occurrence marks in both
-adapters. Its run controls for a file (`Command::SetHostRuns`, each a `code_core::host::HostRun` line, mark and
+adapters. Files whose tab and status item take the theme's error colour are named with `Command::SetHostWarn`
+(Lenz SQL's Production consoles; `State::host_warned`, `State::host_warns_active`). Its run controls for a file (`Command::SetHostRuns`, each a `code_core::host::HostRun` line, mark and
 tooltip) replace that file's test controls in the test-run column of both adapters; a click on one starts no test
 run but counts in `State::host_run_click`, which the host acts on once per count. The terminal adapter's `code_tui::Editor` draws the view into a part of the host's screen, takes the
 events the host leaves it and runs Lenz Code's close flow on quit; the host enters and restores the terminal with

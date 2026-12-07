@@ -69,7 +69,7 @@ mod tests {
     use super::*;
     use crate::connections::Kind;
 
-    fn connection(id: &str) -> Connection { Connection { id: id.into(), name: id.into(), kind: Kind::Sqlite, path: "x.db".into(), server: None } }
+    fn connection(id: &str) -> Connection { Connection { id: id.into(), name: id.into(), kind: Kind::Sqlite, path: "x.db".into(), server: None, production: false } }
 
     #[test]
     fn each_connection_gets_a_folder_with_an_empty_console_once_and_existing_files_stay() {

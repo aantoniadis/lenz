@@ -502,9 +502,11 @@ fn the_gutter_marks_the_running_statement_and_an_outcome_click_shows_its_tab(cx:
     assert_eq!(states(&mut f), [State::Done, State::Stopped, State::Skipped], "an outcome's click runs nothing");
 }
 
+/// Picks `command` in the menu by a click, the keys first bringing its row into view.
 fn menu(f: &mut Fixture, command: &Command) {
-    f.v.simulate_keystrokes("f7");
-    click(f, &format!("command-{}", MENU.iter().position(|c| c == command).unwrap()));
+    let n = MENU.iter().position(|c| c == command).unwrap();
+    f.v.simulate_keystrokes(format!("f7 {}", "down ".repeat(n)).trim_end());
+    click(f, &format!("command-{n}"));
 }
 
 fn form(f: &mut Fixture) -> sql_core::Form {
@@ -769,4 +771,73 @@ fn compare_schemas_writes_the_connections_ddl_and_starts_lenz_diff(cx: &mut Test
     assert_eq!(std::fs::read_to_string(written.join("tables/t.sql")).unwrap(), "CREATE TABLE t (\n  x INTEGER,\n  label TEXT\n);\n");
     assert_eq!(dialog(&mut f), None);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;", "the keys typed in the dialog reached no file");
+}
+
+/// What another program reads in the fixture's database: row 1's label.
+fn label(f: &Fixture) -> String {
+    rusqlite::Connection::open_with_flags(f._dir.path().join("a.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+        .query_row("select label from t where x = 1", [], |r| r.get(0)).unwrap()
+}
+
+#[gpui::test]
+fn a_production_connection_asks_for_its_name_and_commit_and_rollback_stay_in_view(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    let list = f._dir.path().join("config/lenz-sql/connections.toml");
+    std::fs::write(&list, std::fs::read_to_string(&list).unwrap() + "production = true\n").unwrap();
+    menu(&mut f, &Command::Reload);
+    let path = console(&mut f, "update t set label = 'changed' where x = 1;", 0);
+    let db = f._dir.path().join("a.db");
+    let before = std::fs::read(&db).unwrap();
+    let status = |f: &mut Fixture| read(f, |w, cx| w.sql.status(w.session(cx)));
+    assert_eq!(status(&mut f), "Numbers · SQLite · Production · read-only");
+    assert!(read(&mut f, |w, cx| w.session(cx).state().host_warns_active()), "the tab and status item take the error colour");
+    menu(&mut f, &Command::AllowWrites);
+    // The question holds every key: grid letters, Run, the panel's and Lenz Code's keys only type or do nothing.
+    f.v.simulate_keystrokes("s c e f / ctrl-enter f6 alt-1 ctrl-s");
+    assert_eq!(dialog(&mut f), Some(Dialog::AllowWrites { id: "Numbers".into(), name: "Numbers".into(), typed: "scef/".into() }));
+    assert_eq!((text_of(&mut f), states(&mut f), read(&mut f, |w, _| (w.sql.area(), w.sql.panel().selected()))),
+        ("update t set label = 'changed' where x = 1;".to_owned(), Vec::new(), (Area::Editor, None)));
+    draw(&mut f.v);
+    assert!(f.v.debug_bounds("writes-name").is_some());
+    f.v.simulate_keystrokes("enter");
+    assert_eq!(read(&mut f, |w, _| w.sql.notice().map(str::to_owned)), Some("The name does not match: Numbers stays read-only".into()));
+    menu(&mut f, &Command::AllowWrites);
+    f.v.simulate_keystrokes("x escape");
+    assert_eq!((dialog(&mut f), status(&mut f)), (None, "Numbers · SQLite · Production · read-only".to_owned()));
+    assert_eq!(std::fs::read(&db).unwrap(), before);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "update t set label = 'changed' where x = 1;");
+
+    menu(&mut f, &Command::AllowWrites);
+    f.v.write_to_clipboard(gpui::ClipboardItem::new_string("Num\nbers".into()));
+    f.v.simulate_keystrokes("ctrl-v");
+    click(&mut f, "writes-allow");
+    settle(&mut f, |w, cx| w.sql.status(w.session(cx)).ends_with("writes allowed"));
+    f.v.simulate_keystrokes("ctrl-enter");
+    settle(&mut f, |_, _| true);
+    assert_eq!(states(&mut f), [State::Done]);
+    assert!(f.v.debug_bounds("transaction").is_some(), "the transaction shows with Commit and Rollback");
+    // A narrow window keeps Rollback inside it.
+    for (w, h) in [(420.0, 300.0), (240.0, 160.0)] {
+        f.v.simulate_resize(size(px(w), px(h)));
+        draw(&mut f.v);
+        let rollback = f.v.debug_bounds("Rollback").unwrap_or_else(|| panic!("Rollback is drawn at {w}"));
+        assert!(rollback.right() <= px(w) && rollback.left() >= px(0.0), "Rollback {rollback:?} inside {w}");
+    }
+    f.v.simulate_resize(size(px(900.0), px(700.0)));
+    assert_eq!(label(&f), "one");
+    // Another file, without results: Commit and Rollback stay.
+    menu(&mut f, &Command::NewConsole);
+    settle(&mut f, |_, _| true);
+    assert!(f.v.debug_bounds("Rollback").is_some());
+    click(&mut f, "Rollback");
+    settle(&mut f, |w, _| w.sql.notice() == Some("Rolled back Numbers"));
+    assert!(f.v.debug_bounds("transaction").is_none());
+    assert_eq!(label(&f), "one");
+    editor(&mut f, Code::Open(path));
+    settle(&mut f, |_, _| true);
+    f.v.simulate_keystrokes("ctrl-enter");
+    settle(&mut f, |_, _| true);
+    click(&mut f, "Commit");
+    settle(&mut f, |w, _| w.sql.notice() == Some("Committed Numbers"));
+    assert_eq!(label(&f), "changed");
 }
