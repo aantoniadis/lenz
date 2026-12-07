@@ -94,7 +94,7 @@ fn without_connections_every_size_renders_and_says_how_to_add_one() {
 fn f9_runs_the_statement_at_the_caret_and_the_pane_shows_its_result() {
     let text = "select 1;\nselect x, label from t order by x;\nselect 3;\n";
     let (_dir, mut app, path) = console(text);
-    let rows = screen(&mut app, 100, 30);
+    let rows = screen(&mut app, 140, 30);
     assert!(shows(&rows, "Numbers · SQLite · read-only"), "the status item is Lenz SQL's: {rows:#?}");
     assert!(!shows(&rows, "LSP"), "no language server item");
     caret(&mut app, text.find("select x").unwrap() + 3);
@@ -288,7 +288,7 @@ fn the_pane_heading_resizes_and_its_tabs_show_a_result() {
     app.handle(mouse(MouseEventKind::Up(MouseButton::Left), 99, 10));
     screen(&mut app, 100, 30);
     assert_eq!(app.pane_at.y, 10, "dragged up to row 10");
-    app.handle(mouse(MouseEventKind::Down(MouseButton::Left), 5, app.pane_at.y + 2));
+    app.handle(mouse(MouseEventKind::Down(MouseButton::Left), app.pane_at.x + 5, app.pane_at.y + 2));
     assert_eq!(app.sql.area(), Area::Results, "a click in the grid gives it the keys");
     app.handle(mouse(MouseEventKind::Down(MouseButton::Left), 50, 3));
     assert_eq!(app.sql.area(), Area::Editor, "a click in Lenz Code's view takes them back");
@@ -424,4 +424,69 @@ fn delete_asks_whether_to_keep_the_consoles_folder() {
     keys(&mut app, &[KeyCode::Enter]);
     assert_eq!(std::fs::read_to_string(dir.path().join("config/lenz-sql/connections.toml")).unwrap(), "");
     assert!(app.sql.consoles().join("Numbers/console.sql").exists());
+}
+
+fn click(app: &mut App, column: u16, row: u16) {
+    for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {
+        app.handle(Event::Mouse(MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE }));
+    }
+    settle(app);
+}
+
+fn active_text(app: &App) -> String {
+    let s = app.editor.session().state();
+    s.active().and_then(|t| s.view(t.id())).and_then(|v| { let snap = v.snapshot(); snap.copy_range(0..snap.len_bytes()) }).unwrap_or_default()
+}
+
+#[test]
+fn the_database_panel_opens_a_console_reads_the_schema_and_hides_by_keys_and_the_pointer() {
+    let dir = folder(Some(NUMBERS));
+    let mut app = App::new(config(dir.path()));
+    settle(&mut app);
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+    let rows = screen(&mut app, 100, 30);
+    assert!(rows[0].starts_with(" Database") && rows[1].starts_with(" ▸ S Numbers"), "{rows:#?}");
+    assert_eq!(rows[1].chars().nth(30), Some('│'), "Lenz Code's view starts right of the panel's line");
+    // A click on a node opens it; on a console, opens the console in Lenz Code's view.
+    click(&mut app, 10, 1);
+    click(&mut app, 10, 2);
+    let rows = screen(&mut app, 100, 30);
+    assert!(rows[2].starts_with("   ▾   Consoles") && rows[3].starts_with("         console.sql") && rows[4].starts_with("   ▸   Schema"), "{rows:#?}");
+    click(&mut app, 10, 3);
+    let console = app.sql.consoles().join("Numbers/console.sql");
+    settle_until(&mut app, |app| app.editor.session().state().active().is_some_and(|t| t.source() == console && t.loaded()));
+    assert_eq!(app.sql.area(), Area::Editor);
+    // Keys: Alt+1 to the panel, End to Schema, Right reads it; speed search finds a column; Esc twice back to the text.
+    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    keys(&mut app, &[KeyCode::End, KeyCode::Right]);
+    settle_until(&mut app, |app| app.sql.panel().rows().iter().any(|r| r.label == "t"));
+    keys(&mut app, &[KeyCode::Down, KeyCode::Enter]);
+    let rows = screen(&mut app, 100, 30);
+    assert!(rows[6].starts_with("           x INTEGER") && rows[7].starts_with("           label TEXT"), "{rows:#?}");
+    keys(&mut app, &[KeyCode::Char('l'), KeyCode::Char('a')]);
+    assert_eq!(app.sql.panel().selected_row().map(|r| r.label.as_str()), Some("label TEXT"));
+    keys(&mut app, &[KeyCode::Esc, KeyCode::Esc, KeyCode::Char('x')]);
+    assert_eq!(app.sql.area(), Area::Editor);
+    assert_eq!(active_text(&app), "x");
+    assert_eq!(std::fs::read_to_string(&console).unwrap(), "", "typing went to the text, unsaved");
+    // Its edge drags its width; × hides it and gives Lenz Code's view the room; Alt+1 shows it with the keys.
+    let mouse = |kind, column| Event::Mouse(MouseEvent { kind, column, row: 5, modifiers: KeyModifiers::NONE });
+    app.handle(mouse(MouseEventKind::Down(MouseButton::Left), 30));
+    app.handle(mouse(MouseEventKind::Drag(MouseButton::Left), 40));
+    app.handle(mouse(MouseEventKind::Up(MouseButton::Left), 40));
+    assert_eq!(app.sql.panel().width, 40);
+    let rows = screen(&mut app, 100, 30);
+    click(&mut app, 38, 0);
+    assert!(!app.sql.panel().shown, "{rows:#?}");
+    let rows = screen(&mut app, 100, 30);
+    assert!(!rows[0].contains("Database") && rows[1].contains("console.sql"), "{rows:#?}");
+    assert_eq!(active_text(&app), "x", "hiding changed no document");
+    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    assert!(app.sql.panel().shown && app.sql.area() == Area::Panel);
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+    keys(&mut app, &[KeyCode::End, KeyCode::Up, KeyCode::Home, KeyCode::PageDown]);
+    // The + in its title opens the connection form.
+    screen(&mut app, 100, 30);
+    click(&mut app, 36, 0);
+    assert!(matches!(app.sql.dialog(), Some(Dialog::Form(_))));
 }

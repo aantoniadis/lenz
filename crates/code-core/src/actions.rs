@@ -115,7 +115,7 @@ impl Session {
     pub fn navigation(&self) -> Vec<(CommandId, &'static str)> {
         let state = self.state();
         let explorer = state
-            .has_tree()
+            .shows_explorer()
             .then_some((CommandId::ToggleExplorer, ""));
         let mut buttons: Vec<_> = explorer
             .into_iter()

@@ -2781,6 +2781,8 @@ impl State {
     pub fn hidden(&self, id: CommandId) -> bool { self.host.as_ref().is_some_and(|h| h.hides(id)) }
     /// Whether Lenz Code's own status items and start text stay hidden for the host's.
     pub fn plain(&self) -> bool { self.host.as_ref().is_some_and(|h| h.plain) }
+    /// Whether Lenz Code's explorer can show: a folder or library is open and no host draws its own panel there.
+    pub fn shows_explorer(&self) -> bool { self.has_tree() && !self.host.as_ref().is_some_and(|h| h.panel) }
     /// The range of `tab` its host marks (the running statement).
     pub fn host_mark(&self, tab: &Tab) -> Option<std::ops::Range<usize>> {
         self.host_mark.as_ref().filter(|(path, _)| *path == tab.source).map(|(_, range)| range.clone())
@@ -4075,7 +4077,7 @@ impl Session {
             CommandId::SplitRight => (self.state.settings.split == Some(Split::Columns)).then_some("Already split side by side"),
             CommandId::SplitDown => (self.state.settings.split == Some(Split::Rows)).then_some("Already split one above the other"),
             CommandId::Unsplit | CommandId::FocusOtherPane | CommandId::EnlargeFirstPane | CommandId::EnlargeSecondPane => self.state.settings.split.is_none().then_some("The file panel is not split"),
-            CommandId::WidenExplorer | CommandId::NarrowExplorer => (!self.state.has_tree()).then_some("No folder or library is open"),
+            CommandId::WidenExplorer | CommandId::NarrowExplorer => (!self.state.shows_explorer()).then_some("No folder or library is open"),
             CommandId::TallerResults | CommandId::ShorterResults => self.state.results().is_none().then_some("No search results are shown"),
             CommandId::TallerTerminal | CommandId::ShorterTerminal => (!self.state.terminal().shown()).then_some("The terminal is hidden"),
             CommandId::MoveTabToOtherPane => match (self.state.settings.split, self.state.active) {
@@ -4084,7 +4086,7 @@ impl Session {
                 _ => None,
             },
             CommandId::FoldersFirst | CommandId::AllByName => ((id == CommandId::FoldersFirst) == self.state.settings.folders_first).then_some("Already sorted this way"),
-            CommandId::ToggleExplorer => (!self.state.has_tree()).then_some("No folder or library is open"),
+            CommandId::ToggleExplorer => (!self.state.shows_explorer()).then_some("No folder or library is open"),
             CommandId::LocateFile => match self.state.active() {
                 None => Some("No file is open"),
                 _ if self.state.active_in_tree().is_none() => Some("The file is not in the explorer"),

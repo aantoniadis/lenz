@@ -19,7 +19,7 @@ fn gui_a_hosts_hidden_commands_leave_the_toolbar_and_its_status_bar_is_plain(cx:
 
     let kept = all[0];
     let hidden: Vec<CommandId> = all[1..].to_vec();
-    let host = code_core::host::Host { hidden_groups: vec![CommandGroup::LanguageServers, CommandGroup::Dialect, CommandGroup::Sql], hidden: hidden.clone(), plain: true };
+    let host = code_core::host::Host { hidden_groups: vec![CommandGroup::LanguageServers, CommandGroup::Dialect, CommandGroup::Sql], hidden: hidden.clone(), plain: true, panel: false };
     f.view.update(&mut v, |r, cx| {
         r.dispatch(Command::SetHost(Some(host)), cx);
         r.dispatch(Command::SetHostStatus("Numbers · SQLite".into()), cx);

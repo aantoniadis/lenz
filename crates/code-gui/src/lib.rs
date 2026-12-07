@@ -544,7 +544,7 @@ impl SourceGeometry {
             top: (view.tab().top_line(), view.tab().top_row()), column: view.tab().column(),
             cols: state.wrap_cols(view.tab()), size: state.text_size(view.tab().pane()),
             breadcrumbs: state.breadcrumbs(), split: state.split(),
-            explorer: reader.tree_shown && state.has_tree(), results: state.results().is_some(),
+            explorer: reader.tree_shown && state.shows_explorer(), results: state.results().is_some(),
             sticky: state.sticky_scroll(), annotation_cols: state.annotation_cols(view.tab()),
             layout: reader.layout, viewport: (reader.width.to_bits(), reader.height.to_bits(), reader.char_w.to_bits(), reader.body_bottom().to_bits()),
         })
@@ -562,7 +562,7 @@ impl SourceGeometry {
             && self.top == (view.tab().top_line(), view.tab().top_row()) && self.column == view.tab().column()
             && self.cols == state.wrap_cols(view.tab()) && self.size == state.text_size(view.tab().pane())
             && self.breadcrumbs == state.breadcrumbs() && self.split == state.split()
-            && self.explorer == (reader.tree_shown && state.has_tree()) && self.results == state.results().is_some()
+            && self.explorer == (reader.tree_shown && state.shows_explorer()) && self.results == state.results().is_some()
             && self.sticky == state.sticky_scroll() && self.annotation_cols == state.annotation_cols(view.tab())
             && self.layout == reader.layout && self.viewport == (reader.width.to_bits(), reader.height.to_bits(), reader.char_w.to_bits(), reader.body_bottom().to_bits())
             && !matches!(view.rendering(), Some(Rendering::Preview(_) | Rendering::Pending))
@@ -1250,7 +1250,7 @@ impl ReaderView {
             self.tree_shown = true;
             self.tree_sel = self.session.state().active_in_tree();
             self.tree_reveal = true;
-            if !self.session.state().has_tree() { self.tree_focus = false; }
+            if !self.session.state().shows_explorer() { self.tree_focus = false; }
         } else if library_read && self.tree_sel == self.session.state().active_in_tree() {
             self.tree_reveal = true;
         }
@@ -2165,7 +2165,7 @@ impl ReaderView {
             }
             // Ctrl+Shift+E shows and focuses the explorer; Ctrl+T finds declarations (workspace symbols).
             ("e", true, true) => {
-                self.tree_focus = self.session.state().has_tree();
+                self.tree_focus = self.session.state().shows_explorer();
                 self.results_focus &= !self.tree_focus;
                 self.tree_shown |= self.tree_focus;
                 cx.notify();
@@ -4636,7 +4636,7 @@ impl ReaderView {
             return cx.notify();
         }
         // In the explorer: the row under the pointer is highlighted, and its menu offers what can be made there.
-        if self.session.state().has_tree() && x < self.sidebar_w && y >= toolbar_h() + line_h() {
+        if self.session.state().shows_explorer() && x < self.sidebar_w && y >= toolbar_h() + line_h() {
             let row = ((y - toolbar_h() - line_h()) / line_h()) as usize;
             let i = self.tree_scroll + row;
             if let Some(path) = self.session.state().tree_rows().nth(i).map(|r| r.path.clone()) {
@@ -5987,7 +5987,8 @@ impl ReaderView {
     #[cfg(feature = "test-support")]
     pub fn run_control_point(&self, pane: u8, row: usize) -> Option<(f32, f32)> {
         let g = self.panes.iter().find(|g| g.pane == pane && g.run > 0.0)?;
-        Some((f32::from(g.text.origin.x) - g.ann - g.run / 2.0, f32::from(g.text.origin.y) + line_h() * (row as f32 + 0.5)))
+        let at = self.global(Bounds { origin: gpui::point(g.text.origin.x - px(g.ann + g.run / 2.0), g.text.origin.y + px(line_h() * (row as f32 + 0.5))), size: Default::default() });
+        Some((f32::from(at.origin.x), f32::from(at.origin.y)))
     }
     /// For tests: the hierarchy markers painted in the gutters: pane and the line's arrows.
     #[cfg(feature = "test-support")]
@@ -6602,7 +6603,7 @@ impl ReaderView {
             None if !start.is_empty() => None,
             None if split.is_some() => Some("Open a file here, or drag a tab to this pane"),
             _ if state.archive_tree().title().is_some() => Some("Choose an entry in the tree. Enter opens it; the Up row leaves the archive."),
-            _ if state.has_tree() => Some("Pick a file in the tree, or find one with Ctrl+P"),
+            _ if state.shows_explorer() => Some("Pick a file in the tree, or find one with Ctrl+P"),
             _ => Some("Open a file to read it (Ctrl+O)"),
         };
         let hscroll = tab.map_or(0.0, |t| t.column() as f32 * self.char_w);
@@ -6781,7 +6782,7 @@ impl Render for ReaderView {
         // while it has focus. The files panel, its toolbar and tabs, takes the rest.
         let narrow = self.width < 320.0;
         let explorer_w = self.layout.explorer_width.map_or((self.width * 0.35).clamp(120.0, 280.0), |w| (w as f32).clamp(120.0, (self.width - 160.0).max(120.0)));
-        self.sidebar_w = if self.session.state().has_tree() && self.tree_shown && (!narrow || self.tree_focus) { if narrow { self.width } else { explorer_w } } else { 0.0 };
+        self.sidebar_w = if self.session.state().shows_explorer() && self.tree_shown && (!narrow || self.tree_focus) { if narrow { self.width } else { explorer_w } } else { 0.0 };
         let (server_cell, message_cell, position_cell, sql_cell, server_action) = self.status_segments();
         let attention = self.session.state().provider().is_some_and(|v| matches!(v.status, code_core::semantics::Status::Missing(_) | code_core::semantics::Status::Failed(_) | code_core::semantics::Status::Disabled | code_core::semantics::Status::Restricted(_)));
         let server_color = if attention { palette.error } else { palette.accent };

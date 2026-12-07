@@ -11,7 +11,7 @@ fn orders() -> Arc<Catalog> {
 }
 
 fn sql_host() -> Host {
-    Host { hidden_groups: vec![CommandGroup::Git, CommandGroup::Metadata, CommandGroup::Dialect, CommandGroup::Terminal], hidden: vec![CommandId::About], plain: true }
+    Host { hidden_groups: vec![CommandGroup::Git, CommandGroup::Metadata, CommandGroup::Dialect, CommandGroup::Terminal], hidden: vec![CommandId::About], plain: true, panel: false }
 }
 
 /// A project with two SQL files, its first open.

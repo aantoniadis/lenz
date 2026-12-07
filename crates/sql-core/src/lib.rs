@@ -16,6 +16,7 @@ pub mod connections;
 pub mod consoles;
 mod gutter;
 pub mod history;
+pub mod panel;
 pub mod result;
 pub mod split;
 pub mod sqlite;
@@ -59,8 +60,15 @@ pub fn host() -> code_core::host::Host {
             G::Annotations, G::Branches, G::GitCompare, G::Changes, G::Projects, G::CodeNavigation],
         hidden: vec![CommandId::About, CommandId::OpenFolder, CommandId::OpenRecent, CommandId::OpenFolderInProjectTab, CommandId::CloseProjectTab,
             CommandId::NewWindow, CommandId::FolderTrust, CommandId::TrustProjectTools, CommandId::UntrustProjectTools, CommandId::MarkdownSource,
-            CommandId::OpenInEditor, CommandId::GoToTest, CommandId::CreateTest],
+            CommandId::OpenInEditor, CommandId::GoToTest, CommandId::CreateTest,
+            // Lenz SQL's Database panel takes the explorer's place.
+            CommandId::ToggleExplorer, CommandId::LocateFile, CommandId::WidenExplorer, CommandId::NarrowExplorer, CommandId::NewExplorerFile,
+            CommandId::NewExplorerFolder, CommandId::RenameExplorerEntry, CommandId::MoveExplorerEntry, CommandId::DeleteExplorerEntry,
+            CommandId::DeleteExplorerPermanently, CommandId::CopyExplorerEntry, CommandId::PasteExplorerEntry, CommandId::CancelExplorerCopy,
+            CommandId::CopyExplorerFullPath, CommandId::CopyExplorerName, CommandId::CopyExplorerRelativePath, CommandId::ExplorerHistory,
+            CommandId::CompareSelected, CommandId::FoldersFirst, CommandId::AlwaysSelectOpenedFile, CommandId::AllByName, CommandId::RunExplorerTests],
         plain: true,
+        panel: true,
     }
 }
 
@@ -83,6 +91,9 @@ pub struct Config {
     pub clock: Clock,
     /// The home trash, `$XDG_DATA_HOME/Trash`, where Delete Connection can move a consoles folder.
     pub trash: Option<PathBuf>,
+    /// The Database panel's shown state, width and expansion, `$XDG_STATE_HOME/lenz-sql/panel.json`; none: kept in
+    /// memory only.
+    pub panel: Option<PathBuf>,
 }
 
 impl Config {
@@ -115,6 +126,7 @@ impl Config {
             editor,
             clock: Arc::new(Instant::now),
             trash: data.as_ref().and_then(|d| d.parent()).map(|d| d.join("Trash")),
+            panel: state.as_ref().map(|d| d.join("panel.json")),
         }
     }
 }
@@ -219,6 +231,28 @@ pub enum Command {
     FormSave,
     /// Enter: the focused button, else Save.
     FormSubmit,
+    /// The Database panel takes the keys, shown first if hidden; with the keys already, it hides.
+    FocusPanel,
+    /// Show or hide the Database panel.
+    TogglePanel,
+    /// A tree key in the Database panel, with the rows it shows for Page Up/Down.
+    PanelKey(lenz_content::tree::Key, usize),
+    /// Select the panel's row at this index (a click).
+    PanelSelect(usize),
+    /// Expand or collapse the panel's row at this index (a click on its chevron).
+    PanelToggle(usize),
+    /// Open the panel's row at this index: expand or collapse a node, open a console.
+    PanelActivate(usize),
+    /// The panel's speed search.
+    PanelSearch(lenz_content::tree::SearchInput),
+    /// The panel's width in character cells (a drag of its edge).
+    PanelWidth(u16),
+    /// Read the target connection's schema and consoles again.
+    RefreshSchema,
+    /// A new console file in the target connection's folder, opened.
+    NewConsole,
+    /// Select the active console in the Database panel.
+    LocateConsole,
 }
 
 /// A move of the grid's selection; a page is the rows the adapter shows.
@@ -241,6 +275,8 @@ pub enum Area {
     Editor,
     /// The results pane's grid.
     Results,
+    /// The Database panel.
+    Panel,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,7 +291,8 @@ pub enum Move {
 pub const MENU: &[Command] = &[
     Command::Run, Command::RunFile, Command::Stop, Command::FetchMore, Command::ViewValue, Command::Copy,
     Command::CopyWithHeaders, Command::ChooseConnection, Command::AddConnection, Command::EditConnection, Command::DeleteConnection,
-    Command::History, Command::Reload, Command::About, Command::Quit,
+    Command::History, Command::FocusPanel, Command::TogglePanel, Command::NewConsole, Command::LocateConsole, Command::RefreshSchema,
+    Command::Reload, Command::About, Command::Quit,
 ];
 
 impl Command {
@@ -302,6 +339,16 @@ impl Command {
             Command::FormTest => "Test",
             Command::FormSave => "Save",
             Command::FormSubmit => "Submit",
+            Command::FocusPanel => "Database Panel",
+            Command::TogglePanel => "Show / Hide Database Panel",
+            Command::PanelKey(..) | Command::PanelSelect(_) => "Move in Database Panel",
+            Command::PanelToggle(_) => "Expand or Collapse",
+            Command::PanelActivate(_) => "Open in Database Panel",
+            Command::PanelSearch(_) => "Search Database Panel",
+            Command::PanelWidth(_) => "Resize Database Panel",
+            Command::RefreshSchema => "Refresh Schema",
+            Command::NewConsole => "New Console",
+            Command::LocateConsole => "Select Opened Console",
         }
     }
 
@@ -316,6 +363,7 @@ impl Command {
             Command::RunFile => Some("Ctrl+Shift+Enter"),
             Command::Stop => Some("Ctrl+F2"),
             Command::SwitchArea => Some("F6"),
+            Command::FocusPanel => Some("Alt+1"),
             _ => None,
         }
     }
@@ -374,6 +422,8 @@ struct Link {
     /// The schema once open; `None` while opening.
     catalog: Option<Arc<Catalog>>,
     history: history::History,
+    /// The last Refresh's number: an older one's schema is dropped.
+    schema: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -447,8 +497,8 @@ struct Settings {
 /// What Lenz SQL last told Lenz Code, so it tells it again only on a change.
 #[derive(Default)]
 struct Told {
-    /// Each file's link serial and whether its catalog went with it.
-    sql: HashMap<PathBuf, (u64, bool)>,
+    /// Each file's link serial and the catalog that went with it (by address; 0: none).
+    sql: HashMap<PathBuf, (u64, usize)>,
     mark: Option<(PathBuf, Range<usize>)>,
     status: String,
     notice: Option<String>,
@@ -486,6 +536,11 @@ pub struct Sql {
     area: Area,
     /// Whether the shown result's filter is being typed.
     filtering: bool,
+    panel: panel::Panel,
+    /// The panel's rows need building again (connections, consoles or a schema changed).
+    panel_dirty: bool,
+    /// The files open at the last sync: a change may have added a console.
+    panel_open: HashSet<PathBuf>,
 }
 
 /// Why a command needs a connection.
@@ -494,6 +549,8 @@ const NO_FILE: &str = "Open an SQL file first";
 const RUNNING: &str = "A run is in progress: Stop it first";
 const NO_CONNECTIONS: &str = "No connections yet: add one (Add Connection…)";
 const NO_FORM: &str = "No connection form is open";
+const PANEL_HIDDEN: &str = "The Database panel is hidden: show it with Alt+1";
+const NO_ROW: &str = "No such row in the Database panel";
 /// Delete Connection's choices: keep the folder, trash it, cancel.
 pub const DELETE_CHOICES: usize = 3;
 
@@ -501,7 +558,7 @@ impl Sql {
     /// Lenz SQL: its consoles folder with one folder per connection, and the editor's session for Lenz Code's view,
     /// with the host profile set. The adapter opens the view on [`Sql::consoles`].
     pub fn new(config: Config) -> (Self, Session) {
-        let Config { connections: list, history, consoles: root, files, editor, clock, trash } = config;
+        let Config { connections: list, history, consoles: root, files, editor, clock, trash, panel } = config;
         let config = Settings { connections: list, history, clock, trash };
         let (connections, mut problems) = connections::load(config.connections.as_deref());
         problems.extend(consoles::ensure(&root, &connections));
@@ -512,8 +569,14 @@ impl Sql {
         let sql = Self {
             config, consoles: root, connections, problems, files: consoles::Files::load(files), dialog: None, notice, clipboard: None,
             links: Vec::new(), failed: HashMap::new(), results: HashMap::new(), gutters: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
-            outbox, inbox, serial: 0, area: Area::Editor, filtering: false,
+            outbox, inbox, serial: 0, area: Area::Editor, filtering: false, panel: panel::Panel::load(panel), panel_dirty: true,
+            panel_open: HashSet::new(),
         };
+        let mut sql = sql;
+        sql.panel.read_consoles(&sql.consoles);
+        let schemas: Vec<String> = sql.panel.schemas_shown().map(str::to_owned).collect();
+        for id in schemas { sql.open(&id); }
+        sql.rebuild();
         (sql, editor)
     }
 
@@ -527,6 +590,38 @@ impl Sql {
     pub fn dialog(&self) -> Option<&Dialog> { self.dialog.as_ref() }
     /// The last command's outcome or refusal.
     pub fn notice(&self) -> Option<&str> { self.notice.as_deref() }
+    /// The Database panel: its rows, selection, search, shown state and width.
+    pub fn panel(&self) -> &panel::Panel { &self.panel }
+
+    /// The panel's rows again from the connections, their consoles and schemas.
+    fn rebuild(&mut self) {
+        let (links, failed) = (&self.links, &self.failed);
+        let schema = |id: &str| match (links.iter().find(|l| l.connection.id == id), failed.get(id)) {
+            (_, Some(e)) => panel::Schema::Failed(e),
+            (Some(l), None) => l.catalog.as_deref().map_or(panel::Schema::Loading, panel::Schema::Ready),
+            (None, None) => panel::Schema::Closed,
+        };
+        let problems = |c: &Connection| failed.get(&c.id).cloned();
+        self.panel.build(&self.connections, problems, &self.consoles, schema);
+        self.panel_dirty = false;
+    }
+
+    /// The connection Refresh Schema and New Console act on: the panel's selected row's while the panel has the keys,
+    /// else the active file's, else the panel's selected row's.
+    fn target(&self, editor: &Session) -> Option<&Connection> {
+        let selected = || self.panel.selected_row().filter(|_| self.panel.shown).and_then(|r| self.connections.iter().find(|c| c.id == r.connection));
+        if self.area == Area::Panel { return selected(); }
+        active_file(editor).and_then(|f| self.connection_of(&f)).or_else(selected)
+    }
+
+    /// Expands or collapses panel row `i`; an expanded Schema opens its connection, an expanded Consoles reads its files.
+    fn panel_toggle(&mut self, i: usize) {
+        if let Some(id) = self.panel.toggle(i) {
+            if let Some(c) = id.strip_suffix("/schema") { self.open(c); }
+            if id.ends_with("/consoles") || self.connections.iter().any(|c| c.id == id) { self.panel.read_consoles(&self.consoles); }
+        }
+        self.panel_dirty = true;
+    }
 
     /// Where to add a connection, for the empty state.
     pub fn connections_hint(&self) -> String {
@@ -714,7 +809,7 @@ impl Sql {
             Command::ExtendTo { row, column } => shown.filter(|s| *row < s.order.len() && *column < s.rows.columns().len()).map(|_| ()).ok_or("No such value"),
             Command::SelectRow(row) => shown.filter(|s| *row < s.order.len() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No such row"),
             Command::Copy | Command::CopyWithHeaders => shown.filter(|s| !s.order.is_empty() && !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result rows to copy"),
-            Command::SwitchArea if self.area == Area::Results => Ok(()),
+            Command::SwitchArea if self.area != Area::Editor => Ok(()),
             Command::SwitchArea => shown.map(|_| ()).ok_or("This file has no result yet"),
             Command::EditFilter => shown.filter(|s| !s.rows.columns().is_empty()).map(|_| ()).ok_or("No result to filter"),
             Command::EndFilter => self.filtering(editor).map(|_| ()).ok_or("No filter is being typed"),
@@ -724,6 +819,35 @@ impl Sql {
             Command::History => editor.state().active().and_then(|t| editor.state().view(t.id())).and_then(|v| v.edit_disabled()).map_or(Ok(()), Err),
             Command::Dismiss => Err("No dialog is open"),
             Command::MenuMove(_) | Command::MenuRun | Command::MenuPick(_) => Err("No list is open"),
+            Command::FocusPanel | Command::TogglePanel | Command::PanelWidth(_) => Ok(()),
+            Command::PanelKey(..) | Command::PanelSearch(_) | Command::PanelSelect(_) | Command::PanelToggle(_) | Command::PanelActivate(_)
+                if !self.panel.shown => Err(PANEL_HIDDEN),
+            Command::PanelKey(..) | Command::PanelSearch(_) => Ok(()),
+            Command::PanelSelect(i) => self.panel.rows().get(*i).map(|_| ()).ok_or(NO_ROW),
+            Command::PanelToggle(i) => match self.panel.rows().get(*i) {
+                None => Err(NO_ROW),
+                Some(r) if r.expanded.is_none() => Err("This row holds no others"),
+                Some(_) => Ok(()),
+            },
+            Command::PanelActivate(i) => match self.panel.rows().get(*i) {
+                None => Err(NO_ROW),
+                Some(r) if r.expanded.is_some() => Ok(()),
+                Some(r) => match r.item {
+                    panel::Item::Console(_) => Ok(()),
+                    panel::Item::AddConnection => self.ready(&Command::AddConnection, editor),
+                    panel::Item::Column => Err("A column has nothing to open"),
+                    _ => Err("Nothing to open here"),
+                },
+            },
+            Command::RefreshSchema | Command::NewConsole => match self.target(editor) {
+                None => Err("Select a connection in the Database panel first"),
+                Some(c) if command == &Command::RefreshSchema => c.kind.missing().map_or(Ok(()), Err),
+                Some(_) => Ok(()),
+            },
+            Command::LocateConsole => match active_file(editor) {
+                Some(f) if consoles::folder_of(&self.consoles, &f).is_some() => Ok(()),
+                _ => Err("The active file is not a console"),
+            },
         }
     }
 
@@ -743,6 +867,13 @@ impl Sql {
     fn apply(&mut self, command: Command, editor: &mut dyn Editor) -> Effect {
         match command {
             Command::ShowCommands => self.dialog = Some(Dialog::Commands { selected: 0 }),
+            // From the Database panel, Edit and Delete act on the selected row's connection.
+            Command::EditConnection | Command::DeleteConnection if self.area == Area::Panel
+                && let Some(selected) = self.panel.selected_row().and_then(|r| self.connections.iter().position(|c| c.id == r.connection)) => {
+                let to = if command == Command::EditConnection { Choose::Edit } else { Choose::Delete };
+                self.dialog = Some(Dialog::Connections { selected, to });
+                return self.apply(Command::MenuRun, editor);
+            }
             Command::ChooseConnection | Command::EditConnection | Command::DeleteConnection => {
                 let file = active_file(editor.session()).unwrap_or_default();
                 let selected = self.connection_of(&file).and_then(|c| self.connections.iter().position(|x| x.id == c.id)).unwrap_or(0);
@@ -906,6 +1037,77 @@ impl Sql {
                 self.area = if self.area == Area::Editor { Area::Results } else { Area::Editor };
                 self.filtering = false;
             }
+            Command::FocusPanel if self.area == Area::Panel => { self.panel.set_shown(false); self.area = Area::Editor; }
+            Command::FocusPanel => {
+                if !self.panel.shown { self.panel.set_shown(true); }
+                if self.panel.selected().is_none() { self.panel.select(0); }
+                (self.area, self.filtering) = (Area::Panel, false);
+            }
+            Command::TogglePanel => {
+                self.panel.set_shown(!self.panel.shown);
+                if !self.panel.shown && self.area == Area::Panel { self.area = Area::Editor; }
+            }
+            Command::PanelKey(key, page) => {
+                self.area = Area::Panel;
+                let at = self.panel.selected().unwrap_or(0);
+                match lenz_content::tree::action(self.panel.rows().iter(), at, key, page) {
+                    lenz_content::tree::Action::Select(i) | lenz_content::tree::Action::Parent(i) => self.panel.select(i),
+                    lenz_content::tree::Action::Toggle(i) => self.panel_toggle(i),
+                    lenz_content::tree::Action::Open(i) => return self.run(Command::PanelActivate(i), editor).unwrap_or(Effect::None),
+                    lenz_content::tree::Action::Nothing => {}
+                }
+            }
+            Command::PanelSelect(i) => { self.area = Area::Panel; self.panel.select(i); }
+            Command::PanelToggle(i) => { self.area = Area::Panel; self.panel.select(i); self.panel_toggle(i); }
+            Command::PanelActivate(i) => {
+                self.area = Area::Panel;
+                self.panel.select(i);
+                let Some(row) = self.panel.rows().get(i).cloned() else { return Effect::None };
+                match row.item {
+                    _ if row.expanded.is_some() => self.panel_toggle(i),
+                    panel::Item::Console(path) => {
+                        editor.dispatch(Code::Open(path));
+                        self.area = Area::Editor;
+                    }
+                    panel::Item::AddConnection => return self.apply(Command::AddConnection, editor),
+                    _ => {}
+                }
+            }
+            Command::PanelSearch(input) => {
+                self.area = Area::Panel;
+                if let Some(i) = self.panel.search_input(input) { return self.run(Command::PanelActivate(i), editor).unwrap_or(Effect::None); }
+            }
+            Command::PanelWidth(width) => self.panel.set_width(width),
+            Command::RefreshSchema => {
+                let Some(c) = self.target(editor.session()).cloned() else { return Effect::None };
+                self.panel.read_consoles(&self.consoles);
+                self.panel_dirty = true;
+                self.serial += 1;
+                let request = self.serial;
+                match self.links.iter_mut().find(|l| l.connection.id == c.id) {
+                    Some(link) => { link.schema = request; link.db.catalog(request); }
+                    None => { self.failed.remove(&c.id); self.open(&c.id); }
+                }
+                self.notice = Some(format!("Refreshing {}…", c.name));
+            }
+            Command::NewConsole => {
+                let Some(c) = self.target(editor.session()).cloned() else { return Effect::None };
+                let name = panel::new_console_name(&self.consoles.join(&c.id));
+                editor.dispatch(Code::CreateEntry { kind: code_core::create::Kind::File, dir: c.id.as_str().into(), name: name.clone() });
+                self.panel.select_id(format!("{}/consoles/{name}", c.id), &[c.id.clone(), format!("{}/consoles", c.id)]);
+                self.panel.read_consoles(&self.consoles);
+                self.panel_dirty = true;
+                self.area = Area::Editor;
+            }
+            Command::LocateConsole => {
+                let Some(file) = active_file(editor.session()) else { return Effect::None };
+                let (Some(id), Some(name)) = (consoles::folder_of(&self.consoles, &file), file.file_name().and_then(|n| n.to_str())) else { return Effect::None };
+                self.panel.select_id(format!("{id}/consoles/{name}"), &[id.clone(), format!("{id}/consoles")]);
+                if !self.panel.shown { self.panel.set_shown(true); }
+                self.panel.read_consoles(&self.consoles);
+                self.panel_dirty = true;
+                self.area = Area::Panel;
+            }
             Command::EditFilter => (self.area, self.filtering) = (Area::Results, true),
             Command::EndFilter => self.filtering = false,
         }
@@ -939,7 +1141,15 @@ impl Sql {
             let now = state.tabs().iter().find(|t| t.source() == file.as_path()).and_then(|t| state.view(t.id())).map(|v| v.snapshot().key());
             if now.as_ref() != Some(key) { self.mark = None; }
         }
-        if self.results(editor.session()).and_then(Results::shown).is_none() { (self.area, self.filtering) = (Area::Editor, false); }
+        if self.area == Area::Results && self.results(editor.session()).and_then(Results::shown).is_none() { (self.area, self.filtering) = (Area::Editor, false); }
+        if self.area == Area::Panel && !self.panel.shown { self.area = Area::Editor; }
+        // A file opened or closed may be a new console (Save As, Lenz Code's New File).
+        if open != self.panel_open {
+            self.panel.read_consoles(&self.consoles);
+            self.panel_open = open.clone();
+            self.panel_dirty = true;
+        }
+        if self.panel_dirty { self.rebuild(); }
         self.tell_sql(editor, &open);
         self.click(editor);
         self.tell_runs(editor, &open);
@@ -1002,7 +1212,7 @@ impl Sql {
         }
         for path in open.iter().filter(|p| is_sql(p)) {
             let link = self.connection_of(path).and_then(|c| self.links.iter().find(|l| l.connection.id == c.id));
-            let now = link.map(|l| (l.serial, l.catalog.is_some()));
+            let now = link.map(|l| (l.serial, l.catalog.as_ref().map_or(0, |c| Arc::as_ptr(c) as usize)));
             if self.told.sql.get(path).copied() == now { continue; }
             let (dialect, catalog) = link.map_or((None, None), |l| (Some(code_core::sql_dialect::Dialect::Sqlite), l.catalog.clone()));
             match now { Some(now) => { self.told.sql.insert(path.clone(), now); } None => { self.told.sql.remove(path); } }
@@ -1051,6 +1261,10 @@ impl Sql {
         self.failed.clear();
         (self.connections, self.problems) = (connections, problems);
         self.asked.clear();
+        self.panel.read_consoles(&self.consoles);
+        let schemas: Vec<String> = self.panel.schemas_shown().map(str::to_owned).collect();
+        for id in schemas { self.open(&id); }
+        self.panel_dirty = true;
     }
 
     /// `file` runs against `connection` from now on, also after a restart.
@@ -1142,11 +1356,12 @@ impl Sql {
         match sqlite::Sqlite::open(&connection.path, self.serial, self.outbox.clone()) {
             Ok(db) => {
                 let history = history::History::open(self.config.history.as_deref(), &connection.name);
-                self.links.push(Link { connection, serial: self.serial, db, catalog: None, history });
+                self.links.push(Link { connection, serial: self.serial, db, catalog: None, history, schema: 0 });
             }
             Err(e) => {
                 self.notice = Some(format!("Cannot open {}: {e}", connection.name));
                 self.failed.insert(connection.id, e);
+                self.panel_dirty = true;
             }
         }
     }
@@ -1274,7 +1489,8 @@ impl Sql {
 
     fn apply_event(&mut self, event: sqlite::Event) {
         let serial = match &event {
-            sqlite::Event::Opened { connection, .. } | sqlite::Event::Page { connection, .. } | sqlite::Event::Failed { connection, .. } => *connection,
+            sqlite::Event::Opened { connection, .. } | sqlite::Event::Page { connection, .. } | sqlite::Event::Failed { connection, .. }
+                | sqlite::Event::Catalog { connection, .. } => *connection,
             sqlite::Event::Tested { .. } => {
                 let sqlite::Event::Tested { test, outcome } = event else { return };
                 // A Test of a path since changed, or of a form since closed, is dropped.
@@ -1287,15 +1503,27 @@ impl Sql {
         let Some(at) = self.links.iter().position(|l| l.serial == serial) else { return };
         let sent = self.run.as_ref().filter(|r| r.link == serial).and_then(|r| r.sent).map(|(id, _)| id);
         match event {
+            sqlite::Event::Catalog { request, catalog, .. } => {
+                // A later Refresh's schema is on its way: this one is dropped.
+                if self.links[at].schema != request { return; }
+                let name = self.links[at].connection.name.clone();
+                match catalog {
+                    Ok(catalog) => { self.links[at].catalog = Some(catalog); self.notice = Some(format!("Refreshed {name}")); }
+                    Err(e) => self.notice = Some(format!("Cannot refresh {name}: {e}")),
+                }
+                self.panel_dirty = true;
+            }
             sqlite::Event::Opened { catalog, .. } => match catalog {
                 Ok(catalog) => {
                     self.links[at].catalog = Some(catalog);
                     self.notice = Some(format!("Connected to {} (read-only)", self.links[at].connection.name));
+                    self.panel_dirty = true;
                 }
                 Err(e) => {
                     let link = self.links.remove(at);
                     self.notice = Some(format!("Cannot open {}: {e}", link.connection.name));
                     self.failed.insert(link.connection.id, e);
+                    self.panel_dirty = true;
                 }
             },
             sqlite::Event::Page { statement, columns, rows, more, changes, elapsed, .. } => {

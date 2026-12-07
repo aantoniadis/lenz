@@ -52,6 +52,8 @@ pub enum Event {
     Failed { connection: u64, statement: u64, error: String, elapsed: Duration },
     /// A connection form's Test, numbered `test`: what the file holds, or why it did not open.
     Tested { test: u64, outcome: Result<String, String> },
+    /// The schema read again for Refresh, numbered `request`.
+    Catalog { connection: u64, request: u64, catalog: Result<Arc<code_core::sql_metadata::Catalog>, String> },
 }
 
 /// Opens `path` read-only on a thread of its own and reads its schema once, as a connection would; the outcome
@@ -77,6 +79,7 @@ enum Request {
     Fetch { statement: u64, fetch: u64 },
     Close { statement: u64 },
     CloseAll,
+    Catalog { request: u64 },
 }
 
 /// A connection's thread and how to reach it. Dropping it stops any query and ends the thread.
@@ -136,6 +139,9 @@ impl Sqlite {
     pub fn close(&self, statement: u64) { let _ = self.requests.send(Request::Close { statement }); }
     /// Ends every open cursor.
     pub fn close_all(&self) { let _ = self.requests.send(Request::CloseAll); }
+    /// Reads the schema again; it arrives as [`Event::Catalog`] numbered `request`, after the requests sent before it.
+    /// An open cursor's read transaction still shows its snapshot.
+    pub fn catalog(&self, request: u64) { let _ = self.requests.send(Request::Catalog { request }); }
 
     /// Stops statements `ids` when they run, the running one and any sent but not started; each fails as
     /// interrupted. Other results' cursors stay open.
@@ -258,6 +264,10 @@ fn serve(link: &Link<'_>, open: &mut dyn Open, depth: usize) {
             }
             Request::Close { statement } => open.close(statement),
             Request::CloseAll => open.close_all(),
+            Request::Catalog { request } => {
+                let catalog = catalog(link.conn).map(Arc::new).map_err(|e| e.to_string());
+                let _ = link.events.send_blocking(Event::Catalog { connection: link.connection, request, catalog });
+            }
             Request::Run { statement, sql } => {
                 let started = Instant::now();
                 if writes_file(&sql) {

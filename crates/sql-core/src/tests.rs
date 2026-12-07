@@ -566,3 +566,93 @@ fn edit_renames_keeping_the_folder_and_delete_keeps_or_trashes_it() {
         assert!(f.sql.connections().is_empty());
     }
 }
+
+/// The panel's labels and expansion, `▸`/`▾` before a node, two spaces a level.
+fn panel_rows(sql: &Sql) -> Vec<String> {
+    sql.panel().rows().iter().map(|r| {
+        let mark = match r.expanded { Some(true) => "▾ ", Some(false) => "▸ ", None => "" };
+        format!("{}{mark}{}", "  ".repeat(r.depth), r.label)
+    }).collect()
+}
+
+fn row_at(sql: &Sql, label: &str) -> usize {
+    sql.panel().rows().iter().position(|r| r.label == label).unwrap_or_else(|| panic!("no row {label}: {:?}", panel_rows(sql)))
+}
+
+#[test]
+fn the_database_panel_shows_consoles_and_a_schema_read_once_expanded_and_refreshed() {
+    use lenz_content::tree::Key;
+    let mut f = fixture(&[("Numbers", NUMBERS)]);
+    assert_eq!(panel_rows(&f.sql), ["▸ Numbers"]);
+    assert_eq!(f.sql.panel().rows()[0].item, panel::Item::Connection(connections::Kind::Sqlite));
+    assert_eq!(f.sql.panel().rows()[0].icon().glyph, 'S');
+    f.run(Command::FocusPanel);
+    assert_eq!((f.sql.area(), f.sql.panel().selected()), (Area::Panel, Some(0)));
+    f.run(Command::PanelKey(Key::Right, 10));
+    assert_eq!(panel_rows(&f.sql), ["▾ Numbers", "  ▸ Consoles", "  ▸ Schema"]);
+    assert!(f.sql.links.is_empty(), "the schema is read only once its node is expanded");
+    f.run(Command::PanelActivate(1));
+    assert_eq!(panel_rows(&f.sql)[2], "    console.sql");
+    f.run(Command::PanelActivate(2));
+    f.settle(|_, e| e.state().active().is_some_and(|t| t.loaded()));
+    assert_eq!(active_file(&f.editor), Some(f.console("Numbers")));
+    assert_eq!(f.sql.area(), Area::Editor, "an opened console takes the keys");
+    f.run(Command::PanelToggle(row_at(&f.sql, "Schema")));
+    f.settle(|s, _| panel_rows(s).iter().any(|r| r == "    ▸ t"));
+    f.run(Command::PanelToggle(row_at(&f.sql, "t")));
+    assert_eq!(&panel_rows(&f.sql)[4..], ["    ▾ t", "      x INTEGER", "      label TEXT"]);
+    assert_eq!(f.sql.run(Command::PanelActivate(row_at(&f.sql, "x INTEGER")), &mut f.editor), Err("A column has nothing to open"));
+    // A table made elsewhere shows after Refresh; an older Refresh's schema arriving late is dropped.
+    let db = f.dir.path().join("Numbers.db");
+    rusqlite::Connection::open(&db).unwrap().execute_batch("create table u(y)").unwrap();
+    f.run(Command::PanelSelect(row_at(&f.sql, "Numbers")));
+    f.run(Command::RefreshSchema);
+    f.settle(|s, _| panel_rows(s).iter().any(|r| r == "    ▸ u"));
+    let (serial, request) = (f.sql.links[0].serial, f.sql.links[0].schema);
+    let empty = Arc::new(Catalog::default());
+    f.sql.apply_event(sqlite::Event::Catalog { connection: serial, request: request - 1, catalog: Ok(empty) });
+    f.sql.sync(&mut f.editor);
+    assert!(panel_rows(&f.sql).iter().any(|r| r == "    ▸ u"), "stale schema dropped");
+    // New Console makes the next free name in the connection's folder and opens it.
+    f.run(Command::NewConsole);
+    f.settle(|s, e| active_file(e).is_some_and(|p| p.ends_with("Numbers/console 2.sql")) && panel_rows(s).iter().any(|r| r == "    console 2.sql"));
+    assert!(f.console("Numbers").with_file_name("console 2.sql").exists());
+    assert_eq!(f.sql.panel().selected_row().map(|r| r.label.as_str()), Some("console 2.sql"));
+    // Hidden, the panel refuses its keys and changes no file; expansion and the shown state survive a restart.
+    let list = std::fs::read(f.dir.path().join("config/lenz-sql/connections.toml")).unwrap();
+    f.run(Command::TogglePanel);
+    assert_eq!(f.sql.run(Command::PanelKey(Key::Down, 10), &mut f.editor), Err(PANEL_HIDDEN));
+    assert_eq!(std::fs::read(f.dir.path().join("config/lenz-sql/connections.toml")).unwrap(), list);
+    let (again, _) = Sql::new(config(f.dir.path()));
+    assert!(!again.panel().shown);
+    assert_eq!(&panel_rows(&again)[..3], ["▾ Numbers", "  ▾ Consoles", "    console 2.sql"]);
+    assert!(again.links.iter().any(|l| l.connection.id == "Numbers"), "an expanded schema is read at start");
+    // From the panel, Edit goes straight to the selected connection's form.
+    f.run(Command::FocusPanel);
+    f.run(Command::PanelSelect(0));
+    f.run(Command::EditConnection);
+    assert!(matches!(f.sql.dialog(), Some(Dialog::Form(_))), "{:?}", f.sql.dialog());
+}
+
+#[test]
+fn without_connections_the_panel_offers_add_connection_and_locates_the_active_console() {
+    let mut f = fixture(&[]);
+    assert_eq!(panel_rows(&f.sql), ["Add Connection…"]);
+    f.run(Command::PanelActivate(0));
+    assert!(matches!(f.sql.dialog(), Some(Dialog::Form(_))));
+    let mut f = fixture(&[("a", NUMBERS), ("b", NUMBERS)]);
+    assert_eq!(f.sql.run(Command::LocateConsole, &mut f.editor), Err("The active file is not a console"));
+    let console = f.console("b");
+    f.open(&console, "select 1");
+    f.run(Command::LocateConsole);
+    assert_eq!(f.sql.area(), Area::Panel);
+    assert_eq!(f.sql.panel().selected_row().map(|r| r.id.as_str()), Some("b/consoles/console.sql"));
+    assert_eq!(panel_rows(&f.sql), ["▸ a", "▾ b", "  ▾ Consoles", "    console.sql", "  ▸ Schema"]);
+    // Speed search finds a row by its name; Esc goes back to the selection before it.
+    f.run(Command::PanelSearch(lenz_content::tree::SearchInput::Text("a".into())));
+    assert_eq!(f.sql.panel().selected_row().map(|r| r.label.as_str()), Some("a"));
+    f.run(Command::PanelSearch(lenz_content::tree::SearchInput::Clear));
+    assert_eq!(f.sql.panel().selected_row().map(|r| r.label.as_str()), Some("console.sql"));
+    f.run(Command::SwitchArea);
+    assert_eq!(f.sql.area(), Area::Editor, "F6 leaves the panel for the editor");
+}

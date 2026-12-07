@@ -6221,6 +6221,7 @@ dependencies = [
  "futures-lite",
  "gpui",
  "lenz-content",
+ "lenz-terminal-ui",
  "ratatui",
  "rusqlite",
  "signal-hook 0.4.6",

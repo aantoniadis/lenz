@@ -12,9 +12,9 @@ use gpui::{
     MouseUpEvent, ScrollEvent, ScrollHandle, SharedString, Stateful, Subscription, Task, TitlebarOptions, Window,
     WindowHandle, WindowOptions, div, point, prelude::*, px,
 };
-use lenz_content::{appearance::FontPreferences, theme::Palette};
-use lenz_gpui::color;
-use sql_core::{Area, Command, Config, Dialog, Editor, Effect, Form, GridMove, MENU, Move, Probe, Results, Sql, State, Statement, Stop, connections::Kind};
+use lenz_content::{appearance::FontPreferences, theme::Palette, tree::Row};
+use lenz_gpui::{color, tree};
+use sql_core::{Area, Command, Config, Dialog, Editor, Effect, Form, GridMove, MENU, Move, Probe, Results, Sql, State, Statement, Stop, connections::Kind, panel::Item};
 
 #[cfg(test)]
 mod tests;
@@ -27,7 +27,7 @@ type GridScroll = (u64, usize, (usize, usize));
 const TICK: Duration = Duration::from_millis(100);
 
 /// Lenz SQL's keys, looked at before Lenz Code's view gets a key ([`Command::key`]).
-const KEYS: [Command; 5] = [Command::ShowCommands, Command::Run, Command::RunFile, Command::Stop, Command::SwitchArea];
+const KEYS: [Command; 6] = [Command::ShowCommands, Command::Run, Command::RunFile, Command::Stop, Command::SwitchArea, Command::FocusPanel];
 
 /// Run Lenz SQL until its window closes, opening `path` (an SQL file) in it when given.
 pub fn run(path: Option<PathBuf>) {
@@ -86,6 +86,10 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
                 selecting: false,
                 widths: Default::default(),
                 column_drag: None,
+                panel_top: 0,
+                panel_seen: 0,
+                panel_page: 1,
+                panel_drag: None,
                 ticker: None,
                 _replies: replies,
                 _observed: observed,
@@ -152,6 +156,12 @@ pub struct SqlWindow {
     /// start width).
     widths: std::collections::HashMap<(u64, usize), f32>,
     column_drag: Option<(u64, usize, f32, f32)>,
+    /// The Database panel's first shown row, the reveal count it last scrolled for, its rows in view, and a drag of
+    /// its edge (pointer x, width in cells then).
+    pub(crate) panel_top: usize,
+    panel_seen: u64,
+    panel_page: usize,
+    panel_drag: Option<(f32, u16)>,
     /// Repaints the run timer while something runs.
     ticker: Option<Task<()>>,
     _replies: Task<()>,
@@ -249,7 +259,7 @@ impl SqlWindow {
 
     /// Lenz SQL's dialogs and the result grid take keys at the window; Lenz Code's view otherwise.
     fn settle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let window_keys = self.sql.dialog().is_some() || self.sql.area() == Area::Results;
+        let window_keys = self.sql.dialog().is_some() || self.sql.area() != Area::Editor;
         let target = if window_keys { self.focus.clone() } else { self.editor.read(cx).focus_handle() };
         if !target.is_focused(window) { target.focus(window, cx); }
     }
@@ -284,7 +294,7 @@ impl SqlWindow {
             return true;
         }
         // Keys went back to Lenz Code's view by a click there.
-        if self.sql.area() == Area::Results && !self.focus.is_focused(window) { self.command(Command::SwitchArea, window, cx); }
+        if self.sql.area() != Area::Editor && !self.focus.is_focused(window) { self.command(Command::SwitchArea, window, cx); }
         if let Some(filter) = self.sql.filtering(self.session(cx)) {
             let mut text = filter.to_owned();
             match (key, typed) {
@@ -302,7 +312,102 @@ impl SqlWindow {
             return true;
         }
         if self.sql.area() == Area::Results { return self.result_key(key, typed, (ctrl, k.modifiers.shift), window, cx); }
+        if self.sql.area() == Area::Panel { return self.panel_key(k, window, cx); }
         false
+    }
+
+    /// The Database panel's keys: speed search while typing, the tree's moves, Esc back to Lenz Code's view.
+    fn panel_key(&mut self, k: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let searching = !self.sql.panel().search().query().is_empty();
+        let command = if let Some(input) = tree::search_input(k, searching) { Command::PanelSearch(input) }
+            else if k.key == "escape" { Command::SwitchArea }
+            else if let Some(key) = tree::key(&k.key).filter(|_| !k.modifiers.control && !k.modifiers.alt) { Command::PanelKey(key, self.panel_page) }
+            else { return false };
+        self.command(command, window, cx);
+        true
+    }
+
+    /// A click in the panel's rows: a chevron expands or collapses, a node or console opens, another row is selected.
+    fn panel_click(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let y = f32::from(ev.position.y) - self.line_h();
+        if y < 0.0 { return; }
+        let i = self.panel_top + (y / self.line_h()) as usize;
+        let Some(row) = self.sql.panel().rows().get(i) else { return };
+        let chevron = tree::chevron(row.depth, lenz_gpui::cell_w(self.font_size)).contains(&f32::from(ev.position.x));
+        let command = match &row.item {
+            _ if row.expanded.is_some() && chevron => Command::PanelToggle(i),
+            _ if row.expanded.is_some() => Command::PanelActivate(i),
+            Item::Console(_) | Item::AddConnection => Command::PanelActivate(i),
+            _ => Command::PanelSelect(i),
+        };
+        self.command(command, window, cx);
+    }
+
+    /// The Database panel: its title with Add Connection and Hide, then the tree, scrolled to show the selection when
+    /// it moved.
+    fn panel(&mut self, width: f32, height: f32, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let (line_h, char_w) = (self.line_h(), lenz_gpui::cell_w(self.font_size));
+        let page = ((height - line_h) / line_h).floor().max(1.0) as usize;
+        let (len, selected, reveal) = (self.sql.panel().rows().len(), self.sql.panel().selected(), self.sql.panel().reveal());
+        self.panel_top = lenz_content::tree::scroll(self.panel_top, selected.unwrap_or(0), len, page, reveal != self.panel_seen && selected.is_some());
+        (self.panel_seen, self.panel_page) = (reveal, page);
+        let p = self.sql.panel();
+        let focus = self.sql.area() == Area::Panel;
+        // Owned for the paint closure: each shown row's parts.
+        let shown: Vec<_> = p.rows().iter().enumerate().skip(self.panel_top).take(page + 1).map(|(i, r)| {
+            let icon = r.icon();
+            let icon = (icon.glyph != ' ').then(|| (icon.glyph.to_string(), icon.color_on(palette, palette.sidebar_bg)));
+            (r.id.clone(), r.depth, r.label.clone(), icon, r.expanded, p.highlight(&r.label), Some(i) == selected, r.problem.is_some(), r.item == Item::Note)
+        }).collect();
+        let (font, font_size, pal) = (self.font.clone(), self.font_size, *palette);
+        let rows = gpui::canvas(|_, _, _| (), move |bounds, _, window, cx| {
+            let m = lenz_gpui::Metrics { font: &font, font_size, line_h, num_w: 0.0 };
+            let f = tree::Frame { x: f32::from(bounds.origin.x), y: f32::from(bounds.origin.y), width: f32::from(bounds.size.width), char_w, focus,
+                icon_w: 2.0 * char_w, matched: (pal.accent, pal.bg) };
+            let rows = shown.iter().map(|(id, depth, label, icon, expanded, highlight, selected, problem, note)| Row {
+                id, depth: *depth, label, icon: icon.as_ref(), expanded: *expanded, tone: pal.fg, highlight, selected: *selected, marked: false,
+                ends: [problem.then_some(("!", pal.error)), None, None, None], disabled: note.then_some(""),
+            });
+            tree::paint(window, cx, m, &pal, &f, rows, |window, cx, icon, x, y| {
+                if let Some((glyph, rgb)) = icon { lenz_gpui::text(window, cx, m, x, y, glyph, *rgb); }
+            });
+        }).size_full();
+        let header = div()
+            .h(px(line_h))
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .px_2()
+            .gap_1()
+            .bg(color(palette.header_bg))
+            .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(color(palette.dim)).child("Database"))
+            .child(div().id("panel-add").debug_selector(|| "panel-add".into()).px_1().cursor_pointer().child("+")
+                .on_click(cx.listener(|this, _, window, cx| this.command(Command::AddConnection, window, cx))))
+            .child(div().id("panel-hide").debug_selector(|| "panel-hide".into()).px_1().cursor_pointer().child("×")
+                .on_click(cx.listener(|this, _, window, cx| this.command(Command::TogglePanel, window, cx))));
+        div()
+            .id("db-panel")
+            .debug_selector(|| "db-panel".into())
+            .w(px(width))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(color(palette.sidebar_bg))
+            .child(header)
+            .child(div().id("panel-rows").debug_selector(|| "panel-rows".into()).flex_1().min_h(px(0.0)).overflow_hidden().child(rows)
+                .on_mouse_down(MouseButton::Left, cx.listener(Self::panel_click))
+                .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
+                    let dy = f32::from(ev.delta.pixel_delta(px(this.line_h())).y);
+                    let by = (dy.abs() / this.line_h()).round().max(1.0) as usize;
+                    let len = this.sql.panel().rows().len();
+                    this.panel_top = if dy < 0.0 { this.panel_top + by } else { this.panel_top.saturating_sub(by) }.min(len.saturating_sub(this.panel_page));
+                    cx.notify();
+                    cx.stop_propagation();
+                })))
     }
 
     /// The grid rows the pane has room for under its tab row, header and summary.
@@ -579,6 +684,7 @@ impl SqlWindow {
             .child(self.button("Run", Command::Run, palette, cx))
             .child(self.button("RunFile", Command::RunFile, palette, cx))
             .child(self.button("Stop", Command::Stop, palette, cx))
+            .child(self.button("Panel", Command::FocusPanel, palette, cx))
             .child(self.button("Commands", Command::ShowCommands, palette, cx));
         let body = div().flex_1().min_h(px(0.0)).px_2().flex().flex_col().overflow_hidden();
         let Some(s) = results.and_then(Results::shown) else {
@@ -759,10 +865,29 @@ impl Render for SqlWindow {
         // The pane keeps at least three lines and leaves Lenz Code's view room, also after a resize.
         let height = f32::from(window.viewport_size().height);
         self.pane_h = self.pane_h.min(height - 6.0 * self.line_h()).max(3.0 * self.line_h());
-        // Lenz Code's view lays out and places its own painted buttons in the room above the pane, not the window.
+        // The Database panel on the left keeps a third of the window at most.
+        let total_w = f32::from(window.viewport_size().width);
+        let char_w = lenz_gpui::cell_w(self.font_size);
+        let panel_w = if self.sql.panel().shown { (f32::from(self.sql.panel().width) * char_w).min(total_w / 3.0).max(0.0) } else { 0.0 };
+        let left = if self.sql.panel().shown { panel_w + EDGE } else { 0.0 };
+        // Lenz Code's view lays out and places its own painted buttons in the room right of the panel and above the
+        // pane, not the window.
         let editor_h = (height - self.pane_h - EDGE).max(0.0);
-        let frame = gpui::Bounds { origin: gpui::point(px(0.0), px(0.0)), size: gpui::size(window.viewport_size().width, px(editor_h)) };
+        let frame = gpui::Bounds { origin: gpui::point(px(left), px(0.0)), size: gpui::size(px((total_w - left).max(0.0)), px(editor_h)) };
         self.editor.update(cx, |v, _| v.host_frame(frame));
+        let panel = self.sql.panel().shown.then(|| self.panel(panel_w, height, &palette, cx));
+        let panel_edge = self.sql.panel().shown.then(|| div()
+            .id("panel-edge")
+            .debug_selector(|| "panel-edge".into())
+            .w(px(EDGE))
+            .h_full()
+            .flex_none()
+            .cursor_col_resize()
+            .bg(color(palette.border))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                this.panel_drag = Some((f32::from(ev.position.x), this.sql.panel().width));
+                cx.stop_propagation();
+            })));
         let (pane, grid) = self.pane(&palette, cx);
         if let Some(grid) = grid { self.grid = grid; }
         let divider = div()
@@ -780,7 +905,13 @@ impl Render for SqlWindow {
             .id("sql")
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::capture_key))
-            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if let Some((from, cells)) = this.panel_drag {
+                    let by = ((f32::from(ev.position.x) - from) / lenz_gpui::cell_w(this.font_size)).round() as i32;
+                    let width = (i32::from(cells) + by).clamp(0, i32::from(u16::MAX)) as u16;
+                    if width != this.sql.panel().width { this.command(Command::PanelWidth(width), window, cx); }
+                    return;
+                }
                 if let Some((id, column, from, w)) = this.column_drag {
                     this.widths.insert((id, column), (w + f32::from(ev.position.x) - from).max(3.0 * this.font_size * 0.6));
                     return cx.notify();
@@ -793,21 +924,25 @@ impl Render for SqlWindow {
                 this.resizing = None;
                 this.selecting = false;
                 this.column_drag = None;
+                this.panel_drag = None;
                 // A click on the pane's background took the keys from where the core says they are.
                 if this.focus.is_focused(window) { this.settle_focus(window, cx); }
             }))
             .size_full()
             .relative()
             .flex()
-            .flex_col()
+            .flex_row()
             .overflow_hidden()
             .bg(color(palette.bg))
             .text_color(color(palette.fg))
             .font(self.font.clone())
             .text_size(px(self.font_size))
-            .child(div().h(px(editor_h)).flex_none().child(self.editor.clone()))
-            .child(divider)
-            .child(div().id("pane").debug_selector(|| "pane".into()).h(px(self.pane_h)).flex_none().overflow_hidden().child(pane));
+            .children(panel)
+            .children(panel_edge)
+            .child(div().flex_1().min_w(px(0.0)).h_full().flex().flex_col().overflow_hidden()
+                .child(div().h(px(editor_h)).flex_none().child(self.editor.clone()))
+                .child(divider)
+                .child(div().id("pane").debug_selector(|| "pane".into()).h(px(self.pane_h)).flex_none().overflow_hidden().child(pane)));
         let Some(dialog) = self.sql.dialog().cloned() else { return root };
         let panel = match &dialog {
             Dialog::Commands { selected } => {

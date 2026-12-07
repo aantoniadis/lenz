@@ -269,3 +269,76 @@ fn untimed_hides_only_durations() {
     assert_eq!(untimed("Ran 3 statements in 0.12 s client time · 5 sorts"), "Ran 3 statements in # s client time · 5 sorts");
     assert_eq!(untimed("Stopped after 0.1 s"), "Stopped after # s");
 }
+
+/// What both adapters' Database panels must agree on: each row's id and expansion, the selection, whether it shows,
+/// where keys go, the notice and the active file.
+type PanelSeen = (Vec<(String, Option<bool>)>, Option<usize>, bool, Area, Option<String>, Option<PathBuf>);
+
+fn panel_seen(sql: &Sql, session: &Session) -> PanelSeen {
+    let p = sql.panel();
+    let active = session.state().active().map(|t| t.source().strip_prefix(sql.consoles()).unwrap_or(t.source()).to_owned());
+    (p.rows().iter().map(|r| (r.id.clone(), r.expanded)).collect(), p.selected(), p.shown, sql.area(), sql.notice().map(untimed), active)
+}
+
+/// The Database panel through both adapters' keys: open a console, read the schema, Refresh after a change, hide and
+/// show; each step leaves both panels and files alike.
+#[gpui::test]
+fn the_database_panel_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let ((gui_dir, gui_console), (tui_dir, tui_console)) = (workspace(""), workspace(""));
+    let base = gui_dir.path().to_owned();
+    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), None)).unwrap();
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_console };
+    gui.v.simulate_resize(size(px(900.0), px(700.0)));
+    gui.settle();
+    let mut tui = App::new(config(tui_dir.path()));
+    settle_until(&mut tui, |app| !app.sql.busy());
+    crate::tests::screen(&mut tui, 100, 30);
+    let compare = |gui: &mut Gui, tui: &mut App, step: &str| {
+        let g = gui.window.read_with(&gui.v, |w, cx| panel_seen(w.sql(), w.session(cx))).unwrap();
+        let t = panel_seen(&tui.sql, tui.editor.session());
+        assert_eq!(g, t, "after {step}");
+        t
+    };
+    compare(&mut gui, &mut tui, "starting");
+    let none = KeyModifiers::NONE;
+    let alt = KeyModifiers::ALT;
+    let refresh = sql_core::MENU.iter().position(|c| *c == sql_core::Command::RefreshSchema).unwrap();
+    let (refresh_gui, mut refresh_tui) = (format!("alt-1 home f7{} enter", " down".repeat(refresh)), vec![(KeyCode::Char('1'), alt), (KeyCode::Home, none), (KeyCode::F(7), none)]);
+    refresh_tui.extend(std::iter::repeat_n((KeyCode::Down, none), refresh).chain([(KeyCode::Enter, none)]));
+    // (step, GUI keystrokes, terminal keys, a row label both then show)
+    let steps: Vec<(&str, String, Keys, Option<&str>)> = vec![
+        ("Alt+1 to the panel and Right on the connection", "alt-1 right".into(), vec![(KeyCode::Char('1'), alt), (KeyCode::Right, none)], Some("Schema")),
+        ("expanding Consoles and opening the console", "down right down enter".into(),
+            vec![(KeyCode::Down, none), (KeyCode::Right, none), (KeyCode::Down, none), (KeyCode::Enter, none)], Some("console.sql")),
+        ("expanding Schema reads it", "alt-1 end right".into(), vec![(KeyCode::Char('1'), alt), (KeyCode::End, none), (KeyCode::Right, none)], Some("t")),
+        ("speed search and Esc", "x escape escape".into(), vec![(KeyCode::Char('x'), none), (KeyCode::Esc, none), (KeyCode::Esc, none)], None),
+        ("Refresh after a table was made", refresh_gui, refresh_tui, Some("u")),
+        ("Alt+1 with the keys hides it", "alt-1".into(), vec![(KeyCode::Char('1'), alt)], None),
+        ("Alt+1 shows it again", "alt-1".into(), vec![(KeyCode::Char('1'), alt)], None),
+    ];
+    for (step, keys, terminal, label) in steps {
+        if step.starts_with("Refresh") {
+            for dir in [&gui_dir, &tui_dir] { rusqlite::Connection::open(dir.path().join("a.db")).unwrap().execute_batch("create table u(y)").unwrap(); }
+        }
+        gui.v.simulate_keystrokes(&keys);
+        tui_keys(&mut tui, &terminal);
+        if let Some(label) = label {
+            let shows = move |sql: &Sql| sql.panel().rows().iter().any(|r| r.label == label);
+            gui.until(move |w, _| !w.sql().busy() && shows(w.sql()));
+            settle_until(&mut tui, move |app| !app.sql.busy() && shows(&app.sql));
+        } else {
+            gui.settle();
+            settle_until(&mut tui, |app| !app.sql.busy());
+        }
+        crate::tests::screen(&mut tui, 100, 30);
+        let (.., shown, area, _, _) = compare(&mut gui, &mut tui, step);
+        if step.starts_with("Alt+1 with") { assert!(!shown && area == Area::Editor, "{step}"); }
+    }
+    let (.., shown, area, _, active) = compare(&mut gui, &mut tui, "the end");
+    assert!(shown && area == Area::Panel);
+    assert_eq!(active.as_deref(), Some(Path::new("Numbers/console.sql")));
+    assert_eq!(std::fs::read_to_string(&gui.console).unwrap(), std::fs::read_to_string(&tui_console).unwrap());
+    assert_eq!(std::fs::read(gui_dir.path().join("state/lenz-sql/panel.json")).unwrap(), std::fs::read(tui_dir.path().join("state/lenz-sql/panel.json")).unwrap(),
+        "both keep the same panel state");
+}

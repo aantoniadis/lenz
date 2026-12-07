@@ -23,7 +23,9 @@ use ratatui::{
     text::Line,
     widgets::{Block, Borders, Clear, Paragraph},
 };
-use sql_core::{Area, Command, Config, Dialog, Effect, GridMove, MENU, Move, Probe, Sql, State, Statement, Stop, connections::Kind};
+use lenz_content::tree::Row;
+use lenz_terminal_ui::tree;
+use sql_core::{Area, Command, Config, Dialog, Effect, GridMove, MENU, Move, Probe, Sql, State, Statement, Stop, connections::Kind, panel::Item};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 #[cfg(test)]
@@ -182,6 +184,13 @@ pub struct App {
     pane_at: Rect,
     tabs_at: Vec<(std::ops::Range<u16>, usize)>,
     dragging: bool,
+    /// The Database panel at the last draw (title row included), its first shown row, the reveal count it last
+    /// scrolled for, its rows in view, and whether its edge is being dragged.
+    panel_at: Rect,
+    panel_top: usize,
+    panel_seen: u64,
+    panel_page: usize,
+    panel_drag: bool,
 }
 
 impl App {
@@ -202,6 +211,11 @@ impl App {
             pane_at: Rect::default(),
             tabs_at: Vec::new(),
             dragging: false,
+            panel_at: Rect::default(),
+            panel_top: 0,
+            panel_seen: 0,
+            panel_page: 1,
+            panel_drag: false,
         };
         app.sql.sync(&mut app.editor);
         app
@@ -261,8 +275,65 @@ impl App {
         if let Some(command) = host_command(key) { return self.command(command); }
         match self.sql.area() {
             Area::Results => self.result_key(key),
+            Area::Panel => self.panel_key(key),
             Area::Editor => { self.editor.0.handle(Event::Key(key)); }
         }
+    }
+
+    /// The Database panel's keys: speed search while typing, the tree's moves, Esc back to Lenz Code's view.
+    fn panel_key(&mut self, key: KeyEvent) {
+        let searching = !self.sql.panel().search().query().is_empty();
+        let command = if let Some(input) = tree::search_input(key, searching) { Command::PanelSearch(input) }
+            else if key.code == KeyCode::Esc { Command::SwitchArea }
+            else if let Some(k) = tree::key(key.code).filter(|_| !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)) { Command::PanelKey(k, self.panel_page) }
+            else { return };
+        self.command(command);
+    }
+
+    /// The pointer over the Database panel: its title's + and ×, a row (a chevron expands or collapses, a node or
+    /// console opens, another row is selected), the wheel, and its edge, dragged to resize it. Returns whether it was
+    /// the panel's.
+    fn panel_mouse(&mut self, mouse: crossterm::event::MouseEvent) -> bool {
+        let at = self.panel_at;
+        if at.is_empty() || self.sql.dialog().is_some() { return false; }
+        let edge = mouse.column == at.right() && mouse.row >= at.y && mouse.row < at.bottom();
+        match mouse.kind {
+            MouseEventKind::Drag(MouseButton::Left) if self.panel_drag => {
+                self.command(Command::PanelWidth(mouse.column.saturating_sub(at.x)));
+                return true;
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.panel_drag => { self.panel_drag = false; return true; }
+            MouseEventKind::Down(MouseButton::Left) if edge => { self.panel_drag = true; return true; }
+            _ => {}
+        }
+        let inside = mouse.column >= at.x && mouse.column < at.right() && mouse.row >= at.y && mouse.row < at.bottom();
+        if !inside { return false; }
+        match mouse.kind {
+            MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
+                let len = self.sql.panel().rows().len();
+                let top = if mouse.kind == MouseEventKind::ScrollDown { self.panel_top + 3 } else { self.panel_top.saturating_sub(3) };
+                self.panel_top = top.min(len.saturating_sub(self.panel_page));
+            }
+            MouseEventKind::Down(MouseButton::Left) if mouse.row == at.y => {
+                if mouse.column + 4 == at.right() { self.command(Command::AddConnection); }
+                else if mouse.column + 2 == at.right() { self.command(Command::TogglePanel); }
+            }
+            MouseEventKind::Down(MouseButton::Left) => {
+                let i = self.panel_top + usize::from(mouse.row - at.y - 1);
+                let Some(row) = self.sql.panel().rows().get(i) else { return true };
+                // The chevron's cell, as the tree component paints it.
+                let chevron = mouse.column == at.x + 1 + 2 * row.depth.min(20) as u16;
+                let command = match &row.item {
+                    _ if row.expanded.is_some() && chevron => Command::PanelToggle(i),
+                    _ if row.expanded.is_some() => Command::PanelActivate(i),
+                    Item::Console(_) | Item::AddConnection => Command::PanelActivate(i),
+                    _ => Command::PanelSelect(i),
+                };
+                self.command(command);
+            }
+            _ => {}
+        }
+        true
     }
 
     fn result_key(&mut self, key: KeyEvent) {
@@ -303,6 +374,7 @@ impl App {
     /// The pane's heading drags its size, its tabs show a result, its grid takes the keys; elsewhere Lenz Code's
     /// view takes the pointer, and the keys back.
     fn mouse(&mut self, mouse: crossterm::event::MouseEvent) {
+        if self.panel_mouse(mouse) { return; }
         let pane = self.pane_at;
         let inside = !pane.is_empty() && mouse.row >= pane.y && mouse.row < pane.bottom() && mouse.column < pane.right();
         match mouse.kind {
@@ -352,7 +424,7 @@ impl App {
                 return;
             }
             _ if inside => return,
-            MouseEventKind::Down(_) if self.sql.area() == Area::Results && self.sql.dialog().is_none() => self.command(Command::SwitchArea),
+            MouseEventKind::Down(_) if self.sql.area() != Area::Editor && self.sql.dialog().is_none() => self.command(Command::SwitchArea),
             _ => {}
         }
         if self.sql.dialog().is_none() { self.editor.0.handle(Event::Mouse(mouse)); }
@@ -423,9 +495,19 @@ impl App {
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
-        let area = frame.area();
+        let full = frame.area();
         let palette = **self.editor.session().state().palette();
         let p = &palette;
+        // The Database panel on the left, half the screen at most, then a line; Lenz Code's view and the pane take the
+        // rest.
+        let panel_w = if self.sql.panel().shown { self.sql.panel().width.min(full.width / 2) } else { 0 };
+        self.panel_at = Rect { width: panel_w, ..full };
+        let area = if panel_w > 0 {
+            self.draw_panel(frame.buffer_mut(), p);
+            let line = Rect { x: full.x + panel_w, width: 1, ..full };
+            for y in line.y..line.bottom() { put(frame.buffer_mut(), Rect { y, height: 1, ..line }, "│", style(p.border, p.bg)); }
+            Rect { x: full.x + panel_w + 1, width: full.width - panel_w - 1, ..full }
+        } else { full };
         let shown = self.sql.results(self.editor.session()).is_some_and(|r| !r.statements.is_empty());
         let empty = self.sql.connections().is_empty();
         // The pane takes a share of the screen while the active file has results; Lenz Code keeps at least 3 rows.
@@ -445,7 +527,32 @@ impl App {
             put(frame.buffer_mut(), row(pane, 0), " No connections yet", style(p.fg, p.header_bg).add_modifier(Modifier::BOLD));
             put(frame.buffer_mut(), row(pane, 1), &format!(" {}", self.sql.connections_hint()), style(p.dim, p.header_bg));
         }
-        self.draw_dialog(frame, area, p);
+        self.draw_dialog(frame, full, p);
+    }
+
+    /// The panel's title with + (Add Connection) and × (hide), then its rows, scrolled to show the selection when it
+    /// moved.
+    fn draw_panel(&mut self, buf: &mut Buffer, p: &Palette) {
+        let at = self.panel_at;
+        fill(buf, at, style(p.fg, p.sidebar_bg));
+        if at.height == 0 { return; }
+        let title = row(at, 0);
+        fill(buf, title, style(p.dim, p.header_bg));
+        put(buf, title, " Database", style(p.dim, p.header_bg));
+        if at.width >= 12 { put(buf, Rect { x: at.right() - 4, width: 4, ..title }, "+ × ", style(p.fg, p.header_bg)); }
+        let rows_at = Rect { y: at.y + 1, height: at.height - 1, ..at };
+        let page = usize::from(rows_at.height).max(1);
+        let panel = self.sql.panel();
+        let (len, selected, reveal) = (panel.rows().len(), panel.selected(), panel.reveal());
+        self.panel_top = lenz_content::tree::scroll(self.panel_top, selected.unwrap_or(0), len, page, reveal != self.panel_seen && selected.is_some());
+        (self.panel_seen, self.panel_page) = (reveal, page);
+        let shown: Vec<_> = panel.rows().iter().enumerate().skip(self.panel_top).take(page).collect();
+        let highlights: Vec<_> = shown.iter().map(|(_, r)| panel.highlight(&r.label)).collect();
+        let rows = shown.iter().zip(&highlights).map(|((i, r), highlight)| Row {
+            id: &r.id, depth: r.depth, label: &r.label, icon: r.icon(), expanded: r.expanded, tone: p.fg, highlight, selected: Some(*i) == selected,
+            marked: false, ends: [r.problem.as_ref().map(|_| ("!", p.error)), None, None, None], disabled: (r.item == Item::Note).then_some(""),
+        });
+        tree::paint(buf, rows_at, rows, p, self.sql.area() == Area::Panel, true);
     }
 
     /// The heading with the active file's result tabs and the keys, then the shown result: its error, or its grid,
@@ -472,7 +579,7 @@ impl App {
             tabs_at.push((x..x + w, n));
             x += w;
         }
-        let hint = if self.sql.area() == Area::Results { "Shift+arrows select · y copy · Y with headers · Enter value · s sort · / filter · f more · Esc" } else { "F6 results · F9 run · Shift+F9 file · F7 SQL" };
+        let hint = if self.sql.area() == Area::Results { "Shift+arrows select · y copy · Y with headers · Enter value · s sort · / filter · f more · Esc" } else { "F6 results · F9 run · Shift+F9 file · Alt+1 panel · F7 SQL" };
         if hint.width() as u16 + 2 <= head.right().saturating_sub(x) {
             put(buf, Rect { x: head.right() - hint.width() as u16 - 1, ..head }, hint, style(p.dim, p.header_bg));
         }
@@ -502,9 +609,10 @@ fn host_command(key: KeyEvent) -> Option<Command> {
     label += &match key.code {
         KeyCode::F(n) => format!("F{n}"),
         KeyCode::Enter => "Enter".into(),
+        KeyCode::Char(c @ '0'..='9') => c.to_string(),
         _ => return None,
     };
-    [Command::ShowCommands, Command::Run, Command::RunFile, Command::Stop, Command::SwitchArea].into_iter()
+    [Command::ShowCommands, Command::Run, Command::RunFile, Command::Stop, Command::SwitchArea, Command::FocusPanel].into_iter()
         .find(|c| c.key(true) == Some(&label) || c.key(false) == Some(&label))
 }
 

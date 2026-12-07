@@ -364,7 +364,7 @@ impl App {
         if self.pending_explorer.is_some() {
             return;
         }
-        if !self.session.state().has_tree() { return; }
+        if !self.session.state().shows_explorer() { return; }
         let explorer = code_core::workspace::Explorer {
             visible: self.tree_shown,
             selected: self.session.state().tree_rows().nth(self.tree_at).map(|r| r.path.to_string()),
@@ -3014,7 +3014,7 @@ impl App {
         if key.code == KeyCode::Tab || key.code == KeyCode::BackTab {
             let browser_only = self.tree_shown && self.session.state().active().is_none() && !self.session.state().archive_tree().rows().is_empty();
             let mut available = if browser_only { Vec::new() } else { vec![Focus::Text] };
-            if self.tree_shown && self.session.state().has_tree() {
+            if self.tree_shown && self.session.state().shows_explorer() {
                 available.push(Focus::Tree);
             }
             if self.session.state().results().is_some() {
@@ -4207,7 +4207,7 @@ impl App {
             return;
         }
         // The explorer's own menu (creation), on a row or the empty space below the rows.
-        if self.session.state().has_tree() && self.layout.tree.contains((x, y).into()) {
+        if self.session.state().shows_explorer() && self.layout.tree.contains((x, y).into()) {
             let row = self.tree_top + y.saturating_sub(self.layout.tree.y) as usize;
             self.focus = Focus::Tree;
             if row < self.session.state().tree_rows().count() {
@@ -4361,7 +4361,7 @@ impl App {
             self.focus = Focus::Text;
         }
         if self.focus == Focus::Tree
-            && (!self.tree_shown || !self.session.state().has_tree())
+            && (!self.tree_shown || !self.session.state().shows_explorer())
         {
             self.focus = Focus::Text;
         }

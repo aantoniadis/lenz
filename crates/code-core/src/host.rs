@@ -22,6 +22,8 @@ pub struct Host {
     /// Lenz Code's language server, SQL, folder trust and log status items and its start text stay hidden: the host
     /// presents its own.
     pub plain: bool,
+    /// The host draws its own panel on the left: Lenz Code's explorer, its toggle and its commands stay hidden.
+    pub panel: bool,
 }
 
 impl Host {
@@ -35,7 +37,7 @@ mod tests {
     use super::*;
     #[test]
     fn hides_groups_and_single_commands() {
-        let host = Host { hidden_groups: vec![CommandGroup::Git], hidden: vec![CommandId::About], plain: true };
+        let host = Host { hidden_groups: vec![CommandGroup::Git], hidden: vec![CommandId::About], plain: true, panel: false };
         assert!(host.hides(CommandId::About));
         assert!(CommandId::ALL.iter().any(|&id| id.group() == CommandGroup::Git && host.hides(id)));
         assert!(!host.hides(CommandId::Open));

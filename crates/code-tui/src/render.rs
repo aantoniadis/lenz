@@ -205,7 +205,7 @@ impl SourceIdentity {
             top: (tab.top_line(), tab.top_row()), column: tab.column(), cols: state.wrap_cols(tab),
             size: state.text_size(tab.pane()), visible: view.visible(),
             breadcrumbs: state.breadcrumbs(), split: state.split(),
-            explorer: app.tree_shown && state.has_tree(), results: state.results().is_some(),
+            explorer: app.tree_shown && state.shows_explorer(), results: state.results().is_some(),
             terminal: state.terminal().shown(),
             rendering: SourceRendering::new(view), image_source: tab.image_source(),
             hints: view.inlay_hints().cloned(), declarations: view.declarations_handle().cloned(),
@@ -222,7 +222,7 @@ impl SourceIdentity {
             && self.cols == state.wrap_cols(tab) && self.size == state.text_size(tab.pane())
             && Arc::ptr_eq(&self.visible, &view.visible())
             && self.breadcrumbs == state.breadcrumbs() && self.split == state.split()
-            && self.explorer == (app.tree_shown && state.has_tree())
+            && self.explorer == (app.tree_shown && state.shows_explorer())
             && self.results == state.results().is_some()
             && self.terminal == state.terminal().shown()
             && self.rendering.matches(view) && self.image_source == tab.image_source()
@@ -537,8 +537,8 @@ impl App {
             && (self.session.state().active().is_none() || area.width < 36 && self.focus == Focus::Tree
                 && self.session.state().tree_rows().nth(self.tree_at).is_some_and(|row| self.session.state().archive_tree().is_virtual(&row.path)));
         let tree_width =
-            if self.tree_shown && self.session.state().has_tree() && archive_browser { body.width }
-            else if self.tree_shown && self.session.state().has_tree() && area.width >= 36 {
+            if self.tree_shown && self.session.state().shows_explorer() && archive_browser { body.width }
+            else if self.tree_shown && self.session.state().shows_explorer() && area.width >= 36 {
                 let dragged = self.explorer_drag.or_else(|| self.session.state().layout().explorer_columns.map(|w| w.min(u32::from(u16::MAX)) as u16));
                 dragged.map_or((area.width / 4).clamp(16, 32), |w| w.clamp(12, area.width - 24))
             } else {

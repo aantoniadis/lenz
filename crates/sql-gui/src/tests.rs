@@ -556,3 +556,80 @@ fn the_connection_form_adds_tests_edits_and_deletes_through_clicks_and_keys(cx: 
     assert_eq!(std::fs::read_to_string(&list).unwrap(), before);
     assert!(read(&mut f, |w, _| w.sql.consoles().join("bee/console.sql").exists()));
 }
+
+/// The Database panel's labels and expansion, `▸`/`▾` before a node, two spaces a level.
+fn panel_rows(f: &mut Fixture) -> Vec<String> {
+    read(f, |w, _| w.sql.panel().rows().iter().map(|r| {
+        let mark = match r.expanded { Some(true) => "▾ ", Some(false) => "▸ ", None => "" };
+        format!("{}{mark}{}", "  ".repeat(r.depth), r.label)
+    }).collect())
+}
+
+/// A click on the panel's row `i` (as shown from its top), on its label.
+fn click_row(f: &mut Fixture, i: usize) {
+    draw(&mut f.v);
+    let rows = f.v.debug_bounds("panel-rows").expect("the panel's rows are drawn");
+    let (line, top) = read(f, |w, _| (w.line_h(), w.panel_top));
+    let at = point(rows.origin.x + rows.size.width - px(10.0), rows.origin.y + px(line * ((i - top) as f32 + 0.5)));
+    f.v.simulate_click(at, Modifiers::none());
+    settle(f, |_, _| true);
+}
+
+#[gpui::test]
+fn the_database_panel_opens_a_console_reads_the_schema_and_hides_by_clicks_and_keys(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    assert_host_chrome(&mut f);
+    // Lenz Code's view starts right of the panel and its edge.
+    let (panel, editor) = (f.v.debug_bounds("db-panel").expect("the panel is drawn"), read(&mut f, |w, cx| w.editor.read(cx).commands_button_for_test()));
+    assert!(editor.is_some_and(|b| b.origin.x >= panel.right()), "{editor:?} beside {panel:?}");
+    assert_eq!(panel_rows(&mut f), ["▸ Numbers"]);
+    click_row(&mut f, 0);
+    click_row(&mut f, 1);
+    assert_eq!(panel_rows(&mut f), ["▾ Numbers", "  ▾ Consoles", "    console.sql", "  ▸ Schema"]);
+    click_row(&mut f, 2);
+    let console = read(&mut f, |w, _| w.sql.consoles().join("Numbers/console.sql"));
+    settle(&mut f, |w, cx| w.session(cx).state().active().is_some_and(|t| t.source() == console && t.loaded()));
+    assert_eq!(read(&mut f, |w, _| w.sql.area()), Area::Editor, "the opened console has the keys");
+    // Keys: Alt+1 to the panel, End to Schema, Right reads it; speed search finds a column; Esc twice back to the text.
+    f.v.simulate_keystrokes("alt-1 end right");
+    settle(&mut f, |w, _| w.sql.panel().rows().iter().any(|r| r.label == "t"));
+    f.v.simulate_keystrokes("down enter");
+    settle(&mut f, |_, _| true);
+    assert_eq!(&panel_rows(&mut f)[4..], ["    ▾ t", "      x INTEGER", "      label TEXT"]);
+    f.v.simulate_keystrokes("l a");
+    assert_eq!(read(&mut f, |w, _| w.sql.panel().selected_row().map(|r| r.label.clone())), Some("label TEXT".into()));
+    f.v.simulate_keystrokes("escape escape");
+    settle(&mut f, |_, _| true);
+    assert_eq!(read(&mut f, |w, _| w.sql.area()), Area::Editor);
+    f.v.simulate_keystrokes("x");
+    assert_eq!(std::fs::read_to_string(&console).unwrap(), "", "typing went to the text, unsaved");
+    assert_eq!(text_of(&mut f), "x");
+    // Its edge drags its width; × hides it and gives Lenz Code's view the room; Alt+1 shows it with the keys.
+    let (edge, width) = (f.v.debug_bounds("panel-edge").expect("the edge is drawn").center(), read(&mut f, |w, _| w.sql.panel().width));
+    let cell = lenz_gpui::cell_w(read(&mut f, |w, _| w.font_size));
+    let to = point(edge.x + px(10.0 * cell), edge.y);
+    f.v.simulate_mouse_down(edge, MouseButton::Left, Modifiers::none());
+    f.v.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+    f.v.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+    assert_eq!(read(&mut f, |w, _| w.sql.panel().width), width + 10);
+    draw(&mut f.v);
+    let gutter = |f: &mut Fixture| read(f, |w, cx| w.editor.read(cx).run_control_point(0, 0)).expect("a run column").0;
+    let before = gutter(&mut f);
+    click(&mut f, "panel-hide");
+    draw(&mut f.v);
+    assert!(f.v.debug_bounds("db-panel").is_none());
+    assert!(gutter(&mut f) < before - 50.0, "the view took the width");
+    assert_eq!(text_of(&mut f), "x", "hiding changed no document");
+    f.v.simulate_keystrokes("alt-1");
+    draw(&mut f.v);
+    assert!(f.v.debug_bounds("db-panel").is_some());
+    assert_eq!(read(&mut f, |w, _| w.sql.area()), Area::Panel);
+    for (w, h) in [(240.0, 160.0), (80.0, 40.0), (900.0, 700.0)] {
+        f.v.simulate_resize(size(px(w), px(h)));
+        draw(&mut f.v);
+    }
+    f.v.simulate_keystrokes("end up home pagedown");
+    // The + in its title opens the connection form.
+    click(&mut f, "panel-add");
+    assert!(matches!(dialog(&mut f), Some(Dialog::Form(_))));
+}
