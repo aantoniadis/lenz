@@ -4,6 +4,74 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## Lenz SQL release validation — 2026-12-07
+
+The first full measurement of Lenz SQL (SQLite, DuckDB through the CLI, PostgreSQL, Redshift untested), and Lenz Code
+and Lenz Diff against `main` (`a09ceac`), which has no Lenz SQL. Candidate: the Lenz SQL branch with every ticket in
+(code as `2e9ea05`). Normal release profiles, each terminal app built alone; private Xvfb with lavapipe, owned PTYs
+of 120 × 36. Lenz SQL has no earlier baseline, so its figures are absolute, three rounds each.
+
+Lenz Code and Lenz Diff, three runs in alternating order (baseline, candidate; candidate, baseline; baseline,
+candidate) of the ticket 12 collectors and the terminal Diff's `tui-bench.py`:
+
+- Code GUI warm launch median of 20: baseline 158.5–160.7 ms, candidate 158.0–160.5 ms; fresh-cache 156.5–160.6
+  against 158.6–160.5 ms. Ten tabs settled RSS 216.9–220.2 against 218.6–219.1 MiB.
+- Code GUI edit 15.9 ms, Undo 2.2 ms (one baseline run 3.3 ms) and Save 13.3 ms in both.
+- Code TUI first content 11.9–12.5 against 10.8–12.9 ms; input first byte median 0.70–0.96 against 0.76–1.03 ms;
+  stress median 0.83–0.86 against 0.78–0.84 ms; idle CPU 0 in both. Settled RSS first read 45.4, 53.1, 45.4
+  against 53.4 MiB in all three; three more pairs read 53.4–53.5 against 53.2–53.7 MiB (peak 61.6–62.7 against
+  61.3–62.7 MiB). The 45/53 MiB pair of levels appears in both builds here and in the earlier entries below.
+- Diff TUI first paint 3.2–4.5 against 3.2–4.5 ms, first content 19.8–22.5 against 20.7–23.1 ms, input first byte
+  median 0.50–0.60 against 0.55–0.86 ms, idle output and CPU 0, settled RSS 50.2–51.0 against 50.4–50.5 MiB.
+- Diff GUI (`startup-bench.py`, a two-file comparison, ten alternating launches each after a warm-up): first paint
+  118–129 against 118–125 ms (medians 121.5 and 119.5); RSS 3 s after paint 207.6–208.5 against 208.9–210.4 MiB
+  (medians 208.1 and 209.5), higher in every candidate launch. Eight more alternating pairs read from
+  `smaps_rollup` put all of it in file-backed pages: anonymous memory 63.4–64.0 against 63.2–64.3 MiB, the
+  executable's own resident pages 27.4–28.1 against 29.1–29.5 MiB (stripped executables, six pairs). The sections
+  barely changed (`.text` +3.7 KB, `.rodata` equal), so the touched code is spread over more pages after the shared
+  crates changed: page cache shared between processes, not memory the process owns.
+- Stripped executables against `main`: `lenz-code` +459 KB, `lenz-code-tui` +557 KB (the host profile, the shared
+  tree and the run gutter's host controls), `lenz-diff` +3.8 KB, `lenz-diff-tui` +0.9 KB.
+
+Lenz SQL (ad-hoc probes beside the raw samples; a 200,000-row table `big(id, label, value)`; PostgreSQL 18 in a
+disposable local container without TLS):
+
+| Workload | SQLite | DuckDB (CLI) | PostgreSQL |
+|---|---|---|---|
+| Terminal first content (PTY) | 4.6–5.5 ms | 5.1–5.4 ms | 5.3–5.4 ms |
+| Terminal F9 to first page shown | 2.1–2.5 ms | 7.9–8.8 ms | 12.2–17.1 ms |
+| GUI Ctrl+Enter to first damage | 28.6–29.7 ms | 9.5–11.8 ms | 9.5–11.7 ms |
+| Terminal RSS with 200,000 rows fetched | 89.0–89.6 MiB | 83.5–84.4 MiB | 87.2–87.6 MiB |
+| GUI RSS after 400 Fetch More | 271.8–272.5 MiB | 266.6–267.1 MiB | 270.1 MiB |
+| Run/Stop cycles in 60 s (terminal) | 238–239 | 232 | 237 |
+| Ctrl+F2 to "Stopped" shown, p50 / max | 0.9 / 1.6 ms | 8.7 / 10.8 ms | 2.4 / 6.0 ms |
+| RSS over the cycles, start → end | 44.4–44.8 → 44.9–45.2 MiB | 40.1–40.5 → 40.3–40.7 MiB | 43.8–44.2 → 44.0–44.4 MiB |
+| Idle, CPU ticks per 10 s (GUI / terminal) | 2–3 / 0 | 2–3 / 0 | 2 / 0 |
+| Idle RSS (GUI / terminal) | 246 / 43–44 MiB | 242–243 / 40 MiB | 245 / 43–44 MiB |
+
+- GUI startup: window mapped 29–33 ms, first damage 82–91 ms, settled (last damage before 0.5 s quiet) 600–610 ms
+  in every kind. After Ctrl+Enter the GUI's last damage before quiet is 122–125 ms in every kind: the run timer's
+  repaint, not result arrival, so only first damage is reported above.
+- Fetching the 200,000 rows page by page took 0.20–0.23 s in the terminal (400 Fetch More, each until its count
+  shows). The GUI loop waits for 0.12 s without damage after each key and does not read the count; one more SQLite
+  run's screenshot showed "200000 (truncated at the result bound) rows". Holding the rows adds about 45 MiB over
+  idle in the terminal and about 26 MiB in the GUI; why they differ was not investigated.
+- The cycles ran 60.0–60.3 s each (actual), three rounds per kind: 2,122 stops in all, every one shown. Each DuckDB
+  Stop restarts its CLI process (about 52 MiB of its own, not counted above).
+- Stripped `lenz-sql` 107.8 MB and `lenz-sql-tui` 80.1 MB: 9.8 MB (+10.0%) and 10.5 MB (+15.1%) above this
+  `lenz-code` and `lenz-code-tui`, from the TLS, async runtime, PostgreSQL client and keyring code (accepted with
+  ticket 04) and Lenz SQL's own core.
+
+Successful: the statement splitter's dialect per connection kind costs nothing measurable here (first page as
+above). Unsuccessful or not tried: no Lenz SQL first-paint marker exists, so GUI startup is XDamage only; no GUI row
+count is read back except in that one screenshot; the Diff GUI's executable page layout was measured, not changed.
+Inconclusive: Lenz Code's terminal settled RSS levels (above).
+
+XDamage and PTY feedback are not physical display latency; RSS samples are not GPU memory or leak proof. Lenz SQL
+idle uses a connected console with the panel shown (the earlier tickets' probe). Native macOS and Windows remain
+unmeasured; Redshift was not measured. Raw samples, probes, run scripts and `config.txt` (source commits,
+executable hashes) are in ignored `perf-results/lenz-sql-10/`.
+
 ## Shared tree component — 2026-12-07
 
 Lenz Code's explorer moved onto a tree component shared with Lenz SQL: row model, key actions, scrolling and speed

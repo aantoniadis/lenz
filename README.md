@@ -480,6 +480,18 @@ and Rails recovery after lost watcher events at **6.79→0.95 seconds**. The rep
 records startup, memory, stress, collector corrections and remaining native macOS
 checks. The measurements below retain their original fixtures and endpoints.
 
+### Lenz SQL
+
+On Linux (private display, 200,000-row table), the terminal app shows a SQLite statement's first page **2.1–2.5 ms**
+after F9 (DuckDB through its CLI 7.9–8.8 ms, a local PostgreSQL 12.2–17.1 ms), holds all 200,000 fetched rows in **89
+MiB** RSS, and stops a running query in **0.9 ms** median (DuckDB 8.7, PostgreSQL 2.4) over about 700 Run/Stop cycles
+per kind, RSS growing less than 0.5 MiB. Idle with a connected console it uses no CPU in the terminal and 2–3 ticks per
+10 s in the GUI (246 MiB). Lenz Code and Lenz Diff measured against `main` show no difference beyond the run-to-run
+spread, except Diff's GUI RSS 1.4 MiB higher after launch, all of it the executable's own resident pages. Stripped
+`lenz-sql` is 10% and `lenz-sql-tui` 15% larger than Lenz Code's. See the [release validation
+measurements](docs/optimization-notebook.md#lenz-sql-release-validation--2026-12-07); Redshift, macOS and Windows are
+unmeasured.
+
 ### Lenz Code
 
 Running Ruby tests leaves ordinary files unchanged. A test file's background parse takes **2–10%** longer, after its text
