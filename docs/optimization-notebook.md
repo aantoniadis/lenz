@@ -20,7 +20,9 @@ candidate) of the ticket 12 collectors and the terminal Diff's `tui-bench.py`:
 - Code TUI first content 11.9–12.5 against 10.8–12.9 ms; input first byte median 0.70–0.96 against 0.76–1.03 ms;
   stress median 0.83–0.86 against 0.78–0.84 ms; idle CPU 0 in both. Settled RSS first read 45.4, 53.1, 45.4
   against 53.4 MiB in all three; three more pairs read 53.4–53.5 against 53.2–53.7 MiB (peak 61.6–62.7 against
-  61.3–62.7 MiB). The 45/53 MiB pair of levels appears in both builds here and in the earlier entries below.
+  61.3–62.7 MiB). So `main` read the lower level in 2 of 6 runs and the candidate in none; the typical level is
+  the same (53.1–53.5 against 53.2–53.7 MiB). The lower level is not the baseline's alone: ticket 16's branch
+  candidate read 45.8 MiB in one of its three runs. What selects it was not found.
 - Diff TUI first paint 3.2–4.5 against 3.2–4.5 ms, first content 19.8–22.5 against 20.7–23.1 ms, input first byte
   median 0.50–0.60 against 0.55–0.86 ms, idle output and CPU 0, settled RSS 50.2–51.0 against 50.4–50.5 MiB.
 - Diff GUI (`startup-bench.py`, a two-file comparison, ten alternating launches each after a warm-up): first paint
@@ -28,8 +30,8 @@ candidate) of the ticket 12 collectors and the terminal Diff's `tui-bench.py`:
   (medians 208.1 and 209.5), higher in every candidate launch. Eight more alternating pairs read from
   `smaps_rollup` put all of it in file-backed pages: anonymous memory 63.4–64.0 against 63.2–64.3 MiB, the
   executable's own resident pages 27.4–28.1 against 29.1–29.5 MiB (stripped executables, six pairs). The sections
-  barely changed (`.text` +3.7 KB, `.rodata` equal), so the touched code is spread over more pages after the shared
-  crates changed: page cache shared between processes, not memory the process owns.
+  barely changed (`.text` +3.7 KB, `.rodata` equal); consistent with the touched code spreading over more pages
+  after the shared crates changed (not measured). Such pages are page cache shared between processes.
 - Stripped executables against `main`: `lenz-code` +459 KB, `lenz-code-tui` +557 KB (the host profile, the shared
   tree and the run gutter's host controls), `lenz-diff` +3.8 KB, `lenz-diff-tui` +0.9 KB.
 
@@ -59,18 +61,19 @@ disposable local container without TLS):
 - The cycles ran 60.0–60.3 s each (actual), three rounds per kind: 2,122 stops in all, every one shown. Each DuckDB
   Stop restarts its CLI process (about 52 MiB of its own, not counted above).
 - Stripped `lenz-sql` 107.8 MB and `lenz-sql-tui` 80.1 MB: 9.8 MB (+10.0%) and 10.5 MB (+15.1%) above this
-  `lenz-code` and `lenz-code-tui`, from the TLS, async runtime, PostgreSQL client and keyring code (accepted with
-  ticket 04) and Lenz SQL's own core.
+  `lenz-code` and `lenz-code-tui`, from the TLS, async runtime, PostgreSQL client and keyring code (ticket 04
+  accepted +4.8 and +7.0 MB for that) and Lenz SQL's own core.
 
-Successful: the statement splitter's dialect per connection kind costs nothing measurable here (first page as
-above). Unsuccessful or not tried: no Lenz SQL first-paint marker exists, so GUI startup is XDamage only; no GUI row
-count is read back except in that one screenshot; the Diff GUI's executable page layout was measured, not changed.
-Inconclusive: Lenz Code's terminal settled RSS levels (above).
+No optimization was tried in this round, so nothing succeeded or failed. Not measured: Lenz SQL first paint (no
+marker exists; GUI startup and Ctrl+Enter end at XDamage), the GUI's row count (except in that one screenshot), GUI
+Run/Stop cycles and Stop latency (terminal only), the Diff GUI beyond startup, and the cost of the dialect-aware
+statement splitter on its own (not isolated; Lenz SQL was measured on the candidate only). Inconclusive: Lenz Code's
+terminal settled RSS levels (above); the Diff GUI's executable page layout was measured, not changed.
 
 XDamage and PTY feedback are not physical display latency; RSS samples are not GPU memory or leak proof. Lenz SQL
 idle uses a connected console with the panel shown (the earlier tickets' probe). Native macOS and Windows remain
-unmeasured; Redshift was not measured. Raw samples, probes, run scripts and `config.txt` (source commits,
-executable hashes) are in ignored `perf-results/lenz-sql-10/`.
+unmeasured; Redshift was not measured. Raw samples, probes, run scripts, `config.txt` (source commits) and each
+build's `SHA256SUMS` are in ignored `perf-results/lenz-sql-10/`.
 
 ## Shared tree component — 2026-12-07
 

@@ -43,7 +43,7 @@ running SQL from Lenz Code's editor against SQLite, DuckDB, PostgreSQL and Redsh
 - The terminal reports Ctrl+Enter only where the terminal sends modified keys, and some terminals do not send
   Shift+F9; F9 and the F7 menu always work. Terminal charts are braille lines and half-block bars.
 - Lenz SQL's executables are larger than Lenz Code's by the TLS, async runtime, PostgreSQL client and keyring code
-  (accepted); see Validation.
+  and Lenz SQL's own core; see Validation.
 
 ## Validation
 
