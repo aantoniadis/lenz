@@ -211,7 +211,7 @@ fn the_grid_sorts_by_header_clicks_and_pages_by_keys(cx: &mut TestAppContext) {
     assert_eq!(rows(&mut f), (sql_core::result::PAGE, 0));
     assert!(f.v.debug_bounds("FetchMore").is_some(), "more rows can be fetched");
     click(&mut f, "value-0-0");
-    let page = read(&mut f, |w, _| w.rows_shown());
+    let page = read(&mut f, |w, cx| w.rows_shown(cx));
     f.v.simulate_keystrokes("pagedown");
     assert_eq!(rows(&mut f).1, page);
     draw(&mut f.v);
@@ -267,6 +267,73 @@ fn the_grid_is_a_table_whose_selection_copies_and_survives_the_wheel(cx: &mut Te
     f.v.simulate_mouse_up(point(edge.x + px(60.0), edge.y), MouseButton::Left, Modifiers::none());
     draw(&mut f.v);
     assert!(f.v.debug_bounds("head-1").unwrap().size.width > before + px(50.0));
+}
+
+/// Forty wide text columns over 300 rows, the cursor on the first value.
+fn wide(f: &mut Fixture) {
+    let columns: Vec<String> = (0..40).map(|c| format!("'value number {c}' as column_{c}")).collect();
+    let sql = format!("with recursive n(i) as (select 1 union all select i + 1 from n where i < 300) select {} from n", columns.join(", "));
+    console(f, &sql, 0);
+    f.v.simulate_keystrokes("ctrl-enter");
+    settle(f, |_, _| true);
+    click(f, "value-0-0");
+    draw(&mut f.v);
+}
+
+/// The grid scrolls sideways to keep the cursor's column in view, as it scrolls its rows for the cursor's row.
+#[gpui::test]
+fn the_grid_follows_the_cursor_to_a_column_past_its_right_edge_and_back(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    wide(&mut f);
+    let pane = f.v.debug_bounds("pane").expect("the pane");
+    for _ in 0..39 { f.v.simulate_keystrokes("right"); }
+    draw(&mut f.v);
+    let cell = f.v.debug_bounds("value-0-39").expect("the last column's value");
+    assert!(cell.left() >= pane.left() && cell.right() <= pane.right() + px(1.0), "{cell:?} inside {pane:?}");
+    f.v.simulate_keystrokes("home");
+    for _ in 0..39 { f.v.simulate_keystrokes("left"); }
+    draw(&mut f.v);
+    let cell = f.v.debug_bounds("value-0-0").expect("the first column's value");
+    assert!(cell.left() >= pane.left() && cell.right() <= pane.right() + px(1.0), "{cell:?} inside {pane:?}");
+    let number = f.v.debug_bounds("row-0").expect("the first row's number");
+    assert!(number.left() >= pane.left(), "the row numbers back in view: {number:?} in {pane:?}");
+    // Down the rows the cursor's stays above the summary.
+    for _ in 0..40 { f.v.simulate_keystrokes("down"); }
+    draw(&mut f.v);
+    let (cell, summary) = (f.v.debug_bounds("value-40-0").expect("the cursor's row"), f.v.debug_bounds("summary").expect("the summary"));
+    assert!(cell.bottom() <= summary.top() + px(1.0), "{cell:?} over the summary {summary:?}");
+}
+
+/// A paste with the Database panel holding the keys reaches neither the console nor the panel's search, as in the
+/// terminal.
+#[gpui::test]
+fn a_paste_with_the_panel_holding_the_keys_leaves_the_console_unchanged(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    let path = console(&mut f, "select 1;", 0);
+    f.v.simulate_keystrokes("alt-1");
+    assert_eq!(read(&mut f, |w, _| w.sql.area()), Area::Panel);
+    f.v.write_to_clipboard(gpui::ClipboardItem::new_string("xyz".into()));
+    f.v.simulate_keystrokes("ctrl-v");
+    assert_eq!(text_of(&mut f), "select 1;");
+    assert_eq!(read(&mut f, |w, _| w.sql.panel().search().query().to_owned()), "");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;");
+}
+
+/// A vertical wheel scrolls the grid's rows alone; a horizontal one slides its columns.
+#[gpui::test]
+fn the_vertical_wheel_scrolls_rows_and_leaves_the_columns_in_place(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    wide(&mut f);
+    // The row numbers' column scrolls sideways with the values: its left edge shows where the columns are.
+    let x = f.v.debug_bounds("row-0").unwrap().origin.x;
+    let at = f.v.debug_bounds("value-0-0").unwrap().center();
+    f.v.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Lines(point(0.0, -5.0)), ..Default::default() });
+    draw(&mut f.v);
+    assert!(f.v.debug_bounds("value-0-0").is_none(), "the rows scrolled");
+    assert_eq!(f.v.debug_bounds("row-5").map(|b| b.origin.x), Some(x), "the columns stayed");
+    f.v.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Lines(point(-5.0, 0.0)), ..Default::default() });
+    draw(&mut f.v);
+    assert!(f.v.debug_bounds("row-5").unwrap().origin.x < x, "a horizontal wheel slides the columns");
 }
 
 #[gpui::test]
@@ -809,6 +876,33 @@ fn compare_schemas_writes_the_connections_ddl_and_starts_lenz_diff(cx: &mut Test
 fn label(f: &Fixture) -> String {
     rusqlite::Connection::open_with_flags(f._dir.path().join("a.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
         .query_row("select label from t where x = 1", [], |r| r.get(0)).unwrap()
+}
+
+/// An open transaction's Commit and Rollback row takes a line of the pane: the cursor moved down the grid stays above
+/// the summary.
+#[gpui::test]
+fn the_grid_leaves_room_for_the_transaction_row_and_keeps_the_cursor_above_the_summary(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    let list = f._dir.path().join("config/lenz-sql/connections.toml");
+    std::fs::write(&list, std::fs::read_to_string(&list).unwrap() + "production = true\n").unwrap();
+    menu(&mut f, &Command::Reload);
+    console(&mut f, "update t set label = 'changed' where x = 1;\nwith recursive n(i) as (select 1 union all select i + 1 from n where i < 300) select i from n;", 0);
+    menu(&mut f, &Command::AllowWrites);
+    f.v.write_to_clipboard(gpui::ClipboardItem::new_string("Numbers".into()));
+    f.v.simulate_keystrokes("ctrl-v");
+    click(&mut f, "writes-allow");
+    settle(&mut f, |w, cx| w.sql.status(w.session(cx)).ends_with("writes allowed"));
+    menu(&mut f, &Command::RunFile);
+    settle(&mut f, |_, _| true);
+    assert_eq!(states(&mut f), [State::Done, State::Done]);
+    assert!(f.v.debug_bounds("transaction").is_some(), "the transaction's row shows");
+    f.v.simulate_keystrokes("f6 ]");
+    click(&mut f, "value-0-0");
+    for _ in 0..40 { f.v.simulate_keystrokes("down"); }
+    draw(&mut f.v);
+    let cell = f.v.debug_bounds("value-40-0").expect("the cursor's row is drawn");
+    let summary = f.v.debug_bounds("summary").expect("the summary");
+    assert!(cell.bottom() <= summary.top() + px(1.0), "{cell:?} over the summary {summary:?}");
 }
 
 #[gpui::test]

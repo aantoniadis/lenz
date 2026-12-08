@@ -260,6 +260,78 @@ fn a_dialog_holds_the_keys_and_the_file_stays_unchanged() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;");
 }
 
+/// A paste goes where the keys go: with the grid or the panel holding them it reaches no text, as in the window.
+#[test]
+fn a_paste_with_the_grid_or_the_panel_holding_the_keys_leaves_the_console_unchanged() {
+    let (_dir, mut app, path) = console("select 1;");
+    press(&mut app, KeyCode::F(9), KeyModifiers::NONE);
+    settle(&mut app);
+    press(&mut app, KeyCode::F(6), KeyModifiers::NONE);
+    assert_eq!(app.sql.area(), Area::Results);
+    app.handle(Event::Paste("xyz".into()));
+    assert_eq!(active_text(&app), "select 1;", "a paste with the grid holding the keys");
+    // The grid's filter takes one.
+    keys(&mut app, &[KeyCode::Char('/')]);
+    app.handle(Event::Paste("1".into()));
+    assert_eq!(app.sql.filtering(app.editor.session()), Some("1"));
+    keys(&mut app, &[KeyCode::Esc]);
+    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    assert_eq!(app.sql.area(), Area::Panel);
+    app.handle(Event::Paste("xyz".into()));
+    assert_eq!(active_text(&app), "select 1;", "a paste with the panel holding the keys");
+    assert_eq!(app.sql.panel().search().query(), "", "the panel's search took no paste");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;");
+}
+
+/// Lenz Code's question holds the pointer as it holds the keys: a click on another result's tab, the grid or the
+/// panel under it changes nothing of Lenz SQL's.
+#[test]
+fn a_click_under_lenz_codes_question_changes_nothing() {
+    let (_dir, mut app, _path) = console("select 1; select 2;");
+    press(&mut app, KeyCode::F(9), KeyModifiers::SHIFT);
+    settle(&mut app);
+    screen(&mut app, 100, 30);
+    let shown = app.sql.results(app.editor.session()).unwrap().shown;
+    caret(&mut app, 19);
+    keys(&mut app, &[KeyCode::Char(' ')]);
+    keys(&mut app, &menu_row(&Command::Quit));
+    assert!(app.editor.0.modal(), "Lenz Code asks about the unsaved console");
+    screen(&mut app, 100, 30);
+    let other = app.tabs_at.iter().find(|(_, i)| *i != shown).cloned().expect("a second result's tab");
+    let y = app.pane_at.y;
+    click(&mut app, other.0.start, y);
+    click(&mut app, 5, 2);
+    assert!(app.editor.0.modal(), "the question is still open");
+    assert_eq!(app.sql.results(app.editor.session()).unwrap().shown, shown, "the shown result");
+    assert_eq!((app.sql.area(), app.sql.panel().selected(), app.sql.dialog()), (Area::Editor, None, None));
+}
+
+/// The panel's edge drag ends on the button's release even when a dialog opened over it, so a later drag elsewhere
+/// leaves its width alone; a panel too narrow to show + and × takes no clicks on them.
+#[test]
+fn the_panels_edge_drag_ends_on_release_and_its_title_takes_only_the_buttons_it_shows() {
+    let (_dir, mut app, _path) = console("select 1;");
+    screen(&mut app, 100, 30);
+    let width = app.sql.panel().width;
+    let mouse = |kind, column| Event::Mouse(MouseEvent { kind, column, row: 5, modifiers: KeyModifiers::NONE });
+    app.handle(mouse(MouseEventKind::Down(MouseButton::Left), width));
+    press(&mut app, KeyCode::F(7), KeyModifiers::NONE);
+    app.handle(mouse(MouseEventKind::Up(MouseButton::Left), width));
+    keys(&mut app, &[KeyCode::Esc]);
+    assert_eq!(app.sql.dialog(), None);
+    app.handle(mouse(MouseEventKind::Down(MouseButton::Left), 60));
+    app.handle(mouse(MouseEventKind::Drag(MouseButton::Left), 70));
+    app.handle(mouse(MouseEventKind::Up(MouseButton::Left), 70));
+    assert_eq!(app.sql.panel().width, width, "a drag in Lenz Code's view after the release");
+    // Twenty columns give the panel ten: its title shows neither + nor ×, and a click there opens and hides nothing.
+    let rows = screen(&mut app, 20, 10);
+    assert!(!rows[0].contains('+') && !rows[0].contains('×'), "{rows:#?}");
+    let right = app.panel_at.right();
+    click(&mut app, right - 4, 0);
+    click(&mut app, right - 2, 0);
+    assert_eq!((app.sql.dialog(), app.sql.panel().shown), (None, true));
+}
+
 #[test]
 fn lenz_codes_menu_and_status_under_the_host_show_no_hidden_command() {
     let (_dir, mut app, _) = console("select 1;");
@@ -438,8 +510,11 @@ fn click(app: &mut App, column: u16, row: u16) {
     settle(app);
 }
 
-fn active_text(app: &App) -> String {
-    let s = app.editor.session().state();
+fn active_text(app: &App) -> String { buffer(app.editor.session()) }
+
+/// The active file's text as Lenz Code holds it, saved or not.
+pub(crate) fn buffer(session: &code_core::session::Session) -> String {
+    let s = session.state();
     s.active().and_then(|t| s.view(t.id())).and_then(|v| { let snap = v.snapshot(); snap.copy_range(0..snap.len_bytes()) }).unwrap_or_default()
 }
 
@@ -555,6 +630,22 @@ fn a_result_charts_in_braille_and_exports_through_keys() {
     assert!(written.starts_with("day\ttotal\tcity\n2026-01-01\t0.0\tOslo\n"), "{written}");
     assert_eq!(written.lines().count(), 61);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "select day, total, city from d;", "the keys typed in the dialog reached no file");
+}
+
+/// A paste into Export's path joins it on one line, as Ctrl+V does in the window; it reaches no text.
+#[test]
+fn a_paste_into_exports_path_joins_it_on_one_line() {
+    let (_dir, mut app, path) = console("select 1;");
+    press(&mut app, KeyCode::F(9), KeyModifiers::NONE);
+    settle(&mut app);
+    keys(&mut app, &[KeyCode::F(6), KeyCode::Char('e')]);
+    let export = |app: &App| match app.sql.dialog() { Some(Dialog::Export(e)) => e.path.clone(), other => panic!("{other:?}") };
+    let before = export(&app);
+    app.handle(Event::Paste("-a\nb".into()));
+    assert_eq!(export(&app), format!("{before}-ab"));
+    keys(&mut app, &[KeyCode::Esc]);
+    assert_eq!((app.sql.dialog(), active_text(&app)), (None, "select 1;".to_owned()));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;");
 }
 
 #[test]
