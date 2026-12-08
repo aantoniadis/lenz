@@ -7,6 +7,8 @@ use sql_core::{Command, Config, Dialog, MENU, State};
 
 use crate::{App, Area};
 
+mod fields;
+
 pub(crate) fn config(dir: &Path) -> Config {
     let (config, state) = (dir.join("config"), dir.join("state"));
     let mut c = Config::under(Some(config.join("lenz-sql")), Some(state.join("lenz-sql")), Some(dir.join("cache/lenz-sql")), Some(dir.join("data/lenz-sql")),
@@ -878,7 +880,7 @@ fn a_production_connection_asks_for_its_name_and_commit_and_rollback_stay_in_vie
     assert!(app.sql.results(app.editor.session()).is_none_or(|r| r.statements.is_empty()), "nothing ran under the question");
     for &(w, h) in SIZES { screen(&mut app, w, h); }
     let rows = screen(&mut app, 20, 6);
-    assert!(shows(&rows, "scef/▏"), "a short box keeps the name in view: {rows:#?}");
+    assert!(shows(&rows, "Name: scef/"), "a short box keeps the name in view: {rows:#?}");
     keys(&mut app, &[KeyCode::Enter]);
     assert_eq!(app.sql.notice(), Some("The name does not match: Numbers stays read-only"));
     keys(&mut app, &menu_row(&Command::AllowWrites));

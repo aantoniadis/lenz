@@ -17,6 +17,11 @@ from AWS's documentation and **untested against a live cluster**). Every connect
 3. Type a statement in the console and press Ctrl+Enter (F9 in the terminal) to run the statement at the caret, or
    Ctrl+Shift+Enter (Shift+F9) to run the whole file. Stop is Ctrl+F2.
 
+Every text field (the form's, Export's file, Compare's folder, Allow Writes' name and the filters) edits like Lenz
+Code's: arrows and Home/End move the caret (Ctrl by word), Shift selects, a click places the caret, a double click
+selects a word and a drag selects; Ctrl+A, Ctrl+C, Ctrl+X and Ctrl+V work, and a pasted line break is dropped. The
+password shows as dots and is never copied.
+
 Connections are kept in `$XDG_CONFIG_HOME/lenz-sql/connections.toml`, which you may also edit by hand (F7 →
 **Reload Connections**). Passwords never go into that file: a server connection keeps its password in the OS keyring
 (service `lenz-sql`), in a `secrets.toml` beside it readable by you only, or nowhere. TLS defaults to verify-full.

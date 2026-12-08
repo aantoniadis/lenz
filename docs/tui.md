@@ -156,6 +156,15 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
 - Keys: F7 opens Lenz SQL's command menu, which lists disabled commands with their reasons; Lenz Code's own menu
   stays on its keys. F6 moves between the editor and the result grid, and from the Database panel back to the editor (arrows, Page Up/Down, Home/End, `s` sort, `/`
   filter, `f` fetch, `[` `]` tabs, Esc back). A Lenz SQL dialog, then a Lenz Code dialog, holds the keys.
+- Text fields: the connection form's, Export's path, Compare's folder, Allow Writes' name, Query History's filter and
+  the grid's filter keep a caret and a selection in the shared field model, as Lenz Code's popups do: Left/Right,
+  Home/End, Ctrl+Left/Right by word, Shift to select, Ctrl+A, Ctrl+C, Ctrl+X, Delete and Ctrl+Backspace; a click
+  places the caret, a double click selects a word, a triple click all of it, and a drag selects. Typing reaches
+  Export's path and Compare's folder from any row; the arrows, Home and End move their caret only on their own row
+  (a click in the field selects it). Query History's filter takes Home and End, and Page Up/Down move to the list's
+  ends. A field with choices still steps with Left, Right and Space. The password shows as dots, its caret among
+  them, and Copy and Cut there do nothing. The window pastes with Ctrl+V; the terminal pastes with its own paste keys
+  (bracketed paste) and Ctrl+V says so; a pasted line break is dropped.
 - Lenz Code's version control, language servers, its own SQL dialect and metadata, terminal, tests, project tabs,
   CSV and Markdown tools and About are hidden from its menus, keys and status bar in Lenz SQL. Lenz Code's
   settings, recent folders and drafts for Lenz SQL are kept under Lenz SQL's own folders.
@@ -167,7 +176,8 @@ mode (not WAL) makes writers in other programs wait.
 Gaps, in both adapters unless named: the panel's schema has no indexes, constraints, sequences or functions, and
 activating a table inserts nothing; the panel cannot rename or delete a console; the terminal has no Panel button (Alt+1 and the title's × do it); a
 connection renamed by hand keeps its folder only when the list gives it an `id`; query history is kept by the
-connection's name, so a rename starts a new one; the terminal's form takes keys only, not the pointer; Ctrl+Enter reaches the terminal app only where the terminal
+connection's name, so a rename starts a new one; the terminal's dialogs take the pointer only in the text field taking the keys, so a click cannot move the form's
+focus or choose a row; Ctrl+Enter reaches the terminal app only where the terminal
 reports modified keys, and some terminals do not report Shift+F9 (F9 always runs a statement, and Run File stays in
 the F7 menu); quitting, or Reload Connections that changed the connection, with a write transaction open,
 roll it back without asking;

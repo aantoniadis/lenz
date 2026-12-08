@@ -14,7 +14,8 @@ use gpui::{
 };
 use lenz_content::{appearance::FontPreferences, theme::Palette, tree::Row};
 use lenz_gpui::{color, tree};
-use sql_core::{Area, Command, Config, Dialog, Editor, Effect, Form, GridMove, MENU, Move, Probe, Results, Sql, State, Statement, Stop, Tx, connections::Kind, panel::Item};
+use lenz_content::field_edit::{Command as FieldEdit, Cursor};
+use sql_core::{Area, Command, Config, Dialog, Editor, Effect, Form, GridMove, MENU, Move, Probe, Results, Sql, State, Statement, Stop, TextField, Tx, connections::Kind, panel::Item};
 
 mod chart;
 #[cfg(test)]
@@ -22,6 +23,8 @@ mod tests;
 
 /// The height of the edge between Lenz Code's view and the results pane, dragged to resize the pane.
 const EDGE: f32 = 4.0;
+/// The text fields a paint drew: each with its bounds and the caret it was drawn with.
+type FieldBoxes = std::rc::Rc<std::cell::RefCell<Vec<(TextField, gpui::Bounds<gpui::Pixels>, Cursor)>>>;
 /// The grid's statement, first shown row and the cursor then.
 type GridScroll = (u64, usize, (usize, usize));
 /// How often the run timer repaints while something runs; never when idle.
@@ -136,6 +139,8 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
                 font_size: fonts.font_size,
                 chart_frame: Default::default(),
                 chart_hover: None,
+                field_boxes: Default::default(),
+                field_drag: None,
             };
             w.sync(cx);
             w
@@ -231,6 +236,10 @@ pub struct SqlWindow {
     /// Where the chart's X axis was last painted, and the X value under the pointer, snapped to its category or point.
     chart_frame: chart::Shared,
     chart_hover: Option<f64>,
+    /// The text fields the last paint drew, with the caret each was drawn with: clicks find their characters there.
+    field_boxes: FieldBoxes,
+    /// A drag from a click in a text field: the field and its selection's anchor.
+    field_drag: Option<(TextField, usize)>,
     /// Lenz Diff launches, recorded instead of started.
     #[cfg(any(test, feature = "test-support"))]
     pub launched: Vec<lenz_content::open::Launch>,
@@ -359,42 +368,17 @@ impl SqlWindow {
             // A dialog holds every key: none reaches the results pane or Lenz Code's view under it. Stop still stops
             // a run; other chords do nothing (Ctrl+Enter is not Enter).
             if Command::Stop.key(false) == Some(chord(k).as_str()) { self.command(Command::Stop, window, cx); }
-            else if let Dialog::Form(form) = &dialog && ctrl && !alt && key == "v" {
-                // A paste into the focused field, on one line.
-                if let (Stop::Field(field), Some(text)) = (form.focus, cx.read_from_clipboard().and_then(|c| c.text())) {
-                    let text = format!("{}{}", form.value(field), text.replace(['\r', '\n'], ""));
-                    self.command(Command::FormText(text), window, cx);
-                }
-            }
-            else if let Dialog::AllowWrites { typed, .. } = &dialog && ctrl && !alt && key == "v" {
-                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    self.command(Command::WritesText(format!("{typed}{}", text.replace(['\r', '\n'], ""))), window, cx);
-                }
-            }
-            else if let Dialog::Export(e) = &dialog && ctrl && !alt && key == "v" {
-                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    self.command(Command::ExportPath(format!("{}{}", e.path, text.replace(['\r', '\n'], ""))), window, cx);
-                }
-            }
-            else if let Dialog::Compare(c) = &dialog && ctrl && !alt && key == "v" {
-                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    self.command(Command::ComparePath(format!("{}{}", c.folder, text.replace(['\r', '\n'], ""))), window, cx);
-                }
-            }
+            else if let Some(edit) = self.field_key(&dialog, event, cx) { self.command(Command::Edit(edit), window, cx); }
             else if !ctrl && !alt { self.dialog_key(&dialog, key, typed, k.modifiers.shift, window, cx); }
             return true;
         }
         // Keys went back to Lenz Code's view by a click there.
         if self.sql.area() != Area::Editor && !self.focus.is_focused(window) { self.command(Command::SwitchArea, window, cx); }
-        if let Some(filter) = self.sql.filtering(self.session(cx)) {
-            let mut text = filter.to_owned();
-            match (key, typed) {
-                ("escape" | "enter", _) => { self.command(Command::EndFilter, window, cx); return true; }
-                ("backspace", _) => { text.pop(); }
-                (_, Some(typed)) => text.push_str(typed),
-                _ => return true,
+        if self.sql.filtering(self.session(cx)).is_some() {
+            match key {
+                "escape" | "enter" => self.command(Command::EndFilter, window, cx),
+                _ => if let Some(edit) = field_command(event, cx) { self.command(Command::Edit(edit), window, cx); },
             }
-            self.command(Command::Filter(text), window, cx);
             return true;
         }
         let pressed = chord(k);
@@ -646,6 +630,87 @@ impl SqlWindow {
         true
     }
 
+    /// The edit a key makes in the dialog's text field, if it goes there: the dialog keeps Enter, Escape, Tab, Up,
+    /// Down, Page Up and Page Down, and the arrows, Home and End on a row other than the field's.
+    fn field_key(&self, dialog: &Dialog, event: &KeyDownEvent, cx: &mut Context<Self>) -> Option<FieldEdit> {
+        let keys = self.sql.text_field(self.session(cx))?.keys;
+        match event.keystroke.key.as_str() {
+            "enter" | "escape" | "tab" | "up" | "down" | "pageup" | "pagedown" | "f7" => None,
+            "left" | "right" | "home" | "end" if !keys => None,
+            "space" if matches!(dialog, Dialog::Chart { .. }) => None,
+            _ => field_command(event, cx),
+        }
+    }
+
+    /// A text field drawn with its text, caret and selection, scrolled to the caret: the one taking the keys as the
+    /// core has it, another (`text`) from its start. A click there places the caret, two select a word, three all of
+    /// it, and a drag selects; a click in another of the form's fields focuses it first.
+    fn text_box(&self, field: TextField, text: String, selector: SharedString, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let view = self.sql.text_field(self.session(cx)).filter(|v| v.field == field);
+        let (shown, cursor, active) = match view {
+            Some(v) => (v.shown.into_owned(), v.cursor, true),
+            None => (text, Cursor { caret: Some(0), anchor: None }, false),
+        };
+        let (boxes, font, font_size, line_h, palette) = (self.field_boxes.clone(), self.font.clone(), self.font_size, self.line_h(), *palette);
+        let paint = gpui::canvas(|_, _, _| (), move |bounds, _, window, cx| {
+            let mut boxes = boxes.borrow_mut();
+            boxes.retain(|(f, ..)| *f != field);
+            boxes.push((field, bounds, cursor));
+            let char_w = lenz_gpui::cell_w(font_size);
+            let metrics = lenz_gpui::Metrics { font: &font, font_size, line_h, num_w: char_w };
+            lenz_gpui::field::paint(lenz_gpui::field::View { text: &shown, cursor, bounds, char_w, active }, window, cx, metrics, &palette);
+        }).size_full();
+        div()
+            .id(selector.clone())
+            .debug_selector(move || selector.to_string())
+            .flex_1()
+            .min_w(px(0.0))
+            .h(px(self.line_h()))
+            .cursor(gpui::CursorStyle::IBeam)
+            .child(paint)
+            .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                this.field_click(field, ev, window, cx);
+            }))
+    }
+
+    /// The character of `field`'s last drawn text nearest `position`, as bytes of its shown text.
+    fn field_at(&self, field: TextField, position: gpui::Point<gpui::Pixels>, window: &Window, cx: &App) -> Option<usize> {
+        let (_, bounds, cursor) = *self.field_boxes.borrow().iter().rev().find(|(f, ..)| *f == field)?;
+        let shown = self.sql.text_field(self.session(cx)).filter(|v| v.field == field).map(|v| v.shown.into_owned());
+        let shown = match (shown, field) {
+            (Some(shown), _) => shown,
+            (None, TextField::Form(f)) => match self.sql.dialog() { Some(Dialog::Form(form)) => form.shown(f), _ => return None },
+            _ => return None,
+        };
+        let char_w = lenz_gpui::cell_w(self.font_size);
+        let metrics = lenz_gpui::Metrics { font: &self.font, font_size: self.font_size, line_h: self.line_h(), num_w: char_w };
+        Some(lenz_gpui::field::hit_test(lenz_gpui::field::View { text: &shown, cursor, bounds, char_w, active: true }, position, window, metrics))
+    }
+
+    fn field_click(&mut self, field: TextField, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(at) = self.field_at(field, ev.position, window, cx) else { return };
+        if let TextField::Form(f) = field && self.sql.text_field(self.session(cx)).map(|v| v.field) != Some(field) {
+            self.command(Command::FormFocus(Stop::Field(f)), window, cx);
+        }
+        let Some(view) = self.sql.text_field(self.session(cx)).filter(|v| v.field == field) else { return };
+        let command = view.cursor.click(&view.shown, at, ev.click_count, ev.modifiers.shift);
+        // A held single click drags the selection from where it started.
+        self.field_drag = match command { FieldEdit::Select { anchor, .. } if ev.click_count <= 1 => Some((field, anchor)), _ => None };
+        self.command(Command::Edit(command), window, cx);
+    }
+
+    /// A drag from a click in a text field selects to the character nearest the pointer, past either end included.
+    fn field_drag_to(&mut self, ev: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((field, anchor)) = self.field_drag else { return false };
+        let caret = self.sql.text_field(self.session(cx)).filter(|v| v.field == field).map(|v| v.cursor.caret(&v.shown));
+        if ev.pressed_button != Some(MouseButton::Left) || caret.is_none() { self.field_drag = None; return false; }
+        if let Some(at) = self.field_at(field, ev.position, window, cx) && caret != Some(at) {
+            self.command(Command::Edit(FieldEdit::Select { anchor, caret: at }), window, cx);
+        }
+        true
+    }
+
     fn dialog_key(&mut self, dialog: &Dialog, key: &str, typed: Option<&str>, shift: bool, window: &mut Window, cx: &mut Context<Self>) {
         let list = |key: &str| match key {
             "up" => Some(Command::MenuMove(Move::Up)),
@@ -662,27 +727,15 @@ impl SqlWindow {
                 ("left", ..) => Some(Command::MenuCycle(false)),
                 ("right", ..) => Some(Command::MenuCycle(true)),
                 ("space", _, Dialog::Chart { .. }) => Some(Command::MenuRun),
-                ("backspace", _, Dialog::Export(e)) => { let mut path = e.path.clone(); path.pop(); Some(Command::ExportPath(path)) }
-                ("backspace", _, Dialog::Compare(c)) => { let mut path = c.folder.clone(); path.pop(); Some(Command::ComparePath(path)) }
-                (k, ..) if list(k).is_some() => list(k),
-                (_, Some(text), Dialog::Export(e)) => Some(Command::ExportPath(format!("{}{text}", e.path))),
-                (_, Some(text), Dialog::Compare(c)) => Some(Command::ComparePath(format!("{}{text}", c.folder))),
-                _ => None,
+                (k, ..) => list(k),
             },
             Dialog::Form(form) => form_key(form, key, typed, shift),
-            Dialog::AllowWrites { typed: name, .. } => match (key, typed) {
-                ("enter", _) => Some(Command::ConfirmWrites),
-                ("escape", _) => Some(Command::Dismiss),
-                ("backspace", _) => { let mut t = name.clone(); t.pop(); Some(Command::WritesText(t)) }
-                (_, Some(text)) => Some(Command::WritesText(format!("{name}{text}"))),
+            Dialog::AllowWrites { .. } => match key {
+                "enter" => Some(Command::ConfirmWrites),
+                "escape" => Some(Command::Dismiss),
                 _ => None,
             },
-            Dialog::History { filter, .. } => match (key, typed) {
-                ("backspace", _) => { let mut f = filter.clone(); f.pop(); Some(Command::Filter(f)) }
-                (k, _) if list(k).is_some() => list(k),
-                (_, Some(text)) => Some(Command::Filter(format!("{filter}{text}"))),
-                _ => None,
-            },
+            Dialog::History { .. } => list(key),
             Dialog::About | Dialog::Value { .. } => {
                 let page = f32::from(self.about.bounds().size.height).max(self.line_h());
                 let by = match key {
@@ -745,6 +798,8 @@ impl SqlWindow {
             // Nothing under the dialog takes the pointer: not Lenz Code's view, not the pane.
             .occlude()
             .on_scroll(|_, _, cx| cx.stop_propagation())
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| { this.field_drag_to(ev, window, cx); }))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, _| this.field_drag = None))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 this.command(Command::Dismiss, window, cx);
@@ -796,8 +851,16 @@ impl SqlWindow {
 
     /// A list dialog's rows: each clickable, the selected one kept in view.
     fn list(&self, id: &'static str, rows: Vec<(String, Option<&'static str>)>, selected: usize, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        self.list_with(id, rows, selected, None, palette, cx)
+    }
+
+    /// As [`Self::list`], with one row's label drawn as `field` (its index and element): a text field's.
+    fn list_with(&self, id: &'static str, rows: Vec<(String, Option<&'static str>)>, selected: usize, field: Option<(usize, gpui::AnyElement)>,
+        palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let dim = color(palette.dim);
+        let mut field = field;
         let rows = rows.into_iter().enumerate().map(|(i, (label, reason))| {
+            let label = match field.take_if(|(row, _)| *row == i) { Some((_, element)) => element, None => label.into_any_element() };
             div()
                 .id((id, i))
                 .debug_selector(move || format!("{id}-{i}"))
@@ -851,9 +914,11 @@ impl SqlWindow {
                 (None, Ok(())) => form.hint(field).map(|h| (h.to_owned(), dim)),
             };
             let name = format!("{field:?}").to_lowercase();
+            // A field with choices shows its value between arrows; a text field is drawn with its caret, on the
+            // window's background so its selection shows on the focused row.
             let value = match form.choices(field) {
-                Some(_) => format!("‹ {} ›", form.value(field)),
-                None => format!("{}{}", form.shown(field), if focused { "▏" } else { "" }),
+                Some(_) => div().min_h(px(self.line_h())).child(format!("‹ {} ›", form.value(field))),
+                None => div().flex().bg(color(palette.bg)).child(self.text_box(TextField::Form(field), form.shown(field), format!("text-{name}").into(), palette, cx)),
             };
             // A click on a focused field with choices takes the next one.
             let next = form.cycled(field, true).filter(|_| focused);
@@ -866,7 +931,7 @@ impl SqlWindow {
                 .when(focused, |row| row.bg(focus_bg))
                 .when(ready.is_err(), |row| row.text_color(dim))
                 .child(div().flex().items_start().child(div().w(label_w).flex_none().child(field.label()))
-                    .child(div().flex_1().min_w(px(0.0)).px_1().border_1().border_color(color(palette.border)).min_h(px(self.line_h())).child(value)))
+                    .child(value.flex_1().min_w(px(0.0)).px_1().border_1().border_color(color(palette.border))))
                 .when_some(below, |row, (text, c)| row.child(div().pl(label_w).text_size(small).text_color(c).child(text)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let command = next.clone().map_or(Command::FormFocus(Stop::Field(field)), Command::FormText);
@@ -982,13 +1047,16 @@ impl SqlWindow {
                 Some(grid.into_any_element())
             }
         };
-        let filter = match filtering {
-            Some(f) => format!(" · filter: {f}▏"),
+        // The filter being typed is a text field after the summary.
+        let filter = match &filtering {
+            Some(_) => " · filter:".to_owned(),
             None if !s.view.filter.is_empty() => format!(" · filter: {}", s.view.filter),
             None => String::new(),
         };
         let summary = s.plot.as_ref().map_or_else(|| s.summary(), |plot| plot.summary());
-        let summary = div().flex().flex_row().gap_2().text_color(dim).child(div().debug_selector(|| "summary".into()).child(format!("{summary}{filter}")))
+        let summary = div().flex().flex_row().gap_2().text_color(dim).child(div().flex_none().debug_selector(|| "summary".into()).child(format!("{summary}{filter}")))
+            .when_some(filtering, |d, f| d.child(div().flex().flex_1().min_w(px(0.0)).max_w(px(self.font_size * 0.6 * 40.0)).px_1().bg(color(palette.bg))
+                .text_color(color(palette.fg)).child(self.text_box(TextField::ResultFilter(s.id), f, "text-filter".into(), palette, cx))))
             .when(more, |d| d.child(self.button("FetchMore", Command::FetchMore, palette, cx)));
         (div().flex().flex_col().size_full().child(header).child(body.child(div().flex_1().min_h(px(0.0)).children(content)).child(summary)), kept)
     }
@@ -1105,6 +1173,11 @@ impl SqlWindow {
     }
 }
 
+/// A key's edit of a text field, a paste with the clipboard's text; none for an empty clipboard.
+fn field_command(event: &KeyDownEvent, cx: &mut App) -> Option<FieldEdit> {
+    lenz_gpui::field::command(event, cx).filter(|edit| *edit != FieldEdit::Paste)
+}
+
 /// The connection form's command for a key: Tab and Shift+Tab (or Down and Up) move, Left, Right and Space change the
 /// kind or a field with choices, Enter submits, Escape cancels; typing edits the focused field.
 fn form_key(form: &Form, key: &str, typed: Option<&str>, shift: bool) -> Option<Command> {
@@ -1123,9 +1196,6 @@ fn form_key(form: &Form, key: &str, typed: Option<&str>, shift: bool) -> Option<
         ("right" | "space", _) if form.focus == Stop::Kind => Some(kind(1)),
         // A field with choices steps through them; it takes no typing.
         ("left" | "right" | "space", _) if field.and_then(|f| form.choices(f)).is_some() => field.and_then(|f| form.cycled(f, key != "left")).map(Command::FormText),
-        _ if field.and_then(|f| form.choices(f)).is_some() => None,
-        ("backspace", _) => field.map(|f| { let mut text = form.value(f).to_owned(); text.pop(); Command::FormText(text) }),
-        (_, Some(text)) => field.map(|f| Command::FormText(format!("{}{text}", form.value(f)))),
         _ => None,
     }
 }
@@ -1147,6 +1217,7 @@ fn chord(k: &gpui::Keystroke) -> String {
 
 impl Render for SqlWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.field_boxes.borrow_mut().clear();
         let palette = self.session(cx).state().palette().clone();
         // The pane keeps at least three lines and leaves Lenz Code's view room, also after a resize.
         let height = f32::from(window.viewport_size().height);
@@ -1198,6 +1269,7 @@ impl Render for SqlWindow {
             .track_focus(&self.focus)
             .capture_key_down(cx.listener(Self::capture_key))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if this.field_drag_to(ev, window, cx) { return; }
                 if let Some((from, cells)) = this.panel_drag {
                     // The edge is the panel's left side: a drag to the left widens it.
                     let by = ((from - f32::from(ev.position.x)) / lenz_gpui::cell_w(this.font_size)).round() as i32;
@@ -1256,14 +1328,26 @@ impl Render for SqlWindow {
             }
             Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) => {
                 let (title, rows, selected) = self.sql.choices(self.session(cx)).unwrap_or_default();
+                // Export's path and Compare's folder: their label, then the field.
+                let field = match (&dialog, self.sql.text_field(self.session(cx)).map(|v| v.field)) {
+                    (Dialog::Export(e), Some(TextField::ExportPath)) => Some((0, TextField::ExportPath, e.path.clone(), "text-export")),
+                    (Dialog::Compare(c), Some(TextField::CompareFolder)) => Some((2, TextField::CompareFolder, c.folder.clone(), "text-folder")),
+                    _ => None,
+                };
+                let field = field.and_then(|(row, field, text, selector)| {
+                    let label = rows.get(row)?.0.split_once(": ").map(|(head, _)| head.to_owned())?;
+                    let input = div().flex().flex_1().min_w(px(0.0)).px_1().border_1().border_color(color(palette.border)).bg(color(palette.bg))
+                        .child(self.text_box(field, text, selector.into(), &palette, cx));
+                    Some((row, div().flex().items_center().gap_1().child(label).child(input).into_any_element()))
+                });
                 let rows = rows.into_iter().map(|(label, ready)| (label, ready.err())).collect();
-                div().id("choices").child(Self::title(title)).child(self.list("choice", rows, selected, &palette, cx))
+                div().id("choices").child(Self::title(title)).child(self.list_with("choice", rows, selected, field, &palette, cx))
             }
             Dialog::Form(form) => self.form(form, &palette, cx),
             Dialog::AllowWrites { name, typed, .. } => {
                 let note = format!("{name} is tagged Production. Type its name to allow writes; its statements then run in a transaction until Commit or Rollback.");
-                let field = div().id("writes-name").debug_selector(|| "writes-name".into()).mx_3().px_1().border_1().border_color(color(palette.error))
-                    .min_h(px(self.line_h())).child(format!("{typed}▏"));
+                let field = div().id("writes-name").debug_selector(|| "writes-name".into()).flex().mx_3().px_1().border_1().border_color(color(palette.error))
+                    .bg(color(palette.bg)).child(self.text_box(TextField::WritesName, typed.clone(), "text-writes".into(), &palette, cx));
                 let buttons = div().flex().justify_end().gap_2().p_2()
                     .child(self.button("writes-allow", Command::ConfirmWrites, &palette, cx))
                     .child(self.button("writes-cancel", Command::Dismiss, &palette, cx));
@@ -1273,8 +1357,10 @@ impl Render for SqlWindow {
             Dialog::History { selected, filter } => {
                 let mut rows: Vec<(String, Option<&'static str>)> = self.sql.history_rows(self.session(cx)).into_iter().map(|row| (row, None)).collect();
                 if rows.is_empty() { rows.push(("No statements yet".into(), Some("Run a statement on this connection first"))); }
-                div().id("history").child(Self::title("Query History")).child(div().px_3().child(format!("Filter: {filter}▏")))
-                    .child(self.list("entry", rows, *selected, &palette, cx))
+                let field = div().flex().mx_3().px_1().border_1().border_color(color(palette.border)).bg(color(palette.bg))
+                    .child(div().text_color(color(palette.dim)).pr_1().child("Filter"))
+                    .child(self.text_box(TextField::HistoryFilter, filter.clone(), "text-history".into(), &palette, cx));
+                div().id("history").child(Self::title("Query History")).child(field).child(self.list("entry", rows, *selected, &palette, cx))
             }
             Dialog::About | Dialog::Value { .. } => {
                 let (title, lines): (String, Vec<String>) = match &dialog {
