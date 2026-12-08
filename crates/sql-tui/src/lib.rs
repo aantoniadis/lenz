@@ -708,7 +708,8 @@ impl App {
         let Some(view) = self.sql.text_field(self.editor.session()) else { return };
         if area.is_empty() { return; }
         let field = lenz_terminal_ui::Field { text: &view.shown, cursor: view.cursor, area, active: true };
-        lenz_terminal_ui::paint(frame, field, style(p.fg, p.bg), style(p.fg, p.selected_bg));
+        // The selection in the theme's text-selection colour, as the editor's.
+        lenz_terminal_ui::paint(frame, field, style(p.fg, p.bg), style(p.fg, p.sel_bg));
     }
 
     /// The write transaction's bar: Commit (dimmed when aborted) and Rollback at its right end, Rollback alone when

@@ -651,7 +651,9 @@ impl SqlWindow {
             Some(v) => (v.shown.into_owned(), v.cursor, true),
             None => (text, Cursor { caret: Some(0), anchor: None }, false),
         };
-        let (boxes, font, font_size, line_h, palette) = (self.field_boxes.clone(), self.font.clone(), self.font_size, self.line_h(), *palette);
+        // The selection in the theme's text-selection colour, as the editor's.
+        let palette = Palette { selected_bg: palette.sel_bg, ..*palette };
+        let (boxes, font, font_size, line_h) = (self.field_boxes.clone(), self.font.clone(), self.font_size, self.line_h());
         let paint = gpui::canvas(|_, _, _| (), move |bounds, _, window, cx| {
             let mut boxes = boxes.borrow_mut();
             boxes.retain(|(f, ..)| *f != field);
@@ -918,7 +920,11 @@ impl SqlWindow {
             // window's background so its selection shows on the focused row.
             let value = match form.choices(field) {
                 Some(_) => div().min_h(px(self.line_h())).child(format!("‹ {} ›", form.value(field))),
-                None => div().flex().bg(color(palette.bg)).child(self.text_box(TextField::Form(field), form.shown(field), format!("text-{name}").into(), palette, cx)),
+                None => {
+                    // A field that takes no typing now is dimmed, as its label is.
+                    let shade = Palette { fg: if ready.is_ok() { palette.fg } else { palette.dim }, ..*palette };
+                    div().flex().bg(color(palette.bg)).child(self.text_box(TextField::Form(field), form.shown(field), format!("text-{name}").into(), &shade, cx))
+                }
             };
             // A click on a focused field with choices takes the next one.
             let next = form.cycled(field, true).filter(|_| focused);

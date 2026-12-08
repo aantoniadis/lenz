@@ -78,13 +78,13 @@ fn a_form_field_takes_caret_keys_selections_the_clipboard_and_the_pointer() {
     // The caret and a selection draw at every size; a long name scrolls to its caret.
     press(&mut app, KeyCode::Left, KeyModifiers::SHIFT);
     for &(w, h) in SIZES { screen(&mut app, w, h); }
-    // The selection in the theme's selection colour inside the field's own background; the cursor at the caret.
+    // The selection in the theme's text-selection colour inside the field's own background; the cursor at the caret.
     let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
     terminal.draw(|frame| app.draw(frame)).unwrap();
     let p = **app.editor.session().state().palette();
     let (x, y) = (app.field_at.x + 2, app.field_at.y);
     let buffer = terminal.backend().buffer();
-    assert_eq!((buffer[(x, y)].symbol(), buffer[(x, y)].bg, buffer[(x - 1, y)].bg), ("b", Color::from_u32(p.selected_bg), Color::from_u32(p.bg)));
+    assert_eq!((buffer[(x, y)].symbol(), buffer[(x, y)].bg, buffer[(x - 1, y)].bg), ("b", Color::from_u32(p.sel_bg), Color::from_u32(p.bg)));
     assert_eq!(terminal.get_cursor_position().unwrap(), ratatui::layout::Position { x, y });
     keys(&mut app, &[KeyCode::End]);
     type_text(&mut app, &"z".repeat(120));
