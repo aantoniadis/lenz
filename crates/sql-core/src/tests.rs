@@ -695,8 +695,31 @@ fn a_connections_row_menu_and_edit_mark_act_on_that_connection() {
     let consoles = row_at(&f.sql, "Consoles");
     assert_eq!(f.sql.run(Command::PanelEdit(consoles), &mut f.editor), Err("Only a connection's row edits it"));
     assert!(f.sql.run(Command::PanelMenu(consoles), &mut f.editor).is_ok(), "any row of a connection has its menu");
+    // From a child row's menu, Edit is that row's connection's.
+    f.run(Command::MenuPick(0));
+    let Some(Dialog::Form(form)) = f.sql.dialog() else { panic!("{:?}", f.sql.dialog()) };
+    assert_eq!(form.value(Field::Name), "Numbers");
     f.run(Command::Dismiss);
     assert_eq!(f.sql.run(Command::PanelMenu(99), &mut f.editor), Err(NO_ROW));
+}
+
+/// The row menu's Allow Writes and Read-Only switch that row's connection, not the active file's.
+#[test]
+fn a_row_menus_write_switches_act_on_that_rows_connection() {
+    let mut f = fixture(&[("Numbers", NUMBERS), ("Other", NUMBERS)]);
+    let numbers_console = f.console("Numbers");
+    f.open(&numbers_console, "select 1;");
+    let writes = |f: &Fixture, id: &str| f.sql.links.iter().find(|l| l.connection.id == id).map(|l| (l.writes, l.catalog.is_some()));
+    let pick = |f: &mut Fixture, command: Command| {
+        let other = row_at(&f.sql, "Other");
+        f.run(Command::PanelMenu(other));
+        f.run(Command::MenuPick(PANEL_MENU.iter().position(|c| *c == command).unwrap()));
+        f.settle(|s, _| s.links.iter().all(|l| l.catalog.is_some()));
+    };
+    pick(&mut f, Command::AllowWrites);
+    assert_eq!((writes(&f, "Other"), writes(&f, "Numbers")), (Some((true, true)), Some((false, true))), "Other writes; the active file's Numbers stays read-only");
+    pick(&mut f, Command::ReadOnly);
+    assert_eq!((writes(&f, "Other"), writes(&f, "Numbers")), (Some((false, true)), Some((false, true))));
 }
 
 #[test]

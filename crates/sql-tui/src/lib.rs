@@ -720,6 +720,14 @@ impl App {
         // Each column's type after its name, dimmed at the row's end, shortened to the room the name leaves.
         let details: Vec<_> = rows.iter().zip(&shown).map(|(row, (_, r))| (r.detail.as_str(), tree::label_x(row, true) + row.label.width() as u16)).collect();
         tree::paint(buf, rows_at, rows, p, self.sql.area() == Area::Panel, true);
+        // A theme-coloured glyph in its own colour (the tree adapts brand colours, which only connections have).
+        for (n, (i, r)) in shown.iter().enumerate().filter(|(_, (_, r))| !r.is_connection()) {
+            let lit = Some(*i) == selected && self.sql.area() == Area::Panel;
+            let x = rows_at.x + 3 + 2 * r.depth.min(20) as u16;
+            if x < rows_at.right() && let Some(cell) = buf.cell_mut((x, rows_at.y + n as u16)) {
+                cell.set_fg(Color::from_u32(r.icon_color(p, if lit { p.selected_bg } else { p.sidebar_bg })));
+            }
+        }
         for (n, (detail, label_end)) in details.into_iter().enumerate().take(usize::from(rows_at.height)) {
             if detail.is_empty() { continue; }
             // Two cells after the name, one before the panel's edge.

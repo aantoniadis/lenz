@@ -130,6 +130,13 @@ impl Row {
         Icon { glyph, rgb, folder: false, logo }
     }
 
+    /// Its icon's colour on `background`: a connection's brand colour as [`Icon::color_on`] adapts it to the theme;
+    /// every other row's colour already comes from the theme's palette, kept as it is unless it is unreadable there.
+    pub fn icon_color(&self, palette: &Palette, background: u32) -> u32 {
+        let icon = self.icon(palette);
+        if self.is_connection() { icon.color_on(palette, background) } else { palette.readable_on(icon.rgb, background) }
+    }
+
     /// Whether the row stands for its connection itself (its Edit mark and menu).
     pub fn is_connection(&self) -> bool { matches!(self.item, Item::Connection(_)) }
 }
@@ -400,6 +407,9 @@ mod tests {
             assert_eq!(glyphs.len(), 14, "a glyph of its own for each");
             assert!(glyphs.iter().all(|g| ('\u{ea60}'..='\u{ec1e}').contains(g)), "codicons, one weight");
             assert!(icon(Item::Connection(Kind::Sqlite), None).logo.is_some());
+            // A theme colour stays itself on a light theme too: no brand darkening.
+            let column = row(Item::Column(Family::Number), None);
+            assert_eq!(column.icon_color(&palette, palette.sidebar_bg), palette.readable_on(palette.syntax.number, palette.sidebar_bg));
         }
     }
 }

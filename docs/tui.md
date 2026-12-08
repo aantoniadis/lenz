@@ -64,8 +64,9 @@ inside Lenz Code's whole view:
   search, Esc back to the editor. **Select Opened Console** reveals the active console. A click on a chevron
   expands, on a node or console activates; the wheel scrolls it and its edge drags its width. With no connections it
   offers **Add Connection…**. Edit and Delete Connection act on the panel's selected connection while it has the
-  keys. A connection's row has a menu (right-click, or Shift+F10 or the Menu key on it): Edit Connection…, New
-  Console, Refresh Schema, Allow Writes…, Read-Only and Delete Connection…, each on that row's connection, refused
+  keys. A connection's row has a menu (right-click, or Shift+F10 on it; also the Menu key, in a terminal only where it
+  reports that key): Edit Connection…, New Console, Refresh Schema, Allow Writes…, Read-Only and Delete
+  Connection…, each on that row's connection, refused
   rows with their reasons (the terminal dims them; the reason is the notice once picked). The GUI opens it at the
   pointer and the terminal at the clicked cell, both inside the window; from a key, under the row. Its pencil mark
   (under the pointer, or on the selected row) and F2 open the connection's form without the chooser; F2 rather than

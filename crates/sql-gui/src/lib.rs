@@ -481,7 +481,7 @@ impl SqlWindow {
                 if !logos.contains_key(l.name) && let Some(pixels) = l.rasterize(logo_px) { logos.insert(l.name, lenz_gpui::image::texture(pixels)); }
                 Some((l.name, logos.get(l.name)?.clone()))
             });
-            let icon = (shared.glyph != ' ').then(|| (logo, shared.glyph.to_string(), shared.color_on(palette, palette.sidebar_bg)));
+            let icon = (shared.glyph != ' ').then(|| (logo, shared.glyph.to_string(), r.icon_color(palette, palette.sidebar_bg)));
             // A Production connection's row in the error colour.
             let tone = if matches!(r.item, Item::Connection(_)) && self.sql.production(&r.connection) { palette.error } else { palette.fg };
             // A connection's Edit mark shows while the pointer is over its row or it is selected.

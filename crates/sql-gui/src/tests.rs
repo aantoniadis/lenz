@@ -813,6 +813,9 @@ fn a_connections_row_menu_and_edit_mark_open_its_form_by_clicks_and_keys(cx: &mu
     f.v.simulate_keystrokes("escape home shift-f10");
     assert_eq!(dialog(&mut f), Some(Dialog::RowMenu { selected: 0 }));
     assert!(f.v.debug_bounds("row-menu").is_some(), "drawn under the row");
+    // The Menu key too (GPUI's "menu" on X11 and Windows).
+    f.v.simulate_keystrokes("escape home menu");
+    assert_eq!(dialog(&mut f), Some(Dialog::RowMenu { selected: 0 }));
     // A tiny window still draws it inside.
     f.v.simulate_resize(size(px(120.0), px(90.0)));
     draw(&mut f.v);
