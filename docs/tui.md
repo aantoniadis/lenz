@@ -249,9 +249,14 @@ Tracked files compare with HEAD (unsaved edits included, so Save keeps the marks
 files outside Git compare with the last save; Status details names the baseline. See the
 [terminal editor guide](code/tui.md) for the cells, the timing and the limits.
 
-Find in the current draft also replaces: both adapters open find with Ctrl+F, Tab moves to the replacement row,
-Enter replaces the current match and selects the next, Alt+A replaces every listed match, and Alt+Enter lists every
-match while find keeps its keys (there it is not Show Quick Fixes). The replacement text,
+Find in the current draft also replaces: both adapters open find with Ctrl+F (seeded from a one-line selection or the
+word at the caret), show the replace row on Tab, its chevron or Ctrl+Alt+R, Enter replaces the current match and
+selects the next, Alt+A replaces every listed match, and Alt+Enter lists every match while find keeps its keys (there
+it is not Show Quick Fixes; in the VS Code keymap it selects every match and Alt+M lists them). Both draw the same
+buttons with the same tooltips, from the core: previous, next, Find in Selection (Alt+L), close, Match Case, Whole
+Word, Regular Expression, Preserve Case, Replace and Replace All, and both walk the same search history with Up and
+Down. Terminals do not deliver Ctrl+H (it arrives as Backspace) or Ctrl+Alt+Shift+J, so the terminal does not offer
+the VS Code keymap's Ctrl+H nor IntelliJ's Select All Matches chord: there the chevron, Tab and F10 → Find do. The replacement text,
 pattern, options and captured document version live in the shared session, so the GUI's box and the terminal's
 prompt show the same state; each replace is one undo step on the draft and never writes a file.
 

@@ -485,7 +485,9 @@ the Last saved pane remains read-only.
 | Copy / paste files in the explorer | Ctrl+C / Ctrl+V with explorer focus; right-click also copies the name, full/relative paths and opens file/folder Git history |
 | Compare two explorer entries | Space on each (or Ctrl+click where the terminal reports it), then Ctrl+D; Esc forgets them |
 | Open in editor / default app, compare with | File menu or right-click: Open in Editor, Open with Default App, Compare Saved Disk Inputs… (a typed path; Lenz Diff's terminal app runs in this terminal until it quits) |
-| Find in file / next / previous | Ctrl-F or `/` / F3 / Shift-F3 |
+| Find in file / next / previous | Ctrl-F or `/`; Enter / Shift-Enter or F3 / Shift-F3; Up / Down walk earlier searches |
+| Find with replace / select all matches | Ctrl-Alt-R (IntelliJ), or Tab in find; Select All Matches in F10 → Find (Alt-Enter in the VS Code keymap's find) |
+| Find in selection / preserve case | Alt-L in find, or the ≡ mark; the AB mark in the replace row |
 | Replace current / every match | In find: Tab to the Replace field, Enter replaces the match; Alt-A replaces all (also F10 → Find) |
 | Find options | Alt-C / Alt-W / Alt-R in find or search |
 | Search project / file pattern | Ctrl-Shift-F / Tab in search |
@@ -593,12 +595,17 @@ servers while rebuilding local symbols. Both controls also appear in F10 and Fin
 [cache and rebuild controls](providers.md#saved-declarations-and-rebuilding) for settings and limits.
 
 The finder accepts `name:line[:column]`. Go to line accepts `line`, `line:column` or `line,column` and reports
-invalid input. Find updates while typing; Enter leaves its matches available for F3, while Esc closes find.
+invalid input. Find updates while typing; Enter and F3 step while the prompt stays open, and Esc closes find.
 
-The find prompt's second field is the replacement text: Tab gives it the keys and Shift-Tab returns to the query,
+The find prompt draws the GUI box's rows in cells: the chevron, the query, the Aa / ab / .* marks, the counter ("3 of
+19" or "No results") and ↑ ↓ ≡ ×, then the Replace row with AB, Replace and All. Every mark is clickable, and the
+hovered one's tooltip (its action and keys) replaces the footer's key hint. Marks use Nerd Font codicons where the
+editor shows file icons, else the plain marks; Replace and All stay words. A narrow terminal drops the option marks
+first, then the buttons, then the counter, and keeps the query. The replace row shows only once opened: Tab, its
+chevron or Ctrl-Alt-R gives it the keys and Shift-Tab returns to the query,
 Enter in the Replace row replaces the current match and keeps the prompt open for the next one, and Alt-A replaces
 every listed match. The
-prompt's footer shows the counter, "No matches" or the expression's error. The replacement is literal (no `$1`
+footer shows an invalid expression's error. The replacement is literal (no `$1`
 groups), an empty one deletes the match, each replace is one undo step and only the current draft changes; Replace
 All refuses a search capped at 10,000 matches. Read-only files and previews refuse replace and say why.
 

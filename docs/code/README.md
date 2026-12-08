@@ -99,7 +99,7 @@ while editing, Ctrl+Up/Down scroll a row (macOS: Cmd+Left/Right go to the line's
 Option+Left/Right are Back/Forward unless **macOS Word Motion** is on, below), Ctrl+Backspace / Ctrl+Delete delete to the word
 stop (also Alt+Backspace / Alt+Delete, macOS's Option), Ctrl+W / Ctrl+Shift+W extend / shrink the selection, Ctrl+- / Ctrl+= collapse /
 expand, Ctrl+Shift+- / Ctrl+Shift+= collapse / expand all, arrows move the cursor, PageUp/PageDown/Home/End scroll,
-Ctrl+P find file (`name:line`), Ctrl+G go to line, Ctrl+F find (Tab: replace, Enter replaces, Alt+A replaces all), F3 / Shift+F3 next / previous match, Ctrl+Shift+F search,
+Ctrl+P find file (`name:line`), Ctrl+G go to line, Ctrl+F find (Tab: replace, Enter replaces, Alt+A replaces all), Ctrl+Alt+R find with replace (Ctrl+H in the VS Code keymap), F3 / Shift+F3 next / previous match, Ctrl+Alt+Shift+J select all matches (Alt+Enter in VS Code's find box), Ctrl+Shift+F search,
 Alt+Z soft wrap, Ctrl+Shift+. breadcrumbs, Ctrl+Shift+O outline, Ctrl+T declarations, F12 / Ctrl-click definition,
 Alt+F12 peek, Ctrl+Shift+B type definition, Ctrl+Alt+B implementations, Ctrl+U go to super (IntelliJ keymap), Shift+F12 usages, Ctrl+Alt+H call hierarchy,
 Ctrl+H or Alt+H type hierarchy, Ctrl+Q documentation, Alt+Left/Right (or the mouse's side buttons; macOS: also Cmd+[ / Cmd+]) back/forward
@@ -861,15 +861,23 @@ an earlier revision, choosing what the column shows and a commit log are not ava
 default and remembered; it follows the caret in the active tab, hides over a selection and gives way to a problem shown
 on that line. While it is on, the shown tabs are blamed as for annotations, again after each change.
 
-Find (Ctrl+F) opens a box over the pane's text: matches are tinted as you type and the counter says which one is
-selected (at most 10,000 are listed); Enter / Shift+Enter or F3 / Shift+F3 step, Alt+Enter lists every match in the
-results panel, Escape closes. Alt+C, Alt+W and Alt+R (or the box's Aa, W and .* toggles) match case, whole words or a
-regular expression; the options are shared with project search while the reader runs. A match never spans lines. Go to
+Find (Ctrl+F) opens a box over the pane's text, seeded from a one-line selection or else the word at the caret and
+selected so typing replaces it: matches are tinted as you type and the counter reads "3 of 19" or "No results" (at most
+10,000 are listed). The query row holds the replace row's chevron, the query with its Aa, ab and .* toggles, the
+counter and the ↑ previous, ↓ next, ≡ Find in Selection and × close buttons; each button's tooltip names its action and
+its keys in the active keymap, and a disabled one says why. Enter / Shift+Enter or F3 / Shift+F3 step, Up / Down in the
+query walk the last 50 searches (kept while Lenz Code runs), Escape closes. Alt+C, Alt+W and Alt+R match case, whole
+words or a regular expression; the options are shared with project search while the reader runs. Find in Selection
+(Alt+L) keeps only the matches inside the selection the find opened from. Alt+Enter lists every match in the results
+panel in the IntelliJ keymap; in the VS Code keymap it is **Select All Matches** and Alt+M lists them. Select All
+Matches (also Ctrl+Alt+Shift+J in the IntelliJ keymap) turns the matches into selections, one cursor each. A match never spans lines. Go to
 Line (Ctrl+G) takes `line`, `line:column` or `line,column`, and the file finder opens `name:line[:column]` there.
 
-The box's **Replace** row is the replacement text: Tab (or a click on that row) gives it the keys, Shift-Tab goes
-back to the query, Enter replaces the current match and selects the next one, and Alt+A replaces every listed match at
-once. **Replace** and **Replace All**
+The box's **Replace** row is the replacement text: the chevron, Tab or Ctrl+Alt+R (Ctrl+H in the VS Code keymap) shows it
+and gives it the keys, and the same key there hides it again; Shift-Tab goes back to the query. Enter or the Replace
+button replaces the current match and selects the next one, and Alt+A (also Ctrl+Alt+Enter in the VS Code keymap) or
+Replace All replaces every listed match at once. **AB** (Preserve Case) gives each replacement its match's UPPER, lower
+or Capitalized shape. **Replace** and **Replace All**
 are also in the Find menu and the command list. The replacement is literal (a regular expression's `$1` groups are not
 expanded) and an empty one deletes the match; a match never spans lines, so its line ending stays. Each replace is one
 undo step and changes only the current draft: nothing is written until Save. Replace waits for a settled search for the
