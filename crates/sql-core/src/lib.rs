@@ -909,6 +909,13 @@ impl Sql {
         self.links.iter().find(|l| &l.connection.id == id)
     }
 
+    /// The open link the active file's results came from: its pages and a whole export are its, also after Choose
+    /// Connection gave the file another.
+    fn result_link(&self, editor: &Session) -> Option<&Link> {
+        let name = &self.results(editor)?.connection;
+        self.links.iter().find(|l| &l.connection.name == name)
+    }
+
     /// Whether `command` can run now, else why not.
     pub fn availability(&self, command: &Command, editor: &Session) -> Result<(), &'static str> {
         let list = matches!(self.dialog, Some(Dialog::Commands { .. } | Dialog::Connections { .. } | Dialog::History { .. } | Dialog::Delete { .. }
@@ -1022,7 +1029,7 @@ impl Sql {
             Command::Stop => Err("Nothing is running"),
             Command::FetchMore => match shown {
                 Some(s) if s.fetching => Err("The next page is on its way"),
-                Some(s) if s.rows.more && self.active_link(editor).is_some() => Ok(()),
+                Some(s) if s.rows.more && self.result_link(editor).is_some() => Ok(()),
                 Some(s) if s.rows.truncated => Err("This result reached its bound of 200,000 rows or 64 MiB"),
                 _ => Err("This result has no more rows"),
             },
@@ -1245,7 +1252,7 @@ impl Sql {
             Command::FetchMore => {
                 self.serial += 1;
                 let serial = self.serial;
-                let link = self.active_link(editor.session()).map(|l| l.serial);
+                let link = self.result_link(editor.session()).map(|l| l.serial);
                 if let Some(s) = self.shown_mut(editor.session()) {
                     (s.fetching, s.fetch) = (true, serial);
                     let (id, fetch) = (s.id, s.fetch);
@@ -1805,10 +1812,11 @@ impl Sql {
             }
             Dialog::Export(e) => {
                 let target = export_target(&e.path, self.config.exports.as_deref()).map(|_| ());
-                let whole = if self.active_link(editor).is_some_and(|l| l.writes) { Err(WRITABLE_EXPORT) }
+                let whole = if self.result_link(editor).is_some_and(|l| l.writes) { Err(WRITABLE_EXPORT) }
                     else if export::plain_read(&s.sql) { Ok(()) } else { Err(NOT_PLAIN) };
                 let go = target.and_then(|()| if !e.whole { Ok(()) } else if self.run.is_some() { Err(RUNNING) }
-                    else if self.active_link(editor).is_none_or(|l| l.catalog.is_none()) { Err("Still connecting") } else { whole });
+                    else if self.result_link(editor).is_none() { Err("The result's connection is closed: run it again") }
+                    else if self.result_link(editor).is_some_and(|l| l.catalog.is_none()) { Err("Still connecting") } else { whole });
                 let file = Path::new(&e.path).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
                 let rows = vec![
                     (format!("File: {}", e.path), target),
@@ -1992,7 +2000,7 @@ impl Sql {
         }
         let Some(s) = self.results(editor).and_then(Results::shown) else { return };
         if e.whole {
-            let Some(link) = self.active_link(editor) else { return };
+            let Some(link) = self.result_link(editor) else { return };
             let (id, sql) = (self.serial + 1, s.sql.clone());
             link.db.export(id, sql, e.format, target.clone());
             self.exporting = Some((id, link.serial, target.clone()));
@@ -2149,7 +2157,7 @@ impl Sql {
         }
         let Some(run) = &mut self.run else {
             // Nothing else: the shown result's fetch.
-            if !stopped && let (Some(link), Some(s)) = (self.active_link(editor), self.results(editor).and_then(Results::shown).filter(|s| s.fetching)) { link.db.stop_fetch(s.fetch); }
+            if !stopped && let (Some(link), Some(s)) = (self.result_link(editor), self.results(editor).and_then(Results::shown).filter(|s| s.fetching)) { link.db.stop_fetch(s.fetch); }
             return;
         };
         run.stopping = true;

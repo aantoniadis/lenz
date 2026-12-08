@@ -1042,3 +1042,26 @@ fn stop_ends_a_duckdb_refresh_that_reads_a_huge_result_first() {
     f.settle(|s, _| s.notice().is_some_and(|n| n.starts_with("Cannot refresh a: Query interrupted")));
     assert!(f.sql.ready(&Command::Stop, f.editor.session()).is_err(), "nothing waits now");
 }
+
+#[test]
+fn a_whole_export_runs_on_the_results_own_connection_after_choose_connection() {
+    let mut f = fixture(&[("a", NUMBERS), ("b", "create table t(x integer, label text); insert into t values (9, 'nine');")]);
+    let outside = f.dir.path().join("work/report.sql");
+    std::fs::create_dir_all(outside.parent().unwrap()).unwrap();
+    std::fs::write(&outside, "select x from t").unwrap();
+    f.editor.dispatch(Code::Open(outside.clone()));
+    f.settle(|s, _| s.dialog().is_some());
+    f.sql.run(Command::MenuPick(0), &mut f.editor).unwrap();
+    f.settle(|s, e| s.ready(&Command::Run, e).is_ok());
+    f.run(Command::Run);
+    f.sql.run(Command::ChooseConnection, &mut f.editor).unwrap();
+    f.sql.run(Command::MenuPick(1), &mut f.editor).unwrap();
+    f.settle(|s, e| s.ready(&Command::Run, e).is_ok());
+    let target = f.dir.path().join("all.csv");
+    f.sql.run(Command::ExportResult, &mut f.editor).unwrap();
+    f.sql.run(Command::ExportPath(target.display().to_string()), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuPick(2), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuPick(3), &mut f.editor).unwrap();
+    f.settle(|s, _| s.exporting.is_none());
+    assert_eq!(std::fs::read_to_string(&target).unwrap().lines().count(), 1 + 3, "a's rows, as the result shows");
+}
