@@ -39,6 +39,8 @@ lenz sql --tui takes the same arguments.";
 
 /// How often the run timer repaints while something runs; never when idle.
 const TICK: Duration = Duration::from_millis(100);
+/// The narrowest Database panel whose title shows (and takes clicks on) its + and ×.
+const TITLE_BUTTONS: u16 = 12;
 
 pub fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -243,12 +245,17 @@ impl App {
     pub fn handle(&mut self, event: Event) -> bool {
         match event {
             Event::Key(key) => self.key(key),
+            // A paste goes where the keys go: Lenz Code's question or view, or the grid's filter; the grid and the
+            // panel take none, as in the window.
             Event::Paste(text) if self.sql.dialog().is_none() => match self.sql.filtering(self.editor.session()).map(str::to_owned) {
+                _ if self.editor.0.modal() => { self.editor.0.handle(Event::Paste(text)); }
                 Some(filter) => self.command(Command::Filter(filter + &text)),
-                None => { self.editor.0.handle(Event::Paste(text)); }
+                None if self.sql.area() == Area::Editor => { self.editor.0.handle(Event::Paste(text)); }
+                None => {}
             },
             Event::Mouse(mouse) => self.mouse(mouse),
-            // A paste into the connection form's focused field, Allow Writes' name or Compare Schemas' folder, on one line.
+            // A paste into the connection form's focused field, Allow Writes' name, Export's path or Compare Schemas'
+            // folder, on one line.
             Event::Paste(text) => match self.sql.dialog() {
                 Some(Dialog::Form(form)) if let Stop::Field(field) = form.focus => {
                     let text = format!("{}{}", form.value(field), text.replace(['\r', '\n'], ""));
@@ -257,6 +264,10 @@ impl App {
                 Some(Dialog::AllowWrites { typed, .. }) => {
                     let text = format!("{typed}{}", text.replace(['\r', '\n'], ""));
                     self.command(Command::WritesText(text));
+                }
+                Some(Dialog::Export(e)) => {
+                    let text = format!("{}{}", e.path, text.replace(['\r', '\n'], ""));
+                    self.command(Command::ExportPath(text));
                 }
                 Some(Dialog::Compare(c)) => {
                     let text = format!("{}{}", c.folder, text.replace(['\r', '\n'], ""));
@@ -318,6 +329,8 @@ impl App {
     /// the panel's.
     fn panel_mouse(&mut self, mouse: crossterm::event::MouseEvent) -> bool {
         let at = self.panel_at;
+        // A release ends an edge drag even when a dialog opened or the panel hid since it began.
+        if mouse.kind == MouseEventKind::Up(MouseButton::Left) && self.panel_drag { self.panel_drag = false; return true; }
         if at.is_empty() || self.sql.dialog().is_some() { return false; }
         let edge = mouse.column == at.right() && mouse.row >= at.y && mouse.row < at.bottom();
         match mouse.kind {
@@ -325,7 +338,6 @@ impl App {
                 self.command(Command::PanelWidth(mouse.column.saturating_sub(at.x)));
                 return true;
             }
-            MouseEventKind::Up(MouseButton::Left) if self.panel_drag => { self.panel_drag = false; return true; }
             MouseEventKind::Down(MouseButton::Left) if edge => { self.panel_drag = true; return true; }
             _ => {}
         }
@@ -338,7 +350,8 @@ impl App {
                 self.panel_top = top.min(len.saturating_sub(self.panel_page));
             }
             MouseEventKind::Down(MouseButton::Left) if mouse.row == at.y => {
-                if mouse.column + 4 == at.right() { self.command(Command::AddConnection); }
+                if at.width < TITLE_BUTTONS {}
+                else if mouse.column + 4 == at.right() { self.command(Command::AddConnection); }
                 else if mouse.column + 2 == at.right() { self.command(Command::TogglePanel); }
             }
             MouseEventKind::Down(MouseButton::Left) => {
@@ -400,6 +413,12 @@ impl App {
     /// The pane's heading drags its size, its tabs show a result, its grid takes the keys; elsewhere Lenz Code's
     /// view takes the pointer, and the keys back.
     fn mouse(&mut self, mouse: crossterm::event::MouseEvent) {
+        // Lenz Code's question holds the pointer as it holds the keys: nothing of Lenz SQL's acts under it.
+        if self.editor.0.modal() {
+            if mouse.kind == MouseEventKind::Up(MouseButton::Left) { (self.panel_drag, self.dragging, self.selecting) = (false, false, false); }
+            if self.sql.dialog().is_none() { self.editor.0.handle(Event::Mouse(mouse)); }
+            return;
+        }
         if self.panel_mouse(mouse) { return; }
         // The transaction bar's Commit and Rollback.
         let (bar, buttons) = &self.tx_at;
@@ -629,7 +648,7 @@ impl App {
         let title = row(at, 0);
         fill(buf, title, style(p.dim, p.header_bg));
         put(buf, title, " Database", style(p.dim, p.header_bg));
-        if at.width >= 12 { put(buf, Rect { x: at.right() - 4, width: 4, ..title }, "+ × ", style(p.fg, p.header_bg)); }
+        if at.width >= TITLE_BUTTONS { put(buf, Rect { x: at.right() - 4, width: 4, ..title }, "+ × ", style(p.fg, p.header_bg)); }
         let rows_at = Rect { y: at.y + 1, height: at.height - 1, ..at };
         let page = usize::from(rows_at.height).max(1);
         let panel = self.sql.panel();
