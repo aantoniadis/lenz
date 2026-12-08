@@ -605,6 +605,28 @@ fn click_row(f: &mut Fixture, i: usize) {
 }
 
 #[gpui::test]
+fn each_connection_kind_shows_its_logo_and_hiding_the_panel_releases_them(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    // A connection of every other kind; none needs to connect to show its row.
+    let list = f._dir.path().join("config/lenz-sql/connections.toml");
+    let mut text = std::fs::read_to_string(&list).unwrap();
+    text += "[[connection]]\nname = \"Ducks\"\nkind = \"duckdb\"\npath = \"ducks.duckdb\"\n";
+    for (name, kind) in [("Warehouse", "postgresql"), ("Lake", "redshift")] {
+        text += &format!("[[connection]]\nname = \"{name}\"\nkind = \"{kind}\"\nhost = \"127.0.0.1\"\nport = 9\ndatabase = \"x\"\nuser = \"x\"\nsecret = \"plaintext\"\n");
+    }
+    std::fs::write(&list, text).unwrap();
+    f.window.update(&mut f.v, |w, window, cx| w.command(Command::Reload, window, cx)).unwrap();
+    draw(&mut f.v);
+    assert_eq!(read(&mut f, |w, _| w.sql.connections().len()), 4, "{:?}", panel_rows(&mut f));
+    assert_eq!(*read(&mut f, |w, _| w.painted_logos.borrow().clone()), ["sqlite-icon", "duckdb-icon", "postgresql", "aws-redshift"]);
+    assert_eq!(read(&mut f, |w, _| w.logos.len()), 4, "one texture per kind shown");
+    // Hidden, the panel paints nothing and its textures leave the atlas.
+    f.window.update(&mut f.v, |w, window, cx| w.command(Command::TogglePanel, window, cx)).unwrap();
+    draw(&mut f.v);
+    assert_eq!(read(&mut f, |w, _| (w.logos.len(), w.logo_uploads.len())), (0, 0));
+}
+
+#[gpui::test]
 fn the_database_panel_opens_a_console_reads_the_schema_and_hides_by_clicks_and_keys(cx: &mut TestAppContext) {
     let mut f = fixture(cx, Some(NUMBERS));
     assert_host_chrome(&mut f);

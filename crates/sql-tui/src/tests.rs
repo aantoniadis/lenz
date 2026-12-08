@@ -452,6 +452,13 @@ fn the_database_panel_opens_a_console_reads_the_schema_and_hides_by_keys_and_the
     let rows = screen(&mut app, 100, 30);
     assert!(rows[0].starts_with(" Database") && rows[1].starts_with(" ▸ S Numbers"), "{rows:#?}");
     assert_eq!(rows[1].chars().nth(30), Some('│'), "Lenz Code's view starts right of the panel's line");
+    // Terminals draw no SVG: a connection's kind is its letter in the kind's brand colour (SQLite's blue here).
+    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|frame| app.draw(frame)).unwrap();
+    let (cell, p) = (terminal.backend().buffer()[(3, 1)].clone(), app.editor.session().state().palette().clone());
+    let Color::Rgb(r, g, b) = cell.bg else { panic!("{:?}", cell.bg) };
+    let rgb = app.sql.panel().rows()[0].icon().color_on(&p, u32::from_be_bytes([0, r, g, b]));
+    assert_eq!((cell.symbol(), cell.fg), ("S", Color::Rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)));
     // A click on a node opens it; on a console, opens the console in Lenz Code's view.
     click(&mut app, 10, 1);
     click(&mut app, 10, 2);

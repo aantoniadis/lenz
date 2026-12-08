@@ -6,7 +6,7 @@
 use std::{path::PathBuf, time::Duration};
 
 use code_core::session::{Command as Code, CommandId, Session};
-use code_gui::ReaderView;
+use code_gui::{ReaderView, icons};
 use gpui::{
     App, ClipboardItem, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ScrollEvent, ScrollHandle, SharedString, Stateful, Subscription, Task, TitlebarOptions, Window,
@@ -90,6 +90,11 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
                 panel_seen: 0,
                 panel_page: 1,
                 panel_drag: None,
+                logos: Default::default(),
+                logo_px: 0,
+                logo_uploads: Default::default(),
+                #[cfg(any(test, feature = "test-support"))]
+                painted_logos: Default::default(),
                 ticker: None,
                 #[cfg(any(test, feature = "test-support"))]
                 launched: Vec::new(),
@@ -164,6 +169,14 @@ pub struct SqlWindow {
     panel_seen: u64,
     panel_page: usize,
     panel_drag: Option<(f32, u16)>,
+    /// The connections' logos the panel draws, rasterized once per display scale (that scale in pixels), and the
+    /// textures uploaded for them: they leave GPUI's atlas when the panel hides.
+    pub(crate) logos: std::collections::HashMap<&'static str, std::sync::Arc<gpui::RenderImage>>,
+    logo_px: u32,
+    pub(crate) logo_uploads: lenz_gpui::image::Uploads,
+    /// The logos the panel's last paint drew, top down.
+    #[cfg(any(test, feature = "test-support"))]
+    pub painted_logos: std::rc::Rc<std::cell::RefCell<Vec<&'static str>>>,
     /// Repaints the run timer while something runs.
     ticker: Option<Task<()>>,
     _replies: Task<()>,
@@ -376,7 +389,7 @@ impl SqlWindow {
 
     /// The Database panel: its title with Add Connection and Hide, then the tree, scrolled to show the selection when
     /// it moved.
-    fn panel(&mut self, width: f32, height: f32, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn panel(&mut self, width: f32, height: f32, palette: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let (line_h, char_w) = (self.line_h(), lenz_gpui::cell_w(self.font_size));
         let page = ((height - line_h) / line_h).floor().max(1.0) as usize;
         let (len, selected, reveal) = (self.sql.panel().rows().len(), self.sql.panel().selected(), self.sql.panel().reveal());
@@ -384,25 +397,45 @@ impl SqlWindow {
         (self.panel_seen, self.panel_page) = (reveal, page);
         let p = self.sql.panel();
         let focus = self.sql.area() == Area::Panel;
-        // Owned for the paint closure: each shown row's parts.
+        let logo_px = (icons::SIZE * window.scale_factor()).round() as u32;
+        if logo_px != self.logo_px {
+            self.logos.clear();
+            self.logo_px = logo_px;
+        }
+        let logos = &mut self.logos;
+        // Owned for the paint closure: each shown row's parts, a connection's icon as its logo.
         let shown: Vec<_> = p.rows().iter().enumerate().skip(self.panel_top).take(page + 1).map(|(i, r)| {
-            let icon = r.icon();
-            let icon = (icon.glyph != ' ').then(|| (icon.glyph.to_string(), icon.color_on(palette, palette.sidebar_bg)));
+            let (shared, icon) = (r.icon(), icons::adapt(r.icon()));
+            let logo = icon.logo.and_then(|l| {
+                if !logos.contains_key(l.name) && let Some(pixels) = l.rasterize(logo_px) { logos.insert(l.name, lenz_gpui::image::texture(pixels)); }
+                Some((l.name, logos.get(l.name)?.clone()))
+            });
+            let icon = (shared.glyph != ' ').then(|| (logo, shared.glyph.to_string(), shared.color_on(palette, palette.sidebar_bg)));
             // A Production connection's row in the error colour.
             let tone = if matches!(r.item, Item::Connection(_)) && self.sql.production(&r.connection) { palette.error } else { palette.fg };
             (r.id.clone(), r.depth, r.label.clone(), icon, r.expanded, p.highlight(&r.label), Some(i) == selected, r.problem.is_some(), r.item == Item::Note, tone)
         }).collect();
+        self.logo_uploads.keep(self.logos.values().cloned().collect(), window);
+        #[cfg(any(test, feature = "test-support"))]
+        let painted = { self.painted_logos.borrow_mut().clear(); self.painted_logos.clone() };
         let (font, font_size, pal) = (self.font.clone(), self.font_size, *palette);
         let rows = gpui::canvas(|_, _, _| (), move |bounds, _, window, cx| {
             let m = lenz_gpui::Metrics { font: &font, font_size, line_h, num_w: 0.0 };
             let f = tree::Frame { x: f32::from(bounds.origin.x), y: f32::from(bounds.origin.y), width: f32::from(bounds.size.width), char_w, focus,
-                icon_w: 2.0 * char_w, matched: (pal.accent, pal.bg) };
+                icon_w: icons::SIZE + 6.0, matched: (pal.accent, pal.bg) };
             let rows = shown.iter().map(|(id, depth, label, icon, expanded, highlight, selected, problem, note, tone)| Row {
                 id, depth: *depth, label, icon: icon.as_ref(), expanded: *expanded, tone: *tone, highlight, selected: *selected, marked: false,
                 ends: [problem.then_some(("!", pal.error)), None, None, None], disabled: note.then_some(""),
             });
-            tree::paint(window, cx, m, &pal, &f, rows, |window, cx, icon, x, y| {
-                if let Some((glyph, rgb)) = icon { lenz_gpui::text(window, cx, m, x, y, glyph, *rgb); }
+            tree::paint(window, cx, m, &pal, &f, rows, |window, cx, icon, x, y| match icon {
+                Some((Some((_name, texture)), ..)) => {
+                    let at = gpui::Bounds { origin: gpui::point(px(x), px(y + (line_h - icons::SIZE) / 2.0)), size: gpui::size(px(icons::SIZE), px(icons::SIZE)) };
+                    let _ = window.paint_image(bounds, at, Default::default(), texture.clone(), 0, false);
+                    #[cfg(any(test, feature = "test-support"))]
+                    painted.borrow_mut().push(_name);
+                }
+                Some((None, glyph, rgb)) => lenz_gpui::text(window, cx, m, x, y, glyph, *rgb),
+                None => {}
             });
         }).size_full();
         let header = div()
@@ -1013,7 +1046,11 @@ impl Render for SqlWindow {
         let editor_h = (height - self.pane_h - EDGE).max(0.0);
         let frame = gpui::Bounds { origin: gpui::point(px(left), px(0.0)), size: gpui::size(px((total_w - left).max(0.0)), px(editor_h)) };
         self.editor.update(cx, |v, _| v.host_frame(frame));
-        let panel = self.sql.panel().shown.then(|| self.panel(panel_w, height, &palette, cx));
+        let panel = self.sql.panel().shown.then(|| self.panel(panel_w, height, &palette, window, cx));
+        if panel.is_none() && !self.logos.is_empty() {
+            self.logos.clear();
+            self.logo_uploads.keep(Vec::new(), window);
+        }
         let panel_edge = self.sql.panel().shown.then(|| div()
             .id("panel-edge")
             .debug_selector(|| "panel-edge".into())

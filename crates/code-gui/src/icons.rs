@@ -1,5 +1,7 @@
 //! File and folder icons for the tree and the tabs. Languages and tools with a logo get it: colored SVGs from
-//! Devicons (<https://devicons.io>, MIT, `assets/devicons/LICENSE`), compiled in and drawn at [`SIZE`]. Everything
+//! Devicons (<https://devicons.io>, MIT, `assets/devicons/LICENSE`), compiled in and drawn at [`SIZE`]. Lenz SQL's
+//! database logos come from the same set (`postgresql`, `sqlite-icon`, `aws-redshift`, at vorillaz/devicons
+//! `ed0c567`), except DuckDB's, which it lacks: `duckdb-icon` is from gilbarbara/logos (`875d71c`, CC0). Everything
 //! else (folders, images, archives, plain files) gets a Nerd Font glyph and a colour, folders in the theme's accent;
 //! without a Nerd Font installed the reader draws a small coloured shape instead, so no missing-glyph boxes appear.
 
@@ -84,7 +86,8 @@ pub fn folder(open: bool) -> Icon { adapt(lenz_content::file_icons::folder(open)
 
 pub fn file(name: &str) -> Icon { adapt(lenz_content::file_icons::file(name)) }
 
-fn adapt(icon: lenz_content::file_icons::Icon) -> Icon {
+/// A shared icon as drawn here: its logo's SVG, when it names one this adapter has.
+pub fn adapt(icon: lenz_content::file_icons::Icon) -> Icon {
     let logo = icon.logo.and_then(|metadata| {
         let mut logo = match metadata.name {
             "rust" => logo!("rust"),
@@ -117,6 +120,10 @@ fn adapt(icon: lenz_content::file_icons::Icon) -> Icon {
             "clojure" => logo!("clojure"),
             "vue" => logo!("vue"),
             "svelte-icon" => logo!("svelte-icon"),
+            "postgresql" => logo!("postgresql"),
+            "sqlite-icon" => logo!("sqlite-icon"),
+            "duckdb-icon" => logo!("duckdb-icon"),
+            "aws-redshift" => logo!("aws-redshift"),
             _ => return None,
         };
         logo.tint = metadata.tint;
@@ -181,6 +188,12 @@ mod tests {
                 assert_eq!(pixels.dimensions(), (px, px));
                 assert!(pixels.pixels().filter(|p| p.0[3] > 0).count() as u32 > px * px / 8, "{name} draws too little at {px}");
             }
+        }
+        // Lenz SQL's database logos draw too.
+        for name in ["postgresql", "sqlite-icon", "duckdb-icon", "aws-redshift"] {
+            let shared = lenz_content::file_icons::Icon { glyph: ' ', rgb: 0, folder: false, logo: Some(lenz_content::file_icons::Logo { name, tint: None }) };
+            let pixels = adapt(shared).logo.and_then(|l| l.rasterize(32)).unwrap_or_else(|| panic!("{name}"));
+            assert!(pixels.pixels().filter(|p| p.0[3] > 0).count() > 32 * 32 / 8, "{name} draws too little");
         }
         // Rust's logo is black: tinted, so no opaque pixel stays black on a dark theme.
         let rust = file("main.rs").logo.unwrap().rasterize(32).unwrap();

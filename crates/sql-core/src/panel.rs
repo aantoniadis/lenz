@@ -11,7 +11,7 @@ use std::{
 };
 
 use code_core::sql_metadata::Catalog;
-use lenz_content::{file_icons::Icon, tree::{Found, Node, Search, SearchInput}};
+use lenz_content::{file_icons::{Icon, Logo}, tree::{Found, Node, Search, SearchInput}};
 
 use crate::connections::{Connection, Kind};
 
@@ -62,17 +62,18 @@ impl Node for Row {
 }
 
 impl Row {
-    /// The icon both adapters paint before the label: a connection's kind as its letter in the kind's colour; other
-    /// rows keep the space blank.
+    /// The icon both adapters paint before the label: a connection's kind as its logo (GUI), or its letter in the
+    /// kind's colour (terminal); other rows keep the space blank.
     pub fn icon(&self) -> Icon {
-        let (glyph, rgb) = match self.item {
-            Item::Connection(Kind::Sqlite) => ('S', 0x0f80cc),
-            Item::Connection(Kind::Duckdb) => ('D', 0xe6c200),
-            Item::Connection(Kind::Postgresql) => ('P', 0x336791),
-            Item::Connection(Kind::Redshift) => ('R', 0x8c4fff),
-            _ => (' ', 0),
+        let (glyph, rgb, logo) = match self.item {
+            Item::Connection(Kind::Sqlite) => ('S', 0x0f80cc, Some(Logo { name: "sqlite-icon", tint: None })),
+            Item::Connection(Kind::Duckdb) => ('D', 0xe6c200, Some(Logo { name: "duckdb-icon", tint: None })),
+            // The elephant's black outline would vanish on a dark theme: drawn in its blue.
+            Item::Connection(Kind::Postgresql) => ('P', 0x336791, Some(Logo { name: "postgresql", tint: Some(0x336791) })),
+            Item::Connection(Kind::Redshift) => ('R', 0x8c4fff, Some(Logo { name: "aws-redshift", tint: None })),
+            _ => (' ', 0, None),
         };
-        Icon { glyph, rgb, folder: false, logo: None }
+        Icon { glyph, rgb, folder: false, logo }
     }
 }
 

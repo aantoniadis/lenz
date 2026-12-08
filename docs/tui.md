@@ -44,7 +44,8 @@ inside Lenz Code's whole view:
   whether to keep the consoles folder or move it to the trash (Linux only, once its consoles are closed). A list
   with an error, or with connections as an inline array, is refused until it is fixed by hand.
 - The **Database panel** on the left, in place of Lenz Code's explorer, holds a node per connection with its kind's
-  mark (S SQLite, D DuckDB, P PostgreSQL, R Redshift; `!` after a connection with a problem). Its **Consoles** are
+  mark: the GUI draws the database's logo, and the terminal, which cannot draw it, its letter in the brand's colour
+  (S SQLite, D DuckDB, P PostgreSQL, R Redshift); `!` follows a connection with a problem. Its **Consoles** are
   the `.sql` files of the connection's folder in `$XDG_DATA_HOME/lenz-sql/consoles/` (one folder per connection,
   named by its `id`, or its name when the list gives none, starting with an empty `console.sql`; Lenz SQL never
   writes into an existing folder); activating one opens it in Lenz Code's view, and **New Console** (F7) adds
