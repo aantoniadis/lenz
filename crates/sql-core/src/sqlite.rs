@@ -82,6 +82,8 @@ pub struct Sqlite {
 
 /// Marks a fetch's number in the running value, apart from statement ids.
 const FETCH: u64 = 1 << 63;
+/// The fetch to stop when the connection closes: any.
+const EVERY_FETCH: u64 = u64::MAX;
 
 /// Virtual machine steps between checks for Stop: a few microseconds.
 const CHECK_EVERY: std::ffi::c_int = 1000;
@@ -109,7 +111,7 @@ impl Sqlite {
             let running = current.clone();
             conn.progress_handler(CHECK_EVERY, Some(move || match running.load(Ordering::Relaxed) {
                 0 => false,
-                fetch if fetch & FETCH != 0 => halted.load(Ordering::Relaxed) == fetch & !FETCH,
+                fetch if fetch & FETCH != 0 => [EVERY_FETCH, fetch & !FETCH].contains(&halted.load(Ordering::Relaxed)),
                 id => window.lock().is_ok_and(|w| w.contains(&id)),
             }));
             let _ = events.send_blocking(Event::Opened { connection, catalog: catalog(&conn).map(Arc::new).map_err(|e| e.to_string()) });
@@ -155,8 +157,10 @@ impl Sqlite {
 
 impl Drop for Sqlite {
     fn drop(&mut self) {
-        // The running statement ends; the thread ends when its request channel closes.
+        // The running statement or page ends; the thread ends when its request channel closes, and a write
+        // connection's lock with it.
         self.stop(0..=u64::MAX);
+        self.halt.store(EVERY_FETCH, Ordering::Relaxed);
     }
 }
 
@@ -473,6 +477,25 @@ mod tests {
         drop(s);
         let count = |x: i64| -> i64 { Connection::open(&path).unwrap().query_row("select count(*) from t where x = ?1", [x], |r| r.get(0)).unwrap() };
         assert_eq!((count(-1), count(-2)), (0, 1));
+    }
+
+    #[test]
+    fn closing_the_connection_stops_a_running_page_and_frees_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = database(dir.path(), "a.db", "create table t(x integer)");
+        let (tx, rx) = async_channel::unbounded();
+        let s = Sqlite::open(&path, 7, false, tx).unwrap();
+        let _ = next(&rx);
+        // 500 rows at once, then a page that would search for ever.
+        s.run(1, "with recursive n(i) as (select 1 union all select i + 1 from n) select i from n where i < 600 or i % 1000000000000 = 0".into());
+        assert_eq!(page(next(&rx)), (1, PAGE, true));
+        s.fetch(1, 2);
+        std::thread::sleep(Duration::from_millis(100));
+        drop(s);
+        assert!(matches!(next(&rx), Event::Failed { statement: 1, error, .. } if error.contains("interrupt")));
+        let writer = Connection::open(&path).unwrap();
+        writer.busy_timeout(Duration::from_secs(5)).unwrap();
+        writer.execute_batch("insert into t values (1)").unwrap();
     }
 
     #[test]

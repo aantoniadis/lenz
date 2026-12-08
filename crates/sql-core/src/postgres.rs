@@ -229,8 +229,10 @@ impl Postgres {
 
 impl Drop for Postgres {
     fn drop(&mut self) {
-        // The running statement is cancelled; the thread ends when its request channel closes.
+        // The running statement or page is cancelled; the thread ends when its request channel closes.
         self.stop(1..=u64::MAX >> 1);
+        let running = self.current.load(Ordering::SeqCst);
+        if running & FETCH != 0 { let _ = self.cancel.send(running); }
     }
 }
 

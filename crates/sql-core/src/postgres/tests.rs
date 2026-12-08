@@ -502,3 +502,20 @@ fn the_redshift_path_reads_svv_views_without_savepoints_and_stop_ends_the_sessio
     test(db.server(Tls::Disable), Password::Given(Some("pw".into())), true, 3, tx);
     assert!(matches!(next(&trx), Event::Tested { test: 3, outcome: Ok(t) } if t.starts_with("Connected: Redshift PostgreSQL 18")), "version() without Redshift's");
 }
+
+#[test]
+fn closing_the_connection_cancels_a_running_page() {
+    let Some(db) = Container::start() else { return };
+    let (pg, rx, _) = open(db.server(Tls::Disable));
+    // 500 rows at once, then a page that sleeps.
+    let (_, more, _) = ran(&pg, &rx, 1, "select x, case when x > 500 then pg_sleep(100) end from generate_series(1, 600) x").unwrap();
+    assert!(more);
+    pg.fetch(1, 2);
+    let sleeping = || db.sql("select count(*) from pg_stat_activity where wait_event = 'PgSleep'").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while sleeping() != "1" { assert!(Instant::now() < deadline, "the page never ran"); }
+    drop(pg);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while sleeping() != "0" { assert!(Instant::now() < deadline, "the page still runs after its connection closed"); }
+    assert!(matches!(next(&rx), Event::Failed { statement: 1, .. }));
+}
