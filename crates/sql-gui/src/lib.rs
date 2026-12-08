@@ -79,6 +79,7 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
                 editor,
                 focus: cx.focus_handle(),
                 grid: (0, 0, (0, 0)),
+                columns: ScrollHandle::new(),
                 about: ScrollHandle::new(),
                 menu: ScrollHandle::new(),
                 pane_h: line * 12.0,
@@ -151,6 +152,8 @@ pub struct SqlWindow {
     /// The grid's statement, first shown row, and the cursor it last showed: the rows follow the cursor when it
     /// moves, and the wheel scrolls them alone.
     grid: GridScroll,
+    /// The grid's columns' sideways scroll.
+    columns: ScrollHandle,
     /// The About and value dialogs' scroll, and the lists'.
     pub(crate) about: ScrollHandle,
     menu: ScrollHandle,
@@ -475,14 +478,17 @@ impl SqlWindow {
                 })))
     }
 
-    /// The grid rows the pane has room for under its tab row, header and summary.
-    fn rows_shown(&self) -> usize {
-        ((self.pane_h / self.line_h()).floor() as usize).saturating_sub(3).max(1)
+    /// The grid rows the pane has room for: under its tab row, an open transaction's row, the grid's top line and
+    /// header, and above the summary. Those rows of text take GPUI's text line height, the grid's rows a line each.
+    fn rows_shown(&self, cx: &App) -> usize {
+        let text = f32::from(gpui::phi().to_pixels(px(self.font_size).into(), px(self.font_size)));
+        let bars = if self.sql.transaction(self.session(cx)).is_some() { 3.0 } else { 2.0 };
+        ((self.pane_h - bars * text - 1.0) / self.line_h() - 1.0).floor().max(1.0) as usize
     }
 
     fn result_key(&mut self, key: &str, typed: Option<&str>, (ctrl, shift): (bool, bool), window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(column) = self.sql.results(self.session(cx)).and_then(Results::shown).map(|s| s.cursor.1) else { return false };
-        let page = self.rows_shown();
+        let page = self.rows_shown(cx);
         let to = match key {
             "up" => Some(GridMove::Up),
             "down" => Some(GridMove::Down),
@@ -888,13 +894,15 @@ impl SqlWindow {
     /// extends), a drag extends, a row number selects its row, a header sorts and its right edge resizes the column,
     /// the wheel moves the selection. Returns the grid's statement and first row as shown.
     fn grid(&self, s: &Statement, palette: &Palette, cx: &mut Context<Self>) -> (Stateful<Div>, GridScroll) {
-        let shown = self.rows_shown();
+        let shown = self.rows_shown(cx);
         let row_at = s.cursor.0;
         let same = self.grid.0 == s.id;
         let mut top = if same { self.grid.1 } else { 0 };
         if !same || self.grid.2 != s.cursor {
             if row_at < top { top = row_at; }
             if row_at >= top + shown { top = row_at + 1 - shown; }
+            // The columns slide to show the cursor's, after the row numbers'.
+            self.columns.scroll_to_item(s.cursor.1 + 1);
         }
         top = top.min(s.order.len().saturating_sub(shown));
         let active = self.sql.area() == Area::Results;
@@ -973,12 +981,15 @@ impl SqlWindow {
             .border_l_1()
             .border_color(line)
             .overflow_x_scroll()
+            .track_scroll(&self.columns)
+            // The vertical wheel scrolls the rows alone, below; a horizontal one slides the columns.
+            .restrict_scroll_to_axis()
             .children(cols)
             .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, cx| {
                 let dy = f32::from(ev.delta.pixel_delta(px(this.line_h())).y);
                 if dy == 0.0 { return; }
                 let rows = (dy.abs() / this.line_h()).round().max(1.0) as usize;
-                let (shown, len) = (this.rows_shown(), this.sql.results(this.session(cx)).and_then(Results::shown).map_or(0, |s| s.order.len()));
+                let (shown, len) = (this.rows_shown(cx), this.sql.results(this.session(cx)).and_then(Results::shown).map_or(0, |s| s.order.len()));
                 let top = if dy < 0.0 { this.grid.1 + rows } else { this.grid.1.saturating_sub(rows) };
                 this.grid.1 = top.min(len.saturating_sub(shown));
                 // Scrolling to the last fetched rows asks for the next page, as moving there does.
