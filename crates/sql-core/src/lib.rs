@@ -32,6 +32,7 @@ pub mod wizard;
 
 use code_core::session::{Command as Code, CommandId, Session};
 use code_core::sql_metadata::Catalog;
+use lenz_content::field_edit::Cursor;
 use lenz_content::theme::{ThemeOverrides, ThemePaths};
 
 pub use connections::Connection;
@@ -201,6 +202,8 @@ pub enum Command {
     Sort(usize),
     /// The shown result's filter, or the history list's while it is open.
     Filter(String),
+    /// An edit of the text field taking the keys ([`Sql::text_field`]): typing, a caret move, a selection, a copy.
+    Edit(lenz_content::field_edit::Command),
     /// Select a cell of the shown result's grid, by its row in the view and its column; keys go to the grid.
     SelectValue { row: usize, column: usize },
     /// Move the grid's selection, clamped to the view; reaching the last fetched row asks for the next page.
@@ -385,6 +388,7 @@ impl Command {
             Command::ShowResult(_) => "Show Result",
             Command::Sort(_) => "Sort by Column",
             Command::Filter(_) => "Filter",
+            Command::Edit(_) => "Edit Field",
             Command::SelectValue { .. } | Command::MoveValue(_) => "Select Value",
             Command::ExtendSelection(_) | Command::ExtendTo { .. } => "Extend Selection",
             Command::SelectRow(_) => "Select Row",
@@ -516,6 +520,35 @@ pub struct Compare {
     /// The right side's connection; the list's length: a folder of `.sql` files.
     pub right: usize,
     pub folder: String,
+}
+
+/// A one-line text field: the one taking the keys is [`Sql::text_field`], and [`Command::Edit`] edits it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextField {
+    /// The connection form's focused field, one without choices.
+    Form(Field),
+    /// Export's file path.
+    ExportPath,
+    /// Compare Schemas' folder.
+    CompareFolder,
+    /// The name Allow Writes asks for.
+    WritesName,
+    /// Query History's filter.
+    HistoryFilter,
+    /// The shown result's filter, by its statement's id.
+    ResultFilter(u64),
+}
+
+/// The text field taking the keys, as both adapters draw it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextView<'a> {
+    pub field: TextField,
+    /// Its text as shown: the password as dots.
+    pub shown: std::borrow::Cow<'a, str>,
+    /// Its caret and selection, as bytes of `shown`.
+    pub cursor: Cursor,
+    /// Arrows, Home and End move its caret rather than the dialog's selected row; typing reaches it either way.
+    pub keys: bool,
 }
 
 /// A list dialog's title, rows (each with why it cannot be chosen) and selected row.
@@ -678,6 +711,8 @@ pub struct Sql {
     area: Area,
     /// Whether the shown result's filter is being typed.
     filtering: bool,
+    /// The caret and selection of the text field they were last set in; another field starts at its end.
+    field_cursor: Option<(TextField, Cursor)>,
     panel: panel::Panel,
     /// The panel's rows need building again (connections, consoles or a schema changed).
     panel_dirty: bool,
@@ -711,6 +746,10 @@ const RUNNING: &str = "A run is in progress: Stop it first";
 const NO_CONNECTIONS: &str = "No connections yet: add one (Add Connection…)";
 const NO_FORM: &str = "No connection form is open";
 const NO_QUESTION: &str = "Allow Writes is not asking for a name";
+/// A password character as both adapters show it.
+const DOT: &str = "•";
+/// Why Copy and Cut do nothing in the connection form's password field.
+pub const NO_PASSWORD_COPY: &str = "The password is never copied";
 const PANEL_HIDDEN: &str = "The Database panel is hidden: show it with Alt+1";
 const NO_ROW: &str = "No such row in the Database panel";
 const EXPORTING: &str = "An export is in progress: Stop it first";
@@ -751,7 +790,7 @@ impl Sql {
         let sql = Self {
             config, consoles: root, connections, problems, files: consoles::Files::load(files), dialog: None, notice, clipboard: None,
             links: Vec::new(), failed: HashMap::new(), results: HashMap::new(), gutters: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
-            outbox, inbox, serial: 0, area: Area::Editor, filtering: false, panel: panel::Panel::load(panel), panel_dirty: true,
+            outbox, inbox, serial: 0, area: Area::Editor, filtering: false, field_cursor: None, panel: panel::Panel::load(panel), panel_dirty: true,
             panel_open: HashSet::new(), exporting: None, duckdb: editor.state().duckdb_executable().map(Path::to_owned),
             comparing: None, launch: None,
         };
@@ -1010,6 +1049,7 @@ impl Sql {
                     _ => Ok(()),
                 }
             }
+            Command::Edit(edit) => self.edit_ready(edit, editor),
             _ if self.dialog.is_some() => Err("Close the dialog first"),
             _ => self.ready(command, editor),
         }
@@ -1155,6 +1195,7 @@ impl Sql {
             Command::Commit => self.endable(editor, true),
             Command::Rollback => self.endable(editor, false),
             Command::WritesText(_) | Command::ConfirmWrites => Err(NO_QUESTION),
+            Command::Edit(edit) => self.edit_ready(edit, editor),
         }
     }
 
@@ -1166,8 +1207,14 @@ impl Sql {
             return Err(why);
         }
         self.notice = None;
+        // A field's whole new text puts its caret at the end.
+        if matches!(command, Command::FormText(_) | Command::ExportPath(_) | Command::ComparePath(_) | Command::WritesText(_) | Command::Filter(_)) {
+            self.field_cursor = None;
+        }
         let effect = self.apply(command, editor);
         self.sync(editor);
+        // Another field, or none, takes the keys now: its caret starts at its end.
+        if let Some((field, _)) = self.field_cursor && self.text_target(editor.session()).ok().map(|t| t.0) != Some(field) { self.field_cursor = None; }
         Ok(effect)
     }
 
@@ -1343,6 +1390,7 @@ impl Sql {
                 s.anchor = None;
                 s.reorder();
             }),
+            Command::Edit(edit) => self.edit_field(edit, editor),
             Command::Filter(text) => match &mut self.dialog {
                 Some(Dialog::History { selected, filter }) => { *filter = text; *selected = 0; }
                 _ => self.with_shown(editor.session(), |s| { s.view.filter = text; s.anchor = None; s.reorder(); }),
@@ -2115,6 +2163,100 @@ impl Sql {
 
     /// Text a copy left for the adapter to put on the clipboard.
     pub fn take_clipboard(&mut self) -> Option<String> { self.clipboard.take() }
+
+    /// The text field taking the keys, if any.
+    pub fn text_field(&self, editor: &Session) -> Option<TextView<'_>> {
+        let (field, text, keys) = self.text_target(editor).ok()?;
+        let cursor = self.cursor_of(field);
+        Some(if field == TextField::Form(Field::Password) {
+            let shown = |at: Option<usize>| at.map(|at| text[..lenz_content::line_edit::clamp(text, at)].chars().count() * DOT.len());
+            TextView { field, shown: DOT.repeat(text.chars().count()).into(), cursor: Cursor { caret: shown(cursor.caret), anchor: shown(cursor.anchor) }, keys }
+        } else {
+            TextView { field, shown: text.into(), cursor, keys }
+        })
+    }
+
+    /// The text field taking the keys, its text, and whether arrows move its caret; else why none does.
+    fn text_target(&self, editor: &Session) -> Result<(TextField, &str, bool), &'static str> {
+        match &self.dialog {
+            Some(Dialog::Form(form)) => {
+                let Stop::Field(field) = form.focus else { return Err("No field has the focus") };
+                form.field_ready(field)?;
+                if form.choices(field).is_some() { form.accepts(field, "")?; }
+                Ok((TextField::Form(field), form.value(field), true))
+            }
+            Some(Dialog::Export(e)) => Ok((TextField::ExportPath, e.path.as_str(), e.selected == 0)),
+            Some(Dialog::Compare(c)) if c.right == self.connections.len() => Ok((TextField::CompareFolder, c.folder.as_str(), c.selected == 2)),
+            Some(Dialog::Compare(_)) => Err(RIGHT_CONNECTION),
+            Some(Dialog::AllowWrites { typed, .. }) => Ok((TextField::WritesName, typed.as_str(), true)),
+            Some(Dialog::History { filter, .. }) => Ok((TextField::HistoryFilter, filter.as_str(), true)),
+            Some(_) => Err("Nothing to type in here"),
+            None => self.results(editor).and_then(Results::shown).filter(|_| self.filtering)
+                .map(|s| (TextField::ResultFilter(s.id), s.view.filter.as_str(), true)).ok_or("No filter is being typed"),
+        }
+    }
+
+    fn cursor_of(&self, field: TextField) -> Cursor {
+        self.field_cursor.filter(|(f, _)| *f == field).map_or_else(Cursor::default, |(_, c)| c)
+    }
+
+    fn edit_ready(&self, edit: &lenz_content::field_edit::Command, editor: &Session) -> Ready {
+        use lenz_content::field_edit::Command as E;
+        let (field, ..) = self.text_target(editor)?;
+        match edit {
+            E::Copy | E::Cut if field == TextField::Form(Field::Password) => Err(NO_PASSWORD_COPY),
+            // Only the window reads the clipboard; a terminal pastes through its own keys.
+            E::Paste => Err("Paste with the terminal's paste keys (often Ctrl+Shift+V)"),
+            _ => Ok(()),
+        }
+    }
+
+    /// Applies an edit to the text field taking the keys: its text's own setter runs only when the text changed.
+    fn edit_field(&mut self, edit: lenz_content::field_edit::Command, editor: &mut dyn Editor) {
+        use lenz_content::field_edit::Command as E;
+        let Ok((field, text, _)) = self.text_target(editor.session()) else { return };
+        let mut text = text.to_owned();
+        // The password's dots are three bytes each: a position among them is a character of the text.
+        let real = |at: usize| if field == TextField::Form(Field::Password) {
+            text.char_indices().nth(at / DOT.len()).map_or(text.len(), |(i, _)| i)
+        } else { at };
+        let edit = match edit {
+            // A paste of several lines joins them on one line.
+            E::Insert(value) => E::Insert(value.replace(['\r', '\n'], "")),
+            E::Select { anchor, caret } => E::Select { anchor: real(anchor), caret: real(caret) },
+            E::Replace { range, text: value, selection } => E::Replace {
+                range: real(range.start)..real(range.end), text: value.replace(['\r', '\n'], ""), selection: selection.map(|r| real(r.start)..real(r.end)),
+            },
+            edit => edit,
+        };
+        // A click in Export's path or Compare's folder selects its row, so the arrows move its caret.
+        if matches!(edit, E::Select { .. }) {
+            match &mut self.dialog {
+                Some(Dialog::Export(e)) => e.selected = 0,
+                Some(Dialog::Compare(c)) => c.selected = 2,
+                _ => {}
+            }
+        }
+        let mut cursor = self.cursor_of(field);
+        let outcome = cursor.execute(&mut text, edit);
+        self.field_cursor = Some((field, cursor));
+        if field != TextField::Form(Field::Password) && let Some(copy) = outcome.copy { self.clipboard = Some(copy); }
+        if outcome.changed { self.set_text(field, text, editor); }
+    }
+
+    /// A text field's text is now `text`, with what that changes: the form forgets its field's error and Test, Export
+    /// asks again before replacing, the lists narrow again.
+    fn set_text(&mut self, field: TextField, text: String, editor: &mut dyn Editor) {
+        match (field, &mut self.dialog) {
+            (TextField::Form(_), Some(Dialog::Form(form))) => form.type_text(text),
+            (TextField::ExportPath, Some(Dialog::Export(e))) => (e.path, e.replace) = (text, false),
+            (TextField::CompareFolder, Some(Dialog::Compare(c))) => c.folder = text,
+            (TextField::WritesName, Some(Dialog::AllowWrites { typed, .. })) => *typed = text,
+            (TextField::HistoryFilter, Some(Dialog::History { selected, filter })) => (*filter, *selected) = (text, 0),
+            (TextField::ResultFilter(_), None) => self.with_shown(editor.session(), |s| { s.view.filter = text; s.anchor = None; s.reorder(); }),
+            _ => {}
+        }
+    }
 
     fn with_shown(&mut self, editor: &Session, change: impl FnOnce(&mut Statement)) {
         if let Some(s) = self.shown_mut(editor) { change(s); }

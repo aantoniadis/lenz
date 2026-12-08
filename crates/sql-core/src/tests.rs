@@ -1,6 +1,7 @@
 //! The core through its command seam, with Lenz Code's session on a real consoles folder and real SQLite databases.
 use super::*;
 
+mod fields;
 mod writes;
 
 pub(crate) const NUMBERS: &str = "create table t(x integer, label text); insert into t values (1, 'one'), (2, ''), (3, null);";
