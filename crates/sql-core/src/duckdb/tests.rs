@@ -64,9 +64,9 @@ fn values_keep_types_null_and_empty_text_apart_and_survive_quotes_and_line_break
         [("a", Some("INTEGER")), ("b", Some("VARCHAR")), ("c", Some("DOUBLE")), ("d", Some("BOOLEAN")), ("e", Some("DECIMAL(10,2)")), ("f", Some("BLOB"))]);
     assert!(!more);
     assert_eq!(rows, [
-        vec![Value::Integer(1), Value::Text("x,y".into()), Value::Real(1.5), Value::Boolean(true), Value::Text("3.14".into()), Value::Blob(vec![b'\\', 0, b'A'])],
+        vec![Value::Integer(1), Value::Text("x,y".into()), Value::Real(1.5), Value::Boolean(true), Value::Decimal("3.14".into()), Value::Blob(vec![b'\\', 0, b'A'])],
         vec![Value::Integer(2), Value::Text(String::new()), Value::Null, Value::Boolean(false), Value::Null, Value::Blob(Vec::new())],
-        vec![Value::Integer(3), Value::Text("line\n\"q\" é".into()), Value::Real(2.0), Value::Null, Value::Text("1.00".into()), Value::Null],
+        vec![Value::Integer(3), Value::Text("line\n\"q\" é".into()), Value::Real(2.0), Value::Null, Value::Decimal("1.00".into()), Value::Null],
     ]);
     // A statement with no result, then one whose session state carries.
     assert_eq!(ran(&db, &rx, 2, "create temp table k as select 42 as n").unwrap(), (Some(Vec::new()), Vec::new(), false));

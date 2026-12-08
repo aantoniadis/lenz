@@ -338,10 +338,12 @@ impl Cli {
 fn value(field: String, ty: Option<&str>) -> Value {
     if field == NULL { return Value::Null; }
     match ty.unwrap_or_default() {
+        // An integer past 64 bits, or a DECIMAL, keeps its digits as an exact number.
         "TINYINT" | "SMALLINT" | "INTEGER" | "BIGINT" | "HUGEINT" | "UTINYINT" | "USMALLINT" | "UINTEGER" | "UBIGINT" | "UHUGEINT" => match field.parse() {
             Ok(n) => Value::Integer(n),
-            Err(_) => Value::Text(field),
+            Err(_) => Value::Decimal(field),
         },
+        ty if ty.starts_with("DECIMAL") || ty.starts_with("NUMERIC") => Value::Decimal(field),
         "FLOAT" | "DOUBLE" => match field.parse() {
             Ok(r) => Value::Real(r),
             Err(_) => Value::Text(field),

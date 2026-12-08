@@ -108,7 +108,7 @@ fn postgres_in_a_disposable_container() {
 
     // Typed values from the text the server prints.
     let (rows, more, _) = ran(&pg, &rx, 1, "select * from t").unwrap();
-    assert_eq!(rows, [vec![Value::Integer(1), Value::Real(1.5), Value::Boolean(true), Value::Blob(vec![0x0a, 0xff]), Value::Text("12.50".into()), Value::Null]]);
+    assert_eq!(rows, [vec![Value::Integer(1), Value::Real(1.5), Value::Boolean(true), Value::Blob(vec![0x0a, 0xff]), Value::Decimal("12.50".into()), Value::Null]]);
     assert!(!more);
     // A statement no cursor holds runs as itself.
     let (rows, _, _) = ran(&pg, &rx, 2, "show server_version").unwrap();
@@ -383,7 +383,7 @@ fn values_keep_their_types_from_text() {
     assert_eq!(value(Some("NaN"), Some(&Type::FLOAT8)).display(), "NaN");
     assert_eq!(value(Some("f"), Some(&Type::BOOL)), Value::Boolean(false));
     assert_eq!(value(Some("\\x00ff"), Some(&Type::BYTEA)), Value::Blob(vec![0, 255]));
-    assert_eq!(value(Some("1.10"), Some(&Type::NUMERIC)), Value::Text("1.10".into()), "numeric keeps its digits");
+    assert_eq!(value(Some("1.10"), Some(&Type::NUMERIC)), Value::Decimal("1.10".into()), "numeric keeps its digits");
     assert_eq!(value(None, Some(&Type::TEXT)), Value::Null);
     assert!(catalog_query().starts_with("WITH rels") && catalog_query().ends_with("::json))"), "{}", catalog_query());
 }

@@ -121,6 +121,7 @@ fn number(value: &Value) -> Option<f64> {
     match value {
         Value::Integer(i) => Some(*i as f64),
         Value::Real(r) if r.is_finite() => Some(*r),
+        Value::Decimal(t) => Some(crate::result::float(t)).filter(|r| r.is_finite()),
         _ => None,
     }
 }
@@ -414,6 +415,19 @@ mod tests {
         for bad in ["2026-13-01", "2026-1-01", "hello", "2026-12-07x", "", "2026-01-0é", "2026-é-01"] { assert_eq!(date(bad), None, "{bad}"); }
         assert_eq!(civil(days(1999, 12, 31)), (1999, 12, 31));
         assert_eq!(civil(days(2024, 2, 29)), (2024, 2, 29));
+    }
+
+    #[test]
+    fn exact_numbers_chart_as_numbers() {
+        let decimal = |s: &str| Value::Decimal(s.into());
+        let r = rows(&["day", "total"], vec![vec![text("Mon"), decimal("10.50")], vec![text("Tue"), decimal("NaN")], vec![text("Wed"), decimal("1.25")]]);
+        assert_eq!(chartable(&r), Ok(()));
+        let chart = Chart::guess(&r);
+        assert_eq!((chart.kind, chart.ys.as_slice()), (Kind::Bar, &[1][..]));
+        let plot = chart.plot(&r, &[0, 1, 2]);
+        assert_eq!(plot.series[0].points, [(0.0, 10.5), (2.0, 1.25)], "NaN has no point");
+        let only = rows(&["sum"], vec![vec![decimal("3.50")], vec![decimal("4")]]);
+        assert_eq!((chartable(&only), Chart::guess(&only).kind), (Ok(()), Kind::Histogram));
     }
 
     #[test]

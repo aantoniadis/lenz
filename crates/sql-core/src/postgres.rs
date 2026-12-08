@@ -790,14 +790,15 @@ fn catalog_query() -> &'static str {
     query.get(start..end).unwrap_or(query).trim().trim_end_matches(';')
 }
 
-/// A value from its text form, typed by its column: whole numbers and floats as numbers, `bytea` as bytes, the rest
-/// as PostgreSQL prints it.
+/// A value from its text form, typed by its column: whole numbers and floats as numbers, `numeric` as an exact
+/// number in its printed digits, `bytea` as bytes, the rest as PostgreSQL prints it.
 fn value(text: Option<&str>, ty: Option<&Type>) -> Value {
     let Some(text) = text else { return Value::Null };
     let text_value = || Value::Text(text.to_owned());
     let is = |types: &[Type]| ty.is_some_and(|t| types.contains(t));
     if is(&[Type::INT2, Type::INT4, Type::INT8, Type::OID]) { return text.parse().map_or_else(|_| text_value(), Value::Integer); }
     if is(&[Type::FLOAT4, Type::FLOAT8]) { return text.parse().map_or_else(|_| text_value(), Value::Real); }
+    if is(&[Type::NUMERIC]) { return Value::Decimal(text.to_owned()); }
     if is(&[Type::BOOL]) { return Value::Boolean(text == "t"); }
     if is(&[Type::BYTEA]) { return text.strip_prefix("\\x").and_then(hex).map_or_else(text_value, Value::Blob); }
     text_value()
