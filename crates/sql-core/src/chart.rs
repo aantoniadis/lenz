@@ -39,6 +39,8 @@ pub const NOT_NUMERIC: &str = "Not numeric: a chart plots numbers";
 pub const MAX_SERIES: usize = 16;
 /// A histogram's bins.
 pub const BINS: usize = 20;
+/// The most categories a chart draws over labels, in order of first appearance; rows of later ones are not plotted.
+pub const MAX_CATEGORIES: usize = 1000;
 
 /// How the X axis reads its values.
 #[derive(Clone, Debug, PartialEq)]
@@ -66,6 +68,8 @@ pub struct Plot {
     pub y: (f64, f64),
     /// Fetched rows that gave at least one point.
     pub plotted: usize,
+    /// Categories past [`MAX_CATEGORIES`], not drawn.
+    pub more: usize,
     /// The first date's UTC offset, in days: dates are placed in UTC and labelled in the time the rows show.
     pub shift: f64,
     /// Why nothing can be drawn: no Y column, or one that is not numeric.
@@ -263,6 +267,9 @@ impl Chart {
         let all = rows.rows();
         let axis = if self.kind == Kind::Bar { Axis::Labels(Vec::new()) } else { axis_of(rows, self.x) };
         let mut labels: Vec<String> = Vec::new();
+        // Each label's index, so a category is found in one step however many there are.
+        let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut more = 0;
         let mut shift = None;
         let mut keys: Vec<String> = Vec::new();
         // Per series key, then per Y column.
@@ -282,7 +289,21 @@ impl Chart {
                 (Axis::Date, Some(Value::Text(t))) => local(t).map(|(at, offset)| { shift.get_or_insert(offset); at - offset }),
                 (Axis::Labels(_), Some(v)) => {
                     let label = v.display();
-                    Some(labels.iter().position(|l| *l == label).unwrap_or_else(|| { labels.push(label.into_owned()); labels.len() - 1 }) as f64)
+                    match index.get(label.as_ref()) {
+                        // A category past the cap: counted once, not drawn.
+                        Some(&usize::MAX) => None,
+                        Some(&at) => Some(at as f64),
+                        None if labels.len() < MAX_CATEGORIES => {
+                            index.insert(label.clone().into_owned(), labels.len());
+                            labels.push(label.into_owned());
+                            Some((labels.len() - 1) as f64)
+                        }
+                        None => {
+                            index.insert(label.into_owned(), usize::MAX);
+                            more += 1;
+                            None
+                        }
+                    }
                 }
                 _ => None,
             };
@@ -324,7 +345,7 @@ impl Chart {
         let y = if matches!(self.kind, Kind::Bar | Kind::Histogram) { (y.0.min(0.0), y.1.max(0.0)) } else { y };
         let problem = self.ready(rows).err();
         let axis = if self.kind == Kind::Histogram { Axis::Number } else { axis };
-        Plot { kind: self.kind, series, axis, x, y: nice(pad(y), 5), plotted, shift: shift.unwrap_or(0.0), problem }
+        Plot { kind: self.kind, series, axis, x, y: nice(pad(y), 5), plotted, more, shift: shift.unwrap_or(0.0), problem }
     }
 }
 
@@ -417,7 +438,9 @@ impl Plot {
 
     /// The line under the chart: what it plots.
     pub fn summary(&self) -> String {
-        format!("{} chart · plotted {} {}", self.kind.label(), self.plotted, if self.plotted == 1 { "row" } else { "rows" })
+        let rows = format!("{} chart · plotted {} {}", self.kind.label(), self.plotted, if self.plotted == 1 { "row" } else { "rows" });
+        if self.more == 0 { return rows; }
+        format!("{rows} · first {MAX_CATEGORIES} categories, {} more not drawn", self.more)
     }
 }
 
@@ -487,6 +510,28 @@ mod tests {
         assert_eq!(plot.series[0].points, [(0.0, 10.5), (2.0, 1.25)], "NaN has no point");
         let only = rows(&["sum"], vec![vec![decimal("3.50")], vec![decimal("4")]]);
         assert_eq!((chartable(&only), Chart::guess(&only).kind), (Ok(()), Kind::Histogram));
+    }
+
+    #[test]
+    fn many_categories_plot_in_linear_time_and_draw_the_first_thousand() {
+        let mut timings = Vec::new();
+        for n in [5_000usize, 50_000, 200_000] {
+            let r = rows(&["k", "v"], (0..n).map(|i| vec![text(&format!("key-{}", n - i)), Value::Integer(i as i64)]).collect());
+            let chart = Chart::guess(&r);
+            let order: Vec<usize> = (0..n).collect();
+            let start = std::time::Instant::now();
+            let plot = chart.plot(&r, &order);
+            timings.push((n, start.elapsed()));
+            let Axis::Labels(labels) = &plot.axis else { panic!("labels") };
+            assert_eq!((labels.len(), plot.more, plot.plotted), (MAX_CATEGORIES, n - MAX_CATEGORIES, MAX_CATEGORIES));
+            assert!(plot.summary().ends_with(&format!("first 1000 categories, {} more not drawn", n - MAX_CATEGORIES)));
+        }
+        eprintln!("plot timings: {timings:?}");
+        // Linear: forty times the rows in well under the square's 1600 times the time (debug builds included).
+        assert!(timings[2].1 < timings[0].1 * 200 + std::time::Duration::from_millis(50), "{timings:?}");
+        // A repeated category past the cap is counted once.
+        let r = rows(&["k", "v"], (0..2 * (MAX_CATEGORIES + 3)).map(|i| vec![text(&format!("k{}", i % (MAX_CATEGORIES + 3))), Value::Integer(1)]).collect());
+        assert_eq!(Chart::guess(&r).plot(&r, &(0..r.len()).collect::<Vec<_>>()).more, 3);
     }
 
     #[test]
