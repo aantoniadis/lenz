@@ -506,6 +506,9 @@ pub struct ReaderView {
     pub find_focus: Option<u8>,
     /// The keys go to the find box's replacement row rather than its query.
     pub find_replace: bool,
+    /// The find box control under the pointer (its tooltip shows), and the one held down, with their panes.
+    find_hover: Option<(u8, FindControl)>,
+    find_pressed: Option<(u8, FindControl)>,
     /// Each pane's text size (columns, rows) last reported to the core.
     sent_size: [(usize, usize); 2],
     source: source::Cache,
@@ -793,7 +796,29 @@ pub struct DocPopup {
     bounds: Bounds<Pixels>,
 }
 
-pub use lenz_gpui::find::FindBox;
+pub use lenz_gpui::find::{Control as FindControl, FindBox};
+
+/// The find box's controls that run a command, with it.
+fn find_controls() -> [(FindControl, CommandId); 11] {
+    [
+        (FindControl::Option(FindOption::Case), CommandId::MatchCase),
+        (FindControl::Option(FindOption::Word), CommandId::WholeWord),
+        (FindControl::Option(FindOption::Regex), CommandId::RegularExpression),
+        (FindControl::Previous, CommandId::PreviousMatch),
+        (FindControl::Next, CommandId::NextMatch),
+        (FindControl::InSelection, CommandId::FindInSelection),
+        (FindControl::Close, CommandId::CloseFind),
+        (FindControl::PreserveCase, CommandId::PreserveCase),
+        (FindControl::Replace, CommandId::ReplaceMatch),
+        (FindControl::ReplaceAll, CommandId::ReplaceAll),
+        (FindControl::ToggleReplace, CommandId::ToggleReplace),
+    ]
+}
+
+/// The command a find box control runs (the counter runs none).
+fn find_control_command(control: FindControl) -> Option<CommandId> {
+    find_controls().into_iter().find(|(c, _)| *c == control).map(|(_, id)| id)
+}
 
 /// One pane's place on screen: its tab bar (x range and top), its text area and the rows that fit there.
 #[derive(Clone, Copy, Debug)]
@@ -869,7 +894,7 @@ impl ReaderView {
 
     pub fn new(session: Session, path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let (font, notice) = lenz_gpui::pick_mono(cx, fonts().font_family.as_deref());
-        let mut view = Self { session, frame: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new() };
+        let mut view = Self { session, frame: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, find_hover: None, find_pressed: None, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new() };
         view.layout = view.session.state().layout();
         // macOS: Command is the primary modifier, so labels read Cmd+Opt+L where they read Ctrl+Alt+L elsewhere.
         view.session.set_mac_shortcuts(cfg!(target_os = "macos"));
@@ -1679,12 +1704,30 @@ impl ReaderView {
                     cx.notify();
                 }
                 InterfaceAction::FindInFile => {
-                    let seed = self.session.find_seed();
                     self.find_focus = Some(self.session.state().focused_pane());
                     self.find_replace = false;
                     self.results_focus = false;
                     self.tree_focus = false;
-                    self.dispatch(Command::Find(seed), cx);
+                    self.dispatch(Command::OpenFind { replace: false }, cx);
+                    self.find_query_cursor(true, cx);
+                }
+                // Ctrl+H: find with the replace row shown and given the keys; again from that row, the row closes.
+                InterfaceAction::ToggleReplace => {
+                    let pane = self.session.state().focused_pane();
+                    let open = self.session.state().active().and_then(|t| t.find()).is_some();
+                    self.results_focus = false;
+                    self.tree_focus = false;
+                    if open && self.find_focus == Some(pane) && self.find_replace && self.session.replace_open() {
+                        self.dispatch(Command::SetReplaceOpen(false), cx);
+                        self.find_replace = false;
+                    } else {
+                        self.find_focus = Some(pane);
+                        self.find_replace = false;
+                        self.dispatch(Command::OpenFind { replace: true }, cx);
+                        self.find_query_cursor(true, cx);
+                        self.find_replace = true;
+                    }
+                    cx.notify();
                 }
                 InterfaceAction::SetBookmarkMnemonic => {
                     self.modal = Some(Modal::Mnemonic);
@@ -1765,11 +1808,11 @@ impl ReaderView {
         }
     }
 
-    /// Keys while a find box has them: typing edits the query or the replacement row, Enter steps (or replaces the
-    /// current match from the replacement row), Alt+A replaces every match, Alt+C/W/R toggle the options, Alt+Enter
-    /// lists every match, Tab switches rows, Escape closes. Caret and page keys go on to the text. Returns whether
-    /// it took the key.
-    fn find_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+    /// Keys while a find box has them: typing edits the query or the replacement row, Tab switches rows, and the
+    /// widget's own keys (the core's table for this keymap: Enter, Shift+Enter, Alt+C/W/R/L, Up and Down for the
+    /// history, Escape) run their commands. Caret and page keys go on to the text, and so do chords the keymap binds.
+    /// Returns whether it took the key.
+    fn find_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let k = &ev.keystroke;
         let query = self.session.state().active().and_then(|t| t.find()).map(|f| f.query().to_owned());
         let Some(query) = query.filter(|_| self.find_focus == Some(self.session.state().focused_pane())) else {
@@ -1777,23 +1820,39 @@ impl ReaderView {
             self.find_replace = false;
             return false;
         };
-        if self.field_find_key(ev, cx) { return true; }
         let (key, ctrl, alt) = (k.key.as_str(), k.modifiers.control || k.modifiers.platform, k.modifiers.alt);
-        match key {
-            "c" | "w" | "r" if alt && !ctrl => {
-                let option = match key { "c" => FindOption::Case, "w" => FindOption::Word, _ => FindOption::Regex };
-                self.dispatch(Command::ToggleFindOption(option), cx);
+        let press = code_core::keymap::KeyPress::new(key, ctrl, k.modifiers.shift, alt);
+        let row = if self.find_replace { code_core::find::FindRow::Replace } else { code_core::find::FindRow::Query };
+        // The box's own keys, then the keymap's find chords (Ctrl+H, F3, Ctrl+Alt+Shift+J) before the field's (Ctrl+H
+        // deletes a word there).
+        let command = press.as_ref().and_then(|press| self.session.find_field_command(row, press).or_else(|| self.session.keymap().command(press)
+            .filter(|id| matches!(id, CommandId::NextMatch | CommandId::PreviousMatch | CommandId::SelectAllMatches | CommandId::ToggleReplace))));
+        if let Some(id) = command {
+            match id {
+                CommandId::CloseFind => self.close_find(cx),
+                CommandId::FindHistoryBack | CommandId::FindHistoryForward => {
+                    self.run(id, window, cx);
+                    self.find_query_cursor(false, cx);
+                }
+                // Select All Matches gives the keys to the new selections.
+                CommandId::SelectAllMatches => {
+                    self.run(id, window, cx);
+                    if self.session.state().active().is_some_and(|t| t.selections().count() > 1) { self.find_focus = None; self.find_replace = false; }
+                }
+                // A refused key says why, as the terminal's find does.
+                id => match self.session.disabled(id) {
+                    Some(why) => self.dispatch(Command::Notice(format!("{}: {why}", id.label())), cx),
+                    None => self.run(id, window, cx),
+                },
             }
-            "a" if alt && !ctrl => self.dispatch(Command::ReplaceFind { all: true }, cx),
-            "enter" if alt => self.dispatch(Command::ListMatches, cx),
-            "enter" if self.find_replace => self.dispatch(Command::ReplaceFind { all: false }, cx),
-            "enter" => self.dispatch(Command::FindStep { forward: !k.modifiers.shift }, cx),
-            "tab" => self.find_replace = !k.modifiers.shift,
-            "escape" => {
-                self.find_fields.clear();
-                self.find_focus = None;
-                self.find_replace = false;
-                self.dispatch(Command::CloseFind, cx);
+            return true;
+        }
+        if self.field_find_key(ev, cx) { return true; }
+        match key {
+            // Tab gives the replace row the keys, showing it; Shift+Tab returns to the query.
+            "tab" => {
+                self.find_replace = !k.modifiers.shift;
+                if self.find_replace && !self.session.replace_open() { self.dispatch(Command::SetReplaceOpen(true), cx); }
             }
             "backspace" if self.find_replace => {
                 let mut replacement = self.session.replace_text().to_owned();
@@ -1805,8 +1864,8 @@ impl ReaderView {
                 query.pop();
                 self.dispatch(Command::Find(query), cx);
             }
-            "q" if ctrl && !alt => return false,
-            _ if ctrl || alt => return true,
+            // The keymap's chords still run (Ctrl+H, F3, Ctrl+Alt+Shift+J); others stay in the box.
+            _ if ctrl || alt => return press.is_some_and(|press| self.session.keymap().command(&press).is_none()),
             _ => match k.key_char.as_deref().filter(|c| !c.chars().any(char::is_control)) {
                 Some(typed) if self.find_replace => self.dispatch(Command::SetReplaceText(format!("{}{typed}", self.session.replace_text())), cx),
                 Some(typed) => self.dispatch(Command::Find(query + typed), cx),
@@ -1829,21 +1888,75 @@ impl ReaderView {
         let query = if self.field_native_target == Some(fields::Target::Find(tab.id(), 0)) { self.field_native.snapshot(f.query(), query_cursor, columns) } else { query_cursor.snapshot(f.query(), columns) };
         let replacement = self.session.replace_text();
         let replace = if self.field_native_target == Some(fields::Target::Find(tab.id(), 1)) { self.field_native.snapshot(replacement, replace_cursor, columns) } else { replace_cursor.snapshot(replacement, columns) };
+        // Buttons of the focused pane's find say when the core refuses them; another pane's run nothing until focused.
+        let focused = g.pane == state.focused_pane();
+        let disabled = find_controls().into_iter().filter(|(_, id)| focused && self.session.disabled(*id).is_some()).map(|(c, _)| c).collect();
+        let hovered = self.find_hover.filter(|(pane, _)| *pane == g.pane).map(|(_, c)| c);
+        let pressed = self.find_pressed.filter(|(pane, _)| *pane == g.pane).map(|(_, c)| c);
+        let tooltip = hovered.and_then(|c| match c {
+            FindControl::Counter => f.error().map(str::to_owned),
+            c => find_control_command(c).map(|id| self.session.find_tooltip(id)),
+        });
         Some(FindBox {
-            bounds: Bounds::default(),
-            toggles: [(FindOption::Case, Bounds::default()); 3],
             on: [o.case, o.word, o.regex],
             query: query.text,
             query_cursor: query.cursor, replace_cursor: replace.cursor,
             counter: f.counter(),
-            error: f.error().is_some(),
+            error: f.error().is_some() || (!f.pending() && f.matches().is_empty() && !f.query().is_empty()),
             focused: self.find_focus == Some(g.pane),
             show_replace: true,
+            replace_open: self.session.replace_open(),
             replace_label: CommandId::ReplaceMatch.label().to_owned(),
             replace: replace.text,
             replace_focused: self.find_replace,
-            replace_row: Bounds::default(),
+            in_selection: Some(f.scope().is_some()),
+            preserve_case: Some(self.session.preserve_case()),
+            disabled, hovered, pressed, tooltip,
+            icons: self.icon_font.as_ref().is_some_and(Option::is_some),
+            ..FindBox::default()
         }.layout(g.text, line_h(), self.char_w))
+    }
+
+    /// A find box control was clicked in `pane`: run its command, or for the chevron show or hide the replace row.
+    fn find_control_click(&mut self, pane: u8, control: FindControl, window: &mut Window, cx: &mut Context<Self>) {
+        if pane != self.session.state().focused_pane() {
+            self.dispatch(Command::FocusPane(pane), cx);
+        }
+        match control {
+            FindControl::Counter => {}
+            FindControl::ToggleReplace => {
+                let open = !self.session.replace_open();
+                self.dispatch(Command::SetReplaceOpen(open), cx);
+                self.find_focus = Some(pane);
+                self.find_replace = open;
+            }
+            FindControl::Close => self.close_find(cx),
+            control => {
+                let Some(id) = find_control_command(control) else { return };
+                // A refused control says why in its tooltip; a click on it does nothing.
+                if self.session.disabled(id).is_some() { return; }
+                self.find_focus = Some(pane);
+                self.run(id, window, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Close the focused tab's find and give the keys back to the text.
+    fn close_find(&mut self, cx: &mut Context<Self>) {
+        self.find_fields.clear();
+        self.find_focus = None;
+        self.find_replace = false;
+        self.dispatch(Command::CloseFind, cx);
+    }
+
+    /// Put the find query field's caret at its end, or select the whole query (as opening find does).
+    fn find_query_cursor(&mut self, select: bool, cx: &mut Context<Self>) {
+        let Some(len) = self.session.state().active().and_then(|t| t.find()).map(|f| f.query().len()) else { return };
+        let replace = std::mem::replace(&mut self.find_replace, false);
+        self.cancel_field_native();
+        self.field_find_command(lenz_content::field_edit::Command::Select { anchor: if select { 0 } else { len }, caret: len }, cx);
+        self.find_replace = replace;
     }
 
     #[cfg(feature = "test-support")]
@@ -2025,7 +2138,7 @@ impl ReaderView {
         }
         // A focused find box takes its own keys before the keymap (Alt+Enter lists every match there, not Quick Fix);
         // keys it does not use go on.
-        if self.find_focus.is_some() && self.crumb_focus.is_none() && !(key == "escape" && self.session.state().documentation().is_some()) && self.find_key(ev, cx) {
+        if self.find_focus.is_some() && self.crumb_focus.is_none() && !(key == "escape" && self.session.state().documentation().is_some()) && self.find_key(ev, window, cx) {
             cx.stop_propagation();
             return;
         }
@@ -2090,12 +2203,9 @@ impl ReaderView {
         if key == "escape" && self.session.state().documentation().is_some() {
             return self.dispatch(Command::CloseDocumentation, cx);
         }
-        if self.find_focus.is_some() && self.find_key(ev, cx) {
+        if self.find_focus.is_some() && self.find_key(ev, window, cx) {
             cx.stop_propagation();
             return;
-        }
-        if key == "f3" && !ctrl {
-            return self.run(if shift { CommandId::PreviousMatch } else { CommandId::NextMatch }, window, cx);
         }
         if self.results_focus && self.results_key(key, ctrl, window, cx) {
             return;
@@ -4262,10 +4372,13 @@ impl ReaderView {
         }
         if self.csv_field().is_some() { return; }
         if self.csv_click(ev, cx) { return; }
-        // A find box keeps a click: a toggle flips its option, anywhere else gives it the keys.
+        // A find box keeps a click: a control runs its command, anywhere else gives the box the keys.
         if self.modal.is_none() && let Some((pane, b)) = self.panes.iter().find_map(|g| self.find_box(g).filter(|b| b.bounds.contains(&ev.position)).map(|b| (g.pane, b))) {
-            match b.option_at(ev.position) {
-                Some(option) => self.dispatch(Command::ToggleFindOption(option), cx),
+            match b.control_at(ev.position) {
+                Some(control) => {
+                    self.find_pressed = Some((pane, control));
+                    self.find_control_click(pane, control, window, cx);
+                }
                 None => {
                     if pane != self.session.state().focused_pane() {
                         self.dispatch(Command::FocusPane(pane), cx);
@@ -4796,6 +4909,11 @@ impl ReaderView {
             cx.notify();
         }
         self.run_hover = (over_run.is_some() || over_mark.is_some()).then_some(ev.position);
+        // The find box control under the pointer shows its tooltip.
+        let find_hover = if self.modal.is_some() { None } else {
+            self.panes.iter().find_map(|g| self.find_box(g).filter(|b| b.bounds.contains(&ev.position)).and_then(|b| Some((g.pane, b.control_at(ev.position)?))))
+        };
+        if find_hover != self.find_hover { self.find_hover = find_hover; cx.notify(); }
         let app_menu_hover = self.app_menu_button().contains(&ev.position);
         let commands_hover = self.modal.is_none() && self.commands_button().is_some_and(|(b, _)| b.contains(&ev.position));
         if (app_menu_hover, commands_hover) != (self.app_menu_hover, self.commands_hover) {
@@ -4946,7 +5064,7 @@ impl ReaderView {
 
     fn on_mouse_up(&mut self, ev: &gpui::MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
         // A released button ends the drag selection at once, and with it the scrolling past an edge.
-        if ev.button == MouseButton::Left { self.dragging = false; self.field_drag = None; }
+        if ev.button == MouseButton::Left { self.dragging = false; self.field_drag = None; if self.find_pressed.take().is_some() { cx.notify(); } }
         if self.modal.is_some() { self.drag = None; self.terminal_ui.explorer_drag = None; self.terminal_ui.mouse_capture = None; return; }
         if self.terminal_drag_end(ev, cx) { self.drag = None; self.tab_drop = None; return; }
         self.preview_drag = false;
@@ -7409,7 +7527,7 @@ impl Render for ReaderView {
                             let record_problem = |bounds, color| painted_problem_bounds.borrow_mut().push((f.geom.pane, bounds, color));
                             #[cfg(not(feature = "test-support"))]
                             let record_problem = |_: Bounds<Pixels>, _: u32| {};
-                            paint_pane(window, cx, m, &palette, (x0, y0), char_w, f, preview_hover, record_problem);
+                            paint_pane(window, cx, m, &palette, (x0, y0), char_w, f, preview_hover, icon_font.as_ref(), record_problem);
                         }
                         if let Some((tx, ty, tw, lines)) = &ann_tip {
                             let th = lines.len() as f32 * line_h() + 8.0;
@@ -7873,7 +7991,8 @@ pub type PaintedScrollbar = (u8, Option<(f32, f32)>, Vec<MarkKind>);
 /// run-control and hierarchy columns, scrollbar, text rows and their marks, an image or a preview, the sticky lines,
 /// the find box and the Preview switch. Nothing outside the pane: no tab bar, breadcrumbs or status bar.
 #[allow(clippy::too_many_arguments)]
-fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_content::theme::Palette, (x0, y0): (f32, f32), char_w: f32, f: &PaneFrame, preview_hover: Option<(u8, usize)>, mut record_problem: impl FnMut(Bounds<Pixels>, u32)) {
+#[allow(clippy::too_many_arguments)]
+fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_content::theme::Palette, (x0, y0): (f32, f32), char_w: f32, f: &PaneFrame, preview_hover: Option<(u8, usize)>, icon_font: Option<&gpui::Font>, mut record_problem: impl FnMut(Bounds<Pixels>, u32)) {
     let g = &f.geom;
     let text = Bounds { origin: gpui::point(px(x0) + g.text.origin.x, px(y0) + g.text.origin.y), size: g.text.size };
     let (tx, ty, tw) = (f32::from(text.origin.x), f32::from(text.origin.y), f32::from(text.size.width));
@@ -8001,7 +8120,7 @@ fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_
             paint_change_marks(window, cx, m, tx, ty, &f.sticky_change);
         }
         if let Some(b) = &f.find {
-            b.paint(window, cx, m, palette, gpui::point(px(x0), px(y0)), char_w);
+            b.paint(window, cx, m, palette, gpui::point(px(x0), px(y0)), char_w, icon_font);
         }
         if let Some((b, action)) = &f.preview_button {
             let hover = preview_hover.filter(|(pane, _)| *pane == f.geom.pane).map(|(_, i)| i);

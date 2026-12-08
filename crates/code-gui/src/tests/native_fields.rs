@@ -224,7 +224,7 @@ fn ended_find_callbacks_before_the_next_paint_cannot_become_document_input(cx: &
     f.view.update_in(&mut v, |view, window, cx| {
         use gpui::EntityInputHandler as _;
         let escape = gpui::KeyDownEvent { keystroke: gpui::Keystroke::parse("escape").unwrap(), is_held: false, prefer_character_input: false };
-        assert!(view.find_key(&escape, cx));
+        assert!(view.find_key(&escape, window, cx));
         assert!(view.find_focus.is_none());
         // These callbacks run in this same update, before render can invalidate the old field owner.
         view.replace_text_in_range(None, "late", window, cx);

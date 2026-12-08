@@ -337,7 +337,10 @@ impl ReaderView {
         let k = &event.keystroke;
         k.modifiers.alt && !k.modifiers.control && !k.modifiers.platform && match self.modal {
             Some(Modal::Search { .. }) => matches!(k.key.as_str(), "c" | "w" | "r"),
-            None if self.find_focus.is_some() => matches!(k.key.as_str(), "c" | "w" | "r" | "a" | "enter"),
+            None if self.find_focus.is_some() => {
+                let row = if self.find_replace { code_core::find::FindRow::Replace } else { code_core::find::FindRow::Query };
+                code_core::keymap::KeyPress::new(&k.key, false, k.modifiers.shift, true).is_some_and(|press| self.session.find_field_command(row, &press).is_some())
+            }
             _ => false,
         }
     }
@@ -437,19 +440,16 @@ impl ReaderView {
         }
         let pane = self.session.state().focused_pane();
         let b = self.find_box(self.panes.iter().find(|g| g.pane == pane)?)?;
-        if self.find_replace {
-            let r = b.replace_row;
-            let width = f32::from(b.bounds.size.width);
-            let label = if width < b.replace_label.chars().count() as f32 * self.char_w + 6.0 * self.char_w + 20.0 { "↦" } else { b.replace_label.as_str() };
-            let x = f32::from(b.bounds.origin.x) + 12.0 + label.chars().count() as f32 * self.char_w;
-            Some(Bounds { origin: gpui::point(px(x), r.origin.y + px(2.0)), size: gpui::size(px((f32::from(b.bounds.right()) - 8.0 - x).max(0.0)), r.size.height) })
-        } else { Some(b.query_bounds(gpui::point(px(0.0), px(0.0)), self.char_w)) }
+        // The text row inside the field, as the box paints it.
+        let area = if self.find_replace { b.replace_bounds(gpui::point(px(0.0), px(0.0))) } else { b.query_bounds(gpui::point(px(0.0), px(0.0)), self.char_w) };
+        let y = area.origin.y + (area.size.height - px(line_h())) / 2.0;
+        Some(Bounds { origin: gpui::point(area.origin.x, y), size: gpui::size(area.size.width, px(line_h())) })
     }
     pub(super) fn field_click(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         // Activate either search row before resolving its actual text geometry.
         if let Some(l) = self.search_layout() && let Some(i) = l.fields.iter().position(|b| b.contains(&event.position))
             && let Some(Modal::Search { in_files, .. }) = &mut self.modal { *in_files = i == 1; }
-        if self.modal.is_none() && let Some((pane, replace)) = self.panes.iter().find_map(|g| self.find_box(g).filter(|b| b.bounds.contains(&event.position) && b.option_at(event.position).is_none()).map(|b| (g.pane, b.replace_at(event.position)))) {
+        if self.modal.is_none() && let Some((pane, replace)) = self.panes.iter().find_map(|g| self.find_box(g).filter(|b| b.bounds.contains(&event.position) && b.control_at(event.position).is_none()).map(|b| (g.pane, b.replace_at(event.position)))) {
             if pane != self.session.state().focused_pane() { self.dispatch(Command::FocusPane(pane), cx); }
             self.find_focus = Some(pane); self.find_replace = replace;
         }

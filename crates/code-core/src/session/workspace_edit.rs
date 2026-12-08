@@ -157,7 +157,7 @@ impl Session {
                     if snapshot.is_none() && disk_sources.get(&rel).is_none_or(|s| s.digest != search::decoded_digest(doc.text().as_bytes())) { return Err(format!("{} changed; rerun search", path.display())); }
                     bytes += doc.bytes();
                     if bytes > BYTE_LIMIT { return Err("Preview exceeds 32 MiB; narrow the search".into()); }
-                    let (matches, capped) = crate::find::find_all(&doc, &query, || latest.load(Ordering::Relaxed) == request).ok_or("Search cancelled")?.map_err(|e| e.to_string())?;
+                    let (matches, capped) = crate::find::find_all(&doc, &query, None, || latest.load(Ordering::Relaxed) == request).ok_or("Search cancelled")?.map_err(|e| e.to_string())?;
                     if capped { return Err("Too many matches; narrow the search".into()); }
                     let mut changes = Vec::new();
                     for (line, range) in matches {

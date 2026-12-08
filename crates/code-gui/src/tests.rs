@@ -7,6 +7,7 @@ mod native_close;
 mod archive;
 mod fields;
 mod native_fields;
+mod find_widget;
 mod open_path;
 mod activity;
 #[cfg(target_os = "linux")]
@@ -4401,14 +4402,14 @@ fn ctrl_f_finds_as_you_type_with_toggles_f3_and_list_all(cx: &mut TestAppContext
     settle(cx, &f, find_settled);
     let mut v = visual(cx, &f);
     draw(&mut v);
-    assert_eq!(find_counter(&v, &f), "1/4");
+    assert_eq!(find_counter(&v, &f), "1 of 4");
     v.simulate_keystrokes("alt-c");
     drop(v);
     settle(cx, &f, find_settled);
     let mut v = visual(cx, &f);
-    assert_eq!(find_counter(&v, &f), "1/3");
+    assert_eq!(find_counter(&v, &f), "1 of 3");
     v.simulate_keystrokes("f3 f3");
-    assert_eq!(find_counter(&v, &f), "3/3");
+    assert_eq!(find_counter(&v, &f), "3 of 3");
     // A click on the W toggle.
     draw(&mut v);
     let w = f.view.read_with(&v, |r, _| r.find_box(&r.panes[0]).unwrap().toggles[1].1);
@@ -4416,7 +4417,7 @@ fn ctrl_f_finds_as_you_type_with_toggles_f3_and_list_all(cx: &mut TestAppContext
     drop(v);
     settle(cx, &f, find_settled);
     let mut v = visual(cx, &f);
-    assert_eq!(find_counter(&v, &f), "2/2", "the current match stays when an option changes");
+    assert_eq!(find_counter(&v, &f), "2 of 2", "the current match stays when an option changes");
     // Every match is tinted in the drawn rows.
     draw(&mut v);
     let tinted = f.view.read_with(&v, |r, _| r.tab_rows(r.session().state().active().unwrap(), 5).0.iter().map(|row| row.bg.len()).sum::<usize>());
@@ -4451,7 +4452,7 @@ fn the_find_box_fits_narrow_panes_and_keys_go_back_to_the_text_on_click(cx: &mut
     let mut v = visual(cx, &f);
     v.simulate_keystrokes("f3");
     assert!(f.view.read_with(&v, |r, _| r.session().state().active().unwrap().find().is_some()), "the box stays open");
-    assert_eq!(find_counter(&v, &f), "2/2", "F3 still steps");
+    assert_eq!(find_counter(&v, &f), "2 of 2", "F3 still steps");
 }
 
 #[gpui::test]
@@ -4465,10 +4466,10 @@ fn the_find_box_replaces_current_and_all_from_its_replacement_field(cx: &mut Tes
     settle(cx, &f, find_settled);
     let mut v = visual(cx, &f);
     draw(&mut v);
-    assert_eq!(find_counter(&v, &f), "1/4");
+    assert_eq!(find_counter(&v, &f), "1 of 4");
     // Tab gives the keys to the replacement field; typing there changes neither the query nor the text.
     v.simulate_keystrokes("tab b a r");
-    assert_eq!(find_counter(&v, &f), "1/4");
+    assert_eq!(find_counter(&v, &f), "1 of 4");
     assert_eq!(f.view.read_with(&v, |r, _| r.session().state().active().unwrap().find().unwrap().query().to_owned()), "foo");
     v.simulate_keystrokes("enter");
     drop(v);
@@ -4477,14 +4478,14 @@ fn the_find_box_replaces_current_and_all_from_its_replacement_field(cx: &mut Tes
     let text = |v: &VisualTestContext| f.view.read_with(v, |r, _| r.session().state().current_source().map(|d| d.copy_range(0..d.len_bytes()).unwrap()).unwrap());
     assert_eq!(text(&v), "bar foo\nfood foo\n", "the current match is replaced, and the next is selected");
     assert_eq!(f.view.read_with(&v, |r, _| r.session().replace_text().to_owned()), "bar");
-    assert_eq!(find_counter(&v, &f), "1/3");
+    assert_eq!(find_counter(&v, &f), "1 of 3");
     // Alt+A replaces every remaining match as one action.
     v.simulate_keystrokes("alt-a");
     drop(v);
     settle(cx, &f, find_settled);
     let mut v = visual(cx, &f);
     assert_eq!(text(&v), "bar bar\nbard bar\n");
-    assert_eq!(find_counter(&v, &f), "No matches");
+    assert_eq!(find_counter(&v, &f), "No results");
     // One Undo takes the whole Replace All.
     v.simulate_keystrokes("escape ctrl-z");
     assert_eq!(text(&v), "bar foo\nfood foo\n");
@@ -4499,6 +4500,12 @@ fn a_click_on_the_replace_row_gives_it_the_keys_and_a_modal_keeps_the_text(cx: &
     let mut v = visual(cx, &f);
     f.view.update(&mut v, |view, _| view.enable_draft_input_for_test());
     v.simulate_keystrokes("ctrl-f n e e d l e");
+    draw(&mut v);
+    let row = f.view.read_with(&v, |r, _| r.find_box(&r.panes[0]).unwrap().replace_row);
+    assert!(row.size.height == px(0.0), "the replacement row starts closed");
+    // The chevron opens it.
+    let chevron = f.view.read_with(&v, |r, _| r.find_box(&r.panes[0]).unwrap().control(FindControl::ToggleReplace).unwrap());
+    v.simulate_click(chevron.center(), Modifiers::default());
     draw(&mut v);
     let row = f.view.read_with(&v, |r, _| r.find_box(&r.panes[0]).unwrap().replace_row);
     assert!(row.size.height > px(0.0), "the replacement row is drawn");

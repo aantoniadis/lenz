@@ -70,6 +70,9 @@ pub(crate) struct Geometry {
     /// Project search: its text and file-pattern fields, and each option's toggle.
     pub search_fields: Vec<Rect>,
     pub search_toggles: Vec<(CommandId, Rect)>,
+    /// The find prompt: its query and replacement fields, and each control's mark with the command it runs.
+    pub find_fields: Vec<Rect>,
+    pub find_marks: Vec<(CommandId, Rect)>,
 }
 
 impl Geometry {
@@ -1183,6 +1186,86 @@ impl App {
 
     /// Project search as a centered dialog: labelled fields, option toggles and a hint (or why the expression is
     /// refused), wrapping in a narrow terminal.
+    /// The find box at the top right, below the toolbar and tabs, so the matches stay in view: the query row (the
+    /// replace row's chevron, the query, the option toggles, the counter, previous, next, find in selection, close),
+    /// the replace row when it is open (the replacement, Preserve Case, Replace, Replace All), and a footer with the
+    /// hovered mark's tooltip, an invalid expression's reason, or the keys. Every mark is clickable.
+    fn draw_find(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
+        let nerd = self.nerd_icons();
+        let Some(modal) = &self.modal else { return };
+        let find = self.session.state().active().and_then(|tab| tab.find());
+        let open = self.session.replace_open();
+        let screen = frame.area();
+        let width = screen.width.min(72);
+        let height = (3 + u16::from(open) + 1).min(screen.height.saturating_sub(2));
+        let area = Rect::new(screen.right() - width, screen.y + 2.min(screen.height), width, height);
+        geometry.modal = area;
+        geometry.modal_rows = Rect::default();
+        if area.width < 3 || area.height < 3 { return; }
+        frame.render_widget(Clear, area);
+        frame.render_widget(
+            Block::default().borders(Borders::ALL).border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(color(if find.is_some_and(|f| f.error().is_some()) { p.error } else { p.border })))
+                .style(style(p.fg, p.status_bg)),
+            area,
+        );
+        let content = inner(area);
+        let o = self.session.find_options();
+        let counter = find.map(|f| f.counter()).unwrap_or_default();
+        let problem = find.is_some_and(|f| f.error().is_some() || (!f.pending() && f.matches().is_empty() && !f.query().is_empty()));
+        let layout = find_layout(content.width, &counter, nerd, open && content.height >= 3);
+        let on = |id: CommandId| match id {
+            CommandId::MatchCase => o.case,
+            CommandId::WholeWord => o.word,
+            CommandId::RegularExpression => o.regex,
+            CommandId::FindInSelection => find.is_some_and(|f| f.scope().is_some()),
+            CommandId::PreserveCase => self.session.preserve_case(),
+            _ => false,
+        };
+        let mut fields = Vec::new();
+        for (r, (text, field)) in [(&modal.input, layout.query), (&modal.secondary, layout.replace)].into_iter().enumerate() {
+            let Some((x, w)) = field else { continue };
+            let y = content.y + r as u16;
+            if y >= content.bottom().saturating_sub(1) && r == 1 { continue; }
+            let rect = Rect::new(content.x + x, y, w, 1);
+            let active = modal.secondary_focus == (r == 1);
+            let cursor = modal.editors[r].unwrap_or_else(|| if active { Self::field_cursor(modal) } else { Default::default() });
+            fill(frame.buffer_mut(), rect, style(p.fg, p.bg));
+            if text.is_empty() && !active {
+                line(frame.buffer_mut(), rect, if r == 0 { "Find" } else { CommandId::ReplaceMatch.label() }, style(p.dim, p.bg));
+            } else {
+                lenz_terminal_ui::paint(frame, lenz_terminal_ui::Field { text, cursor, area: rect, active }, style(p.fg, p.bg), style(p.fg, p.selected_bg));
+            }
+            fields.push(rect);
+        }
+        let buf = frame.buffer_mut();
+        geometry.find_marks.clear();
+        for (id, x, w, r) in &layout.marks {
+            let rect = Rect::new(content.x + x, content.y + r, *w, 1);
+            if rect.y >= content.bottom() { continue; }
+            let disabled = self.session.disabled(*id).is_some();
+            let hovered = self.find_hover == Some(*id) && !disabled;
+            let st = if on(*id) { style(p.accent, p.selected_bg).add_modifier(Modifier::BOLD) }
+                else if hovered { style(p.fg, p.selected_bg) }
+                else if disabled { style(p.border, p.status_bg) }
+                else { style(p.fg, p.status_bg) };
+            line(buf, rect, &find_mark(*id, open, nerd), st);
+            geometry.find_marks.push((*id, rect));
+        }
+        if let Some((x, w)) = layout.counter {
+            line(buf, Rect::new(content.x + x, content.y, w, 1), &counter, style(if problem { p.error } else { p.dim }, p.status_bg));
+        }
+        geometry.find_fields = fields;
+        // The footer: the hovered mark's tooltip, else an invalid expression's reason, else the keys.
+        if content.height >= 2 {
+            let footer = self.find_hover.filter(|id| geometry.find_marks.iter().any(|(m, _)| m == id)).map(|id| self.session.find_tooltip(id))
+                .or_else(|| find.and_then(|f| f.error()).map(str::to_owned))
+                .unwrap_or_else(|| if modal.secondary_focus { FIND_HINT } else { FIND_QUERY_HINT }.to_owned());
+            let tone = if find.is_some_and(|f| f.error().is_some()) && self.find_hover.is_none() { p.error } else { p.dim };
+            line(frame.buffer_mut(), row(content, content.height - 1), &footer, style(tone, p.status_bg));
+        }
+    }
+
     fn draw_search(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
         let Some(modal) = &self.modal else { return };
         let options = [
@@ -1525,6 +1608,10 @@ impl App {
             self.draw_search(frame, geometry, p);
             return;
         }
+        if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::Find) {
+            self.draw_find(frame, geometry, p);
+            return;
+        }
         let title = if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::Branches) { self.session.state().branches().map_or_else(|| "Branches".to_string(), |b| b.heading().to_string()) } else { self.modal_title() };
         let details_buttons = self.details_buttons();
         let details_focus = self.details_focus(crate::app::Details::Trust);
@@ -1617,14 +1704,7 @@ impl App {
                 let footer = details::footer_rows(&details_buttons, inner, height.saturating_sub(3));
                 height = height.min(rows.saturating_add(footer).saturating_add(3 + u16::from(footer > 0)));
             }
-            if modal.kind == Prompt::Find {
-                // A small box at the top right, below the toolbar and tabs, so the matches stay in view.
-                let area = frame.area();
-                let width = area.width.min(64);
-                Rect::new(area.right() - width, area.y + 2.min(area.height), width, 5.min(area.height.saturating_sub(2)))
-            } else {
-                centered(frame.area(), width, height)
-            }
+            centered(frame.area(), width, height)
         };
         geometry.modal = area;
         if area.is_empty() {
@@ -1696,15 +1776,14 @@ impl App {
             0
         } else {
             1 + usize::from(
-                modal.kind == Prompt::Find
-                    || matches!(modal.kind, Prompt::Search)
+                matches!(modal.kind, Prompt::Search)
                     || !modal.secondary.is_empty()
                     || modal.secondary_focus,
             )
         };
         for i in 0..input_rows.min(content.height as usize) {
             let active=(i==1)==modal.secondary_focus;
-            let prefix=if modal.kind==Prompt::Branches { "Filter: ".to_string() } else if i==1 && modal.kind==Prompt::Find { format!("  {}: ",CommandId::ReplaceMatch.label()) } else if active { "› ".into() } else { "  ".into() };
+            let prefix=if modal.kind==Prompt::Branches { "Filter: ".to_string() } else if active { "› ".into() } else { "  ".into() };
             let r=row(content,i as u16);let bg=if modal.kind==Prompt::Branches {p.bg}else{p.status_bg};
             fill(frame.buffer_mut(),r,style(p.fg,bg));line(frame.buffer_mut(),r,&prefix,style(p.dim,bg));
             let offset=(prefix.width() as u16).min(r.width);
@@ -1875,14 +1954,6 @@ impl App {
             }
         }
         if reserve > 0 {
-            // The find prompt says which match is current, or why the expression cannot be matched.
-            let find = (modal.kind == Prompt::Find).then(|| self.session.state().active().and_then(|tab| tab.find())).flatten();
-            let finding = find.is_some_and(|find| find.error().is_some());
-            let hint = if modal.secondary_focus { FIND_HINT } else { FIND_QUERY_HINT };
-            let find_footer = find.map(|find| {
-                let counter = find.counter();
-                if counter.is_empty() { hint.to_owned() } else { format!("{counter} · {hint}") }
-            });
             let recent_hint = code_core::start::recent_hint(self.session.primary_modifier());
             // A branch name cut short on its row reads in full here while it is highlighted.
             let full_name = choices.get(modal.at).filter(|_| branch_list).and_then(|c| {
@@ -1895,7 +1966,6 @@ impl App {
                 .error
                 .as_deref()
                 .or(full_name.as_deref())
-                .or(find_footer.as_deref())
                 .or_else(|| {
                     action_list
                         .then(|| choices.get(modal.at).and_then(|c| c.disabled))
@@ -1927,7 +1997,7 @@ impl App {
                 row(content, content.height - 1),
                 footer,
                 style(
-                    if modal.error.is_some() || finding {
+                    if modal.error.is_some() {
                         p.error
                     } else {
                         p.dim
@@ -1941,8 +2011,100 @@ impl App {
 }
 
 /// What the find prompt's footer says under its fields.
-const FIND_HINT: &str = "Enter replaces · Alt+A all · Tab field · Esc closes";
-const FIND_QUERY_HINT: &str = "Enter next · F3 / Shift+F3 · Tab replace · Esc closes";
+const FIND_HINT: &str = "Enter replaces · Alt+A all · Shift+Tab query · Esc closes";
+const FIND_QUERY_HINT: &str = "Enter next · Shift+Enter previous · ↑↓ history · Tab replace · Esc closes";
+
+/// The find prompt's rows laid out in `width` cells: the fields' and counter's (x, width), and each mark's command,
+/// x, width and row. The query keeps priority: the toggles (and the chevron) go first, then the buttons, then the
+/// counter. The counter is as wide as any current match of its total, so stepping never moves a mark.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct FindLayout {
+    pub query: Option<(u16, u16)>,
+    pub replace: Option<(u16, u16)>,
+    pub counter: Option<(u16, u16)>,
+    pub marks: Vec<(CommandId, u16, u16, u16)>,
+}
+
+pub(crate) fn find_layout(width: u16, counter: &str, nerd: bool, replace: bool) -> FindLayout {
+    let mark_w = |id: CommandId| find_mark(id, false, nerd).width() as u16;
+    let counter_w = match counter.split_once(" of ") {
+        Some((_, total)) => 2 * total.width() as u16 + 4,
+        None => (counter.width() as u16).clamp(10, 24),
+    };
+    let toggles = [CommandId::MatchCase, CommandId::WholeWord, CommandId::RegularExpression];
+    let buttons = [CommandId::PreviousMatch, CommandId::NextMatch, CommandId::FindInSelection, CommandId::CloseFind];
+    let group = |ids: &[CommandId]| ids.iter().map(|id| mark_w(*id) + 1).sum::<u16>();
+    let (toggles_w, buttons_w) = (group(&toggles) + 2, group(&buttons));
+    let min_field = 8;
+    let need = |c: bool, b: bool, t: bool| min_field + if c { counter_w + 1 } else { 0 } + if b { buttons_w } else { 0 } + if t { toggles_w } else { 0 };
+    let has_counter = need(true, false, false) <= width;
+    let has_buttons = has_counter && need(true, true, false) <= width;
+    let has_toggles = has_buttons && need(true, true, true) <= width;
+    let mut out = FindLayout::default();
+    let mut left = 0;
+    if has_toggles {
+        out.marks.push((CommandId::ToggleReplace, 0, 1, 0));
+        left = 2;
+    }
+    let mut right = width;
+    if has_buttons {
+        for id in buttons.into_iter().rev() {
+            right = right.saturating_sub(mark_w(id));
+            out.marks.push((id, right, mark_w(id), 0));
+            right = right.saturating_sub(1);
+        }
+    }
+    if has_counter {
+        right = right.saturating_sub(counter_w);
+        out.counter = Some((right, counter_w));
+        right = right.saturating_sub(1);
+    }
+    if has_toggles {
+        for id in toggles.into_iter().rev() {
+            right = right.saturating_sub(mark_w(id));
+            out.marks.push((id, right, mark_w(id), 0));
+            right = right.saturating_sub(1);
+        }
+    }
+    out.query = Some((left, right.saturating_sub(left)));
+    if replace {
+        let mut end = width;
+        let actions = [CommandId::ReplaceAll, CommandId::ReplaceMatch];
+        if end >= left + min_field + group(&actions) + 1 {
+            for id in actions {
+                end = end.saturating_sub(mark_w(id));
+                out.marks.push((id, end, mark_w(id), 1));
+                end = end.saturating_sub(1);
+            }
+        }
+        if has_toggles {
+            end = end.saturating_sub(mark_w(CommandId::PreserveCase) + 1);
+            out.marks.push((CommandId::PreserveCase, end + 1, mark_w(CommandId::PreserveCase), 1));
+        }
+        out.replace = Some((left, end.saturating_sub(left)));
+    }
+    out
+}
+
+/// A find control's mark: a Nerd Font codicon where the editor shows file icons, else plain marks and words.
+pub(crate) fn find_mark(id: CommandId, open: bool, nerd: bool) -> String {
+    let (glyph, plain) = match id {
+        CommandId::ToggleReplace if open => ('\u{eab4}', "▾"),
+        CommandId::ToggleReplace => ('\u{eab6}', "▸"),
+        CommandId::MatchCase => ('\u{eab1}', "Aa"),
+        CommandId::WholeWord => ('\u{eb7e}', "ab"),
+        CommandId::RegularExpression => ('\u{eb38}', ".*"),
+        CommandId::PreviousMatch => ('\u{eaa1}', "↑"),
+        CommandId::NextMatch => ('\u{ea9a}', "↓"),
+        CommandId::FindInSelection => ('\u{eb85}', "≡"),
+        CommandId::CloseFind => ('\u{ea76}', "×"),
+        CommandId::PreserveCase => ('\u{eb2e}', "AB"),
+        CommandId::ReplaceMatch => ('\u{eb3d}', "Replace"),
+        CommandId::ReplaceAll => ('\u{eb3c}', "All"),
+        _ => (' ', ""),
+    };
+    if nerd { glyph.to_string() } else { plain.to_owned() }
+}
 
 fn centered(area: Rect, width: u16, height: u16) -> Rect {
     Rect::new(

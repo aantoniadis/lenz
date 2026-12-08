@@ -76,6 +76,16 @@ pub struct Chord {
 impl Chord {
     /// `"Ctrl+Shift+K"`, `"F5"`, `"Alt+\\"`: modifiers in any order, then the key.
     pub fn parse(text: &str) -> Option<Self> {
+        let chord = Self::parse_key(text)?;
+        // A bare letter or symbol would run its command while the user types; Ctrl, Alt or a function key is required.
+        if !chord.ctrl && !chord.alt && !chord.key.starts_with('f') {
+            return None;
+        }
+        Some(chord)
+    }
+
+    /// [`Chord::parse`] without its refusal of bare keys: a field's own keys (`Enter`, `Shift+Enter`, `Up`).
+    pub fn parse_key(text: &str) -> Option<Self> {
         let mut tokens: Vec<&str> = text.split('+').map(str::trim).filter(|t| !t.is_empty()).collect();
         let key = tokens.pop()?.to_ascii_lowercase();
         let (mut ctrl, mut alt, mut shift) = (false, false, false);
@@ -90,10 +100,6 @@ impl Chord {
         // `F1`–`F99`: an `f` followed only by digits. `strip_prefix` keeps this off the slicing path.
         let function_key = key.strip_prefix('f').is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
         if key.len() > 1 && !function_key && !matches!(key.as_str(), "space" | "tab" | "enter" | "escape" | "esc" | "backspace" | "delete" | "left" | "right" | "up" | "down" | "home" | "end" | "pageup" | "pagedown") {
-            return None;
-        }
-        // A bare letter or symbol would run its command while the user types; Ctrl, Alt or a function key is required.
-        if !ctrl && !alt && !key.starts_with('f') {
             return None;
         }
         Some(Self { ctrl, alt, shift, key })
@@ -190,6 +196,12 @@ const INTELLIJ: &[Preset] = &[
     (CommandId::SplitDown, &["Ctrl+Shift+\\"]),
     (CommandId::Outline, &["Ctrl+Shift+O"]),
     (CommandId::FindInFile, &["Ctrl+F"]),
+    (CommandId::NextMatch, &["F3"]),
+    (CommandId::PreviousMatch, &["Shift+F3"]),
+    // IntelliJ's Replace is Ctrl+R, which is Reload here; Ctrl+Alt+R is free and terminals deliver it.
+    (CommandId::ToggleReplace, &["Ctrl+Alt+R"]),
+    // IntelliJ's Select All Occurrences, over the find's matches.
+    (CommandId::SelectAllMatches, &["Ctrl+Alt+Shift+J"]),
     (CommandId::CompareSelected, &["Ctrl+D"]),
     (CommandId::CompareSaved, &["Ctrl+Shift+D"]),
     (CommandId::SearchProject, &["Ctrl+Shift+F"]),
@@ -266,8 +278,8 @@ const INTELLIJ: &[Preset] = &[
 
 /// VS Code's chords where VS Code has the same action. Actions VS Code leaves unbound (outline, documentation,
 /// language-server status, collapse all) have no chord there and stay in the menus; Ctrl+H is VS Code's Replace,
-/// which Lenz offers from its find box and menus rather than a global chord (an empty replacement would delete the
-/// current match), and F2 its Rename, so Type Hierarchy and the server status move off them.
+/// which opens the find box with its replace row (it replaces nothing by itself), and F2 its Rename, so Type
+/// Hierarchy and the server status move off them.
 const VS_CODE: &[Preset] = &[
     (CommandId::NextResult, &["F4"]),
     (CommandId::PreviousResult, &["Shift+F4"]),
@@ -286,6 +298,9 @@ const VS_CODE: &[Preset] = &[
     (CommandId::SplitRight, &["Ctrl+\\"]),
     (CommandId::SplitDown, &["Ctrl+Shift+\\"]),
     (CommandId::FindInFile, &["Ctrl+F"]),
+    (CommandId::NextMatch, &["F3"]),
+    (CommandId::PreviousMatch, &["Shift+F3"]),
+    (CommandId::ToggleReplace, &["Ctrl+H"]),
     (CommandId::CompareSelected, &["Ctrl+D"]),
     (CommandId::CompareSaved, &["Ctrl+Shift+D"]),
     (CommandId::SearchProject, &["Ctrl+Shift+F"]),
@@ -592,6 +607,11 @@ mod tests {
         assert_eq!(keymap.hint(CommandId::CloseAnnotations), None, "Alt+B toggles the annotations it closes");
         assert_eq!(keymap.hint(CommandId::StatusDetails).as_deref(), Some("Shift+F2"));
         assert_eq!(keymap.hint(CommandId::LanguageServer).as_deref(), Some("F2"));
+        assert_eq!(keymap.labels(CommandId::NextMatch).as_deref(), Some("F3"));
+        assert_eq!(keymap.labels(CommandId::PreviousMatch).as_deref(), Some("Shift+F3"));
+        assert_eq!(keymap.labels(CommandId::ToggleReplace).as_deref(), Some("Ctrl+Alt+R"), "Ctrl+R stays Reload");
+        assert_eq!(keymap.labels(CommandId::SelectAllMatches).as_deref(), Some("Ctrl+Alt+Shift+J"));
+        assert!(!keymap.chords(CommandId::ToggleReplace)[0].terminal_blocked());
     }
 
     #[test]
@@ -611,7 +631,9 @@ mod tests {
         }
         // The swapped key now runs its new command, not the IntelliJ one.
         assert_eq!(keymap.command(&press("Ctrl+W")), Some(CommandId::Close));
-        assert_eq!(keymap.command(&press("Ctrl+H")), None);
+        assert_eq!(keymap.command(&press("Ctrl+H")), Some(CommandId::ToggleReplace), "Ctrl+H opens find's replace row");
+        assert_eq!(keymap.labels(CommandId::NextMatch).as_deref(), Some("F3"));
+        assert_eq!(keymap.labels(CommandId::PreviousMatch).as_deref(), Some("Shift+F3"));
     }
 
     #[test]

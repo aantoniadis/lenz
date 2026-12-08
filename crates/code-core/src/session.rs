@@ -153,6 +153,8 @@ pub const COMPLETIONS: usize = 64;
 
 /// Recent browsing roots kept, and recent files opened without one.
 pub const RECENT_ROOTS: usize = 10;
+/// Find queries the find history keeps (in memory, while the reader runs).
+pub const FIND_HISTORY: usize = 50;
 /// How often idle language servers are checked and their memory sampled.
 pub const TICK: std::time::Duration = std::time::Duration::from_secs(5);
 /// Why a command the host app hides does not run.
@@ -331,6 +333,20 @@ pub enum Command {
     FindStep { forward: bool },
     /// Close the focused tab's find and drop its matches.
     CloseFind,
+    /// Open the focused tab's find, its query seeded from a one-line selection, else the word at the caret, else its
+    /// last query; the selection it opens from is what Find in Selection limits the matches to. `replace` shows the
+    /// replace row too (it stays as it was otherwise).
+    OpenFind { replace: bool },
+    /// Show or hide find's replace row (remembered while the reader runs, like the find options).
+    SetReplaceOpen(bool),
+    /// Limit the focused tab's find to the selection it was opened from, or search the whole document again.
+    ToggleFindInSelection,
+    /// Replace keeps each match's case shape (UPPER, lower, Capitalized) on the replacement text.
+    TogglePreserveCase,
+    /// Every match of the focused tab's find becomes a selection, the current one primary.
+    SelectAllMatches,
+    /// The query before (`back`) or after the one shown in the find history (newest last; typed text returns past it).
+    FindHistory { back: bool },
     /// Flip one find option (case, whole word, regular expression); an open find runs again with it.
     ToggleFindOption(lenz_content::find::FindOption),
     /// The text Replace and Replace All write in place of a match; remembered while the reader runs, like the
@@ -767,6 +783,17 @@ pub enum CommandId {
     ReplaceAll,
     /// The find query's matches listed in the results panel.
     ListMatches,
+    /// Show or hide the find box's replace row: it opens find with the row shown and focused.
+    ToggleReplace,
+    /// Limit the find's matches to the selection it was opened from.
+    FindInSelection,
+    /// Replace keeps each match's case shape.
+    PreserveCase,
+    /// Every find match becomes a selection.
+    SelectAllMatches,
+    /// Earlier and later queries of the find history.
+    FindHistoryBack,
+    FindHistoryForward,
     /// Go to a line (or line:column) of the active document.
     GoToLine,
     /// Wrap long lines at the pane's width; remembered.
@@ -1140,7 +1167,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 297] = [
+    pub const ALL: [CommandId; 303] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1157,6 +1184,12 @@ impl CommandId {
         Self::ReplaceMatch,
         Self::ReplaceAll,
         Self::ListMatches,
+        Self::ToggleReplace,
+        Self::FindInSelection,
+        Self::PreserveCase,
+        Self::SelectAllMatches,
+        Self::FindHistoryBack,
+        Self::FindHistoryForward,
         Self::GoToLine,
         Self::SoftWrap,
         Self::RelativeLineNumbers,
@@ -1469,6 +1502,12 @@ impl CommandId {
             Self::ReplaceMatch => "Replace",
             Self::ReplaceAll => "Replace All",
             Self::ListMatches => "List All Matches",
+            Self::ToggleReplace => "Toggle Replace",
+            Self::FindInSelection => "Find: In Selection",
+            Self::PreserveCase => "Find: Preserve Case",
+            Self::SelectAllMatches => "Select All Matches",
+            Self::FindHistoryBack => "Previous Search Term",
+            Self::FindHistoryForward => "Next Search Term",
             Self::GoToLine => "Go to Line…",
             Self::SoftWrap => "Soft Wrap",
             Self::RelativeLineNumbers => "Relative Line Numbers",
@@ -3559,6 +3598,14 @@ pub struct Session {
     find_options: lenz_content::find::FindOptions,
     /// What Replace and Replace All write instead of a match, while the reader runs.
     replace_text: String,
+    /// Find's replace row shows; Replace keeps each match's case shape.
+    replace_open: bool,
+    preserve_case: bool,
+    /// Queries searched for, newest last (at most [`FIND_HISTORY`], each once), the one shown while walking it, and
+    /// the text typed before the walk began.
+    find_history: std::collections::VecDeque<String>,
+    find_history_at: Option<usize>,
+    find_history_draft: String,
     workspace_edit: workspace_edit::Work,
     find_seq: u64,
     /// Where to go once a source opened by [`Command::OpenAt`] or a place jump is shown.
@@ -3887,6 +3934,11 @@ impl Session {
             results_forward: Vec::new(),
             find_options: Default::default(),
             replace_text: String::new(),
+            replace_open: false,
+            preserve_case: false,
+            find_history: Default::default(),
+            find_history_at: None,
+            find_history_draft: String::new(),
             workspace_edit: Default::default(),
             find_seq: 0,
             pending_goto: None,
@@ -4056,6 +4108,9 @@ impl Session {
             CommandId::MatchCase => Some(o.case),
             CommandId::WholeWord => Some(o.word),
             CommandId::RegularExpression => Some(o.regex),
+            CommandId::PreserveCase => Some(self.preserve_case),
+            CommandId::ToggleReplace => Some(self.replace_open),
+            CommandId::FindInSelection => Some(self.state.active().and_then(|t| t.find.as_ref()).is_some_and(|f| f.scope.is_some())),
             _ => self.state.setting(id),
         }
     }
@@ -4131,15 +4186,27 @@ impl Session {
             CommandId::OpenRecent => self.state.recent.is_empty().then_some("No recent folders"),
             CommandId::ProjectReplace | CommandId::RenameSymbol | CommandId::ApplyWorkspaceEdit | CommandId::CancelWorkspaceEdit => self.workspace_disabled(id),
             CommandId::SearchProject => self.state.project.is_none().then_some("No folder is open"),
-            CommandId::FindInFile => match self.state.active() {
+            CommandId::FindInFile | CommandId::ToggleReplace => match self.state.active() {
                 _ if !open => Some("No file is open"),
                 Some(t) if matches!(self.state.view(t.id).and_then(|v| v.rendering()), Some(Rendering::Preview(_) | Rendering::Pending)) => Some("Find works on the source; Ctrl+Shift+V shows it"),
                 Some(t) if self.state.view(t.id).map(|view| view.snapshot()).is_some_and(|d| d.image().is_some()) && !t.image_source => Some("An image has no text to find"),
                 _ => None,
             },
             CommandId::NextMatch | CommandId::PreviousMatch | CommandId::CloseFind | CommandId::ListMatches => self.state.active().and_then(|t| t.find.as_ref()).is_none().then_some("No find is open"),
-            CommandId::MatchCase | CommandId::WholeWord | CommandId::RegularExpression => None,
+            CommandId::MatchCase | CommandId::WholeWord | CommandId::RegularExpression | CommandId::PreserveCase => None,
             CommandId::ReplaceMatch | CommandId::ReplaceAll => self.find_action_disabled(id),
+            CommandId::FindInSelection => match self.state.active().and_then(|t| t.find.as_ref()) {
+                None => Some("No find is open"),
+                Some(f) if f.scope.is_none() && f.origin.is_none() => Some("Select text, then open find"),
+                Some(_) => None,
+            },
+            CommandId::SelectAllMatches => self.select_matches_disabled(),
+            CommandId::FindHistoryBack | CommandId::FindHistoryForward => match self.state.active().and_then(|t| t.find.as_ref()) {
+                None => Some("No find is open"),
+                Some(_) if self.find_history.is_empty() => Some("No earlier searches"),
+                Some(_) if id == CommandId::FindHistoryForward && self.find_history_at.is_none() => Some("Already at the newest search"),
+                Some(_) => None,
+            },
             CommandId::SoftWrap => match self.state.active().and_then(|t| Some((t, self.state.view(t.id).map(|view| view.snapshot())?))) {
                 Some((_, d)) if d.is_large() => Some("Too large to wrap"),
                 Some((t, d)) if d.image().is_some() && !t.image_source => Some("An image has no lines"),
@@ -5394,6 +5461,12 @@ impl Session {
             tab.tests = tab.tests.take().filter(|t| t.version() == previous.key().version).map(|t| t.edited(&previous, &next, transform));
             tab.hierarchy = tab.hierarchy.take().filter(|h| h.version == previous.key().version).map(|h| h.edited(&previous, &next, transform));
             tab.edit_selections(transform, (tab.id == edited).then_some(Selection { anchor: top, head: top }));
+            if let Some(find) = &mut tab.find {
+                // A range keeps the text edited at its start; its end follows what was written at its end.
+                let carry = |r: std::ops::Range<usize>| crate::text::edited_start(r.start, edits)..transform(r.end);
+                find.scope = find.scope.take().map(carry);
+                find.origin = find.origin.take().map(carry);
+            }
             tab.set_top(next.line_of(transform(top)), tab.top_row());
             if let Some(restore) = &mut tab.restore { restore.edited(&previous, &next, edits); }
             if tab.id == edited { tab.retained = true; }
@@ -5800,11 +5873,30 @@ impl Session {
             }
             // The same query over the same scope (the same file, whichever tab is active now) and files.
             Command::Find(text) => match self.state.active {
-                Some(id) => self.find_in(id, text, true),
+                Some(id) => {
+                    self.find_history_at = None;
+                    self.find_in(id, text, true)
+                }
                 None => Effect::default(),
             },
-            Command::FindStep { forward } => self.find_step(forward),
+            Command::OpenFind { replace } => self.open_find(replace),
+            Command::SetReplaceOpen(on) => {
+                self.replace_open = on;
+                Effect { repaint: true, ..Effect::default() }
+            }
+            Command::ToggleFindInSelection => self.toggle_find_in_selection(),
+            Command::TogglePreserveCase => {
+                self.preserve_case = !self.preserve_case;
+                Effect { repaint: true, ..Effect::default() }
+            }
+            Command::SelectAllMatches => self.select_all_matches(),
+            Command::FindHistory { back } => self.walk_find_history(back),
+            Command::FindStep { forward } => {
+                self.remember_find();
+                self.find_step(forward)
+            }
             Command::CloseFind => {
+                self.remember_find();
                 if let Some((tab, buffer)) = self.state.active().and_then(|t| Some((t.id, t.buffer?))) {
                     self.analysis.cancel_consumer(buffer, crate::analysis::Consumer::Find(tab));
                 }
@@ -5824,9 +5916,15 @@ impl Session {
                 self.replace_text = text;
                 Effect { repaint: true, ..Effect::default() }
             }
-            Command::ReplaceFind { all } => self.replace_find(all),
+            Command::ReplaceFind { all } => {
+                self.remember_find();
+                self.replace_find(all)
+            }
             Command::ListMatches => match self.state.active().and_then(|t| t.find.as_ref()).map(|f| f.query.clone()) {
-                Some(query) => self.command(Command::Search { query, scope: SearchIn::ActiveFile }),
+                Some(query) => {
+                    self.remember_find();
+                    self.command(Command::Search { query, scope: SearchIn::ActiveFile })
+                }
                 None => Effect::default(),
             },
             Command::GoToLine(at) => self.go_to_line(at),
@@ -10387,6 +10485,16 @@ impl Session {
         self.find_options
     }
 
+    /// Whether find's replace row shows.
+    pub fn replace_open(&self) -> bool {
+        self.replace_open
+    }
+
+    /// Whether Replace keeps each match's case shape.
+    pub fn preserve_case(&self) -> bool {
+        self.preserve_case
+    }
+
     /// The text Replace and Replace All write in place of a match (literal; empty deletes the matches).
     pub fn replace_text(&self) -> &str {
         &self.replace_text
@@ -10412,9 +10520,13 @@ impl Session {
         // version's lines may be fewer.
         let mut state = crate::find::FindState::new(text.clone(), version, request);
         state.reveal = reveal;
-        if let Some(old) = t.find.take().filter(|o| o.error.is_none() && o.version == version) {
-            (state.matches, state.current, state.capped) = (old.matches, old.current, old.capped);
+        if let Some(old) = t.find.take() {
+            (state.scope, state.origin) = (old.scope.clone(), old.origin.clone());
+            if old.error.is_none() && old.version == version {
+                (state.matches, state.current, state.capped) = (old.matches, old.current, old.capped);
+            }
         }
+        let scope = state.scope.clone();
         t.find = Some(state);
         let latest = t.find_latest.clone();
         let query = lenz_content::find::Query { text, options: self.find_options };
@@ -10422,7 +10534,7 @@ impl Session {
         self.analysis.request(input, crate::analysis::Consumer::Find(tab), request, Priority::Visible, move |doc, lease| {
             let version = doc.version();
             let current = lease.cancellation();
-            let Some(result) = crate::find::find_all(&doc, &query, || current() && latest.load(Ordering::Relaxed) == request) else { return };
+            let Some(result) = crate::find::find_all(&doc, &query, scope.as_ref(), || current() && latest.load(Ordering::Relaxed) == request) else { return };
             lease.send(Completion::Matched { tab, request, version, result });
         });
         Effect { repaint: true, ..Effect::default() }
@@ -10524,11 +10636,17 @@ impl Session {
                 start + range.start..start + range.end
             }).collect(),
         };
-        let replacement = self.replace_text.clone();
+        // Preserve Case shapes each match's replacement from its own text.
+        let doc = view.snapshot();
+        let preserve = self.preserve_case;
+        let replacements: Vec<String> = ranges.iter().map(|range| match preserve {
+            true => crate::find::preserve_case(&doc.copy_range(range.clone()).unwrap_or_default(), &self.replace_text),
+            false => self.replace_text.clone(),
+        }).collect();
         // Writing the matched text back changes nothing: a single replace steps on instead, as a find step does.
-        let unchanged = ranges.len() == 1 && view.snapshot().copy_range(ranges[0].clone()).as_deref() == Some(replacement.as_str());
+        let unchanged = ranges.len() == 1 && doc.copy_range(ranges[0].clone()).as_deref() == Some(replacements[0].as_str());
         let replaced = ranges.len();
-        let edits: Vec<crate::text::TextEdit> = ranges.into_iter().map(|range| crate::text::TextEdit { range, text: replacement.as_str().into() }).collect();
+        let edits: Vec<crate::text::TextEdit> = ranges.into_iter().zip(replacements).map(|(range, text)| crate::text::TextEdit { range, text: text.as_str().into() }).collect();
         if !all && unchanged { return self.find_step(true) }
         let effect = self.edit(tab, expected, edits, crate::text::EditKind::Replace);
         if effect.repaint {
@@ -10540,6 +10658,104 @@ impl Session {
             }
         }
         effect
+    }
+
+    /// See [`Command::OpenFind`].
+    fn open_find(&mut self, replace: bool) -> Effect {
+        let Some(view) = self.state.active().and_then(|tab| self.state.view(tab.id())) else { return Effect::default() };
+        let tab = view.tab().id();
+        let seed = self.find_seed();
+        let origin = view.selected_range().filter(|r| !r.is_empty());
+        if replace { self.replace_open = true; }
+        self.find_history_at = None;
+        // A new selection becomes what Find in Selection limits to (at once, when it is on); with none the last stays.
+        if let (Some(origin), Some(find)) = (&origin, self.tab_mut(tab).and_then(|t| t.find.as_mut())) {
+            if find.scope.is_some() { find.scope = Some(origin.clone()); }
+            find.origin = Some(origin.clone());
+        }
+        let effect = self.find_in(tab, seed, true);
+        if let (Some(origin), Some(find)) = (origin, self.tab_mut(tab).and_then(|t| t.find.as_mut())) {
+            find.origin = Some(origin);
+        }
+        effect
+    }
+
+    fn toggle_find_in_selection(&mut self) -> Effect {
+        if let Some(why) = self.disabled(CommandId::FindInSelection) {
+            self.state.messages.push(format!("Find in Selection: {why}"));
+            return Effect { repaint: true, ..Effect::default() };
+        }
+        let Some(t) = self.active_mut() else { return Effect::default() };
+        let id = t.id;
+        let Some(find) = t.find.as_mut() else { return Effect::default() };
+        find.scope = if find.scope.is_some() { None } else { find.origin.clone() };
+        let query = find.query.clone();
+        self.find_in(id, query, true)
+    }
+
+    /// Why Select All Matches cannot run: as Replace All, without needing an editable source.
+    fn select_matches_disabled(&self) -> Option<&'static str> {
+        let Some(view) = self.state.active().and_then(|tab| self.state.view(tab.id())) else { return Some("No loaded file is open") };
+        let Some(find) = view.tab().find() else { return Some("No find is open") };
+        if find.error().is_some() { return Some("The search pattern is invalid") }
+        if find.pending() { return Some("Wait for the search to finish") }
+        if find.version != view.snapshot().key().version { return Some("The search results are out of date") }
+        if find.matches().is_empty() { return Some("No matches to select") }
+        find.capped().then_some("Only the first 10,000 matches are listed; narrow the search to select them all")
+    }
+
+    /// See [`Command::SelectAllMatches`].
+    fn select_all_matches(&mut self) -> Effect {
+        if let Some(why) = self.select_matches_disabled() {
+            self.state.messages.push(format!("Select All Matches: {why}"));
+            return Effect { repaint: true, ..Effect::default() };
+        }
+        self.remember_find();
+        let Some(view) = self.state.active().and_then(|tab| self.state.view(tab.id())) else { return Effect::default() };
+        let doc = view.snapshot().clone();
+        let Some(find) = view.tab().find() else { return Effect::default() };
+        let selections: Vec<Selection> = find.matches().iter().map(|(line, range)| {
+            let start = doc.reader_line_range(*line).start;
+            Selection { anchor: start + range.start, head: start + range.end }
+        }).collect();
+        let primary = find.current().and_then(|i| selections.get(i)).or(selections.first()).copied();
+        let Some(primary) = primary else { return Effect::default() };
+        let Some(t) = self.active_mut() else { return Effect::default() };
+        t.set_selections(primary, selections);
+        t.expansion = None;
+        t.show_head(&doc);
+        Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// Keep the focused tab's query in the find history: newest last, each once, at most [`FIND_HISTORY`].
+    fn remember_find(&mut self) {
+        let Some(query) = self.state.active().and_then(|t| t.find.as_ref()).map(|f| f.query.clone()).filter(|q| !q.is_empty()) else { return };
+        self.find_history_at = None;
+        self.find_history.retain(|q| *q != query);
+        self.find_history.push_back(query);
+        while self.find_history.len() > FIND_HISTORY { self.find_history.pop_front(); }
+    }
+
+    /// See [`Command::FindHistory`].
+    fn walk_find_history(&mut self, back: bool) -> Effect {
+        let Some((tab, shown)) = self.state.active().and_then(|t| Some((t.id, t.find.as_ref()?.query.clone()))) else { return Effect::default() };
+        let len = self.find_history.len();
+        if len == 0 { return Effect::default(); }
+        let at = match (self.find_history_at, back) {
+            // The first step back passes over the newest query when it is the one shown.
+            (None, true) => {
+                self.find_history_draft = shown.clone();
+                let newest = len - 1;
+                Some(if self.find_history[newest] == shown && newest > 0 { newest - 1 } else { newest })
+            }
+            (None, false) => return Effect::default(),
+            (Some(at), true) => Some(at.saturating_sub(1)),
+            (Some(at), false) => (at + 1 < len).then_some(at + 1),
+        };
+        self.find_history_at = at;
+        let text = at.map_or_else(|| self.find_history_draft.clone(), |at| self.find_history[at].clone());
+        if text == shown { return Effect::default(); }
+        self.find_in(tab, text, true)
     }
 
     /// Step the active tab's find to its next (or previous) match, wrapping and saying so.
@@ -11425,6 +11641,35 @@ impl Session {
     pub fn key_hint(&self, id: CommandId) -> Option<String> {
         let hint = self.keymap.hint(id).or_else(|| id.input_hint().map(str::to_owned))?;
         Some(if self.mac_shortcuts { keymap::mac_spelling(&hint) } else { hint })
+    }
+
+    /// The command a key runs in the find widget's `row` while the widget has the keys (before the keymap).
+    pub fn find_field_command(&self, row: crate::find::FindRow, press: &keymap::KeyPress) -> Option<CommandId> {
+        crate::find::field_command(self.keymap.preset(), row, press)
+    }
+
+    /// A find widget control's tooltip: its name, every key that runs it here (the widget's own keys, then the
+    /// keymap's, as this platform spells them), and why it cannot run now: `Next Match (Enter, F3)`.
+    pub fn find_tooltip(&self, id: CommandId) -> String {
+        let name = match id {
+            CommandId::MatchCase => "Match Case",
+            CommandId::WholeWord => "Whole Word",
+            CommandId::RegularExpression => "Regular Expression",
+            CommandId::FindInSelection => "Find in Selection",
+            CommandId::PreserveCase => "Preserve Case",
+            CommandId::CloseFind => "Close",
+            _ => id.label(),
+        };
+        let mut keys: Vec<String> = crate::find::field_keys(self.keymap.preset()).filter(|(key, _, _)| *key == id)
+            .flat_map(|(_, _, keys)| keys.iter().map(|k| (*k).to_owned())).collect();
+        for chord in self.keymap.chords(id) {
+            let label = chord.label();
+            if !keys.contains(&label) { keys.push(label); }
+        }
+        let keys: Vec<String> = keys.into_iter().map(|k| if self.mac_shortcuts { keymap::mac_spelling(&k) } else { k }).collect();
+        let mut tip = if keys.is_empty() { name.to_owned() } else { format!("{name} ({})", keys.join(", ")) };
+        if let Some(why) = self.disabled(id) { tip = format!("{tip} — {why}"); }
+        tip
     }
 
     /// Spell shortcut labels as macOS does (`Cmd+Opt+L`): the desktop adapter on macOS, where the Command key is the

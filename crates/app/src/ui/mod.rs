@@ -346,6 +346,8 @@ pub struct Viewer {
     message_focused: bool,
     message_sel: Option<((usize, usize), (usize, usize))>,
     message_press: Option<(usize, usize)>,
+    /// The find bar control under the pointer: its tooltip shows.
+    find_hover: Option<lenz_gpui::find::Control>,
     file_search: crate::pane_search::PaneSearch,
     file_search_scroll: Option<f32>,
     log_search_scroll: Option<f32>,
@@ -812,6 +814,7 @@ impl Viewer {
             message_focused: false,
             message_sel: None,
             message_press: None,
+            find_hover: None,
             file_search: Default::default(),
             file_search_scroll: None,
             log_search_scroll: None,
@@ -2096,12 +2099,25 @@ impl Viewer {
         let pane = Bounds { origin: point(px(x), px(self.top())), size: size(px(widths[side as usize]), px((self.content_bottom() - self.top()).max(0.0))) };
         let o = self.comparison.find_options;
         Some(lenz_gpui::find::FindBox {
-            bounds: Bounds::default(), toggles: [(FindOption::Case, Bounds::default()); 3],
             on: [o.case, o.word, o.regex], query: self.projected_field(Modal::Find as u64,&f.query,self.field_inputs.cursor(Modal::Find as u64,0).unwrap_or_default(),(widths[side as usize]/self.text_char_w()).max(0.0) as usize).text, query_cursor:self.projected_field(Modal::Find as u64,&f.query,self.field_inputs.cursor(Modal::Find as u64,0).unwrap_or_default(),(widths[side as usize]/self.text_char_w()).max(0.0) as usize).cursor, replace_cursor:Default::default(), counter: f.counter(),
-            error: f.error().is_some(), focused: self.modal() == Some(Modal::Find),
+            error: f.error().is_some() || f.counter() == "No results", focused: self.modal() == Some(Modal::Find),
             // Diff's find bar searches the comparison; it has no replace.
-            show_replace: false, replace_label: String::new(), replace: String::new(), replace_focused: false, replace_row: Bounds::default(),
+            show_replace: false,
+            hovered: self.find_hover,
+            tooltip: self.find_hover.and_then(|c| find_tooltip(c, f.error())),
+            ..Default::default()
         }.layout(pane, line_h(), self.text_char_w()))
+    }
+    /// A find bar control was clicked: an option flips, the arrows step, the cross closes.
+    fn find_control_click(&mut self, control: lenz_gpui::find::Control, cx: &mut Context<Self>) {
+        use lenz_gpui::find::Control as C;
+        match control {
+            C::Option(option) => self.toggle_find_option(option),
+            C::Previous | C::Next => self.find_step(control == C::Next, cx),
+            C::Close => self.comparison.find = None,
+            _ => {}
+        }
+        cx.notify();
     }
     #[cfg(all(test, feature = "gui-test"))]
     pub(super) fn find_toggles(&self) -> Vec<(FindOption, (f32, f32, f32, f32))> {
@@ -2222,6 +2238,13 @@ impl Viewer {
         if self.native_field_click(ev,window,cx){return;}
         let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
         let outside_find = self.find_bar_box().is_some_and(|(bx, by, bw, bh)| !(x >= bx && x < bx + bw && y >= by && y < by + bh));
+        // The find bar's arrows step and its cross closes it.
+        if ev.button == MouseButton::Left && self.modal() == Some(Modal::Find)
+            && let Some(control) = self.find_control().and_then(|b| b.control_at(ev.position)).filter(|c| matches!(c, lenz_gpui::find::Control::Previous | lenz_gpui::find::Control::Next | lenz_gpui::find::Control::Close))
+        {
+            self.find_control_click(control, cx);
+            return;
+        }
         // A find option toggle in the find bar or the Change Set search prompt flips that option; either stays.
         if ev.button == MouseButton::Left && matches!(self.modal(), Some(Modal::Find | Modal::SearchEditing)) && let Some(option) = self.find_control().and_then(|b| b.option_at(ev.position)).or_else(|| self.search_toggles().into_iter().find(|(_, (tx, ty, tw, th))| x >= *tx && x < tx + tw && y >= *ty && y < ty + th).map(|(o, _)| o)) {
             self.toggle_find_option(option);
@@ -2650,6 +2673,9 @@ impl Viewer {
         if self.resize_blocked(){self.panes.drag=None;}
         if self.modal().is_some_and(|m|matches!(m,Modal::Question|Modal::Discard|Modal::Checkout|Modal::About|Modal::Theme|Modal::Help)){return;}
         let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
+        // The find bar control under the pointer shows its tooltip.
+        let find_hover = self.find_control().and_then(|b| b.control_at(ev.position));
+        if find_hover != self.find_hover { self.find_hover = find_hover; cx.notify(); }
         if let Some(grab) = self.nav_bar_grab {
             if ev.pressed_button == Some(MouseButton::Left) { self.nav_bar_to(grab, y, cx); } else { self.nav_bar_grab = None; }
             return;
@@ -4047,7 +4073,7 @@ impl Render for Viewer {
                             text(window, cx, &font, x0 + 12.0, y0 + 4.0, message, palette.fg);
                         }
                         if let Some(control) = &find_control {
-                            control.paint(window, cx, metrics(&font), &palette, point(px(ox), px(oy - toolbar_h())), char_w);
+                            control.paint(window, cx, metrics(&font), &palette, point(px(ox), px(oy - toolbar_h())), char_w, None);
                         }
                         if let Some((head, rows)) = &panel {
                             let py = y0 + h;
@@ -4548,4 +4574,19 @@ mod tests {
         assert_eq!(scaled(8.0, 20.0), 20.0 * 8.0 / 13.0);
     }
 
+}
+
+/// The find bar's tooltips: each control's name and Diff's keys for it; the counter's is an invalid expression's reason.
+fn find_tooltip(control: lenz_gpui::find::Control, error: Option<&str>) -> Option<String> {
+    use lenz_gpui::find::Control as C;
+    Some(match control {
+        C::Option(FindOption::Case) => "Match Case (Alt+C)",
+        C::Option(FindOption::Word) => "Whole Word (Alt+W)",
+        C::Option(FindOption::Regex) => "Regular Expression (Alt+R)",
+        C::Previous => "Previous Match (Shift+Enter, Shift+F3)",
+        C::Next => "Next Match (Enter, F3)",
+        C::Close => "Close (Escape)",
+        C::Counter => return error.map(str::to_owned),
+        _ => return None,
+    }.to_owned())
 }

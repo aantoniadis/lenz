@@ -202,6 +202,8 @@ pub(crate) struct TabStrip { pub first: usize, pub last: usize, pub shown: Optio
 pub(crate) struct App {
     /// `LENZ_ICONS=nerd|plain` for this run, over the File Icons setting until that is toggled here.
     pub icons_override: Option<bool>,
+    /// The find prompt's mark under the pointer: the footer shows its tooltip.
+    pub find_hover: Option<CommandId>,
     /// macOS's keys: with macOS Word Motion on, Alt (Option)+Left/Right move by word in the text.
     pub mac_keys: bool,
     /// The last Always Select Opened File ticket acted on.
@@ -295,6 +297,7 @@ impl App {
         let mut app = Self {
             // Unit tests read plain labels unless they choose glyphs (the default has its own test).
             icons_override: if cfg!(test) { Some(false) } else { std::env::var("LENZ_ICONS").ok().map(|v| v == "nerd") },
+            find_hover: None,
             mac_keys: cfg!(target_os = "macos"),
             follow_seen: 0,
             session,
@@ -1032,6 +1035,7 @@ impl App {
             InterfaceAction::FindAction => return self.open_navigation(Scope::Actions),
             InterfaceAction::SearchProject => Prompt::Search,
             InterfaceAction::FindInFile => Prompt::Find,
+            InterfaceAction::ToggleReplace => return self.toggle_replace(),
             InterfaceAction::GoToLine => Prompt::GoTo,
             InterfaceAction::FindDeclarations => Prompt::Declarations,
             InterfaceAction::Symbols => Prompt::Symbols,
@@ -1088,6 +1092,60 @@ impl App {
         };
         self.prompt(kind);
     }
+    /// Run a find box command from its keys or marks: the prompt follows what it changes (closing, the query the
+    /// history walked to, the selections Select All Matches made).
+    pub(crate) fn find_command(&mut self, id: CommandId) {
+        match id {
+            CommandId::CloseFind => {
+                self.close_modal();
+                self.dispatch(Command::CloseFind);
+            }
+            CommandId::ToggleReplace => self.toggle_replace(),
+            CommandId::FindHistoryBack | CommandId::FindHistoryForward => {
+                self.run(id);
+                let query = self.session.state().active().and_then(|t| t.find()).map(|f| f.query().to_owned());
+                if let (Some(m), Some(query)) = (self.modal.as_mut(), query) {
+                    (m.input, m.caret, m.selected, m.editors[0]) = (query, None, false, None);
+                }
+            }
+            CommandId::SelectAllMatches => {
+                self.run(id);
+                // The new selections take the keys; the matches stay drawn.
+                if self.session.state().active().is_some_and(|t| t.selections().count() > 1) { self.close_modal(); }
+            }
+            // As before: list every match, the prompt keeping the keys and the text its focus.
+            CommandId::ListMatches => {
+                let focus = self.focus;
+                self.dispatch(Command::ListMatches);
+                self.focus = focus;
+            }
+            id => {
+                if let Some(why) = self.session.disabled(id) {
+                    return self.dispatch(Command::Notice(format!("{}: {why}", id.label())));
+                }
+                self.run(id);
+            }
+        }
+    }
+
+    /// Ctrl+H (or the chevron): find with its replace row shown and given the keys; again from that row, the row
+    /// closes and the query takes the keys.
+    pub(crate) fn toggle_replace(&mut self) {
+        if let Some(m) = self.modal.as_mut().filter(|m| m.kind == Prompt::Find) {
+            if m.secondary_focus && self.session.replace_open() {
+                m.secondary_focus = false;
+                self.dispatch(Command::SetReplaceOpen(false));
+            } else {
+                m.secondary_focus = true;
+                self.dispatch(Command::SetReplaceOpen(true));
+            }
+            return;
+        }
+        self.prompt(Prompt::Find);
+        self.dispatch(Command::SetReplaceOpen(true));
+        if let Some(m) = self.modal.as_mut() { m.secondary_focus = true; }
+    }
+
     pub(crate) fn prompt(&mut self, kind: Prompt) {
         self.terminal_path_target = None;
         self.terminal_drag = None;
@@ -1099,9 +1157,9 @@ impl App {
         let mut error = None;
         match kind {
             Prompt::Find => {
-                input = self.session.find_seed();
+                self.dispatch(Command::OpenFind { replace: false });
+                input = self.session.state().active().and_then(|t| t.find()).map(|f| f.query().to_owned()).unwrap_or_default();
                 secondary = self.session.replace_text().to_owned();
-                self.dispatch(Command::Find(input.clone()));
             }
             Prompt::Search => {
                 if let Some(results) = self.session.state().results() {
@@ -1142,7 +1200,7 @@ impl App {
             Prompt::ConfirmDelete { removal, ref from } => error = self.session.delete_refusal(removal, from),
             _ => {}
         }
-        let selected = matches!(kind, Prompt::WorkspaceInput { .. } | Prompt::RenameTerminal { .. } | Prompt::Search) && !input.is_empty();
+        let selected = matches!(kind, Prompt::WorkspaceInput { .. } | Prompt::RenameTerminal { .. } | Prompt::Search | Prompt::Find) && !input.is_empty();
         let at = if kind == Prompt::LanguageServer { self.session.language_server_initial_action() } else { 0 };
         self.modal = Some(Modal {
             kind,
@@ -1549,7 +1607,7 @@ impl App {
                 Prompt::RecentRoots => "Open recent project · type to filter",
                 Prompt::Navigation => "Search Everywhere · Tab scope · ↑↓ select · Enter open",
                 Prompt::Search => "Search in Project",
-                Prompt::Find => "Find in file · Tab replaces · F3 next · Alt+Enter lists all · Alt+C/W/R options",
+                Prompt::Find => "Find",
                 Prompt::Declarations => "Find declaration · Tab: workspace symbols",
                 Prompt::Symbols => "Workspace symbols · Tab: declarations",
                 Prompt::GoTo => "Go to line · line:column",
@@ -1701,6 +1759,14 @@ impl App {
     fn edit_prompt(&mut self, text: &str, backspace: bool) { self.type_field(text, backspace); }
     // Callers require an open modal; branches that dismiss or replace it return before accessing it again.
     fn modal_key(&mut self, key: KeyEvent) {
+        // The find box's own keys (the core's table for this keymap), and the keymap's find chords, before the field's
+        // (Ctrl+H deletes a word there).
+        if let Some(Modal { kind: Prompt::Find, secondary_focus, capture: None, .. }) = &self.modal && let Some(press) = key_press(key) {
+            let row = if *secondary_focus { code_core::find::FindRow::Replace } else { code_core::find::FindRow::Query };
+            let command = self.session.find_field_command(row, &press).or_else(|| self.session.keymap().command(&press)
+                .filter(|id| matches!(id, CommandId::NextMatch | CommandId::PreviousMatch | CommandId::SelectAllMatches | CommandId::ToggleReplace)));
+            if let Some(id) = command { return self.find_command(id); }
+        }
         if self.field_key(key) { return; }
         let kind = self.modal.as_ref().unwrap().kind.clone();
         if let Prompt::Details { kind: Details::Terminal(ticket), .. } = kind
@@ -1793,10 +1859,10 @@ impl App {
             return;
         }
         if kind == Prompt::Find && matches!(key.code, KeyCode::Tab | KeyCode::BackTab) && !control && !alt {
-            if let Some(m) = self.modal.as_mut() {
-                // Tab gives the replacement row the keys; Shift-Tab (BackTab) returns to the query, as in the GUI.
-                m.secondary_focus = !(matches!(key.code, KeyCode::BackTab) || key.modifiers.contains(KeyModifiers::SHIFT));
-            }
+            // Tab gives the replacement row the keys, showing it; Shift-Tab (BackTab) returns to the query, as in the GUI.
+            let replace = !(matches!(key.code, KeyCode::BackTab) || key.modifiers.contains(KeyModifiers::SHIFT));
+            if replace && !self.session.replace_open() { self.dispatch(Command::SetReplaceOpen(true)); }
+            if let Some(m) = self.modal.as_mut() { m.secondary_focus = replace; }
             return;
         }
         // The folder-trust dialog may open while the user types: Escape stays restricted, and Enter takes the focused
@@ -2025,17 +2091,10 @@ impl App {
                 KeyCode::Char('r') => Some(CommandId::RegularExpression),
                 _ => None,
             };
-            if matches!(kind, Prompt::Find | Prompt::Search)
+            if kind == Prompt::Search
                 && let Some(id) = command
             {
                 self.run(id);
-            } else if kind == Prompt::Find && matches!(key.code, KeyCode::Char('a' | 'A')) {
-                self.dispatch(Command::ReplaceFind { all: true });
-            } else if kind == Prompt::Find && key.code == KeyCode::Enter {
-                // As in the GUI's find box: list every match, the prompt keeping the keys and the text its focus.
-                let focus = self.focus;
-                self.dispatch(Command::ListMatches);
-                self.focus = focus;
             }
             return;
         }
@@ -2060,13 +2119,6 @@ impl App {
         }
         match key.code {
             KeyCode::Enter => self.accept(),
-            KeyCode::F(3) if kind == Prompt::Find => {
-                self.run(if key.modifiers.contains(KeyModifiers::SHIFT) {
-                    CommandId::PreviousMatch
-                } else {
-                    CommandId::NextMatch
-                })
-            }
             KeyCode::Tab | KeyCode::BackTab if kind == Prompt::Navigation => {
                 if let Some(search) = self.session.state().navigation() {
                     if search.scope == Scope::Recent {
@@ -2476,10 +2528,7 @@ impl App {
             Prompt::Find if self.modal.as_ref().is_some_and(|m| m.secondary_focus) => {
                 self.dispatch(Command::ReplaceFind { all: false });
             }
-            Prompt::Find => {
-                self.close_modal();
-                self.run(CommandId::NextMatch);
-            }
+            Prompt::Find => self.run(CommandId::NextMatch),
             Prompt::Declarations | Prompt::Symbols => {
                 self.close_modal();
                 self.focus = Focus::Results;
@@ -3530,6 +3579,10 @@ impl App {
                 }
                 return;
             }
+            // The find box's mark under the pointer: the footer shows its tooltip.
+            let find_hover = self.modal.as_ref().filter(|m| m.kind == Prompt::Find)
+                .and_then(|_| self.layout.find_marks.iter().find(|(_, r)| r.contains(point)).map(|(id, _)| *id));
+            self.find_hover = find_hover;
             self.hover_at(x, y);
             return;
         }
@@ -3548,6 +3601,29 @@ impl App {
                     if buttons[1].contains(point) || !self.layout.modal.contains(point) { self.close_modal(); }
                     else if buttons[0].contains(point) { self.accept(); }
                     else if self.layout.form_checkbox.contains(point) && let Some(Modal { kind: Prompt::NewBranch { checkout, .. }, .. }) = &mut self.modal { *checkout = !*checkout; }
+                }
+                return;
+            }
+            // The find box: a mark runs its command and a field takes the keys. The chevron shows or hides the replace
+            // row; a click outside leaves the prompt and keeps the matches, as the GUI's box gives the text the keys.
+            if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::Find)
+                && matches!(event.kind, MouseEventKind::Down(MouseButton::Left))
+            {
+                if let Some(&(id, _)) = self.layout.find_marks.iter().find(|(_, r)| r.contains(point)) {
+                    if id == CommandId::ToggleReplace {
+                        let open = !self.session.replace_open();
+                        self.dispatch(Command::SetReplaceOpen(open));
+                        if let Some(m) = self.modal.as_mut() { m.secondary_focus = open; }
+                    } else {
+                        self.find_command(id);
+                    }
+                } else if let Some(i) = self.layout.find_fields.iter().position(|r| r.contains(point))
+                    && let Some(m) = &mut self.modal
+                {
+                    if m.secondary_focus != (i == 1) { m.caret = None; m.selected = false; }
+                    m.secondary_focus = i == 1;
+                } else if !self.layout.modal.contains(point) {
+                    self.close_modal();
                 }
                 return;
             }

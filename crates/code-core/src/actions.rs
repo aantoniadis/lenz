@@ -54,6 +54,8 @@ pub enum InterfaceAction {
     SearchProject,
     WorkspaceInput { rename: bool },
     FindInFile,
+    /// Open find with its replace row shown and focused, or hide the row when the find box has the keys and shows it.
+    ToggleReplace,
     GoToLine,
     FindDeclarations,
     Symbols,
@@ -258,6 +260,12 @@ impl Session {
             CommandId::ReplaceMatch => Command::ReplaceFind { all: false },
             CommandId::ReplaceAll => Command::ReplaceFind { all: true },
             CommandId::ListMatches => Command::ListMatches,
+            CommandId::ToggleReplace => return CatalogAction::Interface(InterfaceAction::ToggleReplace),
+            CommandId::FindInSelection => Command::ToggleFindInSelection,
+            CommandId::PreserveCase => Command::TogglePreserveCase,
+            CommandId::SelectAllMatches => Command::SelectAllMatches,
+            CommandId::FindHistoryBack => Command::FindHistory { back: true },
+            CommandId::FindHistoryForward => Command::FindHistory { back: false },
             CommandId::SoftWrap => Command::SetSoftWrap(!state.soft_wrap()),
             CommandId::StickyScroll => Command::SetStickyScroll(!state.sticky_scroll()),
             CommandId::Breadcrumbs => Command::SetBreadcrumbs(!state.breadcrumbs()),
@@ -461,14 +469,21 @@ impl Session {
         CatalogAction::Command(command)
     }
 
-    /// Seed find from a single selected line, then the focused tab's previous query.
+    /// Seed find from a single selected line, else the word at the caret, else the focused tab's previous query.
     pub fn find_seed(&self) -> String {
         let state = self.state();
-        state.active().and_then(|tab| state.view(tab.id())).and_then(|view| {
+        let view = state.active().and_then(|tab| state.view(tab.id()));
+        view.as_ref().and_then(|view| {
             let range = view.selected_range()?;
             // Check line identity before copying: a multiline selection must not be assembled for Find.
             (view.snapshot().line_of(range.start) == view.snapshot().line_of(range.end)).then(|| view.copy_selection()).flatten()
         })
+            .or_else(|| view.as_ref().and_then(|view| {
+                // A multiline selection seeds nothing; only a caret takes its word.
+                let caret = view.tab().selection().filter(|s| s.range().is_empty())?;
+                let word = view.snapshot().copy_range(view.snapshot().word_at(caret.head))?;
+                word.chars().any(|c| c.is_alphanumeric() || c == '_').then_some(word)
+            }))
             .or_else(|| state.active().and_then(|t| t.find()).map(|f| f.query().to_owned()))
             .unwrap_or_default()
     }
@@ -673,7 +688,7 @@ impl CommandId {
             Self::ToggleBookmark | Self::SetBookmarkMnemonic | Self::ShowBookmarks | Self::NextBookmark | Self::PreviousBookmark => return G::Bookmarks,
             Self::Definition | Self::PeekDefinition | Self::TypeDefinition | Self::Implementation | Self::GoToSuper | Self::CallHierarchy | Self::CallHierarchyCallers | Self::CallHierarchyCallees | Self::TypeHierarchy | Self::TypeHierarchySupertypes | Self::TypeHierarchySubtypes | Self::Documentation => return G::CodeNavigation,
             Self::NextProblem | Self::PreviousProblem | Self::ShowProblems | Self::CheckProjectSyntax | Self::CancelProjectSyntax => return G::Problems,
-            Self::MatchCase | Self::WholeWord | Self::RegularExpression => return G::FindOptions,
+            Self::MatchCase | Self::WholeWord | Self::RegularExpression | Self::FindInSelection | Self::PreserveCase => return G::FindOptions,
             Self::ExtendSelection | Self::ShrinkSelection | Self::AddCursorBelow | Self::AddCursorAbove | Self::SelectNextOccurrence | Self::CollapseSelections => return G::Selections,
             Self::IndentSelection | Self::OutdentSelection | Self::ToggleComment | Self::MoveLinesUp | Self::MoveLinesDown | Self::DuplicateLinesUp | Self::DuplicateLinesDown | Self::DeleteLine => return G::Lines,
             Self::EditingPreferences | Self::IndentTabs | Self::IndentTwoSpaces | Self::IndentFourSpaces | Self::IndentInherit | Self::FormatOnSave | Self::VimMode | Self::MacWordMotion | Self::SaveOnLeave => return G::EditingSettings,
@@ -709,6 +724,7 @@ impl CommandId {
             | Self::Documentation | Self::NextProblem | Self::PreviousProblem | Self::ShowProblems | Self::CheckProjectSyntax | Self::CancelProjectSyntax | Self::ShowInSource | Self::FollowLink => G::Navigate,
             Self::SearchEverywhere | Self::NameLetterSearch | Self::RankNearbyFiles | Self::FindSymbol | Self::FindAction | Self::FindFile | Self::SearchProject | Self::ProjectReplace | Self::RenameSymbol | Self::ApplyWorkspaceEdit | Self::CancelWorkspaceEdit | Self::FindInFile | Self::NextMatch | Self::PreviousMatch
             | Self::CloseFind | Self::MatchCase | Self::WholeWord | Self::RegularExpression | Self::ReplaceMatch | Self::ReplaceAll | Self::ListMatches
+            | Self::ToggleReplace | Self::FindInSelection | Self::PreserveCase | Self::SelectAllMatches | Self::FindHistoryBack | Self::FindHistoryForward
             | Self::FindDeclarations | Self::RerunSearch | Self::CloseResults | Self::ToggleResults | Self::StopSearch | Self::FoldAllResults | Self::NextResult | Self::PreviousResult | Self::PreviousResults | Self::NextResults | Self::Usages | Self::Symbols
             | Self::FileSymbols => G::Find,
             Self::SelectAll | Self::Copy | Self::CopyCodeBlock | Self::Cut | Self::Paste | Self::Delete | Self::Undo | Self::Redo | Self::ExtendSelection | Self::ShrinkSelection

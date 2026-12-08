@@ -1568,6 +1568,8 @@ fn find_reveals_a_match_after_the_long_unwrapped_prefix() {
         while let Ok(done) = a.session.completions().try_recv() { a.apply(done); }
         std::thread::yield_now();
     }
+    // Escape closes the find; the match stays selected.
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
     key(&mut a, KeyCode::Char('c'), KeyModifiers::CONTROL);
     assert_eq!(a.copy.take().as_deref(), Some("END"));
     assert_eq!(std::fs::read_to_string(path).unwrap(), source);
@@ -4833,7 +4835,7 @@ fn the_find_box_is_small_and_leaves_the_matches_in_view() {
     key(&mut a, KeyCode::Char('f'), KeyModifiers::CONTROL);
     a.handle(Event::Paste("needle".into()));
     let screen = draw_screen(&mut a, 120, 30);
-    assert!(a.layout.modal.height <= 5 && a.layout.modal.width <= 64, "{:?}", a.layout.modal);
+    assert!(a.layout.modal.height <= 5 && a.layout.modal.width <= 72, "{:?}", a.layout.modal);
     assert!(screen.contains("line 10 needle") && screen.contains("Enter next"), "{screen}");
     key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
     assert!(draw_screen(&mut a, 120, 30).contains("Enter replaces"));

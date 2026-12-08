@@ -22,6 +22,16 @@ pub(crate) fn edited_byte(byte: usize, edits: &[TextEdit]) -> usize {
     }
     byte.checked_add_signed(delta).unwrap_or(0)
 }
+/// [`edited_byte`] with a byte inside an edited range carried to the replacement's start: a range's start that keeps
+/// what replaced its first bytes.
+pub(crate) fn edited_start(byte: usize, edits: &[TextEdit]) -> usize {
+    let mut delta: isize = 0;
+    for edit in edits {
+        if byte < edit.range.end { return if byte < edit.range.start { byte } else { edit.range.start }.checked_add_signed(delta).unwrap_or(0); }
+        delta += edit.text.len() as isize - (edit.range.end - edit.range.start) as isize;
+    }
+    byte.checked_add_signed(delta).unwrap_or(0)
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EditKind { Typing, Delete, Paste, Replace }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -110,10 +110,10 @@ pub fn next_index(count: usize, current: Option<usize>, forward: bool) -> Option
 pub fn counter(query: &str, count: usize, current: Option<usize>, capped: bool, pending: bool, error: Option<&str>) -> String {
     if let Some(error) = error { return error.to_owned(); }
     if count == 0 {
-        return if query.is_empty() { String::new() } else if pending { "…".into() } else { "No matches".into() };
+        return if query.is_empty() { String::new() } else if pending { "…".into() } else { "No results".into() };
     }
     let total = if capped { "10,000+".to_owned() } else { count.to_string() };
-    format!("{}/{total}", current.filter(|&i| i < count).map_or(0, |i| i + 1))
+    format!("{} of {total}", current.filter(|&i| i < count).map_or(0, |i| i + 1))
 }
 
 impl FindOptions {
@@ -331,11 +331,11 @@ mod tests {
         assert_eq!(next_index(2, Some(0), false), Some((1, true)));
         assert_eq!(next_index(2, Some(usize::MAX), true), Some((0, false)));
         assert_eq!(next_index(0, Some(0), false), None);
-        assert_eq!(counter("x", 10_000, Some(1), false, false, None), "2/10000");
-        assert_eq!(counter("x", 10_000, Some(1), true, false, None), "2/10,000+");
+        assert_eq!(counter("x", 10_000, Some(1), false, false, None), "2 of 10000");
+        assert_eq!(counter("x", 10_000, Some(1), true, false, None), "2 of 10,000+");
         assert_eq!(counter("x", 0, None, false, true, None), "…");
         assert_eq!(counter("", 0, None, false, false, None), "");
-        assert_eq!(counter("x", 0, None, false, false, None), "No matches");
+        assert_eq!(counter("x", 0, None, false, false, None), "No results");
         assert_eq!(counter("(", 0, None, false, false, Some("unclosed group")), "unclosed group");
     }
 

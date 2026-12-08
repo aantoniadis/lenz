@@ -159,11 +159,11 @@ mod tests {
         let f = Find::new("x".into(), FindOptions::default(), Side::Left, &lines, Pos::new(0, 0));
         assert_eq!(f.hits().len(), MAX_HITS);
         assert!(f.capped());
-        assert_eq!(f.counter(), "1/10,000+");
+        assert_eq!(f.counter(), "1 of 10,000+");
         let exact = vec!["x ".repeat(MAX_HITS)];
         let f = Find::new("x".into(), FindOptions::default(), Side::Left, &exact, Pos::new(0, 0));
         assert!(!f.capped());
-        assert_eq!(f.counter(), "1/10000");
+        assert_eq!(f.counter(), "1 of 10000");
     }
 
     #[test]

@@ -22,9 +22,9 @@ fn pasted_find_completes_in_a_large_standalone_text_file() {
         else { std::thread::yield_now(); }
     }
     assert!(repaint, "completed searches must repaint even when there is no match to reveal");
-    assert_eq!(a.session.state().active().unwrap().find().unwrap().counter(), "No matches");
+    assert_eq!(a.session.state().active().unwrap().find().unwrap().counter(), "No results");
     let screen = draw_screen(&mut a, 120, 36);
-    assert!(screen.contains("No matches"));
+    assert!(screen.contains("No results"));
     assert_eq!(std::fs::read_to_string(path).unwrap(), source);
 }
 
@@ -131,9 +131,11 @@ fn read_only_mode_refuses_replace_and_the_prompt_shows_the_counter_and_the_repla
     find_prompt(&mut a, "foo");
     draw(&mut a, 80, 24);
     let screen = draw_screen(&mut a, 80, 24);
-    assert!(screen.contains("Replace"), "the replacement field is drawn: {screen:?}");
-    assert!(screen.contains("1/2"), "the counter follows the match: {screen:?}");
+    assert!(!screen.contains("Replace"), "the replace row starts closed: {screen:?}");
+    assert!(screen.contains("1 of 2"), "the counter follows the match: {screen:?}");
     key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
+    let screen = draw_screen(&mut a, 80, 24);
+    assert!(screen.contains("Replace") && screen.contains("All"), "Tab shows the replacement field and its buttons: {screen:?}");
     type_text(&mut a, "bar");
     a.session.dispatch(Command::SetReadOnly(true));
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
