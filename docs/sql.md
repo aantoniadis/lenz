@@ -12,7 +12,7 @@ from AWS's documentation and **untested against a live cluster**). Every connect
 
 1. Start it with `lenz sql`, or `lenz sql path/to/file.sql` to open a file.
 2. Press F7 and choose **Add Connection…**. Pick a kind with Left/Right, fill in its fields (Tab moves between
-   them), press **Test**, then **Save**. The connection appears in the **Database panel** on the left with an empty
+   them), press **Test**, then **Save**. The connection appears in the **Database panel** on the right with an empty
    `console.sql`.
 3. Type a statement in the console and press Ctrl+Enter (F9 in the terminal) to run the statement at the caret, or
    Ctrl+Shift+Enter (Shift+F9) to run the whole file. Stop is Ctrl+F2.
@@ -29,7 +29,14 @@ completion from the connection's schema. **New Console** (F7) adds another. Any 
 connection it uses.
 
 The **Database panel** lists each connection with its consoles and its schema (tables and views with their columns
-and types), read when you first expand it and again on **Refresh Schema**. Alt+1 shows it or hides it.
+and types), read when you first expand it and again on **Refresh Schema**. Alt+1 shows it or hides it; its left edge
+drags its width. Each kind of row has its own icon: schemas muted, tables in the theme's accent, views apart from
+tables, and each column by its type (number, text, date/time, boolean, JSON or other structured, binary), in the
+colour of that kind of literal, with the type dimmed at the row's end.
+
+To change a connection, right-click its row (or press Shift+F10 on it) for its menu: **Edit Connection…**, **New
+Console**, **Refresh Schema**, **Allow Writes…**, **Read-Only** and **Delete Connection…**. The pencil at the end of
+a connection's row (under the pointer, or on the selected row) and F2 open its form directly.
 
 ## Running and results
 

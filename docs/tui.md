@@ -43,9 +43,15 @@ inside Lenz Code's whole view:
   folder and `console.sql` appear at once. Edit keeps the id, so a rename writes it and the consoles stay. Delete asks
   whether to keep the consoles folder or move it to the trash (Linux only, once its consoles are closed). A list
   with an error, or with connections as an inline array, is refused until it is fixed by hand.
-- The **Database panel** on the left, in place of Lenz Code's explorer, holds a node per connection with its kind's
-  mark: the GUI draws the database's logo, and the terminal, which cannot draw it, its letter in the brand's colour
-  (S SQLite, D DuckDB, P PostgreSQL, R Redshift); `!` follows a connection with a problem. Its **Consoles** are
+- The **Database panel** on the right, in place of Lenz Code's explorer, leaves Lenz Code's menu and Back/Forward at
+  the window's top left; its edge is its left side (a line in the terminal). It holds a node per connection with its
+  kind's mark: the GUI draws the database's logo, and the terminal, which cannot draw it, its letter in the brand's
+  colour (S SQLite, D DuckDB, P PostgreSQL, R Redshift); `!` follows a connection with a problem. Other rows get a
+  codicon in a theme colour: the Consoles folder and its files, Schema, a PostgreSQL schema (muted), a table (accent),
+  a view, and a column by its type's family (number, text, date/time, boolean, structured, binary, other) in that
+  literal's syntax colour; a column's type is dimmed at the row's end, shortened to the room its name leaves, and
+  speed search matches the name only. The GUI draws codicons in an installed Nerd Font, or small coloured squares
+  without one; the terminal assumes a Nerd Font, as Lenz Code's tree does. Its **Consoles** are
   the `.sql` files of the connection's folder in `$XDG_DATA_HOME/lenz-sql/consoles/` (one folder per connection,
   named by its `id`, or its name when the list gives none, starting with an empty `console.sql`; Lenz SQL never
   writes into an existing folder); activating one opens it in Lenz Code's view, and **New Console** (F7) adds
@@ -58,7 +64,12 @@ inside Lenz Code's whole view:
   search, Esc back to the editor. **Select Opened Console** reveals the active console. A click on a chevron
   expands, on a node or console activates; the wheel scrolls it and its edge drags its width. With no connections it
   offers **Add Connection…**. Edit and Delete Connection act on the panel's selected connection while it has the
-  keys. Its shown state, width and expanded nodes are kept in `$XDG_STATE_HOME/lenz-sql/panel.json`, and an
+  keys. A connection's row has a menu (right-click, or Shift+F10 or the Menu key on it): Edit Connection…, New
+  Console, Refresh Schema, Allow Writes…, Read-Only and Delete Connection…, each on that row's connection, refused
+  rows with their reasons (the terminal dims them; the reason is the notice once picked). The GUI opens it at the
+  pointer and the terminal at the clicked cell, both inside the window; from a key, under the row. Its pencil mark
+  (under the pointer, or on the selected row) and F2 open the connection's form without the chooser; F2 rather than
+  a letter, because typing in the panel is speed search. Its shown state, width and expanded nodes are kept in `$XDG_STATE_HOME/lenz-sql/panel.json`, and an
   expanded schema is read again at start. A file's connection is its folder. Any other `.sql` file asks once for a connection when it
   becomes active (or with **Choose Connection…**); the choice is kept in `$XDG_STATE_HOME/lenz-sql/files.json`.
   Files are edited, saved and closed by Lenz Code itself, with its completion from the connection's catalog.
