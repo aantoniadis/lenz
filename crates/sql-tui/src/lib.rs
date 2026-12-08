@@ -223,6 +223,9 @@ pub struct App {
     field_at: Rect,
     field_clicks: Option<(Instant, u16, u8)>,
     field_drag: Option<usize>,
+    /// The connection form's stops at the last draw: each row, each text field's cells with the caret drawn there,
+    /// and the buttons.
+    form_at: Vec<(Rect, Stop, Option<lenz_content::field_edit::Cursor>)>,
 }
 
 impl App {
@@ -258,6 +261,7 @@ impl App {
             field_at: Rect::default(),
             field_clicks: None,
             field_drag: None,
+            form_at: Vec::new(),
         };
         app.sql.sync(&mut app.editor);
         app
@@ -463,7 +467,7 @@ impl App {
             if self.sql.dialog().is_none() { self.editor.0.handle(Event::Mouse(mouse)); }
             return;
         }
-        if self.field_mouse(mouse) { return; }
+        if self.field_mouse(mouse) || self.form_mouse(mouse) { return; }
         if matches!(self.sql.dialog(), Some(Dialog::RowMenu { .. })) { return self.menu_mouse(mouse); }
         if self.panel_mouse(mouse) { return; }
         // The transaction bar's Commit and Rollback.
@@ -541,6 +545,39 @@ impl App {
         if self.sql.dialog().is_none() { self.editor.0.handle(Event::Mouse(mouse)); }
     }
 
+    /// A click in the connection form, as in the window: on a text field it focuses it with the caret at the click
+    /// (two clicks select a word, a drag selects), on a row it focuses its stop, on the focused Kind or choice row
+    /// it takes the next value, and on a button it presses it.
+    fn form_mouse(&mut self, mouse: crossterm::event::MouseEvent) -> bool {
+        let Some(Dialog::Form(form)) = self.sql.dialog() else { return false };
+        if mouse.kind != MouseEventKind::Down(MouseButton::Left) { return false; }
+        let Some(&(at, stop, painted)) = self.form_at.iter().rev()
+            .find(|(r, ..)| mouse.row == r.y && (r.x..r.right()).contains(&mouse.column)) else { return false };
+        let command = match stop {
+            Stop::Test => Command::FormTest,
+            Stop::Save => Command::FormSave,
+            Stop::Cancel => Command::Dismiss,
+            Stop::Kind if form.focus == stop => {
+                let next = Kind::ALL.iter().position(|k| *k == form.kind).map_or(0, |i| (i + 1) % Kind::ALL.len());
+                Command::FormKind(Kind::ALL[next])
+            }
+            Stop::Field(f) if form.focus == stop => match form.cycled(f, true) { Some(value) => Command::FormText(value), None => return true },
+            _ => Command::FormFocus(stop),
+        };
+        let clicked = match (painted, stop) {
+            (Some(cursor), Stop::Field(f)) => Some(field_byte(&form.shown(f), cursor, at.width, mouse.column - at.x)),
+            _ => None,
+        };
+        self.command(command);
+        let Some(byte) = clicked else { return true };
+        let Some(view) = self.sql.text_field(self.editor.session()).filter(|v| Some(v.field) == match stop { Stop::Field(f) => Some(TextField::Form(f)), _ => None }) else { return true };
+        let clicks = count_click(&mut self.field_clicks, mouse.column);
+        let edit = view.cursor.click(&view.shown, byte, usize::from(clicks), mouse.modifiers.contains(KeyModifiers::SHIFT));
+        self.field_drag = match edit { FieldEdit::Select { anchor, .. } if clicks == 1 => Some(anchor), _ => None };
+        self.command(Command::Edit(edit));
+        true
+    }
+
     /// The pointer in the text field taking the keys: a click places its caret (Shift+click extends the selection),
     /// two select a word, three all of it; a drag from a click selects to the pointer, past either end included.
     fn field_mouse(&mut self, mouse: crossterm::event::MouseEvent) -> bool {
@@ -549,7 +586,7 @@ impl App {
         let at = |app: &Self| {
             let view = app.sql.text_field(app.editor.session())?;
             let column = mouse.column.clamp(area.x, area.right()) - area.x;
-            Some((field_byte(&view, area.width, column), view.cursor, view.shown.into_owned()))
+            Some((field_byte(&view.shown, view.cursor, area.width, column), view.cursor, view.shown.into_owned()))
         };
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) if inside => {
@@ -687,6 +724,7 @@ impl App {
         let pane = Rect { y: code.bottom(), height: rows, ..area };
         self.pane_at = pane;
         self.field_at = Rect::default();
+        self.form_at.clear();
         self.tabs_at.clear();
         self.controls_at.clear();
         let focused = self.sql.dialog().is_none() && self.sql.area() == Area::Editor;
@@ -1050,19 +1088,23 @@ impl App {
                 let (dim, error) = (base.fg(Color::from_u32(p.dim)), base.fg(Color::from_u32(p.error)));
                 let mut lines: Vec<Line> = wrap(form.note(), width).into_iter().map(|l| Line::styled(l, dim)).collect();
                 lines.push(Line::raw(""));
-                let mut chosen = 0..0;
-                const LABEL: usize = 15;
-                let room = width.saturating_sub(LABEL).max(1);
+                let (mut chosen, mut rows) = (0..0, Vec::new());
+                // The labels' column, narrowed in a narrow box and left out where fewer than 4 cells would be left
+                // of it: the values keep at least 8.
+                let label_w = match 15.min(width.saturating_sub(8)) { w if w < 4 => 0, w => w };
+                let room = width.saturating_sub(label_w).max(1);
                 // A row: its label and value, wrapped beside the label; the focused row is kept in view.
                 let mut field = |lines: &mut Vec<Line>, label: &str, value: &str, stop: Stop, ready: bool, below: Option<(String, Style)>| {
                     let style = if form.focus == stop { selected } else if ready { base } else { dim };
                     let start = lines.len();
+                    let label = clip(label, label_w.saturating_sub(1));
                     for (n, part) in wrap(value, room).into_iter().enumerate() {
-                        let head = if n == 0 { label } else { "" };
-                        lines.push(Line::styled(format!("{head:<LABEL$}{part}"), style));
+                        let head = if n == 0 { label.as_ref() } else { "" };
+                        lines.push(Line::styled(format!("{head:<label_w$}{part}"), style));
                     }
-                    if let Some((text, st)) = below { lines.extend(wrap(&text, room).into_iter().map(|l| Line::styled(format!("{:LABEL$}{l}", ""), st))); }
+                    if let Some((text, st)) = below { lines.extend(wrap(&text, room).into_iter().map(|l| Line::styled(format!("{:label_w$}{l}", ""), st))); }
                     if form.focus == stop { chosen = start..lines.len(); }
+                    rows.push((start, stop, style));
                 };
                 field(&mut lines, "Kind", &format!("‹ {} ›", form.kind.label()), Stop::Kind, true, None);
                 for f in form.fields() {
@@ -1072,11 +1114,10 @@ impl App {
                         (None, Err(why)) => Some((why.to_owned(), dim)),
                         (None, Ok(())) => form.hint(*f).map(|h| (h.to_owned(), dim)),
                     };
-                    // The focused text field is drawn over its row's first line, beside its label.
+                    // A text field is drawn over its row's first line, beside its label.
                     let value = match form.choices(*f) {
                         Some(_) => format!("‹ {} ›", form.value(*f)),
-                        None if text_field == Some(TextField::Form(*f)) => String::new(),
-                        None => form.shown(*f),
+                        None => String::new(),
                     };
                     field(&mut lines, f.label(), &value, Stop::Field(*f), ready.is_ok(), below);
                 }
@@ -1093,11 +1134,35 @@ impl App {
                     [ratatui::text::Span::styled(format!("[ {} ]", b.label()), st), ratatui::text::Span::styled(" ", base)]
                 }).collect::<Vec<_>>();
                 if matches!(form.focus, Stop::Test | Stop::Save | Stop::Cancel) { chosen = lines.len()..lines.len() + 1; }
+                let buttons_at = lines.len();
                 lines.push(Line::from(buttons));
                 let inner = dialog(frame, area, form.title(), lines.len(), base, p.border);
                 let first = chosen.end.saturating_sub(usize::from(inner.height)).min(chosen.start);
                 frame.render_widget(Paragraph::new(lines.split_off(first.min(lines.len()))).style(base), inner);
-                if matches!(text_field, Some(TextField::Form(_))) { self.field_at = field_row(inner, chosen.start.checked_sub(first), LABEL as u16); }
+                // Each row in view takes clicks; a text field's cells come after its row, so a click finds them
+                // first from the end. The others' text is drawn from its start, as the window draws it.
+                for (line, stop, style) in rows {
+                    let row = field_row(inner, line.checked_sub(first), 0);
+                    if row.is_empty() { continue; }
+                    self.form_at.push((row, stop, None));
+                    let Stop::Field(f) = stop else { continue };
+                    if form.choices(f).is_some() { continue; }
+                    let cells = Rect { x: row.x + label_w as u16, width: row.width.saturating_sub(label_w as u16), ..row };
+                    if text_field == Some(TextField::Form(f)) { self.field_at = cells; continue; }
+                    let start = lenz_content::field_edit::Cursor { caret: Some(0), anchor: None };
+                    let shown = form.shown(f);
+                    lenz_terminal_ui::paint(frame, lenz_terminal_ui::Field { text: &shown, cursor: start, area: cells.intersection(frame.area()), active: false }, style, style);
+                    self.form_at.push((cells, stop, Some(start)));
+                }
+                let row = field_row(inner, buttons_at.checked_sub(first), 0);
+                if !row.is_empty() {
+                    let (mut x, y) = (row.x, row.y);
+                    for b in [Stop::Test, Stop::Save, Stop::Cancel] {
+                        let w = (format!("[ {} ]", b.label()).width() as u16).min(inner.right().saturating_sub(x));
+                        self.form_at.push((Rect { x, y, width: w, height: 1 }, b, None));
+                        x += w + 1;
+                    }
+                }
             }
             Dialog::AllowWrites { name, .. } => {
                 let dim = base.fg(Color::from_u32(p.dim));
@@ -1147,11 +1212,11 @@ fn row(area: Rect, n: u16) -> Rect {
     Rect { y: area.y + n, height: u16::from(n < area.height), ..area }
 }
 
-/// The byte of a text field's shown text before the cell `column` of the field, `width` cells wide, as
-/// [`lenz_terminal_ui::paint`] scrolls it; past its end, the end.
-fn field_byte(view: &sql_core::TextView<'_>, width: u16, column: u16) -> usize {
-    let shown = view.cursor.visible(&view.shown, usize::from(width));
-    let start = view.cursor.caret(&view.shown).saturating_sub(shown.prefix.len());
+/// The byte of a text field's shown `text` before the cell `column` of the field, `width` cells wide, as
+/// [`lenz_terminal_ui::paint`] scrolls it with `cursor`; past its end, the end.
+fn field_byte(text: &str, cursor: lenz_content::field_edit::Cursor, width: u16, column: u16) -> usize {
+    let shown = cursor.visible(text, usize::from(width));
+    let start = cursor.caret(text).saturating_sub(shown.prefix.len());
     let mut used = 0;
     for (i, c) in shown.text.char_indices() {
         used += lenz_content::display::field_width(&shown.text[i..i + c.len_utf8()]);

@@ -165,6 +165,10 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   ends. A field with choices still steps with Left, Right and Space. The password shows as dots, its caret among
   them, and Copy and Cut there do nothing. The window pastes with Ctrl+V; the terminal pastes with its own paste keys
   (bracketed paste) and Ctrl+V says so; a pasted line break is dropped.
+- The connection form takes the pointer in both: a click in a field focuses it with the caret at the click (a drag
+  from there selects), a click on another row focuses it, a click on the focused Kind or choice row takes its next
+  value, and a click on Test, Save or Cancel presses it. A terminal box too narrow for the 15-column labels narrows
+  them, then leaves them out, so the focused field keeps at least its value's cells.
 - Lenz Code's version control, language servers, its own SQL dialect and metadata, terminal, tests, project tabs,
   CSV and Markdown tools and About are hidden from its menus, keys and status bar in Lenz SQL. Lenz Code's
   settings, recent folders and drafts for Lenz SQL are kept under Lenz SQL's own folders.
@@ -176,8 +180,8 @@ mode (not WAL) makes writers in other programs wait.
 Gaps, in both adapters unless named: the panel's schema has no indexes, constraints, sequences or functions, and
 activating a table inserts nothing; the panel cannot rename or delete a console; the terminal has no Panel button (Alt+1 and the title's × do it); a
 connection renamed by hand keeps its folder only when the list gives it an `id`; query history is kept by the
-connection's name, so a rename starts a new one; the terminal's dialogs take the pointer only in the text field taking the keys, so a click cannot move the form's
-focus or choose a row; Ctrl+Enter reaches the terminal app only where the terminal
+connection's name, so a rename starts a new one; the terminal's dialogs other than the connection form take the pointer only in the text field taking the keys, so
+a click cannot choose one of their rows; Ctrl+Enter reaches the terminal app only where the terminal
 reports modified keys, and some terminals do not report Shift+F9 (F9 always runs a statement, and Run File stays in
 the F7 menu); quitting, or Reload Connections that changed the connection, with a write transaction open,
 roll it back without asking;

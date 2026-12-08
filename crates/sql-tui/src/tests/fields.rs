@@ -2,6 +2,7 @@
 //! popups; each dialog's other keys stay its own.
 use super::*;
 use base64::Engine;
+use ratatui::layout::Rect;
 use sql_core::Field;
 
 fn form(app: &App) -> sql_core::Form { match app.sql.dialog() { Some(Dialog::Form(f)) => f.clone(), other => panic!("{other:?}") } }
@@ -160,4 +161,74 @@ fn exports_path_historys_filter_and_the_grids_filter_edit_at_their_caret() {
     keys(&mut app, &[KeyCode::Enter]);
     assert_eq!(app.sql.results(app.editor.session()).unwrap().statements[0].view.filter, "123");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;");
+}
+
+/// Where the last draw put the form's `stop`: its text field's cells when it has one, else its row or button.
+fn stop_at(app: &App, stop: sql_core::Stop) -> Rect {
+    app.form_at.iter().rev().find(|(_, s, _)| *s == stop).map(|(r, ..)| *r).unwrap_or_else(|| panic!("{stop:?} is drawn"))
+}
+
+#[test]
+fn a_click_in_the_form_focuses_a_field_at_its_caret_steps_a_choice_and_presses_a_button() {
+    let (dir, mut app, path) = console("select 1;\n");
+    std::fs::write(dir.path().join("config/lenz-sql/b.db"), "").unwrap();
+    keys(&mut app, &menu_row(&Command::AddConnection));
+    type_text(&mut app, "bee");
+    // A click in the second field focuses it with the caret at the click; typing goes there.
+    screen(&mut app, 100, 30);
+    let at = stop_at(&app, sql_core::Stop::Field(Field::Path));
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), at.x + 3, at.y);
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), at.x + 3, at.y);
+    assert_eq!(form(&app).focus, sql_core::Stop::Field(Field::Path));
+    type_text(&mut app, "b.db");
+    // Back in the first, mid-text: the caret after its first letter; a drag from there selects.
+    screen(&mut app, 100, 30);
+    let at = stop_at(&app, sql_core::Stop::Field(Field::Name));
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), at.x + 1, at.y);
+    screen(&mut app, 100, 30);
+    mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), at.x + 2, at.y);
+    mouse(&mut app, MouseEventKind::Up(MouseButton::Left), at.x + 2, at.y);
+    type_text(&mut app, "x");
+    assert_eq!((name(&app), form(&app).value(Field::Path).to_owned()), ("bxe".to_owned(), "b.db".to_owned()));
+    // A choice field: the first click focuses it, the next steps it.
+    screen(&mut app, 100, 30);
+    let at = stop_at(&app, sql_core::Stop::Field(Field::Production));
+    for _ in 0..2 {
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), at.x + 1, at.y);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), at.x + 1, at.y);
+    }
+    assert_eq!((form(&app).focus, form(&app).value(Field::Production)), (sql_core::Stop::Field(Field::Production), "yes"));
+    // The Kind row: focused by a click, then the next kind.
+    screen(&mut app, 100, 30);
+    let at = stop_at(&app, sql_core::Stop::Kind);
+    for _ in 0..2 { mouse(&mut app, MouseEventKind::Down(MouseButton::Left), at.x + 1, at.y); }
+    assert_eq!((form(&app).focus, form(&app).kind), (sql_core::Stop::Kind, sql_core::connections::Kind::Duckdb));
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), at.x + 1, at.y);
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), at.x + 1, at.y);
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), at.x + 1, at.y);
+    assert_eq!(form(&app).kind, sql_core::connections::Kind::Sqlite, "around the kinds");
+    // Cancel by its button.
+    screen(&mut app, 100, 30);
+    let at = stop_at(&app, sql_core::Stop::Cancel);
+    mouse(&mut app, MouseEventKind::Down(MouseButton::Left), at.x + 1, at.y);
+    assert_eq!(app.sql.dialog(), None);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;\n");
+}
+
+#[test]
+fn a_dialog_narrower_than_the_label_still_draws_the_focused_field() {
+    let (_dir, mut app, _) = console("select 1;\n");
+    keys(&mut app, &menu_row(&Command::AddConnection));
+    type_text(&mut app, "bee");
+    for width in [3, 6, 10, 14, 16, 20, 24] {
+        let rows = screen(&mut app, width, 30);
+        let at = app.field_at;
+        assert!(at.width >= 1 && at.right() <= width, "{width} columns: {at:?} {rows:#?}");
+        let shown: String = rows[usize::from(at.y)].chars().skip(usize::from(at.x)).take(usize::from(at.width)).collect();
+        assert!(at.width < 4 || shown.contains("ee"), "{width} columns: {shown:?} {rows:#?}");
+    }
+    // A wide enough box keeps the label beside it.
+    let rows = screen(&mut app, 30, 30);
+    assert!(rows[usize::from(app.field_at.y)].contains("Name") && rows[usize::from(app.field_at.y)].contains("bee"), "{rows:#?}");
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
 }

@@ -299,6 +299,48 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
     for dir in [gui_dir.path(), tui_dir.path()] { assert!(dir.join("data/lenz-sql/consoles/bee/console.sql").exists()); }
 }
 
+/// The connection form through both adapters' pointers: a click in its second field focuses it and typing goes
+/// there; both save the same list.
+#[gpui::test]
+fn a_click_in_the_forms_second_field_types_there_in_both_adapters(cx: &mut TestAppContext) {
+    let ((gui_dir, gui_console), (tui_dir, _)) = (workspace(""), workspace(""));
+    for dir in [gui_dir.path(), tui_dir.path()] { rusqlite::Connection::open(dir.join("config/lenz-sql/b.db")).unwrap().execute_batch(NUMBERS).unwrap(); }
+    let base = gui_dir.path().to_owned();
+    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), None)).unwrap();
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_console };
+    gui.v.simulate_resize(size(px(900.0), px(700.0)));
+    gui.settle();
+    let mut tui = App::new(config(tui_dir.path()));
+    let none = KeyModifiers::NONE;
+    let add = sql_core::MENU.iter().position(|c| *c == sql_core::Command::AddConnection).unwrap();
+    gui.v.simulate_keystrokes(&format!("f7 {}enter b e e", "down ".repeat(add)));
+    let mut keys = vec![(KeyCode::F(7), none)];
+    keys.extend(std::iter::repeat_n((KeyCode::Down, none), add));
+    keys.extend([(KeyCode::Enter, none), (KeyCode::Char('b'), none), (KeyCode::Char('e'), none), (KeyCode::Char('e'), none)]);
+    tui_keys(&mut tui, &keys);
+    // The click: the window's path field, the terminal's path cells.
+    gui.v.update(|w, cx| { let _ = w.draw(cx); });
+    let at = gui.v.debug_bounds("text-path").expect("the path field is drawn");
+    gui.v.simulate_click(at.center(), gpui::Modifiers::none());
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+    terminal.draw(|f| tui.draw(f)).unwrap();
+    let cells = tui.form_at.iter().rev().find(|(_, s, _)| *s == sql_core::Stop::Field(sql_core::Field::Path)).unwrap().0;
+    for kind in [crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left), crossterm::event::MouseEventKind::Up(crossterm::event::MouseButton::Left)] {
+        tui.handle(crossterm::event::Event::Mouse(crossterm::event::MouseEvent { kind, column: cells.x + 2, row: cells.y, modifiers: none }));
+    }
+    let form = |sql: &Sql| match sql.dialog() { Some(Dialog::Form(f)) => f.clone(), other => panic!("{other:?}") };
+    assert_eq!(gui.window.read_with(&gui.v, |w, _| form(w.sql())).unwrap(), form(&tui.sql), "after the click");
+    assert_eq!(form(&tui.sql).focus, sql_core::Stop::Field(sql_core::Field::Path));
+    gui.v.simulate_keystrokes("b . d b enter");
+    tui_keys(&mut tui, &[(KeyCode::Char('b'), none), (KeyCode::Char('.'), none), (KeyCode::Char('d'), none), (KeyCode::Char('b'), none), (KeyCode::Enter, none)]);
+    gui.settle();
+    settle_until(&mut tui, |app| !app.sql.busy());
+    let list = |dir: &Path| std::fs::read_to_string(dir.join("config/lenz-sql/connections.toml")).unwrap().replace(&dir.display().to_string(), "");
+    assert_eq!(list(gui_dir.path()), list(tui_dir.path()));
+    assert!(list(tui_dir.path()).ends_with("\n[[connection]]\nname = \"bee\"\nkind = \"sqlite\"\npath = \"b.db\"\n"), "{}", list(tui_dir.path()));
+}
+
 /// A chart drawn by its toggle, changed by its side bar and the keys, dropped by the toggle, then exports by the CSV
 /// button and the keys, through both adapters' real clicks and keys: the same plot, dialog, notice and file bytes.
 #[gpui::test]
