@@ -901,8 +901,8 @@ impl SqlWindow {
         if !same || self.grid.2 != s.cursor {
             if row_at < top { top = row_at; }
             if row_at >= top + shown { top = row_at + 1 - shown; }
-            // The columns slide to show the cursor's, after the row numbers'.
-            self.columns.scroll_to_item(s.cursor.1 + 1);
+            // The columns slide to show the cursor's (after the row numbers'), and the row numbers with the first.
+            self.columns.scroll_to_item(if s.cursor.1 == 0 { 0 } else { s.cursor.1 + 1 });
         }
         top = top.min(s.order.len().saturating_sub(shown));
         let active = self.sql.area() == Area::Results;

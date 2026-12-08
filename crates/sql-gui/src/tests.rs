@@ -295,6 +295,28 @@ fn the_grid_follows_the_cursor_to_a_column_past_its_right_edge_and_back(cx: &mut
     draw(&mut f.v);
     let cell = f.v.debug_bounds("value-0-0").expect("the first column's value");
     assert!(cell.left() >= pane.left() && cell.right() <= pane.right() + px(1.0), "{cell:?} inside {pane:?}");
+    let number = f.v.debug_bounds("row-0").expect("the first row's number");
+    assert!(number.left() >= pane.left(), "the row numbers back in view: {number:?} in {pane:?}");
+    // Down the rows the cursor's stays above the summary.
+    for _ in 0..40 { f.v.simulate_keystrokes("down"); }
+    draw(&mut f.v);
+    let (cell, summary) = (f.v.debug_bounds("value-40-0").expect("the cursor's row"), f.v.debug_bounds("summary").expect("the summary"));
+    assert!(cell.bottom() <= summary.top() + px(1.0), "{cell:?} over the summary {summary:?}");
+}
+
+/// A paste with the Database panel holding the keys reaches neither the console nor the panel's search, as in the
+/// terminal.
+#[gpui::test]
+fn a_paste_with_the_panel_holding_the_keys_leaves_the_console_unchanged(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    let path = console(&mut f, "select 1;", 0);
+    f.v.simulate_keystrokes("alt-1");
+    assert_eq!(read(&mut f, |w, _| w.sql.area()), Area::Panel);
+    f.v.write_to_clipboard(gpui::ClipboardItem::new_string("xyz".into()));
+    f.v.simulate_keystrokes("ctrl-v");
+    assert_eq!(text_of(&mut f), "select 1;");
+    assert_eq!(read(&mut f, |w, _| w.sql.panel().search().query().to_owned()), "");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;");
 }
 
 /// A vertical wheel scrolls the grid's rows alone; a horizontal one slides its columns.
