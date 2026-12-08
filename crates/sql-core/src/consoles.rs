@@ -45,9 +45,14 @@ pub struct Files {
 }
 
 impl Files {
-    /// The list at `path`; a missing or unreadable one is empty.
+    /// The list at `path`; a missing or unreadable one is empty. One that does not parse is kept aside as
+    /// `files.json.unreadable` for the user, rather than written over at the next pick.
     pub fn load(path: Option<PathBuf>) -> Self {
-        let picked = path.as_deref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let text = path.as_deref().and_then(|p| std::fs::read_to_string(p).ok());
+        let picked = text.map(|t| serde_json::from_str(&t).unwrap_or_else(|_| {
+            if let Some(p) = &path { let _ = std::fs::rename(p, p.with_extension("json.unreadable")); }
+            BTreeMap::new()
+        })).unwrap_or_default();
         Self { path, picked }
     }
 
@@ -59,8 +64,8 @@ impl Files {
         let Some(path) = &self.path else { return Ok(()) };
         let text = serde_json::to_string_pretty(&self.picked).map_err(|e| e.to_string())?;
         if let Some(dir) = path.parent() { std::fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
-        let temp = path.with_extension("json.tmp");
-        std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, path)).map_err(|e| format!("{}: {e}", path.display()))
+        let entry = lenz_content::write::Entry::File { bytes: text.into_bytes(), mode: None };
+        lenz_content::write::put(path, &entry).map_err(|e| format!("{}: {e}", path.display()))
     }
 }
 
@@ -109,6 +114,13 @@ mod tests {
         let list = d.path().join("state/files.json");
         let mut files = Files::load(Some(list.clone()));
         files.set("/w/report.sql".into(), "a".into()).unwrap();
-        assert_eq!(Files::load(Some(list)).get(Path::new("/w/report.sql")), Some("a"));
+        assert_eq!(Files::load(Some(list.clone())).get(Path::new("/w/report.sql")), Some("a"));
+        // A list that does not parse is kept aside, not written over.
+        std::fs::write(&list, "{ broken").unwrap();
+        let mut files = Files::load(Some(list.clone()));
+        assert_eq!(files.get(Path::new("/w/report.sql")), None);
+        files.set("/w/other.sql".into(), "b".into()).unwrap();
+        assert_eq!(std::fs::read_to_string(list.with_extension("json.unreadable")).unwrap(), "{ broken");
+        assert_eq!(Files::load(Some(list)).get(Path::new("/w/other.sql")), Some("b"));
     }
 }

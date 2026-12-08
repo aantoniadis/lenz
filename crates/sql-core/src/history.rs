@@ -84,9 +84,9 @@ impl History {
         let Some(file) = &self.file else { return Ok(()) };
         if let Some(dir) = file.parent() { lenz_content::write::private_dir_builder().recursive(true).create(dir).map_err(|e| e.to_string())?; }
         if self.lines >= LIMIT + LIMIT / 10 {
+            // Rewritten whole, the newest kept, by a rename: a crash meanwhile leaves the old file.
             let text: String = self.entries.iter().filter_map(|e| serde_json::to_string(e).ok()).map(|l| l + "\n").collect();
-            let mut out = lenz_content::write::private_file_options().write(true).create(true).truncate(true).open(file).map_err(|e| e.to_string())?;
-            out.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+            lenz_content::write::put(file, &lenz_content::write::Entry::File { bytes: text.into_bytes(), mode: Some(0o600) }).map_err(|e| e.to_string())?;
             self.lines = self.entries.len();
         } else {
             let mut out = lenz_content::write::private_file_options().append(true).create(true).open(file).map_err(|e| e.to_string())?;
