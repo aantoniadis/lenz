@@ -110,10 +110,13 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   under the pointer its nearest X and values. The GUI paints round 1-2-5 ticks over faint rules, every category label
   that fits (else shortened), the axes' column names, bars with gaps and rounded ends, and a crosshair with a box of
   the values under the pointer; the terminal draws braille lines and points and half-block bars on the same ticks,
-  with every category label that fits and a column marking the pointer.
+  with every category label that fits and a column marking the pointer. Over text categories a chart draws the
+  first 1,000 and its summary counts the rest. Exact numbers (PostgreSQL `numeric`, DuckDB `DECIMAL`, integers past
+  64 bits) chart and sort by value and keep the server's digits in the grid, copies and exports (JSON writes them
+  as strings); dates on the X axis may carry a UTC offset and are placed in UTC.
 - Export: **Export Result…** (F7, `e` in the grid, or the results heading's **CSV** button, which opens it with CSV
   and its path chosen, so Enter saves) writes CSV (RFC 4180), TSV, JSON (an array of objects, numbers,
-  booleans and NULL typed) or JSON Lines. The file path is typed in the dialog (`~/` is the home folder; the home folder is
+  booleans and NULL typed; exact numbers as strings, so no digit is lost) or JSON Lines. The file path is typed in the dialog (`~/` is the home folder; the home folder is
   offered first), Left/Right change the format and rows; an existing file is replaced only after a second Export.
   The fetched rows (in the view's order) are written at once; **Whole result** runs a plain read (SELECT, VALUES,
   SHOW, EXPLAIN without ANALYZE) again on the connection and streams every row, past the 200,000-row bound, Stop
@@ -129,7 +132,8 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   open, Rollback kept in a narrow window); other
   programs see the changes only after Commit. Transaction control (`BEGIN`, `COMMIT`, `ROLLBACK`, `END`, `ABORT`,
   `START`, `PREPARE TRANSACTION`, but not `ROLLBACK TO` a savepoint) and `ATTACH` are refused unsent; Edit and
-  Delete wait for the transaction's end, and the whole-result export for Read-Only. A failed statement or Stop inside it leaves
+  Delete of that connection wait for the transaction's end (the list and the panel refuse its row; the others can be
+  edited and deleted meanwhile), and the whole-result export for Read-Only. A failed statement or Stop inside it leaves
   the transaction aborted where the database does (PostgreSQL always, SQLite and DuckDB when they roll it back):
   Lenz says so, and only Rollback goes on. **Read-Only** reopens the connection read-only once no transaction is
   open: Commit or Rollback first. A **Production** connection's panel row, its console tabs and the status item show in the error
