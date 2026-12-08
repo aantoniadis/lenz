@@ -174,11 +174,9 @@ pub(crate) fn draw_plot(buf: &mut Buffer, area: Rect, plot: &Plot, (y_title, x_t
     if area.height < 4 || area.width < 12 { return None; }
     put(buf, row(area, 0), &format!(" {y_title}"), dim);
     let body_h = area.height - 2;
-    // The most round ticks that fit one every other row and still end on the range's ends.
+    // The most round ticks that fit one every other row.
     let fit = usize::from(body_h / 2).max(2);
-    let ys = (1..=5).rev().map(|n| chart::ticks(plot.y, n))
-        .find(|t| t.len() <= fit && t.len() >= 2 && t.first() == Some(&plot.y.0) && t.last() == Some(&plot.y.1))
-        .unwrap_or_else(|| vec![plot.y.0, plot.y.1]);
+    let ys = (1..=5).rev().map(|n| chart::ticks(plot.y, n)).find(|t| t.len() <= fit && t.len() >= 2).unwrap_or_else(|| vec![plot.y.0, plot.y.1]);
     let labels: Vec<String> = ys.iter().map(|v| plot.y_label(*v)).collect();
     let label_w = labels.iter().map(|l| l.width()).max().unwrap_or(1) as u16;
     if area.width < label_w + 8 { return None; }
@@ -186,17 +184,8 @@ pub(crate) fn draw_plot(buf: &mut Buffer, area: Rect, plot: &Plot, (y_title, x_t
     let span = |(a, b): (f64, f64)| if b > a { b - a } else { 1.0 };
     let line_of = |v: f64| plot_at.y + ((plot.y.1 - v) / span(plot.y) * f64::from(plot_at.height - 1)).round().clamp(0.0, f64::from(plot_at.height - 1)) as u16;
     let col_of = |x: f64| plot_at.x as f64 + (x - plot.x.0) / span(plot.x) * f64::from(plot_at.width);
-    let rule = mix(p.bg, p.dim, 0.3);
     for (v, label) in ys.iter().zip(&labels) {
-        let y = line_of(*v);
-        put(buf, Rect { x: area.x + 1 + label_w - label.width() as u16, y, width: label.width() as u16, height: 1 }, label, dim);
-        for x in plot_at.x..plot_at.right() { buf[(x, y)].set_symbol("┈").set_style(style(rule, p.bg)); }
-    }
-    // The pointer's column behind the series.
-    let shown = hover.and_then(|x| plot.hover(x));
-    if let Some(h) = &shown {
-        let x = (col_of(h.x).floor() as u16).clamp(plot_at.x, plot_at.right() - 1);
-        for y in plot_at.y..plot_at.bottom() { buf[(x, y)].set_symbol("│").set_style(style(mix(p.bg, p.dim, 0.6), p.bg)); }
+        put(buf, Rect { x: area.x + 1 + label_w - label.width() as u16, y: line_of(*v), width: label.width() as u16, height: 1 }, label, dim);
     }
     let unit = match plot.kind {
         Kind::Histogram => span(plot.x) / chart::BINS as f64,
@@ -238,11 +227,26 @@ pub(crate) fn draw_plot(buf: &mut Buffer, area: Rect, plot: &Plot, (y_title, x_t
             let graph = if plot.kind == Kind::Line { GraphType::Line } else { GraphType::Scatter };
             let datasets = plot.series.iter().enumerate().map(|(i, s)| Dataset::default().marker(Marker::Braille).graph_type(graph)
                 .style(Style::default().fg(Color::from_u32(chart::color(p, i)))).data(&s.points)).collect();
+            // The chart's canvas paints its background: the theme's, not the terminal's.
             Chart::new(datasets)
+                .style(style(p.fg, p.bg))
                 .x_axis(RAxis::default().bounds([plot.x.0, plot.x.1]))
                 .y_axis(RAxis::default().bounds([plot.y.0, plot.y.1]))
                 .render(plot_at, buf);
         }
+    }
+    // The ticks' rules and the pointer's column behind the series: on the cells they left blank.
+    let behind = |buf: &mut Buffer, x: u16, y: u16, symbol: &str, fg: u32| {
+        let cell = &mut buf[(x, y)];
+        if cell.symbol() == " " || cell.symbol() == "\u{2800}" { cell.set_symbol(symbol).set_style(style(fg, p.bg)); }
+    };
+    let rule = mix(p.bg, p.dim, 0.3);
+    for v in &ys {
+        for x in plot_at.x..plot_at.right() { behind(buf, x, line_of(*v), "┈", rule); }
+    }
+    if let Some(h) = hover.and_then(|x| plot.hover(x)) {
+        let x = (col_of(h.x).floor() as u16).clamp(plot_at.x, plot_at.right() - 1);
+        for y in plot_at.y..plot_at.bottom() { behind(buf, x, y, "│", mix(p.bg, p.dim, 0.6)); }
     }
     // X labels on the last row, never over each other or the X title.
     let labels_at = row(area, area.height - 1);
