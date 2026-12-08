@@ -594,7 +594,8 @@ fn edit_renames_keeping_the_folder_and_delete_keeps_or_trashes_it() {
 fn panel_rows(sql: &Sql) -> Vec<String> {
     sql.panel().rows().iter().map(|r| {
         let mark = match r.expanded { Some(true) => "▾ ", Some(false) => "▸ ", None => "" };
-        format!("{}{mark}{}", "  ".repeat(r.depth), r.label)
+        let detail = if r.detail.is_empty() { String::new() } else { format!(" {}", r.detail) };
+        format!("{}{mark}{}{detail}", "  ".repeat(r.depth), r.label)
     }).collect()
 }
 
@@ -608,7 +609,7 @@ fn the_database_panel_shows_consoles_and_a_schema_read_once_expanded_and_refresh
     let mut f = fixture(&[("Numbers", NUMBERS)]);
     assert_eq!(panel_rows(&f.sql), ["▸ Numbers"]);
     assert_eq!(f.sql.panel().rows()[0].item, panel::Item::Connection(connections::Kind::Sqlite));
-    assert_eq!(f.sql.panel().rows()[0].icon().glyph, 'S');
+    assert_eq!(f.sql.panel().rows()[0].icon(&lenz_content::theme::DARCULA).glyph, 'S');
     f.run(Command::FocusPanel);
     assert_eq!((f.sql.area(), f.sql.panel().selected()), (Area::Panel, Some(0)));
     f.run(Command::PanelKey(Key::Right, 10));
@@ -624,12 +625,13 @@ fn the_database_panel_shows_consoles_and_a_schema_read_once_expanded_and_refresh
     f.settle(|s, _| panel_rows(s).iter().any(|r| r == "    ▸ t"));
     f.run(Command::PanelToggle(row_at(&f.sql, "t")));
     assert_eq!(&panel_rows(&f.sql)[4..], ["    ▾ t", "      x INTEGER", "      label TEXT"]);
-    assert_eq!(f.sql.run(Command::PanelActivate(row_at(&f.sql, "x INTEGER")), &mut f.editor), Err("A column has nothing to open"));
+    assert_eq!(f.sql.run(Command::PanelActivate(row_at(&f.sql, "x")), &mut f.editor), Err("A column has nothing to open"));
     // A table made elsewhere shows after Refresh; an older Refresh's schema arriving late is dropped.
     let db = f.dir.path().join("Numbers.db");
     rusqlite::Connection::open(&db).unwrap().execute_batch("create table u(y)").unwrap();
     f.run(Command::PanelSelect(row_at(&f.sql, "Numbers")));
-    f.run(Command::RefreshSchema);
+    // Read before settling: once the schema arrives, its request is cleared.
+    f.sql.run(Command::RefreshSchema, &mut f.editor).unwrap();
     let (serial, request) = (f.sql.links[0].serial, f.sql.links[0].schema);
     f.settle(|s, _| panel_rows(s).iter().any(|r| r == "    ▸ u"));
     let empty = Arc::new(Catalog::default());
@@ -655,6 +657,46 @@ fn the_database_panel_shows_consoles_and_a_schema_read_once_expanded_and_refresh
     f.run(Command::PanelSelect(0));
     f.run(Command::EditConnection);
     assert!(matches!(f.sql.dialog(), Some(Dialog::Form(_))), "{:?}", f.sql.dialog());
+}
+
+/// A connection's row offers its own menu (a right-click or Shift+F10) and an Edit mark (a click or F2), each acting on
+/// that row's connection whatever the active file's is.
+#[test]
+fn a_connections_row_menu_and_edit_mark_act_on_that_connection() {
+    let mut f = fixture(&[("Numbers", NUMBERS), ("Other", NUMBERS)]);
+    let numbers_console = f.console("Numbers");
+    f.open(&numbers_console, "select 1;");
+    let other = row_at(&f.sql, "Other");
+    f.run(Command::PanelMenu(other));
+    assert_eq!((f.sql.area(), f.sql.panel().selected()), (Area::Panel, Some(other)), "the row is selected and takes the keys");
+    assert_eq!(f.sql.dialog(), Some(&Dialog::RowMenu { selected: 0 }));
+    let (title, rows) = f.sql.row_menu(&f.editor).unwrap();
+    assert_eq!(title, "Other");
+    assert_eq!(rows.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>(), PANEL_MENU);
+    assert_eq!(rows.iter().find(|(c, _)| *c == Command::ReadOnly).unwrap().1, Err("The connection is read-only already"));
+    f.run(Command::MenuMove(Move::Down));
+    f.run(Command::MenuMove(Move::Up));
+    f.run(Command::MenuRun);
+    let Some(Dialog::Form(form)) = f.sql.dialog() else { panic!("{:?}", f.sql.dialog()) };
+    assert_eq!(form.value(Field::Name), "Other", "Edit opened Other's form, not the active file's Numbers");
+    f.run(Command::Dismiss);
+    // The menu's Refresh Schema and New Console act on its row's connection too.
+    f.run(Command::PanelMenu(other));
+    let new = PANEL_MENU.iter().position(|c| *c == Command::NewConsole).unwrap();
+    f.run(Command::MenuPick(new));
+    f.settle(|_, e| active_file(e).is_some_and(|p| p.ends_with("Other/console 2.sql")));
+    // The Edit mark: straight to the form; refused on a row that is not a connection, or with no connections file.
+    let numbers = row_at(&f.sql, "Numbers");
+    f.run(Command::PanelEdit(numbers));
+    let Some(Dialog::Form(form)) = f.sql.dialog() else { panic!("{:?}", f.sql.dialog()) };
+    assert_eq!(form.value(Field::Name), "Numbers");
+    f.run(Command::Dismiss);
+    f.run(Command::PanelToggle(numbers));
+    let consoles = row_at(&f.sql, "Consoles");
+    assert_eq!(f.sql.run(Command::PanelEdit(consoles), &mut f.editor), Err("Only a connection's row edits it"));
+    assert!(f.sql.run(Command::PanelMenu(consoles), &mut f.editor).is_ok(), "any row of a connection has its menu");
+    f.run(Command::Dismiss);
+    assert_eq!(f.sql.run(Command::PanelMenu(99), &mut f.editor), Err(NO_ROW));
 }
 
 #[test]

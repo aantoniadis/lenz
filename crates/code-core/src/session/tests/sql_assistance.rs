@@ -162,7 +162,7 @@ fn metadata_requires_explicit_connect_and_rejects_expiry_disconnect_and_old_repl
     assert!(s.sql_metadata_details().contains("configured; disconnected"));
     assert!(s.state().activity_log().back().unwrap().contains("source configured"));
     assert_eq!(s.sql_work.metadata.pending, None);
-    let catalog = || crate::sql_metadata::Catalog { relations: vec![crate::sql_metadata::Relation { name:"public.lenz_metadata_fixture".into(), columns:vec![crate::sql_metadata::Column{name:"id".into(),data_type:"integer".into()}] }],functions:vec![],file:None };
+    let catalog = || crate::sql_metadata::Catalog { relations: vec![crate::sql_metadata::Relation { name:"public.lenz_metadata_fixture".into(), columns:vec![crate::sql_metadata::Column{name:"id".into(),data_type:"integer".into()}], view:false }],functions:vec![],file:None };
     let seq = s.sql_work.metadata.seq.fetch_add(1, Ordering::AcqRel) + 1;
     s.sql_work.metadata.pending = Some(seq);
     s.sql_metadata_reply(seq, Ok(catalog()));
@@ -298,7 +298,7 @@ fn duckdb_catalog_completes_default_schema_table_names_and_columns() {
                 ("\"other\".\"other_only\"", "other_id"), ("\"main\".\"user.data\"", "id"),
                 ("\"main\".\"odd\"\"name\"", "id"),
             ].into_iter().map(|(name, column)| crate::sql_metadata::Relation {
-                name: name.into(), columns: vec![crate::sql_metadata::Column { name: column.into(), data_type: "integer".into() }],
+                name: name.into(), columns: vec![crate::sql_metadata::Column { name: column.into(), data_type: "integer".into() }], view: false,
             }).collect(), ..Default::default()
         }));
         s.dispatch(Command::Select(Selection { anchor: caret, head: caret }));
@@ -321,7 +321,7 @@ fn completion_after_a_finished_sql_statement_reports_no_names_without_claiming_d
                 let request = s.sql_work.metadata.seq.fetch_add(1, Ordering::AcqRel) + 1;
                 s.sql_work.metadata.pending = Some(request);
                 s.sql_metadata_reply(request, Ok(crate::sql_metadata::Catalog {
-                    relations: vec![crate::sql_metadata::Relation { name: "main.users".into(), columns: vec![crate::sql_metadata::Column { name: "id".into(), data_type: "integer".into() }] }],
+                    relations: vec![crate::sql_metadata::Relation { name: "main.users".into(), columns: vec![crate::sql_metadata::Column { name: "id".into(), data_type: "integer".into() }], view: false }],
                     ..Default::default()
                 }));
             }

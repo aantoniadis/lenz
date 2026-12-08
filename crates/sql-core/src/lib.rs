@@ -276,6 +276,10 @@ pub enum Command {
     PanelSearch(lenz_content::tree::SearchInput),
     /// The panel's width in character cells (a drag of its edge).
     PanelWidth(u16),
+    /// The menu of the connection of the panel's row at this index (a right-click, Shift+F10): its row is selected.
+    PanelMenu(usize),
+    /// Edit the connection of the panel's row at this index, a connection's own row (its Edit mark, F2).
+    PanelEdit(usize),
     /// Read the target connection's schema and consoles again.
     RefreshSchema,
     /// A new console file in the target connection's folder, opened.
@@ -300,6 +304,14 @@ pub enum Command {
     /// Roll back the open write transaction, also an aborted one.
     Rollback,
 }
+
+/// Whether a command can run now, else why not.
+pub type Ready = Result<(), &'static str>;
+
+/// The rows of a connection's menu in the Database panel ([`Dialog::RowMenu`]), each acting on that row's connection.
+pub const PANEL_MENU: &[Command] = &[
+    Command::EditConnection, Command::NewConsole, Command::RefreshSchema, Command::AllowWrites, Command::ReadOnly, Command::DeleteConnection,
+];
 
 /// A move of the grid's selection; a page is the rows the adapter shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -401,6 +413,8 @@ impl Command {
             Command::PanelActivate(_) => "Open in Database Panel",
             Command::PanelSearch(_) => "Search Database Panel",
             Command::PanelWidth(_) => "Resize Database Panel",
+            Command::PanelMenu(_) => "Connection Menu",
+            Command::PanelEdit(_) => "Edit Connection…",
             Command::RefreshSchema => "Refresh Schema",
             Command::NewConsole => "New Console",
             Command::LocateConsole => "Select Opened Console",
@@ -443,6 +457,8 @@ pub enum Effect {
 pub enum Dialog {
     /// The command menu, with the row index of [`MENU`] selected.
     Commands { selected: usize },
+    /// The menu of the panel's selected row's connection, with the row index of [`PANEL_MENU`] selected.
+    RowMenu { selected: usize },
     /// The connection list, to choose one `to` use.
     Connections { selected: usize, to: Choose },
     /// The Add or Edit Connection form.
@@ -918,8 +934,8 @@ impl Sql {
 
     /// Whether `command` can run now, else why not.
     pub fn availability(&self, command: &Command, editor: &Session) -> Result<(), &'static str> {
-        let list = matches!(self.dialog, Some(Dialog::Commands { .. } | Dialog::Connections { .. } | Dialog::History { .. } | Dialog::Delete { .. }
-            | Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)));
+        let list = matches!(self.dialog, Some(Dialog::Commands { .. } | Dialog::RowMenu { .. } | Dialog::Connections { .. } | Dialog::History { .. }
+            | Dialog::Delete { .. } | Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)));
         match command {
             Command::Quit => Ok(()),
             Command::Stop => self.ready(command, editor),
@@ -930,12 +946,13 @@ impl Sql {
             Command::MenuRun | Command::MenuPick(_) => {
                 let pick = match (command, &self.dialog) {
                     (Command::MenuPick(i), _) => *i,
-                    (_, Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. } | Dialog::Delete { selected, .. }
-                        | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. }))) => *selected,
+                    (_, Some(Dialog::Commands { selected } | Dialog::RowMenu { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
+                        | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. }))) => *selected,
                     _ => 0,
                 };
                 match &self.dialog {
                     Some(Dialog::Commands { .. }) => MENU.get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
+                    Some(Dialog::RowMenu { .. }) => PANEL_MENU.get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
                     Some(Dialog::Connections { .. }) => self.connections.get(pick).map(|_| ()).ok_or("No such connection"),
                     Some(Dialog::History { .. }) => self.history(editor).get(pick).map(|_| ()).ok_or("No such entry"),
                     Some(Dialog::Delete { .. }) => self.delete_choices(editor).get(pick).map_or(Err("No such choice"), |(_, ready)| *ready),
@@ -1064,9 +1081,19 @@ impl Sql {
             Command::MenuMove(_) | Command::MenuRun | Command::MenuPick(_) => Err("No list is open"),
             Command::FocusPanel | Command::TogglePanel | Command::PanelWidth(_) => Ok(()),
             Command::PanelKey(..) | Command::PanelSearch(_) | Command::PanelSelect(_) | Command::PanelToggle(_) | Command::PanelActivate(_)
-                if !self.panel.shown => Err(PANEL_HIDDEN),
+                | Command::PanelMenu(_) | Command::PanelEdit(_) if !self.panel.shown => Err(PANEL_HIDDEN),
             Command::PanelKey(..) | Command::PanelSearch(_) => Ok(()),
             Command::PanelSelect(i) => self.panel.rows().get(*i).map(|_| ()).ok_or(NO_ROW),
+            Command::PanelMenu(i) => match self.panel.rows().get(*i) {
+                None => Err(NO_ROW),
+                Some(r) if r.connection.is_empty() => Err("This row belongs to no connection"),
+                Some(_) => Ok(()),
+            },
+            Command::PanelEdit(i) => match self.panel.rows().get(*i) {
+                None => Err(NO_ROW),
+                Some(r) if !r.is_connection() => Err("Only a connection's row edits it"),
+                Some(_) => self.ready(&Command::EditConnection, editor),
+            },
             Command::PanelToggle(i) => match self.panel.rows().get(*i) {
                 None => Err(NO_ROW),
                 Some(r) if r.expanded.is_none() => Err("This row holds no others"),
@@ -1078,7 +1105,7 @@ impl Sql {
                 Some(r) => match r.item {
                     panel::Item::Console(_) => Ok(()),
                     panel::Item::AddConnection => self.ready(&Command::AddConnection, editor),
-                    panel::Item::Column => Err("A column has nothing to open"),
+                    panel::Item::Column(_) => Err("A column has nothing to open"),
                     _ => Err("Nothing to open here"),
                 },
             },
@@ -1181,13 +1208,15 @@ impl Sql {
                 let rows = match &self.dialog {
                     Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)) => self.choices(editor.session()).map_or(0, |c| c.1.len()),
                     Some(Dialog::Commands { .. }) => MENU.len(),
+                    Some(Dialog::RowMenu { .. }) => PANEL_MENU.len(),
                     Some(Dialog::Connections { .. }) => self.connections.len(),
                     Some(Dialog::Delete { .. }) => DELETE_CHOICES,
                     Some(Dialog::History { .. }) => self.history(editor.session()).len(),
                     _ => 0,
                 };
-                if let Some(Dialog::Commands { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. } | Dialog::Delete { selected, .. }
-                    | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. })) = &mut self.dialog {
+                if let Some(Dialog::Commands { selected } | Dialog::RowMenu { selected } | Dialog::Connections { selected, .. } | Dialog::History { selected, .. }
+                    | Dialog::Delete { selected, .. } | Dialog::Chart { selected, .. } | Dialog::Export(Export { selected, .. }) | Dialog::Compare(Compare { selected, .. }))
+                    = &mut self.dialog {
                     let last = rows.saturating_sub(1);
                     *selected = match to {
                         Move::Up => selected.saturating_sub(1),
@@ -1207,6 +1236,11 @@ impl Sql {
                 match self.dialog.take() {
                     Some(Dialog::Commands { selected }) => {
                         if let Some(chosen) = MENU.get(pick(selected)).cloned() {
+                            return self.run(chosen, editor).unwrap_or(Effect::None);
+                        }
+                    }
+                    Some(Dialog::RowMenu { selected }) => {
+                        if let Some(chosen) = PANEL_MENU.get(pick(selected)).cloned() {
                             return self.run(chosen, editor).unwrap_or(Effect::None);
                         }
                     }
@@ -1381,6 +1415,16 @@ impl Sql {
                 if let Some(i) = self.panel.search_input(input) { return self.run(Command::PanelActivate(i), editor).unwrap_or(Effect::None); }
             }
             Command::PanelWidth(width) => self.panel.set_width(width),
+            Command::PanelMenu(i) => {
+                self.area = Area::Panel;
+                self.panel.select(i);
+                self.dialog = Some(Dialog::RowMenu { selected: 0 });
+            }
+            Command::PanelEdit(i) => {
+                self.area = Area::Panel;
+                self.panel.select(i);
+                return self.apply(Command::EditConnection, editor);
+            }
             Command::RefreshSchema => {
                 let Some(c) = self.target(editor.session()).cloned() else { return Effect::None };
                 self.panel.read_consoles(&self.consoles);
@@ -1677,6 +1721,14 @@ impl Sql {
         self.dialog = None;
         self.refresh();
         self.notice = Some(notice);
+    }
+
+    /// The open row menu's connection name and its rows, each with whether it can run now.
+    pub fn row_menu(&self, editor: &Session) -> Option<(String, Vec<(Command, Ready)>)> {
+        if !matches!(self.dialog, Some(Dialog::RowMenu { .. })) { return None; }
+        let row = self.panel.selected_row()?;
+        let name = self.connections.iter().find(|c| c.id == row.connection)?.name.clone();
+        Some((name, PANEL_MENU.iter().map(|c| (c.clone(), self.ready(c, editor))).collect()))
     }
 
     /// Delete Connection's choices, each with why it cannot be chosen.

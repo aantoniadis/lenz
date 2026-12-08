@@ -7,7 +7,7 @@ use crate::sql_metadata::{Catalog, Column, Relation};
 use crate::actions::CommandGroup;
 
 fn orders() -> Arc<Catalog> {
-    Arc::new(Catalog { relations: vec![Relation { name: "main.orders".into(), columns: vec![Column { name: "id".into(), data_type: "INTEGER".into() }] }], functions: vec![], file: None })
+    Arc::new(Catalog { relations: vec![Relation { name: "main.orders".into(), columns: vec![Column { name: "id".into(), data_type: "INTEGER".into() }], view: false }], functions: vec![], file: None })
 }
 
 fn sql_host() -> Host {

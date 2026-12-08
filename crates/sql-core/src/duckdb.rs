@@ -315,16 +315,17 @@ impl Cli {
 
     /// The schema's tables and views with their columns, for completion.
     fn catalog(&mut self) -> Result<Result<Catalog, String>, Ended> {
-        let sql = "select table_schema, table_name, column_name, data_type from information_schema.columns \
-                   where table_catalog = current_database() order by table_schema, table_name, ordinal_position";
+        let sql = "select c.table_schema, c.table_name, c.column_name, c.data_type, t.table_type from information_schema.columns c \
+                   join information_schema.tables t on t.table_catalog = c.table_catalog and t.table_schema = c.table_schema and t.table_name = c.table_name \
+                   where c.table_catalog = current_database() order by c.table_schema, c.table_name, c.ordinal_position";
         Ok(self.query(sql, CATALOG_ROWS)?.map(|(_, rows)| {
             let mut relations: Vec<Relation> = Vec::new();
             for row in rows {
-                let [schema, table, column, data_type] = <[String; 4]>::try_from(row).unwrap_or_default();
+                let [schema, table, column, data_type, view] = <[String; 5]>::try_from(row).unwrap_or_default();
                 let name = if schema == "main" { table } else { format!("{schema}.{table}") };
                 if relations.last().is_none_or(|r| r.name != name) {
                     if relations.len() == 2000 { break; }
-                    relations.push(Relation { name, columns: Vec::new() });
+                    relations.push(Relation { name, columns: Vec::new(), view: view == "VIEW" });
                 }
                 if let Some(r) = relations.last_mut() { r.columns.push(Named { name: column, data_type }); }
             }

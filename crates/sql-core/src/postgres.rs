@@ -753,7 +753,7 @@ impl Session {
 /// refused as PostgreSQL's catalog is.
 fn redshift_catalog_queries() -> Vec<String> {
     vec![
-        format!("SELECT quote_ident(schema_name) || '.' || quote_ident(table_name) FROM svv_all_tables WHERE database_name = current_database() \
+        format!("SELECT quote_ident(schema_name) || '.' || quote_ident(table_name), table_type FROM svv_all_tables WHERE database_name = current_database() \
             AND {} ORDER BY schema_name, table_name LIMIT 513", redshift_schemas("schema_name")),
         format!("WITH r AS (SELECT schema_name, table_name FROM svv_all_tables WHERE database_name = current_database() AND {} \
             ORDER BY schema_name, table_name LIMIT 513) SELECT quote_ident(c.schema_name) || '.' || quote_ident(c.table_name), \
@@ -770,7 +770,7 @@ fn redshift_catalog(tables: &[Table]) -> Result<Catalog, String> {
     let cell = |row: &[Option<String>], i: usize| row.get(i).cloned().flatten().unwrap_or_default();
     let [relations, columns, functions] = [0, 1, 2].map(|i| tables.get(i).map_or(&[][..], Vec::as_slice));
     let mut catalog = Catalog {
-        relations: relations.iter().map(|r| Relation { name: cell(r, 0), columns: Vec::new() }).collect(),
+        relations: relations.iter().map(|r| Relation { name: cell(r, 0), columns: Vec::new(), view: cell(r, 1) == "VIEW" }).collect(),
         functions: functions.iter().map(|r| Function { name: cell(r, 0), arguments: cell(r, 1), result: cell(r, 2) }).collect(),
         file: None,
     };

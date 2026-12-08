@@ -54,9 +54,10 @@ fn values_keep_types_null_and_empty_text_apart_and_survive_quotes_and_line_break
     let Some(cli) = cli() else { return };
     let dir = tempfile::tempdir().unwrap();
     let path = database(&cli, dir.path(), "create table t(a int, b varchar, c double, d boolean, e decimal(10,2), f blob); \
-        insert into t values (1, 'x,y', 1.5, true, 3.14, '\\x5C\\x00A'::blob), (2, '', null, false, null, ''::blob), (3, e'line\\n\"q\" é', 2, null, 1, null);");
+        insert into t values (1, 'x,y', 1.5, true, 3.14, '\\x5C\\x00A'::blob), (2, '', null, false, null, ''::blob), (3, e'line\\n\"q\" é', 2, null, 1, null); \
+        create view v as select a from t;");
     let (db, rx, catalog) = opened(cli, &path);
-    assert_eq!(catalog.relations.iter().map(|r| (r.name.as_str(), r.columns.len())).collect::<Vec<_>>(), [("t", 6)]);
+    assert_eq!(catalog.relations.iter().map(|r| (r.name.as_str(), r.columns.len(), r.view)).collect::<Vec<_>>(), [("t", 6, false), ("v", 1, true)]);
     let (columns, rows, more) = ran(&db, &rx, 1, "select * from t order by a").unwrap();
     let columns = columns.unwrap();
     assert_eq!(columns.iter().map(|c| (c.name.as_str(), c.declared.as_deref())).collect::<Vec<_>>(),

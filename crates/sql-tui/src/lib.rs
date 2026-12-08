@@ -39,6 +39,8 @@ lenz sql --tui takes the same arguments.";
 
 /// How often the run timer repaints while something runs; never when idle.
 const TICK: Duration = Duration::from_millis(100);
+/// A connection row's Edit mark in a Nerd Font (codicon `edit`).
+const EDIT_GLYPH: &str = "\u{ea73}";
 /// The narrowest Database panel whose title shows (and takes clicks on) its + and ×.
 const TITLE_BUTTONS: u16 = 12;
 
@@ -202,6 +204,11 @@ pub struct App {
     panel_seen: u64,
     panel_page: usize,
     panel_drag: bool,
+    /// The panel's row under the pointer, where its row menu was asked for (a right-click's cell; `None` from a key,
+    /// under the selected row) and the menu's box at the last draw.
+    panel_hover: Option<usize>,
+    menu_at: Option<(u16, u16)>,
+    menu_box: Rect,
     /// The write transaction's bar at the last draw, with its Commit and Rollback buttons' columns.
     tx_at: (Rect, Vec<(std::ops::Range<u16>, Command)>),
 }
@@ -229,6 +236,9 @@ impl App {
             panel_seen: 0,
             panel_page: 1,
             panel_drag: false,
+            panel_hover: None,
+            menu_at: None,
+            menu_box: Rect::default(),
             tx_at: (Rect::default(), Vec::new()),
         };
         app.sql.sync(&mut app.editor);
@@ -314,36 +324,74 @@ impl App {
         }
     }
 
-    /// The Database panel's keys: speed search while typing, the tree's moves, Esc back to Lenz Code's view.
+    /// The Database panel's keys: speed search while typing, the tree's moves, F2 edits the selected connection,
+    /// Shift+F10 or the Menu key opens its row's menu, Esc back to Lenz Code's view.
     fn panel_key(&mut self, key: KeyEvent) {
         let searching = !self.sql.panel().search().query().is_empty();
-        let command = if let Some(input) = tree::search_input(key, searching) { Command::PanelSearch(input) }
+        let selected = self.sql.panel().selected();
+        let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        let command = if let (Some(i), true, KeyCode::F(2)) = (selected, plain && !shift, key.code) { Command::PanelEdit(i) }
+            else if let (Some(i), true, KeyCode::F(10) | KeyCode::Menu) = (selected, plain, key.code) && (shift || key.code == KeyCode::Menu) {
+                self.menu_at = None;
+                Command::PanelMenu(i)
+            }
+            else if let Some(input) = tree::search_input(key, searching) { Command::PanelSearch(input) }
             else if key.code == KeyCode::Esc { Command::SwitchArea }
             else if let Some(k) = tree::key(key.code).filter(|_| !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)) { Command::PanelKey(k, self.panel_page) }
             else { return };
         self.command(command);
     }
 
-    /// The pointer over the Database panel: its title's + and ×, a row (a chevron expands or collapses, a node or
-    /// console opens, another row is selected), the wheel, and its edge, dragged to resize it. Returns whether it was
-    /// the panel's.
+    /// The column of a connection row's Edit mark, at the row's end left of its problem's mark if it has one.
+    fn edit_mark(&self, problem: bool) -> u16 {
+        self.panel_at.right().saturating_sub(if problem { 4 } else { 2 })
+    }
+
+    /// The pointer over an open row menu: a click on a row runs it, one beside the box closes it.
+    fn menu_mouse(&mut self, mouse: crossterm::event::MouseEvent) {
+        let b = self.menu_box;
+        let inside = mouse.column >= b.x && mouse.column < b.right() && mouse.row >= b.y && mouse.row < b.bottom();
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) if inside => {
+                // The rows scroll to keep the selected one in view, as drawn.
+                let Some(Dialog::RowMenu { selected }) = self.sql.dialog() else { return };
+                let first = (selected + 1).saturating_sub(usize::from(b.height.saturating_sub(2)));
+                if mouse.row > b.y && mouse.row + 1 < b.bottom() { self.command(Command::MenuPick(first + usize::from(mouse.row - b.y - 1))); }
+            }
+            MouseEventKind::Down(_) => self.command(Command::Dismiss),
+            _ => {}
+        }
+    }
+
+    /// The pointer over the Database panel, docked on the right: its title's + and ×, a row (a chevron expands or
+    /// collapses, a connection's Edit mark edits it, a node or console opens, another row is selected; a right-click
+    /// opens its connection's menu), the wheel, and its edge (the line on its left), dragged to resize it. Returns
+    /// whether it was the panel's.
     fn panel_mouse(&mut self, mouse: crossterm::event::MouseEvent) -> bool {
         let at = self.panel_at;
         // A release ends an edge drag even when a dialog opened or the panel hid since it began.
         if mouse.kind == MouseEventKind::Up(MouseButton::Left) && self.panel_drag { self.panel_drag = false; return true; }
         if at.is_empty() || self.sql.dialog().is_some() { return false; }
-        let edge = mouse.column == at.right() && mouse.row >= at.y && mouse.row < at.bottom();
+        let edge = mouse.column + 1 == at.x && mouse.row >= at.y && mouse.row < at.bottom();
         match mouse.kind {
             MouseEventKind::Drag(MouseButton::Left) if self.panel_drag => {
-                self.command(Command::PanelWidth(mouse.column.saturating_sub(at.x)));
+                // The line follows the pointer: leftwards widens the panel.
+                self.command(Command::PanelWidth(at.right().saturating_sub(mouse.column + 1)));
                 return true;
             }
             MouseEventKind::Down(MouseButton::Left) if edge => { self.panel_drag = true; return true; }
             _ => {}
         }
         let inside = mouse.column >= at.x && mouse.column < at.right() && mouse.row >= at.y && mouse.row < at.bottom();
+        let hover = (inside && mouse.row > at.y).then(|| self.panel_top + usize::from(mouse.row - at.y - 1)).filter(|i| *i < self.sql.panel().rows().len());
+        self.panel_hover = hover;
         if !inside { return false; }
         match mouse.kind {
+            MouseEventKind::Down(MouseButton::Right) => if let Some(i) = hover {
+                self.menu_at = Some((mouse.column, mouse.row));
+                self.command(Command::PanelMenu(i));
+            },
             MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
                 let len = self.sql.panel().rows().len();
                 let top = if mouse.kind == MouseEventKind::ScrollDown { self.panel_top + 3 } else { self.panel_top.saturating_sub(3) };
@@ -359,7 +407,9 @@ impl App {
                 let Some(row) = self.sql.panel().rows().get(i) else { return true };
                 // The chevron's cell, as the tree component paints it.
                 let chevron = mouse.column == at.x + 1 + 2 * row.depth.min(20) as u16;
+                let mark = self.edit_mark(row.problem.is_some());
                 let command = match &row.item {
+                    Item::Connection(_) if mouse.column == mark && mark > at.x + 1 => Command::PanelEdit(i),
                     _ if row.expanded.is_some() && chevron => Command::PanelToggle(i),
                     _ if row.expanded.is_some() => Command::PanelActivate(i),
                     Item::Console(_) | Item::AddConnection => Command::PanelActivate(i),
@@ -419,6 +469,7 @@ impl App {
             if self.sql.dialog().is_none() { self.editor.0.handle(Event::Mouse(mouse)); }
             return;
         }
+        if matches!(self.sql.dialog(), Some(Dialog::RowMenu { .. })) { return self.menu_mouse(mouse); }
         if self.panel_mouse(mouse) { return; }
         // The transaction bar's Commit and Rollback.
         let (bar, buttons) = &self.tx_at;
@@ -498,7 +549,7 @@ impl App {
             _ => None,
         };
         let command = match dialog {
-            Dialog::Commands { .. } | Dialog::Connections { .. } | Dialog::Delete { .. } => list(key.code),
+            Dialog::Commands { .. } | Dialog::RowMenu { .. } | Dialog::Connections { .. } | Dialog::Delete { .. } => list(key.code),
             Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_) => match (key.code, dialog) {
                 (KeyCode::Left, _) => Some(Command::MenuCycle(false)),
                 (KeyCode::Right, _) => Some(Command::MenuCycle(true)),
@@ -574,15 +625,15 @@ impl App {
         let full = frame.area();
         let palette = **self.editor.session().state().palette();
         let p = &palette;
-        // The Database panel on the left, half the screen at most, then a line; Lenz Code's view and the pane take the
-        // rest.
+        // The Database panel on the right, half the screen at most, after a line; Lenz Code's view (its menu and
+        // Back/Forward at the top left) and the pane take the rest.
         let panel_w = if self.sql.panel().shown { self.sql.panel().width.min(full.width / 2) } else { 0 };
-        self.panel_at = Rect { width: panel_w, ..full };
+        self.panel_at = Rect { x: full.right() - panel_w, width: panel_w, ..full };
         let area = if panel_w > 0 {
             self.draw_panel(frame.buffer_mut(), p);
-            let line = Rect { x: full.x + panel_w, width: 1, ..full };
+            let line = Rect { x: self.panel_at.x - 1, width: 1, ..full };
             for y in line.y..line.bottom() { put(frame.buffer_mut(), Rect { y, height: 1, ..line }, "│", style(p.border, p.bg)); }
-            Rect { x: full.x + panel_w + 1, width: full.width - panel_w - 1, ..full }
+            Rect { width: full.width - panel_w - 1, ..full }
         } else { full };
         // An open write transaction keeps a bar with Commit and Rollback at the bottom, whatever file is active.
         let area = match self.sql.transaction(self.editor.session()).map(|(name, tx)| (name.to_owned(), tx)) {
@@ -659,11 +710,25 @@ impl App {
         let highlights: Vec<_> = shown.iter().map(|(_, r)| panel.highlight(&r.label)).collect();
         // A Production connection's row in the error colour.
         let tone = |r: &sql_core::panel::Row| if matches!(r.item, Item::Connection(_)) && self.sql.production(&r.connection) { p.error } else { p.fg };
-        let rows = shown.iter().zip(&highlights).map(|((i, r), highlight)| Row {
-            id: &r.id, depth: r.depth, label: &r.label, icon: r.icon(), expanded: r.expanded, tone: tone(r), highlight, selected: Some(*i) == selected,
-            marked: false, ends: [r.problem.as_ref().map(|_| ("!", p.error)), None, None, None], disabled: (r.item == Item::Note).then_some(""),
-        });
+        // A connection's Edit mark shows while the pointer is over its row or it is selected.
+        let edit = |i: usize, r: &sql_core::panel::Row| r.is_connection() && (self.panel_hover == Some(i) || Some(i) == selected);
+        let rows: Vec<_> = shown.iter().zip(&highlights).map(|((i, r), highlight)| Row {
+            id: &r.id, depth: r.depth, label: &r.label, icon: r.icon(p), expanded: r.expanded, tone: tone(r), highlight, selected: Some(*i) == selected,
+            marked: false, ends: [r.problem.as_ref().map(|_| ("!", p.error)), edit(*i, r).then_some((EDIT_GLYPH, p.accent)), None, None],
+            disabled: (r.item == Item::Note).then_some(""),
+        }).collect();
+        // Each column's type after its name, dimmed at the row's end, shortened to the room the name leaves.
+        let details: Vec<_> = rows.iter().zip(&shown).map(|(row, (_, r))| (r.detail.as_str(), tree::label_x(row, true) + row.label.width() as u16)).collect();
         tree::paint(buf, rows_at, rows, p, self.sql.area() == Area::Panel, true);
+        for (n, (detail, label_end)) in details.into_iter().enumerate().take(usize::from(rows_at.height)) {
+            if detail.is_empty() { continue; }
+            // Two cells after the name, one before the panel's edge.
+            let room = usize::from(rows_at.width.saturating_sub(label_end + 3));
+            if room < 4 { continue; }
+            let text = clip(detail, room);
+            let x = rows_at.right() - 1 - text.width() as u16;
+            buf.set_stringn(x, rows_at.y + n as u16, &text, room, Style::default().fg(Color::from_u32(p.dim)));
+        }
     }
 
     /// The heading with the active file's result tabs and the keys, then the shown result: its error, or its grid,
@@ -854,6 +919,29 @@ impl App {
         };
         let session = self.editor.session();
         match &open {
+            Dialog::RowMenu { selected: at } => {
+                // A box at the right-click, or under the selected row from a key, kept inside the screen; a row it
+                // cannot run now is dimmed, its reason the notice once picked.
+                let Some((name, rows)) = self.sql.row_menu(session) else { return };
+                let inner_w = rows.iter().map(|(c, _)| c.label().width()).chain([name.width()]).max().unwrap_or(0) + 2;
+                let (w, h) = ((inner_w as u16 + 2).min(area.width), (rows.len() as u16 + 2).min(area.height));
+                let (x, y) = self.menu_at.unwrap_or_else(|| {
+                    let row = self.sql.panel().selected().unwrap_or(0).saturating_sub(self.panel_top);
+                    (self.panel_at.x + 2, self.panel_at.y + 2 + row as u16)
+                });
+                let bounds = Rect { x: x.min(area.right() - w), y: y.min(area.bottom() - h), width: w, height: h };
+                let block = Block::default().borders(Borders::ALL).border_style(base.fg(Color::from_u32(p.border))).title(clip(&name, usize::from(w.saturating_sub(2))).into_owned()).style(base);
+                let inner = block.inner(bounds);
+                frame.render_widget(Clear, bounds);
+                frame.render_widget(block, bounds);
+                let lines: Vec<Line> = rows.iter().enumerate().map(|(i, (c, ready))| {
+                    let st = if i == *at { selected } else { base };
+                    Line::styled(format!(" {}", c.label()), if ready.is_ok() { st } else { st.fg(Color::from_u32(p.dim)) })
+                }).collect();
+                let first = (*at + 1).saturating_sub(usize::from(inner.height));
+                frame.render_widget(Paragraph::new(lines.into_iter().skip(first).collect::<Vec<_>>()).style(base), inner);
+                self.menu_box = bounds;
+            }
             Dialog::Commands { selected: at } => {
                 let rows = MENU.iter().map(|c| {
                     let key = c.key(true).map(|k| format!("  {k}")).unwrap_or_default();

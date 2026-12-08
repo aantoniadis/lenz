@@ -5,7 +5,7 @@ use serde::Deserialize;
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Column { pub name: String, pub data_type: String }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
-pub struct Relation { pub name: String, pub columns: Vec<Column> }
+pub struct Relation { pub name: String, pub columns: Vec<Column>, #[serde(default)] pub view: bool }
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Function { pub name: String, pub arguments: String, pub result: String }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -33,12 +33,12 @@ SET LOCAL statement_timeout = '3000ms';
 SET LOCAL lock_timeout = '500ms';
 SET LOCAL search_path = pg_catalog;
 WITH rels AS (
- SELECT c.oid, quote_ident(n.nspname)||'.'||quote_ident(c.relname) AS name
+ SELECT c.oid, quote_ident(n.nspname)||'.'||quote_ident(c.relname) AS name, c.relkind IN ('v','m') AS view
  FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
  WHERE c.relkind IN ('r','p','v','m','f') AND n.nspname NOT IN ('pg_catalog','information_schema') AND n.nspname NOT LIKE 'pg_toast%' AND n.nspname NOT LIKE 'pg_temp%'
  ORDER BY n.nspname,c.relname LIMIT 513
 ), relations AS (
- SELECT r.name, COALESCE((SELECT json_agg(json_build_object('name',quote_ident(a.attname),'data_type',pg_catalog.format_type(a.atttypid,a.atttypmod)) ORDER BY a.attnum) FROM pg_catalog.pg_attribute a WHERE a.attrelid=r.oid AND a.attnum>0 AND NOT a.attisdropped),'[]'::json) AS columns FROM rels r
+ SELECT r.name, r.view, COALESCE((SELECT json_agg(json_build_object('name',quote_ident(a.attname),'data_type',pg_catalog.format_type(a.atttypid,a.atttypmod)) ORDER BY a.attnum) FROM pg_catalog.pg_attribute a WHERE a.attrelid=r.oid AND a.attnum>0 AND NOT a.attisdropped),'[]'::json) AS columns FROM rels r
 ), funcs AS (
  SELECT quote_ident(n.nspname)||'.'||quote_ident(p.proname) AS name, pg_catalog.pg_get_function_arguments(p.oid) AS arguments, pg_catalog.pg_get_function_result(p.oid) AS result
  FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace

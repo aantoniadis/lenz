@@ -369,16 +369,18 @@ fn untimed_hides_only_durations() {
 
 /// What both adapters' Database panels must agree on: each row's id and expansion, the selection, whether it shows,
 /// where keys go, the notice and the active file.
-type PanelSeen = (Vec<(String, Option<bool>)>, Option<usize>, bool, Area, Option<String>, Option<PathBuf>);
+type PanelSeen = (Option<String>, Vec<(String, Option<bool>, String)>, Option<usize>, bool, Area, Option<String>, Option<PathBuf>);
 
 fn panel_seen(sql: &Sql, session: &Session) -> PanelSeen {
     let p = sql.panel();
     let active = session.state().active().map(|t| t.source().strip_prefix(sql.consoles()).unwrap_or(t.source()).to_owned());
-    (p.rows().iter().map(|r| (r.id.clone(), r.expanded)).collect(), p.selected(), p.shown, sql.area(), sql.notice().map(untimed), active)
+    // A form by its connection's name: each folder's database path differs.
+    let dialog = match sql.dialog() { Some(Dialog::Form(f)) => Some(format!("Form {}", f.value(sql_core::Field::Name))), d => d.map(|d| format!("{d:?}")) };
+    (dialog, p.rows().iter().map(|r| (r.id.clone(), r.expanded, r.detail.clone())).collect(), p.selected(), p.shown, sql.area(), sql.notice().map(untimed), active)
 }
 
 /// The Database panel through both adapters' keys: open a console, read the schema, Refresh after a change, hide and
-/// show; each step leaves both panels and files alike.
+/// show, a connection's row menu and Edit; each step leaves both panels, dialogs and files alike.
 #[gpui::test]
 fn the_database_panel_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     let ((gui_dir, gui_console), (tui_dir, tui_console)) = (workspace(""), workspace(""));
@@ -413,6 +415,12 @@ fn the_database_panel_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
         ("Refresh after a table was made", refresh_gui, refresh_tui, Some("u")),
         ("Alt+1 with the keys hides it", "alt-1".into(), vec![(KeyCode::Char('1'), alt)], None),
         ("Alt+1 shows it again", "alt-1".into(), vec![(KeyCode::Char('1'), alt)], None),
+        ("Shift+F10 opens the connection's menu", "home shift-f10".into(), vec![(KeyCode::Home, none), (KeyCode::F(10), KeyModifiers::SHIFT)], None),
+        ("moving in it and Esc", "down escape".into(), vec![(KeyCode::Down, none), (KeyCode::Esc, none)], None),
+        ("F2 edits the selected connection", "f2".into(), vec![(KeyCode::F(2), none)], None),
+        ("Esc leaves its form", "escape".into(), vec![(KeyCode::Esc, none)], None),
+        ("its menu's Edit Connection…", "shift-f10 enter".into(), vec![(KeyCode::F(10), KeyModifiers::SHIFT), (KeyCode::Enter, none)], None),
+        ("Esc again", "escape".into(), vec![(KeyCode::Esc, none)], None),
     ];
     for (step, keys, terminal, label) in steps {
         if step.starts_with("Refresh") {
@@ -429,8 +437,10 @@ fn the_database_panel_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
             settle_until(&mut tui, |app| !app.sql.busy());
         }
         crate::tests::screen(&mut tui, 100, 30);
-        let (.., shown, area, _, _) = compare(&mut gui, &mut tui, step);
+        let (dialog, .., shown, area, _, _) = compare(&mut gui, &mut tui, step);
         if step.starts_with("Alt+1 with") { assert!(!shown && area == Area::Editor, "{step}"); }
+        if step.starts_with("Shift+F10") { assert_eq!(dialog.as_deref(), Some("RowMenu { selected: 0 }"), "{step}"); }
+        if step.starts_with("F2") || step.starts_with("its menu") { assert_eq!(dialog.as_deref(), Some("Form Numbers"), "{step}"); }
     }
     let (.., shown, area, _, active) = compare(&mut gui, &mut tui, "the end");
     assert!(shown && area == Area::Panel);

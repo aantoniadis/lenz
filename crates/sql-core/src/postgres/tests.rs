@@ -100,10 +100,11 @@ fn ran(pg: &Postgres, rx: &async_channel::Receiver<Event>, id: u64, sql: &str) -
 fn postgres_in_a_disposable_container() {
     let Some(db) = Container::start() else { return };
     db.sql("create table t(a int, b float8, c boolean, d bytea, e numeric, f text); insert into t values (1, 1.5, true, '\\x0aff', 12.50, null); \
-        create sequence s; create table big as select generate_series(1, 5000000) as x").unwrap();
+        create sequence s; create table big as select generate_series(1, 5000000) as x; create view tv as select a from t").unwrap();
     let (pg, rx, catalog) = open(db.server(Tls::Disable));
     let catalog = catalog.unwrap();
-    assert!(catalog.relations.iter().any(|r| r.name == "public.t" && r.columns.len() == 6), "{:?}", catalog.relations);
+    assert!(catalog.relations.iter().any(|r| r.name == "public.t" && r.columns.len() == 6 && !r.view), "{:?}", catalog.relations);
+    assert!(catalog.relations.iter().any(|r| r.name == "public.tv" && r.view), "a view is told from a table");
 
     // Typed values from the text the server prints.
     let (rows, more, _) = ran(&pg, &rx, 1, "select * from t").unwrap();
@@ -364,11 +365,12 @@ fn redshift_refuses_unload_and_sends_only_queries_through_a_cursor() {
 fn redshift_catalog_rows_build_its_relations_and_functions() {
     let rows = |rows: &[&[&str]]| -> Table { rows.iter().map(|r| r.iter().map(|v| Some((*v).to_owned())).collect()).collect() };
     // As SVV_ALL_TABLES, SVV_ALL_COLUMNS and SVV_REDSHIFT_FUNCTIONS return them for the catalog queries.
-    let catalog = redshift_catalog(&[rows(&[&["public.sales"], &["public.empty"]]),
+    let catalog = redshift_catalog(&[rows(&[&["public.sales", "TABLE"], &["public.empty", "VIEW"]]),
         rows(&[&["public.sales", "id", "integer"], &["public.sales", "note", "character varying(256)"], &["public.gone", "x", "integer"]]),
         rows(&[&["public.f_add", "integer, integer", "integer"]])]).unwrap();
     assert_eq!(catalog.relations.iter().map(|r| (r.name.as_str(), r.columns.len())).collect::<Vec<_>>(), [("public.sales", 2), ("public.empty", 0)]);
     assert_eq!(catalog.relations[0].columns[1].data_type, "character varying(256)");
+    assert_eq!(catalog.relations.iter().map(|r| r.view).collect::<Vec<_>>(), [false, true], "a view is told from a table");
     assert_eq!((catalog.functions[0].name.as_str(), catalog.functions[0].arguments.as_str()), ("public.f_add", "integer, integer"));
     let many: Table = (0..513).map(|i| vec![Some(format!("public.t{i}"))]).collect();
     assert!(redshift_catalog(&[many]).is_err(), "more than 512 relations is refused");
@@ -458,6 +460,7 @@ fn the_redshift_path_reads_svv_views_without_savepoints_and_stop_ends_the_sessio
     let catalog = catalog.unwrap();
     assert_eq!(catalog.relations.iter().map(|r| (r.name.as_str(), r.columns.len())).collect::<Vec<_>>(), [("public.recent", 1), ("public.sales", 2)]);
     assert_eq!(catalog.relations[1].columns[1].data_type, "character varying(256)");
+    assert_eq!(catalog.relations.iter().map(|r| r.view).collect::<Vec<_>>(), [true, false], "SVV_ALL_TABLES tells a view");
     assert_eq!(catalog.functions.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["public.f_add"]);
 
     // Read-only, the database's refusal; a query pages through a cursor; anything else runs as itself.

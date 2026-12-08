@@ -190,13 +190,13 @@ fn read(conn: &Connection, queries: &[String]) -> Result<Vec<Table>, String> {
 /// The schema's tables and views with their columns, for completion. Bounded: a huge schema completes partly.
 fn catalog(conn: &Connection) -> rusqlite::Result<code_core::sql_metadata::Catalog> {
     use code_core::sql_metadata::{Catalog, Column as Named, Relation};
-    let mut names = conn.prepare("SELECT name FROM sqlite_schema WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name LIMIT 2000")?;
-    let names: Vec<String> = names.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+    let mut names = conn.prepare("SELECT name, type FROM sqlite_schema WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name LIMIT 2000")?;
+    let names: Vec<(String, String)> = names.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
     let mut columns = conn.prepare("SELECT name, type FROM pragma_table_info(?1)")?;
     let mut relations = Vec::with_capacity(names.len());
-    for name in names {
+    for (name, kind) in names {
         let found = columns.query_map([&name], |row| Ok(Named { name: row.get(0)?, data_type: row.get(1)? }))?.collect::<Result<_, _>>()?;
-        relations.push(Relation { name, columns: found });
+        relations.push(Relation { name, columns: found, view: kind == "view" });
     }
     Ok(Catalog { relations, functions: Vec::new(), file: None })
 }
@@ -414,6 +414,14 @@ mod tests {
         let path = dir.join(name);
         Connection::open(&path).unwrap().execute_batch(sql).unwrap();
         path
+    }
+
+    #[test]
+    fn the_catalog_tells_views_from_tables() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("create table t(x integer, y text); create view v as select x from t;").unwrap();
+        let found = catalog(&conn).unwrap();
+        assert_eq!(found.relations.iter().map(|r| (r.name.as_str(), r.columns.len(), r.view)).collect::<Vec<_>>(), [("t", 2, false), ("v", 1, true)]);
     }
 
     fn next(events: &async_channel::Receiver<Event>) -> Event {

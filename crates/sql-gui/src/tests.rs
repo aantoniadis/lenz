@@ -653,20 +653,26 @@ fn the_connection_form_adds_tests_edits_and_deletes_through_clicks_and_keys(cx: 
     assert!(read(&mut f, |w, _| w.sql.consoles().join("bee/console.sql").exists()));
 }
 
-/// The Database panel's labels and expansion, `▸`/`▾` before a node, two spaces a level.
+/// The Database panel's labels and expansion, `▸`/`▾` before a node, two spaces a level, and a column's type.
 fn panel_rows(f: &mut Fixture) -> Vec<String> {
     read(f, |w, _| w.sql.panel().rows().iter().map(|r| {
         let mark = match r.expanded { Some(true) => "▾ ", Some(false) => "▸ ", None => "" };
-        format!("{}{mark}{}", "  ".repeat(r.depth), r.label)
+        let detail = if r.detail.is_empty() { String::new() } else { format!(" {}", r.detail) };
+        format!("{}{mark}{}{detail}", "  ".repeat(r.depth), r.label)
     }).collect())
 }
 
-/// A click on the panel's row `i` (as shown from its top), on its label.
-fn click_row(f: &mut Fixture, i: usize) {
+/// The point of the panel's row `i` (as shown from its top), at `x` across the rows (0 to 1).
+fn row_point(f: &mut Fixture, i: usize, x: f32) -> gpui::Point<gpui::Pixels> {
     draw(&mut f.v);
     let rows = f.v.debug_bounds("panel-rows").expect("the panel's rows are drawn");
     let (line, top) = read(f, |w, _| (w.line_h(), w.panel_top));
-    let at = point(rows.origin.x + rows.size.width - px(10.0), rows.origin.y + px(line * ((i - top) as f32 + 0.5)));
+    point(rows.origin.x + rows.size.width * x, rows.origin.y + px(line * ((i - top) as f32 + 0.5)))
+}
+
+/// A click on the panel's row `i` (as shown from its top), past its label, clear of its end marks.
+fn click_row(f: &mut Fixture, i: usize) {
+    let at = row_point(f, i, 0.6);
     f.v.simulate_click(at, Modifiers::none());
     settle(f, |_, _| true);
 }
@@ -697,9 +703,13 @@ fn each_connection_kind_shows_its_logo_and_hiding_the_panel_releases_them(cx: &m
 fn the_database_panel_opens_a_console_reads_the_schema_and_hides_by_clicks_and_keys(cx: &mut TestAppContext) {
     let mut f = fixture(cx, Some(NUMBERS));
     assert_host_chrome(&mut f);
-    // Lenz Code's view starts right of the panel and its edge.
+    // Lenz Code's view, its menu first, starts at the window's left edge; the panel is docked on the right.
     let (panel, editor) = (f.v.debug_bounds("db-panel").expect("the panel is drawn"), read(&mut f, |w, cx| w.editor.read(cx).commands_button_for_test()));
-    assert!(editor.is_some_and(|b| b.origin.x >= panel.right()), "{editor:?} beside {panel:?}");
+    assert!(editor.is_some_and(|b| b.right() < panel.origin.x), "{editor:?} left of {panel:?}");
+    let nav = read(&mut f, |w, cx| w.editor.read(cx).nav_buttons().into_iter().map(|b| (b.0, b.2)).collect::<Vec<_>>());
+    let back = nav.iter().find(|b| b.1 == CommandId::Back).expect("Back is drawn");
+    assert!(back.0 < 80.0, "the menu then Back start the window's top left: {nav:?}");
+    assert_eq!(panel.right(), px(900.0), "the panel ends at the window's right edge");
     assert_eq!(panel_rows(&mut f), ["▸ Numbers"]);
     click_row(&mut f, 0);
     click_row(&mut f, 1);
@@ -715,28 +725,31 @@ fn the_database_panel_opens_a_console_reads_the_schema_and_hides_by_clicks_and_k
     settle(&mut f, |_, _| true);
     assert_eq!(&panel_rows(&mut f)[4..], ["    ▾ t", "      x INTEGER", "      label TEXT"]);
     f.v.simulate_keystrokes("l a");
-    assert_eq!(read(&mut f, |w, _| w.sql.panel().selected_row().map(|r| r.label.clone())), Some("label TEXT".into()));
+    assert_eq!(read(&mut f, |w, _| w.sql.panel().selected_row().map(|r| r.label.clone())), Some("label".into()));
     f.v.simulate_keystrokes("escape escape");
     settle(&mut f, |_, _| true);
     assert_eq!(read(&mut f, |w, _| w.sql.area()), Area::Editor);
     f.v.simulate_keystrokes("x");
     assert_eq!(std::fs::read_to_string(&console).unwrap(), "", "typing went to the text, unsaved");
     assert_eq!(text_of(&mut f), "x");
-    // Its edge drags its width; × hides it and gives Lenz Code's view the room; Alt+1 shows it with the keys.
+    // Its edge, on its left, drags its width: leftwards widens it; × hides it and gives Lenz Code's view the room;
+    // Alt+1 shows it with the keys.
     let (edge, width) = (f.v.debug_bounds("panel-edge").expect("the edge is drawn").center(), read(&mut f, |w, _| w.sql.panel().width));
+    assert!(edge.x < panel.origin.x, "the edge is the panel's left side");
     let cell = lenz_gpui::cell_w(read(&mut f, |w, _| w.font_size));
-    let to = point(edge.x + px(10.0 * cell), edge.y);
+    let to = point(edge.x - px(10.0 * cell), edge.y);
     f.v.simulate_mouse_down(edge, MouseButton::Left, Modifiers::none());
     f.v.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
     f.v.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
     assert_eq!(read(&mut f, |w, _| w.sql.panel().width), width + 10);
     draw(&mut f.v);
-    let gutter = |f: &mut Fixture| read(f, |w, cx| w.editor.read(cx).run_control_point(0, 0)).expect("a run column").0;
-    let before = gutter(&mut f);
+    // The view's right-aligned Commands button shows its width.
+    let commands = |f: &mut Fixture| read(f, |w, cx| w.editor.read(cx).commands_button_for_test()).expect("Commands is drawn").right();
+    let before = commands(&mut f);
     click(&mut f, "panel-hide");
     draw(&mut f.v);
     assert!(f.v.debug_bounds("db-panel").is_none());
-    assert!(gutter(&mut f) < before - 50.0, "the view took the width");
+    assert!(commands(&mut f) > before + px(50.0), "the view took the width");
     assert_eq!(text_of(&mut f), "x", "hiding changed no document");
     f.v.simulate_keystrokes("alt-1");
     draw(&mut f.v);
@@ -750,6 +763,64 @@ fn the_database_panel_opens_a_console_reads_the_schema_and_hides_by_clicks_and_k
     // The + in its title opens the connection form.
     click(&mut f, "panel-add");
     assert!(matches!(dialog(&mut f), Some(Dialog::Form(_))));
+}
+
+/// A connection's row: a right-click opens its menu at the pointer, the Edit mark (shown under the pointer) and F2
+/// open its form, Shift+F10 its menu under the row; each acts on that row's connection, and no key reaches the
+/// console under them.
+#[gpui::test]
+fn a_connections_row_menu_and_edit_mark_open_its_form_by_clicks_and_keys(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    let path = console(&mut f, "select 1;", 0);
+    let name = |f: &mut Fixture| match dialog(f) { Some(Dialog::Form(form)) => form.value(sql_core::Field::Name).to_owned(), other => panic!("no form: {other:?}") };
+    // A right-click opens the menu where it was clicked, with the row selected and the panel holding the keys.
+    let at = row_point(&mut f, 0, 0.5);
+    f.v.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    f.v.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    draw(&mut f.v);
+    assert_eq!(dialog(&mut f), Some(Dialog::RowMenu { selected: 0 }));
+    let menu = f.v.debug_bounds("row-menu").expect("the row menu is drawn");
+    // At the pointer, pushed left to stay inside the window.
+    assert!(menu.origin.x <= at.x && menu.right() <= px(900.0) && (menu.origin.y - at.y).abs() < px(2.0), "{menu:?} {at:?}");
+    assert_eq!(read(&mut f, |w, _| (w.sql.area(), w.sql.panel().selected())), (Area::Panel, Some(0)));
+    // Keys move in it; Esc closes it; a click beside it closes it too.
+    f.v.simulate_keystrokes("down x");
+    assert_eq!(dialog(&mut f), Some(Dialog::RowMenu { selected: 1 }));
+    f.v.simulate_keystrokes("escape");
+    assert_eq!(dialog(&mut f), None);
+    f.v.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    f.v.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    click(&mut f, "menu-backdrop");
+    assert_eq!(dialog(&mut f), None);
+    // Its Edit Connection… opens the form for that connection, without the chooser.
+    f.v.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+    f.v.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+    click(&mut f, "row-menu-0");
+    assert_eq!(name(&mut f), "Numbers");
+    f.v.simulate_keystrokes("escape");
+    // The Edit mark shows under the pointer and a click on it opens the form.
+    let mark = read(&mut f, |w, _| w.panel_x + w.edit_mark_x(false) + lenz_gpui::cell_w(w.font_size) * 0.5);
+    let on_mark = point(px(mark), at.y);
+    f.v.simulate_mouse_move(on_mark, None, Modifiers::none());
+    assert_eq!(read(&mut f, |w, _| w.panel_hover), Some(0));
+    f.v.simulate_click(on_mark, Modifiers::none());
+    assert_eq!(name(&mut f), "Numbers");
+    f.v.simulate_keystrokes("escape");
+    // F2 edits the selected connection; Shift+F10 opens its menu.
+    assert_eq!(read(&mut f, |w, _| w.sql.area()), Area::Panel, "the panel kept the keys through the form");
+    f.v.simulate_keystrokes("home f2");
+    assert_eq!(name(&mut f), "Numbers");
+    f.v.simulate_keystrokes("escape home shift-f10");
+    assert_eq!(dialog(&mut f), Some(Dialog::RowMenu { selected: 0 }));
+    assert!(f.v.debug_bounds("row-menu").is_some(), "drawn under the row");
+    // A tiny window still draws it inside.
+    f.v.simulate_resize(size(px(120.0), px(90.0)));
+    draw(&mut f.v);
+    assert!(f.v.debug_bounds("row-menu").is_some());
+    f.v.simulate_keystrokes("escape");
+    f.v.simulate_resize(size(px(900.0), px(700.0)));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;");
+    assert_eq!(text_of(&mut f), "select 1;", "no key in the menu or the form reached the console");
 }
 
 pub(crate) const SALES: &str = "create table d(day text, total real, city text); with recursive n(i) as (select 0 union all select i + 1 from n where i < 59) \
