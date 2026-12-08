@@ -110,6 +110,14 @@ fn postgres_in_a_disposable_container() {
     let (rows, more, _) = ran(&pg, &rx, 1, "select * from t").unwrap();
     assert_eq!(rows, [vec![Value::Integer(1), Value::Real(1.5), Value::Boolean(true), Value::Blob(vec![0x0a, 0xff]), Value::Decimal("12.50".into()), Value::Null]]);
     assert!(!more);
+    // Sums and averages over numeric are exact numbers; timestamptz prints an offset the chart reads as a date.
+    let (rows, _, _) = ran(&pg, &rx, 1, "select sum(e), avg(e), round(1.5::numeric * 3, 2), 'NaN'::numeric, '2024-01-15 10:00:00+01'::timestamptz at time zone 'UTC', \
+        '2024-01-15 10:00:00+01'::timestamptz, interval '1 day', point(1, 2) from t").unwrap();
+    assert!(matches!(&rows[0][..4], [Value::Decimal(sum), Value::Decimal(_), Value::Decimal(round), Value::Decimal(nan)]
+        if sum == "12.50" && round == "4.50" && nan == "NaN"), "{rows:?}");
+    let Value::Text(at) = &rows[0][5] else { panic!("{rows:?}") };
+    assert_eq!(crate::chart::date(at), crate::chart::date("2024-01-15T09:00:00Z"), "{at}");
+    assert!(matches!(&rows[0][6..], [Value::Text(_), Value::Text(_)]), "interval and point stay text: {rows:?}");
     // A statement no cursor holds runs as itself.
     let (rows, _, _) = ran(&pg, &rx, 2, "show server_version").unwrap();
     assert!(matches!(&rows[0][0], Value::Text(v) if v.starts_with("18")), "{rows:?}");
