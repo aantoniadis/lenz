@@ -110,8 +110,8 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   `START`, `PREPARE TRANSACTION`, but not `ROLLBACK TO` a savepoint) and `ATTACH` are refused unsent; Edit and
   Delete wait for the transaction's end, and the whole-result export for Read-Only. A failed statement or Stop inside it leaves
   the transaction aborted where the database does (PostgreSQL always, SQLite and DuckDB when they roll it back):
-  Lenz says so, and only Rollback goes on. **Read-Only** reopens the connection read-only, rolling back an open
-  transaction. A **Production** connection's panel row, its console tabs and the status item show in the error
+  Lenz says so, and only Rollback goes on. **Read-Only** reopens the connection read-only once no transaction is
+  open: Commit or Rollback first. A **Production** connection's panel row, its console tabs and the status item show in the error
   colour, the status says "Production", and Allow Writes on it asks for the connection's name: a wrong name or Esc
   leaves it read-only.
 - Schema compare: **Compare Schemas…** (F7) picks a left and right side with Left/Right: two connections, or a
@@ -146,7 +146,7 @@ activating a table inserts nothing; the panel cannot rename or delete a console;
 connection renamed by hand keeps its folder only when the list gives it an `id`; query history is kept by the
 connection's name, so a rename starts a new one; the terminal's form takes keys only, not the pointer; Ctrl+Enter reaches the terminal app only where the terminal
 reports modified keys, and some terminals do not report Shift+F9 (F9 always runs a statement, and Run File stays in
-the F7 menu); quitting, Read-Only, or Reload Connections that changed the connection, with a write transaction open,
+the F7 menu); quitting, or Reload Connections that changed the connection, with a write transaction open,
 roll it back without asking;
 a write transaction on DuckDB is seen by no other program, since the CLI holds the file's lock. The results pane
 uses Lenz Code's theme. About shows text without the logo.
