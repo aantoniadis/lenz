@@ -362,3 +362,22 @@ fn f6_gives_the_text_the_keys_and_keeps_the_find_until_escape() {
     assert_eq!(find(&a), None);
     assert_eq!(std::fs::read_to_string(path).unwrap(), "foo foo foo\n", "nothing is written");
 }
+
+#[test]
+fn a_burst_of_find_enter_and_escape_still_lands_on_the_match() {
+    // As a terminal delivers typed-ahead keys: Ctrl+F, the query, Enter and Escape all arrive before the search
+    // finishes. The prompt closes with Escape, and the match it was asked for is still selected and shown.
+    let dir = tempfile::tempdir().unwrap();
+    let source: String = (0..20_000).map(|i| format!("READER_LINE_{i:06} plain reader fixture {i}\n")).collect();
+    let (mut a, path) = open(dir.path(), &source);
+    a.dispatch(Command::Select(code_core::session::Selection { anchor: 10_000 * 41, head: 10_000 * 41 }));
+    key(&mut a, KeyCode::Char('f'), KeyModifiers::CONTROL);
+    type_text(&mut a, "READER_LINE_000000");
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(a.modal.is_none());
+    settle(&mut a, |a| a.session.state().selection().is_some_and(|s| s.range() == (0..18)));
+    assert!(a.session.state().active().unwrap().find().is_none(), "Escape closed the find");
+    assert!(draw_screen(&mut a, 120, 30).contains("READER_LINE_000000"), "the view shows the match");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), source);
+}

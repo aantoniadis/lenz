@@ -5902,11 +5902,15 @@ impl Session {
             }
             Command::CloseFind => {
                 self.remember_find();
-                if let Some((tab, buffer)) = self.state.active().and_then(|t| Some((t.id, t.buffer?))) {
+                // A search still running for a find that would reveal its match finishes first: keys typed ahead
+                // (the query, Enter, Escape) land where an instant search would have.
+                let finishing = self.state.active().and_then(|t| t.find.as_ref()).is_some_and(|f| f.pending && f.reveal && f.error.is_none());
+                if !finishing && let Some((tab, buffer)) = self.state.active().and_then(|t| Some((t.id, t.buffer?))) {
                     self.analysis.cancel_consumer(buffer, crate::analysis::Consumer::Find(tab));
                 }
                 if let Some(t) = self.active_mut() {
-                    t.find = None;
+                    let find = t.find.take();
+                    t.closing_find = find.filter(|_| finishing);
                 }
                 Effect { repaint: true, ..Effect::default() }
             }
@@ -8428,6 +8432,23 @@ impl Session {
             Completion::Matched { tab, request, version, result } => {
                 let snapshot = self.state.source(tab).cloned();
                 let Some(t) = self.tab_mut(tab) else { return Effect::default() };
+                // A find closed while this search ran: show its match, then let it go.
+                if t.find.is_none() && let Some(closing) = t.closing_find.take() {
+                    let Ok((matches, _)) = result else { return Effect::default() };
+                    if closing.request != request || closing.version != version { return Effect::default() }
+                    let at = t.selection().zip(snapshot.as_ref()).map_or((t.top_line, 0), |(s, d)| {
+                        let at = s.anchor.min(s.head);
+                        let line = d.line_of(at);
+                        (line, at - d.reader_line_range(line).start)
+                    });
+                    let mut f = closing;
+                    (f.matches, f.pending) = (matches.into(), false);
+                    f.current = f.at_or_after(at.0, at.1);
+                    t.find = Some(f);
+                    let effect = self.show_match(tab);
+                    if let Some(t) = self.tab_mut(tab) { t.find = None; }
+                    return Effect { repaint: true, ..effect };
+                }
                 let Some(f) = t.find.as_mut().filter(|f| f.request == request && f.version == version) else { return Effect::default() };
                 f.pending = false;
                 match result {
@@ -10525,6 +10546,7 @@ impl Session {
         // version's lines may be fewer.
         let mut state = crate::find::FindState::new(text.clone(), version, request);
         state.reveal = reveal;
+        t.closing_find = None;
         if let Some(old) = t.find.take() {
             (state.scope, state.origin) = (old.scope.clone(), old.origin.clone());
             if old.error.is_none() && old.version == version {

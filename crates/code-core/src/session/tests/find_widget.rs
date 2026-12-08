@@ -207,3 +207,26 @@ fn widget_tooltips_name_the_action_and_its_keys_in_the_active_keymap() {
     settle(&mut s, found);
     assert_eq!(s.find_tooltip(CommandId::ReplaceAll), "Replace All (Opt+A, Cmd+Opt+Enter) — No matches to replace");
 }
+
+#[test]
+fn closing_find_while_its_search_runs_still_selects_the_match_it_was_going_to_show() {
+    let d = tempfile::tempdir().unwrap();
+    let text: String = (0..2_000).map(|i| format!("line {i:04}\n")).collect();
+    let mut s = opened_with(d.path(), &text);
+    s.dispatch(Command::Select(Selection { anchor: 5_000, head: 5_000 }));
+    // Typed ahead: the query, then Escape, before the search finishes.
+    s.dispatch(Command::Find("line 0007".into()));
+    s.dispatch(Command::CloseFind);
+    assert!(s.state().active().unwrap().find().is_none(), "the find is closed at once");
+    settle(&mut s, |s| s.state().selection().is_some_and(|sel| sel.range() == (70..79)));
+    assert!(s.state().active().unwrap().find().is_none());
+    // A find that never searched (or whose query was emptied) closes without moving anything.
+    s.dispatch(Command::Select(Selection { anchor: 5_000, head: 5_000 }));
+    s.dispatch(Command::Find("line 0009".into()));
+    s.dispatch(Command::Find("line 0010".into()));
+    s.dispatch(Command::Find(String::new()));
+    s.dispatch(Command::CloseFind);
+    let rx = s.completions();
+    for _ in 0..50 { while let Ok(done) = rx.try_recv() { s.dispatch(done); } std::thread::sleep(std::time::Duration::from_millis(2)); }
+    assert_eq!(s.state().selection().map(|sel| sel.range()), Some(5_000..5_000));
+}

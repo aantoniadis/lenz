@@ -94,6 +94,10 @@ pub struct Tab {
     pub(crate) expansion: Option<crate::expand::Expansion>,
     /// In-document find: the query, its matches in this document version and the current one (dropped on close).
     pub(crate) find: Option<crate::find::FindState>,
+    /// A find closed while its search still ran: when the matches arrive, the one it was going to show is selected
+    /// and revealed, as if the search had been instant (typed-ahead keys: the query, Enter, Escape). Nothing else
+    /// sees it; a newer find or another document version drops it.
+    pub(crate) closing_find: Option<crate::find::FindState>,
     /// This tab's newest find request; an older one's matching stops (other tabs' finds are unaffected).
     pub(crate) find_latest: std::sync::Arc<std::sync::atomic::AtomicU64>,
     pub(crate) top_line: usize,
@@ -264,6 +268,7 @@ impl Tab {
             extra: Vec::new(),
             expansion: None,
             find: None,
+            closing_find: None,
             find_latest: Default::default(),
             top_row: (0, 0),
             layout: Default::default(),
@@ -383,6 +388,7 @@ impl Tab {
             extra: self.extra.clone(),
             expansion: None,
             find: None,
+            closing_find: None,
             find_latest: Default::default(),
             top_row: (0, 0),
             layout: Default::default(),
