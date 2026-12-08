@@ -127,27 +127,49 @@ fn the_chart_bar_resizes_from_its_edge_resets_on_a_double_click_and_hides_from_t
     assert!(f.v.debug_bounds("chart-bar").is_some());
 }
 
-/// The window's icons come from the embedded Lenz Icons whatever is installed (an old Nerd Font or none): every
-/// glyph the panel, the pane's heading, the chart kinds and the find widget draw is in its character map. GPUI's test
-/// platform has no fonts, so the map is read from the file the window embeds.
-#[test]
-fn every_icon_the_window_draws_is_in_the_embedded_font() {
+/// Every glyph the panel, the pane's heading, the chart kinds and the find widget draw in Lenz Icons.
+fn drawn_icons() -> Vec<char> {
     use lenz_content::find::FindOption;
     use lenz_gpui::find::Control;
-    use skrifa::MetadataProvider;
-    let font = skrifa::FontRef::new(include_bytes!("../../../../assets/fonts/LenzIcons.ttf")).expect("a font");
     let panel = ['\u{eaf7}', '\u{ea83}', '\u{eae9}', '\u{eace}', '\u{ea8b}', '\u{ebb7}', '\u{ea70}', '\u{ea90}', '\u{eb8d}', '\u{eab0}', '\u{ea8f}',
         '\u{ea91}', '\u{eae8}', '\u{eb5f}', '\u{ea60}'];
     let controls = [Control::Option(FindOption::Case), Control::Option(FindOption::Word), Control::Option(FindOption::Regex), Control::Previous,
         Control::Next, Control::InSelection, Control::Close, Control::PreserveCase, Control::Replace, Control::ReplaceAll];
     let find = controls.iter().map(|c| c.glyph(false).0).chain([Control::ToggleReplace.glyph(true).0, Control::ToggleReplace.glyph(false).0]);
     let pane = [crate::chart::TABLE, crate::chart::CHART, crate::chart::SAVE].into_iter().chain(crate::chart::KINDS.iter().map(|(_, g)| *g));
-    let edit = crate::EDIT_GLYPH.chars();
-    let missing: Vec<char> = panel.into_iter().chain(find).chain(pane).chain(edit).filter(|g| font.charmap().map(*g).is_none()).collect();
+    panel.into_iter().chain(find).chain(pane).chain(crate::EDIT_GLYPH.chars()).collect()
+}
+
+const LENZ_ICONS: &[u8] = include_bytes!("../../../../assets/fonts/LenzIcons.ttf");
+
+/// The window's icons come from the embedded Lenz Icons whatever is installed (an old Nerd Font or none): every
+/// glyph it draws is in its character map. GPUI's test platform has no fonts, so the map is read from the file.
+#[test]
+fn every_icon_the_window_draws_is_in_the_embedded_font() {
+    use skrifa::MetadataProvider;
+    let font = skrifa::FontRef::new(LENZ_ICONS).expect("a font");
+    let missing: Vec<char> = drawn_icons().into_iter().filter(|g| font.charmap().map(*g).is_none()).collect();
     assert!(missing.is_empty(), "{missing:?}");
-    // GPUI's Linux text system takes a face as a primary font only when it maps 'm'; otherwise every icon would come
-    // from fallback, and a system font with the same code point (U+E000 has several) would draw it.
-    assert!(font.charmap().map('m').is_some(), "Lenz Icons can be a primary font");
     let kinds: std::collections::BTreeSet<char> = crate::chart::KINDS.iter().map(|(_, g)| *g).collect();
     assert_eq!(kinds.len(), 4, "a glyph of its own for each kind");
+}
+
+/// On the Linux text system itself, with no installed fonts but a text face, Lenz Icons resolves as a font of its own
+/// and shapes every icon from its own glyphs. It takes a face as a primary font only when it maps 'm'; without one,
+/// every icon came from fallback, so a font with the same code point drew it (a system font's U+E000 drew a diamond
+/// in place of the histogram).
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn the_linux_text_system_shapes_every_icon_from_the_embedded_font() {
+    use gpui::{FontRun, PlatformTextSystem};
+    let system = gpui_wgpu::CosmicTextSystem::new_without_system_fonts("IBM Plex Sans");
+    let plex: &[u8] = include_bytes!("../../../../assets/fonts/IBMPlexSans-Regular.ttf");
+    system.add_fonts(vec![plex.into(), LENZ_ICONS.into()]).expect("fonts added");
+    let id = system.font_id(&gpui::font("Lenz Icons")).expect("Lenz Icons is a font of its own");
+    let text: String = drawn_icons().into_iter().collect();
+    let line = system.layout_line(&text, px(16.0), &[FontRun { len: text.len(), font_id: id }]);
+    let glyphs: Vec<_> = line.runs.iter().flat_map(|r| r.glyphs.iter().map(move |g| (r.font_id, g.id.0))).collect();
+    assert_eq!(glyphs.len(), text.chars().count());
+    let elsewhere: Vec<_> = text.chars().zip(&glyphs).filter(|(_, (font, glyph))| *font != id || *glyph == 0).map(|(c, _)| c).collect();
+    assert!(elsewhere.is_empty(), "drawn from another font or missing: {elsewhere:?}");
 }

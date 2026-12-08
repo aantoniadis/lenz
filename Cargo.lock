@@ -6639,6 +6639,7 @@ dependencies = [
  "code-gui",
  "gpui",
  "gpui_platform",
+ "gpui_wgpu",
  "lenz-content",
  "lenz-gpui",
  "rusqlite",
