@@ -28,6 +28,10 @@ impl Editor {
 
     pub fn session(&self) -> &Session { &self.app.session }
 
+    /// Whether the view draws Nerd Font glyphs (Lenz Code's File Icons setting, or `LENZ_ICONS`): the host's glyphs
+    /// follow it, so a terminal without a Nerd Font shows plain marks.
+    pub fn nerd_icons(&self) -> bool { self.app.nerd_icons() }
+
     pub fn dispatch(&mut self, command: Command) { self.app.dispatch(command); }
 
     /// Terminal input for the view: a pointer event in the host's coordinates (one outside the view's area is not

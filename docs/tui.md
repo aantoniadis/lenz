@@ -50,8 +50,9 @@ inside Lenz Code's whole view:
   codicon in a theme colour: the Consoles folder and its files, Schema, a PostgreSQL schema (muted), a table (accent),
   a view, and a column by its type's family (number, text, date/time, boolean, structured, binary, other) in that
   literal's syntax colour; a column's type is dimmed at the row's end, shortened to the room its name leaves, and
-  speed search matches the name only. The GUI draws codicons in an installed Nerd Font, or small coloured squares
-  without one; the terminal assumes a Nerd Font, as Lenz Code's tree does. Its **Consoles** are
+  speed search matches the name only. The GUI draws codicons from the Lenz Icons font it embeds, so they show whatever
+  fonts are installed; the terminal draws them in its own font, as Lenz Code's tree does, and follows Lenz Code's
+  File Icons setting (and `LENZ_ICONS=plain`): off, it shows the tree's plain marks. Its **Consoles** are
   the `.sql` files of the connection's folder in `$XDG_DATA_HOME/lenz-sql/consoles/` (one folder per connection,
   named by its `id`, or its name when the list gives none, starting with an empty `console.sql`; Lenz SQL never
   writes into an existing folder); activating one opens it in Lenz Code's view, and **New Console** (F7) adds
@@ -88,7 +89,13 @@ inside Lenz Code's whole view:
 - The results pane under the editor shows the active file's last run, a tab per statement: a table (names with
   dimmed types, row numbers, column lines; GUI columns resize by their header's edge) of 500-row pages (Fetch More, or moving past the last row), bounded at 200,000 rows or 64 MiB with a notice;
   view-only sort and filter; NULL dimmed and distinct from empty text; a value viewer (Enter); statement and fetch
-  times. Results stay until their file closes; closing a file while it runs stops the run. Running in Lenz Code's
+  times. Results stay until their file closes; closing a file while it runs stops the run. Its top edge drags its
+  height: in the GUI a handle on the line over its heading (a resize pointer, lit under the pointer), in the terminal
+  the heading row itself (lit under the pointer, with a hint; a drag from a tab shows it and drags too); a double
+  click there resets it. **Taller Results Pane**, **Shorter Results Pane** (tenths of the room) and **Reset Results
+  Pane Height** in F7 do it from the keys; they have no shortcut, as Lenz Code's view uses Ctrl/Alt/Shift+Up/Down.
+  The height is a share of the room, kept per window for the session (not saved), and clamped at every size so the
+  pane keeps three lines and Lenz Code's view its tabs, status and a few lines, as far as the room allows. Running in Lenz Code's
 preview tab keeps the tab, so the next file opened does not replace it. A filter matches
   values' shown text, never NULL. **Query History** keeps 1,000 statements per connection, newest first, with
   when, how long, rows and outcome, and no result values; typing filters it, and choosing one inserts it at the
@@ -102,7 +109,9 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   draws the fetched rows in the grid's view as a chart in place of the table, with no dialog: the first time with a
   kind, X and Y columns guessed from them, after that as it was left; the table returns scrolled as it was. A result
   without a number column has its Chart segment dimmed, and a click says why. A side bar to the chart's right (above
-  it in a narrow pane; none in a tiny one) changes it, each change drawn at once: the kind, X and Series pickers
+  it in a narrow pane; none in a tiny one) changes it; its left edge drags its width (a double click on it in the GUI
+  resets it), clamped so the bar keeps 20 columns and the chart 36, and **Show / Hide Chart Side Bar** (F7) gives the
+  chart the pane's width or the bar back, each change drawn at once: the kind, X and Series pickers
   (‹ steps back, the name and › forward) and the Y columns, which show their series' colours as the legend; the X
   column and a column that is not numeric are dimmed and refused as Y with their reason. **Edit Chart…** (F7, or
   Enter on the chart) lists the same settings for the keys, changed with Left/Right or Enter (Space in the terminal

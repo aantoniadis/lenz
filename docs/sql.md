@@ -58,6 +58,12 @@ Y columns are listed in their series' colours. **Export Result…**, or the head
 writes CSV, TSV, JSON or JSON Lines, either the fetched rows or the whole result read again. **Query History** keeps each connection's last 1,000
 statements, without their values.
 
+Drag the line above the results heading (the heading itself in the terminal) to make the pane taller or shorter, and
+double-click it to reset; F7 has **Taller Results Pane**, **Shorter Results Pane** and **Reset Results Pane Height**
+for the keys. The chart's side bar resizes from its left edge, and **Show / Hide Chart Side Bar** gives the chart the
+whole pane. The window's icons come from a small font Lenz embeds, so no Nerd Font is needed; the terminal uses the
+font of your terminal and shows plain marks when Lenz Code's File Icons setting is off.
+
 ## Writing
 
 Read-only is enforced by the database, not by guessing at SQL: SQLite and DuckDB open their files read-only, and

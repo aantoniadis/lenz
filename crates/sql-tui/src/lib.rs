@@ -14,7 +14,7 @@ use std::{
 
 use crossterm::event::{Event, EventStream, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind};
 use futures_lite::{StreamExt, future::block_on};
-use lenz_content::theme::Palette;
+use lenz_content::theme::{Palette, mix};
 use ratatui::{
     Frame,
     buffer::Buffer,
@@ -193,12 +193,18 @@ pub struct App {
     dialog_top: usize,
     dialog_max: usize,
     dialog_page: usize,
-    /// The results pane's rows as last dragged; 0 until then (a share of the screen).
-    pane_rows: u16,
-    /// The pane at the last draw, its result tabs' columns, and whether its heading is being dragged.
+    /// The rows the pane shares with Lenz Code's view at the last draw (its share is the core's).
+    pane_room: u16,
+    /// The pane at the last draw, its result tabs' columns, whether its heading is being dragged, the pointer is
+    /// over it, and its last press (time, column) for a double click.
     pane_at: Rect,
     tabs_at: Vec<(std::ops::Range<u16>, usize)>,
     dragging: bool,
+    head_hover: bool,
+    head_down: Option<(std::time::Instant, u16)>,
+    /// The chart side bar's edge at the last draw, and whether it is being dragged.
+    bar_edge: Rect,
+    bar_drag: bool,
     /// The Database panel at the last draw (title row included), its first shown row, the reveal count it last
     /// scrolled for, its rows in view, and whether its edge is being dragged.
     panel_at: Rect,
@@ -242,7 +248,11 @@ impl App {
             dialog_top: 0,
             dialog_max: 0,
             dialog_page: 1,
-            pane_rows: 0,
+            pane_room: 0,
+            head_hover: false,
+            head_down: None,
+            bar_edge: Rect::default(),
+            bar_drag: false,
             pane_at: Rect::default(),
             tabs_at: Vec::new(),
             dragging: false,
@@ -458,17 +468,34 @@ impl App {
         self.command(command);
     }
 
+    /// A drag of the pane's heading: the pane's top follows the pointer; the release ends it.
+    fn pane_drag(&mut self, mouse: crossterm::event::MouseEvent) {
+        if mouse.kind == MouseEventKind::Up(MouseButton::Left) { self.dragging = false; return; }
+        let rows = self.pane_at.bottom().saturating_sub(mouse.row);
+        let share = sql_core::layout::Layout::share_of(f32::from(rows), f32::from(self.pane_room));
+        if self.sql.layout().share != Some(share) { self.command(Command::PaneShare(share)); }
+    }
+
     /// The pane's heading drags its size, its tabs show a result, its grid takes the keys; elsewhere Lenz Code's
     /// view takes the pointer, and the keys back.
     fn mouse(&mut self, mouse: crossterm::event::MouseEvent) {
         // Lenz Code's question holds the pointer as it holds the keys: nothing of Lenz SQL's acts under it.
         if self.editor.0.modal() {
-            if mouse.kind == MouseEventKind::Up(MouseButton::Left) { (self.panel_drag, self.dragging, self.selecting) = (false, false, false); }
+            if mouse.kind == MouseEventKind::Up(MouseButton::Left) { (self.panel_drag, self.dragging, self.selecting, self.bar_drag) = (false, false, false, false); }
             if self.sql.dialog().is_none() { self.editor.0.handle(Event::Mouse(mouse)); }
             return;
         }
         if self.field_mouse(mouse) || self.form_mouse(mouse) { return; }
         if matches!(self.sql.dialog(), Some(Dialog::RowMenu { .. })) { return self.menu_mouse(mouse); }
+        // A drag of the chart side bar's edge or the pane's heading keeps the pointer, also over the panel.
+        match mouse.kind {
+            MouseEventKind::Drag(MouseButton::Left) if self.bar_drag => {
+                return self.command(Command::ChartBarWidth(self.pane_at.right().saturating_sub(mouse.column + 1)));
+            }
+            MouseEventKind::Up(MouseButton::Left) if self.bar_drag => { self.bar_drag = false; return; }
+            MouseEventKind::Drag(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left) if self.dragging => return self.pane_drag(mouse),
+            _ => {}
+        }
         if self.panel_mouse(mouse) { return; }
         // The transaction bar's Commit and Rollback.
         let (bar, buttons) = &self.tx_at;
@@ -480,6 +507,17 @@ impl App {
         }
         let pane = self.pane_at;
         let inside = !pane.is_empty() && mouse.row >= pane.y && mouse.row < pane.bottom() && mouse.column < pane.right();
+        // The chart side bar's edge: pressed, a drag begins.
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) if self.sql.dialog().is_none() && self.bar_edge.width > 0 && mouse.column == self.bar_edge.x
+                && mouse.row >= self.bar_edge.y && mouse.row < self.bar_edge.bottom() => { self.bar_drag = true; return; }
+            _ => {}
+        }
+        // The heading is the pane's edge: lit under the pointer, so its drag shows.
+        if let MouseEventKind::Moved = mouse.kind {
+            self.head_hover = inside && mouse.row == pane.y && self.sql.dialog().is_none()
+                && !self.controls_at.iter().any(|(r, _)| r.y == mouse.row && mouse.column >= r.x && mouse.column < r.right());
+        }
         // The heading's toggle and CSV button, the chart's side bar, and the pointer over the chart.
         if inside && self.sql.dialog().is_none() && !self.dragging && !self.selecting {
             let control = self.controls_at.iter().find(|(r, _)| mouse.row >= r.y && mouse.row < r.bottom() && mouse.column >= r.x && mouse.column < r.right());
@@ -493,11 +531,6 @@ impl App {
             }
         }
         match mouse.kind {
-            MouseEventKind::Drag(MouseButton::Left) if self.dragging => {
-                self.pane_rows = self.pane_at.bottom().saturating_sub(mouse.row).max(3);
-                return;
-            }
-            MouseEventKind::Up(MouseButton::Left) if self.dragging => { self.dragging = false; return; }
             MouseEventKind::Up(MouseButton::Left) if self.selecting => { self.selecting = false; return; }
             MouseEventKind::Drag(MouseButton::Left) if self.selecting => {
                 if let Some(Cell::Value(row, column)) = self.cell_at(mouse) {
@@ -529,9 +562,17 @@ impl App {
             }
             MouseEventKind::Down(MouseButton::Left) if inside && self.sql.dialog().is_none() => {
                 if mouse.row == pane.y {
-                    match self.tabs_at.iter().find(|(x, _)| x.contains(&mouse.column)).map(|(_, i)| *i) {
-                        Some(i) => self.command(Command::ShowResult(i)),
-                        None => self.dragging = true,
+                    // A tab shows its result; the heading also drags the pane's size, and a double click on it gives
+                    // the pane its default height.
+                    let now = std::time::Instant::now();
+                    let tab = self.tabs_at.iter().find(|(x, _)| x.contains(&mouse.column)).map(|(_, i)| *i);
+                    let double = tab.is_none() && self.head_down.is_some_and(|(at, x)| now.duration_since(at).as_millis() < 500 && x.abs_diff(mouse.column) <= 1);
+                    self.head_down = if double { None } else { Some((now, mouse.column)) };
+                    if let Some(i) = tab { self.command(Command::ShowResult(i)); }
+                    if double {
+                        if self.sql.ready(&Command::ResetPane, self.editor.session()).is_ok() { self.command(Command::ResetPane); }
+                    } else {
+                        self.dragging = true;
                     }
                 } else if self.sql.area() == Area::Editor && self.sql.ready(&Command::SwitchArea, self.editor.session()).is_ok() {
                     self.command(Command::SwitchArea);
@@ -716,9 +757,9 @@ impl App {
         let shown = self.sql.results(self.editor.session()).is_some_and(|r| !r.statements.is_empty());
         let empty = self.sql.connections().is_empty();
         // The pane takes a share of the screen while the active file has results; Lenz Code keeps at least 3 rows.
+        self.pane_room = area.height;
         let rows = if shown {
-            let wanted = if self.pane_rows == 0 { area.height * 2 / 5 } else { self.pane_rows };
-            wanted.max(3).min(area.height.saturating_sub(3))
+            self.sql.layout().pane_lines(f32::from(area.height), 3.0) as u16
         } else if empty { 2.min(area.height / 2) } else { 0 };
         let code = Rect { height: area.height - rows, ..area };
         let pane = Rect { y: code.bottom(), height: rows, ..area };
@@ -727,6 +768,7 @@ impl App {
         self.form_at.clear();
         self.tabs_at.clear();
         self.controls_at.clear();
+        self.bar_edge = Rect::default();
         let focused = self.sql.dialog().is_none() && self.sql.area() == Area::Editor;
         self.editor.0.draw(frame, code, focused);
         if shown { self.draw_results(frame.buffer_mut(), pane, p); }
@@ -791,6 +833,8 @@ impl App {
         self.panel_top = lenz_content::tree::scroll(self.panel_top, selected.unwrap_or(0), len, page, reveal != self.panel_seen && selected.is_some());
         (self.panel_seen, self.panel_page) = (reveal, page);
         let shown: Vec<_> = panel.rows().iter().enumerate().skip(self.panel_top).take(page).collect();
+        // Glyphs only where Lenz Code's view draws them (its File Icons setting, `LENZ_ICONS`): plain marks otherwise.
+        let nerd = self.editor.0.nerd_icons();
         let highlights: Vec<_> = shown.iter().map(|(_, r)| panel.highlight(&r.label)).collect();
         // A Production connection's row in the error colour.
         let tone = |r: &sql_core::panel::Row| if matches!(r.item, Item::Connection(_)) && self.sql.production(&r.connection) { p.error } else { p.fg };
@@ -798,14 +842,14 @@ impl App {
         let edit = |i: usize, r: &sql_core::panel::Row| r.is_connection() && (self.panel_hover == Some(i) || Some(i) == selected);
         let rows: Vec<_> = shown.iter().zip(&highlights).map(|((i, r), highlight)| Row {
             id: &r.id, depth: r.depth, label: &r.label, icon: r.icon(p), expanded: r.expanded, tone: tone(r), highlight, selected: Some(*i) == selected,
-            marked: false, ends: [r.problem.as_ref().map(|_| ("!", p.error)), edit(*i, r).then_some((EDIT_GLYPH, p.accent)), None, None],
+            marked: false, ends: [r.problem.as_ref().map(|_| ("!", p.error)), edit(*i, r).then_some((if nerd { EDIT_GLYPH } else { "✎" }, p.accent)), None, None],
             disabled: (r.item == Item::Note).then_some(""),
         }).collect();
         // Each column's type after its name, dimmed at the row's end, shortened to the room the name leaves.
-        let details: Vec<_> = rows.iter().zip(&shown).map(|(row, (_, r))| (r.detail.as_str(), tree::label_x(row, true) + row.label.width() as u16)).collect();
-        tree::paint(buf, rows_at, rows, p, self.sql.area() == Area::Panel, true);
+        let details: Vec<_> = rows.iter().zip(&shown).map(|(row, (_, r))| (r.detail.as_str(), tree::label_x(row, nerd) + row.label.width() as u16)).collect();
+        tree::paint(buf, rows_at, rows, p, self.sql.area() == Area::Panel, nerd);
         // A theme-coloured glyph in its own colour (the tree adapts brand colours, which only connections have).
-        for (n, (i, r)) in shown.iter().enumerate().filter(|(_, (_, r))| !r.is_connection()) {
+        for (n, (i, r)) in shown.iter().enumerate().filter(|(_, (_, r))| nerd && !r.is_connection()) {
             let lit = Some(*i) == selected && self.sql.area() == Area::Panel;
             let x = rows_at.x + 3 + 2 * r.depth.min(20) as u16;
             if x < rows_at.right() && let Some(cell) = buf.cell_mut((x, rows_at.y + n as u16)) {
@@ -831,7 +875,10 @@ impl App {
         let base = style(p.fg, p.bg);
         fill(buf, area, base);
         let head = row(area, 0);
-        fill(buf, head, style(p.fg, p.header_bg));
+        // Lit under the pointer and while dragged: the heading resizes the pane.
+        let lit = self.head_hover || self.dragging;
+        let head_bg = if lit { mix(p.header_bg, p.accent, 0.3) } else { p.header_bg };
+        fill(buf, head, style(p.fg, head_bg));
         let mut x = head.x;
         let title = format!(" {} ", results.connection);
         put(buf, Rect { x, ..head }, &title, style(p.dim, p.header_bg));
@@ -851,8 +898,9 @@ impl App {
         x = chart::controls(&self.sql, self.editor.session(), s, buf, head, x, p, &mut controls_at);
         let hint = if self.sql.area() == Area::Results && s.plot.is_some() { "Enter edit chart · c table · e export · Esc" }
             else if self.sql.area() == Area::Results { "Shift+arrows select · y copy · Y with headers · Enter value · s sort · / filter · f more · c chart · e export · Esc" } else { "F6 results · F9 run · Shift+F9 file · Alt+1 panel · F7 SQL" };
+        let hint = if lit { "↕ drag · double-click: reset" } else { hint };
         if hint.width() as u16 + 2 <= head.right().saturating_sub(x) {
-            put(buf, Rect { x: head.right() - hint.width() as u16 - 1, ..head }, hint, style(p.dim, p.header_bg));
+            put(buf, Rect { x: head.right() - hint.width() as u16 - 1, ..head }, hint, style(if lit { p.fg } else { p.dim }, head_bg));
         }
         let content = Rect { y: area.y + 1, height: area.height.saturating_sub(2), ..area };
         let mut grid = None;
@@ -865,7 +913,7 @@ impl App {
             _ if s.rows.columns().is_empty() => {}
             // The grid's scroll stays as it was, for the table's return.
             _ if s.plot.is_some() => if let Some(plot) = &s.plot {
-                plot_at = chart::draw(&self.sql, self.editor.session(), s, plot, self.hover, buf, content, p, &mut controls_at);
+                plot_at = chart::draw(&self.sql, self.editor.session(), s, plot, self.hover, buf, content, p, &mut controls_at, &mut self.bar_edge);
             },
             _ => grid = Some(draw_grid(buf, content, s, self.sql.area() == Area::Results, p, self.grid, &mut self.cells_at)),
         }

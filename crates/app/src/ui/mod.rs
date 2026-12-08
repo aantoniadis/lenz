@@ -2105,6 +2105,7 @@ impl Viewer {
             show_replace: false,
             hovered: self.find_hover,
             tooltip: self.find_hover.and_then(|c| find_tooltip(c, f.error())),
+            icons: true,
             ..Default::default()
         }.layout(pane, line_h(), self.text_char_w()))
     }
@@ -4073,7 +4074,9 @@ impl Render for Viewer {
                             text(window, cx, &font, x0 + 12.0, y0 + 4.0, message, palette.fg);
                         }
                         if let Some(control) = &find_control {
-                            control.paint(window, cx, metrics(&font), &palette, point(px(ox), px(oy - toolbar_h())), char_w, None);
+                            // Its codicons from the embedded Lenz Icons, whatever fonts are installed.
+                            let icons = lenz_gpui::icon_font(cx);
+                            control.paint(window, cx, metrics(&font), &palette, point(px(ox), px(oy - toolbar_h())), char_w, Some(&icons));
                         }
                         if let Some((head, rows)) = &panel {
                             let py = y0 + h;

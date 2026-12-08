@@ -33,6 +33,8 @@ gpui = { workspace = true, features = ["test-support"] }
 code-gui = { path = "../code-gui", features = ["test-support"] }
 tempfile = "3"
 rusqlite = { version = "0.37", features = ["bundled"] }
+# Reads the embedded Lenz Icons' character map in a test.
+skrifa = "0.44"
 
 [lints]
 workspace = true

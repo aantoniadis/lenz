@@ -23,7 +23,7 @@ pub enum Control {
 }
 
 impl Control {
-    /// The Nerd Font (codicon) glyph, and the plain mark drawn without one.
+    /// The codicon glyph, and the plain mark drawn without one.
     pub fn glyph(self, open: bool) -> (char, &'static str) {
         match self {
             Self::ToggleReplace if open => ('\u{eab4}', "▾"),
@@ -79,7 +79,7 @@ pub struct FindBox {
     pub pressed: Option<Control>,
     /// The hovered control's tooltip, drawn below it.
     pub tooltip: Option<String>,
-    /// Draw codicons (a Nerd Font is installed); else the plain marks.
+    /// Draw codicons (in [`crate::icon_font`]); else the plain marks.
     pub icons: bool,
     /// The buttons and the counter, laid out (the option toggles are in `toggles`).
     pub controls: Vec<(Control, Bounds<Pixels>)>,
@@ -279,10 +279,10 @@ impl FindBox {
         let ty = y + (h - m.line_h) / 2.0;
         let cw = m.font_size * 0.6;
         match icon_font.filter(|_| self.icons) {
-            // A Mono Nerd Font fits a codicon in one cell: a quarter larger reads as the editor's other icons do.
+            // Lenz Icons draws a codicon an em wide: a little larger than the text reads as the editor's other icons do.
             Some(font) => {
-                let icon = Metrics { font, font_size: m.font_size * 1.25, line_h: m.line_h * 1.25, ..m };
-                text(window, cx, icon, x + (w - cw * 1.25) / 2.0, y + (h - icon.line_h) / 2.0, &glyph.to_string(), ink)
+                let icon = Metrics { font, font_size: m.font_size * 1.15, line_h: m.line_h * 1.15, ..m };
+                text(window, cx, icon, x + (w - icon.font_size) / 2.0, y + (h - icon.line_h) / 2.0, &glyph.to_string(), ink)
             }
             None => text(window, cx, m, x + (w - plain.chars().count() as f32 * cw) / 2.0, ty, plain, ink),
         }

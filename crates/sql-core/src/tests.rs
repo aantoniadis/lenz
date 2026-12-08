@@ -1168,3 +1168,40 @@ fn a_whole_export_runs_on_the_results_own_connection_after_choose_connection() {
     f.settle(|s, _| s.exporting.is_none());
     assert_eq!(std::fs::read_to_string(&target).unwrap().lines().count(), 1 + 3, "a's rows, as the result shows");
 }
+
+#[test]
+fn the_pane_height_and_the_chart_bar_change_through_commands_both_menus_list() {
+    let mut f = fixture(&[("s", SALES)]);
+    let menu = |c: Command| MENU.contains(&c);
+    assert!([Command::TallerPane, Command::ShorterPane, Command::ResetPane, Command::ToggleChartBar].into_iter().all(menu));
+    assert_eq!(Command::TallerPane.label(), "Taller Results Pane");
+    // The default share, stepped in tenths, and back to the default; Reset has nothing to reset at first.
+    assert_eq!((f.sql.layout().share, f.sql.layout().share()), (None, layout::DEFAULT_SHARE));
+    assert_eq!(f.sql.ready(&Command::ResetPane, f.editor.session()), Err("The results pane has its default height"));
+    f.run(Command::TallerPane);
+    assert_eq!(f.sql.layout().share, Some(500));
+    f.run(Command::ShorterPane);
+    f.run(Command::ShorterPane);
+    assert_eq!(f.sql.layout().share, Some(300));
+    f.run(Command::PaneShare(90));
+    assert_eq!(f.sql.ready(&Command::ShorterPane, f.editor.session()), Err("The results pane is at its shortest step"));
+    f.run(Command::PaneShare(4000));
+    assert_eq!(f.sql.layout().share, Some(1000), "a share is at most the whole room");
+    assert!(f.sql.ready(&Command::TallerPane, f.editor.session()).is_err());
+    f.run(Command::ResetPane);
+    assert_eq!(f.sql.layout().share, None);
+    // The chart bar: hidden and shown only while a chart shows; its width at least the minimum.
+    assert_eq!(f.sql.ready(&Command::ToggleChartBar, f.editor.session()), Err("No chart is shown"));
+    let console = f.console("s");
+    f.open(&console, "select day, total, city from d;\n");
+    f.run(Command::Run);
+    f.run(Command::ShowChart);
+    f.run(Command::ToggleChartBar);
+    assert!(!f.sql.layout().bar_shown);
+    assert_eq!(f.sql.layout().bar_cells(200.0), None);
+    f.run(Command::ToggleChartBar);
+    f.run(Command::ChartBarWidth(3));
+    assert_eq!(f.sql.layout().bar, layout::MIN_BAR);
+    f.run(Command::ChartBarWidth(40));
+    assert_eq!(f.sql.layout().bar_cells(200.0), Some(40.0));
+}

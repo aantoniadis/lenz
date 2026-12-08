@@ -6642,6 +6642,7 @@ dependencies = [
  "lenz-content",
  "lenz-gpui",
  "rusqlite",
+ "skrifa 0.44.0",
  "sql-core",
  "tempfile",
 ]

@@ -3,7 +3,6 @@
 //! change drawn at once. The settings and their availability are the core's; this module presents them.
 use std::{cell::Cell, rc::Rc, sync::Arc};
 
-use code_gui::icons;
 use gpui::{AnyElement, Bounds, Context, Corners, Div, MouseMoveEvent, SharedString, Stateful, div, point, prelude::*, px, size};
 use lenz_content::theme::{Palette, mix};
 use lenz_gpui::color;
@@ -14,14 +13,12 @@ use sql_core::{
 
 use crate::SqlWindow;
 
-/// Material Design glyphs of the installed Nerd Font: the toggle's, the CSV button's and the kinds'.
-const TABLE: char = '\u{f04eb}';
-const CHART: char = '\u{f0128}';
-const SAVE: char = '\u{f01da}';
-const KINDS: [(Kind, char); 4] = [(Kind::Bar, '\u{f0128}'), (Kind::Line, '\u{f012a}'), (Kind::Scatter, '\u{f0e92}'), (Kind::Histogram, '\u{f0129}')];
-/// The side bar's width in character cells, and the narrowest pane that keeps it beside the chart.
-const SIDE: f32 = 24.0;
-const WIDE: f32 = 64.0;
+/// Codicons of the embedded Lenz Icons ([`lenz_gpui::icon_font`]): the toggle's, the CSV button's and the kinds'; the
+/// histogram is Lenz Icons' own.
+pub(crate) const TABLE: char = '\u{ebb7}';
+pub(crate) const CHART: char = '\u{eb03}';
+pub(crate) const SAVE: char = '\u{eb4b}';
+pub(crate) const KINDS: [(Kind, char); 4] = [(Kind::Bar, '\u{eb03}'), (Kind::Line, '\u{ebe2}'), (Kind::Scatter, '\u{ebe3}'), (Kind::Histogram, '\u{e000}')];
 
 /// Where the last paint put the plot, so the pointer's X maps to a value: the plot's left and right ends in pixels
 /// and the X range drawn between them.
@@ -35,13 +32,8 @@ pub(crate) struct Frame {
 pub(crate) type Shared = Rc<Cell<Option<Frame>>>;
 
 impl SqlWindow {
-    /// The installed Nerd Font, looked up once; without one the toggle and buttons show their words alone.
-    pub(crate) fn glyphs(&mut self, window: &mut gpui::Window) -> Option<gpui::Font> {
-        self.icon_font.get_or_insert_with(|| icons::nerd_font(&window.text_system().all_font_names())).clone()
-    }
-
     /// The heading's Table | Chart toggle and CSV button for the shown result, or nothing without columns.
-    pub(crate) fn view_controls(&self, s: &Statement, glyphs: Option<gpui::Font>, palette: &Palette, cx: &mut Context<Self>) -> Option<Div> {
+    pub(crate) fn view_controls(&self, s: &Statement, glyphs: gpui::Font, palette: &Palette, cx: &mut Context<Self>) -> Option<Div> {
         if s.rows.columns().is_empty() { return None; }
         let font_size = self.font_size;
         let charted = s.plot.is_some();
@@ -60,7 +52,7 @@ impl SqlWindow {
                 .when(on, |d| d.bg(color(palette.selected_bg)).text_color(color(palette.fg)))
                 .when(!on && ready, |d| d.text_color(color(palette.dim)).cursor_pointer().hover(move |d| d.bg(color(hover)).text_color(color(palette.fg))))
                 .when(!ready && !on, |d| d.text_color(color(mix(palette.dim, palette.header_bg, 0.45))))
-                .when_some(glyphs.clone(), |d, font| d.child(div().font(font).text_size(px(font_size * 1.1)).child(glyph.to_string())))
+                .child(div().font(glyphs.clone()).text_size(px(font_size * 1.1)).child(glyph.to_string()))
                 .child(label)
                 .when(!on, |d| d.on_click(cx.listener(move |this, _, window, cx| this.command(command.clone(), window, cx))))
         };
@@ -93,17 +85,19 @@ impl SqlWindow {
             .whitespace_nowrap()
             .text_color(color(if csv_ready { palette.fg } else { mix(palette.dim, palette.header_bg, 0.45) }))
             .when(csv_ready, |d| d.cursor_pointer().hover(move |d| d.bg(color(hover))))
-            .when_some(glyphs, |d, font| d.child(div().font(font).text_size(px(font_size * 1.1)).child(SAVE.to_string())))
+            .child(div().font(glyphs).text_size(px(font_size * 1.1)).child(SAVE.to_string()))
             .child("CSV")
             .on_click(cx.listener(|this, _, window, cx| this.command(Command::ExportResult, window, cx)));
         Some(div().flex().flex_row().flex_none().items_center().gap_2().child(toggle).child(csv))
     }
 
-    /// The chart and its side bar, the bar above the chart when the pane is narrow.
-    pub(crate) fn chart_view(&self, s: &Statement, plot: Arc<Plot>, glyphs: Option<gpui::Font>, palette: &Palette, pane_w: f32, cx: &mut Context<Self>) -> AnyElement {
+    /// The chart and its side bar: beside it at the core's width, resized from its edge (a double click: the default
+    /// width), above it when the pane is narrow, or none when hidden.
+    pub(crate) fn chart_view(&self, s: &Statement, plot: Arc<Plot>, glyphs: gpui::Font, palette: &Palette, pane_w: f32, cx: &mut Context<Self>) -> AnyElement {
         let char_w = lenz_gpui::cell_w(self.font_size);
-        let wide = pane_w >= WIDE * char_w;
-        let bar = self.chart_bar(s, &plot, glyphs, palette, wide, cx);
+        let layout = *self.sql.layout();
+        let side = layout.bar_cells(pane_w / char_w);
+        let bar = self.chart_bar(s, &plot, glyphs, palette, side.is_some(), cx);
         // The axes' titles: the Y columns' names over the values, X's at the end of its axis; a histogram counts.
         let name = |i: usize| s.rows.columns().get(i).map_or(String::new(), |c| c.name.clone());
         let ys = s.chart.as_ref().map_or(String::new(), |c| c.ys.iter().map(|y| name(*y)).collect::<Vec<_>>().join(", "));
@@ -113,11 +107,32 @@ impl SqlWindow {
             None => Default::default(),
         };
         let chart = self.chart(plot, titles, palette, cx);
-        if wide {
-            div().size_full().flex().flex_row().gap_2()
+        if let Some(cells) = side {
+            let accent = color(palette.accent);
+            let edge = div()
+                .id("chart-bar-edge")
+                .debug_selector(|| "chart-bar-edge".into())
+                .w(px(crate::EDGE))
+                .h_full()
+                .flex_none()
+                .cursor_col_resize()
+                .bg(color(if self.bar_drag.is_some() { palette.accent } else { palette.border }))
+                .hover(move |d| d.bg(accent))
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    if ev.click_count >= 2 {
+                        this.bar_drag = None;
+                        return this.command(Command::ChartBarWidth(sql_core::layout::DEFAULT_BAR), window, cx);
+                    }
+                    this.bar_drag = Some((f32::from(ev.position.x), cells.round() as u16));
+                }));
+            div().size_full().flex().flex_row()
                 .child(div().flex_1().min_w(px(0.0)).h_full().child(chart))
-                .child(bar.w(px(SIDE * char_w)).flex_none().h_full())
+                .child(edge)
+                .child(bar.w(px(cells * char_w)).flex_none().h_full())
                 .into_any_element()
+        } else if !layout.bar_shown {
+            div().size_full().child(chart).into_any_element()
         } else {
             div().size_full().flex().flex_col().child(bar.flex_none()).child(div().flex_1().min_h(px(0.0)).child(chart)).into_any_element()
         }
@@ -125,7 +140,7 @@ impl SqlWindow {
 
     /// The chart's settings, each a control that changes it: the kinds as icons, X and series as pickers, the Y
     /// columns as chips in their series' colours, which are the legend too.
-    fn chart_bar(&self, s: &Statement, plot: &Plot, glyphs: Option<gpui::Font>, palette: &Palette, wide: bool, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn chart_bar(&self, s: &Statement, plot: &Plot, glyphs: gpui::Font, palette: &Palette, wide: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let Some(c) = s.chart.clone() else { return div().id("chart-bar") };
         let columns: Vec<String> = s.rows.columns().iter().map(|c| c.name.clone()).collect();
         let width = columns.len().max(1);
@@ -150,10 +165,7 @@ impl SqlWindow {
                 .cursor_pointer()
                 .when(on, |d| d.bg(color(pal.selected_bg)).text_color(color(pal.accent)))
                 .when(!on, |d| d.text_color(dim).hover(move |d| d.bg(color(hover)).text_color(color(pal.fg))))
-                .child(match &glyphs {
-                    Some(font) => div().font(font.clone()).text_size(px(font_size * 1.2)).child(glyph.to_string()),
-                    None => div().child(kind.label()),
-                })
+                .child(div().font(glyphs.clone()).text_size(px(font_size * 1.2)).child(glyph.to_string()))
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::ChartKind(kind), window, cx)))
         }));
         let kind = div().flex().flex_row().items_center().gap_2().child(caption("Kind")).child(kinds)
@@ -252,8 +264,8 @@ impl SqlWindow {
             // Narrow: one wrapping strip, the kinds and pickers first, then the Y chips.
             bar.flex_row().flex_wrap().items_center().gap_x_3().max_h(px(self.line_h() * 3.2))
                 .child(kind)
-                .child(x.w(px(SIDE * 0.75 * lenz_gpui::cell_w(self.font_size))))
-                .child(by.w(px(SIDE * 0.75 * lenz_gpui::cell_w(self.font_size))))
+                .child(x.w(px(f32::from(sql_core::layout::DEFAULT_BAR) * 0.75 * lenz_gpui::cell_w(self.font_size))))
+                .child(by.w(px(f32::from(sql_core::layout::DEFAULT_BAR) * 0.75 * lenz_gpui::cell_w(self.font_size))))
                 .children(chips)
         }
     }

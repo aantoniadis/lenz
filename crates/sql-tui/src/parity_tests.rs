@@ -661,3 +661,44 @@ fn a_schema_compare_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     let ddl = |dir: &Path| std::fs::read(dir.join("cache/lenz-sql/compare/Numbers/tables/t.sql")).unwrap();
     assert_eq!(ddl(gui_dir.path()), ddl(tui_dir.path()));
 }
+
+/// The results pane's height and the chart side bar, changed from each adapter's command menu by the keys, end alike.
+#[gpui::test]
+fn the_pane_and_chart_bar_menu_commands_end_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let text = "select x, x * 2 as twice from t;\n";
+    let ((gui_dir, gui_console), (tui_dir, tui_console)) = (workspace(text), workspace(text));
+    let base = gui_dir.path().to_owned();
+    let path = gui_console.clone();
+    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path))).unwrap();
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_console };
+    gui.v.simulate_resize(size(px(900.0), px(700.0)));
+    let mut tui = App::new(config(tui_dir.path()));
+    tui.editor.0.dispatch(Code::Open(tui_console.clone()));
+    let connected = |sql: &Sql, session: &Session| session.state().active().is_some_and(|t| t.loaded()) && sql.status(session).starts_with("Numbers · SQLite");
+    gui.until(move |w, cx| connected(w.sql(), w.session(cx)));
+    settle_until(&mut tui, move |app| connected(&app.sql, app.editor.session()));
+    gui.v.simulate_keystrokes("ctrl-enter");
+    gui.settle();
+    tui_keys(&mut tui, &[(KeyCode::F(9), KeyModifiers::NONE)]);
+    settle_until(&mut tui, |app| !app.sql.busy());
+    gui.v.simulate_keystrokes("f6 c");
+    tui_keys(&mut tui, &[(KeyCode::F(6), KeyModifiers::NONE), (KeyCode::Char('c'), KeyModifiers::NONE)]);
+    let menu = |command: sql_core::Command| {
+        let at = sql_core::MENU.iter().position(|c| *c == command).unwrap();
+        let gui = std::iter::once("f7").chain(std::iter::repeat_n("down", at)).chain(["enter"]).collect::<Vec<_>>().join(" ");
+        let tui: Keys = std::iter::once(KeyCode::F(7)).chain(std::iter::repeat_n(KeyCode::Down, at)).chain([KeyCode::Enter]).map(|k| (k, KeyModifiers::NONE)).collect();
+        (gui, tui)
+    };
+    use sql_core::Command::{ResetPane, ShorterPane, TallerPane, ToggleChartBar};
+    for command in [TallerPane, TallerPane, ShorterPane, ToggleChartBar, ResetPane, TallerPane] {
+        let (keys, terminal) = menu(command.clone());
+        gui.v.simulate_keystrokes(&keys);
+        gui.v.run_until_parked();
+        tui_keys(&mut tui, &terminal);
+        let g = gui.window.read_with(&gui.v, |w, _| *w.sql().layout()).unwrap();
+        assert_eq!(g, *tui.sql.layout(), "after {command:?}");
+    }
+    let end = *tui.sql.layout();
+    assert_eq!((end.share, end.bar_shown), (Some(sql_core::layout::DEFAULT_SHARE + sql_core::layout::STEP), false));
+}
