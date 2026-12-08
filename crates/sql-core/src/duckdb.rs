@@ -546,7 +546,8 @@ impl Worker {
         let Some(open) = self.open.take() else { return Ok(()) };
         let Some(session) = self.session.as_mut() else { return Ok(()) };
         while let Step::Row(_) = session.step(&open.mark)? {}
-        session.error(&open.mark);
+        // An error late in the rows can abort the transaction, as at any fetch.
+        if session.error(&open.mark).is_some() { self.settle_tx()?; }
         Ok(())
     }
 
@@ -585,8 +586,11 @@ impl Worker {
     fn finish(&mut self, commit: bool) -> Result<Done, Ended> {
         self.settle()?;
         if !self.began { return Ok(if commit && self.tx == Tx::Open { Done::Committed } else { Done::RolledBack }); }
+        // Found aborted while reading the open result: DuckDB's COMMIT would roll it back and say nothing.
+        let aborted = commit && self.tx == Tx::Aborted;
         let session = match self.session() { Ok(session) => session, Err(e) => return Ok(Done::Failed(e)) };
-        Ok(match session.query(if commit { "commit" } else { "rollback" }, 0)? {
+        Ok(match session.query(if commit && !aborted { "commit" } else { "rollback" }, 0)? {
+            Ok(_) if aborted => { self.began = false; Done::Failed("The transaction was aborted, so it rolled back".into()) }
             Ok(_) => { self.began = false; if commit { Done::Committed } else { Done::RolledBack } }
             Err(e) => {
                 // A failed commit rolls back.
@@ -630,7 +634,11 @@ impl Worker {
                 let page = self.page();
                 self.end();
                 match page {
-                    Ok((_, _, Some(error))) => self.failed(statement, error, started),
+                    Ok((_, _, Some(error))) => {
+                        // An error late in the rows can abort the transaction.
+                        let error = match self.settle_tx() { Ok(()) => error, Err(Ended) => self.ended(fetch | FETCH) };
+                        self.failed(statement, error, started);
+                    }
                     Ok((rows, more, None)) => self.send(Event::Page { connection: self.connection, statement, columns: None, rows, more, changes: None, elapsed: started.elapsed() }),
                     Err(Ended) => {
                         let why = self.ended(fetch | FETCH);

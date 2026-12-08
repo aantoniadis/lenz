@@ -247,6 +247,45 @@ fn write_mode_runs_in_a_transaction_that_errors_and_stop_abort_and_rollback_ends
 }
 
 #[test]
+fn an_error_late_in_a_fetched_or_dropped_result_aborts_the_transaction() {
+    let Some(cli) = cli() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let path = database(&cli, dir.path(), "create table t(x int)");
+    let (tx, rx) = async_channel::unbounded();
+    let db = Duckdb::open(cli, &path, 7, true, tx).unwrap();
+    assert!(matches!(next(&rx), Event::Opened { catalog: Ok(_), .. }));
+    // DuckDB streams the first rows, then fails.
+    let late = "select case when i = 1500000 then error('late') else i end from range(2000000) r(i)";
+    assert_eq!(wrote(&db, &rx, 1, late).0, [Tx::Open]);
+    let mut fetch = 1;
+    let told = loop {
+        fetch += 1;
+        db.fetch(1, fetch);
+        match next(&rx) {
+            Event::Page { more: true, .. } => {}
+            Event::Transaction { tx, done: None, .. } => break tx,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(told, Tx::Aborted);
+    assert!(matches!(next(&rx), Event::Failed { statement: 1, error, .. } if error.contains("late")));
+    assert_eq!(ended(&db, &rx, false), (Tx::None, Done::RolledBack));
+    // Read past by a schema refresh, the same.
+    assert_eq!(wrote(&db, &rx, 2, late).0, [Tx::Open]);
+    db.catalog(3);
+    assert!(matches!(next(&rx), Event::Transaction { tx: Tx::Aborted, done: None, .. }));
+    assert!(matches!(next(&rx), Event::Catalog { request: 3, .. }));
+    assert_eq!(ended(&db, &rx, true), (Tx::None, Done::Failed("The transaction was aborted, so it rolled back".into())));
+    // Read past by the Commit itself, the same: nothing is committed.
+    assert_eq!(wrote(&db, &rx, 4, "insert into t values (1)").0, [Tx::Open]);
+    assert_eq!(wrote(&db, &rx, 5, late).0, []);
+    db.end(true);
+    assert!(matches!(next(&rx), Event::Transaction { tx: Tx::Aborted, done: None, .. }));
+    assert!(matches!(next(&rx), Event::Transaction { tx: Tx::None, done: Some(Done::Failed(_)), .. }));
+    assert_eq!(wrote(&db, &rx, 6, "select count(*) from t").1, Ok(vec![vec![Value::Integer(0)]]));
+}
+
+#[test]
 fn a_missing_file_or_cli_says_why() {
     let dir = tempfile::tempdir().unwrap();
     assert!(executable(Some(&dir.path().join("nope")), Path::new("settings.json")).unwrap_err().contains("duckdb_executable"));

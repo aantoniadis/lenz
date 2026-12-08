@@ -275,6 +275,9 @@ impl Open for Frame<'_, '_> {
             }
             Err(e) => {
                 self.rows = None;
+                // A writing statement's cursor (`… RETURNING`) that fails or stops: SQLite rolls the transaction back.
+                // A query's leaves it open.
+                link.settle(self, false);
                 let _ = link.events.send_blocking(Event::Failed { connection: link.connection, statement, error: e.to_string(), elapsed: started.elapsed() });
             }
         }
@@ -354,9 +357,10 @@ fn serve(link: &Link<'_>, open: &mut dyn Open, depth: usize) {
             }
             Request::End { commit } => {
                 open.close_all();
-                // An aborted transaction was rolled back already.
-                let outcome = if link.conn.is_autocommit() { Ok(()) } else { link.conn.execute_batch(if commit { "COMMIT" } else { "ROLLBACK" }) };
-                let committed = commit && link.tx.get() == Tx::Open;
+                // An aborted transaction was rolled back already: nothing is committed then.
+                let open_tx = !link.conn.is_autocommit();
+                let outcome = if open_tx { link.conn.execute_batch(if commit { "COMMIT" } else { "ROLLBACK" }) } else { Ok(()) };
+                let committed = commit && open_tx && link.tx.get() == Tx::Open;
                 let tx = if link.conn.is_autocommit() { Tx::None } else { Tx::Open };
                 link.tell(tx, Some(match outcome {
                     Ok(()) if committed => Done::Committed,
@@ -432,6 +436,43 @@ mod tests {
             Event::Page { statement, rows, more, .. } => (statement, rows.len(), more),
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_stopped_fetch_of_a_writing_statement_aborts_the_transaction_and_commits_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = database(dir.path(), "a.db", "create table t(x integer); with recursive n(i) as (select 1 union all select i + 1 from n where i < 5000) insert into t select i from n;");
+        let (tx, rx) = async_channel::unbounded();
+        let s = Sqlite::open(&path, 7, true, tx).unwrap();
+        let _ = next(&rx);
+        let until = |statement: u64| loop {
+            let e = next(&rx);
+            if matches!(&e, Event::Page { statement: s, .. } | Event::Failed { statement: s, .. } if *s == statement) { return e; }
+        };
+        s.run(1, "insert into t values (-1)".into());
+        until(1);
+        s.run(2, "update t set x = x + 1 returning x".into());
+        assert_eq!(page(until(2)), (2, PAGE, true));
+        s.stop_fetch(10);
+        s.fetch(2, 10);
+        assert!(matches!(next(&rx), Event::Transaction { tx: Tx::Aborted, done: None, .. }), "the core learns the writes are gone");
+        assert!(matches!(next(&rx), Event::Failed { statement: 2, .. }));
+        s.end(true);
+        assert!(matches!(next(&rx), Event::Transaction { tx: Tx::None, done: Some(Done::RolledBack), .. }), "never Committed");
+        // A query's page stopped leaves the writes before it to commit.
+        s.run(3, "insert into t values (-2)".into());
+        assert!(matches!(next(&rx), Event::Transaction { tx: Tx::Open, .. }));
+        until(3);
+        s.run(4, "select x from t".into());
+        assert_eq!(page(until(4)), (4, PAGE, true));
+        s.stop_fetch(11);
+        s.fetch(4, 11);
+        assert!(matches!(next(&rx), Event::Failed { statement: 4, .. }));
+        s.end(true);
+        assert!(matches!(next(&rx), Event::Transaction { tx: Tx::None, done: Some(Done::Committed), .. }));
+        drop(s);
+        let count = |x: i64| -> i64 { Connection::open(&path).unwrap().query_row("select count(*) from t where x = ?1", [x], |r| r.get(0)).unwrap() };
+        assert_eq!((count(-1), count(-2)), (0, 1));
     }
 
     #[test]
