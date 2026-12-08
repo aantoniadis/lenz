@@ -708,7 +708,7 @@ impl Sql {
     pub fn new(config: Config) -> (Self, Session) {
         let Config { connections: list, history, consoles: root, files, editor, clock, trash, panel, exports, compare, exe, terminal } = config;
         let config = Settings { connections: list, history, clock, trash, exports, editor: editor.settings.clone(), compare, exe, terminal };
-        let (connections, mut problems) = connections::load(config.connections.as_deref());
+        let (connections, mut problems) = connections::load(config.connections.as_deref()).unwrap_or_else(|e| (Vec::new(), vec![e]));
         problems.extend(consoles::ensure(&root, &connections));
         let mut editor = Session::with_text_input(editor, true);
         editor.dispatch(Code::SetHost(Some(host())));
@@ -1569,7 +1569,11 @@ impl Sql {
     /// Reads the connection list again and makes the folders of new connections; the names of connections whose
     /// write transaction closed with them because they changed.
     fn refresh(&mut self) -> Vec<String> {
-        let (connections, mut problems) = connections::load(self.config.connections.as_deref());
+        let (connections, mut problems) = match connections::load(self.config.connections.as_deref()) {
+            Ok(loaded) => loaded,
+            // A list that does not read at all (a typo mid-edit) leaves the connections open as they are.
+            Err(e) => { self.problems = vec![e]; return Vec::new(); }
+        };
         problems.extend(consoles::ensure(&self.consoles, &connections));
         let lost = self.links.iter().filter(|l| l.tx != Tx::None && !connections.contains(&l.connection)).map(|l| l.connection.name.clone()).collect();
         // A link whose connection changed or went away closes; a failed one may open now.

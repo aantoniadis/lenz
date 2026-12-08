@@ -1005,3 +1005,17 @@ fn reload_that_closes_a_running_or_fetching_connection_ends_its_work() {
     assert!(!shown.fetching && !shown.rows.more);
     assert!(f.sql.ready(&Command::Stop, f.editor.session()).is_err());
 }
+
+#[test]
+fn a_wrong_entry_is_skipped_and_an_unreadable_list_keeps_the_connections() {
+    let mut f = fixture(&[("a", NUMBERS), ("b", NUMBERS)]);
+    let good = std::fs::read_to_string(f.list()).unwrap();
+    std::fs::write(f.list(), good.clone() + "[[connection]]\nname = \"c\"\n\n[[connection]]\nname = \"d\"\nkind = \"postgresql\"\nport = \"5432\"\n").unwrap();
+    f.sql.run(Command::Reload, &mut f.editor).unwrap();
+    assert_eq!(f.sql.connections().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+    assert!(f.sql.problems().len() == 2 && f.sql.problems()[0].starts_with("c: missing field `kind`") && f.sql.problems()[1].starts_with("d: "), "{:?}", f.sql.problems());
+    std::fs::write(f.list(), good + "[[connection]\n").unwrap();
+    f.sql.run(Command::Reload, &mut f.editor).unwrap();
+    assert_eq!(f.sql.connections().len(), 2, "kept as they were");
+    assert!(matches!(f.sql.problems(), [p] if p.contains("connections.toml")), "{:?}", f.sql.problems());
+}

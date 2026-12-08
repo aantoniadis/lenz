@@ -129,8 +129,9 @@ pub struct Connection {
 
 #[derive(serde::Deserialize)]
 struct File {
+    /// Each read as an [`Entry`] on its own: a wrong one is skipped, not the list.
     #[serde(default)]
-    connection: Vec<Entry>,
+    connection: Vec<toml::Table>,
 }
 
 #[derive(serde::Deserialize)]
@@ -151,18 +152,17 @@ struct Entry {
     production: bool,
 }
 
-/// The list at `path`, and why any entry was skipped. A missing file is an empty list.
-pub fn load(path: Option<&Path>) -> (Vec<Connection>, Vec<String>) {
-    let Some(path) = path else { return (Vec::new(), Vec::new()) };
+/// The list at `path`, and why any entry was skipped; or why it cannot be read at all. A missing file is an empty
+/// list.
+pub fn load(path: Option<&Path>) -> Result<(Vec<Connection>, Vec<String>), String> {
+    let Some(path) = path else { return Ok((Vec::new(), Vec::new())) };
     let text = match std::fs::read_to_string(path) {
         Ok(text) => text,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (Vec::new(), Vec::new()),
-        Err(e) => return (Vec::new(), vec![format!("{}: {e}", path.display())]),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), Vec::new())),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    match entries(&text, path.parent().unwrap_or(Path::new(""))) {
-        Ok((found, problems)) => (found.into_iter().map(|f| f.connection).collect(), problems),
-        Err(e) => (Vec::new(), vec![format!("{}: {e}", path.display())]),
-    }
+    let (found, problems) = entries(&text, path.parent().unwrap_or(Path::new(""))).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok((found.into_iter().map(|f| f.connection).collect(), problems))
 }
 
 /// An entry of the list that loads: its place among the `[[connection]]` tables, and its path as written.
@@ -177,7 +177,15 @@ pub(crate) struct Found {
 pub(crate) fn entries(text: &str, folder: &Path) -> Result<(Vec<Found>, Vec<String>), String> {
     let file: File = toml::from_str(text).map_err(|e| e.message().to_owned())?;
     let (mut found, mut problems) = (Vec::<Found>::new(), Vec::new());
-    for (at, entry) in file.connection.into_iter().enumerate() {
+    for (at, table) in file.connection.into_iter().enumerate() {
+        let written = table.get("name").and_then(toml::Value::as_str).map(str::to_owned);
+        let entry: Entry = match toml::Value::Table(table).try_into() {
+            Ok(entry) => entry,
+            Err(e) => {
+                problems.push(format!("{}: {}", written.unwrap_or_else(|| format!("connection {}", at + 1)), e.message()));
+                continue;
+            }
+        };
         let name = entry.name.trim().to_owned();
         let id = folder_name(entry.id.as_deref().unwrap_or(&name));
         let problem = if name.is_empty() {
@@ -410,25 +418,28 @@ mod tests {
     fn sqlite_entries_load_with_paths_from_the_lists_folder_and_bad_entries_say_why() {
         let dir = tempfile::tempdir().unwrap();
         let list = dir.path().join("connections.toml");
-        assert_eq!(load(Some(&list)), (vec![], vec![]), "no list yet");
+        assert_eq!(load(Some(&list)), Ok((vec![], vec![])), "no list yet");
         std::fs::write(&list, "[[connection]]\nname = \"Orders\"\nkind = \"sqlite\"\npath = \"orders.db\"\n\n[[connection]]\nname = \"Abs\"\nkind = \"sqlite\"\npath = \"/data/a.db\"\n\n[[connection]]\nname = \"Orders\"\nkind = \"sqlite\"\npath = \"x.db\"\n\n[[connection]]\nname = \"Pg\"\nkind = \"postgresql\"\n").unwrap();
-        let (found, problems) = load(Some(&list));
+        let (found, problems) = load(Some(&list)).unwrap();
         assert_eq!(found, [
             Connection { id: "Orders".into(), name: "Orders".into(), kind: Kind::Sqlite, path: dir.path().join("orders.db"), server: None, production: false },
             Connection { id: "Abs".into(), name: "Abs".into(), kind: Kind::Sqlite, path: "/data/a.db".into(), server: None, production: false },
         ]);
         assert_eq!(problems, ["Orders: the name is used twice", "Pg: a PostgreSQL connection needs a host"]);
         std::fs::write(&list, "[[connection]]\nid = \"../up\"\nname = \"A\"\nkind = \"sqlite\"\npath = \"a.db\"\n\n[[connection]]\nname = \"up\"\nkind = \"sqlite\"\npath = \"b.db\"\n\n[[connection]]\nid = \"..\"\nname = \"C\"\nkind = \"sqlite\"\npath = \"c.db\"\n").unwrap();
-        let (found, problems) = load(Some(&list));
+        let (found, problems) = load(Some(&list)).unwrap();
         assert_eq!(found.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["_up", "up"], "an id never leaves the consoles folder");
         assert_eq!(problems, ["C: its id names no folder"]);
         std::fs::write(&list, "[[connection]]\nname = \"Orders\"\nkind = \"sqlite\"\npath = \"a.db\"\n\n[[connection]]\nid = \"orders\"\nname = \"Other\"\nkind = \"sqlite\"\npath = \"b.db\"\n").unwrap();
-        let (found, problems) = load(Some(&list));
+        let (found, problems) = load(Some(&list)).unwrap();
         assert_eq!(found.len(), 1);
         assert!(problems[0].contains("belongs to another connection"), "{problems:?}");
+        std::fs::write(&list, "[[connection]]\nname = \"A\"\nkind = \"sqlite\"\npath = \"a.db\"\n\n[[connection]]\nname = \"B\"\n\n[[connection]]\nkind = \"sqlite\"\n").unwrap();
+        let (found, problems) = load(Some(&list)).unwrap();
+        assert_eq!(found.len(), 1, "a wrong entry is skipped, not the list");
+        assert_eq!(problems, ["B: missing field `kind`", "connection 3: missing field `name`"]);
         std::fs::write(&list, "[[connection]\n").unwrap();
-        let (found, problems) = load(Some(&list));
-        assert!(found.is_empty() && problems.len() == 1, "{problems:?}");
+        assert!(load(Some(&list)).is_err());
     }
 
     #[test]
@@ -437,7 +448,7 @@ mod tests {
         let list = dir.path().join("connections.toml");
         let entry = |name: &str, secret: &str| format!("[[connection]]\nname = \"{name}\"\nkind = \"redshift\"\nhost = \"h\"\ndatabase = \"dev\"\nuser = \"u\"\n{secret}\n");
         std::fs::write(&list, [entry("Rs", "secret = \"keyring\""), entry("Open", "secret = \"none\""), entry("Unsaid", "")].join("\n")).unwrap();
-        let (found, problems) = load(Some(&list));
+        let (found, problems) = load(Some(&list)).unwrap();
         assert_eq!(found.iter().map(|c| (c.name.as_str(), c.kind, c.server.as_ref().map(|s| (s.port, s.tls)))).collect::<Vec<_>>(),
             [("Rs", Kind::Redshift, Some((5439, Tls::VerifyFull)))]);
         assert_eq!(problems, [format!("Open: {REDSHIFT_PASSWORD}"), format!("Unsaid: {REDSHIFT_PASSWORD}")]);
@@ -460,7 +471,7 @@ mod tests {
         let renamed = std::fs::read_to_string(&list).unwrap();
         assert_eq!(renamed, added.replace("name = \"Orders\"  # the live copy\n", "name = \"Shop\"  # the live copy\n")
             .replace("colour = \"red\"  # not Lenz SQL's\n", "colour = \"red\"  # not Lenz SQL's\nid = \"Orders\"\n"), "a rename keeps the folder by its id");
-        assert_eq!(load(Some(&list)).0.iter().map(|c| (c.id.as_str(), c.name.as_str())).collect::<Vec<_>>(), [("Orders", "Shop"), ("Sales", "Sales")]);
+        assert_eq!(load(Some(&list)).unwrap().0.iter().map(|c| (c.id.as_str(), c.name.as_str())).collect::<Vec<_>>(), [("Orders", "Shop"), ("Sales", "Sales")]);
         edit(&list, "Orders", &entry("Shop", "orders.db")).unwrap();
         assert_eq!(std::fs::read_to_string(&list).unwrap(), renamed, "nothing changed: the same bytes");
         remove(&list, "Sales").unwrap();
@@ -476,10 +487,10 @@ mod tests {
         let list = dir.path().join("connections.toml");
         add(&list, &Written { production: true, ..entry("Live", "live.db") }).unwrap();
         assert_eq!(std::fs::read_to_string(&list).unwrap(), "[[connection]]\nname = \"Live\"\nkind = \"sqlite\"\npath = \"live.db\"\nproduction = true\n");
-        assert!(load(Some(&list)).0[0].production);
+        assert!(load(Some(&list)).unwrap().0[0].production);
         edit(&list, "Live", &entry("Live", "live.db")).unwrap();
         assert_eq!(std::fs::read_to_string(&list).unwrap(), "[[connection]]\nname = \"Live\"\nkind = \"sqlite\"\npath = \"live.db\"\n");
-        assert!(!load(Some(&list)).0[0].production);
+        assert!(!load(Some(&list)).unwrap().0[0].production);
     }
 
     #[test]
