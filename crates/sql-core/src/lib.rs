@@ -1851,8 +1851,12 @@ impl Sql {
         let step = |at: usize, n: usize| if cycle == Some(false) { (at + n - 1) % n } else { (at + 1) % n };
         match dialog {
             Dialog::Chart { selected, chart } => match *selected {
-                0 => chart.kind = chart::Kind::ALL[step(chart::Kind::ALL.iter().position(|k| *k == chart.kind).unwrap_or(0), 4)],
-                1 => chart.x = step(chart.x, width.max(1)),
+                0 | 1 => {
+                    if *selected == 0 { chart.kind = chart::Kind::ALL[step(chart::Kind::ALL.iter().position(|k| *k == chart.kind).unwrap_or(0), 4)]; }
+                    else { chart.x = step(chart.x, width.max(1)); }
+                    // The X column is no Y one, which could not be unticked there.
+                    if chart.kind != chart::Kind::Histogram { chart.ys.retain(|&y| y != chart.x); }
+                }
                 2 => chart.series = match step(chart.series.map_or(0, |c| c + 1), width + 1) { 0 => None, c => Some(c - 1) },
                 _ if cycle.is_some() => {}
                 y if y < 3 + width => {

@@ -731,6 +731,15 @@ fn a_result_draws_as_a_chart_refuses_text_as_y_and_returns_to_its_table() {
     f.sql.run(Command::MenuMove(Move::Last), &mut f.editor).unwrap();
     f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
     assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().kind, chart::Kind::Histogram);
+    // An X column moved onto a Y one takes it off the Y columns.
+    f.sql.run(Command::ChartResult, &mut f.editor).unwrap();
+    f.sql.run(Command::MenuMove(Move::First), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuCycle(true), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuMove(Move::Down), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuCycle(true), &mut f.editor).unwrap();
+    let (_, rows, _) = f.sql.choices(&f.editor).unwrap();
+    assert_eq!((rows[1].0.as_str(), rows[4].0.as_str()), ("X: ‹ total ›", "[ ] Y: total"));
+    assert_eq!(rows[6].1, Err("Choose a Y column"));
 }
 
 #[test]
