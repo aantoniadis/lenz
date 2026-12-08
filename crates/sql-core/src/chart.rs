@@ -44,7 +44,7 @@ pub const BINS: usize = 20;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Axis {
     Number,
-    /// Days since 1970-01-01, from `YYYY-MM-DD` text with an optional time.
+    /// Days since 1970-01-01 in UTC, from `YYYY-MM-DD` text with an optional time and UTC offset.
     Date,
     /// Categories in order of first appearance, at 0, 1, 2…
     Labels(Vec<String>),
@@ -66,6 +66,8 @@ pub struct Plot {
     pub y: (f64, f64),
     /// Fetched rows that gave at least one point.
     pub plotted: usize,
+    /// The first date's UTC offset, in days: dates are placed in UTC and labelled in the time the rows show.
+    pub shift: f64,
     /// Why nothing can be drawn: no Y column, or one that is not numeric.
     pub problem: Option<&'static str>,
 }
@@ -126,23 +128,53 @@ fn number(value: &Value) -> Option<f64> {
     }
 }
 
-/// Days since 1970-01-01 of `YYYY-MM-DD`, with an optional `[T ]HH:MM[:SS[.fff]]` as a fraction of the day.
+/// Days since 1970-01-01 in UTC of `YYYY-MM-DD`, with an optional `[T ]HH:MM[:SS[.fff]]` as a fraction of the day
+/// and a UTC offset after it (`Z`, `±HH`, `±HH:MM`, `±HHMM`, `±HH:MM:SS`, as PostgreSQL's `timestamptz` and DuckDB's
+/// `TIMESTAMPTZ` print).
 pub fn date(text: &str) -> Option<f64> {
+    let (local, offset) = local(text)?;
+    Some(local - offset)
+}
+
+/// A date's time as written, in days, and its UTC offset in days (0 without one).
+fn local(text: &str) -> Option<(f64, f64)> {
     let b = text.as_bytes();
     if b.len() < 10 || !b[..10].is_ascii() || b[4] != b'-' || b[7] != b'-' { return None; }
-    let num = |s: &str| s.parse::<i64>().ok().filter(|_| s.bytes().all(|c| c.is_ascii_digit()));
+    let num = |s: &str| s.parse::<i64>().ok().filter(|_| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()));
     let (y, m, d) = (num(text.get(0..4)?)?, num(text.get(5..7)?)?, num(text.get(8..10)?)?);
     if !(1..=12).contains(&m) || !(1..=31).contains(&d) { return None; }
     let rest = text.get(10..)?;
-    let time = if rest.is_empty() { 0.0 } else {
+    let (time, offset) = if rest.is_empty() { (0.0, 0.0) } else {
         let rest = rest.strip_prefix(['T', ' '])?;
-        let mut parts = rest.split(':');
+        let (clock, zone) = match rest.find(['Z', '+', '-']) {
+            Some(at) => rest.split_at(at),
+            None => (rest, ""),
+        };
+        let mut parts = clock.split(':');
         let h = num(parts.next()?)? as f64;
         let min = num(parts.next()?)? as f64;
-        let s = parts.next().map_or(Some(0.0), |s| s.trim_end_matches('Z').parse::<f64>().ok())?;
-        (h * 3600.0 + min * 60.0 + s) / 86_400.0
+        let s = match parts.next() {
+            None => 0.0,
+            Some(s) if !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit() || c == b'.') => s.parse::<f64>().ok()?,
+            Some(_) => return None,
+        };
+        if parts.next().is_some() { return None; }
+        let offset = match zone.as_bytes().first() {
+            None => 0.0,
+            Some(b'Z') if zone.len() == 1 => 0.0,
+            Some(sign @ (b'+' | b'-')) => {
+                let digits = zone.get(1..)?;
+                let fields: Vec<&str> = if digits.contains(':') { digits.split(':').collect() }
+                    else if digits.len() == 4 { vec![digits.get(0..2)?, digits.get(2..4)?] } else { vec![digits] };
+                if fields.len() > 3 || fields.iter().any(|f| f.len() != 2) { return None; }
+                let seconds = fields.iter().zip([3600.0, 60.0, 1.0]).map(|(f, unit)| num(f).map(|n| n as f64 * unit)).sum::<Option<f64>>()?;
+                if *sign == b'-' { -seconds } else { seconds }
+            }
+            Some(_) => return None,
+        };
+        ((h * 3600.0 + min * 60.0 + s) / 86_400.0, offset / 86_400.0)
     };
-    Some(days(y, m, d) as f64 + time)
+    Some((days(y, m, d) as f64 + time, offset))
 }
 
 /// Days from 1970-01-01 to a civil date (H. Hinnant's algorithm).
@@ -231,6 +263,7 @@ impl Chart {
         let all = rows.rows();
         let axis = if self.kind == Kind::Bar { Axis::Labels(Vec::new()) } else { axis_of(rows, self.x) };
         let mut labels: Vec<String> = Vec::new();
+        let mut shift = None;
         let mut keys: Vec<String> = Vec::new();
         // Per series key, then per Y column.
         let mut points: Vec<Vec<Vec<(f64, f64)>>> = Vec::new();
@@ -246,7 +279,7 @@ impl Chart {
             let x = match (&axis, row.get(self.x)) {
                 _ if self.kind == Kind::Histogram => Some(0.0),
                 (Axis::Number, Some(v)) => number(v),
-                (Axis::Date, Some(Value::Text(t))) => date(t),
+                (Axis::Date, Some(Value::Text(t))) => local(t).map(|(at, offset)| { shift.get_or_insert(offset); at - offset }),
                 (Axis::Labels(_), Some(v)) => {
                     let label = v.display();
                     Some(labels.iter().position(|l| *l == label).unwrap_or_else(|| { labels.push(label.into_owned()); labels.len() - 1 }) as f64)
@@ -290,7 +323,8 @@ impl Chart {
         };
         let y = if matches!(self.kind, Kind::Bar | Kind::Histogram) { (y.0.min(0.0), y.1.max(0.0)) } else { y };
         let problem = self.ready(rows).err();
-        Plot { kind: self.kind, series, axis: if self.kind == Kind::Histogram { Axis::Number } else { axis }, x, y: nice(pad(y), 5), plotted, problem }
+        let axis = if self.kind == Kind::Histogram { Axis::Number } else { axis };
+        Plot { kind: self.kind, series, axis, x, y: nice(pad(y), 5), plotted, shift: shift.unwrap_or(0.0), problem }
     }
 }
 
@@ -339,7 +373,7 @@ impl Plot {
         match &self.axis {
             Axis::Number => short(v),
             Axis::Date => {
-                let (y, m, d) = civil(v.floor() as i64);
+                let (y, m, d) = civil((v + self.shift).floor() as i64);
                 format!("{y:04}-{m:02}-{d:02}")
             }
             Axis::Labels(labels) => labels.get(v.round().max(0.0) as usize).cloned().unwrap_or_default(),
@@ -415,6 +449,31 @@ mod tests {
         for bad in ["2026-13-01", "2026-1-01", "hello", "2026-12-07x", "", "2026-01-0é", "2026-é-01"] { assert_eq!(date(bad), None, "{bad}"); }
         assert_eq!(civil(days(1999, 12, 31)), (1999, 12, 31));
         assert_eq!(civil(days(2024, 2, 29)), (2024, 2, 29));
+    }
+
+    #[test]
+    fn dates_with_a_utc_offset_are_dates_placed_in_utc_and_labelled_as_shown() {
+        let day = |y, m, d| days(y, m, d) as f64;
+        assert_eq!(date("2024-01-15 10:00:00+00"), Some(day(2024, 1, 15) + 10.0 / 24.0));
+        assert_eq!(date("2024-01-15 10:00:00.123+01"), date("2024-01-15T09:00:00.123Z"));
+        assert_eq!(date("2024-01-15T10:00:00+01:00"), date("2024-01-15 09:00Z"));
+        assert_eq!(date("2024-01-15 10:00+0100"), date("2024-01-15 09:00"));
+        assert_eq!(date("2024-01-15 00:00:00-05:30"), Some(day(2024, 1, 15) + 5.5 / 24.0));
+        assert_eq!(date("1880-01-01 00:00:00+00:53:28"), Some(day(1880, 1, 1) - (53.0 * 60.0 + 28.0) / 86_400.0));
+        for bad in ["2024-01-15 10:00:00+1", "2024-01-15 10:00:00+01:00:00:00", "2024-01-15 10:00:00 UTC", "2024-01-15 10:00:00+ab",
+            "2024-01-15 10:00:00ZZ", "2024-01-15 10:00:00:00", "2024-01-15 10:"] {
+            assert_eq!(date(bad), None, "{bad}");
+        }
+        // A timestamptz column: a line in time order, its labels the dates the rows show.
+        let at = |d: u32| text(&format!("2024-01-{d:02} 00:30:00+01"));
+        let r = rows(&["at", "n"], (0..5).map(|d| vec![at(15 - d), Value::Integer(i64::from(d))]).collect());
+        let chart = Chart::guess(&r);
+        assert_eq!(chart.kind, Kind::Line);
+        let plot = chart.plot(&r, &(0..r.len()).collect::<Vec<_>>());
+        assert_eq!(plot.axis, Axis::Date);
+        let xs: Vec<f64> = plot.series[0].points.iter().map(|p| p.0).collect();
+        assert!(xs.windows(2).all(|w| w[0] < w[1]), "in time order");
+        assert_eq!(plot.x_label(xs[0]), "2024-01-11", "the shown date, not UTC's 2024-01-10");
     }
 
     #[test]
