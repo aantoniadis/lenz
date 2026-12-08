@@ -16,6 +16,7 @@ use lenz_content::{appearance::FontPreferences, theme::Palette, tree::Row};
 use lenz_gpui::{color, tree};
 use sql_core::{Area, Command, Config, Dialog, Editor, Effect, Form, GridMove, MENU, Move, Probe, Results, Sql, State, Statement, Stop, Tx, connections::Kind, panel::Item};
 
+mod chart;
 #[cfg(test)]
 mod tests;
 
@@ -103,6 +104,9 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
                 _observed: observed,
                 font,
                 font_size: fonts.font_size,
+                icon_font: None,
+                chart_frame: Default::default(),
+                chart_hover: None,
             };
             w.sync(cx);
             w
@@ -186,6 +190,11 @@ pub struct SqlWindow {
     _observed: Subscription,
     font: gpui::Font,
     font_size: f32,
+    /// The installed Nerd Font for the pane's icons, looked up once (`Some(None)`: none, words alone).
+    icon_font: Option<Option<gpui::Font>>,
+    /// Where the chart's X axis was last painted, and the X value under the pointer, snapped to its category or point.
+    chart_frame: chart::Shared,
+    chart_hover: Option<f64>,
     /// Lenz Diff launches, recorded instead of started.
     #[cfg(any(test, feature = "test-support"))]
     pub launched: Vec<lenz_content::open::Launch>,
@@ -507,10 +516,12 @@ impl SqlWindow {
             ("escape", _) => Command::SwitchArea,
             _ if to.is_some() && shift => Command::ExtendSelection(to.unwrap_or(GridMove::Up)),
             _ if to.is_some() => Command::MoveValue(to.unwrap_or(GridMove::Up)),
+            // The chart's settings as a list for the keys; the table's value in full.
+            ("enter", _) if self.sql.ready(&Command::ShowTable, self.session(cx)).is_ok() => Command::ChartResult,
             ("enter", _) => Command::ViewValue,
             (_, Some("s")) => Command::Sort(column),
             (_, Some("c")) if self.sql.ready(&Command::ShowTable, self.session(cx)).is_ok() => Command::ShowTable,
-            (_, Some("c")) => Command::ChartResult,
+            (_, Some("c")) => Command::ShowChart,
             (_, Some("e")) => Command::ExportResult,
             (_, Some("f")) => Command::FetchMore,
             (_, Some("/")) => Command::EditFilter,
@@ -751,7 +762,8 @@ impl SqlWindow {
 
     /// The results pane: the active file's result tabs and Lenz SQL's buttons, then the shown result (its error or
     /// its grid) and its summary; a hint while the file has none. Returns the grid's statement and first row shown.
-    fn pane(&self, palette: &Palette, cx: &mut Context<Self>) -> (Div, Option<GridScroll>) {
+    fn pane(&mut self, palette: &Palette, pane_w: f32, window: &mut Window, cx: &mut Context<Self>) -> (Div, Option<GridScroll>) {
+        let glyphs = self.glyphs(window);
         let dim = color(palette.dim);
         let results = self.sql.results(self.session(cx));
         let filtering = self.sql.filtering(self.session(cx)).map(str::to_owned);
@@ -778,6 +790,7 @@ impl SqlWindow {
             .px_2()
             .bg(color(palette.header_bg))
             .child(div().id("result-tabs").flex_1().min_w(px(0.0)).flex().flex_row().gap_1().overflow_x_scroll().children(tabs))
+            .children(results.and_then(Results::shown).and_then(|s| self.view_controls(s, glyphs.clone(), palette, cx)))
             .child(self.button("Run", Command::Run, palette, cx))
             .child(self.button("RunFile", Command::RunFile, palette, cx))
             .child(self.button("Stop", Command::Stop, palette, cx))
@@ -811,7 +824,7 @@ impl SqlWindow {
             State::Failed(e) => Some(div().text_color(color(palette.error)).child(SharedString::from(e.clone())).into_any_element()),
             _ if s.rows.columns().is_empty() => None,
             // The grid's scroll stays as it was, for the table's return.
-            _ if s.plot.is_some() => s.plot.clone().map(|plot| self.chart(plot, palette).into_any_element()),
+            _ if s.plot.is_some() => s.plot.clone().map(|plot| self.chart_view(s, plot, glyphs, palette, pane_w, cx)),
             _ => {
                 let (grid, scroll) = self.grid(s, palette, cx);
                 kept = Some(scroll);
@@ -827,66 +840,6 @@ impl SqlWindow {
         let summary = div().flex().flex_row().gap_2().text_color(dim).child(div().debug_selector(|| "summary".into()).child(format!("{summary}{filter}")))
             .when(more, |d| d.child(self.button("FetchMore", Command::FetchMore, palette, cx)));
         (div().flex().flex_col().size_full().child(header).child(body.child(div().flex_1().min_h(px(0.0)).children(content)).child(summary)), kept)
-    }
-
-    /// The shown result's chart, painted: axes with their ranges' ends and middles, the series in the theme's
-    /// colours as lines, points or bars, and a legend.
-    fn chart(&self, plot: std::sync::Arc<sql_core::chart::Plot>, palette: &Palette) -> Div {
-        let (font, font_size, line_h, pal) = (self.font.clone(), self.font_size, self.line_h(), *palette);
-        let canvas = gpui::canvas(|_, _, _| (), move |bounds, _, window, cx| {
-            use sql_core::chart::Kind as ChartKind;
-            let m = lenz_gpui::Metrics { font: &font, font_size, line_h, num_w: 0.0 };
-            let char_w = lenz_gpui::cell_w(font_size);
-            let mid = |(a, b): (f64, f64)| (a + b) / 2.0;
-            let ys = [plot.y.1, mid(plot.y), plot.y.0].map(|v| plot.y_label(v));
-            let label_w = ys.iter().map(|l| l.chars().count()).max().unwrap_or(0) as f32 * char_w + char_w;
-            let (x0, y0) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
-            let (w, h) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
-            // The legend's line, the plot, the X labels' line.
-            let (left, top, right, bottom) = (x0 + label_w, y0 + line_h, x0 + w - char_w, y0 + h - line_h);
-            if right - left < 10.0 || bottom - top < 10.0 { return; }
-            let sx = |x: f64| left + ((x - plot.x.0) / (plot.x.1 - plot.x.0)) as f32 * (right - left);
-            let sy = |y: f64| bottom - ((y - plot.y.0) / (plot.y.1 - plot.y.0)) as f32 * (bottom - top);
-            let mut at = left;
-            for (i, s) in plot.series.iter().enumerate() {
-                lenz_gpui::text(window, cx, m, at, y0, &format!("■ {}", s.name), sql_core::chart::color(&pal, i));
-                at += (s.name.chars().count() + 4) as f32 * char_w;
-            }
-            lenz_gpui::fill(window, left, top, 1.0, bottom - top, pal.dim);
-            lenz_gpui::fill(window, left, bottom, right - left, 1.0, pal.dim);
-            for (n, label) in ys.iter().enumerate() {
-                let y = top + (bottom - top) * n as f32 / 2.0 - line_h / 2.0;
-                lenz_gpui::text(window, cx, m, left - (label.chars().count() as f32 + 0.5) * char_w, y.clamp(top - line_h / 2.0, bottom - line_h / 2.0), label, pal.dim);
-            }
-            for (n, v) in [plot.x.0, mid(plot.x), plot.x.1].into_iter().enumerate() {
-                let label = plot.x_label(v);
-                let width = label.chars().count() as f32 * char_w;
-                lenz_gpui::text(window, cx, m, (sx(v) - width * n as f32 / 2.0).max(x0), bottom + 1.0, &label, pal.dim);
-            }
-            // shortcut: every point is painted, up to the result's 200,000 rows; thin them per pixel if that is slow.
-            let bars = plot.series.len().max(1) as f32;
-            let unit = if plot.kind == ChartKind::Histogram { (plot.x.1 - plot.x.0) / sql_core::chart::BINS as f64 } else { 1.0 };
-            let band = (sx(plot.x.0 + unit) - sx(plot.x.0)) * 0.8;
-            for (i, s) in plot.series.iter().enumerate() {
-                let c = sql_core::chart::color(&pal, i);
-                match plot.kind {
-                    ChartKind::Line => {
-                        let mut path = gpui::PathBuilder::stroke(px(1.5));
-                        for (n, &(x, y)) in s.points.iter().enumerate() {
-                            let p = point(px(sx(x)), px(sy(y)));
-                            if n == 0 { path.move_to(p) } else { path.line_to(p) }
-                        }
-                        if s.points.len() > 1 && let Ok(path) = path.build() { window.paint_path(path, color(c)); }
-                    }
-                    ChartKind::Scatter => for &(x, y) in &s.points { lenz_gpui::fill(window, sx(x) - 1.5, sy(y) - 1.5, 3.0, 3.0, c); },
-                    ChartKind::Bar | ChartKind::Histogram => for &(x, y) in &s.points {
-                        let (a, b) = (sy(y.max(0.0)), sy(y.min(0.0)));
-                        lenz_gpui::fill(window, sx(x) - band / 2.0 + band / bars * i as f32, a, band / bars, (b - a).max(1.0), c);
-                    },
-                }
-            }
-        }).size_full();
-        div().debug_selector(|| "chart".into()).size_full().child(canvas)
     }
 
     /// The result as a table: a header row of names with dimmed types, a row-number column, lines between cells,
@@ -1074,7 +1027,7 @@ impl Render for SqlWindow {
                 this.panel_drag = Some((f32::from(ev.position.x), this.sql.panel().width));
                 cx.stop_propagation();
             })));
-        let (pane, grid) = self.pane(&palette, cx);
+        let (pane, grid) = self.pane(&palette, (total_w - left).max(0.0), window, cx);
         if let Some(grid) = grid { self.grid = grid; }
         let divider = div()
             .id("pane-edge")

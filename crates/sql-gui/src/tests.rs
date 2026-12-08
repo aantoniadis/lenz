@@ -766,34 +766,100 @@ fn a_result_charts_and_exports_through_keys_and_clicks(cx: &mut TestAppContext) 
     draw(&mut f.v);
     let scrolled = read(&mut f, |w, _| w.grid);
     assert!(scrolled.1 > 0, "the grid scrolled to its last row");
-    f.v.simulate_keystrokes("c");
-    assert!(matches!(dialog(&mut f), Some(Dialog::Chart { .. })));
-    // Text as Y is refused with its reason, and the dialog stays as it was.
-    let before = dialog(&mut f);
-    click(&mut f, "choice-5");
-    assert_eq!(dialog(&mut f), before);
-    assert_eq!(read(&mut f, |w, _| w.sql.notice().map(str::to_owned)).as_deref(), Some(sql_core::chart::NOT_NUMERIC));
-    f.v.simulate_keystrokes("enter");
+    let plot = |f: &mut Fixture| read(f, |w, cx| w.sql.results(w.session(cx)).and_then(|r| r.shown()).and_then(|s| s.plot.clone()));
+    let chart = |f: &mut Fixture| read(f, |w, cx| w.sql.results(w.session(cx)).and_then(|r| r.shown()).and_then(|s| s.chart.clone())).expect("chart settings");
+    let notice = |f: &mut Fixture| read(f, |w, _| w.sql.notice().map(str::to_owned));
+    // The heading's Chart segment draws the chart at once, the side bar beside it; Table is the shown segment.
+    click(&mut f, "view-table");
+    assert!(plot(&mut f).is_none(), "the shown segment does nothing");
+    click(&mut f, "view-chart");
     draw(&mut f.v);
-    let plot = read(&mut f, |w, cx| w.sql.results(w.session(cx)).and_then(|r| r.shown()).and_then(|s| s.plot.clone())).expect("a chart");
-    assert_eq!((plot.kind, plot.series.len(), plot.plotted), (sql_core::chart::Kind::Line, 1, 60));
+    assert_eq!(dialog(&mut f), None);
+    let p = plot(&mut f).expect("a chart");
+    assert_eq!((p.kind, p.series.len(), p.plotted), (sql_core::chart::Kind::Line, 1, 60));
     assert!(f.v.debug_bounds("chart").is_some() && f.v.debug_bounds("value-59-0").is_none(), "the chart replaces the table");
-    // Back to the table, scrolled as it was.
-    f.v.simulate_keystrokes("c");
+    let (canvas, bar) = (f.v.debug_bounds("chart").unwrap(), f.v.debug_bounds("chart-bar").unwrap());
+    assert!(bar.origin.x >= canvas.origin.x + canvas.size.width, "the side bar is right of the chart");
+    // The side bar changes the chart at once: a kind, a Y column ticked off and on, text refused as Y with its reason.
+    click(&mut f, "chart-kind-bar");
+    assert_eq!(plot(&mut f).unwrap().kind, sql_core::chart::Kind::Bar);
+    click(&mut f, "chart-y-2");
+    assert_eq!(notice(&mut f).as_deref(), Some(sql_core::chart::NOT_NUMERIC));
+    assert_eq!(chart(&mut f).ys, [1]);
+    click(&mut f, "chart-y-1");
+    assert_eq!(plot(&mut f).unwrap().problem, Some("Choose a Y column"));
+    click(&mut f, "chart-y-1");
+    click(&mut f, "chart-series-next");
+    assert_eq!(chart(&mut f).series, Some(0));
+    click(&mut f, "chart-series-back");
+    assert_eq!(chart(&mut f).series, None);
+    click(&mut f, "chart-kind-line");
+    // The pointer over the plot snaps to the nearest day; it leaves no value behind when it goes.
+    let canvas = f.v.debug_bounds("chart").unwrap();
+    f.v.simulate_mouse_move(canvas.center(), None, Modifiers::none());
+    draw(&mut f.v);
+    let hovered = read(&mut f, |w, _| w.chart_hover).expect("a hovered day");
+    let p = plot(&mut f).unwrap();
+    assert!(p.series[0].points.iter().any(|q| q.0 == hovered), "snapped to a point");
+    let away = f.v.debug_bounds("view-table").unwrap().center();
+    f.v.simulate_mouse_move(away, None, Modifiers::none());
+    draw(&mut f.v);
+    assert_eq!(read(&mut f, |w, _| w.chart_hover), None);
+    // Enter lists the same settings for the keys, changing the chart behind it.
+    f.v.simulate_keystrokes("enter");
+    assert_eq!(dialog(&mut f), Some(Dialog::Chart { selected: 0 }));
+    f.v.simulate_keystrokes("right");
+    assert_eq!(plot(&mut f).unwrap().kind, sql_core::chart::Kind::Scatter);
+    f.v.simulate_keystrokes("escape");
+    assert_eq!(dialog(&mut f), None);
+    // A narrow pane puts the side bar above the chart.
+    f.v.simulate_resize(size(px(420.0), px(700.0)));
+    draw(&mut f.v);
+    let (canvas, bar) = (f.v.debug_bounds("chart").unwrap(), f.v.debug_bounds("chart-bar").unwrap());
+    assert!(bar.origin.y + bar.size.height <= canvas.origin.y + px(1.0), "the side bar is above the chart");
+    f.v.simulate_resize(size(px(900.0), px(700.0)));
+    // Back to the table by its segment, scrolled as it was; `c` toggles too.
+    click(&mut f, "view-table");
     draw(&mut f.v);
     assert_eq!(read(&mut f, |w, _| w.grid), scrolled);
     assert!(f.v.debug_bounds("value-59-0").is_some() && f.v.debug_bounds("chart").is_none());
+    f.v.simulate_keystrokes("c");
+    assert_eq!(plot(&mut f).unwrap().kind, sql_core::chart::Kind::Scatter, "the chart as it was left");
+    f.v.simulate_keystrokes("c");
+    assert!(plot(&mut f).is_none());
+    // The CSV button opens the export with CSV chosen and its path given: Enter saves.
+    click(&mut f, "export-csv");
+    let dir = read(&mut f, |w, _| w.sql.consoles().to_owned()).ancestors().nth(3).unwrap().to_owned();
+    let Some(Dialog::Export(e)) = dialog(&mut f) else { panic!("the export dialog") };
+    assert_eq!((e.format, e.path.clone()), (sql_core::export::Format::Csv, dir.join("console-1.csv").display().to_string()));
+    f.v.simulate_keystrokes("enter");
+    assert_eq!(dialog(&mut f), None);
+    let written = std::fs::read_to_string(dir.join("console-1.csv")).unwrap();
+    assert!(written.starts_with("day,total,city\r\n2026-01-01,0.0,Oslo\r\n"), "{written}");
+    assert_eq!(written.lines().count(), 61);
     // Export: TSV by Right, a typed name, a click on Export.
     f.v.simulate_keystrokes("e up up right backspace backspace backspace t x t");
-    let dir = read(&mut f, |w, _| w.sql.consoles().to_owned()).ancestors().nth(3).unwrap().to_owned();
     let Some(Dialog::Export(e)) = dialog(&mut f) else { panic!("the export dialog") };
     assert_eq!((e.format, e.path), (sql_core::export::Format::Tsv, dir.join("console-1.txt").display().to_string()));
     click(&mut f, "choice-3");
     assert_eq!(dialog(&mut f), None);
     let written = std::fs::read_to_string(dir.join("console-1.txt")).unwrap();
     assert!(written.starts_with("day\ttotal\tcity\n2026-01-01\t0.0\tOslo\n"), "{written}");
-    assert_eq!(written.lines().count(), 61);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "select day, total, city from d;", "the keys typed in the dialog reached no file");
+}
+
+/// A result of text alone: the Chart segment is drawn disabled and a click says why; the CSV button still works.
+#[gpui::test]
+fn the_chart_segment_says_why_a_result_of_text_has_no_chart(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(SALES));
+    console(&mut f, "select city from d;", 0);
+    f.v.simulate_keystrokes("ctrl-enter");
+    settle(&mut f, |_, _| true);
+    click(&mut f, "view-chart");
+    assert_eq!(read(&mut f, |w, _| w.sql.notice().map(str::to_owned)).as_deref(), Some(sql_core::chart::NO_NUMBERS));
+    assert!(f.v.debug_bounds("chart").is_none());
+    click(&mut f, "export-csv");
+    assert!(matches!(dialog(&mut f), Some(Dialog::Export(_))));
 }
 
 /// A DuckDB console through the window's keys, with the `duckdb` CLI on PATH (skipped without one): Ctrl+Enter runs
