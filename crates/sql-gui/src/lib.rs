@@ -1330,7 +1330,7 @@ impl Render for SqlWindow {
                 div().id("commands").child(Self::title("SQL Commands")).child(self.list("command", rows, *selected, &palette, cx))
             }
             Dialog::Connections { selected, to } => {
-                let rows = self.sql.connections().iter().map(|c| (format!("{} — {}", c.name, c.path.display()), None)).collect();
+                let rows = self.sql.connection_choices().into_iter().map(|(label, ready)| (label, ready.err())).collect();
                 div().id("connections").child(Self::title(to.title())).child(self.list("connection", rows, *selected, &palette, cx))
             }
             Dialog::Delete { selected, name, .. } => {
