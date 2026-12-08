@@ -66,19 +66,55 @@ pub struct Plot {
     pub y: (f64, f64),
     /// Fetched rows that gave at least one point.
     pub plotted: usize,
+    /// Why nothing can be drawn: no Y column, or one that is not numeric.
+    pub problem: Option<&'static str>,
+}
+
+/// The values under the pointer: the X position snapped to the nearest category or point, its label, and each
+/// series' value there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hover {
+    pub x: f64,
+    pub label: String,
+    /// By series index.
+    pub values: Vec<(usize, f64)>,
 }
 
 /// Whether column `i` holds only numbers among its fetched values, and at least one.
-pub fn numeric(rows: &Rows, i: usize) -> bool {
-    let mut any = false;
-    for row in rows.rows() {
-        match row.get(i) {
-            Some(Value::Integer(_) | Value::Real(_)) => any = true,
-            Some(Value::Null) | None => {}
-            Some(_) => return false,
-        }
-    }
-    any
+pub fn numeric(rows: &Rows, i: usize) -> bool { rows.only_numbers(i) }
+
+/// Why a result's fetched rows cannot be charted, if not.
+pub const NO_NUMBERS: &str = "No numeric column to chart";
+
+/// Whether a chart can be guessed for these rows: one with at least one numeric column.
+pub fn chartable(rows: &Rows) -> Result<(), &'static str> {
+    if (0..rows.columns().len()).any(|i| numeric(rows, i)) { Ok(()) } else { Err(NO_NUMBERS) }
+}
+
+/// About `n` round values (1, 2 or 5 times a power of ten apart) from `lo` to `hi`, both included when they are
+/// multiples of the step, as [`nice`] makes them.
+pub fn ticks((lo, hi): (f64, f64), n: usize) -> Vec<f64> {
+    let step = step((lo, hi), n);
+    if step.is_nan() || step <= 0.0 || !lo.is_finite() || !hi.is_finite() { return vec![lo, hi]; }
+    let first = (lo / step).ceil() as i64;
+    let last = (hi / step + 1e-9).floor() as i64;
+    (first..=last).take(64).map(|k| k as f64 * step).map(|v| if v.abs() < step * 1e-9 { 0.0 } else { v }).collect()
+}
+
+/// The 1-2-5 step for about `n` intervals over the range.
+fn step((lo, hi): (f64, f64), n: usize) -> f64 {
+    let raw = (hi - lo) / n.max(1) as f64;
+    if raw.is_nan() || raw <= 0.0 || !raw.is_finite() { return 0.0; }
+    let power = 10f64.powf(raw.log10().floor());
+    let off = |s: f64| (s / raw).ln().abs();
+    [1.0, 2.0, 5.0, 10.0].into_iter().map(|m| m * power).min_by(|a, b| off(*a).total_cmp(&off(*b))).unwrap_or(power)
+}
+
+/// The range widened to multiples of its 1-2-5 step for about `n` intervals, so gridlines meet its ends.
+pub fn nice((lo, hi): (f64, f64), n: usize) -> (f64, f64) {
+    let step = step((lo, hi), n);
+    if step.is_nan() || step <= 0.0 { return (lo, hi); }
+    ((lo / step + 1e-9).floor() * step, (hi / step - 1e-9).ceil() * step)
 }
 
 fn number(value: &Value) -> Option<f64> {
@@ -139,16 +175,47 @@ pub fn short(v: f64) -> String {
 
 impl Chart {
     /// A first chart for a result: X the first column that is not numeric (else the first), Y the numeric columns
-    /// besides it; a line over numbers or dates, bars over labels.
+    /// besides it; a line over numbers or dates, bars over labels. A lone numeric column is a histogram of it.
     pub fn guess(rows: &Rows) -> Self {
         let width = rows.columns().len();
         let x = (0..width).find(|&i| !numeric(rows, i)).unwrap_or(0);
         let ys: Vec<usize> = (0..width).filter(|&i| i != x && numeric(rows, i)).collect();
+        if ys.is_empty() && let Some(y) = (0..width).find(|&i| numeric(rows, i)) {
+            return Self { kind: Kind::Histogram, x, ys: vec![y], series: None };
+        }
         let kind = match axis_of(rows, x) {
             Axis::Labels(_) => Kind::Bar,
             _ => Kind::Line,
         };
         Self { kind, x, ys, series: None }
+    }
+
+    /// Why column `y` cannot be a Y column of this chart, if not.
+    pub fn y_ready(&self, rows: &Rows, y: usize) -> Result<(), &'static str> {
+        if y >= rows.columns().len() { return Err("No such column"); }
+        if y == self.x && self.kind != Kind::Histogram { return Err("This is the X column"); }
+        if !numeric(rows, y) { return Err(NOT_NUMERIC); }
+        Ok(())
+    }
+
+    /// Draws as `kind`: the X column leaves the Y columns unless a histogram, which does not use X.
+    pub fn set_kind(&mut self, kind: Kind) {
+        self.kind = kind;
+        if kind != Kind::Histogram { self.ys.retain(|&y| y != self.x); }
+    }
+
+    /// Plots over column `x`, which leaves the Y columns.
+    pub fn set_x(&mut self, x: usize) {
+        self.x = x;
+        if self.kind != Kind::Histogram { self.ys.retain(|&y| y != x); }
+    }
+
+    /// Plots column `y`, or stops plotting it.
+    pub fn toggle_y(&mut self, y: usize) {
+        match self.ys.iter().position(|c| *c == y) {
+            Some(at) => { self.ys.remove(at); }
+            None => { self.ys.push(y); self.ys.sort_unstable(); }
+        }
     }
 
     /// Why this chart cannot be drawn, if not.
@@ -221,7 +288,8 @@ impl Chart {
             _ => (pad(x), y),
         };
         let y = if matches!(self.kind, Kind::Bar | Kind::Histogram) { (y.0.min(0.0), y.1.max(0.0)) } else { y };
-        Plot { kind: self.kind, series, axis: if self.kind == Kind::Histogram { Axis::Number } else { axis }, x, y: pad(y), plotted }
+        let problem = self.ready(rows).err();
+        Plot { kind: self.kind, series, axis: if self.kind == Kind::Histogram { Axis::Number } else { axis }, x, y: nice(pad(y), 5), plotted, problem }
     }
 }
 
@@ -278,6 +346,39 @@ impl Plot {
     }
 
     pub fn y_label(&self, v: f64) -> String { short(v) }
+
+    /// The categories or points nearest X position `x`, and each series' value there; `None` with nothing plotted.
+    pub fn hover(&self, x: f64) -> Option<Hover> {
+        let at = match (&self.axis, self.kind) {
+            (Axis::Labels(labels), _) if !labels.is_empty() => x.round().clamp(0.0, labels.len() as f64 - 1.0),
+            _ => {
+                let mut best: Option<f64> = None;
+                for s in &self.series {
+                    // A line's points are sorted by X, so its nearest is found by halves.
+                    let near = if self.kind == Kind::Line {
+                        let i = s.points.partition_point(|p| p.0 < x);
+                        [i.checked_sub(1), Some(i)].into_iter().flatten().filter_map(|i| s.points.get(i)).map(|p| p.0)
+                            .min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs()))
+                    } else {
+                        s.points.iter().map(|p| p.0).min_by(|a, b| (a - x).abs().total_cmp(&(b - x).abs()))
+                    };
+                    if let Some(n) = near && best.is_none_or(|b| (n - x).abs() < (b - x).abs()) { best = Some(n); }
+                }
+                best?
+            }
+        };
+        let values: Vec<(usize, f64)> = self.series.iter().enumerate()
+            .filter_map(|(i, s)| s.points.iter().find(|p| p.0 == at).map(|p| (i, p.1))).collect();
+        if values.is_empty() { return None; }
+        let label = match self.kind {
+            Kind::Histogram => {
+                let half = (self.x.1 - self.x.0) / BINS as f64 / 2.0;
+                format!("{} to {}", short(at - half), short(at + half))
+            }
+            _ => self.x_label(at),
+        };
+        Some(Hover { x: at, label, values })
+    }
 
     /// The line under the chart: what it plots.
     pub fn summary(&self) -> String {
@@ -353,5 +454,45 @@ mod tests {
         assert_eq!((histogram.x, histogram.y), ((-1.0, 4.0), (0.0, 1.0)));
         // The view's order and filter choose the rows.
         assert_eq!(Chart { kind: Kind::Scatter, x: 1, ys: vec![1], series: None }.plot(&r, &[2]).plotted, 1);
+    }
+
+    #[test]
+    fn ticks_are_round_steps_and_a_nice_range_ends_on_them() {
+        assert_eq!(nice((0.0, 51.0), 5), (0.0, 60.0));
+        assert_eq!(ticks((0.0, 60.0), 5), [0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0]);
+        assert_eq!(nice((97_754.0, 113_767.85), 5), (95_000.0, 115_000.0));
+        assert_eq!(ticks((-1.0, 4.0), 5), [-1.0, 0.0, 1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(ticks((0.0, 1.0), 4), [0.0, 0.2, 0.4, 0.6000000000000001, 0.8, 1.0]);
+        assert_eq!(nice((3.0, 3.0), 5), (3.0, 3.0), "an empty range stays");
+        assert_eq!(ticks((f64::NAN, 1.0), 5).len(), 2);
+    }
+
+    #[test]
+    fn a_lone_number_column_guesses_a_histogram_and_text_alone_no_chart() {
+        let r = rows(&["n"], vec![vec![Value::Integer(1)], vec![Value::Integer(4)]]);
+        assert_eq!(Chart::guess(&r), Chart { kind: Kind::Histogram, x: 0, ys: vec![0], series: None });
+        assert_eq!(chartable(&r), Ok(()));
+        let t = rows(&["city"], vec![vec![text("Oslo")]]);
+        assert_eq!(chartable(&t), Err(NO_NUMBERS));
+        let mut c = Chart::guess(&r);
+        c.set_kind(Kind::Bar);
+        assert_eq!(c.ys, Vec::<usize>::new(), "a bar chart's X column is no Y column");
+        assert_eq!(c.plot(&r, &[0, 1]).problem, Some("Choose a Y column"));
+        assert_eq!(c.y_ready(&r, 0), Err("This is the X column"));
+    }
+
+    #[test]
+    fn hovering_snaps_to_a_category_or_the_nearest_point() {
+        let r = rows(&["city", "n", "m"], vec![
+            vec![text("Oslo"), Value::Integer(3), Value::Integer(7)],
+            vec![text("Kyoto"), Value::Integer(5), Value::Null],
+        ]);
+        let bar = Chart { kind: Kind::Bar, x: 0, ys: vec![1, 2], series: None }.plot(&r, &[0, 1]);
+        assert_eq!(bar.hover(0.7), Some(Hover { x: 1.0, label: "Kyoto".into(), values: vec![(0, 5.0)] }));
+        assert_eq!(bar.hover(-3.0).map(|h| h.values), Some(vec![(0, 3.0), (1, 7.0)]));
+        let line = Chart { kind: Kind::Line, x: 1, ys: vec![2], series: None }.plot(&r, &[0, 1]);
+        assert_eq!(line.hover(100.0).map(|h| (h.x, h.values)), Some((3.0, vec![(0, 7.0)])));
+        let none = Chart { kind: Kind::Line, x: 1, ys: vec![], series: None }.plot(&r, &[0, 1]);
+        assert_eq!(none.hover(3.0), None);
     }
 }
