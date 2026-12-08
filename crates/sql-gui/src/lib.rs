@@ -636,8 +636,12 @@ impl SqlWindow {
             .flex()
             .flex_row()
             .items_center()
+            .mx_1()
             .px_1()
             .gap_1()
+            .rounded_sm()
+            .border_1()
+            .border_color(color(palette.accent))
             .bg(color(palette.bg))
             .tooltip(tip(sql_core::panel::FILTER_HINT, *palette))
             .child(field)
@@ -844,8 +848,13 @@ impl SqlWindow {
 
     /// A button for `command`, with its core label and key, dimmed when unavailable; `id` names it for tests.
     fn button(&self, id: &'static str, command: Command, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let ready = self.sql.ready(&command, self.session(cx)).is_ok();
         let label = match command.key(false) { Some(key) => format!("{} {key}", command.label()), None => command.label().to_owned() };
+        self.labelled_button(id, command, label, palette, cx)
+    }
+
+    /// A command's button showing `label`, dimmed while the command is unavailable.
+    fn labelled_button(&self, id: &'static str, command: Command, label: String, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let ready = self.sql.ready(&command, self.session(cx)).is_ok();
         div()
             .id(id)
             .debug_selector(move || id.into())
@@ -857,6 +866,18 @@ impl SqlWindow {
             .when(!ready, |b| b.text_color(color(palette.dim)))
             .child(label)
             .on_click(cx.listener(move |this, _, window, cx| this.command(command.clone(), window, cx)))
+    }
+
+    /// A results heading's button: its label alone, so the result tabs keep their room; its key, and why it is
+    /// unavailable, in its tooltip.
+    fn heading_button(&self, id: &'static str, command: Command, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let ready = self.sql.ready(&command, self.session(cx));
+        let mut tip = match command.key(false) { Some(key) => format!("{} ({key})", command.label()), None => command.label().to_owned() };
+        if let Err(why) = ready { tip = format!("{tip}\n{why}"); }
+        let (tip, tip_palette) = (SharedString::from(tip), *palette);
+        let label = command.label().trim_end_matches('…').to_owned();
+        self.labelled_button(id, command, label, palette, cx)
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), tip_palette)).into())
     }
 
     /// A dialog's box over a dimmed window; a click beside it closes it.
@@ -1095,13 +1116,13 @@ impl SqlWindow {
             .gap_1()
             .px_2()
             .bg(color(palette.header_bg))
-            .child(div().id("result-tabs").flex_1().min_w(px(0.0)).flex().flex_row().gap_1().overflow_x_scroll().children(tabs))
+            .child(div().id("result-tabs").flex_1().min_w(px(lenz_gpui::cell_w(self.font_size) * 16.0)).flex().flex_row().gap_1().overflow_x_scroll().children(tabs))
             .children(results.and_then(Results::shown).and_then(|s| self.view_controls(s, glyphs.clone(), palette, cx)))
-            .child(self.button("Run", Command::Run, palette, cx))
-            .child(self.button("RunFile", Command::RunFile, palette, cx))
-            .child(self.button("Stop", Command::Stop, palette, cx))
-            .child(self.button("Panel", Command::FocusPanel, palette, cx))
-            .child(self.button("Commands", Command::ShowCommands, palette, cx));
+            .child(self.heading_button("Run", Command::Run, palette, cx))
+            .child(self.heading_button("RunFile", Command::RunFile, palette, cx))
+            .child(self.heading_button("Stop", Command::Stop, palette, cx))
+            .child(self.heading_button("Panel", Command::FocusPanel, palette, cx))
+            .child(self.heading_button("Commands", Command::ShowCommands, palette, cx));
         // An open write transaction keeps a row with Commit and Rollback first, whatever file is active; its text
         // takes the room left.
         let header = match self.sql.transaction(self.session(cx)).map(|(name, tx)| (name.to_owned(), tx)) {

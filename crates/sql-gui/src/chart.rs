@@ -153,7 +153,8 @@ impl SqlWindow {
         let faint = color(mix(pal.dim, pal.sidebar_bg, 0.45));
         let hover = mix(pal.sidebar_bg, pal.selected_bg, 0.6);
         let caption = |text: &'static str| div().text_color(dim).text_size(px(font_size * 0.9)).child(text);
-        // The kinds: icons, the chosen one filled.
+        // The kinds: icons, the chosen one filled; each names itself in its tooltip.
+        let tip_palette = pal;
         let kinds = div().flex().flex_row().gap_1().children(KINDS.map(|(kind, glyph)| {
             let on = kind == c.kind;
             let id = format!("chart-kind-{}", kind.label().to_lowercase());
@@ -166,10 +167,10 @@ impl SqlWindow {
                 .when(on, |d| d.bg(color(pal.selected_bg)).text_color(color(pal.accent)))
                 .when(!on, |d| d.text_color(dim).hover(move |d| d.bg(color(hover)).text_color(color(pal.fg))))
                 .child(div().font(glyphs.clone()).text_size(px(font_size * 1.2)).child(glyph.to_string()))
+                .tooltip(move |_, cx| cx.new(|_| crate::Tip(kind.label().into(), tip_palette)).into())
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::ChartKind(kind), window, cx)))
         }));
-        let kind = div().flex().flex_row().items_center().gap_2().child(caption("Kind")).child(kinds)
-            .child(div().text_color(color(pal.fg)).child(c.kind.label()));
+        let kind = div().flex().flex_row().items_center().gap_2().child(caption("Kind")).child(kinds);
         // A picker: ‹ and › step through the columns (the series through none too), the name steps forward.
         let picker = |id: &'static str, label: &'static str, shown: String, back: Command, next: Command, ready: Result<(), &'static str>, cx: &mut Context<Self>| {
             let on = ready.is_ok();

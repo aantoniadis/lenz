@@ -1230,3 +1230,18 @@ fn a_long_path_shows_whole_in_its_fields_tooltip(cx: &mut TestAppContext) {
         draw(&mut f.v);
     }
 }
+
+/// The results heading's buttons show their labels alone, so the result tabs keep their room; hovering one shows its
+/// key in a tooltip.
+#[gpui::test]
+fn a_heading_button_names_its_key_in_its_tooltip(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    console(&mut f, "select 1;", 0);
+    draw(&mut f.v);
+    let run = f.v.debug_bounds("Run").expect("the Run button is drawn");
+    assert!(f.v.debug_bounds("tip").is_none());
+    f.v.simulate_mouse_move(run.center(), None, Modifiers::none());
+    f.v.executor().advance_clock(std::time::Duration::from_secs(2));
+    draw(&mut f.v);
+    assert!(f.v.debug_bounds("tip").is_some(), "the key on hover");
+}
