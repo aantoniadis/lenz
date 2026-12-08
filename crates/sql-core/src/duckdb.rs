@@ -15,7 +15,9 @@
 //! of it and drops it.
 //!
 //! Stop sends `SIGINT` (ends the process on Windows). The piped CLI exits after an interrupted query, so the session
-//! starts again and the stopped statement says what that discarded. A statement that would break the framing (an
+//! starts again and the stopped statement says what that discarded. A signal that lands as the query ends would end
+//! the CLI at the next statement instead: the statement it was meant for fails with the restart. Stop also ends the
+//! reading of an open result's rest that a Commit, Rollback or schema read waits on. A statement that would break the framing (an
 //! unterminated string or comment, a dot command, a second statement) is refused before it is sent.
 use std::{
     io::{BufRead, BufReader, Write},
@@ -43,6 +45,8 @@ const MARK: &str = "lenz-sql-sync-";
 const CATALOG_ROWS: usize = 100_000;
 /// Marks a fetch's number in the running value, apart from statement ids.
 const FETCH: u64 = 1 << 63;
+/// The running value while the rest of an open result is read and dropped: any Stop ends that read.
+const DRAIN: u64 = FETCH - 1;
 
 #[cfg(unix)]
 const NO_INIT: &str = "/dev/null";
@@ -89,8 +93,11 @@ struct Shared {
     window: RangeInclusive<u64>,
     /// The fetch to stop, by the number the core gave it.
     halt: u64,
-    /// The statement or export running, or the fetch with FETCH set; 0 between them.
+    /// The statement or export running, the fetch with FETCH set, or [`DRAIN`]; 0 between them.
     current: u64,
+    /// Stop signalled the CLI since `current` was set. Once its query ended, the signal still ends the CLI at its next
+    /// input.
+    signaled: bool,
     /// The CLI, which Stop signals.
     child: Option<Child>,
     /// The connection closed: no CLI starts again, so its file is free once [`Duckdb`] is dropped.
@@ -102,15 +109,17 @@ impl Shared {
         if id & FETCH != 0 { self.halt == id & !FETCH } else { self.window.contains(&id) }
     }
 
-    /// Interrupts the query running in the CLI; the process then exits.
-    fn interrupt(&mut self) {
-        let Some(child) = &mut self.child else { return };
+    /// Interrupts the query running in the CLI; the process then exits. Returns its id.
+    fn interrupt(&mut self) -> Option<u32> {
+        let child = self.child.as_mut()?;
+        self.signaled = true;
         #[cfg(unix)]
         if let Some(pid) = i32::try_from(child.id()).ok().and_then(rustix::process::Pid::from_raw) {
             let _ = rustix::process::kill_process(pid, rustix::process::Signal::INT);
         }
         #[cfg(not(unix))]
         let _ = child.kill();
+        Some(child.id())
     }
 
     /// Ends and reaps the CLI.
@@ -124,12 +133,25 @@ impl Shared {
 
 type Stop = Arc<Mutex<Shared>>;
 
+/// Interrupts the CLI's query if `interrupt`. A CLI interrupted just as its query ended drops the framing it was sent
+/// and waits for input instead of exiting: it is killed after a moment.
+fn interrupt(stop: &Stop, mut shared: std::sync::MutexGuard<'_, Shared>, interrupt: bool) {
+    let Some(pid) = interrupt.then(|| shared.interrupt()).flatten() else { return };
+    drop(shared);
+    let stop = stop.clone();
+    let _ = std::thread::Builder::new().name("lenz-sql-duckdb-stop".into()).spawn(move || {
+        std::thread::sleep(Duration::from_secs(1));
+        let mut shared = lock(&stop);
+        if let Some(child) = shared.child.as_mut().filter(|c| c.id() == pid) && matches!(child.try_wait(), Ok(None)) { let _ = child.kill(); }
+    });
+}
+
 fn lock(stop: &Stop) -> std::sync::MutexGuard<'_, Shared> { stop.lock().unwrap_or_else(|e| e.into_inner()) }
 
 fn shared() -> Stop {
     #[expect(clippy::reversed_empty_ranges, reason = "no statement is to stop yet")]
     let window = 1..=0;
-    Arc::new(Mutex::new(Shared { window, halt: 0, current: 0, child: None, closed: false }))
+    Arc::new(Mutex::new(Shared { window, halt: 0, current: 0, signaled: false, child: None, closed: false }))
 }
 
 /// The CLI's process ended (interrupted, or failed): the session is gone.
@@ -438,19 +460,21 @@ impl Duckdb {
     /// Commits (`commit`) or rolls back the open transaction, after reading the rest of an open result.
     pub fn end(&self, commit: bool) { let _ = self.requests.send(Request::End { commit }); }
 
-    /// Stops statements `ids` when they run, the running one and any sent but not started. Interrupting a running
-    /// one restarts the session.
+    /// Stops statements `ids` when they run, the running one and any sent but not started, and the reading of an
+    /// open result's rest before a request. Interrupting either restarts the session.
     pub fn stop(&self, ids: RangeInclusive<u64>) {
         let mut shared = lock(&self.stop);
         shared.window = ids;
-        if shared.current != 0 && shared.stopped(shared.current) { shared.interrupt(); }
+        let running = shared.current == DRAIN || shared.current != 0 && shared.stopped(shared.current);
+        interrupt(&self.stop, shared, running);
     }
 
     /// Stops fetch `fetch`, sent or running; it fails and its cursor ends.
     pub fn stop_fetch(&self, fetch: u64) {
         let mut shared = lock(&self.stop);
         shared.halt = fetch;
-        if shared.current != 0 && shared.stopped(shared.current) { shared.interrupt(); }
+        let running = shared.current != 0 && shared.stopped(shared.current);
+        interrupt(&self.stop, shared, running);
     }
 }
 
@@ -496,18 +520,27 @@ struct Worker {
 impl Worker {
     fn send(&self, event: Event) { let _ = self.events.send_blocking(event); }
 
-    fn failed(&self, statement: u64, error: String, started: Instant) {
-        self.send(Event::Failed { connection: self.connection, statement, error, elapsed: started.elapsed() });
+    fn failed(&self, statement: u64, error: String, started: Instant) { self.send(self.failure(statement, error, started)); }
+
+    fn failure(&self, statement: u64, error: String, started: Instant) -> Event {
+        Event::Failed { connection: self.connection, statement, error, elapsed: started.elapsed() }
     }
 
     /// Marks `id` running; false when it was stopped before it started.
     fn begin(&self, id: u64) -> bool {
         let mut shared = lock(&self.stop);
-        shared.current = id;
-        !shared.stopped(id)
+        let go = !shared.stopped(id);
+        (shared.current, shared.signaled) = (if go { id } else { 0 }, false);
+        go
     }
 
-    fn end(&self) { lock(&self.stop).current = 0; }
+    /// Marks nothing running; whether Stop signalled the CLI meanwhile, which then exits at its next input even when
+    /// the query had ended.
+    fn end(&self) -> bool {
+        let mut shared = lock(&self.stop);
+        shared.current = 0;
+        std::mem::take(&mut shared.signaled)
+    }
 
     fn tell(&mut self, tx: Tx, done: Option<Done>) {
         if tx == self.tx && done.is_none() { return; }
@@ -541,13 +574,25 @@ impl Worker {
         self.session.as_mut().ok_or_else(String::new)
     }
 
-    /// Reads and drops the rest of the open result, so the CLI takes the next statement.
+    /// Reads and drops the rest of the open result, so the CLI takes the next statement. A huge one takes long: Stop
+    /// ends it instead, as `Ended`.
     fn settle(&mut self) -> Result<(), Ended> {
         let Some(open) = self.open.take() else { return Ok(()) };
         let Some(session) = self.session.as_mut() else { return Ok(()) };
-        while let Step::Row(_) = session.step(&open.mark)? {}
+        let running = std::mem::replace(&mut lock(&self.stop).current, DRAIN);
+        let mut drain = || -> Result<Option<String>, Ended> {
+            while let Step::Row(_) = session.step(&open.mark)? {}
+            Ok(session.error(&open.mark))
+        };
+        let error = drain();
+        let signaled = {
+            let mut shared = lock(&self.stop);
+            shared.current = running;
+            std::mem::take(&mut shared.signaled)
+        };
+        if signaled { return Err(Ended); }
         // An error late in the rows can abort the transaction, as at any fetch.
-        if session.error(&open.mark).is_some() { self.settle_tx()?; }
+        if error?.is_some() { self.settle_tx()?; }
         Ok(())
     }
 
@@ -613,13 +658,17 @@ impl Worker {
             Request::Run { statement, sql } => {
                 let started = Instant::now();
                 if let Some(why) = refused(&sql, self.writes) { return self.failed(statement, why, started); }
-                if !self.begin(statement) { self.end(); return self.failed(statement, "interrupted".into(), started); }
-                let outcome = self.run(statement, &sql, started);
-                self.end();
-                if let Err(Ended) = outcome {
-                    let why = self.ended(statement);
-                    self.failed(statement, why, started);
-                }
+                if !self.begin(statement) { return self.failed(statement, "interrupted".into(), started); }
+                let reply = match self.run(statement, &sql, started) {
+                    Ok(reply) if !self.end() => reply,
+                    // Ended, or a Stop signalled the CLI as the statement ended: it would end at the next one.
+                    _ => {
+                        self.end();
+                        let why = self.ended(statement);
+                        self.failure(statement, why, started)
+                    }
+                };
+                self.send(reply);
             }
             Request::Fetch { statement, fetch } => {
                 let started = Instant::now();
@@ -627,12 +676,12 @@ impl Worker {
                     return self.failed(statement, "This result fetches no more rows".into(), started);
                 }
                 if !self.begin(fetch | FETCH) {
-                    self.end();
                     if let Some(open) = &mut self.open { open.closed = true; }
                     return self.failed(statement, "interrupted".into(), started);
                 }
                 let page = self.page();
-                self.end();
+                // A Stop that signalled the CLI as the page ended: it would end at the next statement.
+                let page = if self.end() { Err(Ended) } else { page };
                 match page {
                     Ok((_, _, Some(error))) => {
                         // An error late in the rows can abort the transaction.
@@ -669,38 +718,39 @@ impl Worker {
                 } else if !self.begin(export) {
                     Err("interrupted".into())
                 } else {
-                    match self.export_all(&sql, format, &target) {
-                        Ok(outcome) => outcome,
-                        Err(Ended) => Err(self.ended(export)),
+                    let outcome = self.export_all(&sql, format, &target);
+                    match (outcome, self.end()) {
+                        (Ok(outcome), false) => outcome,
+                        // The file is whole; the CLI, signalled as it ended, would end at the next statement.
+                        (Ok(outcome), true) => { self.ended(export); outcome }
+                        (Err(Ended), _) => Err(self.ended(export)),
                     }
                 };
-                self.end();
                 self.send(Event::Exported { connection: self.connection, export, outcome });
             }
         }
     }
 
-    /// Sends `sql` and reports its first page, keeping its rest open; `Ended` when the CLI exited meanwhile.
-    fn run(&mut self, statement: u64, sql: &str, started: Instant) -> Result<(), Ended> {
+    /// Sends `sql`, keeping its result's rest open: its first page or failure; `Ended` when the CLI exited meanwhile.
+    fn run(&mut self, statement: u64, sql: &str, started: Instant) -> Result<Event, Ended> {
         self.settle()?;
         let (writes, began) = (self.writes, self.began);
         let session = match self.session() {
             Ok(session) => session,
-            Err(e) => { self.failed(statement, e, started); return Ok(()); }
+            Err(e) => return Ok(self.failure(statement, e, started)),
         };
         if writes && !began {
-            if let Err(e) = session.query("begin transaction", 0)? { self.failed(statement, e, started); return Ok(()); }
+            if let Err(e) = session.query("begin transaction", 0)? { return Ok(self.failure(statement, e, started)); }
             self.began = true;
             self.tell(Tx::Open, None);
         }
-        let Some(session) = self.session.as_mut() else { return Ok(()) };
+        let Some(session) = self.session.as_mut() else { return Ok(self.failure(statement, "DuckDB exited".into(), started)) };
         let types = match session.types(sql)? {
             Ok(types) => types,
             // A DESCRIBE that aborted the transaction: the statement would have failed the same way.
             Err(e) if writes && session.aborted()? => {
                 self.tell(Tx::Aborted, None);
-                self.failed(statement, e, started);
-                return Ok(());
+                return Ok(self.failure(statement, e, started));
             }
             Err(_) => Vec::new(),
         };
@@ -711,22 +761,20 @@ impl Worker {
         };
         let Some(header) = header else {
             // No result: a setting, an attachment, a temporary table.
-            match session.error(&mark) {
-                Some(error) => { self.settle_tx()?; self.failed(statement, error, started) }
-                None => self.send(Event::Page { connection: self.connection, statement, columns: Some(Vec::new()), rows: Vec::new(), more: false, changes: None, elapsed: started.elapsed() }),
-            }
-            return Ok(());
+            return Ok(match session.error(&mark) {
+                Some(error) => { self.settle_tx()?; self.failure(statement, error, started) }
+                None => Event::Page { connection: self.connection, statement, columns: Some(Vec::new()), rows: Vec::new(), more: false, changes: None, elapsed: started.elapsed() },
+            });
         };
         let declared = |i: usize| types.get(i).filter(|_| types.len() == header.len()).cloned();
         let columns: Vec<Column> = header.iter().enumerate().map(|(i, name)| Column { name: name.clone(), declared: declared(i) }).collect();
         let types = if types.len() == header.len() { types } else { Vec::new() };
         self.open = Some(Open { statement, mark, types, ahead: None, closed: false });
         let (rows, more, error) = self.page()?;
-        match error {
-            Some(error) => { self.settle_tx()?; self.failed(statement, error, started) }
-            None => self.send(Event::Page { connection: self.connection, statement, columns: Some(columns), rows, more, changes: None, elapsed: started.elapsed() }),
-        }
-        Ok(())
+        Ok(match error {
+            Some(error) => { self.settle_tx()?; self.failure(statement, error, started) }
+            None => Event::Page { connection: self.connection, statement, columns: Some(columns), rows, more, changes: None, elapsed: started.elapsed() },
+        })
     }
 
     /// Every row of `sql` to `target`; the temporary file goes on any error, a stop included.

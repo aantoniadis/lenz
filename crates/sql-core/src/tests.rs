@@ -630,8 +630,8 @@ fn the_database_panel_shows_consoles_and_a_schema_read_once_expanded_and_refresh
     rusqlite::Connection::open(&db).unwrap().execute_batch("create table u(y)").unwrap();
     f.run(Command::PanelSelect(row_at(&f.sql, "Numbers")));
     f.run(Command::RefreshSchema);
-    f.settle(|s, _| panel_rows(s).iter().any(|r| r == "    ▸ u"));
     let (serial, request) = (f.sql.links[0].serial, f.sql.links[0].schema);
+    f.settle(|s, _| panel_rows(s).iter().any(|r| r == "    ▸ u"));
     let empty = Arc::new(Catalog::default());
     f.sql.apply_event(Event::Catalog { connection: serial, request: request - 1, catalog: Ok(empty) });
     f.sql.sync(&mut f.editor);
@@ -1018,4 +1018,27 @@ fn a_wrong_entry_is_skipped_and_an_unreadable_list_keeps_the_connections() {
     f.sql.run(Command::Reload, &mut f.editor).unwrap();
     assert_eq!(f.sql.connections().len(), 2, "kept as they were");
     assert!(matches!(f.sql.problems(), [p] if p.contains("connections.toml")), "{:?}", f.sql.problems());
+}
+
+#[test]
+fn stop_ends_a_duckdb_refresh_that_reads_a_huge_result_first() {
+    let Ok(cli) = duckdb::executable(None, Path::new("settings.json")) else { return };
+    let mut f = fixture(&[("a", NUMBERS)]);
+    let path = f.dir.path().join("a.duckdb");
+    assert!(std::process::Command::new(&cli).args(["-no-agent", "-init", "/dev/null"]).arg(&path).arg("create table t(x int)").status().unwrap().success());
+    let list = format!("[[connection]]\nname = \"a\"\nkind = \"duckdb\"\npath = {:?}\n", path.display().to_string());
+    std::fs::write(f.list(), list).unwrap();
+    f.sql.run(Command::Reload, &mut f.editor).unwrap();
+    let console = f.console("a");
+    f.open(&console, "select i from range(10000000000) r(i)");
+    f.sql.run(Command::Run, &mut f.editor).unwrap();
+    f.settle(|s, _| !s.busy());
+    assert!(f.sql.ready(&Command::Stop, f.editor.session()).is_err());
+    f.sql.run(Command::RefreshSchema, &mut f.editor).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    f.sql.drain(&mut f.editor);
+    assert_eq!(f.sql.notice(), Some("Refreshing a…"), "still reading the result's rest");
+    f.sql.run(Command::Stop, &mut f.editor).unwrap();
+    f.settle(|s, _| s.notice().is_some_and(|n| n.starts_with("Cannot refresh a: Query interrupted")));
+    assert!(f.sql.ready(&Command::Stop, f.editor.session()).is_err(), "nothing waits now");
 }

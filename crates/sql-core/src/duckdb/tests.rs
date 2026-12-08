@@ -286,6 +286,51 @@ fn an_error_late_in_a_fetched_or_dropped_result_aborts_the_transaction() {
 }
 
 #[test]
+fn stop_ends_the_read_of_a_huge_open_result_before_a_refresh_or_rollback() {
+    let Some(cli) = cli() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let path = database(&cli, dir.path(), "create table t(x integer)");
+    let (db, rx, _) = opened(cli.clone(), &path);
+    let huge = "select i from range(10000000000) r(i)";
+    assert!(ran(&db, &rx, 1, huge).unwrap().2);
+    db.catalog(2);
+    std::thread::sleep(Duration::from_millis(300));
+    db.stop(0..=2);
+    assert!(matches!(next(&rx), Event::Catalog { request: 2, catalog: Err(e), .. } if e.contains(RESTARTED)));
+    assert_eq!(ran(&db, &rx, 3, "select 1").unwrap().1, [[Value::Integer(1)]], "the session started again");
+    // Rolling back reads the rest first; Stop ends that too, and the transaction with the session.
+    let (tx, rx) = async_channel::unbounded();
+    drop(db);
+    let db = Duckdb::open(cli, &path, 7, true, tx).unwrap();
+    assert!(matches!(next(&rx), Event::Opened { catalog: Ok(_), .. }));
+    assert_eq!(wrote(&db, &rx, 4, huge).0, [Tx::Open]);
+    db.end(false);
+    std::thread::sleep(Duration::from_millis(300));
+    db.stop(0..=5);
+    assert!(matches!(next(&rx), Event::Transaction { tx: Tx::Aborted, done: None, .. }));
+    assert!(matches!(next(&rx), Event::Transaction { tx: Tx::None, done: Some(Done::Failed(e)), .. } if e.contains(RESTARTED)));
+}
+
+#[test]
+fn a_stop_that_lands_as_a_statement_ends_never_fails_the_next_one() {
+    let Some(cli) = cli() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let path = database(&cli, dir.path(), "create table t(x integer)");
+    let (db, rx, _) = opened(cli, &path);
+    for i in 0..500_u64 {
+        let id = 2 * i + 1;
+        db.run(id, "select 1".into());
+        // Sweeps the Stop across the statement's end.
+        let at = Instant::now() + Duration::from_micros(i * 2);
+        while Instant::now() < at {}
+        db.stop(id..=id);
+        let stopped = next(&rx);
+        assert!(matches!(&stopped, Event::Page { statement, .. } | Event::Failed { statement, .. } if *statement == id), "{stopped:?}");
+        assert!(ran(&db, &rx, id + 1, "select 2").is_ok(), "after a Stop at {} µs, {stopped:?}", i * 2);
+    }
+}
+
+#[test]
 fn a_missing_file_or_cli_says_why() {
     let dir = tempfile::tempdir().unwrap();
     assert!(executable(Some(&dir.path().join("nope")), Path::new("settings.json")).unwrap_err().contains("duckdb_executable"));

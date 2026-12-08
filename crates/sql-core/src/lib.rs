@@ -517,7 +517,7 @@ struct Link {
     /// The schema once open; `None` while opening.
     catalog: Option<Arc<Catalog>>,
     history: history::History,
-    /// The last Refresh's number: an older one's schema is dropped.
+    /// The Refresh on its way, by number, 0 when none: an older one's schema is dropped.
     schema: u64,
     /// Opened for writing: statements run in a transaction.
     writes: bool,
@@ -1017,7 +1017,8 @@ impl Sql {
                 let file = active_file(editor).unwrap_or_default();
                 self.gutters.get(&file).and_then(|g| g.at(*line)).map(|_| ()).ok_or("No statement starts on this line")
             }),
-            Command::Stop if self.run.is_some() || self.exporting.is_some() || self.comparing.is_some() || shown.is_some_and(|s| s.fetching) => Ok(()),
+            Command::Stop if self.run.is_some() || self.exporting.is_some() || self.comparing.is_some() || shown.is_some_and(|s| s.fetching)
+                || self.draining().next().is_some() => Ok(()),
             Command::Stop => Err("Nothing is running"),
             Command::FetchMore => match shown {
                 Some(s) if s.fetching => Err("The next page is on its way"),
@@ -2123,11 +2124,23 @@ impl Sql {
         self.finish();
     }
 
+    /// DuckDB links that may be reading the rest of an open result before a Commit, Rollback, Refresh or compare:
+    /// the CLI takes nothing else meanwhile, and a huge result takes long.
+    fn draining(&self) -> impl Iterator<Item = &Link> {
+        let comparing = self.comparing.as_ref();
+        self.links.iter().filter(move |l| l.connection.kind == connections::Kind::Duckdb
+            && (l.ending.is_some() || l.schema != 0 || comparing.is_some_and(|c| c.sides.iter().any(|s| s.0 == l.serial && s.2.is_none()))))
+    }
+
     fn stop(&mut self, editor: &Session) {
+        // That read ends instead; their session starts again, and what waited on it says so.
+        let serial = self.serial;
+        let mut stopped = false;
+        for link in self.draining() { link.db.stop(0..=serial); stopped = true; }
         if self.comparing.take().is_some() {
             // Its replies are dropped by their number.
             self.notice = Some("Schema compare stopped".into());
-            return;
+            stopped = true;
         }
         if let Some((id, link, _)) = &self.exporting {
             if let Some(link) = self.links.iter().find(|l| l.serial == *link) { link.db.stop(*id..=*id); }
@@ -2135,8 +2148,8 @@ impl Sql {
             return;
         }
         let Some(run) = &mut self.run else {
-            // No run: the shown result's fetch.
-            if let (Some(link), Some(s)) = (self.active_link(editor), self.results(editor).and_then(Results::shown).filter(|s| s.fetching)) { link.db.stop_fetch(s.fetch); }
+            // Nothing else: the shown result's fetch.
+            if !stopped && let (Some(link), Some(s)) = (self.active_link(editor), self.results(editor).and_then(Results::shown).filter(|s| s.fetching)) { link.db.stop_fetch(s.fetch); }
             return;
         };
         run.stopping = true;
@@ -2190,6 +2203,7 @@ impl Sql {
             Event::Catalog { request, catalog, .. } => {
                 // A later Refresh's schema is on its way: this one is dropped.
                 if self.links[at].schema != request { return; }
+                self.links[at].schema = 0;
                 let name = self.links[at].connection.name.clone();
                 match catalog {
                     Ok(catalog) => { self.links[at].catalog = Some(catalog); self.notice = Some(format!("Refreshed {name}")); }
