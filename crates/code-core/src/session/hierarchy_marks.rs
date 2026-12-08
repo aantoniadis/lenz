@@ -57,7 +57,8 @@ impl State {
     }
 
     fn marks_of(&self, tab: TabId) -> Option<&TabMarks> {
-        if !self.settings.hierarchy_markers { return None; }
+        // A host hiding Go to Super hides the markers that go there.
+        if !self.settings.hierarchy_markers || self.hidden(super::CommandId::GoToSuper) { return None; }
         let t = self.tabs.iter().find(|t| t.id == tab)?;
         t.hierarchy.as_ref().filter(|h| !h.marks.is_empty() && self.source(tab).is_some_and(|s| s.key().version == h.version))
     }

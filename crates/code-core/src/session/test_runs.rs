@@ -109,8 +109,8 @@ impl State {
         if let Some(runs) = self.host_runs(tab) {
             return runs.iter().filter(|r| rows.contains(&r.line)).map(|r| crate::test_results::Control { line: r.line, group: false, mark: r.mark, stale: false }).collect();
         }
+        let Some(tests) = self.language_tests(tab) else { return Vec::new() };
         let Some(t) = self.tabs.iter().find(|t| t.id == tab) else { return Vec::new() };
-        let Some(tests) = t.runnable_tests() else { return Vec::new() };
         self.test_results.controls(&t.source, tests, rows)
     }
 
@@ -122,14 +122,21 @@ impl State {
     /// What the run control on `line` of a tab says when pointed at (or the caret is on its line).
     pub fn test_control_tooltip(&self, tab: TabId, line: usize) -> Option<String> {
         if let Some(runs) = self.host_runs(tab) { return runs.iter().find(|r| r.line == line).map(|r| r.tip.clone()); }
+        let tests = self.language_tests(tab)?;
         let t = self.tabs.iter().find(|t| t.id == tab)?;
-        self.test_results.tooltip(&t.source, t.tests.as_ref()?, line)
+        self.test_results.tooltip(&t.source, tests, line)
+    }
+
+    /// Tab `id`'s tests, unless the host app hides running them.
+    fn language_tests(&self, tab: TabId) -> Option<&TabTests> {
+        if self.hidden(CommandId::RunTestAtCaret) { return None; }
+        self.tabs.iter().find(|t| t.id == tab).and_then(Tab::runnable_tests)
     }
 
     /// Whether a tab shows run controls on any line: a view reserves their gutter column only then, so other files'
     /// text never moves. Cheap enough to ask on every layout.
     pub fn has_test_controls(&self, tab: TabId) -> bool {
-        self.host_runs(tab).is_some() || self.tabs.iter().find(|t| t.id == tab).and_then(Tab::runnable_tests).is_some()
+        self.host_runs(tab).is_some() || self.language_tests(tab).is_some()
     }
 
     /// Whether to open Lenz Diff by itself for a run's first value mismatch.
@@ -275,7 +282,7 @@ impl Session {
             RunScope::Directory => CommandId::RunTestsInDirectory,
         };
         let refusal = match scope {
-            RunScope::Line(_) => self.test_file_disabled(),
+            RunScope::Line(_) => self.state.hidden(id).then_some(HOST_HIDDEN).or_else(|| self.test_file_disabled()),
             _ => self.disabled(id),
         };
         if let Some(why) = refusal { return self.run_refused(why); }

@@ -2779,6 +2779,14 @@ fn hierarchy_markers_show_relations_open_their_targets_and_follow_edits() {
     assert!(marks(&f).is_empty() && !f.s.state().has_hierarchy_marks(f.s.state().active().unwrap().id()));
     f.s.dispatch(Command::SetHierarchyMarkers(true));
     assert_eq!(marks(&f), [(1, false, true), (2, false, true)], "kept while off");
+    // A host app hiding code navigation draws none, and a click goes nowhere.
+    let host = code_core::host::Host { hidden_groups: vec![code_core::actions::CommandGroup::CodeNavigation], hidden: vec![], plain: true, panel: true };
+    f.s.dispatch(Command::SetHost(Some(host)));
+    assert!(marks(&f).is_empty() && !f.s.state().has_hierarchy_marks(f.s.state().active().unwrap().id()));
+    f.s.dispatch(Command::HierarchyMark { line: 2, up: false });
+    assert!(f.s.state().asking().is_none());
+    f.s.dispatch(Command::SetHost(None));
+    assert_eq!(marks(&f), [(1, false, true), (2, false, true)]);
     // Saved: the index reads the file again, and the markers are its own once more.
     let tab = f.s.state().active().unwrap().id();
     f.s.dispatch(Command::Save { tab });

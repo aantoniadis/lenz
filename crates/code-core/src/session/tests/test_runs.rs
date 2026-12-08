@@ -530,3 +530,21 @@ fn a_folder_runs_every_test_in_it_and_in_the_folders_inside_it() {
     assert!(!s.state().test_results().running());
     assert!(s.state().messages.iter().any(|m| m == "Run Tests: Save user_spec.rb first"), "{:?}", s.state().messages);
 }
+
+#[test]
+fn a_host_hiding_run_shows_no_test_controls_and_a_line_click_starts_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("proj");
+    std::fs::create_dir_all(&root).unwrap();
+    fake_rspec(&root);
+    let mut s = project_with(&root, &[("Gemfile", "\n"), ("spec/api_spec.rb", SPEC)], "spec/api_spec.rb");
+    let tab = s.state().active().unwrap().id();
+    assert!(s.state().has_test_controls(tab), "Lenz Code's own shows them");
+    let host = crate::host::Host { hidden_groups: vec![crate::actions::CommandGroup::Run, crate::actions::CommandGroup::Terminal], hidden: vec![], plain: true, panel: true };
+    s.dispatch(Command::SetHost(Some(host)));
+    assert!(!s.state().has_test_controls(tab) && s.state().test_controls(tab, 0..100).is_empty() && s.state().test_control_tooltip(tab, 2).is_none());
+    s.dispatch(Command::RunTests(RunScope::Line(2)));
+    assert!(!s.state().test_results().running() && !s.state().terminal().shown(), "no run starts");
+    s.dispatch(Command::SetHost(None));
+    assert!(s.state().has_test_controls(tab));
+}

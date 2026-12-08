@@ -155,9 +155,9 @@ pub const COMPLETIONS: usize = 64;
 pub const RECENT_ROOTS: usize = 10;
 /// How often idle language servers are checked and their memory sampled.
 pub const TICK: std::time::Duration = std::time::Duration::from_secs(5);
-/// Why SQL assistance is unavailable in a host's file it gave no dialect: Lenz Code's SQL Dialect menu is hidden there.
 /// Why a command the host app hides does not run.
 pub const HOST_HIDDEN: &str = "Not available in this app";
+/// Why SQL assistance is unavailable in a host's file it gave no dialect: Lenz Code's SQL Dialect menu is hidden there.
 pub const HOST_NO_DIALECT: &str = "No SQL assistance for this file: it has no connection";
 /// How long a load runs before the status bar names it: switching files loads for milliseconds.
 pub const LOADING_QUIET: std::time::Duration = std::time::Duration::from_millis(500);
@@ -5518,6 +5518,12 @@ impl Session {
             Command::NewDocument => self.new_document(),
             Command::SetHost(host) => {
                 let changed = self.state.host != host;
+                if host.is_none() {
+                    // Lenz Code's own again: nothing the host supplied stays.
+                    let s = &mut self.state;
+                    (s.host_sql, s.host_runs, s.host_mark, s.host_warn, s.host_run_click) = Default::default();
+                    s.host_status.clear();
+                }
                 self.state.host = host;
                 if changed { self.sql_generation += 1; self.sql_context_changed(); }
                 Effect { repaint: changed, ..Effect::default() }

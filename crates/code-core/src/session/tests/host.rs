@@ -135,4 +135,8 @@ fn a_hosts_run_controls_take_the_test_column_and_their_clicks_are_the_hosts() {
     assert_eq!(s.state().host_run_click(), Some((2, a.as_path(), 0)));
     s.dispatch(Command::SetHostRuns { path: a, runs: Vec::new() });
     assert!(!s.state().has_test_controls(tab));
+    // Lenz Code's own again: nothing the host supplied stays.
+    s.dispatch(Command::SetHostRuns { path: root.join("a/console.sql"), runs: vec![HostRun { line: 0, mark: Mark::NotRun, tip: "Run statement".into() }] });
+    s.dispatch(Command::SetHost(None));
+    assert!(!s.state().has_test_controls(tab) && s.state().host_run_click().is_none());
 }

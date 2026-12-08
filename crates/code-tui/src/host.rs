@@ -94,7 +94,6 @@ impl Editor {
     /// The pointer is over text, for the terminal's I-beam.
     pub fn pointer_text(&self) -> bool { self.app.pointer_text }
 
-    /// Writes text the view copied to the terminal's clipboard (OSC 52), once its copy is still current.
     /// The cell of the run control drawn beside 0-based `line` in the last frame, in the host's coordinates, for a
     /// host's tests and replays.
     pub fn run_control_cell(&self, line: usize) -> Option<(u16, u16)> {
@@ -102,9 +101,14 @@ impl Editor {
         Some((x + self.area.x, y + self.area.y))
     }
 
-    /// Puts the host's text on the clipboard at the next [`Editor::flush_clipboard`].
-    pub fn copy(&mut self, text: String) { (self.app.copy, self.app.copy_ticket) = (Some(text), None); }
+    /// Puts the host's text on the clipboard at the next [`Editor::flush_clipboard`]. A copy of the editor's still
+    /// waiting is replaced, and its ticket ends: a close waiting on it goes on.
+    pub fn copy(&mut self, text: String) {
+        if let Some(ticket) = self.app.copy_ticket.take() { self.app.dispatch(code_core::session::Command::ClipboardTextPublished(ticket)); }
+        self.app.copy = Some(text);
+    }
 
+    /// Writes text the view copied to the terminal's clipboard (OSC 52), once its copy is still current.
     pub fn flush_clipboard(&mut self, out: &mut impl io::Write) -> io::Result<()> {
         crate::runtime::flush_clipboards(std::slice::from_mut(&mut self.app), out)
     }
