@@ -121,8 +121,8 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   itself runs to its end, except that DuckDB's reading of a huge open result's rest ends, its session starting
   again (Stop does the same while a DuckDB Commit, Rollback or Refresh Schema waits on that read). Normalized DDL is written one file per object to
   `<cache>/lenz-sql/compare/<connection>/{tables,views,indexes,sequences,functions}/<schema.name>.sql` (a name too
-  long for a file, or one that clashes with another once made safe, is cut short or marked with a short hash of it,
-  alike on both sides), each folder emptied first, so an unchanged schema writes the same bytes and one added column changes one table file. SQLite
+  long for a file, or one changed to make it safe, is cut short or marked with a short hash of it, alike on both
+  sides; in a macOS or Windows folder, one apart from another only by letter case is marked too), each folder emptied first, so an unchanged schema writes the same bytes and one added column changes one table file. SQLite
   and DuckDB's stored statements are pretty-printed one column a line; PostgreSQL's tables are built from its catalog
   (columns, defaults, NOT NULL, constraints) and its views, indexes and functions come from `pg_get_*def`.
   Redshift's tables are built from `SVV_ALL_COLUMNS` (columns, defaults, NOT NULL), its views come from `pg_views`

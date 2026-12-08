@@ -213,10 +213,16 @@ pub fn write(objects: &[Object], folder: &Path) -> io::Result<()> {
         _ => {}
     }
     std::fs::create_dir_all(folder)?;
-    for (o, name) in objects.iter().zip(file_names(objects)) {
+    for o in objects {
         let dir = folder.join(o.folder);
         std::fs::create_dir_all(&dir)?;
-        std::fs::write(dir.join(format!("{name}.sql")), &o.ddl)?;
+        let name = file_name(&o.name);
+        // Names apart only by letter case clash in a macOS or Windows folder: the later one is marked.
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join(format!("{name}.sql"))) {
+            Ok(mut file) => io::Write::write_all(&mut file, o.ddl.as_bytes())?,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => std::fs::write(dir.join(format!("{}.sql", marked(&o.name, &name))), &o.ddl)?,
+            Err(e) => return Err(e),
+        }
     }
     Ok(())
 }
@@ -224,23 +230,22 @@ pub fn write(objects: &[Object], folder: &Path) -> io::Result<()> {
 /// The longest file name taken whole, in bytes: a file system allows 255, and a function's signature can be longer.
 const LONG_NAME: usize = 120;
 
-/// Each object's file name: its name made safe; cut short and marked with a hash of the whole name when long, and
-/// marked so too when another object's in its folder comes out the same, also in another letter case (which a
-/// macOS or Windows folder keeps apart only by case). The same object gets the same name on both sides.
-fn file_names(objects: &[Object]) -> Vec<String> {
-    let marked = |name: &str, stem: &str| format!("{stem}~{:08x}", fnv(name));
-    let stems: Vec<String> = objects.iter().map(|o| match folder_name(&o.name) {
-        stem if stem.is_empty() => marked(&o.name, "_"),
+/// An object's file name, from its name alone so the other side names it alike: the name when it is a safe one;
+/// marked with a hash of the name when making it safe changed it ("a/b" and "a_b" stay apart), and cut short too
+/// when it is long.
+fn file_name(name: &str) -> String {
+    match folder_name(name) {
         stem if stem.len() > LONG_NAME => {
             let cut: String = stem.char_indices().take_while(|(i, c)| i + c.len_utf8() <= LONG_NAME - 10).map(|(_, c)| c).collect();
-            marked(&o.name, &cut)
+            marked(name, &cut)
         }
+        stem if stem.is_empty() => marked(name, "_"),
+        stem if stem != name => marked(name, &stem),
         stem => stem,
-    }).collect();
-    let mut seen = std::collections::HashMap::<_, usize>::new();
-    for (o, stem) in objects.iter().zip(&stems) { *seen.entry((o.folder, stem.to_lowercase())).or_default() += 1; }
-    objects.iter().zip(stems).map(|(o, stem)| if seen.get(&(o.folder, stem.to_lowercase())).is_some_and(|&n| n > 1) { marked(&o.name, &stem) } else { stem }).collect()
+    }
 }
+
+fn marked(name: &str, stem: &str) -> String { format!("{stem}~{:08x}", fnv(name)) }
 
 /// FNV-1a: a short hash that stays the same from one run, build and platform to the next.
 fn fnv(text: &str) -> u32 {
@@ -320,24 +325,22 @@ mod tests {
         std::fs::write(folder.join("tables/old.sql"), "gone").unwrap();
         write(&[Object { folder: "functions", name: "s.f(a/b)".into(), ddl: "x;\n".into() }], &folder).unwrap();
         assert!(!folder.join("tables/old.sql").exists());
-        assert_eq!(std::fs::read_to_string(folder.join("functions/s.f(a_b).sql")).unwrap(), "x;\n");
+        assert_eq!(std::fs::read_to_string(folder.join(format!("functions/s.f(a_b)~{:08x}.sql", fnv("s.f(a/b)")))).unwrap(), "x;\n");
     }
 
     #[test]
-    fn long_and_clashing_names_still_write_one_file_each_named_alike_on_both_sides() {
+    fn long_and_clashing_names_still_write_one_file_each_named_by_their_own_name() {
         let dir = tempfile::tempdir().unwrap();
         let long = format!("public.f({})", ["timestamp with time zone"; 12].join(", "));
         let object = |folder, name: &str| Object { folder, name: name.into(), ddl: format!("{name};\n") };
-        let objects = [object("functions", &long), object("tables", "a/b"), object("tables", "a_b"), object("tables", "Users"), object("tables", "users"), object("views", "users")];
+        let objects = [object("functions", &long), object("tables", "a/b"), object("tables", "a_b"), object("tables", "t"), object("tables", "t")];
         write(&objects, dir.path()).unwrap();
-        let names = file_names(&objects);
-        assert!(names[0].len() <= LONG_NAME && names[0].starts_with("public.f(timestamp with time zone"), "{}", names[0]);
-        let files = |folder: &str| std::fs::read_dir(dir.path().join(folder)).unwrap().count();
-        assert_eq!((files("functions"), files("tables"), files("views")), (1, 4, 1), "{names:?}");
-        assert_eq!(names[5], "users", "another folder's name is no clash");
-        for (o, name) in objects.iter().zip(&names) {
-            assert_eq!(std::fs::read_to_string(dir.path().join(o.folder).join(format!("{name}.sql"))).unwrap(), o.ddl);
-        }
-        assert_eq!(file_names(&objects[..1]), names[..1], "the other side names it the same");
+        let read = |path: String| std::fs::read_to_string(dir.path().join(path)).unwrap();
+        let cut = file_name(&long);
+        assert!(cut.len() <= LONG_NAME && cut.starts_with("public.f(timestamp with time zone"), "{cut}");
+        assert_eq!(read(format!("functions/{cut}.sql")), format!("{long};\n"));
+        assert_eq!((read(format!("tables/a_b~{:08x}.sql", fnv("a/b"))), read("tables/a_b.sql".into())), ("a/b;\n".into(), "a_b;\n".into()));
+        assert_eq!(std::fs::read_dir(dir.path().join("tables")).unwrap().count(), 4, "a clash in the folder is marked, not written over");
+        assert_eq!((file_name("public.users"), file_name("public.f(integer, text)")), ("public.users".into(), "public.f(integer, text)".into()));
     }
 }
