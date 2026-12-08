@@ -1109,3 +1109,15 @@ fn a_production_connection_asks_for_its_name_and_commit_and_rollback_stay_in_vie
     settle(&mut f, |w, _| w.sql.notice() == Some("Committed Numbers"));
     assert_eq!(label(&f), "changed");
 }
+
+/// Ctrl+Enter runs the statement and closes a completion list left open while typing.
+#[gpui::test]
+fn running_closes_an_open_completion_list(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    console(&mut f, "select * from ", 14);
+    editor(&mut f, Code::Complete);
+    settle(&mut f, |w, cx| w.session(cx).state().completion().is_some());
+    f.v.simulate_keystrokes("ctrl-enter");
+    settle(&mut f, |w, cx| w.sql.results(w.session(cx)).is_some_and(|r| !r.statements.is_empty()));
+    assert!(read(&mut f, |w, cx| w.session(cx).state().completion().is_none()), "the list closed");
+}

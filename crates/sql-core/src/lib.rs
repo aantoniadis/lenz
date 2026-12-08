@@ -1347,12 +1347,15 @@ impl Sql {
                 }
             }
             Command::Run | Command::RunFile => {
+                // A completion list open while typing has nothing left to complete once the statement runs.
+                editor.dispatch(Code::CloseCompletion);
                 // A preview tab that ran is kept: the next file opened beside it, rather than in it, keeps its results.
                 if let Some(tab) = editor.session().state().active().map(|t| t.id()) { editor.dispatch(Code::Pin(tab)); }
                 let kind = match command { Command::RunFile => RunKind::File, _ if selection(editor.session()).is_some() => RunKind::Selection, _ => RunKind::Statement };
                 self.start(kind, editor.session());
             }
             Command::RunStatement(line) => {
+                editor.dispatch(Code::CloseCompletion);
                 if let Some(tab) = editor.session().state().active().map(|t| t.id()) { editor.dispatch(Code::Pin(tab)); }
                 let at = active_file(editor.session()).and_then(|f| self.gutters.get(&f)?.at(line)).map(|(start, _)| start);
                 let Some(at) = at else { return Effect::None };

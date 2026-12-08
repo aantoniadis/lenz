@@ -960,3 +960,16 @@ fn compare_schemas_writes_the_connections_ddl_and_hands_over_lenz_diff() {
     assert_eq!(launch.args[2], dir.join("snap").display().to_string());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;", "the keys typed in the dialog reached no file");
 }
+
+/// F9 runs the statement and closes a completion list left open while typing, which would otherwise stay over the
+/// text until Esc.
+#[test]
+fn f9_closes_an_open_completion_list() {
+    let (_dir, mut app, _) = console("select * from ");
+    caret(&mut app, 14);
+    app.editor.0.dispatch(Code::Complete);
+    settle_until(&mut app, |app| app.editor.session().state().completion().is_some());
+    press(&mut app, KeyCode::F(9), KeyModifiers::NONE);
+    assert!(app.editor.session().state().completion().is_none(), "the list closed");
+    settle_until(&mut app, |app| !states(app).is_empty() && states(app).iter().all(|s| *s != State::Running));
+}
