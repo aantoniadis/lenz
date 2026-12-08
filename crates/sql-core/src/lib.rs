@@ -2170,7 +2170,7 @@ impl Sql {
         let (field, text, keys) = self.text_target(editor).ok()?;
         let cursor = self.cursor_of(field);
         Some(if field == TextField::Form(Field::Password) {
-            let shown = |at: Option<usize>| at.map(|at| text[..lenz_content::line_edit::clamp(text, at)].chars().count() * DOT.len());
+            let shown = |at: Option<usize>| at.map(|at| text.get(..lenz_content::line_edit::clamp(text, at)).unwrap_or_default().chars().count() * DOT.len());
             TextView { field, shown: DOT.repeat(text.chars().count()).into(), cursor: Cursor { caret: shown(cursor.caret), anchor: shown(cursor.anchor) }, keys }
         } else {
             TextView { field, shown: text.into(), cursor, keys }

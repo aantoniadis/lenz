@@ -1219,7 +1219,7 @@ fn field_byte(text: &str, cursor: lenz_content::field_edit::Cursor, width: u16, 
     let start = cursor.caret(text).saturating_sub(shown.prefix.len());
     let mut used = 0;
     for (i, c) in shown.text.char_indices() {
-        used += lenz_content::display::field_width(&shown.text[i..i + c.len_utf8()]);
+        used += lenz_content::display::field_width(shown.text.get(i..i + c.len_utf8()).unwrap_or_default());
         if usize::from(column) < used { return start + i; }
     }
     start + shown.text.len()
