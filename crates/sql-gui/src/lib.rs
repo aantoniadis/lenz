@@ -659,14 +659,20 @@ impl SqlWindow {
         // The selection in the theme's text-selection colour, as the editor's.
         let palette = Palette { selected_bg: palette.sel_bg, ..*palette };
         let (boxes, font, font_size, line_h) = (self.field_boxes.clone(), self.font.clone(), self.font_size, self.line_h());
+        // Not taking the keys, a value wider than its box (a long path most often) ends in an ellipsis, and its
+        // tooltip holds the whole of it.
+        let tip = (!active && !shown.is_empty()).then(|| SharedString::from(shown.clone()));
         let paint = gpui::canvas(|_, _, _| (), move |bounds, _, window, cx| {
             let mut boxes = boxes.borrow_mut();
             boxes.retain(|(f, ..)| *f != field);
             boxes.push((field, bounds, cursor));
             let char_w = lenz_gpui::cell_w(font_size);
             let metrics = lenz_gpui::Metrics { font: &font, font_size, line_h, num_w: char_w };
-            lenz_gpui::field::paint(lenz_gpui::field::View { text: &shown, cursor, bounds, char_w, active }, window, cx, metrics, &palette);
+            let cells = (f32::from(bounds.size.width) / char_w).floor().max(0.0) as usize;
+            let text = if active { std::borrow::Cow::Borrowed(shown.as_str()) } else { lenz_content::display::field_clip(&shown, cells) };
+            lenz_gpui::field::paint(lenz_gpui::field::View { text: &text, cursor, bounds, char_w, active }, window, cx, metrics, &palette);
         }).size_full();
+        let tip_palette = palette;
         div()
             .id(selector.clone())
             .debug_selector(move || selector.to_string())
@@ -675,6 +681,7 @@ impl SqlWindow {
             .h(px(self.line_h()))
             .cursor(gpui::CursorStyle::IBeam)
             .child(paint)
+            .when_some(tip, |d, tip| d.tooltip(move |_, cx| cx.new(|_| Tip(tip.clone(), tip_palette)).into()))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
                 this.field_click(field, ev, window, cx);
@@ -1393,5 +1400,16 @@ impl Render for SqlWindow {
         };
         // Over Lenz Code's popups, which paint after the window's other content.
         root.child(gpui::deferred(self.overlay(panel, &palette, cx)).with_priority(2))
+    }
+}
+
+/// A text field's whole value, shown on hover where its box cuts it.
+struct Tip(SharedString, Palette);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = &self.1;
+        div().debug_selector(|| "field-tip".into()).px_2().py_1().rounded_sm().border_1().border_color(color(p.border)).bg(color(p.status_bg))
+            .text_color(color(p.fg)).child(self.0.clone())
     }
 }

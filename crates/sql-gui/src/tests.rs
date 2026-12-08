@@ -1121,3 +1121,27 @@ fn running_closes_an_open_completion_list(cx: &mut TestAppContext) {
     settle(&mut f, |w, cx| w.sql.results(w.session(cx)).is_some_and(|r| !r.statements.is_empty()));
     assert!(read(&mut f, |w, cx| w.session(cx).state().completion().is_none()), "the list closed");
 }
+
+/// A form value wider than its box ends in an ellipsis when its field is not focused, and hovering it shows the whole
+/// value.
+#[gpui::test]
+fn a_long_path_shows_whole_in_its_fields_tooltip(cx: &mut TestAppContext) {
+    let mut f = fixture(cx, Some(NUMBERS));
+    console(&mut f, "select 1;", 0);
+    menu(&mut f, &Command::AddConnection);
+    let path = format!("/srv/{}/warehouse-end.duckdb", "data/".repeat(30));
+    f.v.simulate_keystrokes("b tab");
+    f.v.write_to_clipboard(gpui::ClipboardItem::new_string(path.clone()));
+    f.v.simulate_keystrokes("ctrl-v shift-tab");
+    assert_eq!(form(&mut f).value(sql_core::Field::Path), path);
+    draw(&mut f.v);
+    let field = f.v.debug_bounds("text-path").expect("the path field is drawn");
+    f.v.simulate_mouse_move(field.center(), None, Modifiers::none());
+    f.v.executor().advance_clock(std::time::Duration::from_secs(2));
+    draw(&mut f.v);
+    assert!(f.v.debug_bounds("field-tip").is_some(), "the whole path on hover");
+    for (w, h) in [(240.0, 160.0), (80.0, 40.0), (900.0, 700.0)] {
+        f.v.simulate_resize(size(px(w), px(h)));
+        draw(&mut f.v);
+    }
+}

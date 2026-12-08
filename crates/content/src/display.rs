@@ -32,6 +32,21 @@ pub fn field_text(text:&str)->std::borrow::Cow<'_,str>{
 }
 /// Cell width of the displayed field, including visible hidden characters.
 pub fn field_width(text:&str)->usize{use unicode_width::UnicodeWidthStr;field_text(text).width()}
+/// A field's text in at most `cells` cells as [`field_width`] counts them: whole when it fits, else its start and `…`.
+pub fn field_clip(text:&str,cells:usize)->std::borrow::Cow<'_,str>{
+    use std::borrow::Cow;
+    if field_width(text)<=cells{return Cow::Borrowed(text);}
+    let mut used=0;
+    let mut end=0;
+    for(i,c)in text.char_indices(){
+        let next=i+c.len_utf8();
+        used+=field_width(text.get(i..next).unwrap_or_default());
+        if used+1>cells{break;}
+        end=next;
+    }
+    if cells==0{return Cow::Borrowed("");}
+    Cow::Owned(format!("{}…",text.get(..end).unwrap_or_default()))
+}
 
 fn is_bidi_control(c: char) -> bool {
     matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
@@ -127,6 +142,16 @@ pub fn display_line(line: &str) -> (String, Vec<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_field_clips_to_its_cells_with_an_ellipsis() {
+        assert_eq!(field_clip("short", 5), "short");
+        assert_eq!(field_clip("/a/long/path.db", 8), "/a/long…");
+        assert_eq!(field_width(&field_clip("日本語のパス", 7)), 7, "wide characters count two cells");
+        assert_eq!(field_clip("日本語のパス", 7), "日本語…");
+        assert_eq!(field_clip("abc", 1), "…");
+        assert_eq!(field_clip("abc", 0), "");
+    }
 
     #[test]
     fn a_paste_into_a_one_line_field_keeps_its_lines_apart() {
