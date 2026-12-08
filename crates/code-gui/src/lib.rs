@@ -7991,7 +7991,6 @@ pub type PaintedScrollbar = (u8, Option<(f32, f32)>, Vec<MarkKind>);
 /// run-control and hierarchy columns, scrollbar, text rows and their marks, an image or a preview, the sticky lines,
 /// the find box and the Preview switch. Nothing outside the pane: no tab bar, breadcrumbs or status bar.
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_content::theme::Palette, (x0, y0): (f32, f32), char_w: f32, f: &PaneFrame, preview_hover: Option<(u8, usize)>, icon_font: Option<&gpui::Font>, mut record_problem: impl FnMut(Bounds<Pixels>, u32)) {
     let g = &f.geom;
     let text = Bounds { origin: gpui::point(px(x0) + g.text.origin.x, px(y0) + g.text.origin.y), size: g.text.size };

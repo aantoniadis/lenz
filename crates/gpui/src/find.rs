@@ -273,12 +273,17 @@ impl FindBox {
             let fill = if pressed { popup::selected(palette) } else { mix(palette.fg, bg, 0.88) };
             popup::field(window, x, y, w, h, fill, fill);
         }
-        let ink = if disabled { mix(palette.dim, bg, 0.55) } else if on || pressed || hovered { palette.fg } else { palette.dim };
+        // Enabled marks in the text's ink, softened; disabled ones faint, so the two read apart.
+        let ink = if disabled { mix(palette.dim, bg, 0.55) } else if on || pressed || hovered { palette.fg } else { mix(palette.fg, bg, 0.2) };
         let (glyph, plain) = control.glyph(self.replace_open);
         let ty = y + (h - m.line_h) / 2.0;
         let cw = m.font_size * 0.6;
         match icon_font.filter(|_| self.icons) {
-            Some(font) => text(window, cx, Metrics { font, ..m }, x + (w - cw) / 2.0, ty, &glyph.to_string(), ink),
+            // A Mono Nerd Font fits a codicon in one cell: a quarter larger reads as the editor's other icons do.
+            Some(font) => {
+                let icon = Metrics { font, font_size: m.font_size * 1.25, line_h: m.line_h * 1.25, ..m };
+                text(window, cx, icon, x + (w - cw * 1.25) / 2.0, y + (h - icon.line_h) / 2.0, &glyph.to_string(), ink)
+            }
             None => text(window, cx, m, x + (w - plain.chars().count() as f32 * cw) / 2.0, ty, plain, ink),
         }
     }

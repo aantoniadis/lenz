@@ -1727,9 +1727,10 @@ impl App {
             // The pointer ends a first tap; with Shift held (a Shift-click or drag) that Shift is not a tap.
             Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved => {
                 self.double_shift.key(mouse.modifiers.contains(KeyModifiers::SHIFT));
-                let before = self.modal.as_ref().map(|m| m.at);
+                let before = (self.modal.as_ref().map(|m| m.at), self.find_hover);
                 self.mouse(mouse);
-                return before != self.modal.as_ref().map(|m| m.at);
+                // A find mark's tooltip shows or goes as the pointer moves.
+                return before != (self.modal.as_ref().map(|m| m.at), self.find_hover);
             }
             Event::Mouse(mouse) => {
                 self.double_shift.key(mouse.modifiers.contains(KeyModifiers::SHIFT));

@@ -198,10 +198,11 @@ fn a_hovered_mark_shows_its_tooltip_and_the_keys_it_names_run_it() {
     let dir = tempfile::tempdir().unwrap();
     let (mut a, _path) = open(dir.path(), "foo foo\nfoo foo\n");
     find_prompt(&mut a, "foo");
-    let mut hover = |a: &mut App, id: CommandId| {
+    let hover = |a: &mut App, id: CommandId| {
         draw(a, 80, 24);
         let r = mark(a, id);
-        a.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Moved, column: r.x, row: r.y, modifiers: KeyModifiers::NONE }));
+        let repaint = a.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Moved, column: r.x, row: r.y, modifiers: KeyModifiers::NONE }));
+        assert!(repaint, "a new hovered mark repaints its tooltip");
         draw_screen(a, 80, 24)
     };
     assert!(hover(&mut a, CommandId::NextMatch).contains("Next Match (Enter, F3)"));

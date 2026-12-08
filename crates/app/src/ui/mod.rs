@@ -4398,6 +4398,21 @@ fn text(window: &mut Window, cx: &mut App, font: &Font, x: f32, y: f32, s: &str,
     lenz_gpui::text(window, cx, metrics(font), x, y, s, color)
 }
 
+/// The find bar's tooltips: each control's name and Diff's keys for it; the counter's is an invalid expression's reason.
+fn find_tooltip(control: lenz_gpui::find::Control, error: Option<&str>) -> Option<String> {
+    use lenz_gpui::find::Control as C;
+    Some(match control {
+        C::Option(FindOption::Case) => "Match Case (Alt+C)",
+        C::Option(FindOption::Word) => "Whole Word (Alt+W)",
+        C::Option(FindOption::Regex) => "Regular Expression (Alt+R)",
+        C::Previous => "Previous Match (Shift+Enter, Shift+F3)",
+        C::Next => "Next Match (Enter, F3)",
+        C::Close => "Close (Escape)",
+        C::Counter => return error.map(str::to_owned),
+        _ => return None,
+    }.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4574,19 +4589,4 @@ mod tests {
         assert_eq!(scaled(8.0, 20.0), 20.0 * 8.0 / 13.0);
     }
 
-}
-
-/// The find bar's tooltips: each control's name and Diff's keys for it; the counter's is an invalid expression's reason.
-fn find_tooltip(control: lenz_gpui::find::Control, error: Option<&str>) -> Option<String> {
-    use lenz_gpui::find::Control as C;
-    Some(match control {
-        C::Option(FindOption::Case) => "Match Case (Alt+C)",
-        C::Option(FindOption::Word) => "Whole Word (Alt+W)",
-        C::Option(FindOption::Regex) => "Regular Expression (Alt+R)",
-        C::Previous => "Previous Match (Shift+Enter, Shift+F3)",
-        C::Next => "Next Match (Enter, F3)",
-        C::Close => "Close (Escape)",
-        C::Counter => return error.map(str::to_owned),
-        _ => return None,
-    }.to_owned())
 }

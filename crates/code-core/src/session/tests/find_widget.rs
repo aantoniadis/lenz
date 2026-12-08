@@ -197,6 +197,9 @@ fn widget_tooltips_name_the_action_and_its_keys_in_the_active_keymap() {
     assert_eq!(vs[8], "Replace All (Alt+A, Ctrl+Alt+Enter)");
     assert_eq!(vs[10], "Toggle Replace (Ctrl+H)");
     assert_eq!(vs[11], "Select All Matches (Alt+Enter)");
+    // A terminal does not deliver Ctrl+H (it is Backspace there) or Ctrl+Alt+Shift+J: its tooltips leave them out.
+    assert_eq!(s.find_terminal_tooltip(CommandId::ToggleReplace), "Toggle Replace");
+    assert_eq!(s.find_terminal_tooltip(CommandId::ReplaceAll), "Replace All (Alt+A, Ctrl+Alt+Enter)");
     assert_eq!(s.find_tooltip(CommandId::ListMatches), "List All Matches (Alt+M)");
     s.set_mac_shortcuts(true);
     assert_eq!(s.find_tooltip(CommandId::ReplaceAll), "Replace All (Opt+A, Cmd+Opt+Enter)");

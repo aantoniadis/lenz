@@ -11650,7 +11650,12 @@ impl Session {
 
     /// A find widget control's tooltip: its name, every key that runs it here (the widget's own keys, then the
     /// keymap's, as this platform spells them), and why it cannot run now: `Next Match (Enter, F3)`.
-    pub fn find_tooltip(&self, id: CommandId) -> String {
+    pub fn find_tooltip(&self, id: CommandId) -> String { self.find_tooltip_for(id, false) }
+
+    /// The tooltip as a terminal shows it: without the chords terminals do not deliver (Ctrl+H, Ctrl+Alt+Shift+J).
+    pub fn find_terminal_tooltip(&self, id: CommandId) -> String { self.find_tooltip_for(id, true) }
+
+    fn find_tooltip_for(&self, id: CommandId, terminal: bool) -> String {
         let name = match id {
             CommandId::MatchCase => "Match Case",
             CommandId::WholeWord => "Whole Word",
@@ -11662,7 +11667,7 @@ impl Session {
         };
         let mut keys: Vec<String> = crate::find::field_keys(self.keymap.preset()).filter(|(key, _, _)| *key == id)
             .flat_map(|(_, _, keys)| keys.iter().map(|k| (*k).to_owned())).collect();
-        for chord in self.keymap.chords(id) {
+        for chord in self.keymap.chords(id).iter().filter(|c| !(terminal && c.terminal_blocked())) {
             let label = chord.label();
             if !keys.contains(&label) { keys.push(label); }
         }
