@@ -759,7 +759,8 @@ const HISTOGRAM_X: &str = "A histogram bins its Y columns";
 const COMPARING: &str = "A schema compare is reading its sides: wait for it or Stop it";
 const NO_COMPARE: &str = "No schema compare is open";
 pub const COMPARE_IN_TRANSACTION: &str = "A side has a write transaction open: Commit or Rollback it first";
-const RIGHT_CONNECTION: &str = "The right side is a connection: choose Folder of .sql files to type one";
+/// Why Compare's folder takes no typing while its right side is a connection.
+pub const RIGHT_CONNECTION: &str = "The right side is a connection: choose Folder of .sql files to type one";
 /// Why a statement exports only its fetched rows.
 const NOT_PLAIN: &str = "Only plain reads (SELECT, VALUES, SHOW, EXPLAIN) run again: export the fetched rows";
 /// Delete Connection's choices: keep the folder, trash it, cancel.

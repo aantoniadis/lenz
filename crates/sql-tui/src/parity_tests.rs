@@ -588,7 +588,10 @@ fn a_schema_compare_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     let steps: Vec<(&str, String, Keys)> = vec![
         ("the compare dialog", format!("f7 {}enter", "down ".repeat(row)), [key(KeyCode::F(7))].into_iter().chain(vec![key(KeyCode::Down); row]).chain([key(KeyCode::Enter)]).collect()),
         ("the connection on the right, refused", "up up right".into(), vec![key(KeyCode::Up), key(KeyCode::Up), key(KeyCode::Right)]),
-        ("the folder typed", "right down s n a p".into(), vec![key(KeyCode::Right), key(KeyCode::Down), key(KeyCode::Char('s')), key(KeyCode::Char('n')), key(KeyCode::Char('a')), key(KeyCode::Char('p'))]),
+        ("typing with the connection on the right, refused", "x".into(), vec![key(KeyCode::Char('x'))]),
+        // Mid-text: "sp", the caret back one, then "na" between.
+        ("the folder typed", "right down s p left n a".into(), vec![key(KeyCode::Right), key(KeyCode::Down), key(KeyCode::Char('s')), key(KeyCode::Char('p')),
+            key(KeyCode::Left), key(KeyCode::Char('n')), key(KeyCode::Char('a'))]),
         ("compared", "down enter".into(), vec![key(KeyCode::Down), key(KeyCode::Enter)]),
     ];
     for (step, keys, terminal) in steps {
@@ -602,6 +605,11 @@ fn a_schema_compare_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
         }
         let g = gui.window.read_with(&gui.v, |w, _| state(w.sql(), gui_dir.path())).unwrap();
         assert_eq!(g, state(&tui.sql, tui_dir.path()), "after {step}");
+        match step {
+            "typing with the connection on the right, refused" => assert_eq!(g.1.as_deref(), Some(sql_core::RIGHT_CONNECTION)),
+            "the folder typed" => assert!(matches!(&g.0, Some(Dialog::Compare(c)) if c.folder == "snap"), "{g:?}"),
+            _ => {}
+        }
     }
     let gui_launch = gui.window.read_with(&gui.v, |w, _| w.launched.clone()).unwrap().remove(0);
     let tui_launch = tui.sql.take_launch().unwrap();

@@ -632,8 +632,13 @@ impl SqlWindow {
 
     /// The edit a key makes in the dialog's text field, if it goes there: the dialog keeps Enter, Escape, Tab, Up,
     /// Down, Page Up and Page Down, and the arrows, Home and End on a row other than the field's.
+    /// Typing in Compare with a connection on the right still goes to the core, which says why it is refused.
     fn field_key(&self, dialog: &Dialog, event: &KeyDownEvent, cx: &mut Context<Self>) -> Option<FieldEdit> {
-        let keys = self.sql.text_field(self.session(cx))?.keys;
+        let keys = match self.sql.text_field(self.session(cx)) {
+            Some(view) => view.keys,
+            None if matches!(dialog, Dialog::Compare(_)) => false,
+            None => return None,
+        };
         match event.keystroke.key.as_str() {
             "enter" | "escape" | "tab" | "up" | "down" | "pageup" | "pagedown" | "f7" => None,
             "left" | "right" | "home" | "end" if !keys => None,

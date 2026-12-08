@@ -134,3 +134,21 @@ fn exports_path_and_the_filters_edit_at_their_caret_and_keep_their_rows() {
     f.edit(FieldEdit::Insert("x".into())).unwrap();
     assert!(matches!(f.sql.dialog(), Some(Dialog::History { selected: 0, filter }) if filter == "xselect"));
 }
+
+#[test]
+fn compares_folder_takes_typing_only_on_the_folder_side_and_a_click_selects_its_row() {
+    let mut f = fixture(&[("a", NUMBERS)]);
+    f.sql.run(Command::CompareSchemas, &mut f.editor).unwrap();
+    // A connection on the right: no field, and typing says why.
+    if let Some(Dialog::Compare(c)) = &mut f.sql.dialog { c.right = 0; }
+    assert_eq!(f.sql.text_field(&f.editor), None);
+    assert_eq!(f.edit(FieldEdit::Insert("x".into())), Err(RIGHT_CONNECTION));
+    // The folder side: typing from any row, the arrows its own on its row, a click selecting that row.
+    if let Some(Dialog::Compare(c)) = &mut f.sql.dialog { (c.right, c.selected) = (1, 3); }
+    assert_eq!((f.view().field, f.view().keys), (TextField::CompareFolder, false));
+    f.edit(FieldEdit::Insert("snp".into())).unwrap();
+    f.edit(FieldEdit::Select { anchor: 2, caret: 2 }).unwrap();
+    assert!(f.view().keys);
+    f.edit(FieldEdit::Insert("a".into())).unwrap();
+    assert!(matches!(f.sql.dialog(), Some(Dialog::Compare(c)) if c.folder == "snap" && c.selected == 2), "{:?}", f.sql.dialog());
+}
