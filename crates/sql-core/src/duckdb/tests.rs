@@ -49,6 +49,25 @@ fn ran(db: &Duckdb, rx: &async_channel::Receiver<Event>, statement: u64, sql: &s
     }
 }
 
+/// Decimal literals and sums, integers past 64 bits and TIMESTAMPTZ: exact numbers keep their digits and sort by
+/// value; the timestamp's text reads as a date in UTC.
+#[test]
+fn exact_numbers_and_timestamps_with_an_offset() {
+    let Some(cli) = cli() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let path = database(&cli, dir.path(), "select 1");
+    let (db, rx, _) = opened(cli, &path);
+    ran(&db, &rx, 1, "set timezone = 'Europe/Oslo'").unwrap();
+    let (_, rows, _) = ran(&db, &rx, 2, "select 1.5, sum(x), 170141183460469231731687303715884105727::hugeint, \
+        18446744073709551615::ubigint, '2024-01-15 10:00:00+00'::timestamptz from (values (9.59), (100.01)) v(x)").unwrap();
+    let row = &rows[rows.len() - 1];
+    assert_eq!(row[..4], [Value::Decimal("1.5".into()), Value::Decimal("109.60".into()), Value::Decimal("170141183460469231731687303715884105727".into()),
+        Value::Decimal("18446744073709551615".into())], "{rows:?}");
+    assert!(row[1].compare(&Value::Decimal("9.59".into())).is_gt() && row[2].compare(&row[3]).is_gt());
+    let Value::Text(at) = &row[4] else { panic!("{rows:?}") };
+    assert_eq!(crate::chart::date(at), crate::chart::date("2024-01-15T10:00:00Z"), "{at}");
+}
+
 #[test]
 fn values_keep_types_null_and_empty_text_apart_and_survive_quotes_and_line_breaks() {
     let Some(cli) = cli() else { return };

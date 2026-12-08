@@ -135,12 +135,10 @@ fn number(value: &Value) -> Option<f64> {
 /// Days since 1970-01-01 in UTC of `YYYY-MM-DD`, with an optional `[T ]HH:MM[:SS[.fff]]` as a fraction of the day
 /// and a UTC offset after it (`Z`, `±HH`, `±HH:MM`, `±HHMM`, `±HH:MM:SS`, as PostgreSQL's `timestamptz` and DuckDB's
 /// `TIMESTAMPTZ` print).
-pub fn date(text: &str) -> Option<f64> {
-    let (local, offset) = local(text)?;
-    Some(local - offset)
-}
+pub fn date(text: &str) -> Option<f64> { local(text).map(|(at, _)| at) }
 
-/// A date's time as written, in days, and its UTC offset in days (0 without one).
+/// A date in UTC, in days since 1970-01-01, and its UTC offset in days (0 without one). Seconds are summed before
+/// the one division, so one instant written with two offsets is one value.
 fn local(text: &str) -> Option<(f64, f64)> {
     let b = text.as_bytes();
     if b.len() < 10 || !b[..10].is_ascii() || b[4] != b'-' || b[7] != b'-' { return None; }
@@ -176,9 +174,9 @@ fn local(text: &str) -> Option<(f64, f64)> {
             }
             Some(_) => return None,
         };
-        ((h * 3600.0 + min * 60.0 + s) / 86_400.0, offset / 86_400.0)
+        (h * 3600.0 + min * 60.0 + s, offset)
     };
-    Some((days(y, m, d) as f64 + time, offset))
+    Some(((days(y, m, d) as f64 * 86_400.0 + time - offset) / 86_400.0, offset / 86_400.0))
 }
 
 /// Days from 1970-01-01 to a civil date (H. Hinnant's algorithm).
@@ -286,7 +284,7 @@ impl Chart {
             let x = match (&axis, row.get(self.x)) {
                 _ if self.kind == Kind::Histogram => Some(0.0),
                 (Axis::Number, Some(v)) => number(v),
-                (Axis::Date, Some(Value::Text(t))) => local(t).map(|(at, offset)| { shift.get_or_insert(offset); at - offset }),
+                (Axis::Date, Some(Value::Text(t))) => local(t).map(|(at, offset)| { shift.get_or_insert(offset); at }),
                 (Axis::Labels(_), Some(v)) => {
                     let label = v.display();
                     match index.get(label.as_ref()) {
