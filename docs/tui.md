@@ -70,7 +70,10 @@ inside Lenz Code's whole view:
   rows with their reasons (the terminal dims them; the reason is the notice once picked). The GUI opens it at the
   pointer and the terminal at the clicked cell, both inside the window; from a key, under the row. Its pencil mark
   (under the pointer, or on the selected row) and F2 open the connection's form without the chooser; F2 rather than
-  a letter, because typing in the panel is speed search. Its shown state, width and expanded nodes are kept in `$XDG_STATE_HOME/lenz-sql/panel.json`, and an
+  a letter, because typing in the panel starts its filter. The filter (typing, Ctrl+F, or the title's magnifier, `/`
+  in the terminal) shows only the rows whose names match, from the schemas read so far, with their nodes; Up/Down
+  move, Enter ends it on the row in the whole tree, Esc or × clears it. Both adapters draw it as a field under the
+  title; the window's magnifier and field have a tooltip, the terminal's field a placeholder. Its shown state, width and expanded nodes are kept in `$XDG_STATE_HOME/lenz-sql/panel.json`, and an
   expanded schema is read again at start. A file's connection is its folder. Any other `.sql` file asks once for a connection when it
   becomes active (or with **Choose Connection…**); the choice is kept in `$XDG_STATE_HOME/lenz-sql/files.json`.
   Files are edited, saved and closed by Lenz Code itself, with its completion from the connection's catalog.

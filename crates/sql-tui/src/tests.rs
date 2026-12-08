@@ -281,7 +281,7 @@ fn a_paste_with_the_grid_or_the_panel_holding_the_keys_leaves_the_console_unchan
     assert_eq!(app.sql.area(), Area::Panel);
     app.handle(Event::Paste("xyz".into()));
     assert_eq!(active_text(&app), "select 1;", "a paste with the panel holding the keys");
-    assert_eq!(app.sql.panel().search().query(), "", "the panel's search took no paste");
+    assert_eq!(app.sql.panel().filter(), None, "the panel's filter took no paste");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;");
 }
 
@@ -959,4 +959,85 @@ fn compare_schemas_writes_the_connections_ddl_and_hands_over_lenz_diff() {
     assert_eq!(launch.program, dir.join("bin/lenz-diff-tui").display().to_string());
     assert_eq!(launch.args[2], dir.join("snap").display().to_string());
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;", "the keys typed in the dialog reached no file");
+}
+
+fn panel_rows(app: &App) -> Vec<String> {
+    app.sql.panel().rows().iter().map(|r| {
+        let mark = match r.expanded { Some(true) => "▾ ", Some(false) => "▸ ", None => "" };
+        format!("{}{mark}{}", "  ".repeat(r.depth), r.label)
+    }).collect()
+}
+
+fn selected_id(app: &App) -> Option<String> { app.sql.panel().selected_row().map(|r| r.id.clone()) }
+
+/// The panel's filter through the terminal's keys and pointer: typing in the panel, Ctrl+F or its title's / opens
+/// it; the rows narrow to the matches with their nodes; a click selects a shown row; Up and Enter end the filter on a
+/// row in the tree; Esc and × clear it; a click on its row from the text gives it the keys. The console stays as it
+/// was, and every size draws.
+#[test]
+fn the_panel_filter_narrows_the_rows_by_keys_and_the_pointer() {
+    let (_dir, mut app, path) = console("select 1;");
+    // Numbers' schema read, then the connection collapsed.
+    let at = |app: &App, label: &str| app.sql.panel().rows().iter().position(|r| r.label == label).unwrap();
+    if !app.sql.panel().is_expanded("Numbers") { app.command(Command::PanelToggle(0)); }
+    app.command(Command::PanelToggle(at(&app, "Schema")));
+    settle_until(&mut app, |app| app.sql.panel().rows().iter().any(|r| r.label == "t"));
+    app.command(Command::PanelToggle(0));
+    app.command(Command::SwitchArea);
+    assert_eq!((panel_rows(&app), app.sql.area()), (vec!["▸ Numbers".to_owned()], Area::Editor));
+    let panel = |rows: &[String], n: usize| rows[n].chars().skip(70).collect::<String>();
+    // Typing in the panel starts the filter with the letters typed; its row shows under the title.
+    press(&mut app, KeyCode::Char('1'), KeyModifiers::ALT);
+    keys(&mut app, &[KeyCode::Char('l'), KeyCode::Char('a'), KeyCode::Char('b')]);
+    assert_eq!(app.sql.panel().filter(), Some("lab"));
+    assert_eq!(panel_rows(&app), ["▾ Numbers", "  ▾ Schema", "    ▾ t", "      label"]);
+    assert_eq!(selected_id(&app).as_deref(), Some("Numbers/schema/t/label"));
+    let rows = screen(&mut app, 100, 30);
+    assert!(panel(&rows, 0).contains("/ + ×") && panel(&rows, 1).starts_with(" lab") && panel(&rows, 1).trim_end().ends_with('×')
+        && panel(&rows, 2).contains("Numbers") && panel(&rows, 5).contains("label"), "{rows:#?}");
+    // Left and Backspace edit the field, not the tree; Esc clears it, the panel keeping the keys.
+    keys(&mut app, &[KeyCode::Left, KeyCode::Backspace]);
+    assert_eq!(app.sql.panel().filter(), Some("lb"));
+    keys(&mut app, &[KeyCode::Esc]);
+    assert_eq!((panel_rows(&app), app.sql.panel().filter(), app.sql.area()), (vec!["▸ Numbers".to_owned()], None, Area::Panel));
+    // The title's / opens it empty, with its placeholder; a click on a shown row selects it, Up moves, and Enter ends
+    // the filter on the row, shown in the tree.
+    screen(&mut app, 100, 30);
+    click(&mut app, 94, 0);
+    assert_eq!(app.sql.panel().filter(), Some(""));
+    let rows = screen(&mut app, 100, 30);
+    assert!(panel(&rows, 1).contains(sql_core::panel::FILTER_PLACEHOLDER), "{rows:#?}");
+    keys(&mut app, &[KeyCode::Char('x')]);
+    assert_eq!(panel_rows(&app), ["▾ Numbers", "  ▾ Schema", "    ▾ t", "      x"]);
+    screen(&mut app, 100, 30);
+    click(&mut app, 85, 5);
+    assert_eq!(selected_id(&app).as_deref(), Some("Numbers/schema/t/x"));
+    keys(&mut app, &[KeyCode::Up, KeyCode::Enter]);
+    assert_eq!((app.sql.panel().filter(), selected_id(&app).as_deref()), (None, Some("Numbers/schema/t")));
+    assert!(panel_rows(&app).contains(&"    ▾ t".to_owned()), "{:?}", panel_rows(&app));
+    // Ctrl+F opens it; a filter matching nothing says so; × clears it.
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+    keys(&mut app, &[KeyCode::Char('z'), KeyCode::Char('z')]);
+    assert_eq!(panel_rows(&app), [sql_core::panel::NO_MATCHES]);
+    let rows = screen(&mut app, 100, 30);
+    assert!(panel(&rows, 2).contains(sql_core::panel::NO_MATCHES), "{rows:#?}");
+    click(&mut app, 98, 1);
+    assert_eq!(app.sql.panel().filter(), None);
+    // With the text holding the keys, a click on the open filter's row gives it the keys back.
+    press(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+    keys(&mut app, &[KeyCode::Char('q')]);
+    app.command(Command::SwitchArea);
+    assert_eq!(app.sql.area(), Area::Editor);
+    screen(&mut app, 100, 30);
+    click(&mut app, 80, 1);
+    keys(&mut app, &[KeyCode::End, KeyCode::Char('w')]);
+    assert_eq!((app.sql.area(), app.sql.panel().filter()), (Area::Panel, Some("qw")));
+    // Once it has the keys, a click in it places the caret.
+    screen(&mut app, 100, 30);
+    click(&mut app, 71, 1);
+    keys(&mut app, &[KeyCode::Char('e')]);
+    assert_eq!(app.sql.panel().filter(), Some("eqw"));
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+    assert_eq!(active_text(&app), "select 1;");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;");
 }

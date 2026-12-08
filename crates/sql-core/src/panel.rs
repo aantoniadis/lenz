@@ -1,17 +1,16 @@
 //! The Database panel on the right, in place of Lenz Code's explorer: one tree with a node per connection, its
 //! **Consoles** (the `.sql` files of its consoles folder) and its **Schema** (tables and views with their columns, read
-//! only once the node is expanded). Its rows, selection, expansion and speed search live here; the adapters paint the
-//! rows with the shared tree components and keep their own scroll. Whether it shows, its width and what is expanded
+//! only once the node is expanded). Its rows, selection, expansion and filter live here; the adapters paint the rows
+//! with the shared tree components and keep their own scroll. Whether it shows, its width and what is expanded
 //! are kept in `panel.json` in Lenz SQL's state folder.
 use std::{
     collections::{BTreeSet, HashMap},
     ops::Range,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 use code_core::sql_metadata::Catalog;
-use lenz_content::{file_icons::{Icon, Logo}, theme::Palette, tree::{Found, Node, Search, SearchInput}};
+use lenz_content::{file_icons::{Icon, Logo}, find::{FindOptions, Matcher, Query}, theme::Palette, tree::Node};
 
 use crate::connections::{Connection, Kind};
 
@@ -87,7 +86,7 @@ pub struct Row {
     pub expanded: Option<bool>,
     /// A connection's problem, shown on its node.
     pub problem: Option<String>,
-    /// Shown dimmed after the label, apart from it (speed search leaves it out): a column's type.
+    /// Shown dimmed after the label, apart from it (the filter leaves it out): a column's type.
     pub detail: String,
 }
 
@@ -157,6 +156,26 @@ struct Saved {
     expanded: BTreeSet<String>,
 }
 
+/// The panel's filter while it is open.
+struct Filter {
+    query: String,
+    matcher: Option<Matcher>,
+    /// The row selected when it opened, selected again when it is cleared.
+    before: Option<String>,
+    /// Folders opened or closed by hand while filtering: they show the other way from what the query gives them.
+    flipped: BTreeSet<String>,
+    /// The query changed: the selection moves to the first match unless it is on one.
+    refocus: bool,
+}
+
+/// The text shown for a filter that matches no row.
+pub const NO_MATCHES: &str = "No matches";
+/// The filter field's text while it is empty.
+pub const FILTER_PLACEHOLDER: &str = "Filter (schemas read)";
+/// What the filter searches, for its button's and field's tooltip: a schema is searched once it has been read.
+pub const FILTER_HINT: &str = "Filter by name: connections, consoles, and the tables, views and columns of the schemas read so far \
+    (type in the panel, or Ctrl+F; Esc clears)";
+
 pub struct Panel {
     pub shown: bool,
     /// In character cells.
@@ -166,7 +185,7 @@ pub struct Panel {
     /// Counts the times the selection was moved by something other than the wheel: the adapters scroll it into view
     /// when it changes.
     reveal: u64,
-    search: Search,
+    filter: Option<Filter>,
     rows: Vec<Row>,
     /// Each connection's console file names, read when its Consoles node shows.
     consoles: HashMap<String, Vec<String>>,
@@ -178,7 +197,7 @@ impl Panel {
     pub fn load(path: Option<PathBuf>) -> Self {
         let saved: Option<Saved> = path.as_deref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok());
         let (shown, width, expanded) = saved.map_or((true, WIDTH, BTreeSet::new()), |s| (s.shown, s.width.clamp(MIN_WIDTH, MAX_WIDTH), s.expanded));
-        Self { shown, width, expanded, selected: None, reveal: 0, search: Search::default(), rows: Vec::new(), consoles: HashMap::new(), path }
+        Self { shown, width, expanded, selected: None, reveal: 0, filter: None, rows: Vec::new(), consoles: HashMap::new(), path }
     }
 
     pub fn rows(&self) -> &[Row] { &self.rows }
@@ -186,9 +205,48 @@ impl Panel {
     pub fn selected(&self) -> Option<usize> { self.selected.as_deref().and_then(|id| self.rows.iter().position(|r| r.id == id)) }
     pub fn selected_row(&self) -> Option<&Row> { self.selected().and_then(|i| self.rows.get(i)) }
     pub fn reveal(&self) -> u64 { self.reveal }
-    pub fn search(&self) -> &Search { &self.search }
-    /// Where speed search matched in `label`.
-    pub fn highlight(&self, label: &str) -> Vec<Range<usize>> { self.search.ranges(label).collect() }
+    /// The filter's text while it is open.
+    pub fn filter(&self) -> Option<&str> { self.filter.as_ref().map(|f| f.query.as_str()) }
+    /// Where the filter matched in `label`.
+    pub fn highlight(&self, label: &str) -> Vec<Range<usize>> {
+        self.filter.as_ref().and_then(|f| f.matcher.as_ref()).map_or_else(Vec::new, |m| m.ranges(label).collect())
+    }
+    /// The ids of the nodes holding row `i`, outermost first.
+    pub fn ancestors(&self, i: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut at = i;
+        while let Some(parent) = lenz_content::tree::parent(self.rows.iter(), at) {
+            out.push(self.rows[parent].id.clone());
+            at = parent;
+        }
+        out.reverse();
+        out
+    }
+
+    /// Opens the filter, empty; the selection is kept to come back to.
+    pub fn open_filter(&mut self) {
+        if self.filter.is_none() {
+            self.filter = Some(Filter { query: String::new(), matcher: None, before: self.selected.clone(), flipped: BTreeSet::new(), refocus: false });
+        }
+    }
+
+    /// The filter's text is now `query`: folders show as the query gives them again, and the selection moves to the
+    /// first match at the next [`Panel::build`].
+    pub fn set_filter(&mut self, query: String) {
+        let Some(f) = &mut self.filter else { return };
+        f.matcher = (!query.is_empty()).then(|| Matcher::new(&Query { text: query.clone(), options: FindOptions::default() }).ok()).flatten();
+        (f.query, f.refocus) = (query, true);
+        f.flipped.clear();
+    }
+
+    /// Closes the filter; with `restore`, the row selected when it opened is selected again.
+    pub fn close_filter(&mut self, restore: bool) {
+        let Some(f) = self.filter.take() else { return };
+        if restore {
+            self.selected = f.before;
+            self.reveal += 1;
+        }
+    }
     pub fn is_expanded(&self, id: &str) -> bool { self.expanded.contains(id) }
     /// The connections whose schema node is expanded: their schema is read.
     pub fn schemas_shown(&self) -> impl Iterator<Item = &str> + '_ {
@@ -210,10 +268,15 @@ impl Panel {
         self.save();
     }
 
-    /// Expands or collapses the row at `i`; returns its id when it is now expanded.
+    /// Expands or collapses the row at `i`; returns its id when it is now expanded. While filtering, only the
+    /// filtered view changes.
     pub fn toggle(&mut self, i: usize) -> Option<String> {
         let row = self.rows.get(i).filter(|r| r.expanded.is_some())?;
         let id = row.id.clone();
+        if let Some(f) = self.filter.as_mut().filter(|f| f.matcher.is_some()) {
+            if !f.flipped.remove(&id) { f.flipped.insert(id.clone()); }
+            return (row.expanded == Some(false)).then_some(id);
+        }
         let open = !self.expanded.remove(&id);
         if open { self.expanded.insert(id.clone()); }
         self.save();
@@ -230,23 +293,14 @@ impl Panel {
         self.save();
     }
 
-    /// Speed search: returns the row to open when the search ends on one.
-    pub fn search_input(&mut self, input: SearchInput) -> Option<usize> {
-        let selected = self.selected.as_deref().map(Arc::from);
-        match self.search.input(input, self.rows.iter(), selected) {
-            Found::Show(id) => {
-                self.selected = Some(id.to_string());
-                self.reveal += 1;
-                None
-            }
-            Found::Activate(id) => self.rows.iter().position(|r| r.id == *id),
-            Found::Nothing => None,
-        }
-    }
-
-    /// Reads the console files of the connections whose Consoles node shows, from `root`.
+    /// Reads the console files of the connections whose Consoles node shows, from `root`; while filtering, every
+    /// connection's.
     pub fn read_consoles(&mut self, root: &Path) {
-        let shown: Vec<String> = self.expanded.iter().filter_map(|id| id.strip_suffix("/consoles")).filter(|c| self.expanded.contains(*c)).map(str::to_owned).collect();
+        let shown: Vec<String> = if self.filter.is_some() {
+            std::fs::read_dir(root).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).filter_map(|e| e.file_name().into_string().ok()).collect()
+        } else {
+            self.expanded.iter().filter_map(|id| id.strip_suffix("/consoles")).filter(|c| self.expanded.contains(*c)).map(str::to_owned).collect()
+        };
         self.consoles.retain(|c, _| shown.contains(c));
         for c in shown {
             let mut names: Vec<String> = std::fs::read_dir(root.join(&c)).into_iter().flatten().flatten()
@@ -260,10 +314,17 @@ impl Panel {
     }
 
     /// The rows again from `connections`, their consoles under `root` (as last read) and `schema`; the selection stays
-    /// on its row, or on the nearest row above it that remains.
+    /// on its row, or on the nearest row above it that remains. While filtering, the rows are every row read so far
+    /// that matches, with the nodes holding it.
     pub fn build<'a>(&mut self, connections: &[Connection], problems: impl Fn(&Connection) -> Option<String>, root: &Path, schema: impl Fn(&str) -> Schema<'a>) {
         let old = std::mem::take(&mut self.rows);
-        let open = |id: &str| self.expanded.contains(id);
+        // An empty filter shows the tree as it is.
+        let filtering = self.filter.as_ref().is_some_and(|f| f.matcher.is_some());
+        let open = |id: &str| filtering || self.expanded.contains(id);
+        // While filtering, a column shows only when it matches or its table was opened by hand: the others are skipped
+        // here rather than built and dropped.
+        let column_shows = |table: &str, name: &str| self.filter.as_ref()
+            .and_then(|f| f.matcher.as_ref().map(|m| f.flipped.contains(table) || m.ranges(name).next().is_some())).unwrap_or(true);
         let mut rows = Vec::new();
         if connections.is_empty() {
             rows.push(Row { id: "+".into(), depth: 0, label: "Add Connection…".into(), item: Item::AddConnection, connection: String::new(), expanded: None, problem: None, detail: String::new() });
@@ -287,6 +348,8 @@ impl Panel {
             rows.push(Row { id: tables.clone(), depth: 1, label: "Schema".into(), item: Item::Schema, connection: id.clone(), expanded: Some(open(&tables)), problem: None, detail: String::new() });
             if !open(&tables) { continue; }
             let catalog = match schema(&id) {
+                // Searching does not read a schema: one not read shows a note when opened by hand.
+                Schema::Closed if filtering => { rows.push(note(format!("{tables}/"), 2, "Not read yet".into(), &id)); continue; }
                 Schema::Closed | Schema::Loading => { rows.push(note(format!("{tables}/"), 2, "Loading…".into(), &id)); continue; }
                 Schema::Failed(e) => { rows.push(note(format!("{tables}/"), 2, e.to_owned(), &id)); continue; }
                 Schema::Ready(catalog) => catalog,
@@ -311,14 +374,31 @@ impl Panel {
                 let item = if r.view { Item::View(r.name.clone()) } else { Item::Relation(r.name.clone()) };
                 rows.push(Row { id: table.clone(), depth, label, item, connection: id.clone(), expanded: Some(open(&table)), problem: None, detail: String::new() });
                 if !open(&table) { continue; }
-                for column in &r.columns {
+                for column in r.columns.iter().filter(|c| column_shows(&table, &c.name)) {
                     rows.push(Row { id: format!("{table}/{}", column.name), depth: depth + 1, label: column.name.clone(), item: Item::Column(Family::of(&column.data_type)),
                         connection: id.clone(), expanded: None, problem: None, detail: column.data_type.clone() });
                 }
             }
         }
-        // A selection whose row went (its node collapsed or removed) moves to the nearest earlier row that remains.
-        if let Some(id) = &self.selected && !rows.iter().any(|r| &r.id == id) {
+        let mut none = false;
+        if let Some(f) = &mut self.filter && let Some(m) = &f.matcher {
+            rows = filtered(rows, m, &f.flipped);
+            if rows.is_empty() {
+                none = true;
+                rows.push(Row { id: "?".into(), depth: 0, label: NO_MATCHES.into(), item: Item::Note, connection: String::new(), expanded: None, problem: None, detail: String::new() });
+            }
+            // A new query selects its first match unless the selection is on one.
+            if std::mem::take(&mut f.refocus) {
+                let hit = |r: &Row| r.item != Item::Note && m.ranges(&r.label).next().is_some();
+                if !rows.iter().any(|r| Some(&r.id) == self.selected.as_ref() && hit(r)) {
+                    if let Some(r) = rows.iter().find(|r| hit(r)) { self.selected = Some(r.id.clone()); }
+                    self.reveal += 1;
+                }
+            }
+        }
+        // A selection whose row went (its node collapsed or removed) moves to the nearest earlier row that remains; with
+        // no match, none is selected until one shows.
+        if !none && let Some(id) = &self.selected && !rows.iter().any(|r| &r.id == id) {
             let before = old.iter().position(|r| &r.id == id).unwrap_or(0);
             self.selected = old[..before].iter().rev().find(|r| rows.iter().any(|n| n.id == r.id)).map(|r| r.id.clone()).or_else(|| rows.first().map(|r| r.id.clone()));
         }
@@ -334,6 +414,49 @@ impl Panel {
         let temp = path.with_extension("json.tmp");
         let _ = std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, path));
     }
+}
+
+/// The rows of `all` (every row read, every node open) the filter shows: a row that matches and the nodes holding it.
+/// A node with a match below it shows open with only the rows leading to matches; one without shows closed, and opened
+/// by hand (`flipped`, which also closes the first kind) it shows all its rows.
+fn filtered(all: Vec<Row>, matcher: &Matcher, flipped: &BTreeSet<String>) -> Vec<Row> {
+    let hit: Vec<bool> = all.iter().map(|r| r.item != Item::Note && matcher.ranges(&r.label).next().is_some()).collect();
+    // Whether a match lies below each row: its rows follow it, one level deeper, until a row at its depth or above.
+    // From the end: `seen[d]` holds whether a row at depth `d` since the last row above that depth matched or holds a
+    // match, so a row's children's entry answers for it.
+    let mut below = vec![false; all.len()];
+    let mut seen: Vec<bool> = Vec::new();
+    for (i, r) in all.iter().enumerate().rev() {
+        seen.resize(seen.len().max(r.depth + 2), false);
+        below[i] = seen[r.depth + 1];
+        seen.truncate(r.depth + 1);
+        seen[r.depth] |= hit[i] || below[i];
+    }
+    #[derive(Clone, Copy, PartialEq)]
+    enum Show { Closed, Matches, All }
+    // The way each open level shows its rows, outermost first; the top level shows the matches.
+    let mut levels: Vec<Show> = vec![Show::Matches];
+    let mut out = Vec::new();
+    for (i, mut r) in all.into_iter().enumerate() {
+        levels.truncate(r.depth + 1);
+        let shown = match levels.get(r.depth) {
+            Some(Show::All) => true,
+            Some(Show::Matches) => hit[i] || below[i],
+            _ => false,
+        };
+        if !shown { levels.truncate(r.depth + 1); levels.resize(r.depth + 2, Show::Closed); continue; }
+        if r.expanded.is_some() {
+            let flip = flipped.contains(&r.id);
+            let show = match (below[i], flip) { (true, false) => Show::Matches, (false, true) => Show::All, _ => Show::Closed };
+            r.expanded = Some(show != Show::Closed);
+            levels.resize(r.depth + 1, Show::Closed);
+            levels.push(show);
+        } else {
+            levels.resize(r.depth + 2, Show::Closed);
+        }
+        out.push(r);
+    }
+    out
 }
 
 /// A qualified name's schema and the rest, split at the first dot outside double quotes.
@@ -410,6 +533,31 @@ mod tests {
             // A theme colour stays itself on a light theme too: no brand darkening.
             let column = row(Item::Column(Family::Number), None);
             assert_eq!(column.icon_color(&palette, palette.sidebar_bg), palette.readable_on(palette.syntax.number, palette.sidebar_bg));
+        }
+    }
+
+    /// Typing in the filter over a large read schema: each query's rebuild, release build. Run with
+    /// `cargo test --release -p sql-core filter_latency -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn filter_latency() {
+        let connections = [Connection { id: "w".into(), name: "W".into(), kind: Kind::Sqlite, path: PathBuf::new(), server: None, production: false }];
+        let relations = (0..500).map(|t| Relation { name: format!("table_{t:03}"), view: false,
+            columns: (0..100).map(|c| Column { name: format!("column_{t:03}_{c:02}"), data_type: "integer".into() }).collect() }).collect();
+        let catalog = Catalog { relations, functions: Vec::new(), file: None };
+        let mut panel = Panel::load(None);
+        let build = |panel: &mut Panel| panel.build(&connections, |_| None, Path::new("/c"), |_| Schema::Ready(&catalog));
+        build(&mut panel);
+        panel.open_filter();
+        for query in ["c", "co", "col", "column_4", "column_499_9", "column_499_99", "zz", ""] {
+            let mut times: Vec<f64> = (0..15).map(|_| {
+                let at = std::time::Instant::now();
+                panel.set_filter(query.into());
+                build(&mut panel);
+                at.elapsed().as_secs_f64() * 1e3
+            }).collect();
+            times.sort_by(f64::total_cmp);
+            println!("filter {query:>14}: rows {:>6}, median {:7.2} ms, max {:7.2} ms", panel.rows().len(), times[7], times[14]);
         }
     }
 }

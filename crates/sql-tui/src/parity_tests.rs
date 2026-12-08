@@ -444,20 +444,20 @@ fn untimed_hides_only_durations() {
     assert_eq!(untimed("Stopped after 0.1 s"), "Stopped after # s");
 }
 
-/// What both adapters' Database panels must agree on: each row's id and expansion, the selection, whether it shows,
-/// where keys go, the notice and the active file.
-type PanelSeen = (Option<String>, Vec<(String, Option<bool>, String)>, Option<usize>, bool, Area, Option<String>, Option<PathBuf>);
+/// What both adapters' Database panels must agree on: the dialog, the filter, each row's id and expansion, the
+/// selection, whether it shows, where keys go, the notice and the active file.
+type PanelSeen = (Option<String>, Option<String>, Vec<(String, Option<bool>, String)>, Option<usize>, bool, Area, Option<String>, Option<PathBuf>);
 
 fn panel_seen(sql: &Sql, session: &Session) -> PanelSeen {
     let p = sql.panel();
     let active = session.state().active().map(|t| t.source().strip_prefix(sql.consoles()).unwrap_or(t.source()).to_owned());
     // A form by its connection's name: each folder's database path differs.
     let dialog = match sql.dialog() { Some(Dialog::Form(f)) => Some(format!("Form {}", f.value(sql_core::Field::Name))), d => d.map(|d| format!("{d:?}")) };
-    (dialog, p.rows().iter().map(|r| (r.id.clone(), r.expanded, r.detail.clone())).collect(), p.selected(), p.shown, sql.area(), sql.notice().map(untimed), active)
+    (dialog, p.filter().map(str::to_owned), p.rows().iter().map(|r| (r.id.clone(), r.expanded, r.detail.clone())).collect(), p.selected(), p.shown, sql.area(), sql.notice().map(untimed), active)
 }
 
-/// The Database panel through both adapters' keys: open a console, read the schema, Refresh after a change, hide and
-/// show, a connection's row menu and Edit; each step leaves both panels, dialogs and files alike.
+/// The Database panel through both adapters' keys: open a console, read the schema, filter it, Refresh after a change,
+/// hide and show, a connection's row menu and Edit; each step leaves both panels, dialogs and files alike.
 #[gpui::test]
 fn the_database_panel_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     let ((gui_dir, gui_console), (tui_dir, tui_console)) = (workspace(""), workspace(""));
@@ -488,7 +488,11 @@ fn the_database_panel_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
         ("expanding Consoles and opening the console", "down right down enter".into(),
             vec![(KeyCode::Down, none), (KeyCode::Right, none), (KeyCode::Down, none), (KeyCode::Enter, none)], Some("console.sql")),
         ("expanding Schema reads it", "alt-1 end right".into(), vec![(KeyCode::Char('1'), alt), (KeyCode::End, none), (KeyCode::Right, none)], Some("t")),
-        ("speed search and Esc", "x escape escape".into(), vec![(KeyCode::Char('x'), none), (KeyCode::Esc, none), (KeyCode::Esc, none)], None),
+        ("typing filters the panel", "l a b".into(), vec![(KeyCode::Char('l'), none), (KeyCode::Char('a'), none), (KeyCode::Char('b'), none)], None),
+        ("Backspace and Up in the filter", "backspace up".into(), vec![(KeyCode::Backspace, none), (KeyCode::Up, none)], None),
+        ("Enter ends the filter on its row", "enter".into(), vec![(KeyCode::Enter, none)], None),
+        ("Ctrl+F filters again, matching nothing", "ctrl-f z".into(), vec![(KeyCode::Char('f'), KeyModifiers::CONTROL), (KeyCode::Char('z'), none)], None),
+        ("Esc clears the filter, Esc leaves the panel", "escape escape".into(), vec![(KeyCode::Esc, none), (KeyCode::Esc, none)], None),
         ("Refresh after a table was made", refresh_gui, refresh_tui, Some("u")),
         ("Alt+1 with the keys hides it", "alt-1".into(), vec![(KeyCode::Char('1'), alt)], None),
         ("Alt+1 shows it again", "alt-1".into(), vec![(KeyCode::Char('1'), alt)], None),
@@ -514,7 +518,10 @@ fn the_database_panel_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
             settle_until(&mut tui, |app| !app.sql.busy());
         }
         crate::tests::screen(&mut tui, 100, 30);
-        let (dialog, .., shown, area, _, _) = compare(&mut gui, &mut tui, step);
+        let (dialog, filter, rows, .., shown, area, _, _) = compare(&mut gui, &mut tui, step);
+        if step.starts_with("typing") { assert_eq!((filter.as_deref(), rows.len()), (Some("lab"), 4), "{step}"); }
+        if step.starts_with("Enter ends") { assert_eq!(filter, None, "{step}"); }
+        if step.starts_with("Ctrl+F") { assert_eq!((filter.as_deref(), rows[0].0.as_str()), (Some("z"), "?"), "{step}"); }
         if step.starts_with("Alt+1 with") { assert!(!shown && area == Area::Editor, "{step}"); }
         if step.starts_with("Shift+F10") { assert_eq!(dialog.as_deref(), Some("RowMenu { selected: 0 }"), "{step}"); }
         if step.starts_with("F2") || step.starts_with("its menu") { assert_eq!(dialog.as_deref(), Some("Form Numbers"), "{step}"); }

@@ -285,8 +285,11 @@ pub enum Command {
     PanelToggle(usize),
     /// Open the panel's row at this index: expand or collapse a node, open a console.
     PanelActivate(usize),
-    /// The panel's speed search.
-    PanelSearch(lenz_content::tree::SearchInput),
+    /// Filter the Database panel's rows by name: the panel takes the keys, shown first if hidden, its filter field
+    /// open (all of its text selected when already open). Typing in the field filters as it changes ([`Command::Edit`]).
+    FilterPanel,
+    /// Close the panel's filter: the tree as it was, the row selected before it selected again.
+    ClearPanelFilter,
     /// The panel's width in character cells (a drag of its edge).
     PanelWidth(u16),
     /// The menu of the connection of the panel's row at this index (a right-click, Shift+F10): its row is selected.
@@ -363,7 +366,7 @@ pub const MENU: &[Command] = &[
     Command::Run, Command::RunFile, Command::Stop, Command::FetchMore, Command::ViewValue, Command::Copy,
     Command::CopyWithHeaders, Command::ShowChart, Command::ChartResult, Command::ShowTable, Command::ExportResult, Command::ChooseConnection, Command::AddConnection, Command::EditConnection, Command::DeleteConnection,
     Command::AllowWrites, Command::ReadOnly, Command::Commit, Command::Rollback,
-    Command::History, Command::FocusPanel, Command::TogglePanel, Command::NewConsole, Command::LocateConsole, Command::RefreshSchema,
+    Command::History, Command::FocusPanel, Command::TogglePanel, Command::FilterPanel, Command::ClearPanelFilter, Command::NewConsole, Command::LocateConsole, Command::RefreshSchema,
     Command::CompareSchemas,
     Command::Reload, Command::About, Command::Quit,
 ];
@@ -430,7 +433,8 @@ impl Command {
             Command::PanelKey(..) | Command::PanelSelect(_) => "Move in Database Panel",
             Command::PanelToggle(_) => "Expand or Collapse",
             Command::PanelActivate(_) => "Open in Database Panel",
-            Command::PanelSearch(_) => "Search Database Panel",
+            Command::FilterPanel => "Filter Database Panel…",
+            Command::ClearPanelFilter => "Clear Panel Filter",
             Command::PanelWidth(_) => "Resize Database Panel",
             Command::PanelMenu(_) => "Connection Menu",
             Command::PanelEdit(_) => "Edit Connection…",
@@ -537,6 +541,8 @@ pub enum TextField {
     HistoryFilter,
     /// The shown result's filter, by its statement's id.
     ResultFilter(u64),
+    /// The Database panel's filter.
+    PanelFilter,
 }
 
 /// The text field taking the keys, as both adapters draw it.
@@ -835,6 +841,24 @@ impl Sql {
         let selected = || self.panel.selected_row().filter(|_| self.panel.shown).and_then(|r| self.connections.iter().find(|c| c.id == r.connection));
         if self.area == Area::Panel { return selected(); }
         active_file(editor).and_then(|f| self.connection_of(&f)).or_else(selected)
+    }
+
+    /// Closes the panel's filter on its row `i`: the nodes above it expanded and it selected, then a node expanded and a
+    /// console opened.
+    fn reveal_match(&mut self, i: usize, editor: &mut dyn Editor) -> Effect {
+        let Some(row) = self.panel.rows().get(i).filter(|r| r.item != panel::Item::Note).cloned() else { return Effect::None };
+        let ancestors = self.panel.ancestors(i);
+        self.panel.close_filter(false);
+        self.panel.select_id(row.id.clone(), &ancestors);
+        self.panel.read_consoles(&self.consoles);
+        self.rebuild();
+        let Some(at) = self.panel.selected() else { return Effect::None };
+        match row.item {
+            _ if row.expanded.is_some() => { if !self.panel.is_expanded(&row.id) { self.panel_toggle(at); } }
+            panel::Item::Console(_) => return self.apply(Command::PanelActivate(at), editor),
+            _ => {}
+        }
+        Effect::None
     }
 
     /// Expands or collapses panel row `i`; an expanded Schema opens its connection, an expanded Consoles reads its files.
@@ -1153,9 +1177,11 @@ impl Sql {
             Command::Dismiss => Err("No dialog is open"),
             Command::MenuMove(_) | Command::MenuRun | Command::MenuPick(_) => Err("No list is open"),
             Command::FocusPanel | Command::TogglePanel | Command::PanelWidth(_) => Ok(()),
-            Command::PanelKey(..) | Command::PanelSearch(_) | Command::PanelSelect(_) | Command::PanelToggle(_) | Command::PanelActivate(_)
+            Command::FilterPanel => Ok(()),
+            Command::ClearPanelFilter => self.panel.filter().map(|_| ()).ok_or("The Database panel has no filter"),
+            Command::PanelKey(..) | Command::PanelSelect(_) | Command::PanelToggle(_) | Command::PanelActivate(_)
                 | Command::PanelMenu(_) | Command::PanelEdit(_) if !self.panel.shown => Err(PANEL_HIDDEN),
-            Command::PanelKey(..) | Command::PanelSearch(_) => Ok(()),
+            Command::PanelKey(..) => Ok(()),
             Command::PanelSelect(i) => self.panel.rows().get(*i).map(|_| ()).ok_or(NO_ROW),
             Command::PanelMenu(i) => match self.panel.rows().get(*i) {
                 None => Err(NO_ROW),
@@ -1480,6 +1506,8 @@ impl Sql {
             Command::PanelKey(key, page) => {
                 self.area = Area::Panel;
                 let at = self.panel.selected().unwrap_or(0);
+                // Enter on a match ends the filter there: the row shown in the whole tree, then opened as there.
+                if key == lenz_content::tree::Key::Enter && self.panel.filter().is_some_and(|f| !f.is_empty()) { return self.reveal_match(at, editor); }
                 match lenz_content::tree::action(self.panel.rows().iter(), at, key, page) {
                     lenz_content::tree::Action::Select(i) | lenz_content::tree::Action::Parent(i) => self.panel.select(i),
                     lenz_content::tree::Action::Toggle(i) => self.panel_toggle(i),
@@ -1503,9 +1531,22 @@ impl Sql {
                     _ => {}
                 }
             }
-            Command::PanelSearch(input) => {
-                self.area = Area::Panel;
-                if let Some(i) = self.panel.search_input(input) { return self.run(Command::PanelActivate(i), editor).unwrap_or(Effect::None); }
+            Command::FilterPanel => {
+                if !self.panel.shown { self.panel.set_shown(true); }
+                (self.area, self.filtering) = (Area::Panel, false);
+                match self.panel.filter() {
+                    Some(text) => self.field_cursor = Some((TextField::PanelFilter, Cursor { anchor: Some(0), caret: Some(text.len()) })),
+                    None => {
+                        self.panel.open_filter();
+                        self.panel.read_consoles(&self.consoles);
+                    }
+                }
+                self.panel_dirty = true;
+            }
+            Command::ClearPanelFilter => {
+                self.panel.close_filter(true);
+                self.panel.read_consoles(&self.consoles);
+                self.panel_dirty = true;
             }
             Command::PanelWidth(width) => self.panel.set_width(width),
             Command::PanelMenu(i) => {
@@ -2192,6 +2233,7 @@ impl Sql {
             Some(Dialog::AllowWrites { typed, .. }) => Ok((TextField::WritesName, typed.as_str(), true)),
             Some(Dialog::History { filter, .. }) => Ok((TextField::HistoryFilter, filter.as_str(), true)),
             Some(_) => Err("Nothing to type in here"),
+            None if self.area == Area::Panel && let Some(text) = self.panel.filter() => Ok((TextField::PanelFilter, text, true)),
             None => self.results(editor).and_then(Results::shown).filter(|_| self.filtering)
                 .map(|s| (TextField::ResultFilter(s.id), s.view.filter.as_str(), true)).ok_or("No filter is being typed"),
         }
@@ -2254,6 +2296,7 @@ impl Sql {
             (TextField::CompareFolder, Some(Dialog::Compare(c))) => c.folder = text,
             (TextField::WritesName, Some(Dialog::AllowWrites { typed, .. })) => *typed = text,
             (TextField::HistoryFilter, Some(Dialog::History { selected, filter })) => (*filter, *selected) = (text, 0),
+            (TextField::PanelFilter, None) => { self.panel.set_filter(text); self.panel_dirty = true; }
             (TextField::ResultFilter(_), None) => self.with_shown(editor.session(), |s| { s.view.filter = text; s.anchor = None; s.reorder(); }),
             _ => {}
         }

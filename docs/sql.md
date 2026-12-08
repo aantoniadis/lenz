@@ -39,6 +39,14 @@ drags its width. Each kind of row has its own icon: schemas muted, tables in the
 tables, and each column by its type (number, text, date/time, boolean, JSON or other structured, binary), in the
 colour of that kind of literal, with the type dimmed at the row's end.
 
+To find a row, type in the panel, press Ctrl+F there, or click the magnifier (`/` in the terminal) in its title: a
+filter field opens above the rows, and the panel shows the connections, consoles, tables, views and columns whose
+names contain the text (ignoring case), with the nodes that hold them opened and the matched letters highlighted. A
+table that matches but has no matching column stays closed; open it to see all its columns. Up and Down move among
+the rows shown, a click selects one, and Enter ends the filter on the selected row, shown in the whole tree and opened
+there. Esc or the × clears the filter and returns to the tree and the selection from before. Only schemas already
+read are searched: the filter does not read a schema, so expand one (or Refresh Schema) first.
+
 To change a connection, right-click its row (or press Shift+F10 on it) for its menu: **Edit Connection…**, **New
 Console**, **Refresh Schema**, **Allow Writes…**, **Read-Only** and **Delete Connection…**. The pencil at the end of
 a connection's row (under the pointer, or on the selected row) and F2 open its form directly.

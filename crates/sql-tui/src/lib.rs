@@ -44,7 +44,7 @@ const TICK: Duration = Duration::from_millis(100);
 /// A connection row's Edit mark in a Nerd Font (codicon `edit`).
 const EDIT_GLYPH: &str = "\u{ea73}";
 /// The narrowest Database panel whose title shows (and takes clicks on) its + and ×.
-const TITLE_BUTTONS: u16 = 12;
+const TITLE_BUTTONS: u16 = 14;
 
 pub fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
@@ -218,6 +218,8 @@ pub struct App {
     /// Where the last draw put the chart's plot, and the X value under the pointer there.
     plot_at: chart::PlotAt,
     hover: Option<f64>,
+    /// The panel's filter field, where the last draw put it.
+    panel_field_at: Rect,
     /// The text field taking the keys at the last draw, where the last clicks in it were and how many, and the
     /// selection's anchor while a drag from it lasts.
     field_at: Rect,
@@ -259,6 +261,7 @@ impl App {
             plot_at: None,
             hover: None,
             field_at: Rect::default(),
+            panel_field_at: Rect::default(),
             field_clicks: None,
             field_drag: None,
             form_at: Vec::new(),
@@ -320,19 +323,34 @@ impl App {
         }
     }
 
-    /// The Database panel's keys: speed search while typing, the tree's moves, F2 edits the selected connection,
-    /// Shift+F10 or the Menu key opens its row's menu, Esc back to Lenz Code's view.
+    /// The Database panel's keys: Ctrl+F or typing opens its filter, which then takes the text keys while Up, Down,
+    /// Page Up, Page Down and Enter move in and open its rows and Esc clears it; the tree's moves, F2 edits the selected
+    /// connection, Shift+F10 or the Menu key opens its row's menu, Esc back to Lenz Code's view.
     fn panel_key(&mut self, key: KeyEvent) {
-        let searching = !self.sql.panel().search().query().is_empty();
         let selected = self.sql.panel().selected();
         let plain = !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        if key.modifiers.contains(KeyModifiers::CONTROL) && !key.modifiers.contains(KeyModifiers::ALT) && matches!(key.code, KeyCode::Char('f' | 'F')) {
+            return self.command(Command::FilterPanel);
+        }
+        if self.sql.panel().filter().is_some() {
+            let command = match key.code {
+                KeyCode::Esc => Some(Command::ClearPanelFilter),
+                KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown | KeyCode::Enter if plain => tree::key(key.code).map(|k| Command::PanelKey(k, self.panel_page)),
+                KeyCode::F(_) | KeyCode::Menu | KeyCode::Tab | KeyCode::BackTab => None,
+                _ => lenz_terminal_ui::command(key).map(Command::Edit),
+            };
+            if let Some(command) = command { return self.command(command); }
+        } else if let KeyCode::Char(c) = key.code && plain && !c.is_whitespace() && !c.is_control() {
+            // Typing in the panel starts its filter with what was typed.
+            self.command(Command::FilterPanel);
+            return self.command(Command::Edit(FieldEdit::Insert(c.to_string())));
+        }
         let command = if let (Some(i), true, KeyCode::F(2)) = (selected, plain && !shift, key.code) { Command::PanelEdit(i) }
             else if let (Some(i), true, KeyCode::F(10) | KeyCode::Menu) = (selected, plain, key.code) && (shift || key.code == KeyCode::Menu) {
                 self.menu_at = None;
                 Command::PanelMenu(i)
             }
-            else if let Some(input) = tree::search_input(key, searching) { Command::PanelSearch(input) }
             else if key.code == KeyCode::Esc { Command::SwitchArea }
             else if let Some(k) = tree::key(key.code).filter(|_| !key.modifiers.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)) { Command::PanelKey(k, self.panel_page) }
             else { return };
@@ -380,7 +398,9 @@ impl App {
             _ => {}
         }
         let inside = mouse.column >= at.x && mouse.column < at.right() && mouse.row >= at.y && mouse.row < at.bottom();
-        let hover = (inside && mouse.row > at.y).then(|| self.panel_top + usize::from(mouse.row - at.y - 1)).filter(|i| *i < self.sql.panel().rows().len());
+        // The title, then the filter while it is open, above the rows.
+        let head = if self.sql.panel().filter().is_some() { 2 } else { 1 };
+        let hover = (inside && mouse.row >= at.y + head).then(|| self.panel_top + usize::from(mouse.row - at.y - head)).filter(|i| *i < self.sql.panel().rows().len());
         self.panel_hover = hover;
         if !inside { return false; }
         match mouse.kind {
@@ -395,11 +415,17 @@ impl App {
             }
             MouseEventKind::Down(MouseButton::Left) if mouse.row == at.y => {
                 if at.width < TITLE_BUTTONS {}
+                else if mouse.column + 6 == at.right() { self.command(Command::FilterPanel); }
                 else if mouse.column + 4 == at.right() { self.command(Command::AddConnection); }
                 else if mouse.column + 2 == at.right() { self.command(Command::TogglePanel); }
             }
+            // The filter's row: × clears it; elsewhere it takes the keys (a click in its field, once it has them, places
+            // the caret).
+            MouseEventKind::Down(MouseButton::Left) if head == 2 && mouse.row == at.y + 1 => {
+                if mouse.column + 2 == at.right() { self.command(Command::ClearPanelFilter); } else { self.command(Command::FilterPanel); }
+            }
             MouseEventKind::Down(MouseButton::Left) => {
-                let i = self.panel_top + usize::from(mouse.row - at.y - 1);
+                let i = self.panel_top + usize::from(mouse.row - at.y - head);
                 let Some(row) = self.sql.panel().rows().get(i) else { return true };
                 // The chevron's cell, as the tree component paints it.
                 let chevron = mouse.column == at.x + 1 + 2 * row.depth.min(20) as u16;
@@ -723,7 +749,8 @@ impl App {
         let code = Rect { height: area.height - rows, ..area };
         let pane = Rect { y: code.bottom(), height: rows, ..area };
         self.pane_at = pane;
-        self.field_at = Rect::default();
+        // The panel's filter, drawn before, while it takes the keys.
+        self.field_at = if self.sql.text_field(self.editor.session()).is_some_and(|v| v.field == TextField::PanelFilter) { self.panel_field_at } else { Rect::default() };
         self.form_at.clear();
         self.tabs_at.clear();
         self.controls_at.clear();
@@ -748,6 +775,10 @@ impl App {
         let field = lenz_terminal_ui::Field { text: &view.shown, cursor: view.cursor, area, active: true };
         // The selection in the theme's text-selection colour, as the editor's.
         lenz_terminal_ui::paint(frame, field, style(p.fg, p.bg), style(p.fg, p.sel_bg));
+        // The empty panel filter keeps its placeholder after the caret.
+        if view.field == TextField::PanelFilter && view.shown.is_empty() && area.width > 1 {
+            put(frame.buffer_mut(), Rect { x: area.x + 1, width: area.width - 1, ..area }, sql_core::panel::FILTER_PLACEHOLDER, style(p.dim, p.bg));
+        }
     }
 
     /// The write transaction's bar: Commit (dimmed when aborted) and Rollback at its right end, Rollback alone when
@@ -783,8 +814,19 @@ impl App {
         let title = row(at, 0);
         fill(buf, title, style(p.dim, p.header_bg));
         put(buf, title, " Database", style(p.dim, p.header_bg));
-        if at.width >= TITLE_BUTTONS { put(buf, Rect { x: at.right() - 4, width: 4, ..title }, "+ × ", style(p.fg, p.header_bg)); }
-        let rows_at = Rect { y: at.y + 1, height: at.height - 1, ..at };
+        if at.width >= TITLE_BUTTONS { put(buf, Rect { x: at.right() - 6, width: 6, ..title }, "/ + × ", style(p.fg, p.header_bg)); }
+        // The filter's row while it is open: its text (the placeholder while empty) and × at its end.
+        self.panel_field_at = Rect::default();
+        let head = if let Some(text) = self.sql.panel().filter() && at.height > 1 {
+            let line = row(at, 1);
+            fill(buf, line, style(p.fg, p.bg));
+            let field = Rect { x: line.x + 1, width: line.width.saturating_sub(4), ..line };
+            if text.is_empty() { put(buf, field, sql_core::panel::FILTER_PLACEHOLDER, style(p.dim, p.bg)); } else { put(buf, field, text, style(p.fg, p.bg)); }
+            if line.width >= 4 { put(buf, Rect { x: line.right() - 2, width: 1, ..line }, "×", style(p.dim, p.bg)); }
+            self.panel_field_at = field;
+            2
+        } else { 1 };
+        let rows_at = Rect { y: at.y + head, height: at.height.saturating_sub(head), ..at };
         let page = usize::from(rows_at.height).max(1);
         let panel = self.sql.panel();
         let (len, selected, reveal) = (panel.rows().len(), panel.selected(), panel.reveal());

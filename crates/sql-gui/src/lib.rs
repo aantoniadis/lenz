@@ -32,6 +32,22 @@ const TICK: Duration = Duration::from_millis(100);
 
 /// A connection row's Edit mark in a Nerd Font (codicon `edit`).
 const EDIT_GLYPH: &str = "\u{ea73}";
+/// The panel's filter button in a Nerd Font (codicon `search`).
+const SEARCH_GLYPH: &str = "\u{ea6d}";
+
+/// A tooltip's text in the theme's popup.
+struct Tip(SharedString, Palette);
+
+impl Render for Tip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        lenz_gpui::popup::dialog(div(), &self.1).max_w(px(360.0)).px_2().py_1().text_color(color(self.1.fg)).text_size(px(12.0)).child(self.0.clone())
+    }
+}
+
+/// A builder of the tooltip showing `text`.
+fn tip(text: &'static str, palette: Palette) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    move |_, cx| cx.new(|_| Tip(text.into(), palette)).into()
+}
 
 /// A connection's logo by its name, rasterized.
 type Logo = (&'static str, std::sync::Arc<gpui::RenderImage>);
@@ -387,22 +403,44 @@ impl SqlWindow {
             return true;
         }
         if self.sql.area() == Area::Results { return self.result_key(key, typed, (ctrl, k.modifiers.shift), window, cx); }
-        if self.sql.area() == Area::Panel { return self.panel_key(k, window, cx); }
+        if self.sql.area() == Area::Panel { return self.panel_key(event, window, cx); }
         false
     }
 
-    /// The Database panel's keys: speed search while typing, the tree's moves, F2 edits the selected connection,
-    /// Shift+F10 or the Menu key opens its row's menu, Esc back to Lenz Code's view.
-    fn panel_key(&mut self, k: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let searching = !self.sql.panel().search().query().is_empty();
+    /// The Database panel's keys: Ctrl+F or typing opens its filter, which then takes the text keys while Up, Down,
+    /// Page Up, Page Down and Enter move in and open its rows and Esc clears it; the tree's moves, F2 edits the selected
+    /// connection, Shift+F10 or the Menu key opens its row's menu, Esc back to Lenz Code's view.
+    fn panel_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let k = &event.keystroke;
         let selected = self.sql.panel().selected();
         let plain = !k.modifiers.control && !k.modifiers.alt && !k.modifiers.platform;
+        let filter = self.sql.panel().filter().is_some();
+        if (k.modifiers.control || k.modifiers.platform) && !k.modifiers.alt && !k.modifiers.shift && k.key == "f" {
+            self.command(Command::FilterPanel, window, cx);
+            return true;
+        }
+        if filter {
+            let command = match k.key.as_str() {
+                "escape" => Some(Command::ClearPanelFilter),
+                "up" | "down" | "pageup" | "pagedown" | "enter" if plain => tree::key(&k.key).map(|key| Command::PanelKey(key, self.panel_page)),
+                "f2" | "f10" | "menu" | "tab" => None,
+                _ => field_command(event, cx).map(Command::Edit),
+            };
+            if let Some(command) = command {
+                self.command(command, window, cx);
+                return true;
+            }
+        } else if let Some(text) = k.key_char.as_deref().filter(|t| plain && t.chars().count() == 1 && !t.chars().any(|c| c.is_control() || c.is_whitespace())) {
+            // Typing in the panel starts its filter with what was typed.
+            self.command(Command::FilterPanel, window, cx);
+            self.command(Command::Edit(FieldEdit::Insert(text.to_owned())), window, cx);
+            return true;
+        }
         let command = if let (Some(i), true, "f2") = (selected, plain && !k.modifiers.shift, k.key.as_str()) { Command::PanelEdit(i) }
             else if let (Some(i), true, true) = (selected, plain, (k.key == "f10" && k.modifiers.shift) || k.key == "menu") {
                 self.menu_at = None;
                 Command::PanelMenu(i)
             }
-            else if let Some(input) = tree::search_input(k, searching) { Command::PanelSearch(input) }
             else if k.key == "escape" { Command::SwitchArea }
             else if let Some(key) = tree::key(&k.key).filter(|_| !k.modifiers.control && !k.modifiers.alt) { Command::PanelKey(key, self.panel_page) }
             else { return false };
@@ -410,9 +448,12 @@ impl SqlWindow {
         true
     }
 
+    /// The height above the panel's rows: its title, and its filter while open.
+    fn panel_head(&self) -> f32 { self.line_h() * if self.sql.panel().filter().is_some() { 2.0 } else { 1.0 } }
+
     /// The panel's row under window point `y`, if one is shown there.
     fn panel_row_at(&self, y: f32) -> Option<usize> {
-        let y = y - self.line_h();
+        let y = y - self.panel_head();
         if y < 0.0 { return None; }
         let i = self.panel_top + (y / self.line_h()) as usize;
         (i < self.sql.panel().rows().len()).then_some(i)
@@ -447,7 +488,7 @@ impl SqlWindow {
     /// it moved.
     fn panel(&mut self, width: f32, height: f32, palette: &Palette, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let (line_h, char_w) = (self.line_h(), lenz_gpui::cell_w(self.font_size));
-        let page = ((height - line_h) / line_h).floor().max(1.0) as usize;
+        let page = ((height - self.panel_head()) / line_h).floor().max(1.0) as usize;
         let (len, selected, reveal) = (self.sql.panel().rows().len(), self.sql.panel().selected(), self.sql.panel().reveal());
         self.panel_top = lenz_content::tree::scroll(self.panel_top, selected.unwrap_or(0), len, page, reveal != self.panel_seen && selected.is_some());
         (self.panel_seen, self.panel_page) = (reveal, page);
@@ -543,6 +584,10 @@ impl SqlWindow {
             .gap_1()
             .bg(color(palette.header_bg))
             .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(color(palette.dim)).child("Database"))
+            .child(div().id("panel-filter").debug_selector(|| "panel-filter".into()).px_1().cursor_pointer()
+                .child(match self.icon_font.clone().flatten() { Some(nerd) => div().font(nerd).child(SEARCH_GLYPH), None => div().child("Filter") })
+                .tooltip(tip(sql_core::panel::FILTER_HINT, *palette))
+                .on_click(cx.listener(|this, _, window, cx| this.command(Command::FilterPanel, window, cx))))
             .child(div().id("panel-add").debug_selector(|| "panel-add".into()).px_1().cursor_pointer().child("+")
                 .on_click(cx.listener(|this, _, window, cx| this.command(Command::AddConnection, window, cx))))
             .child(div().id("panel-hide").debug_selector(|| "panel-hide".into()).px_1().cursor_pointer().child("×")
@@ -558,6 +603,7 @@ impl SqlWindow {
             .overflow_hidden()
             .bg(color(palette.sidebar_bg))
             .child(header)
+            .children(self.sql.panel().filter().map(|text| self.panel_filter(text.to_owned(), palette, cx)))
             .child(div().id("panel-rows").debug_selector(|| "panel-rows".into()).flex_1().min_h(px(0.0)).overflow_hidden().child(rows)
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::panel_click))
                 // A right-click opens the row's connection's menu where it was clicked.
@@ -582,6 +628,30 @@ impl SqlWindow {
                     cx.notify();
                     cx.stop_propagation();
                 })))
+    }
+
+    /// The panel's filter row: its field, the placeholder while it is empty, and × to clear it.
+    fn panel_filter(&self, text: String, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let empty = text.is_empty();
+        let field = div().flex_1().min_w(px(0.0)).relative().flex()
+            .child(self.text_box(TextField::PanelFilter, text, "text-panel-filter".into(), palette, cx))
+            .when(empty, |d| d.child(div().absolute().left(px(lenz_gpui::cell_w(self.font_size))).top_0().text_color(color(palette.dim))
+                .whitespace_nowrap().overflow_hidden().child(sql_core::panel::FILTER_PLACEHOLDER)));
+        div()
+            .id("panel-filter-row")
+            .debug_selector(|| "panel-filter-row".into())
+            .h(px(self.line_h()))
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .px_1()
+            .gap_1()
+            .bg(color(palette.bg))
+            .tooltip(tip(sql_core::panel::FILTER_HINT, *palette))
+            .child(field)
+            .child(div().id("panel-filter-clear").debug_selector(|| "panel-filter-clear".into()).px_1().cursor_pointer().text_color(color(palette.dim)).child("×")
+                .on_click(cx.listener(|this, _, window, cx| this.command(Command::ClearPanelFilter, window, cx))))
     }
 
     /// The grid rows the pane has room for: under its tab row, an open transaction's row, the grid's top line and
@@ -696,6 +766,10 @@ impl SqlWindow {
     }
 
     fn field_click(&mut self, field: TextField, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The panel's filter takes the keys back with the panel.
+        if field == TextField::PanelFilter && self.sql.text_field(self.session(cx)).map(|v| v.field) != Some(field) {
+            self.command(Command::FilterPanel, window, cx);
+        }
         let Some(at) = self.field_at(field, ev.position, window, cx) else { return };
         if let TextField::Form(f) = field && self.sql.text_field(self.session(cx)).map(|v| v.field) != Some(field) {
             self.command(Command::FormFocus(Stop::Field(f)), window, cx);
