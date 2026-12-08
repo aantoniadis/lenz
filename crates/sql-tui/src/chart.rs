@@ -14,9 +14,6 @@ use super::{clip, fill, put, row, style};
 /// Where the last draw put the plot's cells and the X range drawn across them, for the pointer.
 pub(crate) type PlotAt = Option<(Rect, (f64, f64))>;
 
-/// The side bar's width, and the narrowest pane that keeps it beside the chart.
-const SIDE: u16 = 24;
-const WIDE: u16 = 60;
 
 /// The heading's toggle and CSV button from `x` on in `head`, each clickable one listed in `at`; nothing when they do
 /// not fit. Returns where they end.
@@ -48,14 +45,22 @@ pub(crate) fn controls(sql: &Sql, session: &code_core::session::Session, s: &Sta
     x + 5
 }
 
-/// The shown result's chart and its side bar in `area`, the bar beside a wide chart and above a narrow one (none in a
-/// tiny pane: Enter's Edit Chart… still changes it).
+/// The shown result's chart and its side bar in `area`: the bar beside a wide chart at the core's width, behind a
+/// line (`edge`) dragged to resize it; above a narrow chart; none when hidden or in a tiny pane (Enter's Edit Chart…
+/// still changes it).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw(sql: &Sql, session: &code_core::session::Session, s: &Statement, plot: &Plot, hover: Option<f64>, buf: &mut Buffer, area: Rect,
-    p: &Palette, at: &mut Vec<(Rect, Command)>) -> PlotAt {
+    p: &Palette, at: &mut Vec<(Rect, Command)>, edge: &mut Rect) -> PlotAt {
+    *edge = Rect::default();
     let Some(c) = &s.chart else { return None };
-    let (bar, chart_area) = if area.width >= WIDE && area.height >= 4 {
-        (Rect { x: area.right() - SIDE, width: SIDE, ..area }, Rect { width: area.width - SIDE - 1, ..area })
+    let layout = sql.layout();
+    let side = layout.bar_cells(f32::from(area.width)).filter(|_| area.height >= 4).map(|w| w as u16);
+    let (bar, chart_area) = if let Some(w) = side {
+        *edge = Rect { x: area.right() - w - 1, width: 1, ..area };
+        for y in edge.y..edge.bottom() { put(buf, Rect { y, ..*edge }, "│", style(p.border, p.bg)); }
+        (Rect { x: area.right() - w, width: w, ..area }, Rect { width: area.width - w - 1, ..area })
+    } else if !layout.bar_shown {
+        (Rect::default(), area)
     } else if area.height >= 7 && area.width >= 20 {
         (Rect { height: 2, ..area }, Rect { y: area.y + 2, height: area.height - 2, ..area })
     } else {

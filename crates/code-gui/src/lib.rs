@@ -1918,7 +1918,7 @@ impl ReaderView {
             in_selection: Some(f.scope().is_some()),
             preserve_case: Some(self.session.preserve_case()),
             disabled, hovered, pressed, tooltip,
-            icons: self.icon_font.as_ref().is_some_and(Option::is_some),
+            icons: true,
             ..FindBox::default()
         }.layout(g.text, line_h(), self.char_w))
     }
@@ -7535,7 +7535,7 @@ impl Render for ReaderView {
                             let record_problem = |bounds, color| painted_problem_bounds.borrow_mut().push((f.geom.pane, bounds, color));
                             #[cfg(not(feature = "test-support"))]
                             let record_problem = |_: Bounds<Pixels>, _: u32| {};
-                            paint_pane(window, cx, m, &palette, (x0, y0), char_w, f, preview_hover, icon_font.as_ref(), record_problem);
+                            paint_pane(window, cx, m, &palette, (x0, y0), char_w, f, preview_hover, record_problem);
                         }
                         if let Some((tx, ty, tw, lines)) = &ann_tip {
                             let th = lines.len() as f32 * line_h() + 8.0;
@@ -7999,7 +7999,7 @@ pub type PaintedScrollbar = (u8, Option<(f32, f32)>, Vec<MarkKind>);
 /// run-control and hierarchy columns, scrollbar, text rows and their marks, an image or a preview, the sticky lines,
 /// the find box and the Preview switch. Nothing outside the pane: no tab bar, breadcrumbs or status bar.
 #[allow(clippy::too_many_arguments)]
-fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_content::theme::Palette, (x0, y0): (f32, f32), char_w: f32, f: &PaneFrame, preview_hover: Option<(u8, usize)>, icon_font: Option<&gpui::Font>, mut record_problem: impl FnMut(Bounds<Pixels>, u32)) {
+fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_content::theme::Palette, (x0, y0): (f32, f32), char_w: f32, f: &PaneFrame, preview_hover: Option<(u8, usize)>, mut record_problem: impl FnMut(Bounds<Pixels>, u32)) {
     let g = &f.geom;
     let text = Bounds { origin: gpui::point(px(x0) + g.text.origin.x, px(y0) + g.text.origin.y), size: g.text.size };
     let (tx, ty, tw) = (f32::from(text.origin.x), f32::from(text.origin.y), f32::from(text.size.width));
@@ -8127,7 +8127,9 @@ fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_
             paint_change_marks(window, cx, m, tx, ty, &f.sticky_change);
         }
         if let Some(b) = &f.find {
-            b.paint(window, cx, m, palette, gpui::point(px(x0), px(y0)), char_w, icon_font);
+            // The find widget's codicons from the embedded Lenz Icons, whatever fonts are installed.
+            let icons = lenz_gpui::icon_font(cx);
+            b.paint(window, cx, m, palette, gpui::point(px(x0), px(y0)), char_w, Some(&icons));
         }
         if let Some((b, action)) = &f.preview_button {
             let hover = preview_hover.filter(|(pane, _)| *pane == f.geom.pane).map(|(_, i)| i);

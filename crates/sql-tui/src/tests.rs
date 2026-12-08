@@ -8,6 +8,7 @@ use sql_core::{Command, Config, Dialog, MENU, State};
 use crate::{App, Area};
 
 mod fields;
+mod resize;
 
 pub(crate) fn config(dir: &Path) -> Config {
     let (config, state) = (dir.join("config"), dir.join("state"));

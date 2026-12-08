@@ -42,6 +42,22 @@ pub struct Metrics<'a> {
 /// One cell of the monospace font, as a gutter mark counts it.
 pub fn cell_w(font_size: f32) -> f32 { font_size * 0.6 }
 
+/// Lenz Icons is registered in this app's text system.
+struct IconFont;
+impl gpui::Global for IconFont {}
+
+/// Lenz Icons, embedded: the codicons Lenz SQL and the find widget draw, and a histogram (CC BY 4.0; see
+/// `LICENSE-FONTS`). Registered in the app's text system when first drawn, so icons never depend on installed fonts.
+/// Its glyphs are an em wide, on the baseline.
+pub fn icon_font(cx: &mut App) -> Font {
+    if !cx.has_global::<IconFont>() {
+        let bytes: &'static [u8] = include_bytes!("../../../assets/fonts/LenzIcons.ttf");
+        let _ = cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(bytes)]);
+        cx.set_global(IconFont);
+    }
+    font("Lenz Icons")
+}
+
 /// One numbered source row, already in display coordinates ([`display::display_line`]): `fg` colours text, `bg`
 /// fills behind it (later entries in `bg` lose to earlier ones), `selected` and `caret` are display offsets. A reader
 /// editing several selections at once lists the rest in `extra`, painted as the selection and caret do.

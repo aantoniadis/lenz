@@ -33,6 +33,12 @@ gpui = { workspace = true, features = ["test-support"] }
 code-gui = { path = "../code-gui", features = ["test-support"] }
 tempfile = "3"
 rusqlite = { version = "0.37", features = ["bundled"] }
+# Reads the embedded Lenz Icons' character map in a test.
+skrifa = "0.44"
+
+# The Linux text system, without system fonts, for the embedded icon font's test.
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dev-dependencies]
+gpui_wgpu = { git = "https://github.com/zed-industries/zed", tag = "v1.29.2" }
 
 [lints]
 workspace = true

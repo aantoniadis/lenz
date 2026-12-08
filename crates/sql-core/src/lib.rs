@@ -21,6 +21,7 @@ pub mod duckdb;
 pub mod export;
 mod gutter;
 pub mod history;
+pub mod layout;
 pub mod panel;
 pub mod postgres;
 pub mod result;
@@ -292,6 +293,17 @@ pub enum Command {
     ClearPanelFilter,
     /// The panel's width in character cells (a drag of its edge).
     PanelWidth(u16),
+    /// The results pane's share of the height under Lenz Code's view, in thousandths (a drag of its edge).
+    PaneShare(u16),
+    /// The results pane a step taller, or shorter.
+    TallerPane,
+    ShorterPane,
+    /// The results pane at its default height again (a double click on its edge).
+    ResetPane,
+    /// The chart side bar's width in character cells (a drag of its edge).
+    ChartBarWidth(u16),
+    /// Show or hide the chart side bar.
+    ToggleChartBar,
     /// The menu of the connection of the panel's row at this index (a right-click, Shift+F10): its row is selected.
     PanelMenu(usize),
     /// Edit the connection of the panel's row at this index, a connection's own row (its Edit mark, F2).
@@ -367,7 +379,7 @@ pub const MENU: &[Command] = &[
     Command::CopyWithHeaders, Command::ShowChart, Command::ChartResult, Command::ShowTable, Command::ExportResult, Command::ChooseConnection, Command::AddConnection, Command::EditConnection, Command::DeleteConnection,
     Command::AllowWrites, Command::ReadOnly, Command::Commit, Command::Rollback,
     Command::History, Command::FocusPanel, Command::TogglePanel, Command::FilterPanel, Command::ClearPanelFilter, Command::NewConsole, Command::LocateConsole, Command::RefreshSchema,
-    Command::CompareSchemas,
+    Command::CompareSchemas, Command::TallerPane, Command::ShorterPane, Command::ResetPane, Command::ToggleChartBar,
     Command::Reload, Command::About, Command::Quit,
 ];
 
@@ -436,6 +448,12 @@ impl Command {
             Command::FilterPanel => "Filter Database Panel…",
             Command::ClearPanelFilter => "Clear Panel Filter",
             Command::PanelWidth(_) => "Resize Database Panel",
+            Command::PaneShare(_) => "Resize Results Pane",
+            Command::TallerPane => "Taller Results Pane",
+            Command::ShorterPane => "Shorter Results Pane",
+            Command::ResetPane => "Reset Results Pane Height",
+            Command::ChartBarWidth(_) => "Resize Chart Side Bar",
+            Command::ToggleChartBar => "Show / Hide Chart Side Bar",
             Command::PanelMenu(_) => "Connection Menu",
             Command::PanelEdit(_) => "Edit Connection…",
             Command::RefreshSchema => "Refresh Schema",
@@ -720,6 +738,8 @@ pub struct Sql {
     /// The caret and selection of the text field they were last set in; another field starts at its end.
     field_cursor: Option<(TextField, Cursor)>,
     panel: panel::Panel,
+    /// The results pane's height and the chart side bar's width.
+    layout: layout::Layout,
     /// The panel's rows need building again (connections, consoles or a schema changed).
     panel_dirty: bool,
     /// The files open at the last sync: a change may have added a console.
@@ -799,7 +819,7 @@ impl Sql {
         let sql = Self {
             config, consoles: root, connections, problems, files: consoles::Files::load(files), dialog: None, notice, clipboard: None,
             links: Vec::new(), failed: HashMap::new(), results: HashMap::new(), gutters: HashMap::new(), run: None, mark: None, asked: HashSet::new(), told: Told::default(),
-            outbox, inbox, serial: 0, area: Area::Editor, filtering: false, field_cursor: None, panel: panel::Panel::load(panel), panel_dirty: true,
+            outbox, inbox, serial: 0, area: Area::Editor, filtering: false, field_cursor: None, panel: panel::Panel::load(panel), layout: layout::Layout::default(), panel_dirty: true,
             panel_open: HashSet::new(), exporting: None, duckdb: editor.state().duckdb_executable().map(Path::to_owned),
             comparing: None, launch: None,
         };
@@ -823,6 +843,9 @@ impl Sql {
     pub fn notice(&self) -> Option<&str> { self.notice.as_deref() }
     /// The Database panel: its rows, selection, search, shown state and width.
     pub fn panel(&self) -> &panel::Panel { &self.panel }
+
+    /// The results pane's height and the chart side bar's width.
+    pub fn layout(&self) -> &layout::Layout { &self.layout }
 
     /// The panel's rows again from the connections, their consoles and schemas.
     fn rebuild(&mut self) {
@@ -1171,7 +1194,11 @@ impl Sql {
             Command::History => editor.state().active().and_then(|t| editor.state().view(t.id())).and_then(|v| v.edit_disabled()).map_or(Ok(()), Err),
             Command::Dismiss => Err("No dialog is open"),
             Command::MenuMove(_) | Command::MenuRun | Command::MenuPick(_) => Err("No list is open"),
-            Command::FocusPanel | Command::TogglePanel | Command::PanelWidth(_) => Ok(()),
+            Command::FocusPanel | Command::TogglePanel | Command::PanelWidth(_) | Command::PaneShare(_) | Command::ChartBarWidth(_) => Ok(()),
+            Command::TallerPane => self.layout.step(true).map(|_| ()),
+            Command::ShorterPane => self.layout.step(false).map(|_| ()),
+            Command::ResetPane => self.layout.share.map(|_| ()).ok_or("The results pane has its default height"),
+            Command::ToggleChartBar => shown.filter(|s| s.plot.is_some()).map(|_| ()).ok_or("No chart is shown"),
             Command::FilterPanel => Ok(()),
             Command::ClearPanelFilter => self.panel.filter().map(|_| ()).ok_or("The Database panel has no filter"),
             Command::PanelKey(..) | Command::PanelSelect(_) | Command::PanelToggle(_) | Command::PanelActivate(_)
@@ -1548,6 +1575,13 @@ impl Sql {
                 self.panel_dirty = true;
             }
             Command::PanelWidth(width) => self.panel.set_width(width),
+            Command::PaneShare(share) => self.layout.set_share(share),
+            Command::TallerPane | Command::ShorterPane => {
+                if let Ok(share) = self.layout.step(command == Command::TallerPane) { self.layout.set_share(share); }
+            }
+            Command::ResetPane => self.layout.share = None,
+            Command::ChartBarWidth(cells) => self.layout.set_bar(cells),
+            Command::ToggleChartBar => self.layout.bar_shown = !self.layout.bar_shown,
             Command::PanelMenu(i) => {
                 self.area = Area::Panel;
                 self.panel.select(i);

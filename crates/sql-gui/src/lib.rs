@@ -22,7 +22,7 @@ mod chart;
 mod tests;
 
 /// The height of the edge between Lenz Code's view and the results pane, dragged to resize the pane.
-const EDGE: f32 = 4.0;
+pub(crate) const EDGE: f32 = 4.0;
 /// The text fields a paint drew: each with its bounds and the caret it was drawn with.
 type FieldBoxes = std::rc::Rc<std::cell::RefCell<Vec<(TextField, gpui::Bounds<gpui::Pixels>, Cursor)>>>;
 /// The grid's statement, first shown row and the cursor then.
@@ -30,10 +30,10 @@ type GridScroll = (u64, usize, (usize, usize));
 /// How often the run timer repaints while something runs; never when idle.
 const TICK: Duration = Duration::from_millis(100);
 
-/// A connection row's Edit mark in a Nerd Font (codicon `edit`).
-const EDIT_GLYPH: &str = "\u{ea73}";
-/// The panel's filter button in a Nerd Font (codicon `search`).
-const SEARCH_GLYPH: &str = "\u{ea6d}";
+/// A connection row's Edit mark (codicon `edit`, in Lenz Icons).
+pub(crate) const EDIT_GLYPH: &str = "\u{ea73}";
+/// The panel's filter button (codicon `search`, in Lenz Icons).
+pub(crate) const SEARCH_GLYPH: &str = "\u{ea6d}";
 
 /// A tooltip's text in the theme's popup: a button's keys, or a text field's whole value where its box cuts it.
 struct Tip(SharedString, Palette);
@@ -128,7 +128,9 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
                 about: ScrollHandle::new(),
                 menu: ScrollHandle::new(),
                 pane_h: line * 12.0,
+                pane_room: line * 30.0,
                 resizing: None,
+                bar_drag: None,
                 selecting: false,
                 widths: Default::default(),
                 column_drag: None,
@@ -140,7 +142,6 @@ pub fn open_window(cx: &mut App, make: impl FnOnce(bool) -> Config + 'static, fo
                 panel_w: 0.0,
                 panel_hover: None,
                 menu_at: None,
-                icon_font: None,
                 logos: Default::default(),
                 logo_px: 0,
                 logo_uploads: Default::default(),
@@ -211,9 +212,13 @@ pub struct SqlWindow {
     /// The About and value dialogs' scroll, and the lists'.
     pub(crate) about: ScrollHandle,
     menu: ScrollHandle,
-    /// The results pane's height in pixels, and where a drag of its edge started (pointer y, height).
+    /// The results pane's height in pixels as the core's share gives it at the last draw, the room it shares with
+    /// Lenz Code's view, and where a drag of its edge started (pointer y, height).
     pub(crate) pane_h: f32,
+    pub(crate) pane_room: f32,
     resizing: Option<(f32, f32)>,
+    /// Where a drag of the chart side bar's edge started (pointer x, the bar's width in cells).
+    pub(crate) bar_drag: Option<(f32, u16)>,
     /// A drag over the grid extends its selection.
     selecting: bool,
     /// Grid column widths the user dragged, per statement and column, and the drag (statement, column, start x,
@@ -232,9 +237,6 @@ pub struct SqlWindow {
     panel_w: f32,
     panel_hover: Option<usize>,
     menu_at: Option<gpui::Point<gpui::Pixels>>,
-    /// The installed Nerd Font the panel's and the pane's glyphs are drawn in, looked up once; `Some(None)`: none, so
-    /// the panel draws shapes and the pane words alone.
-    icon_font: Option<Option<gpui::Font>>,
     /// The connections' logos the panel draws, rasterized once per display scale (that scale in pixels), and the
     /// textures uploaded for them: they leave GPUI's atlas when the panel hides.
     pub(crate) logos: std::collections::HashMap<&'static str, std::sync::Arc<gpui::RenderImage>>,
@@ -499,11 +501,10 @@ impl SqlWindow {
             self.logos.clear();
             self.logo_px = logo_px;
         }
-        if self.icon_font.is_none() { self.icon_font = Some(icons::nerd_font(&window.text_system().all_font_names())); }
-        let nerd = self.icon_font.clone().flatten();
-        // A Nerd Font Mono draws a glyph one cell wide: drawn a little under Lenz Code's folder size, it stays inside
-        // the row and close to a logo's width.
-        let glyph_px = 0.8 * nerd.as_ref().map_or(icons::SIZE, |f| icons::glyph_size(icons::Icon { glyph: ' ', rgb: 0, folder: true, logo: None }, &f.family));
+        // The panel's codicons from the embedded Lenz Icons, whatever fonts are installed.
+        let icon_font = lenz_gpui::icon_font(cx);
+        // A codicon is an em wide: drawn a little under a logo's size, it keeps the logos' gap before the names.
+        let glyph_px = 0.9 * icons::SIZE;
         let logos = &mut self.logos;
         let hover = self.panel_hover;
         // Owned for the paint closure: each shown row's parts, a connection's icon as its logo.
@@ -540,14 +541,7 @@ impl SqlWindow {
                     #[cfg(any(test, feature = "test-support"))]
                     painted.borrow_mut().push(_name);
                 }
-                Some((None, glyph, rgb)) => match &nerd {
-                    Some(nerd) => lenz_gpui::text(window, cx, lenz_gpui::Metrics { font: nerd, font_size: glyph_px, ..m }, x, y, glyph, *rgb),
-                    // Without a Nerd Font, a small shape in the icon's colour rather than a missing-glyph box.
-                    None => {
-                        let top = y + (line_h - icons::SIZE) / 2.0;
-                        lenz_gpui::fill(window, x + 3.0, top + 3.0, icons::SIZE - 6.0, icons::SIZE - 6.0, *rgb);
-                    }
-                },
+                Some((None, glyph, rgb)) => lenz_gpui::text(window, cx, lenz_gpui::Metrics { font: &icon_font, font_size: glyph_px, ..m }, x, y, glyph, *rgb),
                 None => {}
             });
             // Each column's type, dimmed and right-aligned, shortened to the room its name leaves; a connection's Edit mark.
@@ -567,10 +561,7 @@ impl SqlWindow {
                     let bg = tree::background(&Row { id: "", depth: 0, label: "", icon: (), expanded: None, tone: 0, highlight: &[], selected: r.selected,
                         marked: false, ends: [None; 4], disabled: None }, focus, &pal).unwrap_or(pal.sidebar_bg);
                     lenz_gpui::fill(window, x - char_w * 0.5, y, char_w * 2.0, line_h, bg);
-                    match &nerd {
-                        Some(nerd) => lenz_gpui::text(window, cx, lenz_gpui::Metrics { font: nerd, font_size: glyph_px, ..m }, x, y, EDIT_GLYPH, pal.accent),
-                        None => lenz_gpui::text(window, cx, m, x, y, "✎", pal.accent),
-                    }
+                    lenz_gpui::text(window, cx, lenz_gpui::Metrics { font: &icon_font, font_size: glyph_px, ..m }, x, y, EDIT_GLYPH, pal.accent);
                 }
             }
         }).size_full();
@@ -585,7 +576,7 @@ impl SqlWindow {
             .bg(color(palette.header_bg))
             .child(div().flex_1().whitespace_nowrap().overflow_hidden().text_color(color(palette.dim)).child("Database"))
             .child(div().id("panel-filter").debug_selector(|| "panel-filter".into()).px_1().cursor_pointer()
-                .child(match self.icon_font.clone().flatten() { Some(nerd) => div().font(nerd).child(SEARCH_GLYPH), None => div().child("Filter") })
+                .child(div().font(lenz_gpui::icon_font(cx)).child(SEARCH_GLYPH))
                 .tooltip(tip(sql_core::panel::FILTER_HINT, *palette))
                 .on_click(cx.listener(|this, _, window, cx| this.command(Command::FilterPanel, window, cx))))
             .child(div().id("panel-add").debug_selector(|| "panel-add".into()).px_1().cursor_pointer().child("+")
@@ -658,8 +649,13 @@ impl SqlWindow {
     /// header, and above the summary. Those rows of text take GPUI's text line height, the grid's rows a line each.
     fn rows_shown(&self, cx: &App) -> usize {
         let text = f32::from(gpui::phi().to_pixels(px(self.font_size).into(), px(self.font_size)));
-        let bars = if self.sql.transaction(self.session(cx)).is_some() { 3.0 } else { 2.0 };
-        ((self.pane_h - bars * text - 1.0) / self.line_h() - 1.0).floor().max(1.0) as usize
+        let bars = if self.sql.transaction(self.session(cx)).is_some() { 2.0 } else { 1.0 };
+        ((self.pane_h - self.head_h() - bars * text - 1.0) / self.line_h() - 1.0).floor().max(1.0) as usize
+    }
+
+    /// The pane's heading: a line of text and the toggle's border and larger glyphs.
+    fn head_h(&self) -> f32 {
+        f32::from(gpui::phi().to_pixels(px(self.font_size).into(), px(self.font_size))) + 4.0
     }
 
     fn result_key(&mut self, key: &str, typed: Option<&str>, (ctrl, shift): (bool, bool), window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -1070,8 +1066,8 @@ impl SqlWindow {
 
     /// The results pane: the active file's result tabs and Lenz SQL's buttons, then the shown result (its error or
     /// its grid) and its summary; a hint while the file has none. Returns the grid's statement and first row shown.
-    fn pane(&mut self, palette: &Palette, pane_w: f32, window: &mut Window, cx: &mut Context<Self>) -> (Div, Option<GridScroll>) {
-        let glyphs = self.glyphs(window);
+    fn pane(&mut self, palette: &Palette, pane_w: f32, cx: &mut Context<Self>) -> (Div, Option<GridScroll>) {
+        let glyphs = lenz_gpui::icon_font(cx);
         let dim = color(palette.dim);
         let results = self.sql.results(self.session(cx));
         let filtering = self.sql.filtering(self.session(cx)).map(str::to_owned);
@@ -1091,6 +1087,8 @@ impl SqlWindow {
                 .on_click(cx.listener(move |this, _, window, cx| this.command(Command::ShowResult(n), window, cx)))
         }).collect::<Vec<_>>();
         let header = div()
+            .h(px(self.head_h()))
+            .flex_none()
             .flex()
             .flex_row()
             .items_center()
@@ -1132,7 +1130,7 @@ impl SqlWindow {
             State::Failed(e) => Some(div().text_color(color(palette.error)).child(SharedString::from(e.clone())).into_any_element()),
             _ if s.rows.columns().is_empty() => None,
             // The grid's scroll stays as it was, for the table's return.
-            _ if s.plot.is_some() => s.plot.clone().map(|plot| self.chart_view(s, plot, glyphs, palette, pane_w, cx)),
+            _ if s.plot.is_some() => s.plot.clone().map(|plot| self.chart_view(s, plot, glyphs, palette, pane_w - 16.0, cx)),
             _ => {
                 let (grid, scroll) = self.grid(s, palette, cx);
                 kept = Some(scroll);
@@ -1311,9 +1309,12 @@ impl Render for SqlWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.field_boxes.borrow_mut().clear();
         let palette = self.session(cx).state().palette().clone();
-        // The pane keeps at least three lines and leaves Lenz Code's view room, also after a resize.
+        // The pane's share of the room under the edge, clamped by the core: at least three lines, leaving Lenz Code's
+        // view six, also after a resize.
         let height = f32::from(window.viewport_size().height);
-        self.pane_h = self.pane_h.min(height - 6.0 * self.line_h()).max(3.0 * self.line_h());
+        let line = self.line_h();
+        self.pane_room = (height - EDGE).max(0.0);
+        self.pane_h = self.sql.layout().pane_lines(self.pane_room / line, 6.0) * line;
         // The Database panel on the right keeps a third of the window at most; Lenz Code's view, its menu and
         // Back/Forward first, starts at the window's left edge.
         let total_w = f32::from(window.viewport_size().width);
@@ -1331,6 +1332,7 @@ impl Render for SqlWindow {
             self.logos.clear();
             self.logo_uploads.keep(Vec::new(), window);
         }
+        let panel_accent = color(palette.accent);
         let panel_edge = self.sql.panel().shown.then(|| div()
             .id("panel-edge")
             .debug_selector(|| "panel-edge".into())
@@ -1338,23 +1340,41 @@ impl Render for SqlWindow {
             .h_full()
             .flex_none()
             .cursor_col_resize()
-            .bg(color(palette.border))
+            .bg(color(if self.panel_drag.is_some() { palette.accent } else { palette.border }))
+            .hover(move |d| d.bg(panel_accent))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                 this.panel_drag = Some((f32::from(ev.position.x), this.sql.panel().width));
                 cx.stop_propagation();
             })));
-        let (pane, grid) = self.pane(&palette, (total_w - right).max(0.0), window, cx);
+        let (pane, grid) = self.pane(&palette, (total_w - right).max(0.0), cx);
         if let Some(grid) = grid { self.grid = grid; }
-        let divider = div()
+        // The edge between Lenz Code's view and the pane: a line, and over it a handle three times as tall that
+        // reaches into both (drawn last, so it gets the pointer there), lit while the pointer is over it. A double
+        // click gives the pane its default height.
+        let divider = div().h(px(EDGE)).flex_none().bg(color(palette.border));
+        let accent = color(palette.accent);
+        let handle = div()
             .id("pane-edge")
             .debug_selector(|| "pane-edge".into())
-            .h(px(EDGE))
-            .flex_none()
+            .group("pane-edge")
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(editor_h - EDGE))
+            .h(px(EDGE * 3.0))
+            .flex()
+            .flex_col()
+            .justify_center()
             .cursor_row_resize()
-            .bg(color(palette.border))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                this.resizing = Some((f32::from(ev.position.y), this.pane_h));
+            .child(div().h(px(EDGE)).when(self.resizing.is_some(), |d| d.bg(accent)).group_hover("pane-edge", move |d| d.bg(accent)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                 cx.stop_propagation();
+                if ev.click_count >= 2 {
+                    this.resizing = None;
+                    if this.sql.ready(&Command::ResetPane, this.session(cx)).is_ok() { this.command(Command::ResetPane, window, cx); }
+                    return;
+                }
+                this.resizing = Some((f32::from(ev.position.y), this.pane_h));
             }));
         let root = div()
             .id("sql")
@@ -1373,12 +1393,21 @@ impl Render for SqlWindow {
                     this.widths.insert((id, column), (w + f32::from(ev.position.x) - from).max(3.0 * this.font_size * 0.6));
                     return cx.notify();
                 }
+                if let Some((from, cells)) = this.bar_drag {
+                    // The edge is the bar's left side: a drag to the left widens it.
+                    let by = ((from - f32::from(ev.position.x)) / lenz_gpui::cell_w(this.font_size)).round() as i32;
+                    let width = (i32::from(cells) + by).clamp(0, i32::from(u16::MAX)) as u16;
+                    if width != this.sql.layout().bar { this.command(Command::ChartBarWidth(width), window, cx); }
+                    return;
+                }
                 let Some((from, h)) = this.resizing else { return };
-                this.pane_h = h + from - f32::from(ev.position.y);
-                cx.notify();
+                let line = this.line_h();
+                let share = sql_core::layout::Layout::share_of((h + from - f32::from(ev.position.y)) / line, this.pane_room / line);
+                if this.sql.layout().share != Some(share) { this.command(Command::PaneShare(share), window, cx); }
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, window, cx| {
                 this.resizing = None;
+                this.bar_drag = None;
                 this.selecting = false;
                 this.column_drag = None;
                 this.panel_drag = None;
@@ -1394,10 +1423,11 @@ impl Render for SqlWindow {
             .text_color(color(palette.fg))
             .font(self.font.clone())
             .text_size(px(self.font_size))
-            .child(div().flex_1().min_w(px(0.0)).h_full().flex().flex_col().overflow_hidden()
+            .child(div().flex_1().min_w(px(0.0)).h_full().relative().flex().flex_col().overflow_hidden()
                 .child(div().h(px(editor_h)).flex_none().child(self.editor.clone()))
                 .child(divider)
-                .child(div().id("pane").debug_selector(|| "pane".into()).h(px(self.pane_h)).flex_none().overflow_hidden().child(pane)))
+                .child(div().id("pane").debug_selector(|| "pane".into()).h(px(self.pane_h)).flex_none().overflow_hidden().child(pane))
+                .child(handle))
             .children(panel_edge)
             .children(panel);
         let Some(dialog) = self.sql.dialog().cloned() else { return root };

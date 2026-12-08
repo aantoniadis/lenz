@@ -9,6 +9,7 @@ use sql_core::{Area, Command, Config, Dialog, MENU, State};
 use crate::{SqlWindow, open_window};
 
 mod fields;
+mod resize;
 
 const NUMBERS: &str = "create table t(x integer, label text); insert into t values (1, 'one'), (2, ''), (3, null);";
 const ENDLESS: &str = "with recursive n(i) as (select 1 union all select i + 1 from n) select max(i) from n";
