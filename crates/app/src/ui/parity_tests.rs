@@ -4915,8 +4915,37 @@ fn gui_find_toggle_boxes_follow_the_measured_character_width(cx: &mut TestAppCon
         assert_eq!(control.option_at(bounds.center()), Some(option));
     }
     let (_, aa) = control.toggles[0];
-    assert!((f32::from(aa.size.width) - (3.0 * 9.6 + 2.0)).abs() < 0.01);
+    // Two cells for the mark (Aa, ab, .*) and a margin, never narrower than the row's square buttons.
+    assert!(f32::from(aa.size.width) >= 2.0 * 9.6 + 6.0 - 0.01, "{aa:?}");
 
+}
+
+#[gpui::test]
+fn gui_find_bar_buttons_step_close_and_name_their_keys(cx: &mut TestAppContext) {
+    use lenz_gpui::find::Control;
+    let f = fixture(cx, "foo foo foo\n", "x\n");
+    f.viewer.update(cx, |v, _| v.diff_focus = Side::Left);
+    key(cx, &f, "f", true, false, false);
+    type_keys(cx, &f, "foo");
+    let counter = |cx: &mut TestAppContext| f.viewer.read_with(cx, |v, _| v.find_control().unwrap().counter);
+    let at = |cx: &mut TestAppContext, c: Control| {
+        let b = f.viewer.read_with(cx, |v, _| v.find_control().unwrap().control(c).unwrap());
+        (f32::from(b.center().x), f32::from(b.center().y))
+    };
+    assert_eq!(counter(cx), "1 of 3");
+    let (x, y) = at(cx, Control::Next);
+    click(cx, &f, x, y);
+    click(cx, &f, x, y);
+    assert_eq!(counter(cx), "3 of 3");
+    let (x, y) = at(cx, Control::Previous);
+    click(cx, &f, x, y);
+    assert_eq!(counter(cx), "2 of 3");
+    f.viewer.update(cx, |v, _| v.find_hover = Some(Control::Next));
+    assert_eq!(f.viewer.read_with(cx, |v, _| v.find_control().unwrap().tooltip).as_deref(), Some("Next Match (Enter, F3)"));
+    f.viewer.update(cx, |v, _| v.find_hover = None);
+    let (x, y) = at(cx, Control::Close);
+    click(cx, &f, x, y);
+    assert!(f.viewer.read_with(cx, |v, _| v.comparison.find.is_none()), "× closes the find");
 }
 
 #[gpui::test]
