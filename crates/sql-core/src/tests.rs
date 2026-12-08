@@ -976,3 +976,32 @@ fn compare_schemas_writes_one_normalized_file_per_object_and_opens_lenz_diff_on_
     f.sql.drain(&mut f.editor);
     assert_eq!((f.sql.take_launch(), f.sql.notice()), (None, Some("Schema compare stopped")));
 }
+
+#[test]
+fn reload_that_closes_a_running_or_fetching_connection_ends_its_work() {
+    let mut f = fixture(&[("a", NUMBERS)]);
+    let console = f.console("a");
+    let production = |f: &Fixture, on: bool| {
+        let list = std::fs::read_to_string(f.list()).unwrap();
+        let list = if on { list.replace(".db\"\n", ".db\"\nproduction = true\n") } else { list.replace("production = true\n", "") };
+        std::fs::write(f.list(), list).unwrap();
+    };
+    f.open(&console, ENDLESS);
+    f.sql.run(Command::Run, &mut f.editor).unwrap();
+    f.settle(|s, _| s.running().is_some());
+    production(&f, true);
+    f.sql.run(Command::Reload, &mut f.editor).unwrap();
+    assert!(f.sql.running().is_none(), "the run ended with its connection");
+    assert!(matches!(&f.states()[..], [State::Failed(why)] if why.contains("closed")), "{:?}", f.states());
+    f.settle(|s, _| !s.busy());
+    // A page on its way when the connection closes: the result fetches no more, and Stop has nothing to do.
+    f.open(&console.with_file_name("pages.sql"), "with recursive n(i) as (select 1 union all select i + 1 from n where i < 5000) select i from n");
+    f.sql.run(Command::Run, &mut f.editor).unwrap();
+    f.settle(|s, _| !s.busy());
+    f.sql.run(Command::FetchMore, &mut f.editor).unwrap();
+    production(&f, false);
+    f.sql.run(Command::Reload, &mut f.editor).unwrap();
+    let shown = f.sql.results(f.editor.session()).and_then(Results::shown).unwrap();
+    assert!(!shown.fetching && !shown.rows.more);
+    assert!(f.sql.ready(&Command::Stop, f.editor.session()).is_err());
+}

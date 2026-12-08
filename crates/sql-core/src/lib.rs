@@ -1573,7 +1573,9 @@ impl Sql {
         problems.extend(consoles::ensure(&self.consoles, &connections));
         let lost = self.links.iter().filter(|l| l.tx != Tx::None && !connections.contains(&l.connection)).map(|l| l.connection.name.clone()).collect();
         // A link whose connection changed or went away closes; a failed one may open now.
+        let gone: Vec<String> = self.links.iter().filter(|l| !connections.contains(&l.connection)).map(|l| l.connection.name.clone()).collect();
         self.links.retain(|l| connections.contains(&l.connection));
+        self.link_closed(&gone);
         self.failed.clear();
         (self.connections, self.problems) = (connections, problems);
         self.asked.clear();
@@ -1734,6 +1736,20 @@ impl Sql {
         if self.links.iter().any(|l| l.connection.id == c.id) {
             self.notice = Some(if writes { format!("Opening {} for writing…", c.name) } else { format!("Opening {} read-only…", c.name) });
         }
+    }
+
+    /// After the links of connections `names` closed with work on them: their replies are dropped, so a run on one
+    /// fails at its running statement and ends, and their results fetch no more.
+    fn link_closed(&mut self, names: &[String]) {
+        for name in names { self.end_cursors(name); }
+        let Some(run) = self.run.as_mut().filter(|r| !self.links.iter().any(|l| l.serial == r.link)) else { return };
+        run.failed = true;
+        let sent = run.sent.take().map(|(id, _)| id);
+        let file = run.file.clone();
+        if let Some(s) = self.results.get_mut(&file).and_then(|r| r.statements.iter_mut().find(|s| Some(s.id) == sent)) {
+            s.state = State::Failed("Its connection closed: it changed in the connection list".into());
+        }
+        self.finish();
     }
 
     /// The results run on connection `name` fetch no more: their cursors ended, the rows fetched stay.
