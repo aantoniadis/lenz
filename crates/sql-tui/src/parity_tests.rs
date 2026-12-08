@@ -668,3 +668,68 @@ fn a_schema_compare_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     let ddl = |dir: &Path| std::fs::read(dir.join("cache/lenz-sql/compare/Numbers/tables/t.sql")).unwrap();
     assert_eq!(ddl(gui_dir.path()), ddl(tui_dir.path()));
 }
+
+/// DuckDB DECIMAL sums, with the `duckdb` CLI on PATH (skipped without one), through both adapters' real header
+/// clicks and chart toggle: the column sorts by value, keeps its digits, and charts.
+#[gpui::test]
+fn decimals_sort_by_value_and_chart_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let Ok(cli) = sql_core::duckdb::executable(None, Path::new("settings.json")) else { eprintln!("skipped: no duckdb CLI on PATH"); return };
+    let text = "select k, sum(amount) as total from (values ('a', 959.00::decimal(10,2)), ('b', 1.37), ('c', 100.01), ('d', 10.96), ('e', 109.60), ('f', 9.59)) v(k, amount) group by k order by k;\n";
+    let space = || {
+        let dir = folder(None);
+        let db = dir.path().join("e.duckdb");
+        assert!(std::process::Command::new(&cli).args(["-no-agent", "-init", "/dev/null"]).arg(&db).arg("select 1").status().unwrap().success());
+        std::fs::write(dir.path().join("config/lenz-sql/connections.toml"), format!("[[connection]]\nname = \"Numbers\"\nkind = \"duckdb\"\npath = {:?}\n", db.display().to_string())).unwrap();
+        let console = dir.path().join("data/lenz-sql/consoles/Numbers/console.sql");
+        std::fs::create_dir_all(console.parent().unwrap()).unwrap();
+        std::fs::write(&console, text).unwrap();
+        (dir, console)
+    };
+    let ((gui_dir, gui_console), (tui_dir, tui_console)) = (space(), space());
+    let base = gui_dir.path().to_owned();
+    let path = gui_console.clone();
+    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), Some(path))).unwrap();
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_console };
+    gui.v.simulate_resize(size(px(900.0), px(700.0)));
+    let mut tui = App::new(config(tui_dir.path()));
+    tui.editor.0.dispatch(Code::Open(tui_console.clone()));
+    let connected = |sql: &Sql, session: &Session| session.state().active().is_some_and(|t| t.loaded()) && sql.status(session).starts_with("Numbers · DuckDB");
+    gui.until(move |w, cx| connected(w.sql(), w.session(cx)));
+    settle_until(&mut tui, move |app| connected(&app.sql, app.editor.session()));
+    let shown = |sql: &Sql, session: &Session| {
+        let s = sql.results(session).and_then(|r| r.shown()).unwrap();
+        (s.order.iter().map(|&r| s.rows.rows()[r][1].display().into_owned()).collect::<Vec<_>>(), s.view.sort, s.plot.as_deref().map(|p| (p.kind, p.plotted)))
+    };
+    gui.v.simulate_keystrokes("ctrl-enter");
+    tui_keys(&mut tui, &[(KeyCode::F(9), KeyModifiers::NONE)]);
+    gui.settle();
+    crate::tests::settle(&mut tui);
+    for (step, clicks, expected) in [("ascending", 1, ["1.37", "9.59", "10.96", "100.01", "109.60", "959.00"]),
+        ("descending", 1, ["959.00", "109.60", "100.01", "10.96", "9.59", "1.37"])] {
+        for _ in 0..clicks {
+            gui.v.update(|w, cx| { let _ = w.draw(cx); });
+            let at = gui.v.debug_bounds("head-1").expect("the header is drawn").center();
+            gui.v.simulate_click(at, gpui::Modifiers::none());
+            crate::tests::screen(&mut tui, 100, 30);
+            let (x, y) = tui.cells_at.iter().find(|(_, c)| *c == crate::Cell::Head(1)).map(|(r, _)| (r.x, r.y)).expect("the header is drawn");
+            tui.handle(crossterm::event::Event::Mouse(crossterm::event::MouseEvent { kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                column: x, row: y, modifiers: KeyModifiers::NONE }));
+        }
+        gui.settle();
+        let g = gui.window.read_with(&gui.v, |w, cx| shown(w.sql(), w.session(cx))).unwrap();
+        let t = shown(&tui.sql, tui.editor.session());
+        assert_eq!(g, t, "{step}");
+        assert_eq!(t.0, expected, "{step}");
+    }
+    // A result whose only numbers are decimals charts: the toggle draws its bars.
+    let at = gui.v.debug_bounds("view-chart").expect("the toggle is drawn").center();
+    gui.v.simulate_click(at, gpui::Modifiers::none());
+    crate::tests::screen(&mut tui, 100, 30);
+    crate::tests::click_control(&mut tui, &sql_core::Command::ShowChart);
+    gui.settle();
+    let g = gui.window.read_with(&gui.v, |w, cx| shown(w.sql(), w.session(cx))).unwrap();
+    let t = shown(&tui.sql, tui.editor.session());
+    assert_eq!(g, t);
+    assert_eq!(t.2, Some((sql_core::chart::Kind::Bar, 6)));
+}

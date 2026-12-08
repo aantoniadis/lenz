@@ -773,6 +773,8 @@ const NOT_PLAIN: &str = "Only plain reads (SELECT, VALUES, SHOW, EXPLAIN) run ag
 pub const DELETE_CHOICES: usize = 3;
 /// Why a command waits for the end of a write transaction.
 pub const IN_TRANSACTION: &str = "A transaction is open: Commit or Rollback first";
+/// Why a connection, named beside it, cannot be edited or deleted now.
+pub const ITS_TRANSACTION: &str = "Its write transaction is open: Commit or Rollback first";
 /// Why only Rollback goes on.
 pub const ABORTED: &str = "The transaction was aborted: Rollback first";
 /// Why a writable connection's whole result is not run again.
@@ -1035,7 +1037,7 @@ impl Sql {
                 match &self.dialog {
                     Some(Dialog::Commands { .. }) => MENU.get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
                     Some(Dialog::RowMenu { .. }) => PANEL_MENU.get(pick).map_or(Err("No such command"), |c| self.ready(c, editor)),
-                    Some(Dialog::Connections { .. }) => self.connections.get(pick).map(|_| ()).ok_or("No such connection"),
+                    Some(Dialog::Connections { .. }) => self.connection_choices().get(pick).map_or(Err("No such connection"), |(_, ready)| *ready),
                     Some(Dialog::History { .. }) => self.history(editor).get(pick).map(|_| ()).ok_or("No such entry"),
                     Some(Dialog::Delete { .. }) => self.delete_choices(editor).get(pick).map_or(Err("No such choice"), |(_, ready)| *ready),
                     Some(Dialog::Chart { .. } | Dialog::Export(_) | Dialog::Compare(_)) =>
@@ -1101,16 +1103,9 @@ impl Sql {
             Command::ChooseConnection if self.connections.is_empty() => Err(NO_CONNECTIONS),
             Command::AddConnection | Command::EditConnection | Command::DeleteConnection if self.config.connections.is_none() => Err("Lenz SQL has no settings folder for connections.toml"),
             Command::AddConnection => Ok(()),
-            Command::EditConnection | Command::DeleteConnection if self.connections.is_empty() => Err(NO_CONNECTIONS),
-            // Saving reopens a changed connection, which would end its run or drop a page on its way.
-            Command::EditConnection | Command::DeleteConnection if self.run.is_some() => Err(RUNNING),
-            Command::EditConnection | Command::DeleteConnection if self.exporting.is_some() => Err(EXPORTING),
-            Command::EditConnection | Command::DeleteConnection if self.comparing.is_some() => Err(COMPARING),
-            Command::EditConnection | Command::DeleteConnection if self.results.values().any(|r| r.statements.iter().any(|s| s.fetching)) =>
-                Err("A page is on its way: wait for it or Stop it first"),
-            // Saving or deleting closes the connection, which would roll the transaction back.
-            Command::EditConnection | Command::DeleteConnection if self.links.iter().any(|l| l.tx != Tx::None) => Err(IN_TRANSACTION),
-            Command::EditConnection | Command::DeleteConnection => Ok(()),
+            // From the Database panel they act on the selected row's connection, else on one chosen from the list.
+            Command::EditConnection | Command::DeleteConnection => self.change_ready((self.area == Area::Panel).then(|| self.panel.selected_row()).flatten()
+                .map(|r| r.connection.as_str()).filter(|id| self.connections.iter().any(|c| c.id == *id))),
             Command::FormNext | Command::FormPrevious | Command::FormFocus(_) | Command::FormText(_) | Command::FormKind(_) | Command::FormTest
                 | Command::FormSave | Command::FormSubmit => Err(NO_FORM),
             Command::ChooseConnection => match active_file(editor) {
@@ -1191,7 +1186,8 @@ impl Sql {
             Command::PanelEdit(i) => match self.panel.rows().get(*i) {
                 None => Err(NO_ROW),
                 Some(r) if !r.is_connection() => Err("Only a connection's row edits it"),
-                Some(_) => self.ready(&Command::EditConnection, editor),
+                Some(_) if self.config.connections.is_none() => Err("Lenz SQL has no settings folder for connections.toml"),
+                Some(r) => self.change_ready(Some(&r.connection)),
             },
             Command::PanelToggle(i) => match self.panel.rows().get(*i) {
                 None => Err(NO_ROW),
@@ -1377,12 +1373,15 @@ impl Sql {
                 }
             }
             Command::Run | Command::RunFile => {
+                // A completion list open while typing has nothing left to complete once the statement runs.
+                editor.dispatch(Code::CloseCompletion);
                 // A preview tab that ran is kept: the next file opened beside it, rather than in it, keeps its results.
                 if let Some(tab) = editor.session().state().active().map(|t| t.id()) { editor.dispatch(Code::Pin(tab)); }
                 let kind = match command { Command::RunFile => RunKind::File, _ if selection(editor.session()).is_some() => RunKind::Selection, _ => RunKind::Statement };
                 self.start(kind, editor.session());
             }
             Command::RunStatement(line) => {
+                editor.dispatch(Code::CloseCompletion);
                 if let Some(tab) = editor.session().state().active().map(|t| t.id()) { editor.dispatch(Code::Pin(tab)); }
                 let at = active_file(editor.session()).and_then(|f| self.gutters.get(&f)?.at(line)).map(|(start, _)| start);
                 let Some(at) = at else { return Effect::None };
@@ -1855,6 +1854,34 @@ impl Sql {
         self.dialog = None;
         self.refresh();
         self.notice = Some(notice);
+    }
+
+    /// Whether connection `id` (or, with none, some connection) can be edited or deleted now, else why not.
+    fn change_ready(&self, id: Option<&str>) -> Ready {
+        if self.connections.is_empty() { return Err(NO_CONNECTIONS); }
+        // Saving reopens a changed connection, which would end its run or drop a page on its way.
+        if self.run.is_some() { return Err(RUNNING); }
+        if self.exporting.is_some() { return Err(EXPORTING); }
+        if self.comparing.is_some() { return Err(COMPARING); }
+        if self.results.values().any(|r| r.statements.iter().any(|s| s.fetching)) { return Err("A page is on its way: wait for it or Stop it first"); }
+        // Saving or deleting closes that connection, which would roll its transaction back; others stay open.
+        let in_transaction = |id: &str| self.links.iter().any(|l| l.connection.id == id && l.tx != Tx::None);
+        match id {
+            Some(id) if in_transaction(id) => Err(ITS_TRANSACTION),
+            Some(_) => Ok(()),
+            None if self.connections.iter().all(|c| in_transaction(&c.id)) => Err(IN_TRANSACTION),
+            None => Ok(()),
+        }
+    }
+
+    /// The connection list's rows, each with whether it can be chosen now: Edit and Delete refuse a connection whose
+    /// write transaction is open.
+    pub fn connection_choices(&self) -> Vec<(String, Ready)> {
+        let changing = matches!(self.dialog, Some(Dialog::Connections { to: Choose::Edit | Choose::Delete, .. }));
+        self.connections.iter().map(|c| {
+            let ready = if changing { self.change_ready(Some(&c.id)) } else { Ok(()) };
+            (format!("{} — {}", c.name, c.path.display()), ready)
+        }).collect()
     }
 
     /// The open row menu's connection name and its rows, each with whether it can run now.

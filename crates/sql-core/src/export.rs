@@ -64,7 +64,8 @@ fn json(value: &Value) -> serde_json::Value {
         // A NaN or infinity has no JSON number: it is null.
         Value::Real(r) => serde_json::Number::from_f64(*r).map_or(serde_json::Value::Null, serde_json::Value::Number),
         Value::Boolean(b) => (*b).into(),
-        Value::Text(_) | Value::Blob(_) => text(value).into(),
+        // An exact number stays the server's text, so no digit is lost to a float.
+        Value::Text(_) | Value::Blob(_) | Value::Decimal(_) => text(value).into(),
     }
 }
 

@@ -1098,7 +1098,10 @@ impl App {
                 list(rows, *at, "SQL Commands", None, frame);
             }
             Dialog::Connections { selected: at, to } => {
-                let rows = self.sql.connections().iter().map(|c| (format!("{} — {}", c.name, c.path.display()), true)).collect();
+                let rows = self.sql.connection_choices().into_iter().map(|(label, ready)| match ready {
+                    Ok(()) => (label, true),
+                    Err(why) => (format!("{label} — {why}"), false),
+                }).collect();
                 list(rows, *at, &to.title(), None, frame);
             }
             Dialog::Delete { selected: at, name, .. } => {
@@ -1192,7 +1195,9 @@ impl App {
                     let cells = Rect { x: row.x + label_w as u16, width: row.width.saturating_sub(label_w as u16), ..row };
                     if text_field == Some(TextField::Form(f)) { self.field_at = cells; continue; }
                     let start = lenz_content::field_edit::Cursor { caret: Some(0), anchor: None };
+                    // A value wider than its cells, a long path most often, ends in an ellipsis until the field is focused.
                     let shown = form.shown(f);
+                    let shown = lenz_content::display::field_clip(&shown, usize::from(cells.width));
                     lenz_terminal_ui::paint(frame, lenz_terminal_ui::Field { text: &shown, cursor: start, area: cells.intersection(frame.area()), active: false }, style, style);
                     self.form_at.push((cells, stop, Some(start)));
                 }

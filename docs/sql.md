@@ -58,11 +58,14 @@ control shows its outcome (✓ done, ✗ failed, ○ stopped or skipped); clicki
 
 The **results pane** keeps a tab per statement of the last run: a table fetched 500 rows at a time (Fetch More, or
 moving past the last row), bounded at 200,000 rows or 64 MiB, with view-only sort and filter and a value viewer.
-NULL is dimmed and distinct from empty text. Select values by click, drag or Shift+arrows and copy them as
+NULL is dimmed and distinct from empty text. Exact numbers (PostgreSQL `numeric`, DuckDB `DECIMAL`, integers past
+64 bits) keep the digits the database printed when shown, copied and exported, and sort and chart by their value.
+Select values by click, drag or Shift+arrows and copy them as
 tab-separated text with Ctrl+C (with column names: Ctrl+Shift+C, `Y` in the terminal). The heading's **Table |
 Chart** toggle (or `c`) shows the fetched rows as a bar, line, scatter or histogram chart, guessed from the columns
 the first time; a side bar beside it changes the kind, X, series and Y columns, each change drawn at once, and the
-Y columns are listed in their series' colours. **Export Result…**, or the heading's **CSV** button with CSV chosen,
+Y columns are listed in their series' colours. Dates on the X axis may carry a UTC offset, as `timestamptz` prints
+them; over text categories a chart draws the first 1,000 and says how many it leaves out. **Export Result…**, or the heading's **CSV** button with CSV chosen,
 writes CSV, TSV, JSON or JSON Lines, either the fetched rows or the whole result read again. **Query History** keeps each connection's last 1,000
 statements, without their values.
 
@@ -71,7 +74,7 @@ statements, without their values.
 Read-only is enforced by the database, not by guessing at SQL: SQLite and DuckDB open their files read-only, and
 PostgreSQL and Redshift run each statement in a `READ ONLY` transaction. **Allow Writes…** (F7) reopens the
 connection writable until reconnect or restart; statements then run in one transaction until **Commit** or
-**Rollback**. A connection tagged **Production** in its form shows in the error colour, and Allow Writes on it asks
+**Rollback**. While it is open, that connection cannot be edited or deleted; the others can. A connection tagged **Production** in its form shows in the error colour, and Allow Writes on it asks
 you to type its name.
 
 ## Comparing schemas

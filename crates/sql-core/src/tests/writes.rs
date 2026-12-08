@@ -205,3 +205,41 @@ fn compare_schemas_is_refused_while_a_side_has_a_write_transaction_open() {
     assert_eq!(t(&launch.args[1]), t(&launch.args[2]));
     assert!(!t(&launch.args[1]).contains("note"), "the rolled-back column is not compared");
 }
+
+/// An open write transaction refuses editing or deleting its own connection only; the others edit, save and delete
+/// while it stays open.
+#[test]
+fn a_transaction_refuses_editing_its_own_connection_only() {
+    let mut f = fixture(&[("a", NUMBERS), ("b", NUMBERS)]);
+    let console = f.console("a");
+    f.open(&console, "update t set label = 'changed' where x = 1;");
+    f.allow_writes();
+    f.caret(0);
+    f.run(Command::Run);
+    assert_eq!(f.sql.transaction(&f.editor), Some(("a", Tx::Open)));
+    assert_eq!(f.sql.ready(&Command::EditConnection, &f.editor), Ok(()), "b can still be edited");
+    f.sql.run(Command::EditConnection, &mut f.editor).unwrap();
+    let choices = f.sql.connection_choices();
+    assert_eq!(choices.iter().map(|(label, ready)| (label.split(" — ").next().unwrap(), *ready)).collect::<Vec<_>>(),
+        [("a", Err(ITS_TRANSACTION)), ("b", Ok(()))]);
+    assert_eq!(f.sql.run(Command::MenuPick(0), &mut f.editor), Err(ITS_TRANSACTION));
+    assert!(matches!(f.sql.dialog(), Some(Dialog::Connections { .. })), "the list stays for another choice");
+    f.sql.run(Command::MenuPick(1), &mut f.editor).unwrap();
+    assert!(matches!(f.sql.dialog(), Some(Dialog::Form(_))));
+    f.sql.run(Command::FormSave, &mut f.editor).unwrap();
+    assert_eq!(f.sql.notice(), Some("Saved b"));
+    assert_eq!(f.sql.transaction(&f.editor), Some(("a", Tx::Open)), "saving b leaves a's transaction open");
+    // Deleting b likewise; a's row refuses in the panel too.
+    f.sql.run(Command::DeleteConnection, &mut f.editor).unwrap();
+    assert_eq!(f.sql.run(Command::MenuPick(0), &mut f.editor), Err(ITS_TRANSACTION));
+    f.sql.run(Command::MenuPick(1), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuPick(0), &mut f.editor).unwrap();
+    assert!(f.sql.notice().unwrap().starts_with("Deleted b"));
+    assert_eq!(f.sql.transaction(&f.editor), Some(("a", Tx::Open)));
+    // With every connection in a transaction, the command itself refuses.
+    assert_eq!(f.sql.ready(&Command::EditConnection, &f.editor), Err(IN_TRANSACTION));
+    let row = f.sql.panel.rows().iter().position(|r| r.is_connection() && r.connection == "a").unwrap();
+    assert_eq!(f.sql.ready(&Command::PanelEdit(row), &f.editor), Err(ITS_TRANSACTION));
+    f.end(Command::Rollback);
+    assert_eq!(f.sql.ready(&Command::PanelEdit(row), &f.editor), Ok(()));
+}

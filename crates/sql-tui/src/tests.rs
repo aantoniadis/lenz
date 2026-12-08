@@ -1041,3 +1041,36 @@ fn the_panel_filter_narrows_the_rows_by_keys_and_the_pointer() {
     assert_eq!(active_text(&app), "select 1;");
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "select 1;");
 }
+
+/// F9 runs the statement and closes a completion list left open while typing, which would otherwise stay over the
+/// text until Esc.
+#[test]
+fn f9_closes_an_open_completion_list() {
+    let (_dir, mut app, _) = console("select * from ");
+    caret(&mut app, 14);
+    app.editor.0.dispatch(Code::Complete);
+    settle_until(&mut app, |app| app.editor.session().state().completion().is_some());
+    press(&mut app, KeyCode::F(9), KeyModifiers::NONE);
+    assert!(app.editor.session().state().completion().is_none(), "the list closed");
+    settle_until(&mut app, |app| !states(app).is_empty() && states(app).iter().all(|s| *s != State::Running));
+}
+
+/// A form value wider than its cells (a long database path) ends in an ellipsis until its field is focused, where it
+/// scrolls to the caret as before.
+#[test]
+fn a_long_path_in_the_form_ends_in_an_ellipsis_until_focused() {
+    let (_dir, mut app, _) = console("select 1;\n");
+    keys(&mut app, &menu_row(&Command::AddConnection));
+    let form = |app: &App| match app.sql.dialog() { Some(Dialog::Form(f)) => f.clone(), other => panic!("{other:?}") };
+    while form(&app).focus != sql_core::Stop::Field(sql_core::Field::Path) { press(&mut app, KeyCode::Tab, KeyModifiers::NONE); }
+    let path = format!("/srv/{}/warehouse-end.duckdb", "data/".repeat(30));
+    type_text(&mut app, &path);
+    let row = |rows: &[String]| rows.iter().find(|r| r.contains("Database fi")).cloned().unwrap_or_default();
+    let focused = row(&screen(&mut app, 80, 24));
+    assert!(focused.contains("warehouse-end.duckdb") && !focused.contains('…'), "{focused}");
+    press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+    let rows = screen(&mut app, 80, 24);
+    let unfocused = row(&rows);
+    assert!(unfocused.contains("/srv/data/") && unfocused.contains('…') && !unfocused.contains("warehouse-end"), "{rows:#?}");
+    for &(w, h) in SIZES { screen(&mut app, w, h); }
+}

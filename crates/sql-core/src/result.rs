@@ -17,12 +17,15 @@ pub enum Value {
     Boolean(bool),
     Text(String),
     Blob(Vec<u8>),
+    /// An exact number as the server printed it (PostgreSQL `numeric`, DuckDB `DECIMAL` and integers past 64 bits):
+    /// shown, copied and exported as this text, sorted and charted by its value.
+    Decimal(String),
 }
 
 impl Value {
     fn size(&self) -> usize {
         match self {
-            Value::Text(t) => t.len(),
+            Value::Text(t) | Value::Decimal(t) => t.len(),
             Value::Blob(b) => b.len(),
             _ => 8,
         }
@@ -36,7 +39,7 @@ impl Value {
             Value::Real(r) => Cow::Owned(real(*r)),
             Value::Boolean(b) => Cow::Borrowed(if *b { "true" } else { "false" }),
             Value::Text(t) if t.contains(['\n', '\r', '\t']) => Cow::Owned(t.replace("\r\n", "↵").replace(['\n', '\r'], "↵").replace('\t', " ")),
-            Value::Text(t) => Cow::Borrowed(t),
+            Value::Text(t) | Value::Decimal(t) => Cow::Borrowed(t),
             Value::Blob(b) => {
                 let hex: String = b.iter().take(16).map(|byte| format!("{byte:02x}")).collect();
                 Cow::Owned(if b.len() > 16 { format!("x'{hex}…' ({} bytes)", b.len()) } else { format!("x'{hex}'") })
@@ -59,7 +62,7 @@ impl Value {
         match self {
             Value::Null => 0,
             Value::Boolean(_) => 1,
-            Value::Integer(_) | Value::Real(_) => 2,
+            Value::Integer(_) | Value::Real(_) | Value::Decimal(_) => 2,
             Value::Text(_) => 3,
             Value::Blob(_) => 4,
         }
@@ -72,11 +75,68 @@ impl Value {
             (Value::Integer(a), Value::Real(b)) => (*a as f64).total_cmp(b),
             (Value::Real(a), Value::Integer(b)) => a.total_cmp(&(*b as f64)),
             (Value::Real(a), Value::Real(b)) => a.total_cmp(b),
+            (Value::Decimal(a), Value::Decimal(b)) => exact(a, b),
+            (Value::Decimal(a), Value::Integer(b)) => exact(a, &b.to_string()),
+            (Value::Integer(a), Value::Decimal(b)) => exact(&a.to_string(), b),
+            (Value::Decimal(a), Value::Real(b)) => float(a).total_cmp(b),
+            (Value::Real(a), Value::Decimal(b)) => a.total_cmp(&float(b)),
             (Value::Boolean(a), Value::Boolean(b)) => a.cmp(b),
             (Value::Text(a), Value::Text(b)) => a.cmp(b),
             (Value::Blob(a), Value::Blob(b)) => a.cmp(b),
             _ => self.rank().cmp(&other.rank()),
         }
+    }
+}
+
+/// An exact number's value as a float, NaN when it has none; `NaN` and `±Infinity` as themselves.
+pub fn float(text: &str) -> f64 { text.trim().parse().unwrap_or(f64::NAN) }
+
+/// An exact number in parts: `-Infinity`, a finite value (negative, whole digits, fraction digits, both without
+/// their insignificant zeros), `Infinity`, `NaN`; anything else is `None`.
+#[derive(PartialEq, Eq)]
+enum Exact<'a> {
+    NegativeInfinity,
+    Finite(bool, &'a str, &'a str),
+    Infinity,
+    NaN,
+}
+
+fn parts(text: &str) -> Option<Exact<'_>> {
+    let text = text.trim();
+    let (negative, digits) = match text.strip_prefix('-') { Some(rest) => (true, rest), None => (false, text.strip_prefix('+').unwrap_or(text)) };
+    if digits.eq_ignore_ascii_case("nan") { return Some(Exact::NaN); }
+    if digits.eq_ignore_ascii_case("infinity") || digits.eq_ignore_ascii_case("inf") {
+        return Some(if negative { Exact::NegativeInfinity } else { Exact::Infinity });
+    }
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    if whole.is_empty() && fraction.is_empty() || !whole.bytes().chain(fraction.bytes()).all(|b| b.is_ascii_digit()) { return None; }
+    let (whole, fraction) = (whole.trim_start_matches('0'), fraction.trim_end_matches('0'));
+    // Zero has no sign.
+    Some(Exact::Finite(negative && !(whole.is_empty() && fraction.is_empty()), whole, fraction))
+}
+
+/// Two exact numbers by value, digit by digit, so no precision is lost: `-Infinity`, finite values, `Infinity`, then
+/// `NaN` (PostgreSQL's order). Text that is no number sorts after them, by its text.
+fn exact(a: &str, b: &str) -> Ordering {
+    let rank = |e: &Option<Exact>| match e {
+        Some(Exact::NegativeInfinity) => 0,
+        Some(Exact::Finite(..)) => 1,
+        Some(Exact::Infinity) => 2,
+        Some(Exact::NaN) => 3,
+        None => 4,
+    };
+    match (parts(a), parts(b)) {
+        (Some(Exact::Finite(na, wa, fa)), Some(Exact::Finite(nb, wb, fb))) => {
+            let magnitude = wa.len().cmp(&wb.len()).then_with(|| wa.cmp(wb)).then_with(|| fa.cmp(fb));
+            match (na, nb) {
+                (false, false) => magnitude,
+                (true, true) => magnitude.reverse(),
+                (true, false) => Ordering::Less,
+                (false, true) => Ordering::Greater,
+            }
+        }
+        (x, y) if rank(&x) == 4 && rank(&y) == 4 => a.cmp(b),
+        (x, y) => rank(&x).cmp(&rank(&y)),
     }
 }
 
@@ -130,7 +190,7 @@ impl Rows {
             for (value, counts) in row.iter().zip(&mut self.counts) {
                 match value {
                     Value::Integer(_) => counts[0] += 1,
-                    Value::Real(_) => counts[1] += 1,
+                    Value::Real(_) | Value::Decimal(_) => counts[1] += 1,
                     Value::Text(_) => counts[2] += 1,
                     Value::Blob(_) => counts[3] += 1,
                     Value::Boolean(_) => counts[4] += 1,
@@ -159,12 +219,26 @@ impl Rows {
         self.counts.get(i).is_some_and(|c| c[0] + c[1] > 0 && c[2] + c[3] + c[4] == 0)
     }
 
-    /// Whether column `i` holds numbers, so the grid aligns it right.
+    /// Whether column `i` holds numbers, so the grid aligns it right: its fetched values are only numbers, or with
+    /// none fetched (NULL aside), its declared type is a number type. A name merely holding `int` or `num`, such as
+    /// PostgreSQL's `point`, `interval` or `int4range`, is not.
     pub fn numeric(&self, i: usize) -> bool {
-        let label = self.type_label(i).to_ascii_lowercase();
-        ["int", "real", "floa", "doub", "num", "dec"].iter().any(|t| label.contains(t))
+        let counts = self.counts.get(i).copied().unwrap_or_default();
+        if counts.iter().any(|n| *n > 0) { return self.only_numbers(i); }
+        let Some(declared) = self.columns.get(i).and_then(|c| c.declared.as_deref()) else { return false };
+        let base = declared.split('(').next().unwrap_or_default().trim().to_ascii_lowercase();
+        NUMBER_TYPES.contains(&base.as_str())
     }
 }
+
+/// Declared types that hold numbers, as SQLite, PostgreSQL, Redshift and DuckDB name them (lower case, without a
+/// precision).
+const NUMBER_TYPES: &[&str] = &[
+    "int", "integer", "tinyint", "smallint", "mediumint", "bigint", "hugeint", "int2", "int4", "int8", "big int",
+    "unsigned big int", "utinyint", "usmallint", "uinteger", "ubigint", "uhugeint", "serial", "smallserial",
+    "bigserial", "oid", "real", "float", "float4", "float8", "double", "double precision", "numeric", "decimal",
+    "number",
+];
 
 /// The grid's view of a result: an order and a filter over the fetched rows, never the rows themselves.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -225,6 +299,44 @@ mod tests {
         // NULL is no text: a filter never matches it; numbers match their shown text.
         assert!(View { sort: None, filter: "NUL".into() }.order(&rows).is_empty());
         assert_eq!(View { sort: None, filter: "9.".into() }.order(&rows), [1]);
+    }
+
+    #[test]
+    fn exact_numbers_sort_by_value_and_keep_their_text() {
+        let decimal = |s: &str| Value::Decimal(s.into());
+        let mut rows = Rows::new(vec![Column { name: "amount".into(), declared: Some("DECIMAL(10,2)".into()) }]);
+        let page = ["959.00", "1.37", "100.01", "10.96", "109.60", "9.59"].map(|s| vec![decimal(s)]).to_vec();
+        rows.add(page, false);
+        assert!(rows.numeric(0) && rows.only_numbers(0), "a decimal column is a number column");
+        let sorted = |rows: &Rows, ascending| View { sort: Some((0, ascending)), filter: String::new() }.order(rows).into_iter()
+            .map(|r| rows.rows()[r][0].display().into_owned()).collect::<Vec<_>>();
+        assert_eq!(sorted(&rows, true), ["1.37", "9.59", "10.96", "100.01", "109.60", "959.00"]);
+        assert_eq!(sorted(&rows, false), ["959.00", "109.60", "100.01", "10.96", "9.59", "1.37"]);
+        assert_eq!(decimal("1.10").display(), "1.10", "the server's digits are shown");
+        assert_eq!(crate::export::text(&decimal("12345678901234567890.123456789")), "12345678901234567890.123456789");
+        // Beyond a float's precision, signs, zeros, NaN, the infinities and NULL, in one deterministic order.
+        let mut values = ["NaN", "-0.000", "Infinity", "12345678901234567890.2", "-Infinity", "-1.5", "12345678901234567890.1",
+            "-10", "0.5", "0.49", "1e3x"].map(decimal).to_vec();
+        values.extend([Value::Null, Value::Integer(-2), Value::Real(0.25), Value::Integer(i64::MAX)]);
+        values.sort_by(Value::compare);
+        let shown: Vec<_> = values.iter().map(|v| v.display().into_owned()).collect();
+        assert_eq!(shown, ["NULL", "-Infinity", "-10", "-2", "-1.5", "-0.000", "0.25", "0.49", "0.5", "9223372036854775807",
+            "12345678901234567890.1", "12345678901234567890.2", "Infinity", "NaN", "1e3x"]);
+        // A HUGEINT past 64 bits sorts after the largest 64-bit integer, before a negative one's past.
+        let mut huge = [decimal("170141183460469231731687303715884105727"), Value::Integer(i64::MAX), decimal("-18446744073709551616")];
+        huge.sort_by(Value::compare);
+        assert_eq!(huge.map(|v| v.display().into_owned()), ["-18446744073709551616", "9223372036854775807", "170141183460469231731687303715884105727"]);
+    }
+
+    #[test]
+    fn only_number_columns_align_right_whatever_their_type_name_holds() {
+        let column = |declared: &str| Column { name: "c".into(), declared: Some(declared.into()) };
+        let mut rows = Rows::new(["point", "interval", "int4range", "numeric(10,2)", "int4", "INTEGER", "point", "DOUBLE PRECISION", "money"]
+            .map(column).to_vec());
+        rows.add(vec![vec![text("(1,2)"), text("1 day"), text("[1,5)"), Value::Decimal("1.50".into()), Value::Integer(1), Value::Integer(2)]], false);
+        let numeric: Vec<bool> = (0..9).map(|i| rows.numeric(i)).collect();
+        // Fetched values decide; with none fetched, the declared type, by its whole name.
+        assert_eq!(numeric, [false, false, false, true, true, true, false, true, false]);
     }
 
     #[test]
