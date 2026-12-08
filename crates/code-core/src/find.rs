@@ -120,6 +120,8 @@ const FIELD_COMMON: &[FieldKey] = {
         (C::FindHistoryBack, Some(FindRow::Query), &["Up"]),
         (C::FindHistoryForward, Some(FindRow::Query), &["Down"]),
         (C::CloseFind, None, &["Escape"]),
+        // Terminals deliver F6 (VS Code's Focus Next Part); Ctrl+Enter and Shift+Escape they do not tell apart.
+        (C::FindToEditor, None, &["F6"]),
     ]
 };
 

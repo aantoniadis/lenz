@@ -794,6 +794,8 @@ pub enum CommandId {
     /// Earlier and later queries of the find history.
     FindHistoryBack,
     FindHistoryForward,
+    /// Leave the find box for the text, keeping the find: its matches stay marked and F3 / Shift+F3 step them.
+    FindToEditor,
     /// Go to a line (or line:column) of the active document.
     GoToLine,
     /// Wrap long lines at the pane's width; remembered.
@@ -1167,7 +1169,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 303] = [
+    pub const ALL: [CommandId; 304] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1190,6 +1192,7 @@ impl CommandId {
         Self::SelectAllMatches,
         Self::FindHistoryBack,
         Self::FindHistoryForward,
+        Self::FindToEditor,
         Self::GoToLine,
         Self::SoftWrap,
         Self::RelativeLineNumbers,
@@ -1508,6 +1511,7 @@ impl CommandId {
             Self::SelectAllMatches => "Select All Matches",
             Self::FindHistoryBack => "Previous Search Term",
             Self::FindHistoryForward => "Next Search Term",
+            Self::FindToEditor => "Find: Back to Editor",
             Self::GoToLine => "Go to Line…",
             Self::SoftWrap => "Soft Wrap",
             Self::RelativeLineNumbers => "Relative Line Numbers",
@@ -4201,6 +4205,7 @@ impl Session {
                 Some(_) => None,
             },
             CommandId::SelectAllMatches => self.select_matches_disabled(),
+            CommandId::FindToEditor => self.state.active().and_then(|t| t.find.as_ref()).is_none().then_some("No find is open"),
             CommandId::FindHistoryBack | CommandId::FindHistoryForward => match self.state.active().and_then(|t| t.find.as_ref()) {
                 None => Some("No find is open"),
                 Some(_) if self.find_history.is_empty() => Some("No earlier searches"),
@@ -11663,6 +11668,7 @@ impl Session {
             CommandId::FindInSelection => "Find in Selection",
             CommandId::PreserveCase => "Preserve Case",
             CommandId::CloseFind => "Close",
+            CommandId::FindToEditor => "Back to Editor",
             _ => id.label(),
         };
         let mut keys: Vec<String> = crate::find::field_keys(self.keymap.preset()).filter(|(key, _, _)| *key == id)
@@ -11673,6 +11679,10 @@ impl Session {
         }
         let keys: Vec<String> = keys.into_iter().map(|k| if self.mac_shortcuts { keymap::mac_spelling(&k) } else { k }).collect();
         let mut tip = if keys.is_empty() { name.to_owned() } else { format!("{name} ({})", keys.join(", ")) };
+        // Close names the other way out too: back to the text with the matches kept.
+        if id == CommandId::CloseFind && self.disabled(id).is_none() {
+            tip = format!("{tip} · {}", self.find_tooltip_for(CommandId::FindToEditor, terminal));
+        }
         if let Some(why) = self.disabled(id) { tip = format!("{tip} — {why}"); }
         tip
     }

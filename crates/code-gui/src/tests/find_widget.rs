@@ -123,7 +123,7 @@ fn a_hovered_button_shows_its_tooltip_and_the_keys_it_names_run_it(cx: &mut Test
     assert_eq!(hover(&mut v, FindControl::Next), "Next Match (Enter, F3)");
     assert_eq!(hover(&mut v, FindControl::Previous), "Previous Match (Shift+Enter, Shift+F3)");
     assert_eq!(hover(&mut v, FindControl::Option(FindOption::Word)), "Whole Word (Alt+W)");
-    assert_eq!(hover(&mut v, FindControl::Close), "Close (Escape)");
+    assert_eq!(hover(&mut v, FindControl::Close), "Close (Escape) · Back to Editor (F6)");
     assert_eq!(hover(&mut v, FindControl::ToggleReplace), "Toggle Replace (Ctrl+Alt+R)");
     v.simulate_keystrokes("enter f3");
     assert_eq!(find_counter(&v, &f), "3 of 4");
@@ -199,4 +199,17 @@ fn the_replace_chord_opens_find_from_the_text_and_alt_l_limits_it(cx: &mut TestA
     let v = visual(cx, &f);
     assert_eq!(find_box(&v, &f).in_selection, Some(true), "Alt+L, its tooltip's key, turns Find in Selection on");
     assert_eq!(find_counter(&v, &f), "1 of 3");
+}
+
+#[gpui::test]
+fn f6_gives_the_text_the_keys_and_the_box_keeps_its_matches(cx: &mut TestAppContext) {
+    let f = fixture(cx, Some(("a.rs", b"foo foo foo\n")));
+    let mut v = opened(cx, &f, "ctrl-f f o o");
+    v.simulate_keystrokes("f6");
+    assert_eq!(f.view.read_with(&v, |r, _| r.find_focus), None);
+    assert_eq!(find_counter(&v, &f), "1 of 3", "the box and its matches stay");
+    v.simulate_keystrokes("f3");
+    assert_eq!(find_counter(&v, &f), "2 of 3");
+    v.simulate_keystrokes("escape");
+    assert!(f.view.read_with(&v, |r, _| r.session().state().active().unwrap().find().is_none()), "Escape closes the find");
 }

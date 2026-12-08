@@ -7037,9 +7037,12 @@ fn scrollbars_replay_the_same_drag_page_and_mark_outcomes_in_both_adapters(cx: &
         tui.dispatch(Command::Scroll(0));
         draw(visual, tui, terminal);
     };
-    // The terminal's find prompt is modal; Enter accepts it and the matches (and their marks) stay.
-    tui.handle(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+    // The terminal's find prompt is modal; F6 gives the text the keys and the matches (and their marks) stay, as in
+    // the GUI, whose box gives the keys back the same way.
+    visual.simulate_keystrokes("f6");
+    tui.handle(Event::Key(KeyEvent::new(KeyCode::F(6), KeyModifiers::NONE)));
     assert!(tui.modal.is_none() && found(tui.session.state()));
+    assert!(gui.read_with(&visual, |view, _| view.find_focus.is_none() && found(view.session().state())));
     reset(&mut visual, &mut tui, &mut terminal);
     let gui_top = |visual: &VisualTestContext| gui.read_with(visual, |view, _| view.session().state().active().unwrap().top_line());
     let line_of_caret = |s: &State| s.view(s.active().unwrap().id()).unwrap().snapshot().line_of(s.selection().unwrap().head);

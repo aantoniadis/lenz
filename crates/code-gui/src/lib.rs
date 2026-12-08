@@ -1711,6 +1711,12 @@ impl ReaderView {
                     self.dispatch(Command::OpenFind { replace: false }, cx);
                     self.find_query_cursor(true, cx);
                 }
+                // F6 in the find box: the text takes the keys; the box and its matches stay.
+                InterfaceAction::FindToEditor => {
+                    self.find_focus = None;
+                    self.find_replace = false;
+                    cx.notify();
+                }
                 // Ctrl+H: find with the replace row shown and given the keys; again from that row, the row closes.
                 InterfaceAction::ToggleReplace => {
                     let pane = self.session.state().focused_pane();
@@ -2288,6 +2294,8 @@ impl ReaderView {
             // Several cursors: Escape goes back to one before it closes anything else. The add-cursor and
             // next-occurrence chords come from the keymap, above, so a preset or an override moves them.
             ("escape", false, false) if self.session.disabled(CommandId::CollapseSelections).is_none() => self.run(CommandId::CollapseSelections, window, cx),
+            // Then a find kept open while the text has the keys (F6 or a click) closes, as in the terminal.
+            ("escape", false, false) if self.session.state().active().is_some_and(|t| t.find().is_some()) => self.close_find(cx),
             // macOS: Cmd+Left/Right go to the line's ends and Cmd+Up/Down to the document's, as there natively and in
             // IntelliJ's macOS keymap; Shift selects. With macOS Word Motion, Option+arrows move by word (before Back/Forward).
             (arrow @ ("left" | "right" | "up" | "down"), true, shift) if k.modifiers.platform && !k.modifiers.control => {

@@ -1036,6 +1036,11 @@ impl App {
             InterfaceAction::SearchProject => Prompt::Search,
             InterfaceAction::FindInFile => Prompt::Find,
             InterfaceAction::ToggleReplace => return self.toggle_replace(),
+            // F6 in the find prompt: the text takes the keys and the find stays.
+            InterfaceAction::FindToEditor => {
+                if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::Find) { self.close_modal(); }
+                return;
+            }
             InterfaceAction::GoToLine => Prompt::GoTo,
             InterfaceAction::FindDeclarations => Prompt::Declarations,
             InterfaceAction::Symbols => Prompt::Symbols,
@@ -3048,6 +3053,9 @@ impl App {
             } else if self.focus == Focus::Text && self.session.disabled(CommandId::CollapseSelections).is_none() {
                 // Several cursors go back to one before Esc means leaving the text.
                 self.run(CommandId::CollapseSelections);
+            } else if self.focus == Focus::Text && self.session.state().active().is_some_and(|t| t.find().is_some()) {
+                // A find kept after F6 or a click in the text closes next, as from its prompt.
+                self.dispatch(Command::CloseFind);
             } else {
                 self.focus = Focus::Text;
             }
@@ -3604,7 +3612,8 @@ impl App {
                 return;
             }
             // The find box: a mark runs its command and a field takes the keys. The chevron shows or hides the replace
-            // row; a click outside leaves the prompt and keeps the matches, as the GUI's box gives the text the keys.
+            // row; a click outside leaves the prompt and keeps the find (as the GUI's box gives the text the keys), then
+            // lands where it was made: in the text it places the caret, and F3 / Shift+F3 still step the matches.
             if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::Find)
                 && matches!(event.kind, MouseEventKind::Down(MouseButton::Left))
             {
@@ -3623,6 +3632,7 @@ impl App {
                     m.secondary_focus = i == 1;
                 } else if !self.layout.modal.contains(point) {
                     self.close_modal();
+                    return self.mouse(event);
                 }
                 return;
             }

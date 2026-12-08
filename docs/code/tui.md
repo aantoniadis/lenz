@@ -485,7 +485,7 @@ the Last saved pane remains read-only.
 | Copy / paste files in the explorer | Ctrl+C / Ctrl+V with explorer focus; right-click also copies the name, full/relative paths and opens file/folder Git history |
 | Compare two explorer entries | Space on each (or Ctrl+click where the terminal reports it), then Ctrl+D; Esc forgets them |
 | Open in editor / default app, compare with | File menu or right-click: Open in Editor, Open with Default App, Compare Saved Disk Inputs… (a typed path; Lenz Diff's terminal app runs in this terminal until it quits) |
-| Find in file / next / previous | Ctrl-F or `/`; Enter / Shift-Enter or F3 / Shift-F3; Up / Down walk earlier searches |
+| Find in file / next / previous | Ctrl-F or `/`; Enter / Shift-Enter or F3 / Shift-F3; Up / Down walk earlier searches; F6 back to the text with the matches kept |
 | Find with replace / select all matches | Ctrl-Alt-R (IntelliJ), or Tab in find; Select All Matches in F10 → Find (Alt-Enter in the VS Code keymap's find) |
 | Find in selection / preserve case | Alt-L in find, or the ≡ mark; the AB mark in the replace row |
 | Replace current / every match | In find: Tab to the Replace field, Enter replaces the match; Alt-A replaces all (also F10 → Find) |
@@ -595,7 +595,10 @@ servers while rebuilding local symbols. Both controls also appear in F10 and Fin
 [cache and rebuild controls](providers.md#saved-declarations-and-rebuilding) for settings and limits.
 
 The finder accepts `name:line[:column]`. Go to line accepts `line`, `line:column` or `line,column` and reports
-invalid input. Find updates while typing; Enter and F3 step while the prompt stays open, and Esc closes find.
+invalid input. Find updates while typing; Enter and F3 step while the prompt stays open, and Esc closes find. F6
+(shown in the prompt's hint and the × mark's tooltip) or a click in the text leaves the prompt and keeps the find: the
+click places the caret, the matches and their scrollbar marks stay, F3 / Shift-F3 keep stepping, and Esc in the text
+then closes the find.
 
 The find prompt draws the GUI box's rows in cells: the chevron, the query, the Aa / ab / .* marks, the counter ("3 of
 19" or "No results") and ↑ ↓ ≡ ×, then the Replace row with AB, Replace and All. Every mark is clickable, and the

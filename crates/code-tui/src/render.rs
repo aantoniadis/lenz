@@ -2011,8 +2011,8 @@ impl App {
 }
 
 /// What the find prompt's footer says under its fields.
-const FIND_HINT: &str = "Enter replaces · Alt+A all · Shift+Tab query · Esc closes";
-const FIND_QUERY_HINT: &str = "Enter next · Shift+Enter previous · ↑↓ history · Tab replace · Esc closes";
+const FIND_HINT: &str = "Enter replaces · Alt+A all · Shift+Tab query · F6 editor · Esc closes";
+const FIND_QUERY_HINT: &str = "Enter next · Shift+Enter previous · Tab replace · F6 editor · ↑↓ history · Esc closes";
 
 /// The find prompt's rows laid out in `width` cells: the fields' and counter's (x, width), and each mark's command,
 /// x, width and row. The query keeps priority: the toggles (and the chevron) go first, then the buttons, then the

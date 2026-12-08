@@ -56,6 +56,8 @@ pub enum InterfaceAction {
     FindInFile,
     /// Open find with its replace row shown and focused, or hide the row when the find box has the keys and shows it.
     ToggleReplace,
+    /// Give the text the keys, keeping the find box's matches (F6 in the box).
+    FindToEditor,
     GoToLine,
     FindDeclarations,
     Symbols,
@@ -261,6 +263,7 @@ impl Session {
             CommandId::ReplaceAll => Command::ReplaceFind { all: true },
             CommandId::ListMatches => Command::ListMatches,
             CommandId::ToggleReplace => return CatalogAction::Interface(InterfaceAction::ToggleReplace),
+            CommandId::FindToEditor => return CatalogAction::Interface(InterfaceAction::FindToEditor),
             CommandId::FindInSelection => Command::ToggleFindInSelection,
             CommandId::PreserveCase => Command::TogglePreserveCase,
             CommandId::SelectAllMatches => Command::SelectAllMatches,
@@ -724,7 +727,7 @@ impl CommandId {
             | Self::Documentation | Self::NextProblem | Self::PreviousProblem | Self::ShowProblems | Self::CheckProjectSyntax | Self::CancelProjectSyntax | Self::ShowInSource | Self::FollowLink => G::Navigate,
             Self::SearchEverywhere | Self::NameLetterSearch | Self::RankNearbyFiles | Self::FindSymbol | Self::FindAction | Self::FindFile | Self::SearchProject | Self::ProjectReplace | Self::RenameSymbol | Self::ApplyWorkspaceEdit | Self::CancelWorkspaceEdit | Self::FindInFile | Self::NextMatch | Self::PreviousMatch
             | Self::CloseFind | Self::MatchCase | Self::WholeWord | Self::RegularExpression | Self::ReplaceMatch | Self::ReplaceAll | Self::ListMatches
-            | Self::ToggleReplace | Self::FindInSelection | Self::PreserveCase | Self::SelectAllMatches | Self::FindHistoryBack | Self::FindHistoryForward
+            | Self::ToggleReplace | Self::FindInSelection | Self::PreserveCase | Self::SelectAllMatches | Self::FindHistoryBack | Self::FindHistoryForward | Self::FindToEditor
             | Self::FindDeclarations | Self::RerunSearch | Self::CloseResults | Self::ToggleResults | Self::StopSearch | Self::FoldAllResults | Self::NextResult | Self::PreviousResult | Self::PreviousResults | Self::NextResults | Self::Usages | Self::Symbols
             | Self::FileSymbols => G::Find,
             Self::SelectAll | Self::Copy | Self::CopyCodeBlock | Self::Cut | Self::Paste | Self::Delete | Self::Undo | Self::Redo | Self::ExtendSelection | Self::ShrinkSelection

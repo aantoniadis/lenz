@@ -307,9 +307,15 @@ fn the_keymap_steps_with_the_prompt_closed_and_opens_find_with_its_replace_row()
     let dir = tempfile::tempdir().unwrap();
     let (mut a, _path) = open(dir.path(), "foo foo foo\n");
     find_prompt(&mut a, "foo");
-    // A click in the text leaves the prompt; the matches stay and F3 / Shift+F3 (now keymap bindings) step them.
-    super::click(&mut a, 20, 10);
+    // A click in the text leaves the prompt and places the caret there; the matches stay and F3 / Shift+F3 (keymap
+    // bindings) step them.
+    draw(&mut a, 120, 30);
+    let row = a.layout.panes[0].rows.iter().find(|(_, line, _)| *line == 0).map(|(y, _, _)| *y).unwrap();
+    let x = a.layout.panes[0].text.x + 9;
+    super::click(&mut a, x, row);
     assert!(a.modal.is_none());
+    assert!(a.session.state().active().unwrap().find().is_some_and(|f| f.matches().len() == 3), "the find stays");
+    assert_eq!(a.session.state().selection().map(|s| s.head), Some(9), "the click placed the caret");
     let counter = |a: &App| a.session.state().active().unwrap().find().unwrap().counter();
     key(&mut a, KeyCode::F(3), KeyModifiers::NONE);
     assert_eq!(counter(&a), "2 of 3");
@@ -322,4 +328,37 @@ fn the_keymap_steps_with_the_prompt_closed_and_opens_find_with_its_replace_row()
     type_text(&mut a, "x");
     assert_eq!(a.session.replace_text(), "x");
     assert_eq!(a.session.state().active().unwrap().find().unwrap().query(), "foo");
+}
+
+#[test]
+fn f6_gives_the_text_the_keys_and_keeps_the_find_until_escape() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, path) = open(dir.path(), "foo foo foo\n");
+    find_prompt(&mut a, "foo");
+    let screen = draw_screen(&mut a, 80, 24);
+    assert!(screen.contains("F6 editor"), "the hint names the key: {screen}");
+    // Close's tooltip names it too.
+    draw(&mut a, 80, 24);
+    let r = mark(&a, CommandId::CloseFind);
+    a.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Moved, column: r.x, row: r.y, modifiers: KeyModifiers::NONE }));
+    assert!(draw_screen(&mut a, 80, 24).contains("Close (Escape) · Back to Editor (F6)"));
+    // From the replace row as well as the query.
+    key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
+    key(&mut a, KeyCode::F(6), KeyModifiers::NONE);
+    assert!(a.modal.is_none());
+    let find = |a: &App| a.session.state().active().unwrap().find().map(|f| f.counter());
+    assert_eq!(find(&a).as_deref(), Some("1 of 3"), "the find and its matches stay");
+    assert!(draw_screen(&mut a, 80, 24).contains("foo foo foo"));
+    // The text has the keys: typing edits it at the caret; F3 still steps the matches.
+    key(&mut a, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(find(&a).as_deref(), Some("2 of 3"));
+    key(&mut a, KeyCode::F(3), KeyModifiers::SHIFT);
+    assert_eq!(find(&a).as_deref(), Some("1 of 3"));
+    key(&mut a, KeyCode::Right, KeyModifiers::NONE);
+    type_text(&mut a, "!");
+    assert_eq!(text(&a), "foo! foo foo\n");
+    // Escape closes the find.
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(find(&a), None);
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "foo foo foo\n", "nothing is written");
 }

@@ -866,7 +866,9 @@ selected so typing replaces it: matches are tinted as you type and the counter r
 10,000 are listed). The query row holds the replace row's chevron, the query with its Aa, ab and .* toggles, the
 counter and the ↑ previous, ↓ next, ≡ Find in Selection and × close buttons; each button's tooltip names its action and
 its keys in the active keymap, and a disabled one says why. Enter / Shift+Enter or F3 / Shift+F3 step, Up / Down in the
-query walk the last 50 searches (kept while Lenz Code runs), Escape closes. Alt+C, Alt+W and Alt+R match case, whole
+query walk the last 50 searches (kept while Lenz Code runs), Escape closes. F6 (Back to Editor, named in the ×
+button's tooltip) or a click in the text gives the text the keys and keeps the box and its matches; F3 / Shift+F3 still
+step them, and Escape in the text then closes the find. Alt+C, Alt+W and Alt+R match case, whole
 words or a regular expression; the options are shared with project search while the reader runs. Find in Selection
 (Alt+L) keeps only the matches inside the selection the find opened from. Alt+Enter lists every match in the results
 panel in the IntelliJ keymap; in the VS Code keymap it is **Select All Matches** and Alt+M lists them. Select All

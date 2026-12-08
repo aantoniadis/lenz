@@ -190,7 +190,7 @@ fn widget_tooltips_name_the_action_and_its_keys_in_the_active_keymap() {
     assert_eq!(tips(&s), [
         "Next Match (Enter, F3)", "Previous Match (Shift+Enter, Shift+F3)", "Match Case (Alt+C)", "Whole Word (Alt+W)",
         "Regular Expression (Alt+R)", "Find in Selection (Alt+L) — Select text, then open find", "Preserve Case", "Replace (Enter)",
-        "Replace All (Alt+A)", "Close (Escape)", "Toggle Replace (Ctrl+Alt+R)", "Select All Matches (Ctrl+Alt+Shift+J)",
+        "Replace All (Alt+A)", "Close (Escape) · Back to Editor (F6)", "Toggle Replace (Ctrl+Alt+R)", "Select All Matches (Ctrl+Alt+Shift+J)",
     ].map(str::to_owned));
     s.dispatch(Command::SetKeymapPreset(crate::keymap::KeymapPreset::VsCode));
     let vs = tips(&s);
