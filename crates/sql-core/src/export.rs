@@ -133,32 +133,32 @@ fn writeln_end(out: &mut impl Write, line: &str, end: &str) -> io::Result<()> {
 
 /// A file being written beside `target`, renamed over it by [`Pending::keep`]; dropped unkept, it is removed.
 pub struct Pending {
-    temp: PathBuf,
+    temp: tempfile::TempPath,
     target: PathBuf,
-    kept: bool,
 }
 
 impl Pending {
-    /// Creates the temporary file in `target`'s folder, so the rename stays on one file system.
+    /// Creates the temporary file in `target`'s folder, so the rename stays on one file system: a new name that no
+    /// link can stand in for. A file it replaces keeps its permissions; a new one gets any program's (0666 less the
+    /// umask), not a temporary file's 0600.
     pub fn create(target: &Path) -> io::Result<(Self, BufWriter<File>)> {
         let name = target.file_name().map_or_else(Default::default, |n| n.to_string_lossy().into_owned());
-        let temp = target.with_file_name(format!(".{name}.lenz-export-{}", std::process::id()));
-        let file = File::create(&temp)?;
-        Ok((Self { temp, target: target.to_owned(), kept: false }, BufWriter::new(file)))
+        let folder = target.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        let prefix = format!(".{name}.");
+        let mut builder = tempfile::Builder::new();
+        builder.prefix(&prefix).suffix(".lenz-export");
+        #[cfg(unix)]
+        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+        let (file, temp) = builder.tempfile_in(folder)?.into_parts();
+        #[cfg(unix)]
+        if let Ok(old) = std::fs::metadata(target) { file.set_permissions(old.permissions())?; }
+        Ok((Self { temp, target: target.to_owned() }, BufWriter::new(file)))
     }
 
     /// The finished file takes the target's place.
-    pub fn keep(mut self, file: BufWriter<File>) -> io::Result<()> {
+    pub fn keep(self, file: BufWriter<File>) -> io::Result<()> {
         file.into_inner().map_err(|e| e.into_error())?.sync_all()?;
-        std::fs::rename(&self.temp, &self.target)?;
-        self.kept = true;
-        Ok(())
-    }
-}
-
-impl Drop for Pending {
-    fn drop(&mut self) {
-        if !self.kept { let _ = std::fs::remove_file(&self.temp); }
+        self.temp.persist(&self.target).map_err(|e| e.error)
     }
 }
 
@@ -259,6 +259,29 @@ mod tests {
         assert_eq!(write(&target, Format::Csv, &columns, rows.iter().map(Vec::as_slice)).unwrap(), 3);
         assert_eq!(std::fs::read_to_string(&target).unwrap(), include_str!("golden/export.csv"));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_replaced_file_keeps_its_permissions_and_a_link_at_a_guessable_name_is_never_followed() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("out.csv");
+        std::fs::write(&target, "old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        let row = [Value::Integer(1)];
+        write(&target, Format::Csv, &["x".into()], [&row[..]]).unwrap();
+        assert_eq!(mode(&target), 0o600, "a private file stays private");
+        let new = dir.path().join("new.csv");
+        write(&new, Format::Csv, &["x".into()], [&row[..]]).unwrap();
+        assert_ne!(mode(&new), 0o600, "a new file is not a temporary one's");
+        // The old temporary name, made a link to another file beforehand, is not written through.
+        let elsewhere = dir.path().join("elsewhere");
+        std::fs::write(&elsewhere, "mine").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, dir.path().join(format!(".out.csv.lenz-export-{}", std::process::id()))).unwrap();
+        write(&target, Format::Csv, &["x".into()], [&row[..]]).unwrap();
+        assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "mine");
     }
 
     #[test]

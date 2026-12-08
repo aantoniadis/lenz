@@ -27,13 +27,14 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-platform-verifier = "0.7"
 # Passwords in the OS keyring: Secret Service (pure Rust, zbus), Keychain, Credential Manager.
 keyring = "4"
+# Exports write a temporary file beside their target; already in the workspace through lenz-content.
+tempfile = "3"
 
 # DuckDB's CLI is interrupted with SIGINT; already in the workspace through code-core.
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.4", features = ["process"] }
 
 [dev-dependencies]
-tempfile = "3"
 
 [lints]
 workspace = true
