@@ -301,3 +301,25 @@ fn the_find_box_compacts_by_priority_and_survives_tiny_terminals() {
     draw(&mut a, 80, 24);
     assert_eq!(text(&a), "foo foo\n");
 }
+
+#[test]
+fn the_keymap_steps_with_the_prompt_closed_and_opens_find_with_its_replace_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _path) = open(dir.path(), "foo foo foo\n");
+    find_prompt(&mut a, "foo");
+    // A click in the text leaves the prompt; the matches stay and F3 / Shift+F3 (now keymap bindings) step them.
+    super::click(&mut a, 20, 10);
+    assert!(a.modal.is_none());
+    let counter = |a: &App| a.session.state().active().unwrap().find().unwrap().counter();
+    key(&mut a, KeyCode::F(3), KeyModifiers::NONE);
+    assert_eq!(counter(&a), "2 of 3");
+    key(&mut a, KeyCode::F(3), KeyModifiers::SHIFT);
+    assert_eq!(counter(&a), "1 of 3");
+    // Ctrl+Alt+R from the text opens find with the replace row shown and focused; typing goes to the replacement.
+    key(&mut a, KeyCode::Char('r'), KeyModifiers::CONTROL | KeyModifiers::ALT);
+    settle(&mut a, settled);
+    assert!(a.modal.as_ref().is_some_and(|m| m.kind == Prompt::Find && m.secondary_focus) && a.session.replace_open());
+    type_text(&mut a, "x");
+    assert_eq!(a.session.replace_text(), "x");
+    assert_eq!(a.session.state().active().unwrap().find().unwrap().query(), "foo");
+}

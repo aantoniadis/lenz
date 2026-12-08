@@ -1437,11 +1437,11 @@ pub(crate) mod tests {
         key(&mut app, KeyCode::Char('/'));
         key(&mut app, KeyCode::Char('x'));
         assert_eq!(app.session.find().unwrap().hits().len(), lenz::find::MAX_HITS);
-        assert!(screen(&mut app, 80, 20).contains("1/10,000+"));
+        assert!(screen(&mut app, 80, 20).contains("1 of 10,000+"));
         key(&mut app, KeyCode::Enter);
         app.handle(Event::Key(KeyEvent::new(KeyCode::F(3), KeyModifiers::SHIFT)));
         assert_eq!(app.session.find().unwrap().at(), Some(lenz::find::MAX_HITS - 1));
-        assert_eq!(app.session.find().unwrap().counter(), "10000/10,000+");
+        assert_eq!(app.session.find().unwrap().counter(), "10000 of 10,000+");
         assert_eq!(app.session.notice(), Some("Search wrapped"));
     }
 

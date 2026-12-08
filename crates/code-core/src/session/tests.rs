@@ -7095,7 +7095,7 @@ fn a_running_find_keeps_the_last_matches_and_never_says_no_matches() {
     s.dispatch(Command::Find("foo".into()));
     let f = s.state().active().unwrap().find().unwrap();
     assert!(f.pending() && !f.matches().is_empty(), "the last matches stay drawn until the new ones arrive");
-    assert_ne!(f.counter(), "No matches");
+    assert_ne!(f.counter(), "No results");
     settle(&mut s, found);
     assert_eq!(s.state().active().unwrap().find().unwrap().query(), "foo");
 }

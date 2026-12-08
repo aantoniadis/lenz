@@ -2996,8 +2996,6 @@ impl App {
                 Some(CommandId::PreviousTab)
             }
             (KeyCode::Tab, true, false, _) => Some(CommandId::NextTab),
-            (KeyCode::F(3), _, true, _) => Some(CommandId::PreviousMatch),
-            (KeyCode::F(3), _, false, _) => Some(CommandId::NextMatch),
             (KeyCode::Left, true, _, true) => {
                 self.dispatch(Command::ScrollColumn(
                     self.session.state().column().saturating_sub(4),

@@ -182,3 +182,21 @@ fn ctrl_f_seeds_the_word_at_the_caret_and_select_all_matches_makes_cursors(cx: &
     assert_eq!(count, 2);
     assert_eq!(f.view.read_with(&v, |r, _| r.find_focus), None, "the new cursors take the keys");
 }
+
+#[gpui::test]
+fn the_replace_chord_opens_find_from_the_text_and_alt_l_limits_it(cx: &mut TestAppContext) {
+    let f = fixture(cx, Some(("a.rs", b"foo\nfoo foo\nfoo\n")));
+    settle(cx, &f, |v| v.session().state().current_source().is_some());
+    f.view.update(cx, |r, cx| r.dispatch(Command::Select(code_core::session::Selection { anchor: 4, head: 15 }), cx));
+    // IntelliJ's Toggle Replace from the text: find opens with the replace row shown and focused.
+    let mut v = opened(cx, &f, "ctrl-alt-r");
+    assert!(f.view.read_with(&v, |r, _| r.session().replace_open() && r.find_replace && r.find_focus.is_some()));
+    v.simulate_keystrokes("x");
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().replace_text().to_owned()), "x");
+    v.simulate_keystrokes("shift-tab f o o alt-l");
+    drop(v);
+    settle(cx, &f, find_settled);
+    let v = visual(cx, &f);
+    assert_eq!(find_box(&v, &f).in_selection, Some(true), "Alt+L, its tooltip's key, turns Find in Selection on");
+    assert_eq!(find_counter(&v, &f), "1 of 3");
+}
