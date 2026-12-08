@@ -510,8 +510,11 @@ fn click(app: &mut App, column: u16, row: u16) {
     settle(app);
 }
 
-fn active_text(app: &App) -> String {
-    let s = app.editor.session().state();
+fn active_text(app: &App) -> String { buffer(app.editor.session()) }
+
+/// The active file's text as Lenz Code holds it, saved or not.
+pub(crate) fn buffer(session: &code_core::session::Session) -> String {
+    let s = session.state();
     s.active().and_then(|t| s.view(t.id())).and_then(|v| { let snap = v.snapshot(); snap.copy_range(0..snap.len_bytes()) }).unwrap_or_default()
 }
 

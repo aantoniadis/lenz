@@ -146,6 +146,17 @@ fn a_console_session_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     let tui_copy = String::from_utf8(base64::engine::general_purpose::STANDARD.decode(encoded).unwrap()).unwrap();
     assert_eq!(gui_copy, tui_copy, "copied text");
     assert_eq!(gui_copy.lines().count(), 2);
+    // A paste while the grid holds the keys reaches no text in either.
+    gui.v.simulate_keystrokes("f6 ctrl-v");
+    gui.settle();
+    tui_keys(&mut tui, &[(KeyCode::F(6), none)]);
+    tui.handle(crossterm::event::Event::Paste(tui_copy));
+    let (.., area, _, _, file) = compare(&mut gui, &mut tui, "a paste with the grid holding the keys");
+    assert_eq!((area, file), (Area::Results, text.clone()));
+    let gui_text = gui.window.read_with(&gui.v, |w, cx| crate::tests::buffer(w.session(cx))).unwrap();
+    assert_eq!((gui_text, crate::tests::buffer(tui.editor.session())), (text.clone(), text.clone()), "the console's text, unsaved");
+    gui.v.simulate_keystrokes("escape");
+    tui_keys(&mut tui, &[(KeyCode::Esc, none)]);
     let (statements, ..) = compare(&mut gui, &mut tui, "the grid");
     assert_eq!(statements[0].2, 2 * sql_core::result::PAGE, "a second page was fetched");
     assert_eq!((statements[0].3, statements[0].4), (Some((0, false)), Some(2 * sql_core::result::PAGE - 1)), "descending");
