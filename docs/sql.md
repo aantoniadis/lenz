@@ -46,9 +46,11 @@ control shows its outcome (✓ done, ✗ failed, ○ stopped or skipped); clicki
 The **results pane** keeps a tab per statement of the last run: a table fetched 500 rows at a time (Fetch More, or
 moving past the last row), bounded at 200,000 rows or 64 MiB, with view-only sort and filter and a value viewer.
 NULL is dimmed and distinct from empty text. Select values by click, drag or Shift+arrows and copy them as
-tab-separated text with Ctrl+C (with column names: Ctrl+Shift+C, `Y` in the terminal). **Chart Result…** draws a
-bar, line, scatter or histogram chart of the fetched rows; **Export Result…** writes CSV, TSV, JSON or JSON Lines,
-either the fetched rows or the whole result read again. **Query History** keeps each connection's last 1,000
+tab-separated text with Ctrl+C (with column names: Ctrl+Shift+C, `Y` in the terminal). The heading's **Table |
+Chart** toggle (or `c`) shows the fetched rows as a bar, line, scatter or histogram chart, guessed from the columns
+the first time; a side bar beside it changes the kind, X, series and Y columns, each change drawn at once, and the
+Y columns are listed in their series' colours. **Export Result…**, or the heading's **CSV** button with CSV chosen,
+writes CSV, TSV, JSON or JSON Lines, either the fetched rows or the whole result read again. **Query History** keeps each connection's last 1,000
 statements, without their values.
 
 ## Writing

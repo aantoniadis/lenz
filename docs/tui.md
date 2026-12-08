@@ -98,12 +98,21 @@ preview tab keeps the tab, so the next file opened does not replace it. A filter
   cursor's value. Ctrl+C copies it tab-separated (NULL empty, fields with tabs, line breaks or quotes quoted);
   **Copy with Headers** (Ctrl+Shift+C in the GUI, `Y` in the terminal, both in F7) adds the column names; `y`
   copies in the terminal too, through OSC 52.
-- Charts: **Chart Result…** (F7, or `c` in the grid) opens a dialog: Kind (bar, line, scatter, histogram), X,
-  Series and a Y row per column, changed with Left/Right or Enter (Space in the terminal toggles a Y); a column
-  that is not numeric is refused as Y with its reason. Enter on **Show Chart** draws it in place of the table, from
-  the fetched rows in the grid's view, with "plotted N rows" under it: the GUI paints it, the terminal draws braille
-  lines and points and half-block bars. `c` again (or **Show Table**) returns to the table, scrolled as it was.
-- Export: **Export Result…** (F7, or `e` in the grid) writes CSV (RFC 4180), TSV, JSON (an array of objects, numbers,
+- Charts: the results heading's **Table | Chart** toggle (**Show Chart** and **Show Table** in F7, `c` in the grid)
+  draws the fetched rows in the grid's view as a chart in place of the table, with no dialog: the first time with a
+  kind, X and Y columns guessed from them, after that as it was left; the table returns scrolled as it was. A result
+  without a number column has its Chart segment dimmed, and a click says why. A side bar to the chart's right (above
+  it in a narrow pane; none in a tiny one) changes it, each change drawn at once: the kind, X and Series pickers
+  (‹ steps back, the name and › forward) and the Y columns, which show their series' colours as the legend; the X
+  column and a column that is not numeric are dimmed and refused as Y with their reason. **Edit Chart…** (F7, or
+  Enter on the chart) lists the same settings for the keys, changed with Left/Right or Enter (Space in the terminal
+  toggles a Y) and drawn at once behind the list; Done or Escape closes it. Under the chart "plotted N rows", or
+  under the pointer its nearest X and values. The GUI paints round 1-2-5 ticks over faint rules, every category label
+  that fits (else shortened), the axes' column names, bars with gaps and rounded ends, and a crosshair with a box of
+  the values under the pointer; the terminal draws braille lines and points and half-block bars on the same ticks,
+  with every category label that fits and a column marking the pointer.
+- Export: **Export Result…** (F7, `e` in the grid, or the results heading's **CSV** button, which opens it with CSV
+  and its path chosen, so Enter saves) writes CSV (RFC 4180), TSV, JSON (an array of objects, numbers,
   booleans and NULL typed) or JSON Lines. The file path is typed in the dialog (`~/` is the home folder; the home folder is
   offered first), Left/Right change the format and rows; an existing file is replaced only after a second Export.
   The fetched rows (in the view's order) are written at once; **Whole result** runs a plain read (SELECT, VALUES,

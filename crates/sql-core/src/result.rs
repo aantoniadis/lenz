@@ -154,6 +154,11 @@ impl Rows {
         counts.iter().enumerate().max_by_key(|(_, n)| **n).filter(|(_, n)| **n > 0).map_or(Cow::Borrowed("null"), |(i, _)| Cow::Borrowed(names[i]))
     }
 
+    /// Whether column `i`'s fetched values are only numbers, NULL aside, and at least one: a chart can plot it.
+    pub fn only_numbers(&self, i: usize) -> bool {
+        self.counts.get(i).is_some_and(|c| c[0] + c[1] > 0 && c[2] + c[3] + c[4] == 0)
+    }
+
     /// Whether column `i` holds numbers, so the grid aligns it right.
     pub fn numeric(&self, i: usize) -> bool {
         let label = self.type_label(i).to_ascii_lowercase();

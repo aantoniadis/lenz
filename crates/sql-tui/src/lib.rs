@@ -28,6 +28,7 @@ use lenz_terminal_ui::tree;
 use sql_core::{Area, Command, Config, Dialog, Effect, GridMove, MENU, Move, Probe, Sql, State, Statement, Stop, Tx, connections::Kind, panel::Item};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
+mod chart;
 #[cfg(test)]
 mod tests;
 #[cfg(all(test, feature = "gui-test"))]
@@ -211,6 +212,11 @@ pub struct App {
     menu_box: Rect,
     /// The write transaction's bar at the last draw, with its Commit and Rollback buttons' columns.
     tx_at: (Rect, Vec<(std::ops::Range<u16>, Command)>),
+    /// The results heading's toggle and CSV button and the chart's side bar at the last draw, each with its command.
+    controls_at: Vec<(Rect, Command)>,
+    /// Where the last draw put the chart's plot, and the X value under the pointer there.
+    plot_at: chart::PlotAt,
+    hover: Option<f64>,
 }
 
 impl App {
@@ -240,6 +246,9 @@ impl App {
             menu_at: None,
             menu_box: Rect::default(),
             tx_at: (Rect::default(), Vec::new()),
+            controls_at: Vec::new(),
+            plot_at: None,
+            hover: None,
         };
         app.sql.sync(&mut app.editor);
         app
@@ -446,10 +455,12 @@ impl App {
             KeyCode::Esc => Command::SwitchArea,
             _ if shift && to.is_some() => Command::ExtendSelection(to.unwrap_or(GridMove::Up)),
             _ if to.is_some() => Command::MoveValue(to.unwrap_or(GridMove::Up)),
+            // The chart's settings as a list for the keys; the table's value in full.
+            KeyCode::Enter if self.sql.ready(&Command::ShowTable, self.editor.session()).is_ok() => Command::ChartResult,
             KeyCode::Enter => Command::ViewValue,
             KeyCode::Char('s') => Command::Sort(column),
             KeyCode::Char('c') if self.sql.ready(&Command::ShowTable, self.editor.session()).is_ok() => Command::ShowTable,
-            KeyCode::Char('c') => Command::ChartResult,
+            KeyCode::Char('c') => Command::ShowChart,
             KeyCode::Char('e') => Command::ExportResult,
             KeyCode::Char('f') => Command::FetchMore,
             KeyCode::Char('/') => Command::EditFilter,
@@ -481,6 +492,18 @@ impl App {
         }
         let pane = self.pane_at;
         let inside = !pane.is_empty() && mouse.row >= pane.y && mouse.row < pane.bottom() && mouse.column < pane.right();
+        // The heading's toggle and CSV button, the chart's side bar, and the pointer over the chart.
+        if inside && self.sql.dialog().is_none() && !self.dragging && !self.selecting {
+            let control = self.controls_at.iter().find(|(r, _)| mouse.row >= r.y && mouse.row < r.bottom() && mouse.column >= r.x && mouse.column < r.right());
+            if let (MouseEventKind::Down(MouseButton::Left), Some((_, command))) = (mouse.kind, control) {
+                return self.command(command.clone());
+            }
+            if let MouseEventKind::Moved = mouse.kind {
+                let plot = self.sql.results(self.editor.session()).and_then(|r| r.shown()).and_then(|s| s.plot.clone());
+                self.hover = plot.and_then(|plot| chart::hovered(&plot, self.plot_at, mouse.column, mouse.row));
+                return;
+            }
+        }
         match mouse.kind {
             MouseEventKind::Drag(MouseButton::Left) if self.dragging => {
                 self.pane_rows = self.pane_at.bottom().saturating_sub(mouse.row).max(3);
@@ -655,6 +678,7 @@ impl App {
         let pane = Rect { y: code.bottom(), height: rows, ..area };
         self.pane_at = pane;
         self.tabs_at.clear();
+        self.controls_at.clear();
         let focused = self.sql.dialog().is_none() && self.sql.area() == Area::Editor;
         self.editor.0.draw(frame, code, focused);
         if shown { self.draw_results(frame.buffer_mut(), pane, p); }
@@ -763,47 +787,38 @@ impl App {
             tabs_at.push((x..x + w, n));
             x += w;
         }
-        let hint = if self.sql.area() == Area::Results { "Shift+arrows select · y copy · Y with headers · Enter value · s sort · / filter · f more · c chart · e export · Esc" } else { "F6 results · F9 run · Shift+F9 file · Alt+1 panel · F7 SQL" };
+        let mut controls_at = Vec::new();
+        x = chart::controls(&self.sql, self.editor.session(), s, buf, head, x, p, &mut controls_at);
+        let hint = if self.sql.area() == Area::Results && s.plot.is_some() { "Enter edit chart · c table · e export · Esc" }
+            else if self.sql.area() == Area::Results { "Shift+arrows select · y copy · Y with headers · Enter value · s sort · / filter · f more · c chart · e export · Esc" } else { "F6 results · F9 run · Shift+F9 file · Alt+1 panel · F7 SQL" };
         if hint.width() as u16 + 2 <= head.right().saturating_sub(x) {
             put(buf, Rect { x: head.right() - hint.width() as u16 - 1, ..head }, hint, style(p.dim, p.header_bg));
         }
         let content = Rect { y: area.y + 1, height: area.height.saturating_sub(2), ..area };
         let mut grid = None;
         self.cells_at.clear();
+        let mut plot_at = None;
         match &s.state {
             State::Failed(e) => {
                 for (n, line) in e.lines().take(usize::from(content.height)).enumerate() { put(buf, row(content, n as u16), &format!(" {line}"), base.fg(Color::from_u32(p.error))); }
             }
             _ if s.rows.columns().is_empty() => {}
             // The grid's scroll stays as it was, for the table's return.
-            _ if s.plot.is_some() => if let Some(plot) = &s.plot { draw_chart(buf, content, plot, p) },
+            _ if s.plot.is_some() => if let Some(plot) = &s.plot {
+                plot_at = chart::draw(&self.sql, self.editor.session(), s, plot, self.hover, buf, content, p, &mut controls_at);
+            },
             _ => grid = Some(draw_grid(buf, content, s, self.sql.area() == Area::Results, p, self.grid, &mut self.cells_at)),
         }
         let filter = match self.sql.filtering(self.editor.session()) { Some(f) => format!(" · filter: {f}▏"), None if !s.view.filter.is_empty() => format!(" · filter: {}", s.view.filter), None => String::new() };
-        let summary = s.plot.as_ref().map_or_else(|| s.summary(), |plot| plot.summary());
+        let summary = s.plot.as_ref().map_or_else(|| s.summary(), |plot| chart::readout(plot, self.hover).unwrap_or_else(|| plot.summary()));
         if area.height >= 2 { put(buf, row(area, area.height - 1), &format!(" {summary}{filter}"), base.fg(Color::from_u32(p.dim))); }
         self.tabs_at = tabs_at;
+        self.controls_at = controls_at;
+        // The pointer's value goes with the chart it was over.
+        if plot_at.is_none() || plot_at.map(|a| a.1) != self.plot_at.map(|a| a.1) { self.hover = None; }
+        self.plot_at = plot_at;
         if let Some((at, page)) = grid { (self.grid, self.grid_page) = (at, page); }
     }
-}
-
-/// The shown result's chart in braille (lines and points) or half blocks (bars), with the theme's series colours,
-/// the axis ranges at their ends and middles, and a legend.
-fn draw_chart(buf: &mut Buffer, area: Rect, plot: &sql_core::chart::Plot, p: &Palette) {
-    use ratatui::{symbols::Marker, widgets::{Axis, Chart, Dataset, GraphType, Widget}};
-    use sql_core::chart::Kind as ChartKind;
-    if area.height < 3 || area.width < 8 { return; }
-    let graph = match plot.kind { ChartKind::Line => GraphType::Line, ChartKind::Scatter => GraphType::Scatter, ChartKind::Bar | ChartKind::Histogram => GraphType::Bar };
-    let marker = if graph == GraphType::Bar { Marker::HalfBlock } else { Marker::Braille };
-    let datasets = plot.series.iter().enumerate().map(|(i, s)| Dataset::default().name(s.name.as_str()).marker(marker).graph_type(graph)
-        .style(Style::default().fg(Color::from_u32(sql_core::chart::color(p, i)))).data(&s.points)).collect();
-    let mid = |(a, b): (f64, f64)| (a + b) / 2.0;
-    let dim = style(p.dim, p.bg);
-    Chart::new(datasets)
-        .style(style(p.fg, p.bg))
-        .x_axis(Axis::default().bounds([plot.x.0, plot.x.1]).style(dim).labels([plot.x_label(plot.x.0), plot.x_label(mid(plot.x)), plot.x_label(plot.x.1)]))
-        .y_axis(Axis::default().bounds([plot.y.0, plot.y.1]).style(dim).labels([plot.y_label(plot.y.0), plot.y_label(mid(plot.y)), plot.y_label(plot.y.1)]))
-        .render(area, buf);
 }
 
 /// Lenz SQL's command for `key`, by the keys [`Command::key`] names (the GUI's too, where the terminal reports them).

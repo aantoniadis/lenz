@@ -511,6 +511,12 @@ fn click(app: &mut App, column: u16, row: u16) {
     settle(app);
 }
 
+/// A click on the drawn control (the results heading's or the chart side bar's) that runs `command`.
+pub(crate) fn click_control(app: &mut App, command: &Command) {
+    let Some((at, _)) = app.controls_at.iter().find(|(_, c)| c == command).cloned() else { panic!("{command:?} is drawn: {:?}", app.controls_at) };
+    click(app, at.x, at.y);
+}
+
 fn active_text(app: &App) -> String { buffer(app.editor.session()) }
 
 /// The active file's text as Lenz Code holds it, saved or not.
@@ -666,26 +672,75 @@ fn a_result_charts_in_braille_and_exports_through_keys() {
     screen(&mut app, 100, 30);
     let scrolled = app.grid;
     assert!(scrolled.1 > 0, "the grid scrolled to its last row");
-    keys(&mut app, &[KeyCode::Char('c')]);
     let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, "Show Chart") && shows(&rows, "[ ] Y: city — Not numeric"), "{rows:#?}");
-    // Text as Y is refused and changes nothing.
-    let before = app.sql.dialog().cloned();
-    keys(&mut app, &[KeyCode::Up, KeyCode::Char(' ')]);
-    assert_eq!(app.sql.dialog().cloned().map(|d| matches!(d, Dialog::Chart { .. })), Some(true));
+    assert!(shows(&rows, " Table  Chart   CSV "), "the heading's toggle and button: {rows:#?}");
+    // The Chart segment draws the chart at once, its side bar on the right.
+    click_control(&mut app, &Command::ShowChart);
+    let rows = screen(&mut app, 100, 30);
+    assert_eq!(app.sql.dialog(), None);
+    assert!(shows(&rows, "Line chart · plotted 60 rows") && shows(&rows, "2026-01-01") && shows(&rows, " Kind   ‹ Line"), "{rows:#?}");
+    assert!(rows.iter().any(|r| r.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))), "braille: {rows:#?}");
+    let plot = |app: &App| app.sql.results(app.editor.session()).and_then(|r| r.shown()).and_then(|s| s.plot.clone());
+    let settings = |app: &App| app.sql.results(app.editor.session()).and_then(|r| r.shown()).and_then(|s| s.chart.clone()).unwrap();
+    // The side bar's rows change it: the kind forward, text refused as Y with its reason, a Y column off and on.
+    click_control(&mut app, &Command::ChartKind(sql_core::chart::Kind::Scatter));
+    assert_eq!(plot(&app).unwrap().kind, sql_core::chart::Kind::Scatter);
+    click_control(&mut app, &Command::ChartKind(sql_core::chart::Kind::Bar));
+    let rows = screen(&mut app, 100, 30);
+    assert!(rows.iter().any(|r| r.contains('█') || r.contains('▄')), "half-block bars: {rows:#?}");
+    click_control(&mut app, &Command::ChartY(2));
     assert_eq!(app.sql.notice(), Some(sql_core::chart::NOT_NUMERIC));
-    keys(&mut app, &[KeyCode::Down]);
-    assert_eq!(app.sql.dialog().cloned(), before);
+    click_control(&mut app, &Command::ChartY(1));
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "Choose a Y column"), "the empty chart says why: {rows:#?}");
+    click_control(&mut app, &Command::ChartY(1));
+    click_control(&mut app, &Command::ChartSeries(Some(2)));
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "■ Oslo") && shows(&rows, "■ Kyoto"), "the series' colours: {rows:#?}");
+    click_control(&mut app, &Command::ChartSeries(None));
+    click_control(&mut app, &Command::ChartKind(sql_core::chart::Kind::Line));
+    assert_eq!(settings(&app).series, None);
+    // The pointer over the plot reads its nearest values on the summary line.
+    screen(&mut app, 100, 30);
+    let (at, _) = app.plot_at.expect("a plot");
+    app.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Moved, column: at.x + at.width / 2, row: at.y + 1, modifiers: KeyModifiers::NONE }));
+    let rows = screen(&mut app, 100, 30);
+    assert!(app.hover.is_some() && rows.last().is_some_and(|r| r.contains("· total ")), "{rows:#?}");
+    // Enter lists the same settings for the keys; text as Y is refused there too.
     keys(&mut app, &[KeyCode::Enter]);
     let rows = screen(&mut app, 100, 30);
-    assert!(shows(&rows, "Line chart · plotted 60 rows") && shows(&rows, "2026-01-01") && shows(&rows, "2026-03-01"), "{rows:#?}");
-    assert!(rows.iter().any(|r| r.chars().any(|c| ('\u{2801}'..='\u{28ff}').contains(&c))), "braille: {rows:#?}");
+    assert!(shows(&rows, "Done") && shows(&rows, "[ ] Y: city — Not numeric"), "{rows:#?}");
+    let before = app.sql.dialog().cloned();
+    keys(&mut app, &[KeyCode::End, KeyCode::Up, KeyCode::Char(' ')]);
+    assert_eq!(app.sql.notice(), Some(sql_core::chart::NOT_NUMERIC));
+    keys(&mut app, &[KeyCode::Home]);
+    assert_eq!(app.sql.dialog().cloned(), before);
+    keys(&mut app, &[KeyCode::Right]);
+    assert_eq!(plot(&app).unwrap().kind, sql_core::chart::Kind::Scatter, "drawn at once, behind the list");
+    keys(&mut app, &[KeyCode::Esc]);
+    assert_eq!(app.sql.dialog(), None);
     for &(w, h) in SIZES { screen(&mut app, w, h); }
-    // Back to the table, scrolled as it was.
-    keys(&mut app, &[KeyCode::Char('c')]);
+    // A narrow pane puts the settings above the chart.
+    let rows = screen(&mut app, 50, 30);
+    assert!(rows.iter().any(|r| r.contains("Kind ‹ Scatter ›")), "{rows:#?}");
+    // Back to the table by its segment, scrolled as it was; `c` toggles too.
+    screen(&mut app, 100, 30);
+    click_control(&mut app, &Command::ShowTable);
     let rows = screen(&mut app, 100, 30);
     assert_eq!(app.grid, scrolled);
     assert!(shows(&rows, "2026-03-01") && !shows(&rows, "plotted"), "{rows:#?}");
+    keys(&mut app, &[KeyCode::Char('c')]);
+    assert_eq!(plot(&app).unwrap().kind, sql_core::chart::Kind::Scatter, "the chart as it was left");
+    keys(&mut app, &[KeyCode::Char('c')]);
+    // The CSV button opens the export with CSV and its path chosen: Enter saves.
+    screen(&mut app, 100, 30);
+    click_control(&mut app, &Command::ExportResult);
+    let rows = screen(&mut app, 100, 30);
+    assert!(shows(&rows, "Format: ‹ CSV ›") && shows(&rows, "console-1.csv"), "{rows:#?}");
+    keys(&mut app, &[KeyCode::Enter]);
+    assert_eq!(app.sql.dialog(), None);
+    let written = std::fs::read_to_string(dir.path().join("console-1.csv")).unwrap();
+    assert!(written.starts_with("day,total,city\r\n2026-01-01,0.0,Oslo\r\n"), "{written}");
     // Export: TSV by Right, a typed name, Enter on Export.
     keys(&mut app, &[KeyCode::Char('e'), KeyCode::Up, KeyCode::Up, KeyCode::Right, KeyCode::Backspace, KeyCode::Backspace, KeyCode::Backspace,
         KeyCode::Char('t'), KeyCode::Char('x'), KeyCode::Char('t'), KeyCode::Down, KeyCode::Down]);

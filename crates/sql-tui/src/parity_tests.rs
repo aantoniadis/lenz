@@ -295,8 +295,8 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
     for dir in [gui_dir.path(), tui_dir.path()] { assert!(dir.join("data/lenz-sql/consoles/bee/console.sql").exists()); }
 }
 
-/// A chart drawn and dropped, then an export, through both adapters' keys: the same plot, dialog, notice and
-/// file bytes.
+/// A chart drawn by its toggle, changed by its side bar and the keys, dropped by the toggle, then exports by the CSV
+/// button and the keys, through both adapters' real clicks and keys: the same plot, dialog, notice and file bytes.
 #[gpui::test]
 fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
     let text = "select day, total, city from d;\n";
@@ -330,32 +330,63 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
     };
     let none = KeyModifiers::NONE;
     let key = |c: KeyCode| (c, none);
-    let steps: Vec<(&str, &str, Keys)> = vec![
-        ("running the statement", "ctrl-enter", vec![key(KeyCode::F(9))]),
-        ("the chart dialog", "f6 c", vec![key(KeyCode::F(6)), key(KeyCode::Char('c'))]),
-        ("a histogram", "home left left end enter", vec![key(KeyCode::Home), key(KeyCode::Left), key(KeyCode::Left), key(KeyCode::End), key(KeyCode::Enter)]),
-        // C shows the table, a second C the dialog again.
-        ("a line again", "c c home right right end enter",
-            vec![key(KeyCode::Char('c')), key(KeyCode::Char('c')), key(KeyCode::Home), key(KeyCode::Right), key(KeyCode::Right), key(KeyCode::End), key(KeyCode::Enter)]),
-        ("the table", "c", vec![key(KeyCode::Char('c'))]),
-        ("the export dialog, JSON", "e up up right right", vec![key(KeyCode::Char('e')), key(KeyCode::Up), key(KeyCode::Up), key(KeyCode::Right), key(KeyCode::Right)]),
-        ("exporting", "down down enter", vec![key(KeyCode::Down), key(KeyCode::Down), key(KeyCode::Enter)]),
+    use sql_core::{Command, chart::Kind};
+    /// Keys in each adapter, or a click on the drawn control (the GUI's by its selector, the terminal's by its command).
+    enum Step { Keys(&'static str, Keys), Click(&'static str, Command) }
+    let steps: Vec<(&str, Step)> = vec![
+        ("running the statement", Step::Keys("ctrl-enter", vec![key(KeyCode::F(9))])),
+        ("the results", Step::Keys("f6", vec![key(KeyCode::F(6))])),
+        ("the chart by its toggle", Step::Click("view-chart", Command::ShowChart)),
+        ("bars by the side bar", Step::Click("chart-kind-bar", Command::ChartKind(Kind::Bar))),
+        ("text refused as Y", Step::Click("chart-y-2", Command::ChartY(2))),
+        ("a Y column off", Step::Click("chart-y-1", Command::ChartY(1))),
+        ("the Y column on", Step::Click("chart-y-1", Command::ChartY(1))),
+        ("a series column", Step::Click("chart-series-next", Command::ChartSeries(Some(0)))),
+        ("no series", Step::Click("chart-series-back", Command::ChartSeries(None))),
+        ("a histogram by the keys", Step::Keys("enter home left escape",
+            vec![key(KeyCode::Enter), key(KeyCode::Home), key(KeyCode::Left), key(KeyCode::Esc)])),
+        ("the table by its toggle", Step::Click("view-table", Command::ShowTable)),
+        ("a line again", Step::Keys("c enter home right right escape",
+            vec![key(KeyCode::Char('c')), key(KeyCode::Enter), key(KeyCode::Home), key(KeyCode::Right), key(KeyCode::Right), key(KeyCode::Esc)])),
+        ("the table", Step::Keys("c", vec![key(KeyCode::Char('c'))])),
+        ("the CSV button", Step::Click("export-csv", Command::ExportResult)),
+        ("exporting CSV", Step::Keys("enter", vec![key(KeyCode::Enter)])),
+        ("the export dialog, JSON", Step::Keys("e up up right right", vec![key(KeyCode::Char('e')), key(KeyCode::Up), key(KeyCode::Up), key(KeyCode::Right), key(KeyCode::Right)])),
+        ("exporting", Step::Keys("down down enter", vec![key(KeyCode::Down), key(KeyCode::Down), key(KeyCode::Enter)])),
     ];
-    for (step, keys, terminal) in steps {
-        gui.v.simulate_keystrokes(keys);
+    for (step, action) in steps {
+        match action {
+            Step::Keys(keys, terminal) => {
+                gui.v.simulate_keystrokes(keys);
+                tui_keys(&mut tui, &terminal);
+            }
+            Step::Click(selector, command) => {
+                let at = gui.v.debug_bounds(selector).unwrap_or_else(|| panic!("{selector} is drawn")).center();
+                gui.v.simulate_click(at, gpui::Modifiers::none());
+                crate::tests::screen(&mut tui, 100, 30);
+                crate::tests::click_control(&mut tui, &command);
+            }
+        }
         gui.settle();
-        tui_keys(&mut tui, &terminal);
         settle_until(&mut tui, |app| !app.sql.busy());
         let g = gui.window.read_with(&gui.v, |w, cx| both(w.sql(), w.session(cx), &gui.console, gui_dir.path())).unwrap();
         let t = both(&tui.sql, tui.editor.session(), &tui_console, tui_dir.path());
         assert_eq!(g, t, "after {step}");
         match step {
-            "a histogram" => assert_eq!(t.1.as_ref().map(|p| p.kind), Some(sql_core::chart::Kind::Histogram), "{step}"),
-            "a line again" => assert_eq!(t.1.as_ref().map(|p| (p.kind, p.plotted)), Some((sql_core::chart::Kind::Line, 60)), "{step}"),
+            "the chart by its toggle" => assert_eq!(t.1.as_ref().map(|p| (p.kind, p.plotted)), Some((Kind::Line, 60)), "{step}"),
+            "bars by the side bar" => assert_eq!(t.1.as_ref().map(|p| p.kind), Some(Kind::Bar), "{step}"),
+            "text refused as Y" => assert_eq!(t.0.2.as_deref(), Some(sql_core::chart::NOT_NUMERIC), "{step}"),
+            "a Y column off" => assert_eq!(t.1.as_ref().and_then(|p| p.problem), Some("Choose a Y column"), "{step}"),
+            "a histogram by the keys" => assert_eq!(t.1.as_ref().map(|p| p.kind), Some(Kind::Histogram), "{step}"),
+            "the table by its toggle" | "the table" => assert!(t.1.is_none(), "{step}"),
+            "a line again" => assert_eq!(t.1.as_ref().map(|p| (p.kind, p.plotted)), Some((Kind::Line, 60)), "{step}"),
+            "exporting CSV" => assert_eq!(t.0.2.as_deref(), Some("Exported 60 rows to /console-1.csv")),
             "exporting" => assert_eq!(t.0.2.as_deref(), Some("Exported 60 rows to /console-1.json")),
             _ => {}
         }
     }
+    let csv = |dir: &Path| std::fs::read(dir.join("console-1.csv")).unwrap();
+    assert_eq!(csv(gui_dir.path()), csv(tui_dir.path()));
     let bytes = |dir: &Path| std::fs::read(dir.join("console-1.json")).unwrap();
     assert_eq!(bytes(gui_dir.path()), bytes(tui_dir.path()));
     assert!(String::from_utf8(bytes(tui_dir.path())).unwrap().ends_with("{\"day\":\"2026-03-01\",\"total\":88.5,\"city\":\"Kyoto\"}\n]\n"));

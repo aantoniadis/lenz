@@ -748,29 +748,22 @@ fn without_connections_the_panel_offers_add_connection_and_locates_the_active_co
 const SALES: &str = "create table d(day text, total real, city text); insert into d values ('2026-01-03', 5, 'Oslo'), ('2026-01-01', 2, 'Kyoto'), ('2026-01-02', null, 'Oslo');";
 
 #[test]
-fn a_result_draws_as_a_chart_refuses_text_as_y_and_returns_to_its_table() {
+fn a_result_shows_its_chart_at_once_changes_it_in_place_and_returns_to_its_table() {
     let mut f = fixture(&[("s", SALES)]);
     let console = f.console("s");
     f.open(&console, "select day, total, city from d;\n");
     f.run(Command::Run);
     f.sql.run(Command::SelectValue { row: 2, column: 1 }, &mut f.editor).unwrap();
     assert_eq!(f.sql.run(Command::ShowTable, &mut f.editor), Err("The table is shown"));
-    f.sql.run(Command::ChartResult, &mut f.editor).unwrap();
-    let (_, rows, selected) = f.sql.choices(&f.editor).unwrap();
-    let labels: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
-    assert_eq!(labels, ["Kind: ‹ Line ›", "X: ‹ day ›", "Series: ‹ none ›", "[ ] Y: day", "[x] Y: total", "[ ] Y: city", "Show Chart"]);
-    assert_eq!(selected, 6, "Enter draws the guessed chart");
-    // Text as Y is refused with its reason, and nothing changes.
-    assert_eq!(rows[5].1, Err(chart::NOT_NUMERIC));
-    let before = f.sql.dialog().cloned();
-    assert_eq!(f.sql.run(Command::MenuPick(5), &mut f.editor), Err(chart::NOT_NUMERIC));
-    assert_eq!(f.sql.dialog().cloned(), before);
-    f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
+    assert_eq!(f.sql.ready(&Command::ChartKind(chart::Kind::Bar), f.editor.session()), Err("The table is shown: show the chart first"));
+    // Show Chart draws a guessed chart with no dialog: X the first column that is not numeric, Y the numeric ones.
+    f.sql.run(Command::ShowChart, &mut f.editor).unwrap();
     assert_eq!((f.sql.dialog(), f.sql.area()), (None, Area::Results));
+    assert_eq!(f.sql.ready(&Command::ShowChart, f.editor.session()), Err("The chart is shown"));
     let s = f.results().shown().unwrap();
     let plot = s.plot.clone().unwrap();
     let day = |d: &str| chart::date(d).unwrap();
-    assert_eq!(plot.kind, chart::Kind::Line);
+    assert_eq!((plot.kind, plot.problem), (chart::Kind::Line, None));
     assert_eq!(plot.series.len(), 1);
     assert_eq!(plot.series[0].points, [(day("2026-01-01"), 2.0), (day("2026-01-03"), 5.0)]);
     assert_eq!((plot.x, plot.y, plot.plotted), ((day("2026-01-01"), day("2026-01-03")), (2.0, 5.0), 2));
@@ -780,31 +773,66 @@ fn a_result_draws_as_a_chart_refuses_text_as_y_and_returns_to_its_table() {
     f.sql.run(Command::Filter(String::new()), &mut f.editor).unwrap();
     f.sql.run(Command::SelectValue { row: 2, column: 1 }, &mut f.editor).unwrap();
     assert!(f.results().shown().unwrap().plot.is_some(), "selecting a value keeps the chart");
-    // Back to the table: the cursor and the chart's settings stay.
+    // Each setting changes the drawn chart at once; text as Y and the X column as Y are refused with their reasons.
+    f.sql.run(Command::ChartKind(chart::Kind::Bar), &mut f.editor).unwrap();
+    assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().kind, chart::Kind::Bar);
+    assert_eq!(f.sql.run(Command::ChartY(2), &mut f.editor), Err(chart::NOT_NUMERIC));
+    assert_eq!(f.sql.run(Command::ChartY(0), &mut f.editor), Err("This is the X column"));
+    f.sql.run(Command::ChartSeries(Some(2)), &mut f.editor).unwrap();
+    let names: Vec<String> = f.results().shown().unwrap().plot.as_ref().unwrap().series.iter().map(|s| s.name.clone()).collect();
+    assert_eq!(names, ["Oslo", "Kyoto"]);
+    f.sql.run(Command::ChartSeries(None), &mut f.editor).unwrap();
+    f.sql.run(Command::ChartY(1), &mut f.editor).unwrap();
+    assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().problem, Some("Choose a Y column"), "the chart stays, saying why it is empty");
+    f.sql.run(Command::ChartY(1), &mut f.editor).unwrap();
+    // An X column moved onto a Y one takes it off the Y columns.
+    f.sql.run(Command::ChartX(1), &mut f.editor).unwrap();
+    assert_eq!(f.results().shown().unwrap().chart.as_ref().map(|c| (c.x, c.ys.clone())), Some((1, vec![])));
+    f.sql.run(Command::ChartX(0), &mut f.editor).unwrap();
+    f.sql.run(Command::ChartY(1), &mut f.editor).unwrap();
+    f.sql.run(Command::ChartKind(chart::Kind::Histogram), &mut f.editor).unwrap();
+    assert_eq!(f.sql.ready(&Command::ChartX(2), f.editor.session()), Err("A histogram bins its Y columns"));
+    // Back to the table: the cursor and the chart's settings stay, and Show Chart draws the same chart again.
     f.sql.run(Command::ShowTable, &mut f.editor).unwrap();
     let s = f.results().shown().unwrap();
     assert!(s.plot.is_none() && s.chart.is_some());
     assert_eq!(s.cursor, (2, 1));
-    // The dialog's values change with Left and Right; the X row of a histogram has none.
+    f.sql.run(Command::ShowChart, &mut f.editor).unwrap();
+    assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().kind, chart::Kind::Histogram);
+    // Edit Chart… shows the same settings as rows; each change is drawn at once, behind the dialog.
     f.sql.run(Command::ChartResult, &mut f.editor).unwrap();
-    f.sql.run(Command::MenuMove(Move::First), &mut f.editor).unwrap();
-    f.sql.run(Command::MenuCycle(false), &mut f.editor).unwrap();
-    assert_eq!(f.sql.choices(&f.editor).unwrap().1[0].0, "Kind: ‹ Bar ›");
-    f.sql.run(Command::MenuCycle(false), &mut f.editor).unwrap();
+    let (_, rows, selected) = f.sql.choices(&f.editor).unwrap();
+    let labels: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+    assert_eq!(labels, ["Kind: ‹ Histogram ›", "X: ‹ — ›", "Series: ‹ none ›", "[ ] Y: day", "[x] Y: total", "[ ] Y: city", "Done"]);
+    assert_eq!(selected, 0);
+    assert_eq!(rows[5].1, Err(chart::NOT_NUMERIC));
+    let before = f.sql.dialog().cloned();
+    assert_eq!(f.sql.run(Command::MenuPick(5), &mut f.editor), Err(chart::NOT_NUMERIC));
+    assert_eq!(f.sql.dialog().cloned(), before);
     f.sql.run(Command::MenuMove(Move::Down), &mut f.editor).unwrap();
     assert_eq!(f.sql.run(Command::MenuCycle(true), &mut f.editor), Err("A histogram bins its Y columns"));
+    f.sql.run(Command::MenuMove(Move::First), &mut f.editor).unwrap();
+    f.sql.run(Command::MenuCycle(false), &mut f.editor).unwrap();
+    assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().kind, chart::Kind::Scatter, "drawn at once");
     f.sql.run(Command::MenuMove(Move::Last), &mut f.editor).unwrap();
     f.sql.run(Command::MenuRun, &mut f.editor).unwrap();
-    assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().kind, chart::Kind::Histogram);
-    // An X column moved onto a Y one takes it off the Y columns.
-    f.sql.run(Command::ChartResult, &mut f.editor).unwrap();
-    f.sql.run(Command::MenuMove(Move::First), &mut f.editor).unwrap();
-    f.sql.run(Command::MenuCycle(true), &mut f.editor).unwrap();
-    f.sql.run(Command::MenuMove(Move::Down), &mut f.editor).unwrap();
-    f.sql.run(Command::MenuCycle(true), &mut f.editor).unwrap();
-    let (_, rows, _) = f.sql.choices(&f.editor).unwrap();
-    assert_eq!((rows[1].0.as_str(), rows[4].0.as_str()), ("X: ‹ total ›", "[ ] Y: total"));
-    assert_eq!(rows[6].1, Err("Choose a Y column"));
+    assert_eq!((f.sql.dialog(), f.sql.area()), (None, Area::Results));
+    assert_eq!(f.results().shown().unwrap().plot.as_ref().unwrap().kind, chart::Kind::Scatter);
+}
+
+#[test]
+fn text_alone_has_no_chart_and_a_lone_number_column_shows_its_histogram() {
+    let mut f = fixture(&[("s", SALES)]);
+    let console = f.console("s");
+    f.open(&console, "select city from d;\nselect total from d;\n");
+    f.run(Command::RunFile);
+    f.sql.run(Command::ShowResult(0), &mut f.editor).unwrap();
+    assert_eq!(f.sql.ready(&Command::ShowChart, f.editor.session()), Err(chart::NO_NUMBERS));
+    assert_eq!(f.sql.ready(&Command::ChartResult, f.editor.session()), Err(chart::NO_NUMBERS));
+    f.sql.run(Command::ShowResult(1), &mut f.editor).unwrap();
+    f.sql.run(Command::ShowChart, &mut f.editor).unwrap();
+    let plot = f.results().shown().unwrap().plot.clone().unwrap();
+    assert_eq!((plot.kind, plot.problem, plot.series[0].points.iter().map(|p| p.1).sum::<f64>()), (chart::Kind::Histogram, None, 2.0));
 }
 
 #[test]
