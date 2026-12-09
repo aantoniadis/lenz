@@ -2150,11 +2150,11 @@ impl Viewer {
     /// Whether a point lies on the open Go to file or Go to line box (as painted).
     /// The Change Set search prompt's option toggles as painted: which option, and its box (x, y, width, height).
     pub(super) fn search_toggles(&self) -> Vec<(FindOption, (f32, f32, f32, f32))> {
-        let (Some(prompt), None) = (self.search_prompt(), self.goto_prompt()) else { return Vec::new() };
+        let (Some(_), None) = (self.search_prompt(), self.goto_prompt()) else { return Vec::new() };
         let Some(_s) = self.search.as_ref() else { return Vec::new() };
         let [vw, _] = self.panes.viewport;
         let (x0, w) = (self.diff_x(), vw - self.diff_x());
-        let bw = (prompt.chars().count() as f32 * self.text_char_w() + 24.0).min((w-24.0).max(0.0));
+        let bw = prompt_w(w, self.text_char_w());
         let (bx, by) = (x0 + (w - bw) / 2.0, toolbar_h() + self.log_h() + 60.0);
         let lead = "Find in Change Set: ".chars().count();
         toggle_spans().into_iter().map(|(o, at, len)| (o, (bx + 12.0 + (lead + at) as f32 * self.text_char_w() - 2.0, by + 2.0, len as f32 * self.text_char_w() + 4.0, line_h() + 8.0))).collect()
@@ -2167,9 +2167,9 @@ impl Viewer {
             let (x0, w) = (self.picker_w(), vw - self.picker_w());
             let bw = 720.0f32.min(w - 40.0);
             (x0 + (w - bw) / 2.0, top + 60.0, bw, (s.hits.len() as f32 + 1.0) * line_h() + 16.0)
-        } else if let Some(prompt) = self.goto_prompt().or_else(|| self.search_prompt()) {
+        } else if self.goto_prompt().or_else(|| self.search_prompt()).is_some() {
             let (x0, w) = (self.diff_x(), vw - self.diff_x());
-            let bw = (prompt.chars().count() as f32 * self.text_char_w() + 24.0).min((w-24.0).max(0.0));
+            let bw = prompt_w(w, self.text_char_w());
             (x0 + (w - bw) / 2.0, top + 60.0, bw, 2.0*line_h() + 12.0)
         } else {
             return false;
@@ -3828,7 +3828,7 @@ impl Render for Viewer {
         let field_snapshot = self.field_snapshot((self.panes.viewport[0]/char_w.max(1.0)).max(0.0) as usize);
         let find_control = self.find_control();
         let search_prompt = self.search_prompt();
-        let search_x = self.search_prompt().map_or(0.0, |p| { let [vw, _] = self.panes.viewport; let w=vw-self.diff_x();self.diff_x() + (w-(p.chars().count() as f32*self.text_char_w()+24.0).min((w-24.0).max(0.0)))/2.0 });
+        let search_x = self.search_prompt().map_or(0.0, |_| { let [vw, _] = self.panes.viewport; let w=vw-self.diff_x();self.diff_x() + (w-prompt_w(w, self.text_char_w()))/2.0 });
         let search_marks: Vec<(f32, f32, bool)> = self.search_toggles().into_iter().map(|(o, (x, _, w, _))| (x - search_x, w, self.search.as_ref().is_some_and(|s| s.options().get(o)))).collect();
         let panel = self.search.as_ref().filter(|s| !s.editing).map(|s| {
             let files = s.rows().iter().filter(|r| matches!(r, PanelRow::File(..))).count();
@@ -4095,7 +4095,7 @@ impl Render for Viewer {
                             });
                         }
                         if let Some(prompt) = &search_prompt {
-                            let bw = (prompt.chars().count() as f32 * char_w + 24.0).min((w-24.0).max(0.0));
+                            let bw = prompt_w(w, char_w);
                             let (bx, by) = (x0 + (w - bw) / 2.0, top + 60.0);
                             paint_raised(window, bx, by, bw, 2.0*line_h() + 12.0, &palette);
                             for (dx, mw, on) in &search_marks {
@@ -4109,7 +4109,7 @@ impl Render for Viewer {
                             }
                         }
                         if let Some(prompt) = &goto {
-                            let bw = (prompt.chars().count() as f32 * char_w + 24.0).min((w-24.0).max(0.0));
+                            let bw = prompt_w(w, char_w);
                             let (bx, by) = (x0 + (w - bw) / 2.0, top + 60.0);
                             paint_raised(window, bx, by, bw, 2.0*line_h() + 12.0, &palette);
                             let bounds=Bounds{origin:point(px(bx),px(by)),size:size(px(bw),px(line_h()+12.0))};
@@ -4202,6 +4202,13 @@ impl Render for Viewer {
 }
 
 /// A popup, menu or palette box: soft shadow, border, and a background lifted off what is under it.
+/// The width of the Go to line and Find in Change Set boxes in a pane `w` wide: fixed, so neither the hint nor an error
+/// appended to it, nor the typing, moves the box.
+pub(super) fn prompt_w(w: f32, char_w: f32) -> f32 {
+    const COLUMNS: f32 = 84.0;
+    (COLUMNS * char_w + 24.0).min((w - 24.0).max(0.0))
+}
+
 fn paint_raised(window: &mut Window, x: f32, y: f32, w: f32, h: f32, palette: &theme::Palette) {
     lenz_gpui::popup::surface(window, x, y, w, h, palette);
 }

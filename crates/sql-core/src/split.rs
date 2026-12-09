@@ -12,17 +12,21 @@ use crate::connections::Kind;
 
 /// The statements of `text` for a connection of `kind`, in order.
 pub fn statements(text: &str, kind: Kind) -> Vec<Range<usize>> {
-    let dialect: &dyn Dialect = match kind {
+    tokens(text, dialect(kind)).unwrap_or_else(|| lexical(text, kind != Kind::Sqlite))
+}
+
+/// The tokenizer's dialect for a connection of `kind`.
+pub(crate) fn dialect(kind: Kind) -> &'static dyn Dialect {
+    match kind {
         Kind::Sqlite => &SQLiteDialect {},
         Kind::Duckdb => &DuckDbDialect {},
         Kind::Postgresql => &PostgreSqlDialect {},
         Kind::Redshift => &RedshiftSqlDialect {},
-    };
-    tokens(text, dialect).unwrap_or_else(|| lexical(text, kind != Kind::Sqlite))
+    }
 }
 
 /// Byte offset of a 1-based line and character column.
-fn offset(text: &str, starts: &[usize], line: u64, column: u64) -> Option<usize> {
+pub(crate) fn offset(text: &str, starts: &[usize], line: u64, column: u64) -> Option<usize> {
     let start = *starts.get(usize::try_from(line).ok()?.checked_sub(1)?)?;
     let skip = usize::try_from(column).ok()?.checked_sub(1)?;
     let rest = text.get(start..)?;

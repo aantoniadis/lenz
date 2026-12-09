@@ -23,7 +23,13 @@
 //! ca_file = "warehouse-ca.pem"  # trusted with the OS's certificates, for verify-full
 //! secret = "keyring"         # where its password is: keyring, plaintext (secrets.toml) or none
 //! statement_timeout = "5min" # optional, as PostgreSQL's setting takes it (Redshift: milliseconds)
-//! production = true          # tags it Production: coloured, and Allow Writes asks for its name
+//! production = true          # tags it Production: coloured, and writes ask first
+//! color = "green"            # red, orange, yellow, green, blue or purple: its rows and status in that colour
+//! auto_commit = true         # with writes allowed, each run, Apply and import commits at its end
+//! ssh_host = "bastion.example.com"  # reach the server through an SSH tunnel (keys or agent only)
+//! ssh_user = "me"            # optional; ssh's config decides otherwise
+//! ssh_port = 22
+//! ssh_key = "~/.ssh/id_ed25519"     # optional
 //! ```
 use std::path::{Path, PathBuf};
 
@@ -51,6 +57,16 @@ impl Kind {
     /// A kind whose database is one file.
     pub fn file(self) -> bool { matches!(self, Kind::Sqlite | Kind::Duckdb) }
 
+    /// What a connection of this kind reaches, for the form's kind cards.
+    pub fn description(self) -> &'static str {
+        match self {
+            Kind::Sqlite => "A database file",
+            Kind::Duckdb => "A file, through your duckdb CLI",
+            Kind::Postgresql => "A server",
+            Kind::Redshift => "An AWS cluster",
+        }
+    }
+
     fn from_key(key: &str) -> Option<Kind> { Kind::ALL.into_iter().find(|k| k.key() == key) }
 
     /// A server kind's usual port.
@@ -73,6 +89,29 @@ impl Tls {
         match self { Tls::Disable => "disable", Tls::Require => "require", Tls::VerifyFull => "verify-full" }
     }
     pub fn from_key(key: &str) -> Option<Tls> { Tls::ALL.into_iter().find(|t| t.key() == key) }
+}
+
+/// A connection's colour: its Database panel row, status item and results pane say which database they are on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Color {
+    Red,
+    Orange,
+    Yellow,
+    Green,
+    Blue,
+    Purple,
+}
+
+impl Color {
+    pub const ALL: [Color; 6] = [Color::Red, Color::Orange, Color::Yellow, Color::Green, Color::Blue, Color::Purple];
+    pub fn key(self) -> &'static str {
+        match self { Color::Red => "red", Color::Orange => "orange", Color::Yellow => "yellow", Color::Green => "green", Color::Blue => "blue", Color::Purple => "purple" }
+    }
+    pub fn from_key(key: &str) -> Option<Color> { Color::ALL.into_iter().find(|c| c.key() == key) }
+    /// Its colour as both adapters draw it, readable on light and dark themes.
+    pub fn rgb(self) -> u32 {
+        match self { Color::Red => 0xd9_4848, Color::Orange => 0xe0_8a2e, Color::Yellow => 0xc9_a227, Color::Green => 0x3f_a55b, Color::Blue => 0x3b_82d6, Color::Purple => 0x9b_5bd4 }
+    }
 }
 
 /// Where a server connection's password lives: never in the connection list.
@@ -110,6 +149,8 @@ pub struct Server {
     pub secret: Secret,
     /// PostgreSQL's `statement_timeout`, sent when the connection starts.
     pub statement_timeout: Option<String>,
+    /// Reached through this SSH tunnel.
+    pub ssh: Option<crate::ssh::Ssh>,
 }
 
 /// A saved connection.
@@ -125,6 +166,9 @@ pub struct Connection {
     pub server: Option<Server>,
     /// Tagged Production: shown in the error colour, and Allow Writes asks for its name.
     pub production: bool,
+    pub color: Option<Color>,
+    /// With writes allowed, each run, Apply and import commits at its end.
+    pub autocommit: bool,
 }
 
 #[derive(serde::Deserialize)]
@@ -150,6 +194,13 @@ struct Entry {
     statement_timeout: Option<String>,
     #[serde(default)]
     production: bool,
+    color: Option<String>,
+    #[serde(default)]
+    auto_commit: bool,
+    ssh_host: Option<String>,
+    ssh_port: Option<u16>,
+    ssh_user: Option<String>,
+    ssh_key: Option<PathBuf>,
 }
 
 /// The list at `path`, and why any entry was skipped; or why it cannot be read at all. A missing file is an empty
@@ -202,11 +253,16 @@ pub(crate) fn entries(text: &str, folder: &Path) -> Result<(Vec<Found>, Vec<Stri
         let kind = Kind::from_key(&entry.kind);
         let problem = problem.or_else(|| kind.is_none().then(|| format!("{name}: kind {:?} is unknown (sqlite, duckdb, postgresql or redshift)", entry.kind)));
         let Some(kind) = kind.filter(|_| problem.is_none()) else { problems.extend(problem); continue };
-        match server(&name, kind, &entry, folder) {
+        let color = match entry.color.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+            None => Ok(None),
+            Some(c) => Color::from_key(c).map(Some).ok_or_else(|| format!("{name}: color {c:?} is not red, orange, yellow, green, blue or purple")),
+        };
+        match server(&name, kind, &entry, folder).and_then(|s| color.map(|c| (s, c))) {
             Err(problem) => problems.push(problem),
-            Ok(server) => {
+            Ok((server, color)) => {
                 let path = entry.path.unwrap_or_default();
-                found.push(Found { at, path: path.to_string_lossy().into_owned(), connection: Connection { id, name, kind, path: folder.join(path), server, production: entry.production } });
+                found.push(Found { at, path: path.to_string_lossy().into_owned(), connection: Connection { id, name, kind, path: folder.join(path), server,
+                    production: entry.production, color, autocommit: entry.auto_commit } });
             }
         }
     }
@@ -234,7 +290,21 @@ fn server(name: &str, kind: Kind, entry: &Entry, folder: &Path) -> Result<Option
         ca_file: entry.ca_file.as_ref().filter(|f| !f.as_os_str().is_empty()).map(|f| folder.join(f)),
         secret,
         statement_timeout,
+        ssh: entry.ssh_host.as_deref().map(str::trim).filter(|h| !h.is_empty()).map(|host| crate::ssh::Ssh {
+            host: host.to_owned(),
+            port: entry.ssh_port.unwrap_or(22),
+            user: entry.ssh_user.clone().unwrap_or_default(),
+            key: entry.ssh_key.as_ref().filter(|k| !k.as_os_str().is_empty()).map(|k| expand_home(k)),
+        }),
     }))
+}
+
+/// `~/…` in the home folder.
+fn expand_home(path: &Path) -> PathBuf {
+    match (path.strip_prefix("~"), lenz_content::dirs::home()) {
+        (Ok(rest), Some(home)) => PathBuf::from(home).join(rest),
+        _ => path.to_owned(),
+    }
 }
 
 /// A `statement_timeout` value goes into the connection's startup options, which spaces split: digits and letters
@@ -262,6 +332,9 @@ pub struct Written {
     pub server: Option<Server>,
     /// Written only when true.
     pub production: bool,
+    pub color: Option<Color>,
+    /// Written only when true.
+    pub autocommit: bool,
 }
 
 /// Sets a server's keys on `table`, each only when it differs from `old` (the entry as loaded from `folder`): other
@@ -278,6 +351,31 @@ fn put_server(table: &mut toml_edit::Table, server: &Server, old: Option<&Server
         None => { table.remove("ca_file"); }
     }
     text(table, "secret", server.secret.key(), old.is_some_and(|o| o.secret == server.secret));
+    let old_ssh = old.and_then(|o| o.ssh.as_ref());
+    match &server.ssh {
+        Some(ssh) => {
+            text(table, "ssh_host", &ssh.host, old_ssh.is_some_and(|o| o.host == ssh.host));
+            if old_ssh.is_none_or(|o| o.port != ssh.port) {
+                if ssh.port == 22 { table.remove("ssh_port"); } else { table.insert("ssh_port", toml_edit::value(i64::from(ssh.port))); }
+            }
+            match ssh.user.trim() { "" => { table.remove("ssh_user"); } user => text(table, "ssh_user", user, old_ssh.is_some_and(|o| o.user == ssh.user)) }
+            match &ssh.key {
+                Some(key) => text(table, "ssh_key", &key.to_string_lossy(), old_ssh.is_some_and(|o| o.key.as_ref() == Some(&expand_home(key)))),
+                None => { table.remove("ssh_key"); }
+            }
+        }
+        None => for key in ["ssh_host", "ssh_port", "ssh_user", "ssh_key"] { table.remove(key); },
+    }
+}
+
+/// Sets the keys every kind has: the colour and auto-commit, each removed when unset.
+fn put_common(table: &mut toml_edit::Table, entry: &Written) {
+    match entry.color {
+        Some(c) => if table.get("color").and_then(|v| v.as_str()) != Some(c.key()) { set(table, "color", c.key()); },
+        None => { table.remove("color"); }
+    }
+    if entry.autocommit { if table.get("auto_commit").and_then(toml_edit::Item::as_bool) != Some(true) { table.insert("auto_commit", toml_edit::value(true)); } }
+    else { table.remove("auto_commit"); }
 }
 
 /// Adds `entry` at the end of the list at `list`, creating the list when there is none.
@@ -293,6 +391,7 @@ pub fn add(list: &Path, entry: &Written) -> Result<(), String> {
             None => { table.insert("path", toml_edit::value(entry.path.as_str())); }
         }
         if entry.production { table.insert("production", toml_edit::value(true)); }
+        put_common(&mut table, entry);
         tables.push(table);
         Ok(Some(tables.len() - 1))
     })
@@ -317,7 +416,7 @@ pub fn edit(list: &Path, id: &str, entry: &Written) -> Result<(), String> {
                 put_server(table, server, old.as_ref(), &folder);
             }
             None => {
-                for key in ["host", "port", "database", "user", "tls", "ca_file", "secret", "statement_timeout"] { table.remove(key); }
+                for key in ["host", "port", "database", "user", "tls", "ca_file", "secret", "statement_timeout", "ssh_host", "ssh_port", "ssh_user", "ssh_key"] { table.remove(key); }
                 if entry.path != path || kind != entry.kind { set(table, "path", &entry.path); }
             }
         }
@@ -326,6 +425,7 @@ pub fn edit(list: &Path, id: &str, entry: &Written) -> Result<(), String> {
             true => { table.insert("production", toml_edit::value(true)); }
             false => { table.remove("production"); }
         }
+        put_common(table, entry);
         Ok(Some(at.at))
     })
 }
@@ -422,8 +522,8 @@ mod tests {
         std::fs::write(&list, "[[connection]]\nname = \"Orders\"\nkind = \"sqlite\"\npath = \"orders.db\"\n\n[[connection]]\nname = \"Abs\"\nkind = \"sqlite\"\npath = \"/data/a.db\"\n\n[[connection]]\nname = \"Orders\"\nkind = \"sqlite\"\npath = \"x.db\"\n\n[[connection]]\nname = \"Pg\"\nkind = \"postgresql\"\n").unwrap();
         let (found, problems) = load(Some(&list)).unwrap();
         assert_eq!(found, [
-            Connection { id: "Orders".into(), name: "Orders".into(), kind: Kind::Sqlite, path: dir.path().join("orders.db"), server: None, production: false },
-            Connection { id: "Abs".into(), name: "Abs".into(), kind: Kind::Sqlite, path: "/data/a.db".into(), server: None, production: false },
+            Connection { id: "Orders".into(), name: "Orders".into(), kind: Kind::Sqlite, path: dir.path().join("orders.db"), server: None, production: false, color: None, autocommit: false },
+            Connection { id: "Abs".into(), name: "Abs".into(), kind: Kind::Sqlite, path: "/data/a.db".into(), server: None, production: false, color: None, autocommit: false },
         ]);
         assert_eq!(problems, ["Orders: the name is used twice", "Pg: a PostgreSQL connection needs a host"]);
         std::fs::write(&list, "[[connection]]\nid = \"../up\"\nname = \"A\"\nkind = \"sqlite\"\npath = \"a.db\"\n\n[[connection]]\nname = \"up\"\nkind = \"sqlite\"\npath = \"b.db\"\n\n[[connection]]\nid = \"..\"\nname = \"C\"\nkind = \"sqlite\"\npath = \"c.db\"\n").unwrap();
@@ -456,7 +556,7 @@ mod tests {
 
     const COMMENTED: &str = "# My databases.\n\n# The shop.\n[[connection]]\nname = \"Orders\"  # the live copy\nkind = \"sqlite\"\npath = \"orders.db\"\ncolour = \"red\"  # not Lenz SQL's\n\n[[connection]]\nname = \"Pg\"\nkind = \"postgresql\"\n# The end.\n";
 
-    fn entry(name: &str, path: &str) -> Written { Written { name: name.into(), kind: Kind::Sqlite, path: path.into(), id: None, server: None, production: false } }
+    fn entry(name: &str, path: &str) -> Written { Written { name: name.into(), kind: Kind::Sqlite, path: path.into(), id: None, server: None, production: false, color: None, autocommit: false } }
 
     #[test]
     fn writes_keep_comments_order_and_unknown_keys() {
@@ -512,5 +612,23 @@ mod tests {
         std::fs::write(&list, "connection = [{ name = \"A\", kind = \"sqlite\", path = \"a.db\" }]\n").unwrap();
         assert!(add(&list, &entry("B", "b.db")).unwrap_err().contains("by hand"));
         assert_eq!(std::fs::read_to_string(&list).unwrap(), "connection = [{ name = \"A\", kind = \"sqlite\", path = \"a.db\" }]\n");
+    }
+
+    #[test]
+    fn colour_auto_commit_and_an_ssh_tunnel_load_and_write_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let list = dir.path().join("connections.toml");
+        std::fs::write(&list, "[[connection]]\nname = \"W\"\nkind = \"postgresql\"\nhost = \"db\"\ndatabase = \"d\"\nuser = \"u\"\ncolor = \"green\"\nauto_commit = true\n\
+            ssh_host = \"b\"\nssh_user = \"me\"\nssh_port = 2222\n\n[[connection]]\nname = \"X\"\nkind = \"sqlite\"\npath = \"x.db\"\ncolor = \"pink\"\n").unwrap();
+        let (found, problems) = load(Some(&list)).unwrap();
+        assert_eq!(problems, ["X: color \"pink\" is not red, orange, yellow, green, blue or purple"]);
+        let w = &found[0];
+        assert_eq!((w.color, w.autocommit), (Some(Color::Green), true));
+        assert_eq!(w.server.as_ref().unwrap().ssh, Some(crate::ssh::Ssh { host: "b".into(), port: 2222, user: "me".into(), key: None }));
+        let mut written = Written { name: "W".into(), kind: Kind::Postgresql, path: String::new(), id: None, server: w.server.clone(), production: false, color: None, autocommit: false };
+        if let Some(s) = &mut written.server { s.ssh = None; }
+        edit(&list, "W", &written).unwrap();
+        let text = std::fs::read_to_string(&list).unwrap();
+        assert!(!text.contains("ssh_") && !text.contains("auto_commit") && !text.contains("\"green\""), "{text}");
     }
 }

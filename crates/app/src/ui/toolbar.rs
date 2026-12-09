@@ -145,11 +145,13 @@ impl Viewer {
             let color=if !c.enabled {p.dim} else {p.fg};
             bar=bar.child(div().absolute().left(px(c.x)).top(px(3.)).w(px(c.w)).h(px(footer_h()-7.)).flex().items_center().justify_center()
                 .when(c.on,|d|d.bg(rgb(p.selected_bg))).when(i>0,|d|d.border_l_1().border_color(rgb(p.border)))
+                // an enabled switch lights under the pointer, as the palette's key beside it does
+                .when(c.enabled,|d|d.cursor_pointer().hover(|d|d.bg(rgb(if c.on {p.selected_bg} else {p.status_bg}))))
                 .text_color(rgb(color)).child(c.label));
         }
         let (hx,hw,label)=self.palette_hint();
         bar=bar.child(div().absolute().left(px(hx)).top(px(3.)).w(px(hw)).h(px(footer_h()-7.)).flex().items_center().justify_center()
-            .rounded(px(4.)).text_color(rgb(p.dim)).hover(|d|d.bg(rgb(p.status_bg))).child(label));
+            .rounded(px(4.)).text_color(rgb(p.dim)).cursor_pointer().hover(|d|d.bg(rgb(p.status_bg)).text_color(rgb(p.fg))).child(label));
         bar.into_any_element()
     }
 

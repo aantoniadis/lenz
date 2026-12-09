@@ -11,11 +11,14 @@ from AWS's documentation and **untested against a live cluster**). Every connect
 ## First steps
 
 1. Start it with `lenz sql`, or `lenz sql path/to/file.sql` to open a file.
-2. Press F7 and choose **Add Connection…**. Pick a kind with Left/Right, fill in its fields (Tab moves between
-   them), press **Test**, then **Save**. The connection appears in the **Database panel** on the right with an empty
+2. Press F7 and choose **Add Connection…** (or the + in the Database panel's title). Pick a kind with Left/Right
+   (or click its card), fill in its fields (Tab moves between them; on a server, F4 or Alt+Down in **Database** lists
+   the server's databases to choose from), press **Test**, then **Save**. The connection appears in the **Database panel** on the right with an empty
    `console.sql`.
 3. Type a statement in the console and press Ctrl+Enter (F9 in the terminal) to run the statement at the caret, or
-   Ctrl+Shift+Enter (Shift+F9) to run the whole file. Stop is Ctrl+F2.
+   Ctrl+Shift+Enter (Shift+F9) to run the whole file. Stop is Ctrl+F2. With the caret inside a CTE or subquery, a
+   short list asks whether to run the whole statement, the CTE or the subquery.
+4. To browse a table, select it in the Database panel and press F4 (or double-click it).
 
 Every text field (the form's, Export's file, Compare's folder, Allow Writes' name and the filters) edits like Lenz
 Code's: arrows and Home/End move the caret (Ctrl by word), Shift selects, a click places the caret, a double click
@@ -48,26 +51,66 @@ there. Esc or the × clears the filter and returns to the tree and the selection
 read are searched: the filter does not read a schema, so expand one (or Refresh Schema) first.
 
 To change a connection, right-click its row (or press Shift+F10 on it) for its menu: **Edit Connection…**, **New
-Console**, **Refresh Schema**, **Allow Writes…**, **Read-Only** and **Delete Connection…**. The pencil at the end of
-a connection's row (under the pointer, or on the selected row) and F2 open its form directly.
+Console**, **Refresh Schema**, **Choose Schemas…** (tick the server schemas the panel shows), **Allow Writes…**,
+**Read-Only**, **Delete Connection…** and **Import CSV as New Table…**. A table's row menu adds **Open Table**,
+**Object Details** (columns, keys and indexes, and DDL, a page each, the DDL highlighted; F3), **Generate SELECT /
+INSERT / UPDATE / DELETE / DDL** and **Import CSV…**. **Find Table or Column…** (F7) searches every schema read so
+far. The pencil at the end of a connection's row (under the pointer, or on the selected row) and F2 open its form
+directly. A column's row notes its place in the primary key or the table it references. The panel's title has
+**Refresh Schema**, **Collapse All**, **Find**, **Add Connection** and hide.
+
+**Schema Diagram** (F7) draws the connection's tables with their columns and a line for each foreign key (in the
+terminal, each reference names what it references); a double click or Enter opens a table. **Sessions…** lists a
+PostgreSQL server's sessions, to cancel a query (Enter) or end a session (Delete). **Compare Data…** compares the
+selected table's rows with the same table on another connection in Lenz Diff.
 
 ## Running and results
 
 Each statement gets a **run gutter** control on its first line: ▶ runs that statement alone, and after a run the
 control shows its outcome (✓ done, ✗ failed, ○ stopped or skipped); clicking an outcome shows its result.
 
-The **results pane** keeps a tab per statement of the last run: a table fetched 500 rows at a time (Fetch More, or
-moving past the last row), bounded at 200,000 rows or 64 MiB, with view-only sort and filter and a value viewer.
+The **F7 menu** groups the commands under headings and narrows as you type; each row shows its key.
+
+The **results pane** has a tab per statement of the last run, named for its table or its statement, the shown one
+marked, with a × to close it, and a toolbar with Run, Run File, Stop, Table | Chart, Filter and Export, then Maximize. The pane's top edge drags its height and a double click there resets it; F7 has Taller, Shorter and
+Reset Results Pane Height too. Each
+tab is a table fetched 500 rows at a time (Fetch More, or moving past the last row), bounded at 200,000 rows or
+64 MiB, with view-only sort and filter and a value viewer.
 NULL is dimmed and distinct from empty text. Exact numbers (PostgreSQL `numeric`, DuckDB `DECIMAL`, integers past
 64 bits) keep the digits the database printed when shown, copied and exported, and sort and chart by their value.
 Select values by click, drag or Shift+arrows and copy them as
-tab-separated text with Ctrl+C (with column names: Ctrl+Shift+C, `Y` in the terminal). The heading's **Table |
+tab-separated text with Ctrl+C (with column names: Ctrl+Shift+C, `Y` in the terminal); the summary adds the
+selection's count, sum, mean, least and greatest. `=` keeps the rows holding the cursor's value in its column and
+`F` asks for text a column must hold; **Clear Column Filters** drops them. A right-click on a value (Shift+F10 from
+the keys) opens the grid's menu. The toolbar's **Table |
 Chart** toggle (or `c`) shows the fetched rows as a bar, line, scatter or histogram chart, guessed from the columns
 the first time; a side bar beside it changes the kind, X, series and Y columns, each change drawn at once, and the
-Y columns are listed in their series' colours. Dates on the X axis may carry a UTC offset, as `timestamptz` prints
-them; over text categories a chart draws the first 1,000 and says how many it leaves out. **Export Result…**, or the heading's **CSV** button with CSV chosen,
-writes CSV, TSV, JSON or JSON Lines, either the fetched rows or the whole result read again. **Query History** keeps each connection's last 1,000
-statements, without their values.
+Y columns are listed in their series' colours; its edge drags its width. Dates on the X axis may carry a UTC offset,
+as `timestamptz` prints them; over text categories a chart draws the first 1,000 and says how many it leaves out.
+**Export Result…**, or the toolbar's **Export** button, writes CSV,
+TSV, JSON, JSON Lines, Markdown, HTML, SQL INSERT statements or Excel (XLSX), either the fetched rows or the whole
+result read again; **Copy As…** copies the selected values in the same text formats. **Fetch All** (`A`) and **Count
+Rows** (`#`) read the rest of a result or count it. The value viewer (`v`) shows a value as text, indented JSON or
+hexadecimal (Tab switches).
+
+**Query History** keeps each connection's last 1,000 statements, without their values; **Save as Snippet…** and
+**Snippets…** keep named SQL for every connection. **Format SQL** lays out the statement at the caret, and **Explain
+Plan** shows its query plan. A statement with bind parameters (`?`, `$1`, `:name`, `@name`) asks for their values
+before it runs.
+
+## Table views and editing
+
+**Open Table** (F4, or a double click in the panel) opens a table or view in a file of its own under the
+connection's `.tables` folder, holding `SELECT * FROM table;`, and runs it; edit its SQL to narrow or order it. A
+header click sorts on the server while rows remain to fetch.
+
+A result of one table's own columns, when the table has a primary key the result shows, edits its rows: Enter or F2
+types in a cell (Enter, Tab or an arrow keeps the value), `n` sets NULL, Delete marks rows for deletion, `u` reverts
+the selection. **Insert Row** (Insert) adds a row and **Duplicate Row** (`D`) copies the cursor's one. Edits stay
+marked until **Apply Edits** (Ctrl+S, or the run key in the grid) sends them by key in the connection's transaction,
+which needs **Allow Writes…** first (the toolbar offers it where Apply goes); Commit or Rollback ends it. **Preview
+Pending Changes** (`P`) shows the statements Apply would send. **Go to Referenced Row**
+(`g`) follows a foreign key to the row it references.
 
 Drag the line above the results heading (the heading itself in the terminal) to make the pane taller or shorter, and
 double-click it to reset; F7 has **Taller Results Pane**, **Shorter Results Pane** and **Reset Results Pane Height**
@@ -80,8 +123,13 @@ font of your terminal and shows plain marks when Lenz Code's File Icons setting 
 Read-only is enforced by the database, not by guessing at SQL: SQLite and DuckDB open their files read-only, and
 PostgreSQL and Redshift run each statement in a `READ ONLY` transaction. **Allow Writes…** (F7) reopens the
 connection writable until reconnect or restart; statements then run in one transaction until **Commit** or
-**Rollback**. While it is open, that connection cannot be edited or deleted; the others can. A connection tagged **Production** in its form shows in the error colour, and Allow Writes on it asks
-you to type its name.
+**Rollback** (while it is open, that connection cannot be edited or deleted; the others can), unless the connection's **Transactions** is set to auto, which commits each run, Apply and import. A
+connection tagged **Production** in its form shows in the error colour, Allow Writes on it asks you to type its name,
+and statements that may write, Apply and an import ask before they run. A connection's **Colour** marks its panel
+row and its results. **Import CSV…** loads a CSV or TSV file into a table, or a new one, once writes are allowed.
+
+A server connection can go through an **SSH tunnel**: give the SSH host (and user, port or key file) in its form.
+Lenz SQL runs your system's `ssh` with your keys or agent; it never asks for or keeps an SSH password.
 
 ## Comparing schemas
 
@@ -93,7 +141,8 @@ normalized DDL, and opens Lenz Diff on the two folders.
 - Redshift has not been tried on a live cluster, and IAM sign-in is not supported.
 - Windows: `secrets.toml` is not limited to your user, the keyring and DuckDB's Stop have not been run there, and
   the `duckdb` CLI may show a console window. See [Windows](windows.md).
-- Native macOS is unverified.
+- Native macOS is unverified. DuckDB's Object Details and editing, and SSH tunnels to a live bastion, have not been
+  tried; PostgreSQL's were tried on a local PostgreSQL 16.
 - The terminal reports Ctrl+Enter only where the terminal sends modified keys, and some terminals do not send
   Shift+F9; F9 and the F7 menu always work. Charts in the terminal are braille lines and half-block bars.
 

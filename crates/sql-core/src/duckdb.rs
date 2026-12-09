@@ -396,10 +396,10 @@ pub fn test(cli: Result<PathBuf, String>, path: &Path, test: u64, events: async_
                 lock(&stop).reap();
                 outcome
             });
-            let _ = events.send_blocking(Event::Tested { test, outcome });
+            let _ = events.send_blocking(Event::Tested { test, outcome, databases: Vec::new() });
         }
     });
-    if let Err(e) = spawned { let _ = events.send_blocking(Event::Tested { test, outcome: Err(e.to_string()) }); }
+    if let Err(e) = spawned { let _ = events.send_blocking(Event::Tested { test, outcome: Err(e.to_string()), databases: Vec::new() }); }
 }
 
 enum Request {
@@ -794,7 +794,7 @@ impl Worker {
             Step::End => Vec::new(),
         };
         let types = if types.len() == names.len() { types } else { Vec::new() };
-        let written = export::Pending::create(target).and_then(|(pending, file)| Ok((pending, export::Writer::new(file, format, &names)?)));
+        let written = export::Pending::create(target).and_then(|(pending, file)| Ok((pending, export::Writer::new(file, format, &names, &export::table_for(target))?)));
         let (pending, mut writer) = match written {
             Ok(written) => written,
             Err(e) => {

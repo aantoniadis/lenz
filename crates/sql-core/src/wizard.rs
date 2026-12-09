@@ -2,7 +2,7 @@
 //! it goes to the source the form names, the OS keyring or `secrets.toml`.
 use std::path::{Path, PathBuf};
 
-use crate::connections::{Connection, Kind, REDSHIFT_PASSWORD, Secret, Server, Tls, Written, folder_name};
+use crate::connections::{Color, Connection, Kind, REDSHIFT_PASSWORD, Secret, Server, Tls, Written, folder_name};
 
 /// A field of the form.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -20,6 +20,15 @@ pub enum Field {
     Tls,
     CaFile,
     Production,
+    /// The colour its rows and status show in.
+    Color,
+    /// With writes allowed: commit each run, Apply and import at its end.
+    AutoCommit,
+    /// An SSH bastion to reach the server through; empty: none.
+    SshHost,
+    SshUser,
+    SshPort,
+    SshKey,
 }
 
 impl Field {
@@ -37,13 +46,33 @@ impl Field {
             Field::Tls => "TLS mode",
             Field::CaFile => "CA file",
             Field::Production => "Production",
+            Field::Color => "Colour",
+            Field::AutoCommit => "Transactions",
+            Field::SshHost => "SSH host",
+            Field::SshUser => "SSH user",
+            Field::SshPort => "SSH port",
+            Field::SshKey => "SSH key file",
+        }
+    }
+
+    /// The part of the form it belongs to: both adapters head each part.
+    pub fn section(self) -> &'static str {
+        match self {
+            Field::Name | Field::Path | Field::Host | Field::Port | Field::Database => "Connection",
+            Field::Id => "Consoles folder",
+            Field::User | Field::Secret | Field::Password => "Sign-in",
+            Field::Tls | Field::CaFile => "Encryption",
+            Field::SshHost | Field::SshUser | Field::SshPort | Field::SshKey => "SSH tunnel",
+            Field::Production | Field::Color | Field::AutoCommit => "Safety",
         }
     }
 }
 
-const FILE_FIELDS: &[Field] = &[Field::Name, Field::Path, Field::Production, Field::Id];
+const FILE_FIELDS: &[Field] = &[Field::Name, Field::Path, Field::Production, Field::Color, Field::AutoCommit, Field::Id];
 const SERVER_FIELDS: &[Field] = &[Field::Name, Field::Host, Field::Port, Field::Database, Field::User, Field::Secret, Field::Password,
-    Field::Tls, Field::CaFile, Field::Production, Field::Id];
+    Field::Tls, Field::CaFile, Field::SshHost, Field::SshUser, Field::SshPort, Field::SshKey, Field::Production, Field::Color, Field::AutoCommit, Field::Id];
+const COLORS: &[&str] = &["none", "red", "orange", "yellow", "green", "blue", "purple"];
+const COMMITS: &[&str] = &["manual", "auto"];
 const TLS: &[&str] = &["disable", "require", "verify-full"];
 const SECRETS: &[&str] = &["keyring", "plaintext", "none"];
 /// Redshift signs in with a password; IAM credentials come later.
@@ -95,14 +124,21 @@ pub struct Form {
     pub refused: Option<String>,
     /// Where the edited connection's password was kept: typing none keeps it there.
     stored: Option<Secret>,
+    /// The server's databases, as the last Test or List Databases read them: the Database field's dropdown.
+    pub databases: Vec<String>,
+    /// The Database field's dropdown is open, with this row of [`Form::databases`] highlighted.
+    pub picking: Option<usize>,
+    /// The running Test was asked for by List Databases: its databases open the dropdown.
+    pub(crate) list_after_test: bool,
 }
 
 impl Form {
     /// An empty form for a new connection.
     pub fn add() -> Self {
         let values = vec![(Field::Port, "5432".to_owned()), (Field::Secret, Secret::Keyring.key().to_owned()), (Field::Tls, Tls::VerifyFull.key().to_owned()),
-            (Field::Production, "no".to_owned())];
-        Self { editing: None, kind: Kind::Sqlite, values, focus: Stop::Field(Field::Name), errors: Vec::new(), test: Probe::Idle, refused: None, stored: None }
+            (Field::Production, "no".to_owned()), (Field::Color, "none".to_owned()), (Field::AutoCommit, "manual".to_owned()), (Field::SshPort, "22".to_owned())];
+        Self { editing: None, kind: Kind::Sqlite, values, focus: Stop::Field(Field::Name), errors: Vec::new(), test: Probe::Idle, refused: None, stored: None,
+            databases: Vec::new(), picking: None, list_after_test: false }
     }
 
     /// The form for `connection`, with its path as the list writes it. Its password is not shown: leaving the field
@@ -113,6 +149,12 @@ impl Form {
         form.kind = connection.kind;
         form.values.extend([(Field::Name, connection.name.clone()), (Field::Path, path.to_owned()), (Field::Id, connection.id.clone())]);
         form.put(Field::Production, if connection.production { "yes" } else { "no" }.to_owned());
+        form.put(Field::Color, connection.color.map_or("none", Color::key).to_owned());
+        form.put(Field::AutoCommit, if connection.autocommit { "auto" } else { "manual" }.to_owned());
+        if let Some(ssh) = connection.server.as_ref().and_then(|s| s.ssh.as_ref()) {
+            for (field, value) in [(Field::SshHost, ssh.host.clone()), (Field::SshUser, ssh.user.clone()), (Field::SshPort, ssh.port.to_string()),
+                (Field::SshKey, ssh.key.as_ref().map_or(String::new(), |k| k.display().to_string()))] { form.put(field, value); }
+        }
         if let Some(server) = &connection.server {
             form.stored = Some(server.secret);
             for (field, value) in [(Field::Host, server.host.clone()), (Field::Port, server.port.to_string()), (Field::Database, server.database.clone()),
@@ -144,6 +186,8 @@ impl Form {
             Field::Tls => Some(TLS),
             Field::Secret => Some(if self.kind == Kind::Redshift { REDSHIFT_SECRETS } else { SECRETS }),
             Field::Production => Some(YES_NO),
+            Field::Color => Some(COLORS),
+            Field::AutoCommit => Some(COMMITS),
             _ => None,
         }
     }
@@ -178,7 +222,13 @@ impl Form {
             (Field::Secret, "plaintext") => Some(crate::secrets::PLAINTEXT),
             (Field::Tls, "require") => Some("Encrypts without checking the server's certificate"),
             (Field::Tls, "disable") => Some("Sends everything, the password too, unencrypted"),
-            (Field::Production, "yes") => Some("Shown in red; Allow Writes asks for the connection's name"),
+            (Field::Production, "yes") => Some("Shown in red; Allow Writes asks for its name, and writes ask first"),
+            (Field::AutoCommit, "auto") => Some("With writes allowed, each run, Apply and import commits at its end"),
+            (Field::AutoCommit, _) => Some("With writes allowed, changes wait for Commit or Rollback"),
+            (Field::SshHost, "") => Some("Empty: connect directly. Otherwise through ssh, with your keys or agent"),
+            (Field::SshKey, "") => Some("Empty: ssh's config and agent choose the key"),
+            (Field::Database, _) if self.databases.is_empty() => Some("F4 or Alt+Down lists the server's databases"),
+            (Field::Database, _) => Some("F4 or Alt+Down chooses one of the server's databases"),
             _ => None,
         }
     }
@@ -201,6 +251,7 @@ impl Form {
             Field::Password if self.value(Field::Secret) == "none" => Err("No password: the server signs this user in another way"),
             Field::CaFile if self.value(Field::Tls) != "verify-full" => Err("Used with verify-full only"),
             Field::Id if self.editing.is_some() => Err("The id names the consoles folder, so it stays"),
+            Field::SshUser | Field::SshPort | Field::SshKey if self.value(Field::SshHost).trim().is_empty() => Err("Give an SSH host first"),
             _ => Ok(()),
         }
     }
@@ -244,6 +295,7 @@ impl Form {
         }
         self.errors.clear();
         self.test = Probe::Idle;
+        (self.databases, self.picking, self.list_after_test) = (Vec::new(), None, false);
         if self.stop_ready(self.focus).is_err() { self.focus = Stop::Kind; }
     }
 
@@ -252,7 +304,49 @@ impl Form {
         let Stop::Field(field) = self.focus else { return };
         self.errors.retain(|(f, _)| *f != field);
         if !matches!(field, Field::Name | Field::Id) { self.test = Probe::Idle; }
+        // Another server or sign-in lists other databases.
+        if !matches!(field, Field::Name | Field::Id | Field::Database | Field::Production | Field::Color | Field::AutoCommit) { self.databases.clear(); }
+        self.picking = None;
         self.put(field, text);
+    }
+
+    /// The database List Databases signs in to while the Database field is empty: every PostgreSQL server has
+    /// `postgres`, every Redshift cluster `dev`.
+    pub fn default_database(&self) -> &'static str { if self.kind == Kind::Redshift { "dev" } else { "postgres" } }
+
+    /// Whether List Databases can run, else why not.
+    pub fn list_ready(&self) -> Result<(), &'static str> {
+        if self.kind.file() { return Err("A database file has no others to list"); }
+        if matches!(self.test, Probe::Testing(_)) { return Err("Testing…"); }
+        Ok(())
+    }
+
+    /// Checks the fields List Databases needs, signing in to [`Form::default_database`] while Database is empty.
+    pub(crate) fn check_list(&mut self, list_folder: &Path) -> Result<Server, String> {
+        let empty = self.value(Field::Database).trim().is_empty();
+        if empty { self.put(Field::Database, self.default_database().to_owned()); }
+        let checked = self.check_server(list_folder);
+        if empty { self.put(Field::Database, String::new()); }
+        match checked {
+            Ok(server) => { self.errors.clear(); Ok(server) }
+            Err(errors) => Err(self.refuse(errors)),
+        }
+    }
+
+    /// Opens the Database dropdown on the value typed, or the first database.
+    pub(crate) fn open_databases(&mut self) {
+        if self.databases.is_empty() { return; }
+        self.focus = Stop::Field(Field::Database);
+        self.picking = Some(self.databases.iter().position(|d| d == self.value(Field::Database).trim()).unwrap_or(0));
+    }
+
+    /// The dropdown's database `i` becomes the Database field's value; the dropdown closes.
+    pub(crate) fn pick_database(&mut self, i: usize) {
+        let Some(name) = self.databases.get(i).cloned() else { return };
+        self.errors.retain(|(f, _)| *f != Field::Database);
+        self.test = Probe::Idle;
+        self.put(Field::Database, name);
+        self.picking = None;
     }
 
     /// The password typed, if any.
@@ -279,8 +373,16 @@ impl Form {
         let ca = self.value(Field::CaFile).trim();
         let ca_file = (tls == Tls::VerifyFull && !ca.is_empty()).then(|| list_folder.join(ca));
         if let Some(file) = &ca_file && !file.is_file() { errors.push((Field::CaFile, format!("No file at {}", file.display()))); }
+        let ssh_host = self.value(Field::SshHost).trim().to_owned();
+        let ssh = if ssh_host.is_empty() { None } else {
+            let port = self.value(Field::SshPort).trim().parse::<u16>().ok().filter(|p| *p > 0);
+            if port.is_none() { errors.push((Field::SshPort, "A port number from 1 to 65535".to_owned())); }
+            let key = self.value(Field::SshKey).trim();
+            Some(crate::ssh::Ssh { host: ssh_host, port: port.unwrap_or(22), user: self.value(Field::SshUser).trim().to_owned(),
+                key: (!key.is_empty()).then(|| PathBuf::from(key)) })
+        };
         if !errors.is_empty() { return Err(errors); }
-        Ok(Server { host, port: port.unwrap_or(5432), database, user, tls, ca_file, secret, statement_timeout: None })
+        Ok(Server { host, port: port.unwrap_or(5432), database, user, tls, ca_file, secret, statement_timeout: None, ssh })
     }
 
     /// Records `errors` and moves the focus to the first in the form's order; the notice for it.
@@ -373,7 +475,8 @@ impl Form {
         // The id is written only when the name's folder would differ; the CA file as typed.
         let id = (!id.is_empty() && editing.is_none() && folder_name(&name) != id).then_some(id);
         let server = server.map(|s| Server { ca_file: s.ca_file.as_ref().map(|_| PathBuf::from(self.value(Field::CaFile).trim())), ..s });
-        Ok(Written { name, kind: self.kind, path: self.value(Field::Path).trim().to_owned(), id, server, production: self.value(Field::Production) == "yes" })
+        Ok(Written { name, kind: self.kind, path: self.value(Field::Path).trim().to_owned(), id, server, production: self.value(Field::Production) == "yes",
+            color: Color::from_key(self.value(Field::Color)), autocommit: self.value(Field::AutoCommit) == "auto" })
     }
 }
 
@@ -385,9 +488,9 @@ mod tests {
     fn tab_skips_disabled_fields_and_wraps() {
         let mut form = Form::add();
         let mut seen = vec![form.focus];
-        for _ in 0..7 { form.step(true); seen.push(form.focus); }
-        assert_eq!(seen, [Stop::Field(Field::Name), Stop::Field(Field::Path), Stop::Field(Field::Production), Stop::Field(Field::Id), Stop::Test, Stop::Save, Stop::Cancel,
-            Stop::Kind]);
+        for _ in 0..9 { form.step(true); seen.push(form.focus); }
+        assert_eq!(seen, [Stop::Field(Field::Name), Stop::Field(Field::Path), Stop::Field(Field::Production), Stop::Field(Field::Color),
+            Stop::Field(Field::AutoCommit), Stop::Field(Field::Id), Stop::Test, Stop::Save, Stop::Cancel, Stop::Kind]);
         form.step(false);
         assert_eq!(form.focus, Stop::Cancel);
         form.focus = Stop::Kind;
@@ -396,7 +499,8 @@ mod tests {
         form.set_kind(Kind::Postgresql);
         assert_eq!(form.value(Field::Port), "5432");
         assert_eq!(form.stops().iter().filter_map(|s| match s { Stop::Field(f) => Some(*f), _ => None }).collect::<Vec<_>>(),
-            [Field::Name, Field::Host, Field::Port, Field::Database, Field::User, Field::Secret, Field::Password, Field::Tls, Field::CaFile, Field::Production, Field::Id]);
+            [Field::Name, Field::Host, Field::Port, Field::Database, Field::User, Field::Secret, Field::Password, Field::Tls, Field::CaFile, Field::SshHost,
+                Field::Production, Field::Color, Field::AutoCommit, Field::Id], "the SSH fields after its host wait for one");
         form.put(Field::Secret, "none".into());
         form.set_kind(Kind::Redshift);
         assert_eq!(form.value(Field::Port), "5439");
@@ -444,6 +548,13 @@ mod tests {
         form.type_text(form.cycled(Field::Production, true).unwrap());
         assert!(form.check(&[], dir.path()).unwrap().production);
         assert_eq!(written.server, Some(Server { host: "h".into(), port: 6543, database: "d".into(), user: "u".into(), tls: Tls::VerifyFull,
-            ca_file: Some("ca.pem".into()), secret: Secret::Keyring, statement_timeout: None }), "the CA file as typed");
+            ca_file: Some("ca.pem".into()), secret: Secret::Keyring, statement_timeout: None, ssh: None }), "the CA file as typed");
+        form.put(Field::SshHost, "bastion".into());
+        form.put(Field::SshPort, "x".into());
+        assert_eq!(form.check(&[], dir.path()), Err("SSH port: A port number from 1 to 65535".into()));
+        form.put(Field::SshPort, "2200".into());
+        form.put(Field::Color, "blue".into());
+        let written = form.check(&[], dir.path()).unwrap();
+        assert_eq!((written.server.and_then(|s| s.ssh).map(|s| (s.host, s.port)), written.color), (Some(("bastion".into(), 2200)), Some(Color::Blue)));
     }
 }

@@ -108,11 +108,13 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
 }
 
 impl FindBox {
-    /// The counter's width in columns: room for any current match of this total, so stepping never moves a button.
+    /// The counter's width in columns: one width for "No results", a short problem and any count up to "10,000+", so
+    /// neither stepping nor typing moves a button or the box; a longer problem is cut short (its tooltip has it whole).
     fn counter_chars(&self) -> usize {
+        const COUNTER: usize = 18;
         match self.counter.split_once(" of ") {
-            Some((_, total)) => 2 * total.chars().count() + 4,
-            None => self.counter.chars().count().clamp(10, 24),
+            Some((_, total)) => (2 * total.chars().count() + 4).max(COUNTER),
+            None => COUNTER,
         }
     }
 
@@ -151,8 +153,9 @@ impl FindBox {
         let has_counter = usable && need(true, false, false) <= avail;
         let has_buttons = has_counter && need(true, true, false) <= avail;
         let has_toggles = has_buttons && need(true, true, true) <= avail;
-        // The field is as wide as the query asks, from 26 to 46 columns, when the pane has the room.
-        let field_pref = ((self.query.chars().count() + 2) as f32 * char_w).clamp(26.0 * char_w, 46.0 * char_w) + 12.0;
+        // The field keeps one width, 34 columns when the pane has the room, so typing never moves the box or its
+        // buttons; a longer query scrolls inside it.
+        let field_pref = 34.0 * char_w + 12.0;
         let bw = (need(has_counter, has_buttons, has_toggles) - min_field + field_pref).min(avail);
         let two_rows = self.show_replace && self.replace_open && usable && h >= row_h * 2.0;
         let bh = if two_rows { row_h * 2.0 } else { row_h };
@@ -462,6 +465,10 @@ mod tests {
         };
         assert_eq!(place("9 of 19"), place("10 of 19"));
         assert_eq!(place("1 of 10,000+"), place("10,000 of 10,000+"));
+        // Typing changes neither the counter's width nor the box's: no results, a problem, a count.
+        let width = |query: &str, counter: &str| FindBox { counter: counter.into(), ..boxed(query, "") }.layout(pane(800.0, 200.0), 20.0, 8.0).bounds;
+        assert_eq!(width("a", "No results"), width("a much longer query than before", "1 of 3"));
+        assert_eq!(width("a", "No results"), width("(", "Unclosed group"));
     }
 
     #[test]

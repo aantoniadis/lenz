@@ -137,7 +137,13 @@ fn a_production_connection_asks_for_its_name_and_a_wrong_or_dismissed_answer_sta
     f.sql.run(Command::ConfirmWrites, &mut f.editor).unwrap();
     f.settle(|s, e| s.status(e).ends_with("writes allowed"));
     assert_eq!(f.status(), "a · SQLite · Production · writes allowed");
+    // A statement that may write asks first: dismissed, nothing runs.
     f.run(Command::Run);
+    assert!(matches!(f.sql.dialog(), Some(Dialog::Prompt(Prompt { kind: PromptKind::ConfirmRun(_), .. }))), "{:?}", f.sql.dialog());
+    f.run(Command::Dismiss);
+    assert_eq!(label(&db), "one");
+    f.run(Command::Run);
+    f.run(Command::MenuRun);
     f.end(Command::Commit);
     assert_eq!(label(&db), "changed");
 }

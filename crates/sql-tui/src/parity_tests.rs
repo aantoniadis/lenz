@@ -253,7 +253,7 @@ fn a_connection_added_edited_and_deleted_writes_the_same_list_in_both_adapters(c
         ("opening Add Connection", add.0.clone(), add.1.clone()),
         ("saving an empty form", "enter".into(), vec![enter]),
         ("typing the name and path", "b e e tab b . d b".into(), [chars("bee"), vec![tab], chars("b.db")].concat()),
-        ("testing it", "tab tab tab enter".into(), vec![tab, tab, tab, enter]),
+        ("testing it", "tab tab tab tab tab enter".into(), vec![tab, tab, tab, tab, tab, enter]),
         ("saving it", "tab enter".into(), vec![tab, enter]),
         ("renaming it", format!("{} down enter backspace backspace backspace b a r enter", edit.0),
             [edit.1.clone(), vec![down, enter, back, back, back], chars("bar"), vec![enter]].concat()),
@@ -395,7 +395,7 @@ fn a_chart_and_an_export_end_alike_in_both_adapters(cx: &mut TestAppContext) {
         ("a line again", Step::Keys("c enter home right right escape",
             vec![key(KeyCode::Char('c')), key(KeyCode::Enter), key(KeyCode::Home), key(KeyCode::Right), key(KeyCode::Right), key(KeyCode::Esc)])),
         ("the table", Step::Keys("c", vec![key(KeyCode::Char('c'))])),
-        ("the CSV button", Step::Click("export-csv", Command::ExportResult)),
+        ("the Export button", Step::Click("export", Command::ExportResult)),
         ("exporting CSV", Step::Keys("enter", vec![key(KeyCode::Enter)])),
         ("the export dialog, JSON", Step::Keys("e up up right right", vec![key(KeyCode::Char('e')), key(KeyCode::Up), key(KeyCode::Up), key(KeyCode::Right), key(KeyCode::Right)])),
         ("exporting", Step::Keys("down down enter", vec![key(KeyCode::Down), key(KeyCode::Down), key(KeyCode::Enter)])),
@@ -581,9 +581,10 @@ fn write_mode_on_a_production_connection_ends_alike_in_both_adapters(cx: &mut Te
         ("dismissing it", format!("{} x escape", allow.0), [allow.1.clone(), chars("x"), vec![esc]].concat(), "one"),
         ("running read-only", "ctrl-enter".into(), vec![run], "one"),
         ("the right name", format!("{} N u m b e r s enter", allow.0), [allow.1, chars("Numbers"), vec![enter]].concat(), "one"),
-        ("writing", "ctrl-enter".into(), vec![run], "one"),
+        // A statement that may write on Production asks first; Enter runs it.
+        ("writing", "ctrl-enter enter".into(), vec![run, enter], "one"),
         ("rolling back", rollback.0, rollback.1, "one"),
-        ("writing again", "ctrl-enter".into(), vec![run], "one"),
+        ("writing again", "ctrl-enter enter".into(), vec![run, enter], "one"),
         ("committing", commit.0, commit.1, "changed"),
     ];
     for (step, keys, terminal, row) in steps {
@@ -667,6 +668,148 @@ fn a_schema_compare_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
     assert_eq!((gui_launch.program.ends_with("lenz-diff"), tui_launch.program.ends_with("lenz-diff-tui")), (true, true));
     let ddl = |dir: &Path| std::fs::read(dir.join("cache/lenz-sql/compare/Numbers/tables/t.sql")).unwrap();
     assert_eq!(ddl(gui_dir.path()), ddl(tui_dir.path()));
+}
+
+/// A table view opened from the panel, edited (a typed value, NULL, a row deleted and kept), applied with Ctrl+S
+/// once writes are allowed and committed: both adapters' state, staged edits and database rows agree at each step.
+#[gpui::test]
+fn editing_a_table_view_ends_alike_in_both_adapters(cx: &mut TestAppContext) {
+    const KEYED: &str = "create table k(id integer primary key, name text); insert into k values (1, 'a'), (2, 'b'), (3, 'c');";
+    let space = || {
+        let dir = folder(Some(KEYED));
+        let console = dir.path().join("data/lenz-sql/consoles/Numbers/console.sql");
+        std::fs::create_dir_all(console.parent().unwrap()).unwrap();
+        std::fs::write(&console, "").unwrap();
+        (dir, console)
+    };
+    let ((gui_dir, gui_console), (tui_dir, tui_console)) = (space(), space());
+    let base = gui_dir.path().to_owned();
+    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), None)).unwrap();
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_console };
+    gui.v.simulate_resize(size(px(900.0), px(700.0)));
+    let mut tui = App::new(config(tui_dir.path()));
+    let rows = |dir: &Path| rusqlite::Connection::open_with_flags(dir.join("a.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+        .prepare("select id || ':' || coalesce(name, 'NULL') from k order by id").unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap().map(Result::unwrap).collect::<Vec<_>>();
+    let edits = |sql: &Sql, session: &Session| sql.results(session).and_then(|r| r.shown()).map(|s| (s.edits.clone(), s.rows.len(), s.edit.as_ref().map(|e| e.key.clone())));
+
+    let none = KeyModifiers::NONE;
+    let menu = |command: sql_core::Command| -> (String, Keys) {
+        let n = sql_core::MENU.iter().position(|c| *c == command).unwrap();
+        let mut tui = vec![(KeyCode::F(7), none)];
+        tui.extend(std::iter::repeat_n((KeyCode::Down, none), n));
+        tui.push((KeyCode::Enter, none));
+        (format!("f7 {}enter", "down ".repeat(n)), tui)
+    };
+    let (allow, commit) = (menu(sql_core::Command::AllowWrites), menu(sql_core::Command::Commit));
+    let k = |code| (code, none);
+    // (step, GUI keystrokes, terminal keys, the table's rows then)
+    let steps: Vec<(&str, String, Keys, &[&str])> = vec![
+        ("expanding the schema", "alt-1 right end right".into(), vec![(KeyCode::Char('1'), KeyModifiers::ALT), k(KeyCode::Right), k(KeyCode::End), k(KeyCode::Right)], &["1:a", "2:b", "3:c"]),
+        ("opening the table", "down f4".into(), vec![k(KeyCode::Down), k(KeyCode::F(4))], &["1:a", "2:b", "3:c"]),
+        ("typing a value", "right enter z enter".into(), vec![k(KeyCode::Right), k(KeyCode::Enter), k(KeyCode::Char('z')), k(KeyCode::Enter)], &["1:a", "2:b", "3:c"]),
+        ("NULL and a deleted row", "down n down delete".into(), vec![k(KeyCode::Down), k(KeyCode::Char('n')), k(KeyCode::Down), k(KeyCode::Delete)], &["1:a", "2:b", "3:c"]),
+        ("allowing writes", allow.0, allow.1, &["1:a", "2:b", "3:c"]),
+        ("applying", "ctrl-s".into(), vec![(KeyCode::Char('s'), KeyModifiers::CONTROL)], &["1:a", "2:b", "3:c"]),
+        ("committing", commit.0, commit.1, &["1:az", "2:NULL"]),
+    ];
+    for (step, keys, terminal, expected) in steps {
+        gui.v.simulate_keystrokes(&keys);
+        // The schema, the table view's run and a reopening arrive from the database: wait for each.
+        let ready = |sql: &Sql| !sql.busy() && (step != "expanding the schema" || sql.panel().rows().iter().any(|r| r.label == "k"));
+        gui.until(move |w, _| ready(w.sql()));
+        tui_keys(&mut tui, &terminal);
+        settle_until(&mut tui, move |app| ready(&app.sql));
+        let t = seen(&tui.sql, tui.editor.session(), &tui_console);
+        assert_eq!(gui.seen(), t, "after {step}");
+        let g = gui.window.read_with(&gui.v, |w, cx| edits(w.sql(), w.session(cx))).unwrap();
+        assert_eq!(g, edits(&tui.sql, tui.editor.session()), "edits after {step}");
+        assert_eq!((rows(gui_dir.path()), rows(tui_dir.path())), (expected.iter().map(|r| (*r).to_owned()).collect(), expected.iter().map(|r| (*r).to_owned()).collect()), "after {step}");
+        match step {
+            "opening the table" => assert!(t.6.as_ref().is_some_and(|p| p.ends_with(".tables/k.sql")) && t.4 == Area::Results, "{t:?}"),
+            "NULL and a deleted row" => assert_eq!(g.as_ref().map(|e| e.0.count()), Some(3)),
+            "applying" => assert_eq!(t.2.as_deref(), Some("Applied 3 changes to \"k\"; Commit or Rollback ends the transaction")),
+            _ => {}
+        }
+    }
+}
+
+#[gpui::test]
+fn adding_rows_previewing_filtering_and_the_diagram_end_alike_in_both_adapters(cx: &mut TestAppContext) {
+    const SHOP: &str = "create table c(id integer primary key, name text); create table o(id integer primary key, c_id integer references c(id));
+        insert into c values (1, 'a'), (2, 'b'), (3, 'c'); insert into o values (1, 1);";
+    let space = || {
+        let dir = folder(Some(SHOP));
+        let console = dir.path().join("data/lenz-sql/consoles/Numbers/console.sql");
+        std::fs::create_dir_all(console.parent().unwrap()).unwrap();
+        std::fs::write(&console, "").unwrap();
+        (dir, console)
+    };
+    let ((gui_dir, gui_console), (tui_dir, tui_console)) = (space(), space());
+    let base = gui_dir.path().to_owned();
+    let window = cx.update(|cx| sql_gui::open_window(cx, move |_| config(&base), Default::default(), None)).unwrap();
+    let v = VisualTestContext::from_window(window.into(), cx);
+    let mut gui = Gui { window, v, console: gui_console };
+    gui.v.simulate_resize(size(px(900.0), px(700.0)));
+    let mut tui = App::new(config(tui_dir.path()));
+    let rows = |dir: &Path| rusqlite::Connection::open_with_flags(dir.join("a.db"), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap()
+        .prepare("select id || ':' || coalesce(name, 'NULL') from c order by id").unwrap().query_map([], |r| r.get::<_, String>(0)).unwrap().map(Result::unwrap).collect::<Vec<_>>();
+    let view = |sql: &Sql, session: &Session| sql.results(session).and_then(|r| r.shown()).map(|s| (s.edits.clone(), s.view.clone(), s.order.clone(), s.cursor, s.summary()))
+        .map(|(e, v, o, c, summary)| (e, v, o, c, untimed(summary)));
+
+    let none = KeyModifiers::NONE;
+    let menu = |command: sql_core::Command| -> (String, Keys) {
+        let n = sql_core::MENU.iter().position(|c| *c == command).unwrap();
+        let mut tui = vec![(KeyCode::F(7), none)];
+        tui.extend(std::iter::repeat_n((KeyCode::Down, none), n));
+        tui.push((KeyCode::Enter, none));
+        (format!("f7 {}enter", "down ".repeat(n)), tui)
+    };
+    let (allow, commit, diagram) = (menu(sql_core::Command::AllowWrites), menu(sql_core::Command::Commit), menu(sql_core::Command::SchemaDiagram));
+    let k = |code| (code, none);
+    let shift = |c| (KeyCode::Char(c), KeyModifiers::SHIFT);
+    let original: &[&str] = &["1:a", "2:b", "3:c"];
+    // (step, GUI keystrokes, terminal keys, the table's rows then)
+    let steps: Vec<(&str, String, Keys, &[&str])> = vec![
+        ("expanding the schema", "alt-1 right end right".into(), vec![(KeyCode::Char('1'), KeyModifiers::ALT), k(KeyCode::Right), k(KeyCode::End), k(KeyCode::Right)], original),
+        ("opening the table", "down f4".into(), vec![k(KeyCode::Down), k(KeyCode::F(4))], original),
+        ("inserting a row", "insert 9 enter".into(), vec![k(KeyCode::Insert), k(KeyCode::Char('9')), k(KeyCode::Enter)], original),
+        ("duplicating one", "up shift-d escape".into(), vec![k(KeyCode::Up), shift('D'), k(KeyCode::Esc)], original),
+        ("previewing", "shift-p".into(), vec![shift('P')], original),
+        ("closing the preview", "escape".into(), vec![k(KeyCode::Esc)], original),
+        ("filtering by a value", "up up right =".into(), vec![k(KeyCode::Up), k(KeyCode::Up), k(KeyCode::Right), k(KeyCode::Char('='))], original),
+        ("filtering a column by typing", "shift-f backspace b enter".into(), vec![shift('F'), k(KeyCode::Backspace), k(KeyCode::Char('b')), k(KeyCode::Enter)], original),
+        ("the grid's menu", "shift-f10".into(), vec![(KeyCode::F(10), KeyModifiers::SHIFT)], original),
+        ("clearing the filters from it", "down down down down down down enter".into(), vec![k(KeyCode::Down); 6].into_iter().chain([k(KeyCode::Enter)]).collect(), original),
+        ("allowing writes", allow.0, allow.1, original),
+        ("applying", "ctrl-s".into(), vec![(KeyCode::Char('s'), KeyModifiers::CONTROL)], original),
+        ("committing", commit.0, commit.1, &["1:a", "2:b", "3:c", "9:NULL", "10:c"]),
+        ("the diagram", diagram.0, diagram.1, &["1:a", "2:b", "3:c", "9:NULL", "10:c"]),
+        ("its next table", "down".into(), vec![k(KeyCode::Down)], &["1:a", "2:b", "3:c", "9:NULL", "10:c"]),
+    ];
+    for (step, keys, terminal, expected) in steps {
+        gui.v.simulate_keystrokes(&keys);
+        let ready = |sql: &Sql| !sql.busy() && (step != "expanding the schema" || sql.panel().rows().iter().any(|r| r.label == "c"))
+            && (step != "the diagram" || matches!(sql.dialog(), Some(Dialog::Diagram(_))));
+        gui.until(move |w, _| ready(w.sql()));
+        tui_keys(&mut tui, &terminal);
+        settle_until(&mut tui, move |app| ready(&app.sql));
+        let t = seen(&tui.sql, tui.editor.session(), &tui_console);
+        assert_eq!(gui.seen(), t, "after {step}");
+        let g = gui.window.read_with(&gui.v, |w, cx| view(w.sql(), w.session(cx))).unwrap();
+        assert_eq!(g, view(&tui.sql, tui.editor.session()), "the table view after {step}");
+        assert_eq!((rows(gui_dir.path()), rows(tui_dir.path())), (expected.iter().map(|r| (*r).to_owned()).collect(), expected.iter().map(|r| (*r).to_owned()).collect()), "after {step}");
+        match step {
+            "duplicating one" => assert_eq!(g.as_ref().map(|v| v.0.added.len()), Some(2), "{g:?}"),
+            "previewing" => assert!(matches!(&t.5, Some(Dialog::Pages { title, .. }) if title == "Pending Changes · 2"), "{t:?}"),
+            "filtering by a value" => assert_eq!(g.as_ref().map(|v| v.1.columns.clone().into_iter().collect::<Vec<_>>()), Some(vec![(1, "=c".to_owned())])),
+            "filtering a column by typing" => assert_eq!(g.as_ref().map(|v| v.1.columns.get(&1).cloned()), Some(Some("=b".to_owned()))),
+            "the grid's menu" => assert!(matches!(t.5, Some(Dialog::GridMenu { .. }))),
+            "clearing the filters from it" => assert!(g.as_ref().is_some_and(|v| v.1.columns.is_empty()), "{g:?}"),
+            "its next table" => assert!(matches!(&t.5, Some(Dialog::Diagram(d)) if d.selected == 1 && d.links.len() == 1), "{t:?}"),
+            _ => {}
+        }
+    }
 }
 
 /// DuckDB DECIMAL sums, with the `duckdb` CLI on PATH (skipped without one), through both adapters' real header

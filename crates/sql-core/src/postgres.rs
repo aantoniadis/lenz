@@ -249,13 +249,25 @@ pub fn test(server: Server, password: Password, redshift: bool, test: u64, event
                 let version = rows.iter().find_map(|m| match m { SimpleQueryMessage::Row(r) => r.get(0).map(str::to_owned), _ => None }).unwrap_or_default();
                 let tls = if server.tls == Tls::Disable { "not encrypted" } else { "encrypted" };
                 let product = if redshift { format!("Redshift {}", redshift_version(&version)) } else { format!("PostgreSQL {version}") };
-                Ok(format!("Connected: {product}, {tls}, read-only"))
+                // The databases the user may choose from; a server that will not say lists none.
+                let databases = client.simple_query(DATABASES).await.map(|rows| rows.iter().filter_map(|m| match m {
+                    SimpleQueryMessage::Row(r) => r.get(0).map(str::to_owned),
+                    _ => None,
+                }).collect()).unwrap_or_default();
+                Ok((format!("Connected: {product}, {tls}, read-only"), databases))
             }));
-            let _ = events.send_blocking(Event::Tested { test, outcome });
+            let (outcome, databases) = match outcome {
+                Ok((text, databases)) => (Ok(text), databases),
+                Err(e) => (Err(e), Vec::new()),
+            };
+            let _ = events.send_blocking(Event::Tested { test, outcome, databases });
         }
     });
-    if let Err(e) = spawned { let _ = events.send_blocking(Event::Tested { test, outcome: Err(e.to_string()) }); }
+    if let Err(e) = spawned { let _ = events.send_blocking(Event::Tested { test, outcome: Err(e.to_string()), databases: Vec::new() }); }
 }
+
+/// The server's databases a user can connect to, by name: PostgreSQL's and Redshift's `pg_database` alike.
+const DATABASES: &str = "SELECT datname FROM pg_database WHERE NOT datistemplate ORDER BY datname";
 
 /// Redshift's version in `SELECT version()`'s text ("… Redshift 1.0.12103"), or that text.
 fn redshift_version(text: &str) -> &str {
@@ -277,10 +289,13 @@ async fn end_backend(server: &Server, password: Option<&str>, pid: i32) {
 /// milliseconds) by SET, not as a startup option.
 async fn connect(server: &Server, password: Option<&str>, redshift: bool) -> Result<(Client, MakeRustlsConnect), String> {
     let tls = tls(server)?;
+    // Through an SSH tunnel the session reaches 127.0.0.1 at the tunnel's port; TLS still checks the server's name.
+    let tunnel = match &server.ssh { Some(ssh) => Some(crate::ssh::open(ssh, &server.host, server.port)?), None => None };
     let mut config = tokio_postgres::Config::new();
-    config.host(&server.host).port(server.port).dbname(&server.database).user(&server.user).application_name("lenz-sql")
+    config.host(&server.host).port(tunnel.as_ref().map_or(server.port, |t| t.port)).dbname(&server.database).user(&server.user).application_name("lenz-sql")
         .connect_timeout(Duration::from_secs(10))
         .ssl_mode(if server.tls == Tls::Disable { SslMode::Disable } else { SslMode::Require });
+    if tunnel.is_some() { config.hostaddr(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)); }
     if let Some(password) = password { config.password(password); }
     if let Some(timeout) = server.statement_timeout.as_ref().filter(|_| !redshift) { config.options(format!("-c statement_timeout={timeout}")); }
     let (client, connection) = config.connect(tls.clone()).await.map_err(|e| {
@@ -290,7 +305,8 @@ async fn connect(server: &Server, password: Option<&str>, redshift: bool) -> Res
             _ => why,
         }
     })?;
-    tokio::spawn(async move { let _ = connection.await; });
+    // The tunnel lasts as long as the session.
+    tokio::spawn(async move { let _ = connection.await; drop(tunnel); });
     // The list allows digits and letters only.
     if let Some(timeout) = server.statement_timeout.as_ref().filter(|_| redshift) {
         client.batch_execute(&format!("SET statement_timeout TO {timeout}")).await.map_err(|e| error(&e))?;
@@ -513,7 +529,7 @@ impl Session {
         let names: Vec<String> = prepared.columns().iter().map(|c| c.name().to_owned()).collect();
         let types: Vec<Type> = prepared.columns().iter().map(|c| c.type_().clone()).collect();
         let (pending, file) = export::Pending::create(target).map_err(|e| e.to_string())?;
-        let mut writer = export::Writer::new(file, format, &names).map_err(|e| e.to_string())?;
+        let mut writer = export::Writer::new(file, format, &names, &export::table_for(target)).map_err(|e| e.to_string())?;
         let mut write = |messages: Vec<SimpleQueryMessage>| -> Result<usize, String> {
             let mut n = 0;
             for message in messages {
@@ -546,7 +562,6 @@ impl Session {
             }
             Err(e) => return Err(error(&e)),
         }
-        drop(write);
         let (n, file) = writer.finish().map_err(|e| e.to_string())?;
         pending.keep(file).map_err(|e| e.to_string())?;
         Ok(n)

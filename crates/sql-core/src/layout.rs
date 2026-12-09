@@ -24,10 +24,12 @@ pub struct Layout {
     pub bar: u16,
     /// Whether the chart side bar shows.
     pub bar_shown: bool,
+    /// While the pane is maximized: its share before, to return to.
+    restore: Option<Option<u16>>,
 }
 
 impl Default for Layout {
-    fn default() -> Self { Self { share: None, bar: DEFAULT_BAR, bar_shown: true } }
+    fn default() -> Self { Self { share: None, bar: DEFAULT_BAR, bar_shown: true, restore: None } }
 }
 
 impl Layout {
@@ -46,7 +48,25 @@ impl Layout {
         (lines / room * 1000.0).round().clamp(0.0, 1000.0) as u16
     }
 
-    pub(crate) fn set_share(&mut self, share: u16) { self.share = Some(share.min(1000)); }
+    /// A share set by a drag or a step; it ends a maximized pane.
+    pub(crate) fn set_share(&mut self, share: u16) {
+        self.share = Some(share.min(1000));
+        self.restore = None;
+    }
+
+    /// The pane at its default height again; it ends a maximized pane.
+    pub(crate) fn reset(&mut self) { (self.share, self.restore) = (None, None); }
+
+    /// Whether the pane is maximized: Maximize Results returns it to its share before.
+    pub fn maximized(&self) -> bool { self.restore.is_some() }
+
+    /// Gives the pane all the room Lenz Code's view leaves it, or returns it to its share before.
+    pub(crate) fn toggle_maximized(&mut self) {
+        match self.restore.take() {
+            Some(before) => self.share = before,
+            None => (self.restore, self.share) = (Some(self.share), Some(1000)),
+        }
+    }
 
     /// The next menu step's share, taller or shorter, or why there is none.
     pub(crate) fn step(&self, taller: bool) -> Result<u16, &'static str> {
@@ -103,6 +123,23 @@ mod tests {
         l.set_share(40);
         assert!(l.step(false).is_err());
         assert_eq!(l.step(true), Ok(100));
+    }
+
+    #[test]
+    fn maximize_takes_the_room_and_returns_to_the_share_before_and_a_drag_ends_it() {
+        let mut l = Layout::default();
+        l.set_share(300);
+        l.toggle_maximized();
+        assert!(l.maximized());
+        assert_eq!(l.pane_lines(50.0, 6.0), 44.0, "all the room Lenz Code's view leaves");
+        l.toggle_maximized();
+        assert_eq!((l.maximized(), l.share()), (false, 300));
+        l.toggle_maximized();
+        l.set_share(500);
+        assert!(!l.maximized(), "a drag ends it");
+        l.toggle_maximized();
+        l.reset();
+        assert_eq!((l.maximized(), l.share()), (false, DEFAULT_SHARE));
     }
 
     #[test]

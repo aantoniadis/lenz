@@ -52,7 +52,7 @@ impl Container {
     }
 
     fn server(&self, tls: Tls) -> Server {
-        Server { host: "localhost".into(), port: self.port, database: "lenz".into(), user: "lenz".into(), tls, ca_file: None, secret: Secret::Plaintext, statement_timeout: None }
+        Server { host: "localhost".into(), port: self.port, database: "lenz".into(), user: "lenz".into(), tls, ca_file: None, secret: Secret::Plaintext, statement_timeout: None, ssh: None }
     }
 
     /// `sql` through `psql` in the container, as the owner: its output, unaligned.
@@ -199,9 +199,9 @@ fn postgres_in_a_disposable_container() {
     // The form's Test, with a wrong password and the right one.
     let (tx, trx) = async_channel::unbounded();
     test(db.server(Tls::Disable), Password::Given(Some("wrong".into())), false, 1, tx.clone());
-    assert!(matches!(next(&trx), Event::Tested { test: 1, outcome: Err(e) } if e.contains("28P01")));
+    assert!(matches!(next(&trx), Event::Tested { test: 1, outcome: Err(e), .. } if e.contains("28P01")));
     test(db.server(Tls::Require), Password::Given(Some("pw".into())), false, 2, tx);
-    assert!(matches!(next(&trx), Event::Tested { test: 2, outcome: Ok(t) } if t.starts_with("Connected: PostgreSQL 18") && t.contains(", encrypted")));
+    assert!(matches!(next(&trx), Event::Tested { test: 2, outcome: Ok(t), databases } if t.starts_with("Connected: PostgreSQL 18") && t.contains(", encrypted") && databases.iter().any(|d| d == "postgres")));
 }
 
 /// A statement's rows or error in write mode, with the transaction states told before it.
@@ -511,7 +511,7 @@ fn the_redshift_path_reads_svv_views_without_savepoints_and_stop_ends_the_sessio
     assert_eq!(db.sql("select note from sales where id = 0").unwrap(), "w");
     let (tx, trx) = async_channel::unbounded();
     test(db.server(Tls::Disable), Password::Given(Some("pw".into())), true, 3, tx);
-    assert!(matches!(next(&trx), Event::Tested { test: 3, outcome: Ok(t) } if t.starts_with("Connected: Redshift PostgreSQL 18")), "version() without Redshift's");
+    assert!(matches!(next(&trx), Event::Tested { test: 3, outcome: Ok(t), .. } if t.starts_with("Connected: Redshift PostgreSQL 18")), "version() without Redshift's");
 }
 
 #[test]

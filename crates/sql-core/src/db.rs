@@ -42,8 +42,9 @@ pub enum Event {
     Page { connection: u64, statement: u64, columns: Option<Vec<Column>>, rows: Vec<Vec<Value>>, more: bool, changes: Option<u64>, elapsed: Duration },
     /// A statement or fetch failed with the database's message.
     Failed { connection: u64, statement: u64, error: String, elapsed: Duration },
-    /// A connection form's Test, numbered `test`: what it reached, or why it did not open.
-    Tested { test: u64, outcome: Result<String, String> },
+    /// A connection form's Test, numbered `test`: what it reached, or why it did not open; and a server's databases
+    /// (none from a file, or when they could not be listed).
+    Tested { test: u64, outcome: Result<String, String>, databases: Vec<String> },
     /// The schema read again for Refresh, numbered `request`.
     Catalog { connection: u64, request: u64, catalog: Result<Arc<Catalog>, String> },
     /// A whole-result export, numbered `export`: the rows written, or why none were (the target unchanged).

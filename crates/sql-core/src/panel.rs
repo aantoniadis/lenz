@@ -4,7 +4,7 @@
 //! with the shared tree components and keep their own scroll. Whether it shows, its width and what is expanded
 //! are kept in `panel.json` in Lenz SQL's state folder.
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::Range,
     path::{Path, PathBuf},
 };
@@ -98,6 +98,18 @@ impl Node for Row {
     fn disabled(&self) -> bool { self.item == Item::Note }
 }
 
+/// A connection kind's icon: its logo (GUI), else its letter in its colour (terminal).
+pub fn kind_icon(kind: Kind) -> Icon {
+    let (glyph, rgb, logo) = match kind {
+        Kind::Sqlite => ('S', 0x0f80cc, Logo { name: "sqlite-icon", tint: None }),
+        Kind::Duckdb => ('D', 0xe6c200, Logo { name: "duckdb-icon", tint: None }),
+        // The elephant's black outline would vanish on a dark theme: drawn in its blue.
+        Kind::Postgresql => ('P', 0x336791, Logo { name: "postgresql", tint: Some(0x336791) }),
+        Kind::Redshift => ('R', 0x8c4fff, Logo { name: "aws-redshift", tint: None }),
+    };
+    Icon { glyph, rgb, folder: false, logo: Some(logo) }
+}
+
 impl Row {
     /// The icon both adapters paint before the label: a connection's kind as its logo (GUI), or its letter in the
     /// kind's colour (terminal); every other row a Nerd Font glyph (codicons) in a colour of the theme's `palette`, a
@@ -105,11 +117,7 @@ impl Row {
     pub fn icon(&self, palette: &Palette) -> Icon {
         let s = &palette.syntax;
         let (glyph, rgb, logo) = match &self.item {
-            Item::Connection(Kind::Sqlite) => ('S', 0x0f80cc, Some(Logo { name: "sqlite-icon", tint: None })),
-            Item::Connection(Kind::Duckdb) => ('D', 0xe6c200, Some(Logo { name: "duckdb-icon", tint: None })),
-            // The elephant's black outline would vanish on a dark theme: drawn in its blue.
-            Item::Connection(Kind::Postgresql) => ('P', 0x336791, Some(Logo { name: "postgresql", tint: Some(0x336791) })),
-            Item::Connection(Kind::Redshift) => ('R', 0x8c4fff, Some(Logo { name: "aws-redshift", tint: None })),
+            Item::Connection(kind) => return kind_icon(*kind),
             Item::Consoles => (if self.expanded == Some(true) { '\u{eaf7}' } else { '\u{ea83}' }, palette.accent, None),
             Item::Console(_) => ('\u{eae9}', s.keyword, None),
             Item::Schema => ('\u{eace}', palette.dim, None),
@@ -154,6 +162,9 @@ struct Saved {
     shown: bool,
     width: u16,
     expanded: BTreeSet<String>,
+    /// Each connection's schemas left out of the tree.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    hidden: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// The panel's filter while it is open.
@@ -181,6 +192,8 @@ pub struct Panel {
     /// In character cells.
     pub width: u16,
     expanded: BTreeSet<String>,
+    /// Each connection's schemas left out of the tree (Choose Schemas…), by connection id.
+    hidden: BTreeMap<String, BTreeSet<String>>,
     selected: Option<String>,
     /// Counts the times the selection was moved by something other than the wheel: the adapters scroll it into view
     /// when it changes.
@@ -196,8 +209,9 @@ impl Panel {
     /// The panel as `path` kept it; shown with nothing expanded without one.
     pub fn load(path: Option<PathBuf>) -> Self {
         let saved: Option<Saved> = path.as_deref().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok());
-        let (shown, width, expanded) = saved.map_or((true, WIDTH, BTreeSet::new()), |s| (s.shown, s.width.clamp(MIN_WIDTH, MAX_WIDTH), s.expanded));
-        Self { shown, width, expanded, selected: None, reveal: 0, filter: None, rows: Vec::new(), consoles: HashMap::new(), path }
+        let (shown, width, expanded, hidden) = saved.map_or((true, WIDTH, BTreeSet::new(), BTreeMap::new()),
+            |s| (s.shown, s.width.clamp(MIN_WIDTH, MAX_WIDTH), s.expanded, s.hidden));
+        Self { shown, width, expanded, hidden, selected: None, reveal: 0, filter: None, rows: Vec::new(), consoles: HashMap::new(), path }
     }
 
     pub fn rows(&self) -> &[Row] { &self.rows }
@@ -248,6 +262,22 @@ impl Panel {
         }
     }
     pub fn is_expanded(&self, id: &str) -> bool { self.expanded.contains(id) }
+    /// Whether `connection`'s schema `schema` is left out of the tree.
+    pub fn is_hidden(&self, connection: &str, schema: &str) -> bool { self.hidden.get(connection).is_some_and(|h| h.contains(schema)) }
+
+    /// Shows `connection`'s schema `schema` in the tree, or leaves it out.
+    pub fn set_hidden(&mut self, connection: &str, schema: &str, hidden: bool) {
+        let set = self.hidden.entry(connection.to_owned()).or_default();
+        if hidden { set.insert(schema.to_owned()); } else { set.remove(schema); }
+        if set.is_empty() { self.hidden.remove(connection); }
+        self.save();
+    }
+
+    /// Shows every one of `schemas` of `connection`, or leaves every one out.
+    pub fn set_all_hidden(&mut self, connection: &str, schemas: &[String], hidden: bool) {
+        if hidden { self.hidden.insert(connection.to_owned(), schemas.iter().cloned().collect()); } else { self.hidden.remove(connection); }
+        self.save();
+    }
     /// The connections whose schema node is expanded: their schema is read.
     pub fn schemas_shown(&self) -> impl Iterator<Item = &str> + '_ {
         self.expanded.iter().filter_map(|id| id.strip_suffix("/schema")).filter(|c| self.expanded.contains(*c))
@@ -290,6 +320,17 @@ impl Panel {
 
     pub fn set_width(&mut self, width: u16) {
         self.width = width.clamp(MIN_WIDTH, MAX_WIDTH);
+        self.save();
+    }
+
+    /// The rows, to note what was learnt about them since they were built (a column's key).
+    pub(crate) fn rows_mut(&mut self) -> &mut [Row] { &mut self.rows }
+
+    /// Collapses every node: only the connections show; the selection moves to its connection's row.
+    pub fn collapse_all(&mut self) {
+        self.expanded.clear();
+        if let Some(id) = &self.selected { self.selected = Some(id.split('/').next().unwrap_or(id).to_owned()); }
+        self.reveal += 1;
         self.save();
     }
 
@@ -355,10 +396,19 @@ impl Panel {
                 Schema::Ready(catalog) => catalog,
             };
             if catalog.relations.is_empty() { rows.push(note(format!("{tables}/"), 2, "No tables or views".into(), &id)); }
+            // Schemas left out are named on the Schema row: "2 of 5 schemas".
+            let hidden = self.hidden.get(&id).filter(|_| !c.kind.file());
+            if let Some(hidden) = hidden {
+                let all = schemas(catalog);
+                let shown = all.iter().filter(|s| !hidden.contains(*s)).count();
+                if let Some(row) = rows.iter_mut().rev().find(|r| r.id == tables) { row.detail = format!("{shown} of {} schemas", all.len()); }
+                if shown == 0 && !all.is_empty() { rows.push(note(format!("{tables}/"), 2, "Every schema is hidden: Choose Schemas…".into(), &id)); }
+            }
             // A server's relations come qualified by their schema, which gets a node of its own.
             let mut namespace: Option<&str> = None;
             for r in &catalog.relations {
                 let (parent, depth, label) = match split_schema(&r.name).filter(|_| !c.kind.file()) {
+                    Some((schema, _)) if hidden.is_some_and(|h| h.contains(schema)) => continue,
                     Some((schema, name)) => {
                         let node = format!("{tables}/{schema}");
                         if namespace != Some(schema) {
@@ -407,13 +457,22 @@ impl Panel {
 
     fn save(&self) {
         let Some(path) = &self.path else { return };
-        let saved = Saved { shown: self.shown, width: self.width, expanded: self.expanded.clone() };
+        let saved = Saved { shown: self.shown, width: self.width, expanded: self.expanded.clone(), hidden: self.hidden.clone() };
         let Ok(text) = serde_json::to_string_pretty(&saved) else { return };
         // shortcut: a failed write keeps the panel as it is until Lenz SQL quits; the next change writes it again.
         if let Some(dir) = path.parent() { let _ = std::fs::create_dir_all(dir); }
         let temp = path.with_extension("json.tmp");
         let _ = std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, path));
     }
+}
+
+/// The schemas of a server's catalog, in its order, each once.
+pub fn schemas(catalog: &Catalog) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for r in &catalog.relations {
+        if let Some((schema, _)) = split_schema(&r.name) && !out.iter().any(|s| s == schema) { out.push(schema.to_owned()); }
+    }
+    out
 }
 
 /// The rows of `all` (every row read, every node open) the filter shows: a row that matches and the nodes holding it.
@@ -460,7 +519,7 @@ fn filtered(all: Vec<Row>, matcher: &Matcher, flipped: &BTreeSet<String>) -> Vec
 }
 
 /// A qualified name's schema and the rest, split at the first dot outside double quotes.
-fn split_schema(name: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_schema(name: &str) -> Option<(&str, &str)> {
     let mut quoted = false;
     let mut parts = name.splitn(2, |c| { if c == '"' { quoted = !quoted; } c == '.' && !quoted });
     Some((parts.next()?, parts.next()?))
@@ -479,8 +538,8 @@ mod tests {
 
     #[test]
     fn a_servers_tables_sit_under_their_schemas() {
-        let server = Server { host: "h".into(), port: 5432, database: "d".into(), user: "u".into(), tls: Tls::Disable, ca_file: None, secret: Secret::None, statement_timeout: None };
-        let connections = [Connection { id: "w".into(), name: "W".into(), kind: Kind::Postgresql, path: PathBuf::new(), server: Some(server), production: false }];
+        let server = Server { host: "h".into(), port: 5432, database: "d".into(), user: "u".into(), tls: Tls::Disable, ca_file: None, secret: Secret::None, statement_timeout: None, ssh: None };
+        let connections = [Connection { id: "w".into(), name: "W".into(), kind: Kind::Postgresql, path: PathBuf::new(), server: Some(server), production: false, color: None, autocommit: false }];
         let relation = |name: &str| Relation { name: name.into(), columns: vec![Column { name: "id".into(), data_type: "integer".into() }], view: name.ends_with('u') };
         let catalog = Catalog { relations: vec![relation("\"a.b\".t"), relation("public.t"), relation("public.u")], functions: Vec::new(), file: None };
         let mut panel = Panel::load(None);
@@ -497,6 +556,41 @@ mod tests {
         assert_eq!(panel.rows().iter().find(|r| r.label == "u").unwrap().item, Item::View("public.u".into()));
         let column = panel.rows().last().unwrap();
         assert_eq!((&column.item, column.detail.as_str()), (&Item::Column(Family::Number), "integer"), "the type apart from the name");
+    }
+
+    #[test]
+    fn hidden_schemas_leave_the_tree_and_are_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("panel.json");
+        let server = Server { host: "h".into(), port: 5432, database: "d".into(), user: "u".into(), tls: Tls::Disable, ca_file: None, secret: Secret::None, statement_timeout: None, ssh: None };
+        let connections = [Connection { id: "w".into(), name: "W".into(), kind: Kind::Postgresql, path: PathBuf::new(), server: Some(server), production: false, color: None, autocommit: false }];
+        let relation = |name: &str| Relation { name: name.into(), columns: Vec::new(), view: false };
+        let catalog = Catalog { relations: vec![relation("audit.log"), relation("public.t"), relation("public.u"), relation("stage.x")], functions: Vec::new(), file: None };
+        assert_eq!(schemas(&catalog), ["audit", "public", "stage"]);
+        let mut panel = Panel::load(Some(path.clone()));
+        let build = |panel: &mut Panel| panel.build(&connections, |_| None, Path::new("/c"), |_| Schema::Ready(&catalog));
+        build(&mut panel);
+        for id in ["w", "w/schema"] {
+            let i = panel.rows().iter().position(|r| r.id == id).unwrap();
+            panel.toggle(i);
+            build(&mut panel);
+        }
+        panel.set_hidden("w", "audit", true);
+        panel.set_hidden("w", "stage", true);
+        build(&mut panel);
+        let labels: Vec<&str> = panel.rows().iter().filter(|r| r.depth == 2).map(|r| r.label.as_str()).collect();
+        assert_eq!(labels, ["public"]);
+        assert_eq!(panel.rows().iter().find(|r| r.id == "w/schema").unwrap().detail, "1 of 3 schemas");
+        // Kept in panel.json, and shown again one by one or all at once.
+        let mut again = Panel::load(Some(path));
+        assert!(again.is_hidden("w", "audit") && again.is_hidden("w", "stage") && !again.is_hidden("w", "public"));
+        again.set_all_hidden("w", &schemas(&catalog), true);
+        build(&mut again);
+        assert!(again.rows().iter().any(|r| r.label.starts_with("Every schema is hidden")));
+        again.set_all_hidden("w", &[], false);
+        build(&mut again);
+        assert_eq!(again.rows().iter().filter(|r| r.depth == 2).count(), 3);
+        assert_eq!(again.rows().iter().find(|r| r.id == "w/schema").unwrap().detail, "");
     }
 
     #[test]
@@ -541,7 +635,7 @@ mod tests {
     #[test]
     #[ignore]
     fn filter_latency() {
-        let connections = [Connection { id: "w".into(), name: "W".into(), kind: Kind::Sqlite, path: PathBuf::new(), server: None, production: false }];
+        let connections = [Connection { id: "w".into(), name: "W".into(), kind: Kind::Sqlite, path: PathBuf::new(), server: None, production: false, color: None, autocommit: false }];
         let relations = (0..500).map(|t| Relation { name: format!("table_{t:03}"), view: false,
             columns: (0..100).map(|c| Column { name: format!("column_{t:03}_{c:02}"), data_type: "integer".into() }).collect() }).collect();
         let catalog = Catalog { relations, functions: Vec::new(), file: None };

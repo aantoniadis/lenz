@@ -137,7 +137,7 @@ fn drawn_icons() -> Vec<char> {
         Control::Next, Control::InSelection, Control::Close, Control::PreserveCase, Control::Replace, Control::ReplaceAll];
     let find = controls.iter().map(|c| c.glyph(false).0).chain([Control::ToggleReplace.glyph(true).0, Control::ToggleReplace.glyph(false).0]);
     let pane = [crate::chart::TABLE, crate::chart::CHART, crate::chart::SAVE].into_iter().chain(crate::chart::KINDS.iter().map(|(_, g)| *g));
-    panel.into_iter().chain(find).chain(pane).chain(crate::EDIT_GLYPH.chars()).chain(crate::SEARCH_GLYPH.chars()).collect()
+    panel.into_iter().chain(find).chain(pane).chain(crate::EDIT_GLYPH.chars()).chain(crate::glyphs::ALL.iter().copied()).collect()
 }
 
 const LENZ_ICONS: &[u8] = include_bytes!("../../../../assets/fonts/LenzIcons.ttf");

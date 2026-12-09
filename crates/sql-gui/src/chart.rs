@@ -1,4 +1,4 @@
-//! The results pane's chart view: the Table | Chart toggle and the CSV button in the pane's heading, the chart painted
+//! The results pane's chart view: the Table | Chart toggle and the Export button in the pane's toolbar, the chart painted
 //! from the core's plot, and the side bar beside it that changes the chart (its kind, X, series and Y columns), each
 //! change drawn at once. The settings and their availability are the core's; this module presents them.
 use std::{cell::Cell, rc::Rc, sync::Arc};
@@ -13,11 +13,11 @@ use sql_core::{
 
 use crate::SqlWindow;
 
-/// Codicons of the embedded Lenz Icons ([`lenz_gpui::icon_font`]): the toggle's, the CSV button's and the kinds'; the
-/// histogram is Lenz Icons' own.
+/// Codicons of the embedded Lenz Icons ([`lenz_gpui::icon_font`]): the toggle's, the Export button's and the kinds';
+/// the histogram is Lenz Icons' own.
 pub(crate) const TABLE: char = '\u{ebb7}';
 pub(crate) const CHART: char = '\u{eb03}';
-pub(crate) const SAVE: char = '\u{eb4b}';
+pub(crate) use crate::glyphs::EXPORT as SAVE;
 pub(crate) const KINDS: [(Kind, char); 4] = [(Kind::Bar, '\u{eb03}'), (Kind::Line, '\u{ebe2}'), (Kind::Scatter, '\u{ebe3}'), (Kind::Histogram, '\u{e000}')];
 
 /// Where the last paint put the plot, so the pointer's X maps to a value: the plot's left and right ends in pixels
@@ -32,8 +32,15 @@ pub(crate) struct Frame {
 pub(crate) type Shared = Rc<Cell<Option<Frame>>>;
 
 impl SqlWindow {
-    /// The heading's Table | Chart toggle and CSV button for the shown result, or nothing without columns.
-    pub(crate) fn view_controls(&self, s: &Statement, glyphs: gpui::Font, palette: &Palette, cx: &mut Context<Self>) -> Option<Div> {
+    /// The font codicons are drawn in: the embedded Lenz Icons, registered once. Always one, so the toggle's, the
+    /// buttons' and the panel's icons always draw, whatever fonts are installed.
+    pub(crate) fn glyphs(&mut self, cx: &mut gpui::App) -> Option<gpui::Font> {
+        Some(lenz_gpui::icon_font(cx))
+    }
+
+    /// The toolbar's Table | Chart toggle, Filter and Export buttons for the shown result, or nothing without columns.
+    /// A `compact` toolbar shows their icons alone.
+    pub(crate) fn view_controls(&self, s: &Statement, glyphs: Option<gpui::Font>, palette: &Palette, compact: bool, cx: &mut Context<Self>) -> Option<Div> {
         if s.rows.columns().is_empty() { return None; }
         let font_size = self.font_size;
         let charted = s.plot.is_some();
@@ -47,17 +54,19 @@ impl SqlWindow {
                 .flex_row()
                 .items_center()
                 .gap_1()
-                .px_2()
+                .px(px(if compact { 5.0 } else { 8.0 }))
+                .py(px(1.0))
                 .whitespace_nowrap()
-                .when(on, |d| d.bg(color(palette.selected_bg)).text_color(color(palette.fg)))
+                .when(on, |d| d.bg(color(palette.selected_bg)).text_color(color(palette.fg)).font_weight(gpui::FontWeight::SEMIBOLD))
                 .when(!on && ready, |d| d.text_color(color(palette.dim)).cursor_pointer().hover(move |d| d.bg(color(hover)).text_color(color(palette.fg))))
                 .when(!ready && !on, |d| d.text_color(color(mix(palette.dim, palette.header_bg, 0.45))))
-                .child(div().font(glyphs.clone()).text_size(px(font_size * 1.1)).child(glyph.to_string()))
-                .child(label)
+                .when_some(glyphs.clone(), |d, font| d.child(div().font(font).text_size(px(font_size * 1.1))
+                    .text_color(color(if on { palette.accent } else if ready { palette.dim } else { mix(palette.dim, palette.header_bg, 0.45) })).child(glyph.to_string())))
+                .when(!compact || glyphs.is_none(), |d| d.child(label))
+                .tooltip(crate::tip_view(label.to_owned(), palette))
                 .when(!on, |d| d.on_click(cx.listener(move |this, _, window, cx| this.command(command.clone(), window, cx))))
         };
         let chart_ready = self.sql.ready(&Command::ShowChart, session).is_ok();
-        let csv_ready = self.sql.ready(&Command::ExportResult, session).is_ok();
         let toggle = div()
             .flex()
             .flex_row()
@@ -66,29 +75,14 @@ impl SqlWindow {
             .overflow_hidden()
             .border_1()
             .border_color(color(palette.border))
+            .shadow_sm()
+            .bg(color(mix(palette.status_bg, palette.bg, 0.35)))
             .child(segment("view-table", TABLE, "Table", !charted, Command::ShowTable, true, cx))
             .child(div().w(px(1.0)).bg(color(palette.border)))
             .child(segment("view-chart", CHART, "Chart", charted, Command::ShowChart, chart_ready, cx));
-        let hover = mix(palette.header_bg, palette.selected_bg, 0.55);
-        let csv = div()
-            .id("export-csv")
-            .debug_selector(|| "export-csv".into())
-            .flex()
-            .flex_row()
-            .flex_none()
-            .items_center()
-            .gap_1()
-            .px_2()
-            .rounded_md()
-            .border_1()
-            .border_color(color(palette.border))
-            .whitespace_nowrap()
-            .text_color(color(if csv_ready { palette.fg } else { mix(palette.dim, palette.header_bg, 0.45) }))
-            .when(csv_ready, |d| d.cursor_pointer().hover(move |d| d.bg(color(hover))))
-            .child(div().font(glyphs).text_size(px(font_size * 1.1)).child(SAVE.to_string()))
-            .child("CSV")
-            .on_click(cx.listener(|this, _, window, cx| this.command(Command::ExportResult, window, cx)));
-        Some(div().flex().flex_row().flex_none().items_center().gap_2().child(toggle).child(csv))
+        let filter = self.tool("filter", crate::glyphs::FILTER, palette.dim, Command::EditFilter, compact, palette, &glyphs, cx);
+        let export = self.tool("export", SAVE, palette.accent, Command::ExportResult, compact, palette, &glyphs, cx);
+        Some(div().flex().flex_row().flex_none().items_center().gap_1().child(toggle).child(filter).child(export))
     }
 
     /// The chart and its side bar: beside it at the core's width, resized from its edge (a double click: the default

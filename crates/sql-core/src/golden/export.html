@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Result</title>
+<style>
+table { border-collapse: collapse; font-family: sans-serif; font-size: 14px; }
+th, td { border: 1px solid #ccc; padding: 4px 8px; text-align: left; vertical-align: top; white-space: pre-wrap; }
+th { background: #f2f2f2; position: sticky; top: 0; }
+td.number { text-align: right; }
+td.null { background: #fafafa; }
+</style>
+</head>
+<body>
+<table>
+<thead>
+<tr><th>id</th><th>name, &quot;nick&quot;</th><th>score</th><th>note</th></tr>
+</thead>
+<tbody>
+<tr><td class="number">1</td><td>Zoë</td><td class="number">2.5</td><td class="null"></td></tr>
+<tr><td class="number">2</td><td>a,b</td><td class="number">3.0</td><td>line
+break &quot;q&quot;	t</td></tr>
+<tr><td class="number">-3</td><td></td><td class="number">NaN</td><td>x'00ff'</td></tr>
+<tr><td>true</td><td>&lt;b&gt;&amp;&lt;/b&gt; | \</td><td class="number">inf</td><td>it's</td></tr>
+</tbody>
+</table>
+</body>
+</html>

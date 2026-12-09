@@ -408,10 +408,10 @@ impl Viewer {
                 vw - self.diff_x() - 24.0,
             )),
             Modal::GoTo | Modal::GitPrompt | Modal::SearchEditing => {
-                let prompt = self.goto_prompt().or_else(|| self.search_prompt())?;
+                self.goto_prompt().or_else(|| self.search_prompt())?;
                 let x0 = self.diff_x();
                 let w = vw - x0;
-                let bw = (prompt.chars().count() as f32 * cw + 24.0).min((w - 24.0).max(0.0));
+                let bw = super::prompt_w(w, cw);
                 Some(rect(
                     x0 + (w - bw) / 2.0 + 12.0,
                     toolbar_h() + self.log_h() + 66.0 + line_h(),

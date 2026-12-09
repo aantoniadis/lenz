@@ -20,6 +20,8 @@ pub(super) struct Frame {
     rows: Vec<code_core::navigation::Row>,
     /// Every result, of which `rows` are the ones on screen.
     total: usize,
+    /// The scope tab under the pointer.
+    hover_tab: Option<usize>,
 }
 
 /// The caret edit a key makes in a one-line text box (Search Everywhere, Search in Project): arrows by character, Alt
@@ -172,6 +174,28 @@ impl ReaderView {
         cx.notify();
     }
 
+    /// The pointer over the open search: a result row under it becomes the selected one, as in a menu, and a scope
+    /// tab under it lights (its bounds kept in `modal_hover`). Returns whether anything changed.
+    pub(super) fn navigation_hover(&mut self, point: gpui::Point<Pixels>) -> bool {
+        let bounds = self.navigation_bounds();
+        let (x, y) = (f32::from(point.x - bounds.origin.x), f32::from(point.y - bounds.origin.y) - 4.0);
+        let inside = bounds.contains(&point);
+        let tabs = self.session.state().navigation().is_some_and(|n| n.scope != Scope::Recent);
+        let tab_w = f32::from(bounds.size.width) / 4.0;
+        let tab = (inside && tabs && (0.0..line_h()).contains(&y)).then(|| (x / tab_w.max(1.0)).floor().clamp(0.0, 3.0));
+        let tab_bounds = tab.map(|i| Bounds { origin: gpui::point(bounds.origin.x + px(i * tab_w), bounds.origin.y), size: gpui::size(px(tab_w), px(line_h() + 4.0)) });
+        let mut changed = self.modal_hover != tab_bounds;
+        self.modal_hover = tab_bounds;
+        if inside && y >= HEADER * line_h() && let Some((_, first, visible)) = self.navigation_drawn {
+            let row = ((y - HEADER * line_h()) / (line_h() * 2.0)).floor() as usize;
+            if row < visible && let Some(Modal::Navigation { at, .. }) = &mut self.modal && *at != first + row {
+                *at = first + row;
+                changed = true;
+            }
+        }
+        changed
+    }
+
     pub(super) fn navigation_visible(&self, len: usize) -> usize {
         let rows = (((f32::from(self.navigation_bounds().size.height) - 8.0) / line_h() - HEADER) / 2.0).floor().max(0.0) as usize;
         rows.min(len)
@@ -187,7 +211,9 @@ impl ReaderView {
         let first = self.modal_first(at, at..at + 1, search.rows.len(), visible);
         self.navigation_drawn = Some((search.revision, first, visible));
         let snapshot = self.popup_field_snapshot(self.columns((f32::from(bounds.size.width) - 36.0 - 2.0 * self.char_w).max(0.0)))?;
-        Some(Frame { bounds, first, at, char_w: self.char_w, scope: search.scope, query: snapshot.text, cursor: snapshot.cursor, status: self.session.navigation_status(), rows: search.rows.iter().skip(first).take(visible).cloned().collect(), total: search.rows.len() })
+        let tab_w = f32::from(bounds.size.width) / 4.0;
+        let hover_tab = self.modal_hover.map(|b| (f32::from(b.origin.x - bounds.origin.x) / tab_w.max(1.0)).round() as usize);
+        Some(Frame { bounds, first, at, char_w: self.char_w, scope: search.scope, query: snapshot.text, cursor: snapshot.cursor, status: self.session.navigation_status(), rows: search.rows.iter().skip(first).take(visible).cloned().collect(), total: search.rows.len(), hover_tab })
     }
 
     pub(super) fn navigation_rows(&self) -> Vec<(String, Option<&'static str>)> {
@@ -211,11 +237,16 @@ impl Frame {
             let scopes = if self.scope == Scope::Recent { &[Scope::Recent][..] } else { &Scope::ALL[..] };
             for (i, scope) in scopes.iter().enumerate() {
                 let tx = x + i as f32 * w / scopes.len() as f32;
-                if *scope == self.scope { lenz_gpui::fill(window, tx, y + line_h() + 2.0, w / scopes.len() as f32, 2.0, p.accent); }
-                lenz_gpui::text(window, cx, m, tx + 12.0, y + 4.0, scope.label(), if *scope == self.scope { p.accent } else { p.dim });
+                let tab_w = w / scopes.len() as f32;
+                let hovered = self.hover_tab == Some(i) && *scope != self.scope;
+                // A tab under the pointer lights as a button does; the chosen one is underlined in the accent.
+                if hovered { lenz_gpui::popup::row(window, tx, y + 2.0, tab_w, line_h(), lenz_content::theme::mix(bg, selected, 0.6)); }
+                if *scope == self.scope { lenz_gpui::fill(window, tx, y + line_h() + 2.0, tab_w, 2.0, p.accent); }
+                lenz_gpui::text(window, cx, m, tx + 12.0, y + 4.0, scope.label(), if *scope == self.scope { p.accent } else if hovered { p.fg } else { p.dim });
             }
             let input_y = y + 4.0 + line_h();
-            lenz_gpui::popup::field(window, x + 6.0, input_y, (w - 12.0).max(0.0), line_h(), p.bg, p.bg);
+            // The query's field: outlined in the accent, as a field with the keys is.
+            lenz_gpui::popup::field(window, x + 6.0, input_y, (w - 12.0).max(0.0), line_h(), p.accent, p.bg);
             lenz_gpui::text(window, cx, m, x + 12.0, input_y, "›", p.dim);
             lenz_gpui::field::paint(lenz_gpui::field::View { text: &self.query, cursor: self.cursor,
                 bounds: Bounds { origin: gpui::point(px(x + 12.0 + 2.0 * self.char_w), px(input_y)), size: gpui::size(px((w - 36.0 - 2.0 * self.char_w).max(0.0)), px(line_h())) },

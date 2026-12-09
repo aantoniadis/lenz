@@ -362,7 +362,7 @@ fn a_missing_file_or_cli_says_why() {
         other => panic!("{other:?}"),
     }
     test(Ok(cli), &database(&executable(None, Path::new("s")).unwrap(), dir.path(), "create table a(x int); create view b as select 1;"), 9, tx);
-    assert!(matches!(next(&rx), Event::Tested { test: 9, outcome: Ok(text) } if text == "Opened read-only: 2 tables and views"));
+    assert!(matches!(next(&rx), Event::Tested { test: 9, outcome: Ok(text), .. } if text == "Opened read-only: 2 tables and views"));
 }
 
 #[test]

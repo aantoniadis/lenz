@@ -20,8 +20,8 @@ Fetched 2026-11-29.
 
 # Lenz Icons
 
-`LenzIcons.ttf` (SHA-256 `e57f99b0b47d1c2023c713ae81caf43d02d8dfb1b15f897f625769994d21b02f`) is embedded by
-`lenz_gpui::icon_font` for Lenz SQL's window (the Database panel, the results heading, the chart side bar) and the
+`LenzIcons.ttf` (SHA-256 `912ad84ca92d76076ae26b3457bf0aa1b96fcd59355e8b209b73044e4a057e80`) is embedded by
+`lenz_gpui::icon_font` for Lenz SQL's window (the Database panel, the result tabs and toolbar, the grid header, the chart side bar) and the
 find widget of Lenz Code and Lenz Diff, so those icons draw whatever fonts are installed. It is a modified subset of
 VS Code's codicons, licensed under CC BY 4.0 ([notice](../../LICENSE-FONTS)): only the glyphs Lenz draws are kept,
 the family is renamed "Lenz Icons", a histogram glyph drawn in codicons' style is added at U+E000, and a blank glyph

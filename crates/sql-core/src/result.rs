@@ -58,6 +58,26 @@ impl Value {
         }
     }
 
+    /// The value viewer's text in `mode`: as stored, JSON indented (when it reads as JSON), or bytes in hexadecimal
+    /// with their text beside them.
+    pub fn viewed(&self, mode: ViewMode) -> String {
+        let bytes: &[u8] = match self { Value::Text(t) => t.as_bytes(), Value::Blob(b) => b, _ => &[] };
+        match mode {
+            ViewMode::Text => match self { Value::Text(t) => t.clone(), other => other.full() },
+            ViewMode::Json => match self {
+                Value::Text(t) => serde_json::from_str::<serde_json::Value>(t).ok().and_then(|j| serde_json::to_string_pretty(&j).ok())
+                    .unwrap_or_else(|| format!("Not JSON:\n\n{t}")),
+                other => other.full(),
+            },
+            ViewMode::Hex if bytes.is_empty() => self.full(),
+            ViewMode::Hex => bytes.chunks(16).enumerate().map(|(i, line)| {
+                let hex = line.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+                let text: String = line.iter().map(|&b| if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' }).collect();
+                format!("{:08x}  {hex:<47}  {text}", i * 16)
+            }).collect::<Vec<_>>().join("\n"),
+        }
+    }
+
     fn rank(&self) -> u8 {
         match self {
             Value::Null => 0,
@@ -86,6 +106,19 @@ impl Value {
             _ => self.rank().cmp(&other.rank()),
         }
     }
+}
+
+/// How the value viewer shows a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewMode {
+    Text,
+    Json,
+    Hex,
+}
+
+impl ViewMode {
+    pub fn label(self) -> &'static str { match self { ViewMode::Text => "Text", ViewMode::Json => "JSON", ViewMode::Hex => "Hex" } }
+    pub fn next(self) -> Self { match self { ViewMode::Text => ViewMode::Json, ViewMode::Json => ViewMode::Hex, ViewMode::Hex => ViewMode::Text } }
 }
 
 /// An exact number's value as a float, NaN when it has none; `NaN` and `±Infinity` as themselves.
@@ -204,6 +237,39 @@ impl Rows {
         self.more
     }
 
+    /// Value `column` of fetched row `row` is now `value` (an edit applied), its counts and size kept current.
+    pub fn set(&mut self, row: usize, column: usize, value: Value) {
+        let Some(cell) = self.rows.get_mut(row).and_then(|r| r.get_mut(column)) else { return };
+        let old = std::mem::replace(cell, value);
+        self.bytes = (self.bytes + cell.size()).saturating_sub(old.size());
+        if let Some(counts) = self.counts.get_mut(column) {
+            for (v, add) in [(&old, false), (&*cell, true)] {
+                let slot = match v { Value::Integer(_) => 0, Value::Real(_) | Value::Decimal(_) => 1, Value::Text(_) => 2, Value::Blob(_) => 3, Value::Boolean(_) => 4, Value::Null => continue };
+                counts[slot] = if add { counts[slot] + 1 } else { counts[slot].saturating_sub(1) };
+            }
+        }
+    }
+
+    /// A row inserted in the table, after the fetched ones.
+    pub fn push(&mut self, row: Vec<Value>) {
+        let more = self.more;
+        self.add(vec![row], more);
+        self.more = more;
+    }
+
+    /// Removes fetched rows `gone` (deleted from the table).
+    pub fn remove(&mut self, gone: &std::collections::BTreeSet<usize>) {
+        for &r in gone.iter().rev() {
+            if r >= self.rows.len() { continue; }
+            let row = self.rows.remove(r);
+            for (column, v) in row.iter().enumerate() {
+                self.bytes = self.bytes.saturating_sub(v.size());
+                let slot = match v { Value::Integer(_) => 0, Value::Real(_) | Value::Decimal(_) => 1, Value::Text(_) => 2, Value::Blob(_) => 3, Value::Boolean(_) => 4, Value::Null => continue };
+                if let Some(c) = self.counts.get_mut(column) { c[slot] = c[slot].saturating_sub(1); }
+            }
+        }
+    }
+
     /// Column `i`'s type for its header: as declared, else the storage class most of its fetched values have.
     pub fn type_label(&self, i: usize) -> Cow<'_, str> {
         if let Some(declared) = self.columns.get(i).and_then(|c| c.declared.as_deref()) { return Cow::Borrowed(declared); }
@@ -247,13 +313,27 @@ pub struct View {
     pub sort: Option<(usize, bool)>,
     /// Rows with a value whose shown text holds this, case ignored; NULL is no text and matches no filter.
     pub filter: String,
+    /// Per column, the text its value must hold (case ignored), `=text` for exactly it, or `NULL` for NULL.
+    pub columns: std::collections::BTreeMap<usize, String>,
+}
+
+/// Whether `value` passes a column filter.
+fn passes(value: &Value, filter: &str) -> bool {
+    if filter.eq_ignore_ascii_case("null") { return *value == Value::Null; }
+    if *value == Value::Null { return false; }
+    let shown = value.display();
+    match filter.strip_prefix('=') {
+        Some(exact) => shown == exact || value.full() == exact,
+        None => shown.to_lowercase().contains(&filter.to_lowercase()),
+    }
 }
 
 impl View {
     /// The fetched rows in this view's order, as indices.
     pub fn order(&self, rows: &Rows) -> Vec<usize> {
         let filter = self.filter.to_lowercase();
-        let mut order: Vec<usize> = (0..rows.len()).filter(|&r| filter.is_empty() || rows.rows[r].iter().any(|v| *v != Value::Null && v.display().to_lowercase().contains(&filter))).collect();
+        let mut order: Vec<usize> = (0..rows.len()).filter(|&r| filter.is_empty() || rows.rows[r].iter().any(|v| *v != Value::Null && v.display().to_lowercase().contains(&filter)))
+            .filter(|&r| self.columns.iter().all(|(c, f)| rows.rows[r].get(*c).is_some_and(|v| passes(v, f)))).collect();
         if let Some((column, ascending)) = self.sort {
             order.sort_by(|&a, &b| {
                 let (x, y) = (rows.rows[a].get(column).unwrap_or(&Value::Null), rows.rows[b].get(column).unwrap_or(&Value::Null));
@@ -284,12 +364,27 @@ mod tests {
     }
 
     #[test]
+    fn the_viewer_shows_text_json_and_hex_and_edits_keep_counts() {
+        let v = text("{\"a\":1}");
+        assert_eq!(v.viewed(ViewMode::Text), "{\"a\":1}");
+        assert_eq!(v.viewed(ViewMode::Json), "{\n  \"a\": 1\n}");
+        assert_eq!(text("ab").viewed(ViewMode::Hex), format!("00000000  61 62{}  ab", " ".repeat(42)));
+        assert!(text("x").viewed(ViewMode::Json).starts_with("Not JSON"));
+        let mut rows = Rows::new(vec![Column { name: "n".into(), declared: None }]);
+        rows.add(vec![vec![Value::Integer(1)], vec![text("a")]], false);
+        rows.set(1, 0, Value::Integer(2));
+        assert!(rows.only_numbers(0));
+        rows.remove(&[0].into_iter().collect());
+        assert_eq!(rows.rows(), [vec![Value::Integer(2)]]);
+    }
+
+    #[test]
     fn numeric_columns_sort_numerically_and_mixed_columns_by_storage_class() {
         let mut rows = Rows::new(vec![Column { name: "n".into(), declared: None }]);
         rows.add([Value::Integer(10), Value::Real(9.5), Value::Integer(100), Value::Null, Value::Integer(2)].into_iter().map(|v| vec![v]).collect(), false);
         assert_eq!(rows.type_label(0), "real");
         assert!(rows.numeric(0));
-        let view = View { sort: Some((0, true)), filter: String::new() };
+        let view = View { sort: Some((0, true)), ..View::default() };
         let shown: Vec<_> = view.order(&rows).into_iter().map(|r| rows.rows()[r][0].display().into_owned()).collect();
         assert_eq!(shown, ["NULL", "2", "9.5", "10", "100"]);
         let mixed = [text("b"), Value::Blob(vec![1]), Value::Integer(3), Value::Null, text("a")];
@@ -297,8 +392,11 @@ mod tests {
         sorted.sort_by(Value::compare);
         assert_eq!(sorted, [Value::Null, Value::Integer(3), text("a"), text("b"), Value::Blob(vec![1])]);
         // NULL is no text: a filter never matches it; numbers match their shown text.
-        assert!(View { sort: None, filter: "NUL".into() }.order(&rows).is_empty());
-        assert_eq!(View { sort: None, filter: "9.".into() }.order(&rows), [1]);
+        assert!(View { filter: "NUL".into(), ..View::default() }.order(&rows).is_empty());
+        assert_eq!(View { filter: "9.".into(), ..View::default() }.order(&rows), [1]);
+        // A column filter: text it holds, exactly it, or NULL.
+        let only = |f: &str| View { columns: [(0, f.to_owned())].into_iter().collect(), ..View::default() }.order(&rows);
+        assert_eq!((only("10"), only("=10"), only("null"), only("=9.5")), (vec![0, 2], vec![0], vec![3], vec![1]));
     }
 
     #[test]
@@ -308,7 +406,7 @@ mod tests {
         let page = ["959.00", "1.37", "100.01", "10.96", "109.60", "9.59"].map(|s| vec![decimal(s)]).to_vec();
         rows.add(page, false);
         assert!(rows.numeric(0) && rows.only_numbers(0), "a decimal column is a number column");
-        let sorted = |rows: &Rows, ascending| View { sort: Some((0, ascending)), filter: String::new() }.order(rows).into_iter()
+        let sorted = |rows: &Rows, ascending| View { sort: Some((0, ascending)), ..View::default() }.order(rows).into_iter()
             .map(|r| rows.rows()[r][0].display().into_owned()).collect::<Vec<_>>();
         assert_eq!(sorted(&rows, true), ["1.37", "9.59", "10.96", "100.01", "109.60", "959.00"]);
         assert_eq!(sorted(&rows, false), ["959.00", "109.60", "100.01", "10.96", "9.59", "1.37"]);

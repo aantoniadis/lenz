@@ -4941,6 +4941,11 @@ impl ReaderView {
                 cx.notify();
             }
         }
+        // Search Everywhere: the row under the pointer is selected, its tab under the pointer lit.
+        if matches!(self.modal, Some(Modal::Navigation { .. })) {
+            if self.navigation_hover(ev.position) { cx.notify(); }
+            return;
+        }
         let modal_hover = if let Some(form) = self.form_layout() {
             form.buttons.into_iter().find(|b| b.contains(&ev.position))
         } else if let Some(Modal::StatusDetails { kind, .. }) = self.modal.as_ref() {
@@ -5236,7 +5241,9 @@ impl ReaderView {
     /// Independent footer cells; narrow windows keep recovery and message targets accessible.
     fn status_segments(&self) -> (StatusCell, StatusCell, StatusCell, StatusCell, CommandId) {
         let left = STATUS_PAD.min(self.width / 2.0);
-        let right = self.results_button().or_else(|| self.details_button()).or_else(|| self.activity_button()).map_or(self.width - left, |(b, _)| f32::from(b.origin.x) - STATUS_PAD).max(left);
+        // The cells end left of the first button at the right end; a plain host's has only Commands there.
+        let right = self.results_button().or_else(|| self.details_button()).or_else(|| self.activity_button())
+            .or_else(|| self.commands_button().map(|(b, label)| (b, label.to_owned()))).map_or(self.width - left, |(b, _)| f32::from(b.origin.x) - STATUS_PAD).max(left);
         let room = right - left;
         let position = self.session.status_position();
         let position_w = if self.width >= 480.0 { (12.0 * self.char_w).min(room * 0.3) } else { 0.0 };
@@ -6085,6 +6092,10 @@ impl ReaderView {
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn status_cells_for_test(&self) -> [String; 4] { let (server, message, position, sql, _) = self.status_segments(); [server.1, message.1, position.1, sql.1] }
+    /// Where the status bar's message cell is laid out, in the view's own coordinates.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn status_message_for_test(&self) -> (Bounds<Pixels>, String) { self.status_segments().1 }
     /// Where the status bar's Commands button is painted, in the view's own coordinates.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]

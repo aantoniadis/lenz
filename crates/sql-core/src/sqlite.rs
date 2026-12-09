@@ -54,10 +54,10 @@ pub fn test(path: &Path, test: u64, events: async_channel::Sender<Event>) {
                 .and_then(|conn| conn.query_row("SELECT count(*) FROM sqlite_master WHERE type IN ('table', 'view')", [], |r| r.get::<_, i64>(0)))
                 .map(|n| format!("Opened read-only: {n} {}", if n == 1 { "table or view" } else { "tables and views" }))
                 .map_err(|e| e.to_string());
-            let _ = events.send_blocking(Event::Tested { test, outcome });
+            let _ = events.send_blocking(Event::Tested { test, outcome, databases: Vec::new() });
         }
     });
-    if let Err(e) = spawned { let _ = events.send_blocking(Event::Tested { test, outcome: Err(e.to_string()) }); }
+    if let Err(e) = spawned { let _ = events.send_blocking(Event::Tested { test, outcome: Err(e.to_string()), databases: Vec::new() }); }
 }
 
 enum Request {
@@ -323,7 +323,7 @@ fn export_all(conn: &Connection, sql: &str, format: export::Format, target: &Pat
     let mut prepared = conn.prepare(sql).map_err(|e| e.to_string())?;
     let names: Vec<String> = prepared.column_names().into_iter().map(str::to_owned).collect();
     let (pending, file) = export::Pending::create(target).map_err(|e| e.to_string())?;
-    let mut writer = export::Writer::new(file, format, &names).map_err(|e| e.to_string())?;
+    let mut writer = export::Writer::new(file, format, &names, &export::table_for(target)).map_err(|e| e.to_string())?;
     let mut rows = prepared.query([]).map_err(|e| e.to_string())?;
     while let Some(row) = rows.next().map_err(|e| e.to_string())? {
         writer.row(&values(row, names.len()).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;

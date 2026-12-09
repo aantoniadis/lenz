@@ -1,7 +1,9 @@
 //! The core through its command seam, with Lenz Code's session on a real consoles folder and real SQLite databases.
 use super::*;
 
+mod extras;
 mod fields;
+mod work;
 mod writes;
 
 pub(crate) const NUMBERS: &str = "create table t(x integer, label text); insert into t values (1, 'one'), (2, ''), (3, null);";
@@ -110,7 +112,7 @@ fn without_a_file_or_connection_commands_say_why() {
     assert!(rows.contains(&("Run Statement", false)) && rows.contains(&("About Lenz SQL", true)), "{rows:?}");
     f.sql.run(Command::MenuMove(Move::Last), &mut f.editor).unwrap();
     f.sql.run(Command::MenuMove(Move::Down), &mut f.editor).unwrap();
-    assert_eq!(f.sql.dialog(), Some(&Dialog::Commands { selected: MENU.len() - 1 }), "clamped");
+    assert_eq!(f.sql.dialog(), Some(&Dialog::Commands { selected: MENU.len() - 1, filter: String::new() }), "clamped");
     assert_eq!(f.sql.run(Command::MenuPick(MENU.len()), &mut f.editor), Err("No such command"));
     assert_eq!(f.sql.run(Command::Run, &mut f.editor), Err("Close the dialog first"));
 }
@@ -231,7 +233,7 @@ fn results_page_sort_filter_and_view_values_per_file() {
     f.sql.run(Command::SelectValue { row: 0, column: 1 }, &mut f.editor).unwrap();
     assert_eq!(f.sql.area(), Area::Results);
     f.sql.run(Command::ViewValue, &mut f.editor).unwrap();
-    assert_eq!(f.sql.dialog(), Some(&Dialog::Value { title: "'row ' || i · row 1000".into(), text: "row 1000".into() }));
+    assert!(matches!(f.sql.dialog(), Some(Dialog::Value { title, text, cell: Some(_) }) if title == "'row ' || i · row 1000 · Text" && text == "row 1000"));
     f.sql.run(Command::Dismiss, &mut f.editor).unwrap();
     f.sql.run(Command::EditFilter, &mut f.editor).unwrap();
     f.sql.run(Command::Filter("99".into()), &mut f.editor).unwrap();
@@ -310,6 +312,16 @@ fn a_console_completes_from_its_connections_schema() {
     f.settle(|_, e| e.state().completion().is_some());
     let labels: Vec<_> = f.editor.state().completion().unwrap().rows().map(|r| r.label.clone()).collect();
     assert!(labels.iter().any(|l| l == "t"), "{labels:?}");
+    // A column of the table named in FROM, after a qualifier too.
+    for (n, (text, want)) in [("select * from t where la", "label"), ("select t. from t", "x")].into_iter().enumerate() {
+        f.open(&console.with_file_name(format!("complete {n}.sql")), text);
+        f.caret(if text.ends_with("la") { text.len() } else { "select t.".len() });
+        f.editor.dispatch(Code::Complete);
+        f.settle(|_, e| e.state().completion().is_some());
+        let labels: Vec<_> = f.editor.state().completion().unwrap().rows().map(|r| r.label.clone()).collect();
+        assert!(labels.iter().any(|l| l == want), "{text}: {labels:?}");
+        f.editor.dispatch(Code::CloseCompletion);
+    }
 }
 
 #[test]
@@ -524,7 +536,7 @@ fn the_form_moves_with_tab_and_lists_every_kind() {
     assert_eq!(f.sql.run(Command::EditConnection, &mut f.editor), Err(NO_CONNECTIONS));
     f.sql.run(Command::AddConnection, &mut f.editor).unwrap();
     assert_eq!(f.sql.run(Command::Run, &mut f.editor), Err("Close the dialog first"));
-    for _ in 0..4 { f.sql.run(Command::FormNext, &mut f.editor).unwrap(); }
+    for _ in 0..6 { f.sql.run(Command::FormNext, &mut f.editor).unwrap(); }
     assert_eq!(f.form().focus, Stop::Test);
     f.sql.run(Command::FormPrevious, &mut f.editor).unwrap();
     assert_eq!(f.form().focus, Stop::Field(Field::Id));
@@ -673,7 +685,8 @@ fn a_connections_row_menu_and_edit_mark_act_on_that_connection() {
     assert_eq!(f.sql.dialog(), Some(&Dialog::RowMenu { selected: 0 }));
     let (title, rows) = f.sql.row_menu(&f.editor).unwrap();
     assert_eq!(title, "Other");
-    assert_eq!(rows.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>(), PANEL_MENU);
+    assert_eq!(rows.iter().map(|(c, _)| c.clone()).collect::<Vec<_>>(), [PANEL_MENU, &[Command::ImportCsvTable]].concat(), "a connection's own, then import");
+    assert_eq!(rows.last().unwrap().1, Err("The connection is read-only: Allow Writes… first, then import"));
     assert_eq!(rows.iter().find(|(c, _)| *c == Command::ReadOnly).unwrap().1, Err("The connection is read-only already"));
     f.run(Command::MenuMove(Move::Down));
     f.run(Command::MenuMove(Move::Up));
@@ -1039,7 +1052,7 @@ fn compare_schemas_writes_one_normalized_file_per_object_and_opens_lenz_diff_on_
     let notice = f.sql.notice().unwrap().to_owned();
     assert!(notice.contains("Lenz Diff is not beside Lenz SQL") && notice.contains(&bin.join("lenz-diff").display().to_string()), "{notice}");
     // The status bar cuts a long notice short: a dialog shows it whole.
-    assert_eq!(f.sql.dialog(), Some(&Dialog::Value { title: "Compare Schemas".into(), text: notice }));
+    assert_eq!(f.sql.dialog(), Some(&Dialog::Value { title: "Compare Schemas".into(), text: notice, cell: None }));
     f.sql.run(Command::Dismiss, &mut f.editor).unwrap();
 
     std::fs::write(bin.join("lenz-diff"), "").unwrap();
@@ -1218,9 +1231,11 @@ fn the_panel_filter_shows_matches_of_every_schema_read_with_their_nodes_and_clea
     rusqlite::Connection::open(f.dir.path().join("Shop.db")).unwrap().execute_batch("create table notes(body text)").unwrap();
     std::fs::write(f.sql.consoles().join("Other/notes.sql"), "").unwrap();
     f.run(Command::PanelSelect(row_at(&f.sql, "Shop")));
+    // Its reply is not taken in until the filter is typed.
     f.sql.run(Command::RefreshSchema, &mut f.editor).unwrap();
-    f.run(Command::FilterPanel);
-    f.run(Command::Edit(E::Insert("note".into())));
+    f.sql.run(Command::FilterPanel, &mut f.editor).unwrap();
+    f.sql.run(Command::Edit(E::Insert("note".into())), &mut f.editor).unwrap();
+    f.sql.sync(&mut f.editor);
     assert_eq!(panel_rows(&f.sql), ["▾ Other", "  ▾ Consoles", "    notes.sql"], "before the schema arrives");
     f.settle(|s, _| panel_rows(s).iter().any(|r| r == "    ▸ notes"));
     assert_eq!(panel_rows(&f.sql), ["▾ Shop", "  ▾ Schema", "    ▸ notes", "▾ Other", "  ▾ Consoles", "    notes.sql"]);
