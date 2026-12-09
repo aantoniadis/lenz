@@ -3,24 +3,24 @@
 class Lenz < Formula
   desc "Code editor, diff viewer, Git client and merge tool with GUI and terminal frontends"
   homepage "https://github.com/aantoniadis/lenz"
-  version "0.0.30"
+  version "0.0.31"
   license all_of: ["MIT", "Apache-2.0"]
 
   on_macos do
     on_arm do
       url "https://github.com/aantoniadis/lenz/releases/download/v#{version}/lenz-#{version}-aarch64-apple-darwin.tar.gz"
-      sha256 "b54c1a63baaf0b7ef96ff68c144b919d5957f244e409addc0b62792ba4687224"
+      sha256 "4137028069f4069740852a5ace2a816fb9ecd55ee766d17d043cc6e9e4252da9"
     end
   end
 
   on_linux do
     on_intel do
       url "https://github.com/aantoniadis/lenz/releases/download/v#{version}/lenz-#{version}-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "3b9a422283ea48aeb745a3261402ffcf3aceeea3af9a67f673cfd717881f8b03"
+      sha256 "2fb2a099715b10c9aa29d90edd4c1a200583f3702eb50ca97256782f3ce9a0f6"
     end
     on_arm do
       url "https://github.com/aantoniadis/lenz/releases/download/v#{version}/lenz-#{version}-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "ddb22237d16fc1dadeb5cd333bc1d93a1748aba1c518320485998e8dc183575b"
+      sha256 "e20671540585ea2dc73e37ed7b97d961d53a49a6080c7e9c58b436327030e71a"
     end
   end
 
