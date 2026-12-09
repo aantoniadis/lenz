@@ -1,6 +1,6 @@
 # AUR package `lenz-bin`: the prebuilt release tarball. packaging/bump.sh fills in pkgver and the checksums.
 pkgname=lenz-bin
-pkgver=0.0.31
+pkgver=0.0.32
 pkgrel=1
 pkgdesc="Code editor, diff viewer, Git client and merge tool with GUI and terminal frontends"
 arch=('x86_64' 'aarch64')
@@ -14,8 +14,8 @@ conflicts=('lenz')
 options=('!debug' '!strip')
 source_x86_64=("$url/releases/download/v$pkgver/lenz-$pkgver-x86_64-unknown-linux-gnu.tar.gz")
 source_aarch64=("$url/releases/download/v$pkgver/lenz-$pkgver-aarch64-unknown-linux-gnu.tar.gz")
-sha256sums_x86_64=('2fb2a099715b10c9aa29d90edd4c1a200583f3702eb50ca97256782f3ce9a0f6')
-sha256sums_aarch64=('e20671540585ea2dc73e37ed7b97d961d53a49a6080c7e9c58b436327030e71a')
+sha256sums_x86_64=('b4ca57285534a3c8c07a451940e09e2a402ef5a353af4946bbfbfa49e65b3d36')
+sha256sums_aarch64=('dcab1744e10dc0a57428a0c850890f45b5e8e644c678e0154ac44943da0864b3')
 
 package() {
   cd "lenz-$pkgver-$CARCH-unknown-linux-gnu"
