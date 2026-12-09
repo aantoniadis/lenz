@@ -43,6 +43,8 @@ pub fn args(ssh: &Ssh, port: u16, host: &str, target: u16) -> Vec<String> {
         "-o".into(), "ServerAliveInterval=30".into(), "-o".into(), "ConnectTimeout=15".into(),
         "-L".into(), format!("127.0.0.1:{port}:{host}:{target}"), "-p".into(), ssh.port.to_string()];
     if let Some(key) = &ssh.key { args.extend(["-i".to_owned(), key.display().to_string(), "-o".into(), "IdentitiesOnly=yes".into()]); }
+    // `--` ends ssh's options: a host or user written as `-oProxyCommand=…` stays a destination, never an option.
+    args.push("--".into());
     args.push(if ssh.user.trim().is_empty() { ssh.host.clone() } else { format!("{}@{}", ssh.user.trim(), ssh.host) });
     args
 }
@@ -81,9 +83,18 @@ mod tests {
     fn ssh_forwards_a_local_port_with_keys_only() {
         let ssh = Ssh { host: "bastion".into(), port: 2222, user: "me".into(), key: Some("/k/id".into()) };
         assert_eq!(args(&ssh, 40000, "db.internal", 5432).join(" "),
-            "-N -T -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ConnectTimeout=15 -L 127.0.0.1:40000:db.internal:5432 -p 2222 -i /k/id -o IdentitiesOnly=yes me@bastion");
+            "-N -T -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ConnectTimeout=15 -L 127.0.0.1:40000:db.internal:5432 -p 2222 -i /k/id -o IdentitiesOnly=yes -- me@bastion");
         let plain = Ssh { user: String::new(), key: None, ..ssh };
         assert!(args(&plain, 1, "h", 2).last().is_some_and(|a| a == "bastion"));
+    }
+
+    #[test]
+    fn a_host_or_user_like_an_option_stays_the_destination() {
+        let ssh = Ssh { host: "-oProxyCommand=touch x".into(), port: 22, user: String::new(), key: None };
+        let a = args(&ssh, 1, "h", 2);
+        assert_eq!(a[a.len() - 2..], ["--", "-oProxyCommand=touch x"]);
+        let ssh = Ssh { user: "-oProxyCommand=touch x".into(), host: "b".into(), ..ssh };
+        assert_eq!(args(&ssh, 1, "h", 2)[a.len() - 2..], ["--", "-oProxyCommand=touch x@b"]);
     }
 
     #[cfg(unix)]
