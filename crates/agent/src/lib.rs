@@ -2,6 +2,7 @@
 //! their keys live ([`secrets`]), which one a feature asks in a project ([`policy`]) and whether it is ready
 //! ([`status`]), and the anchored results agents answer with ([`result`]). Nothing here runs at startup: callers read the file when an AI command or the AI Agents dialog
 //! needs it, and **Reload Agents** reads it again.
+pub mod cache;
 pub mod config;
 pub mod policy;
 pub mod result;

@@ -237,6 +237,9 @@ fn mentions(line: &str, name: &str) -> bool {
     })
 }
 
+/// FNV-1a of `text`, as 16 hex digits: names for files that hold results.
+pub(crate) fn fnv(text: &str) -> String { hash(&[text]) }
+
 /// FNV-1a over `lines` joined by `\n`: stable across Lenz versions, unlike `std`'s hasher, since results are saved.
 fn hash(lines: &[&str]) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
