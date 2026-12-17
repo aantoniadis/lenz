@@ -111,6 +111,9 @@ mod agents_work;
 pub use agents_work::{AgentsHost, AgentsPaths, NO_CONFIG_FOLDER};
 #[cfg(all(feature = "ai", any(test, feature = "test-support")))]
 pub use agents_work::TestAgentsHost;
+/// A feature that asks an Agent (Lineage, Sketch).
+#[cfg(feature = "ai")]
+pub use lenz_agent::config::Feature as AiFeature;
 pub use vim::VimMode;
 
 use std::{
@@ -171,6 +174,19 @@ pub const TICK: std::time::Duration = std::time::Duration::from_secs(5);
 pub const HOST_HIDDEN: &str = "Not available in this app";
 /// Why AI commands cannot run in a build without the `ai` feature; they are hidden from the menus as well.
 pub const NO_AI: &str = "This build of Lenz Code has no AI features";
+
+/// The first-send confirmation's title: an AI command would send this project's code to a remote Agent for the
+/// first time.
+pub const CONSENT_TITLE: &str = "Send code to a remote Agent?";
+
+/// The answer to the first-send confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsentChoice {
+    /// Send, and remember the destination for this project.
+    Send,
+    /// Send nothing.
+    Cancel,
+}
 /// Why SQL assistance is unavailable in a host's file it gave no dialect: Lenz Code's SQL Dialect menu is hidden there.
 pub const HOST_NO_DIALECT: &str = "No SQL assistance for this file: it has no connection";
 /// How long a load runs before the status bar names it: switching files loads for milliseconds.
@@ -695,6 +711,8 @@ pub enum Command {
     /// Read `agents.toml` again; its problems become notices.
     #[cfg(feature = "ai")]
     ReloadAgents,
+    /// Answer the first-send confirmation (nothing without the ai feature).
+    ConsentChoice(ConsentChoice),
     SetServerRuntime(Option<PathBuf>),
     /// Activate these Maven profiles (typed as a list; empty: the project's defaults) for JDT LS's import, then restart it.
     SetMavenProfiles(String),
@@ -2246,6 +2264,9 @@ pub struct State {
     /// The AI Agents form's caret: the focused field's index and its cursor.
     #[cfg(feature = "ai")]
     agents_cursor: (usize, lenz_content::field_edit::Cursor),
+    /// The first-send confirmation's text, while an AI command waits for it.
+    #[cfg(feature = "ai")]
+    consent: Option<String>,
     runtime_saving: Option<u64>,
     provider_saves: usize,
     /// The semantic request being answered.
@@ -3906,6 +3927,8 @@ impl Session {
                 active_agent: None,
                 #[cfg(feature = "ai")]
                 agents_cursor: Default::default(),
+                #[cfg(feature = "ai")]
+                consent: None,
                 results: None,
                 navigation: None,
                 index: DeclIndex::new(index::INDEX_BYTES),
@@ -4211,6 +4234,30 @@ impl Session {
     /// The status bar's AI item; a build without AI has none.
     #[cfg(not(feature = "ai"))]
     pub fn agent_status(&self) -> Option<(String, bool)> { None }
+
+    /// The first-send confirmation's text; a build without AI never asks.
+    #[cfg(not(feature = "ai"))]
+    pub fn consent_text(&self) -> Option<String> { None }
+
+    /// The first-send confirmation's buttons, in order: Send, then Cancel. Empty while it is closed.
+    pub fn consent_choices(&self) -> Vec<(&'static str, ConsentChoice)> {
+        if self.consent_text().is_none() { return Vec::new(); }
+        vec![("Send", ConsentChoice::Send), ("Cancel", ConsentChoice::Cancel)]
+    }
+
+    /// What `key` answers in the first-send confirmation, the same in both adapters: Enter or S sends, Escape or C
+    /// cancels; any other key does nothing (the dialog still keeps it from the windows behind).
+    pub fn consent_key(&self, key: &lenz_content::field_edit::Key) -> Option<ConsentChoice> {
+        self.consent_text()?;
+        let plain = !(key.control || key.command || key.alt);
+        match key.name {
+            "enter" => Some(ConsentChoice::Send),
+            "escape" => Some(ConsentChoice::Cancel),
+            "s" if plain => Some(ConsentChoice::Send),
+            "c" if plain => Some(ConsentChoice::Cancel),
+            _ => None,
+        }
+    }
 
     pub fn disabled(&self, id: CommandId) -> Option<&'static str> {
         if self.closed {return Some("This reader view is closed");}
@@ -7045,6 +7092,10 @@ impl Session {
             Command::AgentsEdit(command) => self.agents_edit(command),
             #[cfg(feature = "ai")]
             Command::ReloadAgents => self.reload_agents(),
+            #[cfg(feature = "ai")]
+            Command::ConsentChoice(choice) => self.consent_choice(choice),
+            #[cfg(not(feature = "ai"))]
+            Command::ConsentChoice(_) => Effect::default(),
             Command::SetServerRuntime(path) => {
                 if self.disabled(CommandId::ServerRuntime).is_some() { return Effect::default(); }
                 let Some(kind) = self.state.server_runtime.as_ref().map(|m| m.kind).filter(|k| Some(*k) == self.runtime_kind()) else { return Effect::default() };

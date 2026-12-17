@@ -87,9 +87,16 @@ pub fn consent_text(feature: Feature, agent: &Agent, folder: Option<&Path>, what
     format!("{} sends {what} to {}, {}.\n\n{remembered} Cancel sends nothing.", feature.label(), agent.id, agent.destination_text())
 }
 
-/// The project entry for `folder` (exactly), as written, or a new one.
-pub fn project_entry(config: &Config, folder: &Path) -> Project {
-    config.projects.iter().find(|p| p.path == folder).cloned().unwrap_or_else(|| Project { path: folder.to_owned(), ..Project::default() })
+/// `folder`'s project entry with `destination` agreed to: its own entry, or a new one keeping what it inherited from
+/// the nearest project holding it (its default and local-only), so recording the answer changes nothing else. The
+/// answer is for this folder alone, never for a parent's other folders.
+pub fn with_destination(config: &Config, folder: &Path, destination: &str) -> Project {
+    let mut project = config.projects.iter().find(|p| p.path == folder).cloned().unwrap_or_else(|| {
+        let inherited = config.project(folder).cloned().unwrap_or_default();
+        Project { path: folder.to_owned(), send_to: Vec::new(), ..inherited }
+    });
+    if !project.send_to.iter().any(|d| d == destination) { project.send_to.push(destination.to_owned()); }
+    project
 }
 
 /// `folder` with its symlinks resolved, as `[projects]` keys are written; `folder` itself when it cannot be.
@@ -199,6 +206,12 @@ default = "router"
         assert!(said.starts_with("Lineage sends the method's code to router, the endpoint at openrouter.ai."), "{said}");
         assert!(said.contains("/work/open") && said.ends_with("Cancel sends nothing."), "{said}");
         assert!(consent_text(Feature::Sketch, config.agent("claude").unwrap(), None, "x").contains("Claude Code, which sends it to Anthropic"));
+        // Agreeing in a folder under a project keeps what that folder inherited and agrees for it alone.
+        let shop = with_destination(&config, Path::new("/work/shop/tools/x"), "openrouter.ai");
+        assert_eq!(shop, Project { path: "/work/shop/tools/x".into(), default: Some("local".into()), local_only: false, send_to: vec!["openrouter.ai".into()] });
+        let again = with_destination(&config, Path::new("/work/agreed"), "codex");
+        assert_eq!(again.send_to, ["openrouter.ai", "claude-code", "codex"]);
+        assert_eq!(with_destination(&config, Path::new("/work/agreed"), "claude-code").send_to, ["openrouter.ai", "claude-code"]);
     }
 
     #[test]

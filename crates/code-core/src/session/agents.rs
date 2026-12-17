@@ -1,8 +1,12 @@
 //! The AI Agents dialog's orchestration. [`lenz_agent::setup::Setup`] is the dialog: its pages, fields, validation
 //! and file writes. The session opens it on a user command (never at startup), runs its Tests, model lists and
 //! looks for local servers on their own thread, drops results the dialog no longer waits for, and keeps the status
-//! bar's Agent.
+//! bar's Agent. Every AI command goes through [`Session::ask_agent`]: the project's rules choose the Agent, and code
+//! goes to a remote one only after the user agreed to its destination for this project, in a dialog that is the same
+//! in both adapters (Cancel sends nothing).
 use super::*;
+use lenz_agent::config::{Agent, Config, Feature};
+use lenz_agent::policy::{Choice, Place};
 use lenz_agent::setup::{self, Active, Setup};
 use lenz_agent::tools::Cancel;
 
@@ -19,11 +23,29 @@ pub(super) struct Env {
     cancel: Cancel,
     /// Counts openings: work of a dialog since closed is dropped, though a new dialog numbers its work afresh.
     opened: u64,
+    /// `agents.toml` as last read, for the status bar when the folder's trust changes.
+    config: Option<Config>,
+    /// An AI command waiting for the first-send confirmation.
+    pending: Option<Pending>,
+    /// What tests' AI commands would have sent, and to which Agent.
+    #[cfg(any(test, feature = "test-support"))]
+    sent: Vec<String>,
+}
+
+/// An AI command held until the user answers the first-send confirmation.
+pub(super) struct Pending {
+    agent: Agent,
+    folder: Option<PathBuf>,
+    then: Box<dyn FnOnce(&mut Session, Agent) -> Effect + Send>,
 }
 
 impl Env {
     /// The user's folders and this computer, resolved when the dialog first needs them.
-    pub(super) fn user() -> Env { Env { paths: None, host: None, cancel: Cancel::default(), opened: 0 } }
+    pub(super) fn user() -> Env {
+        Env { paths: None, host: None, cancel: Cancel::default(), opened: 0, config: None, pending: None,
+            #[cfg(any(test, feature = "test-support"))]
+            sent: Vec::new() }
+    }
 
     /// Test builds never fall back to the user's files: a test that did not give its own has none.
     fn paths(&self) -> Option<AgentsPaths> {
@@ -54,6 +76,22 @@ impl Session {
     /// The real project folder the dialog and the status bar's Agent are for.
     fn agents_folder(&self) -> Option<PathBuf> { self.state.project.as_ref().map(|p| lenz_agent::policy::real_folder(p.root())) }
 
+    /// Whether the open folder's tools are trusted (Codex runs only then).
+    fn agents_trusted(&self) -> bool { self.folder_trust() == Some(crate::semantics::provider::Trust::Trusted) }
+
+    /// The status bar's Agent for `config` here, remembering `config` for when the folder's trust changes.
+    fn set_active_agent(&mut self, config: &Config) {
+        let folder = self.agents_folder();
+        let place = Place { folder: folder.as_deref(), trusted: self.agents_trusted() };
+        self.state.active_agent = Some(Active::of(config, place));
+        self.agents_env.config = Some(config.clone());
+    }
+
+    /// The folder's trust changed: the status bar's Agent may run here now, or no longer (Codex).
+    pub(super) fn refresh_active_agent(&mut self) {
+        if let Some(config) = self.agents_env.config.take() { self.set_active_agent(&config); }
+    }
+
     pub(super) fn agents_disabled(&self, id: CommandId) -> Option<&'static str> {
         match id {
             CommandId::AiAgents | CommandId::ReloadAgents => self.agents_env.paths().is_none().then_some(NO_CONFIG_FOLDER),
@@ -75,8 +113,8 @@ impl Session {
         self.agents_env.restart();
         let host = self.agents_env.host(&paths);
         let folder = self.agents_folder();
-        let dialog = Setup::open(paths, folder.as_deref(), &*host);
-        self.state.active_agent = Some(Active::of(dialog.config(), folder.as_deref()));
+        let dialog = Setup::open(paths, Place { folder: folder.as_deref(), trusted: self.agents_trusted() }, &*host);
+        self.set_active_agent(&dialog.config().clone());
         self.state.agents = Some(dialog);
         Effect { repaint: true, ..Effect::default() }
     }
@@ -91,10 +129,10 @@ impl Session {
     pub(super) fn agents_command(&mut self, command: setup::Command) -> Effect {
         let Some(paths) = self.agents_env.paths() else { return Effect::default() };
         let host = self.agents_env.host(&paths);
-        let folder = self.agents_folder();
         let Some(dialog) = self.state.agents.as_mut() else { return Effect::default() };
         let effect = dialog.command(command, &*host);
-        self.state.active_agent = Some(Active::of(dialog.config(), folder.as_deref()));
+        let config = dialog.config().clone();
+        self.set_active_agent(&config);
         match effect {
             setup::Effect::None => {}
             setup::Effect::Close => return self.close_agents(),
@@ -150,10 +188,10 @@ impl Session {
 
     pub(super) fn agents_done(&mut self, dialog: u64, done: setup::Done) -> Effect {
         if dialog != self.agents_env.opened { return Effect::default(); }
-        let folder = self.agents_folder();
         let Some(dialog) = self.state.agents.as_mut() else { return Effect::default() };
         dialog.finished(done);
-        self.state.active_agent = Some(Active::of(dialog.config(), folder.as_deref()));
+        let config = dialog.config().clone();
+        self.set_active_agent(&config);
         Effect { repaint: true, ..Effect::default() }
     }
 
@@ -161,7 +199,6 @@ impl Session {
     pub(super) fn reload_agents(&mut self) -> Effect {
         if self.disabled(CommandId::ReloadAgents).is_some() { return Effect::default(); }
         let Some(paths) = self.agents_env.paths() else { return Effect::default() };
-        let folder = self.agents_folder();
         let (config, notice) = match self.state.agents.as_mut() {
             Some(dialog) => {
                 dialog.reload(&*self.agents_env.host(&paths));
@@ -169,7 +206,7 @@ impl Session {
             }
             None => setup::load(&paths.agents),
         };
-        self.state.active_agent = Some(Active::of(&config, folder.as_deref()));
+        self.set_active_agent(&config);
         let message = match notice {
             Some(notice) => notice.text,
             None => match config.agents.len() {
@@ -181,6 +218,72 @@ impl Session {
         self.state.messages.push(message);
         Effect { repaint: true, ..Effect::default() }
     }
+}
+
+impl Session {
+    /// An AI command's way to an Agent: reads `agents.toml` (an AI command is the only time Lenz does), lets the
+    /// project's rules choose the Agent (`Err`: why none can run here), then runs `then` with it, at once when the code
+    /// stays on this computer or the project agreed to the Agent's destination, otherwise once the user answers the
+    /// first-send confirmation, which names what is sent (`what`) and where. Cancel sends nothing.
+    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code, reason = "Lineage and Sketch are its callers"))]
+    pub(crate) fn ask_agent(&mut self, feature: Feature, what: &str, then: impl FnOnce(&mut Session, Agent) -> Effect + Send + 'static) -> Result<Effect, String> {
+        let paths = self.agents_env.paths().ok_or(NO_CONFIG_FOLDER)?;
+        let (config, _) = setup::load(&paths.agents);
+        self.set_active_agent(&config);
+        let folder = self.agents_folder();
+        let agent = match config.choose(feature, Place { folder: folder.as_deref(), trusted: self.agents_trusted() }) {
+            Choice::Ready(agent) => agent.clone(),
+            Choice::Unavailable { agent, reason } => return Err(format!("{}: {reason}", agent.id)),
+            Choice::Unset => return Err(lenz_agent::policy::NO_AGENT.into()),
+        };
+        if config.agreed(&agent, folder.as_deref()) { return Ok(then(self, agent)); }
+        self.state.consent = Some(lenz_agent::policy::consent_text(feature, &agent, folder.as_deref(), what));
+        self.agents_env.pending = Some(Pending { agent, folder, then: Box::new(then) });
+        Ok(Effect { repaint: true, ..Effect::default() })
+    }
+
+    /// The first-send confirmation's answer. Send remembers the destination for this project (in `agents.toml`) and
+    /// runs the held command; Cancel drops it, and nothing is sent.
+    pub(super) fn consent_choice(&mut self, choice: ConsentChoice) -> Effect {
+        let Some(pending) = self.agents_env.pending.take() else { return Effect::default() };
+        self.state.consent = None;
+        let repaint = Effect { repaint: true, ..Effect::default() };
+        if choice == ConsentChoice::Cancel {
+            self.state.messages.push(format!("Nothing was sent to {}", pending.agent.id));
+            return repaint;
+        }
+        if let Some(folder) = &pending.folder {
+            let Some(paths) = self.agents_env.paths() else { return repaint };
+            let (config, _) = setup::load(&paths.agents);
+            let project = lenz_agent::policy::with_destination(&config, folder, &pending.agent.destination());
+            if let Err(why) = lenz_agent::store::set_project(&paths.agents, &project) {
+                self.state.messages.push(format!("Nothing was sent: Lenz could not keep your answer in {} ({why})", lenz_agent::config::FILE));
+                return repaint;
+            }
+            let (config, _) = setup::load(&paths.agents);
+            self.set_active_agent(&config);
+        }
+        let mut effect = (pending.then)(self, pending.agent);
+        effect.repaint = true;
+        effect
+    }
+
+    /// The first-send confirmation's text, while it waits; the same in both adapters.
+    pub fn consent_text(&self) -> Option<String> { self.state.consent.clone() }
+
+    /// An AI command as a test would run it, sending nothing: what it sends is recorded for
+    /// [`Self::agent_sends_for_test`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn ask_agent_for_test(&mut self, feature: Feature, what: &str) -> Result<(), String> {
+        self.ask_agent(feature, what, |s, agent| {
+            s.agents_env.sent.push(agent.id);
+            Effect { repaint: true, ..Effect::default() }
+        }).map(|_| ())
+    }
+
+    /// The Agents tests' AI commands sent to, in order.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn agent_sends_for_test(&self) -> &[String] { &self.agents_env.sent }
 }
 
 /// A computer for tests: the given programs on `PATH`, environment variables and an in-memory secret store, so no

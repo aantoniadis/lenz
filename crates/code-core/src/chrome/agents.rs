@@ -120,7 +120,8 @@ pub fn sheet(setup: &Setup) -> Sheet {
             }
             if let Some(agent) = setup.testing() { lines.push(Line::text(format!("Testing {agent}…"), Tone::Dim)); }
             if let Some((agent, card)) = setup.tested() { card_lines(&mut lines, &format!("Test of {agent}"), card); }
-            "Enter Edit · A Add · T Test · D Set Default · Delete · R Reload · Esc Close"
+            if let Some(project) = setup.project_line() { lines.push(Line::text(project, Tone::Dim)); }
+            "Enter Edit · A Add · T Test · D Set Default · Delete · O Local Only · F Forget Consent · R Reload · Esc Close"
         }
         Page::Choose(choose) => {
             if choose.options.is_empty() {
@@ -229,6 +230,8 @@ pub fn key(setup: &Setup, key: &field_edit::Key) -> Option<KeyAction> {
             "t" if plain => dialog(C::Test),
             "d" if plain => dialog(C::SetDefault),
             "r" if plain => dialog(C::Reload),
+            "o" if plain => dialog(C::LocalOnly),
+            "f" if plain => dialog(C::ForgetConsent),
             _ => None,
         },
         Page::Choose(_) => match key.name {
