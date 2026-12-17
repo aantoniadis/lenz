@@ -250,6 +250,17 @@ impl Session {
             CommandId::ReloadAgents => Command::ReloadAgents,
             #[cfg(not(feature = "ai"))]
             CommandId::ReloadAgents => return CatalogAction::Disabled(crate::session::NO_AI),
+            CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore | CommandId::LineageFirst
+            | CommandId::LineageBack | CommandId::LineageNext | CommandId::LineageLast | CommandId::LineageReplay | CommandId::CancelLineage
+            | CommandId::CloseLineage => {
+                #[cfg(feature = "ai")]
+                match crate::session::Session::lineage_command_of(id) {
+                    Some(command) => Command::Lineage(command),
+                    None => return CatalogAction::Disabled("Not a Lineage command"),
+                }
+                #[cfg(not(feature = "ai"))]
+                return CatalogAction::Disabled(crate::session::NO_AI);
+            }
             CommandId::CloseWindow => return CatalogAction::Interface(InterfaceAction::CloseWindow),
             CommandId::QuitAll => return CatalogAction::Interface(InterfaceAction::QuitAll),
             CommandId::NewWindow => return CatalogAction::Interface(InterfaceAction::NewWindow),
@@ -542,10 +553,12 @@ pub enum CommandGroup {
     Keybindings,
     /// Project tabs: several projects in one window, as tabs or side by side.
     Projects,
+    /// Lineage: where a value comes from and goes, and its Replay.
+    Lineage,
 }
 
 impl CommandGroup {
-    pub const ALL: [Self; 38] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::Run, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
+    pub const ALL: [Self; 39] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::Run, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::Lineage, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
 
     /// Every group, each menu followed by its submenus: the order the full command menu lists them in.
     pub fn nested() -> Vec<Self> {
@@ -592,6 +605,7 @@ impl CommandGroup {
             Self::Bookmarks => Some(Self::Navigate),
             Self::CodeNavigation => Some(Self::Navigate),
             Self::Problems => Some(Self::Navigate),
+            Self::Lineage => Some(Self::Navigate),
             Self::FindOptions => Some(Self::Find),
             Self::Selections => Some(Self::Selection),
             Self::Lines => Some(Self::Selection),
@@ -636,6 +650,7 @@ impl CommandGroup {
             Self::Bookmarks => "Bookmarks",
             Self::CodeNavigation => "Code Navigation",
             Self::Problems => "Problems",
+            Self::Lineage => "Lineage",
             Self::FindOptions => "Find Options",
             Self::Selections => "Selections and Cursors",
             Self::Lines => "Lines and Indentation",
@@ -706,6 +721,8 @@ impl CommandId {
             Self::ConfigureSqlMetadata | Self::ConnectSqlMetadata | Self::RefreshSqlMetadata | Self::DisconnectSqlMetadata => return G::Metadata,
             Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectSqlite | Self::SqlDialectFollowProject | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectSqlite | Self::ProjectSqlDialectUnset => return G::Dialect,
             Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => return G::Keybindings,
+            Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::LineageFirst | Self::LineageBack
+            | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage => return G::Lineage,
             _ => {}
         }
         match self {
@@ -751,6 +768,8 @@ impl CommandId {
             Self::RunTestAtCaret | Self::RunTestsInFile | Self::RunTestsInDirectory | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
             | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
             | Self::OpenDiffOnMismatch => G::Run,
+            Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::LineageFirst | Self::LineageBack
+            | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage => G::Navigate,
             Self::ChooseTheme | Self::About | Self::AiAgents | Self::ReloadAgents | Self::CloseWindow | Self::QuitAll
             | Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => G::Application,
         }
@@ -760,7 +779,10 @@ impl CommandId {
 
 impl CommandId {
     /// AI commands: hidden from both command menus, and refused, in a build without the `ai` feature.
-    pub fn is_ai(self) -> bool { matches!(self, Self::AiAgents | Self::ReloadAgents) }
+    pub fn is_ai(self) -> bool {
+        matches!(self, Self::AiAgents | Self::ReloadAgents | Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore
+            | Self::LineageFirst | Self::LineageBack | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage)
+    }
 
     /// Lenz commands whose chords still run while the terminal has the keys; every other key goes to its program.
     pub fn passes_terminal_focus(self) -> bool {

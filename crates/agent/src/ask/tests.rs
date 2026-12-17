@@ -1,0 +1,49 @@
+use super::*;
+use crate::config::Kind;
+use crate::result::Anchor;
+
+fn question(direction: Direction) -> Question {
+    Question { direction, at: Anchor { file: "src/cart.ts".into(), start: 4, end: 4, symbol: Some("capped".into()) } }
+}
+
+#[test]
+fn questions_name_the_value_its_line_and_the_filter() {
+    let came = lineage_question(&question(Direction::CameFrom), "capped", None);
+    assert!(came.starts_with("Where did the value of `capped` at line 4 of src/cart.ts come from?"), "{came}");
+    let goes = lineage_question(&question(Direction::GoesTo), "capped", Some(Filter::WritesBefore));
+    assert!(goes.starts_with("Where does the value of `capped`"), "{goes}");
+    assert!(goes.ends_with("leave out reads and later writes."), "{goes}");
+    assert!(lineage_question(&question(Direction::CameFrom), "capped", Some(Filter::WhyNil)).contains("nil, null, None or undefined"));
+}
+
+#[test]
+fn budgets_follow_the_agent_and_a_command_line_holds_less() {
+    let mut endpoint = Agent::new("local", Kind::OpenAiCompatible);
+    endpoint.context = Some(200_000);
+    endpoint.max_question_tokens = 1_000_000;
+    assert_eq!(budget(&endpoint), 100_000);
+    endpoint.max_question_tokens = 40_000;
+    assert_eq!(budget(&endpoint), 20_000, "half the per-question limit");
+    let mut claude = Agent::new("claude", Kind::ClaudeCode);
+    claude.context = Some(1_000_000);
+    claude.max_question_tokens = 10_000_000;
+    assert_eq!(budget(&claude), CLI_BUDGET);
+    assert_eq!(limits(&claude).tokens, 10_000_000);
+}
+
+#[test]
+fn an_endpoint_without_a_url_fails_before_sending_anything() {
+    struct Nothing;
+    impl crate::result::Snapshot for Nothing { fn text(&self, _: &str) -> Option<std::sync::Arc<str>> { None } }
+    impl crate::tools::Backend for Nothing {
+        fn answer(&self, _: &crate::tools::Request, _: &Cancel) -> Result<crate::tools::Answer, String> { Err("none".into()) }
+    }
+    let agent = Agent::new("local", Kind::OpenAiCompatible);
+    let mut toolbox = Toolbox::new(crate::tools::Task::Lineage(question(Direction::CameFrom)), &Nothing, &Nothing, &crate::result::lineage::NoEvidence);
+    let ask = Ask { system: LINEAGE_SYSTEM, question: "q", limits: limits(&agent) };
+    let place = Place { root: Path::new("/nowhere"), relay: Path::new("/nowhere/lenz") };
+    let outcome = Agents.run(&agent, None, &mut toolbox, ask, "pack", place, &Cancel::default(), &mut |_| {});
+    let Ending::Failed(e) = outcome.ending else { panic!("{outcome:?}") };
+    assert!(e.message.starts_with("local: give the endpoint's base URL"), "{}", e.message);
+    assert_eq!(outcome.turns, 0);
+}

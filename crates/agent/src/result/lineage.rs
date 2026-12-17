@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use super::{Anchor, FORMAT, Fresh, Pinned, Problems, Refusal, Snapshot, Support, Value, pin};
 
+mod arith;
+pub use arith::Arith;
+
 const MAX_NODES: usize = 60;
 const MAX_EDGES: usize = 120;
 const ID: usize = 40;

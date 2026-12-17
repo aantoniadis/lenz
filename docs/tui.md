@@ -406,6 +406,15 @@ and where it sends it; Enter or S sends and remembers the destination for that p
 sends nothing. Outside a project folder it asks each time. **Forget Consent** (F) makes the project ask again. The
 confirmation takes every key before the editor and keeps its buttons in tiny terminals.
 
+**Navigate › Lineage** (AI builds only) asks the project's Agent about the name at the caret: **Where Did This Come
+From?**, **Where Does This Go?**, and the narrowed **Why Can This Be Nil?** and **Writes Before Here**. The core runs the
+question for both adapters: a cached answer that still matches the code, else the Context Pack for that Agent, the
+confirmation above for a remote Agent, the Agent with Lenz's read-only tools, Lenz's checks and the cache. **Cancel
+Lineage** stops it; asking again or opening another folder drops the old answer, and an answer whose asked line was
+edited meanwhile is refused. **First / Previous / Next / Last Step** and **Replay Lineage** move through the steps and
+open each step's line in both adapters. Parity gap until the Lineage panels land: neither adapter draws the graph,
+the values so far, the breadcrumb or the value chips yet (the GUI diagram and the TUI's indented tree come next).
+
 The editor's gutter marks the draft's changes against a named baseline in both adapters: **M** (blue) for a modified
 line, **A** (green) for an added one and **D** where lines were deleted above, each a letter and not only a colour.
 Tracked files compare with HEAD (unsaved edits included, so Save keeps the marks), new files say they are new, and

@@ -116,7 +116,7 @@ pub enum ValueKind {
 }
 
 impl Value {
-    fn illustrative(text: String) -> Value { Value { text, kind: ValueKind::Illustrative } }
+    pub fn illustrative(text: impl Into<String>) -> Value { Value { text: text.into(), kind: ValueKind::Illustrative } }
 }
 
 /// A submission Lenz did not accept, with what to fix, each prefixed by the field it is about.

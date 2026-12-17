@@ -1,0 +1,421 @@
+//! Lineage's orchestration, the same for both adapters: **Where Did This Come From?** and **Where Does This Go?**
+//! (optionally narrowed) on the name at the caret. The project's rules choose the Agent; a worker looks for a cached
+//! answer, else gathers the Context Pack for that Agent's budget; the first-send confirmation names what is sent; a
+//! second worker runs the Agent with Lenz's tools, streaming progress, and keeps the checked result in the cache.
+//! Work for an older question, or after Cancel or Close, is dropped by its request number; a result whose asked line
+//! changed while the Agent worked is refused. Replay's moves open each step's code.
+use super::*;
+use crate::agent::context::{Ask as PackAsk, Wanted};
+use crate::agent::lineage::{LineageView, Origin, Status, Step, View};
+use lenz_agent::ask::{self, Filter, Place, Runner};
+use lenz_agent::cache::{self, Cache, Cached, Model};
+use lenz_agent::config::{Agent, Feature};
+use lenz_agent::result::Lines;
+use lenz_agent::result::lineage::{Direction, Question};
+use lenz_agent::run::{Ending, Outcome, Progress};
+use lenz_agent::tools::{Cancel, Submitted, Task, Toolbox};
+
+/// Why a Lineage question cannot be asked: no project folder.
+pub const NO_PROJECT: &str = "Open a project folder first";
+/// Why a Lineage question cannot be asked: the active tab is not a file of the project.
+pub const NO_PROJECT_FILE: &str = "Open a file of the project";
+/// Why a Lineage question cannot be asked: the caret is not on a name.
+pub const NO_NAME: &str = "Put the caret on a variable, parameter or field";
+const NO_LINEAGE: &str = "Ask Where Did This Come From? or Where Does This Go? first";
+const NO_GRAPH: &str = "The Lineage has no steps yet";
+const AT_FIRST: &str = "Replay is at the first step";
+const AT_LAST: &str = "Replay is at the last step";
+const NOT_RUNNING: &str = "No Lineage question is running";
+/// Lines around the asked line sent when no declaration holds it.
+const AROUND: u32 = 20;
+
+/// A Lineage command, the same from both adapters' menus, keys and clicks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineageCommand {
+    /// Ask about the name at the caret.
+    Ask { direction: Direction, filter: Option<Filter> },
+    Step(Step),
+    /// Select a node (by index) and open its code.
+    Select(usize),
+    /// Switch between the diagram (tree) and Replay.
+    ToggleReplay,
+    Cancel,
+    Close,
+}
+
+/// What a Lineage worker reports.
+pub enum LineageEvent {
+    /// A cached answer that still matches the code.
+    Cached(Box<cache::Hit>),
+    /// The Context Pack, rendered, and what it holds in a sentence for the confirmation.
+    Packed { pack: String, summary: String },
+    /// A line of progress.
+    Progress(String),
+    Finished { outcome: Box<Outcome>, model: Model, limit: u64 },
+    Failed(String),
+}
+
+/// The asked name: its question, its name for titles and its line's text when asked.
+struct Target {
+    question: Question,
+    label: String,
+    text: String,
+}
+
+/// How Lineage asks: the Agents in `agents.toml` unless a test gives a script, and where answers are cached.
+pub(super) struct LineageEnv {
+    runner: Arc<dyn Runner>,
+    /// None: nothing is cached (tests that give no folder of their own).
+    cache_root: Option<PathBuf>,
+    cancel: Cancel,
+    next: u64,
+    /// The asked line's text, to refuse a result once it changed.
+    asked: Option<String>,
+    /// The asked Context Pack, waiting for the first-send confirmation.
+    #[cfg(any(test, feature = "test-support"))]
+    packs: Vec<String>,
+}
+
+impl LineageEnv {
+    pub(super) fn user() -> LineageEnv {
+        let cache_root = if cfg!(any(test, feature = "test-support")) { None } else { cache::root() };
+        LineageEnv { runner: Arc::new(ask::Agents), cache_root, cancel: Cancel::default(), next: 0, asked: None,
+            #[cfg(any(test, feature = "test-support"))]
+            packs: Vec::new() }
+    }
+
+    /// Stops the current question's work and numbers the next.
+    fn restart(&mut self) -> u64 {
+        self.cancel.cancel();
+        self.cancel = Cancel::default();
+        self.next += 1;
+        self.next
+    }
+}
+
+fn model_of(agent: &Agent) -> Model {
+    Model { agent: agent.id.clone(), model: agent.model.clone().unwrap_or_else(|| "default".into()) }
+}
+
+fn command_of(id: CommandId) -> Option<LineageCommand> {
+    Some(match id {
+        CommandId::LineageCameFrom => LineageCommand::Ask { direction: Direction::CameFrom, filter: None },
+        CommandId::LineageGoesTo => LineageCommand::Ask { direction: Direction::GoesTo, filter: None },
+        CommandId::LineageWhyNil => LineageCommand::Ask { direction: Direction::CameFrom, filter: Some(Filter::WhyNil) },
+        CommandId::LineageWritesBefore => LineageCommand::Ask { direction: Direction::CameFrom, filter: Some(Filter::WritesBefore) },
+        CommandId::LineageFirst => LineageCommand::Step(Step::First),
+        CommandId::LineageBack => LineageCommand::Step(Step::Back),
+        CommandId::LineageNext => LineageCommand::Step(Step::Next),
+        CommandId::LineageLast => LineageCommand::Step(Step::Last),
+        CommandId::LineageReplay => LineageCommand::ToggleReplay,
+        CommandId::CancelLineage => LineageCommand::Cancel,
+        CommandId::CloseLineage => LineageCommand::Close,
+        _ => return None,
+    })
+}
+
+impl Session {
+    /// Ask Lineage through this runner and cache folder instead of the Agents in `agents.toml` and the user's cache.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_lineage_env(&mut self, runner: Arc<dyn Runner>, cache_root: Option<PathBuf>) {
+        self.lineage_env.runner = runner;
+        self.lineage_env.cache_root = cache_root;
+    }
+
+    /// The Context Packs Lineage questions sent, in order.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn lineage_packs_for_test(&self) -> &[String] { &self.lineage_env.packs }
+
+    /// The command a Lineage menu item runs.
+    pub(crate) fn lineage_command_of(id: CommandId) -> Option<LineageCommand> { command_of(id) }
+
+    /// The name at the caret of the active project file, as a Lineage question asks it.
+    fn lineage_target(&self, direction: Direction) -> Result<Target, &'static str> {
+        let project = self.state.project.as_ref().ok_or(NO_PROJECT)?;
+        let tab = self.state.active().ok_or(NO_PROJECT_FILE)?;
+        let view = self.state.view(tab.id).ok_or(NO_PROJECT_FILE)?;
+        let relative = tab.source.strip_prefix(project.root()).map_err(|_| NO_PROJECT_FILE)?;
+        let file = relative.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+        if file.is_empty() { return Err(NO_PROJECT_FILE); }
+        let caret = view.tab().selection().ok_or(NO_NAME)?;
+        let snapshot = view.snapshot();
+        let word = snapshot.copy_range(snapshot.word_at(caret.head)).unwrap_or_default();
+        let name = word.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') && word.chars().all(|c| c.is_alphanumeric() || c == '_');
+        if !name { return Err(NO_NAME); }
+        let line = snapshot.line_of(caret.head);
+        let text = snapshot.line_range(line).and_then(|r| snapshot.copy_range(r)).unwrap_or_default();
+        let line = line as u32 + 1;
+        let at = lenz_agent::result::Anchor { file, start: line, end: line, symbol: Some(word.clone()) };
+        Ok(Target { question: Question { direction, at }, label: word, text })
+    }
+
+    pub(super) fn lineage_disabled(&self, id: CommandId) -> Option<&'static str> {
+        let view = self.state.lineage.as_ref();
+        let graph = || view.and_then(|v| v.graph.as_ref());
+        match command_of(id)? {
+            LineageCommand::Ask { direction, .. } => self.lineage_target(direction).err(),
+            LineageCommand::Step(step) => {
+                let v = view.ok_or(NO_LINEAGE).ok();
+                let Some(v) = v else { return Some(NO_LINEAGE) };
+                let count = v.steps();
+                if count == 0 { return Some(NO_GRAPH); }
+                let at = v.step.min(count - 1);
+                match step {
+                    Step::First | Step::Back if at == 0 => Some(AT_FIRST),
+                    Step::Next | Step::Last if at + 1 >= count => Some(AT_LAST),
+                    _ => None,
+                }
+            }
+            LineageCommand::Select(_) => None,
+            LineageCommand::ToggleReplay => if view.is_none() { Some(NO_LINEAGE) } else if graph().is_none() { Some(NO_GRAPH) } else { None },
+            LineageCommand::Cancel => (!view.is_some_and(|v| v.status.running())).then_some(NOT_RUNNING),
+            LineageCommand::Close => view.is_none().then_some(NO_LINEAGE),
+        }
+    }
+
+    /// Whether Replay is on, for its menu item's check mark.
+    pub(super) fn lineage_on(&self, id: CommandId) -> Option<bool> {
+        (id == CommandId::LineageReplay).then(|| self.state.lineage.as_ref().is_some_and(|v| v.view == View::Replay))
+    }
+
+    pub(super) fn lineage(&mut self, command: LineageCommand) -> Effect {
+        let repaint = Effect { repaint: true, ..Effect::default() };
+        match command {
+            LineageCommand::Ask { direction, filter } => self.lineage_ask(direction, filter),
+            LineageCommand::Step(step) => {
+                let Some(view) = self.state.lineage.as_mut() else { return Effect::default() };
+                if !view.go(step) { return repaint; }
+                self.lineage_open()
+            }
+            LineageCommand::Select(node) => {
+                let Some(view) = self.state.lineage.as_mut() else { return Effect::default() };
+                if !view.select(node) { return Effect::default(); }
+                self.lineage_open()
+            }
+            LineageCommand::ToggleReplay => {
+                let Some(view) = self.state.lineage.as_mut().filter(|v| v.graph.is_some()) else { return Effect::default() };
+                view.view = if view.view == View::Replay { View::Diagram } else { View::Replay };
+                if view.view == View::Replay {
+                    view.select_step();
+                    return self.lineage_open();
+                }
+                repaint
+            }
+            LineageCommand::Cancel => {
+                let Some(view) = self.state.lineage.as_mut().filter(|v| v.status.running()) else { return Effect::default() };
+                let confirming = view.status == Status::Confirming;
+                view.status = Status::Cancelled;
+                view.note("Cancelled".into());
+                self.lineage_env.restart();
+                if confirming { self.drop_consent(); }
+                repaint
+            }
+            LineageCommand::Close => self.close_lineage(),
+        }
+    }
+
+    /// Closes the Lineage, stopping its work; nothing it was waiting for is shown.
+    pub(super) fn close_lineage(&mut self) -> Effect {
+        let Some(view) = self.state.lineage.take() else { return Effect::default() };
+        self.lineage_env.restart();
+        if view.status == Status::Confirming { self.drop_consent(); }
+        Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// A Lineage first-send confirmation the user answered Cancel: nothing was sent.
+    pub(super) fn lineage_consent_cancelled(&mut self) {
+        if let Some(view) = self.state.lineage.as_mut().filter(|v| v.status == Status::Confirming) {
+            view.status = Status::Cancelled;
+            view.note("Nothing was sent".into());
+            self.lineage_env.restart();
+        }
+    }
+
+    /// Opens the current step's code at its line.
+    fn lineage_open(&mut self) -> Effect {
+        let repaint = Effect { repaint: true, ..Effect::default() };
+        let Some(view) = self.state.lineage.as_ref() else { return repaint };
+        let Some(node) = view.selected else { return repaint };
+        let Some((file, line, _)) = view.lines(node) else { return repaint };
+        let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return repaint };
+        let Ok(path) = lenz_agent::tools::project_path(&root, file) else { return repaint };
+        let at = lenz_content::goto::LineColumn { line, column: None };
+        let effect = self.command(Command::OpenAt { path, at });
+        Effect { repaint: true, ..effect }
+    }
+
+    fn lineage_ask(&mut self, direction: Direction, filter: Option<Filter>) -> Effect {
+        let Ok(target) = self.lineage_target(direction) else { return Effect::default() };
+        let request = self.lineage_env.restart();
+        if self.state.lineage.as_ref().is_some_and(|v| v.status == Status::Confirming) { self.drop_consent(); }
+        let mut view = LineageView::new(request, target.question.clone(), target.label.clone(), filter);
+        let agent = match self.choose_agent(Feature::Lineage) {
+            Ok(agent) => agent,
+            Err(why) => {
+                view.status = Status::Failed(why);
+                self.state.lineage = Some(view);
+                return Effect { repaint: true, ..Effect::default() };
+            }
+        };
+        let Some(workspace) = self.agent_workspace() else { return Effect::default() };
+        view.note(format!("Gathering the code for {}", agent.id));
+        self.state.lineage = Some(view);
+        self.lineage_env.asked = Some(target.text.clone());
+        let (tx, cancel, cache_root) = (self.tx.clone(), self.lineage_env.cancel.clone(), self.lineage_env.cache_root.clone());
+        let (model, budget) = (model_of(&agent), ask::budget(&agent));
+        let question = target.question;
+        let text = ask::lineage_question(&question, &target.label, filter);
+        let send = move |event| { let _ = tx.send_blocking(Completion::Lineage { request, event }); };
+        let started = std::thread::Builder::new().name("lineage-pack".into()).spawn(move || {
+            if filter.is_none() && let Some(root) = cache_root {
+                let mut cache = Cache::open(&root, workspace.root());
+                let asked = cache::Ask::Lineage(question.clone());
+                let hit = cache.get(&asked, &model, &workspace).or_else(|| cache.overlapping(&question, &model, &workspace));
+                if let Some(hit) = hit.filter(|h| h.fresh.all_current()) { return send(LineageEvent::Cached(Box::new(hit))); }
+            }
+            let line = question.at.start;
+            let lines = workspace.enclosing(&question.at.file, line).unwrap_or(Lines { start: line.saturating_sub(AROUND).max(1), end: line + AROUND });
+            let wanted = Wanted { file: question.at.file.clone(), lines, why: "the asked code".into(), focus: Some(line) };
+            let ask = PackAsk { text, target: wanted, related: Vec::new() };
+            send(match workspace.pack(&ask, budget, &cancel) {
+                Ok(pack) => LineageEvent::Packed { pack: pack.render(), summary: pack.summary() },
+                Err(why) => LineageEvent::Failed(why),
+            });
+        });
+        if started.is_err() { return self.lineage_done(request, LineageEvent::Failed("Lenz could not start a worker thread".into())); }
+        Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// A worker's report; one for an older question, a cancelled or a closed one is dropped.
+    pub(super) fn lineage_done(&mut self, request: u64, event: LineageEvent) -> Effect {
+        let repaint = Effect { repaint: true, ..Effect::default() };
+        let Some(view) = self.state.lineage.as_mut().filter(|v| v.request == request && v.status.running()) else { return Effect::default() };
+        match event {
+            LineageEvent::Progress(line) => { view.note(line); repaint }
+            LineageEvent::Failed(why) => {
+                view.note(why.clone());
+                view.status = Status::Failed(why);
+                repaint
+            }
+            LineageEvent::Cached(hit) => {
+                let cache::Hit { result, model, fresh, partial } = *hit;
+                let (Cached::Lineage(graph), cache::Freshness::Lineage(fresh)) = (result, fresh) else { return Effect::default() };
+                view.report = Some(format!("From the cache: {} · {}{}", model.agent, model.model, if partial { ", part of a larger Lineage" } else { "" }));
+                view.show(graph, Origin { model, cached: true, partial }, fresh);
+                repaint
+            }
+            LineageEvent::Packed { pack, summary } => {
+                view.status = Status::Confirming;
+                match self.ask_agent(Feature::Lineage, &summary, move |s, agent| s.lineage_run(request, agent, pack)) {
+                    Ok(effect) => Effect { repaint: true, ..effect },
+                    Err(why) => self.lineage_done(request, LineageEvent::Failed(why)),
+                }
+            }
+            LineageEvent::Finished { outcome, model, limit } => {
+                let report = outcome.report(limit);
+                view.report = Some(report.clone());
+                match outcome.ending {
+                    Ending::Submitted(Submitted::Lineage(graph)) => {
+                        let moved = self.lineage_asked_changed();
+                        let Some(view) = self.state.lineage.as_mut() else { return repaint };
+                        if moved {
+                            view.status = Status::Failed("The asked line changed while the Agent worked: ask again".into());
+                            return repaint;
+                        }
+                        let fresh = lenz_agent::result::lineage::Freshness { nodes: vec![lenz_agent::result::Fresh::Current; graph.nodes.len()], edges: vec![lenz_agent::result::Fresh::Current; graph.edges.len()] };
+                        view.show(graph, Origin { model, cached: false, partial: false }, fresh);
+                        self.state.messages.push(format!("Lineage: {report}"));
+                    }
+                    Ending::Cancelled => view.status = Status::Cancelled,
+                    Ending::Submitted(Submitted::Sketch(_)) => view.status = Status::Failed("The Agent answered with a Sketch".into()),
+                    Ending::Limit | Ending::NoResult(_) | Ending::Failed(_) => view.status = Status::Failed(report),
+                }
+                repaint
+            }
+        }
+    }
+
+    /// Whether the asked line reads differently now in its open document.
+    fn lineage_asked_changed(&self) -> bool {
+        let (Some(view), Some(asked), Some(project)) = (self.state.lineage.as_ref(), self.lineage_env.asked.as_deref(), self.state.project.as_ref()) else { return false };
+        let at = &view.question.at;
+        let path = project.root().join(&at.file);
+        let Some(tab) = self.state.tabs.iter().find(|t| t.source == path) else { return false };
+        let Some(snapshot) = self.state.source(tab.id) else { return false };
+        let line = at.start.saturating_sub(1) as usize;
+        snapshot.line_range(line).and_then(|r| snapshot.copy_range(r)).as_deref() != Some(asked)
+    }
+
+    /// Runs the Agent once the question may be sent.
+    fn lineage_run(&mut self, request: u64, agent: Agent, pack: String) -> Effect {
+        let Some(view) = self.state.lineage.as_mut().filter(|v| v.request == request && v.status.running()) else { return Effect::default() };
+        view.status = Status::Asking { agent: agent.id.clone() };
+        view.note(format!("Asking {}", agent.id));
+        let (question, label, filter) = (view.question.clone(), view.label.clone(), view.filter);
+        #[cfg(any(test, feature = "test-support"))]
+        self.lineage_env.packs.push(pack.clone());
+        let Some(workspace) = self.agent_workspace() else { return Effect::default() };
+        let host = self.agents_host();
+        let (tx, cancel, cache_root, runner) = (self.tx.clone(), self.lineage_env.cancel.clone(), self.lineage_env.cache_root.clone(), self.lineage_env.runner.clone());
+        let relay = std::env::current_exe().unwrap_or_default();
+        let progress_tx = tx.clone();
+        let started = std::thread::Builder::new().name("lineage-run".into()).spawn(move || {
+            let send = |event| { let _ = tx.send_blocking(Completion::Lineage { request, event }); };
+            let key = match host.map(|h| h.read_key(&agent)).transpose() {
+                Ok(key) => key.flatten(),
+                Err(why) => return send(LineageEvent::Failed(why)),
+            };
+            let model = model_of(&agent);
+            let mut toolbox = Toolbox::new(Task::Lineage(question.clone()), &workspace, &workspace, &workspace);
+            let text = ask::lineage_question(&question, &label, filter);
+            let asked = lenz_agent::run::Ask { system: ask::LINEAGE_SYSTEM, question: &text, limits: ask::limits(&agent) };
+            let place = Place { root: workspace.root(), relay: &relay };
+            let mut progress = |p: Progress| {
+                let line = match p {
+                    Progress::Tool { name, summary, is_error } => format!("{name} {summary}{}", if is_error { " (refused)" } else { "" }),
+                    Progress::Usage(usage) => format!("{} tokens so far", lenz_agent::trial::thousands(usage.total())),
+                    Progress::Text(_) => return,
+                };
+                let _ = progress_tx.send_blocking(Completion::Lineage { request, event: LineageEvent::Progress(line) });
+            };
+            let outcome = runner.run(&agent, key, &mut toolbox, asked, &pack, place, &cancel, &mut progress);
+            if let (Ending::Submitted(Submitted::Lineage(graph)), None, Some(root)) = (&outcome.ending, filter, cache_root) {
+                let _ = Cache::open(&root, workspace.root()).put(&cache::Ask::Lineage(question), &model, Cached::Lineage(graph.clone()), &workspace);
+            }
+            send(LineageEvent::Finished { outcome: Box::new(outcome), model, limit: agent.max_question_tokens });
+        });
+        if started.is_err() { return self.lineage_done(request, LineageEvent::Failed("Lenz could not start a worker thread".into())); }
+        Effect { repaint: true, ..Effect::default() }
+    }
+}
+
+/// An Agent for tests: it waits while `hold` is set (Cancel stops it), then submits each of `answers` in turn until
+/// Lenz accepts one, recording each question it was asked.
+#[cfg(any(test, feature = "test-support"))]
+#[derive(Default)]
+pub struct ScriptedAgent {
+    pub answers: Vec<String>,
+    pub hold: std::sync::atomic::AtomicBool,
+    pub asked: std::sync::Mutex<Vec<String>>,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Runner for ScriptedAgent {
+    fn run(&self, _: &Agent, _: Option<String>, toolbox: &mut Toolbox<'_>, ask: lenz_agent::run::Ask<'_>, _: &str, _: Place<'_>,
+        cancel: &Cancel, progress: &mut dyn FnMut(Progress)) -> Outcome {
+        use std::sync::atomic::Ordering;
+        self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(ask.question.to_owned());
+        let outcome = |ending, turns| Outcome { ending, usage: lenz_agent::endpoint::Usage::default(), turns, partial: None };
+        while self.hold.load(Ordering::Relaxed) {
+            if cancel.is_cancelled() { return outcome(Ending::Cancelled, 0); }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        for (turn, answer) in self.answers.iter().enumerate() {
+            let reply = toolbox.call("submit_lineage", answer, cancel);
+            progress(Progress::Tool { name: "submit_lineage".into(), summary: String::new(), is_error: reply.is_error });
+            if let Some(result) = reply.submitted { return outcome(Ending::Submitted(result), turn + 1); }
+        }
+        outcome(Ending::NoResult("Lenz could not accept the model's answer".into()), self.answers.len())
+    }
+}
+

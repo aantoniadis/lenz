@@ -19,6 +19,8 @@ use crate::semantics::Question;
 use crate::text::TextSnapshot;
 
 pub mod context;
+mod evidence;
+pub mod lineage;
 mod markers;
 mod sites;
 

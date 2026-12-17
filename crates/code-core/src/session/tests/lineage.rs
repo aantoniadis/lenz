@@ -1,0 +1,262 @@
+//! Lineage through the session with a scripted Agent: the full run, Cancel, dropped and refused results, Replay's
+//! moves opening each step, what a new question resets, the first-send confirmation and the cache. Every test uses
+//! temporary folders and an in-memory keyring.
+use super::*;
+use crate::agent::lineage::{LineageView, Status, Step, View};
+use crate::session::{AgentsPaths, LineageCommand, ScriptedAgent, TestAgentsHost};
+use lenz_agent::ask::Filter;
+use lenz_agent::result::lineage::Direction;
+use std::sync::atomic::Ordering;
+
+const LOCAL: &str = "default = \"local\"\n[agents.local]\nkind = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\nmodel = \"qwen\"\n";
+const REMOTE: &str = "default = \"router\"\n[agents.router]\nkind = \"openai-compatible\"\nbase_url = \"https://openrouter.ai/api/v1\"\nmodel = \"m\"\napi_key_env = \"OPENROUTER_API_KEY\"\n";
+
+const CART: &str = "class Cart\n  def add(item, qty)\n    count = qty.to_i\n    @total = count * 2\n  end\nend\n";
+const ORDERS: &str = "class Orders\n  def create(params)\n    qty = params[:qty]\n    Cart.new.add(nil, qty)\n  end\nend\n";
+
+/// Where `count` at line 4 of cart.rb came from: the request's qty, passed to add, converted, used.
+fn answer() -> String {
+    serde_json::json!({
+        "focus": "used",
+        "nodes": [
+            {"id": "param", "kind": "source", "source": "request", "anchor": {"file": "orders.rb", "start": 3, "end": 3, "symbol": "qty"},
+             "label": "params[:qty]", "explanation": "The quantity arrives with the request.", "value": "\"3\""},
+            {"id": "qty", "kind": "transform", "anchor": {"file": "cart.rb", "start": 2, "end": 2, "symbol": "qty"},
+             "label": "qty", "explanation": "add receives it.", "value": "\"3\""},
+            {"id": "count", "kind": "transform", "anchor": {"file": "cart.rb", "start": 3, "end": 3, "symbol": "count"},
+             "label": "count", "explanation": "Converted to a number.", "value": "3"},
+            {"id": "used", "kind": "target", "anchor": {"file": "cart.rb", "start": 4, "end": 4, "symbol": "count"},
+             "label": "count", "explanation": "Doubled into the total.", "value": "3"}
+        ],
+        "edges": [
+            {"from": "param", "to": "qty", "kind": "passed", "explanation": "Passed to add.", "at": {"file": "orders.rb", "start": 4, "end": 4, "symbol": "add"}},
+            {"from": "qty", "to": "count", "kind": "assigned", "explanation": "qty.to_i"},
+            {"from": "count", "to": "used", "kind": "renamed", "explanation": "Read on the next line."}
+        ]
+    }).to_string()
+}
+
+struct Fixture {
+    s: Session,
+    root: PathBuf,
+    agent: Arc<ScriptedAgent>,
+    paths: AgentsPaths,
+}
+
+/// A project with cart.rb open and the caret on `count` at line 4; `config` as `agents.toml`.
+fn fixture(d: &Path, config: &str, agent: ScriptedAgent, cache: Option<PathBuf>) -> Fixture {
+    let mut s = session(&d.join("session"));
+    let paths = AgentsPaths { agents: d.join("config/lenz/agents.toml"), secrets: d.join("config/lenz/secrets.toml") };
+    s.set_agents_env(paths.clone(), Arc::new(TestAgentsHost::default()));
+    std::fs::create_dir_all(paths.agents.parent().unwrap()).unwrap();
+    std::fs::write(&paths.agents, config).unwrap();
+    let root = d.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("cart.rb"), CART).unwrap();
+    std::fs::write(root.join("orders.rb"), ORDERS).unwrap();
+    s.dispatch(Command::OpenRoot(root.clone()));
+    settle(&mut s, |s| s.state().project.is_some());
+    let agent = Arc::new(agent);
+    s.set_lineage_env(agent.clone(), cache);
+    open(&mut s, Command::Open(root.join("cart.rb")), "cart.rb");
+    s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+    Fixture { s, root, agent, paths }
+}
+
+fn view(s: &Session) -> &LineageView { s.state().lineage().expect("a Lineage is open") }
+
+fn ask(s: &mut Session) { s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None })); }
+
+fn answered(agent: Vec<String>) -> ScriptedAgent { ScriptedAgent { answers: agent, ..Default::default() } }
+
+/// Waits for the file Replay opened.
+fn opened(s: &mut Session, name: &str) {
+    settle(s, |s| s.state().loading().is_none() && s.state().current_source().is_some_and(|d| d.source().ends_with(name)));
+}
+
+
+#[test]
+fn a_question_runs_the_agent_and_replay_steps_from_origin_to_target_opening_each_step() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, answered(vec![answer()]), None);
+    let s = &mut f.s;
+    for id in [CommandId::LineageCameFrom, CommandId::LineageGoesTo, CommandId::LineageWhyNil, CommandId::LineageWritesBefore] {
+        assert_eq!(s.disabled(id), None, "{id:?} is offered on a name");
+        assert!(id.is_ai());
+    }
+    for id in [CommandId::LineageFirst, CommandId::LineageNext, CommandId::LineageReplay, CommandId::CloseLineage, CommandId::CancelLineage] {
+        assert!(s.disabled(id).is_some(), "{id:?} waits for a Lineage");
+    }
+    assert_eq!(CommandId::LineageCameFrom.label(), "Where Did This Come From?");
+    assert_eq!(s.action(CommandId::LineageCameFrom), crate::actions::CatalogAction::Command(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None })));
+
+    ask(s);
+    assert_eq!(view(s).title(), "Where did count come from?");
+    assert!(view(s).status.running());
+    assert_eq!(s.disabled(CommandId::CancelLineage), None);
+    settle(s, |s| view(s).status == Status::Done);
+    let v = view(s);
+    assert_eq!(v.steps(), 4);
+    assert_eq!((v.step, v.selected), (0, Some(3)), "Replay starts at the origin; the asked value is selected");
+    assert_eq!(v.breadcrumb().as_deref(), Some("came from: params[:qty] → qty → count → count"));
+    assert!(v.report.as_deref().is_some_and(|r| r.starts_with("Done in 1 turns")), "{:?}", v.report);
+    let asked = f.agent.asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].starts_with("Where did the value of `count` at line 4 of cart.rb come from?"), "{}", asked[0]);
+    let pack = s.lineage_packs_for_test().first().cloned().unwrap_or_default();
+    assert!(pack.contains("@total = count * 2"), "the pack holds the asked code: {pack}");
+
+    // Replay's moves open each step's file at its line; End then Up steps back once from the last.
+    s.dispatch(Command::Lineage(LineageCommand::ToggleReplay));
+    assert_eq!(view(s).view, View::Replay);
+    assert_eq!(s.command_menu().iter().find(|a| a.id == CommandId::LineageReplay).and_then(|a| a.on), Some(true));
+    opened(s, "orders.rb");
+    assert_eq!(s.disabled(CommandId::LineageBack), Some("Replay is at the first step"));
+    s.dispatch(Command::Lineage(LineageCommand::Step(Step::Next)));
+    opened(s, "cart.rb");
+    assert_eq!(view(s).step, 1);
+    s.dispatch(Command::Lineage(LineageCommand::Step(Step::Last)));
+    assert_eq!(s.disabled(CommandId::LineageNext), Some("Replay is at the last step"));
+    assert_eq!(view(s).pointer(), Some(("cart.rb", 4)));
+    s.dispatch(Command::Lineage(LineageCommand::Step(Step::Back)));
+    assert_eq!((view(s).step, view(s).pointer()), (2, Some(("cart.rb", 3))));
+    assert_eq!(view(s).values_so_far().iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["\"3\"", "\"3\"", "3"]);
+    s.dispatch(Command::Lineage(LineageCommand::Select(0)));
+    opened(s, "orders.rb");
+    assert_eq!(view(s).step, 0);
+    s.dispatch(Command::Lineage(LineageCommand::Select(99)));
+    assert_eq!(view(s).step, 0, "a node the graph does not have changes nothing");
+
+    s.dispatch(Command::Lineage(LineageCommand::Close));
+    assert!(s.state().lineage().is_none());
+    assert!(s.disabled(CommandId::LineageReplay).is_some());
+}
+
+#[test]
+fn cancel_stops_the_agent_and_its_late_result_is_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    let agent = answered(vec![answer()]);
+    agent.hold.store(true, Ordering::Relaxed);
+    let mut f = fixture(d.path(), LOCAL, agent, None);
+    ask(&mut f.s);
+    settle(&mut f.s, |s| matches!(view(s).status, Status::Asking { .. }));
+    f.s.dispatch(Command::Lineage(LineageCommand::Cancel));
+    assert_eq!(view(&f.s).status, Status::Cancelled);
+    assert!(f.s.disabled(CommandId::CancelLineage).is_some());
+    f.agent.hold.store(false, Ordering::Relaxed);
+    // The worker ends (cancelled); nothing it reports changes the view.
+    let rx = f.s.completions();
+    let until = std::time::Instant::now() + Duration::from_millis(500);
+    while std::time::Instant::now() < until {
+        if let Ok(c) = rx.recv_blocking_timeout() { f.s.dispatch(c); }
+    }
+    assert_eq!(view(&f.s).status, Status::Cancelled);
+    assert!(view(&f.s).graph.is_none());
+}
+
+#[test]
+fn a_new_question_replaces_the_old_one_and_a_changed_line_refuses_the_result() {
+    let d = tempfile::tempdir().unwrap();
+    let agent = answered(vec![answer()]);
+    agent.hold.store(true, Ordering::Relaxed);
+    let mut f = fixture(d.path(), LOCAL, agent, None);
+    ask(&mut f.s);
+    settle(&mut f.s, |s| matches!(view(s).status, Status::Asking { .. }));
+    let first = view(&f.s).request;
+    // Asked again (narrowed): the first question's work stops and its result would be dropped.
+    f.s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: Some(Filter::WhyNil) }));
+    assert!(view(&f.s).request > first);
+    assert_eq!(view(&f.s).title(), "Where did count come from? (why can this be nil?)");
+    settle(&mut f.s, |s| matches!(view(s).status, Status::Asking { .. }));
+    // The asked line is edited while the Agent works: its answer is about code that is no longer there.
+    f.s.enable_text_input_for_test();
+    f.s.dispatch(Command::InsertText { text: "_x".into(), kind: crate::text::EditKind::Typing });
+    f.agent.hold.store(false, Ordering::Relaxed);
+    settle(&mut f.s, |s| !view(s).status.running());
+    assert_eq!(view(&f.s).status, Status::Failed("The asked line changed while the Agent worked: ask again".into()));
+    assert!(view(&f.s).graph.is_none());
+    assert_eq!(f.agent.asked.lock().unwrap().len(), 2, "both questions reached the Agent; only the second could answer");
+}
+
+#[test]
+fn a_new_question_resets_replay_and_selection() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, answered(vec![answer()]), None);
+    ask(&mut f.s);
+    settle(&mut f.s, |s| view(s).status == Status::Done);
+    f.s.dispatch(Command::Lineage(LineageCommand::ToggleReplay));
+    opened(&mut f.s, "orders.rb");
+    f.s.dispatch(Command::Lineage(LineageCommand::Step(Step::Last)));
+    opened(&mut f.s, "cart.rb");
+    assert_eq!(view(&f.s).step, 3);
+    // From the last step's line (cart.rb:4, the caret now at its start), ask again.
+    f.s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+    ask(&mut f.s);
+    let v = view(&f.s);
+    assert_eq!((v.step, v.selected, v.graph.is_none(), v.view), (0, None, true, View::Diagram));
+    settle(&mut f.s, |s| view(s).status == Status::Done);
+    assert_eq!((view(&f.s).step, view(&f.s).selected), (0, Some(3)));
+}
+
+#[test]
+fn questions_need_a_project_file_and_a_name_and_an_agent() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = session(&d.path().join("session"));
+    assert_eq!(s.disabled(CommandId::LineageCameFrom), Some(crate::session::LINEAGE_NO_PROJECT));
+    let mut f = fixture(d.path(), "", answered(vec![]), None);
+    f.s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(1) }));
+    assert_eq!(f.s.disabled(CommandId::LineageGoesTo), Some(crate::session::LINEAGE_NO_NAME), "the caret is on spaces");
+    f.s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+    // No Agent is set up: the panel says so, and nothing runs.
+    ask(&mut f.s);
+    assert_eq!(view(&f.s).status, Status::Failed(lenz_agent::policy::NO_AGENT.into()));
+    assert!(f.agent.asked.lock().unwrap().is_empty());
+    let _ = &mut s;
+}
+
+#[test]
+fn a_remote_agent_waits_for_the_first_send_confirmation_and_cancel_sends_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), REMOTE, answered(vec![answer()]), None);
+    ask(&mut f.s);
+    settle(&mut f.s, |s| view(s).status == Status::Confirming);
+    let text = f.s.consent_text().expect("the confirmation names what is sent");
+    assert!(text.contains("openrouter.ai"), "{text}");
+    f.s.dispatch(Command::ConsentChoice(crate::session::ConsentChoice::Cancel));
+    assert_eq!(view(&f.s).status, Status::Cancelled);
+    assert!(f.agent.asked.lock().unwrap().is_empty(), "nothing was sent");
+    assert!(f.s.lineage_packs_for_test().is_empty());
+
+    // Asked again and sent: the answer is shown; Close while confirming would also have dismissed the dialog.
+    ask(&mut f.s);
+    settle(&mut f.s, |s| view(s).status == Status::Confirming);
+    f.s.dispatch(Command::Lineage(LineageCommand::Close));
+    assert_eq!(f.s.consent_text(), None, "closing the Lineage dismisses its confirmation");
+    ask(&mut f.s);
+    settle(&mut f.s, |s| view(s).status == Status::Confirming);
+    f.s.dispatch(Command::ConsentChoice(crate::session::ConsentChoice::Send));
+    settle(&mut f.s, |s| view(s).status == Status::Done);
+    assert!(std::fs::read_to_string(&f.paths.agents).unwrap().contains("openrouter.ai"), "the answer is remembered for the project");
+}
+
+#[test]
+fn an_answer_is_cached_and_a_second_question_reads_it_without_asking() {
+    let d = tempfile::tempdir().unwrap();
+    let cache = d.path().join("cache");
+    let mut f = fixture(d.path(), LOCAL, answered(vec![answer()]), Some(cache.clone()));
+    ask(&mut f.s);
+    settle(&mut f.s, |s| view(s).status == Status::Done);
+    assert!(view(&f.s).origin.as_ref().is_some_and(|o| !o.cached));
+    f.s.dispatch(Command::Lineage(LineageCommand::Close));
+    open(&mut f.s, Command::Open(f.root.join("cart.rb")), "cart.rb");
+    f.s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+    ask(&mut f.s);
+    settle(&mut f.s, |s| view(s).status == Status::Done);
+    assert!(view(&f.s).origin.as_ref().is_some_and(|o| o.cached && !o.partial));
+    assert_eq!(view(&f.s).report.as_deref(), Some("From the cache: local · qwen"));
+    assert_eq!(f.agent.asked.lock().unwrap().len(), 1, "the Agent was asked once");
+    // A narrowed question is not the cached one.
+    f.s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: Some(Filter::WritesBefore) }));
+    settle(&mut f.s, |s| view(s).status == Status::Done);
+    assert_eq!(f.agent.asked.lock().unwrap().len(), 2);
+}

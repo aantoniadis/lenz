@@ -228,8 +228,20 @@ impl Session {
     /// project's rules choose the Agent (`Err`: why none can run here), then runs `then` with it, at once when the code
     /// stays on this computer or the project agreed to the Agent's destination, otherwise once the user answers the
     /// first-send confirmation, which names what is sent (`what`) and where. Cancel sends nothing.
-    #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code, reason = "Lineage and Sketch are its callers"))]
     pub(crate) fn ask_agent(&mut self, feature: Feature, what: &str, then: impl FnOnce(&mut Session, Agent) -> Effect + Send + 'static) -> Result<Effect, String> {
+        let (config, agent) = self.choose_agent_in(feature)?;
+        let folder = self.agents_folder();
+        if config.agreed(&agent, folder.as_deref()) { return Ok(then(self, agent)); }
+        self.state.consent = Some(lenz_agent::policy::consent_text(feature, &agent, folder.as_deref(), what));
+        self.agents_env.pending = Some(Pending { agent, folder, then: Box::new(then) });
+        Ok(Effect { repaint: true, ..Effect::default() })
+    }
+
+    /// The Agent the project's rules choose for `feature`, reading `agents.toml` (`Err`: why none can run here). Nothing
+    /// is sent: callers size their question for it, then ask through [`Self::ask_agent`].
+    pub(super) fn choose_agent(&mut self, feature: Feature) -> Result<Agent, String> { self.choose_agent_in(feature).map(|(_, agent)| agent) }
+
+    fn choose_agent_in(&mut self, feature: Feature) -> Result<(Config, Agent), String> {
         let paths = self.agents_env.paths().ok_or(NO_CONFIG_FOLDER)?;
         let (config, _) = setup::load(&paths.agents);
         self.set_active_agent(&config);
@@ -239,10 +251,18 @@ impl Session {
             Choice::Unavailable { agent, reason } => return Err(format!("{}: {reason}", agent.id)),
             Choice::Unset => return Err(lenz_agent::policy::NO_AGENT.into()),
         };
-        if config.agreed(&agent, folder.as_deref()) { return Ok(then(self, agent)); }
-        self.state.consent = Some(lenz_agent::policy::consent_text(feature, &agent, folder.as_deref(), what));
-        self.agents_env.pending = Some(Pending { agent, folder, then: Box::new(then) });
-        Ok(Effect { repaint: true, ..Effect::default() })
+        Ok((config, agent))
+    }
+
+    /// The computer Agents run on, for reading a stored key on a worker; none without a configuration folder.
+    pub(super) fn agents_host(&self) -> Option<Arc<dyn AgentsHost + Send + Sync>> {
+        self.agents_env.paths().map(|paths| self.agents_env.host(&paths))
+    }
+
+    /// Dismisses a waiting first-send confirmation without sending anything: its command was cancelled or replaced.
+    pub(super) fn drop_consent(&mut self) {
+        self.agents_env.pending = None;
+        self.state.consent = None;
     }
 
     /// The first-send confirmation's answer. Send remembers the destination for this project (in `agents.toml`) and
@@ -253,6 +273,7 @@ impl Session {
         let repaint = Effect { repaint: true, ..Effect::default() };
         if choice == ConsentChoice::Cancel {
             self.state.messages.push(format!("Nothing was sent to {}", pending.agent.id));
+            self.lineage_consent_cancelled();
             return repaint;
         }
         if let Some(folder) = &pending.folder {

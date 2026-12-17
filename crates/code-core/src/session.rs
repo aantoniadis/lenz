@@ -111,6 +111,13 @@ mod agents_work;
 pub use agents_work::{AgentsHost, AgentsPaths, NO_CONFIG_FOLDER};
 #[cfg(all(feature = "ai", any(test, feature = "test-support")))]
 pub use agents_work::TestAgentsHost;
+#[cfg(feature = "ai")]
+#[path = "session/lineage.rs"]
+mod lineage_work;
+#[cfg(feature = "ai")]
+pub use lineage_work::{LineageCommand, LineageEvent, NO_NAME as LINEAGE_NO_NAME, NO_PROJECT as LINEAGE_NO_PROJECT, NO_PROJECT_FILE as LINEAGE_NO_PROJECT_FILE};
+#[cfg(all(feature = "ai", any(test, feature = "test-support")))]
+pub use lineage_work::ScriptedAgent;
 /// A feature that asks an Agent (Lineage, Sketch).
 #[cfg(feature = "ai")]
 pub use lenz_agent::config::Feature as AiFeature;
@@ -711,6 +718,9 @@ pub enum Command {
     /// Read `agents.toml` again; its problems become notices.
     #[cfg(feature = "ai")]
     ReloadAgents,
+    /// A Lineage question, a Replay move or a Lineage panel action ([`State::lineage`]).
+    #[cfg(feature = "ai")]
+    Lineage(LineageCommand),
     /// Answer the first-send confirmation (nothing without the ai feature).
     ConsentChoice(ConsentChoice),
     SetServerRuntime(Option<PathBuf>),
@@ -985,6 +995,28 @@ pub enum CommandId {
     AiAgents,
     /// Read `agents.toml` again and report its problems.
     ReloadAgents,
+    /// Lineage of the name at the caret: where its value came from.
+    LineageCameFrom,
+    /// Lineage of the name at the caret: where its value goes.
+    LineageGoesTo,
+    /// Where the value came from, only along the paths that leave it nil, null, None or undefined.
+    LineageWhyNil,
+    /// Where the value came from, only the writes before the caret's line.
+    LineageWritesBefore,
+    /// Replay: the Lineage's origin.
+    LineageFirst,
+    /// Replay: the step before.
+    LineageBack,
+    /// Replay: the step after.
+    LineageNext,
+    /// Replay: the asked value (came from) or where it ends up (goes to).
+    LineageLast,
+    /// Show the Lineage one step at a time, or as a whole.
+    LineageReplay,
+    /// Stop the running Lineage question.
+    CancelLineage,
+    /// Close the Lineage.
+    CloseLineage,
     /// A separate window with its own session (the adapter creates it).
     NewWindow,
     Definition,
@@ -1218,7 +1250,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 306] = [
+    pub const ALL: [CommandId; 317] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1370,6 +1402,17 @@ impl CommandId {
         Self::About,
         Self::AiAgents,
         Self::ReloadAgents,
+        Self::LineageCameFrom,
+        Self::LineageGoesTo,
+        Self::LineageWhyNil,
+        Self::LineageWritesBefore,
+        Self::LineageFirst,
+        Self::LineageBack,
+        Self::LineageNext,
+        Self::LineageLast,
+        Self::LineageReplay,
+        Self::CancelLineage,
+        Self::CloseLineage,
         Self::NewWindow,
         Self::Definition,
         Self::PeekDefinition,
@@ -1662,6 +1705,17 @@ impl CommandId {
             Self::About => crate::chrome::ABOUT_TITLE,
             Self::AiAgents => "AI Agents…",
             Self::ReloadAgents => "Reload Agents",
+            Self::LineageCameFrom => "Where Did This Come From?",
+            Self::LineageGoesTo => "Where Does This Go?",
+            Self::LineageWhyNil => "Why Can This Be Nil?",
+            Self::LineageWritesBefore => "Writes Before Here",
+            Self::LineageFirst => "First Step",
+            Self::LineageBack => "Previous Step",
+            Self::LineageNext => "Next Step",
+            Self::LineageLast => "Last Step",
+            Self::LineageReplay => "Replay Lineage",
+            Self::CancelLineage => "Cancel Lineage",
+            Self::CloseLineage => "Close Lineage",
             Self::NewWindow => "New Window",
             Self::Definition => "Go to Definition",
             Self::PeekDefinition => "Peek Definition",
@@ -1898,6 +1952,9 @@ pub enum Completion {
     /// The AI Agents dialog's background work finished (a Test, a model list, a look for local servers).
     #[cfg(feature = "ai")]
     Agents { dialog: u64, done: lenz_agent::setup::Done },
+    /// A Lineage question's work reported, for request `request`.
+    #[cfg(feature = "ai")]
+    Lineage { request: u64, event: LineageEvent },
     TerminalStarted { id: crate::terminal::Id, generation: u64, result: Result<crate::terminal::Process, String> },
     TerminalWake { id: crate::terminal::Id, generation: u64 },
     /// The files Run Tests for Local (or Branch) Changes found changed in the project at `root`, for `request`.
@@ -2076,6 +2133,8 @@ impl Input {
                 Completion::AgentAsk(_) => "agent ask",
                 #[cfg(feature = "ai")]
                 Completion::Agents { .. } => "agents",
+                #[cfg(feature = "ai")]
+                Completion::Lineage { .. } => "lineage",
                 Completion::ExplorerCopied { .. } => "explorer copy",
                 Completion::FileClipboard { .. } => "file clipboard",
                 Completion::ClipboardTextReady { .. } => "text clipboard",
@@ -2267,6 +2326,9 @@ pub struct State {
     /// The first-send confirmation's text, while an AI command waits for it.
     #[cfg(feature = "ai")]
     consent: Option<String>,
+    /// The Lineage panel's question, run and Replay, while open.
+    #[cfg(feature = "ai")]
+    lineage: Option<crate::agent::lineage::LineageView>,
     runtime_saving: Option<u64>,
     provider_saves: usize,
     /// The semantic request being answered.
@@ -3237,6 +3299,9 @@ impl State {
     /// computer. `None` until `agents.toml` has been read (Lenz reads nothing at startup) or when none is set up.
     #[cfg(feature = "ai")]
     pub fn active_agent(&self) -> Option<&lenz_agent::setup::Active> { self.active_agent.as_ref().and_then(Option::as_ref) }
+    /// The Lineage panel, while open: its question, run status, graph, Replay's step and selection, adapters draw.
+    #[cfg(feature = "ai")]
+    pub fn lineage(&self) -> Option<&crate::agent::lineage::LineageView> { self.lineage.as_ref() }
     /// The open AI Agents dialog as lines and buttons, the same in both adapters.
     #[cfg(feature = "ai")]
     pub fn agents_sheet(&self) -> Option<crate::chrome::agents::Sheet> { self.agents.as_ref().map(crate::chrome::agents::sheet) }
@@ -3566,6 +3631,9 @@ pub struct Session {
     /// Where the AI Agents dialog reads and writes, and the computer it asks.
     #[cfg(feature = "ai")]
     agents_env: agents_work::Env,
+    /// How Lineage asks and caches, and its running question's identity.
+    #[cfg(feature = "ai")]
+    lineage_env: lineage_work::LineageEnv,
     state: State,
     cache: InactiveCache,
     index_cache_dir: PathBuf,
@@ -3882,6 +3950,8 @@ impl Session {
             agent_asks: Default::default(),
             #[cfg(feature = "ai")]
             agents_env: agents_work::Env::user(),
+            #[cfg(feature = "ai")]
+            lineage_env: lineage_work::LineageEnv::user(),
             state: State {
                 host: None,
                 host_sql: Default::default(),
@@ -3929,6 +3999,8 @@ impl Session {
                 agents_cursor: Default::default(),
                 #[cfg(feature = "ai")]
                 consent: None,
+                #[cfg(feature = "ai")]
+                lineage: None,
                 results: None,
                 navigation: None,
                 index: DeclIndex::new(index::INDEX_BYTES),
@@ -4224,12 +4296,19 @@ impl Session {
             CommandId::PreserveCase => Some(self.preserve_case),
             CommandId::ToggleReplace => Some(self.replace_open),
             CommandId::FindInSelection => Some(self.state.active().and_then(|t| t.find.as_ref()).is_some_and(|f| f.scope.is_some())),
+            CommandId::LineageReplay => self.lineage_on(id),
             _ => self.state.setting(id),
         }
     }
 
     #[cfg(not(feature = "ai"))]
     fn agents_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
+
+    #[cfg(not(feature = "ai"))]
+    fn lineage_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
+
+    #[cfg(not(feature = "ai"))]
+    fn lineage_on(&self, _: CommandId) -> Option<bool> { None }
 
     /// The status bar's AI item; a build without AI has none.
     #[cfg(not(feature = "ai"))]
@@ -4291,6 +4370,9 @@ impl Session {
             CommandId::CsvTable | CommandId::CsvHeader | CommandId::CsvFilter | CommandId::CsvSort | CommandId::CsvClearFilter | CommandId::CsvMoveLeft | CommandId::CsvMoveRight | CommandId::CsvDropColumn | CommandId::CsvEditCell => self.csv_disabled(id),
             CommandId::RelativeLineNumbers | CommandId::InlineBlame | CommandId::AlwaysSelectOpenedFile | CommandId::MacWordMotion | CommandId::SaveOnLeave | CommandId::NameLetterSearch | CommandId::RankNearbyFiles | CommandId::VimMode | CommandId::StatusDetails | CommandId::FindFile | CommandId::SearchEverywhere | CommandId::FindSymbol | CommandId::FindAction | CommandId::Open | CommandId::OpenFolder | CommandId::ChooseTheme | CommandId::About | CommandId::NewWindow | CommandId::CloseWindow | CommandId::QuitAll => None,
             CommandId::AiAgents | CommandId::ReloadAgents => self.agents_disabled(id),
+            CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore | CommandId::LineageFirst
+            | CommandId::LineageBack | CommandId::LineageNext | CommandId::LineageLast | CommandId::LineageReplay | CommandId::CancelLineage
+            | CommandId::CloseLineage => self.lineage_disabled(id),
             CommandId::SplitRight => (self.state.settings.split == Some(Split::Columns)).then_some("Already split side by side"),
             CommandId::SplitDown => (self.state.settings.split == Some(Split::Rows)).then_some("Already split one above the other"),
             CommandId::Unsplit | CommandId::FocusOtherPane | CommandId::EnlargeFirstPane | CommandId::EnlargeSecondPane => self.state.settings.split.is_none().then_some("The file panel is not split"),
@@ -7093,6 +7175,8 @@ impl Session {
             #[cfg(feature = "ai")]
             Command::ReloadAgents => self.reload_agents(),
             #[cfg(feature = "ai")]
+            Command::Lineage(command) => self.lineage(command),
+            #[cfg(feature = "ai")]
             Command::ConsentChoice(choice) => self.consent_choice(choice),
             #[cfg(not(feature = "ai"))]
             Command::ConsentChoice(_) => Effect::default(),
@@ -8186,6 +8270,8 @@ impl Session {
             Completion::AgentAsk(ask) => self.agent_ask(ask),
             #[cfg(feature = "ai")]
             Completion::Agents { dialog, done } => self.agents_done(dialog, done),
+            #[cfg(feature = "ai")]
+            Completion::Lineage { request, event } => self.lineage_done(request, event),
             Completion::ArchiveListed(listed) => self.archive_listed(listed),
             Completion::ArchiveLoaded(loaded) => self.archive_loaded(*loaded),
             Completion::ArchiveSaved(saved) => self.archive_saved(*saved),
@@ -10498,6 +10584,9 @@ impl Session {
         self.state.places = Default::default();
         self.state.missing.clear();
         self.places_file = None;
+        // A Lineage is about the folder it was asked in.
+        #[cfg(feature = "ai")]
+        self.close_lineage();
         self.state.project = Some(Project::new(root.clone(), generation, self.state.settings.folders_first));
         // Trust is decided on the folder with its links resolved (one lookup as it opens); a dialog about the folder
         // before it does not apply.
