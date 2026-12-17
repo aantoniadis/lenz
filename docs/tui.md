@@ -384,6 +384,19 @@ Language Servers menu, F10 and Find Action open it again; **Trust Project Tools 
 Project Tools in This Folder** stay in the same menus ([folder
 trust](code/providers.md#project-tools-and-folder-trust)).
 
+**AI Agents…** (the application menu, F10 and Find Action; built only with the default `ai` feature) opens the same
+shared dialog in both adapters: the Agents in `agents.toml`, with their kind, model, local or remote and status; Add,
+Edit, Test, Set Default, Delete and Reload; first use offers the Agents found on this machine (Claude Code, Codex,
+local servers) or another kind. The form's fields, validation, focus and keys are the core's: Tab and Shift+Tab or
+Up/Down move between fields, Left/Right (or Space) change a choice, Enter saves, Ctrl+T tests, F4 lists the endpoint's
+models, Escape steps back and then closes. An API key is masked, never copied or cut, and goes to the OS keyring (or
+the file or variable chosen); only `agents.toml` and that store change. Tests and model lists run off the input
+thread, and a closed dialog's result is dropped. Nothing is read at startup: after the first AI command, an **AI:**
+item in the status bar (both adapters) names the default Agent, in the error colour when it cannot answer, and a click
+opens the dialog. The dialog takes every key before the editor, scrolls in a short terminal (the wheel, or the focus
+moving) and a click outside it keeps it open. The terminal takes a paste as one insertion into the focused field; a
+click on the selected Agent edits it, where the GUI uses a double click (a parity difference in pointer use only).
+
 The editor's gutter marks the draft's changes against a named baseline in both adapters: **M** (blue) for a modified
 line, **A** (green) for an added one and **D** where lines were deleted above, each a letter and not only a colour.
 Tracked files compare with HEAD (unsaved edits included, so Save keeps the marks), new files say they are new, and

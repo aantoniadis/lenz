@@ -44,6 +44,9 @@ mod trust;
 mod test_runs;
 #[path = "input_tests/hierarchy_marks.rs"]
 mod hierarchy_marks;
+#[cfg(feature = "ai")]
+#[path = "input_tests/agents.rs"]
+mod agents;
 use crossterm::event::{KeyEvent, KeyModifiers};
 use lenz_content::theme::{ThemeOverrides, ThemePaths};
 use std::{

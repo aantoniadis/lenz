@@ -47,6 +47,8 @@ mod save_as;
 mod recovery;
 mod reconcile;
 mod projects;
+#[cfg(feature = "ai")]
+mod agents;
 pub use projects::{ProjectRequest, ProjectsWindow, open_projects_window};
 
 static FONTS: std::sync::OnceLock<lenz_content::appearance::FontPreferences> = std::sync::OnceLock::new();
@@ -191,6 +193,8 @@ pub enum Modal {
     ConfirmDelete { removal: code_core::trash::Removal, from: String, error: Option<String> },
     /// The keymap: its rows' highlight, and whether the next key becomes a shortcut for the highlighted command.
     Keymap { at: usize, capture: bool },
+    /// AI Agents…: the core's dialog ([`code_core::State::agents`]), shown while the core keeps it open.
+    Agents,
 }
 
 /// What a details dialog is: plain text, the core's commit popup, or its checkout-problem dialog.
@@ -1072,6 +1076,8 @@ impl ReaderView {
             Some(Modal::StatusDetails { kind: Details::Terminal { ticket }, .. }) => self.dispatch(Command::Terminal(code_core::terminal::Command::Confirm { ticket, accept: false }), cx),
             Some(Modal::Navigation { .. }) => { self.navigation_drawn = None; self.dispatch(Command::CloseSearchEverywhere, cx); },
             Some(Modal::ServerRuntime { .. }) => self.dispatch(Command::CloseServerRuntime, cx),
+            #[cfg(feature = "ai")]
+            Some(Modal::Agents) => self.dispatch(Command::CloseAgents, cx),
             Some(Modal::StatusDetails { kind: Details::Install, .. }) => self.dispatch(Command::CloseServerInstall, cx),
             Some(Modal::Themes { .. }) => self.dispatch(Command::PreviewTheme(None), cx),
             Some(Modal::StatusDetails { kind: Details::External, .. }) => self.choose_external(code_core::external::Choice::Cancel,cx),
@@ -1584,6 +1590,10 @@ impl ReaderView {
                     self.modal = Some(Modal::StatusDetails { title, text, logo: None, kind: if action == InterfaceAction::SqlDialect { Details::Sql } else { Details::Text } });
                     cx.notify();
                 }
+                InterfaceAction::AiAgents => {
+                    #[cfg(feature = "ai")]
+                    self.open_agents(cx);
+                }
                 InterfaceAction::About => {
                     self.dispatch(Command::CloseDocumentation, cx);
                     self.modal_scroll.set(0);
@@ -1988,6 +1998,12 @@ impl ReaderView {
     #[cfg(feature = "test-support")]
     pub fn dispatch_for_test(&mut self, command: Command, cx: &mut Context<Self>) { self.dispatch(command, cx); }
 
+    /// AI Agents… reads and writes these files and this keyring, never the user's own (other crates' tests).
+    #[cfg(all(feature = "test-support", feature = "ai"))]
+    pub fn set_agents_env_for_test(&mut self, paths: code_core::session::AgentsPaths, host: std::sync::Arc<code_core::session::TestAgentsHost>) {
+        self.session.set_agents_env(paths, host);
+    }
+
     /// Deletions go to this private trash, never the user's own (other crates' tests).
     #[cfg(feature = "test-support")]
     pub fn set_trash_home_for_test(&mut self, home: PathBuf) { self.session.set_trash_home_for_test(home); }
@@ -2357,6 +2373,8 @@ impl ReaderView {
         match self.modal.take() {
             Some(Modal::StatusDetails { .. }) => {},
             Some(Modal::Navigation { .. }) => {}, // Handled above without taking the modal.
+            // Its keys never reach here (see `modal_key_inner`): Enter is the core's.
+            Some(Modal::Agents) => self.modal = Some(Modal::Agents),
             Some(Modal::ServerRuntime { path, at }) => {
                 let choice = self.session.state().server_runtime().and_then(|m| m.choices(&path).get(at).cloned());
                 self.modal = Some(Modal::ServerRuntime { path, at });
@@ -2479,7 +2497,7 @@ impl ReaderView {
             return;
         }
         match &mut self.modal {
-            Some(Modal::Navigation { .. }) => return,
+            Some(Modal::Navigation { .. } | Modal::Agents) => return,
             Some(Modal::Commands { at } | Modal::AppMenu { at } | Modal::CommandGroup { at, .. } | Modal::LanguageServer { at }) => *at = row,
             Some(Modal::Themes { at, .. }) => match row.checked_sub(THEME_HEADER_ROWS) {
                 Some(i) => *at = i,
@@ -2509,6 +2527,8 @@ impl ReaderView {
         if self.popup_field_key() != before { self.popup_fields.clear(); }
     }
     fn modal_key_inner(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "ai")]
+        if matches!(self.modal, Some(Modal::Agents)) { self.agents_key(ev, cx); cx.stop_propagation(); return; }
         if self.open_path_key(ev, cx) { return; }
         if let Some(Modal::StatusDetails { kind: Details::Terminal { ticket }, .. }) = self.modal {
             match ev.keystroke.key.as_str() {
@@ -3255,7 +3275,7 @@ impl ReaderView {
         }
         let len = match &self.modal {
             // Handled above.
-            Some(Modal::StatusDetails { .. } | Modal::Navigation { .. } | Modal::Search { .. } | Modal::Declarations { .. } | Modal::Root { .. } | Modal::SqlMetadata { .. } | Modal::MavenProfiles { .. } | Modal::Context { .. } | Modal::OpenPath { .. } | Modal::GoTo { .. } | Modal::Siblings { .. } | Modal::Places { .. } | Modal::Recent { .. } | Modal::Mnemonic | Modal::Branches { .. } | Modal::BranchMenu { .. } | Modal::NewBranch { .. } | Modal::Revision { .. } | Modal::Create { .. } | Modal::PasteEntry { .. } | Modal::SaveAs { .. } | Modal::NewScratch { .. } | Modal::RenameTerminal { .. } | Modal::WorkspaceInput { .. } | Modal::Relocate { .. } | Modal::ConfirmDelete { .. } | Modal::Keymap { .. } | Modal::CreateTest { .. }) => 0,
+            Some(Modal::StatusDetails { .. } | Modal::Navigation { .. } | Modal::Search { .. } | Modal::Declarations { .. } | Modal::Root { .. } | Modal::SqlMetadata { .. } | Modal::MavenProfiles { .. } | Modal::Context { .. } | Modal::OpenPath { .. } | Modal::GoTo { .. } | Modal::Siblings { .. } | Modal::Places { .. } | Modal::Recent { .. } | Modal::Mnemonic | Modal::Branches { .. } | Modal::BranchMenu { .. } | Modal::NewBranch { .. } | Modal::Revision { .. } | Modal::Create { .. } | Modal::PasteEntry { .. } | Modal::SaveAs { .. } | Modal::NewScratch { .. } | Modal::RenameTerminal { .. } | Modal::WorkspaceInput { .. } | Modal::Relocate { .. } | Modal::ConfirmDelete { .. } | Modal::Keymap { .. } | Modal::CreateTest { .. } | Modal::Agents) => 0,
             Some(Modal::ServerRuntime { .. }) => self.modal_rows().len().saturating_sub(FINDER_HEADER_ROWS),
             Some(Modal::LanguageServer { .. }) => self.server_rows().len(),
             Some(Modal::Commands { .. }) => CommandId::ALL.len(),
@@ -3650,6 +3670,12 @@ impl ReaderView {
             let delta = match ev.delta { ScrollDelta::Pixels(p) => -f32::from(p.y), ScrollDelta::Lines(l) => -l.y * line_h() };
             *scroll += delta;
             self.clamp_context();
+            return cx.notify();
+        }
+        #[cfg(feature = "ai")]
+        if let Some(layout) = self.agents_layout() {
+            let delta = match ev.delta { ScrollDelta::Pixels(p) => -f32::from(p.y) / line_h(), ScrollDelta::Lines(l) => -l.y * 3.0 };
+            self.scroll_modal(delta, layout.max_scroll);
             return cx.notify();
         }
         if self.modal.is_some() {
@@ -4314,6 +4340,8 @@ impl ReaderView {
             } else { self.terminal_ui.path_context = None; }
             return cx.notify();
         }
+        #[cfg(feature = "ai")]
+        if matches!(self.modal, Some(Modal::Agents)) { return self.agents_click(ev, cx); }
         if self.form_click(ev.position, window, cx) { return; }
         // A click on a modal's row picks it (see `modal_click`); on its header, input or padding it does nothing; one
         // outside dismisses the modal. Go to Line has no rows: any click dismisses it, as before.
@@ -4436,6 +4464,7 @@ impl ReaderView {
         let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
         if self.activity_button().is_some_and(|(b, _)| b.contains(&ev.position)) { return self.run(CommandId::ToggleActivityLog, window, cx); }
         if self.restricted_button().is_some_and(|(b, _)| b.contains(&ev.position)) { return self.run(CommandId::FolderTrust, window, cx); }
+        if self.agent_button().is_some_and(|(b, ..)| b.contains(&ev.position)) { return self.run(CommandId::AiAgents, window, cx); }
         if self.results_button().is_some_and(|(b, _)| b.contains(&ev.position)) { return self.run(CommandId::ToggleResults, window, cx); }
         if self.details_button().is_some_and(|(b, _)| b.contains(&ev.position)) { return self.run(CommandId::StatusDetails, window, cx); }
         if let Some(l) = self.activity_layout() && l.bounds.contains(&ev.position) {
@@ -5257,7 +5286,8 @@ impl ReaderView {
             (Bounds { origin: gpui::point(px(x), px(self.height - self.status_h())), size: gpui::size(px(w.max(0.0)), px(self.status_h())) }, code_core::chrome::ellipsize(text, cols))
         };
         // The Restricted item takes the message's room.
-        let restricted_w = self.restricted_button().map_or(0.0, |(b, _)| f32::from(b.size.width) + STATUS_PAD);
+        let restricted_w = self.restricted_button().map_or(0.0, |(b, _)| f32::from(b.size.width) + STATUS_PAD)
+            + self.agent_button().map_or(0.0, |(b, ..)| f32::from(b.size.width) + STATUS_PAD);
         let message_w = (room - server_w - sql_w - position_w - restricted_w).max(0.0);
         (cell(left + position_w, server_w, &label), cell(left + position_w + server_w + sql_w, message_w, &self.session.status_message()), cell(left, position_w, &position), cell(left + position_w + server_w, sql_w, &sql), server_action)
     }
@@ -6278,7 +6308,7 @@ impl ReaderView {
     /// The open modal's box and wrapped lines. Paint and hit testing share the independent viewport.
     fn modal_layout(&self) -> Option<ModalLayout> {
         if self.modal.as_ref().is_some_and(Modal::is_form) { return None; }
-        let at = self.modal.as_ref().filter(|m| !matches!(m, Modal::Context { .. } | Modal::Navigation { .. } | Modal::Search { .. }))?.at();
+        let at = self.modal.as_ref().filter(|m| !matches!(m, Modal::Context { .. } | Modal::Navigation { .. } | Modal::Search { .. } | Modal::Agents))?.at();
         let mut lines = self.modal_lines();
         let at = at.min(lines.last().map_or(0, |r| r.0));
         let mw = self.modal_width();
@@ -6455,6 +6485,8 @@ impl ReaderView {
             Some(Modal::OpenPath { kind, input, error }) => vec![(kind.title().into(), None), (input.text().into(), None), (error.clone().unwrap_or_default(), None)],
             Some(Modal::StatusDetails { title, text, .. }) => std::iter::once((title.to_string(), None)).chain(text.lines().map(|line| (line.to_owned(), None))).collect(),
             Some(Modal::Navigation { .. }) => self.navigation_rows(),
+            // Laid out by `agents_layout`, not as a list.
+            Some(Modal::Agents) => Vec::new(),
             Some(Modal::ServerRuntime { path, .. }) => {
                 let model = self.session.state().server_runtime();
                 let mut rows = vec![(format!("{} › {path}", model.map_or("Server runtime executable / install folder", |m| m.kind.input_label())), None), (String::new(), None)];
@@ -7183,6 +7215,8 @@ impl Render for ReaderView {
         self.uploads.keep(frames.iter().flat_map(|f| f.picture.iter().map(|(t, _)| t.clone()).chain(f.markdown.iter().flat_map(|m| m.2.iter().map(|(_, t)| t.clone())))).collect(), window);
         let navigation = self.navigation_frame();
         let form = self.form_layout();
+        #[cfg(feature = "ai")]
+        let agents = self.agents_layout();
         let search = self.search_layout();
         let modal = self.modal_layout();
         self.branch_hits_valid = matches!(self.modal, Some(Modal::Branches { .. })) && modal.is_some();
@@ -7326,6 +7360,7 @@ impl Render for ReaderView {
         let results_button = self.results_button();
         let details_button = self.details_button();
         let restricted_button = self.restricted_button();
+        let agent_button = self.agent_button();
         let activity = self.activity_layout();
         let activity_height = self.activity_height();
         let terminal_height = self.terminal_height();
@@ -7491,6 +7526,9 @@ impl Render for ReaderView {
                         if let Some((b, label)) = &restricted_button {
                             lenz_gpui::text(window, cx, m, x0 + f32::from(b.left()), y0 + f32::from(b.top()) + 2.0, label, palette.error);
                         }
+                        if let Some((b, label, unavailable)) = &agent_button {
+                            lenz_gpui::text(window, cx, m, x0 + f32::from(b.left()), y0 + f32::from(b.top()) + 2.0, label, if *unavailable { palette.error } else { palette.accent });
+                        }
                         if let Some(log) = &activity {
                             let top = y0 + f32::from(log.bounds.top());
                             lenz_gpui::fill(window, x0, top, w, activity_height, palette.sidebar_bg);
@@ -7639,6 +7677,8 @@ impl Render for ReaderView {
                         // A dialog that must be answered shades the window behind it.
                         if form.is_some() || (modal.is_some() && details_modal) { lenz_gpui::popup::shade(window, bounds); }
                         if let Some(form) = &form { form.paint(window, cx, m, &palette, x0, y0); }
+                        #[cfg(feature = "ai")]
+                        if let Some(dialog) = &agents { lenz_gpui::popup::shade(window, bounds); dialog.paint(window, cx, m, &palette, x0, y0); }
                         if let Some(l) = &modal {
                             let (mx, my) = (x0 + f32::from(l.bounds.origin.x), y0 + f32::from(l.bounds.origin.y));
                             let (mw, mh) = (f32::from(l.bounds.size.width), f32::from(l.bounds.size.height));
@@ -8580,6 +8620,7 @@ impl Modal {
             Modal::Branches { at, .. } => *at + FINDER_HEADER_ROWS,
             Modal::BranchMenu { at, .. } => *at + 1,
             Modal::Keymap { at, .. } => *at + 1,
+            Modal::Agents => 0,
         }
     }
 }

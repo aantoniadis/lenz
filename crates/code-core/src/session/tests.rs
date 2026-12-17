@@ -40,6 +40,8 @@ mod highlight_stability;
 mod csv;
 mod scrollbar;
 mod problems;
+#[cfg(feature = "ai")]
+mod agents;
 mod project_syntax;
 mod branch_inventory;
 mod scratch_numbering;

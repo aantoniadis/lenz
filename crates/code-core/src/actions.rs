@@ -67,6 +67,8 @@ pub enum InterfaceAction {
     RecentLocations,
     ChooseTheme,
     About,
+    /// Open the AI Agents dialog: dispatch [`Command::OpenAgents`] and show [`crate::State::agents`].
+    AiAgents,
     OpenInEditor,
     OpenWithDefaultApp,
     CompareWith,
@@ -243,6 +245,11 @@ impl Session {
             CommandId::RecentLocations => return CatalogAction::Interface(InterfaceAction::RecentLocations),
             CommandId::ChooseTheme => return CatalogAction::Interface(InterfaceAction::ChooseTheme),
             CommandId::About => return CatalogAction::Interface(InterfaceAction::About),
+            CommandId::AiAgents => return CatalogAction::Interface(InterfaceAction::AiAgents),
+            #[cfg(feature = "ai")]
+            CommandId::ReloadAgents => Command::ReloadAgents,
+            #[cfg(not(feature = "ai"))]
+            CommandId::ReloadAgents => return CatalogAction::Disabled(crate::session::NO_AI),
             CommandId::CloseWindow => return CatalogAction::Interface(InterfaceAction::CloseWindow),
             CommandId::QuitAll => return CatalogAction::Interface(InterfaceAction::QuitAll),
             CommandId::NewWindow => return CatalogAction::Interface(InterfaceAction::NewWindow),
@@ -744,7 +751,7 @@ impl CommandId {
             Self::RunTestAtCaret | Self::RunTestsInFile | Self::RunTestsInDirectory | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
             | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
             | Self::OpenDiffOnMismatch => G::Run,
-            Self::ChooseTheme | Self::About | Self::CloseWindow | Self::QuitAll
+            Self::ChooseTheme | Self::About | Self::AiAgents | Self::ReloadAgents | Self::CloseWindow | Self::QuitAll
             | Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => G::Application,
         }
     }
@@ -752,6 +759,9 @@ impl CommandId {
 
 
 impl CommandId {
+    /// AI commands: hidden from both command menus, and refused, in a build without the `ai` feature.
+    pub fn is_ai(self) -> bool { matches!(self, Self::AiAgents | Self::ReloadAgents) }
+
     /// Lenz commands whose chords still run while the terminal has the keys; every other key goes to its program.
     pub fn passes_terminal_focus(self) -> bool {
         matches!(self, Self::FocusEditor | Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal

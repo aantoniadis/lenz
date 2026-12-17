@@ -1,0 +1,196 @@
+//! AI Agents… through the terminal's real keys, pastes, clicks, the wheel and resizes: the core's dialog and form, the
+//! status bar's Agent, tiny terminals and dismissal from a scrolled dialog. Only `agents.toml` and the test's in-memory
+//! keyring change.
+use super::*;
+use crate::app::Prompt;
+use code_core::session::{AgentsPaths, CommandId, TestAgentsHost};
+
+const SOURCE: &str = "fn main() {}\n";
+
+fn agents_app(dir: &Path, host: TestAgentsHost) -> (App, AgentsPaths, Arc<TestAgentsHost>, std::path::PathBuf) {
+    let root = dir.join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    let main = root.join("main.rs");
+    std::fs::write(&main, SOURCE).unwrap();
+    let mut a = app(dir);
+    a.dispatch(Command::OpenRoot(root));
+    settle(&mut a, |a| a.session.state().project().is_some());
+    a.dispatch(Command::OpenRetained(main.clone()));
+    settle(&mut a, |a| a.session.state().current_source().is_some());
+    let paths = AgentsPaths { agents: dir.join("config/lenz/agents.toml"), secrets: dir.join("config/lenz/secrets.toml") };
+    let host = Arc::new(host);
+    a.session.set_agents_env(paths.clone(), host.clone());
+    (a, paths, host, main)
+}
+
+fn title(a: &App) -> Option<&'static str> {
+    a.session.state().agents().map(|d| d.title())
+}
+
+fn open(a: &App) -> bool {
+    a.modal.as_ref().is_some_and(|m| m.kind == Prompt::Agents)
+}
+
+/// AI Agents… from the command palette, as typed.
+fn palette(a: &mut App) {
+    key(a, KeyCode::F(10), KeyModifiers::NONE);
+    a.handle(Event::Paste("AI Agents".into()));
+    key(a, KeyCode::Enter, KeyModifiers::NONE);
+}
+
+fn press(a: &mut App, code: KeyCode) {
+    key(a, code, KeyModifiers::NONE);
+}
+
+fn typed(a: &mut App, text: &str) {
+    for c in text.chars() { key(a, KeyCode::Char(c), if c.is_uppercase() { KeyModifiers::SHIFT } else { KeyModifiers::NONE }); }
+}
+
+fn config_files(paths: &AgentsPaths) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(paths.agents.parent().unwrap()).map(|d| d.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+    names.sort();
+    names
+}
+
+fn focused_field(a: &App) -> Option<String> {
+    a.session.state().agents_sheet().and_then(|s| s.focus.map(|i| s.lines[i].label.clone()))
+}
+
+fn tab_to(a: &mut App, label: &str) {
+    for _ in 0..16 {
+        if focused_field(a).as_deref() == Some(label) { return; }
+        press(a, KeyCode::Tab);
+    }
+    panic!("no {label} field: {:?}", focused_field(a));
+}
+
+fn wheel(a: &mut App, down: bool, x: u16, y: u16) {
+    a.handle(Event::Mouse(MouseEvent { kind: if down { MouseEventKind::ScrollDown } else { MouseEventKind::ScrollUp }, column: x, row: y, modifiers: KeyModifiers::NONE }));
+}
+
+fn button(a: &App, label: &str) -> ratatui::layout::Rect {
+    let sheet = a.session.state().agents_sheet().unwrap();
+    a.layout.agents_buttons.iter().find(|(_, i)| sheet.buttons[*i].label == label).map(|(r, _)| *r).unwrap_or_else(|| panic!("no {label} button"))
+}
+
+#[test]
+fn tui_ai_agents_sets_up_a_detected_agent_by_keys_and_the_status_bar_names_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, paths, _, main) = agents_app(dir.path(), TestAgentsHost { programs: vec!["claude"], ..Default::default() });
+    let screen = draw_screen(&mut a, 120, 24);
+    assert!(!screen.contains("AI:"), "nothing is read before an AI command:\n{screen}");
+    palette(&mut a);
+    assert!(open(&a));
+    assert_eq!(title(&a), Some("Choose an Agent"));
+    let screen = draw_screen(&mut a, 120, 24);
+    assert!(screen.contains("Choose an Agent") && screen.contains("Claude Code"), "{screen}");
+    press(&mut a, KeyCode::Enter);
+    assert_eq!(title(&a), Some("Add Agent"));
+    press(&mut a, KeyCode::Enter);
+    assert_eq!(title(&a), Some("AI Agents"));
+    let notice = a.session.state().agents().and_then(|d| d.notice().map(|n| n.text.clone()));
+    assert_eq!(notice.as_deref(), Some("Saved claude; it is the default Agent"));
+    let screen = draw_screen(&mut a, 120, 24);
+    assert!(screen.contains("AI: claude · remote"), "{screen}");
+    press(&mut a, KeyCode::Esc);
+    assert!(!open(&a) && a.session.state().agents().is_none(), "Escape on the list closes");
+    // The status bar's Agent opens the dialog again.
+    draw_screen(&mut a, 120, 24);
+    let rect = a.layout.controls.iter().find(|(id, _)| *id == CommandId::AiAgents).map(|(_, r)| *r).expect("the Agent in the status bar");
+    click(&mut a, rect.x + 1, rect.y);
+    assert!(open(&a));
+    assert_eq!(title(&a), Some("AI Agents"));
+    assert_eq!(config_files(&paths), ["agents.toml"]);
+    assert_eq!(std::fs::read_to_string(main).unwrap(), SOURCE);
+}
+
+#[test]
+fn tui_ai_agents_form_masks_a_key_never_copies_it_and_survives_tiny_terminals() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, paths, host, main) = agents_app(dir.path(), TestAgentsHost::default());
+    palette(&mut a);
+    typed(&mut a, "m");
+    assert_eq!(title(&a), Some("Add Agent"));
+    // A paste lands in the focused field (the Name), never in the document behind the dialog.
+    a.handle(Event::Paste("pasted".into()));
+    let name = a.session.state().agents_sheet().and_then(|s| s.focus.map(|i| (s.lines[i].label.clone(), s.lines[i].value.clone())));
+    assert!(name.as_ref().is_some_and(|(label, value)| label == "Name" && value.ends_with("pasted")), "{name:?}");
+    tab_to(&mut a, "Kind");
+    for _ in 0..3 { press(&mut a, KeyCode::Right); }
+    tab_to(&mut a, "API key");
+    for _ in 0..4 {
+        if a.session.state().agents_sheet().is_some_and(|s| s.lines.iter().any(|l| l.label == "Key")) { break; }
+        press(&mut a, KeyCode::Right);
+    }
+    tab_to(&mut a, "Key");
+    typed(&mut a, "sk-ant-secret");
+    a.copy = None;
+    for c in ['a', 'c', 'x'] { key(&mut a, KeyCode::Char(c), KeyModifiers::CONTROL); }
+    assert!(a.copy.is_none(), "a key is never copied");
+    let sheet = a.session.state().agents_sheet().unwrap();
+    let line = sheet.lines[sheet.focus.unwrap()].clone();
+    assert_eq!(line.value.chars().count(), "sk-ant-secret".len(), "nor cut");
+    assert!(line.value.chars().all(|c| c == '•'));
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(!screen.contains("sk-ant") && screen.contains("•••••"), "{screen}");
+
+    for (w, h) in [(20, 6), (1, 1), (40, 10), (8, 3), (120, 30)] {
+        draw_screen(&mut a, w, h);
+        press(&mut a, KeyCode::End);
+        press(&mut a, KeyCode::Up);
+        let screen = draw_screen(&mut a, w, h);
+        let m = a.modal.as_ref().unwrap();
+        assert!(m.top <= a.layout.agents_max_scroll, "the dialog clamps its scroll at {w}×{h}");
+        assert!(!screen.contains("sk-ant"));
+    }
+    // Scrolled in a short terminal, Escape still steps back and then closes; nothing was saved.
+    draw_screen(&mut a, 60, 10);
+    for _ in 0..5 { wheel(&mut a, true, 30, 5); }
+    draw_screen(&mut a, 60, 10);
+    assert!(a.modal.as_ref().unwrap().top > 0, "the wheel scrolls the dialog");
+    press(&mut a, KeyCode::Esc);
+    assert_eq!(title(&a), Some("Choose an Agent"));
+    press(&mut a, KeyCode::Esc);
+    assert!(!open(&a) && a.session.state().agents().is_none());
+    assert!(config_files(&paths).is_empty(), "nothing was saved");
+    assert!(host.keys.lock().unwrap().is_empty());
+    assert_eq!(std::fs::read_to_string(main).unwrap(), SOURCE);
+}
+
+#[test]
+fn tui_ai_agents_buttons_run_through_the_core_and_a_disabled_one_says_why() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, paths, _, main) = agents_app(dir.path(), TestAgentsHost::default());
+    std::fs::create_dir_all(paths.agents.parent().unwrap()).unwrap();
+    let local = "default = \"local\"\n[agents.local]\nkind = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\nmodel = \"qwen\"\n";
+    std::fs::write(&paths.agents, local).unwrap();
+    palette(&mut a);
+    assert_eq!(title(&a), Some("AI Agents"));
+    let press_button = |a: &mut App, label: &str| {
+        draw_screen(a, 120, 30);
+        let r = button(a, label);
+        click(a, r.x + 1, r.y);
+    };
+    press_button(&mut a, "Set Default");
+    let notice = a.session.state().agents().and_then(|d| d.notice().map(|n| (n.text.clone(), n.error)));
+    assert_eq!(notice, Some(("local is the default already".into(), true)));
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("local is the default already"), "{screen}");
+    press_button(&mut a, "Edit…");
+    assert_eq!(title(&a), Some("Edit Agent"));
+    press_button(&mut a, "Cancel");
+    assert_eq!(title(&a), Some("AI Agents"));
+    // A click outside keeps the dialog; one on the selected Agent opens it, as a double click does in the GUI.
+    click(&mut a, 0, 0);
+    assert_eq!(title(&a), Some("AI Agents"));
+    draw_screen(&mut a, 120, 30);
+    let sheet = a.session.state().agents_sheet().unwrap();
+    let row = a.layout.agents_lines.iter().find(|(_, i)| sheet.lines[*i].selected).map(|(r, _)| *r).unwrap();
+    click(&mut a, row.x + 1, row.y);
+    assert_eq!(title(&a), Some("Edit Agent"));
+    press(&mut a, KeyCode::Esc);
+    press_button(&mut a, "Close");
+    assert!(!open(&a) && a.session.state().agents().is_none());
+    assert_eq!(std::fs::read_to_string(&paths.agents).unwrap(), local);
+    assert_eq!(std::fs::read_to_string(main).unwrap(), SOURCE);
+}

@@ -48,6 +48,15 @@ impl ReaderView {
         let width = ((lenz_content::wrap::width(label) + 1) as f32 * self.char_w).min((right / 4.0).max(0.0));
         Some((Bounds { origin: point(px(right - width), px(self.height - self.status_h())), size: size(px(width), px(self.status_h())) }, label.to_owned()))
     }
+    /// The active AI Agent ("AI: claude · remote") left of Restricted, once `agents.toml` has been read; a click opens
+    /// AI Agents…. Error-coloured when the Agent cannot run in this project.
+    pub(super) fn agent_button(&self) -> Option<(Bounds<Pixels>, String, bool)> {
+        let (label, unavailable) = self.session.agent_status()?;
+        let right = self.restricted_button().or_else(|| self.results_button()).or_else(|| self.details_button()).or_else(|| self.activity_button()).map(|(b, _)| f32::from(b.left()) - STATUS_PAD)?;
+        let width = ((lenz_content::wrap::width(&label) + 1) as f32 * self.char_w).min((right / 3.0).max(0.0));
+        let label = code_core::chrome::ellipsize(&label, (width / self.char_w + 0.01).floor() as usize);
+        (!label.is_empty()).then(|| (Bounds { origin: point(px(right - width), px(self.height - self.status_h())), size: size(px(width), px(self.status_h())) }, label, unavailable))
+    }
     pub(super) fn activity_layout(&mut self) -> Option<ActivityLayout> {
         let height = self.activity_height();
         if height == 0.0 { return None; }

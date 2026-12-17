@@ -29,6 +29,8 @@ mod problems;
 mod host;
 mod inline_diagnostics;
 mod project_syntax;
+#[cfg(feature = "ai")]
+mod agents;
 #[cfg(target_os = "linux")]
 mod composition_probe;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, size};

@@ -3,6 +3,8 @@ mod forms;
 mod activity;
 mod terminal;
 mod details;
+#[cfg(feature = "ai")]
+mod agents;
 use crate::app::{App, Focus, Prompt};
 use lenz_content::find::FindOption;
 use lenz_content::icons::Icon;
@@ -73,6 +75,13 @@ pub(crate) struct Geometry {
     /// The find prompt: its query and replacement fields, and each control's mark with the command it runs.
     pub find_fields: Vec<Rect>,
     pub find_marks: Vec<(CommandId, Rect)>,
+    /// The AI Agents dialog's shown lines and buttons, each with its index in the core's sheet, and how far it scrolls.
+    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
+    pub agents_lines: Vec<(Rect, usize)>,
+    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
+    pub agents_buttons: Vec<(Rect, usize)>,
+    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
+    pub agents_max_scroll: usize,
 }
 
 impl Geometry {
@@ -899,10 +908,20 @@ impl App {
             line(frame.buffer_mut(), restricted_rect, &code_core::chrome::ellipsize(&restricted, restricted_width as usize), style(p.error, p.status_bg).add_modifier(Modifier::BOLD));
             geometry.controls.push((CommandId::FolderTrust, restricted_rect));
         }
+        // The Agent AI commands would use, once agents.toml has been read: a click opens AI Agents…; the error colour
+        // while that Agent cannot answer.
+        let agent = self.session.agent_status();
+        let agent_width = agent.as_ref().map_or(0, |(label, _)| (label.width() as u16 + 2).min(restricted_rect.x.saturating_sub(sql_rect.right()) / 2));
+        let agent_rect = Rect::new(restricted_rect.x.saturating_sub(agent_width), area.y, agent_width, 1);
+        if let Some((label, unavailable)) = &agent && agent_width > 0 {
+            line(frame.buffer_mut(), agent_rect, &code_core::chrome::ellipsize(&format!(" {label} "), agent_width as usize),
+                style(if *unavailable { p.error } else { p.accent }, p.status_bg).add_modifier(Modifier::UNDERLINED));
+            geometry.controls.push((CommandId::AiAgents, agent_rect));
+        }
         let message_rect = Rect::new(
             sql_rect.right(),
             area.y,
-            restricted_rect.x.saturating_sub(sql_rect.right()),
+            agent_rect.x.saturating_sub(sql_rect.right()),
             1,
         );
         let message = self.session.status_message();
@@ -1588,6 +1607,11 @@ impl App {
     }
 
     fn draw_modal(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
+        #[cfg(feature = "ai")]
+        if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::Agents) {
+            self.draw_agents(frame, geometry, p);
+            return;
+        }
         if let Some(text) = self.form_text() {
             self.draw_form(frame, geometry, p, text);
             return;

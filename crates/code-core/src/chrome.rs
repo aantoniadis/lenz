@@ -1,5 +1,7 @@
 //! Shared toolbar commands and status content; adapters own their layout.
 pub mod forms;
+#[cfg(feature = "ai")]
+pub mod agents;
 use crate::{
     actions::CommandGroup,
     project::Coverage,

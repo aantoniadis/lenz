@@ -102,6 +102,10 @@ pub(crate) enum Prompt {
     Revision,
     /// Every command's chord: type to filter, Enter captures a new shortcut, F6 restores the preset.
     Keymap,
+    /// AI Agents…: the core's setup dialog ([`code_core::chrome::agents::sheet`]); its pages, fields and focus are
+    /// the core's, so the modal keeps only the scroll offset (`top`) and the focus it last revealed (`at`).
+    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
+    Agents,
 }
 /// What a details prompt is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -920,6 +924,12 @@ impl App {
             InterfaceAction::CloseWindow => { self.quit = true; return; }
             InterfaceAction::QuitAll => { self.quit_all = true; return; }
             InterfaceAction::Open => Prompt::Open,
+            InterfaceAction::AiAgents => {
+                #[cfg(feature = "ai")]
+                if let Some(prompt) = self.open_agents() { prompt } else { return }
+                #[cfg(not(feature = "ai"))]
+                return
+            }
             InterfaceAction::PasteTerminalPath => Prompt::TerminalPath,
             InterfaceAction::WorkspaceInput { rename } => Prompt::WorkspaceInput { rename },
             InterfaceAction::RenameTerminal(id) => Prompt::RenameTerminal { id },
@@ -1336,6 +1346,8 @@ impl App {
                 // Dismissed: the folder stays restricted, as Escape chooses.
                 Prompt::Details { kind: Details::Trust, .. } => self.dispatch(Command::TrustChoice(code_core::session::TrustChoice::StayRestricted)),
                 Prompt::Branches | Prompt::BranchMenu { .. } => self.dispatch(Command::CloseBranches),
+                #[cfg(feature = "ai")]
+                Prompt::Agents if self.session.state().agents().is_some() => self.dispatch(Command::CloseAgents),
                 Prompt::Details { .. } if self.session.state().documentation().is_some() => {
                     self.dispatch(Command::CloseDocumentation)
                 }
@@ -1632,6 +1644,7 @@ impl App {
                 }
                 Prompt::Siblings { .. } => "Breadcrumb entries",
                 Prompt::Help => "Reader help",
+                Prompt::Agents => "AI Agents",
                 Prompt::Details { title, .. } => title,
                 Prompt::Branches => {
                     let Some(b) = self.session.state().branches() else { return String::new() };
@@ -1717,6 +1730,8 @@ impl App {
                     if matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Details { kind: Details::Trust, .. })) {
                         self.dispatch(Command::TrustFocus(code_core::session::FocusMove::Reset));
                     }
+                    #[cfg(feature = "ai")]
+                    if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::Agents) { self.agents_paste(&text); return true; }
                     self.edit_prompt(&text, false);
                 } else if self.session.state().terminal().focused() {
                     self.terminal_command(code_core::terminal::Command::Paste(text));
@@ -1765,6 +1780,8 @@ impl App {
     fn edit_prompt(&mut self, text: &str, backspace: bool) { self.type_field(text, backspace); }
     // Callers require an open modal; branches that dismiss or replace it return before accessing it again.
     fn modal_key(&mut self, key: KeyEvent) {
+        #[cfg(feature = "ai")]
+        if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::Agents) { return self.agents_key(key); }
         // The find box's own keys (the core's table for this keymap), and the keymap's find chords, before the field's
         // (Ctrl+H deletes a word there).
         if let Some(Modal { kind: Prompt::Find, secondary_focus, capture: None, .. }) = &self.modal && let Some(press) = key_press(key) {
@@ -3594,6 +3611,8 @@ impl App {
             return;
         }
         self.hover = None;
+        #[cfg(feature = "ai")]
+        if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::Agents) { return self.agents_mouse(event); }
         if self.modal.is_some() {
             if let Some(Modal { kind: Prompt::Details { kind: Details::Terminal(ticket), .. }, .. }) = self.modal.as_ref()
                 && event.kind == MouseEventKind::Down(MouseButton::Left)

@@ -104,6 +104,13 @@ mod vim;
 #[cfg(feature = "ai")]
 #[path = "session/agent.rs"]
 mod agent_work;
+#[cfg(feature = "ai")]
+#[path = "session/agents.rs"]
+mod agents_work;
+#[cfg(feature = "ai")]
+pub use agents_work::{AgentsHost, AgentsPaths, NO_CONFIG_FOLDER};
+#[cfg(all(feature = "ai", any(test, feature = "test-support")))]
+pub use agents_work::TestAgentsHost;
 pub use vim::VimMode;
 
 use std::{
@@ -162,6 +169,8 @@ pub const FIND_HISTORY: usize = 50;
 pub const TICK: std::time::Duration = std::time::Duration::from_secs(5);
 /// Why a command the host app hides does not run.
 pub const HOST_HIDDEN: &str = "Not available in this app";
+/// Why AI commands cannot run in a build without the `ai` feature; they are hidden from the menus as well.
+pub const NO_AI: &str = "This build of Lenz Code has no AI features";
 /// Why SQL assistance is unavailable in a host's file it gave no dialect: Lenz Code's SQL Dialect menu is hidden there.
 pub const HOST_NO_DIALECT: &str = "No SQL assistance for this file: it has no connection";
 /// How long a load runs before the status bar names it: switching files loads for milliseconds.
@@ -671,6 +680,21 @@ pub enum Command {
     CloseServerInstall,
     OpenServerRuntime,
     CloseServerRuntime,
+    /// Open the AI Agents dialog: reads `agents.toml` ([`State::agents`]).
+    #[cfg(feature = "ai")]
+    OpenAgents,
+    /// Close the AI Agents dialog and stop its work.
+    #[cfg(feature = "ai")]
+    CloseAgents,
+    /// A button, key or menu item of the open AI Agents dialog.
+    #[cfg(feature = "ai")]
+    Agents(lenz_agent::setup::Command),
+    /// Edit the AI Agents form's focused field (typing, the caret, the clipboard; a key is never copied).
+    #[cfg(feature = "ai")]
+    AgentsEdit(lenz_content::field_edit::Command),
+    /// Read `agents.toml` again; its problems become notices.
+    #[cfg(feature = "ai")]
+    ReloadAgents,
     SetServerRuntime(Option<PathBuf>),
     /// Activate these Maven profiles (typed as a list; empty: the project's defaults) for JDT LS's import, then restart it.
     SetMavenProfiles(String),
@@ -939,6 +963,10 @@ pub enum CommandId {
     ChooseTheme,
     /// The application's name, version, platform, licence and project page (the adapter shows it).
     About,
+    /// The AI Agents dialog: the Agents in `agents.toml`, their status, Add, Edit, Test, Set Default and Delete.
+    AiAgents,
+    /// Read `agents.toml` again and report its problems.
+    ReloadAgents,
     /// A separate window with its own session (the adapter creates it).
     NewWindow,
     Definition,
@@ -1172,7 +1200,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 304] = [
+    pub const ALL: [CommandId; 306] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1322,6 +1350,8 @@ impl CommandId {
         Self::DeleteLine,
         Self::ChooseTheme,
         Self::About,
+        Self::AiAgents,
+        Self::ReloadAgents,
         Self::NewWindow,
         Self::Definition,
         Self::PeekDefinition,
@@ -1612,6 +1642,8 @@ impl CommandId {
             Self::DeleteLine => "Delete Line",
             Self::ChooseTheme => "Change theme",
             Self::About => crate::chrome::ABOUT_TITLE,
+            Self::AiAgents => "AI Agents…",
+            Self::ReloadAgents => "Reload Agents",
             Self::NewWindow => "New Window",
             Self::Definition => "Go to Definition",
             Self::PeekDefinition => "Peek Definition",
@@ -1845,6 +1877,9 @@ pub enum Completion {
     /// An agent run's question for a language server, asked on the UI thread and answered through its channel.
     #[cfg(feature = "ai")]
     AgentAsk(crate::agent::AgentAsk),
+    /// The AI Agents dialog's background work finished (a Test, a model list, a look for local servers).
+    #[cfg(feature = "ai")]
+    Agents { dialog: u64, done: lenz_agent::setup::Done },
     TerminalStarted { id: crate::terminal::Id, generation: u64, result: Result<crate::terminal::Process, String> },
     TerminalWake { id: crate::terminal::Id, generation: u64 },
     /// The files Run Tests for Local (or Branch) Changes found changed in the project at `root`, for `request`.
@@ -2021,6 +2056,8 @@ impl Input {
                 Completion::RecentBranches(_) => "recent branches",
                 #[cfg(feature = "ai")]
                 Completion::AgentAsk(_) => "agent ask",
+                #[cfg(feature = "ai")]
+                Completion::Agents { .. } => "agents",
                 Completion::ExplorerCopied { .. } => "explorer copy",
                 Completion::FileClipboard { .. } => "file clipboard",
                 Completion::ClipboardTextReady { .. } => "text clipboard",
@@ -2200,6 +2237,15 @@ pub struct State {
     semantics: Semantics,
     server_install: Option<semantics::installer::Install>,
     server_runtime: Option<semantics::runtime::Runtime>,
+    /// The AI Agents dialog, while open.
+    #[cfg(feature = "ai")]
+    agents: Option<lenz_agent::setup::Setup>,
+    /// The status bar's Agent, once `agents.toml` has been read (never at startup); `Some(None)`: none set up.
+    #[cfg(feature = "ai")]
+    active_agent: Option<Option<lenz_agent::setup::Active>>,
+    /// The AI Agents form's caret: the focused field's index and its cursor.
+    #[cfg(feature = "ai")]
+    agents_cursor: (usize, lenz_content::field_edit::Cursor),
     runtime_saving: Option<u64>,
     provider_saves: usize,
     /// The semantic request being answered.
@@ -2834,7 +2880,7 @@ impl State {
     /// The host app's view of the session (`None`: Lenz Code's own).
     pub fn host(&self) -> Option<&crate::host::Host> { self.host.as_ref() }
     /// Whether the host hides command `id` from menus and keys.
-    pub fn hidden(&self, id: CommandId) -> bool { self.host.as_ref().is_some_and(|h| h.hides(id)) }
+    pub fn hidden(&self, id: CommandId) -> bool { (!cfg!(feature = "ai") && id.is_ai()) || self.host.as_ref().is_some_and(|h| h.hides(id)) }
     /// Whether Lenz Code's own status items and start text stay hidden for the host's.
     pub fn plain(&self) -> bool { self.host.as_ref().is_some_and(|h| h.plain) }
     /// The `duckdb_executable` setting: the DuckDB CLI to run instead of the one on `PATH`.
@@ -3163,6 +3209,22 @@ impl State {
     }
     pub fn server_install(&self) -> Option<&semantics::installer::Install> { self.server_install.as_ref() }
     pub fn server_runtime(&self) -> Option<&semantics::runtime::Runtime> { self.server_runtime.as_ref() }
+    /// The AI Agents dialog, while open: adapters present its page, rows, fields, notice and actions.
+    #[cfg(feature = "ai")]
+    pub fn agents(&self) -> Option<&lenz_agent::setup::Setup> { self.agents.as_ref() }
+    /// The status bar's Agent item: the Agent this project's AI commands ask and whether it keeps code on this
+    /// computer. `None` until `agents.toml` has been read (Lenz reads nothing at startup) or when none is set up.
+    #[cfg(feature = "ai")]
+    pub fn active_agent(&self) -> Option<&lenz_agent::setup::Active> { self.active_agent.as_ref().and_then(Option::as_ref) }
+    /// The open AI Agents dialog as lines and buttons, the same in both adapters.
+    #[cfg(feature = "ai")]
+    pub fn agents_sheet(&self) -> Option<crate::chrome::agents::Sheet> { self.agents.as_ref().map(crate::chrome::agents::sheet) }
+    /// The caret of the AI Agents form's focused field.
+    #[cfg(feature = "ai")]
+    pub fn agents_cursor(&self) -> lenz_content::field_edit::Cursor {
+        let focus = match self.agents.as_ref().map(|d| d.page()) { Some(lenz_agent::setup::Page::Form(form)) => Some(form.focus), _ => None };
+        if focus == Some(self.agents_cursor.0) { self.agents_cursor.1 } else { lenz_content::field_edit::Cursor::default() }
+    }
     /// Every language server of this session and its state.
     pub fn servers(&self) -> Vec<ProviderView> {
         self.semantics.views()
@@ -3480,6 +3542,9 @@ pub struct Session {
     /// Agent runs' language-server questions: one asked at a time, the rest queued.
     #[cfg(feature = "ai")]
     agent_asks: crate::agent::Asks,
+    /// Where the AI Agents dialog reads and writes, and the computer it asks.
+    #[cfg(feature = "ai")]
+    agents_env: agents_work::Env,
     state: State,
     cache: InactiveCache,
     index_cache_dir: PathBuf,
@@ -3794,6 +3859,8 @@ impl Session {
             id: crate::close::SessionId::allocate(), external_seq: 0, external_pending: None, reconcile_seq: 0, reconcile: None, close_seq: 0, closing: None, closed: false, last_close: None, projects_info: crate::projects::Info { count: 1, position: 0, layout: crate::projects::Layout::Tabs }, mac_shortcuts: false, line_clipboard: None, open_prompt: None, open_project_seq: 0, project_tab_request: None,
             #[cfg(feature = "ai")]
             agent_asks: Default::default(),
+            #[cfg(feature = "ai")]
+            agents_env: agents_work::Env::user(),
             state: State {
                 host: None,
                 host_sql: Default::default(),
@@ -3833,6 +3900,12 @@ impl Session {
                 vim: Default::default(),
                 text_size: [(0, 0); 2],
                 server_install: None, server_runtime: None, runtime_saving: None, provider_saves: 0,
+                #[cfg(feature = "ai")]
+                agents: None,
+                #[cfg(feature = "ai")]
+                active_agent: None,
+                #[cfg(feature = "ai")]
+                agents_cursor: Default::default(),
                 results: None,
                 navigation: None,
                 index: DeclIndex::new(index::INDEX_BYTES),
@@ -4132,8 +4205,16 @@ impl Session {
         }
     }
 
+    #[cfg(not(feature = "ai"))]
+    fn agents_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
+
+    /// The status bar's AI item; a build without AI has none.
+    #[cfg(not(feature = "ai"))]
+    pub fn agent_status(&self) -> Option<(String, bool)> { None }
+
     pub fn disabled(&self, id: CommandId) -> Option<&'static str> {
         if self.closed {return Some("This reader view is closed");}
+        if !cfg!(feature = "ai") && id.is_ai() { return Some(NO_AI); }
         if self.state.hidden(id) { return Some(HOST_HIDDEN); }
         if self.state.explorer.selected.as_deref().is_some_and(|path| self.state.archive_tree.is_virtual(path)) && matches!(id,
             CommandId::NewExplorerFile | CommandId::NewExplorerFolder | CommandId::RenameExplorerEntry | CommandId::MoveExplorerEntry
@@ -4162,6 +4243,7 @@ impl Session {
 
             CommandId::CsvTable | CommandId::CsvHeader | CommandId::CsvFilter | CommandId::CsvSort | CommandId::CsvClearFilter | CommandId::CsvMoveLeft | CommandId::CsvMoveRight | CommandId::CsvDropColumn | CommandId::CsvEditCell => self.csv_disabled(id),
             CommandId::RelativeLineNumbers | CommandId::InlineBlame | CommandId::AlwaysSelectOpenedFile | CommandId::MacWordMotion | CommandId::SaveOnLeave | CommandId::NameLetterSearch | CommandId::RankNearbyFiles | CommandId::VimMode | CommandId::StatusDetails | CommandId::FindFile | CommandId::SearchEverywhere | CommandId::FindSymbol | CommandId::FindAction | CommandId::Open | CommandId::OpenFolder | CommandId::ChooseTheme | CommandId::About | CommandId::NewWindow | CommandId::CloseWindow | CommandId::QuitAll => None,
+            CommandId::AiAgents | CommandId::ReloadAgents => self.agents_disabled(id),
             CommandId::SplitRight => (self.state.settings.split == Some(Split::Columns)).then_some("Already split side by side"),
             CommandId::SplitDown => (self.state.settings.split == Some(Split::Rows)).then_some("Already split one above the other"),
             CommandId::Unsplit | CommandId::FocusOtherPane | CommandId::EnlargeFirstPane | CommandId::EnlargeSecondPane => self.state.settings.split.is_none().then_some("The file panel is not split"),
@@ -6953,6 +7035,16 @@ impl Session {
                 repaint
             }
             Command::CloseServerRuntime => { self.state.server_runtime = None; repaint }
+            #[cfg(feature = "ai")]
+            Command::OpenAgents => self.open_agents(),
+            #[cfg(feature = "ai")]
+            Command::CloseAgents => self.close_agents(),
+            #[cfg(feature = "ai")]
+            Command::Agents(command) => self.agents_command(command),
+            #[cfg(feature = "ai")]
+            Command::AgentsEdit(command) => self.agents_edit(command),
+            #[cfg(feature = "ai")]
+            Command::ReloadAgents => self.reload_agents(),
             Command::SetServerRuntime(path) => {
                 if self.disabled(CommandId::ServerRuntime).is_some() { return Effect::default(); }
                 let Some(kind) = self.state.server_runtime.as_ref().map(|m| m.kind).filter(|k| Some(*k) == self.runtime_kind()) else { return Effect::default() };
@@ -8041,6 +8133,8 @@ impl Session {
             Completion::WorkspacePrepared { request, apply, result } => self.workspace_prepared(request, apply, result),
             #[cfg(feature = "ai")]
             Completion::AgentAsk(ask) => self.agent_ask(ask),
+            #[cfg(feature = "ai")]
+            Completion::Agents { dialog, done } => self.agents_done(dialog, done),
             Completion::ArchiveListed(listed) => self.archive_listed(listed),
             Completion::ArchiveLoaded(loaded) => self.archive_loaded(*loaded),
             Completion::ArchiveSaved(saved) => self.archive_saved(*saved),
