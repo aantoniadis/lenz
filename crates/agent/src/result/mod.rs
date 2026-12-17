@@ -148,7 +148,7 @@ fn parse<T: serde::de::DeserializeOwned>(json: &str, what: &'static str) -> Resu
 
 /// The JSON schema of a submission type, every definition inlined: small and local models follow a flat schema
 /// best, and some tool-calling endpoints refuse `$ref`.
-fn schema_of<T: JsonSchema>() -> serde_json::Value {
+pub(crate) fn schema_of<T: JsonSchema>() -> serde_json::Value {
     let generator = schemars::generate::SchemaSettings::draft07().with(|s| { s.inline_subschemas = true; }).into_generator();
     let mut schema = generator.into_root_schema_for::<T>().to_value();
     if let Some(object) = schema.as_object_mut() { object.remove("$schema"); object.remove("definitions"); }
@@ -178,9 +178,7 @@ impl Problems {
 /// Resolves `anchor` against `snapshot`: a project file, existing lines and, when named, a symbol written on them.
 fn pin(anchor: &Anchor, place: &str, snapshot: &dyn Snapshot, problems: &mut Problems) -> Option<Pinned> {
     let file = &anchor.file;
-    let bad_path = file.is_empty() || file.starts_with('/') || file.contains('\\') || file.split('/').any(|part| part == ".." || part.is_empty())
-        || file.chars().nth(1) == Some(':');
-    if bad_path {
+    if !project_relative(file) {
         problems.add(&format!("{place}.file"), format!("{file:?} is not a path inside the project; give it relative to the project folder, like src/cart.ts"));
         return None;
     }
@@ -207,6 +205,12 @@ fn pin(anchor: &Anchor, place: &str, snapshot: &dyn Snapshot, problems: &mut Pro
         }
     }
     Some(Pinned { anchor: anchor.clone(), hash: hash(span) })
+}
+
+/// `file` is a path inside the project as agents give it: relative, `/`-separated, never leaving the folder.
+pub(crate) fn project_relative(file: &str) -> bool {
+    !(file.is_empty() || file.starts_with('/') || file.contains('\\') || file.split('/').any(|part| part == ".." || part.is_empty())
+        || file.chars().nth(1) == Some(':'))
 }
 
 /// Lines `start..=end` (from 1) of `lines`.

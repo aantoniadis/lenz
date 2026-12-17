@@ -8,6 +8,7 @@ pub mod result;
 pub mod secrets;
 pub mod status;
 pub mod store;
+pub mod tools;
 
 pub use config::{Agent, Config, Feature, Key, Kind, Project};
 pub use policy::Choice;

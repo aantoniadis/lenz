@@ -1,0 +1,693 @@
+//! The read-only tools agents call, the same for the built-in endpoint loop (in process) and for command-line
+//! agents (over `lenz mcp`). This module owns everything about a call that must not differ between them:
+//! - The tool list, with schemas generated from the argument types.
+//! - Argument checks, including paths scoped to the project.
+//! - Cancellation and compact, bounded output.
+//! - The per-run log and the submit tools, which hand results to [`crate::result`].
+//!
+//! Answers come from a [`Backend`] that code-core implements over its language servers, symbol index, search,
+//! tests and git.
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+use crate::result::{self, Lines, Snapshot, lineage, sketch};
+
+/// The most characters one tool answer carries; longer answers are cut with a note to narrow the request.
+pub const MAX_ANSWER_CHARS: usize = 12_000;
+/// The most items (locations, matches, commits) one answer lists.
+pub const MAX_ITEMS: usize = 50;
+/// The most lines one `read` returns.
+pub const MAX_READ_LINES: usize = 200;
+/// The longest line an answer quotes.
+const MAX_LINE_CHARS: usize = 200;
+/// The run log keeps this many calls.
+const MAX_LOG: usize = 500;
+
+/// A tool an agent can call.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tool {
+    Symbols,
+    Definition,
+    References,
+    IncomingCalls,
+    OutgoingCalls,
+    Supertypes,
+    Subtypes,
+    Hover,
+    Diagnostics,
+    Read,
+    Search,
+    Tests,
+    GoToTest,
+    Blame,
+    Log,
+    SubmitLineage,
+    SubmitSketch,
+}
+
+impl Tool {
+    /// Every reading tool; a run adds the one submit tool its task takes ([`Task::submit`]).
+    pub const READING: [Tool; 15] = [Tool::Symbols, Tool::Definition, Tool::References, Tool::IncomingCalls, Tool::OutgoingCalls, Tool::Supertypes,
+        Tool::Subtypes, Tool::Hover, Tool::Diagnostics, Tool::Read, Tool::Search, Tool::Tests, Tool::GoToTest, Tool::Blame, Tool::Log];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Tool::Symbols => "symbols",
+            Tool::Definition => "definition",
+            Tool::References => "references",
+            Tool::IncomingCalls => "incoming_calls",
+            Tool::OutgoingCalls => "outgoing_calls",
+            Tool::Supertypes => "supertypes",
+            Tool::Subtypes => "subtypes",
+            Tool::Hover => "hover",
+            Tool::Diagnostics => "diagnostics",
+            Tool::Read => "read",
+            Tool::Search => "search",
+            Tool::Tests => "tests",
+            Tool::GoToTest => "go_to_test",
+            Tool::Blame => "blame",
+            Tool::Log => "log",
+            Tool::SubmitLineage => "submit_lineage",
+            Tool::SubmitSketch => "submit_sketch",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Tool> {
+        Tool::READING.into_iter().chain([Tool::SubmitLineage, Tool::SubmitSketch]).find(|t| t.name() == name)
+    }
+
+    /// What the agent reads to choose it.
+    pub fn description(self) -> &'static str {
+        match self {
+            Tool::Symbols => "Find declarations (classes, functions, methods, fields) in the project by name.",
+            Tool::Definition => "Go to the definition of the symbol written on a line.",
+            Tool::References => "List the places that use the symbol written on a line, marking writes when known.",
+            Tool::IncomingCalls => "List the functions that call the function written on a line, with each call's line.",
+            Tool::OutgoingCalls => "List the functions that the function written on a line calls.",
+            Tool::Supertypes => "List the classes and interfaces the type written on a line extends or implements.",
+            Tool::Subtypes => "List the classes that extend or implement the type written on a line.",
+            Tool::Hover => "Show the type and documentation of the symbol written on a line.",
+            Tool::Diagnostics => "List the errors and warnings Lenz knows for a file.",
+            Tool::Read => "Read lines of a project file, numbered, at most 200 at a time.",
+            Tool::Search => "Search the project's files for text (or a regular expression), with each match's line.",
+            Tool::Tests => "List the tests declared in a file.",
+            Tool::GoToTest => "Find the test files for a source file, or the source files for a test file.",
+            Tool::Blame => "Show who last changed each line of a range, when, and in which commit.",
+            Tool::Log => "List the commits that changed a range of lines, newest first.",
+            Tool::SubmitLineage => "Submit the finished Lineage. Lenz checks every anchor and answers with what to fix, if anything.",
+            Tool::SubmitSketch => "Submit the finished Sketch. Lenz checks every origin and answers with what to fix, if anything.",
+        }
+    }
+
+    /// The JSON schema of its arguments.
+    pub fn schema(self) -> serde_json::Value {
+        match self {
+            Tool::Symbols => result::schema_of::<SymbolsArgs>(),
+            Tool::Definition | Tool::References | Tool::IncomingCalls | Tool::OutgoingCalls | Tool::Supertypes | Tool::Subtypes | Tool::Hover =>
+                result::schema_of::<Place>(),
+            Tool::Diagnostics | Tool::Tests | Tool::GoToTest => result::schema_of::<FileArgs>(),
+            Tool::Read | Tool::Blame | Tool::Log => result::schema_of::<RangeArgs>(),
+            Tool::Search => result::schema_of::<SearchArgs>(),
+            Tool::SubmitLineage => lineage::schema(),
+            Tool::SubmitSketch => sketch::schema(),
+        }
+    }
+}
+
+/// A tool as a connector offers it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Definition {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub input_schema: serde_json::Value,
+}
+
+/// The tools a run offers: every reading tool and its task's submit tool.
+pub fn definitions(task: &Task) -> Vec<Definition> {
+    Tool::READING.into_iter().chain([task.submit()]).map(|t| Definition { name: t.name(), description: t.description(), input_schema: t.schema() }).collect()
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct SymbolsArgs {
+    /// The name, or the start of it: `Cart`, `shipping_cost`.
+    pub query: String,
+}
+
+/// A symbol written on a line.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, JsonSchema)]
+pub struct Place {
+    /// The file, relative to the project folder, with / separators.
+    pub file: String,
+    /// The line, counted from 1.
+    pub line: u32,
+    /// The symbol as written on that line: `qty`, `add`, `Cart`.
+    pub symbol: String,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct FileArgs {
+    /// The file, relative to the project folder, with / separators.
+    pub file: String,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct RangeArgs {
+    /// The file, relative to the project folder, with / separators.
+    pub file: String,
+    /// The first line, counted from 1.
+    pub start: u32,
+    /// The last line, inclusive.
+    pub end: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct SearchArgs {
+    /// The text to find, matched as written unless `regex` is true.
+    pub text: String,
+    /// Treat `text` as a regular expression.
+    #[serde(default)]
+    pub regex: bool,
+    /// Only files under this folder, relative to the project folder.
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
+/// A call's checked arguments, for the [`Backend`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    Symbols { query: String },
+    Definition(Place),
+    References(Place),
+    Calls { place: Place, incoming: bool },
+    Types { place: Place, supertypes: bool },
+    Hover(Place),
+    Diagnostics { file: String },
+    Read { file: String, lines: Lines },
+    Search { text: String, regex: bool, folder: Option<String> },
+    Tests { file: String },
+    GoToTest { file: String },
+    Blame { file: String, lines: Lines },
+    Log { file: String, lines: Lines },
+}
+
+/// A place in the project an answer points at.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Location {
+    pub file: String,
+    pub line: u32,
+    /// The line's text, which the answer quotes trimmed and shortened.
+    pub text: String,
+    /// What is there, when known: a symbol's kind (`method`), `write` or `read` for a reference, a caller's name.
+    pub note: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub line: u32,
+    /// `error`, `warning`, `info` or `hint`.
+    pub severity: String,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlameLine {
+    pub line: u32,
+    pub commit: String,
+    pub author: String,
+    /// `2026-12-16`.
+    pub date: String,
+    pub summary: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    pub commit: String,
+    pub author: String,
+    pub date: String,
+    pub summary: String,
+}
+
+/// What a [`Backend`] answers; this module renders it compactly and within limits.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Answer {
+    Locations(Vec<Location>),
+    /// Lines `start..` of `file`.
+    Text { file: String, start: u32, lines: Vec<String> },
+    Hover(String),
+    Diagnostics(Vec<Diagnostic>),
+    Blame(Vec<BlameLine>),
+    Log(Vec<Commit>),
+    /// Files, relative to the project folder.
+    Files(Vec<String>),
+}
+
+/// Whether a run has been cancelled; shared with the backend, which checks it between steps of long work.
+#[derive(Clone, Debug, Default)]
+pub struct Cancel(Arc<AtomicBool>);
+
+impl Cancel {
+    pub fn cancel(&self) { self.0.store(true, Ordering::Relaxed); }
+    pub fn is_cancelled(&self) -> bool { self.0.load(Ordering::Relaxed) }
+}
+
+/// Answers checked requests from the project. Paths are project-relative and already checked to stay inside it;
+/// resolve them with [`project_path`], which also refuses links leading out. Work stops promptly once `cancel`
+/// is set, starting nothing new; an error is a sentence the agent can act on.
+pub trait Backend {
+    fn answer(&self, request: &Request, cancel: &Cancel) -> Result<Answer, String>;
+}
+
+/// `file` under `root`, refused when it is not inside the project once links are resolved. A missing file is
+/// resolved through its nearest existing folder.
+pub fn project_path(root: &Path, file: &str) -> Result<PathBuf, String> {
+    if !result::project_relative(file) { return Err(outside(file)); }
+    let root = std::fs::canonicalize(root).map_err(|e| format!("The project folder cannot be read: {e}"))?;
+    let path = root.join(file);
+    let mut existing = path.as_path();
+    while !existing.exists() { existing = existing.parent().ok_or_else(|| outside(file))?; }
+    let real = std::fs::canonicalize(existing).map_err(|_| outside(file))?;
+    if real.starts_with(&root) { Ok(path) } else { Err(outside(file)) }
+}
+
+fn outside(file: &str) -> String { format!("{file:?} is not a path inside the project; give it relative to the project folder, like src/cart.ts") }
+
+/// What the run is for, which decides its submit tool and how a submission is checked.
+#[derive(Clone, Debug)]
+pub enum Task {
+    Lineage(lineage::Question),
+    /// A Sketch of `unit`; `last_attempt` keeps lines whose origins fail instead of refusing them.
+    Sketch { unit: result::Anchor, last_attempt: bool },
+}
+
+impl Task {
+    pub fn submit(&self) -> Tool {
+        match self {
+            Task::Lineage(_) => Tool::SubmitLineage,
+            Task::Sketch { .. } => Tool::SubmitSketch,
+        }
+    }
+}
+
+/// An accepted submission: the run's result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Submitted {
+    Lineage(lineage::Lineage),
+    Sketch(sketch::Sketch),
+}
+
+/// A call's reply, sent back to the agent as the tool result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reply {
+    pub text: String,
+    /// The call failed: bad arguments, a refusal, a backend error or cancellation.
+    pub is_error: bool,
+    pub submitted: Option<Submitted>,
+}
+
+/// One call in the run log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// The tool's name as the agent called it, known or not.
+    pub tool: String,
+    /// The arguments, shortened: `src/cart.ts:4 qty`.
+    pub summary: String,
+    pub outcome: Outcome,
+    pub elapsed: Duration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Answered { chars: usize },
+    Refused(String),
+    Failed(String),
+    Cancelled,
+    Submitted,
+}
+
+/// A run's tools: one task, one backend, the project's text and Lenz's evidence. The log is bounded.
+pub struct Toolbox<'a> {
+    pub task: Task,
+    pub backend: &'a dyn Backend,
+    pub snapshot: &'a dyn Snapshot,
+    pub evidence: &'a dyn lineage::Evidence,
+    log: Vec<Entry>,
+    /// Calls the log no longer holds.
+    dropped: usize,
+}
+
+impl<'a> Toolbox<'a> {
+    pub fn new(task: Task, backend: &'a dyn Backend, snapshot: &'a dyn Snapshot, evidence: &'a dyn lineage::Evidence) -> Toolbox<'a> {
+        Toolbox { task, backend, snapshot, evidence, log: vec![], dropped: 0 }
+    }
+
+    /// The calls so far, oldest first, and how many older ones were dropped.
+    pub fn log(&self) -> (&[Entry], usize) { (&self.log, self.dropped) }
+
+    /// Runs tool `name` with `arguments` (the JSON the agent sent) and logs it.
+    pub fn call(&mut self, name: &str, arguments: &str, cancel: &Cancel) -> Reply {
+        let started = Instant::now();
+        let (reply, summary, outcome) = self.run(name, arguments, cancel);
+        if self.log.len() == MAX_LOG { self.log.remove(0); self.dropped += 1; }
+        self.log.push(Entry { tool: name.to_owned(), summary, outcome, elapsed: started.elapsed() });
+        reply
+    }
+
+    fn run(&self, name: &str, arguments: &str, cancel: &Cancel) -> (Reply, String, Outcome) {
+        let error = |text: String, summary: String| {
+            let outcome = Outcome::Refused(text.clone());
+            (Reply { text, is_error: true, submitted: None }, summary, outcome)
+        };
+        if cancel.is_cancelled() { return (Reply { text: CANCELLED.into(), is_error: true, submitted: None }, String::new(), Outcome::Cancelled); }
+        let Some(tool) = Tool::from_name(name).filter(|t| Tool::READING.contains(t) || *t == self.task.submit()) else {
+            let offered: Vec<&str> = Tool::READING.iter().map(|t| t.name()).chain([self.task.submit().name()]).collect();
+            return error(format!("Lenz has no tool named {name} in this run; the tools are {}.", offered.join(", ")), String::new());
+        };
+        if matches!(tool, Tool::SubmitLineage | Tool::SubmitSketch) { return self.submit(arguments); }
+        let request = match parse(tool, arguments) {
+            Ok(request) => request,
+            Err(why) => return error(why, shorten(arguments, 80)),
+        };
+        let summary = summarize(&request);
+        match self.backend.answer(&request, cancel) {
+            _ if cancel.is_cancelled() => (Reply { text: CANCELLED.into(), is_error: true, submitted: None }, summary, Outcome::Cancelled),
+            Ok(answer) => {
+                let text = render(&answer);
+                let outcome = Outcome::Answered { chars: text.chars().count() };
+                (Reply { text, is_error: false, submitted: None }, summary, outcome)
+            }
+            Err(why) => {
+                let outcome = Outcome::Failed(why.clone());
+                (Reply { text: why, is_error: true, submitted: None }, summary, outcome)
+            }
+        }
+    }
+
+    fn submit(&self, arguments: &str) -> (Reply, String, Outcome) {
+        let checked = match &self.task {
+            Task::Lineage(question) => lineage::submit(arguments, question, self.snapshot, self.evidence).map(Submitted::Lineage),
+            Task::Sketch { unit, last_attempt } => sketch::submit(arguments, unit, self.snapshot, *last_attempt).map(Submitted::Sketch),
+        };
+        match checked {
+            Ok(submitted) => (Reply { text: "Accepted. Lenz shows it to the user; the run is complete.".into(), is_error: false, submitted: Some(submitted) },
+                String::new(), Outcome::Submitted),
+            Err(refusal) => {
+                let text = refusal.to_string();
+                let outcome = Outcome::Refused(format!("{} problem(s)", refusal.problems.len()));
+                (Reply { text, is_error: true, submitted: None }, String::new(), outcome)
+            }
+        }
+    }
+}
+
+const CANCELLED: &str = "The user cancelled this run.";
+
+/// Checks `arguments` for `tool`: JSON of its schema, project paths and sensible lines.
+fn parse(tool: Tool, arguments: &str) -> Result<Request, String> {
+    fn args<T: serde::de::DeserializeOwned>(arguments: &str) -> Result<T, String> {
+        let arguments = if arguments.trim().is_empty() { "{}" } else { arguments };
+        serde_json::from_str(arguments).map_err(|e| format!("The arguments do not match the tool's schema: {e}"))
+    }
+    let file = |file: &str| if result::project_relative(file) { Ok(file.to_owned()) } else { Err(outside(file)) };
+    let place = |arguments: &str| -> Result<Place, String> {
+        let place: Place = args(arguments)?;
+        file(&place.file)?;
+        if place.line == 0 { return Err("line counts from 1".into()); }
+        if place.symbol.trim().is_empty() { return Err("symbol: give the name as written on that line".into()); }
+        Ok(place)
+    };
+    let range = |arguments: &str, cap: Option<usize>| -> Result<(String, Lines), String> {
+        let a: RangeArgs = args(arguments)?;
+        let file = file(&a.file)?;
+        if a.start == 0 || a.end < a.start { return Err("lines count from 1, and end is at least start".into()); }
+        if let Some(cap) = cap && (a.end - a.start) as usize >= cap {
+            return Err(format!("read at most {cap} lines at a time; lines {}–{} are {}", a.start, a.end, a.end - a.start + 1));
+        }
+        Ok((file, Lines { start: a.start, end: a.end }))
+    };
+    Ok(match tool {
+        Tool::Symbols => {
+            let a: SymbolsArgs = args(arguments)?;
+            if a.query.trim().is_empty() { return Err("query: give a name or the start of one".into()); }
+            Request::Symbols { query: a.query.trim().to_owned() }
+        }
+        Tool::Definition => Request::Definition(place(arguments)?),
+        Tool::References => Request::References(place(arguments)?),
+        Tool::IncomingCalls | Tool::OutgoingCalls => Request::Calls { place: place(arguments)?, incoming: tool == Tool::IncomingCalls },
+        Tool::Supertypes | Tool::Subtypes => Request::Types { place: place(arguments)?, supertypes: tool == Tool::Supertypes },
+        Tool::Hover => Request::Hover(place(arguments)?),
+        Tool::Diagnostics | Tool::Tests | Tool::GoToTest => {
+            let a: FileArgs = args(arguments)?;
+            let file = file(&a.file)?;
+            match tool { Tool::Diagnostics => Request::Diagnostics { file }, Tool::Tests => Request::Tests { file }, _ => Request::GoToTest { file } }
+        }
+        Tool::Read => { let (file, lines) = range(arguments, Some(MAX_READ_LINES))?; Request::Read { file, lines } }
+        Tool::Blame => { let (file, lines) = range(arguments, Some(MAX_READ_LINES))?; Request::Blame { file, lines } }
+        Tool::Log => { let (file, lines) = range(arguments, None)?; Request::Log { file, lines } }
+        Tool::Search => {
+            let a: SearchArgs = args(arguments)?;
+            if a.text.trim().is_empty() { return Err("text: give something to find".into()); }
+            if let Some(folder) = &a.folder { file(folder.trim_end_matches('/'))?; }
+            Request::Search { text: a.text, regex: a.regex, folder: a.folder.map(|f| f.trim_end_matches('/').to_owned()) }
+        }
+        Tool::SubmitLineage | Tool::SubmitSketch => return Err("submit tools are not reading tools".into()),
+    })
+}
+
+/// A request in a few words, for the progress view.
+fn summarize(request: &Request) -> String {
+    let place = |p: &Place| format!("{}:{} {}", p.file, p.line, p.symbol);
+    let range = |f: &str, l: &Lines| format!("{f}:{}–{}", l.start, l.end);
+    shorten(&match request {
+        Request::Symbols { query } => query.clone(),
+        Request::Definition(p) | Request::References(p) | Request::Hover(p) | Request::Calls { place: p, .. } | Request::Types { place: p, .. } => place(p),
+        Request::Diagnostics { file } | Request::Tests { file } | Request::GoToTest { file } => file.clone(),
+        Request::Read { file, lines } | Request::Blame { file, lines } | Request::Log { file, lines } => range(file, lines),
+        Request::Search { text, folder, .. } => folder.as_ref().map_or_else(|| text.clone(), |f| format!("{text} in {f}")),
+    }, 80)
+}
+
+/// `text` cut to `max` characters, with an ellipsis when cut.
+fn shorten(text: &str, max: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= max { return text.to_owned(); }
+    let cut: String = text.chars().take(max.saturating_sub(1)).collect();
+    format!("{cut}…")
+}
+
+/// An answer as compact text: one item per line, at most [`MAX_ITEMS`] items and [`MAX_ANSWER_CHARS`] characters,
+/// saying what was left out and how to narrow the request.
+pub fn render(answer: &Answer) -> String {
+    let (lines, total, what): (Vec<String>, usize, &str) = match answer {
+        Answer::Locations(found) => (found.iter().map(|l| {
+            let note = l.note.as_ref().map(|n| format!("  [{n}]")).unwrap_or_default();
+            format!("{}:{}  {}{note}", l.file, l.line, shorten(&l.text, MAX_LINE_CHARS))
+        }).collect(), found.len(), "places"),
+        Answer::Text { file, start, lines } => {
+            let numbered = lines.iter().zip(*start..).map(|(l, n)| format!("{n:>5}  {}", shorten_keep(l, MAX_LINE_CHARS))).collect::<Vec<_>>();
+            let header = format!("{file}:{}–{}", start, start + u32::try_from(lines.len()).unwrap_or(u32::MAX).saturating_sub(1));
+            return fit(std::iter::once(header).chain(numbered).collect(), usize::MAX, "lines");
+        }
+        Answer::Hover(text) => return fit(text.lines().map(str::to_owned).collect(), usize::MAX, "lines"),
+        Answer::Diagnostics(found) => (found.iter().map(|d| format!("line {}  {}: {}", d.line, d.severity, shorten(&d.message, MAX_LINE_CHARS))).collect(), found.len(), "diagnostics"),
+        Answer::Blame(found) => (found.iter().map(|b| format!("{:>5}  {} {} {}  {}", b.line, short_commit(&b.commit), b.date, b.author, shorten(&b.summary, 80))).collect(), found.len(), "lines"),
+        Answer::Log(found) => (found.iter().map(|c| format!("{} {} {}  {}", short_commit(&c.commit), c.date, c.author, shorten(&c.summary, 120))).collect(), found.len(), "commits"),
+        Answer::Files(found) => (found.clone(), found.len(), "files"),
+    };
+    if total == 0 { return format!("No {what} found."); }
+    fit(lines.into_iter().take(MAX_ITEMS).collect(), total, what)
+}
+
+/// `lines` joined within the character budget; `total` is how many items there were before any cut.
+fn fit(lines: Vec<String>, total: usize, what: &str) -> String {
+    let mut out = String::new();
+    let mut shown = 0;
+    for line in &lines {
+        if out.chars().count() + line.chars().count() + 1 > MAX_ANSWER_CHARS { break; }
+        out.push_str(line);
+        out.push('\n');
+        shown += 1;
+    }
+    let total = if total == usize::MAX { lines.len() } else { total };
+    if shown < total { out.push_str(&format!("… {} more {what} not shown: narrow the request.\n", total - shown)); }
+    out
+}
+
+/// A code line shortened but keeping its indentation, which matters when reading code.
+fn shorten_keep(line: &str, max: usize) -> String {
+    if line.chars().count() <= max { return line.trim_end().to_owned(); }
+    let cut: String = line.chars().take(max.saturating_sub(1)).collect();
+    format!("{cut}…")
+}
+
+fn short_commit(commit: &str) -> &str { commit.get(..10).unwrap_or(commit) }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+
+    use super::*;
+    use crate::result::tests::{Files, at};
+
+    /// A backend that records what it was asked and answers from a script.
+    struct Script { asked: RefCell<Vec<Request>>, answer: Answer }
+
+    impl Backend for Script {
+        fn answer(&self, request: &Request, cancel: &Cancel) -> Result<Answer, String> {
+            self.asked.borrow_mut().push(request.clone());
+            if let Request::Search { text, .. } = request && text == "cancel me" { cancel.cancel(); }
+            if let Request::Hover(p) = request && p.symbol == "broken" { return Err("No language server answers for Ruby here: trust the project to start one.".into()); }
+            Ok(self.answer.clone())
+        }
+    }
+
+    fn script(answer: Answer) -> Script { Script { asked: RefCell::new(vec![]), answer } }
+
+    fn sketch_task() -> Task { Task::Sketch { unit: at("shop/shipping.py", 1, 3, Some("cost")), last_attempt: false } }
+
+    fn files() -> Files { Files::new(&[("shop/shipping.py", "def cost(speed):\n    if speed == 'pickup':\n        return 0\n")]) }
+
+    #[test]
+    fn each_reading_tool_checks_its_arguments_into_a_request() {
+        let backend = script(Answer::Files(vec![]));
+        let files = files();
+        let mut tools = Toolbox::new(sketch_task(), &backend, &files, &lineage::NoEvidence);
+        let cancel = Cancel::default();
+        let place = r#"{"file": "src/a.rb", "line": 3, "symbol": "qty"}"#;
+        for (name, args) in [("symbols", r#"{"query": " Cart "}"#), ("definition", place), ("references", place), ("incoming_calls", place),
+            ("outgoing_calls", place), ("supertypes", place), ("subtypes", place), ("hover", place), ("diagnostics", r#"{"file": "src/a.rb"}"#),
+            ("read", r#"{"file": "src/a.rb", "start": 1, "end": 200}"#), ("search", r#"{"text": "qty", "folder": "src/"}"#),
+            ("tests", r#"{"file": "src/a.rb"}"#), ("go_to_test", r#"{"file": "src/a.rb"}"#), ("blame", r#"{"file": "src/a.rb", "start": 2, "end": 4}"#),
+            ("log", r#"{"file": "src/a.rb", "start": 2, "end": 900}"#)] {
+            let reply = tools.call(name, args, &cancel);
+            assert!(!reply.is_error, "{name}: {}", reply.text);
+        }
+        let p = Place { file: "src/a.rb".into(), line: 3, symbol: "qty".into() };
+        let lines = |start, end| Lines { start, end };
+        assert_eq!(*backend.asked.borrow(), [
+            Request::Symbols { query: "Cart".into() }, Request::Definition(p.clone()), Request::References(p.clone()),
+            Request::Calls { place: p.clone(), incoming: true }, Request::Calls { place: p.clone(), incoming: false },
+            Request::Types { place: p.clone(), supertypes: true }, Request::Types { place: p.clone(), supertypes: false }, Request::Hover(p),
+            Request::Diagnostics { file: "src/a.rb".into() }, Request::Read { file: "src/a.rb".into(), lines: lines(1, 200) },
+            Request::Search { text: "qty".into(), regex: false, folder: Some("src".into()) }, Request::Tests { file: "src/a.rb".into() },
+            Request::GoToTest { file: "src/a.rb".into() }, Request::Blame { file: "src/a.rb".into(), lines: lines(2, 4) },
+            Request::Log { file: "src/a.rb".into(), lines: lines(2, 900) },
+        ]);
+        let names: Vec<&str> = tools.log().0.iter().map(|e| e.tool.as_str()).collect();
+        assert_eq!(names.len(), 15);
+        assert_eq!(tools.log().0[1].summary, "src/a.rb:3 qty");
+    }
+
+    #[test]
+    fn out_of_project_paths_bad_arguments_and_unknown_tools_are_refused_before_the_backend() {
+        let backend = script(Answer::Files(vec![]));
+        let files = files();
+        let mut tools = Toolbox::new(sketch_task(), &backend, &files, &lineage::NoEvidence);
+        let cancel = Cancel::default();
+        let refused = |tools: &mut Toolbox<'_>, name: &str, args: &str| { let r = tools.call(name, args, &cancel); assert!(r.is_error, "{name} {args}"); r.text };
+        assert!(refused(&mut tools, "read", r#"{"file": "../secrets.txt", "start": 1, "end": 2}"#).contains("is not a path inside the project"));
+        assert!(refused(&mut tools, "read", r#"{"file": "/etc/passwd", "start": 1, "end": 2}"#).contains("is not a path inside the project"));
+        assert!(refused(&mut tools, "search", r#"{"text": "x", "folder": "../.."}"#).contains("is not a path inside the project"));
+        assert_eq!(refused(&mut tools, "read", r#"{"file": "a.rb", "start": 1, "end": 201}"#), "read at most 200 lines at a time; lines 1–201 are 201");
+        assert!(refused(&mut tools, "definition", r#"{"file": "a.rb", "line": 0, "symbol": "x"}"#).contains("line counts from 1"));
+        assert!(refused(&mut tools, "definition", r#"{"file": "a.rb"}"#).starts_with("The arguments do not match the tool's schema: missing field `line`"));
+        assert!(refused(&mut tools, "symbols", "").contains("missing field `query`"));
+        assert!(refused(&mut tools, "run_shell", "{}").starts_with("Lenz has no tool named run_shell in this run; the tools are symbols, definition"));
+        assert!(refused(&mut tools, "submit_lineage", "{}").starts_with("Lenz has no tool named submit_lineage"), "a Sketch run takes only submit_sketch");
+        assert!(backend.asked.borrow().is_empty(), "nothing reached the backend");
+        assert!(tools.log().0.iter().all(|e| matches!(e.outcome, Outcome::Refused(_))));
+    }
+
+    #[test]
+    fn project_path_refuses_links_that_leave_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("proj");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(dir.path().join("secret.txt"), "x").unwrap();
+        assert_eq!(project_path(&root, "src/new.rs").unwrap(), std::fs::canonicalize(&root).unwrap().join("src/new.rs"));
+        assert!(project_path(&root, "../secret.txt").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path(), root.join("out")).unwrap();
+            assert!(project_path(&root, "out/secret.txt").unwrap_err().contains("not a path inside the project"));
+            std::os::unix::fs::symlink(root.join("src"), root.join("inside")).unwrap();
+            assert!(project_path(&root, "inside/new.rs").is_ok());
+        }
+    }
+
+    #[test]
+    fn answers_are_compact_and_bounded() {
+        let many: Vec<Location> = (1..=120).map(|i| Location { file: "src/a.ts".into(), line: i, text: format!("  call(qty)  // {i}"), note: (i == 1).then(|| "write".into()) }).collect();
+        let text = render(&Answer::Locations(many));
+        assert!(text.starts_with("src/a.ts:1  call(qty)  // 1  [write]\nsrc/a.ts:2  call(qty)  // 2\n"), "{text}");
+        assert!(text.ends_with("… 70 more places not shown: narrow the request.\n"), "{text}");
+        assert_eq!(text.lines().count(), MAX_ITEMS + 1);
+        let long = Answer::Text { file: "a.rs".into(), start: 10, lines: (0..200).map(|_| "x".repeat(400)).collect() };
+        let text = render(&long);
+        assert!(text.chars().count() <= MAX_ANSWER_CHARS + 60, "{}", text.chars().count());
+        assert!(text.starts_with("a.rs:10–209\n   10  xxx") && text.contains("more lines not shown"));
+        assert_eq!(render(&Answer::Text { file: "a.rs".into(), start: 3, lines: vec!["    let x = 1;".into()] }), "a.rs:3–3\n    3      let x = 1;\n", "indentation is kept");
+        assert_eq!(render(&Answer::Diagnostics(vec![])), "No diagnostics found.\n".trim_end());
+        let blame = render(&Answer::Blame(vec![BlameLine { line: 4, commit: "49b41436084afc996e8".into(), author: "Ada".into(), date: "2026-12-16".into(), summary: "Cap quantities".into() }]));
+        assert_eq!(blame, "    4  49b4143608 2026-12-16 Ada  Cap quantities\n");
+        assert_eq!(render(&Answer::Files(vec!["test/cart_test.rb".into()])), "test/cart_test.rb\n");
+    }
+
+    #[test]
+    fn cancellation_stops_a_call_and_backend_errors_reach_the_agent() {
+        let backend = script(Answer::Files(vec!["x".into()]));
+        let files = files();
+        let mut tools = Toolbox::new(sketch_task(), &backend, &files, &lineage::NoEvidence);
+        let cancel = Cancel::default();
+        let reply = tools.call("search", r#"{"text": "cancel me"}"#, &cancel);
+        assert_eq!((reply.text.as_str(), reply.is_error), (CANCELLED, true), "cancelled mid-call: the answer is dropped");
+        assert_eq!(tools.log().0[0].outcome, Outcome::Cancelled);
+        let reply = tools.call("symbols", r#"{"query": "x"}"#, &cancel);
+        assert!(reply.is_error && backend.asked.borrow().len() == 1, "nothing new starts once cancelled");
+        let fresh = Cancel::default();
+        let reply = tools.call("hover", r#"{"file": "a.rb", "line": 1, "symbol": "broken"}"#, &fresh);
+        assert!(reply.is_error && reply.text.starts_with("No language server answers for Ruby here"));
+        assert!(matches!(tools.log().0[2].outcome, Outcome::Failed(_)));
+    }
+
+    #[test]
+    fn a_submission_is_checked_and_an_accepted_one_ends_the_run() {
+        let backend = script(Answer::Files(vec![]));
+        let files = files();
+        let mut tools = Toolbox::new(sketch_task(), &backend, &files, &lineage::NoEvidence);
+        let cancel = Cancel::default();
+        let bad = tools.call("submit_sketch", r#"{"case": {"subject": "speed", "value": "'pickup'"}, "lines": [{"text": "return 0", "origins": [{"start": 9, "end": 9}]}]}"#, &cancel);
+        assert!(bad.is_error && bad.text.contains("lines[0].origins[0]: lines 9–9 are outside the unit") && bad.submitted.is_none(), "{}", bad.text);
+        let good = tools.call("submit_sketch", r#"{"case": {"subject": "speed", "value": "'pickup'"}, "lines": [{"text": "return 0", "origins": [{"start": 3, "end": 3}]}]}"#, &cancel);
+        assert!(!good.is_error && matches!(good.submitted, Some(Submitted::Sketch(_))));
+        assert_eq!(tools.log().0.iter().map(|e| e.outcome.clone()).collect::<Vec<_>>(), [Outcome::Refused("1 problem(s)".into()), Outcome::Submitted]);
+    }
+
+    #[test]
+    fn a_run_offers_every_reading_tool_and_its_own_submit_tool_with_flat_schemas() {
+        let defs = definitions(&sketch_task());
+        assert_eq!(defs.len(), 16);
+        assert_eq!(defs.last().map(|d| d.name), Some("submit_sketch"));
+        for d in &defs {
+            assert_eq!(d.input_schema["type"], "object", "{}", d.name);
+            assert!(!d.input_schema.to_string().contains("$ref"), "{}", d.name);
+            assert!(Tool::from_name(d.name).is_some() && !d.description.is_empty());
+        }
+        let lineage_task = Task::Lineage(lineage::Question { direction: lineage::Direction::CameFrom, at: at("a.rb", 1, 1, None) });
+        assert_eq!(definitions(&lineage_task).last().map(|d| d.name), Some("submit_lineage"));
+    }
+
+    #[test]
+    fn the_log_is_bounded() {
+        let backend = script(Answer::Files(vec![]));
+        let files = files();
+        let mut tools = Toolbox::new(sketch_task(), &backend, &files, &lineage::NoEvidence);
+        let cancel = Cancel::default();
+        for _ in 0..MAX_LOG + 7 { tools.call("symbols", r#"{"query": "x"}"#, &cancel); }
+        assert_eq!((tools.log().0.len(), tools.log().1), (MAX_LOG, 7));
+    }
+}
