@@ -106,6 +106,10 @@ pub(crate) enum Prompt {
     /// the core's, so the modal keeps only the scroll offset (`top`) and the focus it last revealed (`at`).
     #[cfg_attr(not(feature = "ai"), allow(dead_code))]
     Agents,
+    /// Sketch for Case… or Compare Cases…: the core's Case picker ([`code_core::agent::sketch::Picker`]); its
+    /// proposals, selection and typed Case are the core's, so the modal keeps only the scroll offset (`top`).
+    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
+    CasePicker,
 }
 /// A terminal key as the core's adapter-neutral key, given to `f`; `None` for keys the core never names.
 pub(crate) fn core_key<R>(key: KeyEvent, f: impl FnOnce(&lenz_content::field_edit::Key) -> R) -> Option<R> {
@@ -280,6 +284,15 @@ pub(crate) struct App {
     /// The question, selection and view last drawn, so the list follows a changed selection only.
     #[cfg(feature = "ai")]
     pub(crate) lineage_seen: Option<(u64, Option<usize>, code_core::agent::lineage::View)>,
+    /// Keys go to the Sketch panel's list.
+    #[cfg(feature = "ai")]
+    pub sketch_focus: bool,
+    /// The Sketch list's first shown row.
+    #[cfg(feature = "ai")]
+    pub sketch_scroll: usize,
+    /// The selection and Case count last drawn, so the list follows a changed selection only.
+    #[cfg(feature = "ai")]
+    pub(crate) sketch_seen: Option<(Option<(usize, usize)>, usize)>,
     pub independent_view: Option<(usize, usize)>,
     pub quit: bool,
     pub quit_all: bool,
@@ -374,6 +387,12 @@ impl App {
             lineage_scroll: 0,
             #[cfg(feature = "ai")]
             lineage_seen: None,
+            #[cfg(feature = "ai")]
+            sketch_focus: false,
+            #[cfg(feature = "ai")]
+            sketch_scroll: 0,
+            #[cfg(feature = "ai")]
+            sketch_seen: None,
             independent_view: None,
             quit: false, quit_all: false,
             new_view: false,
@@ -799,7 +818,7 @@ impl App {
         if matches!(id, CommandId::ShowTerminal | CommandId::FocusTerminal | CommandId::NewTerminal | CommandId::NextTerminal | CommandId::PreviousTerminal) { self.log_focus = false; }
         if id == CommandId::ToggleActivityLog {
             #[cfg(feature = "ai")]
-            { self.lineage_focus = false; }
+            { self.lineage_focus = false; self.sketch_focus = false; }
             self.log_focus = !self.session.state().activity_log_shown();
             self.log_scroll = 0;
         }
@@ -1413,6 +1432,8 @@ impl App {
                 Prompt::Branches | Prompt::BranchMenu { .. } => self.dispatch(Command::CloseBranches),
                 #[cfg(feature = "ai")]
                 Prompt::Agents if self.session.state().agents().is_some() => self.dispatch(Command::CloseAgents),
+                #[cfg(feature = "ai")]
+                Prompt::CasePicker if self.session.state().case_picker().is_some() => self.dispatch(Command::Sketch(code_core::session::SketchCommand::Picker(code_core::session::PickerCommand::Dismiss))),
                 Prompt::Details { .. } if self.session.state().documentation().is_some() => {
                     self.dispatch(Command::CloseDocumentation)
                 }
@@ -1710,6 +1731,7 @@ impl App {
                 Prompt::Siblings { .. } => "Breadcrumb entries",
                 Prompt::Help => "Reader help",
                 Prompt::Agents => "AI Agents",
+                Prompt::CasePicker => "Case",
                 Prompt::Details { title, .. } => title,
                 Prompt::Branches => {
                     let Some(b) = self.session.state().branches() else { return String::new() };
@@ -1791,6 +1813,8 @@ impl App {
                 if self.log_focus && self.modal.is_none() && !self.session.state().terminal().focused() { return false; }
                 #[cfg(feature = "ai")]
                 if self.lineage_focus && self.session.state().lineage().is_some() && self.modal.is_none() && !self.session.state().terminal().focused() { return false; }
+                #[cfg(feature = "ai")]
+                if self.sketch_focus && self.session.state().sketch().is_some() && self.modal.is_none() && !self.session.state().terminal().focused() { return false; }
                 if self.modal.is_some() {
                     self.double_shift.key(false);
                     // Pasted into the folder-trust dialog: its focus goes back to Stay Restricted.
@@ -1799,6 +1823,8 @@ impl App {
                     }
                     #[cfg(feature = "ai")]
                     if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::Agents) { self.agents_paste(&text); return true; }
+                    #[cfg(feature = "ai")]
+                    if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::CasePicker) { self.picker_paste(&text); return true; }
                     self.edit_prompt(&text, false);
                 } else if self.session.state().terminal().focused() {
                     self.terminal_command(code_core::terminal::Command::Paste(text));
@@ -1849,6 +1875,8 @@ impl App {
     fn modal_key(&mut self, key: KeyEvent) {
         #[cfg(feature = "ai")]
         if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::Agents) { return self.agents_key(key); }
+        #[cfg(feature = "ai")]
+        if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::CasePicker) { return self.picker_key(key); }
         // The find box's own keys (the core's table for this keymap), and the keymap's find chords, before the field's
         // (Ctrl+H deletes a word there).
         if let Some(Modal { kind: Prompt::Find, secondary_focus, capture: None, .. }) = &self.modal && let Some(press) = key_press(key) {
@@ -2973,6 +3001,8 @@ impl App {
         }
         #[cfg(feature = "ai")]
         if self.lineage_focus && self.session.state().lineage().is_some() && self.lineage_key(key) { return; }
+        #[cfg(feature = "ai")]
+        if self.sketch_focus && self.session.state().sketch().is_some() && self.sketch_key(key) { return; }
         if self.modal.is_none() && self.focus == Focus::Text {
             let press = key_press(key).map(|mut press| {
                 if let KeyCode::Char(c) = key.code { press.key = c.to_string(); press.shift = false; }
@@ -3690,6 +3720,8 @@ impl App {
         self.hover = None;
         #[cfg(feature = "ai")]
         if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::Agents) { return self.agents_mouse(event); }
+        #[cfg(feature = "ai")]
+        if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::CasePicker) { return self.picker_mouse(event); }
         if self.modal.is_some() {
             if let Some(Modal { kind: Prompt::Details { kind: Details::Terminal(ticket), .. }, .. }) = self.modal.as_ref()
                 && event.kind == MouseEventKind::Down(MouseButton::Left)
@@ -3939,12 +3971,14 @@ impl App {
         }
         #[cfg(feature = "ai")]
         if self.layout.lineage.contains(point) && self.session.state().lineage().is_some() { return self.lineage_mouse(event); }
+        #[cfg(feature = "ai")]
+        if self.layout.sketch.contains(point) && self.session.state().sketch().is_some() { return self.sketch_mouse(event); }
         if self.layout.activity.contains(point) && self.session.state().activity_log_shown() {
             let maximum = self.session.state().activity_log_rows(self.layout.activity.width.saturating_sub(2) as usize).len().saturating_sub(self.layout.activity.height.saturating_sub(1) as usize);
             match event.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
                     #[cfg(feature = "ai")]
-                    { self.lineage_focus = false; }
+                    { self.lineage_focus = false; self.sketch_focus = false; }
                     self.log_focus = true;
                     self.terminal_command(code_core::terminal::Command::Focus(false));
                     if let Some((id, _)) = self.layout.controls.iter().find(|(_, rect)| rect.contains(point)) { self.run(*id); }
@@ -3958,7 +3992,7 @@ impl App {
         if event.kind == MouseEventKind::Down(MouseButton::Left) {
             self.log_focus = false;
             #[cfg(feature = "ai")]
-            { self.lineage_focus = false; }
+            { self.lineage_focus = false; self.sketch_focus = false; }
             if self.session.state().terminal().focused() { self.terminal_command(code_core::terminal::Command::Focus(false)); }
         }
         if self.session.state().completion().is_some() && self.layout.completion_doc.contains(point) {
@@ -4528,6 +4562,18 @@ impl App {
             (Some(body),None) => self.prompt(Prompt::Details {title:"File changed on disk",body,logo:false,kind:Details::Reconcile}),
             (None,Some(Modal {kind:Prompt::Details {kind:Details::Reconcile,..},..})) => self.modal=None,
             _=>{}
+        }
+        // The Case picker shows while the core keeps it; once a Case is asked, the Sketch panel takes the keys.
+        #[cfg(feature = "ai")]
+        match (self.session.state().case_picker().is_some(), &self.modal) {
+            // Set directly: `prompt` dispatches, and a dispatch syncs the prompts again.
+            (true, None) => self.modal = Some(Modal { kind: Prompt::CasePicker, input: String::new(), secondary: String::new(), secondary_focus: false, at: 0, top: 0,
+                reveal_selection: true, error: None, capture: None, selected: false, caret: None, editors: [None; 2] }),
+            (false, Some(Modal { kind: Prompt::CasePicker, .. })) => {
+                self.modal = None;
+                if self.session.state().sketch().is_some() { self.sketch_focus = true; self.lineage_focus = false; self.log_focus = false; }
+            }
+            _ => {}
         }
         let close=self.session.close_prompt().map(|p|p.text());
         match (close,&mut self.modal) {

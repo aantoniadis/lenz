@@ -307,6 +307,17 @@ impl SketchView {
     }
 }
 
+/// A faded line's gutter mark: `×` Lenz proved it cannot run for the Case, `~` the Agent says it does not.
+pub fn fade_mark(by: FadeBy) -> &'static str {
+    match by {
+        FadeBy::Proven => "×",
+        FadeBy::Model => "~",
+    }
+}
+
+/// What the gutter marks of faded lines mean, for the panel's hint line.
+pub const FADE_LEGEND: &str = "× cannot run for this Case · ~ the Agent says it does not run";
+
 /// How a part of a shown line reads; adapters pick the colors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {

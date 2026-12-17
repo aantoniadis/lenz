@@ -9,8 +9,11 @@ pub(super) struct ActivityLayout {
     pub visible: usize,
 }
 impl ReaderView {
-    /// The panels above the status bar: the Lineage pane and the Activity Log.
-    pub(super) fn activity_height(&self) -> f32 { self.log_height() + self.lineage_height() }
+    /// The panels above the status bar: the Lineage or Sketch pane and the Activity Log.
+    pub(super) fn activity_height(&self) -> f32 { self.log_height() + self.lineage_height() + self.sketch_height() }
+    /// No Sketch pane without the `ai` feature.
+    #[cfg(not(feature = "ai"))]
+    pub(super) fn sketch_height(&self) -> f32 { 0.0 }
     /// The Activity Log's height alone.
     pub(super) fn log_height(&self) -> f32 {
         if !self.session.state().activity_log_shown() { return 0.0; }

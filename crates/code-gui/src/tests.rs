@@ -33,6 +33,8 @@ mod project_syntax;
 mod agents;
 #[cfg(feature = "ai")]
 mod lineage;
+#[cfg(feature = "ai")]
+mod sketch;
 #[cfg(target_os = "linux")]
 mod composition_probe;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, size};

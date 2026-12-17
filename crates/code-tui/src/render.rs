@@ -7,6 +7,8 @@ mod details;
 mod agents;
 #[cfg(feature = "ai")]
 pub(crate) mod lineage;
+#[cfg(feature = "ai")]
+pub(crate) mod sketch;
 use crate::app::{App, Focus, Prompt};
 use lenz_content::find::FindOption;
 use lenz_content::icons::Icon;
@@ -46,6 +48,19 @@ pub(crate) struct Geometry {
     pub lineage: Rect,
     #[cfg(feature = "ai")]
     pub lineage_list: Rect,
+    /// The Sketch panel, its list below the header and status lines, and the column between Compare's two Cases
+    /// (`None`: one column).
+    #[cfg(feature = "ai")]
+    pub sketch: Rect,
+    #[cfg(feature = "ai")]
+    pub sketch_list: Rect,
+    #[cfg(feature = "ai")]
+    pub sketch_divider: Option<u16>,
+    /// The Case picker's rows (`None`: the typed Case's row) and buttons.
+    #[cfg(feature = "ai")]
+    pub picker_rows: Vec<(Rect, Option<usize>)>,
+    #[cfg(feature = "ai")]
+    pub picker_buttons: Vec<(Rect, code_core::session::PickerCommand)>,
     pub terminal: crate::terminal::Geometry,
     pub panes: Vec<PaneGeometry>,
     pub modal: Rect,
@@ -552,6 +567,8 @@ impl App {
         self.draw_terminal(frame, &mut geometry, &mut body, p);
         #[cfg(feature = "ai")]
         self.draw_lineage(frame, &mut geometry, &mut body, p);
+        #[cfg(feature = "ai")]
+        self.draw_sketch(frame, &mut geometry, &mut body, p);
         // A browser with no document uses the available cells; a focused virtual tree also remains
         // usable below the usual split threshold. Opening a member returns narrow windows to text.
         let archive_browser = !self.session.state().archive_tree().rows().is_empty()
@@ -1619,6 +1636,11 @@ impl App {
         #[cfg(feature = "ai")]
         if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::Agents) {
             self.draw_agents(frame, geometry, p);
+            return;
+        }
+        #[cfg(feature = "ai")]
+        if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::CasePicker) {
+            self.draw_picker(frame, geometry, p);
             return;
         }
         if let Some(text) = self.form_text() {
@@ -2928,7 +2950,9 @@ fn draw_source_row(
     let tab = view.tab();
     let Some(source_line) = view.snapshot().line_range(r.line) else { return };
     let changed = state.comparison_changed_line(tab.id(), r.line);
-    let base = if sticky { p.header_bg } else if changed { p.block[2] } else { p.bg };
+    // A Sketch's marks: the selected Sketch line's Origins are highlighted, faded lines are dimmed and marked.
+    let (fade, origin) = if sticky { (None, false) } else { sketch_marks(state, tab.id(), r.line) };
+    let base = if sticky { p.header_bg } else if origin { p.banner_bg } else if changed { p.block[2] } else { p.bg };
     fill(
         buf,
         Rect::new(gutter_x, y, area.right().saturating_sub(gutter_x), 1),
@@ -2941,7 +2965,7 @@ fn draw_source_row(
         None
     };
     let pointer = r.index == 0 && !sticky && lineage_pointer(state, tab.id()) == Some(r.line);
-    let mark_glyph = if pointer { "▶" } else if changed { "▌" } else if bookmark.is_some() { "●" } else { " " };
+    let mark_glyph = if pointer { "▶" } else if changed { "▌" } else if bookmark.is_some() { "●" } else if r.index == 0 && let Some(fade) = fade { fade } else { " " };
     let fold_mark = fold.map_or(" ", |(_, shut)| if shut { "▸" } else { "▾" });
     // The blame column first: the line's date and author on its commit's age shade (none on wrapped and sticky rows).
     let digits = number_cells(view.line_count()) as usize + 3;
@@ -3052,6 +3076,7 @@ fn draw_source_row(
         let mut st = style(p.fg, base);
         let (capture, mods) = view.style_at(r.line, byte);
         if let Some(capture) = capture { st = st.fg(color(p.syntax_color(capture))); }
+        if fade.is_some() { st = st.fg(color(p.dim)); }
         if mods & code_core::decor::MUTABLE != 0 { st = st.add_modifier(Modifier::UNDERLINED); }
         if mods & code_core::decor::DEPRECATED != 0 { st = st.add_modifier(Modifier::CROSSED_OUT); }
         let hint = cell.hint;
@@ -3168,6 +3193,17 @@ fn draw_source_row(
 fn lineage_pointer(state: &State, tab: code_core::tabs::TabId) -> Option<usize> { state.lineage_pointer(tab) }
 #[cfg(not(feature = "ai"))]
 fn lineage_pointer(_: &State, _: code_core::tabs::TabId) -> Option<usize> { None }
+
+/// Line `line`'s Sketch marks in tab `tab`: its fade's gutter mark, and whether it is an Origin of the selected Sketch
+/// line.
+#[cfg(feature = "ai")]
+fn sketch_marks(state: &State, tab: code_core::tabs::TabId, line: usize) -> (Option<&'static str>, bool) {
+    if state.sketch().is_none() { return (None, false); }
+    let fade = state.sketch_fades(tab).into_iter().find(|(n, _)| *n == line).map(|(_, by)| code_core::agent::sketch::fade_mark(by));
+    (fade, state.sketch_origins(tab).iter().any(|lines| lines.contains(&line)))
+}
+#[cfg(not(feature = "ai"))]
+fn sketch_marks(_: &State, _: code_core::tabs::TabId, _: usize) -> (Option<&'static str>, bool) { (None, false) }
 
 /// The Lineage value chip of `line`: its text, whether it is Replay's current step and whether its arithmetic fails.
 #[cfg(feature = "ai")]

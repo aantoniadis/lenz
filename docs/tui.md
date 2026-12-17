@@ -424,6 +424,23 @@ for an edge the language server confirms, `└┄` for one only the Agent claims
 draws a diagram of boxes in columns from origin to target with solid and dashed wires; the GUI falls back to the
 same list in windows too narrow for the diagram.
 
+**Navigate › Sketch** (AI builds only) retells the method at the caret for one Case. **Sketch for Case…** opens the
+same Case picker in both adapters: Cases proposed from the parameters' types, the branches on them and the call sites
+Lenz read (`speed = :express · 2 callers`, under a heading saying what they rest on), then **Other Case:** for a typed
+`subject = value`. Up/Down choose, typing and pastes go to the typed Case, Enter or a click on the selected row asks
+it, and Escape, Cancel or a dismissal asks nothing. The core runs the Case as it runs Lineage (cache, Context Pack,
+remote confirmation, Agent, checks), and only one Agent panel shows: a Sketch and a Lineage replace each other. The
+Sketch panel above the Activity Log shows the Case, the run's status (`3 lines · 4 of 12 faded`), the fade legend,
+then each line with its illustrative value and its Origins (`base = base * 2 + 5  = 21  ← 7–8`); lines the method's
+code changed since are dimmed. The editor dims the lines that do not run for the Case and marks them in the gutter:
+**×** where Lenz proved it from the branches, **~** where only the Agent says so. Selecting a line opens its Origins
+and highlights them in the editor. **Compare Cases…** (C in the panel) asks a second Case and shows both, line by line,
+with a value that differs in the modified colour; **Stop Comparing Cases** (the panel's One Case) drops the second.
+While the panel has focus, Up/Down/Home/End/Page keys select lines, Left/Right switch Cases, N asks another Case, Tab
+or F10 leaves and Escape closes; typing and pastes never reach the document. Parity gap: a Compare shows the Cases side
+by side from 72 columns (the TUI) or 72 characters' width (the GUI), and narrower ones unified, a line only the first
+Case has marked `-` and one only the second has marked `+`, with a shared line's two values as `= 8 → 4`.
+
 The editor's gutter marks the draft's changes against a named baseline in both adapters: **M** (blue) for a modified
 line, **A** (green) for an added one and **D** where lines were deleted above, each a letter and not only a colour.
 Tracked files compare with HEAD (unsaved edits included, so Save keeps the marks), new files say they are new, and
