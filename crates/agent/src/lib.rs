@@ -1,0 +1,13 @@
+//! Lenz's AI agents, without any frontend: their settings in `agents.toml` ([`config`], written by [`store`]), where
+//! their keys live ([`secrets`]), which one a feature asks in a project ([`policy`]) and whether it is ready
+//! ([`status`]). Nothing here runs at startup: callers read the file when an AI command or the AI Agents dialog
+//! needs it, and **Reload Agents** reads it again.
+pub mod config;
+pub mod policy;
+pub mod secrets;
+pub mod status;
+pub mod store;
+
+pub use config::{Agent, Config, Feature, Key, Kind, Project};
+pub use policy::Choice;
+pub use status::Status;

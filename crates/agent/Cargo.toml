@@ -1,0 +1,22 @@
+[package]
+name = "lenz-agent"
+description = "Lenz's AI agents: their settings, keys, choice per feature and project, and readiness"
+license = "MIT"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+lenz-content.workspace = true
+toml = "1.1.8"
+# Writes agents.toml keeping its comments, order and unknown keys.
+toml_edit = "0.25"
+# API keys in the OS keyring: Secret Service (pure Rust, zbus), Keychain, Credential Manager; already in the
+# workspace through Lenz SQL.
+keyring = "4"
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

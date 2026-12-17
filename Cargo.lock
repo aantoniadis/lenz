@@ -3664,6 +3664,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "lenz-agent"
+version = "0.0.32"
+dependencies = [
+ "keyring",
+ "lenz-content",
+ "tempfile",
+ "toml 1.2.1+spec-1.1.0",
+ "toml_edit 0.25.19+spec-1.1.0",
+]
+
+[[package]]
 name = "lenz-archive"
 version = "0.0.32"
 dependencies = [
