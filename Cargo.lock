@@ -3669,6 +3669,9 @@ version = "0.0.32"
 dependencies = [
  "keyring",
  "lenz-content",
+ "schemars",
+ "serde",
+ "serde_json",
  "tempfile",
  "toml 1.2.1+spec-1.1.0",
  "toml_edit 0.25.19+spec-1.1.0",
