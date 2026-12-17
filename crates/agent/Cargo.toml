@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 lenz-content.workspace = true
+# Source-marker and link rules, matched a line at a time; already in the workspace through lenz-content.
+regex = "1.13"
 toml = "1.1.8"
 # Writes agents.toml keeping its comments, order and unknown keys.
 toml_edit = "0.25"

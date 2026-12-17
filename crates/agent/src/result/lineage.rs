@@ -39,6 +39,10 @@ pub trait Evidence {
     /// The hand-off `kind` from `from` to `to` happens, at `at` when given: a call passing an argument, a return,
     /// an assignment.
     fn edge(&self, from: &Anchor, to: &Anchor, at: Option<&Anchor>, kind: EdgeKind) -> bool;
+    /// For a hand-off the evidence does not confirm: why `from` and `to` may still be linked, from Lenz's
+    /// string-keyed links ([`crate::markers::Rules::link_between`]): `same event name "order.paid"`. The edge
+    /// stays Claimed.
+    fn link(&self, from: &Anchor, to: &Anchor) -> Option<String> { let _ = (from, to); None }
 }
 
 /// No evidence: everything stays Claimed.
@@ -178,6 +182,9 @@ pub struct Edge {
     pub explanation: String,
     pub at: Option<Pinned>,
     pub support: Support,
+    /// For a Claimed edge, what suggests it anyway: `same event name "order.paid"`.
+    #[serde(default)]
+    pub evidence: Option<String>,
 }
 
 /// Which parts of a Lineage an edit has moved or made stale, by index.
@@ -275,7 +282,8 @@ pub fn check(submission: &Submission, question: &Question, snapshot: &dyn Snapsh
         let at = at.flatten();
         let ends = (&nodes.get(from)?.anchor.anchor, &nodes.get(to)?.anchor.anchor);
         let support = support(evidence.edge(ends.0, ends.1, at.as_ref().map(|p| &p.anchor), e.kind));
-        Some(Edge { from, to, kind: e.kind, explanation: e.explanation.clone(), at, support })
+        let link = (support == Support::Claimed).then(|| evidence.link(ends.0, ends.1)).flatten();
+        Some(Edge { from, to, kind: e.kind, explanation: e.explanation.clone(), at, support, evidence: link })
     }).collect();
     let focus = focus.unwrap_or_default();
     Ok(Lineage { format: FORMAT, direction: question.direction, focus, nodes, edges, steps })
@@ -413,12 +421,16 @@ export class Cart {
         })
     }
 
-    /// Evidence that confirms the `qty` symbol and the call passing it, nothing else.
+    /// Evidence that confirms the `qty` symbol and the call passing it, nothing else; it links the cap to the
+    /// push by a (pretend) shared key.
     struct Index;
     impl Evidence for Index {
         fn symbol(&self, _: &Anchor, symbol: &str) -> bool { symbol == "qty" }
         fn edge(&self, _: &Anchor, to: &Anchor, at: Option<&Anchor>, kind: EdgeKind) -> bool {
             kind == EdgeKind::Passed && to.file == "src/cart.ts" && at.is_some_and(|a| a.start == 4)
+        }
+        fn link(&self, from: &Anchor, to: &Anchor) -> Option<String> {
+            (from.start == 4 && to.start == 5 || from.file == "src/handler.ts" && to.start == 3).then(|| "same event name \"cart.add\"".into())
         }
     }
 
@@ -434,8 +446,10 @@ export class Cart {
         let support: Vec<_> = lineage.nodes.iter().map(|n| (n.id.as_str(), n.support)).collect();
         assert_eq!(support, [("query", Support::Claimed), ("qty", Support::Verified), ("param", Support::Verified), ("capped", Support::Claimed), ("pushed", Support::Claimed)],
             "param's \"verified\": true is ignored; the index confirms qty only");
-        let edges: Vec<_> = lineage.edges.iter().map(|e| (e.kind, e.support)).collect();
-        assert_eq!(edges, [(EdgeKind::Assigned, Support::Claimed), (EdgeKind::Passed, Support::Verified), (EdgeKind::Assigned, Support::Claimed), (EdgeKind::Assigned, Support::Claimed)]);
+        let edges: Vec<_> = lineage.edges.iter().map(|e| (e.kind, e.support, e.evidence.as_deref())).collect();
+        assert_eq!(edges, [(EdgeKind::Assigned, Support::Claimed, None), (EdgeKind::Passed, Support::Verified, None),
+            (EdgeKind::Assigned, Support::Claimed, None), (EdgeKind::Assigned, Support::Claimed, Some("same event name \"cart.add\""))],
+            "a link explains a Claimed edge and leaves it Claimed; a Verified edge needs none");
         assert_eq!(lineage.nodes[0].value, Some(Value { text: "\"12\"".into(), kind: super::super::ValueKind::Illustrative }));
         assert_eq!(lineage.step(4).map(|n| n.id.as_str()), Some("pushed"));
         let no_evidence = submit(&good().to_string(), &question(), &files(), &NoEvidence).unwrap();

@@ -41,6 +41,8 @@ pub enum Tool {
     Hover,
     CallSites,
     WriteSites,
+    Sources,
+    Links,
     Diagnostics,
     Read,
     Search,
@@ -54,8 +56,8 @@ pub enum Tool {
 
 impl Tool {
     /// Every reading tool; a run adds the one submit tool its task takes ([`Task::submit`]).
-    pub const READING: [Tool; 17] = [Tool::Symbols, Tool::Definition, Tool::References, Tool::IncomingCalls, Tool::OutgoingCalls, Tool::Supertypes,
-        Tool::Subtypes, Tool::Hover, Tool::CallSites, Tool::WriteSites, Tool::Diagnostics, Tool::Read, Tool::Search, Tool::Tests, Tool::GoToTest, Tool::Blame, Tool::Log];
+    pub const READING: [Tool; 19] = [Tool::Symbols, Tool::Definition, Tool::References, Tool::IncomingCalls, Tool::OutgoingCalls, Tool::Supertypes,
+        Tool::Subtypes, Tool::Hover, Tool::CallSites, Tool::WriteSites, Tool::Sources, Tool::Links, Tool::Diagnostics, Tool::Read, Tool::Search, Tool::Tests, Tool::GoToTest, Tool::Blame, Tool::Log];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -69,6 +71,8 @@ impl Tool {
             Tool::Hover => "hover",
             Tool::CallSites => "call_sites",
             Tool::WriteSites => "write_sites",
+            Tool::Sources => "sources",
+            Tool::Links => "links",
             Tool::Diagnostics => "diagnostics",
             Tool::Read => "read",
             Tool::Search => "search",
@@ -100,6 +104,13 @@ impl Tool {
                 (defaults included), and which values each parameter receives, counted.",
             Tool::WriteSites => "For the variable or field written on a line, list the places that assign, update or declare it, and how \
                 many places only read it.",
+            Tool::Sources => "List the lines in a file or folder where values enter the program: request parameters, environment \
+                variables, configuration, database queries, files, user input, network responses, the clock, randomness and named \
+                constants, matched by Lenz's rules per language and framework. Give name to keep only lines that mention it. Matches \
+                are hints from the text, not proof.",
+            Tool::Links => "Find code linked by a literal string key: events emitted and handled, injection names, message topics, \
+                callbacks and routes named by a string. Give the key, or the file and line of an emitter or receiver. Matches are \
+                by name only, so check each before relying on it.",
             Tool::Diagnostics => "List the errors and warnings Lenz knows for a file.",
             Tool::Read => "Read lines of a project file, numbered, at most 200 at a time.",
             Tool::Search => "Search the project's files for text (or a regular expression), with each match's line.",
@@ -119,6 +130,8 @@ impl Tool {
             Tool::Definition | Tool::References | Tool::IncomingCalls | Tool::OutgoingCalls | Tool::Supertypes | Tool::Subtypes | Tool::Hover
             | Tool::CallSites | Tool::WriteSites =>
                 result::schema_of::<Place>(),
+            Tool::Sources => result::schema_of::<SourcesArgs>(),
+            Tool::Links => result::schema_of::<LinksArgs>(),
             Tool::Diagnostics | Tool::Tests | Tool::GoToTest => result::schema_of::<FileArgs>(),
             Tool::Read | Tool::Blame | Tool::Log => result::schema_of::<RangeArgs>(),
             Tool::Search => result::schema_of::<SearchArgs>(),
@@ -186,6 +199,29 @@ pub struct SearchArgs {
     pub folder: Option<String>,
 }
 
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct SourcesArgs {
+    /// A file or folder, relative to the project folder; the whole project when left out.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Only lines that mention this name: `qty`, `region`.
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct LinksArgs {
+    /// The key as written in the code: `order.paid`, `fastShipping`.
+    #[serde(default)]
+    pub key: Option<String>,
+    /// Instead of a key: the file of a line that emits or receives one, relative to the project folder.
+    #[serde(default)]
+    pub file: Option<String>,
+    /// With file: the line, counted from 1.
+    #[serde(default)]
+    pub line: Option<u32>,
+}
+
 /// A call's checked arguments, for the [`Backend`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Request {
@@ -199,6 +235,10 @@ pub enum Request {
     CallSites(Place),
     /// The writes of the variable or field at a place.
     WriteSites(Place),
+    /// Where values enter, under `path` (the project when `None`), on lines mentioning `name` when given.
+    Sources { path: Option<String>, name: Option<String> },
+    /// The ends of a string-keyed link: the key's, or those of the keys on a line.
+    Links(LinkKey),
     Diagnostics { file: String },
     Read { file: String, lines: Lines },
     Search { text: String, regex: bool, folder: Option<String> },
@@ -206,6 +246,37 @@ pub enum Request {
     GoToTest { file: String },
     Blame { file: String, lines: Lines },
     Log { file: String, lines: Lines },
+}
+
+/// What a `links` call asks about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkKey {
+    Key(String),
+    Line { file: String, line: u32 },
+}
+
+/// The places linked by one literal key under one rule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Link {
+    pub key: String,
+    /// What the key names: `event`.
+    pub kind: String,
+    /// Why the ends are linked: `same event name`.
+    pub evidence: String,
+    pub emits: Vec<Location>,
+    pub receives: Vec<Location>,
+    /// Lines that use the key without saying which end they are.
+    pub mentions: Vec<Location>,
+}
+
+/// How much of the project a scan read.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scanned {
+    pub files: usize,
+    /// Files it did not read: too large, unreadable or past its limit.
+    pub skipped: usize,
+    /// Why the user's rules were not used, when they were not.
+    pub warning: Option<String>,
 }
 
 /// A place in the project an answer points at.
@@ -287,6 +358,9 @@ pub enum Answer {
     },
     /// A variable's or field's writes, each with a note saying how it writes.
     Writes { writes: Vec<Location>, reads: usize, unread: usize },
+    /// Where values enter; each location's note says what enters and by which rule.
+    Sources { found: Vec<Location>, scanned: Scanned },
+    Links { links: Vec<Link>, scanned: Scanned },
 }
 
 /// Whether a run has been cancelled; shared with the backend, which checks it between steps of long work.
@@ -485,6 +559,20 @@ fn parse(tool: Tool, arguments: &str) -> Result<Request, String> {
         Tool::Hover => Request::Hover(place(arguments)?),
         Tool::CallSites => Request::CallSites(place(arguments)?),
         Tool::WriteSites => Request::WriteSites(place(arguments)?),
+        Tool::Sources => {
+            let a: SourcesArgs = args(arguments)?;
+            let path = a.path.map(|p| p.trim_end_matches('/').to_owned()).filter(|p| !p.is_empty() && p != ".");
+            if let Some(path) = &path { file(path)?; }
+            Request::Sources { path, name: a.name.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty()) }
+        }
+        Tool::Links => {
+            let a: LinksArgs = args(arguments)?;
+            match (a.key.map(|k| k.trim().to_owned()).filter(|k| !k.is_empty()), a.file, a.line) {
+                (Some(key), None, None) => Request::Links(LinkKey::Key(key)),
+                (None, Some(f), Some(line)) if line > 0 => Request::Links(LinkKey::Line { file: file(&f)?, line }),
+                _ => return Err("give either key, or file and line (counted from 1)".into()),
+            }
+        }
         Tool::Diagnostics | Tool::Tests | Tool::GoToTest => {
             let a: FileArgs = args(arguments)?;
             let file = file(&a.file)?;
@@ -511,6 +599,14 @@ fn summarize(request: &Request) -> String {
         Request::Symbols { query } => query.clone(),
         Request::Definition(p) | Request::References(p) | Request::Hover(p) | Request::Calls { place: p, .. } | Request::Types { place: p, .. }
         | Request::CallSites(p) | Request::WriteSites(p) => place(p),
+        Request::Sources { path, name } => match (path, name) {
+            (Some(p), Some(n)) => format!("{n} in {p}"),
+            (Some(p), None) => p.clone(),
+            (None, Some(n)) => n.clone(),
+            (None, None) => "the project".into(),
+        },
+        Request::Links(LinkKey::Key(key)) => key.clone(),
+        Request::Links(LinkKey::Line { file, line }) => format!("{file}:{line}"),
         Request::Diagnostics { file } | Request::Tests { file } | Request::GoToTest { file } => file.clone(),
         Request::Read { file, lines } | Request::Blame { file, lines } | Request::Log { file, lines } => range(file, lines),
         Request::Search { text, folder, .. } => folder.as_ref().map_or_else(|| text.clone(), |f| format!("{text} in {f}")),
@@ -554,6 +650,28 @@ pub fn render(answer: &Answer) -> String {
             lines.extend(tally(*unread, "reference is in a file Lenz does not read", "references are in files Lenz does not read"));
             return fit(lines, usize::MAX, "lines");
         }
+        Answer::Sources { found, scanned } => {
+            let mut lines: Vec<String> = found.iter().take(MAX_ITEMS).map(located).collect();
+            if found.is_empty() { lines.push("No lines match Lenz's source rules.".into()); }
+            if found.len() > MAX_ITEMS { lines.push(format!("…and {} more; give a smaller path or a name.", found.len() - MAX_ITEMS)); }
+            lines.push("Matched on the text by Lenz's rules: where values may enter, to check by reading.".into());
+            lines.extend(scan_notes(scanned));
+            return fit(lines, usize::MAX, "lines");
+        }
+        Answer::Links { links, scanned } => {
+            let mut lines = vec![];
+            for link in links {
+                lines.push(format!("{:?} ({}; {})", link.key, link.kind, link.evidence));
+                for (what, places) in [("emitted", &link.emits), ("received", &link.receives), ("named", &link.mentions)] {
+                    lines.extend(places.iter().take(MAX_ITEMS).map(|l| format!("  {what} at {}", located(l))));
+                    if places.len() > MAX_ITEMS { lines.push(format!("  …and {} more {what}", places.len() - MAX_ITEMS)); }
+                }
+            }
+            if links.is_empty() { lines.push("No emitters or receivers of that key match Lenz's link rules.".into()); }
+            else { lines.push("Linked by the same literal key only: a Claimed link, not one a language server confirms.".into()); }
+            lines.extend(scan_notes(scanned));
+            return fit(lines, usize::MAX, "lines");
+        }
     };
     if total == 0 { return format!("No {what} found."); }
     fit(lines.into_iter().take(MAX_ITEMS).collect(), total, what)
@@ -567,6 +685,19 @@ fn tally(count: usize, one: &str, many: &str) -> Option<String> {
 const MAX_VALUES: usize = 8;
 
 /// The parameters, what each receives across the calls (most common first), then each call.
+/// `file:line  text  [note]`.
+fn located(l: &Location) -> String {
+    let note = l.note.as_ref().map(|n| format!("  [{n}]")).unwrap_or_default();
+    format!("{}:{}  {}{note}", l.file, l.line, shorten(&l.text, MAX_LINE_CHARS))
+}
+
+fn scan_notes(scanned: &Scanned) -> Vec<String> {
+    let mut lines = vec![format!("Read {} file(s) in the languages the rules cover.", scanned.files)];
+    lines.extend(tally(scanned.skipped, "file was not read (too large, unreadable or past the limit)", "files were not read (too large, unreadable or past the limit)"));
+    lines.extend(scanned.warning.clone());
+    lines
+}
+
 fn render_calls(parameters: Option<&[String]>, calls: &[CallSite], other: usize, unread: usize) -> String {
     let mut lines = Vec::new();
     match parameters {
@@ -668,7 +799,9 @@ mod tests {
         let cancel = Cancel::default();
         let place = r#"{"file": "src/a.rb", "line": 3, "symbol": "qty"}"#;
         for (name, args) in [("symbols", r#"{"query": " Cart "}"#), ("definition", place), ("references", place), ("incoming_calls", place),
-            ("outgoing_calls", place), ("supertypes", place), ("subtypes", place), ("hover", place), ("call_sites", place), ("write_sites", place), ("diagnostics", r#"{"file": "src/a.rb"}"#),
+            ("outgoing_calls", place), ("supertypes", place), ("subtypes", place), ("hover", place), ("call_sites", place), ("write_sites", place),
+            ("sources", r#"{"path": "app/", "name": " qty "}"#), ("sources", "{}"), ("links", r#"{"key": "order.paid"}"#), ("links", r#"{"file": "app/a.rb", "line": 4}"#),
+            ("diagnostics", r#"{"file": "src/a.rb"}"#),
             ("read", r#"{"file": "src/a.rb", "start": 1, "end": 200}"#), ("search", r#"{"text": "qty", "folder": "src/"}"#),
             ("tests", r#"{"file": "src/a.rb"}"#), ("go_to_test", r#"{"file": "src/a.rb"}"#), ("blame", r#"{"file": "src/a.rb", "start": 2, "end": 4}"#),
             ("log", r#"{"file": "src/a.rb", "start": 2, "end": 900}"#)] {
@@ -682,14 +815,39 @@ mod tests {
             Request::Calls { place: p.clone(), incoming: true }, Request::Calls { place: p.clone(), incoming: false },
             Request::Types { place: p.clone(), supertypes: true }, Request::Types { place: p.clone(), supertypes: false }, Request::Hover(p.clone()),
             Request::CallSites(p.clone()), Request::WriteSites(p),
+            Request::Sources { path: Some("app".into()), name: Some("qty".into()) }, Request::Sources { path: None, name: None },
+            Request::Links(LinkKey::Key("order.paid".into())), Request::Links(LinkKey::Line { file: "app/a.rb".into(), line: 4 }),
             Request::Diagnostics { file: "src/a.rb".into() }, Request::Read { file: "src/a.rb".into(), lines: lines(1, 200) },
             Request::Search { text: "qty".into(), regex: false, folder: Some("src".into()) }, Request::Tests { file: "src/a.rb".into() },
             Request::GoToTest { file: "src/a.rb".into() }, Request::Blame { file: "src/a.rb".into(), lines: lines(2, 4) },
             Request::Log { file: "src/a.rb".into(), lines: lines(2, 900) },
         ]);
         let names: Vec<&str> = tools.log().0.iter().map(|e| e.tool.as_str()).collect();
-        assert_eq!(names.len(), 17);
+        assert_eq!(names.len(), 21);
+        for bad in [r#"{"key": "a", "file": "x.rb", "line": 1}"#, r#"{"file": "x.rb"}"#, r#"{"file": "x.rb", "line": 0}"#, "{}"] {
+            assert_eq!(tools.call("links", bad, &cancel).text, "give either key, or file and line (counted from 1)", "{bad}");
+        }
+        assert!(tools.call("sources", r#"{"path": "../etc"}"#, &cancel).is_error);
         assert_eq!(tools.log().0[1].summary, "src/a.rb:3 qty");
+    }
+
+    #[test]
+    fn sources_and_links_render_as_hints_with_how_much_was_read() {
+        let at = |file: &str, line: u32, text: &str, note: Option<&str>| Location { file: file.into(), line, text: text.into(), note: note.map(Into::into) };
+        let scanned = Scanned { files: 12, skipped: 1, warning: Some("markers.toml is not used until it is fixed: …".into()) };
+        let sources = render(&Answer::Sources { found: vec![at("app/c.rb", 5, "    qty = params[:qty].to_i", Some("request: a request parameter (Rails)"))], scanned: scanned.clone() });
+        assert_eq!(sources, "app/c.rb:5  qty = params[:qty].to_i  [request: a request parameter (Rails)]\n\
+            Matched on the text by Lenz's rules: where values may enter, to check by reading.\n\
+            Read 12 file(s) in the languages the rules cover.\n\
+            1 file was not read (too large, unreadable or past the limit).\n\
+            markers.toml is not used until it is fixed: …\n");
+        let link = Link { key: "order.paid".into(), kind: "event".into(), evidence: "same event name".into(),
+            emits: vec![at("src/checkout.ts", 9, "bus.emit('order.paid', order)", None)], receives: vec![at("src/ship.ts", 2, "bus.on('order.paid', ship)", None)], mentions: vec![] };
+        let links = render(&Answer::Links { links: vec![link], scanned: Scanned { files: 3, ..Scanned::default() } });
+        assert_eq!(links, "\"order.paid\" (event; same event name)\n  emitted at src/checkout.ts:9  bus.emit('order.paid', order)\n\
+            \x20 received at src/ship.ts:2  bus.on('order.paid', ship)\n\
+            Linked by the same literal key only: a Claimed link, not one a language server confirms.\nRead 3 file(s) in the languages the rules cover.\n");
+        assert!(render(&Answer::Links { links: vec![], scanned: Scanned::default() }).starts_with("No emitters or receivers"));
     }
 
     #[test]
@@ -809,7 +967,7 @@ mod tests {
     #[test]
     fn a_run_offers_every_reading_tool_and_its_own_submit_tool_with_flat_schemas() {
         let defs = definitions(&sketch_task());
-        assert_eq!(defs.len(), 18);
+        assert_eq!(defs.len(), 20);
         assert_eq!(defs.last().map(|d| d.name), Some("submit_sketch"));
         for d in &defs {
             assert_eq!(d.input_schema["type"], "object", "{}", d.name);

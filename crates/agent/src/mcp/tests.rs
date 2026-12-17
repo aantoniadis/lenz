@@ -29,7 +29,7 @@ fn lenz_answers_the_handshake_lists_its_tools_and_runs_calls_through_the_toolbox
 
     let listed = result(&send(&message(3, "tools/list", json!({})), true));
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 18);
+    assert_eq!(tools.len(), 20);
     let submit = tools.iter().find(|t| t["name"] == "submit_sketch").expect("the task's submit tool");
     assert_eq!(submit["annotations"]["readOnlyHint"], true);
     assert_eq!(submit["inputSchema"]["type"], "object");

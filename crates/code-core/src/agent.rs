@@ -18,6 +18,7 @@ use crate::index::Indexed;
 use crate::semantics::Question;
 use crate::text::TextSnapshot;
 
+mod markers;
 mod sites;
 
 /// Locations an answer collects before it stops looking (rendering shows fewer).
@@ -404,6 +405,8 @@ impl Backend for Workspace {
             Request::Log { file, lines } => self.log(file, *lines),
             Request::CallSites(place) => { tools::project_path(&self.root, &place.file)?; self.call_sites(place, cancel) }
             Request::WriteSites(place) => { tools::project_path(&self.root, &place.file)?; self.write_sites(place, cancel) }
+            Request::Sources { path, name } => self.sources(path.as_deref(), name.as_deref(), cancel),
+            Request::Links(key) => self.links(key, cancel),
             Request::Definition(place) | Request::References(place) | Request::Calls { place, .. } | Request::Types { place, .. } | Request::Hover(place) => {
                 tools::project_path(&self.root, &place.file)?;
                 if let Some(semantic) = &self.semantic {
