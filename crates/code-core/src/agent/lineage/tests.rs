@@ -104,3 +104,49 @@ fn a_long_path_is_shortened_in_the_middle() {
     for i in 0..300 { v.note(format!("line {i}")); }
     assert_eq!((v.log.len(), v.log.first().map(String::as_str)), (MAX_LOG, Some("line 100")));
 }
+
+#[test]
+fn the_tree_starts_at_the_asked_value_and_shows_a_meeting_node_once() {
+    let mut v = view();
+    let rows = v.rows();
+    assert_eq!(rows.iter().map(|r| (r.depth, r.node, r.repeat)).collect::<Vec<_>>(), vec![(0, 3, false), (1, 2, false), (2, 0, false), (2, 1, false)]);
+    assert_eq!(rows.get(1).and_then(|r| r.edge), Some((EdgeKind::Assigned, Support::Claimed)));
+    assert_eq!(v.selected_row(&rows), Some(0));
+
+    // Two paths into one node: the second is a repeat and is not expanded again.
+    let mut graph = graph();
+    graph.nodes.push(node("copy", NodeKind::Transform, "cart.rb", 3, "copy", Some("12")));
+    graph.edges = vec![edge(0, 4), edge(4, 2), edge(0, 2), edge(1, 2), edge(2, 3)];
+    graph.steps = vec![0, 1, 4, 2, 3];
+    let fresh = Freshness { nodes: vec![Fresh::Current; 5], edges: vec![Fresh::Current; 5] };
+    let origin = v.origin.clone().expect("shown");
+    v.show(graph, origin, fresh);
+    let rows = v.rows();
+    assert_eq!(rows.iter().map(|r| (r.depth, r.node, r.repeat)).collect::<Vec<_>>(),
+        vec![(0, 3, false), (1, 2, false), (2, 4, false), (3, 0, false), (2, 0, true), (2, 1, false)]);
+
+    // Replay lists the steps in order.
+    v.view = View::Replay;
+    assert_eq!(v.rows().iter().map(|r| r.node).collect::<Vec<_>>(), vec![0, 1, 4, 2, 3]);
+    assert_eq!(v.step_label().as_deref(), Some("Step 1 of 5"));
+    v.go(Step::Last);
+    assert_eq!(v.step_label().as_deref(), Some("Step 5 of 5"));
+    assert_eq!(v.status_text(), "5 steps");
+    assert_eq!(v.status_line(), "Step 5 of 5");
+    v.view = View::Diagram;
+    assert_eq!(v.status_line(), "5 steps");
+
+    let mut empty = LineageView::new(2, v.question.clone(), "x".into(), None);
+    assert!(empty.rows().is_empty() && empty.step_label().is_none());
+    assert_eq!(empty.status_text(), "Gathering the code…");
+    empty.status = Status::Asking { agent: "claude".into() };
+    assert_eq!(empty.status_text(), "Asking claude…");
+}
+
+#[test]
+fn project_files_are_named_relative_with_forward_slashes() {
+    let root = Path::new("/work/shop");
+    assert_eq!(project_file(root, Path::new("/work/shop/src/cart.rb")).as_deref(), Some("src/cart.rb"));
+    assert_eq!(project_file(root, Path::new("/elsewhere/cart.rb")), None);
+    assert_eq!(project_file(root, root), None);
+}

@@ -8,33 +8,8 @@ use lenz_agent::ask::Filter;
 use lenz_agent::result::lineage::Direction;
 use std::sync::atomic::Ordering;
 
-const LOCAL: &str = "default = \"local\"\n[agents.local]\nkind = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\nmodel = \"qwen\"\n";
+use crate::session::lineage_demo::{answer, CART, LOCAL, ORDERS};
 const REMOTE: &str = "default = \"router\"\n[agents.router]\nkind = \"openai-compatible\"\nbase_url = \"https://openrouter.ai/api/v1\"\nmodel = \"m\"\napi_key_env = \"OPENROUTER_API_KEY\"\n";
-
-const CART: &str = "class Cart\n  def add(item, qty)\n    count = qty.to_i\n    @total = count * 2\n  end\nend\n";
-const ORDERS: &str = "class Orders\n  def create(params)\n    qty = params[:qty]\n    Cart.new.add(nil, qty)\n  end\nend\n";
-
-/// Where `count` at line 4 of cart.rb came from: the request's qty, passed to add, converted, used.
-fn answer() -> String {
-    serde_json::json!({
-        "focus": "used",
-        "nodes": [
-            {"id": "param", "kind": "source", "source": "request", "anchor": {"file": "orders.rb", "start": 3, "end": 3, "symbol": "qty"},
-             "label": "params[:qty]", "explanation": "The quantity arrives with the request.", "value": "\"3\""},
-            {"id": "qty", "kind": "transform", "anchor": {"file": "cart.rb", "start": 2, "end": 2, "symbol": "qty"},
-             "label": "qty", "explanation": "add receives it.", "value": "\"3\""},
-            {"id": "count", "kind": "transform", "anchor": {"file": "cart.rb", "start": 3, "end": 3, "symbol": "count"},
-             "label": "count", "explanation": "Converted to a number.", "value": "3"},
-            {"id": "used", "kind": "target", "anchor": {"file": "cart.rb", "start": 4, "end": 4, "symbol": "count"},
-             "label": "count", "explanation": "Doubled into the total.", "value": "3"}
-        ],
-        "edges": [
-            {"from": "param", "to": "qty", "kind": "passed", "explanation": "Passed to add.", "at": {"file": "orders.rb", "start": 4, "end": 4, "symbol": "add"}},
-            {"from": "qty", "to": "count", "kind": "assigned", "explanation": "qty.to_i"},
-            {"from": "count", "to": "used", "kind": "renamed", "explanation": "Read on the next line."}
-        ]
-    }).to_string()
-}
 
 struct Fixture {
     s: Session,
@@ -121,9 +96,22 @@ fn a_question_runs_the_agent_and_replay_steps_from_origin_to_target_opening_each
     s.dispatch(Command::Lineage(LineageCommand::Step(Step::Back)));
     assert_eq!((view(s).step, view(s).pointer()), (2, Some(("cart.rb", 3))));
     assert_eq!(view(s).values_so_far().iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["\"3\"", "\"3\"", "3"]);
+    // The pointer and chips of the open tab: Replay's step line, and the steps so far at their lines.
+    let tab = s.state().active().map(|t| t.id).expect("cart.rb");
+    assert_eq!(s.state().lineage_pointer(tab), Some(2), "line 3, counted from 0");
+    assert_eq!(s.state().lineage_chips(tab).iter().map(|c| (c.line, c.display(), c.current)).collect::<Vec<_>>(),
+        vec![(2, "e.g. qty = \"3\"".to_owned(), false), (3, "e.g. count = 3".to_owned(), true)]);
+    s.dispatch(Command::Lineage(LineageCommand::ToggleReplay));
+    assert_eq!(s.state().lineage_pointer(tab), None, "no pointer outside Replay");
+    assert_eq!(s.state().lineage_chips(tab).len(), 3, "the tree's chips: every step of the file");
+    s.dispatch(Command::Lineage(LineageCommand::ToggleReplay));
+    opened(s, "cart.rb");
     s.dispatch(Command::Lineage(LineageCommand::Select(0)));
     opened(s, "orders.rb");
     assert_eq!(view(s).step, 0);
+    let tab = s.state().active().map(|t| t.id).expect("orders.rb");
+    assert_eq!(s.state().lineage_chips(tab).iter().map(|c| (c.line, c.current)).collect::<Vec<_>>(), vec![(3, true)], "Replay's origin only");
+    assert_eq!(s.state().lineage_pointer(tab), Some(2));
     s.dispatch(Command::Lineage(LineageCommand::Select(99)));
     assert_eq!(view(s).step, 0, "a node the graph does not have changes nothing");
 

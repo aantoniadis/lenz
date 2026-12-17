@@ -271,6 +271,15 @@ pub(crate) struct App {
     /// The last left press in the terminal's cells (when, which cell, how many in a row), for word and line selection.
     pub(crate) terminal_clicks: Option<(Instant, (u16, u16), u8)>,
     pub log_scroll: usize,
+    /// Keys go to the Lineage panel's list.
+    #[cfg(feature = "ai")]
+    pub lineage_focus: bool,
+    /// The Lineage list's first shown row.
+    #[cfg(feature = "ai")]
+    pub lineage_scroll: usize,
+    /// The question, selection and view last drawn, so the list follows a changed selection only.
+    #[cfg(feature = "ai")]
+    pub(crate) lineage_seen: Option<(u64, Option<usize>, code_core::agent::lineage::View)>,
     pub independent_view: Option<(usize, usize)>,
     pub quit: bool,
     pub quit_all: bool,
@@ -359,6 +368,12 @@ impl App {
             terminal_drag: None,
             terminal_clicks: None,
             log_scroll: 0,
+            #[cfg(feature = "ai")]
+            lineage_focus: false,
+            #[cfg(feature = "ai")]
+            lineage_scroll: 0,
+            #[cfg(feature = "ai")]
+            lineage_seen: None,
             independent_view: None,
             quit: false, quit_all: false,
             new_view: false,
@@ -783,8 +798,19 @@ impl App {
         }
         if matches!(id, CommandId::ShowTerminal | CommandId::FocusTerminal | CommandId::NewTerminal | CommandId::NextTerminal | CommandId::PreviousTerminal) { self.log_focus = false; }
         if id == CommandId::ToggleActivityLog {
+            #[cfg(feature = "ai")]
+            { self.lineage_focus = false; }
             self.log_focus = !self.session.state().activity_log_shown();
             self.log_scroll = 0;
+        }
+        // A Lineage question's panel takes the keys, as the Activity Log's does when shown.
+        #[cfg(feature = "ai")]
+        if matches!(id, CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore)
+            && self.session.disabled(id).is_none()
+        {
+            self.lineage_focus = true;
+            self.lineage_scroll = 0;
+            self.log_focus = false;
         }
         // A command acts on the explorer's highlighted row, which only this adapter knows.
         if id.targets_explorer() {
@@ -1763,6 +1789,8 @@ impl App {
             }
             Event::Paste(text) => {
                 if self.log_focus && self.modal.is_none() && !self.session.state().terminal().focused() { return false; }
+                #[cfg(feature = "ai")]
+                if self.lineage_focus && self.session.state().lineage().is_some() && self.modal.is_none() && !self.session.state().terminal().focused() { return false; }
                 if self.modal.is_some() {
                     self.double_shift.key(false);
                     // Pasted into the folder-trust dialog: its focus goes back to Stay Restricted.
@@ -2943,6 +2971,8 @@ impl App {
             }
             return;
         }
+        #[cfg(feature = "ai")]
+        if self.lineage_focus && self.session.state().lineage().is_some() && self.lineage_key(key) { return; }
         if self.modal.is_none() && self.focus == Focus::Text {
             let press = key_press(key).map(|mut press| {
                 if let KeyCode::Char(c) = key.code { press.key = c.to_string(); press.shift = false; }
@@ -3907,10 +3937,14 @@ impl App {
             self.dispatch(Command::ApplyCodeAction);
             return;
         }
+        #[cfg(feature = "ai")]
+        if self.layout.lineage.contains(point) && self.session.state().lineage().is_some() { return self.lineage_mouse(event); }
         if self.layout.activity.contains(point) && self.session.state().activity_log_shown() {
             let maximum = self.session.state().activity_log_rows(self.layout.activity.width.saturating_sub(2) as usize).len().saturating_sub(self.layout.activity.height.saturating_sub(1) as usize);
             match event.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
+                    #[cfg(feature = "ai")]
+                    { self.lineage_focus = false; }
                     self.log_focus = true;
                     self.terminal_command(code_core::terminal::Command::Focus(false));
                     if let Some((id, _)) = self.layout.controls.iter().find(|(_, rect)| rect.contains(point)) { self.run(*id); }
@@ -3923,6 +3957,8 @@ impl App {
         }
         if event.kind == MouseEventKind::Down(MouseButton::Left) {
             self.log_focus = false;
+            #[cfg(feature = "ai")]
+            { self.lineage_focus = false; }
             if self.session.state().terminal().focused() { self.terminal_command(code_core::terminal::Command::Focus(false)); }
         }
         if self.session.state().completion().is_some() && self.layout.completion_doc.contains(point) {

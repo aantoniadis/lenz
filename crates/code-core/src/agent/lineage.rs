@@ -4,7 +4,10 @@
 use lenz_agent::ask::Filter;
 use lenz_agent::cache::Model;
 use lenz_agent::result::lineage::{Arith, Direction, Freshness, Lineage, Node, NodeKind, Question};
+pub use lenz_agent::result::lineage::EdgeKind;
+pub use lenz_agent::result::Support;
 use lenz_agent::result::{Fresh, ValueKind};
+use std::path::Path;
 
 /// Progress lines a run keeps; older ones are dropped.
 pub const MAX_LOG: usize = 200;
@@ -74,6 +77,30 @@ pub struct Chip {
     pub mismatch: Option<String>,
     /// Replay's current step.
     pub current: bool,
+}
+
+/// A row of the panel's list: in the diagram view the indented tree from the asked value (the TUI draws it instead
+/// of a diagram), in Replay the steps in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub depth: usize,
+    pub node: usize,
+    /// The edge to the row's parent: how the value moved and whether the language server confirms it.
+    pub edge: Option<(EdgeKind, Support)>,
+    /// The node is already shown higher up (two paths meet): it is not expanded again.
+    pub repeat: bool,
+}
+
+impl Chip {
+    /// As drawn at the line's end: `e.g. qty = 12` for an illustration, `qty = 12` when recorded, and what the
+    /// expression gives when the arithmetic re-check disagrees: `price * qty = 37 (gives 36)`.
+    pub fn display(&self) -> String {
+        let lead = if self.recorded { "" } else { "e.g. " };
+        match &self.mismatch {
+            Some(expected) => format!("{lead}{} (gives {expected})", self.text),
+            None => format!("{lead}{}", self.text),
+        }
+    }
 }
 
 /// One Lineage question and what it has shown so far.
@@ -253,6 +280,72 @@ impl LineageView {
         chips
     }
 
+    /// What the run is doing, or how it ended, in a line.
+    pub fn status_text(&self) -> String {
+        match &self.status {
+            Status::Preparing => "Gathering the code…".into(),
+            Status::Confirming => "Waiting for the confirmation".into(),
+            Status::Asking { agent } => format!("Asking {agent}…"),
+            Status::Done => {
+                let steps = self.steps();
+                let cached = self.origin.as_ref().is_some_and(|o| o.cached);
+                format!("{steps} step{}{}", if steps == 1 { "" } else { "s" }, if cached { " · from the cache" } else { "" })
+            }
+            Status::Failed(why) => why.clone(),
+            Status::Cancelled => "Cancelled".into(),
+        }
+    }
+
+    /// The panel's status line: Replay's position once the graph is shown there, else [`Self::status_text`].
+    pub fn status_line(&self) -> String {
+        match self.step_label().filter(|_| self.view == View::Replay && self.status == Status::Done) {
+            Some(step) if self.origin.as_ref().is_some_and(|o| o.cached) => format!("{step} · from the cache"),
+            Some(step) => step,
+            None => self.status_text(),
+        }
+    }
+
+    /// Replay's position: `Step 3 of 7`.
+    pub fn step_label(&self) -> Option<String> {
+        let count = self.steps();
+        (count > 0).then(|| format!("Step {} of {count}", self.step.min(count - 1) + 1))
+    }
+
+    /// The list rows of the current view: the tree from the asked value, or Replay's steps.
+    pub fn rows(&self) -> Vec<Row> {
+        let Some(graph) = &self.graph else { return Vec::new() };
+        if self.view == View::Replay {
+            return graph.steps.iter().map(|&node| Row { depth: 0, node, edge: None, repeat: false }).collect();
+        }
+        let backward = graph.direction == Direction::CameFrom;
+        let mut rows = Vec::with_capacity(graph.nodes.len());
+        let mut shown = vec![false; graph.nodes.len()];
+        let mut stack: Vec<Row> = Vec::new();
+        let roots = std::iter::once(graph.focus).chain(graph.steps.iter().copied());
+        for root in roots {
+            if shown.get(root).is_none_or(|s| *s) { continue; }
+            stack.push(Row { depth: 0, node: root, edge: None, repeat: false });
+            while let Some(mut row) = stack.pop() {
+                let Some(seen) = shown.get_mut(row.node) else { continue };
+                row.repeat = *seen;
+                *seen = true;
+                rows.push(row);
+                if row.repeat { continue; }
+                let children = graph.edges.iter().filter(|e| if backward { e.to == row.node } else { e.from == row.node })
+                    .map(|e| Row { depth: row.depth + 1, node: if backward { e.from } else { e.to }, edge: Some((e.kind, e.support)), repeat: false });
+                let children: Vec<Row> = children.collect();
+                stack.extend(children.into_iter().rev());
+            }
+        }
+        rows
+    }
+
+    /// The row of the selected node, the first where it repeats.
+    pub fn selected_row(&self, rows: &[Row]) -> Option<usize> {
+        let selected = self.selected?;
+        rows.iter().position(|r| r.node == selected)
+    }
+
     /// A step's one-line summary, for lists and the TUI's tree: `mutation  this.items  [] → [{…}]  src/cart.ts:5`.
     pub fn describe(&self, node: usize) -> Option<String> {
         let n = self.graph.as_ref()?.nodes.get(node)?;
@@ -260,6 +353,23 @@ impl LineageView {
         let value = value_text(n).map(|v| format!("  {v}")).unwrap_or_default();
         let stale = if self.stale(node) { "  (changed since)" } else { "" };
         Some(format!("{}  {}{value}  {file}:{start}{stale}", kind_label(n.kind), n.label))
+    }
+}
+
+/// A file's path in the project as Lineage anchors name it: `src/cart.ts`. `None` outside `root`.
+pub fn project_file(root: &Path, source: &Path) -> Option<String> {
+    let relative = source.strip_prefix(root).ok()?;
+    let file = relative.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+    (!file.is_empty()).then_some(file)
+}
+
+pub fn edge_label(kind: EdgeKind) -> &'static str {
+    match kind {
+        EdgeKind::Passed => "passed",
+        EdgeKind::Returned => "returned",
+        EdgeKind::Assigned => "assigned",
+        EdgeKind::Renamed => "renamed",
+        EdgeKind::Merged => "merged",
     }
 }
 

@@ -117,7 +117,7 @@ mod lineage_work;
 #[cfg(feature = "ai")]
 pub use lineage_work::{LineageCommand, LineageEvent, NO_NAME as LINEAGE_NO_NAME, NO_PROJECT as LINEAGE_NO_PROJECT, NO_PROJECT_FILE as LINEAGE_NO_PROJECT_FILE};
 #[cfg(all(feature = "ai", any(test, feature = "test-support")))]
-pub use lineage_work::ScriptedAgent;
+pub use lineage_work::{lineage_demo, ScriptedAgent};
 /// A feature that asks an Agent (Lineage, Sketch).
 #[cfg(feature = "ai")]
 pub use lenz_agent::config::Feature as AiFeature;
@@ -3302,6 +3302,29 @@ impl State {
     /// The Lineage panel, while open: its question, run status, graph, Replay's step and selection, adapters draw.
     #[cfg(feature = "ai")]
     pub fn lineage(&self) -> Option<&crate::agent::lineage::LineageView> { self.lineage.as_ref() }
+    /// Tab `tab`'s path in the project as the Lineage names it, while a Lineage with a graph is open.
+    #[cfg(feature = "ai")]
+    fn lineage_file(&self, tab: TabId) -> Option<String> {
+        self.lineage.as_ref()?.graph.as_ref()?;
+        let root = self.project.as_ref()?.root();
+        crate::agent::lineage::project_file(root, &self.tabs.iter().find(|t| t.id == tab)?.source)
+    }
+    /// Replay's execution pointer in tab `tab`: its line, counted from 0, while Replay is shown.
+    #[cfg(feature = "ai")]
+    pub fn lineage_pointer(&self, tab: TabId) -> Option<usize> {
+        let view = self.lineage.as_ref().filter(|v| v.view == crate::agent::lineage::View::Replay)?;
+        let file = self.lineage_file(tab)?;
+        let (at, line) = view.pointer()?;
+        (at == file).then(|| line.saturating_sub(1) as usize)
+    }
+    /// The Lineage value chips of tab `tab`, by line; adapters draw them after the line's text.
+    #[cfg(feature = "ai")]
+    pub fn lineage_chips(&self, tab: TabId) -> Vec<crate::agent::lineage::Chip> {
+        match (self.lineage.as_ref(), self.lineage_file(tab)) {
+            (Some(view), Some(file)) => view.chips(&file),
+            _ => Vec::new(),
+        }
+    }
     /// The open AI Agents dialog as lines and buttons, the same in both adapters.
     #[cfg(feature = "ai")]
     pub fn agents_sheet(&self) -> Option<crate::chrome::agents::Sheet> { self.agents.as_ref().map(crate::chrome::agents::sheet) }

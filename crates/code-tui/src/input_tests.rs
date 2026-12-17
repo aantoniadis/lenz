@@ -47,6 +47,9 @@ mod hierarchy_marks;
 #[cfg(feature = "ai")]
 #[path = "input_tests/agents.rs"]
 mod agents;
+#[cfg(feature = "ai")]
+#[path = "input_tests/lineage.rs"]
+mod lineage;
 use crossterm::event::{KeyEvent, KeyModifiers};
 use lenz_content::theme::{ThemeOverrides, ThemePaths};
 use std::{

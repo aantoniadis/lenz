@@ -134,9 +134,7 @@ impl Session {
         let project = self.state.project.as_ref().ok_or(NO_PROJECT)?;
         let tab = self.state.active().ok_or(NO_PROJECT_FILE)?;
         let view = self.state.view(tab.id).ok_or(NO_PROJECT_FILE)?;
-        let relative = tab.source.strip_prefix(project.root()).map_err(|_| NO_PROJECT_FILE)?;
-        let file = relative.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
-        if file.is_empty() { return Err(NO_PROJECT_FILE); }
+        let file = crate::agent::lineage::project_file(project.root(), &tab.source).ok_or(NO_PROJECT_FILE)?;
         let caret = view.tab().selection().ok_or(NO_NAME)?;
         let snapshot = view.snapshot();
         let word = snapshot.copy_range(snapshot.word_at(caret.head)).unwrap_or_default();
@@ -419,3 +417,36 @@ impl Runner for ScriptedAgent {
     }
 }
 
+
+/// The scripted Lineage scenario the core's, the GUI's and the TUI's tests replay: a Ruby project where `count` at
+/// line 4 of cart.rb came from a request's `qty`, and a local Agent set up for it.
+#[cfg(any(test, feature = "test-support"))]
+pub mod lineage_demo {
+    /// `agents.toml` with one local Agent: no first-send confirmation.
+    pub const LOCAL: &str = "default = \"local\"\n[agents.local]\nkind = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\nmodel = \"qwen\"\n";
+
+    pub const CART: &str = "class Cart\n  def add(item, qty)\n    count = qty.to_i\n    @total = count * 2\n  end\nend\n";
+    pub const ORDERS: &str = "class Orders\n  def create(params)\n    qty = params[:qty]\n    Cart.new.add(nil, qty)\n  end\nend\n";
+
+    /// Where `count` at line 4 of cart.rb came from: the request's qty, passed to add, converted, used.
+    pub fn answer() -> String {
+        serde_json::json!({
+            "focus": "used",
+            "nodes": [
+                {"id": "param", "kind": "source", "source": "request", "anchor": {"file": "orders.rb", "start": 3, "end": 3, "symbol": "qty"},
+                 "label": "params[:qty]", "explanation": "The quantity arrives with the request.", "value": "\"3\""},
+                {"id": "qty", "kind": "transform", "anchor": {"file": "cart.rb", "start": 2, "end": 2, "symbol": "qty"},
+                 "label": "qty", "explanation": "add receives it.", "value": "\"3\""},
+                {"id": "count", "kind": "transform", "anchor": {"file": "cart.rb", "start": 3, "end": 3, "symbol": "count"},
+                 "label": "count", "explanation": "Converted to a number.", "value": "3"},
+                {"id": "used", "kind": "target", "anchor": {"file": "cart.rb", "start": 4, "end": 4, "symbol": "count"},
+                 "label": "count", "explanation": "Doubled into the total.", "value": "3"}
+            ],
+            "edges": [
+                {"from": "param", "to": "qty", "kind": "passed", "explanation": "Passed to add.", "at": {"file": "orders.rb", "start": 4, "end": 4, "symbol": "add"}},
+                {"from": "qty", "to": "count", "kind": "assigned", "explanation": "qty.to_i"},
+                {"from": "count", "to": "used", "kind": "renamed", "explanation": "Read on the next line."}
+            ]
+        }).to_string()
+    }
+}

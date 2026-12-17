@@ -5,6 +5,8 @@ mod terminal;
 mod details;
 #[cfg(feature = "ai")]
 mod agents;
+#[cfg(feature = "ai")]
+pub(crate) mod lineage;
 use crate::app::{App, Focus, Prompt};
 use lenz_content::find::FindOption;
 use lenz_content::icons::Icon;
@@ -39,6 +41,11 @@ pub(crate) struct Geometry {
     pub results_panel: Rect,
     pub results_divider: Option<u16>,
     pub activity: Rect,
+    /// The Lineage panel, and its list below the header, status and breadcrumb lines.
+    #[cfg(feature = "ai")]
+    pub lineage: Rect,
+    #[cfg(feature = "ai")]
+    pub lineage_list: Rect,
     pub terminal: crate::terminal::Geometry,
     pub panes: Vec<PaneGeometry>,
     pub modal: Rect,
@@ -543,6 +550,8 @@ impl App {
         );
         self.draw_activity(frame, &mut geometry, &mut body, p);
         self.draw_terminal(frame, &mut geometry, &mut body, p);
+        #[cfg(feature = "ai")]
+        self.draw_lineage(frame, &mut geometry, &mut body, p);
         // A browser with no document uses the available cells; a focused virtual tree also remains
         // usable below the usual split threshold. Opening a member returns narrow windows to text.
         let archive_browser = !self.session.state().archive_tree().rows().is_empty()
@@ -2931,7 +2940,8 @@ fn draw_source_row(
     } else {
         None
     };
-    let mark_glyph = if changed { "▌" } else if bookmark.is_some() { "●" } else { " " };
+    let pointer = r.index == 0 && !sticky && lineage_pointer(state, tab.id()) == Some(r.line);
+    let mark_glyph = if pointer { "▶" } else if changed { "▌" } else if bookmark.is_some() { "●" } else { " " };
     let fold_mark = fold.map_or(" ", |(_, shut)| if shut { "▸" } else { "▾" });
     // The blame column first: the line's date and author on its commit's age shade (none on wrapped and sticky rows).
     let digits = number_cells(view.line_count()) as usize + 3;
@@ -2998,6 +3008,10 @@ fn draw_source_row(
             p.gutter_bg,
         ),
     );
+    // Replay's execution pointer: the step's line, in the gutter.
+    if pointer && let Some(cell) = buf.cell_mut((gutter_x.saturating_add(MARKER_CELLS), y)).filter(|_| gutter_x.saturating_add(MARKER_CELLS) < area.x) {
+        cell.set_fg(color(p.accent));
+    }
     if r.index == 0 && gutter_x.saturating_add(MARKER_CELLS) <= area.x {
         if let Some(change) = change {
             buf[(gutter_x, y)].set_fg(color(change.color(p)));
@@ -3130,6 +3144,14 @@ fn draw_source_row(
             let message = format!("{}: {}{extra}", problem.severity.label(), problem.message);
             line(buf, Rect::new(x, y, area.right() - x, 1), &message, style(fg, base));
         }
+    } else if r.last && !sticky && native.end.is_some() && !native.pending && let Some((text, current, mismatch)) = lineage_chip(state, tab.id(), r.line) {
+        // A Lineage value: the step's name and example value, where no problem is labelled on that line.
+        let x = end_x.saturating_add(if fold.is_some_and(|(_, shut)| shut) { 2 } else { 0 }).saturating_add(2);
+        if x < area.right() {
+            let fg = if mismatch { p.error } else { p.accent };
+            let bg = if current { p.selected_bg } else { p.fold_bg };
+            line(buf, Rect::new(x, y, area.right() - x, 1), &format!(" {text} "), style(fg, bg));
+        }
     } else if r.last && !sticky && native.end.is_some() && !native.pending
         && let Some((_, commit)) = state.caret_blame(tab.id()).filter(|(line, _)| *line == r.line) {
         // Inline blame: the caret line's commit, faint, where no problem is labelled on that line.
@@ -3140,6 +3162,22 @@ fn draw_source_row(
     }
 
 }
+
+/// Replay's execution pointer in tab `tab`: its line.
+#[cfg(feature = "ai")]
+fn lineage_pointer(state: &State, tab: code_core::tabs::TabId) -> Option<usize> { state.lineage_pointer(tab) }
+#[cfg(not(feature = "ai"))]
+fn lineage_pointer(_: &State, _: code_core::tabs::TabId) -> Option<usize> { None }
+
+/// The Lineage value chip of `line`: its text, whether it is Replay's current step and whether its arithmetic fails.
+#[cfg(feature = "ai")]
+fn lineage_chip(state: &State, tab: code_core::tabs::TabId, line: usize) -> Option<(String, bool, bool)> {
+    state.lineage()?;
+    let chip = state.lineage_chips(tab).into_iter().find(|c| c.line as usize == line + 1)?;
+    Some((chip.display(), chip.current, chip.mismatch.is_some()))
+}
+#[cfg(not(feature = "ai"))]
+fn lineage_chip(_: &State, _: code_core::tabs::TabId, _: usize) -> Option<(String, bool, bool)> { None }
 
 fn draw_image(buf: &mut Buffer, area: Rect, pixels: &lenz_content::image::Pixels, p: &Palette) {
     if area.is_empty() || pixels.width() == 0 || pixels.height() == 0 {
