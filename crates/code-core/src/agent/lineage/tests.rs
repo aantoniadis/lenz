@@ -125,6 +125,8 @@ fn the_tree_starts_at_the_asked_value_and_shows_a_meeting_node_once() {
     assert_eq!(rows.iter().map(|r| (r.depth, r.node, r.repeat)).collect::<Vec<_>>(),
         vec![(0, 3, false), (1, 2, false), (2, 4, false), (3, 0, false), (2, 0, true), (2, 1, false)]);
 
+    // The diagram's columns: the longest path from an origin, so copy sits between price and the merge.
+    assert_eq!(v.columns(), vec![0, 0, 2, 3, 1]);
     // Replay lists the steps in order.
     v.view = View::Replay;
     assert_eq!(v.rows().iter().map(|r| r.node).collect::<Vec<_>>(), vec![0, 1, 4, 2, 3]);
@@ -137,7 +139,7 @@ fn the_tree_starts_at_the_asked_value_and_shows_a_meeting_node_once() {
     assert_eq!(v.status_line(), "5 steps");
 
     let mut empty = LineageView::new(2, v.question.clone(), "x".into(), None);
-    assert!(empty.rows().is_empty() && empty.step_label().is_none());
+    assert!(empty.rows().is_empty() && empty.step_label().is_none() && empty.columns().is_empty());
     assert_eq!(empty.status_text(), "Gathering the code…");
     empty.status = Status::Asking { agent: "claude".into() };
     assert_eq!(empty.status_text(), "Asking claude…");

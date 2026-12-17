@@ -9,7 +9,10 @@ pub(super) struct ActivityLayout {
     pub visible: usize,
 }
 impl ReaderView {
-    pub(super) fn activity_height(&self) -> f32 {
+    /// The panels above the status bar: the Lineage pane and the Activity Log.
+    pub(super) fn activity_height(&self) -> f32 { self.log_height() + self.lineage_height() }
+    /// The Activity Log's height alone.
+    pub(super) fn log_height(&self) -> f32 {
         if !self.session.state().activity_log_shown() { return 0.0; }
         let available = (self.height - self.status_h() - toolbar_h() - line_h()).max(0.0);
         ((available / 3.0 / line_h()).floor().min(9.0).max(if available >= 3.0 * line_h() { 2.0 } else { 0.0 })) * line_h()
@@ -58,9 +61,9 @@ impl ReaderView {
         (!label.is_empty()).then(|| (Bounds { origin: point(px(right - width), px(self.height - self.status_h())), size: size(px(width), px(self.status_h())) }, label, unavailable))
     }
     pub(super) fn activity_layout(&mut self) -> Option<ActivityLayout> {
-        let height = self.activity_height();
+        let height = self.log_height();
         if height == 0.0 { return None; }
-        let top = self.height - self.status_h() - self.activity_height();
+        let top = self.height - self.status_h() - height;
         let bounds = Bounds { origin: point(px(0.0), px(top)), size: size(px(self.width), px(height)) };
         let mut right = self.width;
         let buttons = [(CommandId::ToggleActivityLog, "Hide"), (CommandId::ClearActivityLog, "Clear"), (CommandId::CopyActivityLog, self.copy_label("Copy"))].into_iter().map(|(id, label)| {

@@ -340,6 +340,18 @@ impl LineageView {
         rows
     }
 
+    /// The diagram's column of each node, by index: how many steps the longest path from an origin takes to reach
+    /// it, so values flow left to right. Empty without a graph.
+    pub fn columns(&self) -> Vec<usize> {
+        let Some(graph) = &self.graph else { return Vec::new() };
+        let mut column = vec![0usize; graph.nodes.len()];
+        for &node in &graph.steps {
+            let deepest = graph.edges.iter().filter(|e| e.to == node).filter_map(|e| column.get(e.from)).map(|c| c + 1).max();
+            if let (Some(deepest), Some(at)) = (deepest, column.get_mut(node)) { *at = deepest; }
+        }
+        column
+    }
+
     /// The row of the selected node, the first where it repeats.
     pub fn selected_row(&self, rows: &[Row]) -> Option<usize> {
         let selected = self.selected?;

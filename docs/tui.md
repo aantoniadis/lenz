@@ -412,8 +412,17 @@ question for both adapters: a cached answer that still matches the code, else th
 confirmation above for a remote Agent, the Agent with Lenz's read-only tools, Lenz's checks and the cache. **Cancel
 Lineage** stops it; asking again or opening another folder drops the old answer, and an answer whose asked line was
 edited meanwhile is refused. **First / Previous / Next / Last Step** and **Replay Lineage** move through the steps and
-open each step's line in both adapters. Parity gap until the Lineage panels land: neither adapter draws the graph,
-the values so far, the breadcrumb or the value chips yet (the GUI diagram and the TUI's indented tree come next).
+open each step's line in both adapters. Both adapters show the answer in a Lineage panel above the Activity Log: the
+question with First/Back/Next/Last, Replay/Diagram (Tree) and Close controls, the run's status or Replay's step, the
+breadcrumb (`came from: request → qty → count`), then the graph. Replay lists the steps with the current one marked
+and later ones dimmed, puts **▶** in the gutter at the step's line and draws each step's example value at the end of
+its line (`e.g. qty = 3`, error-coloured when Lenz's arithmetic check disagrees; a problem on that line takes
+precedence, and the chip takes precedence over inline blame). While the panel has focus, Up/Down/Home/End/Page keys
+select steps, Left/Right step Replay, R toggles Replay, Enter reopens the step, Tab or F10 leaves and Escape closes;
+typing and pastes never reach the document. Parity gap: the TUI draws an indented tree from the asked value (`└─`
+for an edge the language server confirms, `└┄` for one only the Agent claims, a meeting node once) where the GUI
+draws a diagram of boxes in columns from origin to target with solid and dashed wires; the GUI falls back to the
+same list in windows too narrow for the diagram.
 
 The editor's gutter marks the draft's changes against a named baseline in both adapters: **M** (blue) for a modified
 line, **A** (green) for an added one and **D** where lines were deleted above, each a letter and not only a colour.

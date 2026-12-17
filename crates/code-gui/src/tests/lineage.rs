@@ -1,0 +1,169 @@
+//! Lineage through real keys, clicks and the wheel: asked from the command menu, the diagram's boxes and its Verified
+//! and Claimed wires, Replay's controls, the gutter pointer and the value chips, narrow and tiny windows in both theme
+//! kinds, and dismissal. A scripted Agent answers; no file changes.
+use super::*;
+use code_core::agent::lineage::View;
+use code_core::session::lineage_demo::{answer, CART, LOCAL, ORDERS};
+use code_core::session::{AgentsPaths, ScriptedAgent, TestAgentsHost};
+
+fn lineage_fixture(cx: &mut TestAppContext) -> (Fixture, std::path::PathBuf) {
+    let f = fixture(cx, None);
+    let root = f.dir.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("cart.rb"), CART).unwrap();
+    std::fs::write(root.join("orders.rb"), ORDERS).unwrap();
+    let paths = AgentsPaths { agents: f.dir.path().join("config/lenz/agents.toml"), secrets: f.dir.path().join("config/lenz/secrets.toml") };
+    std::fs::create_dir_all(paths.agents.parent().unwrap()).unwrap();
+    std::fs::write(&paths.agents, LOCAL).unwrap();
+    let r = root.clone();
+    cx.update(|cx| f.view.update(cx, |v, cx| {
+        v.session.set_agents_env(paths, std::sync::Arc::new(TestAgentsHost::default()));
+        v.session.set_lineage_env(std::sync::Arc::new(ScriptedAgent { answers: vec![answer()], ..Default::default() }), None);
+        v.dispatch(Command::OpenRoot(r.clone()), cx);
+    }));
+    settle(cx, &f, |v| v.session().state().project().is_some());
+    let cart = root.join("cart.rb");
+    f.view.update(cx, |v, cx| v.dispatch(Command::Open(cart), cx));
+    opened(cx, &f, "cart.rb");
+    f.view.update(cx, |v, cx| v.dispatch(Command::GoToLine(lenz_content::goto::LineColumn { line: 4, column: Some(14) }), cx));
+    (f, root)
+}
+
+fn opened(cx: &mut TestAppContext, f: &Fixture, name: &str) {
+    let name = name.to_owned();
+    settle(cx, f, move |v| v.session().state().loading().is_none() && v.session().state().current_source().is_some_and(|d| d.source().ends_with(&name)));
+}
+
+fn step(v: &mut VisualTestContext, f: &Fixture) -> Option<usize> { f.view.read_with(v, |r, _| r.session().state().lineage().map(|l| l.step)) }
+
+fn button(v: &mut VisualTestContext, f: &Fixture, id: CommandId) -> gpui::Point<Pixels> {
+    f.view.update(v, |r, _| r.lineage_layout().and_then(|l| l.buttons.iter().find(|(_, c, ..)| *c == id).map(|(b, ..)| b.center())))
+        .unwrap_or_else(|| panic!("no {id:?} button"))
+}
+
+fn unchanged(cx: &mut TestAppContext, f: &Fixture, root: &Path) {
+    settle(cx, f, |v| v.session().state().loading().is_none());
+    assert_eq!(std::fs::read_to_string(root.join("cart.rb")).unwrap(), CART);
+    assert_eq!(std::fs::read_to_string(root.join("orders.rb")).unwrap(), ORDERS);
+    let text = f.view.read_with(cx, |r, _| { let s = r.session().state().current_source().unwrap(); s.copy_range(0..s.len_bytes()).unwrap() });
+    assert!(text == CART || text == ORDERS, "the open document is unedited: {text:?}");
+}
+
+#[gpui::test]
+fn gui_lineage_asks_from_the_menu_draws_the_diagram_and_replays_by_keys_and_clicks(cx: &mut TestAppContext) {
+    let (f, root) = lineage_fixture(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| r.lineage_layout().is_none()), "nothing shows before a question");
+    choose_menu_command(&mut v, &f, CommandId::LineageCameFrom);
+    settle(cx, &f, |r| r.session().state().lineage().is_some_and(|l| l.graph.is_some()));
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.lineage_focus), "the pane takes the keys");
+    let (title, crumb, boxes, wires) = f.view.update(&mut v, |r, _| {
+        let l = r.lineage_layout().unwrap();
+        (l.title.clone(), l.crumb.clone(), l.boxes.iter().map(|b| (b.node, b.label.clone(), b.bounds)).collect::<Vec<_>>(), l.wires.len())
+    });
+    assert_eq!(title, "Where did count come from?");
+    assert_eq!(crumb.as_deref(), Some("came from: params[:qty] → qty → count → count"));
+    assert_eq!(boxes.len(), 4, "a box per node");
+    assert_eq!(wires, 3, "a wire per edge");
+    assert!(boxes.windows(2).all(|w| w[0].2.left() < w[1].2.left()), "the values flow left to right: {boxes:?}");
+    // The value chips at the ends of cart.rb's lines.
+    let (chips, pointer) = f.view.read_with(&v, |r, _| r.lineage_painted());
+    assert_eq!(chips.iter().map(|(line, text, _)| (*line, text.as_str())).collect::<Vec<_>>(),
+        vec![(1, "e.g. qty = \"3\""), (2, "e.g. count = 3"), (3, "e.g. count = 3")]);
+    assert_eq!(pointer, None, "no pointer outside Replay");
+
+    // Typing goes to the pane, never into the document.
+    v.simulate_keystrokes("x y");
+    unchanged(cx, &f, &root);
+
+    // A click on the origin's box opens orders.rb at its line.
+    let origin = boxes.iter().find(|(n, ..)| *n == 0).map(|(_, _, b)| b.center()).unwrap();
+    v.simulate_click(origin, Modifiers::default());
+    opened(cx, &f, "orders.rb");
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().lineage().and_then(|l| l.selected)), Some(0));
+
+    // r: Replay, the pointer in the gutter, the list of steps; Down, End then Up, Right and Left.
+    v.simulate_keystrokes("r");
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().lineage().map(|l| l.view)), Some(View::Replay));
+    opened(cx, &f, "orders.rb");
+    draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| r.lineage_painted().1), Some((0, 2)), "the pointer at line 3");
+    let rows = f.view.update(&mut v, |r, _| r.lineage_layout().unwrap().rows.iter().map(|(_, t, ..)| t.clone()).collect::<Vec<_>>());
+    assert!(rows.first().is_some_and(|t| t.starts_with("▶  1. source")), "{rows:?}");
+    assert_eq!(f.view.update(&mut v, |r, _| r.lineage_layout().unwrap().status), "Step 1 of 4");
+    v.simulate_keystrokes("down");
+    opened(cx, &f, "cart.rb");
+    assert_eq!(step(&mut v, &f), Some(1));
+    v.simulate_keystrokes("end");
+    assert_eq!(step(&mut v, &f), Some(3));
+    v.simulate_keystrokes("up");
+    assert_eq!(step(&mut v, &f), Some(2));
+    v.simulate_keystrokes("right");
+    assert_eq!(step(&mut v, &f), Some(3));
+    v.simulate_keystrokes("left");
+    assert_eq!(step(&mut v, &f), Some(2));
+    draw(&mut v);
+    let first = button(&mut v, &f, CommandId::LineageFirst);
+    v.simulate_click(first, Modifiers::default());
+    opened(cx, &f, "orders.rb");
+    assert_eq!(step(&mut v, &f), Some(0));
+    draw(&mut v);
+    let next = button(&mut v, &f, CommandId::LineageNext);
+    v.simulate_click(next, Modifiers::default());
+    assert_eq!(step(&mut v, &f), Some(1));
+    draw(&mut v);
+    let row = f.view.update(&mut v, |r, _| { let l = r.lineage_layout().unwrap(); gpui::point(l.body.left() + px(20.0), l.body.top() + px(line_h() * 3.5)) });
+    v.simulate_click(row, Modifiers::default());
+    assert_eq!(step(&mut v, &f), Some(3), "the fourth row");
+    let diagram = button(&mut v, &f, CommandId::LineageReplay);
+    v.simulate_click(diagram, Modifiers::default());
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().lineage().map(|l| l.view)), Some(View::Diagram));
+
+    // Escape in the pane closes the Lineage; the chips and the pane go.
+    v.simulate_keystrokes("escape");
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| r.session().state().lineage().is_none() && r.lineage_layout().is_none() && !r.lineage_focus));
+    assert_eq!(f.view.read_with(&v, |r, _| r.lineage_painted()), (vec![], None));
+    unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_lineage_pane_fits_narrow_and_tiny_windows_in_both_themes_and_clamps_its_scroll(cx: &mut TestAppContext) {
+    let (f, root) = lineage_fixture(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    choose_menu_command(&mut v, &f, CommandId::LineageCameFrom);
+    settle(cx, &f, |r| r.session().state().lineage().is_some_and(|l| l.graph.is_some()));
+    for theme in ["darcula", "github-light"] {
+        f.view.update(&mut v, |r, cx| r.dispatch(Command::Theme(ThemeCommand::Select(ThemeSelection::from_id(theme).unwrap())), cx));
+        for (w, h) in [(1100.0, 640.0), (420.0, 420.0), (180.0, 140.0), (1.0, 1.0), (900.0, 500.0)] {
+            v.simulate_resize(size(px(w), px(h)));
+            draw(&mut v);
+            v.simulate_keystrokes("end up");
+            draw(&mut v);
+            f.view.update(&mut v, |r, _| if let Some(l) = r.lineage_layout() {
+                assert!(l.bounds.bottom() <= px(h) && l.bounds.right() <= px(w), "{w}x{h}: {:?}", l.bounds);
+                assert!(l.start <= l.count.saturating_sub(l.visible), "{w}x{h}: scroll {} of {}", l.start, l.count);
+                if w < 400.0 { assert!(l.boxes.is_empty(), "a narrow window shows the list, not the diagram"); }
+            });
+        }
+    }
+    // A short pane: the wheel stops at the last row and the first.
+    v.simulate_resize(size(px(300.0), px(330.0)));
+    draw(&mut v);
+    let (at, count, visible) = f.view.update(&mut v, |r, _| { let l = r.lineage_layout().unwrap(); (l.body.center(), l.count, l.visible) });
+    assert!(count > visible, "{count} rows, {visible} shown");
+    for _ in 0..10 { v.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Lines(gpui::point(0.0, -3.0)), ..Default::default() }); }
+    assert_eq!(f.view.read_with(&v, |r, _| r.lineage_scroll), count - visible);
+    for _ in 0..10 { v.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 3.0)), ..Default::default() }); }
+    assert_eq!(f.view.read_with(&v, |r, _| r.lineage_scroll), 0);
+    // Dismissed at a tiny size by the menu's Close Lineage.
+    v.simulate_resize(size(px(1.0), px(1.0)));
+    draw(&mut v);
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Lineage(code_core::session::LineageCommand::Close), cx));
+    assert!(f.view.read_with(&v, |r, _| r.session().state().lineage().is_none()));
+    unchanged(cx, &f, &root);
+}
