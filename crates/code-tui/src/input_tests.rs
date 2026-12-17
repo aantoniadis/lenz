@@ -886,7 +886,7 @@ fn palette_exposes_entire_core_catalog_and_filters() {
     let dir = tempfile::tempdir().unwrap();
     let mut a = app(dir.path());
     key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
-    assert_eq!(a.choices().len(), CommandId::ALL.len());
+    assert_eq!(a.choices().len(), CommandId::ALL.iter().filter(|&&id| !a.session.state().hidden(id)).count());
     a.handle(Event::Paste("split".into()));
     assert_eq!(a.choices().len(), 3);
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);

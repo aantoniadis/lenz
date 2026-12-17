@@ -31,10 +31,11 @@ fn ai_agents_set_up_alike_in_both_adapters(cx: &mut TestAppContext) {
     let (p, h) = (gpaths.clone(), ghost.clone());
     gui.update(&mut visual, |v, _| v.set_agents_env_for_test(p, h));
     let mut tui = App::new(tc, Some(troot.join("main.rs")));
+    tui.dispatch(Command::OpenRoot(troot.clone()));
     tui.session.set_agents_env(tpaths.clone(), thost.clone());
     let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 32)).unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !(gui.read_with(&visual, |v, _| v.session().state().current_source().is_some()) && tui.session.state().current_source().is_some()) {
+    while !(gui.read_with(&visual, |v, _| v.session().state().current_source().is_some()) && tui.session.state().current_source().is_some() && tui.session.state().project().is_some()) {
         gui.update(&mut visual, |v, cx| v.poll(cx));
         while let Ok(c) = tui.session.completions().try_recv() { tui.apply(c); }
         assert!(Instant::now() < deadline, "the adapters did not open main.rs");
@@ -86,5 +87,33 @@ fn ai_agents_set_up_alike_in_both_adapters(cx: &mut TestAppContext) {
     assert_eq!(*ghost.keys.lock().unwrap(), *thost.keys.lock().unwrap());
     assert_eq!(gui.read_with(&visual, |v, _| v.session().agent_status()), tui.session.agent_status());
     assert!(gui.read_with(&visual, |v, _| v.session().state().agents().is_none()) && tui.session.state().agents().is_none() && tui.modal.is_none());
+
+    // An AI command asks before Claude Code sends this project's code: the same text and answers in both; Escape sends
+    // nothing, S sends and both remember the destination for their project alike.
+    let ask = |gui: &gpui::Entity<ReaderView>, visual: &mut VisualTestContext, tui: &mut App| {
+        gui.update(visual, |v, _| v.ask_agent_for_test(code_core::session::AiFeature::Lineage, "this method")).unwrap();
+        tui.session.ask_agent_for_test(code_core::session::AiFeature::Lineage, "this method").unwrap();
+        tui.show_documentation();
+    };
+    let real = |root: &PathBuf| std::fs::canonicalize(root).unwrap().display().to_string();
+    let (greal, treal) = (real(&groot), real(&troot));
+    let consent = |gui: &gpui::Entity<ReaderView>, visual: &mut VisualTestContext, tui: &App| {
+        (gui.read_with(visual, |v, _| v.session().consent_text()).map(|t| t.replace(&greal, "ROOT")), tui.session.consent_text().map(|t| t.replace(&treal, "ROOT")))
+    };
+    ask(&gui, &mut visual, &mut tui);
+    let (g, t) = consent(&gui, &mut visual, &tui);
+    assert!(t.as_deref().is_some_and(|t| t.contains("Claude Code") && t.contains("ROOT")), "{t:?}");
+    assert_eq!(g, t, "the same confirmation");
+    both(&mut visual, &mut tui, &mut terminal, "escape", KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(consent(&gui, &mut visual, &tui), (None, None));
+    let sends = |gui: &gpui::Entity<ReaderView>, visual: &mut VisualTestContext, tui: &App| (gui.read_with(visual, |v, _| v.session().agent_sends_for_test().to_vec()), tui.session.agent_sends_for_test().to_vec());
+    assert_eq!(sends(&gui, &mut visual, &tui), (vec![], vec![]));
+    ask(&gui, &mut visual, &mut tui);
+    both(&mut visual, &mut tui, &mut terminal, "s", KeyCode::Char('s'), KeyModifiers::NONE);
+    assert_eq!(sends(&gui, &mut visual, &tui), (vec!["claude".to_string()], vec!["claude".to_string()]));
+    let remembered = std::fs::read_to_string(&tpaths.agents).unwrap().replace(&treal, "ROOT");
+    assert!(remembered.contains("send_to = [\"claude-code\"]"), "{remembered}");
+    assert_eq!(std::fs::read_to_string(&gpaths.agents).unwrap().replace(&greal, "ROOT"), remembered, "both remember it alike");
+    assert!(gui.read_with(&visual, |v, _| v.modal.is_none()) && tui.modal.is_none());
     for root in [groot, troot] { assert_eq!(std::fs::read_to_string(root.join("main.rs")).unwrap(), SOURCE); }
 }

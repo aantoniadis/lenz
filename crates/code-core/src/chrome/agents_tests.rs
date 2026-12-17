@@ -48,7 +48,8 @@ fn each_page_maps_the_same_keys_and_typing_goes_to_text_fields_only() {
     assert_eq!(key(&setup, &named("delete")), Some(KeyAction::Dialog(C::Delete)));
     let list = sheet(&setup);
     assert_eq!(list.lines[0].value, "No Agent is set up yet: Add… chooses one.");
-    assert_eq!(list.buttons.iter().map(|b| b.label).collect::<Vec<_>>(), ["Add…", "Edit…", "Test", "Set Default", "Delete…", "Reload Agents", "Close"]);
+    assert_eq!(list.buttons.iter().map(|b| b.label).collect::<Vec<_>>(), ["Add…", "Edit…", "Test", "Set Default", "Delete…", "Local Agents Only", "Forget Consent", "Reload Agents", "Close"]);
+    assert_eq!(list.buttons[5].enabled, Err("Open a project folder first".into()), "no project, no project rules");
     assert_eq!(list.buttons[1].enabled, Err("Select an Agent first".into()));
 
     setup.command(C::Add, &NoMachine);

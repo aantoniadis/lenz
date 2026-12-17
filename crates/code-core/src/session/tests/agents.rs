@@ -322,7 +322,8 @@ fn codex_waits_for_trusted_project_tools_and_the_status_bar_follows_the_trust() 
     assert_eq!(s.agent_status().map(|(_, unavailable)| unavailable), Some(true));
 
     s.dispatch(Command::SetProjectToolsTrusted(true));
-    settle(&mut s, |s| s.agent_status().is_some_and(|(_, unavailable)| !unavailable));
+    settle(&mut s, |s| s.disabled(CommandId::UntrustProjectTools).is_none());
+    assert_eq!(s.agent_status(), Some(("AI: codex · remote".into(), false)), "trusted: the status bar's Codex may run");
     s.ask_agent_for_test(crate::session::AiFeature::Lineage, "this method").unwrap();
     assert!(s.consent_text().expect("Codex sends code to OpenAI: it asks first").contains("OpenAI"));
     s.dispatch(Command::ConsentChoice(crate::session::ConsentChoice::Send));

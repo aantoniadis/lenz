@@ -397,6 +397,15 @@ opens the dialog. The dialog takes every key before the editor, scrolls in a sho
 moving) and a click outside it keeps it open. The terminal takes a paste as one insertion into the focused field; a
 click on the selected Agent edits it, where the GUI uses a double click (a parity difference in pointer use only).
 
+Code leaves this computer only through an explicit AI command, under the project's rules from `agents.toml`, which are
+the core's in both adapters. A project set to **Local Agents Only** (O in the dialog's list) runs only local Agents;
+Codex runs only in a folder whose project tools are trusted, since it may run commands there, and the status bar's
+Agent follows the folder's trust. The first time a project's code would go to a remote Agent's destination, the same
+confirmation opens in both adapters (**Send code to a remote Agent?**): it names the feature, what is sent, the Agent
+and where it sends it; Enter or S sends and remembers the destination for that project, and Escape, C or a dismissal
+sends nothing. Outside a project folder it asks each time. **Forget Consent** (F) makes the project ask again. The
+confirmation takes every key before the editor and keeps its buttons in tiny terminals.
+
 The editor's gutter marks the draft's changes against a named baseline in both adapters: **M** (blue) for a modified
 line, **A** (green) for an added one and **D** where lines were deleted above, each a letter and not only a colour.
 Tracked files compare with HEAD (unsaved edits included, so Save keeps the marks), new files say they are new, and

@@ -149,3 +149,72 @@ fn gui_ai_agents_buttons_run_through_the_core_and_a_disabled_one_says_why(cx: &m
     assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.session().state().agents().is_none()));
     assert_eq!(std::fs::read_to_string(&paths.agents).unwrap(), local);
 }
+
+const REMOTE: &str = "default = \"router\"\n[agents.router]\nkind = \"openai-compatible\"\nbase_url = \"https://openrouter.ai/api/v1\"\nmodel = \"qwen/qwen3-coder\"\napi_key_env = \"OPENROUTER_API_KEY\"\n";
+
+fn consent_open(v: &mut VisualTestContext, f: &Fixture) -> bool {
+    f.view.read_with(v, |r, _| matches!(r.modal, Some(Modal::StatusDetails { kind: Details::Consent, .. })))
+}
+
+fn ask(v: &mut VisualTestContext, f: &Fixture) {
+    f.view.update(v, |r, _| r.ask_agent_for_test(code_core::session::AiFeature::Lineage, "this method and the code it calls")).unwrap();
+}
+
+fn sends(v: &mut VisualTestContext, f: &Fixture) -> Vec<String> {
+    f.view.read_with(v, |r, _| r.session().agent_sends_for_test().to_vec())
+}
+
+#[gpui::test]
+fn gui_ai_first_send_confirmation_holds_every_key_cancel_sends_nothing_and_send_is_remembered(cx: &mut TestAppContext) {
+    let (f, paths, _) = agents_fixture(cx, TestAgentsHost::default());
+    std::fs::create_dir_all(paths.agents.parent().unwrap()).unwrap();
+    std::fs::write(&paths.agents, REMOTE).unwrap();
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(900.0), px(500.0)));
+    draw(&mut v);
+    ask(&mut v, &f);
+    assert!(consent_open(&mut v, &f));
+    let text = f.view.read_with(&v, |r, _| match &r.modal { Some(Modal::StatusDetails { title, text, .. }) => format!("{title}\n{text}"), _ => String::new() });
+    assert!(text.starts_with(code_core::session::CONSENT_TITLE) && text.contains("this method and the code it calls") && text.contains("openrouter.ai"), "{text}");
+    assert_eq!(f.view.read_with(&v, |r, _| r.details_labels(Details::Consent)), ["Send (Enter)", "Cancel (Esc)"]);
+    draw(&mut v);
+
+    // The dialog keeps every key from the editor behind it; a held key never answers.
+    v.simulate_keystrokes("x y z backspace ctrl-v");
+    assert!(consent_open(&mut v, &f));
+    assert!(f.view.read_with(&v, |r, _| !r.session().state().tab_dirty(r.session().state().active().unwrap().id())), "nothing typed reached the document");
+    v.simulate_keystrokes("escape");
+    assert!(!consent_open(&mut v, &f) && sends(&mut v, &f).is_empty(), "Escape sends nothing");
+    assert_eq!(std::fs::read_to_string(&paths.agents).unwrap(), REMOTE, "and remembers nothing");
+
+    // Tiny windows still draw it; C cancels; a click outside dismisses it, sending nothing.
+    ask(&mut v, &f);
+    for (w, h) in [(180.0, 90.0), (120.0, 40.0), (1.0, 1.0)] {
+        v.simulate_resize(size(px(w), px(h)));
+        draw(&mut v);
+    }
+    v.simulate_resize(size(px(900.0), px(500.0)));
+    draw(&mut v);
+    v.simulate_keystrokes("c");
+    assert!(!consent_open(&mut v, &f) && sends(&mut v, &f).is_empty());
+    ask(&mut v, &f);
+    draw(&mut v);
+    v.simulate_click(point(px(2.0), px(2.0)), Modifiers::default());
+    assert!(!consent_open(&mut v, &f) && sends(&mut v, &f).is_empty(), "dismissed: nothing is sent");
+
+    // A click on Send sends; in a project folder the answer is remembered.
+    ask(&mut v, &f);
+    draw(&mut v);
+    let send = f.view.read_with(&v, |r, _| r.modal_layout().unwrap().details_buttons(r.char_w, &r.details_labels(Details::Consent))[0].center());
+    v.simulate_click(send, Modifiers::default());
+    assert!(!consent_open(&mut v, &f));
+    assert_eq!(sends(&mut v, &f), ["router"]);
+    let project = f.view.read_with(&v, |r, _| r.session().state().project().is_some());
+    ask(&mut v, &f);
+    assert_eq!(consent_open(&mut v, &f), !project, "a project remembers the answer; a lone file asks each time");
+    if !project { v.simulate_keystrokes("enter"); }
+    assert_eq!(sends(&mut v, &f), ["router", "router"]);
+    assert_eq!(config_files(&paths), ["agents.toml"]);
+    let path = f.dir.path().join("main.rs");
+    assert_eq!(std::fs::read(path).unwrap(), SOURCE);
+}

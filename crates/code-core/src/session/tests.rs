@@ -10664,7 +10664,7 @@ fn task_submenus_preserve_commands_and_have_one_level_of_parents() {
         }
         if group == CommandGroup::LanguageServers { continue; }
         let rows = s.menu(Some(group));
-        for id in CommandId::ALL.into_iter().filter(|id| id.group() == group) {
+        for id in CommandId::ALL.into_iter().filter(|id| id.group() == group && (cfg!(feature = "ai") || !id.is_ai())) {
             let row = rows.iter().find(|r| r.target == MenuTarget::Run(id)).expect("every catalog command remains reachable");
             assert_eq!(row.disabled, s.disabled(id));
         }

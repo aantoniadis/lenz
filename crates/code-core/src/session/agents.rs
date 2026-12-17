@@ -32,11 +32,14 @@ pub(super) struct Env {
     sent: Vec<String>,
 }
 
+/// What an AI command does once it may send: given the session and the chosen Agent.
+type Then = Box<dyn FnOnce(&mut Session, Agent) -> Effect + Send>;
+
 /// An AI command held until the user answers the first-send confirmation.
 pub(super) struct Pending {
     agent: Agent,
     folder: Option<PathBuf>,
-    then: Box<dyn FnOnce(&mut Session, Agent) -> Effect + Send>,
+    then: Then,
 }
 
 impl Env {

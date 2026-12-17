@@ -1353,28 +1353,7 @@ impl ReaderView {
         {
             cx.write_to_primary(ClipboardItem::new_string(text.to_owned()));
         }
-        // The core's commit popup opens, follows and closes its dialog.
-        // The core's Git Branches popup opens and closes its list.
-        match (self.session.state().branches().is_some(), &self.modal) {
-            (true, None) => self.modal = Some(Modal::Branches { query: String::new(), at: 0 }),
-            (false, Some(Modal::Branches { .. } | Modal::BranchMenu { .. })) => self.modal = None,
-            _ => {}
-        }
-        // So do the checkout-problem dialog's.
-        for (kind, title, now) in [(Details::Workspace, "Edit Preview", self.session.workspace_preview().map(|p| p.text())), (Details::Change, "Marked change", self.session.inspected_change_text()), (Details::Commit, "Commit", self.session.commit_text()), (Details::Checkout, "Checkout", self.session.checkout_text()), (Details::Trust, code_core::session::TRUST_TITLE, self.session.trust_text()), (Details::Consent, code_core::session::CONSENT_TITLE, self.session.consent_text())] {
-            match (now, &mut self.modal) {
-                (Some(t), Some(Modal::StatusDetails { kind: k, text, .. })) if *k == kind => *text = t,
-                (None, Some(Modal::StatusDetails { kind: k, .. })) if *k == kind => {
-                    if kind == Details::Workspace { self.results_focus = false; self.tree_focus = false; }
-                    self.modal = None;
-                },
-                (Some(text), None) => {
-                    self.modal_scroll.set(0);
-                    self.modal = Some(Modal::StatusDetails { title, text, logo: None, kind });
-                }
-                _ => {}
-            }
-        }
+        self.sync_core_dialogs();
         self.sync_prompts();
         // A project chosen for a new project tab: the window's host opens it.
         if let Some(root) = self.session.take_project_tab_request() { cx.emit(ProjectRequest::OpenFolder(root)); }
@@ -2003,6 +1982,42 @@ impl ReaderView {
     #[cfg(feature = "test-support")]
     pub fn dispatch_for_test(&mut self, command: Command, cx: &mut Context<Self>) { self.dispatch(command, cx); }
 
+    /// The core's popups and dialogs (Git Branches, commit, checkout, folder trust, first-send confirmation) open,
+    /// follow and close as its state does.
+    fn sync_core_dialogs(&mut self) {
+        // The core's commit popup opens, follows and closes its dialog.
+        // The core's Git Branches popup opens and closes its list.
+        match (self.session.state().branches().is_some(), &self.modal) {
+            (true, None) => self.modal = Some(Modal::Branches { query: String::new(), at: 0 }),
+            (false, Some(Modal::Branches { .. } | Modal::BranchMenu { .. })) => self.modal = None,
+            _ => {}
+        }
+        // So do the checkout-problem dialog's.
+        for (kind, title, now) in [(Details::Workspace, "Edit Preview", self.session.workspace_preview().map(|p| p.text())), (Details::Change, "Marked change", self.session.inspected_change_text()), (Details::Commit, "Commit", self.session.commit_text()), (Details::Checkout, "Checkout", self.session.checkout_text()), (Details::Trust, code_core::session::TRUST_TITLE, self.session.trust_text()), (Details::Consent, code_core::session::CONSENT_TITLE, self.session.consent_text())] {
+            match (now, &mut self.modal) {
+                (Some(t), Some(Modal::StatusDetails { kind: k, text, .. })) if *k == kind => *text = t,
+                (None, Some(Modal::StatusDetails { kind: k, .. })) if *k == kind => {
+                    if kind == Details::Workspace { self.results_focus = false; self.tree_focus = false; }
+                    self.modal = None;
+                },
+                (Some(text), None) => {
+                    self.modal_scroll.set(0);
+                    self.modal = Some(Modal::StatusDetails { title, text, logo: None, kind });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// An AI command as the core runs it, sending nothing; the window shows its first-send confirmation as after any
+    /// dispatch.
+    #[cfg(all(feature = "test-support", feature = "ai"))]
+    pub fn ask_agent_for_test(&mut self, feature: code_core::session::AiFeature, what: &str) -> Result<(), String> {
+        let asked = self.session.ask_agent_for_test(feature, what);
+        self.sync_core_dialogs();
+        asked
+    }
+
     /// AI Agents… reads and writes these files and this keyring, never the user's own (other crates' tests).
     #[cfg(all(feature = "test-support", feature = "ai"))]
     pub fn set_agents_env_for_test(&mut self, paths: code_core::session::AgentsPaths, host: std::sync::Arc<code_core::session::TestAgentsHost>) {
@@ -2396,7 +2411,8 @@ impl ReaderView {
                 }
             }
             Some(Modal::Commands { at }) => {
-                if let Some(&id) = CommandId::grouped().get(at) { self.run(id, window, cx); }
+                // The rows shown: hidden commands (a host's, or AI in a build without it) are not among them.
+                if let Some(id) = self.session.command_menu().get(at).map(|a| a.id) { self.run(id, window, cx); }
             }
             Some(m @ (Modal::AppMenu { at } | Modal::CommandGroup { at, .. })) => {
                 let group = match m { Modal::CommandGroup { group, .. } => Some(group), _ => None };
@@ -3293,7 +3309,7 @@ impl ReaderView {
             Some(Modal::StatusDetails { .. } | Modal::Navigation { .. } | Modal::Search { .. } | Modal::Declarations { .. } | Modal::Root { .. } | Modal::SqlMetadata { .. } | Modal::MavenProfiles { .. } | Modal::Context { .. } | Modal::OpenPath { .. } | Modal::GoTo { .. } | Modal::Siblings { .. } | Modal::Places { .. } | Modal::Recent { .. } | Modal::Mnemonic | Modal::Branches { .. } | Modal::BranchMenu { .. } | Modal::NewBranch { .. } | Modal::Revision { .. } | Modal::Create { .. } | Modal::PasteEntry { .. } | Modal::SaveAs { .. } | Modal::NewScratch { .. } | Modal::RenameTerminal { .. } | Modal::WorkspaceInput { .. } | Modal::Relocate { .. } | Modal::ConfirmDelete { .. } | Modal::Keymap { .. } | Modal::CreateTest { .. } | Modal::Agents) => 0,
             Some(Modal::ServerRuntime { .. }) => self.modal_rows().len().saturating_sub(FINDER_HEADER_ROWS),
             Some(Modal::LanguageServer { .. }) => self.server_rows().len(),
-            Some(Modal::Commands { .. }) => CommandId::ALL.len(),
+            Some(Modal::Commands { .. }) => self.session.command_menu().len(),
             Some(Modal::AppMenu { .. }) => self.session.menu(None).len(),
             Some(Modal::CommandGroup { group, .. }) => self.session.menu(Some(*group)).len(),
             Some(Modal::Themes { ids, .. }) => ids.len(),
@@ -6218,7 +6234,7 @@ impl ReaderView {
     /// The modal's rows, each wrapped to the menu's width, with the index of the row each line belongs to.
     fn modal_shortcuts(&self) -> Vec<(usize, String)> {
         let ids: Vec<_> = match self.modal.as_ref() {
-            Some(Modal::Commands { .. }) => CommandId::grouped().into_iter().enumerate().collect(),
+            Some(Modal::Commands { .. }) => self.session.command_menu().into_iter().map(|a| a.id).enumerate().collect(),
             Some(Modal::LanguageServer { .. }) => self.server_rows().into_iter().enumerate().filter_map(|(row, r)| r.1.map(|id| (row, id))).collect(),
             Some(m @ (Modal::AppMenu { .. } | Modal::CommandGroup { .. })) => {
                 let group = match m { Modal::CommandGroup { group, .. } => Some(*group), _ => None };
@@ -6457,7 +6473,7 @@ impl ReaderView {
             if matches!(self.modal, Some(Modal::Commands { .. })) {
                 // Each group under its menu path, a rule above every group but the first.
                 let mut group = None;
-                for (row, id) in CommandId::grouped().into_iter().enumerate() {
+                for (row, id) in self.session.command_menu().into_iter().map(|a| a.id).enumerate() {
                     if group.replace(id.group()) == Some(id.group()) { continue; }
                     let Some(at) = lines.iter().position(|r| r.0 == row) else { continue };
                     lines.insert(at, (usize::MAX, id.group().path(), true));

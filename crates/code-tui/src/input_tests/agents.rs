@@ -194,3 +194,58 @@ fn tui_ai_agents_buttons_run_through_the_core_and_a_disabled_one_says_why() {
     assert_eq!(std::fs::read_to_string(&paths.agents).unwrap(), local);
     assert_eq!(std::fs::read_to_string(main).unwrap(), SOURCE);
 }
+
+const REMOTE: &str = "default = \"router\"\n[agents.router]\nkind = \"openai-compatible\"\nbase_url = \"https://openrouter.ai/api/v1\"\nmodel = \"qwen/qwen3-coder\"\napi_key_env = \"OPENROUTER_API_KEY\"\n";
+
+fn consent_open(a: &App) -> bool {
+    matches!(a.modal.as_ref().map(|m| &m.kind), Some(Prompt::Details { kind: crate::app::Details::Consent, .. }))
+}
+
+/// An AI command as the core runs it; the adapter shows its confirmation as it would after any dispatch.
+fn ask(a: &mut App) {
+    a.session.ask_agent_for_test(code_core::session::AiFeature::Lineage, "this method and the code it calls").unwrap();
+    a.show_documentation();
+}
+
+#[test]
+fn tui_ai_first_send_confirmation_holds_every_key_cancel_sends_nothing_and_send_is_remembered() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut a, paths, _, main) = agents_app(d.path(), TestAgentsHost::default());
+    std::fs::create_dir_all(paths.agents.parent().unwrap()).unwrap();
+    std::fs::write(&paths.agents, REMOTE).unwrap();
+    ask(&mut a);
+    assert!(consent_open(&a));
+    let screen = draw_screen(&mut a, 100, 26);
+    assert!(screen.contains(code_core::session::CONSENT_TITLE) && screen.contains("[Send Enter]") && screen.contains("[Cancel Esc]"), "{screen}");
+
+    // The dialog keeps every key from the editor behind it.
+    typed(&mut a, "xyz");
+    key(&mut a, KeyCode::Char('v'), KeyModifiers::CONTROL);
+    press(&mut a, KeyCode::Backspace);
+    assert!(consent_open(&a));
+    assert!(!a.session.state().tab_dirty(a.session.state().active().unwrap().id()), "nothing typed reached the document");
+    press(&mut a, KeyCode::Esc);
+    assert!(!consent_open(&a) && a.session.consent_text().is_none());
+    assert!(a.session.agent_sends_for_test().is_empty(), "Escape sends nothing");
+    assert_eq!(std::fs::read_to_string(&paths.agents).unwrap(), REMOTE, "and remembers nothing");
+
+    // C cancels as well; tiny terminals still draw it and keep the buttons reachable.
+    ask(&mut a);
+    for (w, h) in [(20, 6), (8, 3), (1, 1)] { draw_screen(&mut a, w, h); }
+    press(&mut a, KeyCode::Char('c'));
+    assert!(!consent_open(&a) && a.session.agent_sends_for_test().is_empty());
+
+    // A click on Send sends and remembers the destination for this project: the next command does not ask.
+    ask(&mut a);
+    draw_screen(&mut a, 100, 26);
+    let send = a.layout.details_choices[0];
+    click(&mut a, send.x + 1, send.y);
+    assert!(!consent_open(&a));
+    assert_eq!(a.session.agent_sends_for_test(), ["router"]);
+    assert!(std::fs::read_to_string(&paths.agents).unwrap().contains("send_to = [\"openrouter.ai\"]"));
+    ask(&mut a);
+    assert!(!consent_open(&a), "the project agreed already");
+    assert_eq!(a.session.agent_sends_for_test(), ["router", "router"]);
+    assert_eq!(config_files(&paths), ["agents.toml"]);
+    assert_eq!(std::fs::read_to_string(main).unwrap(), SOURCE);
+}
