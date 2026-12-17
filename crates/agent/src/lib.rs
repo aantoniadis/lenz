@@ -7,6 +7,7 @@
 pub mod cache;
 pub mod cli;
 pub mod config;
+pub mod context;
 pub mod endpoint;
 pub mod markers;
 pub mod mcp;
