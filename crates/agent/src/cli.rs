@@ -36,6 +36,8 @@ const DRAIN: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(50);
 /// How much of the agent's error output Lenz keeps, to explain a failure.
 const STDERR_CHARS: usize = 2_000;
+/// The longest error message an outcome quotes.
+const ERROR_CHARS: usize = 300;
 /// The longest question Lenz passes on a command line.
 const MAX_PROMPT_BYTES: usize = 100_000;
 
@@ -410,6 +412,13 @@ fn read_output(child: &mut Child, events: mpsc::Sender<Event>, stderr: Arc<Mutex
     }
 }
 
+/// An agent's error message, shortened for the status line.
+fn said(message: &str) -> String {
+    let message = message.trim();
+    if message.chars().count() <= ERROR_CHARS { return message.to_owned(); }
+    format!("{}…", message.chars().take(ERROR_CHARS - 1).collect::<String>())
+}
+
 fn number(value: &Value) -> u64 { value.as_u64().unwrap_or(0) }
 
 /// Claude Code's usage object: cache reads and writes count as input.
@@ -452,8 +461,7 @@ fn claude_event(event: &Value, seen: &mut Seen, progress: &mut dyn FnMut(Progres
                 seen.total = Some(usage);
             }
             if event["is_error"] == true && seen.subtype.as_deref() != Some("error_max_turns") {
-                let said = event["result"].as_str().or(event["subtype"].as_str()).unwrap_or("the run failed");
-                seen.error = Some(said.chars().take(STDERR_CHARS).collect());
+                seen.error = Some(said(event["result"].as_str().or(event["subtype"].as_str()).unwrap_or("the run failed")));
             }
         }
         _ => {}
@@ -495,7 +503,7 @@ fn codex_event(event: &Value, seen: &mut Seen, progress: &mut dyn FnMut(Progress
                 "web_search" if !completed => {
                     progress(Progress::Tool { name: "web_search".into(), summary: item["query"].as_str().unwrap_or_default().into(), is_error: false });
                 }
-                "error" if completed => seen.error = item["message"].as_str().map(str::to_owned),
+                // An error item is a warning Codex recovers from ("Falling back from WebSockets…"); turn.failed decides.
                 _ => {}
             }
         }
@@ -507,10 +515,10 @@ fn codex_event(event: &Value, seen: &mut Seen, progress: &mut dyn FnMut(Progress
             seen.total = Some(total);
             seen.messages.insert(format!("turn {}", seen.messages.len()), turn);
         }
-        "turn.failed" => seen.error = event["error"]["message"].as_str().map(str::to_owned).or(Some("the turn failed".into())),
+        "turn.failed" => seen.error = Some(said(event["error"]["message"].as_str().unwrap_or("the turn failed"))),
         "error" => {
             if let Some(message) = event["message"].as_str() {
-                if message.starts_with("Reconnecting") { seen.retries += 1; } else { seen.error = Some(message.to_owned()); }
+                if message.starts_with("Reconnecting") { seen.retries += 1; } else { seen.error = Some(said(message)); }
             }
         }
         _ => {}

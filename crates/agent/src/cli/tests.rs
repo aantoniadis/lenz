@@ -152,12 +152,14 @@ fn play(scenario: &str, bridge: &Path, stdin_closed: bool) -> i32 {
             say(json!({ "type": "item.started", "item": { "id": "i0", "type": "mcp_tool_call", "server": "lenz", "tool": "read", "status": "in_progress" } }));
             assert_eq!(client.call("read", r#"{"file": "shop/shipping.py", "start": 1, "end": 3}"#)["isError"], false);
             assert_eq!(client.call("submit_sketch", GOOD)["isError"], false);
+            say(json!({ "type": "item.completed", "item": { "id": "i2", "type": "error", "message": "Falling back from WebSockets to HTTPS transport." } }));
             say(json!({ "type": "item.completed", "item": { "id": "i1", "type": "agent_message", "text": "Submitted the Sketch." } }));
             say(json!({ "type": "turn.completed", "usage": { "input_tokens": 5000, "cached_input_tokens": 4000, "output_tokens": 300 } }));
             0
         }
         "codex-failed" => {
             say(json!({ "type": "error", "message": "Reconnecting... 1/5" }));
+            say(json!({ "type": "item.completed", "item": { "id": "item_0", "type": "error", "message": "Falling back from WebSockets to HTTPS transport." } }));
             say(json!({ "type": "turn.failed", "error": { "message": "unexpected status 401 Unauthorized" } }));
             1
         }
@@ -311,6 +313,7 @@ fn versions_are_read_and_old_or_missing_programs_refused() {
     assert_eq!(parse_version("2.1.351 (Claude Code)"), Some(Version(2, 1, 351)));
     assert_eq!(parse_version("codex-cli 0.178.0\n"), Some(Version(0, 178, 0)));
     assert_eq!(parse_version("no version here 1.2"), None);
+    assert_eq!(said(&"x".repeat(1000)).chars().count(), ERROR_CHARS);
     assert!(Version(2, 1, 351) >= Cli::Claude.minimum() && Version(2, 0, 999) < Cli::Claude.minimum());
     assert_eq!([words(Duration::from_secs(40)), words(Duration::from_secs(60)), words(TIMEOUT)], ["40 seconds", "60 seconds", "15 minutes"]);
 
