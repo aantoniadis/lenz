@@ -14,7 +14,7 @@ impl setup::Host for NoMachine {
 }
 
 fn opened(dir: &tempfile::TempDir) -> Setup {
-    Setup::open(Paths { agents: dir.path().join("agents.toml"), secrets: dir.path().join("secrets.toml") }, None, &NoMachine)
+    Setup::open(Paths { agents: dir.path().join("agents.toml"), secrets: dir.path().join("secrets.toml") }, lenz_agent::policy::Place::default(), &NoMachine)
 }
 
 fn choose(setup: &mut Setup, id: FieldId, value: &str) {

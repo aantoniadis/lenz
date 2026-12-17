@@ -2,7 +2,7 @@
 //! and wheel sent back as core commands. Pages, fields, validation and file writes are the core's.
 use super::*;
 use code_core::chrome::agents::{self as shared, Entry, Tone};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 
 impl App {
     /// Opens the dialog: the core reads `agents.toml`; `None` when it could not open.
@@ -24,37 +24,7 @@ impl App {
     /// The dialog's keys, mapped by the core. A terminal's paste arrives as [`Self::agents_paste`].
     pub(crate) fn agents_key(&mut self, key: KeyEvent) {
         if self.session.state().agents().is_none() { self.modal = None; return; }
-        let text = if let KeyCode::Char(c) = key.code { c.to_string() } else { String::new() };
-        let function;
-        let name = match key.code {
-            KeyCode::Enter => "enter",
-            KeyCode::Esc => "escape",
-            KeyCode::Tab | KeyCode::BackTab => "tab",
-            KeyCode::Up => "up",
-            KeyCode::Down => "down",
-            KeyCode::Left => "left",
-            KeyCode::Right => "right",
-            KeyCode::Home => "home",
-            KeyCode::End => "end",
-            KeyCode::PageUp => "pageup",
-            KeyCode::PageDown => "pagedown",
-            KeyCode::Backspace => "backspace",
-            KeyCode::Delete => "delete",
-            KeyCode::Char(' ') => "space",
-            KeyCode::Char(_) => text.as_str(),
-            KeyCode::F(n) => { function = format!("f{n}"); function.as_str() }
-            _ => return,
-        };
-        let lowered = name.to_ascii_lowercase();
-        let press = lenz_content::field_edit::Key {
-            name: &lowered,
-            text: (!text.is_empty()).then_some(text.as_str()),
-            control: key.modifiers.contains(KeyModifiers::CONTROL),
-            command: key.modifiers.contains(KeyModifiers::SUPER),
-            alt: key.modifiers.contains(KeyModifiers::ALT),
-            shift: key.modifiers.contains(KeyModifiers::SHIFT) || key.code == KeyCode::BackTab,
-        };
-        let Some(command) = self.session.agents_key(&press) else { return };
+        let Some(Some(command)) = crate::app::core_key(key, |press| self.session.agents_key(press)) else { return };
         // The terminal pastes as an event of its own; a paste key has nothing to read here.
         if command == Command::AgentsEdit(lenz_content::field_edit::Command::Paste) { return; }
         self.dispatch(command);

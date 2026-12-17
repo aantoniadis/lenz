@@ -219,6 +219,9 @@ pub enum Details {
     /// The folder-trust dialog: Escape stays restricted; Enter takes the focused choice (Stay Restricted unless Tab
     /// moved the focus just before); Alt+T trusts, Alt+P trusts the parent folder.
     Trust,
+    /// The first-send confirmation: an AI command would send this project's code to a remote Agent. Enter or S
+    /// sends; Escape, C or a click outside sends nothing.
+    Consent,
 }
 
 /// A drawn breadcrumb: its bounds, pane, crumb (`None`: a shrunk "…"), whether it is the `›` after the crumb, and its
@@ -1093,6 +1096,8 @@ impl ReaderView {
             Some(Modal::StatusDetails { kind: Details::Checkout, .. }) => self.dispatch(Command::CheckoutChoice(code_core::branches::CheckoutChoice::Cancel), cx),
             // Dismissed (Escape, Enter, a click outside): the folder stays restricted.
             Some(Modal::StatusDetails { kind: Details::Trust, .. }) => self.dispatch(Command::TrustChoice(code_core::session::TrustChoice::StayRestricted), cx),
+            // Dismissed: nothing is sent.
+            Some(Modal::StatusDetails { kind: Details::Consent, .. }) => self.dispatch(Command::ConsentChoice(code_core::session::ConsentChoice::Cancel), cx),
             _ => {}
         }
         self.sync_install_prompt();
@@ -1356,7 +1361,7 @@ impl ReaderView {
             _ => {}
         }
         // So do the checkout-problem dialog's.
-        for (kind, title, now) in [(Details::Workspace, "Edit Preview", self.session.workspace_preview().map(|p| p.text())), (Details::Change, "Marked change", self.session.inspected_change_text()), (Details::Commit, "Commit", self.session.commit_text()), (Details::Checkout, "Checkout", self.session.checkout_text()), (Details::Trust, code_core::session::TRUST_TITLE, self.session.trust_text())] {
+        for (kind, title, now) in [(Details::Workspace, "Edit Preview", self.session.workspace_preview().map(|p| p.text())), (Details::Change, "Marked change", self.session.inspected_change_text()), (Details::Commit, "Commit", self.session.commit_text()), (Details::Checkout, "Checkout", self.session.checkout_text()), (Details::Trust, code_core::session::TRUST_TITLE, self.session.trust_text()), (Details::Consent, code_core::session::CONSENT_TITLE, self.session.consent_text())] {
             match (now, &mut self.modal) {
                 (Some(t), Some(Modal::StatusDetails { kind: k, text, .. })) if *k == kind => *text = t,
                 (None, Some(Modal::StatusDetails { kind: k, .. })) if *k == kind => {
@@ -2612,6 +2617,16 @@ impl ReaderView {
             let pick = match key { "t" if alt => Some(T::Trust), "p" if alt => Some(T::TrustParent), "enter" if plain && !m.shift => self.session.trust_focus(), _ => None };
             if let Some(c) = pick.filter(|c| self.session.trust_choices().iter().any(|(_, d)| d == c)) {
                 self.dispatch(Command::TrustChoice(c), cx);
+                return cx.notify();
+            }
+        }
+        if let Some(Modal::StatusDetails { kind: Details::Consent, .. }) = &self.modal {
+            // The core maps its keys, the same as in the terminal; a held key never answers.
+            let k = &ev.keystroke;
+            let name = k.key.to_ascii_lowercase();
+            let press = lenz_content::field_edit::Key { name: &name, text: k.key_char.as_deref(), control: k.modifiers.control, command: k.modifiers.platform, alt: k.modifiers.alt, shift: k.modifiers.shift };
+            if !ev.is_held && let Some(c) = self.session.consent_key(&press) {
+                self.dispatch(Command::ConsentChoice(c), cx);
                 return cx.notify();
             }
         }
@@ -3891,6 +3906,10 @@ impl ReaderView {
                 code_core::session::TrustChoice::Trust => "Trust (Alt+T)",
                 code_core::session::TrustChoice::TrustParent => "Trust Parent Folder (Alt+P)",
             }).collect(),
+            Details::Consent => self.session.consent_choices().into_iter().map(|(_, c)| match c {
+                code_core::session::ConsentChoice::Send => "Send (Enter)",
+                code_core::session::ConsentChoice::Cancel => "Cancel (Esc)",
+            }).collect(),
             Details::Change => vec!["Show Diff (D)", "Revert This Change (R)", "Close"],
             Details::Commit => vec!["Show Diff", self.copy_label("Copy Revision"), "Close"],
             Details::Text => vec![self.copy_label("Copy"), "Close"],
@@ -4372,6 +4391,11 @@ impl ReaderView {
                             (Details::Trust, Some(i)) => {
                                 if let Some(&(_, c)) = self.session.trust_choices().get(i) {
                                     self.dispatch(Command::TrustChoice(c), cx);
+                                }
+                            }
+                            (Details::Consent, Some(i)) => {
+                                if let Some(&(_, c)) = self.session.consent_choices().get(i) {
+                                    self.dispatch(Command::ConsentChoice(c), cx);
                                 }
                             }
                             (Details::Workspace, Some(i)) => { if i < 2 { self.modal_scroll.set(0); } self.dispatch(match i { 0 => Command::MoveWorkspaceFile(-1), 1 => Command::MoveWorkspaceFile(1), 2 => Command::ToggleCurrentWorkspaceFile, 3 => Command::ApplyWorkspaceEdit, _ => Command::CancelWorkspaceEdit }, cx); },

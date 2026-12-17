@@ -107,6 +107,40 @@ pub(crate) enum Prompt {
     #[cfg_attr(not(feature = "ai"), allow(dead_code))]
     Agents,
 }
+/// A terminal key as the core's adapter-neutral key, given to `f`; `None` for keys the core never names.
+pub(crate) fn core_key<R>(key: KeyEvent, f: impl FnOnce(&lenz_content::field_edit::Key) -> R) -> Option<R> {
+    let text = if let KeyCode::Char(c) = key.code { c.to_string() } else { String::new() };
+    let function;
+    let name = match key.code {
+        KeyCode::Enter => "enter",
+        KeyCode::Esc => "escape",
+        KeyCode::Tab | KeyCode::BackTab => "tab",
+        KeyCode::Up => "up",
+        KeyCode::Down => "down",
+        KeyCode::Left => "left",
+        KeyCode::Right => "right",
+        KeyCode::Home => "home",
+        KeyCode::End => "end",
+        KeyCode::PageUp => "pageup",
+        KeyCode::PageDown => "pagedown",
+        KeyCode::Backspace => "backspace",
+        KeyCode::Delete => "delete",
+        KeyCode::Char(' ') => "space",
+        KeyCode::Char(_) => text.as_str(),
+        KeyCode::F(n) => { function = format!("f{n}"); function.as_str() }
+        _ => return None,
+    };
+    let lowered = name.to_ascii_lowercase();
+    Some(f(&lenz_content::field_edit::Key {
+        name: &lowered,
+        text: (!text.is_empty()).then_some(text.as_str()),
+        control: key.modifiers.contains(KeyModifiers::CONTROL),
+        command: key.modifiers.contains(KeyModifiers::SUPER),
+        alt: key.modifiers.contains(KeyModifiers::ALT),
+        shift: key.modifiers.contains(KeyModifiers::SHIFT) || key.code == KeyCode::BackTab,
+    }))
+}
+
 /// What a details prompt is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Details {
@@ -130,6 +164,9 @@ pub(crate) enum Details {
     /// moved the focus just before). No letter trusts: without the kitty keyboard protocol, Alt+T arrives as Escape
     /// then T.
     Trust,
+    /// The first-send confirmation: an AI command would send this project's code to a remote Agent. Enter or S
+    /// sends, Escape or C cancels, as in the GUI.
+    Consent,
 }
 pub(crate) struct Modal {
     pub kind: Prompt,
@@ -689,7 +726,7 @@ impl App {
     }
     pub(crate) fn show_documentation(&mut self) {
         // The core's commit popup opens, follows and closes its dialog.
-        for (kind, title, now) in [(Details::Workspace, "Edit Preview · A applies · Esc cancels · 1–9 toggle files", self.session.workspace_preview().map(|p|p.text())), (Details::Commit, "Commit", self.session.commit_text()), (Details::Checkout, "Checkout", self.session.checkout_text()), (Details::Trust, code_core::session::TRUST_TITLE, self.session.trust_text())] {
+        for (kind, title, now) in [(Details::Workspace, "Edit Preview · A applies · Esc cancels · 1–9 toggle files", self.session.workspace_preview().map(|p|p.text())), (Details::Commit, "Commit", self.session.commit_text()), (Details::Checkout, "Checkout", self.session.checkout_text()), (Details::Trust, code_core::session::TRUST_TITLE, self.session.trust_text()), (Details::Consent, code_core::session::CONSENT_TITLE, self.session.consent_text())] {
             match (now, self.modal.as_mut()) {
                 (Some(text), Some(Modal { kind: Prompt::Details { kind: k, body, .. }, .. })) if *k == kind => *body = text,
                 (None, Some(Modal { kind: Prompt::Details { kind: k, .. }, .. })) if *k == kind => {
@@ -1345,6 +1382,8 @@ impl App {
                 Prompt::Details { kind: Details::Checkout, .. } => self.dispatch(Command::CheckoutChoice(code_core::branches::CheckoutChoice::Cancel)),
                 // Dismissed: the folder stays restricted, as Escape chooses.
                 Prompt::Details { kind: Details::Trust, .. } => self.dispatch(Command::TrustChoice(code_core::session::TrustChoice::StayRestricted)),
+                // Dismissed: nothing is sent.
+                Prompt::Details { kind: Details::Consent, .. } => self.dispatch(Command::ConsentChoice(code_core::session::ConsentChoice::Cancel)),
                 Prompt::Branches | Prompt::BranchMenu { .. } => self.dispatch(Command::CloseBranches),
                 #[cfg(feature = "ai")]
                 Prompt::Agents if self.session.state().agents().is_some() => self.dispatch(Command::CloseAgents),
@@ -1910,6 +1949,14 @@ impl App {
                 // Answered: the core closes its dialog.
                 self.modal = None;
                 return self.dispatch(Command::TrustChoice(choice));
+            }
+            if !matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End) || control || alt { return; }
+        }
+        // The first-send confirmation answers its own keys; only its scrolling keys go on, and nothing reaches behind it.
+        if matches!(kind, Prompt::Details { kind: Details::Consent, .. }) {
+            if let Some(Some(choice)) = core_key(key, |press| self.session.consent_key(press)) {
+                self.modal = None;
+                return self.dispatch(Command::ConsentChoice(choice));
             }
             if !matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End) || control || alt { return; }
         }
@@ -3740,6 +3787,17 @@ impl App {
                 {
                     self.modal = None;
                     self.dispatch(Command::TrustChoice(c));
+                }
+                return;
+            }
+            if matches!(event.kind, MouseEventKind::Down(MouseButton::Left))
+                && let Some(Modal { kind: Prompt::Details { kind: Details::Consent, .. }, .. }) = &self.modal
+            {
+                if let Some(i) = self.layout.details_choices.iter().position(|b| b.contains(point))
+                    && let Some(&(_, c)) = self.session.consent_choices().get(i)
+                {
+                    self.modal = None;
+                    self.dispatch(Command::ConsentChoice(c));
                 }
                 return;
             }

@@ -212,3 +212,124 @@ fn keys_type_into_the_focused_field_through_the_shared_key_map_and_a_key_is_neve
     assert_eq!(form.value(FieldId::Key), "sk-ant-secret", "nor cut");
     assert_eq!(form.value(FieldId::Name), "m-y", "typed values carry over when the kind changes");
 }
+
+const REMOTE: &str = r#"default = "router"
+[agents.router]
+kind = "openai-compatible"
+base_url = "https://openrouter.ai/api/v1"
+model = "qwen/qwen3-coder"
+api_key_env = "OPENROUTER_API_KEY"
+[agents.local]
+kind = "openai-compatible"
+base_url = "http://127.0.0.1:9/v1"
+model = "qwen"
+"#;
+
+/// A session with `config` as `agents.toml` and an open project folder; returns the session, its paths and the folder.
+fn project_session(d: &Path, config: &str, host: TestAgentsHost) -> (Session, AgentsPaths, PathBuf) {
+    let (mut s, paths) = agents_session(d, host);
+    std::fs::create_dir_all(paths.agents.parent().unwrap()).unwrap();
+    std::fs::write(&paths.agents, config).unwrap();
+    let root = d.join("project");
+    tree(&root, &["main.rs"]);
+    s.dispatch(Command::OpenRoot(root.clone()));
+    settle(&mut s, |s| s.state().project.is_some());
+    (s, paths, lenz_agent::policy::real_folder(&root))
+}
+
+#[test]
+fn code_goes_to_a_remote_agent_only_after_the_user_agrees_once_for_the_project() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, paths, root) = project_session(d.path(), REMOTE, TestAgentsHost::default());
+    assert_eq!(s.consent_text(), None);
+    assert!(s.consent_choices().is_empty());
+
+    s.ask_agent_for_test(crate::session::AiFeature::Lineage, "this method and the code it calls").unwrap();
+    let text = s.consent_text().expect("a first send to a remote Agent asks");
+    assert!(text.contains("this method and the code it calls"), "{text}");
+    assert!(text.contains("router") && text.contains("openrouter.ai"), "{text}");
+    assert!(text.contains(&root.display().to_string()), "it names the project it remembers the answer for: {text}");
+    assert!(s.agent_sends_for_test().is_empty(), "nothing is sent while it asks");
+    assert_eq!(s.consent_choices().iter().map(|c| c.0).collect::<Vec<_>>(), ["Send", "Cancel"]);
+    let before = std::fs::read(&paths.agents).unwrap();
+
+    // Cancel sends nothing and remembers nothing.
+    s.dispatch(Command::ConsentChoice(crate::session::ConsentChoice::Cancel));
+    assert_eq!(s.consent_text(), None);
+    assert!(s.agent_sends_for_test().is_empty());
+    assert_eq!(std::fs::read(&paths.agents).unwrap(), before, "Cancel writes nothing");
+    assert_eq!(s.state().messages.last().map(String::as_str), Some("Nothing was sent to router"));
+
+    // Send runs the command and remembers the destination: the next command does not ask.
+    s.ask_agent_for_test(crate::session::AiFeature::Lineage, "this method").unwrap();
+    s.dispatch(Command::ConsentChoice(crate::session::ConsentChoice::Send));
+    assert_eq!(s.agent_sends_for_test(), ["router"]);
+    let written = std::fs::read_to_string(&paths.agents).unwrap();
+    assert!(written.contains("send_to = [\"openrouter.ai\"]"), "{written}");
+    assert!(written.starts_with(REMOTE), "the rest of the file is kept: {written}");
+    s.ask_agent_for_test(crate::session::AiFeature::Sketch, "another method").unwrap();
+    assert_eq!(s.consent_text(), None, "the project agreed to this destination");
+    assert_eq!(s.agent_sends_for_test(), ["router", "router"]);
+    assert_eq!(files(paths.agents.parent().unwrap()), ["agents.toml"], "consent writes only agents.toml");
+
+    // Forget Consent in AI Agents… takes it back.
+    s.dispatch(Command::OpenAgents);
+    s.dispatch(Command::Agents(setup::Command::ForgetConsent));
+    s.dispatch(Command::CloseAgents);
+    s.ask_agent_for_test(crate::session::AiFeature::Sketch, "another method").unwrap();
+    assert!(s.consent_text().is_some(), "after Forget Consent Lenz asks again");
+}
+
+#[test]
+fn keys_answer_the_confirmation_alike_in_both_adapters() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, _, _) = project_session(d.path(), REMOTE, TestAgentsHost::default());
+    let key = |name: &'static str, control: bool| lenz_content::field_edit::Key { name, text: None, control, command: false, alt: false, shift: false };
+    assert_eq!(s.consent_key(&key("enter", false)), None, "no confirmation, no answer");
+    s.ask_agent_for_test(crate::session::AiFeature::Lineage, "this method").unwrap();
+    use crate::session::ConsentChoice::{Cancel, Send};
+    for (name, control, choice) in [("enter", false, Some(Send)), ("s", false, Some(Send)), ("escape", false, Some(Cancel)), ("c", false, Some(Cancel)), ("c", true, None), ("x", false, None)] {
+        assert_eq!(s.consent_key(&key(name, control)), choice, "{name} control={control}");
+    }
+}
+
+#[test]
+fn a_local_agent_never_asks_and_local_agents_only_holds_back_remote_ones() {
+    let d = tempfile::tempdir().unwrap();
+    let local_first = REMOTE.replace("default = \"router\"", "default = \"local\"");
+    let (mut s, paths, root) = project_session(d.path(), &local_first, TestAgentsHost::default());
+    s.ask_agent_for_test(crate::session::AiFeature::Lineage, "this method").unwrap();
+    assert_eq!(s.consent_text(), None, "code that stays on this computer needs no confirmation");
+    assert_eq!(s.agent_sends_for_test(), ["local"]);
+
+    // The project keeps code on this computer: a remote default cannot run, and nothing asks.
+    let project = format!("{REMOTE}\n[projects.\"{}\"]\nlocal_only = true\n", root.display());
+    std::fs::write(&paths.agents, project).unwrap();
+    let refused = s.ask_agent_for_test(crate::session::AiFeature::Lineage, "this method").unwrap_err();
+    assert!(refused.starts_with("router: "), "{refused}");
+    assert_eq!(s.consent_text(), None);
+    assert_eq!(s.agent_sends_for_test(), ["local"]);
+    assert_eq!(s.agent_status().map(|(_, unavailable)| unavailable), Some(true), "the status bar shows the Agent cannot run here");
+}
+
+#[test]
+fn codex_waits_for_trusted_project_tools_and_the_status_bar_follows_the_trust() {
+    let d = tempfile::tempdir().unwrap();
+    let codex = "default = \"codex\"\n[agents.codex]\nkind = \"codex\"\n";
+    let (mut s, _, _) = project_session(d.path(), codex, TestAgentsHost { programs: vec!["codex"], ..Default::default() });
+    let refused = s.ask_agent_for_test(crate::session::AiFeature::Lineage, "this method").unwrap_err();
+    assert!(refused.starts_with("codex: "), "{refused}");
+    assert_eq!(s.agent_status().map(|(_, unavailable)| unavailable), Some(true));
+
+    s.dispatch(Command::SetProjectToolsTrusted(true));
+    settle(&mut s, |s| s.agent_status().is_some_and(|(_, unavailable)| !unavailable));
+    s.ask_agent_for_test(crate::session::AiFeature::Lineage, "this method").unwrap();
+    assert!(s.consent_text().expect("Codex sends code to OpenAI: it asks first").contains("OpenAI"));
+    s.dispatch(Command::ConsentChoice(crate::session::ConsentChoice::Send));
+    assert_eq!(s.agent_sends_for_test(), ["codex"]);
+
+    s.dispatch(Command::SetProjectToolsTrusted(false));
+    settle(&mut s, |s| s.agent_status().is_some_and(|(_, unavailable)| unavailable));
+    assert!(s.ask_agent_for_test(crate::session::AiFeature::Lineage, "this method").is_err(), "restricted again: Codex cannot run");
+    assert_eq!(s.agent_sends_for_test(), ["codex"]);
+}
