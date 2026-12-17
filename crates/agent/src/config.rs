@@ -15,6 +15,7 @@
 //! base_url = "http://localhost:11434/v1"
 //! model = "qwen3-coder"
 //! context = 32768                # optional: the model's context window in tokens
+//! mode = "guided"                # optional: explore (tool calls) or guided (one structured answer); Test decides
 //! key = "none"                   # keyring | plaintext | none; or api_key_env = "VARIABLE"
 //! max_question_tokens = 100000   # optional; the default is DEFAULT_QUESTION_TOKENS
 //!
@@ -96,7 +97,7 @@ impl Kind {
     /// The settings an Agent of this kind takes, besides `kind`.
     fn settings(self) -> &'static [&'static str] {
         if self.is_cli() { &["command", "model", "max_question_tokens"] }
-        else { &["base_url", "model", "context", "key", "api_key_env", "max_question_tokens"] }
+        else { &["base_url", "model", "context", "mode", "key", "api_key_env", "max_question_tokens"] }
     }
 }
 
@@ -151,9 +152,26 @@ pub struct Agent {
     pub model: Option<String>,
     /// An endpoint model's context window in tokens, when the endpoint does not say.
     pub context: Option<u64>,
+    /// An endpoint's way of working, when the user chose one; otherwise what its Test found.
+    pub mode: Option<Mode>,
     pub key: Key,
     /// The most tokens one question may use, across its turns.
     pub max_question_tokens: u64,
+}
+
+/// How an endpoint Agent works through a question.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// It calls Lenz's tools over several turns, reading what it needs.
+    Explore,
+    /// It is given what Lenz gathered (a Context Pack) and answers in one or two structured calls: for models
+    /// without dependable tool calling.
+    Guided,
+}
+
+impl Mode {
+    pub fn key(self) -> &'static str { match self { Mode::Explore => "explore", Mode::Guided => "guided" } }
+    pub fn from_key(key: &str) -> Option<Mode> { [Mode::Explore, Mode::Guided].into_iter().find(|m| m.key() == key) }
 }
 
 /// Anthropic's API when an Anthropic Agent sets no `base_url`.
@@ -162,7 +180,7 @@ pub const ANTHROPIC_URL: &str = "https://api.anthropic.com";
 impl Agent {
     /// An Agent of `kind` with every optional setting unset.
     pub fn new(id: &str, kind: Kind) -> Agent {
-        Agent { id: id.to_owned(), kind, command: None, base_url: None, model: None, context: None, key: Key::default_for(kind),
+        Agent { id: id.to_owned(), kind, command: None, base_url: None, model: None, context: None, mode: None, key: Key::default_for(kind),
             max_question_tokens: DEFAULT_QUESTION_TOKENS }
     }
 
@@ -326,6 +344,10 @@ fn agent(id: &str, value: &toml::Value, problems: &mut Vec<String>) -> Option<Ag
                 else { Err("base_url starts with http:// or https://".into()) }),
             "model" => text().map(|t| agent.model = Some(t)),
             "context" => count().map(|n| agent.context = Some(n)),
+            "mode" => match value.as_str().and_then(Mode::from_key) {
+                Some(mode) => { agent.mode = Some(mode); Ok(()) }
+                None => Err("mode is explore or guided".into()),
+            },
             "max_question_tokens" => count().map(|n| agent.max_question_tokens = n),
             "key" => match value.as_str().and_then(Key::from_key) {
                 Some(key) if table.contains_key("api_key_env") => Err(format!("key and api_key_env both say where the key is; keep one (key = \"{}\" here)", key.key().unwrap_or_default())),
@@ -375,6 +397,29 @@ fn valid_variable(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_endpoint_may_choose_its_mode_and_a_cli_agent_may_not() {
+        let (config, problems) = parse(r#"
+[agents.small]
+kind = "openai-compatible"
+base_url = "http://localhost:11434/v1"
+model = "qwen"
+mode = "guided"
+[agents.typo]
+kind = "openai-compatible"
+base_url = "http://localhost:11434/v1"
+model = "qwen"
+mode = "guide"
+[agents.cli]
+kind = "codex"
+mode = "explore"
+"#).unwrap();
+        assert_eq!(config.agent("small").and_then(|a| a.mode), Some(Mode::Guided));
+        assert!(config.agent("typo").is_none());
+        assert_eq!(config.agent("cli").and_then(|a| a.mode), None);
+        assert_eq!(problems, ["cli: mode is not a setting of a Codex Agent; it is ignored", "typo: mode is explore or guided"]);
+    }
 
     #[test]
     fn every_kind_reads_with_its_defaults_and_a_missing_file_is_an_empty_setup() {

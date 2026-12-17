@@ -4,13 +4,15 @@
 //! needs it, and **Reload Agents** reads it again.
 pub mod cache;
 pub mod config;
+pub mod endpoint;
 pub mod policy;
 pub mod result;
+pub mod run;
 pub mod secrets;
 pub mod status;
 pub mod store;
 pub mod tools;
 
-pub use config::{Agent, Config, Feature, Key, Kind, Project};
+pub use config::{Agent, Config, Feature, Key, Kind, Mode, Project};
 pub use policy::Choice;
 pub use status::Status;

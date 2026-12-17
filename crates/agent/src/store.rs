@@ -41,12 +41,13 @@ fn write_agent(table: &mut Table, agent: &Agent) {
         key if agent.kind.is_cli() || (*key == Key::default_for(agent.kind) && !table.contains_key("key")) => (None, None),
         key => (key.key(), None),
     };
-    let settings: [(&str, Option<Value>); 8] = [
+    let settings: [(&str, Option<Value>); 9] = [
         ("kind", Some(agent.kind.key().into())),
         ("command", text(&agent.command)),
         ("base_url", text(&agent.base_url)),
         ("model", text(&agent.model)),
         ("context", count(agent.context)),
+        ("mode", agent.mode.map(|m| Value::from(m.key()))),
         ("key", key.map(Value::from)),
         ("api_key_env", text(&env)),
         ("max_question_tokens", count(tokens)),

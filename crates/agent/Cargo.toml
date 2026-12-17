@@ -20,6 +20,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = { version = "1.2.3", features = ["derive"] }
 
+# Endpoint Agents' HTTP: blocking, rustls with ring (already linked for Lenz SQL) and the system's certificates.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+# ring as rustls's provider, as Lenz SQL uses it (ureq's own choice would add aws-lc-rs and its C build).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
 [dev-dependencies]
 tempfile = "3"
 

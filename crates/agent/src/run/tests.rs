@@ -1,0 +1,147 @@
+use std::sync::Mutex;
+
+use super::*;
+use crate::endpoint::{Message, ToolCall};
+use crate::result::{lineage, tests::{Files, at}};
+use crate::tools::{Answer, Backend, Request as ToolRequest, Task};
+
+/// A request as the script saw it: its messages, how many tools, its token limit, whether structured.
+type Sent = (Vec<Message>, usize, u64, bool);
+
+/// A model that answers from a script, recording what it was sent.
+struct Script {
+    turns: Mutex<Vec<Result<Turn, Error>>>,
+    sent: Mutex<Vec<Sent>>,
+}
+
+impl Script {
+    fn new(turns: Vec<Result<Turn, Error>>) -> Script { Script { turns: Mutex::new(turns.into_iter().rev().collect()), sent: Mutex::new(vec![]) } }
+}
+
+impl Chat for Script {
+    fn chat(&self, request: &Request<'_>, cancel: &Cancel, on_text: &mut dyn FnMut(&str)) -> Result<Turn, Error> {
+        self.sent.lock().unwrap().push((request.messages.to_vec(), request.tools.len(), request.max_tokens, request.structured.is_some()));
+        if cancel.is_cancelled() { return Err(Error { failure: Failure::Cancelled, message: "Cancelled".into() }); }
+        let turn = self.turns.lock().unwrap().pop().expect("the script ran out");
+        if let Ok(turn) = &turn && !turn.text.is_empty() { on_text(&turn.text); }
+        turn
+    }
+}
+
+struct Reader;
+impl Backend for Reader {
+    fn answer(&self, request: &ToolRequest, cancel: &Cancel) -> Result<Answer, String> {
+        if let ToolRequest::Search { text, .. } = request && text == "stop" { cancel.cancel(); }
+        Ok(Answer::Text { file: "shop/shipping.py".into(), start: 1, lines: vec!["def cost(speed):".into()] })
+    }
+}
+
+const GOOD: &str = r#"{"case": {"subject": "speed", "value": "'pickup'"}, "lines": [{"text": "return 0", "origins": [{"start": 3, "end": 3}]}]}"#;
+const BAD: &str = r#"{"case": {"subject": "speed", "value": "'pickup'"}, "lines": [{"text": "return 0", "origins": [{"start": 9, "end": 9}]}]}"#;
+
+fn files() -> Files { Files::new(&[("shop/shipping.py", "def cost(speed):\n    if speed == 'pickup':\n        return 0\n")]) }
+fn task() -> Task { Task::Sketch { unit: at("shop/shipping.py", 1, 3, Some("cost")), last_attempt: false } }
+fn usage(input: u64, output: u64) -> Usage { Usage { input, output, cost: None } }
+fn calls(list: &[(&str, &str)], used: Usage) -> Result<Turn, Error> {
+    Ok(Turn { text: String::new(), calls: list.iter().enumerate().map(|(n, (name, args))| ToolCall { id: format!("c{n}"), name: (*name).into(), arguments: (*args).into() }).collect(),
+        usage: used, stop: Stop::ToolUse, raw: None })
+}
+fn says(text: &str, used: Usage) -> Result<Turn, Error> { Ok(Turn { text: text.into(), calls: vec![], usage: used, stop: Stop::EndTurn, raw: None }) }
+
+fn explore_with(script: &Script, limits: Limits, cancel: &Cancel) -> (Outcome, Vec<Progress>) {
+    let files = files();
+    let mut toolbox = Toolbox::new(task(), &Reader, &files, &lineage::NoEvidence);
+    let mut seen = vec![];
+    let outcome = explore(script, &mut toolbox, Ask { system: "system", question: "Sketch cost", limits }, cancel, &mut |p| seen.push(p));
+    (outcome, seen)
+}
+
+#[test]
+fn the_tool_loop_reads_then_submits_and_bad_calls_are_answered_so_the_model_can_fix_them() {
+    let script = Script::new(vec![
+        calls(&[("read", r#"{"file": "shop/shipping.py", "start": 1, "end": 3}"#), ("read", "{not json")], usage(1000, 50)),
+        calls(&[("submit_sketch", BAD)], usage(1200, 80)),
+        calls(&[("submit_sketch", GOOD)], usage(1400, 90)),
+    ]);
+    let (outcome, seen) = explore_with(&script, Limits::new(100_000), &Cancel::default());
+    assert!(matches!(outcome.ending, Ending::Submitted(crate::tools::Submitted::Sketch(_))), "{outcome:?}");
+    assert_eq!((outcome.turns, outcome.usage.total()), (3, 3820));
+    let sent = script.sent.lock().unwrap();
+    // The second request carries both tool results; the malformed one says what was wrong.
+    let second = &sent[1].0;
+    assert!(matches!(&second[3], Message::Tool { id, is_error: false, .. } if id == "c0"));
+    assert!(matches!(&second[4], Message::Tool { content, is_error: true, .. } if content.contains("arguments")), "{:?}", second[4]);
+    // The refused submission goes back with what to fix.
+    assert!(matches!(sent[2].0.last(), Some(Message::Tool { is_error: true, .. })));
+    assert_eq!(sent[0].1, 16, "15 reading tools and the submit tool");
+    assert!(seen.iter().any(|p| matches!(p, Progress::Tool { name, is_error: true, .. } if name == "submit_sketch")));
+    assert!(matches!(seen.last(), Some(Progress::Tool { is_error: false, .. })));
+    assert!(outcome.report(100_000).starts_with("Done in 3 turns; 3820 tokens"));
+}
+
+#[test]
+fn the_question_limit_stops_the_run_keeps_the_partial_result_and_says_so() {
+    let script = Script::new(vec![
+        calls(&[("submit_sketch", BAD)], usage(6000, 1000)),
+        calls(&[("read", r#"{"file": "shop/shipping.py", "start": 1, "end": 3}"#)], usage(2000, 500)),
+    ]);
+    let (outcome, _) = explore_with(&script, Limits::new(10_000), &Cancel::default());
+    assert_eq!(outcome.ending, Ending::Limit);
+    assert_eq!(outcome.partial.as_deref(), Some(BAD));
+    let sent = script.sent.lock().unwrap();
+    assert_eq!(sent.iter().map(|s| s.2).collect::<Vec<_>>(), [10_000, 3_000], "each reply is bounded by what is left");
+    assert!(outcome.report(10_000).contains("limit of 10000 tokens per question; 9500 tokens"));
+}
+
+#[test]
+fn a_model_that_never_submits_is_nudged_then_given_up_on() {
+    let script = Script::new(vec![says("It returns 0 for pickup.", usage(10, 10)), says("Done.", usage(10, 10)), says("Really done.", usage(10, 10))]);
+    let (outcome, seen) = explore_with(&script, Limits::new(100_000), &Cancel::default());
+    assert_eq!(outcome.ending, Ending::NoResult("the model answered without calling submit_sketch".into()));
+    assert!(matches!(&script.sent.lock().unwrap()[1].0.last(), Some(Message::User(nudge)) if nudge.contains("Call submit_sketch")));
+    assert_eq!(seen.first(), Some(&Progress::Text("It returns 0 for pickup.".into())));
+}
+
+#[test]
+fn cancelling_stops_between_and_during_turns_and_failures_are_reported() {
+    let cancel = Cancel::default();
+    let script = Script::new(vec![calls(&[("search", r#"{"text": "stop"}"#), ("read", r#"{"file": "shop/shipping.py", "start": 1, "end": 1}"#)], usage(10, 10))]);
+    let (outcome, _) = explore_with(&script, Limits::new(100_000), &cancel);
+    assert_eq!(outcome.ending, Ending::Cancelled);
+    assert_eq!(script.sent.lock().unwrap().len(), 1, "no request after cancelling");
+    let failed = Script::new(vec![Err(Error { failure: Failure::Refused(401), message: "The endpoint refused the key (401)".into() })]);
+    let (outcome, _) = explore_with(&failed, Limits::new(100_000), &Cancel::default());
+    assert!(outcome.report(1).starts_with("The endpoint refused the key (401); 0 tokens"));
+    let refusal = Script::new(vec![Ok(Turn { text: String::new(), calls: vec![], usage: usage(1, 1), stop: Stop::Refusal(String::new()), raw: None })]);
+    assert!(matches!(explore_with(&refusal, Limits::new(100_000), &Cancel::default()).0.ending, Ending::NoResult(why) if why.contains("declined")));
+}
+
+fn guided_with(script: &Script) -> Outcome {
+    let files = files();
+    let mut toolbox = Toolbox::new(task(), &Reader, &files, &lineage::NoEvidence);
+    guided(script, &mut toolbox, Ask { system: "system", question: "Sketch cost", limits: Limits::new(100_000) }, "PACK: shop/shipping.py 1-3", &Cancel::default(), &mut |_| {})
+}
+
+#[test]
+fn guided_asks_for_structured_json_and_sends_a_refusal_back_once() {
+    let script = Script::new(vec![says(&format!("```json\n{BAD}\n```"), usage(500, 100)), says(GOOD, usage(600, 100))]);
+    let outcome = guided_with(&script);
+    assert!(matches!(outcome.ending, Ending::Submitted(_)), "{outcome:?}");
+    let sent = script.sent.lock().unwrap();
+    assert!(sent.iter().all(|s| s.1 == 0 && s.3), "no tools; structured both times");
+    assert!(matches!(&sent[0].0[1], Message::User(text) if text.starts_with("PACK:") && text.contains("\"case\"")));
+    assert!(matches!(sent[1].0.last(), Some(Message::User(text)) if text.starts_with("Lenz could not accept it")));
+}
+
+#[test]
+fn guided_falls_back_to_plain_json_when_the_endpoint_has_no_structured_answers() {
+    let script = Script::new(vec![
+        Err(Error { failure: Failure::NoStructured, message: "response_format unsupported".into() }),
+        says(&format!("Here it is: {GOOD} Hope it helps."), usage(500, 100)),
+    ]);
+    let outcome = guided_with(&script);
+    assert!(matches!(outcome.ending, Ending::Submitted(_)), "{outcome:?}");
+    assert_eq!(script.sent.lock().unwrap().iter().map(|s| s.3).collect::<Vec<_>>(), [true, false]);
+    let nothing = Script::new(vec![says("no idea", usage(1, 1)), says("still no idea", usage(1, 1))]);
+    assert_eq!(guided_with(&nothing).ending, Ending::NoResult("the model did not answer with JSON".into()));
+}
