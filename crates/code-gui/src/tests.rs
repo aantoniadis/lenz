@@ -6030,7 +6030,7 @@ fn menu_groups_support_pointer_back_disabled_actions_and_tiny_appearances(cx: &m
         v.simulate_click(button, Modifiers::default());
         click_row(&mut v, "Language Servers");
         // Up from the end passes over the line between the application's commands and All commands.
-        v.simulate_keystrokes("escape end up up up up up");
+        v.simulate_keystrokes(if cfg!(feature = "ai") { "escape end up up up up up up up" } else { "escape end up up up up up" });
         assert_eq!(f.view.read_with(&v, |r, _| r.modal_rows()[r.modal.as_ref().unwrap().at()].0.clone()), "All commands…");
         v.simulate_keystrokes("enter");
         assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::Navigation { .. }))));

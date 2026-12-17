@@ -3391,7 +3391,10 @@ fn chrome_menu_button_opens_the_application_menu_like_the_gui_without_moving_car
     assert_eq!(labels(&a)[0], "File ›");
     // The task menus and every command, a line, then the application's own commands; the keys pass over the line.
     let all = labels(&a).iter().position(|l| l == "All commands…").unwrap();
-    assert_eq!(labels(&a)[all + 1..], ["─".repeat(24).as_str(), "Change theme", "About Lenz Code", "Keyboard Shortcuts ›", "Close Window", "Quit All Windows"]);
+    let ai: &[&str] = if cfg!(feature = "ai") { &["AI Agents…", "Reload Agents"] } else { &[] };
+    let line = "─".repeat(24);
+    let expected: Vec<&str> = [line.as_str(), "Change theme", "About Lenz Code"].into_iter().chain(ai.iter().copied()).chain(["Keyboard Shortcuts ›", "Close Window", "Quit All Windows"]).collect();
+    assert_eq!(labels(&a)[all + 1..], expected);
     a.modal.as_mut().unwrap().at = all + 2;
     key(&mut a, KeyCode::Up, KeyModifiers::NONE);
     assert_eq!(a.modal.as_ref().unwrap().at, all);
@@ -3402,7 +3405,7 @@ fn chrome_menu_button_opens_the_application_menu_like_the_gui_without_moving_car
     key(&mut a, KeyCode::Char('x'), KeyModifiers::NONE);
     // Each group but Application, All commands, the line, then Application's three commands, its shortcuts and two
     // ways to close.
-    assert_eq!(labels(&a).len(), CommandGroup::ALL.iter().filter(|g| g.parent().is_none() && **g != CommandGroup::Application).count() + 7);
+    assert_eq!(labels(&a).len(), CommandGroup::ALL.iter().filter(|g| g.parent().is_none() && **g != CommandGroup::Application).count() + 7 + ai.len());
     // Down Enter opens View; its first row goes back, then the commands with their states.
     key(&mut a, KeyCode::Down, KeyModifiers::NONE);
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
