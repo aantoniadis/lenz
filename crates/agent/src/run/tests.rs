@@ -73,7 +73,7 @@ fn the_tool_loop_reads_then_submits_and_bad_calls_are_answered_so_the_model_can_
     assert!(matches!(&second[4], Message::Tool { content, is_error: true, .. } if content.contains("arguments")), "{:?}", second[4]);
     // The refused submission goes back with what to fix.
     assert!(matches!(sent[2].0.last(), Some(Message::Tool { is_error: true, .. })));
-    assert_eq!(sent[0].1, 16, "15 reading tools and the submit tool");
+    assert_eq!(sent[0].1, 18, "17 reading tools and the submit tool");
     assert!(seen.iter().any(|p| matches!(p, Progress::Tool { name, is_error: true, .. } if name == "submit_sketch")));
     assert!(matches!(seen.last(), Some(Progress::Tool { is_error: false, .. })));
     assert!(outcome.report(100_000).starts_with("Done in 3 turns; 3820 tokens"));

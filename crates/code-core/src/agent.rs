@@ -18,6 +18,8 @@ use crate::index::Indexed;
 use crate::semantics::Question;
 use crate::text::TextSnapshot;
 
+mod sites;
+
 /// Locations an answer collects before it stops looking (rendering shows fewer).
 const MAX_LOCATIONS: usize = 200;
 /// Files a search reads between checks for cancellation.
@@ -256,8 +258,8 @@ impl Workspace {
         }).collect()))
     }
 
-    /// A language server's answer about `place`.
-    fn semantic(&self, semantic: &dyn Semantic, request: &Request, place: &Place, cancel: &Cancel) -> Result<Answer, String> {
+    /// Builds language-server questions about the symbol written at `place`.
+    fn question_at(&self, place: &Place) -> Result<impl Fn(Question) -> AgentQuestion + use<>, String> {
         let text = self.text_of(&place.file)?;
         let line = text.lines().nth(place.line.saturating_sub(1) as usize).filter(|_| place.line > 0)
             .ok_or_else(|| format!("{} has no line {}", place.file, place.line))?;
@@ -266,7 +268,14 @@ impl Workspace {
         let utf16 = line.get(..byte).map_or(0, |before| before.encode_utf16().count());
         let path = tools::project_path(&self.root, &place.file)?;
         let language = highlight::detect(&path, text.lines().next().unwrap_or_default()).ok_or_else(|| format!("Lenz does not know {}'s language", place.file))?;
-        let at = |question| AgentQuestion::At { path: path.clone(), language, line: place.line - 1, columns: (byte as u32, utf16 as u32), question };
+        let line = place.line - 1;
+        Ok(move |question| AgentQuestion::At { path: path.clone(), language, line, columns: (byte as u32, utf16 as u32), question })
+    }
+
+    /// A language server's answer about `place`.
+    fn semantic(&self, semantic: &dyn Semantic, request: &Request, place: &Place, cancel: &Cancel) -> Result<Answer, String> {
+        let at = self.question_at(place)?;
+        let name = short_symbol(&place.symbol);
         let mut lines = LineCache::default();
         Ok(match request {
             Request::Definition(_) => Answer::Locations(self.locations(&semantic.ask(at(Question::Definition), cancel)?.value, &mut lines)),
@@ -314,14 +323,20 @@ impl Workspace {
 
     fn place(&self, uri: &str, range: &Value, note: Option<String>, lines: &mut LineCache) -> Option<Location> {
         let line = u32::try_from(range["start"]["line"].as_u64()?).ok()?;
-        let path = crate::semantics::lsp::uri_path(uri)?;
-        let real = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        let Ok(rel) = real.strip_prefix(&self.root) else {
+        let Some(file) = self.relative(uri) else {
+            let path = crate::semantics::lsp::uri_path(uri)?;
             return Some(Location { file: path.display().to_string(), line: line + 1, text: String::new(), note: Some(note.map_or("outside the project".into(), |n| format!("{n}, outside the project"))) });
         };
-        let file = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
         let text = lines.line(self, &file, line);
         Some(Location { file, line: line + 1, text, note })
+    }
+
+    /// A server's file URI as a project path, when it is inside the project.
+    fn relative(&self, uri: &str) -> Option<String> {
+        let path = crate::semantics::lsp::uri_path(uri)?;
+        let real = std::fs::canonicalize(&path).unwrap_or(path);
+        let rel = real.strip_prefix(&self.root).ok()?;
+        Some(rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"))
     }
 
     /// Without a language server: declarations named `symbol`, found by Lenz's index.
@@ -387,6 +402,8 @@ impl Backend for Workspace {
             Request::GoToTest { file } => self.go_to_test(file),
             Request::Blame { file, lines } => self.blame(file, *lines, cancel),
             Request::Log { file, lines } => self.log(file, *lines),
+            Request::CallSites(place) => { tools::project_path(&self.root, &place.file)?; self.call_sites(place, cancel) }
+            Request::WriteSites(place) => { tools::project_path(&self.root, &place.file)?; self.write_sites(place, cancel) }
             Request::Definition(place) | Request::References(place) | Request::Calls { place, .. } | Request::Types { place, .. } | Request::Hover(place) => {
                 tools::project_path(&self.root, &place.file)?;
                 if let Some(semantic) = &self.semantic {
@@ -418,7 +435,7 @@ mod tests {
     use super::*;
     use lenz_agent::tools::Answer;
 
-    fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, Workspace) {
+    pub(super) fn project(files: &[(&str, &str)]) -> (tempfile::TempDir, Workspace) {
         let dir = tempfile::tempdir().unwrap();
         for (name, text) in files {
             let p = dir.path().join(name);
@@ -434,7 +451,7 @@ mod tests {
         (dir, ws)
     }
 
-    fn ask(ws: &Workspace, request: Request) -> Result<Answer, String> { ws.answer(&request, &Cancel::default()) }
+    pub(super) fn ask(ws: &Workspace, request: Request) -> Result<Answer, String> { ws.answer(&request, &Cancel::default()) }
     fn files(answer: Result<Answer, String>) -> Vec<(String, u32)> {
         match answer.unwrap() { Answer::Locations(l) => l.into_iter().map(|l| (l.file, l.line)).collect(), other => panic!("{other:?}") }
     }
@@ -551,7 +568,7 @@ mod tests {
     }
 
     /// Answers each question from a list, recording what was asked.
-    struct Fake(std::sync::Mutex<Vec<(Question, Value)>>, std::sync::Mutex<Vec<AgentQuestion>>);
+    pub(super) struct Fake(pub(super) std::sync::Mutex<Vec<(Question, Value)>>, pub(super) std::sync::Mutex<Vec<AgentQuestion>>);
     impl Semantic for Fake {
         fn ask(&self, question: AgentQuestion, _: &Cancel) -> Result<AgentReply, String> {
             let q = match &question { AgentQuestion::At { question, .. } | AgentQuestion::Item { question, .. } => *question };

@@ -80,7 +80,7 @@ fn play(scenario: &str, bridge: &Path, stdin_closed: bool) -> i32 {
     match scenario {
         "claude-submits" => {
             let mut client = Client::connect(bridge);
-            assert_eq!(client.request("tools/list", json!({}))["result"]["tools"].as_array().unwrap().len(), 16);
+            assert_eq!(client.request("tools/list", json!({}))["result"]["tools"].as_array().unwrap().len(), 18);
             say(json!({ "type": "system", "subtype": "hook_started" }));
             say(init(&lenz, "connected"));
             say(assistant("msg_1", "Reading cost.", 1000, 40));

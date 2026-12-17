@@ -39,6 +39,8 @@ pub enum Tool {
     Supertypes,
     Subtypes,
     Hover,
+    CallSites,
+    WriteSites,
     Diagnostics,
     Read,
     Search,
@@ -52,8 +54,8 @@ pub enum Tool {
 
 impl Tool {
     /// Every reading tool; a run adds the one submit tool its task takes ([`Task::submit`]).
-    pub const READING: [Tool; 15] = [Tool::Symbols, Tool::Definition, Tool::References, Tool::IncomingCalls, Tool::OutgoingCalls, Tool::Supertypes,
-        Tool::Subtypes, Tool::Hover, Tool::Diagnostics, Tool::Read, Tool::Search, Tool::Tests, Tool::GoToTest, Tool::Blame, Tool::Log];
+    pub const READING: [Tool; 17] = [Tool::Symbols, Tool::Definition, Tool::References, Tool::IncomingCalls, Tool::OutgoingCalls, Tool::Supertypes,
+        Tool::Subtypes, Tool::Hover, Tool::CallSites, Tool::WriteSites, Tool::Diagnostics, Tool::Read, Tool::Search, Tool::Tests, Tool::GoToTest, Tool::Blame, Tool::Log];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -65,6 +67,8 @@ impl Tool {
             Tool::Supertypes => "supertypes",
             Tool::Subtypes => "subtypes",
             Tool::Hover => "hover",
+            Tool::CallSites => "call_sites",
+            Tool::WriteSites => "write_sites",
             Tool::Diagnostics => "diagnostics",
             Tool::Read => "read",
             Tool::Search => "search",
@@ -92,6 +96,10 @@ impl Tool {
             Tool::Supertypes => "List the classes and interfaces the type written on a line extends or implements.",
             Tool::Subtypes => "List the classes that extend or implement the type written on a line.",
             Tool::Hover => "Show the type and documentation of the symbol written on a line.",
+            Tool::CallSites => "For the function or method written on a line, list its calls with the argument each parameter receives \
+                (defaults included), and which values each parameter receives, counted.",
+            Tool::WriteSites => "For the variable or field written on a line, list the places that assign, update or declare it, and how \
+                many places only read it.",
             Tool::Diagnostics => "List the errors and warnings Lenz knows for a file.",
             Tool::Read => "Read lines of a project file, numbered, at most 200 at a time.",
             Tool::Search => "Search the project's files for text (or a regular expression), with each match's line.",
@@ -108,7 +116,8 @@ impl Tool {
     pub fn schema(self) -> serde_json::Value {
         match self {
             Tool::Symbols => result::schema_of::<SymbolsArgs>(),
-            Tool::Definition | Tool::References | Tool::IncomingCalls | Tool::OutgoingCalls | Tool::Supertypes | Tool::Subtypes | Tool::Hover =>
+            Tool::Definition | Tool::References | Tool::IncomingCalls | Tool::OutgoingCalls | Tool::Supertypes | Tool::Subtypes | Tool::Hover
+            | Tool::CallSites | Tool::WriteSites =>
                 result::schema_of::<Place>(),
             Tool::Diagnostics | Tool::Tests | Tool::GoToTest => result::schema_of::<FileArgs>(),
             Tool::Read | Tool::Blame | Tool::Log => result::schema_of::<RangeArgs>(),
@@ -186,6 +195,10 @@ pub enum Request {
     Calls { place: Place, incoming: bool },
     Types { place: Place, supertypes: bool },
     Hover(Place),
+    /// The calls of the function at a place, with their arguments.
+    CallSites(Place),
+    /// The writes of the variable or field at a place.
+    WriteSites(Place),
     Diagnostics { file: String },
     Read { file: String, lines: Lines },
     Search { text: String, regex: bool, folder: Option<String> },
@@ -232,6 +245,24 @@ pub struct Commit {
     pub summary: String,
 }
 
+/// One call of a function and what its parameters receive there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CallSite {
+    /// The call's line; its text is the call.
+    pub location: Location,
+    pub passed: Vec<Passed>,
+}
+
+/// What one parameter receives at one call.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Passed {
+    /// The parameter's name, or `#2` (Bash: `$2`) for an argument no known parameter takes.
+    pub parameter: String,
+    pub text: String,
+    /// Not passed: the parameter's default value.
+    pub default: bool,
+}
+
 /// What a [`Backend`] answers; this module renders it compactly and within limits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Answer {
@@ -244,6 +275,18 @@ pub enum Answer {
     Log(Vec<Commit>),
     /// Files, relative to the project folder.
     Files(Vec<String>),
+    /// A function's calls.
+    CallSites {
+        /// Its parameters as declared (`express = false`), when Lenz found the declaration.
+        parameters: Option<Vec<String>>,
+        calls: Vec<CallSite>,
+        /// References that are not calls: the function passed as a value, or a call Lenz cannot read.
+        other: usize,
+        /// References in files Lenz did not read: a language it does not read, or past its limits.
+        unread: usize,
+    },
+    /// A variable's or field's writes, each with a note saying how it writes.
+    Writes { writes: Vec<Location>, reads: usize, unread: usize },
 }
 
 /// Whether a run has been cancelled; shared with the backend, which checks it between steps of long work.
@@ -440,6 +483,8 @@ fn parse(tool: Tool, arguments: &str) -> Result<Request, String> {
         Tool::IncomingCalls | Tool::OutgoingCalls => Request::Calls { place: place(arguments)?, incoming: tool == Tool::IncomingCalls },
         Tool::Supertypes | Tool::Subtypes => Request::Types { place: place(arguments)?, supertypes: tool == Tool::Supertypes },
         Tool::Hover => Request::Hover(place(arguments)?),
+        Tool::CallSites => Request::CallSites(place(arguments)?),
+        Tool::WriteSites => Request::WriteSites(place(arguments)?),
         Tool::Diagnostics | Tool::Tests | Tool::GoToTest => {
             let a: FileArgs = args(arguments)?;
             let file = file(&a.file)?;
@@ -464,7 +509,8 @@ fn summarize(request: &Request) -> String {
     let range = |f: &str, l: &Lines| format!("{f}:{}–{}", l.start, l.end);
     shorten(&match request {
         Request::Symbols { query } => query.clone(),
-        Request::Definition(p) | Request::References(p) | Request::Hover(p) | Request::Calls { place: p, .. } | Request::Types { place: p, .. } => place(p),
+        Request::Definition(p) | Request::References(p) | Request::Hover(p) | Request::Calls { place: p, .. } | Request::Types { place: p, .. }
+        | Request::CallSites(p) | Request::WriteSites(p) => place(p),
         Request::Diagnostics { file } | Request::Tests { file } | Request::GoToTest { file } => file.clone(),
         Request::Read { file, lines } | Request::Blame { file, lines } | Request::Log { file, lines } => range(file, lines),
         Request::Search { text, folder, .. } => folder.as_ref().map_or_else(|| text.clone(), |f| format!("{text} in {f}")),
@@ -497,9 +543,72 @@ pub fn render(answer: &Answer) -> String {
         Answer::Blame(found) => (found.iter().map(|b| format!("{:>5}  {} {} {}  {}", b.line, short_commit(&b.commit), b.date, b.author, shorten(&b.summary, 80))).collect(), found.len(), "lines"),
         Answer::Log(found) => (found.iter().map(|c| format!("{} {} {}  {}", short_commit(&c.commit), c.date, c.author, shorten(&c.summary, 120))).collect(), found.len(), "commits"),
         Answer::Files(found) => (found.clone(), found.len(), "files"),
+        Answer::CallSites { parameters, calls, other, unread } => return render_calls(parameters.as_deref(), calls, *other, *unread),
+        Answer::Writes { writes, reads, unread } => {
+            let mut lines: Vec<String> = writes.iter().take(MAX_ITEMS).map(|l| {
+                let note = l.note.as_ref().map(|n| format!("  [{n}]")).unwrap_or_default();
+                format!("{}:{}  {}{note}", l.file, l.line, shorten(&l.text, MAX_LINE_CHARS))
+            }).collect();
+            if writes.is_empty() { lines.push("No writes found.".into()); }
+            lines.extend(tally(*reads, "place only reads it", "places only read it"));
+            lines.extend(tally(*unread, "reference is in a file Lenz does not read", "references are in files Lenz does not read"));
+            return fit(lines, usize::MAX, "lines");
+        }
     };
     if total == 0 { return format!("No {what} found."); }
     fit(lines.into_iter().take(MAX_ITEMS).collect(), total, what)
+}
+
+fn tally(count: usize, one: &str, many: &str) -> Option<String> {
+    match count { 0 => None, 1 => Some(format!("1 {one}.")), n => Some(format!("{n} {many}.")) }
+}
+
+/// Values each parameter receives listed at most this many per parameter.
+const MAX_VALUES: usize = 8;
+
+/// The parameters, what each receives across the calls (most common first), then each call.
+fn render_calls(parameters: Option<&[String]>, calls: &[CallSite], other: usize, unread: usize) -> String {
+    let mut lines = Vec::new();
+    match parameters {
+        Some(parameters) => lines.push(format!("Parameters: ({})", parameters.join(", "))),
+        None => lines.push("Parameters: unknown (Lenz did not find the declaration); arguments are numbered.".into()),
+    }
+    if calls.is_empty() {
+        lines.push("No calls found.".into());
+    } else {
+        // Per parameter, in order of first appearance: each value and how many calls pass it.
+        let mut order: Vec<&str> = Vec::new();
+        let mut counts: std::collections::HashMap<&str, Vec<(String, usize)>> = std::collections::HashMap::new();
+        for passed in calls.iter().flat_map(|c| &c.passed) {
+            if !order.contains(&passed.parameter.as_str()) { order.push(&passed.parameter); }
+            let value = if passed.default { format!("{} (default)", passed.text) } else { passed.text.clone() };
+            let values = counts.entry(&passed.parameter).or_default();
+            match values.iter_mut().find(|(v, _)| *v == value) {
+                Some((_, n)) => *n += 1,
+                None => values.push((value, 1)),
+            }
+        }
+        lines.push(format!("Values across {} call(s):", calls.len()));
+        for parameter in order {
+            let mut values = counts.remove(parameter).unwrap_or_default();
+            values.sort_by_key(|v| std::cmp::Reverse(v.1));
+            let more = values.len().saturating_sub(MAX_VALUES);
+            let shown: Vec<String> = values.into_iter().take(MAX_VALUES).map(|(v, n)| format!("{} ×{n}", shorten(&v, 60))).collect();
+            let more = if more > 0 { format!(", … {more} more") } else { String::new() };
+            lines.push(format!("  {parameter}: {}{more}", shown.join(", ")));
+        }
+        lines.push("Calls:".into());
+        for call in calls.iter().take(MAX_ITEMS) {
+            let l = &call.location;
+            let passed: Vec<String> = call.passed.iter().filter(|p| !p.default).map(|p| format!("{} = {}", p.parameter, shorten(&p.text, 40))).collect();
+            lines.push(format!("{}:{}  {}  → {}", l.file, l.line, shorten(&l.text, 120), if passed.is_empty() { "no arguments".into() } else { passed.join(", ") }));
+        }
+        if calls.len() > MAX_ITEMS { lines.push(format!("… {} more calls not shown.", calls.len() - MAX_ITEMS)); }
+    }
+    lines.extend(tally(other, "other reference is not a call Lenz can read (passed as a value, or a call without arguments)",
+        "other references are not calls Lenz can read (passed as values, or calls without arguments)"));
+    lines.extend(tally(unread, "reference is in a file Lenz does not read", "references are in files Lenz does not read"));
+    fit(lines, usize::MAX, "lines")
 }
 
 /// `lines` joined within the character budget; `total` is how many items there were before any cut.
@@ -559,7 +668,7 @@ mod tests {
         let cancel = Cancel::default();
         let place = r#"{"file": "src/a.rb", "line": 3, "symbol": "qty"}"#;
         for (name, args) in [("symbols", r#"{"query": " Cart "}"#), ("definition", place), ("references", place), ("incoming_calls", place),
-            ("outgoing_calls", place), ("supertypes", place), ("subtypes", place), ("hover", place), ("diagnostics", r#"{"file": "src/a.rb"}"#),
+            ("outgoing_calls", place), ("supertypes", place), ("subtypes", place), ("hover", place), ("call_sites", place), ("write_sites", place), ("diagnostics", r#"{"file": "src/a.rb"}"#),
             ("read", r#"{"file": "src/a.rb", "start": 1, "end": 200}"#), ("search", r#"{"text": "qty", "folder": "src/"}"#),
             ("tests", r#"{"file": "src/a.rb"}"#), ("go_to_test", r#"{"file": "src/a.rb"}"#), ("blame", r#"{"file": "src/a.rb", "start": 2, "end": 4}"#),
             ("log", r#"{"file": "src/a.rb", "start": 2, "end": 900}"#)] {
@@ -571,15 +680,45 @@ mod tests {
         assert_eq!(*backend.asked.borrow(), [
             Request::Symbols { query: "Cart".into() }, Request::Definition(p.clone()), Request::References(p.clone()),
             Request::Calls { place: p.clone(), incoming: true }, Request::Calls { place: p.clone(), incoming: false },
-            Request::Types { place: p.clone(), supertypes: true }, Request::Types { place: p.clone(), supertypes: false }, Request::Hover(p),
+            Request::Types { place: p.clone(), supertypes: true }, Request::Types { place: p.clone(), supertypes: false }, Request::Hover(p.clone()),
+            Request::CallSites(p.clone()), Request::WriteSites(p),
             Request::Diagnostics { file: "src/a.rb".into() }, Request::Read { file: "src/a.rb".into(), lines: lines(1, 200) },
             Request::Search { text: "qty".into(), regex: false, folder: Some("src".into()) }, Request::Tests { file: "src/a.rb".into() },
             Request::GoToTest { file: "src/a.rb".into() }, Request::Blame { file: "src/a.rb".into(), lines: lines(2, 4) },
             Request::Log { file: "src/a.rb".into(), lines: lines(2, 900) },
         ]);
         let names: Vec<&str> = tools.log().0.iter().map(|e| e.tool.as_str()).collect();
-        assert_eq!(names.len(), 15);
+        assert_eq!(names.len(), 17);
         assert_eq!(tools.log().0[1].summary, "src/a.rb:3 qty");
+    }
+
+    #[test]
+    fn call_sites_show_what_each_parameter_receives_counted_then_each_call() {
+        let site = |line: u32, text: &str, passed: &[(&str, &str, bool)]| CallSite {
+            location: Location { file: "app/cart.rb".into(), line, text: text.into(), note: None },
+            passed: passed.iter().map(|(p, t, d)| Passed { parameter: (*p).into(), text: (*t).into(), default: *d }).collect(),
+        };
+        let answer = Answer::CallSites {
+            parameters: Some(vec!["speed".into(), "express: false".into()]),
+            calls: vec![
+                site(3, "cost(:fast, express: true)", &[("speed", ":fast", false), ("express", "true", false)]),
+                site(7, "cost(:fast)", &[("speed", ":fast", false), ("express", "false", true)]),
+                site(9, "cost(:pickup)", &[("speed", ":pickup", false), ("express", "false", true)]),
+            ],
+            other: 1,
+            unread: 2,
+        };
+        assert_eq!(render(&answer), "Parameters: (speed, express: false)\nValues across 3 call(s):\n  speed: :fast ×2, :pickup ×1\n  \
+            express: false (default) ×2, true ×1\nCalls:\napp/cart.rb:3  cost(:fast, express: true)  → speed = :fast, express = true\n\
+            app/cart.rb:7  cost(:fast)  → speed = :fast\napp/cart.rb:9  cost(:pickup)  → speed = :pickup\n\
+            1 other reference is not a call Lenz can read (passed as a value, or a call without arguments).\n\
+            2 references are in files Lenz does not read.\n");
+        let none = render(&Answer::CallSites { parameters: None, calls: vec![], other: 0, unread: 0 });
+        assert_eq!(none, "Parameters: unknown (Lenz did not find the declaration); arguments are numbered.\nNo calls found.\n");
+        let writes = render(&Answer::Writes {
+            writes: vec![Location { file: "a.py".into(), line: 4, text: "total += 1".into(), note: Some("updates (+=)".into()) }], reads: 3, unread: 0,
+        });
+        assert_eq!(writes, "a.py:4  total += 1  [updates (+=)]\n3 places only read it.\n");
     }
 
     #[test]
@@ -670,7 +809,7 @@ mod tests {
     #[test]
     fn a_run_offers_every_reading_tool_and_its_own_submit_tool_with_flat_schemas() {
         let defs = definitions(&sketch_task());
-        assert_eq!(defs.len(), 16);
+        assert_eq!(defs.len(), 18);
         assert_eq!(defs.last().map(|d| d.name), Some("submit_sketch"));
         for d in &defs {
             assert_eq!(d.input_schema["type"], "object", "{}", d.name);
