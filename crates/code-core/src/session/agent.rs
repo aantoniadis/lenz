@@ -42,6 +42,46 @@ impl Session {
             reported.entry(rel).or_default().extend(items.iter().map(|d| Diagnostic { line: d.line as u32 + 1, severity: severity(d.severity), message: d.message.clone() }));
         }
         for (rel, items) in reported { workspace = workspace.with_problems(rel, items); }
-        Some(workspace)
+        Some(workspace.with_semantic(Arc::new(crate::agent::Bridge::new(self.tx.clone()))))
+    }
+}
+
+impl Session {
+    pub(super) fn agent_ask(&mut self, ask: crate::agent::AgentAsk) -> Effect {
+        self.agent_asks.queue.push_back(ask);
+        self.agent_pump();
+        Effect::default()
+    }
+
+    /// Ask the next queued question once none is pending; one a server has not answered in time is given up.
+    fn agent_pump(&mut self) {
+        if let Some(current) = &self.agent_asks.current {
+            if current.since.elapsed() < crate::agent::ANSWER_WAIT { return; }
+            self.state.semantics.cancel_lane(semantics::Lane::Agent);
+            if let Some(current) = self.agent_asks.current.take() { let _ = current.reply.send(Err(crate::agent::late())); }
+        }
+        while let Some(ask) = self.agent_asks.queue.pop_front() {
+            self.agent_asks.next += 1;
+            let request = self.agent_asks.next;
+            let asked = match ask.question {
+                crate::agent::AgentQuestion::At { ref path, language, line, columns, question } => self.state.semantics.ask_agent(path, language, line, columns, question, request),
+                crate::agent::AgentQuestion::Item { session, ref item, question } => self.state.semantics.ask_agent_item(session, item.clone(), question, request).map(|()| session),
+            };
+            match asked {
+                Ok(_) => {
+                    self.agent_asks.current = Some(crate::agent::Pending { request, since: std::time::Instant::now(), reply: ask.reply });
+                    return;
+                }
+                Err(e) => { let _ = ask.reply.send(Err(e)); }
+            }
+        }
+    }
+
+    pub(super) fn agent_reply(&mut self, reply: semantics::Reply) -> Effect {
+        if let Some(current) = self.agent_asks.current.take_if(|c| c.request == reply.request) {
+            let _ = current.reply.send(reply.result.map(|value| crate::agent::AgentReply { value, session: reply.session }));
+        }
+        self.agent_pump();
+        Effect::default()
     }
 }

@@ -5794,3 +5794,60 @@ fn folder_trust_changed_in_another_window_applies_here() {
     f.settle(ready);
     assert_eq!(f.s.folder_trust(), Some(Trust::Trusted));
 }
+
+/// Run `request` against the session's agent workspace on a worker, dispatching completions until it answers.
+#[cfg(feature = "ai")]
+fn agent_answer(f: &mut Fixture, request: lenz_agent::tools::Request) -> Result<lenz_agent::tools::Answer, String> {
+    use lenz_agent::tools::Backend;
+    let workspace = f.s.agent_workspace().expect("a project is open");
+    let worker = std::thread::spawn(move || workspace.answer(&request, &lenz_agent::tools::Cancel::default()));
+    let rx = f.s.completions();
+    let until = Instant::now() + Duration::from_secs(15);
+    while !worker.is_finished() {
+        assert!(Instant::now() < until, "the agent's question was never answered");
+        if let Ok(c) = recv(&rx) { f.s.dispatch(c); }
+    }
+    worker.join().unwrap()
+}
+
+#[cfg(feature = "ai")]
+#[test]
+fn an_agent_asks_the_running_language_server_without_moving_the_user() {
+    use lenz_agent::tools::{Answer, Place, Request};
+    let mut f = fixture(&[], &[("src/main.rs", CALLS), ("src/other.rs", "pub fn helper2() {}\n")]);
+    f.s.dispatch(Command::OpenRoot(f.root.clone()));
+    f.open("src/main.rs");
+    let caret = f.caret("helper() {}");
+    let place = |line, symbol: &str| Place { file: "src/main.rs".into(), line, symbol: symbol.into() };
+    let lines = |a: Result<Answer, String>| match a { Ok(Answer::Locations(l)) => l.into_iter().map(|l| (l.file, l.line, l.note)).collect::<Vec<_>>(), other => panic!("{other:?}") };
+    assert_eq!(lines(agent_answer(&mut f, Request::Definition(place(2, "helper")))), vec![("src/main.rs".into(), 9, None)]);
+    let Ok(Answer::Hover(docs)) = agent_answer(&mut f, Request::Hover(place(9, "helper"))) else { panic!() };
+    assert!(docs.contains("Docs for **helper**"), "{docs}");
+    let callers = lines(agent_answer(&mut f, Request::Calls { place: place(9, "helper"), incoming: true }));
+    assert_eq!(callers.iter().map(|c| (c.1, c.2.as_deref())).collect::<Vec<_>>(), vec![(2, Some("in main")), (6, Some("in other"))]);
+    // A symbol not on the line is refused before any server is asked.
+    assert!(agent_answer(&mut f, Request::Hover(place(1, "nothing"))).unwrap_err().contains("is not on line 1"));
+    // A file no running server serves is not asked about.
+    let other = Place { file: "Cargo.toml".into(), line: 2, symbol: "name".into() };
+    assert!(agent_answer(&mut f, Request::Hover(other)).is_err());
+    // The user's caret, results and requests are untouched.
+    assert_eq!(f.s.state().current_source().unwrap().source(), f.root.join("src/main.rs"));
+    assert_eq!(f.s.state().selection().map(|s| s.head), Some(caret + 1));
+    assert!(f.s.state().asking().is_none());
+}
+
+#[cfg(feature = "ai")]
+#[test]
+fn an_agent_never_starts_a_server_the_folder_is_not_trusted_for() {
+    use lenz_agent::tools::{Answer, Place, Request};
+    let mut f = untrusted_fixture("rust-analyzer", &[("src/main.rs", CALLS)], serde_json::json!({}));
+    f.s.dispatch(Command::OpenRoot(f.root.clone()));
+    f.s.dispatch(Command::Open(f.root.join("src/main.rs")));
+    drain(&mut f, 300);
+    let place = Place { file: "src/main.rs".into(), line: 2, symbol: "helper".into() };
+    let err = agent_answer(&mut f, Request::Hover(place.clone())).unwrap_err();
+    assert!(err.contains("trust") || err.contains("not running"), "{err}");
+    // Definition still answers, by name from Lenz's own index (or nothing while it indexes), with no server.
+    assert!(matches!(agent_answer(&mut f, Request::Definition(place)), Ok(Answer::Locations(_))));
+    assert!(!messages(&f.log).iter().any(|m| m["method"] == "initialize"), "no server was started");
+}

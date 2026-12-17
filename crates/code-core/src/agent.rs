@@ -5,12 +5,17 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
 
 use lenz_agent::result::{Lines, Snapshot};
 use lenz_agent::tools::{self, Answer, Backend, BlameLine, Cancel, Commit, Diagnostic, Location, Place, Request};
 use lenz_content::highlight;
 
 use crate::index::Indexed;
+use crate::semantics::Question;
 use crate::text::TextSnapshot;
 
 /// Locations an answer collects before it stops looking (rendering shows fewer).
@@ -22,9 +27,77 @@ const MAX_FILE_BYTES: u64 = 8 << 20;
 /// Commits `log` lists.
 const LOG_COMMITS: usize = 20;
 
-/// Language-server questions, answered through the session; see [`crate::session::Session::agent_bridge`].
+/// How long an agent waits for a language server's answer.
+pub const ANSWER_WAIT: Duration = Duration::from_secs(30);
+
+pub(crate) fn late() -> String { "The language server did not answer in time; use search and read instead".into() }
+
+/// A question for a language server, as the session asks it.
+#[derive(Clone, Debug)]
+pub enum AgentQuestion {
+    /// About line `line` (0-based) of `path`, at a column given in bytes and in UTF-16 units.
+    At { path: PathBuf, language: highlight::Language, line: u32, columns: (u32, u32), question: Question },
+    /// About an item server session `session` gave (its callers, callees, supertypes or subtypes).
+    Item { session: u64, item: Value, question: Question },
+}
+
+/// The server's answer, and which server session gave it.
+#[derive(Clone, Debug)]
+pub struct AgentReply {
+    pub value: Value,
+    pub session: u64,
+}
+
+/// A question on its way to the session, with where its answer goes.
+pub struct AgentAsk {
+    pub question: AgentQuestion,
+    pub reply: mpsc::Sender<Result<AgentReply, String>>,
+}
+
+pub(crate) struct Pending {
+    pub request: u64,
+    pub since: Instant,
+    pub reply: mpsc::Sender<Result<AgentReply, String>>,
+}
+
+/// The session's agent questions: at most one asked, the rest waiting their turn.
+#[derive(Default)]
+pub(crate) struct Asks {
+    pub queue: std::collections::VecDeque<AgentAsk>,
+    pub current: Option<Pending>,
+    pub next: u64,
+}
+
+/// Language-server questions, answered on the UI thread: see [`Bridge`].
 pub trait Semantic: Send + Sync {
-    fn ask(&self, request: &Request, cancel: &Cancel) -> Result<Answer, String>;
+    fn ask(&self, question: AgentQuestion, cancel: &Cancel) -> Result<AgentReply, String>;
+}
+
+/// Asks the session's language servers from a worker: each question goes through the session's completion channel
+/// and the worker waits for its answer, giving up when cancelled or after [`ANSWER_WAIT`].
+pub struct Bridge {
+    tx: async_channel::Sender<crate::session::Completion>,
+}
+
+impl Bridge {
+    pub(crate) fn new(tx: async_channel::Sender<crate::session::Completion>) -> Self { Self { tx } }
+}
+
+impl Semantic for Bridge {
+    fn ask(&self, question: AgentQuestion, cancel: &Cancel) -> Result<AgentReply, String> {
+        let (reply, answer) = mpsc::channel();
+        self.tx.send_blocking(crate::session::Completion::AgentAsk(AgentAsk { question, reply })).map_err(|_| "Lenz is closing".to_string())?;
+        let deadline = Instant::now() + ANSWER_WAIT;
+        loop {
+            if cancel.is_cancelled() { return Err(cancelled()); }
+            match answer.recv_timeout(Duration::from_millis(50)) {
+                Ok(result) => return result,
+                Err(mpsc::RecvTimeoutError::Timeout) if Instant::now() < deadline => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => return Err(late()),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Err(late()),
+            }
+        }
+    }
 }
 
 /// The project as the session saw it when a run started.
@@ -183,6 +256,74 @@ impl Workspace {
         }).collect()))
     }
 
+    /// A language server's answer about `place`.
+    fn semantic(&self, semantic: &dyn Semantic, request: &Request, place: &Place, cancel: &Cancel) -> Result<Answer, String> {
+        let text = self.text_of(&place.file)?;
+        let line = text.lines().nth(place.line.saturating_sub(1) as usize).filter(|_| place.line > 0)
+            .ok_or_else(|| format!("{} has no line {}", place.file, place.line))?;
+        let name = short_symbol(&place.symbol);
+        let byte = word_in(line, name).ok_or_else(|| format!("`{name}` is not on line {} of {}; read the line and give the symbol as written there", place.line, place.file))?;
+        let utf16 = line.get(..byte).map_or(0, |before| before.encode_utf16().count());
+        let path = tools::project_path(&self.root, &place.file)?;
+        let language = highlight::detect(&path, text.lines().next().unwrap_or_default()).ok_or_else(|| format!("Lenz does not know {}'s language", place.file))?;
+        let at = |question| AgentQuestion::At { path: path.clone(), language, line: place.line - 1, columns: (byte as u32, utf16 as u32), question };
+        let mut lines = LineCache::default();
+        Ok(match request {
+            Request::Definition(_) => Answer::Locations(self.locations(&semantic.ask(at(Question::Definition), cancel)?.value, &mut lines)),
+            Request::References(_) => Answer::Locations(self.locations(&semantic.ask(at(Question::Usages), cancel)?.value, &mut lines)),
+            Request::Hover(_) => Answer::Hover(hover_text(&semantic.ask(at(Question::Hover), cancel)?.value)),
+            Request::Calls { incoming, .. } | Request::Types { supertypes: incoming, .. } => {
+                let calls = matches!(request, Request::Calls { .. });
+                let prepared = semantic.ask(at(if calls { Question::PrepareCallHierarchy } else { Question::PrepareTypeHierarchy }), cancel)?;
+                let Some(item) = first_item(&prepared.value) else {
+                    return Err(format!("No {} hierarchy starts at `{name}` on line {}", if calls { "call" } else { "type" }, place.line));
+                };
+                let question = match (calls, *incoming) {
+                    (true, true) => Question::IncomingCalls, (true, false) => Question::OutgoingCalls,
+                    (false, true) => Question::Supertypes, (false, false) => Question::Subtypes,
+                };
+                let found = semantic.ask(AgentQuestion::Item { session: prepared.session, item, question }, cancel)?;
+                Answer::Locations(self.items(&found.value, question, &mut lines))
+            }
+            _ => return Err("not a language-server question".into()),
+        })
+    }
+
+    /// Locations (or location links) a server answered, as project places with their lines.
+    fn locations(&self, value: &Value, lines: &mut LineCache) -> Vec<Location> {
+        let all: Vec<&Value> = match value { Value::Array(items) => items.iter().collect(), Value::Null => Vec::new(), one => vec![one] };
+        all.into_iter().filter_map(|l| {
+            let uri = l["uri"].as_str().or_else(|| l["targetUri"].as_str())?;
+            let range = if l["range"].is_object() { &l["range"] } else { &l["targetSelectionRange"] };
+            self.place(uri, range, None, lines)
+        }).take(MAX_LOCATIONS).collect()
+    }
+
+    /// Hierarchy answers: callers where they call, callees and types where they are declared.
+    fn items(&self, value: &Value, question: Question, lines: &mut LineCache) -> Vec<Location> {
+        value.as_array().into_iter().flatten().filter_map(|entry| {
+            let (item, range) = match question {
+                Question::IncomingCalls => (&entry["from"], entry["fromRanges"].get(0).unwrap_or(&entry["from"]["selectionRange"])),
+                Question::OutgoingCalls => (&entry["to"], &entry["to"]["selectionRange"]),
+                _ => (entry, &entry["selectionRange"]),
+            };
+            let note = item["name"].as_str().map(|n| if question == Question::IncomingCalls { format!("in {n}") } else { n.to_owned() });
+            self.place(item["uri"].as_str()?, range, note, lines)
+        }).take(MAX_LOCATIONS).collect()
+    }
+
+    fn place(&self, uri: &str, range: &Value, note: Option<String>, lines: &mut LineCache) -> Option<Location> {
+        let line = u32::try_from(range["start"]["line"].as_u64()?).ok()?;
+        let path = crate::semantics::lsp::uri_path(uri)?;
+        let real = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        let Ok(rel) = real.strip_prefix(&self.root) else {
+            return Some(Location { file: path.display().to_string(), line: line + 1, text: String::new(), note: Some(note.map_or("outside the project".into(), |n| format!("{n}, outside the project"))) });
+        };
+        let file = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+        let text = lines.line(self, &file, line);
+        Some(Location { file, line: line + 1, text, note })
+    }
+
     /// Without a language server: declarations named `symbol`, found by Lenz's index.
     fn definition_by_name(&self, place: &Place) -> Answer {
         let name = short_symbol(&place.symbol);
@@ -191,6 +332,39 @@ impl Workspace {
         })).take(MAX_LOCATIONS).collect())
     }
 }
+
+/// Files' text, read once per answer.
+#[derive(Default)]
+struct LineCache(HashMap<String, Option<Arc<str>>>);
+
+impl LineCache {
+    fn line(&mut self, ws: &Workspace, file: &str, line: u32) -> String {
+        let text = self.0.entry(file.to_owned()).or_insert_with(|| ws.text_of(file).ok());
+        text.as_deref().and_then(|t| t.lines().nth(line as usize)).map(|l| l.trim().to_owned()).unwrap_or_default()
+    }
+}
+
+/// Where `name` stands as a whole word in `line` (else anywhere in it), in bytes.
+fn word_in(line: &str, name: &str) -> Option<usize> {
+    if name.is_empty() { return None; }
+    let part = |c: char| c.is_alphanumeric() || c == '_';
+    line.match_indices(name).map(|(at, _)| at).find(|&at| {
+        !line.get(..at).and_then(|b| b.chars().next_back()).is_some_and(part) && !line.get(at + name.len()..).and_then(|a| a.chars().next()).is_some_and(part)
+    }).or_else(|| line.find(name))
+}
+
+/// A hover's text: plain strings, marked strings and markup, joined.
+fn hover_text(value: &Value) -> String {
+    fn part(v: &Value) -> Option<String> {
+        match v { Value::String(s) => Some(s.clone()), Value::Object(_) => v["value"].as_str().map(str::to_owned), _ => None }
+    }
+    match &value["contents"] {
+        Value::Array(parts) => parts.iter().filter_map(part).collect::<Vec<_>>().join("\n\n"),
+        other => part(other).unwrap_or_default(),
+    }
+}
+
+fn first_item(value: &Value) -> Option<Value> { value.as_array()?.first().cloned() }
 
 fn short(sha: &str) -> String { sha.chars().take(10).collect() }
 fn cancelled() -> String { "Cancelled".into() }
@@ -216,7 +390,7 @@ impl Backend for Workspace {
             Request::Definition(place) | Request::References(place) | Request::Calls { place, .. } | Request::Types { place, .. } | Request::Hover(place) => {
                 tools::project_path(&self.root, &place.file)?;
                 if let Some(semantic) = &self.semantic {
-                    match semantic.ask(request, cancel) {
+                    match self.semantic(semantic.as_ref(), request, place, cancel) {
                         Ok(answer) => return Ok(answer),
                         Err(e) if !matches!(request, Request::Definition(_) | Request::References(_)) => return Err(e),
                         Err(_) => {}
@@ -374,5 +548,57 @@ mod tests {
         for request in [Request::Search { text: "a".into(), regex: false, folder: None }, Request::Symbols { query: "C".into() }, Request::Read { file: "a.rb".into(), lines: lines(1, 1) }] {
             assert_eq!(ws.answer(&request, &cancel), Err("Cancelled".into()));
         }
+    }
+
+    /// Answers each question from a list, recording what was asked.
+    struct Fake(std::sync::Mutex<Vec<(Question, Value)>>, std::sync::Mutex<Vec<AgentQuestion>>);
+    impl Semantic for Fake {
+        fn ask(&self, question: AgentQuestion, _: &Cancel) -> Result<AgentReply, String> {
+            let q = match &question { AgentQuestion::At { question, .. } | AgentQuestion::Item { question, .. } => *question };
+            self.1.lock().unwrap().push(question);
+            let mut answers = self.0.lock().unwrap();
+            let at = answers.iter().position(|(a, _)| *a == q).ok_or("not asked for")?;
+            Ok(AgentReply { value: answers.remove(at).1, session: 7 })
+        }
+    }
+
+    #[test]
+    fn server_answers_become_project_places() {
+        let (d, ws) = project(&[("src/a.ts", "const qty = 1;\nuse(qty);\n"), ("src/b.ts", "export class B {}\nclass C extends B {}\n")]);
+        let root = std::fs::canonicalize(d.path()).unwrap();
+        let uri = |f: &str| crate::semantics::lsp::file_uri(&root.join(f));
+        let range = |line: u32| serde_json::json!({ "start": { "line": line, "character": 0 }, "end": { "line": line, "character": 1 } });
+        let fake = Arc::new(Fake(std::sync::Mutex::new(vec![
+            (Question::Definition, serde_json::json!([{ "targetUri": uri("src/a.ts"), "targetRange": range(0), "targetSelectionRange": range(0) },
+                { "uri": "file:///usr/lib/node/lib.d.ts", "range": range(4) }])),
+            (Question::PrepareTypeHierarchy, serde_json::json!([{ "name": "B", "uri": uri("src/b.ts"), "selectionRange": range(0) }])),
+            (Question::Subtypes, serde_json::json!([{ "name": "C", "uri": uri("src/b.ts"), "selectionRange": range(1) }])),
+        ]), std::sync::Mutex::new(Vec::new())));
+        let ws = ws.with_semantic(fake.clone());
+        let found = ask(&ws, Request::Definition(Place { file: "src/a.ts".into(), line: 2, symbol: "qty".into() })).unwrap();
+        assert_eq!(found, Answer::Locations(vec![
+            Location { file: "src/a.ts".into(), line: 1, text: "const qty = 1;".into(), note: None },
+            Location { file: "/usr/lib/node/lib.d.ts".into(), line: 5, text: String::new(), note: Some("outside the project".into()) },
+        ]));
+        // Asked at `qty`'s column on line 2 (0-based 1), in bytes and UTF-16 units.
+        assert!(matches!(fake.1.lock().unwrap().first(), Some(AgentQuestion::At { line: 1, columns: (4, 4), .. })));
+        let found = ask(&ws, Request::Types { place: Place { file: "src/b.ts".into(), line: 1, symbol: "B".into() }, supertypes: false }).unwrap();
+        assert_eq!(found, Answer::Locations(vec![Location { file: "src/b.ts".into(), line: 2, text: "class C extends B {}".into(), note: Some("C".into()) }]));
+        assert!(matches!(fake.1.lock().unwrap().last(), Some(AgentQuestion::Item { session: 7, question: Question::Subtypes, .. })));
+        // A server failure: definition falls back to the index; hover says why.
+        let found = ask(&ws, Request::Definition(Place { file: "src/b.ts".into(), line: 2, symbol: "C".into() })).unwrap();
+        assert!(matches!(&found, Answer::Locations(l) if l.iter().all(|l| l.note.as_deref().is_some_and(|n| n.contains("with this name")))), "{found:?}");
+        assert_eq!(ask(&ws, Request::Hover(Place { file: "src/b.ts".into(), line: 2, symbol: "C".into() })), Err("not asked for".into()));
+    }
+
+    #[test]
+    fn words_columns_and_hovers() {
+        assert_eq!(word_in("adder = add(1)", "add"), Some(8));
+        assert_eq!(word_in("x.add", "add"), Some(2));
+        assert_eq!(word_in("é add", "add"), Some(3));
+        assert_eq!(short_symbol("Cart::add"), "add");
+        assert_eq!(hover_text(&serde_json::json!({ "contents": ["a", { "language": "rust", "value": "b" }] })), "a\n\nb");
+        fn send<T: Send + Sync>() {}
+        send::<Workspace>();
     }
 }
