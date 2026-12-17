@@ -25,6 +25,7 @@
 //! [projects."/home/me/work/shop"] # the project folder's real path; the nearest one holding a folder applies
 //! default = "local"
 //! local_only = true
+//! send_to = ["openrouter.ai"]     # where code may go, agreed in the first send's confirmation (Agent::destination)
 //! ```
 use std::path::{Path, PathBuf};
 
@@ -199,17 +200,42 @@ impl Agent {
     /// Code sent to this Agent stays on this computer: an endpoint on a loopback address. A command-line agent
     /// and Anthropic's API send it to a provider, whatever their settings.
     pub fn is_local(&self) -> bool { self.kind == Kind::OpenAiCompatible && self.url().is_some_and(loopback) }
+
+    /// Where code sent to this Agent goes, as a project's `send_to` names it: the command-line agent (it decides
+    /// its provider) or the endpoint's host, lowercased. A renamed Agent keeps it; a changed endpoint does not.
+    pub fn destination(&self) -> String {
+        match self.kind {
+            Kind::ClaudeCode | Kind::Codex => self.kind.key().to_owned(),
+            Kind::OpenAiCompatible | Kind::Anthropic => self.url().map(host).unwrap_or_default().to_ascii_lowercase(),
+        }
+    }
+
+    /// The destination in a sentence: "Claude Code, which sends it to Anthropic", "the endpoint at openrouter.ai".
+    pub fn destination_text(&self) -> String {
+        match self.kind {
+            Kind::ClaudeCode => "Claude Code, which sends it to Anthropic".into(),
+            Kind::Codex => "Codex, which sends it to OpenAI".into(),
+            Kind::Anthropic => format!("Anthropic's API at {}", self.destination()),
+            Kind::OpenAiCompatible => format!("the endpoint at {}", self.destination()),
+        }
+    }
+}
+
+/// `url`'s host (no user, port or brackets).
+fn host(url: &str) -> &str {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    match host.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    }
 }
 
 /// Whether `url`'s host is this computer: `localhost`, `127.0.0.0/8` or `::1`.
 fn loopback(url: &str) -> bool {
-    let Some((_, rest)) = url.split_once("://") else { return false };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = match host.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or_default(),
-        None => host.split(':').next().unwrap_or_default(),
-    };
+    if !url.contains("://") { return false; }
+    let host = host(url);
     if host.eq_ignore_ascii_case("localhost") { return true; }
     host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
@@ -251,6 +277,8 @@ pub struct Project {
     pub default: Option<String>,
     /// Only Agents whose code stays on this computer may run here ([`Agent::is_local`]).
     pub local_only: bool,
+    /// The remote destinations ([`Agent::destination`]) the user agreed to send this project's code to, in order.
+    pub send_to: Vec<String>,
 }
 
 /// `agents.toml` as read: only its valid entries.
@@ -377,6 +405,14 @@ fn project(path: &str, value: &toml::Value, known: &dyn Fn(&str) -> bool, proble
             ("default", toml::Value::String(id)) if known(id) => project.default = Some(id.clone()),
             ("default", toml::Value::String(id)) => problems.push(format!("{place}: default: {}", missing(id))),
             ("local_only", toml::Value::Boolean(only)) => project.local_only = *only,
+            ("send_to", toml::Value::Array(items)) => for item in items {
+                match item.as_str() {
+                    Some(to) if !to.is_empty() && !project.send_to.iter().any(|t| t == to) => project.send_to.push(to.to_owned()),
+                    Some(_) => {}
+                    None => problems.push(format!("{place}: send_to lists destinations as text")),
+                }
+            },
+            ("send_to", _) => problems.push(format!("{place}: send_to expects a list such as [\"openrouter.ai\"]")),
             ("default", _) => problems.push(format!("{place}: default expects an Agent's name")),
             ("local_only", _) => problems.push(format!("{place}: local_only expects true or false")),
             _ => problems.push(format!("{place}: {key} is not a project setting; it is ignored")),
@@ -511,7 +547,7 @@ local_only = "yes"
         assert_eq!(config.agents.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["ok"]);
         assert_eq!(config.default, None);
         assert_eq!(config.routing, [(Feature::Lineage, "ok".to_owned())]);
-        assert_eq!(config.projects, [Project { path: "/abs".into(), default: None, local_only: false }]);
+        assert_eq!(config.projects, [Project { path: "/abs".into(), default: None, local_only: false, send_to: vec![] }]);
         assert_eq!(problems, [
             "bad id: a name has only letters, digits, - and _",
             "both: key and api_key_env both say where the key is; keep one (key = \"keyring\" here)",

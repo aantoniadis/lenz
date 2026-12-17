@@ -59,7 +59,7 @@ fn files(dir: &tempfile::TempDir) -> Vec<String> {
 fn first_use_offers_what_lenz_detects_and_saving_one_makes_it_the_default() {
     let dir = tempfile::tempdir().unwrap();
     let host = Fake { programs: vec!["claude"], env: HashMap::from([("ANTHROPIC_API_KEY", "sk-ant-secret")]), ..Fake::default() };
-    let mut setup = Setup::open(paths(&dir), None, &host);
+    let mut setup = Setup::open(paths(&dir), Place::default(), &host);
     assert_eq!(setup.title(), "Choose an Agent");
     let Page::Choose(choose) = setup.page() else { panic!() };
     assert_eq!(choose.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Claude Code", "Anthropic API"]);
@@ -84,7 +84,7 @@ fn first_use_offers_what_lenz_detects_and_saving_one_makes_it_the_default() {
 fn an_endpoint_form_picks_a_kind_then_its_fields_and_refuses_what_is_missing() {
     let dir = tempfile::tempdir().unwrap();
     let host = Fake::default();
-    let mut setup = Setup::open(paths(&dir), None, &host);
+    let mut setup = Setup::open(paths(&dir), Place::default(), &host);
     run(&mut setup, &host, [Command::Manually]);
     assert_eq!(form(&setup).fields.iter().map(|f| f.id).collect::<Vec<_>>(),
         [FieldId::Kind, FieldId::Name, FieldId::Command, FieldId::Model, FieldId::Tokens]);
@@ -150,7 +150,7 @@ fn renaming_moves_the_key_and_every_choice_and_deleting_forgets_the_key_first() 
     std::fs::write(&p.agents, format!("default = \"api\"\n\n[routing]\nsketch = \"api\"\n\n[agents.api]\nkind = \"anthropic\"\n\n[agents.claude]\nkind = \"claude-code\"\n\n[projects.\"{}\"]\ndefault = \"api\"\n", project.display())).unwrap();
     let host = Fake { programs: vec!["claude"], ..Fake::default() };
     host.keys.borrow_mut().insert("api".into(), "sk-ant-secret".into());
-    let mut setup = Setup::open(p.clone(), Some(&project), &host);
+    let mut setup = Setup::open(p.clone(), Place { folder: Some(&project), trusted: true }, &host);
     assert_eq!(setup.rows().iter().map(|r| (r.id.as_str(), r.default)).collect::<Vec<_>>(), [("api", true), ("claude", false)]);
 
     run(&mut setup, &host, [Command::Edit]);
@@ -188,11 +188,12 @@ fn commands_say_why_they_are_unavailable() {
     let p = paths(&dir);
     std::fs::write(&p.agents, "default = \"claude\"\n[agents.claude]\nkind = \"claude-code\"\n").unwrap();
     let host = Fake::default();
-    let mut setup = Setup::open(p.clone(), None, &host);
+    let mut setup = Setup::open(p.clone(), Place::default(), &host);
     assert_eq!(setup.rows()[0].status.label(), "Not found");
     let enabled: Vec<(&str, Option<String>)> = setup.actions().into_iter().map(|a| (a.label, a.enabled.err())).collect();
     assert_eq!(enabled, [("Add…", None), ("Edit…", None), ("Test", None), ("Set Default", Some("claude is the default already".into())),
-        ("Delete…", None), ("Reload Agents", None), ("Close", None)]);
+        ("Delete…", None), ("Local Agents Only", Some("Open a project folder first".into())), ("Forget Consent", Some("Open a project folder first".into())),
+        ("Reload Agents", None), ("Close", None)]);
     assert_eq!(setup.available(&Command::Save).unwrap_err(), "Not on this page");
 
     std::fs::write(&p.agents, "[agents.x]\nkind = \"mystery\"\n").unwrap();
@@ -210,7 +211,7 @@ fn tests_and_model_lists_run_as_jobs_and_late_results_are_dropped() {
     std::fs::write(&p.agents, "[agents.api]\nkind = \"anthropic\"\n").unwrap();
     let host = Fake::default();
     host.keys.borrow_mut().insert("api".into(), "sk-ant-secret".into());
-    let mut setup = Setup::open(p, None, &host);
+    let mut setup = Setup::open(p, Place::default(), &host);
     let Effect::Job(job) = setup.command(Command::Test, &host) else { panic!() };
     assert!(matches!(&job.what, JobKind::Test { key: Some(k), .. } if k == "sk-ant-secret"));
     assert!(!format!("{job:?}").contains("sk-ant"), "a job's key is not printed");
@@ -256,7 +257,7 @@ fn tests_and_model_lists_run_as_jobs_and_late_results_are_dropped() {
 fn back_walks_the_pages_and_choose_offers_local_servers_once() {
     let dir = tempfile::tempdir().unwrap();
     let host = Fake::default();
-    let mut setup = Setup::open(paths(&dir), None, &host);
+    let mut setup = Setup::open(paths(&dir), Place::default(), &host);
     assert_eq!(setup.available(&Command::Pick).unwrap_err(), "Nothing was found to set up: add another kind");
     let Effect::Job(job) = setup.command(Command::LookLocal, &host) else { panic!() };
     assert_eq!(setup.available(&Command::LookLocal).unwrap_err(), "Looking now");
@@ -271,9 +272,45 @@ fn back_walks_the_pages_and_choose_offers_local_servers_once() {
 #[test]
 fn the_status_item_names_the_active_agent_and_where_code_goes() {
     let (config, _) = (config::parse("[agents.local]\nkind = \"openai-compatible\"\nbase_url = \"http://localhost:11434/v1\"\nmodel = \"q\"\n").unwrap().0, ());
-    assert_eq!(Active::of(&config, None).unwrap().label(), "local · local");
+    assert_eq!(Active::of(&config, Place::default()).unwrap().label(), "local · local");
     let config = config::parse("default = \"c\"\n[agents.c]\nkind = \"claude-code\"\n[agents.d]\nkind = \"codex\"\n").unwrap().0;
-    let active = Active::of(&config, None).unwrap();
+    let active = Active::of(&config, Place::default()).unwrap();
     assert_eq!((active.label(), active.unavailable), ("c · remote".to_owned(), None));
-    assert_eq!(Active::of(&config::parse("[agents.c]\nkind = \"claude-code\"\n[agents.d]\nkind = \"codex\"\n").unwrap().0, None), None, "several and no default");
+    assert_eq!(Active::of(&config::parse("[agents.c]\nkind = \"claude-code\"\n[agents.d]\nkind = \"codex\"\n").unwrap().0, Place::default()), None, "several and no default");
+}
+
+#[test]
+fn a_project_switches_to_local_agents_only_forgets_its_consent_and_restricted_mode_holds_codex_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = paths(&dir);
+    let project = dir.path().join("shop");
+    std::fs::create_dir(&project).unwrap();
+    let project = crate::policy::real_folder(&project);
+    let agents = "# mine\ndefault = \"codex\"\n\n[agents.codex]\nkind = \"codex\"\n\n[agents.local]\nkind = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\nmodel = \"m\"\n";
+    std::fs::write(&p.agents, format!("{agents}\n[projects.\"{}\"]\nsend_to = [\"codex\", \"openrouter.ai\"]\n", project.display())).unwrap();
+    let host = Fake { programs: vec!["codex"], ..Fake::default() };
+    let restricted = Place { folder: Some(&project), trusted: false };
+    let mut setup = Setup::open(p.clone(), restricted, &host);
+    let status = |s: &Setup| s.rows().iter().map(|r| (r.id.clone(), r.status.label().to_owned(), r.status.reason().map(str::to_owned))).collect::<Vec<_>>();
+    assert_eq!(status(&setup), [("codex".into(), "Unsupported here".into(), Some(crate::policy::TRUST_CODEX.into())), ("local".into(), "Ready".into(), None)]);
+    assert_eq!(Active::of(setup.config(), restricted).unwrap().unavailable, Some(crate::policy::TRUST_CODEX));
+    let line = setup.project_line().unwrap();
+    assert!(line.ends_with("· Restricted: any Agent · code may go to codex, openrouter.ai"), "{line}");
+
+    run(&mut setup, &host, [Command::LocalOnly]);
+    assert_eq!(setup.notice().unwrap().text, "Only local Agents run in this project now");
+    assert!(setup.project_line().unwrap().contains("local Agents only"));
+    assert_eq!(setup.actions().iter().find(|a| a.command == Command::LocalOnly).unwrap().label, "Allow Remote Agents");
+    assert_eq!(status(&setup)[0].2.as_deref(), Some(crate::policy::LOCAL_ONLY), "local-only says why first");
+    run(&mut setup, &host, [Command::ForgetConsent]);
+    assert_eq!(setup.notice().unwrap().text, "Lenz asks again before sending this project's code anywhere");
+    assert_eq!(setup.available(&Command::ForgetConsent).unwrap_err(), "This project has not agreed to send code anywhere");
+    let written = std::fs::read_to_string(&p.agents).unwrap();
+    assert!(written.starts_with(agents) && written.contains("local_only = true") && !written.contains("send_to"), "{written}");
+    run(&mut setup, &host, [Command::LocalOnly]);
+    assert_eq!(std::fs::read_to_string(&p.agents).unwrap().trim_end(), agents.trim_end(), "an empty project entry goes");
+    assert_eq!(files(&dir), ["agents.toml", "shop"], "nothing but agents.toml was written");
+
+    let trusted = Setup::open(p, Place { folder: Some(&project), trusted: true }, &host);
+    assert_eq!(status(&trusted)[0].1, "Ready");
 }

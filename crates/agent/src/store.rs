@@ -113,12 +113,12 @@ pub fn set_route(file: &Path, feature: Feature, id: Option<&str>) -> Result<(), 
     })
 }
 
-/// Sets the choices of the project at `project.path`, a real path ([`crate::policy::real_folder`]). With neither
-/// a default nor local-only, its entry is removed, keeping no empty table behind.
+/// Sets the choices of the project at `project.path`, a real path ([`crate::policy::real_folder`]). With no
+/// default, local-only or destination, its entry is removed, keeping no empty table behind.
 pub fn set_project(file: &Path, project: &Project) -> Result<(), String> {
     let path = project.path.to_str().ok_or_else(|| format!("{}: Lenz can only name a folder whose path is UTF-8 text", project.path.display()))?;
     if !project.path.is_absolute() { return Err(format!("{path}: a project is named by its folder's full path")); }
-    let empty = project.default.is_none() && !project.local_only;
+    let empty = project.default.is_none() && !project.local_only && project.send_to.is_empty();
     change(file, |doc| {
         let projects = table(doc.as_table_mut(), "projects", !empty)?;
         if empty {
@@ -132,6 +132,8 @@ pub fn set_project(file: &Path, project: &Project) -> Result<(), String> {
             None => { table.remove("default"); }
         }
         if project.local_only { set(table, "local_only", true.into()); } else { table.remove("local_only"); }
+        if project.send_to.is_empty() { table.remove("send_to"); }
+        else { set(table, "send_to", Value::Array(project.send_to.iter().map(String::as_str).collect())); }
         Ok(())
     }, |config| {
         let read = config.projects.iter().find(|p| p.path == project.path);
@@ -279,7 +281,7 @@ mod tests {
         assert!(put_agent(&file, &Agent::new("../up", Kind::Codex)).is_err());
         assert_eq!(set_default(&file, Some("nobody")), Err("default: no Agent is named nobody".into()));
         assert_eq!(set_route(&file, Feature::Lineage, Some("nobody")), Err("routing.lineage: no Agent is named nobody".into()));
-        let project = Project { path: "/work".into(), default: Some("nobody".into()), local_only: false };
+        let project = Project { path: "/work".into(), default: Some("nobody".into()), local_only: false, send_to: vec![] };
         assert_eq!(set_project(&file, &project), Err("projects.\"/work\": no Agent is named nobody".into()));
         assert!(set_project(&file, &Project { path: "work".into(), local_only: true, ..Project::default() }).is_err());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), COMMENTED);
@@ -296,14 +298,14 @@ mod tests {
         std::fs::write(&file, COMMENTED).unwrap();
         put_agent(&file, &local()).unwrap();
         set_route(&file, Feature::Lineage, Some("local")).unwrap();
-        set_project(&file, &Project { path: "/work/a".into(), default: Some("claude".into()), local_only: true }).unwrap();
-        set_project(&file, &Project { path: "/work/b".into(), default: Some("claude".into()), local_only: false }).unwrap();
+        set_project(&file, &Project { path: "/work/a".into(), default: Some("claude".into()), local_only: true, send_to: vec![] }).unwrap();
+        set_project(&file, &Project { path: "/work/b".into(), default: Some("claude".into()), local_only: false, send_to: vec![] }).unwrap();
         remove_agent(&file, "claude").unwrap();
         let (config, _) = load(&file).unwrap();
         assert_eq!(config.agents, [local()]);
         assert_eq!(config.default, None);
         assert_eq!(config.routing, [(Feature::Lineage, "local".to_owned())]);
-        assert_eq!(config.projects, [Project { path: "/work/a".into(), default: None, local_only: true }, Project { path: "/work/b".into(), ..Project::default() }]);
+        assert_eq!(config.projects, [Project { path: "/work/a".into(), default: None, local_only: true, send_to: vec![] }, Project { path: "/work/b".into(), ..Project::default() }]);
         // the empty project entry goes once nothing is chosen for it
         set_project(&file, &Project { path: "/work/b".into(), ..Project::default() }).unwrap();
         set_project(&file, &Project { path: "/work/a".into(), ..Project::default() }).unwrap();
@@ -320,7 +322,7 @@ mod tests {
         put_agent(&file, &local()).unwrap();
         set_default(&file, Some("codex")).unwrap();
         set_route(&file, Feature::Sketch, Some("local")).unwrap();
-        set_project(&file, &Project { path: "/work".into(), default: Some("local".into()), local_only: true }).unwrap();
+        set_project(&file, &Project { path: "/work".into(), default: Some("local".into()), local_only: true, send_to: vec![] }).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         assert_eq!(text, format!("{TEMPLATE}default = \"codex\"\n\n[agents.codex]\nkind = \"codex\"\n\n[agents.local]\nkind = \"openai-compatible\"\nbase_url = \"http://localhost:11434/v1\"\nmodel = \"qwen\"\ncontext = 8192\n\n[routing]\nsketch = \"local\"\n\n[projects.\"/work\"]\ndefault = \"local\"\nlocal_only = true\n"));
         let (config, problems) = load(&file).unwrap();

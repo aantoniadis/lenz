@@ -17,6 +17,7 @@ use crate::config::{self, Agent, Config, DEFAULT_QUESTION_TOKENS, Key, Kind, Mod
 use crate::status::{self, Probe, Status};
 use crate::trial::{self, Card, Detected};
 use crate::{secrets, store};
+use crate::policy::Place;
 
 /// Where the dialog reads and writes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,6 +170,10 @@ pub enum Command {
     Delete,
     ConfirmDelete,
     Reload,
+    /// The list: switch this project between local Agents only and any Agent.
+    LocalOnly,
+    /// The list: forget where this project agreed to send code, so the next send asks again.
+    ForgetConsent,
     /// Choose an Agent: open the selected option in the form.
     Pick,
     /// Choose an Agent: an empty form, to pick any kind.
@@ -279,6 +284,8 @@ pub struct Setup {
     paths: Paths,
     /// The project folder the dialog was opened for, as a real path.
     folder: Option<PathBuf>,
+    /// Whether the user trusts that folder's tools.
+    trusted: bool,
     config: Config,
     rows: Vec<Row>,
     selected: usize,
@@ -293,8 +300,8 @@ pub struct Setup {
 
 impl Setup {
     /// Reads `agents.toml` and opens on the list, or on Choose an Agent when no Agent is set up.
-    pub fn open(paths: Paths, folder: Option<&Path>, host: &dyn Host) -> Setup {
-        let mut setup = Setup { paths, folder: folder.map(crate::policy::real_folder), config: Config::default(), rows: vec![], selected: 0,
+    pub fn open(paths: Paths, place: Place<'_>, host: &dyn Host) -> Setup {
+        let mut setup = Setup { paths, folder: place.folder.map(crate::policy::real_folder), trusted: place.trusted, config: Config::default(), rows: vec![], selected: 0,
             page: Page::List, notice: None, tested: None, testing: None, work: 0 };
         setup.reload(host);
         if setup.config.agents.is_empty() && setup.notice.as_ref().is_none_or(|n| !n.error) { setup.page = Page::Choose(setup.choose(host)); }
@@ -311,6 +318,30 @@ impl Setup {
     /// The Agent whose list Test runs now.
     pub fn testing(&self) -> Option<&str> { self.testing.as_deref() }
 
+    /// Where the dialog's Agents would run: its project folder and whether that folder is trusted.
+    pub fn place(&self) -> Place<'_> { Place { folder: self.folder.as_deref(), trusted: self.trusted } }
+
+    /// The project's own settings, in a line: its folder, whether only local Agents run there, and where it agreed
+    /// to send code. `None` outside a project.
+    pub fn project_line(&self) -> Option<String> {
+        let folder = self.folder.as_deref()?;
+        let project = self.config.project(folder);
+        let agents = if project.is_some_and(|p| p.local_only) { "local Agents only" } else { "any Agent" };
+        let sent = match project.map(|p| p.send_to.as_slice()).unwrap_or_default() {
+            [] => "asks before sending code anywhere".to_owned(),
+            to => format!("code may go to {}", to.join(", ")),
+        };
+        let trust = if self.trusted { "" } else { " · Restricted" };
+        Some(format!("This project ({}){trust}: {agents} · {sent}", folder.display()))
+    }
+
+    /// The project entry the dialog changes: the nearest one holding the folder (it is the one that applies), or a
+    /// new one for the folder itself.
+    fn project_entry(&self) -> Option<Project> {
+        let folder = self.folder.as_deref()?;
+        Some(self.config.project(folder).cloned().unwrap_or_else(|| Project { path: folder.to_owned(), ..Project::default() }))
+    }
+
     pub fn title(&self) -> &'static str {
         match &self.page {
             Page::List => "AI Agents",
@@ -324,8 +355,12 @@ impl Setup {
     /// The commands the page offers as buttons, in order, with whether each can run.
     pub fn actions(&self) -> Vec<Action> {
         let commands: &[(Command, &'static str)] = match &self.page {
+            Page::List if self.project_entry().is_some_and(|p| p.local_only) => &[(Command::Add, "Add…"), (Command::Edit, "Edit…"), (Command::Test, "Test"),
+                (Command::SetDefault, "Set Default"), (Command::Delete, "Delete…"), (Command::LocalOnly, "Allow Remote Agents"),
+                (Command::ForgetConsent, "Forget Consent"), (Command::Reload, "Reload Agents"), (Command::Back, "Close")],
             Page::List => &[(Command::Add, "Add…"), (Command::Edit, "Edit…"), (Command::Test, "Test"), (Command::SetDefault, "Set Default"),
-                (Command::Delete, "Delete…"), (Command::Reload, "Reload Agents"), (Command::Back, "Close")],
+                (Command::Delete, "Delete…"), (Command::LocalOnly, "Local Agents Only"), (Command::ForgetConsent, "Forget Consent"),
+                (Command::Reload, "Reload Agents"), (Command::Back, "Close")],
             Page::Choose(_) => &[(Command::Pick, "Set Up…"), (Command::LookLocal, "Look for Local Servers"), (Command::Manually, "Another Kind…"), (Command::Back, "Cancel")],
             Page::Form(form) if form.kind() != Kind::OpenAiCompatible => &[(Command::Test, "Test"), (Command::Save, "Save"), (Command::Back, "Cancel")],
             Page::Form(_) => &[(Command::ListModels, "List Models"), (Command::Test, "Test"), (Command::Save, "Save"), (Command::Back, "Cancel")],
@@ -350,6 +385,12 @@ impl Setup {
             (Page::List, Command::SetDefault) => match selected {
                 None => need_row(),
                 Some(row) if row.default => Err(format!("{} is the default already", row.id)),
+                Some(_) => Ok(()),
+            },
+            (Page::List, Command::LocalOnly) => self.project_entry().map(|_| ()).ok_or_else(|| "Open a project folder first".into()),
+            (Page::List, Command::ForgetConsent) => match self.project_entry() {
+                None => Err("Open a project folder first".into()),
+                Some(p) if p.send_to.is_empty() => Err("This project has not agreed to send code anywhere".into()),
                 Some(_) => Ok(()),
             },
             (Page::Delete(_), Command::ConfirmDelete) => Ok(()),
@@ -402,6 +443,15 @@ impl Setup {
                 self.reload(host);
                 if self.notice.is_none() { self.notice = Some(Notice { text: format!("Read {} again", config::FILE), error: false }); }
             }
+            Command::LocalOnly => if let Some(mut project) = self.project_entry() {
+                project.local_only = !project.local_only;
+                let said = if project.local_only { "Only local Agents run in this project now" } else { "Any Agent may run in this project now" };
+                self.write_project(&project, said, host);
+            },
+            Command::ForgetConsent => if let Some(mut project) = self.project_entry() {
+                project.send_to.clear();
+                self.write_project(&project, "Lenz asks again before sending this project's code anywhere", host);
+            },
             Command::Pick => if let Page::Choose(choose) = &self.page && let Some(option) = choose.options.get(choose.selected) {
                 self.page = Page::Form(Form::add(option.agent.clone(), true));
             },
@@ -468,7 +518,7 @@ impl Setup {
         self.config = config;
         self.notice = notice;
         self.tested = None;
-        self.rows = rows(&self.config, self.folder.as_deref(), host);
+        self.rows = rows(&self.config, Place { folder: self.folder.as_deref(), trusted: self.trusted }, host);
         self.selected = selected.and_then(|id| self.rows.iter().position(|r| r.id == id)).unwrap_or(0).min(self.rows.len().saturating_sub(1));
     }
 
@@ -562,6 +612,16 @@ impl Setup {
         }
     }
 
+    fn write_project(&mut self, project: &Project, said: &str, host: &dyn Host) {
+        match store::set_project(&self.paths.agents, project) {
+            Ok(()) => {
+                self.reload(host);
+                self.notice = Some(Notice { text: said.into(), error: false });
+            }
+            Err(why) => self.notice = Some(Notice { text: why, error: true }),
+        }
+    }
+
     fn delete(&mut self, host: &dyn Host) {
         let Page::Delete(id) = std::mem::replace(&mut self.page, Page::List) else { return };
         let Some(agent) = self.config.agent(&id).cloned() else { return };
@@ -613,14 +673,14 @@ pub fn load(file: &Path) -> (Config, Option<Notice>) {
     }
 }
 
-/// Each Agent's row: its status in `folder`.
-pub fn rows(config: &Config, folder: Option<&Path>, host: &dyn Host) -> Vec<Row> {
+/// Each Agent's row: its status at `place`.
+pub fn rows(config: &Config, place: Place<'_>, host: &dyn Host) -> Vec<Row> {
     let program = |name: &str| host.program(name);
     let has_key = |agent: &Agent| host.read_key(agent).map(|key| key.is_some());
     let probe = Probe { program: &program, has_key: &has_key };
     config.agents.iter().map(|agent| Row {
         id: agent.id.clone(), kind: agent.kind, model: agent.model.clone(),
-        status: status::check(agent, config.unavailable(agent, folder), &probe),
+        status: status::check(agent, config.unavailable(agent, place), &probe),
         default: config.default.as_deref() == Some(agent.id.as_str()), local: agent.is_local(),
     }).collect()
 }
@@ -901,11 +961,11 @@ pub struct Active {
 }
 
 impl Active {
-    pub fn of(config: &Config, folder: Option<&Path>) -> Option<Active> {
-        let project = folder.and_then(|f| config.project(f)).and_then(|p| p.default.as_deref());
+    pub fn of(config: &Config, place: Place<'_>) -> Option<Active> {
+        let project = place.folder.and_then(|f| config.project(f)).and_then(|p| p.default.as_deref());
         let sole = match config.agents.as_slice() { [only] => Some(only.id.as_str()), _ => None };
         let agent = project.or(config.default.as_deref()).or(sole).and_then(|id| config.agent(id))?;
-        Some(Active { id: agent.id.clone(), kind: agent.kind, local: agent.is_local(), unavailable: config.unavailable(agent, folder) })
+        Some(Active { id: agent.id.clone(), kind: agent.kind, local: agent.is_local(), unavailable: config.unavailable(agent, place) })
     }
 
     /// `claude · remote`.
