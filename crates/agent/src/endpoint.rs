@@ -220,11 +220,8 @@ impl Endpoint {
         let response = self.with_headers(self.http.get(&self.url("models"))).call().map_err(network)?;
         let (status, body) = (response.status().as_u16(), read_body(response)?);
         if status >= 400 { return Err(http_error(status, &body)); }
-        let value: Value = serde_json::from_str(&body).map_err(|_| error(Failure::Malformed, "The endpoint's model list is not JSON"))?;
-        Ok(value["data"].as_array().into_iter().flatten().filter_map(|m| Some(Model {
-            id: m["id"].as_str()?.to_owned(),
-            context: m["context_length"].as_u64().or_else(|| m["max_input_tokens"].as_u64()).or_else(|| m["max_model_len"].as_u64()),
-        })).collect())
+        if serde_json::from_str::<Value>(&body).is_err() { return Err(error(Failure::Malformed, "The endpoint's model list is not JSON")); }
+        Ok(model_list(&body))
     }
 
     /// Test: the endpoint answers with this key, lists the model, makes tool calls and structured answers.
@@ -375,6 +372,15 @@ impl Chat for Endpoint {
             }
         }
     }
+}
+
+/// The models in an OpenAI- or Anthropic-style model list; none when it is not one.
+pub fn model_list(body: &str) -> Vec<Model> {
+    let Ok(value) = serde_json::from_str::<Value>(body) else { return vec![] };
+    value["data"].as_array().into_iter().flatten().filter_map(|m| Some(Model {
+        id: m["id"].as_str()?.to_owned(),
+        context: m["context_length"].as_u64().or_else(|| m["max_input_tokens"].as_u64()).or_else(|| m["max_model_len"].as_u64()),
+    })).collect()
 }
 
 /// An HTTP client: the system's certificate store, generous waits for slow local models, errors read as answers.

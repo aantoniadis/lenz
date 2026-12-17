@@ -14,9 +14,11 @@ pub mod policy;
 pub mod result;
 pub mod run;
 pub mod secrets;
+pub mod setup;
 pub mod status;
 pub mod store;
 pub mod tools;
+pub mod trial;
 
 pub use config::{Agent, Config, Feature, Key, Kind, Mode, Project};
 pub use policy::Choice;
