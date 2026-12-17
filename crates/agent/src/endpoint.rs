@@ -114,6 +114,10 @@ pub enum Failure {
     Network,
     /// It answered with something this client cannot read.
     Malformed,
+    /// A command-line agent could not run: not installed, too old, unsafe to use, or it stopped with an error.
+    Program,
+    /// A command-line agent did not finish in the time Lenz gives a question.
+    Timeout,
 }
 
 /// A failed request: its kind and a sentence for the user.

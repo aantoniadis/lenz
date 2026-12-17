@@ -3676,6 +3676,8 @@ version = "0.0.32"
 dependencies = [
  "keyring",
  "lenz-content",
+ "libc",
+ "ring",
  "rustls",
  "schemars",
  "serde",

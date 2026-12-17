@@ -24,6 +24,12 @@ schemars = { version = "1.2.3", features = ["derive"] }
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
 # ring as rustls's provider, as Lenz SQL uses it (ureq's own choice would add aws-lc-rs and its C build).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# The token a command-line agent's MCP relay presents: ring's system randomness, linked through rustls already.
+ring = { version = "0.17", default-features = false }
+
+# Stopping a command-line agent's whole process group (interrupt, then terminate).
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

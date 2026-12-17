@@ -40,7 +40,8 @@ pub struct Outcome {
     pub ending: Ending,
     pub usage: Usage,
     pub turns: usize,
-    /// The last submission Lenz refused, as sent: the partial result when the run stopped early.
+    /// The last submission Lenz refused, as sent: the partial result when the run stopped early. None once Lenz
+    /// accepted one.
     pub partial: Option<String>,
 }
 
@@ -92,7 +93,10 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
-    fn outcome(self, ending: Ending) -> Outcome { Outcome { ending, usage: self.usage, turns: self.turns, partial: self.partial } }
+    fn outcome(self, ending: Ending) -> Outcome {
+        let partial = if matches!(ending, Ending::Submitted(_)) { None } else { self.partial };
+        Outcome { ending, usage: self.usage, turns: self.turns, partial }
+    }
 
     /// Tokens a reply may use: what the question has left, at most [`MAX_REPLY_TOKENS`]. `None` once too few remain.
     fn budget(&self) -> Option<u64> {
@@ -200,4 +204,4 @@ pub fn guided(chat: &dyn Chat, toolbox: &mut Toolbox<'_>, ask: Ask<'_>, pack: &s
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

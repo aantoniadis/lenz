@@ -1,0 +1,361 @@
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
+
+use serde_json::json;
+
+use super::*;
+use crate::result::lineage;
+use crate::run::tests::{BAD, GOOD, Reader, files, task};
+use crate::tools::Submitted;
+
+const SCENARIO: &str = "LENZ_FAKE_CLI";
+const BRIDGE: &str = "LENZ_FAKE_BRIDGE";
+
+/// Not a test of its own: the fake command-line agent. [`fake`] starts this test binary with a scenario in
+/// `LENZ_FAKE_CLI`; run normally, it does nothing.
+#[test]
+fn fake_cli() {
+    let Ok(scenario) = std::env::var(SCENARIO) else { return };
+    // Lenz gives the agent no input: reading stdin ends at once (it would hang otherwise, and the run time out).
+    let mut input = Vec::new();
+    let _ = io::stdin().read_to_end(&mut input);
+    let bridge = PathBuf::from(std::env::var(BRIDGE).unwrap_or_default());
+    let code = play(&scenario, &bridge, input.is_empty());
+    std::process::exit(code);
+}
+
+/// The MCP client side, as the CLI's `lenz-code mcp` relay would carry it.
+struct Client {
+    reader: BufReader<TcpStream>,
+    writer: TcpStream,
+    next: u64,
+}
+
+impl Client {
+    fn connect(bridge: &Path) -> Client {
+        let text = std::fs::read_to_string(bridge).unwrap();
+        let mut lines = text.lines();
+        let (address, token) = (lines.next().unwrap(), lines.next().unwrap());
+        let mut writer = TcpStream::connect(address).unwrap();
+        writeln!(writer, "{token}").unwrap();
+        let mut client = Client { reader: BufReader::new(writer.try_clone().unwrap()), writer, next: 0 };
+        client.request("initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": { "name": "fake" } }));
+        writeln!(client.writer, r#"{{"jsonrpc":"2.0","method":"notifications/initialized"}}"#).unwrap();
+        client
+    }
+
+    fn request(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        writeln!(self.writer, "{}", json!({ "jsonrpc": "2.0", "id": self.next, "method": method, "params": params })).unwrap();
+        let mut line = String::new();
+        self.reader.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+
+    fn call(&mut self, name: &str, arguments: &str) -> Value {
+        self.request("tools/call", json!({ "name": name, "arguments": serde_json::from_str::<Value>(arguments).unwrap() }))["result"].clone()
+    }
+}
+
+fn say(event: Value) {
+    let mut out = io::stdout().lock();
+    writeln!(out, "{event}").unwrap();
+    out.flush().unwrap();
+}
+
+fn init(tools: &[&str], status: &str) -> Value {
+    json!({ "type": "system", "subtype": "init", "tools": tools, "mcp_servers": [{ "name": "lenz", "status": status }],
+        "permissionMode": "dontAsk", "claude_code_version": "2.1.351" })
+}
+
+fn assistant(id: &str, text: &str, input: u64, output: u64) -> Value {
+    json!({ "type": "assistant", "message": { "id": id, "content": [{ "type": "text", "text": text }],
+        "usage": { "input_tokens": input, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 0, "output_tokens": output } } })
+}
+
+fn play(scenario: &str, bridge: &Path, stdin_closed: bool) -> i32 {
+    if !stdin_closed { return 3; }
+    let lenz = ["mcp__lenz__read", "mcp__lenz__submit_sketch"];
+    match scenario {
+        "claude-submits" => {
+            let mut client = Client::connect(bridge);
+            assert_eq!(client.request("tools/list", json!({}))["result"]["tools"].as_array().unwrap().len(), 16);
+            say(json!({ "type": "system", "subtype": "hook_started" }));
+            say(init(&lenz, "connected"));
+            say(assistant("msg_1", "Reading cost.", 1000, 40));
+            // The same message's next block repeats its usage: counted once.
+            say(json!({ "type": "assistant", "message": { "id": "msg_1", "content": [{ "type": "tool_use", "name": "mcp__lenz__read" }],
+                "usage": { "input_tokens": 1000, "cache_read_input_tokens": 100, "output_tokens": 60 } } }));
+            assert_eq!(client.call("read", r#"{"file": "shop/shipping.py", "start": 1, "end": 3}"#)["isError"], false);
+            say(json!({ "type": "user", "message": { "content": [{ "type": "tool_result" }] } }));
+            say(assistant("msg_2", "", 1500, 80));
+            assert_eq!(client.call("submit_sketch", BAD)["isError"], true);
+            assert_eq!(client.call("submit_sketch", GOOD)["isError"], false);
+            say(assistant("msg_3", "Done.", 1800, 10));
+            say(json!({ "type": "result", "subtype": "success", "is_error": false, "result": "Done.", "num_turns": 3,
+                "usage": { "input_tokens": 4300, "cache_read_input_tokens": 300, "output_tokens": 150 }, "total_cost_usd": 0.0123 }));
+            0
+        }
+        "claude-early-call" => {
+            // A call before Claude Code's init: Lenz has not checked the run yet.
+            let mut client = Client::connect(bridge);
+            let refused = client.call("read", r#"{"file": "shop/shipping.py", "start": 1, "end": 1}"#);
+            say(init(&lenz, "connected"));
+            say(assistant("msg_1", &format!("early: {}", refused["isError"]), 10, 1));
+            say(json!({ "type": "result", "subtype": "success", "is_error": false, "result": "" }));
+            0
+        }
+        "claude-foreign-tool" => {
+            say(init(&["Bash", "mcp__lenz__read"], "connected"));
+            thread::sleep(Duration::from_secs(60));
+            0
+        }
+        "claude-lenz-failed" => {
+            say(init(&[], "failed"));
+            thread::sleep(Duration::from_secs(60));
+            0
+        }
+        "claude-limit" => {
+            say(init(&lenz, "connected"));
+            for n in 0..100 {
+                say(assistant(&format!("msg_{n}"), "thinking aloud", 3000, 100));
+                thread::sleep(Duration::from_millis(20));
+            }
+            0
+        }
+        "claude-no-submit" => {
+            say(init(&lenz, "connected"));
+            say(assistant("msg_1", "I think it returns 0.", 500, 20));
+            say(json!({ "type": "result", "subtype": "success", "is_error": false, "result": "I think it returns 0.",
+                "usage": { "input_tokens": 500, "output_tokens": 20 } }));
+            0
+        }
+        "claude-error" => {
+            say(init(&lenz, "connected"));
+            say(json!({ "type": "result", "subtype": "success", "is_error": true, "result": "Invalid API key · Please run /login" }));
+            1
+        }
+        "crash" => {
+            eprintln!("panicked: something broke");
+            2
+        }
+        "hang" => {
+            say(json!({ "type": "system", "subtype": "api_retry", "attempt": 1 }));
+            thread::sleep(Duration::from_secs(60));
+            0
+        }
+        "codex-submits" => {
+            say(json!({ "type": "thread.started", "thread_id": "t1" }));
+            say(json!({ "type": "turn.started" }));
+            let mut client = Client::connect(bridge);
+            say(json!({ "type": "item.started", "item": { "id": "i0", "type": "mcp_tool_call", "server": "lenz", "tool": "read", "status": "in_progress" } }));
+            assert_eq!(client.call("read", r#"{"file": "shop/shipping.py", "start": 1, "end": 3}"#)["isError"], false);
+            assert_eq!(client.call("submit_sketch", GOOD)["isError"], false);
+            say(json!({ "type": "item.completed", "item": { "id": "i1", "type": "agent_message", "text": "Submitted the Sketch." } }));
+            say(json!({ "type": "turn.completed", "usage": { "input_tokens": 5000, "cached_input_tokens": 4000, "output_tokens": 300 } }));
+            0
+        }
+        "codex-failed" => {
+            say(json!({ "type": "error", "message": "Reconnecting... 1/5" }));
+            say(json!({ "type": "turn.failed", "error": { "message": "unexpected status 401 Unauthorized" } }));
+            1
+        }
+        _ => 4,
+    }
+}
+
+/// Runs `scenario` as a `cli` agent against the sketch task.
+fn fake(cli: Cli, scenario: &str, limits: Limits, timeout: Duration, cancel: &Cancel) -> (Outcome, Vec<Progress>, Duration) {
+    let bridge = Bridge::open().unwrap();
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", "cli::tests::fake_cli", "--nocapture", "--test-threads=1", "--quiet"]).env(SCENARIO, scenario).env(BRIDGE, bridge.file());
+    let files = files();
+    let mut toolbox = Toolbox::new(task(), &Reader, &files, &lineage::NoEvidence);
+    let mut seen = vec![];
+    let started = Instant::now();
+    let outcome = drive(Drive { cli, limits, timeout }, command, &bridge, &mut toolbox, cancel, &mut |p| seen.push(p));
+    (outcome, seen, started.elapsed())
+}
+
+fn run(cli: Cli, scenario: &str) -> (Outcome, Vec<Progress>) {
+    let (outcome, seen, _) = fake(cli, scenario, Limits::new(200_000), Duration::from_secs(30), &Cancel::default());
+    (outcome, seen)
+}
+
+#[test]
+fn claude_code_answers_through_lenz_tools_and_its_usage_is_counted_once_per_message() {
+    let (outcome, seen) = run(Cli::Claude, "claude-submits");
+    assert!(matches!(outcome.ending, Ending::Submitted(Submitted::Sketch(_))), "{outcome:?}");
+    // The result's total replaces the per-message sum, and carries the reported cost.
+    assert_eq!((outcome.usage.input, outcome.usage.output, outcome.usage.cost), (4600, 150, Some(0.0123)));
+    assert_eq!(outcome.turns, 3);
+    assert_eq!(outcome.partial, None, "a later submission was accepted");
+    assert!(seen.contains(&Progress::Text("Reading cost.".into())));
+    assert!(seen.iter().any(|p| matches!(p, Progress::Tool { name, summary, is_error: false } if name == "read" && summary == "shop/shipping.py:1–3")));
+    assert!(seen.iter().any(|p| matches!(p, Progress::Tool { name, is_error: true, .. } if name == "submit_sketch")));
+    // Before the result: msg_1 once (1100 + 60), msg_2 and msg_3.
+    assert!(seen.contains(&Progress::Usage(Usage { input: 1100 + 1600 + 1900, output: 60 + 80 + 10, cost: None })), "{seen:?}");
+}
+
+#[test]
+fn claude_code_gets_no_tool_answers_before_lenz_checked_its_init() {
+    let (outcome, seen) = run(Cli::Claude, "claude-early-call");
+    assert!(seen.contains(&Progress::Text("early: true".into())), "{seen:?}");
+    assert!(matches!(&outcome.ending, Ending::NoResult(why) if why.contains("submit_sketch")), "{outcome:?}");
+}
+
+#[test]
+fn a_run_offering_other_tools_or_without_lenz_tools_is_stopped() {
+    let (outcome, _, took) = fake(Cli::Claude, "claude-foreign-tool", Limits::new(200_000), Duration::from_secs(30), &Cancel::default());
+    assert!(matches!(&outcome.ending, Ending::Failed(e) if e.failure == Failure::Program && e.message.contains("Bash")), "{outcome:?}");
+    assert!(took < Duration::from_secs(5), "stopped at once: {took:?}");
+    let (outcome, _) = run(Cli::Claude, "claude-lenz-failed");
+    assert!(matches!(&outcome.ending, Ending::Failed(e) if e.message.contains("could not start Lenz's tools (failed)")), "{outcome:?}");
+}
+
+#[test]
+fn claude_code_stops_at_the_question_token_limit_and_turn_limit() {
+    let (outcome, _, took) = fake(Cli::Claude, "claude-limit", Limits::new(10_000), Duration::from_secs(30), &Cancel::default());
+    assert_eq!(outcome.ending, Ending::Limit);
+    assert!(outcome.usage.total() >= 10_000 && outcome.usage.total() < 20_000, "{:?}", outcome.usage);
+    assert!(took < Duration::from_secs(5), "{took:?}");
+    let limits = Limits { tokens: 1_000_000, turns: 5 };
+    let (outcome, _, _) = fake(Cli::Claude, "claude-limit", limits, Duration::from_secs(30), &Cancel::default());
+    assert_eq!(outcome.ending, Ending::NoResult("no result after 5 turns".into()));
+}
+
+#[test]
+fn a_run_without_a_submission_or_with_an_error_says_so() {
+    let (outcome, _) = run(Cli::Claude, "claude-no-submit");
+    assert_eq!(outcome.ending, Ending::NoResult("the agent finished without calling submit_sketch".into()));
+    assert_eq!(outcome.usage.total(), 520);
+    let (outcome, _) = run(Cli::Claude, "claude-error");
+    assert!(matches!(&outcome.ending, Ending::Failed(e) if e.message == "Claude Code: Invalid API key · Please run /login"), "{outcome:?}");
+    let (outcome, _) = run(Cli::Claude, "crash");
+    assert!(matches!(&outcome.ending, Ending::Failed(e) if e.message.contains("something broke")), "{outcome:?}");
+    let (outcome, _) = run(Cli::Codex, "codex-failed");
+    assert!(matches!(&outcome.ending, Ending::Failed(e) if e.message == "Codex: unexpected status 401 Unauthorized"), "{outcome:?}");
+}
+
+#[test]
+fn cancelling_or_the_time_limit_stops_the_agent() {
+    let cancel = Cancel::default();
+    let stopper = cancel.clone();
+    let canceller = thread::spawn(move || { thread::sleep(Duration::from_millis(500)); stopper.cancel(); });
+    let (outcome, _, took) = fake(Cli::Claude, "hang", Limits::new(200_000), Duration::from_secs(30), &cancel);
+    canceller.join().unwrap();
+    assert_eq!(outcome.ending, Ending::Cancelled);
+    assert!(took < Duration::from_secs(4), "an interrupt ends it: {took:?}");
+
+    let (outcome, _, took) = fake(Cli::Claude, "hang", Limits::new(200_000), Duration::from_secs(1), &Cancel::default());
+    assert!(matches!(&outcome.ending, Ending::Failed(e) if e.failure == Failure::Timeout
+        && e.message == "Claude Code did not finish within 1 second; it was still retrying the model's API"), "{outcome:?}");
+    assert!(took < Duration::from_secs(5), "{took:?}");
+}
+
+#[test]
+fn codex_answers_through_lenz_tools_and_reports_usage_when_its_turn_completes() {
+    let (outcome, seen) = run(Cli::Codex, "codex-submits");
+    assert!(matches!(outcome.ending, Ending::Submitted(Submitted::Sketch(_))), "{outcome:?}");
+    assert_eq!((outcome.usage.input, outcome.usage.output, outcome.turns), (5000, 300, 1));
+    assert!(seen.contains(&Progress::Text("Submitted the Sketch.".into())));
+    assert!(seen.iter().any(|p| matches!(p, Progress::Tool { name, .. } if name == "read")));
+}
+
+fn launch<'a>(cli: Cli, key: Option<&'a str>) -> Launch<'a> {
+    Launch { cli, program: "agent", relay: Path::new("/opt/lenz/lenz-code"), root: Path::new("/work/shop"), model: Some("m1"), key, timeout: TIMEOUT }
+}
+
+fn args(command: &Command) -> Vec<String> { command.get_args().map(|a| a.to_string_lossy().into_owned()).collect() }
+
+#[test]
+fn the_commands_are_read_only_isolated_and_carry_lenz_server_and_key() {
+    let bridge = Bridge::open().unwrap();
+    let file = bridge.file().to_string_lossy().into_owned();
+    let ask = Ask { system: "You explain code.", question: "-- what is speed?", limits: Limits::new(1000) };
+
+    let claude = launch(Cli::Claude, None).command(&bridge, ask).unwrap();
+    let a = args(&claude);
+    assert_eq!(&a[..2], ["-p", "Question: -- what is speed?"]);
+    for flag in ["--restricted", "--strict-mcp-config", "--no-session-persistence"] { assert!(a.iter().any(|x| x == flag), "{flag}"); }
+    let after = |flag: &str| a[a.iter().position(|x| x == flag).unwrap() + 1].clone();
+    assert_eq!(after("--tools"), "");
+    assert_eq!(after("--allowedTools"), "mcp__lenz__*");
+    assert_eq!(after("--permission-mode"), "dontAsk");
+    assert_eq!(after("--setting-sources"), "user");
+    assert_eq!(after("--model"), "m1");
+    assert_eq!(after("--append-system-prompt"), "You explain code.");
+    let servers: Value = serde_json::from_str(&after("--mcp-config")).unwrap();
+    assert_eq!(servers["mcpServers"]["lenz"], json!({ "type": "stdio", "command": "/opt/lenz/lenz-code", "args": ["mcp", file] }));
+    assert_eq!(claude.get_current_dir(), Some(Path::new("/work/shop")));
+    assert_eq!(claude.get_envs().count(), 0, "no key: the CLI's own login");
+
+    let codex = launch(Cli::Codex, Some("sk-test")).command(&bridge, ask).unwrap();
+    let a = args(&codex);
+    assert_eq!(&a[..2], ["exec", "--json"]);
+    for flag in ["--ephemeral", "--ignore-user-config", "--ignore-rules"] { assert!(a.iter().any(|x| x == flag), "{flag}"); }
+    assert!(a.windows(2).any(|w| w == ["--sandbox", "read-only"]));
+    assert!(a.windows(2).any(|w| w == ["--disable", "shell_tool"]));
+    assert!(a.contains(&"mcp_servers.lenz.command=\"/opt/lenz/lenz-code\"".to_owned()));
+    assert!(a.contains(&format!("mcp_servers.lenz.args=[\"mcp\", \"{file}\"]")));
+    assert!(a.contains(&"mcp_servers.lenz.default_tools_approval_mode=\"approve\"".to_owned()));
+    assert!(!a.iter().any(|x| x == "--trust" || x.contains("bypass")));
+    assert_eq!(a.last().unwrap(), "You explain code.\n\n-- what is speed?");
+    let envs: Vec<_> = codex.get_envs().map(|(k, v)| (k.to_owned(), v.map(ToOwned::to_owned))).collect();
+    assert_eq!(envs, [("CODEX_API_KEY".into(), Some("sk-test".into()))]);
+}
+
+#[test]
+fn versions_are_read_and_old_or_missing_programs_refused() {
+    assert_eq!(parse_version("2.1.351 (Claude Code)"), Some(Version(2, 1, 351)));
+    assert_eq!(parse_version("codex-cli 0.178.0\n"), Some(Version(0, 178, 0)));
+    assert_eq!(parse_version("no version here 1.2"), None);
+    assert!(Version(2, 1, 351) >= Cli::Claude.minimum() && Version(2, 0, 999) < Cli::Claude.minimum());
+    assert_eq!([words(Duration::from_secs(40)), words(Duration::from_secs(60)), words(TIMEOUT)], ["40 seconds", "60 seconds", "15 minutes"]);
+
+    let missing = check_version(Cli::Codex, "/nonexistent/codex").unwrap_err();
+    assert!(missing.message.starts_with("Codex: Lenz could not run /nonexistent/codex"), "{}", missing.message);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let script = |name: &str, version: &str| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, format!("#!/bin/sh\necho '{version}'\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            path.to_string_lossy().into_owned()
+        };
+        let old = check_version(Cli::Claude, &script("old", "2.0.1 (Claude Code)")).unwrap_err();
+        assert_eq!(old.message, "Claude Code: version 2.0.1 is older than 2.1.350, the oldest Lenz works with; update it");
+        assert_eq!(check_version(Cli::Claude, &script("new", "2.1.351 (Claude Code)")), Ok(Version(2, 1, 351)));
+    }
+}
+
+#[test]
+fn claude_init_must_show_lenz_tools_only() {
+    assert_eq!(claude_init_problem(&init(&["mcp__lenz__read"], "connected")), None);
+    let mut other = init(&["mcp__lenz__read"], "connected");
+    other["mcp_servers"].as_array_mut().unwrap().push(json!({ "name": "project", "status": "connected" }));
+    assert_eq!(claude_init_problem(&other).as_deref(), Some("it started another tool server (project), so Lenz stopped it"));
+    let none = json!({ "type": "system", "subtype": "init", "tools": [], "mcp_servers": [] });
+    assert_eq!(claude_init_problem(&none).as_deref(), Some("it did not start Lenz's tools"));
+}
+
+/// The manual check against an installed CLI: `LENZ_REAL_CLI=claude|codex LENZ_RELAY=<lenz-code-tui> cargo test -p
+/// lenz-agent real_cli -- --ignored --nocapture`. Prints the progress and outcome of one Sketch question.
+#[test]
+#[ignore = "runs a real command-line agent"]
+fn real_cli() {
+    let cli = match std::env::var("LENZ_REAL_CLI").as_deref() { Ok("codex") => Cli::Codex, _ => Cli::Claude };
+    let relay = PathBuf::from(std::env::var("LENZ_RELAY").expect("LENZ_RELAY: the lenz-code-tui executable"));
+    let root = std::env::temp_dir();
+    let program = match cli { Cli::Claude => "claude", Cli::Codex => "codex" };
+    let timeout = Duration::from_secs(std::env::var("LENZ_REAL_TIMEOUT").ok().and_then(|s| s.parse().ok()).unwrap_or(120));
+    let launch = Launch { cli, program, relay: &relay, root: &root, model: None, key: None, timeout };
+    let files = files();
+    let mut toolbox = Toolbox::new(task(), &Reader, &files, &lineage::NoEvidence);
+    let ask = Ask { system: "Retell code simply.", question: "Sketch cost in shop/shipping.py lines 1-3, then call submit_sketch.", limits: Limits::new(200_000) };
+    let outcome = super::ask(&launch, &mut toolbox, ask, &Cancel::default(), &mut |p| if !matches!(p, Progress::Usage(_)) { println!("progress: {p:?}") });
+    println!("outcome: {outcome:?}\nreport: {}", outcome.report(200_000));
+}

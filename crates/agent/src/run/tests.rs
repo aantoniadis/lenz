@@ -28,7 +28,7 @@ impl Chat for Script {
     }
 }
 
-struct Reader;
+pub(crate) struct Reader;
 impl Backend for Reader {
     fn answer(&self, request: &ToolRequest, cancel: &Cancel) -> Result<Answer, String> {
         if let ToolRequest::Search { text, .. } = request && text == "stop" { cancel.cancel(); }
@@ -36,11 +36,11 @@ impl Backend for Reader {
     }
 }
 
-const GOOD: &str = r#"{"case": {"subject": "speed", "value": "'pickup'"}, "lines": [{"text": "return 0", "origins": [{"start": 3, "end": 3}]}]}"#;
-const BAD: &str = r#"{"case": {"subject": "speed", "value": "'pickup'"}, "lines": [{"text": "return 0", "origins": [{"start": 9, "end": 9}]}]}"#;
+pub(crate) const GOOD: &str = r#"{"case": {"subject": "speed", "value": "'pickup'"}, "lines": [{"text": "return 0", "origins": [{"start": 3, "end": 3}]}]}"#;
+pub(crate) const BAD: &str = r#"{"case": {"subject": "speed", "value": "'pickup'"}, "lines": [{"text": "return 0", "origins": [{"start": 9, "end": 9}]}]}"#;
 
-fn files() -> Files { Files::new(&[("shop/shipping.py", "def cost(speed):\n    if speed == 'pickup':\n        return 0\n")]) }
-fn task() -> Task { Task::Sketch { unit: at("shop/shipping.py", 1, 3, Some("cost")), last_attempt: false } }
+pub(crate) fn files() -> Files { Files::new(&[("shop/shipping.py", "def cost(speed):\n    if speed == 'pickup':\n        return 0\n")]) }
+pub(crate) fn task() -> Task { Task::Sketch { unit: at("shop/shipping.py", 1, 3, Some("cost")), last_attempt: false } }
 fn usage(input: u64, output: u64) -> Usage { Usage { input, output, cost: None } }
 fn calls(list: &[(&str, &str)], used: Usage) -> Result<Turn, Error> {
     Ok(Turn { text: String::new(), calls: list.iter().enumerate().map(|(n, (name, args))| ToolCall { id: format!("c{n}"), name: (*name).into(), arguments: (*args).into() }).collect(),
