@@ -101,6 +101,9 @@ mod sql_work;
 mod csv_work;
 #[path = "session/vim.rs"]
 mod vim;
+#[cfg(feature = "ai")]
+#[path = "session/agent.rs"]
+mod agent_work;
 pub use vim::VimMode;
 
 use std::{

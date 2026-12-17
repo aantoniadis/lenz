@@ -7,12 +7,16 @@ version.workspace = true
 publish.workspace = true
 
 [features]
+default = ["ai"]
+# Agent runs over the project (Lineage, Sketch); off builds a core with no agent code.
+ai = ["dep:lenz-agent"]
 test-support = []
 
 [dependencies]
 lenz-content.workspace = true
 lenz-archive.workspace = true
 lenz-engine = { path = "../engine" }
+lenz-agent = { path = "../agent", optional = true }
 # Completion channels the adapter awaits; the version lenz-content already uses.
 async-channel = "2.5.0"
 # Project enumeration with .gitignore/.ignore rules (ripgrep's walker).

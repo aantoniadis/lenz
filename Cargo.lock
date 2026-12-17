@@ -1112,6 +1112,7 @@ dependencies = [
  "grep-searcher",
  "ignore",
  "image",
+ "lenz-agent",
  "lenz-archive",
  "lenz-content",
  "lenz-engine",
