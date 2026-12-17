@@ -244,6 +244,8 @@ impl Session {
 
     fn lineage_ask(&mut self, direction: Direction, filter: Option<Filter>) -> Effect {
         let Ok(target) = self.lineage_target(direction) else { return Effect::default() };
+        // One Agent panel at a time: a Lineage question replaces an open Sketch and its picker.
+        self.close_sketch();
         let request = self.lineage_env.restart();
         if self.state.lineage.as_ref().is_some_and(|v| v.status == Status::Confirming) { self.drop_consent(); }
         let mut view = LineageView::new(request, target.question.clone(), target.label.clone(), filter);
@@ -387,8 +389,9 @@ impl Session {
     }
 }
 
-/// An Agent for tests: it waits while `hold` is set (Cancel stops it), then submits each of `answers` in turn until
-/// Lenz accepts one, recording each question it was asked.
+/// An Agent for tests: it waits while `hold` is set (Cancel stops it), then submits each of `answers` in turn with
+/// its task's submit tool until Lenz accepts one, recording each question it was asked. When Lenz accepts none, the
+/// last answer is the run's partial result, as a real run reports it.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 pub struct ScriptedAgent {
@@ -408,12 +411,15 @@ impl Runner for ScriptedAgent {
             if cancel.is_cancelled() { return outcome(Ending::Cancelled, 0); }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+        let tool = toolbox.task.submit().name();
         for (turn, answer) in self.answers.iter().enumerate() {
-            let reply = toolbox.call("submit_lineage", answer, cancel);
-            progress(Progress::Tool { name: "submit_lineage".into(), summary: String::new(), is_error: reply.is_error });
+            let reply = toolbox.call(tool, answer, cancel);
+            progress(Progress::Tool { name: tool.into(), summary: String::new(), is_error: reply.is_error });
             if let Some(result) = reply.submitted { return outcome(Ending::Submitted(result), turn + 1); }
         }
-        outcome(Ending::NoResult("Lenz could not accept the model's answer".into()), self.answers.len())
+        let mut failed = outcome(Ending::NoResult("Lenz could not accept the model's answer".into()), self.answers.len());
+        failed.partial = self.answers.last().cloned();
+        failed
     }
 }
 

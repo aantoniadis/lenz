@@ -118,6 +118,13 @@ mod lineage_work;
 pub use lineage_work::{LineageCommand, LineageEvent, NO_NAME as LINEAGE_NO_NAME, NO_PROJECT as LINEAGE_NO_PROJECT, NO_PROJECT_FILE as LINEAGE_NO_PROJECT_FILE};
 #[cfg(all(feature = "ai", any(test, feature = "test-support")))]
 pub use lineage_work::{lineage_demo, ScriptedAgent};
+#[cfg(feature = "ai")]
+#[path = "session/sketch.rs"]
+mod sketch_work;
+#[cfg(feature = "ai")]
+pub use sketch_work::{PickerCommand, SketchCommand, SketchEvent, NO_METHOD as SKETCH_NO_METHOD};
+#[cfg(all(feature = "ai", any(test, feature = "test-support")))]
+pub use sketch_work::sketch_demo;
 /// A feature that asks an Agent (Lineage, Sketch).
 #[cfg(feature = "ai")]
 pub use lenz_agent::config::Feature as AiFeature;
@@ -721,6 +728,9 @@ pub enum Command {
     /// A Lineage question, a Replay move or a Lineage panel action ([`State::lineage`]).
     #[cfg(feature = "ai")]
     Lineage(LineageCommand),
+    /// Sketch for Case…: the Case picker, a Case's run, Compare and the panel's actions ([`State::sketch`]).
+    #[cfg(feature = "ai")]
+    Sketch(SketchCommand),
     /// Answer the first-send confirmation (nothing without the ai feature).
     ConsentChoice(ConsentChoice),
     SetServerRuntime(Option<PathBuf>),
@@ -1017,6 +1027,16 @@ pub enum CommandId {
     CancelLineage,
     /// Close the Lineage.
     CloseLineage,
+    /// Sketch the method at the caret for a Case: Lenz proposes Cases, the user picks or types one.
+    SketchCase,
+    /// Sketch the shown method for a second Case and line the two Sketches up.
+    SketchCompare,
+    /// Drop the compared Case.
+    SketchEndCompare,
+    /// Stop the running Sketch.
+    CancelSketch,
+    /// Close the Sketch.
+    CloseSketch,
     /// A separate window with its own session (the adapter creates it).
     NewWindow,
     Definition,
@@ -1250,7 +1270,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 317] = [
+    pub const ALL: [CommandId; 322] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1413,6 +1433,11 @@ impl CommandId {
         Self::LineageReplay,
         Self::CancelLineage,
         Self::CloseLineage,
+        Self::SketchCase,
+        Self::SketchCompare,
+        Self::SketchEndCompare,
+        Self::CancelSketch,
+        Self::CloseSketch,
         Self::NewWindow,
         Self::Definition,
         Self::PeekDefinition,
@@ -1716,6 +1741,11 @@ impl CommandId {
             Self::LineageReplay => "Replay Lineage",
             Self::CancelLineage => "Cancel Lineage",
             Self::CloseLineage => "Close Lineage",
+            Self::SketchCase => "Sketch for Case…",
+            Self::SketchCompare => "Compare Cases…",
+            Self::SketchEndCompare => "Stop Comparing Cases",
+            Self::CancelSketch => "Cancel Sketch",
+            Self::CloseSketch => "Close Sketch",
             Self::NewWindow => "New Window",
             Self::Definition => "Go to Definition",
             Self::PeekDefinition => "Peek Definition",
@@ -1955,6 +1985,9 @@ pub enum Completion {
     /// A Lineage question's work reported, for request `request`.
     #[cfg(feature = "ai")]
     Lineage { request: u64, event: LineageEvent },
+    /// A Sketch's work reported (the Case picker's proposals or a Case's run), for request `request`.
+    #[cfg(feature = "ai")]
+    Sketch { request: u64, event: SketchEvent },
     TerminalStarted { id: crate::terminal::Id, generation: u64, result: Result<crate::terminal::Process, String> },
     TerminalWake { id: crate::terminal::Id, generation: u64 },
     /// The files Run Tests for Local (or Branch) Changes found changed in the project at `root`, for `request`.
@@ -2135,6 +2168,8 @@ impl Input {
                 Completion::Agents { .. } => "agents",
                 #[cfg(feature = "ai")]
                 Completion::Lineage { .. } => "lineage",
+                #[cfg(feature = "ai")]
+                Completion::Sketch { .. } => "sketch",
                 Completion::ExplorerCopied { .. } => "explorer copy",
                 Completion::FileClipboard { .. } => "file clipboard",
                 Completion::ClipboardTextReady { .. } => "text clipboard",
@@ -2329,6 +2364,12 @@ pub struct State {
     /// The Lineage panel's question, run and Replay, while open.
     #[cfg(feature = "ai")]
     lineage: Option<crate::agent::lineage::LineageView>,
+    /// The Sketch panel's Cases, runs and Compare, while open.
+    #[cfg(feature = "ai")]
+    sketch: Option<crate::agent::sketch::SketchView>,
+    /// The Case picker of Sketch for Case… or Compare Cases…, while open.
+    #[cfg(feature = "ai")]
+    case_picker: Option<crate::agent::sketch::Picker>,
     runtime_saving: Option<u64>,
     provider_saves: usize,
     /// The semantic request being answered.
@@ -3325,6 +3366,29 @@ impl State {
             _ => Vec::new(),
         }
     }
+    /// The Sketch panel, while open: its method, each Case's run and Sketch, the selected line and the Compare.
+    #[cfg(feature = "ai")]
+    pub fn sketch(&self) -> Option<&crate::agent::sketch::SketchView> { self.sketch.as_ref() }
+    /// The Case picker, while open: its proposals, the typed Case and the selected row.
+    #[cfg(feature = "ai")]
+    pub fn case_picker(&self) -> Option<&crate::agent::sketch::Picker> { self.case_picker.as_ref() }
+    /// Whether tab `tab` shows the Sketch's method.
+    #[cfg(feature = "ai")]
+    fn sketch_tab(&self, tab: TabId) -> Option<&crate::agent::sketch::SketchView> {
+        let view = self.sketch.as_ref()?;
+        let root = self.project.as_ref()?.root();
+        (crate::agent::lineage::project_file(root, &self.tabs.iter().find(|t| t.id == tab)?.source)? == view.unit.file).then_some(view)
+    }
+    /// The faded lines of tab `tab` (counted from 0) and who faded each, while it shows the Sketch's method.
+    #[cfg(feature = "ai")]
+    pub fn sketch_fades(&self, tab: TabId) -> Vec<(usize, crate::agent::sketch::FadeBy)> {
+        self.sketch_tab(tab).map(|v| v.faded_lines().into_iter().map(|(n, by)| (n.saturating_sub(1) as usize, by)).collect()).unwrap_or_default()
+    }
+    /// The selected Sketch line's Origins in tab `tab`, as line ranges counted from 0, inclusive.
+    #[cfg(feature = "ai")]
+    pub fn sketch_origins(&self, tab: TabId) -> Vec<std::ops::RangeInclusive<usize>> {
+        self.sketch_tab(tab).map(|v| v.origins().into_iter().map(|l| l.start.saturating_sub(1) as usize..=l.end.saturating_sub(1) as usize).collect()).unwrap_or_default()
+    }
     /// The open AI Agents dialog as lines and buttons, the same in both adapters.
     #[cfg(feature = "ai")]
     pub fn agents_sheet(&self) -> Option<crate::chrome::agents::Sheet> { self.agents.as_ref().map(crate::chrome::agents::sheet) }
@@ -3657,6 +3721,9 @@ pub struct Session {
     /// How Lineage asks and caches, and its running question's identity.
     #[cfg(feature = "ai")]
     lineage_env: lineage_work::LineageEnv,
+    /// How Sketch asks and caches, and its picker's and runs' identities.
+    #[cfg(feature = "ai")]
+    sketch_env: sketch_work::SketchEnv,
     state: State,
     cache: InactiveCache,
     index_cache_dir: PathBuf,
@@ -3975,6 +4042,8 @@ impl Session {
             agents_env: agents_work::Env::user(),
             #[cfg(feature = "ai")]
             lineage_env: lineage_work::LineageEnv::user(),
+            #[cfg(feature = "ai")]
+            sketch_env: sketch_work::SketchEnv::user(),
             state: State {
                 host: None,
                 host_sql: Default::default(),
@@ -4024,6 +4093,10 @@ impl Session {
                 consent: None,
                 #[cfg(feature = "ai")]
                 lineage: None,
+                #[cfg(feature = "ai")]
+                sketch: None,
+                #[cfg(feature = "ai")]
+                case_picker: None,
                 results: None,
                 navigation: None,
                 index: DeclIndex::new(index::INDEX_BYTES),
@@ -4333,6 +4406,9 @@ impl Session {
     #[cfg(not(feature = "ai"))]
     fn lineage_on(&self, _: CommandId) -> Option<bool> { None }
 
+    #[cfg(not(feature = "ai"))]
+    fn sketch_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
+
     /// The status bar's AI item; a build without AI has none.
     #[cfg(not(feature = "ai"))]
     pub fn agent_status(&self) -> Option<(String, bool)> { None }
@@ -4396,6 +4472,7 @@ impl Session {
             CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore | CommandId::LineageFirst
             | CommandId::LineageBack | CommandId::LineageNext | CommandId::LineageLast | CommandId::LineageReplay | CommandId::CancelLineage
             | CommandId::CloseLineage => self.lineage_disabled(id),
+            CommandId::SketchCase | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
             CommandId::SplitRight => (self.state.settings.split == Some(Split::Columns)).then_some("Already split side by side"),
             CommandId::SplitDown => (self.state.settings.split == Some(Split::Rows)).then_some("Already split one above the other"),
             CommandId::Unsplit | CommandId::FocusOtherPane | CommandId::EnlargeFirstPane | CommandId::EnlargeSecondPane => self.state.settings.split.is_none().then_some("The file panel is not split"),
@@ -5542,6 +5619,8 @@ impl Session {
         };
         self.vim_group_edit = false;
         effect.repaint |= retire_messages;
+        #[cfg(feature = "ai")]
+        { effect.repaint |= self.sketch_watch(); }
         self.prepare_clipboard_text(&mut effect);
         if self.closed {
             self.file_clipboard.cancel();
@@ -7200,6 +7279,8 @@ impl Session {
             #[cfg(feature = "ai")]
             Command::Lineage(command) => self.lineage(command),
             #[cfg(feature = "ai")]
+            Command::Sketch(command) => self.sketch(command),
+            #[cfg(feature = "ai")]
             Command::ConsentChoice(choice) => self.consent_choice(choice),
             #[cfg(not(feature = "ai"))]
             Command::ConsentChoice(_) => Effect::default(),
@@ -8295,6 +8376,8 @@ impl Session {
             Completion::Agents { dialog, done } => self.agents_done(dialog, done),
             #[cfg(feature = "ai")]
             Completion::Lineage { request, event } => self.lineage_done(request, event),
+            #[cfg(feature = "ai")]
+            Completion::Sketch { request, event } => self.sketch_done(request, event),
             Completion::ArchiveListed(listed) => self.archive_listed(listed),
             Completion::ArchiveLoaded(loaded) => self.archive_loaded(*loaded),
             Completion::ArchiveSaved(saved) => self.archive_saved(*saved),

@@ -274,6 +274,7 @@ impl Session {
         if choice == ConsentChoice::Cancel {
             self.state.messages.push(format!("Nothing was sent to {}", pending.agent.id));
             self.lineage_consent_cancelled();
+            self.sketch_consent_cancelled();
             return repaint;
         }
         if let Some(folder) = &pending.folder {

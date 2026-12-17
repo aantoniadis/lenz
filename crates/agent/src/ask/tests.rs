@@ -17,6 +17,16 @@ fn questions_name_the_value_its_line_and_the_filter() {
 }
 
 #[test]
+fn a_sketch_question_names_the_method_its_lines_and_the_case() {
+    let unit = Anchor { file: "shop/shipping.py".into(), start: 3, end: 12, symbol: Some("cost".into()) };
+    let case = Case { subject: "speed".into(), value: "Speed.EXPRESS".into() };
+    let text = sketch_question(&unit, "cost", &case);
+    assert!(text.starts_with("Sketch `cost`, lines 3–12 of shop/shipping.py, for the Case `speed = Speed.EXPRESS`"), "{text}");
+    assert!(text.ends_with("within lines 3–12."), "{text}");
+    assert!(SKETCH_SYSTEM.contains("submit_sketch"));
+}
+
+#[test]
 fn budgets_follow_the_agent_and_a_command_line_holds_less() {
     let mut endpoint = Agent::new("local", Kind::OpenAiCompatible);
     endpoint.context = Some(200_000);

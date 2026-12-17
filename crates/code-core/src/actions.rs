@@ -261,6 +261,15 @@ impl Session {
                 #[cfg(not(feature = "ai"))]
                 return CatalogAction::Disabled(crate::session::NO_AI);
             }
+            CommandId::SketchCase | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => {
+                #[cfg(feature = "ai")]
+                match crate::session::Session::sketch_command_of(id) {
+                    Some(command) => Command::Sketch(command),
+                    None => return CatalogAction::Disabled("Not a Sketch command"),
+                }
+                #[cfg(not(feature = "ai"))]
+                return CatalogAction::Disabled(crate::session::NO_AI);
+            }
             CommandId::CloseWindow => return CatalogAction::Interface(InterfaceAction::CloseWindow),
             CommandId::QuitAll => return CatalogAction::Interface(InterfaceAction::QuitAll),
             CommandId::NewWindow => return CatalogAction::Interface(InterfaceAction::NewWindow),
@@ -555,10 +564,12 @@ pub enum CommandGroup {
     Projects,
     /// Lineage: where a value comes from and goes, and its Replay.
     Lineage,
+    /// Sketch: a method retold for one Case, and two Cases compared.
+    Sketch,
 }
 
 impl CommandGroup {
-    pub const ALL: [Self; 39] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::Run, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::Lineage, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
+    pub const ALL: [Self; 40] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::Run, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::Lineage, Self::Sketch, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
 
     /// Every group, each menu followed by its submenus: the order the full command menu lists them in.
     pub fn nested() -> Vec<Self> {
@@ -606,6 +617,7 @@ impl CommandGroup {
             Self::CodeNavigation => Some(Self::Navigate),
             Self::Problems => Some(Self::Navigate),
             Self::Lineage => Some(Self::Navigate),
+            Self::Sketch => Some(Self::Navigate),
             Self::FindOptions => Some(Self::Find),
             Self::Selections => Some(Self::Selection),
             Self::Lines => Some(Self::Selection),
@@ -651,6 +663,7 @@ impl CommandGroup {
             Self::CodeNavigation => "Code Navigation",
             Self::Problems => "Problems",
             Self::Lineage => "Lineage",
+            Self::Sketch => "Sketch",
             Self::FindOptions => "Find Options",
             Self::Selections => "Selections and Cursors",
             Self::Lines => "Lines and Indentation",
@@ -723,6 +736,7 @@ impl CommandId {
             Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => return G::Keybindings,
             Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::LineageFirst | Self::LineageBack
             | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage => return G::Lineage,
+            Self::SketchCase | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch => return G::Sketch,
             _ => {}
         }
         match self {
@@ -769,7 +783,8 @@ impl CommandId {
             | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
             | Self::OpenDiffOnMismatch => G::Run,
             Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::LineageFirst | Self::LineageBack
-            | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage => G::Navigate,
+            | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
+            | Self::SketchCase | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch => G::Navigate,
             Self::ChooseTheme | Self::About | Self::AiAgents | Self::ReloadAgents | Self::CloseWindow | Self::QuitAll
             | Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => G::Application,
         }
@@ -781,7 +796,8 @@ impl CommandId {
     /// AI commands: hidden from both command menus, and refused, in a build without the `ai` feature.
     pub fn is_ai(self) -> bool {
         matches!(self, Self::AiAgents | Self::ReloadAgents | Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore
-            | Self::LineageFirst | Self::LineageBack | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage)
+            | Self::LineageFirst | Self::LineageBack | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
+            | Self::SketchCase | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch)
     }
 
     /// Lenz commands whose chords still run while the terminal has the keys; every other key goes to its program.

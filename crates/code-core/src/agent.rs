@@ -22,6 +22,8 @@ pub mod context;
 mod evidence;
 pub mod lineage;
 mod markers;
+pub(crate) mod cases;
+pub mod sketch;
 mod sites;
 
 /// Locations an answer collects before it stops looking (rendering shows fewer).
@@ -128,7 +130,7 @@ impl Workspace {
     pub fn files(&self) -> &[Arc<str>] { &self.files }
 
     /// The text of `file`, open or on disk.
-    fn text_of(&self, file: &str) -> Result<Arc<str>, String> {
+    pub(crate) fn text_of(&self, file: &str) -> Result<Arc<str>, String> {
         if let Some(open) = self.open.get(file) {
             return open.copy_range(0..open.len_bytes()).map(Arc::from).ok_or_else(|| format!("{file} cannot be read"));
         }

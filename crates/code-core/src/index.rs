@@ -381,6 +381,12 @@ impl DeclIndex {
             && i.decl.first_line <= line && line <= i.decl.last_line).cloned()
     }
 
+    /// The innermost function or method (or JS component) in `path` whose lines hold `line` (0-based).
+    pub fn function_at(&self, path: &str, line: u32) -> Option<Indexed> {
+        self.files.get(path)?.1.iter().filter(|i| (method_like(i.decl.kind) || i.decl.kind == highlight::DeclKind::Component)
+            && i.decl.first_line <= line && line <= i.decl.last_line).min_by_key(|i| i.decl.last_line - i.decl.first_line).cloned()
+    }
+
     /// The type and module declarations named `name` (a reopened class gives one per file that opens it).
     pub fn types_named(&self, name: &str) -> Vec<Found> {
         self.related(&self.types, name, RELATION_LIMIT, |_, d| type_like(d.decl.kind) && &*d.decl.name == name)
