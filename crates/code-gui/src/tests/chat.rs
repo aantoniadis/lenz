@@ -37,7 +37,8 @@ fn chat_fixture_with(cx: &mut TestAppContext, config: &str, agent: std::sync::Ar
         v.session.set_chat_env(agent);
         v.dispatch(Command::OpenRoot(r.clone()), cx);
     }));
-    settle(cx, &f, |v| v.session().state().project().is_some());
+    // The whole scan, so what an `@word` lists is complete.
+    settle(cx, &f, |v| v.session().state().project().is_some_and(|p| !matches!(p.coverage(), code_core::project::Coverage::Scanning(_))));
     let cart = root.join("cart.rb");
     f.view.update(cx, |v, cx| v.dispatch(Command::Open(cart), cx));
     settle(cx, &f, active_is("cart.rb"));

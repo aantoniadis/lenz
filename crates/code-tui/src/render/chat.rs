@@ -201,6 +201,7 @@ impl App {
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.focus_chat();
+                self.chat_hover = None;
                 if let Some(hit) = self.layout.chat.controls.iter().find(|(rect, _)| rect.contains(point)).map(|(_, hit)| *hit) {
                     if hit.leaves() { self.focus = Focus::Text; }
                     return match hit.act() {
@@ -240,6 +241,7 @@ impl App {
         // Hidden, or too small for a row of text above the composer: nothing shows and the keys go back to the text.
         if width < 12 || reading.height < 4 {
             if self.focus == Focus::Chat { self.focus = Focus::Text; }
+            self.chat_hover = None;
             if !self.session.state().chat().is_some_and(|v| v.shown) {
                 self.chat_scroll = 0;
                 self.chat_seen = 0;

@@ -33,7 +33,8 @@ fn chat_app(dir: &Path, config: &str, agent: Arc<ScriptedAgent>) -> (App, std::p
     a.session.set_agents_env(paths, Arc::new(TestAgentsHost::default()));
     a.session.set_chat_env(agent);
     a.dispatch(Command::OpenRoot(root.clone()));
-    settle(&mut a, |a| a.session.state().project().is_some());
+    // The whole scan, so what an `@word` lists is complete.
+    settle(&mut a, |a| a.session.state().project().is_some_and(|p| !matches!(p.coverage(), code_core::project::Coverage::Scanning(_))));
     a.dispatch(Command::OpenRetained(root.join("cart.rb")));
     opened(&mut a, "cart.rb");
     (a, root)
@@ -812,10 +813,15 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
     assert!(a.session.state().lineage().is_none() && a.chat_has_keys(), "nothing opened");
     assert!(screen.contains("Put the caret on a variable"), "{screen}");
 
-    // On a name the Lineage opens below with the keys, and its card says what the panel says.
+    // On a name the Lineage opens below with the keys, and its card says what the panel says. The press ends the
+    // pointer's explanation: the asks move under it.
     a.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
     tracer.hold.store(true, Ordering::Relaxed);
+    draw(&mut a, 120, 30);
+    let at = control(&a, came_from);
+    point(&mut a, at);
     press_control(&mut a, came_from);
+    assert!(!draw_screen(&mut a, 120, 30).contains(came_from.tip().unwrap()));
     settle(&mut a, |a| matches!(tracing(a), Some(Status::Asking { .. })));
     let screen = draw_screen(&mut a, 120, 30);
     assert!(a.lineage_focus && !a.chat_has_keys() && a.focus == Focus::Text, "the Lineage has the keys");
