@@ -193,6 +193,10 @@ struct LineageShown {
     view: code_core::agent::lineage::View,
     file: Option<String>,
     chips: Vec<(u32, String)>,
+    /// The status row, what happens at the step, and the values so far.
+    status_row: Option<(String, bool)>,
+    narration: Option<(&'static str, String, Vec<String>)>,
+    ledger: Vec<String>,
 }
 
 fn lineage(s: &Session) -> Option<LineageShown> {
@@ -202,6 +206,9 @@ fn lineage(s: &Session) -> Option<LineageShown> {
         title: v.title(), status: v.status.clone(), graph: v.graph.is_some(), step: v.step, selected: v.selected, view: v.view,
         file: s.state().current_source().and_then(|d| d.source().file_name().map(|n| n.to_string_lossy().into_owned())),
         chips: s.state().lineage_chips(tab).into_iter().map(|c| (c.line, c.text)).collect(),
+        status_row: v.plan(120, 12).status,
+        narration: v.narration(120, 2).map(|n| (n.badge.label(), n.name, n.rows)),
+        ledger: v.ledger().iter().map(|e| e.parts().into_iter().map(|(text, _)| text).collect()).collect(),
     })
 }
 
@@ -211,6 +218,8 @@ fn file(s: &Session) -> Option<String> { s.state().current_source().and_then(|d|
 fn lineage_asks_steps_cancels_and_resets_alike_in_both_adapters(cx: &mut TestAppContext) {
     let (mut p, agents) = pair(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], &[answer()], &[], None, "cart.rb");
     let before = p.files();
+    // What Lenz confirms of an answer depends on the symbol index: asked before it is complete, less is Verified.
+    p.settle("the index", |s| s.state().index_coverage().indexed == 2);
     p.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
 
     // Asked while the Agent holds; another file opened mid-run; Cancel from the menu; the late answer is dropped.
@@ -227,13 +236,14 @@ fn lineage_asks_steps_cancels_and_resets_alike_in_both_adapters(cx: &mut TestApp
     p.drain(300);
     assert_eq!(p.both(|s| lineage(s).map(|l| (l.status, l.graph))), Some((Status::Cancelled, false)));
 
-    // Asked again from cart.rb: a fresh question at the origin, the asked value selected.
+    // Asked again from cart.rb: a fresh question, the asked value selected and narrated.
     p.open("cart.rb");
     p.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
     p.command(CommandId::LineageCameFrom);
     p.settle("the answer", |s| s.state().lineage().is_some_and(|v| v.status == Status::Done));
     let shown = p.both(lineage).expect("a Lineage");
-    assert_eq!((shown.step, shown.selected, shown.graph), (0, Some(3), true));
+    assert_eq!((shown.step, shown.selected, shown.graph), (3, Some(3), true));
+    assert_eq!((shown.status_row, shown.narration), (Some(("Step 4 of 4".into(), false)), Some(("Claimed", "count".into(), vec!["Doubled into the total.".into()]))));
     assert_eq!(shown.chips.len(), 3, "{:?}", shown.chips);
 
     // Replay by the same keys: each step opens its file in both.

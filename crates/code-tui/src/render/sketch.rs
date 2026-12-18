@@ -12,18 +12,18 @@ use code_core::session::{PickerCommand, SketchCommand};
 use crate::app::{core_key, key_press};
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 
-/// Draws a line's parts in `area` on `bg`: the code, its value (accent; one that differs from the other Case's in
-/// the modified color) on a ground of its own, dim Origins and marks. A stale line is dim throughout.
-fn parts_at(buf: &mut Buffer, area: Rect, parts: Vec<(String, Part)>, stale: bool, bg: u32, p: &Palette) {
+/// Draws a row's parts in `area` on `bg`: the code or the step, its value (accent; one that differs or changes in the
+/// modified color) on a ground of its own, dim places and marks. A stale row is dim throughout.
+pub(super) fn parts_at(buf: &mut Buffer, area: Rect, parts: Vec<(String, Part)>, stale: bool, bg: u32, p: &Palette) {
     let mut x = area.x;
     for (text, part) in panel::fit(parts, usize::from(area.width)) {
-        let on = if matches!(part, Part::Value | Part::Changed) && bg == p.sidebar_bg { lift(p) } else { bg };
+        let on = if matches!(part, Part::Value | Part::Changed) && bg != p.selected_bg { lift(p) } else { bg };
         let fg = match part {
             _ if stale => quiet(p, on),
             Part::Text => p.fg,
             Part::Value => legible(p, p.accent, on),
             Part::Changed => legible(p, p.edge[2], on),
-            Part::Dim | Part::Origins => quiet(p, on),
+            Part::Dim | Part::Note | Part::Origins => quiet(p, on),
         };
         let width = (text.width() as u16).min(area.right().saturating_sub(x));
         line(buf, Rect::new(x, area.y, width, 1), &text, style(fg, on));
@@ -46,6 +46,27 @@ impl App {
             self.focus_sketch();
             (self.sketch_focus, self.lineage_focus) = (false, true);
         }
+    }
+
+    /// An Agent panel's title row in `area`: its controls from the right, as many as fit, then its title. The columns
+    /// left for the title.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn panel_header(&self, buf: &mut Buffer, geometry: &mut Geometry, area: Rect, title: &str, controls: Vec<(CommandId, &'static str)>, focused: bool, p: &Palette) -> usize {
+        fill(buf, Rect::new(area.x, area.y, area.width, 1), style(p.fg, p.header_bg));
+        let mut x = area.right();
+        for (id, label) in controls {
+            let width = label.width() as u16 + 2;
+            if x.saturating_sub(area.x) < width + 8 { break; }
+            x -= width;
+            let rect = Rect::new(x, area.y, width, 1);
+            let fg = if self.session.disabled(id).is_some() { quiet(p, p.header_bg) } else { legible(p, p.accent, p.header_bg) };
+            line(buf, rect, &format!(" {label} "), style(fg, p.header_bg));
+            geometry.controls.push((id, rect));
+        }
+        let room = x.saturating_sub(area.x + 1);
+        let fg = if focused { legible(p, p.accent, p.header_bg) } else { p.fg };
+        line(buf, Rect::new(area.x + 1, area.y, room, 1), &code_core::chrome::ellipsize(title, usize::from(room)), style(fg, p.header_bg));
+        usize::from(room)
     }
 
     /// A key while the Sketch panel has focus. `false` passes it on: it leaves the panel.
@@ -101,24 +122,12 @@ impl App {
         let buf = frame.buffer_mut();
         let (ground, dim, failed) = (lift(p), quiet(p, p.sidebar_bg), legible(p, p.error, p.sidebar_bg));
         fill(buf, area, style(p.fg, p.sidebar_bg));
-        fill(buf, Rect::new(area.x, area.y, area.width, 1), style(p.fg, p.header_bg));
-        // The header: the controls from the right, as many as fit, then the title and what the panel is.
-        let mut x = area.right();
-        for (id, label) in view.controls() {
-            let width = label.width() as u16 + 2;
-            if x.saturating_sub(area.x) < width + 8 { break; }
-            x -= width;
-            let rect = Rect::new(x, area.y, width, 1);
-            let fg = if self.session.disabled(id).is_some() { quiet(p, p.header_bg) } else { legible(p, p.accent, p.header_bg) };
-            line(buf, rect, &format!(" {label} "), style(fg, p.header_bg));
-            geometry.controls.push((id, rect));
-        }
         let inner = Rect::new(area.x + 1, area.y + 1, area.width - 2, area.height - 1);
         let cols = usize::from(inner.width);
-        let room = usize::from(x.saturating_sub(inner.x));
-        let title = code_core::chrome::ellipsize(&view.title(), room);
+        // The header, then what the panel is beside its title.
+        let title = view.title();
+        let room = self.panel_header(buf, geometry, area, &title, view.controls(), self.sketch_focus, p);
         let wide = title.width() + 2;
-        line(buf, Rect::new(inner.x, area.y, room as u16, 1), &title, style(if self.sketch_focus { legible(p, p.accent, p.header_bg) } else { p.fg }, p.header_bg));
         if wide + SketchView::BADGE.width() < room { line(buf, Rect::new(inner.x + wide as u16, area.y, (room - wide) as u16, 1), SketchView::BADGE, style(quiet(p, p.header_bg), p.header_bg)); }
 
         let strip = view.strip();

@@ -19,7 +19,8 @@ fn lineage_app(dir: &Path) -> (App, std::path::PathBuf) {
     a.session.set_agents_env(paths, Arc::new(TestAgentsHost::default()));
     a.session.set_lineage_env(Arc::new(ScriptedAgent { answers: vec![answer()], ..Default::default() }), None);
     a.dispatch(Command::OpenRoot(root.clone()));
-    settle(&mut a, |a| a.session.state().project().is_some());
+    // What Lenz confirms of an answer depends on the symbol index: asked before it is complete, less is Verified.
+    settle(&mut a, |a| a.session.state().project().is_some() && a.session.state().index_coverage().indexed == 2);
     a.dispatch(Command::OpenRetained(root.join("cart.rb")));
     opened(&mut a, "cart.rb");
     a.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
@@ -64,7 +65,15 @@ fn tui_lineage_asks_from_the_palette_and_replays_by_keys_and_clicks() {
     let screen = draw_screen(&mut a, 120, 30);
     assert!(screen.contains("Where did count come from?"), "{screen}");
     assert!(screen.contains("came from: params[:qty] → qty → count → count"), "the breadcrumb:\n{screen}");
-    assert!(screen.contains("└") && screen.contains("target  count"), "the tree from the asked value:\n{screen}");
+    assert!(screen.contains("count  3  you asked here · claimed") && screen.contains("└┄ count  3  renamed · transform"), "the tree from the asked value, a claimed hand-off dashed:\n{screen}");
+    assert!(screen.contains("└─ qty  \"3\"  assigned · transform  "), "a verified one solid:\n{screen}");
+    assert!(screen.contains("Step 4 of 4") && screen.contains(" Claimed  count  Doubled into the total."), "what happens at the asked step:\n{screen}");
+    assert!(screen.contains("── Verified by Lenz   ┄┄ Claimed by the Agent   values are the Agent's examples"), "{screen}");
+    // Right and Left step in the tree too.
+    key(&mut a, KeyCode::Left, KeyModifiers::NONE);
+    assert_eq!((step(&a), a.session.state().lineage().map(|v| v.view)), (Some(2), Some(View::Diagram)));
+    key(&mut a, KeyCode::Right, KeyModifiers::NONE);
+    assert_eq!(step(&a), Some(3));
     if std::env::var_os("LENZ_SHOW").is_some() { for r in screen.chars().collect::<Vec<_>>().chunks(120) { eprintln!("{}", r.iter().collect::<String>()); } }
     assert!(screen.contains("e.g. count = 3"), "the values at the ends of cart.rb's lines:\n{screen}");
 
@@ -80,7 +89,8 @@ fn tui_lineage_asks_from_the_palette_and_replays_by_keys_and_clicks() {
     let screen = draw_screen(&mut a, 120, 30);
     if std::env::var_os("LENZ_SHOW").is_some() { for r in screen.chars().collect::<Vec<_>>().chunks(120) { eprintln!("{}", r.iter().collect::<String>()); } }
     assert!(screen.contains("Step 1 of 4"), "{screen}");
-    assert!(screen.contains("▶  1. source"), "the current step in the list:\n{screen}");
+    assert!(screen.contains("▶  1. params[:qty]  \"3\""), "the current step in the list:\n{screen}");
+    assert!(screen.contains("Values so far") && screen.contains("▸ params[:qty]  \"3\""), "its value beside the steps:\n{screen}");
     let tab = a.session.state().active().unwrap().id();
     assert_eq!(a.session.state().lineage_pointer(tab), Some(2));
     let pane = a.layout.panes.first().map(|g| g.text).unwrap();
@@ -114,6 +124,12 @@ fn tui_lineage_asks_from_the_palette_and_replays_by_keys_and_clicks() {
     let list = a.layout.lineage_list;
     click(&mut a, list.x + 4, list.y + 3);
     assert_eq!(step(&a), Some(3), "the fourth row");
+    draw(&mut a, 120, 30);
+    assert_eq!(a.layout.lineage_values.iter().map(|(_, node)| *node).collect::<Vec<_>>(), [0, 1, 3], "count is one value, from its last step");
+    let value = a.layout.lineage_values[1].0;
+    click(&mut a, value.x + 4, value.y);
+    assert_eq!(step(&a), Some(1), "a value so far leads to the step that gave it");
+    draw(&mut a, 120, 30);
     let tree = control(&a, CommandId::LineageReplay);
     click(&mut a, tree.x + 1, tree.y);
     assert_eq!(a.session.state().lineage().map(|v| v.view), Some(View::Diagram));
@@ -141,6 +157,7 @@ fn tui_lineage_panel_clamps_its_scroll_and_survives_tiny_terminals() {
     for (w, h) in [(20, 6), (1, 1), (40, 10), (8, 3), (0, 0), (120, 30)] {
         draw(&mut a, w, h);
         assert!(a.layout.lineage.bottom() <= h && a.layout.lineage.right() <= w);
+        assert!(a.layout.lineage.is_empty() || !a.layout.lineage_list.is_empty(), "{w}x{h}: the list keeps a row");
         key(&mut a, KeyCode::End, KeyModifiers::NONE);
         key(&mut a, KeyCode::Up, KeyModifiers::NONE);
         draw(&mut a, w, h);
@@ -190,4 +207,21 @@ fn tui_lineage_cancel_from_the_header_while_the_agent_works() {
     assert!(screen.contains("Cancelled"), "{screen}");
     assert!(!a.layout.controls.iter().any(|(id, _)| *id == CommandId::CancelLineage), "Cancel goes once nothing runs");
     unchanged(&mut a, &root);
+}
+
+#[test]
+fn tui_lineage_is_readable_in_a_dark_and_a_light_theme() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = lineage_app(dir.path());
+    let shot = |a: &mut App, width, height, name: &str| super::chat::shot_of(a, width, height, name, |a| a.layout.lineage);
+    ask(&mut a);
+    shot(&mut a, 120, 30, "lineage-tree");
+    key(&mut a, KeyCode::Char('r'), KeyModifiers::NONE);
+    opened(&mut a, "orders.rb");
+    for _ in 0..2 { key(&mut a, KeyCode::Right, KeyModifiers::NONE); opened(&mut a, "cart.rb"); }
+    shot(&mut a, 120, 30, "lineage-replay");
+    shot(&mut a, 64, 24, "lineage-replay-narrow");
+    // Without the keys the selected row keeps its place, in the quieter colour.
+    a.lineage_focus = false;
+    shot(&mut a, 120, 30, "lineage-replay-unfocused");
 }

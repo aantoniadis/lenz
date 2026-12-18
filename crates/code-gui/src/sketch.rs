@@ -11,11 +11,11 @@ use code_core::agent::sketch::{fade_mark, Cell, Chip, ChipState, ListRow, Origin
 use code_core::session::{PickerCommand, SketchCommand};
 use gpui::{point, size};
 
-/// The space at the panel's sides and around its chips.
-const PAD: f32 = 8.0;
-const GAP: f32 = 4.0;
+/// The space at an Agent panel's sides, and between its rows of chips and its parts.
+pub(super) const PAD: f32 = 8.0;
+pub(super) const GAP: f32 = 4.0;
 
-fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
+pub(super) fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
     Bounds { origin: point(px(x), px(y)), size: size(px(w.max(0.0)), px(h.max(0.0))) }
 }
 
@@ -86,10 +86,28 @@ pub(super) struct PickerLayout {
 
 impl ReaderView {
     /// The panel's height: none without a Sketch or in a window too short for it.
-    pub(super) fn sketch_height(&self) -> f32 {
-        if self.session.state().sketch().is_none() { return 0.0; }
+    pub(super) fn sketch_height(&self) -> f32 { if self.session.state().sketch().is_some() { self.agent_panel_height() } else { 0.0 } }
+
+    /// A Lineage's or a Sketch's height: none in a window too short for it.
+    pub(super) fn agent_panel_height(&self) -> f32 {
         let available = (self.height - self.status_h() - toolbar_h() - line_h() - self.log_height()).max(0.0);
         match panel::height((available / line_h()) as usize) { 0 => 0.0, rows => rows as f32 * line_h() + 4.0 * GAP }
+    }
+
+    /// An Agent panel's header at `top`: its controls from the right, as many as fit beside some of the title, and the
+    /// columns left for the title.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn panel_controls(&self, top: f32, controls: Vec<(CommandId, &'static str)>) -> (Vec<(Bounds<Pixels>, CommandId, &'static str, bool)>, usize) {
+        let char_w = self.char_w;
+        let mut right = self.width - PAD + char_w;
+        let mut buttons = Vec::new();
+        for (id, label) in controls {
+            let width = (lenz_content::wrap::width(label) + 2) as f32 * char_w;
+            if right - width < 12.0 * char_w { break; }
+            right -= width;
+            buttons.push((rect(right, top, width, line_h()), id, label, self.session.disabled(id).is_none()));
+        }
+        (buttons, ((right - PAD) / char_w).max(0.0) as usize)
     }
 
     pub(super) fn sketch_layout(&mut self) -> Option<SketchLayout> {
@@ -98,7 +116,7 @@ impl ReaderView {
         let view = state.sketch();
         // Not on screen: the keys go back to the text, never to a panel nobody sees.
         let Some(view) = view.filter(|_| height > 0.0) else {
-            (self.sketch_focus, self.sketch_hover) = (false, None);
+            self.sketch_focus = false;
             if view.is_none() { self.sketch_seen = None; }
             return None;
         };
@@ -106,16 +124,7 @@ impl ReaderView {
         let top = self.height - self.status_h() - self.log_height() - height;
         let bounds = rect(0.0, top, self.width, height);
         let cols = ((self.width - 2.0 * PAD) / char_w).max(1.0) as usize;
-        // The header's controls from the right, as many as fit beside some of the title, then the title and the badge.
-        let mut right = self.width - PAD + char_w;
-        let mut buttons = Vec::new();
-        for (id, label) in view.controls() {
-            let width = (lenz_content::wrap::width(label) + 2) as f32 * char_w;
-            if right - width < 12.0 * char_w { break; }
-            right -= width;
-            buttons.push((rect(right, top, width, line_h()), id, label, self.session.disabled(id).is_none()));
-        }
-        let room = ((right - PAD) / char_w).max(0.0) as usize;
+        let (buttons, room) = self.panel_controls(top, view.controls());
         let title = code_core::chrome::ellipsize(&view.title(), room);
         let wide = lenz_content::wrap::width(&title) + 2;
         let badge = (wide + lenz_content::wrap::width(SketchView::BADGE) < room).then_some(PAD + wide as f32 * char_w);
@@ -202,12 +211,12 @@ impl ReaderView {
         true
     }
 
-    /// The pointer over the panel: the control under it is raised. `false` outside the panel.
-    pub(super) fn sketch_move(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        let l = if self.modal.is_none() { self.sketch_layout().filter(|l| l.bounds.contains(&at)) } else { None };
-        let hover = l.as_ref().and_then(|l| l.control_at(at));
-        if hover != self.sketch_hover { self.sketch_hover = hover; cx.notify(); }
-        l.is_some()
+    /// The pointer over the open Lineage or Sketch: the control under it is raised.
+    pub(super) fn agent_panel_move(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let hover = if self.modal.is_some() { None } else {
+            self.sketch_layout().and_then(|l| l.control_at(at)).or_else(|| self.lineage_layout().and_then(|l| l.control_at(at)))
+        };
+        if hover != self.agent_hover { self.agent_hover = hover; cx.notify(); }
     }
 
     /// The wheel over the panel scrolls the column under it, within its rows. `false` outside the panel.
@@ -319,25 +328,56 @@ impl ReaderView {
     }
 }
 
+/// An Agent panel's ground and its header: the panel's bounds, its title, its controls and whether it has the keys.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub(super) fn paint_header(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content::theme::Palette, char_w: f32, (x0, y0): (f32, f32),
+    (bounds, title, buttons, focused): (Bounds<Pixels>, &str, &[(Bounds<Pixels>, CommandId, &'static str, bool)], bool), hot: Option<Bounds<Pixels>>) {
+    let (x, top, w) = (x0 + f32::from(bounds.left()), y0 + f32::from(bounds.top()), f32::from(bounds.size.width));
+    lenz_gpui::fill(window, x, top, w, f32::from(bounds.size.height), p.sidebar_bg);
+    lenz_gpui::fill(window, x, top, w, line_h(), p.header_bg);
+    lenz_gpui::fill(window, x, top, w, 1.0, p.border);
+    lenz_gpui::text(window, cx, m, x + PAD, top, title, if focused { legible(p, p.accent, p.header_bg) } else { p.fg });
+    for (b, _, label, enabled) in buttons {
+        let (bx, by) = (x0 + f32::from(b.left()), y0 + f32::from(b.top()));
+        if hot == Some(*b) { rounded(window, rect(bx, by + 2.0, f32::from(b.size.width), f32::from(b.size.height) - 4.0), p.menu_selected(p.header_bg)); }
+        lenz_gpui::text(window, cx, m, bx + char_w, by, label, if *enabled { p.fg } else { quiet(p, p.header_bg) });
+    }
+}
+
+fn rounded(window: &mut Window, bounds: Bounds<Pixels>, color: u32) { window.paint_quad(gpui::fill(bounds, rgb(color)).corner_radii(px(4.0))); }
+
+/// A row's parts between `from` and `to` on the ground `bg`: a value sits on a chip of its own; a stale row is dim
+/// throughout.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_parts(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content::theme::Palette, char_w: f32, (from, to): (f32, f32), y: f32, parts: Vec<(String, Part)>, stale: bool, bg: u32) {
+    let mut x = from;
+    for (text, part) in panel::fit(parts, ((to - from) / char_w).max(0.0) as usize) {
+        let width = lenz_content::wrap::width(&text) as f32 * char_w;
+        let value = matches!(part, Part::Value | Part::Changed);
+        let on = if value && bg != p.selected_bg { lift(p) } else { bg };
+        if on != bg { rounded(window, rect(x - 3.0, y + 1.0, width + 6.0, line_h() - 2.0), on); }
+        let color = match part {
+            _ if stale => quiet(p, on),
+            Part::Text => p.fg,
+            Part::Value => legible(p, p.accent, on),
+            Part::Changed => legible(p, p.edge[2], on),
+            Part::Dim | Part::Note | Part::Origins => quiet(p, on),
+        };
+        lenz_gpui::text(window, cx, m, x, y, &text, color);
+        x += width;
+    }
+}
+
 /// Paints the panel at the window's origin `(x0, y0)`; `hot` is the control under the pointer.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content::theme::Palette, x0: f32, y0: f32, l: &SketchLayout, char_w: f32, hot: Option<Bounds<Pixels>>) {
     let at = |b: &Bounds<Pixels>| (x0 + f32::from(b.left()), y0 + f32::from(b.top()), f32::from(b.size.width), f32::from(b.size.height));
-    let round = |window: &mut Window, (x, y, w, h): (f32, f32, f32, f32), color: u32| window.paint_quad(gpui::fill(rect(x, y, w, h), rgb(color)).corner_radii(px(4.0)));
     let cut = |text: &str, width: f32| code_core::chrome::ellipsize(text, (width / char_w).max(0.0) as usize);
-    let (x, top, w, h) = at(&l.bounds);
+    let (x, top, w, _) = at(&l.bounds);
     let (ground, raised, dim) = (lift(p), p.menu_selected(p.sidebar_bg), quiet(p, p.sidebar_bg));
     let failed = legible(p, p.error, p.sidebar_bg);
-    lenz_gpui::fill(window, x, top, w, h, p.sidebar_bg);
-    lenz_gpui::fill(window, x, top, w, line_h(), p.header_bg);
-    lenz_gpui::fill(window, x, top, w, 1.0, p.border);
-    lenz_gpui::text(window, cx, m, x + PAD, top, &l.title, if l.focused { legible(p, p.accent, p.header_bg) } else { p.fg });
+    paint_header(window, cx, m, p, char_w, (x0, y0), (l.bounds, &l.title, &l.buttons, l.focused), hot);
     if let Some(from) = l.badge { lenz_gpui::text(window, cx, m, x0 + from, top, SketchView::BADGE, quiet(p, p.header_bg)); }
-    for (b, _, label, enabled) in &l.buttons {
-        let (bx, by, bw, bh) = at(b);
-        if hot == Some(*b) { round(window, (bx, by + 2.0, bw, bh - 4.0), p.menu_selected(p.header_bg)); }
-        lenz_gpui::text(window, cx, m, bx + char_w, by, label, if *enabled { p.fg } else { quiet(p, p.header_bg) });
-    }
     // The strip: a Case is filled, the shown one outlined in the accent, the one the keys are on raised; the controls
     // after the Cases are outlines.
     if let Some((b, lead)) = &l.lead { lenz_gpui::text(window, cx, m, x0 + f32::from(b.left()), y0 + f32::from(b.top()), lead, dim); }
@@ -406,23 +446,7 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
             let mut side = |cell: Option<&Cell>, parts: Vec<(String, Part)>, (from, to): (f32, f32)| {
                 let (bg, stale) = (bg(cell), cell.is_some_and(|c| c.stale));
                 if bg != p.sidebar_bg { lenz_gpui::fill(window, from - PAD, y, to - from + 2.0 * PAD, line_h(), bg); }
-                let mut x = from;
-                for (text, part) in panel::fit(parts, ((to - from) / char_w).max(0.0) as usize) {
-                    let width = lenz_content::wrap::width(&text) as f32 * char_w;
-                    // A value sits on a chip of its own.
-                    let value = matches!(part, Part::Value | Part::Changed);
-                    let on = if value && bg == p.sidebar_bg { ground } else { bg };
-                    if on != bg { round(window, (x - 3.0, y + 1.0, width + 6.0, line_h() - 2.0), on); }
-                    let color = match part {
-                        _ if stale => quiet(p, on),
-                        Part::Text => p.fg,
-                        Part::Value => legible(p, p.accent, on),
-                        Part::Changed => legible(p, p.edge[2], on),
-                        Part::Dim | Part::Origins => quiet(p, on),
-                    };
-                    lenz_gpui::text(window, cx, m, x, y, &text, color);
-                    x += width;
-                }
+                paint_parts(window, cx, m, p, char_w, (from, to), y, parts, stale, bg);
             };
             if l.divider.is_some() && l.original.is_none() {
                 for (cell, right) in [(row.left.as_ref(), false), (row.right.as_ref(), true)] {
@@ -446,7 +470,7 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
             let width = (lenz_content::wrap::width(text) + 2) as f32 * char_w;
             if x + width > right { break; }
             let (bg, fg) = which.colors(p);
-            if bg != p.sidebar_bg { round(window, (x, y + 1.0, width, line_h() - 2.0), bg); }
+            if bg != p.sidebar_bg { rounded(window, rect(x, y + 1.0, width, line_h() - 2.0), bg); }
             lenz_gpui::text(window, cx, m, x + char_w, y, text, fg);
             x += width + char_w;
         }

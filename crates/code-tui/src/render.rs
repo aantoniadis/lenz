@@ -50,6 +50,9 @@ pub(crate) struct Geometry {
     pub lineage: Rect,
     #[cfg(feature = "ai")]
     pub lineage_list: Rect,
+    /// Replay's values so far as drawn, each with the step that gave it.
+    #[cfg(feature = "ai")]
+    pub lineage_values: Vec<(Rect, usize)>,
     /// The Sketch panel, its chips, its Original column, its list below the heads, and the column between the two
     /// (or a Compare's two Cases; `None`: one column).
     #[cfg(feature = "ai")]

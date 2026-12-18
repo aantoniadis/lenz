@@ -1,5 +1,7 @@
 use super::*;
-use lenz_agent::result::lineage::{Edge, EdgeKind};
+use super::panel::{fit, Badge, TWO_COLUMNS};
+use crate::agent::sketch::Part;
+use lenz_agent::result::lineage::{Edge, EdgeKind, SourceKind};
 use lenz_agent::result::{Anchor, Pinned, Support, Value};
 
 fn node(id: &str, kind: NodeKind, file: &str, line: u32, label: &str, value: Option<&str>) -> Node {
@@ -38,11 +40,16 @@ fn view() -> LineageView {
 #[test]
 fn replay_stays_within_its_steps_and_selects_each_step() {
     let mut v = view();
-    assert_eq!((v.step, v.selected), (0, Some(3)), "Replay starts at the origin with the asked value selected");
+    assert_eq!((v.step, v.selected), (3, Some(3)), "the asked value, the last step, is selected");
+    assert!(!v.go(Step::Next), "Next at the last step stays");
+    v.replay();
+    assert_eq!((v.view, v.step, v.selected), (View::Replay, 0, Some(0)), "Replay from the last step starts at the origin");
     assert!(!v.go(Step::Back), "Back at the first step stays");
+    v.go(Step::Next);
+    v.replay();
+    assert_eq!(v.step, 1, "from any other step it goes on there");
     assert!(v.go(Step::Last));
     assert_eq!((v.step, v.selected), (3, Some(3)));
-    assert!(!v.go(Step::Next), "Next at the last step stays");
     assert!(v.go(Step::Back), "End then Up: one step back from the last");
     assert_eq!((v.step, v.selected), (2, Some(2)));
     assert!(v.go(Step::First));
@@ -58,20 +65,21 @@ fn replay_stays_within_its_steps_and_selects_each_step() {
 
     let mut empty = LineageView::new(2, v.question.clone(), "x".into(), Some(Filter::WhyNil));
     assert!(!empty.go(Step::Last) && !empty.go(Step::Back));
-    assert_eq!((empty.pointer(), empty.breadcrumb(), empty.values_so_far()), (None, None, vec![]));
+    assert_eq!((empty.pointer(), empty.breadcrumb(), empty.ledger()), (None, None, vec![]));
     assert_eq!(empty.title(), "Where did x come from? (why can this be nil?)");
+    // A graph whose focus is not among its steps still selects one of them.
+    let mut lost = graph();
+    lost.steps = vec![0, 1];
+    empty.show(lost, v.origin.clone().unwrap(), Freshness { nodes: vec![], edges: vec![] });
+    assert_eq!((empty.step, empty.selected), (0, Some(0)));
 }
 
 #[test]
 fn values_breadcrumb_and_chips_follow_replay_and_flag_bad_arithmetic() {
     let mut v = view();
     assert_eq!(v.breadcrumb().as_deref(), Some("came from: price → price * qty → @total"));
-    assert_eq!(v.values_so_far(), vec![("price".to_owned(), "12".to_owned())]);
-    v.go(Step::Last);
-    assert_eq!(v.values_so_far().last(), Some(&("@total".to_owned(), "0 → 36".to_owned())));
 
     // The diagram shows every step's chip; 12 * 3 is 36, not 37.
-    v.view = View::Diagram;
     let chips = v.chips("cart.rb");
     assert_eq!(chips.iter().map(|c| (c.line, c.text.as_str())).collect::<Vec<_>>(),
         vec![(2, "price = 12"), (5, "price * qty = 37"), (9, "@total = 0 → 36")]);
@@ -89,7 +97,137 @@ fn values_breadcrumb_and_chips_follow_replay_and_flag_bad_arithmetic() {
     v.view = View::Diagram;
     v.fresh = Some(Freshness { nodes: vec![Fresh::Moved { start: 3, end: 3 }, Fresh::Current, Fresh::Stale, Fresh::Current], edges: vec![] });
     assert_eq!(v.chips("cart.rb").iter().map(|c| c.line).collect::<Vec<_>>(), vec![3, 9]);
-    assert_eq!(v.describe(2).as_deref(), Some("merge  price * qty  37  cart.rb:5  (changed since)"));
+}
+
+fn text(parts: Vec<(String, Part)>) -> String { parts.into_iter().map(|(t, _)| t).collect() }
+
+#[test]
+fn a_row_says_what_a_step_is_and_where_and_marks_what_lenz_cannot_confirm() {
+    let mut v = view();
+    let graph = v.graph.as_mut().unwrap();
+    graph.nodes[0].source = Some(SourceKind::UserInput);
+    for node in &mut graph.nodes { node.support = Support::Verified; }
+    graph.edges[0].support = Support::Verified;
+    graph.edges[2].support = Support::Verified;
+    assert_eq!([0, 1, 2, 3].map(|n| v.badge(n)), [Badge::Verified, Badge::Verified, Badge::Claimed, Badge::Verified], "one unconfirmed hand-off into the merge makes it Claimed");
+    let rows = v.rows();
+    let row = |v: &LineageView, n: usize, cols: usize| text(fit(v.row_parts(&v.rows()[n], n, cols), cols));
+    assert_eq!(row(&v, 0, 60), format!("{:<51}cart.rb:9", "@total  0 → 36  you asked here"));
+    assert_eq!(row(&v, 1, 70), format!("{:<61}cart.rb:5", "└─ price * qty  37 (gives 36)  assigned · merge · claimed"));
+    assert_eq!(v.row_parts(&rows[1], 1, 70)[3], ("37 (gives 36)".into(), Part::Changed), "a value that does not add up needs a look");
+    assert_eq!(row(&v, 2, 70).split("  ").map(str::trim).filter(|t| !t.is_empty()).collect::<Vec<_>>(), ["└─ price", "12", "assigned · source · user input", "cart.rb:2"]);
+    assert!(row(&v, 3, 70).starts_with("  └┄ qty"), "a dashed line for a claimed hand-off");
+    // A short row drops the note, then the place, then cuts the name; it never runs over.
+    assert_eq!(row(&v, 1, 45), format!("{:<36}cart.rb:5", "└─ price * qty  37 (gives 36)"));
+    assert_eq!(row(&v, 1, 32), "└─ price * qty  37 (gives 36)");
+    for cols in 8..90 { for n in 0..4 { assert!(lenz_content::wrap::width(&row(&v, n, cols)) <= cols, "{n} in {cols}"); } }
+
+    v.fresh = Some(Freshness { nodes: vec![Fresh::Current, Fresh::Current, Fresh::Stale, Fresh::Current], edges: vec![] });
+    assert_eq!(v.badge(2), Badge::Changed);
+    assert!(v.recedes(&rows[1]) && !v.recedes(&rows[0]));
+    assert!(row(&v, 1, 90).contains("merge · changed since"));
+    v.replay();
+    let rows = v.rows();
+    assert!(text(v.row_parts(&rows[0], 0, 90)).starts_with("▶  1. price"));
+    assert_eq!(rows.iter().map(|r| v.recedes(r)).collect::<Vec<_>>(), [false, true, true, true], "the steps ahead recede");
+}
+
+#[test]
+fn the_narration_keeps_its_rows_and_puts_lenzs_evidence_first() {
+    let mut v = view();
+    let graph = v.graph.as_mut().unwrap();
+    graph.nodes[2].explanation = "The two meet here.\nThen the cart keeps what they give until the order is paid or the cart is dropped.".into();
+    graph.edges[1].evidence = Some("same event name \"order.paid\"".into());
+    graph.nodes[0].explanation = "Read\u{202e} once.".into();
+    assert!(v.select(2));
+    let told = v.narration(60, 2).unwrap();
+    assert_eq!((told.badge, told.name.as_str(), told.from, told.lead), (Badge::Claimed, "price * qty", 10, 23));
+    assert_eq!(told.rows, ["Linked by the same event name \"order.", "paid\". The two meet here. Then the cart keeps what they giv…"]);
+    assert_eq!(v.narration(200, 2).unwrap().rows.len(), 1, "one row holds it all");
+    for cols in 1..120 {
+        let told = v.narration(cols, 2).unwrap();
+        assert!(told.rows.len() <= 2 && told.lead <= cols);
+        for (n, row) in told.rows.iter().enumerate() { assert!(lenz_content::wrap::width(row) + if n == 0 { told.lead } else { 0 } <= cols, "{cols}: {told:?}"); }
+    }
+    assert_eq!(v.narration(60, 0), None);
+    assert!(v.select(0));
+    assert_eq!(v.narration(60, 1).unwrap().rows, ["Read\u{fffd} once."], "what would reorder the text shows");
+}
+
+#[test]
+fn the_ledger_keeps_one_value_for_each_name_and_shows_what_a_step_changes() {
+    let mut v = view();
+    v.graph.as_mut().unwrap().nodes[0].source = Some(SourceKind::Request);
+    v.replay();
+    let shown = |v: &LineageView| v.ledger().iter().map(|e| text(e.parts())).collect::<Vec<_>>();
+    assert_eq!(shown(&v), ["▸ price  12  source · request"]);
+    v.go(Step::Next);
+    v.go(Step::Next);
+    assert_eq!(shown(&v), ["  price  12  source · request", "  qty  3  source", "▸ price * qty  37  assigned from price, qty"]);
+    v.go(Step::Next);
+    assert_eq!(shown(&v)[3], "▸ @total  0 → 36  assigned from price * qty", "the step that changes it says from what");
+    assert_eq!(v.ledger()[3].parts()[3].1, Part::Changed);
+
+    // The same name in the same file is one value, which a later step changes; in another file it is another's.
+    let graph = v.graph.as_mut().unwrap();
+    graph.nodes[2].label = "price".into();
+    graph.nodes[1].label = "@total".into();
+    v.go(Step::Back);
+    assert_eq!(shown(&v), ["▸ price  12 → 37  assigned from price, @total", "  @total  3  source"]);
+    v.go(Step::Next);
+    assert_eq!(shown(&v), ["  price  37  assigned from price, @total", "  @total  3  source", "▸ @total  0 → 36  assigned from price"]);
+}
+
+#[test]
+fn the_panel_gives_up_its_last_row_then_the_narration_and_never_the_body() {
+    let mut v = view();
+    let shape = |v: &LineageView, cols: usize, rows: usize| { let p = v.plan(cols, rows); (p.status.is_some(), p.narration, p.heads.is_some(), p.footer.len()) };
+    assert_eq!(shape(&v, 100, 12), (true, 2, false, 3));
+    assert_eq!(shape(&v, 100, 9), (true, 2, false, 3));
+    assert_eq!(shape(&v, 100, 8), (true, 1, false, 3), "a fourth list row before a second row of words");
+    assert_eq!(shape(&v, 100, 7), (true, 1, false, 3));
+    assert_eq!(shape(&v, 100, 6), (true, 1, false, 0));
+    assert_eq!(shape(&v, 100, 5), (true, 0, false, 0));
+    assert_eq!(shape(&v, 100, 2), (false, 0, false, 0));
+    for rows in 0..30 { for cols in [0, 1, 30, TWO_COLUMNS, 160] { for replay in [false, true] {
+        v.view = if replay { View::Replay } else { View::Diagram };
+        let (status, narration, heads, footer) = shape(&v, cols, rows);
+        let used = 1 + usize::from(status) + narration + usize::from(heads) + usize::from(footer > 0);
+        assert!(rows < 2 || used < rows, "{cols}x{rows} leaves the body a row");
+    } } }
+    v.view = View::Diagram;
+    let plan = v.plan(100, 12);
+    assert_eq!(plan.status, Some(("Step 4 of 4".into(), false)));
+    assert_eq!(plan.crumb, Some((14, "came from: price → price * qty → @total".into())));
+    assert_eq!(v.plan(40, 12).crumb, Some((14, "came from: price → price …".into())));
+    assert_eq!(v.plan(24, 12).crumb, None);
+    v.replay();
+    assert_eq!(v.plan(TWO_COLUMNS, 12).split, Some(36));
+    assert!(v.plan(TWO_COLUMNS, 12).heads.is_some());
+    assert_eq!(v.plan(TWO_COLUMNS - 1, 12).split, None, "the steps alone, which hold the values");
+
+    // Without a graph the body says how it goes; why it failed is told once.
+    let mut failed = LineageView::new(2, v.question.clone(), "x".into(), None);
+    failed.note("Gathering the code for local".into());
+    failed.note("The Agent did not answer".into());
+    failed.status = Status::Failed("The Agent did not answer".into());
+    let plan = failed.plan(60, 10);
+    assert_eq!((plan.status, plan.notes, plan.footer.len(), plan.narration),
+        (Some(("The Agent did not answer".into(), true)), vec![("Gathering the code for local".into(), false)], 0, 0));
+    assert_eq!(failed.plan(12, 10).notes.iter().filter(|(_, bad)| *bad).map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["The Agent", "did not", "answer"], "wrapped where the row above cuts it");
+}
+
+#[test]
+fn the_controls_keep_their_places_while_stepping() {
+    let mut v = view();
+    let labels = |v: &LineageView, cols: usize| v.controls(false, cols, "Tree").into_iter().map(|(_, label)| label).collect::<Vec<_>>();
+    assert_eq!(labels(&v, 160), ["Close", "Record", "Replay", "Last", "Next", "Back", "First"]);
+    v.replay();
+    assert_eq!(labels(&v, 80), ["Close", "Record", "Tree", ">|", ">", "<", "|<"]);
+    assert_eq!(v.controls(true, 160, "Tree")[1].1, "Stop Recording");
+    v.status = Status::Asking { agent: "local".into() };
+    v.graph = None;
+    assert_eq!(labels(&v, 160), ["Close", "Cancel"]);
 }
 
 #[test]
@@ -130,13 +268,14 @@ fn the_tree_starts_at_the_asked_value_and_shows_a_meeting_node_once() {
     // Replay lists the steps in order.
     v.view = View::Replay;
     assert_eq!(v.rows().iter().map(|r| r.node).collect::<Vec<_>>(), vec![0, 1, 4, 2, 3]);
+    v.go(Step::First);
     assert_eq!(v.step_label().as_deref(), Some("Step 1 of 5"));
     v.go(Step::Last);
     assert_eq!(v.step_label().as_deref(), Some("Step 5 of 5"));
     assert_eq!(v.status_text(), "5 steps");
     assert_eq!(v.status_line(), "Step 5 of 5");
     v.view = View::Diagram;
-    assert_eq!(v.status_line(), "5 steps");
+    assert_eq!(v.status_line(), "Step 5 of 5", "the diagram steps too");
 
     let mut empty = LineageView::new(2, v.question.clone(), "x".into(), None);
     assert!(empty.rows().is_empty() && empty.step_label().is_none() && empty.columns().is_empty());

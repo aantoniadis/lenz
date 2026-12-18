@@ -9,6 +9,8 @@ pub use lenz_agent::result::Support;
 use lenz_agent::result::{Fresh, ValueKind};
 use std::path::Path;
 
+pub mod panel;
+
 /// Progress lines a run keeps; older ones are dropped.
 pub const MAX_LOG: usize = 200;
 /// Steps a breadcrumb names before it elides the middle.
@@ -126,7 +128,7 @@ pub struct LineageView {
     pub arithmetic: Vec<Option<Arith>>,
     /// Which parts edits have moved or made stale, as last checked.
     pub fresh: Option<Freshness>,
-    /// Replay's position in [`Lineage::steps`].
+    /// The step the view is on, in [`Lineage::steps`]: the selected node's.
     pub step: usize,
     /// The selected node, by index.
     pub selected: Option<usize>,
@@ -158,12 +160,12 @@ impl LineageView {
         self.log.push(line);
     }
 
-    /// Shows `graph`: Replay starts at its origin and the asked value is selected.
+    /// Shows `graph` with the asked value selected.
     pub fn show(&mut self, graph: Lineage, origin: Origin, fresh: Freshness) {
         self.arithmetic = graph.arithmetic();
-        self.selected = Some(graph.focus);
-        self.step = 0;
+        let focus = graph.focus;
         self.graph = Some(graph);
+        if !self.select(focus) { self.select_step(); }
         self.origin = Some(origin);
         self.fresh = Some(fresh);
         self.status = Status::Done;
@@ -233,8 +235,15 @@ impl LineageView {
         moved
     }
 
+    /// Turns to Replay, at the step the view is on; from the last one it starts again at the first.
+    pub fn replay(&mut self) {
+        self.view = View::Replay;
+        if self.step + 1 >= self.steps() { self.step = 0; }
+        self.select_step();
+    }
+
     /// Selects the node at Replay's step (clamped to the steps there are).
-    pub fn select_step(&mut self) {
+    fn select_step(&mut self) {
         let Some(graph) = &self.graph else { return };
         self.step = self.step.min(graph.steps.len().saturating_sub(1));
         self.selected = graph.steps.get(self.step).copied();
@@ -277,12 +286,6 @@ impl LineageView {
     pub fn pointer(&self) -> Option<(&str, u32)> {
         let (index, _) = self.current()?;
         self.lines(index).map(|(file, start, _)| (file, start))
-    }
-
-    /// The steps up to Replay's, in order, with their names and values: `("qty", "12")`.
-    pub fn values_so_far(&self) -> Vec<(String, String)> {
-        let Some(graph) = &self.graph else { return Vec::new() };
-        graph.steps.iter().take(self.step + 1).filter_map(|&n| graph.nodes.get(n)).filter_map(|n| Some((n.label.clone(), value_text(n)?))).collect()
     }
 
     /// One line above the asked value: `came from: request → parseQty → Cart::add`, along the first path between the
@@ -343,29 +346,32 @@ impl LineageView {
             Status::Asking { agent } => format!("Asking {agent}…"),
             Status::Done => {
                 let steps = self.steps();
-                let cached = self.origin.as_ref().is_some_and(|o| o.cached);
-                let recorded = match (&self.recording_note, &self.recording) {
-                    (Some(note), _) => format!(" · {note}"),
-                    (None, Some(r)) => format!(" · {}", r.summary),
-                    (None, None) => String::new(),
-                };
-                format!("{steps} step{}{}{recorded}", if steps == 1 { "" } else { "s" }, if cached { " · from the cache" } else { "" })
+                format!("{steps} step{}{}", if steps == 1 { "" } else { "s" }, self.status_rest())
             }
             Status::Failed(why) => why.clone(),
             Status::Cancelled => "Cancelled".into(),
         }
     }
 
-    /// The panel's status line: Replay's position once the graph is shown there, else [`Self::status_text`].
+    /// What follows the steps of a shown Lineage: whether it is a cached one, and how its Recording goes or went.
+    fn status_rest(&self) -> String {
+        let cached = if self.origin.as_ref().is_some_and(|o| o.cached) { " · from the cache" } else { "" };
+        match (&self.recording_note, &self.recording) {
+            (Some(note), _) => format!("{cached} · {note}"),
+            (None, Some(r)) => format!("{cached} · {}", r.summary),
+            (None, None) => cached.into(),
+        }
+    }
+
+    /// The panel's status line: the step it is on once the graph is shown, else [`Self::status_text`].
     pub fn status_line(&self) -> String {
-        match self.step_label().filter(|_| self.view == View::Replay && self.status == Status::Done) {
-            Some(step) if self.origin.as_ref().is_some_and(|o| o.cached) => format!("{step} · from the cache"),
-            Some(step) => step,
+        match self.step_label().filter(|_| self.status == Status::Done) {
+            Some(step) => step + &self.status_rest(),
             None => self.status_text(),
         }
     }
 
-    /// Replay's position: `Step 3 of 7`.
+    /// The step the view is on: `Step 3 of 7`.
     pub fn step_label(&self) -> Option<String> {
         let count = self.steps();
         (count > 0).then(|| format!("Step {} of {count}", self.step.min(count - 1) + 1))
@@ -416,15 +422,6 @@ impl LineageView {
     pub fn selected_row(&self, rows: &[Row]) -> Option<usize> {
         let selected = self.selected?;
         rows.iter().position(|r| r.node == selected)
-    }
-
-    /// A step's one-line summary, for lists and the TUI's tree: `mutation  this.items  [] → [{…}]  src/cart.ts:5`.
-    pub fn describe(&self, node: usize) -> Option<String> {
-        let n = self.graph.as_ref()?.nodes.get(node)?;
-        let (file, start, _) = self.lines(node)?;
-        let value = value_text(n).map(|v| format!("  {v}")).unwrap_or_default();
-        let stale = if self.stale(node) { "  (changed since)" } else { "" };
-        Some(format!("{}  {}{value}  {file}:{start}{stale}", kind_label(n.kind), n.label))
     }
 }
 

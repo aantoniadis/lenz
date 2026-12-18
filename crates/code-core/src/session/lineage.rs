@@ -196,12 +196,12 @@ impl Session {
             }
             LineageCommand::ToggleReplay => {
                 let Some(view) = self.state.lineage.as_mut().filter(|v| v.graph.is_some()) else { return Effect::default() };
-                view.view = if view.view == View::Replay { View::Diagram } else { View::Replay };
                 if view.view == View::Replay {
-                    view.select_step();
-                    return self.lineage_open();
+                    view.view = View::Diagram;
+                    return repaint;
                 }
-                repaint
+                view.replay();
+                self.lineage_open()
             }
             LineageCommand::Cancel => {
                 let Some(view) = self.state.lineage.as_mut().filter(|v| v.status.running()) else { return Effect::default() };
@@ -214,6 +214,29 @@ impl Session {
             }
             LineageCommand::Close => self.close_lineage(),
         }
+    }
+
+    /// What a key does in the Lineage panel, the same in both adapters; `None` when the panel has no use for it. Its
+    /// list shows `page` rows; Left and Right step in both views.
+    pub fn lineage_key(&self, key: &lenz_content::field_edit::Key, page: usize) -> Option<Command> {
+        let view = self.state.lineage.as_ref()?;
+        let rows = view.rows();
+        let at = view.selected_row(&rows).unwrap_or(0);
+        let to = match key.name {
+            "escape" => return Some(Command::Lineage(LineageCommand::Close)),
+            "r" if !(key.control || key.command || key.alt) => return Some(Command::Lineage(LineageCommand::ToggleReplay)),
+            "left" => return Some(Command::Lineage(LineageCommand::Step(Step::Back))),
+            "right" => return Some(Command::Lineage(LineageCommand::Step(Step::Next))),
+            "up" => at.saturating_sub(1),
+            "down" => at + 1,
+            "pageup" => at.saturating_sub(page),
+            "pagedown" => at.saturating_add(page),
+            "home" => 0,
+            "end" => usize::MAX,
+            "enter" => at,
+            _ => return None,
+        };
+        Some(Command::Lineage(LineageCommand::Select(rows.get(to.min(rows.len().saturating_sub(1)))?.node)))
     }
 
     /// Closes the Lineage, stopping its work; nothing it was waiting for is shown.

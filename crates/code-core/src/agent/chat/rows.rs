@@ -26,7 +26,7 @@ pub const MEASURE: usize = 96;
 /// Text as the transcript draws it. An answer, a file's name and an endpoint's error are not Lenz's own words: a
 /// control character or a bidi control in them (which would hide or reorder what is read, or drive a terminal) shows
 /// as U+FFFD. Line breaks and tabs stay for the layout; a carriage return is dropped.
-fn visible(text: &str) -> std::borrow::Cow<'_, str> {
+pub(crate) fn visible(text: &str) -> std::borrow::Cow<'_, str> {
     let hidden = |c: char| !matches!(c, '\n' | '\t') && lenz_content::display::hides_text(c);
     if !text.contains(hidden) { return text.into(); }
     text.chars().filter(|&c| c != '\r').map(|c| if hidden(c) { '\u{FFFD}' } else { c }).collect::<String>().into()
@@ -289,15 +289,16 @@ pub fn chips(widths: &[usize], cols: usize, gap: usize) -> Vec<(usize, Range<usi
 /// The rows the composer grows to before it scrolls.
 pub const COMPOSER_ROWS: usize = 6;
 
-/// The composer's text wrapped to `cols` columns, as byte ranges of it (one empty row for no text), and the row that
-/// holds the byte `caret`: at a wrap the caret starts the next row.
-pub fn composer(draft: &str, caret: usize, cols: usize) -> (Vec<Range<usize>>, usize) {
-    let mut lines = Vec::new();
+/// `text` wrapped to `cols` columns, as byte ranges of it: one empty row for no text.
+pub(crate) fn wrapped(text: &str, cols: usize) -> Vec<Range<usize>> {
     let mut from = 0;
-    for to in wrap::wrap_starts(draft, cols.max(1)).into_iter().chain([draft.len()]) {
-        lines.push(from..to);
-        from = to;
-    }
+    wrap::wrap_starts(text, cols.max(1)).into_iter().chain([text.len()]).map(|to| std::mem::replace(&mut from, to)..to).collect()
+}
+
+/// The composer's text wrapped to `cols` columns, and the row that holds the byte `caret`: at a wrap the caret starts
+/// the next row.
+pub fn composer(draft: &str, caret: usize, cols: usize) -> (Vec<Range<usize>>, usize) {
+    let lines = wrapped(draft, cols);
     let caret_line = lines.iter().rposition(|range| range.start <= caret).unwrap_or(0);
     (lines, caret_line)
 }

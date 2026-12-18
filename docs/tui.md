@@ -423,17 +423,31 @@ question for both adapters: a cached answer that still matches the code, else th
 confirmation above for a remote Agent, the Agent with Lenz's read-only tools, Lenz's checks and the cache. **Cancel
 Lineage** stops it; asking again or opening another folder drops the old answer, and an answer whose asked line was
 edited meanwhile is refused. **First / Previous / Next / Last Step** and **Replay Lineage** move through the steps and
-open each step's line in both adapters. Both adapters show the answer in a Lineage panel above the Activity Log: the
-question with First/Back/Next/Last, Replay/Diagram (Tree) and Close controls, the run's status or Replay's step, the
-breadcrumb (`came from: request → qty → count`), then the graph. Replay lists the steps with the current one marked
-and later ones dimmed, puts **▶** in the gutter at the step's line and draws each step's example value at the end of
-its line (`e.g. qty = 3`, error-coloured when Lenz's arithmetic check disagrees; a problem on that line takes
-precedence, and the chip takes precedence over inline blame). While the panel has focus, Up/Down/Home/End/Page keys
-select steps, Left/Right step Replay, R toggles Replay, Enter reopens the step, Tab or F10 leaves and Escape closes;
-typing and pastes never reach the document. Parity gap: the TUI draws an indented tree from the asked value (`└─`
-for an edge the language server confirms, `└┄` for one only the Agent claims, a meeting node once) where the GUI
-draws a diagram of boxes in columns from origin to target with solid and dashed wires; the GUI falls back to the
-same list in windows too narrow for the diagram.
+open each step's line in both adapters. Both adapters show the answer in a Lineage panel above the Activity Log.
+
+From the top it holds the question with its controls (First, Back, Next and Last, as `|<` `<` `>` `>|` below 120
+columns; Replay, or Diagram in the GUI and Tree in the TUI; Record; Close, with Cancel while the Agent works), then
+the run's status or the step it is on beside the value's path (`Step 3 of 4   came from: params[:qty] → qty → count`),
+then what happens at that step: **Verified** when Lenz confirms it, **Claimed** when only the Agent says so, with what
+suggests the link, or **Changed since** when its code was edited, the step's name and the Agent's words. The whole
+Lineage comes next: in the GUI a diagram of cards in columns from origin to target, each with what the step is, its
+name and its value, a Verified hand-off solid, a Claimed one dashed in a colour of its own, and the move named on the
+line where there is room (`passed`, `renamed`); in the TUI an indented tree from the asked value (`└─` Verified, `└┄`
+Claimed, a meeting step once). The last row says which is which and whether values are the Agent's examples or
+recorded.
+
+**Replay** lists the steps from where the value starts, the current one marked and later ones dimmed, beside the
+**Values so far**: one row for each name, its value, where it came from, and `5.00 → 7.00` where the step changed it.
+It starts over from the last step, else where the selection is. It puts **▶** in the gutter at the step's line and
+draws each step's example value at the end of its line (`e.g. qty = 3`, error-coloured when Lenz's arithmetic check
+disagrees; a problem on that line takes precedence, and the chip takes precedence over inline blame).
+
+While the panel has focus, Left/Right step and Up/Down/Home/End/Page keys select, in Replay and in the whole Lineage
+alike; R toggles Replay, Enter reopens the step, Tab or F10 leaves and Escape closes; typing and pastes never reach the
+document. A click selects a card, a row or the step that gave a value. The panel's height follows the Sketch's rule
+below; a short one gives up its last row first, then what happens at the step, and below 72 columns Replay shows the
+steps alone. Parity gaps: the TUI has no diagram, where the GUI falls back to the same tree in windows too narrow for
+one; the GUI also shows the pointer over a control or a card.
 
 **Navigate › Sketch** (with AI Features on) retells the method at the caret for one Case. **Sketch for Case…** opens
 the Sketch panel above the Activity Log in both adapters, with the keys on its Cases: one chip for each Case proposed
@@ -479,8 +493,7 @@ worktree, removed after success, failure or Cancel. The driver runs in a termina
 = 5 (hit 1 of 2; the Agent said 3)`) or `not reached in this run`, and **Previous / Next Hit** (the panel's hit
 controls) walk a step's hits in a loop. Each file the run added is offered in turn: K keeps it, and R, Escape, a dismissal or
 Remove removes it unless it changed since. A file from a worktree reaches the project only when kept. Lenz has no commit
-panel: kept files are named in the Activity Log and show in Git's local changes. Parity gap: none in behaviour; the
-TUI's hit controls read `‹hit`/`hit›` and its Stop is shorter than the GUI's Stop Recording.
+panel: kept files are named in the Activity Log and show in Git's local changes. Parity gap: none.
 
 **View › AI Chat** (with AI Features on) is a conversation with the project's Agent about its code. It is read-only:
 an answer never changes a file. The core keeps the conversation, its references and the composer's text, and runs

@@ -213,9 +213,9 @@ fn gui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks(cx: &mut TestApp
     // The pointer raises a chip and takes the hand; a chip that can do nothing yet stays flat.
     let chip = f.view.update(&mut v, |r, _| r.sketch_layout().unwrap().chips[0].0);
     v.simulate_mouse_move(chip.center(), None, Modifiers::default());
-    assert_eq!(f.view.read_with(&v, |r, _| (r.sketch_hover, r.pointer())), (Some(chip), Some(gpui::CursorStyle::PointingHand)));
+    assert_eq!(f.view.read_with(&v, |r, _| (r.agent_hover, r.pointer())), (Some(chip), Some(gpui::CursorStyle::PointingHand)));
     v.simulate_mouse_move(first, None, Modifiers::default());
-    assert_eq!(f.view.read_with(&v, |r, _| r.sketch_hover), None);
+    assert_eq!(f.view.read_with(&v, |r, _| r.agent_hover), None);
 
     // Tab leaves the pane; Escape in the editor keeps the Sketch, and the command gives the panel the keys back; a
     // click on the pane and Escape close it.

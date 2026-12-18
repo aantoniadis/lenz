@@ -2,7 +2,9 @@
 //! and Claimed wires, Replay's controls, the gutter pointer and the value chips, narrow and tiny windows in both theme
 //! kinds, and dismissal. A scripted Agent answers; no file changes.
 use super::*;
+use code_core::agent::lineage::panel::Badge;
 use code_core::agent::lineage::View;
+use code_core::agent::sketch::Part;
 use code_core::session::lineage_demo::{answer, CART, LOCAL, ORDERS};
 use code_core::session::{AgentsPaths, ScriptedAgent, TestAgentsHost};
 
@@ -21,7 +23,8 @@ fn lineage_fixture(cx: &mut TestAppContext) -> (Fixture, std::path::PathBuf) {
         v.session.set_lineage_env(std::sync::Arc::new(ScriptedAgent { answers: vec![answer()], ..Default::default() }), None);
         v.dispatch(Command::OpenRoot(r.clone()), cx);
     }));
-    settle(cx, &f, |v| v.session().state().project().is_some());
+    // What Lenz confirms of an answer depends on the symbol index: asked before it is complete, less is Verified.
+    settle(cx, &f, |v| v.session().state().project().is_some() && v.session().state().index_coverage().indexed == 2);
     let cart = root.join("cart.rb");
     f.view.update(cx, |v, cx| v.dispatch(Command::Open(cart), cx));
     opened(cx, &f, "cart.rb");
@@ -60,15 +63,17 @@ fn gui_lineage_asks_from_the_menu_draws_the_diagram_and_replays_by_keys_and_clic
     settle(cx, &f, |r| r.session().state().lineage().is_some_and(|l| l.graph.is_some()));
     draw(&mut v);
     assert!(f.view.read_with(&v, |r, _| r.lineage_focus), "the pane takes the keys");
-    let (title, crumb, boxes, wires) = f.view.update(&mut v, |r, _| {
-        let l = r.lineage_layout().unwrap();
-        (l.title.clone(), l.crumb.clone(), l.boxes.iter().map(|b| (b.node, b.label.clone(), b.bounds)).collect::<Vec<_>>(), l.wires.len())
-    });
-    assert_eq!(title, "Where did count come from?");
-    assert_eq!(crumb.as_deref(), Some("came from: params[:qty] → qty → count → count"));
-    assert_eq!(boxes.len(), 4, "a box per node");
-    assert_eq!(wires, 3, "a wire per edge");
+    let l = f.view.update(&mut v, |r, _| r.lineage_layout().unwrap());
+    assert_eq!(l.title, "Where did count come from?");
+    assert_eq!(l.plan.status, Some(("Step 4 of 4".into(), false)), "the asked value is selected");
+    assert_eq!(l.plan.crumb.map(|(_, c)| c).as_deref(), Some("came from: params[:qty] → qty → count → count"));
+    assert_eq!(l.narration.map(|(_, n)| (n.badge, n.name, n.rows)), Some((Badge::Claimed, "count".into(), vec!["Doubled into the total.".into()])));
+    let boxes: Vec<_> = l.cards.iter().map(|c| (c.node, c.name.clone(), c.bounds)).collect();
+    assert_eq!(l.cards.iter().map(|c| (c.what.as_deref().unwrap(), c.name.as_str(), c.value.as_ref().unwrap().0.as_str())).collect::<Vec<_>>(),
+        [("source · request", "params[:qty]", "\"3\""), ("transform", "qty", "\"3\""), ("transform", "count", "3"), ("you asked here", "count", "3")]);
+    assert_eq!(l.wires.iter().map(|w| (w.verified, w.label)).collect::<Vec<_>>(), [(true, Some("passed")), (true, Some("assigned")), (false, Some("renamed"))], "a wire per edge, named, dashed unless Lenz confirms it");
     assert!(boxes.windows(2).all(|w| w[0].2.left() < w[1].2.left()), "the values flow left to right: {boxes:?}");
+    for (_, _, b) in &boxes { assert!(b.top() >= l.body.top() && b.bottom() <= l.body.bottom(), "{b:?} in {:?}", l.body); }
     // The value chips at the ends of cart.rb's lines.
     let (chips, pointer) = f.view.read_with(&v, |r, _| r.lineage_painted());
     assert_eq!(chips.iter().map(|(line, text, _)| (*line, text.as_str())).collect::<Vec<_>>(),
@@ -79,11 +84,22 @@ fn gui_lineage_asks_from_the_menu_draws_the_diagram_and_replays_by_keys_and_clic
     v.simulate_keystrokes("x y");
     unchanged(cx, &f, &root);
 
-    // A click on the origin's box opens orders.rb at its line.
+    // The pointer over a card raises it; a click on the origin's opens orders.rb at its line.
     let origin = boxes.iter().find(|(n, ..)| *n == 0).map(|(_, _, b)| b.center()).unwrap();
+    v.simulate_mouse_move(origin, None, Modifiers::default());
+    assert_eq!(f.view.read_with(&v, |r, _| (r.agent_hover, r.pointer())), (Some(boxes[0].2), Some(gpui::CursorStyle::PointingHand)));
     v.simulate_click(origin, Modifiers::default());
     opened(cx, &f, "orders.rb");
     assert_eq!(f.view.read_with(&v, |r, _| r.session().state().lineage().and_then(|l| l.selected)), Some(0));
+    // Right steps in the diagram too, and the cards stay where they are.
+    v.simulate_keystrokes("right");
+    opened(cx, &f, "cart.rb");
+    draw(&mut v);
+    let now = f.view.update(&mut v, |r, _| r.lineage_layout().unwrap());
+    assert_eq!(now.plan.status, Some(("Step 2 of 4".into(), false)));
+    assert_eq!(now.cards.iter().map(|c| c.bounds).collect::<Vec<_>>(), boxes.iter().map(|b| b.2).collect::<Vec<_>>());
+    v.simulate_keystrokes("left");
+    opened(cx, &f, "orders.rb");
 
     // r: Replay, the pointer in the gutter, the list of steps; Down, End then Up, Right and Left.
     v.simulate_keystrokes("r");
@@ -91,9 +107,11 @@ fn gui_lineage_asks_from_the_menu_draws_the_diagram_and_replays_by_keys_and_clic
     opened(cx, &f, "orders.rb");
     draw(&mut v);
     assert_eq!(f.view.read_with(&v, |r, _| r.lineage_painted().1), Some((0, 2)), "the pointer at line 3");
-    let rows = f.view.update(&mut v, |r, _| r.lineage_layout().unwrap().rows.iter().map(|(_, t, ..)| t.clone()).collect::<Vec<_>>());
-    assert!(rows.first().is_some_and(|t| t.starts_with("▶  1. source")), "{rows:?}");
-    assert_eq!(f.view.update(&mut v, |r, _| r.lineage_layout().unwrap().status), "Step 1 of 4");
+    let said = |parts: &[(String, Part)]| parts.iter().map(|(t, _)| t.as_str()).collect::<String>();
+    let l = f.view.update(&mut v, |r, _| r.lineage_layout().unwrap());
+    assert!(said(&l.rows[0].parts).starts_with("▶  1. params[:qty]  \"3\"") && !l.rows[0].recedes && l.rows[1].recedes);
+    assert_eq!(l.plan.status, Some(("Step 1 of 4".into(), false)));
+    assert_eq!(l.ledger.iter().map(|e| said(&e.parts())).collect::<Vec<_>>(), ["▸ params[:qty]  \"3\"  source · request"], "the values so far");
     v.simulate_keystrokes("down");
     opened(cx, &f, "cart.rb");
     assert_eq!(step(&mut v, &f), Some(1));
@@ -118,6 +136,11 @@ fn gui_lineage_asks_from_the_menu_draws_the_diagram_and_replays_by_keys_and_clic
     let row = f.view.update(&mut v, |r, _| { let l = r.lineage_layout().unwrap(); gpui::point(l.body.left() + px(20.0), l.body.top() + px(line_h() * 3.5)) });
     v.simulate_click(row, Modifiers::default());
     assert_eq!(step(&mut v, &f), Some(3), "the fourth row");
+    // A value so far leads to the step that gave it.
+    let value = f.view.update(&mut v, |r, _| { let l = r.lineage_layout().unwrap(); assert_eq!(l.ledger.len(), 3, "count is one value"); gpui::point(px(l.divider.unwrap() + 30.0), l.body.top() + px(line_h() * 1.5)) });
+    v.simulate_click(value, Modifiers::default());
+    assert_eq!(step(&mut v, &f), Some(1));
+    draw(&mut v);
     let diagram = button(&mut v, &f, CommandId::LineageReplay);
     v.simulate_click(diagram, Modifiers::default());
     assert_eq!(f.view.read_with(&v, |r, _| r.session().state().lineage().map(|l| l.view)), Some(View::Diagram));
@@ -147,7 +170,8 @@ fn gui_lineage_pane_fits_narrow_and_tiny_windows_in_both_themes_and_clamps_its_s
             f.view.update(&mut v, |r, _| if let Some(l) = r.lineage_layout() {
                 assert!(l.bounds.bottom() <= px(h) && l.bounds.right() <= px(w), "{w}x{h}: {:?}", l.bounds);
                 assert!(l.start <= l.count.saturating_sub(l.visible), "{w}x{h}: scroll {} of {}", l.start, l.count);
-                if w < 400.0 { assert!(l.boxes.is_empty(), "a narrow window shows the list, not the diagram"); }
+                if w < 500.0 { assert!(l.cards.is_empty(), "a narrow window shows the tree, not the diagram"); }
+                assert!(f32::from(l.body.bottom()) <= h && l.body.size.height >= px(line_h() * 0.9), "{w}x{h}: the body keeps a row");
             });
         }
     }

@@ -543,6 +543,8 @@ pub enum Part {
     Changed,
     /// The Claimed mark, Compare's `-` `+` marks and the space between parts.
     Dim,
+    /// What a Lineage step is: `passed · transform`. The first to go where the row is short.
+    Note,
     /// Where the line came from: `← L4–5`.
     Origins,
 }

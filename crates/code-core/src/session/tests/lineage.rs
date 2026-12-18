@@ -72,7 +72,7 @@ fn a_question_runs_the_agent_and_replay_steps_from_origin_to_target_opening_each
     settle(s, |s| view(s).status == Status::Done);
     let v = view(s);
     assert_eq!(v.steps(), 4);
-    assert_eq!((v.step, v.selected), (0, Some(3)), "Replay starts at the origin; the asked value is selected");
+    assert_eq!((v.step, v.selected), (3, Some(3)), "the asked value is selected");
     assert_eq!(v.breadcrumb().as_deref(), Some("came from: params[:qty] → qty → count → count"));
     assert!(v.report.as_deref().is_some_and(|r| r.starts_with("Done in 1 turn;")), "{:?}", v.report);
     let asked = f.agent.asked.lock().unwrap().clone();
@@ -95,7 +95,8 @@ fn a_question_runs_the_agent_and_replay_steps_from_origin_to_target_opening_each
     assert_eq!(view(s).pointer(), Some(("cart.rb", 4)));
     s.dispatch(Command::Lineage(LineageCommand::Step(Step::Back)));
     assert_eq!((view(s).step, view(s).pointer()), (2, Some(("cart.rb", 3))));
-    assert_eq!(view(s).values_so_far().iter().map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["\"3\"", "\"3\"", "3"]);
+    assert_eq!(view(s).ledger().iter().map(|e| (e.name.as_str(), e.value.as_str(), e.note.as_str())).collect::<Vec<_>>(),
+        [("params[:qty]", "\"3\"", "source · request"), ("qty", "\"3\"", "passed from params[:qty]"), ("count", "3", "assigned from qty")]);
     // The pointer and chips of the open tab: Replay's step line, and the steps so far at their lines.
     let tab = s.state().active().map(|t| t.id).expect("cart.rb");
     assert_eq!(s.state().lineage_pointer(tab), Some(2), "line 3, counted from 0");
@@ -218,7 +219,7 @@ fn a_new_question_resets_replay_and_selection() {
     let v = view(&f.s);
     assert_eq!((v.step, v.selected, v.graph.is_none(), v.view), (0, None, true, View::Diagram));
     settle(&mut f.s, |s| view(s).status == Status::Done);
-    assert_eq!((view(&f.s).step, view(&f.s).selected), (0, Some(3)));
+    assert_eq!((view(&f.s).step, view(&f.s).selected), (3, Some(3)));
 }
 
 #[test]

@@ -125,12 +125,7 @@ impl SketchView {
     fn notes(&self, cols: usize, headless: bool) -> Vec<Head> {
         let cols = cols.saturating_sub(2).max(1);
         let mut out = Vec::new();
-        let mut say = |text: &str, failed: bool| {
-            let next = wrap::wrap_starts(text, cols);
-            let starts = std::iter::once(0).chain(next.iter().copied());
-            let ends = next.iter().copied().chain([text.len()]);
-            out.extend(starts.zip(ends).filter_map(|(from, to)| Some((text.get(from..to)?.trim_end().to_owned(), failed))));
-        };
+        let mut say = |text: &str, failed: bool| out.extend(rows::wrapped(text, cols).into_iter().filter_map(|at| Some((text.get(at)?.trim_end().to_owned(), failed))));
         let Some(run) = self.runs.first() else {
             say(&self.pick_hint(), false);
             return out;
@@ -174,10 +169,11 @@ fn place(strip: &Strip, cols: usize, most: usize, focus: Option<usize>) -> (Opti
     ((first == 0).then_some(lead), chips, used)
 }
 
-/// A line's parts in `cols` columns: its Origins end at the right edge. When it is too long they go first, then the
-/// code is cut before the value, which keeps up to half.
+/// A line's parts in `cols` columns: its Origins end at the right edge. When it is too long its note goes first, then
+/// the Origins, then the code is cut before the value, which keeps up to half.
 pub fn fit(mut parts: Vec<(String, Part)>, cols: usize) -> Vec<(String, Part)> {
     let wide = |parts: &[(String, Part)], which: fn(&Part) -> bool| parts.iter().filter(|(_, p)| which(p)).map(|(t, _)| wrap::width(t)).sum::<usize>();
+    if wide(&parts, |_| true) > cols { parts.retain(|(_, p)| *p != Part::Note); }
     let total = wide(&parts, |_| true);
     if total <= cols {
         if let Some(at) = parts.iter().position(|(_, p)| *p == Part::Origins) { parts.insert(at, (" ".repeat(cols - total), Part::Dim)); }
@@ -185,13 +181,14 @@ pub fn fit(mut parts: Vec<(String, Part)>, cols: usize) -> Vec<(String, Part)> {
     }
     parts.retain(|(_, p)| *p != Part::Origins);
     if wide(&parts, |_| true) > cols {
-        let value = wide(&parts, |p| matches!(p, Part::Value | Part::Changed)).min(cols / 2);
-        let code = cols.saturating_sub(value + wide(&parts, |p| *p == Part::Dim));
+        let room = cols.saturating_sub(wide(&parts, |p| *p == Part::Dim));
+        let value = wide(&parts, |p| matches!(p, Part::Value | Part::Changed)).min(cols / 2).min(room);
+        let code = room - value;
         for (text, part) in &mut parts {
             match part {
                 Part::Text => *text = ellipsize(text, code),
                 Part::Value | Part::Changed => *text = ellipsize(text, value),
-                Part::Dim | Part::Origins => {}
+                Part::Dim | Part::Note | Part::Origins => {}
             }
         }
     }
