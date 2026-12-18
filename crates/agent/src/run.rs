@@ -3,6 +3,7 @@
 //! the run and says so, keeping what was learned. Blocking: call it on background work.
 use crate::endpoint::{Chat, Error, Failure, Message, Request, Stop, Turn, Usage, json_in, MAX_REPLY_TOKENS};
 use crate::tools::{self, Cancel, Submitted, Toolbox};
+use crate::trial::thousands;
 
 /// Turns an explore run takes at most.
 pub const MAX_TURNS: usize = 40;
@@ -48,15 +49,16 @@ pub struct Outcome {
 impl Outcome {
     /// A sentence for the run's status line: how it ended and what it used.
     pub fn report(&self, limit: u64) -> String {
-        let used = match self.usage.cost {
-            Some(cost) => format!("{} tokens ({} in, {} out), {cost:.4} reported cost", self.usage.total(), self.usage.input, self.usage.output),
-            None => format!("{} tokens ({} in, {} out)", self.usage.total(), self.usage.input, self.usage.output),
-        };
+        let Usage { input, cached, output, cost } = self.usage;
+        // The total and the cost first: a narrow status line cuts the end.
+        let cost = cost.map(|cost| format!(", {cost:.4} reported cost")).unwrap_or_default();
+        let again = if cached == 0 { String::new() } else { format!(", {} re-read from cache", thousands(cached)) };
+        let used = format!("{} tokens{cost} ({} in, {} out{again})", thousands(self.usage.total()), thousands(input), thousands(output));
         // A run that used nothing says only how it ended; a reason's own full stop does not meet the semicolon.
         let ended = |how: String| if self.usage.total() == 0 { how } else { format!("{}; {used}", how.trim_end_matches('.')) };
         match &self.ending {
             Ending::Submitted(_) => format!("Done in {} turn{}; {used}", self.turns, if self.turns == 1 { "" } else { "s" }),
-            Ending::Limit => format!("Stopped at this Agent's limit of {limit} tokens per question; {used}. Raise the limit in AI Agents to go further"),
+            Ending::Limit => format!("Stopped at this Agent's limit of {} tokens per question; {used}. Raise the limit in AI Agents to go further", thousands(limit)),
             Ending::Cancelled => ended("Cancelled".into()),
             Ending::NoResult(why) => ended(format!("No result: {why}")),
             Ending::Failed(e) => ended(e.to_string()),
@@ -67,7 +69,7 @@ impl Outcome {
 /// A question's limits.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// The Agent's per-question token limit.
+    /// The Agent's per-question limit of new tokens ([`Usage::total`]).
     pub tokens: u64,
     pub turns: usize,
 }

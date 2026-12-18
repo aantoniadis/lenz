@@ -3,7 +3,8 @@
 //! counted as it arrives, and cancellation that interrupts the agent's whole process group. Blocking: call it on
 //! background work.
 //!
-//! The per-question token limit is enforced while Claude Code runs (it reports usage per message). Codex reports
+//! The per-question token limit is enforced while Claude Code runs (it reports usage per message; a message's output
+//! is complete only in the final total, so a run can pass the limit by what it wrote). Codex reports
 //! usage only when its turn completes, so for Codex the limit cannot stop a run early: Lenz's wall-clock limit does,
 //! and the usage is reported afterwards.
 use std::collections::HashMap;
@@ -18,7 +19,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::config::Kind;
-use crate::endpoint::{Error, Failure, Usage};
+use crate::endpoint::{Error, Failure, Usage, anthropic_usage};
 use crate::mcp::{self, Bridge, Inbound};
 use crate::run::{Ask, Ending, Limits, Outcome, Progress};
 use crate::tools::{Cancel, Toolbox};
@@ -271,6 +272,7 @@ pub fn drive(drive: Drive, mut command: Command, bridge: &Bridge, toolbox: &mut 
         if let Progress::Text(text) = &p { said = Some(text.clone()); }
         progress(p)
     };
+    let mut reported = Usage::default();
     let mut writers: HashMap<u64, TcpStream> = HashMap::new();
     let mut submitted = None;
     let mut submitted_at: Option<Instant> = None;
@@ -304,7 +306,7 @@ pub fn drive(drive: Drive, mut command: Command, bridge: &Bridge, toolbox: &mut 
                     Cli::Claude => claude_event(&event, &mut seen, &mut progress),
                     Cli::Codex => codex_event(&event, &mut seen, &mut progress),
                 };
-                progress(Progress::Usage(seen.usage()));
+                if seen.usage() != reported { reported = seen.usage(); progress(Progress::Usage(reported)); }
                 if stopped.is_none() {
                     if let Some(why) = unsafe_run { stopped = Some(Stopped::Unsafe(why)); }
                     else if seen.usage().total() >= limits.tokens && submitted.is_none() { stopped = Some(Stopped::Limit); }
@@ -434,15 +436,6 @@ fn said(message: &str) -> String {
 
 fn number(value: &Value) -> u64 { value.as_u64().unwrap_or(0) }
 
-/// Claude Code's usage object: cache reads and writes count as input.
-fn claude_usage(usage: &Value) -> Usage {
-    Usage {
-        input: number(&usage["input_tokens"]) + number(&usage["cache_creation_input_tokens"]) + number(&usage["cache_read_input_tokens"]),
-        output: number(&usage["output_tokens"]),
-        cost: None,
-    }
-}
-
 /// One `stream-json` event from Claude Code. Returns why the run is unsafe, when its `system/init` shows a tool or
 /// server other than Lenz's.
 fn claude_event(event: &Value, seen: &mut Seen, progress: &mut dyn FnMut(Progress)) -> Option<String> {
@@ -458,7 +451,7 @@ fn claude_event(event: &Value, seen: &mut Seen, progress: &mut dyn FnMut(Progres
         "assistant" => {
             let message = &event["message"];
             if let Some(id) = message["id"].as_str() && message["usage"].is_object() {
-                seen.messages.insert(id.to_owned(), claude_usage(&message["usage"]));
+                seen.messages.insert(id.to_owned(), anthropic_usage(&message["usage"]));
             }
             for block in message["content"].as_array().into_iter().flatten() {
                 if block["type"] == "text" && let Some(text) = block["text"].as_str() && !text.trim().is_empty() {
@@ -469,7 +462,7 @@ fn claude_event(event: &Value, seen: &mut Seen, progress: &mut dyn FnMut(Progres
         "result" => {
             seen.subtype = event["subtype"].as_str().map(str::to_owned);
             if event["usage"].is_object() {
-                let mut usage = claude_usage(&event["usage"]);
+                let mut usage = anthropic_usage(&event["usage"]);
                 usage.cost = event["total_cost_usd"].as_f64();
                 seen.total = Some(usage);
             }
@@ -522,7 +515,9 @@ fn codex_event(event: &Value, seen: &mut Seen, progress: &mut dyn FnMut(Progress
         }
         "turn.completed" => {
             let usage = &event["usage"];
-            let turn = Usage { input: number(&usage["input_tokens"]), output: number(&usage["output_tokens"]), cost: None };
+            // Codex counts the tokens read from the cache as input too.
+            let cached = number(&usage["cached_input_tokens"]);
+            let turn = Usage { input: number(&usage["input_tokens"]).saturating_sub(cached), cached, output: number(&usage["output_tokens"]), cost: None };
             let mut total = seen.total.unwrap_or_default();
             total.add(turn);
             seen.total = Some(total);

@@ -205,14 +205,16 @@ fn claude_code_answers_through_lenz_tools_and_its_usage_is_counted_once_per_mess
     let (outcome, seen) = run(Cli::Claude, "claude-submits");
     assert!(matches!(outcome.ending, Ending::Submitted(Submitted::Sketch(_))), "{outcome:?}");
     // The result's total replaces the per-message sum, and carries the reported cost.
-    assert_eq!((outcome.usage.input, outcome.usage.output, outcome.usage.cost), (4600, 150, Some(0.0123)));
+    assert_eq!(outcome.usage, Usage { input: 4300, cached: 300, output: 150, cost: Some(0.0123) });
     assert_eq!(outcome.turns, 3);
     assert_eq!(outcome.partial, None, "a later submission was accepted");
     assert!(seen.contains(&Progress::Text("Reading cost.".into())));
     assert!(seen.iter().any(|p| matches!(p, Progress::Tool { name, summary, is_error: false } if name == "read" && summary == "shop/shipping.py:1–3")));
     assert!(seen.iter().any(|p| matches!(p, Progress::Tool { name, is_error: true, .. } if name == "submit_sketch")));
-    // Before the result: msg_1 once (1100 + 60), msg_2 and msg_3.
-    assert!(seen.contains(&Progress::Usage(Usage { input: 1100 + 1600 + 1900, output: 60 + 80 + 10, cost: None })), "{seen:?}");
+    // Before the result: msg_1 once (1000 new, 100 read again), msg_2 and msg_3.
+    assert!(seen.contains(&Progress::Usage(Usage { input: 1000 + 1500 + 1800, cached: 300, output: 60 + 80 + 10, cost: None })), "{seen:?}");
+    let usage: Vec<_> = seen.iter().filter(|p| matches!(p, Progress::Usage(_))).collect();
+    assert!(usage.windows(2).all(|w| w[0] != w[1]), "usage is reported when it changes: {usage:?}");
 }
 
 #[test]
@@ -290,7 +292,7 @@ fn cancelling_or_the_time_limit_stops_the_agent() {
 fn codex_answers_through_lenz_tools_and_reports_usage_when_its_turn_completes() {
     let (outcome, seen) = run(Cli::Codex, "codex-submits");
     assert!(matches!(outcome.ending, Ending::Submitted(Submitted::Sketch(_))), "{outcome:?}");
-    assert_eq!((outcome.usage.input, outcome.usage.output, outcome.turns), (5000, 300, 1));
+    assert_eq!((outcome.usage, outcome.turns), (Usage { input: 1000, cached: 4000, output: 300, cost: None }, 1));
     assert!(seen.contains(&Progress::Text("Submitted the Sketch.".into())));
     assert!(seen.iter().any(|p| matches!(p, Progress::Tool { name, .. } if name == "read")));
 }

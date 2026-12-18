@@ -32,7 +32,7 @@ use std::path::{Path, PathBuf};
 /// The settings file's name in Lenz's shared config folder.
 pub const FILE: &str = "agents.toml";
 
-/// The tokens one question may use, across all its turns, when an Agent sets no `max_question_tokens`.
+/// The new tokens ([`crate::endpoint::Usage::total`]) one question may use, across all its turns, when an Agent sets no `max_question_tokens`.
 pub const DEFAULT_QUESTION_TOKENS: u64 = 200_000;
 
 /// Lenz's shared config folder, `$XDG_CONFIG_HOME/lenz`, beside `settings.toml`; none without a home folder.

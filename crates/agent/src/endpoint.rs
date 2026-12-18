@@ -53,15 +53,21 @@ pub struct ToolCall {
 /// Tokens used, and the cost when the endpoint reports it (in its currency, usually US dollars).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Usage {
+    /// Input the model read for the first time, written to its cache or not.
     pub input: u64,
+    /// Input it read again from its cache, as every turn does with the turns before it: a small part of the price, so
+    /// not part of [`Self::total`]. 0 when the endpoint does not say.
+    pub cached: u64,
     pub output: u64,
     pub cost: Option<f64>,
 }
 
 impl Usage {
+    /// The tokens that count against a question's limit: new input and output.
     pub fn total(&self) -> u64 { self.input + self.output }
     pub fn add(&mut self, other: Usage) {
         self.input += other.input;
+        self.cached += other.cached;
         self.output += other.output;
         self.cost = match (self.cost, other.cost) { (Some(a), Some(b)) => Some(a + b), (a, b) => a.or(b) };
     }
@@ -463,10 +469,19 @@ fn stop_of(reason: &str) -> Stop {
     }
 }
 
+/// An OpenAI-style count: its prompt tokens include the ones read from the cache, which some endpoints do not report.
 fn openai_usage(usage: &Value) -> Option<Usage> {
+    let cached = usage["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0);
     usage.is_object().then(|| Usage {
-        input: usage["prompt_tokens"].as_u64().unwrap_or(0), output: usage["completion_tokens"].as_u64().unwrap_or(0), cost: usage["cost"].as_f64(),
+        input: usage["prompt_tokens"].as_u64().unwrap_or(0).saturating_sub(cached), cached,
+        output: usage["completion_tokens"].as_u64().unwrap_or(0), cost: usage["cost"].as_f64(),
     })
+}
+
+/// Anthropic's count, from its API or Claude Code: new input, cache writes and cache reads apart.
+pub(crate) fn anthropic_usage(usage: &Value) -> Usage {
+    let count = |field: &str| usage[field].as_u64().unwrap_or(0);
+    Usage { input: count("input_tokens") + count("cache_creation_input_tokens"), cached: count("cache_read_input_tokens"), output: count("output_tokens"), cost: None }
 }
 
 fn arguments(value: &Value) -> String {
@@ -558,9 +573,7 @@ fn anthropic_stream(reader: impl BufRead, stop: &AtomicBool, on_text: &mut dyn F
         let index = event["index"].as_u64().unwrap_or(0) as usize;
         match event["type"].as_str().unwrap_or_default() {
             "message_start" => {
-                let u = &event["message"]["usage"];
-                usage.input = ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].iter().filter_map(|k| u[*k].as_u64()).sum();
-                usage.output = u["output_tokens"].as_u64().unwrap_or(0);
+                usage = anthropic_usage(&event["message"]["usage"]);
             }
             "content_block_start" => {
                 while blocks.len() <= index { blocks.push(Value::Null); inputs.push(String::new()); }
@@ -612,8 +625,7 @@ fn anthropic_whole(value: &Value) -> Result<Turn, Error> {
     let calls = content.iter().filter(|b| b["type"] == "tool_use").map(|b| ToolCall {
         id: b["id"].as_str().unwrap_or_default().to_owned(), name: b["name"].as_str().unwrap_or_default().to_owned(), arguments: b["input"].to_string(),
     }).collect();
-    let u = &value["usage"];
-    let usage = Usage { input: ["input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"].iter().filter_map(|k| u[*k].as_u64()).sum(), output: u["output_tokens"].as_u64().unwrap_or(0), cost: None };
+    let usage = anthropic_usage(&value["usage"]);
     Ok(Turn { text, calls, usage, stop: value["stop_reason"].as_str().map_or(Stop::EndTurn, stop_of), raw: Some(value["content"].clone()) })
 }
 

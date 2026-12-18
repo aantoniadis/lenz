@@ -801,7 +801,7 @@ impl Form {
             }
         }
         let mut tokens = field(FieldId::Tokens, "Token limit per question", agent.max_question_tokens.to_string(), Input::Number);
-        tokens.hint = Some(format!("A question stops here and keeps its partial result; default {}", trial::thousands(DEFAULT_QUESTION_TOKENS)));
+        tokens.hint = Some(format!("A question stops after this many new tokens, keeping its partial result; default {}", trial::thousands(DEFAULT_QUESTION_TOKENS)));
         fields.push(tokens);
         // Values typed before a re-layout carry over by field.
         for f in &mut fields {

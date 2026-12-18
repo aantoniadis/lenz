@@ -41,7 +41,7 @@ pub(crate) const BAD: &str = r#"{"case": {"subject": "speed", "value": "'pickup'
 
 pub(crate) fn files() -> Files { Files::new(&[("shop/shipping.py", "def cost(speed):\n    if speed == 'pickup':\n        return 0\n")]) }
 pub(crate) fn task() -> Task { Task::Sketch { unit: at("shop/shipping.py", 1, 3, Some("cost")), case: None, last_attempt: false } }
-fn usage(input: u64, output: u64) -> Usage { Usage { input, output, cost: None } }
+fn usage(input: u64, output: u64) -> Usage { Usage { input, output, ..Usage::default() } }
 fn calls(list: &[(&str, &str)], used: Usage) -> Result<Turn, Error> {
     Ok(Turn { text: String::new(), calls: list.iter().enumerate().map(|(n, (name, args))| ToolCall { id: format!("c{n}"), name: (*name).into(), arguments: (*args).into() }).collect(),
         usage: used, stop: Stop::ToolUse, raw: None })
@@ -76,7 +76,7 @@ fn the_tool_loop_reads_then_submits_and_bad_calls_are_answered_so_the_model_can_
     assert_eq!(sent[0].1, 20, "19 reading tools and the submit tool");
     assert!(seen.iter().any(|p| matches!(p, Progress::Tool { name, is_error: true, .. } if name == "submit_sketch")));
     assert!(matches!(seen.last(), Some(Progress::Tool { is_error: false, .. })));
-    assert!(outcome.report(100_000).starts_with("Done in 3 turns; 3820 tokens"));
+    assert!(outcome.report(100_000).starts_with("Done in 3 turns; 3,820 tokens"));
 }
 
 #[test]
@@ -90,7 +90,18 @@ fn the_question_limit_stops_the_run_keeps_the_partial_result_and_says_so() {
     assert_eq!(outcome.partial.as_deref(), Some(BAD));
     let sent = script.sent.lock().unwrap();
     assert_eq!(sent.iter().map(|s| s.2).collect::<Vec<_>>(), [10_000, 3_000], "each reply is bounded by what is left");
-    assert!(outcome.report(10_000).contains("limit of 10000 tokens per question; 9500 tokens"));
+    assert!(outcome.report(10_000).contains("limit of 10,000 tokens per question; 9,500 tokens"));
+}
+
+/// Every turn reads the ones before it again, from the cache: that does not use up the question's limit.
+#[test]
+fn tokens_read_again_from_the_cache_do_not_use_up_the_limit() {
+    let read = r#"{"file": "shop/shipping.py", "start": 1, "end": 3}"#;
+    let again = |cached| Usage { input: 1_000, cached, output: 100, cost: None };
+    let script = Script::new(vec![calls(&[("read", read)], again(0)), calls(&[("read", read)], again(40_000)), calls(&[("submit_sketch", GOOD)], again(80_000))]);
+    let (outcome, _) = explore_with(&script, Limits::new(10_000), &Cancel::default());
+    assert!(matches!(outcome.ending, Ending::Submitted(_)), "{outcome:?}");
+    assert_eq!((outcome.usage.total(), outcome.usage.cached), (3_300, 120_000));
 }
 
 #[test]
@@ -114,6 +125,8 @@ fn cancelling_stops_between_and_during_turns_and_failures_are_reported() {
     assert_eq!(outcome.report(1), "The endpoint refused the key (401)", "nothing was used, so the report is the reason alone");
     let spent = Outcome { ending: Ending::NoResult("the answer was cut short.".into()), usage: usage(10, 10), turns: 1, partial: None };
     assert_eq!(spent.report(1), "No result: the answer was cut short; 20 tokens (10 in, 10 out)");
+    let cached = Outcome { ending: Ending::Cancelled, usage: Usage { input: 44_003, cached: 205_001, output: 9_038, cost: Some(0.5737362) }, turns: 6, partial: None };
+    assert_eq!(cached.report(200_000), "Cancelled; 53,041 tokens, 0.5737 reported cost (44,003 in, 9,038 out, 205,001 re-read from cache)");
     let refusal = Script::new(vec![Ok(Turn { text: String::new(), calls: vec![], usage: usage(1, 1), stop: Stop::Refusal(String::new()), raw: None })]);
     assert!(matches!(explore_with(&refusal, Limits::new(100_000), &Cancel::default()).0.ending, Ending::NoResult(why) if why.contains("declined")));
 }

@@ -96,7 +96,7 @@ fn openai_streams_text_tool_calls_split_across_chunks_and_usage() {
         r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"read","arguments":"{\"fi"}}]}}]}"#,
         r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"le\": \"a.py\"}"}}]}}]}"#,
         r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
-        r#"{"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":30,"cost":0.0012}}"#,
+        r#"{"choices":[],"usage":{"prompt_tokens":120,"prompt_tokens_details":{"cached_tokens":100},"completion_tokens":30,"cost":0.0012}}"#,
         "[DONE]",
     ]))]);
     let endpoint = openai(&fake);
@@ -107,7 +107,7 @@ fn openai_streams_text_tool_calls_split_across_chunks_and_usage() {
     assert_eq!(turn.text, "Let me look.");
     assert_eq!(turn.calls, vec![ToolCall { id: "call_a".into(), name: "read".into(), arguments: r#"{"file": "a.py"}"#.into() }]);
     assert_eq!(turn.stop, Stop::ToolUse);
-    assert_eq!(turn.usage, Usage { input: 120, output: 30, cost: Some(0.0012) });
+    assert_eq!(turn.usage, Usage { input: 20, cached: 100, output: 30, cost: Some(0.0012) });
     let sent = fake.received.lock().unwrap()[0].clone();
     assert_eq!(sent.line, "POST /v1/chat/completions HTTP/1.1");
     assert_eq!(sent.headers["authorization"], "Bearer sk-secret");
@@ -126,7 +126,7 @@ fn openai_streams_text_tool_calls_split_across_chunks_and_usage() {
 #[test]
 fn anthropic_keeps_thinking_as_sent_and_assembles_tool_input() {
     let fake = serve(vec![Answer::Events(named(&[
-        ("message_start", r#"{"type":"message_start","message":{"usage":{"input_tokens":50,"cache_read_input_tokens":1000,"output_tokens":1}}}"#),
+        ("message_start", r#"{"type":"message_start","message":{"usage":{"input_tokens":50,"cache_creation_input_tokens":200,"cache_read_input_tokens":1000,"output_tokens":1}}}"#),
         ("content_block_start", r#"{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}"#),
         ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"Read it."}}"#),
         ("content_block_delta", r#"{"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig=="}}"#),
@@ -146,7 +146,7 @@ fn anthropic_keeps_thinking_as_sent_and_assembles_tool_input() {
     let (turn, streamed) = ask(&endpoint, &messages, &[read_tool()]);
     let turn = turn.unwrap();
     assert_eq!((streamed.as_str(), turn.stop.clone()), ("Reading.", Stop::ToolUse));
-    assert_eq!(turn.usage, Usage { input: 1050, output: 42, cost: None });
+    assert_eq!(turn.usage, Usage { input: 250, cached: 1000, output: 42, cost: None });
     assert_eq!(turn.calls, vec![ToolCall { id: "toolu_1".into(), name: "read".into(), arguments: r#"{"file":"a.py"}"#.into() }]);
     let raw = turn.raw.clone().unwrap();
     assert_eq!(raw[0], json!({ "type": "thinking", "thinking": "Read it.", "signature": "sig==" }));
