@@ -486,6 +486,21 @@ namespaces, decorators, path aliases), code that needs a bundler or JSX, and cod
 recordable: the Agent says why, and the Activity Log shows "Recording: not recordable: ..." with nothing planned or run.
 A step on a line that throws out of its function is left unread.
 
+Java and Kotlin files share one JVM path: a scratch Java driver that defines `record(...)` and makes the call in it.
+Lenz's helper (`lenz_probe.java`, JDK 17 or later, run by the JDK's source launcher) builds the project first, never
+into the project itself: a Maven project (`pom.xml`) has its dependencies resolved by `mvn dependency:build-classpath`
+and `src/main/java` compiled by javac; a Gradle project (Java or Kotlin) is built by Gradle with every build folder,
+its project cache and Kotlin's `.kotlin` folder moved into the Recording's work folder; any other Java project is
+compiled by javac alone, with the jars in `lib/`. The plan names the build and how long the last one took, and the
+Activity Log the build's time. The helper then runs the driver under the JVM's debugger (JDI) and reads each step as
+its line ends, a method's own line its parameters; a value shows as its `toString()` when its class overrides it (with
+every breakpoint off meanwhile), else as its fields. The JDK is the one `JAVA_HOME` names in the Java language
+server's environment or Lenz's, else `java` on `PATH`. Kotlin records only in Gradle builds; the driver calls Kotlin
+code as Java sees it (`CartKt`, `Companion`). Limits: multi-module Maven builds whose modules depend on each other,
+sources a build plugin generates, and code only a framework container can construct are not recordable; Gradle runs
+without its daemon, so each build starts cold; code on other threads than the one calling `record` is not recorded.
+Checked with JDK 21, Maven 3.9 and Gradle 8.14 with Kotlin 2.0.
+
 The editor's gutter marks the draft's changes against a named baseline in both adapters: **M** (blue) for a modified
 line, **A** (green) for an added one and **D** where lines were deleted above, each a letter and not only a colour.
 Tracked files compare with HEAD (unsaved edits included, so Save keeps the marks), new files say they are new, and

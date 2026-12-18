@@ -4,7 +4,7 @@
 //! runs it in a terminal tab, reads the probes' JSON lines ([`Reader`], bounded and redacted) and maps them onto the
 //! Lineage's steps ([`observe`]): Recorded (with each hit for loops), Not reached in this run, or Mismatch.
 use lenz_agent::result::lineage::Lineage;
-use lenz_agent::result::recording::{File, Recording, Rules};
+use lenz_agent::result::recording::{File, Probes, Recording, Rules};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
@@ -38,6 +38,8 @@ pub struct Variant {
     pub env: &'static [(&'static str, &'static str)],
     /// What the Agent must also know about this way of running: the Rails app is loaded already.
     pub note: &'static str,
+    /// What builds the project first, as in [`Recipe::build`].
+    pub build: &'static str,
 }
 
 /// A probe helper Lenz writes beside the driver: the driver loads it from [`HELPER_ENV`], and it reads which steps
@@ -49,6 +51,8 @@ pub struct Helper {
     pub source: &'static str,
     /// How it reads the steps file.
     pub steps: Steps,
+    /// The command runs the helper, which runs the driver ([`Probes::Run`]); else the driver loads it.
+    pub runs_driver: bool,
 }
 
 /// The steps file's format, as a helper reads it.
@@ -75,9 +79,17 @@ pub enum Runtime {
     /// The Node.js the TypeScript language server's settings select (its `node`, else its `PATH`), else `node` on
     /// Lenz's own `PATH`.
     Node,
+    /// The JDK that `JAVA_HOME` names in the Java language server's environment or Lenz's own, else `java` on that
+    /// environment's `PATH`: the command's `java`.
+    Java,
 }
 
 pub use lenz_agent::result::recording::{HELPER_ENV, STEPS_ENV};
+/// The folder a helper builds the project in, made by the helper and removed with the Recording: `work-<request>` in
+/// the private folder.
+pub const WORK_ENV: &str = "LENZ_PROBE_WORK";
+/// The file in [`WORK_ENV`]'s folder where a helper that builds writes how long the build took, in seconds.
+pub const BUILD_SECONDS: &str = "build-seconds";
 
 /// How one language records: data and instructions for the Agent, not code in the core.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,8 +99,8 @@ pub struct Recipe {
     /// The source files it records, by extension: `rb`.
     pub extensions: &'static [&'static str],
     pub driver: Driver,
-    /// The command, each argument a word; `{driver}` is the driver's path. A program named with a folder
-    /// (`bin/rails`) is in the folder the run happens in.
+    /// The command, each argument a word; `{driver}` is the driver's path and `{helper}` the probe helper's. A
+    /// program named with a folder (`bin/rails`) is in the folder the run happens in.
     pub command: &'static [&'static str],
     /// Other ways to run it, the first whose files a project has replacing [`Recipe::command`] ([`Recipe::for_project`]).
     pub variants: &'static [Variant],
@@ -106,6 +118,9 @@ pub struct Recipe {
     pub edit: bool,
     /// Commands the driver must replace with stand-ins.
     pub stand_ins: &'static [&'static str],
+    /// What builds the project before the run, for the plan (the helper builds, so its time can be shown): empty when
+    /// nothing does.
+    pub build: &'static str,
 }
 
 impl Recipe {
@@ -117,7 +132,7 @@ impl Recipe {
     /// The recipe as it runs in the project at `root`: the first variant whose files all exist there, else as it is.
     pub fn for_project(self, root: &Path) -> Recipe {
         match self.variants.iter().find(|v| v.requires.iter().all(|f| root.join(f).exists())) {
-            Some(v) => Recipe { command: v.command, env: v.env, note: v.note, variants: &[], ..self },
+            Some(v) => Recipe { command: v.command, env: v.env, note: v.note, build: v.build, variants: &[], ..self },
             None => Recipe { variants: &[], ..self },
         }
     }
@@ -125,11 +140,15 @@ impl Recipe {
     /// What the driver may do, for the Agent's submission check.
     pub fn rules(&self) -> Rules {
         Rules { create: self.create || matches!(self.driver, Driver::Project { .. }), edit: self.edit, stand_ins: self.stand_ins.iter().map(|s| (*s).to_owned()).collect(),
-            helper: self.helper.is_some() }
+            probes: match self.helper {
+                None => Probes::Written,
+                Some(h) if h.runs_driver => Probes::Run,
+                Some(_) => Probes::Loaded,
+            } }
     }
 
-    /// The command as the Agent reads it, with `{driver}` named plainly.
-    pub fn command_text(&self) -> String { self.command.join(" ").replace("{driver}", "<driver>") }
+    /// The command as the Agent reads it, with `{driver}` and `{helper}` named plainly.
+    pub fn command_text(&self) -> String { self.command.join(" ").replace("{driver}", "<driver>").replace("{helper}", "<Lenz's helper>") }
 
     /// The instructions with the variant's note, for the Agent.
     pub fn instructions_text(&self) -> String {
@@ -171,12 +190,13 @@ pub fn stand_in_script(name: &str) -> String {
 }
 
 mod bash;
+mod java;
 mod javascript;
 mod python;
 mod ruby;
 
 /// The recipes this build has, by language.
-pub fn recipes() -> &'static [Recipe] { &[ruby::RECIPE, python::RECIPE, bash::RECIPE, javascript::JAVASCRIPT, javascript::TYPESCRIPT_RECIPE] }
+pub fn recipes() -> &'static [Recipe] { &[ruby::RECIPE, python::RECIPE, bash::RECIPE, javascript::JAVASCRIPT, javascript::TYPESCRIPT_RECIPE, java::JAVA, java::KOTLIN_RECIPE] }
 
 /// What one Recording runs, shown for confirmation before anything runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -205,6 +225,8 @@ pub struct Plan {
     pub steps: Vec<Watch>,
     /// Variables the run sets: the runtime's, then the recipe's.
     pub env: Vec<(String, String)>,
+    /// How long the last build of this project took, when the recipe builds and one ran before.
+    pub last_build: Option<std::time::Duration>,
 }
 
 impl Plan {
@@ -227,8 +249,10 @@ impl Plan {
                 (root.join(&relative), relative)
             }
         };
-        let command = recipe.command.iter().map(|a| a.replace("{driver}", &shown)).collect();
-        Ok(Plan { request, recipe, agent: agent.to_owned(), summary, label: label.to_owned(), driver, driver_text, command, root: root.to_owned(), created, edited, stand_ins, steps: Vec::new(), env: Vec::new() })
+        let helper = recipe.helper.map(|h| private.join(h.file).to_string_lossy().into_owned()).unwrap_or_default();
+        let command = recipe.command.iter().map(|a| a.replace("{driver}", &shown).replace("{helper}", &helper)).collect();
+        Ok(Plan { request, recipe, agent: agent.to_owned(), summary, label: label.to_owned(), driver, driver_text, command, root: root.to_owned(), created, edited, stand_ins,
+            steps: Vec::new(), env: Vec::new(), last_build: None })
     }
 
     /// Whether the run happens in a throwaway worktree: the driver changes project files.
@@ -263,6 +287,13 @@ impl Plan {
             false => format!("Changes: {} (only in the throwaway copy)\n", names(&self.edited)),
         });
         if !self.stand_ins.is_empty() { text.push_str(&format!("Stand-ins: {} (programs first on PATH that only log their arguments)\n", self.stand_ins.join(", "))); }
+        if !self.recipe.build.is_empty() {
+            let last = match self.last_build {
+                Some(took) => format!("the last build took {:.1}s", took.as_secs_f64()),
+                None => "its time is shown when it ends".to_owned(),
+            };
+            text.push_str(&format!("Build: {} ({last})\n", self.recipe.build));
+        }
         if let Some(helper) = self.recipe.helper {
             let n = self.steps.len();
             text.push_str(&format!("Probes: Lenz's {} reads the values of {n} step{} as the run passes them\n", helper.file, if n == 1 { "" } else { "s" }));

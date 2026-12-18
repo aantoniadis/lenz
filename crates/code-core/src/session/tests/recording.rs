@@ -50,7 +50,11 @@ fn fixture_of(d: &Path, demo: Demo, recipe: Recipe, driver: String, extra: &[(&s
     std::fs::write(&paths.agents, LOCAL).unwrap();
     let root = d.join("project");
     std::fs::create_dir_all(&root).unwrap();
-    for (path, content) in demo.files { std::fs::write(root.join(path), content).unwrap(); }
+    for (path, content) in demo.files {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, content).unwrap();
+    }
     for (path, content, executable) in extra {
         let file = root.join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -104,7 +108,8 @@ fn finished(s: &mut Session) {
 
 fn settle_long(s: &mut Session, done: impl Fn(&Session) -> bool) {
     let rx = s.completions();
-    let until = std::time::Instant::now() + Duration::from_secs(60);
+    // A JVM Recording builds the project first: Gradle without its daemon can take a while on a busy machine.
+    let until = std::time::Instant::now() + Duration::from_secs(180);
     while !done(s) {
         assert!(std::time::Instant::now() < until, "timed out: {:?}", s.state().messages);
         if let Ok(c) = rx.recv_blocking_timeout() { s.dispatch(c); }
@@ -681,5 +686,79 @@ mod languages {
         assert!(f.s.state().messages.iter().any(|m| m == said), "{:?}", f.s.state().messages);
         assert_eq!(view(&f.s).log.last().map(String::as_str), Some(said));
         assert!(private(&f.s).is_empty(), "{:?}", private(&f.s));
+    }
+
+    const CART_JAVA: &str = "package shop;\n\npublic class Cart {\n    int total;\n    public int add(String item, String qty) {\n        int count = Integer.parseInt(qty);\n        this.total = count * 2;\n        return count;\n    }\n}\n";
+    const ORDERS_JAVA: &str = "package shop;\n\npublic class Orders {\n    public static int create(java.util.Map<String, String> params) {\n        String qty = params.get(\"qty\");\n        return new Cart().add(null, qty);\n    }\n}\n";
+    const JAVA_DRIVER: &str = "import java.util.Map;\nimport java.util.concurrent.Callable;\n\npublic class Recording {\n    static <T> T record(Callable<T> call) throws Exception { return call.call(); }\n\n    public static void main(String[] args) throws Exception {\n        Map<String, String> params = Map.of(\"qty\", \"5\");\n        Object count = record(() -> shop.Orders.create(params));\n        System.out.println(count);\n    }\n}\n";
+
+    /// A JDK: `java` with `javac` beside it (JDI comes with every JDK).
+    fn jdk() -> bool { installed("java") && installed("javac") }
+
+    fn assert_jvm_recorded(f: &Fixture) {
+        assert_eq!(view(&f.s).status_text(), "4 steps · Recorded 4 of 4 steps · 4 differ from the Agent's examples", "{:?} {:?}", view(&f.s).log, f.s.state().messages);
+        assert_eq!([hits(f, 0), hits(f, 1), hits(f, 2), hits(f, 3)], [vec!["\"5\"".to_owned()], vec!["\"5\"".to_owned()], vec!["5".to_owned()], vec!["10".to_owned()]]);
+        assert!(f.s.state().messages.iter().any(|m| m.starts_with("Recording: the build took ")), "{:?}", f.s.state().messages);
+    }
+
+    /// The home folder's cache of a build tool, where a test finds out whether it can build without downloading.
+    fn cached(var: Option<&str>, under_home: &str, path: &str) -> bool {
+        let base = var.and_then(std::env::var_os).map(PathBuf::from).or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(under_home)));
+        base.is_some_and(|b| b.join(path).is_dir())
+    }
+
+    /// No build tool: javac compiles the project into Lenz's work folder, and JDI reads the steps, a method's own line
+    /// its parameter. The next plan names the last build's time.
+    #[test]
+    fn java_records_through_the_jvm_debugger_and_builds_outside_the_project() {
+        if !jdk() { eprintln!("skipped: no JDK"); return; }
+        let demo = node_demo(("shop/Cart.java", CART_JAVA), ("shop/Orders.java", ORDERS_JAVA), [5, 5, 6, 7]);
+        let (_d, mut f, text) = recorded(demo, "Java", recording(JAVA_DRIVER, &[], &[]), &[]);
+        assert!(text.contains("(Java, driver by local)") && text.contains("lenz_probe.java javac ") && text.contains("recording-1.java"), "{text}");
+        assert!(text.contains("Build: javac compiles the project's .java files into Lenz's private folder (its time is shown when it ends)"), "{text}");
+        assert!(f.agent.asked.lock().unwrap()[1].contains("record(() -> ...)"));
+        assert_jvm_recorded(&f);
+        record(&mut f.s);
+        let again = planned(&mut f.s);
+        assert!(again.contains("(the last build took ") && again.contains("s)\n"), "{again}");
+        f.s.dispatch(Command::RecordingChoice(RecordingChoice::Cancel));
+        finished(&mut f.s);
+        assert!(private(&f.s).iter().all(|n| n.starts_with("lenz_probe.")), "{:?}", private(&f.s));
+    }
+
+    const POM: &str = "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>shop</groupId>\n  <artifactId>shop</artifactId>\n  <version>1.0</version>\n</project>\n";
+
+    /// Maven resolves the dependencies and javac compiles into Lenz's work folder: no target/ in the project.
+    /// Skipped without Maven or with no dependency plugin in its local repository (the test downloads nothing).
+    #[test]
+    fn java_records_a_maven_project_without_its_target_folder() {
+        if !jdk() || !installed("mvn") || !cached(None, ".m2/repository", "org/apache/maven/plugins/maven-dependency-plugin") {
+            eprintln!("skipped: no Maven with its dependency plugin cached"); return;
+        }
+        let demo = node_demo(("src/main/java/shop/Cart.java", CART_JAVA), ("src/main/java/shop/Orders.java", ORDERS_JAVA), [5, 5, 6, 7]);
+        let (_d, f, text) = recorded(demo, "Java", recording(JAVA_DRIVER, &[], &[]), &[("pom.xml", POM, false)]);
+        assert!(text.contains("lenz_probe.java maven ") && text.contains("Build: Maven resolves the dependencies"), "{text}");
+        assert_jvm_recorded(&f);
+    }
+
+    const GRADLE_SETTINGS: &str = "rootProject.name = \"shop\"\n";
+    const GRADLE_BUILD: &str = "plugins { kotlin(\"jvm\") version \"2.0.21\" }\nrepositories { mavenCentral() }\n";
+    const CART_KT: &str = "package shop\n\nclass Cart {\n    var total = 0\n    fun add(item: String?, qty: String): Int {\n        val count = qty.toInt()\n        total = count * 2\n        return count\n    }\n}\n";
+    const ORDERS_KT: &str = "package shop\n\nfun create(params: Map<String, String>): Int {\n    val qty = params.getValue(\"qty\")\n    return Cart().add(null, qty)\n}\n";
+
+    /// Gradle builds with every build folder moved into Lenz's work folder: no build/, .gradle or .kotlin in the
+    /// project. Skipped without Gradle or with Kotlin's Gradle plugin 2.0.21 not in its cache.
+    #[test]
+    fn kotlin_records_a_gradle_project_without_its_build_folders() {
+        if !jdk() || !installed("gradle") || !cached(Some("GRADLE_USER_HOME"), ".gradle", "caches/modules-2/files-2.1/org.jetbrains.kotlin/kotlin-gradle-plugin/2.0.21") {
+            eprintln!("skipped: no Gradle with Kotlin's plugin cached"); return;
+        }
+        let driver = JAVA_DRIVER.replace("shop.Orders.create(params)", "shop.OrdersKt.create(params)");
+        let demo = node_demo(("src/main/kotlin/shop/Cart.kt", CART_KT), ("src/main/kotlin/shop/Orders.kt", ORDERS_KT), [4, 5, 6, 7]);
+        let extra = [("settings.gradle.kts", GRADLE_SETTINGS, false), ("build.gradle.kts", GRADLE_BUILD, false)];
+        let (_d, f, text) = recorded(demo, "Kotlin", recording(&driver, &[], &[]), &extra);
+        assert!(text.contains("(Kotlin, driver by local)") && text.contains("lenz_probe.java gradle ") && text.contains("Build: Gradle compiles"), "{text}");
+        assert!(f.agent.asked.lock().unwrap()[1].contains("static methods of its CartKt class"));
+        assert_jvm_recorded(&f);
     }
 }

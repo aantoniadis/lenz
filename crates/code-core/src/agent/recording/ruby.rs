@@ -7,7 +7,7 @@
 use super::{Driver, Helper, Recipe, Runtime, Steps, Variant};
 
 /// The helper the driver requires: Ruby 2.6 or later (`TracePoint#enable` with a block).
-pub const HELPER: Helper = Helper { file: "lenz_probe.rb", source: include_str!("lenz_probe.rb"), steps: Steps::Json };
+pub const HELPER: Helper = Helper { file: "lenz_probe.rb", source: include_str!("lenz_probe.rb"), steps: Steps::Json, runs_driver: false };
 
 const INSTRUCTIONS: &str = "\
 Write a Ruby script; it is a scratch file outside the project, and the working directory is the project's root.
@@ -36,8 +36,8 @@ pub const RECIPE: Recipe = Recipe {
     driver: Driver::Scratch { extension: "rb" },
     command: &["ruby", "{driver}"],
     variants: &[
-        Variant { requires: &["bin/rails"], command: &["bin/rails", "runner", "{driver}"], env: &[("DISABLE_SPRING", "1"), ("DISABLE_BOOTSNAP", "1"), ("BUNDLE_FROZEN", "true")], note: RAILS },
-        Variant { requires: &["Gemfile", "Gemfile.lock"], command: &["bundle", "exec", "ruby", "{driver}"], env: &[("BUNDLE_FROZEN", "true")], note: BUNDLED },
+        Variant { requires: &["bin/rails"], command: &["bin/rails", "runner", "{driver}"], env: &[("DISABLE_SPRING", "1"), ("DISABLE_BOOTSNAP", "1"), ("BUNDLE_FROZEN", "true")], note: RAILS, build: "" },
+        Variant { requires: &["Gemfile", "Gemfile.lock"], command: &["bundle", "exec", "ruby", "{driver}"], env: &[("BUNDLE_FROZEN", "true")], note: BUNDLED, build: "" },
     ],
     env: &[],
     runtime: Runtime::Ruby,
@@ -47,4 +47,5 @@ pub const RECIPE: Recipe = Recipe {
     create: false,
     edit: false,
     stand_ins: &[],
+    build: "",
 };

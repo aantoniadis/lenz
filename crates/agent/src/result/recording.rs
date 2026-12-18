@@ -67,8 +67,21 @@ pub struct Rules {
     pub edit: bool,
     /// Commands a driver must replace with stand-ins, by name; it may add others.
     pub stand_ins: Vec<String>,
-    /// The recipe has a probe helper: the driver loads it ([`HELPER_ENV`]) instead of writing probes.
-    pub helper: bool,
+    /// Where the probes come from.
+    pub probes: Probes,
+}
+
+/// Where a recipe's probes come from, which decides what its driver must contain.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Probes {
+    /// The driver writes them to the file in [`PROBE_ENV`].
+    #[default]
+    Written,
+    /// The driver loads the recipe's probe helper ([`HELPER_ENV`]), which writes them.
+    Loaded,
+    /// The recipe's probe helper runs the driver and records while the driver's own `record(...)` method runs, so
+    /// the driver defines it.
+    Run,
 }
 
 /// A checked driver.
@@ -111,10 +124,11 @@ pub fn check(submission: &Submission, rules: &Rules, snapshot: &dyn Snapshot) ->
     problems.text("summary", &submission.summary, SUMMARY, false);
     if submission.driver.trim().is_empty() { problems.add("driver", "must not be empty"); }
     if submission.driver.len() > MAX_DRIVER { problems.add("driver", format!("{} KiB; keep it under {} KiB", submission.driver.len() / 1024, MAX_DRIVER / 1024)); }
-    match rules.helper {
-        true if !submission.driver.contains(HELPER_ENV) => problems.add("driver", format!("load Lenz's probe helper from the path in the {HELPER_ENV} environment variable")),
-        false if !submission.driver.contains(PROBE_ENV) => problems.add("driver", format!("write the probes to the file named by the {PROBE_ENV} environment variable")),
-        _ => {}
+    match rules.probes {
+        Probes::Loaded if !submission.driver.contains(HELPER_ENV) => problems.add("driver", format!("load Lenz's probe helper from the path in the {HELPER_ENV} environment variable")),
+        Probes::Written if !submission.driver.contains(PROBE_ENV) => problems.add("driver", format!("write the probes to the file named by the {PROBE_ENV} environment variable")),
+        Probes::Run if !submission.driver.contains("record(") => problems.add("driver", "define record(...) and make the call in it: Lenz's helper records while it runs"),
+        Probes::Written | Probes::Loaded | Probes::Run => {}
     }
     let mut seen: Vec<String> = Vec::new();
     let mut files = |list: &[FileIn], field: &str, allowed: bool, why: &str, existing: bool, problems: &mut Problems| {
@@ -174,7 +188,7 @@ mod tests {
 
     #[test]
     fn created_files_are_new_edited_files_exist_and_paths_stay_inside() {
-        let rules = Rules { create: true, edit: true, stand_ins: vec![], helper: false };
+        let rules = Rules { create: true, edit: true, stand_ins: vec![], probes: Probes::Written };
         let driver = "ENV['LENZ_PROBE_FILE']";
         let refused = submitted(serde_json::json!({ "summary": "x", "driver": driver,
             "created": [{"path": "cart.rb", "content": ""}, {"path": "../out.rb", "content": ""}, {"path": "t.rb", "content": ""}],
@@ -191,7 +205,7 @@ mod tests {
 
     #[test]
     fn the_recipes_stand_ins_are_required_and_named_plainly() {
-        let rules = Rules { create: false, edit: false, stand_ins: vec!["rm".into(), "curl".into()], helper: false };
+        let rules = Rules { create: false, edit: false, stand_ins: vec!["rm".into(), "curl".into()], probes: Probes::Written };
         let driver = "rm() { :; }; echo > \"$LENZ_PROBE_FILE\"";
         let refused = submitted(serde_json::json!({ "summary": "x", "driver": driver, "stand_ins": ["rm", "rm -rf"] }), &rules).unwrap_err();
         let text = refused.to_string();
@@ -210,10 +224,19 @@ mod tests {
 
     #[test]
     fn with_a_probe_helper_the_driver_loads_it_instead_of_writing_probes() {
-        let rules = Rules { helper: true, ..Rules::default() };
+        let rules = Rules { probes: Probes::Loaded, ..Rules::default() };
         let refused = submitted(serde_json::json!({ "summary": "x", "driver": "File.write(ENV['LENZ_PROBE_FILE'], 1)" }), &rules).unwrap_err();
         assert!(refused.to_string().contains("driver: load Lenz's probe helper from the path in the LENZ_PROBE_HELPER environment variable"), "{refused}");
         let driver = "require ENV.fetch(\"LENZ_PROBE_HELPER\")\nLenzProbe.record { Cart.new.add(1) }\n";
+        assert!(submitted(serde_json::json!({ "summary": "x", "driver": driver }), &rules).is_ok());
+    }
+
+    #[test]
+    fn when_the_helper_runs_the_driver_the_driver_defines_record() {
+        let rules = Rules { probes: Probes::Run, ..Rules::default() };
+        let refused = submitted(serde_json::json!({ "summary": "x", "driver": "class R { public static void main(String[] a) { new Cart().add(1); } }" }), &rules).unwrap_err();
+        assert!(refused.to_string().contains("driver: define record(...) and make the call in it"), "{refused}");
+        let driver = "class R { static <T> T record(java.util.concurrent.Callable<T> c) throws Exception { return c.call(); }\n public static void main(String[] a) throws Exception { record(() -> new Cart().add(1)); } }";
         assert!(submitted(serde_json::json!({ "summary": "x", "driver": driver }), &rules).is_ok());
     }
 }

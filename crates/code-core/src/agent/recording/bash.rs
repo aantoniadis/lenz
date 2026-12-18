@@ -6,7 +6,7 @@
 use super::{Driver, Helper, Recipe, Runtime, Steps};
 
 /// The helper the driver sources.
-pub const HELPER: Helper = Helper { file: "lenz_probe.sh", source: include_str!("lenz_probe.sh"), steps: Steps::Tabs };
+pub const HELPER: Helper = Helper { file: "lenz_probe.sh", source: include_str!("lenz_probe.sh"), steps: Steps::Tabs, runs_driver: false };
 
 const INSTRUCTIONS: &str = "\
 Write a Bash script; it is a scratch file outside the project, and the working directory is the project's root.
@@ -35,4 +35,5 @@ pub const RECIPE: Recipe = Recipe {
     create: false,
     edit: false,
     stand_ins: &["rm", "mv", "curl", "wget", "git", "ssh", "scp", "rsync", "sudo"],
+    build: "",
 };

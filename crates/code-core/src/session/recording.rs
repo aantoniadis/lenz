@@ -10,6 +10,7 @@ use super::*;
 use super::test_runs::PrivateDir;
 use crate::agent::context::{Ask as PackAsk, Wanted};
 use crate::agent::recording::{self as rec, Plan, Reader, Recipe};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use lenz_agent::ask::{self, Place, RecordingStep};
 #[cfg(any(test, feature = "test-support"))]
@@ -103,7 +104,7 @@ pub struct Prepared {
 enum Phase {
     Idle,
     /// Gathering the code, waiting for the first-send confirmation, or the Agent writing the driver.
-    Asking { lineage: u64, recipe: Recipe },
+    Asking { lineage: u64, recipe: Box<Recipe> },
     /// The plan waits for Run or Cancel.
     Confirming { lineage: u64, plan: Box<Plan> },
     /// A worker makes the worktree and writes the files.
@@ -148,12 +149,14 @@ pub(super) struct RecordingEnv {
     dir: Option<PrivateDir>,
     /// Cleanups still running, so tests (and a quick second Recording) can wait for them.
     cleaning: usize,
+    /// How long each project's last build took, for the next plan.
+    builds: HashMap<PathBuf, std::time::Duration>,
 }
 
 impl RecordingEnv {
     pub(super) fn user() -> RecordingEnv {
         RecordingEnv { runner: Arc::new(ask::Agents), recipes: rec::recipes().to_vec(), cancel: Cancel::default(), next: 0, phase: Phase::Idle,
-            review: None, dir: None, cleaning: 0 }
+            review: None, dir: None, cleaning: 0, builds: HashMap::new() }
     }
 
     fn restart(&mut self) -> u64 {
@@ -290,12 +293,12 @@ impl Session {
         let agent = match self.choose_agent(Feature::Lineage) {
             Ok(agent) => agent,
             Err(why) => {
-                self.recording_env.phase = Phase::Asking { lineage, recipe };
+                self.recording_env.phase = Phase::Asking { lineage, recipe: Box::new(recipe) };
                 return self.recording_failed(why);
             }
         };
         let Some(workspace) = self.agent_workspace() else { return Effect::default() };
-        self.recording_env.phase = Phase::Asking { lineage, recipe };
+        self.recording_env.phase = Phase::Asking { lineage, recipe: Box::new(recipe) };
         self.recording_note(lineage, format!("Recording: gathering the code for {}", agent.id));
         let (tx, cancel, budget) = (self.tx.clone(), self.recording_env.cancel.clone(), ask::budget(&agent));
         let text = self.recording_question(recipe).unwrap_or_default();
@@ -336,7 +339,15 @@ impl Session {
             rec::Runtime::Ruby => crate::semantics::provider::ruby_provider_env(settings),
             rec::Runtime::Node => crate::semantics::provider::PROVIDERS.iter().find(|p| p.id == "typescript-language-server")
                 .map(|p| settings.launch(p).env).unwrap_or_default(),
+            rec::Runtime::Java => crate::semantics::provider::PROVIDERS.iter().find(|p| p.id == "jdtls")
+                .map(|p| settings.launch(p).env).unwrap_or_default(),
         };
+        if plan.recipe.runtime == rec::Runtime::Java && let Some(program) = plan.command.first_mut() && program == "java" {
+            // The JDK JAVA_HOME names, as Maven and Gradle find it.
+            let home = env.iter().rev().find(|(k, _)| k == "JAVA_HOME").map(|(_, v)| PathBuf::from(v)).or_else(|| std::env::var_os("JAVA_HOME").map(PathBuf::from));
+            let java = home.map(|h| h.join("bin").join(if cfg!(windows) { "java.exe" } else { "java" })).filter(|j| j.is_file());
+            if let Some(java) = java { *program = java.to_string_lossy().into_owned(); }
+        }
         if let Some(program) = plan.command.first_mut() {
             if plan.recipe.runtime == rec::Runtime::Python && program == "python" {
                 let project = self.state.project.as_ref().map(|p| p.root().to_path_buf());
@@ -448,7 +459,8 @@ impl Session {
             return self.recording_prepared(request, prepared);
         }
         if request != self.recording_env.next { return Effect::default(); }
-        let Phase::Asking { lineage, recipe } = self.recording_env.phase else { return Effect::default() };
+        let Phase::Asking { lineage, ref recipe } = self.recording_env.phase else { return Effect::default() };
+        let recipe = **recipe;
         match event {
             RecordingEvent::Progress(line) => { self.recording_note(lineage, format!("Recording: {line}")); repaint }
             RecordingEvent::Failed(why) => self.recording_failed(why),
@@ -471,6 +483,7 @@ impl Session {
                         match Plan::new(request, recipe, &agent, &label, recording, &root, &private) {
                             Ok(mut plan) => {
                                 if recipe.helper.is_some() { plan.steps = self.recording_watches(); }
+                                if !recipe.build.is_empty() { plan.last_build = self.recording_env.builds.get(&root).copied(); }
                                 let asked = self.recording_view(lineage).map(|v| root.join(&v.question.at.file)).unwrap_or_else(|| root.clone());
                                 self.recording_runtime(&mut plan, &asked);
                                 self.state.messages.push(format!("Recording: {report}"));
@@ -492,7 +505,8 @@ impl Session {
 
     /// Runs the Agent once the question may be sent.
     fn recording_ask(&mut self, request: u64, agent: Agent, pack: String) -> Effect {
-        let Phase::Asking { lineage, recipe } = self.recording_env.phase else { return Effect::default() };
+        let Phase::Asking { lineage, ref recipe } = self.recording_env.phase else { return Effect::default() };
+        let recipe = **recipe;
         if request != self.recording_env.next { return Effect::default(); }
         self.recording_note(lineage, format!("Recording: asking {} for a driver", agent.id));
         let Some(text) = self.recording_question(recipe) else { return self.recording_failed("the Lineage closed".into()) };
@@ -654,6 +668,7 @@ impl Session {
         if let Some(dir) = probe.parent() && let Some(helper) = plan.recipe.helper {
             env.push((rec::HELPER_ENV.into(), dir.join(helper.file).into_os_string()));
             env.push((rec::STEPS_ENV.into(), dir.join(steps_file(request)).into_os_string()));
+            env.push((rec::WORK_ENV.into(), dir.join(work_dir(request)).into_os_string()));
         }
         let program = crate::terminal::Program { program, args: args.iter().map(Into::into).collect(), env, cwd: prepared.cwd.clone(), label };
         let editing = !self.state.terminal.focused();
@@ -722,6 +737,13 @@ impl Session {
             "Recording: the Lineage closed; nothing recorded".to_owned()
         };
         self.state.messages.push(message);
+        if !plan.recipe.build.is_empty() && let Ok(dir) = self.recording_env.private_dir() {
+            let written = std::fs::read_to_string(dir.join(work_dir(plan.request)).join(rec::BUILD_SECONDS)).ok();
+            if let Some(took) = written.and_then(|t| t.trim().parse::<f64>().ok()).and_then(|s| std::time::Duration::try_from_secs_f64(s).ok()) {
+                self.recording_env.builds.insert(plan.root.clone(), took);
+                self.state.messages.push(format!("Recording: the build took {:.1}s", took.as_secs_f64()));
+            }
+        }
         let added = if cancelled { Vec::new() } else { plan.created.clone() };
         self.recording_clean(plan.request, prepared, Some(&plan), added);
         for problem in problems { self.state.messages.push(format!("Recording: {problem}")); }
@@ -750,10 +772,12 @@ impl Session {
             remove_empty(&folders);
         }
         let mut scratch: Vec<PathBuf> = Vec::new();
+        let mut work = None;
         if let Some(plan) = plan.filter(|p| p.scratch()) { scratch.push(plan.driver.clone()); }
         if let Ok(dir) = self.recording_env.private_dir() {
             scratch.push(dir.join(format!("probe-{request}.jsonl")));
             scratch.push(dir.join(steps_file(request)));
+            work = Some(dir.join(work_dir(request)));
         }
         self.recording_env.cleaning += 1;
         let tx = self.tx.clone();
@@ -761,6 +785,10 @@ impl Session {
             let mut problems = problems;
             for file in scratch { let _ = std::fs::remove_file(file); }
             if let Some(dir) = stand_ins { let _ = std::fs::remove_dir_all(dir); }
+            // The helper's builds, when it made one.
+            if let Some(dir) = work && let Err(why) = std::fs::remove_dir_all(&dir) && why.kind() != std::io::ErrorKind::NotFound {
+                problems.push(format!("Lenz could not remove its build folder {} ({why})", dir.display()));
+            }
             if let Some(mut worktree) = worktree && let Err(why) = worktree.remove() { problems.push(why); }
             let _ = tx.send_blocking(Completion::Recording { request, event: RecordingEvent::Cleaned(problems) });
         });
@@ -817,6 +845,9 @@ fn prepare(plan: &Plan, private: &Path) -> Result<Prepared, String> {
 
 /// The steps file of run `request`, in the private folder.
 fn steps_file(request: u64) -> String { format!("steps-{request}.json") }
+
+/// The folder a helper builds run `request`'s project in ([`rec::WORK_ENV`]), in the private folder.
+fn work_dir(request: u64) -> String { format!("work-{request}") }
 
 /// The program to start for `name`: one named with a relative folder (`bin/rails`) is in `cwd`, the folder the run
 /// happens in; others as they are (a bare name was looked up when the plan was made, else the terminal finds it).
@@ -910,7 +941,7 @@ pub mod recording_demo {
     /// The demo's recipe: a scratch shell driver run with `sh`.
     pub const RECIPE: Recipe = Recipe { language: "Ruby", extensions: &["rb"], driver: Driver::Scratch { extension: "sh" }, command: &["sh", "{driver}"],
         variants: &[], env: &[], runtime: Runtime::Plain, helper: None, instructions: "Write a POSIX shell script.", note: "", create: false, edit: false,
-        stand_ins: &[] };
+        stand_ins: &[], build: "" };
 
     /// Probes for the demo's first three steps (count twice, as in a loop); the last step is not reached.
     pub const DRIVER: &str = "p() { printf '%s\\n' \"$1\" >> \"$LENZ_PROBE_FILE\"; }\n\

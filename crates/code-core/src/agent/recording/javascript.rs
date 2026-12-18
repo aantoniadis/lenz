@@ -6,7 +6,7 @@
 use super::{Driver, Helper, Recipe, Runtime, Steps};
 
 /// The helper the driver requires.
-pub const HELPER: Helper = Helper { file: "lenz_probe.cjs", source: include_str!("lenz_probe.cjs"), steps: Steps::Json };
+pub const HELPER: Helper = Helper { file: "lenz_probe.cjs", source: include_str!("lenz_probe.cjs"), steps: Steps::Json, runs_driver: false };
 
 const INSTRUCTIONS: &str = "\
 Write an ES module (it runs as a .mjs file; top-level await works); it is a scratch file outside the project, and the \
@@ -45,6 +45,7 @@ pub const JAVASCRIPT: Recipe = Recipe {
     create: false,
     edit: false,
     stand_ins: &[],
+    build: "",
 };
 
 /// TypeScript's recipe: JavaScript's, with types stripped (Node 22.6 or later; on by default from 23.6).

@@ -3,7 +3,7 @@ use lenz_agent::result::lineage::{Direction, Node, NodeKind};
 use lenz_agent::result::{Anchor, Pinned, Support, Value};
 
 const RECIPE: Recipe = Recipe { language: "Shell", extensions: &["sh"], driver: Driver::Scratch { extension: "sh" }, command: &["sh", "{driver}"],
-    variants: &[], env: &[], runtime: Runtime::Plain, helper: None, instructions: "Write a POSIX shell script.", note: "", create: false, edit: false, stand_ins: &[] };
+    variants: &[], env: &[], runtime: Runtime::Plain, helper: None, instructions: "Write a POSIX shell script.", note: "", create: false, edit: false, stand_ins: &[], build: "" };
 
 fn node(file: &str, line: u32, label: &str, value: Option<&str>) -> Node {
     Node { id: label.into(), kind: NodeKind::Transform, source: None, anchor: Pinned { anchor: Anchor { file: file.into(), start: line, end: line, symbol: None }, hash: String::new() },
@@ -123,7 +123,7 @@ fn a_plan_names_what_runs_where_and_which_files_it_adds_and_changes() {
     std::fs::write(root.join("test/lenz_recording_test.rb"), "").unwrap();
     assert_eq!(Plan::new(9, project, "local", "count", recording(vec![], vec![]), &root, &private).unwrap_err(), "test/lenz_recording_test.rb already exists; remove it before recording");
     assert!(RECIPE.records("lib/x.sh") && !RECIPE.records("x.rb"));
-    assert_eq!(project.rules(), Rules { create: true, edit: true, stand_ins: vec![], helper: false }, "a project driver adds a file");
+    assert_eq!(project.rules(), Rules { create: true, edit: true, stand_ins: vec![], probes: Probes::Written }, "a project driver adds a file");
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn a_project_s_files_select_how_its_ruby_runs() {
     let dir = tempfile::tempdir().unwrap();
     let ruby = *recipes().iter().find(|r| r.language == "Ruby").expect("Ruby's recipe");
     assert!(ruby.records("app/models/cart.rb") && ruby.records("lib/tasks/x.rake") && !ruby.records("cart.py"));
-    assert_eq!(ruby.rules(), Rules { create: false, edit: false, stand_ins: vec![], helper: true }, "a scratch driver that loads the helper");
+    assert_eq!(ruby.rules(), Rules { create: false, edit: false, stand_ins: vec![], probes: Probes::Loaded }, "a scratch driver that loads the helper");
     let plain = ruby.for_project(dir.path());
     assert_eq!((plain.command_text(), plain.env, plain.instructions_text()), ("ruby <driver>".to_owned(), &[][..], ruby.instructions.to_owned()));
     std::fs::write(dir.path().join("Gemfile"), "").unwrap();
@@ -198,7 +198,7 @@ fn each_extension_has_one_recipe_and_typescript_runs_with_its_types_stripped() {
     let by = |language: &str| *recipes().iter().find(|r| r.language == language).expect("a recipe");
     let (js, ts) = (by("JavaScript"), by("TypeScript"));
     assert!(js.records("src/a.mjs") && js.records("a.cjs") && !js.records("a.ts") && ts.records("a.mts") && !ts.records("a.tsx"));
-    assert_eq!(js.rules(), Rules { create: false, edit: false, stand_ins: vec![], helper: true });
+    assert_eq!(js.rules(), Rules { create: false, edit: false, stand_ins: vec![], probes: Probes::Loaded });
     assert_eq!((js.command_text(), ts.command_text()), ("node <driver>".to_owned(), "node --experimental-strip-types --disable-warning=ExperimentalWarning <driver>".to_owned()));
     assert!(ts.instructions_text().contains("type stripping") && js.instructions_text().contains("not_recordable"));
 }
@@ -226,4 +226,36 @@ fn the_javascript_helper_reads_steps_across_await_calls_and_exceptions() {
     reader.poll();
     let seen: Vec<(u32, &str, &str)> = reader.records.iter().map(|p| (p.line, p.name.as_str(), p.value.as_str())).collect();
     assert_eq!(seen, [(3, "twice", "6"), (7, "a", "7"), (8, "b", "70"), (11, "c", "0"), (13, "c", "-1"), (19, "o.v", "2"), (19, "o.v.toFixed", "[Function: toFixed]")], "{:?}", reader.records);
+}
+
+#[test]
+fn a_jvm_project_s_build_files_select_its_build_and_the_plan_names_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, private) = (dir.path().join("project"), dir.path().join("private"));
+    std::fs::create_dir_all(&root).unwrap();
+    let by = |language: &str| *recipes().iter().find(|r| r.language == language).expect("a recipe");
+    let (java, kotlin) = (by("Java"), by("Kotlin"));
+    assert_eq!(java.rules().probes, Probes::Run, "the helper runs the driver");
+    let build = |recipe: Recipe| { let r = recipe.for_project(&root); (r.command_text(), r.build) };
+    assert_eq!(build(java), ("java <Lenz's helper> javac <driver>".to_owned(), "javac compiles the project's .java files into Lenz's private folder"));
+    for file in ["settings.gradle", "build.gradle", "build.gradle.kts"] {
+        std::fs::write(root.join(file), "").unwrap();
+        assert_eq!(build(java).0, "java <Lenz's helper> gradle <driver>", "{file}");
+    }
+    std::fs::write(root.join("pom.xml"), "").unwrap();
+    assert_eq!(build(java).0, "java <Lenz's helper> maven <driver>");
+    assert!(build(java).1.starts_with("Maven resolves the dependencies"));
+    assert_eq!(build(kotlin).0, "java <Lenz's helper> gradle <driver>", "Kotlin builds with Gradle only");
+    assert!(kotlin.instructions_text().contains("CartKt") && kotlin.instructions_text().contains("record(() -> ...)"));
+
+    let recording = Recording { summary: "Adds 5".into(), driver: "class R { static <T> T record(Callable<T> c) {} }".into(), created: vec![], edited: vec![],
+        stand_ins: vec![], not_recordable: None };
+    let mut plan = Plan::new(3, java.for_project(&root), "local", "count", recording, &root, &private).unwrap();
+    let helper = private.join("lenz_probe.java").to_string_lossy().into_owned();
+    assert_eq!(plan.command, ["java".to_owned(), helper, "maven".into(), private.join("recording-3.java").to_string_lossy().into_owned()]);
+    assert!(plan.text().contains("Build: Maven resolves the dependencies (mvn dependency:build-classpath) and javac compiles src/main/java into Lenz's private folder (its time is shown when it ends)\n"), "{}", plan.text());
+    plan.last_build = Some(std::time::Duration::from_millis(12_340));
+    assert!(plan.text().contains("into Lenz's private folder (the last build took 12.3s)\n"), "{}", plan.text());
+    plan.recipe = by("Ruby");
+    assert!(!plan.text().contains("Build:"), "a recipe that does not build names none");
 }

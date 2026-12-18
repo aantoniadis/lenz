@@ -5,7 +5,7 @@
 use super::{Driver, Helper, Recipe, Runtime, Steps, Variant};
 
 /// The helper the driver imports.
-pub const HELPER: Helper = Helper { file: "lenz_probe.py", source: include_str!("lenz_probe.py"), steps: Steps::Json };
+pub const HELPER: Helper = Helper { file: "lenz_probe.py", source: include_str!("lenz_probe.py"), steps: Steps::Json, runs_driver: false };
 
 const INSTRUCTIONS: &str = "\
 Write a Python 3 script; it is a scratch file outside the project, and the working directory is the project's root.
@@ -30,7 +30,7 @@ pub const RECIPE: Recipe = Recipe {
     extensions: &["py"],
     driver: Driver::Scratch { extension: "py" },
     command: &["python", "{driver}"],
-    variants: &[Variant { requires: &["manage.py"], command: &["python", "{driver}"], env: &[("PYTHONDONTWRITEBYTECODE", "1")], note: DJANGO }],
+    variants: &[Variant { requires: &["manage.py"], command: &["python", "{driver}"], env: &[("PYTHONDONTWRITEBYTECODE", "1")], note: DJANGO, build: "" }],
     env: &[("PYTHONDONTWRITEBYTECODE", "1")],
     runtime: Runtime::Python,
     helper: Some(HELPER),
@@ -39,4 +39,5 @@ pub const RECIPE: Recipe = Recipe {
     create: false,
     edit: false,
     stand_ins: &[],
+    build: "",
 };
