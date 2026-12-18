@@ -171,6 +171,9 @@ pub(crate) enum Details {
     /// The first-send confirmation: an AI command would send this project's code to a remote Agent. Enter or S
     /// sends, Escape or C cancels, as in the GUI.
     Consent,
+    /// A Recording's plan (R runs; Escape or C cancels; Enter does nothing) or a file it added to the project (K
+    /// keeps; R or Escape removes), as in the GUI.
+    Recording,
 }
 pub(crate) struct Modal {
     pub kind: Prompt,
@@ -760,9 +763,16 @@ impl App {
     }
     pub(crate) fn show_documentation(&mut self) {
         // The core's commit popup opens, follows and closes its dialog.
-        for (kind, title, now) in [(Details::Workspace, "Edit Preview · A applies · Esc cancels · 1–9 toggle files", self.session.workspace_preview().map(|p|p.text())), (Details::Commit, "Commit", self.session.commit_text()), (Details::Checkout, "Checkout", self.session.checkout_text()), (Details::Trust, code_core::session::TRUST_TITLE, self.session.trust_text()), (Details::Consent, code_core::session::CONSENT_TITLE, self.session.consent_text())] {
+        let recording = self.session.recording_prompt();
+        let recording_title = recording.as_ref().map_or("Recording", |r| r.0);
+        for (kind, title, now) in [(Details::Recording, recording_title, recording.map(|r| r.1)), (Details::Workspace, "Edit Preview · A applies · Esc cancels · 1–9 toggle files", self.session.workspace_preview().map(|p|p.text())), (Details::Commit, "Commit", self.session.commit_text()), (Details::Checkout, "Checkout", self.session.checkout_text()), (Details::Trust, code_core::session::TRUST_TITLE, self.session.trust_text()), (Details::Consent, code_core::session::CONSENT_TITLE, self.session.consent_text())] {
             match (now, self.modal.as_mut()) {
-                (Some(text), Some(Modal { kind: Prompt::Details { kind: k, body, .. }, .. })) if *k == kind => *body = text,
+                (Some(text), Some(Modal { kind: Prompt::Details { kind: k, body, title: shown, .. }, top, .. })) if *k == kind => {
+                    // A Recording's next question (another file) starts at its top.
+                    if kind == Details::Recording && (*shown != title || !body.starts_with(text.lines().next().unwrap_or_default())) { *top = 0; }
+                    *body = text;
+                    *shown = title;
+                }
                 (None, Some(Modal { kind: Prompt::Details { kind: k, .. }, .. })) if *k == kind => {
                     if kind == Details::Workspace { self.focus = Focus::Text; }
                     self.modal = None;
@@ -1429,6 +1439,11 @@ impl App {
                 Prompt::Details { kind: Details::Trust, .. } => self.dispatch(Command::TrustChoice(code_core::session::TrustChoice::StayRestricted)),
                 // Dismissed: nothing is sent.
                 Prompt::Details { kind: Details::Consent, .. } => self.dispatch(Command::ConsentChoice(code_core::session::ConsentChoice::Cancel)),
+                // Dismissed: the plan does not run; an added file is removed, so the project is as it was.
+                Prompt::Details { kind: Details::Recording, .. } => {
+                    let escape = lenz_content::field_edit::Key { name: "escape", ..Default::default() };
+                    if let Some(c) = self.session.recording_key(&escape) { self.dispatch(Command::RecordingChoice(c)); }
+                }
                 Prompt::Branches | Prompt::BranchMenu { .. } => self.dispatch(Command::CloseBranches),
                 #[cfg(feature = "ai")]
                 Prompt::Agents if self.session.state().agents().is_some() => self.dispatch(Command::CloseAgents),
@@ -2013,6 +2028,14 @@ impl App {
             if let Some(Some(choice)) = core_key(key, |press| self.session.consent_key(press)) {
                 self.modal = None;
                 return self.dispatch(Command::ConsentChoice(choice));
+            }
+            if !matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End) || control || alt { return; }
+        }
+        // So does a Recording's question.
+        if matches!(kind, Prompt::Details { kind: Details::Recording, .. }) {
+            if let Some(Some(choice)) = core_key(key, |press| self.session.recording_key(press)) {
+                self.modal = None;
+                return self.dispatch(Command::RecordingChoice(choice));
             }
             if !matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End) || control || alt { return; }
         }
@@ -3860,6 +3883,17 @@ impl App {
                 {
                     self.modal = None;
                     self.dispatch(Command::ConsentChoice(c));
+                }
+                return;
+            }
+            if matches!(event.kind, MouseEventKind::Down(MouseButton::Left))
+                && let Some(Modal { kind: Prompt::Details { kind: Details::Recording, .. }, .. }) = &self.modal
+            {
+                if let Some(i) = self.layout.details_choices.iter().position(|b| b.contains(point))
+                    && let Some(&(_, c)) = self.session.recording_choices().get(i)
+                {
+                    self.modal = None;
+                    self.dispatch(Command::RecordingChoice(c));
                 }
                 return;
             }

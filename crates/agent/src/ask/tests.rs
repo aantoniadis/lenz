@@ -57,3 +57,13 @@ fn an_endpoint_without_a_url_fails_before_sending_anything() {
     assert!(e.message.starts_with("local: give the endpoint's base URL"), "{}", e.message);
     assert_eq!(outcome.turns, 0);
 }
+
+#[test]
+fn a_recording_question_names_the_command_the_recipe_and_each_step() {
+    let steps = [RecordingStep { file: "cart.rb".into(), line: 3, name: "qty".into(), example: Some("3".into()) },
+        RecordingStep { file: "orders.rb".into(), line: 9, name: "count".into(), example: None }];
+    let text = recording_question("Ruby", "bundle exec ruby driver.rb", "Use TracePoint.", &steps);
+    assert!(text.starts_with("Write a Ruby Recording driver. Lenz runs it as `bundle exec ruby driver.rb`"), "{text}");
+    assert!(text.contains("Recipe:\nUse TracePoint.") && text.contains("1. cart.rb:3 `qty` (the Lineage's example: 3)\n2. orders.rb:9 `count`\n"), "{text}");
+    assert!(RECORDING_SYSTEM.contains("LENZ_PROBE_FILE") && RECORDING_SYSTEM.contains("submit_recording"));
+}

@@ -448,6 +448,7 @@ impl Session {
                     }),
                     Ending::Cancelled => { run.status = Status::Cancelled; None }
                     Ending::Submitted(Submitted::Lineage(_)) => { run.status = Status::Failed("The Agent answered with a Lineage".into()); None }
+                    Ending::Submitted(Submitted::Recording(_)) => { run.status = Status::Failed("The Agent answered with a Recording driver".into()); None }
                     Ending::Limit | Ending::NoResult(_) | Ending::Failed(_) => { run.status = Status::Failed(report); None }
                 };
                 let Some((sketch, report)) = shown else { return repaint };

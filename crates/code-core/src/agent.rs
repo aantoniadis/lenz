@@ -22,6 +22,7 @@ pub mod context;
 mod evidence;
 pub mod lineage;
 mod markers;
+pub mod recording;
 pub(crate) mod cases;
 pub mod sketch;
 mod sites;

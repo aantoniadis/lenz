@@ -77,6 +77,8 @@ pub struct Chip {
     pub mismatch: Option<String>,
     /// Replay's current step.
     pub current: bool,
+    /// What a Recording adds: the hit of a loop, the example the run disagrees with.
+    pub note: Option<String>,
 }
 
 /// A row of the panel's list: in the diagram view the indented tree from the asked value (the TUI draws it instead
@@ -96,9 +98,10 @@ impl Chip {
     /// expression gives when the arithmetic re-check disagrees: `price * qty = 37 (gives 36)`.
     pub fn display(&self) -> String {
         let lead = if self.recorded { "" } else { "e.g. " };
-        match &self.mismatch {
-            Some(expected) => format!("{lead}{} (gives {expected})", self.text),
-            None => format!("{lead}{}", self.text),
+        match (&self.mismatch, &self.note) {
+            (Some(expected), _) => format!("{lead}{} (gives {expected})", self.text),
+            (None, Some(note)) => format!("{lead}{} ({note})", self.text),
+            (None, None) => format!("{lead}{}", self.text),
         }
     }
 }
@@ -128,12 +131,16 @@ pub struct LineageView {
     /// The selected node, by index.
     pub selected: Option<usize>,
     pub view: View,
+    /// A finished Recording's values, which replace the examples it observed.
+    pub recording: Option<crate::agent::recording::Recorded>,
+    /// What a Recording under way is doing, for the status line.
+    pub recording_note: Option<String>,
 }
 
 impl LineageView {
     pub fn new(request: u64, question: Question, label: String, filter: Option<Filter>) -> LineageView {
         LineageView { request, question, label, filter, status: Status::Preparing, log: Vec::new(), report: None, graph: None, origin: None,
-            arithmetic: Vec::new(), fresh: None, step: 0, selected: None, view: View::default() }
+            arithmetic: Vec::new(), fresh: None, step: 0, selected: None, view: View::default(), recording: None, recording_note: None }
     }
 
     /// The panel's title: `Where did qty come from?`, with the filter.
@@ -160,6 +167,49 @@ impl LineageView {
         self.origin = Some(origin);
         self.fresh = Some(fresh);
         self.status = Status::Done;
+    }
+
+    /// The steps' values before any Recording, by node: the value after a mutation, else the value.
+    pub fn examples(&self) -> Vec<Option<String>> {
+        let Some(graph) = &self.graph else { return Vec::new() };
+        let recorded = |i: usize| self.recording.as_ref().and_then(|r| r.steps.get(i)).and_then(Option::as_ref);
+        graph.nodes.iter().enumerate().map(|(i, n)| match recorded(i) {
+            Some(record) => record.example.clone(),
+            None => n.after.as_ref().or(n.value.as_ref()).map(|v| v.text.clone()),
+        }).collect()
+    }
+
+    /// Shows `recorded`: each reached step's value becomes its first hit, marked Recorded.
+    pub fn record(&mut self, recorded: crate::agent::recording::Recorded) {
+        self.recording = Some(recorded);
+        self.show_hits();
+    }
+
+    /// Shows the selected step's next (or previous) hit; `false` when it has no other.
+    pub fn step_hit(&mut self, forward: bool) -> bool {
+        let Some(node) = self.selected else { return false };
+        let Some(record) = self.recording.as_mut().and_then(|r| r.steps.get_mut(node)).and_then(Option::as_mut) else { return false };
+        let to = if forward { record.hit + 1 } else { record.hit.wrapping_sub(1) };
+        if to >= record.hits.len() { return false; }
+        record.hit = to;
+        self.show_hits();
+        true
+    }
+
+    /// The Recording's hits, as the shown hit of each reached step.
+    fn show_hits(&mut self) {
+        let (Some(graph), Some(recording)) = (self.graph.as_mut(), self.recording.as_ref()) else { return };
+        for (node, record) in graph.nodes.iter_mut().zip(&recording.steps) {
+            let Some(value) = record.as_ref().and_then(|r| r.value()) else { continue };
+            let recorded = lenz_agent::result::Value { text: value.to_owned(), kind: ValueKind::Recorded };
+            if node.after.is_some() { node.after = Some(recorded); } else { node.value = Some(recorded); }
+        }
+        self.arithmetic = graph.arithmetic();
+    }
+
+    /// Node `node`'s Recording, once one finished.
+    pub fn recorded(&self, node: usize) -> Option<&crate::agent::recording::StepRecord> {
+        self.recording.as_ref()?.steps.get(node)?.as_ref()
     }
 
     /// Replay's step count: none without a graph.
@@ -269,10 +319,15 @@ impl LineageView {
             let Some(node) = graph.nodes.get(n) else { continue };
             let Some((at, line, _)) = self.lines(n) else { continue };
             if at != file || self.stale(n) { continue; }
-            let Some(value) = value_text(node) else { continue };
-            let recorded = [&node.value, &node.after].into_iter().flatten().any(|v| v.kind == ValueKind::Recorded);
-            let mismatch = match self.arithmetic.get(n) { Some(Some(Arith::Mismatch { expected })) => Some(expected.clone()), _ => None };
-            let chip = Chip { line, node: n, text: format!("{} = {value}", node.label), recorded, mismatch, current: current == Some(n) };
+            let record = self.recorded(n);
+            let chip = if record.is_some_and(|r| r.observed == crate::agent::recording::Observed::NotReached) {
+                Chip { line, node: n, text: format!("{}: not reached in this run", node.label), recorded: true, mismatch: None, current: current == Some(n), note: None }
+            } else {
+                let Some(value) = value_text(node) else { continue };
+                let recorded = [&node.value, &node.after].into_iter().flatten().any(|v| v.kind == ValueKind::Recorded);
+                let mismatch = match self.arithmetic.get(n) { Some(Some(Arith::Mismatch { expected })) => Some(expected.clone()), _ => None };
+                Chip { line, node: n, text: format!("{} = {value}", node.label), recorded, mismatch, current: current == Some(n), note: record.and_then(|r| r.note()) }
+            };
             chips.retain(|c| c.line != line);
             chips.push(chip);
         }
@@ -289,7 +344,12 @@ impl LineageView {
             Status::Done => {
                 let steps = self.steps();
                 let cached = self.origin.as_ref().is_some_and(|o| o.cached);
-                format!("{steps} step{}{}", if steps == 1 { "" } else { "s" }, if cached { " · from the cache" } else { "" })
+                let recorded = match (&self.recording_note, &self.recording) {
+                    (Some(note), _) => format!(" · {note}"),
+                    (None, Some(r)) => format!(" · {}", r.summary),
+                    (None, None) => String::new(),
+                };
+                format!("{steps} step{}{}{recorded}", if steps == 1 { "" } else { "s" }, if cached { " · from the cache" } else { "" })
             }
             Status::Failed(why) => why.clone(),
             Status::Cancelled => "Cancelled".into(),

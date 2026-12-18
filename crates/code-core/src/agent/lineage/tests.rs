@@ -152,3 +152,27 @@ fn project_files_are_named_relative_with_forward_slashes() {
     assert_eq!(project_file(root, Path::new("/elsewhere/cart.rb")), None);
     assert_eq!(project_file(root, root), None);
 }
+
+#[test]
+fn a_recording_replaces_examples_with_hits_and_marks_steps_not_reached() {
+    use crate::agent::recording::{observe, Probe};
+    let mut v = view();
+    let probe = |file: &str, line: u32, name: &str, value: &str, hit: u32| Probe { file: file.into(), line, name: name.into(), value: value.into(), hit };
+    let probes = [probe("cart.rb", 2, "price", "12", 1), probe("cart.rb", 5, "total", "36", 1), probe("cart.rb", 5, "total", "48", 2), probe("cart.rb", 9, "@total", "36", 1)];
+    let recorded = observe(v.graph.as_ref().unwrap(), &probes, &v.examples());
+    v.record(recorded);
+    let chips: Vec<String> = v.chips("cart.rb").iter().map(Chip::display).collect();
+    assert_eq!(chips, ["price = 12", "price * qty = 36 (hit 1 of 2; the Agent said 37)", "@total = 0 → 36"], "recorded values drop the e.g.");
+    assert_eq!(v.chips("orders.rb").iter().map(Chip::display).collect::<Vec<_>>(), ["qty: not reached in this run"]);
+    assert!(v.arithmetic.iter().all(|a| !matches!(a, Some(Arith::Mismatch { .. }))), "the arithmetic is checked on the recorded values");
+    assert!(v.status_text().ends_with("· Recorded 3 of 4 steps · 1 not reached in this run · 1 differs from the Agent's example"), "{}", v.status_text());
+    // The hit scrubber moves the selected step through its hits, within them.
+    assert!(v.select(2));
+    assert!(!v.step_hit(false), "no hit before the first");
+    assert!(v.step_hit(true));
+    assert_eq!(v.chips("cart.rb")[1].display(), "price * qty = 48 (gives 36)", "Lenz's arithmetic check outranks the note");
+    assert_eq!(v.recorded(2).and_then(|r| r.note()).as_deref(), Some("hit 2 of 2; the Agent said 37"));
+    assert!(!v.step_hit(true), "none after the last");
+    assert!(v.select(1));
+    assert!(!v.step_hit(true), "a step not reached has no hits");
+}

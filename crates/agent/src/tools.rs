@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
-use crate::result::{self, Lines, Snapshot, lineage, sketch};
+use crate::result::{self, Lines, Snapshot, lineage, recording, sketch};
 
 /// The most characters one tool answer carries; longer answers are cut with a note to narrow the request.
 pub const MAX_ANSWER_CHARS: usize = 12_000;
@@ -52,6 +52,7 @@ pub enum Tool {
     Log,
     SubmitLineage,
     SubmitSketch,
+    SubmitRecording,
 }
 
 impl Tool {
@@ -82,11 +83,12 @@ impl Tool {
             Tool::Log => "log",
             Tool::SubmitLineage => "submit_lineage",
             Tool::SubmitSketch => "submit_sketch",
+            Tool::SubmitRecording => "submit_recording",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Tool> {
-        Tool::READING.into_iter().chain([Tool::SubmitLineage, Tool::SubmitSketch]).find(|t| t.name() == name)
+        Tool::READING.into_iter().chain([Tool::SubmitLineage, Tool::SubmitSketch, Tool::SubmitRecording]).find(|t| t.name() == name)
     }
 
     /// What the agent reads to choose it.
@@ -120,6 +122,8 @@ impl Tool {
             Tool::Log => "List the commits that changed a range of lines, newest first.",
             Tool::SubmitLineage => "Submit the finished Lineage. Lenz checks every anchor and answers with what to fix, if anything.",
             Tool::SubmitSketch => "Submit the finished Sketch. Lenz checks every origin and answers with what to fix, if anything.",
+            Tool::SubmitRecording => "Submit the Recording's driver. Lenz checks it against the recipe and answers with what to fix, if \
+                anything; the user then confirms the plan before anything runs.",
         }
     }
 
@@ -137,6 +141,7 @@ impl Tool {
             Tool::Search => result::schema_of::<SearchArgs>(),
             Tool::SubmitLineage => lineage::schema(),
             Tool::SubmitSketch => sketch::schema(),
+            Tool::SubmitRecording => recording::schema(),
         }
     }
 }
@@ -399,6 +404,8 @@ pub enum Task {
     Lineage(lineage::Question),
     /// A Sketch of `unit`; `last_attempt` keeps lines whose origins fail instead of refusing them.
     Sketch { unit: result::Anchor, last_attempt: bool },
+    /// A Recording's driver, within what its recipe allows.
+    Recording(recording::Rules),
 }
 
 impl Task {
@@ -406,6 +413,7 @@ impl Task {
         match self {
             Task::Lineage(_) => Tool::SubmitLineage,
             Task::Sketch { .. } => Tool::SubmitSketch,
+            Task::Recording(_) => Tool::SubmitRecording,
         }
     }
 }
@@ -415,6 +423,7 @@ impl Task {
 pub enum Submitted {
     Lineage(lineage::Lineage),
     Sketch(sketch::Sketch),
+    Recording(recording::Recording),
 }
 
 /// A call's reply, sent back to the agent as the tool result.
@@ -484,7 +493,7 @@ impl<'a> Toolbox<'a> {
             let offered: Vec<&str> = Tool::READING.iter().map(|t| t.name()).chain([self.task.submit().name()]).collect();
             return error(format!("Lenz has no tool named {name} in this run; the tools are {}.", offered.join(", ")), String::new());
         };
-        if matches!(tool, Tool::SubmitLineage | Tool::SubmitSketch) { return self.submit(arguments); }
+        if matches!(tool, Tool::SubmitLineage | Tool::SubmitSketch | Tool::SubmitRecording) { return self.submit(arguments); }
         let request = match parse(tool, arguments) {
             Ok(request) => request,
             Err(why) => return error(why, shorten(arguments, 80)),
@@ -508,6 +517,7 @@ impl<'a> Toolbox<'a> {
         let checked = match &self.task {
             Task::Lineage(question) => lineage::submit(arguments, question, self.snapshot, self.evidence).map(Submitted::Lineage),
             Task::Sketch { unit, last_attempt } => sketch::submit(arguments, unit, self.snapshot, *last_attempt).map(Submitted::Sketch),
+            Task::Recording(rules) => recording::submit(arguments, rules, self.snapshot).map(Submitted::Recording),
         };
         match checked {
             Ok(submitted) => (Reply { text: "Accepted. Lenz shows it to the user; the run is complete.".into(), is_error: false, submitted: Some(submitted) },
@@ -587,7 +597,7 @@ fn parse(tool: Tool, arguments: &str) -> Result<Request, String> {
             if let Some(folder) = &a.folder { file(folder.trim_end_matches('/'))?; }
             Request::Search { text: a.text, regex: a.regex, folder: a.folder.map(|f| f.trim_end_matches('/').to_owned()) }
         }
-        Tool::SubmitLineage | Tool::SubmitSketch => return Err("submit tools are not reading tools".into()),
+        Tool::SubmitLineage | Tool::SubmitSketch | Tool::SubmitRecording => return Err("submit tools are not reading tools".into()),
     })
 }
 

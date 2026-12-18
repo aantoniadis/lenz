@@ -8,6 +8,7 @@
 //! - A checked result keeps a hash of the text under each anchor, so [`Pinned::freshness`] later says which parts
 //!   an edit has moved or made stale. Results serialize in a versioned format ([`FORMAT`]) for a later Save As.
 pub mod lineage;
+pub mod recording;
 pub mod sketch;
 
 use std::sync::Arc;

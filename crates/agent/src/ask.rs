@@ -150,5 +150,39 @@ pub fn sketch_question(unit: &Anchor, label: &str, case: &Case) -> String {
         unit.start, unit.end, unit.file, case.subject, case.value, case.subject, case.value, unit.file, unit.start, unit.end)
 }
 
+/// What every Recording question tells the Agent.
+pub const RECORDING_SYSTEM: &str = "\
+You write a Recording driver for Lenz, a code editor. Lenz shows the steps of a value's Lineage with example values; \
+a Recording replaces those examples with values observed in one real run. Your driver sets up one realistic example, \
+calls the code so that the steps run, and observes each step's value where the recipe below says how.
+
+Read the steps and the code around them with Lenz's tools: they are read-only. At each step, the driver appends one \
+line of JSON to the file named by the LENZ_PROBE_FILE environment variable: {\"anchor\": \"file:line\", \"name\": \
+\"qty\", \"value\": <the value as the language would print it>, \"hit\": <1 for the first time the line runs, then 2, \
+3, ...>}. Use the step's file and line as given. Do not print secrets, open network connections, write outside the \
+probe file or change data; the user reads your summary and the plan before anything runs.
+
+Follow the recipe: it says how the driver runs and how it observes values. Then call submit_recording once with the \
+driver. If Lenz refuses it, fix what it lists and submit again.";
+
+/// One step a Recording should observe: where it is, its name and the example value the Lineage gave it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordingStep {
+    pub file: String,
+    pub line: u32,
+    pub name: String,
+    pub example: Option<String>,
+}
+
+/// The Recording question's text: the recipe's language, command and instructions, and the steps to observe.
+pub fn recording_question(language: &str, command: &str, instructions: &str, steps: &[RecordingStep]) -> String {
+    let mut text = format!("Write a {language} Recording driver. Lenz runs it as `{command}`, from the project folder.\n\nRecipe:\n{instructions}\n\nSteps to observe:\n");
+    for (i, step) in steps.iter().enumerate() {
+        let example = step.example.as_deref().map(|e| format!(" (the Lineage's example: {e})")).unwrap_or_default();
+        text.push_str(&format!("{}. {}:{} `{}`{example}\n", i + 1, step.file, step.line, step.name));
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests;

@@ -270,6 +270,15 @@ impl Session {
                 #[cfg(not(feature = "ai"))]
                 return CatalogAction::Disabled(crate::session::NO_AI);
             }
+            CommandId::RecordValues | CommandId::CancelRecording | CommandId::RecordingPreviousHit | CommandId::RecordingNextHit => {
+                #[cfg(feature = "ai")]
+                match crate::session::Session::recording_command_of(id) {
+                    Some(command) => Command::Recording(command),
+                    None => return CatalogAction::Disabled("Not a Recording command"),
+                }
+                #[cfg(not(feature = "ai"))]
+                return CatalogAction::Disabled(crate::session::NO_AI);
+            }
             CommandId::CloseWindow => return CatalogAction::Interface(InterfaceAction::CloseWindow),
             CommandId::QuitAll => return CatalogAction::Interface(InterfaceAction::QuitAll),
             CommandId::NewWindow => return CatalogAction::Interface(InterfaceAction::NewWindow),
@@ -735,7 +744,8 @@ impl CommandId {
             Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectSqlite | Self::SqlDialectFollowProject | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectSqlite | Self::ProjectSqlDialectUnset => return G::Dialect,
             Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => return G::Keybindings,
             Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::LineageFirst | Self::LineageBack
-            | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage => return G::Lineage,
+            | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
+            | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => return G::Lineage,
             Self::SketchCase | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch => return G::Sketch,
             _ => {}
         }
@@ -784,7 +794,8 @@ impl CommandId {
             | Self::OpenDiffOnMismatch => G::Run,
             Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::LineageFirst | Self::LineageBack
             | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
-            | Self::SketchCase | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch => G::Navigate,
+            | Self::SketchCase | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
+            | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => G::Navigate,
             Self::ChooseTheme | Self::About | Self::AiAgents | Self::ReloadAgents | Self::CloseWindow | Self::QuitAll
             | Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => G::Application,
         }
@@ -797,7 +808,8 @@ impl CommandId {
     pub fn is_ai(self) -> bool {
         matches!(self, Self::AiAgents | Self::ReloadAgents | Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore
             | Self::LineageFirst | Self::LineageBack | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
-            | Self::SketchCase | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch)
+            | Self::SketchCase | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
+            | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit)
     }
 
     /// Lenz commands whose chords still run while the terminal has the keys; every other key goes to its program.

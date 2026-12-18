@@ -53,6 +53,9 @@ mod lineage;
 #[cfg(feature = "ai")]
 #[path = "input_tests/sketch.rs"]
 mod sketch;
+#[cfg(feature = "ai")]
+#[path = "input_tests/recording.rs"]
+mod recording;
 use crossterm::event::{KeyEvent, KeyModifiers};
 use lenz_content::theme::{ThemeOverrides, ThemePaths};
 use std::{

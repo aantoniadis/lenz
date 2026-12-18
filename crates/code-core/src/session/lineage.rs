@@ -214,6 +214,8 @@ impl Session {
 
     /// Closes the Lineage, stopping its work; nothing it was waiting for is shown.
     pub(super) fn close_lineage(&mut self) -> Effect {
+        if self.state.lineage.is_none() { return Effect::default(); }
+        self.recording_lineage_closed();
         let Some(view) = self.state.lineage.take() else { return Effect::default() };
         self.lineage_env.restart();
         if view.status == Status::Confirming { self.drop_consent(); }
@@ -244,8 +246,10 @@ impl Session {
 
     fn lineage_ask(&mut self, direction: Direction, filter: Option<Filter>) -> Effect {
         let Ok(target) = self.lineage_target(direction) else { return Effect::default() };
-        // One Agent panel at a time: a Lineage question replaces an open Sketch and its picker.
+        // One Agent panel at a time: a Lineage question replaces an open Sketch and its picker, and a Recording of
+        // the Lineage it replaces.
         self.close_sketch();
+        self.recording_lineage_closed();
         let request = self.lineage_env.restart();
         if self.state.lineage.as_ref().is_some_and(|v| v.status == Status::Confirming) { self.drop_consent(); }
         let mut view = LineageView::new(request, target.question.clone(), target.label.clone(), filter);
@@ -328,6 +332,7 @@ impl Session {
                     }
                     Ending::Cancelled => view.status = Status::Cancelled,
                     Ending::Submitted(Submitted::Sketch(_)) => view.status = Status::Failed("The Agent answered with a Sketch".into()),
+                    Ending::Submitted(Submitted::Recording(_)) => view.status = Status::Failed("The Agent answered with a Recording driver".into()),
                     Ending::Limit | Ending::NoResult(_) | Ending::Failed(_) => view.status = Status::Failed(report),
                 }
                 repaint

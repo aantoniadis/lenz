@@ -275,6 +275,7 @@ impl Session {
             self.state.messages.push(format!("Nothing was sent to {}", pending.agent.id));
             self.lineage_consent_cancelled();
             self.sketch_consent_cancelled();
+            self.recording_consent_cancelled();
             return repaint;
         }
         if let Some(folder) = &pending.folder {

@@ -228,6 +228,9 @@ pub enum Details {
     /// The first-send confirmation: an AI command would send this project's code to a remote Agent. Enter or S
     /// sends; Escape, C or a click outside sends nothing.
     Consent,
+    /// A Recording's plan (R runs; Escape, C or a click outside cancels; Enter does nothing) or a file it added to
+    /// the project (K keeps; R, Escape or a click outside removes).
+    Recording,
 }
 
 /// A drawn breadcrumb: its bounds, pane, crumb (`None`: a shrunk "…"), whether it is the `›` after the crumb, and its
@@ -1124,6 +1127,11 @@ impl ReaderView {
             Some(Modal::StatusDetails { kind: Details::Trust, .. }) => self.dispatch(Command::TrustChoice(code_core::session::TrustChoice::StayRestricted), cx),
             // Dismissed: nothing is sent.
             Some(Modal::StatusDetails { kind: Details::Consent, .. }) => self.dispatch(Command::ConsentChoice(code_core::session::ConsentChoice::Cancel), cx),
+            // Dismissed: the plan does not run; an added file is removed, so the project is as it was.
+            Some(Modal::StatusDetails { kind: Details::Recording, .. }) => {
+                let escape = lenz_content::field_edit::Key { name: "escape", ..Default::default() };
+                if let Some(c) = self.session.recording_key(&escape) { self.dispatch(Command::RecordingChoice(c), cx); }
+            }
             _ => {}
         }
         self.sync_install_prompt();
@@ -2032,9 +2040,16 @@ impl ReaderView {
             _ => {}
         }
         // So do the checkout-problem dialog's.
-        for (kind, title, now) in [(Details::Workspace, "Edit Preview", self.session.workspace_preview().map(|p| p.text())), (Details::Change, "Marked change", self.session.inspected_change_text()), (Details::Commit, "Commit", self.session.commit_text()), (Details::Checkout, "Checkout", self.session.checkout_text()), (Details::Trust, code_core::session::TRUST_TITLE, self.session.trust_text()), (Details::Consent, code_core::session::CONSENT_TITLE, self.session.consent_text())] {
+        let recording = self.session.recording_prompt();
+        let recording_title = recording.as_ref().map_or("Recording", |r| r.0);
+        for (kind, title, now) in [(Details::Recording, recording_title, recording.map(|r| r.1)), (Details::Workspace, "Edit Preview", self.session.workspace_preview().map(|p| p.text())), (Details::Change, "Marked change", self.session.inspected_change_text()), (Details::Commit, "Commit", self.session.commit_text()), (Details::Checkout, "Checkout", self.session.checkout_text()), (Details::Trust, code_core::session::TRUST_TITLE, self.session.trust_text()), (Details::Consent, code_core::session::CONSENT_TITLE, self.session.consent_text())] {
             match (now, &mut self.modal) {
-                (Some(t), Some(Modal::StatusDetails { kind: k, text, .. })) if *k == kind => *text = t,
+                (Some(t), Some(Modal::StatusDetails { kind: k, text, title: shown, .. })) if *k == kind => {
+                    // A Recording's next question (another file) starts at its top.
+                    if kind == Details::Recording && (*shown != title || !text.starts_with(t.lines().next().unwrap_or_default())) { self.modal_scroll.set(0); }
+                    *text = t;
+                    *shown = title;
+                }
                 (None, Some(Modal::StatusDetails { kind: k, .. })) if *k == kind => {
                     if kind == Details::Workspace { self.results_focus = false; self.tree_focus = false; }
                     self.modal = None;
@@ -2690,6 +2705,18 @@ impl ReaderView {
                 self.dispatch(Command::ConsentChoice(c), cx);
                 return cx.notify();
             }
+        }
+        if let Some(Modal::StatusDetails { kind: Details::Recording, .. }) = &self.modal {
+            // The core maps its keys, the same as in the terminal; a held key never answers.
+            let k = &ev.keystroke;
+            let name = k.key.to_ascii_lowercase();
+            let press = lenz_content::field_edit::Key { name: &name, text: k.key_char.as_deref(), control: k.modifiers.control, command: k.modifiers.platform, alt: k.modifiers.alt, shift: k.modifiers.shift };
+            if !ev.is_held && let Some(c) = self.session.recording_key(&press) {
+                self.dispatch(Command::RecordingChoice(c), cx);
+                return cx.notify();
+            }
+            // Only its scrolling keys go on: Enter answers nothing (running code takes R, keeping a file K).
+            if !matches!(name.as_str(), "up" | "down" | "pageup" | "pagedown" | "home" | "end") { return; }
         }
         if let Some(Modal::StatusDetails { kind: Details::Checkout, .. }) = &self.modal {
             // s Smart Checkout, f Force, y confirms the discard (another key than f, and never a held one); Escape
@@ -3980,6 +4007,12 @@ impl ReaderView {
                 code_core::session::ConsentChoice::Send => "Send (Enter)",
                 code_core::session::ConsentChoice::Cancel => "Cancel (Esc)",
             }).collect(),
+            Details::Recording => self.session.recording_choices().into_iter().map(|(_, c)| match c {
+                code_core::session::RecordingChoice::Run => "Run (R)",
+                code_core::session::RecordingChoice::Cancel => "Cancel (Esc)",
+                code_core::session::RecordingChoice::Keep => "Keep (K)",
+                code_core::session::RecordingChoice::Remove => "Remove (Esc)",
+            }).collect(),
             Details::Change => vec!["Show Diff (D)", "Revert This Change (R)", "Close"],
             Details::Commit => vec!["Show Diff", self.copy_label("Copy Revision"), "Close"],
             Details::Text => vec![self.copy_label("Copy"), "Close"],
@@ -4468,6 +4501,11 @@ impl ReaderView {
                             (Details::Consent, Some(i)) => {
                                 if let Some(&(_, c)) = self.session.consent_choices().get(i) {
                                     self.dispatch(Command::ConsentChoice(c), cx);
+                                }
+                            }
+                            (Details::Recording, Some(i)) => {
+                                if let Some(&(_, c)) = self.session.recording_choices().get(i) {
+                                    self.dispatch(Command::RecordingChoice(c), cx);
                                 }
                             }
                             (Details::Workspace, Some(i)) => { if i < 2 { self.modal_scroll.set(0); } self.dispatch(match i { 0 => Command::MoveWorkspaceFile(-1), 1 => Command::MoveWorkspaceFile(1), 2 => Command::ToggleCurrentWorkspaceFile, 3 => Command::ApplyWorkspaceEdit, _ => Command::CancelWorkspaceEdit }, cx); },

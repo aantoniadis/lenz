@@ -441,6 +441,20 @@ or F10 leaves and Escape closes; typing and pastes never reach the document. Par
 by side from 72 columns (the TUI) or 72 characters' width (the GUI), and narrower ones unified, a line only the first
 Case has marked `-` and one only the second has marked `+`, with a shared line's two values as `= 8 → 4`.
 
+**Navigate › Record Values…** (AI builds only; the Lineage panel's Record) replaces a shown Lineage's example values
+with values from one real run, in a trusted folder whose asked file's language has a recipe. The core runs it for both
+adapters: the Lineage's Agent writes a driver to the recipe (Lenz checks it), and the plan's dialog names what runs,
+where, the files it adds and changes, the stand-ins and the whole driver. R runs it; Escape, C, Cancel or a dismissal
+runs nothing, and Enter answers nothing in either adapter. A driver that changes project files runs in a throwaway Git
+worktree, removed after success, failure or Cancel. The driver runs in a terminal tab with its output visible;
+**Cancel Recording** (the panel's Stop) stops it and records nothing. Values come only from the probes' file named by
+`LENZ_PROBE_FILE`, bounded, cut when long and with secrets redacted. The steps' chips then show the recorded hit (`count
+= 5 (hit 1 of 2; the Agent said 3)`) or `not reached in this run`, and **Previous / Next Hit** (the panel's hit
+controls) walk a step's hits in a loop. Each file the run added is offered in turn: K keeps it, and R, Escape, a dismissal or
+Remove removes it unless it changed since. A file from a worktree reaches the project only when kept. Lenz has no commit
+panel: kept files are named in the Activity Log and show in Git's local changes. Parity gap: none in behaviour; the
+TUI's hit controls read `‹hit`/`hit›` and its Stop is shorter than the GUI's Stop Recording.
+
 The editor's gutter marks the draft's changes against a named baseline in both adapters: **M** (blue) for a modified
 line, **A** (green) for an added one and **D** where lines were deleted above, each a letter and not only a colour.
 Tracked files compare with HEAD (unsaved edits included, so Save keeps the marks), new files say they are new, and

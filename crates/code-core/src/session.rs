@@ -125,6 +125,13 @@ mod sketch_work;
 pub use sketch_work::{PickerCommand, SketchCommand, SketchEvent, NO_METHOD as SKETCH_NO_METHOD};
 #[cfg(all(feature = "ai", any(test, feature = "test-support")))]
 pub use sketch_work::sketch_demo;
+#[cfg(feature = "ai")]
+#[path = "session/recording.rs"]
+mod recording_work;
+#[cfg(feature = "ai")]
+pub use recording_work::{RecordingCommand, RecordingEvent, NO_RECIPE as RECORDING_NO_RECIPE, NOT_TRUSTED as RECORDING_NOT_TRUSTED, PLAN_TITLE as RECORDING_PLAN_TITLE, REVIEW_TITLE as RECORDING_REVIEW_TITLE};
+#[cfg(all(feature = "ai", any(test, feature = "test-support")))]
+pub use recording_work::recording_demo;
 /// A feature that asks an Agent (Lineage, Sketch).
 #[cfg(feature = "ai")]
 pub use lenz_agent::config::Feature as AiFeature;
@@ -201,6 +208,15 @@ pub enum ConsentChoice {
     /// Send nothing.
     Cancel,
 }
+/// The answer to a Recording's questions: its plan (Run or Cancel) and each file it added (Keep or Remove).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordingChoice {
+    Run,
+    Cancel,
+    Keep,
+    Remove,
+}
+
 /// Why SQL assistance is unavailable in a host's file it gave no dialect: Lenz Code's SQL Dialect menu is hidden there.
 pub const HOST_NO_DIALECT: &str = "No SQL assistance for this file: it has no connection";
 /// How long a load runs before the status bar names it: switching files loads for milliseconds.
@@ -731,6 +747,11 @@ pub enum Command {
     /// Sketch for Case…: the Case picker, a Case's run, Compare and the panel's actions ([`State::sketch`]).
     #[cfg(feature = "ai")]
     Sketch(SketchCommand),
+    /// Record Values…, its Cancel and the hit scrubber ([`Session::recording`]).
+    #[cfg(feature = "ai")]
+    Recording(RecordingCommand),
+    /// Answer the Recording's plan or a question about a file it added (nothing without the ai feature).
+    RecordingChoice(RecordingChoice),
     /// Answer the first-send confirmation (nothing without the ai feature).
     ConsentChoice(ConsentChoice),
     SetServerRuntime(Option<PathBuf>),
@@ -1037,6 +1058,14 @@ pub enum CommandId {
     CancelSketch,
     /// Close the Sketch.
     CloseSketch,
+    /// Run the shown Lineage's code once and replace its examples with the values observed.
+    RecordValues,
+    /// Stop the Recording.
+    CancelRecording,
+    /// The selected step's previous recorded hit.
+    RecordingPreviousHit,
+    /// The selected step's next recorded hit.
+    RecordingNextHit,
     /// A separate window with its own session (the adapter creates it).
     NewWindow,
     Definition,
@@ -1270,7 +1299,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 322] = [
+    pub const ALL: [CommandId; 326] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1438,6 +1467,10 @@ impl CommandId {
         Self::SketchEndCompare,
         Self::CancelSketch,
         Self::CloseSketch,
+        Self::RecordValues,
+        Self::CancelRecording,
+        Self::RecordingPreviousHit,
+        Self::RecordingNextHit,
         Self::NewWindow,
         Self::Definition,
         Self::PeekDefinition,
@@ -1746,6 +1779,10 @@ impl CommandId {
             Self::SketchEndCompare => "Stop Comparing Cases",
             Self::CancelSketch => "Cancel Sketch",
             Self::CloseSketch => "Close Sketch",
+            Self::RecordValues => "Record Values…",
+            Self::CancelRecording => "Cancel Recording",
+            Self::RecordingPreviousHit => "Previous Hit",
+            Self::RecordingNextHit => "Next Hit",
             Self::NewWindow => "New Window",
             Self::Definition => "Go to Definition",
             Self::PeekDefinition => "Peek Definition",
@@ -1988,6 +2025,9 @@ pub enum Completion {
     /// A Sketch's work reported (the Case picker's proposals or a Case's run), for request `request`.
     #[cfg(feature = "ai")]
     Sketch { request: u64, event: SketchEvent },
+    /// A Recording's work reported, for request `request`.
+    #[cfg(feature = "ai")]
+    Recording { request: u64, event: RecordingEvent },
     TerminalStarted { id: crate::terminal::Id, generation: u64, result: Result<crate::terminal::Process, String> },
     TerminalWake { id: crate::terminal::Id, generation: u64 },
     /// The files Run Tests for Local (or Branch) Changes found changed in the project at `root`, for `request`.
@@ -2170,6 +2210,8 @@ impl Input {
                 Completion::Lineage { .. } => "lineage",
                 #[cfg(feature = "ai")]
                 Completion::Sketch { .. } => "sketch",
+                #[cfg(feature = "ai")]
+                Completion::Recording { .. } => "recording",
                 Completion::ExplorerCopied { .. } => "explorer copy",
                 Completion::FileClipboard { .. } => "file clipboard",
                 Completion::ClipboardTextReady { .. } => "text clipboard",
@@ -3724,6 +3766,9 @@ pub struct Session {
     /// How Sketch asks and caches, and its picker's and runs' identities.
     #[cfg(feature = "ai")]
     sketch_env: sketch_work::SketchEnv,
+    /// How Recording asks and runs, and its current run.
+    #[cfg(feature = "ai")]
+    recording_env: recording_work::RecordingEnv,
     state: State,
     cache: InactiveCache,
     index_cache_dir: PathBuf,
@@ -4044,6 +4089,8 @@ impl Session {
             lineage_env: lineage_work::LineageEnv::user(),
             #[cfg(feature = "ai")]
             sketch_env: sketch_work::SketchEnv::user(),
+            #[cfg(feature = "ai")]
+            recording_env: recording_work::RecordingEnv::user(),
             state: State {
                 host: None,
                 host_sql: Default::default(),
@@ -4409,6 +4456,21 @@ impl Session {
     #[cfg(not(feature = "ai"))]
     fn sketch_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
 
+    #[cfg(not(feature = "ai"))]
+    fn recording_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
+
+    /// A Recording's open question; a build without AI never records.
+    #[cfg(not(feature = "ai"))]
+    pub fn recording_prompt(&self) -> Option<(&'static str, String)> { None }
+
+    /// A Recording's buttons; a build without AI has none.
+    #[cfg(not(feature = "ai"))]
+    pub fn recording_choices(&self) -> Vec<(&'static str, RecordingChoice)> { Vec::new() }
+
+    /// A Recording's keys; a build without AI has none.
+    #[cfg(not(feature = "ai"))]
+    pub fn recording_key(&self, _: &lenz_content::field_edit::Key) -> Option<RecordingChoice> { None }
+
     /// The status bar's AI item; a build without AI has none.
     #[cfg(not(feature = "ai"))]
     pub fn agent_status(&self) -> Option<(String, bool)> { None }
@@ -4473,6 +4535,7 @@ impl Session {
             | CommandId::LineageBack | CommandId::LineageNext | CommandId::LineageLast | CommandId::LineageReplay | CommandId::CancelLineage
             | CommandId::CloseLineage => self.lineage_disabled(id),
             CommandId::SketchCase | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
+            CommandId::RecordValues | CommandId::CancelRecording | CommandId::RecordingPreviousHit | CommandId::RecordingNextHit => self.recording_disabled(id),
             CommandId::SplitRight => (self.state.settings.split == Some(Split::Columns)).then_some("Already split side by side"),
             CommandId::SplitDown => (self.state.settings.split == Some(Split::Rows)).then_some("Already split one above the other"),
             CommandId::Unsplit | CommandId::FocusOtherPane | CommandId::EnlargeFirstPane | CommandId::EnlargeSecondPane => self.state.settings.split.is_none().then_some("The file panel is not split"),
@@ -5898,9 +5961,14 @@ impl Session {
             Command::ToggleWorkspaceFile(i) => self.toggle_workspace_file(i),
             Command::Terminal(command) => {
                 let watched = self.test_run_tab();
+                #[cfg(feature = "ai")]
+                let recording = self.recording_tab();
                 let mut effect = self.terminal_command(command);
                 // Closing or restarting the Tests tab ends its run even when no more output wakes it.
                 if let Some((id, _)) = watched && self.test_run_tab() != watched { effect.repaint |= self.test_run_wake(id).repaint; }
+                // So does closing or restarting a Recording's tab.
+                #[cfg(feature = "ai")]
+                if let Some((id, _)) = recording && self.recording_tab() != recording { effect.repaint |= self.recording_wake(id).repaint; }
                 effect
             }
             Command::Csv(command) => self.csv_command(command),
@@ -7281,6 +7349,12 @@ impl Session {
             #[cfg(feature = "ai")]
             Command::Sketch(command) => self.sketch(command),
             #[cfg(feature = "ai")]
+            Command::Recording(command) => self.recording_command(command),
+            #[cfg(feature = "ai")]
+            Command::RecordingChoice(choice) => self.recording_choice(choice),
+            #[cfg(not(feature = "ai"))]
+            Command::RecordingChoice(_) => Effect::default(),
+            #[cfg(feature = "ai")]
             Command::ConsentChoice(choice) => self.consent_choice(choice),
             #[cfg(not(feature = "ai"))]
             Command::ConsentChoice(_) => Effect::default(),
@@ -8378,6 +8452,8 @@ impl Session {
             Completion::Lineage { request, event } => self.lineage_done(request, event),
             #[cfg(feature = "ai")]
             Completion::Sketch { request, event } => self.sketch_done(request, event),
+            #[cfg(feature = "ai")]
+            Completion::Recording { request, event } => self.recording_done(request, event),
             Completion::ArchiveListed(listed) => self.archive_listed(listed),
             Completion::ArchiveLoaded(loaded) => self.archive_loaded(*loaded),
             Completion::ArchiveSaved(saved) => self.archive_saved(*saved),
@@ -8387,12 +8463,16 @@ impl Session {
                 let mut effect = self.terminal_started(id, generation, result);
                 // A run whose program could not start ends here.
                 effect.repaint |= self.test_run_wake(id).repaint;
+                #[cfg(feature = "ai")]
+                { effect.repaint |= self.recording_wake(id).repaint; }
                 effect
             }
             Completion::ChangedFiles { request, root, branch, result } => self.changed_files_found(request, &root, branch, result),
             Completion::TerminalWake { id, generation } => {
                 let mut effect = self.terminal_wake(id, generation);
                 effect.repaint |= self.test_run_wake(id).repaint;
+                #[cfg(feature = "ai")]
+                { effect.repaint |= self.recording_wake(id).repaint; }
                 effect
             }
             Completion::ExplorerCopied { request, result } => self.explorer_copied(request, result),

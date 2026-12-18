@@ -95,6 +95,12 @@ impl ReaderView {
         // The header's controls from the right, as many as fit beside some of the title.
         let mut controls: Vec<(CommandId, &'static str)> = vec![(CommandId::CloseLineage, "Close")];
         if view.status.running() { controls.push((CommandId::CancelLineage, "Cancel")); }
+        // Recording: Record on a shown Lineage, Stop while one is under way, and the selected step's hits.
+        if self.session.recording() { controls.push((CommandId::CancelRecording, "Stop Recording")); }
+        else if view.graph.is_some() && !view.status.running() { controls.push((CommandId::RecordValues, "Record")); }
+        if view.selected.and_then(|n| view.recorded(n)).is_some_and(|r| r.hits.len() > 1) {
+            controls.extend([(CommandId::RecordingNextHit, "Hit ›"), (CommandId::RecordingPreviousHit, "‹ Hit")]);
+        }
         if view.graph.is_some() {
             controls.push((CommandId::LineageReplay, if view.view == View::Replay { "Diagram" } else { "Replay" }));
             if view.view == View::Replay {
