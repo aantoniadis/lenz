@@ -7,6 +7,7 @@ use code_core::agent::chat::rows::{HINT, PLACEHOLDER};
 use code_core::agent::chat::Status;
 use code_core::session::lineage_demo::{CART, LOCAL, ORDERS};
 use code_core::session::{AgentsPaths, ChatHit, ChipKind, CommandId, ScriptedAgent, TestAgentsHost};
+use lenz_content::goto::LineColumn;
 use std::sync::atomic::Ordering;
 
 const ANSWER: &str = "## Why\n\n`qty` is **cast** with `to_i` in the cart.\n\n- one\n- two\n\n```ruby\ncount = qty.to_i\n```";
@@ -728,4 +729,118 @@ fn tui_chat_pane_perf() {
     let key = timed(&mut a, &mut |a| press(a, KeyCode::Char('x')));
     let scroll = timed(&mut a, &mut |a| press(a, KeyCode::Up));
     eprintln!("chat pane, 160x48, {rows} rows to scroll (median, p95 ms): hidden frame {hidden:.3?}, open frame {open:.3?}, typed key and frame {key:.3?}, scrolled row and frame {scroll:.3?}");
+    // What a frame adds for a card: the stamp reads the open view. Each call, with and without one.
+    let stamp = |a: &App| {
+        let at = Instant::now();
+        for _ in 0..200_000 { std::hint::black_box(a.session.state().chat_stamp()); }
+        at.elapsed().as_secs_f64() * 1e9 / 200_000.0
+    };
+    let plain = stamp(&a);
+    a.session.set_lineage_env(scripted(vec![code_core::session::lineage_demo::answer()]), None);
+    a.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+    a.run(CommandId::LineageCameFrom);
+    settle(&mut a, |a| a.session.state().lineage().is_some_and(|v| v.status == Status::Done));
+    let carded = stamp(&a);
+    let lineage = timed(&mut a, &mut |_| {});
+    a.dispatch(Command::Chat(code_core::session::ChatCommand::New));
+    let bare = timed(&mut a, &mut |_| {});
+    eprintln!("the stamp: {plain:.0} ns with no card, {carded:.0} ns reading an open Lineage; a frame with the Lineage open (median, p95 ms): its card in the long chat {lineage:.3?}, an empty chat {bare:.3?}");
+}
+
+#[test]
+fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() {
+    use code_core::agent::chat::CardKind;
+    use code_core::session::lineage_demo;
+    use code_core::session::sketch_demo::{express, SHIPPING};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root) = chat_app(dir.path(), LOCAL, scripted(vec![answer("It is cast.", &[])]));
+    std::fs::write(root.join("shipping.rb"), SHIPPING).unwrap();
+    let tracer = scripted(vec![lineage_demo::answer()]);
+    a.session.set_lineage_env(tracer.clone(), None);
+    a.session.set_sketch_env(scripted(vec![express()]), None);
+    let (came_from, sketch) = (ChatHit::Ask(CommandId::LineageCameFrom), ChatHit::Ask(CommandId::SketchCase));
+    let tracing = |a: &App| a.session.state().lineage().map(|v| v.status.clone());
+    palette(&mut a, "AI Chat");
+
+    // The asks sit under the composer in the core's order and words, each a control; the empty chat says what
+    // they ask about.
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("Came from  Goes to  Sketch") && screen.contains("Came from, Goes to and Sketch ask"), "{screen}");
+    let asks: Vec<_> = ChatHit::ASKS.iter().map(|hit| control(&a, *hit)).collect();
+    assert!(asks.windows(2).all(|w| w[0].1 == w[1].1 && w[0].0 < w[1].0) && asks[0].1 == a.layout.chat.field.bottom(), "{asks:?}");
+
+    // With the caret on no name the ask says why, nothing opens and the composer keeps the keys.
+    a.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(12) }));
+    press_control(&mut a, came_from);
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(a.session.state().lineage().is_none() && a.chat_has_keys(), "nothing opened");
+    assert!(screen.contains("Put the caret on a variable"), "{screen}");
+
+    // On a name the Lineage opens below with the keys, and its card says what the panel says.
+    a.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+    tracer.hold.store(true, Ordering::Relaxed);
+    press_control(&mut a, came_from);
+    settle(&mut a, |a| matches!(tracing(a), Some(Status::Asking { .. })));
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(a.lineage_focus && !a.chat_has_keys() && a.focus == Focus::Text, "the Lineage has the keys");
+    let pane = |a: &App, screen: &str| lines(screen, 120).iter().map(|l| l.chars().skip(usize::from(a.layout.chat.area.x)).collect::<String>()).collect::<Vec<_>>().join("\n");
+    let shown = pane(&a, &screen);
+    assert!(shown.contains("Lineage  Where did count come from?") && shown.contains("Asking local…") && shown.contains("Open Lineage"), "{shown}");
+    assert!(has(&a, ChatHit::Open(CardKind::Lineage)));
+    shot(&mut a, 120, 30, "card-running");
+    tracer.hold.store(false, Ordering::Relaxed);
+    settle(&mut a, |a| tracing(a) == Some(Status::Done));
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(pane(&a, &screen).contains("4 steps") && !pane(&a, &screen).contains("Asking local…"), "{}", pane(&a, &screen));
+    shot(&mut a, 120, 30, "card-done");
+
+    // The text takes the keys by a press; the card's control gives them to the Lineage again.
+    draw(&mut a, 120, 30);
+    let text = a.layout.panes[0].text;
+    click(&mut a, text.x + 2, text.y);
+    assert!(!a.lineage_focus && a.session.state().lineage().is_some());
+    press_control(&mut a, ChatHit::Open(CardKind::Lineage));
+    draw(&mut a, 120, 30);
+    assert!(a.lineage_focus && !a.chat_has_keys() && a.focus == Focus::Text);
+
+    // Sketch asks for a Case over the pane: dismissed, the composer has the keys again; a Case chosen, the Sketch
+    // takes them, and the Lineage's card keeps what it said without the way to it.
+    a.dispatch(Command::OpenRetained(root.join("shipping.rb")));
+    opened(&mut a, "shipping.rb");
+    a.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
+    settle(&mut a, |a| a.session.disabled(CommandId::SketchCase).is_none());
+    press_control(&mut a, sketch);
+    assert!(a.modal.as_ref().is_some_and(|m| m.kind == Prompt::CasePicker), "the picker opens");
+    press(&mut a, KeyCode::Esc);
+    draw(&mut a, 120, 30);
+    assert!(a.modal.is_none() && a.chat_has_keys() && a.session.state().lineage().is_some());
+    press_control(&mut a, sketch);
+    settle(&mut a, |a| a.session.state().case_picker().is_some_and(|p| !p.loading));
+    // The row of the Case the scripted Agent answers, by the picker's own keys.
+    let express = a.session.state().case_picker().unwrap().proposals.iter().position(|p| p.case.value == ":express").expect("express is proposed");
+    while a.session.state().case_picker().unwrap().selected < express { press(&mut a, KeyCode::Down); }
+    while a.session.state().case_picker().unwrap().selected > express { press(&mut a, KeyCode::Up); }
+    press(&mut a, KeyCode::Enter);
+    settle(&mut a, |a| a.session.state().sketch().is_some_and(|v| v.runs[0].status == Status::Done));
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(a.sketch_focus && !a.chat_has_keys() && a.session.state().lineage().is_none());
+    let shown = pane(&a, &screen);
+    assert!(shown.contains("4 steps") && shown.contains("Sketch  cost for") && shown.contains("Open Sketch") && !shown.contains("Open Lineage"), "{shown}");
+    assert!(has(&a, ChatHit::Open(CardKind::Sketch)) && !has(&a, ChatHit::Open(CardKind::Lineage)));
+
+    // A pane at its narrowest wraps the asks; a short one drops them before the references and keeps the composer.
+    a.dispatch(Command::SetLayout(code_core::session::Layout { chat_columns: Some(24), ..a.session.state().layout() }));
+    draw(&mut a, 120, 30);
+    let asks: Vec<_> = ChatHit::ASKS.iter().map(|hit| control(&a, *hit)).collect();
+    assert!(asks[0].1 == asks[1].1 && asks[2].1 == asks[0].1 + 1, "{asks:?}");
+    let mut dropped = false;
+    for height in (3..=14).rev() {
+        draw(&mut a, 120, height);
+        let (any, all) = (ChatHit::ASKS.iter().any(|hit| has(&a, *hit)), ChatHit::ASKS.iter().all(|hit| has(&a, *hit)));
+        if a.layout.chat.area.width == 0 { continue; }
+        assert!(a.layout.chat.field.height >= 1 && a.layout.chat.body.height >= 1, "the composer and a row of the conversation stay at {height} rows");
+        if !all { dropped = true; assert!(!any || a.layout.chat.controls.iter().any(|(_, hit)| matches!(hit, ChatHit::Remove(_) | ChatHit::Pin)), "asks go before the references at {height} rows"); }
+    }
+    assert!(dropped, "a short pane drops the asks");
+    assert_eq!(std::fs::read_to_string(root.join("cart.rb")).unwrap(), CART);
 }

@@ -1,9 +1,11 @@
 //! The chat pane right of the files panel: a title row beside the tabs, the conversation as the core's rows
-//! ([`rows::transcript`]), the references' chips, the composer and its hint. Keys, clicks and the wheel go through the
-//! core's chat commands; the pane keeps only its width, its scroll and whether it has the keys.
+//! (`State::chat_rows`), the references' chips, the composer, what it asks about the caret and its hint. Keys, clicks
+//! and the wheel go through the core's chat commands; the pane keeps only its width, its scroll and whether it has
+//! the keys.
 use super::*;
+use code_core::agent::chat::CardKind;
 use code_core::agent::chat::rows::{self, legible, lift, quiet, Mark, Row, RowKind};
-use code_core::session::{ChatChip, ChatCommand, ChatKey};
+use code_core::session::{ChatAct, ChatChip, ChatCommand, ChatKey};
 pub(super) use code_core::session::{ChatHit, ChipKind};
 use lenz_content::field_edit;
 
@@ -29,7 +31,7 @@ pub(super) struct Chip {
 pub(super) struct ChatLayout {
     /// The whole column, its title row included.
     pub bounds: Bounds<Pixels>,
-    /// The title row's buttons and Cancel, each with whether it can be pressed.
+    /// The title row's buttons, what the pane asks about the caret, and Cancel, each with whether it can be pressed.
     pub buttons: Vec<(Bounds<Pixels>, ChatHit, bool)>,
     /// The transcript's rows and the part of them that shows.
     pub body: Bounds<Pixels>,
@@ -86,9 +88,13 @@ impl ChatLayout {
         for (shown, row) in self.rows.iter().skip(self.first).take(self.visible).enumerate() {
             match row.kind {
                 RowKind::Agent => out.push((self.copy_bounds(shown, char_w), ChatHit::Copy(row.turn))),
-                RowKind::Cites => out.extend(row.marks.iter().filter_map(|(range, mark)| match mark {
-                    Mark::Cite(cite) => Some((self.cite_bounds(shown, row, range, char_w), ChatHit::Cite { turn: row.turn, cite: *cite })),
-                    _ => None,
+                RowKind::Cites => out.extend(row.marks.iter().filter_map(|(range, mark)| {
+                    let hit = match mark {
+                        Mark::Cite(cite) => ChatHit::Cite { turn: row.turn, cite: *cite },
+                        Mark::Open(kind) => ChatHit::Open(*kind),
+                        Mark::Strong | Mark::Emphasis | Mark::Code | Mark::Link => return None,
+                    };
+                    Some((self.cite_bounds(shown, row, range, char_w), hit))
                 })),
                 _ => {}
             }
@@ -168,11 +174,11 @@ impl ReaderView {
         let x = self.width - width;
         let cols = (((width - 2.0 * PAD) / self.char_w).floor() as usize).max(1);
         let view = self.session.state().chat()?;
-        let stamp = view.stamp();
+        let stamp = self.session.state().chat_stamp();
         let rows = match &self.chat_rows {
             Some((seen, at, rows)) if *seen == stamp && *at == cols => rows.clone(),
             _ => {
-                let rows = std::rc::Rc::new(rows::transcript(view, cols));
+                let rows = std::rc::Rc::new(self.session.state().chat_rows(cols));
                 self.chat_rows = Some((stamp, cols, rows.clone()));
                 rows
             }
@@ -194,7 +200,11 @@ impl ReaderView {
         let line_first = caret_line.saturating_sub(shown - 1).min(lines.len().saturating_sub(shown));
         let field_h = shown as f32 * line_h() + 2.0 * GAP;
         let chip_rows = places.last().map_or(0, |(row, _)| row + 1).min(((room - hint_h - field_h - GAP - line_h()) / chip_h).floor().max(0.0) as usize);
-        let field_top = bottom - hint_h - field_h;
+        // What the pane asks about the caret, half a cell around each label: the first rows to go in a short pane.
+        let asks = rows::chips(&ChatHit::ASKS.map(|hit| lenz_content::wrap::width(hit.label()) + 1), cols, 1);
+        let ask_h = line_h() + GAP;
+        let ask_rows = asks.last().map_or(0, |(row, _)| row + 1).min(((room - hint_h - field_h - GAP - line_h() - chip_rows as f32 * chip_h) / ask_h).floor().max(0.0) as usize);
+        let field_top = bottom - hint_h - ask_rows as f32 * ask_h - field_h;
         let chips_top = field_top - chip_rows as f32 * chip_h;
         let chips = named.into_iter().zip(places).filter(|(_, (row, _))| *row < chip_rows).map(|(chip, (row, columns))| {
             let bounds = rect(x + PAD + columns.start as f32 * self.char_w, chips_top + row as f32 * chip_h, columns.len() as f32 * self.char_w, line_h());
@@ -218,6 +228,9 @@ impl ReaderView {
         if width >= new_w + close_w + 6.0 * self.char_w + PAD {
             buttons.push((rect(x + width - close_w - 4.0 - new_w, top, new_w, line_h()), ChatHit::New, self.session.disabled(CommandId::ChatNew).is_none()));
         }
+        buttons.extend(ChatHit::ASKS.into_iter().zip(asks).filter(|(_, (row, _))| *row < ask_rows).map(|(hit, (row, columns))| {
+            (rect(x + PAD + columns.start as f32 * self.char_w, field_top + field_h + GAP + row as f32 * ask_h, columns.len() as f32 * self.char_w, line_h()), hit, true)
+        }));
         let hint = rect(x + PAD, bottom - hint_h, width - 2.0 * PAD, line_h());
         let cancel_w = 8.0 * self.char_w;
         if running && width >= cancel_w + 2.0 * PAD {
@@ -232,9 +245,21 @@ impl ReaderView {
     }
 
     /// Runs what a control of the pane does.
-    fn chat_hit(&mut self, hit: ChatHit, cx: &mut Context<Self>) {
+    fn chat_hit(&mut self, hit: ChatHit, window: &mut Window, cx: &mut Context<Self>) {
         if hit.leaves() { self.chat_focus = false; }
-        self.dispatch(Command::Chat(hit.command()), cx);
+        match hit.act() {
+            ChatAct::Do(command) => self.dispatch(Command::Chat(command), cx),
+            // As the menu runs it: the view it opens takes the keys. The menu greys one that cannot run; the pane
+            // says why in the status line, as the terminal does.
+            ChatAct::Run(id) => match self.session.disabled(id) {
+                Some(why) => self.dispatch(Command::Notice(why.into()), cx),
+                None => self.run(id, window, cx),
+            },
+            ChatAct::Go(kind) => {
+                (self.lineage_focus, self.sketch_focus) = match kind { CardKind::Lineage => (true, false), CardKind::Sketch => (false, true) };
+                self.log_focus = false;
+            }
+        }
     }
 
     /// A press in the pane: a control runs, the composer takes the caret. `false` outside the pane and on its edge,
@@ -244,7 +269,7 @@ impl ReaderView {
         let Some(l) = self.chat_layout().filter(|l| l.bounds.contains(&at)) else { return false };
         self.focus_chat(cx);
         if let Some((_, hit)) = l.control_at(at, self.char_w) {
-            self.chat_hit(hit, cx);
+            self.chat_hit(hit, window, cx);
         } else if l.field.contains(&at) {
             // The nearest row of the draft, and the nearest place in it.
             let distance = |b: &Bounds<Pixels>| (f32::from(b.center().y) - f32::from(at.y)).abs();
@@ -331,8 +356,8 @@ fn paint_row(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content
         let mut font = m.font.clone();
         if heading || mark == Some(Mark::Strong) { font.weight = gpui::FontWeight::BOLD; }
         if mark == Some(Mark::Emphasis) { font.style = gpui::FontStyle::Italic; }
-        // A cited line sits on its chip, a link on the pane.
-        let fg = match mark { Some(Mark::Cite(_)) => legible(p, p.accent, lift(p)), Some(Mark::Link) => legible(p, p.accent, p.sidebar_bg), _ => color };
+        // A cited line and the way to a card's view sit on a chip, a link on the pane.
+        let fg = match mark { Some(Mark::Cite(_) | Mark::Open(_)) => legible(p, p.accent, lift(p)), Some(Mark::Link) => legible(p, p.accent, p.sidebar_bg), _ => color };
         gpui::TextRun { len: w[1] - w[0], font, color: lenz_gpui::color(fg), background_color: (mark == Some(Mark::Code)).then(|| lenz_gpui::color(lift(p))), underline: None, strikethrough: None }
     }).collect();
     if runs.iter().map(|r| r.len).sum::<usize>() != row.text.len() { return lenz_gpui::text(window, cx, m, x, y, &row.text, color); }
@@ -363,11 +388,14 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
         match hit {
             // Cancel is the pane's one outlined button: it stops work the user is waiting on.
             ChatHit::Cancel => lenz_gpui::popup::field(window, bx, by, bw, bh, p.border, if hover { raised } else { p.sidebar_bg }),
+            ChatHit::Ask(_) if hover => round(window, (bx, by + 1.0, bw, bh - 2.0), 4.0, raised),
             _ if hover => round(window, (bx, by + 2.0, bw, bh - 4.0), 4.0, p.menu_selected(p.header_bg)),
             _ => {}
         }
         let tx = bx + ((bw - lenz_content::wrap::width(label) as f32 * char_w) / 2.0).max(0.0);
-        lenz_gpui::text(window, cx, m, tx, by, label, if *enabled { p.fg } else { quiet(p, p.header_bg) });
+        // An ask reads as something to press, like a cited line; the title row's buttons are plain text.
+        let color = match hit { ChatHit::Ask(_) => legible(p, p.accent, if hover { raised } else { p.sidebar_bg }), _ if *enabled => p.fg, _ => quiet(p, p.header_bg) };
+        lenz_gpui::text(window, cx, m, tx, by, label, color);
     }
     // The transcript: a question on a raised ground with what it attached, the answer below it.
     let (bx, by, bw, bh) = at(&l.body);

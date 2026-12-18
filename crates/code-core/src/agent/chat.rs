@@ -116,7 +116,35 @@ impl Cite {
     pub fn label(&self) -> String { format!("{}:{}", name(&self.file), span(self.start, self.end)) }
 }
 
-/// One question and what came of it.
+/// Which view a card stands for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CardKind { Lineage, Sketch }
+
+impl CardKind {
+    pub fn label(self) -> &'static str {
+        match self { CardKind::Lineage => "Lineage", CardKind::Sketch => "Sketch" }
+    }
+
+    /// What the control that goes to the open view shows.
+    pub fn open_label(self) -> &'static str {
+        match self { CardKind::Lineage => "Open Lineage", CardKind::Sketch => "Open Sketch" }
+    }
+}
+
+/// A Lineage or a Sketch asked while there was a chat: what was asked and how it went. While its view is open the
+/// panes read the card from that view; what is kept here is what a closed one showed last.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Card {
+    pub kind: CardKind,
+    /// The view's request (a Sketch's first Case's): a later view never has it again.
+    pub view: u64,
+    /// `Where did qty come from?`, `cost for speed = EXPRESS`.
+    pub title: String,
+    /// How it went, a line each; `true` marks a failure.
+    pub notes: Vec<(String, bool)>,
+}
+
+/// One question and what came of it, or the card of a Lineage or Sketch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Turn {
     pub request: u64,
@@ -141,12 +169,17 @@ pub struct Turn {
     pub sent: bool,
     /// What of the attached code did not go whole: `big.rb lines 140–160 (shortened)`, `not a.rb lines 1–9 (no room)`.
     pub trimmed: Vec<String>,
+    /// Set, the turn is a card: no question of the chat's, nothing sent, and no later question replays it.
+    pub card: Option<Card>,
 }
 
 impl Turn {
     pub fn new(request: u64, question: String, references: Vec<Reference>) -> Turn {
-        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), answer: None, blocks: Vec::new(), cites: Vec::new(), report: None, agent: None, left_out: 0, sent: false, trimmed: Vec::new() }
+        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), answer: None, blocks: Vec::new(), cites: Vec::new(), report: None, agent: None, left_out: 0, sent: false, trimmed: Vec::new(), card: None }
     }
+
+    /// The turn that keeps `card` in the conversation.
+    pub fn card(card: Card) -> Turn { Turn { status: Status::Done, card: Some(card), ..Turn::new(0, String::new(), Vec::new()) } }
 
     pub fn note(&mut self, line: String) {
         if self.log.len() == MAX_LOG { self.log.remove(0); }
@@ -199,14 +232,22 @@ pub struct ChatView {
 impl ChatView {
     pub fn new() -> ChatView { ChatView { follow: true, shown: true, ..ChatView::default() } }
 
-    /// The turn the Agent is answering.
-    pub fn running(&self) -> Option<&Turn> { self.turns.last().filter(|t| t.status.running()) }
+    /// The turn the Agent is answering: the newest question, whatever cards came after it.
+    pub fn running(&self) -> Option<&Turn> { self.turns.iter().rev().find(|t| t.card.is_none()).filter(|t| t.status.running()) }
 
-    pub fn turn_mut(&mut self, request: u64) -> Option<&mut Turn> { self.turns.iter_mut().find(|t| t.request == request) }
+    /// The question asked as `request`. A card is no question: its view numbers its own requests.
+    pub fn turn_mut(&mut self, request: u64) -> Option<&mut Turn> { self.turns.iter_mut().find(|t| t.card.is_none() && t.request == request) }
 
-    /// The turns before the last that went to the Agent, as the next question replays them.
+    /// The card of the view `view` of `kind`.
+    pub fn card_mut(&mut self, kind: CardKind, view: u64) -> Option<&mut Card> {
+        self.turns.iter_mut().rev().filter_map(|t| t.card.as_mut()).find(|c| c.kind == kind && c.view == view)
+    }
+
+    pub fn has_cards(&self) -> bool { self.turns.iter().any(|t| t.card.is_some()) }
+
+    /// The turns before the newest question that went to the Agent, as that question replays them.
     pub fn earlier(&self) -> Vec<Said<'_>> {
-        let before = self.turns.len().saturating_sub(1);
+        let before = self.turns.iter().rposition(|t| t.card.is_none()).unwrap_or(0);
         self.turns.iter().take(before).filter(|t| t.sent).map(|t| Said { question: &t.question, answer: t.answer.as_deref() }).collect()
     }
 

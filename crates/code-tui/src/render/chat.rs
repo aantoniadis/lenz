@@ -1,9 +1,10 @@
-//! The chat pane right of the files: a title row, the conversation as the core's rows ([`rows::transcript`]), the
-//! references' chips, the composer and its hint. Keys, clicks and the wheel go through the core's chat commands; the
-//! pane keeps only its width, its scroll and whether it has the keys.
+//! The chat pane right of the files: a title row, the conversation as the core's rows (`State::chat_rows`), the
+//! references' chips, the composer, what it asks about the caret and its hint. Keys, clicks and the wheel go through
+//! the core's chat commands; the pane keeps only its width, its scroll and whether it has the keys.
 use super::*;
+use code_core::agent::chat::CardKind;
 use code_core::agent::chat::rows::{self, legible, lift, quiet, Mark, Row, RowKind};
-use code_core::session::{ChatCommand, ChatHit, ChatKey, ChipKind};
+use code_core::session::{ChatAct, ChatCommand, ChatHit, ChatKey, ChipKind};
 use crate::app::{key_press, Focus};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use lenz_content::{display, field_edit, wrap};
@@ -28,8 +29,8 @@ pub(crate) struct ChatGeometry {
     pub controls: Vec<(Rect, ChatHit)>,
 }
 
-/// A row's text in `base`, then its marks: strong and headings bold, emphasis slanted, code and cited lines on their
-/// own ground, links in the accent. `ground` is what the row is drawn on.
+/// A row's text in `base`, then its marks: strong and headings bold, emphasis slanted, code, cited lines and the way
+/// to a card's view on their own ground, links in the accent. `ground` is what the row is drawn on.
 fn marked(buf: &mut Buffer, at: Rect, row: &Row, base: Style, ground: u32, p: &Palette) {
     line(buf, at, &row.text, base);
     for (range, mark) in &row.marks {
@@ -41,7 +42,7 @@ fn marked(buf: &mut Buffer, at: Rect, row: &Row, base: Style, ground: u32, p: &P
             Mark::Emphasis => base.add_modifier(Modifier::ITALIC),
             Mark::Code => style(p.fg, lift(p)),
             Mark::Link => style(legible(p, p.accent, ground), ground).add_modifier(Modifier::UNDERLINED),
-            Mark::Cite(_) => style(legible(p, p.accent, lift(p)), lift(p)),
+            Mark::Cite(_) | Mark::Open(_) => style(legible(p, p.accent, lift(p)), lift(p)),
         };
         buf.set_style(Rect::new(at.x + from, at.y, to - from, 1), over);
     }
@@ -186,7 +187,15 @@ impl App {
                 self.focus_chat();
                 if let Some(hit) = self.layout.chat.controls.iter().find(|(rect, _)| rect.contains(point)).map(|(_, hit)| *hit) {
                     if hit.leaves() { self.focus = Focus::Text; }
-                    return self.dispatch(Command::Chat(hit.command()));
+                    return match hit.act() {
+                        ChatAct::Do(command) => self.dispatch(Command::Chat(command)),
+                        // As the menu runs it: the view it opens takes the keys, and one that cannot run says why.
+                        ChatAct::Run(id) => self.run(id),
+                        ChatAct::Go(kind) => {
+                            (self.lineage_focus, self.sketch_focus) = match kind { CardKind::Lineage => (true, false), CardKind::Sketch => (false, true) };
+                            self.log_focus = false;
+                        }
+                    };
                 }
                 let field = self.layout.chat.field;
                 if !field.contains(point) { return; }
@@ -233,11 +242,11 @@ impl App {
         // The left column is the border (and the edge to drag); a column of space is kept either side of the text.
         let inner = Rect::new(area.x + 1, area.y, area.width - 1, area.height);
         let (text_x, cols) = (inner.x + 1, usize::from(inner.width.saturating_sub(2)).max(1));
-        let stamp = view.stamp();
+        let stamp = self.session.state().chat_stamp();
         let rows = match &self.chat_rows {
             Some((seen, at, rows)) if *seen == stamp && *at == cols => rows.clone(),
             _ => {
-                let rows = std::rc::Rc::new(rows::transcript(view, cols));
+                let rows = std::rc::Rc::new(self.session.state().chat_rows(cols));
                 self.chat_rows = Some((stamp, cols, rows.clone()));
                 rows
             }
@@ -252,7 +261,10 @@ impl App {
         let shown = lines.len().clamp(1, rows::COMPOSER_ROWS).min(room.saturating_sub(2).max(1));
         let line_first = caret_line.saturating_sub(shown - 1).min(lines.len().saturating_sub(shown));
         let chip_rows = places.last().map_or(0, |(row, _)| row + 1).min(room.saturating_sub(shown + 2));
-        let visible = room.saturating_sub(1 + shown + chip_rows);
+        // What the pane asks about the caret, two columns apart: the first rows to go in a short pane.
+        let asks = rows::chips(&ChatHit::ASKS.map(|hit| wrap::width(hit.label())), cols, 2);
+        let ask_rows = asks.last().map_or(0, |(row, _)| row + 1).min(room.saturating_sub(shown + 2 + chip_rows));
+        let visible = room.saturating_sub(1 + shown + chip_rows + ask_rows);
         let body_top = inner.y + 1;
         let chips_top = body_top + visible as u16;
         let field = Rect::new(text_x, chips_top + chip_rows as u16, cols as u16, shown as u16);
@@ -311,10 +323,14 @@ impl App {
                 RowKind::Cites => {
                     marked(buf, at, row, style(p.fg, p.sidebar_bg), p.sidebar_bg, p);
                     for (range, mark) in &row.marks {
-                        let Mark::Cite(cite) = mark else { continue };
+                        let hit = match mark {
+                            Mark::Cite(cite) => ChatHit::Cite { turn: row.turn, cite: *cite },
+                            Mark::Open(kind) => ChatHit::Open(*kind),
+                            Mark::Strong | Mark::Emphasis | Mark::Code | Mark::Link => continue,
+                        };
                         let cell = |to: usize| wrap::width(row.text.get(..to).unwrap_or_default()).min(cols) as u16;
                         let (from, to) = (cell(range.start), cell(range.end));
-                        if from < to { controls.push((Rect::new(at.x + from, y, to - from, 1), ChatHit::Cite { turn: row.turn, cite: *cite })); }
+                        if from < to { controls.push((Rect::new(at.x + from, y, to - from, 1), hit)); }
                     }
                 }
                 RowKind::Note => marked(buf, at, row, style(dim, p.sidebar_bg), p.sidebar_bg, p),
@@ -360,7 +376,13 @@ impl App {
         if view.draft.is_empty() {
             line(buf, Rect::new(field.x + 1, field.y, field.width.saturating_sub(2), 1), rows::PLACEHOLDER, style(quiet(p, p.bg), p.bg));
         }
-        // Under it: Cancel while an answer runs, else what the keys do.
+        // Under it: what it asks about the caret in the file.
+        for (hit, (row, columns)) in ChatHit::ASKS.into_iter().zip(asks).filter(|(_, (row, _))| *row < ask_rows) {
+            let rect = Rect::new(text_x + columns.start as u16, field.bottom() + row as u16, columns.len() as u16, 1);
+            line(buf, rect, hit.label(), style(accent, p.sidebar_bg));
+            controls.push((rect, hit));
+        }
+        // Last: Cancel while an answer runs, else what the keys do.
         let mut hint = Rect::new(text_x, hint_y, cols as u16, 1);
         let cancel = format!(" {} ", ChatHit::Cancel.label());
         let wide = wrap::width(&cancel) as u16;

@@ -220,6 +220,7 @@ impl Session {
     pub(super) fn close_lineage(&mut self) -> Effect {
         if self.state.lineage.is_none() { return Effect::default(); }
         self.recording_lineage_closed();
+        self.chat_keep_card();
         let Some(view) = self.state.lineage.take() else { return Effect::default() };
         self.lineage_env.restart();
         if view.status == Status::Confirming { self.drop_consent(); }
@@ -254,6 +255,7 @@ impl Session {
         // the Lineage it replaces.
         self.close_sketch();
         self.recording_lineage_closed();
+        self.chat_keep_card();
         let request = self.lineage_env.restart();
         if self.state.lineage.as_ref().is_some_and(|v| v.status == Status::Confirming) { self.drop_consent(); }
         let mut view = LineageView::new(request, target.question.clone(), target.label.clone(), filter);
@@ -262,12 +264,14 @@ impl Session {
             Err(why) => {
                 view.status = Status::Failed(why);
                 self.state.lineage = Some(view);
+                self.chat_card();
                 return Effect { repaint: true, ..Effect::default() };
             }
         };
         let Some(workspace) = self.agent_workspace() else { return Effect::default() };
         view.note(format!("Gathering the code for {}", agent.id));
         self.state.lineage = Some(view);
+        self.chat_card();
         self.lineage_env.asked = Some(target.text.clone());
         let (tx, cancel, cache_root) = (self.tx.clone(), self.lineage_env.cancel.clone(), self.lineage_env.cache_root.clone());
         let (model, budget) = (model_of(&agent), ask::budget(&agent));

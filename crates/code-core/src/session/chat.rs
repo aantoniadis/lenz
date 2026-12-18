@@ -7,7 +7,7 @@
 //! number. A question that ends without an answer returns to an empty composer.
 use super::*;
 use super::lineage_work::{NO_PROJECT, NO_PROJECT_FILE};
-use crate::agent::chat::{Attached, ChatView, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
+use crate::agent::chat::{rows, Attached, Card, CardKind, ChatView, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
 use crate::agent::lineage::Status;
 use lenz_agent::ask::{self, Place, Runner};
 use lenz_agent::config::{Agent, Feature};
@@ -23,6 +23,8 @@ const HIDDEN: &str = "The chat is not shown";
 const EMPTY: &str = "The chat has no conversation yet";
 const NO_MESSAGE: &str = "Type a question first";
 const NO_ENTRY: &str = "Highlight a file or folder in the explorer";
+/// What the card of a view closed (or replaced) while its Agent still worked says.
+const CLOSED_EARLY: &str = "Closed before it answered";
 /// One first-send confirmation waits at a time; the chat does not replace another feature's.
 const WAITING: &str = "Another question waits for your answer: answer it, then ask again";
 
@@ -67,9 +69,27 @@ pub enum ChatHit {
     Remove(usize),
     /// Keep what the editor shows attached: the chip that follows it, or the one that offers it.
     Pin,
+    /// One of [`ChatHit::ASKS`]: a Lineage or a Sketch about the caret in the file, as the menu's command asks it.
+    Ask(CommandId),
+    /// Go to the open Lineage or Sketch from its card.
+    Open(CardKind),
+}
+
+/// What a press on a control of the pane does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChatAct {
+    Do(ChatCommand),
+    /// The adapter runs the command as its key or the menu would: the view it opens takes the keys, and a command
+    /// that cannot run says why.
+    Run(CommandId),
+    /// The adapter gives that view's panel the keys.
+    Go(CardKind),
 }
 
 impl ChatHit {
+    /// The row under the composer, in order: what the pane asks about the name or the method at the caret.
+    pub const ASKS: [ChatHit; 3] = [ChatHit::Ask(CommandId::LineageCameFrom), ChatHit::Ask(CommandId::LineageGoesTo), ChatHit::Ask(CommandId::SketchCase)];
+
     /// What the control shows. A chip's parts and a cited line show their own text.
     pub fn label(self) -> &'static str {
         match self {
@@ -77,13 +97,18 @@ impl ChatHit {
             ChatHit::Close => "×",
             ChatHit::Cancel => "Cancel",
             ChatHit::Copy(_) => "Copy",
+            ChatHit::Ask(CommandId::LineageCameFrom) => "Came from",
+            ChatHit::Ask(CommandId::LineageGoesTo) => "Goes to",
+            ChatHit::Ask(CommandId::SketchCase) => "Sketch",
+            ChatHit::Ask(id) => id.label(),
+            ChatHit::Open(kind) => kind.open_label(),
             ChatHit::Cite { .. } | ChatHit::Remove(_) | ChatHit::Pin => "",
         }
     }
 
-    /// What a press runs.
-    pub fn command(self) -> ChatCommand {
-        match self {
+    /// What a press does.
+    pub fn act(self) -> ChatAct {
+        ChatAct::Do(match self {
             ChatHit::New => ChatCommand::New,
             ChatHit::Close => ChatCommand::Close,
             ChatHit::Cancel => ChatCommand::Cancel,
@@ -91,11 +116,14 @@ impl ChatHit {
             ChatHit::Cite { turn, cite } => ChatCommand::OpenCite { turn, cite },
             ChatHit::Remove(index) => ChatCommand::Remove(index),
             ChatHit::Pin => ChatCommand::AddSelection,
-        }
+            ChatHit::Ask(id) => return ChatAct::Run(id),
+            ChatHit::Open(kind) => return ChatAct::Go(kind),
+        })
     }
 
-    /// Whether a press gives the keys back to the text: the pane closes, or the cited lines open to be read.
-    pub fn leaves(self) -> bool { matches!(self, ChatHit::Close | ChatHit::Cite { .. }) }
+    /// Whether a press takes the keys from the composer whatever comes of it: the pane closes, the cited lines open
+    /// to be read, or the open view is gone to. An ask takes them only when its view opens.
+    pub fn leaves(self) -> bool { matches!(self, ChatHit::Close | ChatHit::Cite { .. } | ChatHit::Open(_)) }
 }
 
 /// A reference's chip: one the user added, the one that follows the editor, or the editor's file offered again once
@@ -218,6 +246,36 @@ fn command_of(id: CommandId) -> Option<ChatCommand> {
 impl State {
     /// The chat, once it was opened: its turns, the composer and whether the pane shows.
     pub fn chat(&self) -> Option<&ChatView> { self.chat.as_ref() }
+
+    /// The open Lineage or Sketch as its card says it now, and whether it still runs.
+    fn chat_live(&self) -> Option<(Card, bool)> {
+        if let Some(v) = &self.lineage {
+            let notes = vec![(v.status_text(), matches!(v.status, Status::Failed(_)))];
+            return Some((Card { kind: CardKind::Lineage, view: v.request, title: v.title(), notes }, v.status.running()));
+        }
+        let v = self.sketch.as_ref()?;
+        let card = Card { kind: CardKind::Sketch, view: v.runs.first()?.request, title: v.title(), notes: v.status_lines() };
+        Some((card, v.runs.iter().any(|r| r.status.running())))
+    }
+
+    /// The conversation as rows at most `cols` columns wide ([`rows::transcript`]); the card of the open Lineage or
+    /// Sketch says what that view says now.
+    pub fn chat_rows(&self, cols: usize) -> Vec<rows::Row> {
+        let Some(view) = &self.chat else { return Vec::new() };
+        let live = view.has_cards().then(|| self.chat_live()).flatten();
+        rows::transcript(view, live.as_ref().map(|(card, _)| card), cols)
+    }
+
+    /// A value that changes whenever [`Self::chat_rows`] might: an adapter keeps its rows until it does.
+    pub fn chat_stamp(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let Some(view) = &self.chat else { return 0 };
+        // Only a chat that keeps a card reads a view.
+        if !view.has_cards() { return view.stamp(); }
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        (view.stamp(), self.chat_live().map(|(card, _)| card)).hash(&mut hash);
+        hash.finish()
+    }
 
     /// The active editor's file in the project, or the lines its selection holds, and the caret's line (from 1): the
     /// first line shown while the file has no caret yet. None for a tab without text (an image, a binary file) or
@@ -410,6 +468,20 @@ impl Session {
 
     /// Starts the conversation over, stopping its running answer: for New Chat, and for another project folder, whose
     /// files the references and the turns would not be about. The composer's text stays.
+    /// Keeps the card of the Lineage or Sketch just asked, in a session that has a chat.
+    pub(super) fn chat_card(&mut self) {
+        let Some((card, _)) = self.state.chat_live() else { return };
+        let Some(view) = self.state.chat.as_mut() else { return };
+        if view.card_mut(card.kind, card.view).is_none() { view.push(Turn::card(card)); }
+    }
+
+    /// Before the open Lineage or Sketch goes (closed, or replaced by another): its card keeps what it showed last.
+    pub(super) fn chat_keep_card(&mut self) {
+        let Some((mut live, running)) = self.state.chat_live() else { return };
+        if running { live.notes = vec![(CLOSED_EARLY.into(), false)]; }
+        if let Some(card) = self.state.chat.as_mut().and_then(|v| v.card_mut(live.kind, live.view)) { *card = live; }
+    }
+
     pub(super) fn chat_reset(&mut self) -> Effect {
         let Some(view) = self.state.chat.as_mut() else { return Effect::default() };
         let confirming = view.running().is_some_and(|t| t.status == Status::Confirming);

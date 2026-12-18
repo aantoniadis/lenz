@@ -129,7 +129,7 @@ pub use sketch_work::sketch_demo;
 #[path = "session/chat.rs"]
 mod chat_work;
 #[cfg(feature = "ai")]
-pub use chat_work::{ChatChip, ChatCommand, ChatEvent, ChatHit, ChatKey, ChipKind};
+pub use chat_work::{ChatAct, ChatChip, ChatCommand, ChatEvent, ChatHit, ChatKey, ChipKind};
 #[cfg(feature = "ai")]
 #[path = "session/recording.rs"]
 mod recording_work;

@@ -314,6 +314,7 @@ impl Session {
     pub(super) fn close_sketch(&mut self) -> Effect {
         let picker = self.state.case_picker.take().is_some();
         if picker { self.sketch_env.restart_picker(); }
+        self.chat_keep_card();
         let Some(view) = self.state.sketch.take() else { return Effect { repaint: picker, ..Effect::default() } };
         self.sketch_env.restart();
         self.sketch_env.seen = None;
@@ -393,8 +394,9 @@ impl Session {
     fn sketch_ask(&mut self, unit: Anchor, label: String, scope: Scope, case: Case, compare: bool) -> Effect {
         let request = if compare { self.sketch_env.number() } else {
             if self.state.sketch.as_ref().is_some_and(|v| v.runs.iter().any(|r| r.status == Status::Confirming)) { self.drop_consent(); }
-            // One Agent panel at a time: a new Sketch replaces an open Lineage.
+            // One Agent panel at a time: a new Sketch replaces an open Lineage, and the Sketch before it.
             self.close_lineage();
+            self.chat_keep_card();
             self.sketch_env.restart()
         };
         let run = Run::new(request, case.clone());
@@ -411,6 +413,7 @@ impl Session {
             view
         };
         self.state.sketch = Some(view);
+        self.chat_card();
         self.sketch_env.seen = self.sketch_file_key();
         let agent = match self.choose_agent(Feature::Sketch) {
             Ok(agent) => agent,

@@ -668,3 +668,114 @@ fn gui_chat_lays_out_no_control_or_reordering_character_from_an_answer_or_a_file
     assert_eq!(v.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text())).as_deref(), Some(hostile));
     assert_eq!(std::fs::read_to_string(root.join("cart.rb")).unwrap(), CART);
 }
+
+#[gpui::test]
+fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx: &mut TestAppContext) {
+    use code_core::agent::chat::{CardKind, Status};
+    use code_core::session::lineage_demo;
+    use code_core::session::sketch_demo::{express, SHIPPING};
+    use lenz_content::goto::LineColumn;
+    use std::sync::atomic::Ordering::Relaxed;
+    let (f, root) = chat_fixture(cx, vec![answer("It is cast.", &[])]);
+    std::fs::write(root.join("shipping.rb"), SHIPPING).unwrap();
+    let tracer = std::sync::Arc::new(ScriptedAgent { answers: vec![lineage_demo::answer()], ..Default::default() });
+    let held = tracer.clone();
+    f.view.update(cx, |r, _| {
+        r.session.set_lineage_env(held, None);
+        r.session.set_sketch_env(std::sync::Arc::new(ScriptedAgent { answers: vec![express()], ..Default::default() }), None);
+    });
+    let (came_from, sketch) = (ChatHit::Ask(CommandId::LineageCameFrom), ChatHit::Ask(CommandId::SketchCase));
+    let row = |kind: RowKind, text: &str| (kind, text.to_owned());
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    draw(&mut v);
+    open_chat(&mut v, &f);
+
+    // The asks sit in a row under the composer and above the hint, in the core's order; the empty chat says what
+    // they ask about.
+    let asks: Vec<_> = ChatHit::ASKS.iter().map(|hit| control(&mut v, &f, *hit)).collect();
+    let (field, hint) = f.view.update(&mut v, |r, _| { let l = r.chat_layout().unwrap(); (l.field, l.hint) });
+    assert!(asks.windows(2).all(|w| w[0].y == w[1].y && w[0].x < w[1].x) && asks[0].y > field.bottom() && asks[0].y < hint.top(), "{asks:?} {field:?} {hint:?}");
+    assert!(rows(&mut v, &f).iter().any(|(kind, text)| *kind == RowKind::Note && text.starts_with("Came from, Goes to and Sketch ask")));
+
+    // With the caret on no name the ask says why, nothing opens and the composer keeps the keys.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(12) }), cx));
+    v.simulate_click(asks[0], Modifiers::default());
+    draw(&mut v);
+    f.view.read_with(&v, |r, _| {
+        assert!(r.session().state().lineage().is_none() && r.chat_focus && !r.lineage_focus, "nothing opened");
+        assert!(r.session().state().notices().last().is_some_and(|n| n.contains("Put the caret on a variable")), "{:?}", r.session().state().notices());
+    });
+
+    // On a name the Lineage opens below with the keys, and its card says what the panel says.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }), cx));
+    tracer.hold.store(true, Relaxed);
+    let at = control(&mut v, &f, came_from);
+    v.simulate_click(at, Modifiers::default());
+    settle(cx, &f, |r| matches!(r.session().state().lineage().map(|l| &l.status), Some(Status::Asking { .. })));
+    let shown = rows(&mut v, &f);
+    assert!(f.view.read_with(&v, |r, _| r.lineage_focus && !r.chat_focus), "the Lineage has the keys");
+    assert_eq!(shown, [row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Blank, ""), row(RowKind::Note, "Asking local…"), row(RowKind::Cites, "Open Lineage")]);
+    tracer.hold.store(false, Relaxed);
+    settle(cx, &f, |r| r.session().state().lineage().is_some_and(|l| l.status == Status::Done));
+    assert_eq!(rows(&mut v, &f)[2..], [row(RowKind::Note, "4 steps"), row(RowKind::Cites, "Open Lineage")]);
+
+    // The text takes the keys by a press; the card's control gives them to the Lineage again. Both themes draw it.
+    let text = panes(&mut v, &f)[0].1.center();
+    v.simulate_click(text, Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| !r.lineage_focus && !r.chat_focus && r.session().state().lineage().is_some()));
+    for theme in ["github-light", "darcula"] {
+        f.view.update(&mut v, |r, cx| r.dispatch(Command::Theme(ThemeCommand::Select(ThemeSelection::from_id(theme).unwrap())), cx));
+        draw(&mut v);
+    }
+    let open = control(&mut v, &f, ChatHit::Open(CardKind::Lineage));
+    v.simulate_click(open, Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.lineage_focus && !r.chat_focus && !r.sketch_focus));
+
+    // Sketch asks for a Case over the pane: dismissed, the composer has the keys again; a Case chosen, the Sketch
+    // takes them, and the Lineage's card keeps what it said without the way to it.
+    let shipping = root.join("shipping.rb");
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Open(shipping), cx));
+    settle(cx, &f, active_is("shipping.rb"));
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }), cx));
+    settle(cx, &f, |r| r.session.disabled(CommandId::SketchCase).is_none());
+    let at = control(&mut v, &f, sketch);
+    v.simulate_click(at, Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::CasePicker))), "the picker opens");
+    v.simulate_keystrokes("escape");
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.chat_focus && r.session().state().lineage().is_some()));
+    v.simulate_click(at, Modifiers::default());
+    settle(cx, &f, |r| r.session().state().case_picker().is_some_and(|p| !p.loading));
+    // The row of the Case the scripted Agent answers, by the picker's own keys.
+    let picked = |v: &VisualTestContext| f.view.read_with(v, |r, _| { let p = r.session().state().case_picker().unwrap(); (p.selected, p.proposals.iter().position(|c| c.case.value == ":express").expect("express is proposed")) });
+    while picked(&v).0 < picked(&v).1 { v.simulate_keystrokes("down"); }
+    while picked(&v).0 > picked(&v).1 { v.simulate_keystrokes("up"); }
+    v.simulate_keystrokes("enter");
+    settle(cx, &f, |r| r.session().state().sketch().is_some_and(|s| s.runs[0].status == Status::Done));
+    let shown = rows(&mut v, &f);
+    assert!(f.view.read_with(&v, |r, _| r.sketch_focus && !r.chat_focus && r.session().state().lineage().is_none()));
+    assert_eq!(shown[..3], [row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Blank, ""), row(RowKind::Note, "4 steps")]);
+    assert!(shown[3..].starts_with(&[row(RowKind::Blank, ""), row(RowKind::Question, "Sketch  cost for speed = :express")]) && shown.ends_with(&[row(RowKind::Cites, "Open Sketch")]), "{shown:?}");
+    let controls = |v: &mut VisualTestContext| f.view.update(v, |r, _| { let w = r.char_w; r.chat_layout().map(|l| (l.point_of(ChatHit::Open(CardKind::Sketch), w).is_some(), l.point_of(ChatHit::Open(CardKind::Lineage), w).is_some())) });
+    assert_eq!(controls(&mut v), Some((true, false)));
+
+    // A short window drops the asks before the references and keeps the composer and a row of the conversation.
+    let mut dropped = false;
+    for h in [640.0, 300.0, 260.0, 230.0, 210.0, 190.0, 170.0] {
+        v.simulate_resize(size(px(1100.0), px(h)));
+        draw(&mut v);
+        f.view.update(&mut v, |r, _| {
+            let Some(l) = r.chat_layout() else { return };
+            let asks = l.buttons.iter().filter(|(_, hit, _)| matches!(hit, ChatHit::Ask(_))).count();
+            assert!(asks == 0 || asks == 3, "{h}: {asks} asks");
+            assert!(l.visible >= 1 && l.field.size.height >= px(line_h()), "{h}: the composer and a row stay");
+            assert!(l.buttons.iter().all(|(b, ..)| b.bottom() <= l.bounds.bottom() && b.top() >= l.bounds.top()), "{h}: a control outside the pane");
+            if asks == 0 { dropped = true; } else { assert!(h > 200.0 || !l.chips.is_empty(), "{h}"); }
+        });
+    }
+    assert!(dropped, "a short pane drops the asks");
+    assert_eq!(std::fs::read_to_string(root.join("cart.rb")).unwrap(), CART);
+}

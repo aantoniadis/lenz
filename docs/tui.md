@@ -491,8 +491,19 @@ running question, **New Chat** starts over and keeps the typed text, and **Copy 
 answer as the Agent wrote it. A conversation keeps its newest sixty turns, runs beside a Lineage or a Sketch, and is
 not kept across restarts. The answer arrives whole, not as it is written.
 
+A Lineage or a Sketch asked while there is a chat (from the pane, the menu or a key) leaves a card in the
+conversation: what was asked, and how it went. The card of the open Lineage or Sketch reads that view, so it says
+what the panel says, and its **Open Lineage** or **Open Sketch** gives the panel the keys. When the view is closed
+or replaced by another, its card keeps what it said last and has no way to a view that is gone; one closed while
+its Agent still worked says so. A card is no question: it is never sent to an Agent, a later question does not
+replay it, it does not hold up a question, and it counts among the sixty turns.
+
 The GUI draws the chat as a pane at the window's right, beside the files and above the panels: a title row with **New
-Chat** and **×**, the conversation, the references as chips and the composer. Enter sends; Up, Down, Page Up and Page
+Chat** and **×**, the conversation, the references as chips, the composer and under it **Came from**, **Goes to**
+and **Sketch**. Those three run Where Did This Come From?, Where Does This Go? and Sketch for Case… on the name or
+the method at the caret in the file; the view that opens takes the keys, and one that cannot run says why in the
+status line and leaves the keys in the composer. A pane too short for everything drops that row first, then
+references. Enter sends; Up, Down, Page Up and Page
 Down scroll; Backspace in an empty composer takes the last reference off; Escape returns the keys to the text and
 leaves the pane open; AI Chat from the pane closes it. A chip's **×** takes the reference off, a click on the
 followed chip keeps it, and once the chat stopped following the editor a `+` chip offers its file again. A cited line
@@ -548,6 +559,9 @@ The AI features are replayed through both adapters with the same keys and comman
   menu the composer opened, press Copy, a cited line, the chips and their ×, Add Selection to Chat, Cancel a running
   answer and drop the late one, New Chat, then hide the pane from the menu and with ×. Each adapter's own drawn
   controls are pressed, and who has the keys is compared after each step.
+- Asking from the chat: press Came from with the caret on no name and then on one, compare the card while the Agent
+  works and when it has answered, take the keys back with AI Chat, press the card's Open Lineage, and close the
+  Lineage with its Escape. A Sketch asked from the pane is covered by each adapter's own tests.
 
 Clicks elsewhere, the wheel, tiny windows, the hit controls and One Case are covered by each adapter's own tests
 rather than this replay. No behaviour gap was found beyond the presentation differences named above.

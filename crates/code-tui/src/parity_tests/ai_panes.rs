@@ -584,7 +584,7 @@ fn chat(s: &Session) -> Option<ChatShown> {
         shown: v.shown, draft: v.draft.clone(),
         chips: s.state().chat_chips().iter().map(|c| (c.label(40), c.kind)).collect(),
         turns: v.turns.iter().map(|t| (t.question.clone(), t.status.clone(), t.answer.clone(), t.cites.iter().map(|c| c.label()).collect())).collect(),
-        rows: code_core::agent::chat::rows::transcript(v, 38).into_iter().map(|r| (r.kind, r.text)).collect(),
+        rows: s.state().chat_rows(38).into_iter().map(|r| (r.kind, r.text)).collect(),
         file: file(s),
     })
 }
@@ -710,4 +710,46 @@ fn chat_asks_cites_attaches_cancels_and_closes_alike_in_both_adapters(cx: &mut T
     p.press(ChatHit::Close);
     assert!(!p.both(chat).unwrap().shown && !p.chat_keys());
     assert_eq!(p.files(), before, "the chat changed no file");
+}
+
+#[gpui::test]
+fn chat_asks_a_lineage_from_the_pane_and_keeps_its_card_alike_in_both_adapters(cx: &mut TestAppContext) {
+    use code_core::agent::chat::rows::RowKind;
+    use code_core::agent::chat::CardKind;
+    use code_core::session::ChatHit;
+    let (mut p, agents) = pair_with(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], &[answer()], &[], &[], None, "cart.rb");
+    let before = p.files();
+    let came_from = ChatHit::Ask(CommandId::LineageCameFrom);
+    let rows = |s: &Session| chat(s).map(|c| c.rows).unwrap_or_default();
+    let row = |kind: RowKind, text: &str| (kind, text.to_owned());
+    p.command(CommandId::AiChat);
+    assert!(p.chat_keys());
+
+    // With the caret on no name the ask opens nothing in either, and the composer keeps the keys.
+    p.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(12) }));
+    p.press(came_from);
+    assert!(p.both(lineage).is_none() && p.chat_keys());
+
+    // On a name, asked from the pane while the Agent holds: the Lineage takes the keys and both show its card.
+    p.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+    for a in &agents.lineage { a.hold.store(true, Ordering::Relaxed); }
+    p.press(came_from);
+    p.settle("asking", |s| s.state().lineage().is_some_and(|v| matches!(v.status, Status::Asking { .. })));
+    p.drain(50);
+    assert_eq!(p.both(rows), [row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Blank, ""), row(RowKind::Note, "Asking local…"), row(RowKind::Cites, "Open Lineage")]);
+    assert!(!p.chat_keys());
+    for a in &agents.lineage { a.hold.store(false, Ordering::Relaxed); }
+    p.settle("the Lineage", |s| s.state().lineage().is_some_and(|v| v.status == Status::Done));
+    assert_eq!(p.both(rows)[2..], [row(RowKind::Note, "4 steps"), row(RowKind::Cites, "Open Lineage")]);
+
+    // AI Chat gives the composer the keys beside the open Lineage; the card's control gives them to the Lineage,
+    // whose Escape then closes it in both. The card keeps what it said, without the way to a view that is gone.
+    p.command(CommandId::AiChat);
+    assert!(p.chat_keys() && p.both(lineage).is_some());
+    p.press(ChatHit::Open(CardKind::Lineage));
+    assert!(!p.chat_keys() && p.both(lineage).is_some());
+    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+    assert!(p.both(lineage).is_none(), "the Lineage had the keys in both");
+    assert_eq!(p.both(rows), [row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Blank, ""), row(RowKind::Note, "4 steps")]);
+    assert_eq!(p.files(), before, "asking changed no file");
 }

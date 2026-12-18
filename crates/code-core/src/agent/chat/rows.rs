@@ -8,10 +8,12 @@ use lenz_content::markdown::{self, BlockKind, Limits};
 use lenz_content::theme::{self, Palette};
 use lenz_content::wrap;
 
-use super::{ChatView, Status, Turn};
+use super::{Card, CardKind, ChatView, Status, Turn};
 
 /// What a chat says before its first question.
 pub const EMPTY: &str = "Ask about this project. The question goes with what is attached below; the Agent can read more of the project, and changes no file.";
+/// And what the controls under the composer ask.
+pub const EMPTY_ASKS: &str = "Came from, Goes to and Sketch ask about the name or the method at the caret in the file.";
 /// The composer's text while it is empty.
 pub const PLACEHOLDER: &str = "Ask about this code";
 /// The pane's title.
@@ -54,6 +56,8 @@ pub enum Mark {
     Link,
     /// One of the turn's cited lines, by its index: a click opens it.
     Cite(usize),
+    /// A card's way to its open view: a click gives that view the keys.
+    Open(CardKind),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,13 +214,36 @@ fn cite_rows(n: usize, turn: &Turn, cols: usize, out: &mut Vec<Row>) {
     if !row.text.is_empty() { out.push(row); }
 }
 
-/// The conversation as rows at most `cols` columns wide (and at most [`MEASURE`]), oldest turn first.
-pub fn transcript(view: &ChatView, cols: usize) -> Vec<Row> {
+/// A card: what was asked on a question's ground, how it went below it, and the way to its view while that is open.
+fn card_rows(n: usize, card: &Card, open: bool, cols: usize, out: &mut Vec<Row>) {
+    let (label, first) = (card.kind.label(), out.len());
+    wrap_plain(n, RowKind::Question, &format!("{label}  {}", card.title), cols, out);
+    if let Some(row) = out.get_mut(first).filter(|r| r.text.starts_with(label)) { row.marks.push((0..label.len(), Mark::Strong)); }
+    out.push(Row::plain(n, RowKind::Blank, String::new()));
+    for (note, failed) in &card.notes { wrap_plain(n, if *failed { RowKind::Failed } else { RowKind::Note }, note, cols, out); }
+    if open {
+        let text = crate::chrome::ellipsize(card.kind.open_label(), cols);
+        out.push(Row { turn: n, kind: RowKind::Cites, marks: vec![(0..text.len(), Mark::Open(card.kind))], text });
+    }
+}
+
+/// The conversation as rows at most `cols` columns wide (and at most [`MEASURE`]), oldest turn first. `live` is the
+/// open Lineage or Sketch as its card: the card kept for that view shows it, with the way to the view.
+pub fn transcript(view: &ChatView, live: Option<&Card>, cols: usize) -> Vec<Row> {
     let cols = cols.clamp(1, MEASURE);
     let mut rows = Vec::new();
-    if view.turns.is_empty() { wrap_plain(0, RowKind::Note, EMPTY, cols, &mut rows); }
+    if view.turns.is_empty() {
+        wrap_plain(0, RowKind::Note, EMPTY, cols, &mut rows);
+        rows.push(Row::plain(0, RowKind::Blank, String::new()));
+        wrap_plain(0, RowKind::Note, EMPTY_ASKS, cols, &mut rows);
+    }
     for (n, turn) in view.turns.iter().enumerate() {
         if n > 0 { rows.push(Row::plain(n, RowKind::Blank, String::new())); }
+        if let Some(kept) = &turn.card {
+            let open = live.filter(|l| l.kind == kept.kind && l.view == kept.view);
+            card_rows(n, open.unwrap_or(kept), open.is_some(), cols, &mut rows);
+            continue;
+        }
         wrap_plain(n, RowKind::Question, &turn.question, cols, &mut rows);
         if !turn.references.is_empty() {
             let with = format!("with {}", turn.references.iter().map(super::Reference::label).collect::<Vec<_>>().join(", "));
@@ -274,7 +301,7 @@ impl ChatView {
     /// What shows under the composer: the pane's keys while it has them and no answer runs (Cancel shows then).
     pub fn hint(&self, has_keys: bool) -> &'static str { if has_keys && self.running().is_none() { HINT } else { "" } }
 
-    /// A value that changes whenever [`transcript`]'s rows might: an adapter keeps its rows until it does.
+    /// A value that changes whenever [`transcript`]'s rows might for the same `live` card.
     pub fn stamp(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -282,6 +309,7 @@ impl ChatView {
         for turn in &self.turns {
             (turn.request, std::mem::discriminant(&turn.status), turn.log.len(), turn.log.last(), turn.answer.as_ref().map(String::len), &turn.report, turn.trimmed.len()).hash(&mut hash);
             if let Status::Failed(why) = &turn.status { why.hash(&mut hash); }
+            turn.card.hash(&mut hash);
         }
         hash.finish()
     }
@@ -324,24 +352,24 @@ mod tests {
     #[test]
     fn a_turn_shows_its_question_what_it_attached_the_answer_its_cites_and_how_it_went() {
         let mut view = ChatView::new();
-        assert_eq!(transcript(&view, 200).iter().map(|r| r.kind).collect::<Vec<_>>(), [RowKind::Note, RowKind::Note], "the empty chat explains itself, within the measure");
+        assert_eq!(transcript(&view, None, 200).iter().map(|r| r.kind).collect::<Vec<_>>(), [RowKind::Note, RowKind::Note, RowKind::Blank, RowKind::Note], "the empty chat explains itself, within the measure");
         let before = view.stamp();
         let mut turn = Turn::new(1, "Why to_i?".into(), vec![Reference::File("app/cart.rb".into()), Reference::Folder("lib".into())]);
         turn.agent = Some("local · qwen".into());
         view.push(turn);
         let asking = view.stamp();
         assert_ne!(before, asking);
-        assert_eq!(texts(&transcript(&view, 40)), [(RowKind::Question, "Why to_i?"), (RowKind::Sent, "with cart.rb, lib/"), (RowKind::Blank, ""), (RowKind::Note, "Gathering the code…")]);
+        assert_eq!(texts(&transcript(&view, None, 40)), [(RowKind::Question, "Why to_i?"), (RowKind::Sent, "with cart.rb, lib/"), (RowKind::Blank, ""), (RowKind::Note, "Gathering the code…")]);
         view.turns[0].status = Status::Failed("No Agent is set up: open AI Agents…".into());
         assert_ne!(view.stamp(), asking);
-        assert_eq!(transcript(&view, 40).last().map(|r| (r.kind, r.text.as_str())), Some((RowKind::Failed, "No Agent is set up: open AI Agents…")));
+        assert_eq!(transcript(&view, None, 40).last().map(|r| (r.kind, r.text.as_str())), Some((RowKind::Failed, "No Agent is set up: open AI Agents…")));
 
         let turn = &mut view.turns[0];
         turn.report = Some("1 turn · 120 tokens".into());
         turn.trimmed = vec!["big.rb lines 4–9 (shortened)".into()];
         turn.show(Answer { text: "It is cast.".into(), cites: Vec::new() });
         turn.cites = vec![Cite { file: "app/cart.rb".into(), start: 3, end: 3 }, Cite { file: "app/models/orders.rb".into(), start: 12, end: 14 }, Cite { file: "lib/tax.rb".into(), start: 2, end: 2 }];
-        let rows = transcript(&view, 26);
+        let rows = transcript(&view, None, 26);
         assert_eq!(texts(&rows), [
             (RowKind::Question, "Why to_i?"), (RowKind::Sent, "with cart.rb, lib/"), (RowKind::Blank, ""),
             (RowKind::Agent, "local · qwen"), (RowKind::Text, "It is cast."), (RowKind::Blank, ""),
@@ -353,11 +381,11 @@ mod tests {
         assert!(rows.iter().all(|r| r.turn == 0));
         // A second turn starts after a blank row and carries its own index.
         view.push(Turn::new(2, "And then?".into(), Vec::new()));
-        let rows = transcript(&view, 26);
+        let rows = transcript(&view, None, 26);
         assert_eq!(texts(&rows[11..]), [(RowKind::Blank, ""), (RowKind::Question, "And then?"), (RowKind::Blank, ""), (RowKind::Note, "Gathering the code…")]);
         assert!(rows[11..].iter().all(|r| r.turn == 1));
         // One column still gives rows, none wider than it.
-        assert!(transcript(&view, 1).iter().all(|r| wrap::width(&r.text) <= 1));
+        assert!(transcript(&view, None, 1).iter().all(|r| wrap::width(&r.text) <= 1));
     }
 
     #[test]
@@ -375,13 +403,13 @@ mod tests {
         failed.status = Status::Failed("The endpoint said \u{1b}]0;title\u{7}no".into());
         view.push(failed);
         for cols in [80, 24, 9, 1] {
-            let rows = transcript(&view, cols);
+            let rows = transcript(&view, None, cols);
             let hidden: String = rows.iter().flat_map(|r| r.text.chars()).filter(|c| lenz_content::display::hides_text(*c) || *c == '\t').collect();
             assert!(hidden.is_empty(), "{cols}: {hidden:?} reached a row");
             // Every mark still covers whole characters of its row.
             for row in &rows { for (range, _) in &row.marks { assert!(row.text.get(range.clone()).is_some(), "{cols}: {range:?} of {:?}", row.text); } }
         }
-        let rows = transcript(&view, 80);
+        let rows = transcript(&view, None, 80);
         let shown = texts(&rows);
         assert!(shown.contains(&(RowKind::Question, "Is \u{fffd}[31mthis\u{fffd} safe?")), "{shown:#?}");
         assert!(shown.contains(&(RowKind::Sent, "with a\u{fffd}b.rb")) && shown.contains(&(RowKind::Agent, "local\u{fffd} · m")), "{shown:#?}");
