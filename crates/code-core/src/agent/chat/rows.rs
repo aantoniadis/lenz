@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 use lenz_content::markdown::{self, BlockKind, Limits};
+use lenz_content::theme::{self, Palette};
 use lenz_content::wrap;
 
 use super::{ChatView, Status, Turn};
@@ -13,8 +14,36 @@ use super::{ChatView, Status, Turn};
 pub const EMPTY: &str = "Ask about this project. The question goes with what is attached below; the Agent can read more of the project, and changes no file.";
 /// The composer's text while it is empty.
 pub const PLACEHOLDER: &str = "Ask about this code";
+/// The pane's title.
+pub const TITLE: &str = "Chat";
+/// What the pane's keys do, under the composer while it has them.
+pub const HINT: &str = "Enter send · ↑↓ scroll · Esc done";
 /// The widest a row of text gets, in columns: a pane dragged wider keeps its lines readable.
 pub const MEASURE: usize = 96;
+
+/// Text as the transcript draws it. An answer, a file's name and an endpoint's error are not Lenz's own words: a
+/// control character or a bidi control in them (which would hide or reorder what is read, or drive a terminal) shows
+/// as U+FFFD. Line breaks and tabs stay for the layout; a carriage return is dropped.
+fn visible(text: &str) -> std::borrow::Cow<'_, str> {
+    let hidden = |c: char| !matches!(c, '\n' | '\t') && lenz_content::display::hides_text(c);
+    if !text.contains(hidden) { return text.into(); }
+    text.chars().filter(|&c| c != '\r').map(|c| if hidden(c) { '\u{FFFD}' } else { c }).collect::<String>().into()
+}
+
+/// A ground that reads on the pane in every theme: the fold's where it differs enough from the pane, else the pane's
+/// own nudged toward the text.
+pub fn lift(p: &Palette) -> u32 {
+    if theme::contrast(p.fold_bg, p.sidebar_bg) >= 1.12 { p.fold_bg } else { theme::mix(p.sidebar_bg, p.fg, 0.09) }
+}
+
+/// `color` for small text on `fill`: the theme's where it reads there at 4.5:1, else moved toward the text colour
+/// until it does.
+pub fn legible(p: &Palette, color: u32, fill: u32) -> u32 {
+    [0.0, 0.25, 0.5, 0.75].into_iter().map(|t| theme::mix(color, p.fg, t)).find(|c| theme::contrast(*c, fill) >= 4.5).unwrap_or(p.fg)
+}
+
+/// The dim colour on `fill`.
+pub fn quiet(p: &Palette, fill: u32) -> u32 { legible(p, p.dim, fill) }
 
 /// How a span of a row is drawn.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +114,7 @@ fn mark_of(style: &markdown::InlineStyle) -> Option<Mark> {
 
 /// An answer's Markdown as blocks. Text the parser refuses (past its limits) is shown as its lines.
 pub fn blocks(answer: &str) -> Vec<Block> {
+    let answer = &*visible(answer);
     let literal = |text: &str| Block { kind: RowKind::Text, gap: false, lead: String::new(), text: text.to_owned(), marks: Vec::new() };
     let mut remaining = Limits::DEFAULT.segments_per_pair;
     let Ok(doc) = markdown::parse(answer.into(), Limits::DEFAULT, &mut remaining, &|| true) else { return answer.lines().map(literal).collect() };
@@ -117,7 +147,7 @@ pub fn blocks(answer: &str) -> Vec<Block> {
                 }
             }
             BlockKind::TableRow { header, cells, .. } => {
-                let row = cells.iter().map(|cell| doc.text.get(cell.clone()).unwrap_or_default().trim()).collect::<Vec<_>>().join(" │ ");
+                let row = cells.iter().map(|cell| doc.text.get(cell.clone()).unwrap_or_default().trim()).collect::<Vec<_>>().join(" │ ").replace('\t', " ");
                 let marks = if *header { vec![(0..row.len(), Mark::Strong)] } else { Vec::new() };
                 out.push(Block { kind, gap, lead, text: row, marks });
             }
@@ -128,7 +158,7 @@ pub fn blocks(answer: &str) -> Vec<Block> {
                     (start < end).then_some(())?;
                     Some((start - body.start..end - body.start, mark_of(&run.style)?))
                 }).collect();
-                out.push(Block { kind, gap, lead, text: text.replace('\n', " "), marks });
+                out.push(Block { kind, gap, lead, text: text.replace(['\n', '\t'], " "), marks });
             }
         }
     }
@@ -159,8 +189,8 @@ fn wrap_block(turn: usize, block: &Block, cols: usize, out: &mut Vec<Row>) {
 }
 
 fn wrap_plain(turn: usize, kind: RowKind, text: &str, cols: usize, out: &mut Vec<Row>) {
-    for line in text.lines() {
-        wrap_block(turn, &Block { kind, gap: false, lead: String::new(), text: line.to_owned(), marks: Vec::new() }, cols, out);
+    for line in visible(text).lines() {
+        wrap_block(turn, &Block { kind, gap: false, lead: String::new(), text: line.replace('\t', " "), marks: Vec::new() }, cols, out);
     }
 }
 
@@ -168,7 +198,7 @@ fn wrap_plain(turn: usize, kind: RowKind, text: &str, cols: usize, out: &mut Vec
 fn cite_rows(n: usize, turn: &Turn, cols: usize, out: &mut Vec<Row>) {
     let mut row = Row::plain(n, RowKind::Cites, String::new());
     for (index, cite) in turn.cites.iter().enumerate() {
-        let label = crate::chrome::ellipsize(&cite.label(), cols);
+        let label = crate::chrome::ellipsize(&visible(&cite.label()), cols);
         if !row.text.is_empty() && wrap::width(&row.text) + 2 + wrap::width(&label) > cols {
             out.push(std::mem::replace(&mut row, Row::plain(n, RowKind::Cites, String::new())));
         }
@@ -224,7 +254,26 @@ pub fn chips(widths: &[usize], cols: usize, gap: usize) -> Vec<(usize, Range<usi
     }).collect()
 }
 
+/// The rows the composer grows to before it scrolls.
+pub const COMPOSER_ROWS: usize = 6;
+
+/// The composer's text wrapped to `cols` columns, as byte ranges of it (one empty row for no text), and the row that
+/// holds the byte `caret`: at a wrap the caret starts the next row.
+pub fn composer(draft: &str, caret: usize, cols: usize) -> (Vec<Range<usize>>, usize) {
+    let mut lines = Vec::new();
+    let mut from = 0;
+    for to in wrap::wrap_starts(draft, cols.max(1)).into_iter().chain([draft.len()]) {
+        lines.push(from..to);
+        from = to;
+    }
+    let caret_line = lines.iter().rposition(|range| range.start <= caret).unwrap_or(0);
+    (lines, caret_line)
+}
+
 impl ChatView {
+    /// What shows under the composer: the pane's keys while it has them and no answer runs (Cancel shows then).
+    pub fn hint(&self, has_keys: bool) -> &'static str { if has_keys && self.running().is_none() { HINT } else { "" } }
+
     /// A value that changes whenever [`transcript`]'s rows might: an adapter keeps its rows until it does.
     pub fn stamp(&self) -> u64 {
         use std::hash::{Hash, Hasher};
@@ -309,6 +358,53 @@ mod tests {
         assert!(rows[11..].iter().all(|r| r.turn == 1));
         // One column still gives rows, none wider than it.
         assert!(transcript(&view, 1).iter().all(|r| wrap::width(&r.text) <= 1));
+    }
+
+    #[test]
+    fn text_that_is_not_lenzs_own_shows_marks_for_what_would_hide_reorder_or_drive_a_terminal() {
+        // An answer that would set the clipboard, clear the screen and reorder a line; CRLF line ends and a tab.
+        let answer = "Run \u{1b}]52;c;ZXZpbA==\u{7} now\u{1b}[2J.\r\n\r\n`safe\u{202e}txt.exe` is\t**fine** \u{9b}31m\r\n\r\n```\r\nrm\t-rf\u{1b}[1A /\r\n```";
+        let mut view = ChatView::new();
+        let mut turn = Turn::new(1, "Is \u{1b}[31mthis\u{202e} safe?".into(), vec![Reference::File("a\u{202e}b.rb".into())]);
+        turn.agent = Some("local\u{1b} · m".into());
+        turn.report = Some("Done\u{7}".into());
+        turn.show(Answer { text: answer.into(), cites: Vec::new() });
+        turn.cites = vec![Cite { file: "a\u{202e}b.rb".into(), start: 1, end: 1 }];
+        view.push(turn);
+        let mut failed = Turn::new(2, "And?".into(), Vec::new());
+        failed.status = Status::Failed("The endpoint said \u{1b}]0;title\u{7}no".into());
+        view.push(failed);
+        for cols in [80, 24, 9, 1] {
+            let rows = transcript(&view, cols);
+            let hidden: String = rows.iter().flat_map(|r| r.text.chars()).filter(|c| lenz_content::display::hides_text(*c) || *c == '\t').collect();
+            assert!(hidden.is_empty(), "{cols}: {hidden:?} reached a row");
+            // Every mark still covers whole characters of its row.
+            for row in &rows { for (range, _) in &row.marks { assert!(row.text.get(range.clone()).is_some(), "{cols}: {range:?} of {:?}", row.text); } }
+        }
+        let rows = transcript(&view, 80);
+        let shown = texts(&rows);
+        assert!(shown.contains(&(RowKind::Question, "Is \u{fffd}[31mthis\u{fffd} safe?")), "{shown:#?}");
+        assert!(shown.contains(&(RowKind::Sent, "with a\u{fffd}b.rb")) && shown.contains(&(RowKind::Agent, "local\u{fffd} · m")), "{shown:#?}");
+        assert!(shown.contains(&(RowKind::Text, "Run \u{fffd}]52;c;ZXZpbA==\u{fffd} now\u{fffd}[2J.")), "{shown:#?}");
+        assert!(shown.contains(&(RowKind::Code, "rm    -rf\u{fffd}[1A /")) && shown.contains(&(RowKind::Cites, "a\u{fffd}b.rb:1")) && shown.contains(&(RowKind::Note, "Done\u{fffd}")), "{shown:#?}");
+        let line = rows.iter().find(|r| r.text.starts_with("safe")).expect("the paragraph with the reordered name");
+        assert_eq!(line.text, "safe\u{fffd}txt.exe is fine \u{fffd}31m");
+        assert_eq!(marked(line), [("safe\u{fffd}txt.exe", Mark::Code), ("fine", Mark::Strong)], "the marks cover the same words as before");
+        assert!(rows.iter().any(|r| r.kind == RowKind::Failed && r.text.contains("said \u{fffd}]0;title\u{fffd}no")), "{shown:#?}");
+        // Plain text is laid out as it is, without a copy.
+        assert!(matches!(visible("plain text, naïve — and 日本語"), std::borrow::Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn the_composers_text_wraps_to_rows_and_the_caret_starts_the_next_row_at_a_wrap() {
+        let (lines, at) = composer("", 0, 10);
+        assert!(lines.len() == 1 && lines[0] == (0..0) && at == 0, "an empty composer is one empty row");
+        let draft = "one two three four";
+        let (lines, at) = composer(draft, 0, 8);
+        assert_eq!(lines.iter().map(|r| &draft[r.clone()]).collect::<Vec<_>>(), ["one two ", "three ", "four"]);
+        assert_eq!(at, 0);
+        assert_eq!((composer(draft, 7, 8).1, composer(draft, 8, 8).1, composer(draft, draft.len(), 8).1), (0, 1, 2));
+        assert!(composer(draft, 3, 0).0.iter().all(|row| !row.is_empty()), "no columns still gives each row a character");
     }
 
     #[test]

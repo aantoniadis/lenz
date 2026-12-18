@@ -9,6 +9,8 @@ mod agents;
 pub(crate) mod lineage;
 #[cfg(feature = "ai")]
 pub(crate) mod sketch;
+#[cfg(feature = "ai")]
+pub(crate) mod chat;
 use crate::app::{App, Focus, Prompt};
 use lenz_content::find::FindOption;
 use lenz_content::icons::Icon;
@@ -61,6 +63,9 @@ pub(crate) struct Geometry {
     pub picker_rows: Vec<(Rect, Option<usize>)>,
     #[cfg(feature = "ai")]
     pub picker_buttons: Vec<(Rect, code_core::session::PickerCommand)>,
+    /// The chat pane right of the files.
+    #[cfg(feature = "ai")]
+    pub chat: chat::ChatGeometry,
     pub terminal: crate::terminal::Geometry,
     pub panes: Vec<PaneGeometry>,
     pub modal: Rect,
@@ -604,12 +609,15 @@ impl App {
             main.width,
             results_height,
         );
-        let reading = Rect::new(
+        #[cfg_attr(not(feature = "ai"), allow(unused_mut))]
+        let mut reading = Rect::new(
             main.x,
             main.y,
             main.width,
             main.height.saturating_sub(results_height),
         );
+        #[cfg(feature = "ai")]
+        self.draw_chat(frame, &mut geometry, &mut reading, p);
         geometry.reading = reading;
         // The first pane's share, as dragged or remembered (shared with the GUI); each pane keeps a few cells.
         let share = self.split_drag.or(self.session.state().layout().split_permille).map_or(500, |k| k.clamp(100, 900));

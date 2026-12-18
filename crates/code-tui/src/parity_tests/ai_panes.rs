@@ -1,6 +1,6 @@
-//! Lineage, Sketch and Recording replayed with the same keys and command-menu choices in both adapters: after each
-//! input both sessions hold the same semantic state (status, step, selection, view, the open file, value chips,
-//! fades, dialogs), and both projects end with the same files. Scripted Agents answer; a Recording's shell driver
+//! Lineage, Sketch, Recording and the chat replayed with the same keys, clicks and command-menu choices in both
+//! adapters: after each input both sessions hold the same semantic state (status, step, selection, view, the open
+//! file, value chips, fades, dialogs, the conversation and its references), and both projects end with the same files. Scripted Agents answer; a Recording's shell driver
 //! really runs.
 use super::*;
 use code_core::agent::lineage::Status;
@@ -22,7 +22,7 @@ struct Pair {
 }
 
 /// Each side's Agents: one scripted Agent per adapter, so both hear the same questions.
-struct Agents { lineage: [Arc<ScriptedAgent>; 2], sketch: [Arc<ScriptedAgent>; 2] }
+struct Agents { lineage: [Arc<ScriptedAgent>; 2], sketch: [Arc<ScriptedAgent>; 2], chat: [Arc<ScriptedAgent>; 2] }
 
 fn git(root: &Path, args: &[&str]) {
     let out = std::process::Command::new("git").current_dir(root).args(args).output().unwrap();
@@ -32,9 +32,14 @@ fn git(root: &Path, args: &[&str]) {
 /// `files` in a project for each adapter (a Git repository when `repo`), a local Agent configured, `lineage` and
 /// `sketch` answering, `recipe` for Recordings, `open` showing.
 fn pair(cx: &mut TestAppContext, files: &[(&str, &str)], lineage: &[String], sketch: &[String], recipe: Option<Recipe>, open: &str) -> (Pair, Agents) {
+    pair_with(cx, files, lineage, sketch, &[], recipe, open)
+}
+
+/// As [`pair`], with `chat` answering the chat's questions.
+fn pair_with(cx: &mut TestAppContext, files: &[(&str, &str)], lineage: &[String], sketch: &[String], chat: &[String], recipe: Option<Recipe>, open: &str) -> (Pair, Agents) {
     let dir = tempfile::tempdir().unwrap();
     let scripted = |answers: &[String]| Arc::new(ScriptedAgent { answers: answers.to_vec(), ..Default::default() });
-    let agents = Agents { lineage: [scripted(lineage), scripted(lineage)], sketch: [scripted(sketch), scripted(sketch)] };
+    let agents = Agents { lineage: [scripted(lineage), scripted(lineage)], sketch: [scripted(sketch), scripted(sketch)], chat: [scripted(chat), scripted(chat)] };
     let make = |side: usize| -> (Session, PathBuf) {
         let base = dir.path().join(["gui", "tui"][side]);
         let root = base.join("project");
@@ -56,6 +61,7 @@ fn pair(cx: &mut TestAppContext, files: &[(&str, &str)], lineage: &[String], ske
         session.set_agents_env(paths, Arc::new(TestAgentsHost::default()));
         session.set_lineage_env(agents.lineage[side].clone(), None);
         session.set_sketch_env(agents.sketch[side].clone(), None);
+        session.set_chat_env(agents.chat[side].clone());
         if let Some(recipe) = recipe { session.set_recording_env(agents.lineage[side].clone(), vec![recipe]); }
         session.dispatch(Command::OpenRoot(root.clone()));
         (session, root)
@@ -558,4 +564,144 @@ fn sketch_class_states_and_compare_alike_in_both_adapters(cx: &mut TestAppContex
     assert_eq!(p.both(sketch).title, None);
     assert_eq!(p.files(), before);
     assert_eq!(agents.sketch[0].asked.lock().unwrap().len(), agents.sketch[1].asked.lock().unwrap().len());
+}
+
+/// What the chat shows, in the terms both adapters present: the conversation as the shared rows, the composer's text,
+/// the references' chips and the open file.
+#[derive(Debug, PartialEq)]
+struct ChatShown {
+    shown: bool,
+    draft: String,
+    chips: Vec<(String, code_core::session::ChipKind)>,
+    turns: Vec<(String, Status, Option<String>, Vec<String>)>,
+    rows: Vec<(code_core::agent::chat::rows::RowKind, String)>,
+    file: Option<String>,
+}
+
+fn chat(s: &Session) -> Option<ChatShown> {
+    let v = s.state().chat()?;
+    Some(ChatShown {
+        shown: v.shown, draft: v.draft.clone(),
+        chips: s.state().chat_chips().iter().map(|c| (c.label(40), c.kind)).collect(),
+        turns: v.turns.iter().map(|t| (t.question.clone(), t.status.clone(), t.answer.clone(), t.cites.iter().map(|c| c.label()).collect())).collect(),
+        rows: code_core::agent::chat::rows::transcript(v, 38).into_iter().map(|r| (r.kind, r.text)).collect(),
+        file: file(s),
+    })
+}
+
+impl Pair {
+    /// The same text typed into whatever has the keys in both.
+    fn typed(&mut self, text: &str) {
+        self.visual.simulate_input(text);
+        self.tui.handle(Event::Paste(text.into()));
+        self.draw();
+    }
+
+    /// A press on the chat pane's control `hit` where each adapter drew it.
+    fn press(&mut self, hit: code_core::session::ChatHit) {
+        self.draw();
+        let at = self.gui.update(&mut self.visual, |v, _| v.chat_control_for_test(hit)).unwrap_or_else(|| panic!("no {hit:?} in the GUI pane"));
+        self.visual.simulate_click(at, gpui::Modifiers::default());
+        let (rect, _) = *self.tui.layout.chat.controls.iter().find(|(_, h)| *h == hit).unwrap_or_else(|| panic!("no {hit:?} in the TUI pane"));
+        use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+        self.tui.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Down(MouseButton::Left), column: rect.x + u16::from(rect.width > 1), row: rect.y, modifiers: KeyModifiers::NONE }));
+        self.draw();
+    }
+
+    /// Whether the chat's composer has the keys, the same in both.
+    fn chat_keys(&self) -> bool {
+        let (g, t) = (self.gui.read_with(&self.visual, |v, _| v.chat_has_keys_for_test()), self.tui.chat_has_keys());
+        assert_eq!(g, t, "the GUI and the TUI differ on who has the keys");
+        t
+    }
+}
+
+#[gpui::test]
+fn chat_asks_cites_attaches_cancels_and_closes_alike_in_both_adapters(cx: &mut TestAppContext) {
+    use code_core::session::{ChatHit, ChipKind};
+    let said = "## Why\n\n`qty` is **cast** in the cart.\n\n- one\n\n```ruby\ncount = qty.to_i\n```";
+    let reply = serde_json::json!({"answer": said, "cites": [{"file": "cart.rb", "start": 3, "end": 3}, {"file": "orders.rb", "start": 3, "end": 4}]}).to_string();
+    let (mut p, agents) = pair_with(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], &[], &[], &[reply], None, "cart.rb");
+    let before = p.files();
+    assert_eq!(p.both(chat), None, "no chat before AI Chat");
+
+    // AI Chat shows the pane with the editor's file attached, and gives it the keys.
+    p.command(CommandId::AiChat);
+    let shown = p.both(chat).unwrap();
+    assert!(shown.shown && shown.turns.is_empty() && shown.chips == [("cart.rb ×".to_owned(), ChipKind::Follows)], "{shown:?}");
+    assert!(p.chat_keys());
+    // Typed text goes to the composer; Up, Down and Tab change nothing of the conversation or the file.
+    p.typed("Why to_i?");
+    p.key("up", KeyCode::Up, KeyModifiers::NONE);
+    p.key("tab", KeyCode::Tab, KeyModifiers::NONE);
+    p.key("down", KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(p.both(chat).unwrap().draft, "Why to_i?");
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the answer", |s| s.state().chat().is_some_and(|c| c.turns.len() == 1 && c.running().is_none()));
+    let shown = p.both(chat).unwrap();
+    assert_eq!(shown.turns, [("Why to_i?".to_owned(), Status::Done, Some(said.to_owned()), vec!["cart.rb:3".to_owned(), "orders.rb:3–4".to_owned()])]);
+    assert!(shown.draft.is_empty() && shown.rows.iter().any(|(_, text)| text == "count = qty.to_i") && p.chat_keys(), "{shown:?}");
+    assert_eq!(p.both(|s| s.chat_sent_for_test().to_vec()).len(), 1, "both sent the same pack and question");
+
+    // From a menu the composer opened: one of the chat's own commands leaves the keys in the composer, a dismissed
+    // menu gives them back, and any other command takes them with it.
+    p.command(CommandId::WidenChat);
+    assert!(p.chat_keys(), "Widen Chat chosen from the composer's menu");
+    p.key("f10", KeyCode::F(10), KeyModifiers::NONE);
+    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+    assert!(p.chat_keys(), "a dismissed menu");
+    p.command(CommandId::RelativeLineNumbers);
+    assert!(!p.chat_keys(), "another command takes the keys to the text");
+    p.command(CommandId::AiChat);
+    assert!(p.both(chat).unwrap().shown && p.chat_keys(), "AI Chat from the text gives the shown pane the keys");
+
+    // Copy gives the Agent's text; a cited line opens its file, where the text takes the keys.
+    p.press(ChatHit::Copy(0));
+    assert_eq!(p.visual.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text())).as_deref(), Some(said));
+    assert_eq!(p.tui.copy.take().as_deref(), Some(said));
+    p.press(ChatHit::Cite { turn: 0, cite: 1 });
+    p.settle("orders.rb open", |s| s.state().loading().is_none() && s.state().current_source().is_some_and(|d| d.source().ends_with("orders.rb")));
+    let shown = p.both(chat).unwrap();
+    assert!(shown.file.as_deref() == Some("orders.rb") && shown.chips == [("orders.rb ×".to_owned(), ChipKind::Follows)] && !p.chat_keys(), "{shown:?}");
+
+    // References: kept by a press, taken off by ×, offered once the chat stopped following, added from the menu.
+    p.press(ChatHit::Pin);
+    assert_eq!(p.both(chat).unwrap().chips, [("orders.rb ×".to_owned(), ChipKind::Pinned)]);
+    assert!(p.chat_keys(), "a press in the pane gives it the keys");
+    p.press(ChatHit::Remove(0));
+    p.press(ChatHit::Remove(0));
+    assert_eq!(p.both(chat).unwrap().chips, [("+ orders.rb".to_owned(), ChipKind::Offered)]);
+    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+    assert!(!p.chat_keys());
+    p.command(CommandId::ChatAddSelection);
+    assert_eq!(p.both(chat).unwrap().chips, [("orders.rb ×".to_owned(), ChipKind::Pinned)]);
+    assert!(!p.chat_keys(), "Add Selection leaves the keys in the text");
+
+    // A second question is cancelled while the Agent works: it returns to the composer in both.
+    for agent in &agents.chat { agent.hold.store(true, Ordering::Relaxed); }
+    p.command(CommandId::AiChat);
+    assert!(p.chat_keys(), "AI Chat gives a shown pane the keys");
+    p.typed("And then?");
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    let asked = agents.chat.clone();
+    p.settle("the second question asked", move |_| asked.iter().all(|a| a.asked.lock().unwrap().len() == 2));
+    assert!(p.both(chat).unwrap().turns[1].1.running());
+    p.press(ChatHit::Cancel);
+    let shown = p.both(chat).unwrap();
+    assert!(shown.turns[1].1 == Status::Cancelled && shown.draft == "And then?" && p.chat_keys(), "{shown:?}");
+    for agent in &agents.chat { agent.hold.store(false, Ordering::Relaxed); }
+    p.drain(100);
+    assert_eq!(p.both(chat).unwrap().turns[1].1, Status::Cancelled, "the late answer changes nothing");
+
+    // New Chat starts over and keeps what is typed; AI Chat from the pane hides it, × does too.
+    p.press(ChatHit::New);
+    let shown = p.both(chat).unwrap();
+    assert!(shown.turns.is_empty() && shown.draft == "And then?" && shown.chips == [("orders.rb ×".to_owned(), ChipKind::Follows)], "{shown:?}");
+    p.command(CommandId::AiChat);
+    assert!(!p.both(chat).unwrap().shown && !p.chat_keys(), "AI Chat chosen from the composer's menu hides the pane, as its key does");
+    p.command(CommandId::AiChat);
+    assert!(p.both(chat).unwrap().shown && p.chat_keys());
+    p.press(ChatHit::Close);
+    assert!(!p.both(chat).unwrap().shown && !p.chat_keys());
+    assert_eq!(p.files(), before, "the chat changed no file");
 }

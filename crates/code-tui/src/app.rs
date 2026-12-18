@@ -34,6 +34,9 @@ pub(crate) enum Focus {
     Text,
     Results,
     Breadcrumbs,
+    /// The chat pane's composer.
+    #[cfg(feature = "ai")]
+    Chat,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Prompt {
@@ -287,6 +290,17 @@ pub(crate) struct App {
     /// The question, selection and view last drawn, so the list follows a changed selection only.
     #[cfg(feature = "ai")]
     pub(crate) lineage_seen: Option<(u64, Option<usize>, code_core::agent::lineage::View)>,
+    /// The chat's transcript: rows scrolled up from its newest, the rows it had when last drawn (rows added below a
+    /// scrolled view leave it in place), and its rows for the conversation and width last drawn.
+    #[cfg(feature = "ai")]
+    pub chat_scroll: usize,
+    #[cfg(feature = "ai")]
+    pub(crate) chat_seen: usize,
+    #[cfg(feature = "ai")]
+    pub(crate) chat_rows: Option<(u64, usize, std::rc::Rc<Vec<code_core::agent::chat::rows::Row>>)>,
+    /// The chat pane's width while its left edge is dragged.
+    #[cfg(feature = "ai")]
+    pub(crate) chat_drag: Option<u16>,
     /// Keys go to the Sketch panel's list.
     #[cfg(feature = "ai")]
     pub sketch_focus: bool,
@@ -322,7 +336,7 @@ pub(crate) struct App {
     pub source_cache: std::cell::RefCell<crate::source::Cache>,
     pub(crate) source_redraw: bool,
     pub crumb_at: usize,
-    drag: Option<(u8, TabId, u64, usize)>,
+    pub(crate) drag: Option<(u8, TabId, u64, usize)>,
     /// The annotation edge being resized, fenced to its shown source.
     annotation_drag: Option<(u8, TabId, code_core::text::SnapshotKey)>,
     /// The explorer's width while its right edge is dragged; remembered in the layout on release.
@@ -340,7 +354,7 @@ pub(crate) struct App {
     /// The scrollbar thumb being dragged, fenced to the tab its pane showed.
     pub(crate) scrollbar_drag: Option<ScrollbarDrag>,
     /// The dragged size when the button went down: a click that does not move it remembers nothing.
-    divider_from: u32,
+    pub(crate) divider_from: u32,
     /// The last text click (when, where) and how many came in a row there: two take the word, three its group.
     clicks: Option<(Instant, (u8, TabId, usize), u8)>,
     tree_click: Option<(Instant, PathBuf)>,
@@ -390,6 +404,14 @@ impl App {
             lineage_scroll: 0,
             #[cfg(feature = "ai")]
             lineage_seen: None,
+            #[cfg(feature = "ai")]
+            chat_scroll: 0,
+            #[cfg(feature = "ai")]
+            chat_seen: 0,
+            #[cfg(feature = "ai")]
+            chat_rows: None,
+            #[cfg(feature = "ai")]
+            chat_drag: None,
             #[cfg(feature = "ai")]
             sketch_focus: false,
             #[cfg(feature = "ai")]
@@ -1007,8 +1029,15 @@ impl App {
             Panel::Terminal => {
                 layout.terminal_permille = Some(step(self.terminal_share(), 50, 50, 950));
             }
-            // Two columns a step, kept within what leaves the text 24 columns.
-            Panel::Chat => layout.chat_columns = Some(step(layout.chat_columns.unwrap_or(40), 2, 24, u32::from(self.layout.reading.width).saturating_sub(24).max(24))),
+            // Two columns a step, kept within what leaves the files their columns.
+            #[cfg(feature = "ai")]
+            Panel::Chat => {
+                use crate::render::chat::{FILES_MIN, MIN, WIDTH};
+                let room = u32::from(self.layout.reading.width) + u32::from(self.layout.chat.area.width);
+                layout.chat_columns = Some(step(layout.chat_columns.unwrap_or(u32::from(WIDTH)), 2, u32::from(MIN), room.saturating_sub(u32::from(FILES_MIN)).max(u32::from(MIN))));
+            }
+            #[cfg(not(feature = "ai"))]
+            Panel::Chat => {}
         }
         self.dispatch(Command::SetLayout(layout));
     }
@@ -1026,7 +1055,7 @@ impl App {
             }
             InterfaceAction::AiChat => {
                 #[cfg(feature = "ai")]
-                self.dispatch(Command::Chat(code_core::session::ChatCommand::Open));
+                self.toggle_chat();
                 return
             }
             InterfaceAction::PasteTerminalPath => Prompt::TerminalPath,
@@ -1837,6 +1866,8 @@ impl App {
                 if self.lineage_focus && self.session.state().lineage().is_some() && self.modal.is_none() && !self.session.state().terminal().focused() { return false; }
                 #[cfg(feature = "ai")]
                 if self.sketch_focus && self.session.state().sketch().is_some() && self.modal.is_none() && !self.session.state().terminal().focused() { return false; }
+                #[cfg(feature = "ai")]
+                if self.chat_paste(&text) { return true; }
                 if self.modal.is_some() {
                     self.double_shift.key(false);
                     // Pasted into the folder-trust dialog: its focus goes back to Stay Restricted.
@@ -2759,7 +2790,12 @@ impl App {
                 self.close_modal();
                 match choice.target {
                     ChoiceTarget::Information | ChoiceTarget::ServerRuntime(_) | ChoiceTarget::Keymap(_) => {}
-                    ChoiceTarget::Action(id) => self.run(id),
+                    ChoiceTarget::Action(id) => {
+                        // From a menu the chat's composer opened, only the chat's own commands leave the keys there.
+                        #[cfg(feature = "ai")]
+                        if self.focus == Focus::Chat && !code_core::session::ChatKey::own(id) { self.focus = Focus::Text; }
+                        self.run(id)
+                    }
                     // Asks where when this tab already has a project open.
                     ChoiceTarget::Path(path) if kind == Prompt::RecentRoots => self.dispatch(Command::OpenProject(path)),
                     ChoiceTarget::Path(path) if matches!(kind, Prompt::ScratchFiles(_)) => {
@@ -3033,6 +3069,8 @@ impl App {
         if self.lineage_focus && self.session.state().lineage().is_some() && self.lineage_key(key) { return; }
         #[cfg(feature = "ai")]
         if self.sketch_focus && self.session.state().sketch().is_some() && self.sketch_key(key) { return; }
+        #[cfg(feature = "ai")]
+        if self.chat_key(key) { return; }
         if self.modal.is_none() && self.focus == Focus::Text {
             let press = key_press(key).map(|mut press| {
                 if let KeyCode::Char(c) = key.code { press.key = c.to_string(); press.shift = false; }
@@ -3245,6 +3283,9 @@ impl App {
             return;
         }
         match self.focus {
+            // The pane takes its keys before this; what reaches here was passed on.
+            #[cfg(feature = "ai")]
+            Focus::Chat => {}
             Focus::Tree => {
                 // Space marks the entry for Compare Selected (Ctrl+D); Esc forgets the marks.
                 if key.code == KeyCode::Char(' ') {
@@ -3589,6 +3630,8 @@ impl App {
                 _ => self.explorer_drag = None,
             }
         }
+        #[cfg(feature = "ai")]
+        if self.chat_edge(event) { return; }
         // A dialog opened mid-drag ends it, keeping the size from before.
         if self.modal.is_some() { self.explorer_drag = None; self.split_drag = None; self.results_drag = None; self.results_list_drag = None; self.terminal_resize = None; self.scrollbar_drag = None; }
         // The results heading drags the panel's share of the height.
@@ -4014,6 +4057,8 @@ impl App {
         if self.layout.lineage.contains(point) && self.session.state().lineage().is_some() { return self.lineage_mouse(event); }
         #[cfg(feature = "ai")]
         if self.layout.sketch.contains(point) && self.session.state().sketch().is_some() { return self.sketch_mouse(event); }
+        #[cfg(feature = "ai")]
+        if self.layout.chat.area.contains(point) && self.session.state().chat().is_some_and(|v| v.shown) { return self.chat_mouse(event); }
         if self.layout.activity.contains(point) && self.session.state().activity_log_shown() {
             let maximum = self.session.state().activity_log_rows(self.layout.activity.width.saturating_sub(2) as usize).len().saturating_sub(self.layout.activity.height.saturating_sub(1) as usize);
             match event.kind {

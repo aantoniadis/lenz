@@ -56,7 +56,7 @@ fn draft(v: &mut VisualTestContext, f: &Fixture) -> String { f.view.read_with(v,
 
 fn chips(v: &mut VisualTestContext, f: &Fixture) -> Vec<(String, ChipKind)> {
     draw(v);
-    f.view.update(v, |r, _| r.chat_layout().map(|l| l.chips.iter().map(|c| (c.label.clone(), c.kind)).collect()).unwrap_or_default())
+    f.view.update(v, |r, _| r.chat_layout().map(|l| l.chips.iter().map(|c| (c.label.clone(), c.chip.kind)).collect()).unwrap_or_default())
 }
 
 /// The middle of the control that does `hit`.
@@ -151,10 +151,8 @@ fn gui_chat_opens_beside_the_files_asks_by_keys_and_shows_the_answer_its_cites_a
     assert!(f.view.update(&mut v, |r, _| !r.chat_focus && r.chat_layout().is_some()));
     v.simulate_click(composer, Modifiers::default());
     choose_menu_command(&mut v, &f, CommandId::AiChat);
-    assert!(f.view.read_with(&v, |r, _| r.chat_focus), "the menu returns the keys to the pane it left");
-    f.view.update_in(&mut v, |r, window, cx| r.run(CommandId::AiChat, window, cx));
     draw(&mut v);
-    assert!(f.view.update(&mut v, |r, _| r.chat_layout().is_none() && !r.chat_focus && r.chat_w == 0.0));
+    assert!(f.view.update(&mut v, |r, _| r.chat_layout().is_none() && !r.chat_focus && !r.chat_return && r.chat_w == 0.0), "chosen from the menu the composer opened, AI Chat hides the pane");
     let after = panes(&mut v, &f);
     assert_eq!(after.iter().map(|(bar, text, strip)| (bar.1, text.right(), strip.right())).collect::<Vec<_>>(), before.iter().map(|(bar, text, strip)| (bar.1, text.right(), strip.right())).collect::<Vec<_>>(), "hidden, the files panel is as wide as before");
     unchanged(cx, &f, &root);
@@ -200,7 +198,7 @@ fn gui_chat_references_are_pinned_removed_and_offered_by_clicks_and_backspace(cx
     f.view.update(&mut v, |r, _| {
         let l = r.chat_layout().unwrap();
         let chip = l.chips.iter().find(|c| c.label.starts_with("a_file")).expect("the long file's chip");
-        assert!(chip.kind == ChipKind::Pinned && chip.label.ends_with("… ×") && chip.bounds.right() <= l.bounds.right() && chip.bounds.left() >= l.bounds.left(), "{:?} at {:?} in {:?}", chip.label, chip.bounds, l.bounds);
+        assert!(chip.chip.kind == ChipKind::Pinned && chip.label.ends_with("… ×") && chip.bounds.right() <= l.bounds.right() && chip.bounds.left() >= l.bounds.left(), "{:?} at {:?} in {:?}", chip.label, chip.bounds, l.bounds);
     });
     let cart = root.join("cart.rb");
     f.view.update(&mut v, |r, cx| r.dispatch(Command::Open(cart), cx));
@@ -510,6 +508,24 @@ fn gui_chat_has_the_keys_again_after_a_dismissed_menu_tab_and_its_own_confirmati
     v.simulate_keystrokes("tab");
     v.simulate_input("c");
     assert_eq!((draft(&mut v, &f), text(&v, &f).as_str(), f.view.read_with(&v, |r, _| r.chat_focus)), ("abc".to_owned(), CART, true));
+    // One of the chat's own commands chosen from the menu leaves the keys in the composer.
+    let width = f.view.update(&mut v, |r, _| r.chat_layout().unwrap().bounds.size.width);
+    choose_menu_command(&mut v, &f, CommandId::WidenChat);
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| r.modal.is_none() && r.chat_focus && !r.chat_return && r.chat_layout().unwrap().bounds.size.width > width));
+    v.simulate_input("d");
+    v.simulate_keystrokes("backspace");
+    assert_eq!((draft(&mut v, &f), text(&v, &f).as_str()), ("abc".to_owned(), CART));
+    // A press outside the menu ends it where the press landed: AI Chat then gives the shown pane the keys (it
+    // would hide a pane that still had them).
+    v.simulate_keystrokes("f10");
+    let outside = panes(&mut v, &f)[0].1.bottom_left() + point(px(6.0), px(-6.0));
+    v.simulate_click(outside, Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && !r.chat_focus && !r.chat_return));
+    choose_menu_command(&mut v, &f, CommandId::AiChat);
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| r.chat_focus && r.chat_layout().is_some()), "shown, the pane takes the keys");
     // A command chosen from the menu that is not the chat's takes the keys with it.
     choose_menu_command(&mut v, &f, CommandId::FocusTerminal);
     draw(&mut v);
@@ -567,4 +583,40 @@ fn gui_chat_open_keeps_a_split_and_the_find_widget_left_of_it(cx: &mut TestAppCo
     choose_menu_command(&mut v, &f, CommandId::SplitDown);
     assert!(panes(&mut v, &f).iter().all(|(bar, text, strip)| px(bar.1) <= left && text.right() <= left && strip.right() <= left));
     unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_chat_in_a_window_with_no_project_takes_the_keys_from_the_welcome_screen(cx: &mut TestAppContext) {
+    let f = fixture(cx, None);
+    let paths = AgentsPaths { agents: f.dir.path().join("config/lenz/agents.toml"), secrets: f.dir.path().join("config/lenz/secrets.toml") };
+    std::fs::create_dir_all(paths.agents.parent().unwrap()).unwrap();
+    std::fs::write(&paths.agents, LOCAL).unwrap();
+    cx.update(|cx| f.view.update(cx, |v, _| {
+        v.session.set_agents_env(paths, std::sync::Arc::new(TestAgentsHost::default()));
+        v.session.set_chat_env(std::sync::Arc::new(ScriptedAgent { answers: vec![answer("ok", &[])], ..Default::default() }));
+    }));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1000.0), px(640.0)));
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| { let s = r.session().state(); s.active().is_none() && s.project().is_none() && !s.start_items().is_empty() }), "the welcome screen");
+    open_chat(&mut v, &f);
+    assert!(chips(&mut v, &f).is_empty(), "no file to follow");
+    // Up, Down and Enter are the pane's: no start item is chosen or run.
+    let selected = f.view.read_with(&v, |r, _| r.session().state().start_selected());
+    v.simulate_input("hi");
+    v.simulate_keystrokes("down down up enter");
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().start_selected()), selected);
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.chat_focus && r.session().state().active().is_none()), "Enter ran no start item");
+    assert!(f.view.read_with(&v, |r, _| r.session().state().chat().is_some_and(|c| c.turns.is_empty() && c.draft == "hi") && r.session().chat_sent_for_test().is_empty()), "a question needs a project folder: nothing was sent");
+    assert!(f.view.read_with(&v, |r, _| r.status_cells_for_test()[1].contains(code_core::session::LINEAGE_NO_PROJECT)), "the status bar says why");
+    for (w, h) in [(700.0, 400.0), (360.0, 200.0), (120.0, 90.0)] {
+        v.simulate_resize(size(px(w), px(h)));
+        draw(&mut v);
+    }
+    v.simulate_resize(size(px(1000.0), px(640.0)));
+    draw(&mut v);
+    let close = control(&mut v, &f, ChatHit::Close);
+    v.simulate_click(close, Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| r.chat_layout().is_none() && !r.chat_focus && r.session().state().chat().is_some_and(|c| !c.shown)));
 }

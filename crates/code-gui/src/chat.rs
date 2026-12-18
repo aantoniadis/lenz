@@ -2,14 +2,13 @@
 //! ([`rows::transcript`]), the references' chips, the composer and its hint. Keys, clicks and the wheel go through the
 //! core's chat commands; the pane keeps only its width, its scroll and whether it has the keys.
 use super::*;
-use code_core::agent::chat::rows::{self, Mark, Row, RowKind};
-use code_core::session::ChatCommand;
+use code_core::agent::chat::rows::{self, legible, lift, quiet, Mark, Row, RowKind};
+use code_core::session::{ChatChip, ChatCommand, ChatKey};
+pub(super) use code_core::session::{ChatHit, ChipKind};
 use lenz_content::field_edit;
 
 /// Space between the pane's edges and its content.
 const PAD: f32 = 10.0;
-/// Rows the composer grows to before it scrolls.
-const COMPOSER_ROWS: usize = 6;
 /// Space between a chip row and the next, and around the composer's text inside its box.
 const GAP: f32 = 4.0;
 
@@ -17,39 +16,21 @@ fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
     Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px(w.max(0.0)), px(h.max(0.0))) }
 }
 
-/// What a press in the pane does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ChatHit {
-    New,
-    Close,
-    Cancel,
-    /// Copy a turn's answer.
-    Copy(usize),
-    Cite { turn: usize, cite: usize },
-    /// Stop attaching the reference at this index.
-    Remove(usize),
-    /// Keep what the editor shows attached: the chip that follows it, or the one that offers it.
-    Pin,
-}
-
-/// A reference's chip: one the user added is filled, the one that follows the editor is outlined, and the editor's
-/// file is offered with a dashed outline once the chat stopped following it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum ChipKind { Pinned, Follows, Offered }
-
+/// A reference's chip where it is drawn: one the user added is filled, the one that follows the editor is outlined,
+/// and the editor's file is offered with a dashed outline once the chat stopped following it.
 pub(super) struct Chip {
     pub bounds: Bounds<Pixels>,
+    /// Its text, cut to the chip.
     pub label: String,
-    pub kind: ChipKind,
-    /// Its place among the attached references; an offered chip has none.
-    pub index: Option<usize>,
+    pub chip: ChatChip,
 }
 
 /// What the pane shows and where, computed before painting and for hit-testing. Bounds are the view's own.
 pub(super) struct ChatLayout {
     /// The whole column, its title row included.
     pub bounds: Bounds<Pixels>,
-    pub buttons: Vec<(Bounds<Pixels>, ChatHit, &'static str, bool)>,
+    /// The title row's buttons and Cancel, each with whether it can be pressed.
+    pub buttons: Vec<(Bounds<Pixels>, ChatHit, bool)>,
     /// The transcript's rows and the part of them that shows.
     pub body: Bounds<Pixels>,
     pub rows: std::rc::Rc<Vec<Row>>,
@@ -97,14 +78,10 @@ impl ChatLayout {
 
     /// Every control in view with what a press on it does, the first that holds a point winning.
     fn controls(&self, char_w: f32) -> Vec<(Bounds<Pixels>, ChatHit)> {
-        let mut out: Vec<_> = self.buttons.iter().filter(|(.., enabled)| *enabled).map(|(b, hit, ..)| (*b, *hit)).collect();
+        let mut out: Vec<_> = self.buttons.iter().filter(|(.., enabled)| *enabled).map(|(b, hit, _)| (*b, *hit)).collect();
         for chip in &self.chips {
-            match (chip.kind, chip.index) {
-                (ChipKind::Pinned, Some(index)) => out.push((Self::remove_bounds(chip, char_w), ChatHit::Remove(index))),
-                (ChipKind::Follows, Some(index)) => out.extend([(Self::remove_bounds(chip, char_w), ChatHit::Remove(index)), (chip.bounds, ChatHit::Pin)]),
-                (ChipKind::Offered, _) => out.push((chip.bounds, ChatHit::Pin)),
-                (ChipKind::Pinned | ChipKind::Follows, None) => {}
-            }
+            out.extend(chip.chip.remove().map(|hit| (Self::remove_bounds(chip, char_w), hit)));
+            out.extend(chip.chip.press().map(|hit| (chip.bounds, hit)));
         }
         for (shown, row) in self.rows.iter().skip(self.first).take(self.visible).enumerate() {
             match row.kind {
@@ -125,7 +102,7 @@ impl ChatLayout {
     }
 
     /// A control's middle, for tests that press it.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub fn point_of(&self, hit: ChatHit, char_w: f32) -> Option<gpui::Point<Pixels>> {
         self.controls(char_w).into_iter().find(|(_, h)| *h == hit).map(|(b, _)| b.center())
     }
@@ -158,11 +135,9 @@ impl ReaderView {
 
     /// AI Chat: shows the pane and gives it the keys, or from the pane hides it and gives them back to the text.
     pub(super) fn toggle_chat(&mut self, cx: &mut Context<Self>) {
-        if self.chat_focus && self.session.state().chat().is_some_and(|v| v.shown) {
-            self.chat_focus = false;
-            return self.dispatch(Command::Chat(ChatCommand::Close), cx);
-        }
-        self.dispatch(Command::Chat(ChatCommand::Open), cx);
+        let command = self.session.chat_toggle(self.chat_focus);
+        if command == ChatCommand::Close { self.chat_focus = false; }
+        self.dispatch(Command::Chat(command), cx);
         if self.session.state().chat().is_some_and(|v| v.shown) { self.focus_chat(cx); }
     }
 
@@ -204,36 +179,26 @@ impl ReaderView {
         };
         // The references: what is attached, then the editor's file once the chat stopped following it. A chip keeps
         // its `×` (or its `+`) when its name is cut to the row.
-        let mut named: Vec<(String, ChipKind, Option<usize>)> = self.session.state().chat_attached().iter().enumerate()
-            .map(|(index, a)| (a.reference.label(), if a.follows { ChipKind::Follows } else { ChipKind::Pinned }, Some(index))).collect();
-        if let Some(offered) = self.session.state().chat_offered() { named.push((offered.label(), ChipKind::Offered, None)); }
-        let widths: Vec<usize> = named.iter().map(|(name, ..)| lenz_content::wrap::width(name) + 4).collect();
+        let named = self.session.state().chat_chips();
+        let widths: Vec<usize> = named.iter().map(ChatChip::width).collect();
         let places = rows::chips(&widths, cols, 1);
         let chip_h = line_h() + GAP;
         // The composer: the draft wrapped to its box (a cell kept for the caret at a row's end), up to COMPOSER_ROWS
         // rows, scrolled to keep the caret's row.
         let field_cols = (((width - 2.0 * PAD - 2.0 * GAP - 4.0) / self.char_w).floor() as usize).saturating_sub(1).max(1);
-        let mut lines = Vec::new();
-        let mut from = 0;
-        for to in lenz_content::wrap::wrap_starts(&view.draft, field_cols).into_iter().chain([view.draft.len()]) {
-            lines.push(from..to);
-            from = to;
-        }
-        let caret = view.cursor.caret(&view.draft);
-        let caret_line = lines.iter().rposition(|range| range.start <= caret).unwrap_or(0);
+        let (lines, caret_line) = rows::composer(&view.draft, view.cursor.caret(&view.draft), field_cols);
         // What the transcript must keep (one row) decides how tall the composer and the chips may be.
         let room = bottom - head;
         let hint_h = line_h() + GAP;
-        let shown = lines.len().clamp(1, COMPOSER_ROWS).min(((room - hint_h - 2.0 * GAP - line_h()) / line_h()).floor().max(1.0) as usize);
+        let shown = lines.len().clamp(1, rows::COMPOSER_ROWS).min(((room - hint_h - 2.0 * GAP - line_h()) / line_h()).floor().max(1.0) as usize);
         let line_first = caret_line.saturating_sub(shown - 1).min(lines.len().saturating_sub(shown));
         let field_h = shown as f32 * line_h() + 2.0 * GAP;
         let chip_rows = places.last().map_or(0, |(row, _)| row + 1).min(((room - hint_h - field_h - GAP - line_h()) / chip_h).floor().max(0.0) as usize);
         let field_top = bottom - hint_h - field_h;
         let chips_top = field_top - chip_rows as f32 * chip_h;
-        let chips = named.into_iter().zip(places).filter(|(_, (row, _))| *row < chip_rows).map(|((name, kind, index), (row, columns))| {
+        let chips = named.into_iter().zip(places).filter(|(_, (row, _))| *row < chip_rows).map(|(chip, (row, columns))| {
             let bounds = rect(x + PAD + columns.start as f32 * self.char_w, chips_top + row as f32 * chip_h, columns.len() as f32 * self.char_w, line_h());
-            let name = code_core::chrome::ellipsize(&name, columns.len().saturating_sub(4));
-            Chip { bounds, label: if kind == ChipKind::Offered { format!("+ {name}") } else { format!("{name} ×") }, kind, index }
+            Chip { bounds, label: chip.label(columns.len()), chip }
         }).collect();
         // The transcript, a little below the title row so a question's ground does not touch it.
         let body = rect(x, head + GAP + 2.0, width, (chips_top - 2.0 * GAP - 2.0 - head).max(0.0));
@@ -248,17 +213,17 @@ impl ReaderView {
         let (draft, cursor) = (view.draft.clone(), view.cursor);
         // The title row's buttons, right to left; New Chat only where the title keeps its place.
         let close_w = 3.0 * self.char_w;
-        let mut buttons = vec![(rect(x + width - close_w - 4.0, top, close_w, line_h()), ChatHit::Close, "×", true)];
+        let mut buttons = vec![(rect(x + width - close_w - 4.0, top, close_w, line_h()), ChatHit::Close, true)];
         let new_w = 10.0 * self.char_w;
         if width >= new_w + close_w + 6.0 * self.char_w + PAD {
-            buttons.push((rect(x + width - close_w - 4.0 - new_w, top, new_w, line_h()), ChatHit::New, "New Chat", self.session.disabled(CommandId::ChatNew).is_none()));
+            buttons.push((rect(x + width - close_w - 4.0 - new_w, top, new_w, line_h()), ChatHit::New, self.session.disabled(CommandId::ChatNew).is_none()));
         }
         let hint = rect(x + PAD, bottom - hint_h, width - 2.0 * PAD, line_h());
         let cancel_w = 8.0 * self.char_w;
         if running && width >= cancel_w + 2.0 * PAD {
-            buttons.push((rect(x + width - PAD - cancel_w, bottom - hint_h, cancel_w, line_h()), ChatHit::Cancel, "Cancel", true));
+            buttons.push((rect(x + width - PAD - cancel_w, bottom - hint_h, cancel_w, line_h()), ChatHit::Cancel, true));
         }
-        let hint_text = if running { "" } else if self.chat_focus { "Enter send · ↑↓ scroll · Esc done" } else { "" };
+        let hint_text = view.hint(self.chat_focus);
         Some(ChatLayout {
             bounds: rect(x, top, width, bottom - top), buttons, body, rows, first, visible, chips,
             field: rect(x + PAD, field_top, width - 2.0 * PAD, field_h), draft, cursor, lines, line_first,
@@ -267,17 +232,9 @@ impl ReaderView {
     }
 
     /// Runs what a control of the pane does.
-    fn chat_hit(&mut self, hit: ChatHit, window: &mut Window, cx: &mut Context<Self>) {
-        match hit {
-            ChatHit::New => self.run(CommandId::ChatNew, window, cx),
-            ChatHit::Cancel => self.run(CommandId::CancelChat, window, cx),
-            ChatHit::Close => { self.chat_focus = false; self.dispatch(Command::Chat(ChatCommand::Close), cx) }
-            ChatHit::Copy(turn) => self.dispatch(Command::Chat(ChatCommand::Copy(Some(turn))), cx),
-            // The cited lines open in the text, which takes the keys to read them.
-            ChatHit::Cite { turn, cite } => { self.chat_focus = false; self.dispatch(Command::Chat(ChatCommand::OpenCite { turn, cite }), cx) }
-            ChatHit::Remove(index) => self.dispatch(Command::Chat(ChatCommand::Remove(index)), cx),
-            ChatHit::Pin => self.dispatch(Command::Chat(ChatCommand::AddSelection), cx),
-        }
+    fn chat_hit(&mut self, hit: ChatHit, cx: &mut Context<Self>) {
+        if hit.leaves() { self.chat_focus = false; }
+        self.dispatch(Command::Chat(hit.command()), cx);
     }
 
     /// A press in the pane: a control runs, the composer takes the caret. `false` outside the pane and on its edge,
@@ -287,7 +244,7 @@ impl ReaderView {
         let Some(l) = self.chat_layout().filter(|l| l.bounds.contains(&at)) else { return false };
         self.focus_chat(cx);
         if let Some((_, hit)) = l.control_at(at, self.char_w) {
-            self.chat_hit(hit, window, cx);
+            self.chat_hit(hit, cx);
         } else if l.field.contains(&at) {
             // The nearest row of the draft, and the nearest place in it.
             let distance = |b: &Bounds<Pixels>| (f32::from(b.center().y) - f32::from(at.y)).abs();
@@ -329,40 +286,30 @@ impl ReaderView {
     pub(super) fn chat_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.chat_focus { return false; }
         let Some(l) = self.chat_layout().filter(|l| l.focused) else { return false };
-        match self.key_command(ev) {
-            Some(CommandId::FindAction) => { self.chat_focus = false; self.chat_return = true; return false; }
-            Some(id @ (CommandId::AiChat | CommandId::ChatNew | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::WidenChat | CommandId::NarrowChat)) => {
-                self.run(id, window, cx);
-                return true;
-            }
-            _ => {}
-        }
         let k = &ev.keystroke;
         let name = k.key.to_ascii_lowercase();
-        let page = l.visible.saturating_sub(1).max(1) as isize;
-        match name.as_str() {
-            "escape" => self.chat_focus = false,
-            "f10" => { self.chat_focus = false; self.chat_return = true; return false; }
-            // Tab neither leaves the composer nor reaches the document, where it would indent.
-            "tab" => {}
-            "up" => self.chat_scroll_by(1, &l),
-            "down" => self.chat_scroll_by(-1, &l),
-            "pageup" => self.chat_scroll_by(page, &l),
-            "pagedown" => self.chat_scroll_by(-page, &l),
-            _ => {
-                let key = field_edit::Key { name: &name, text: k.key_char.as_deref(), control: k.modifiers.control, command: k.modifiers.platform, alt: k.modifiers.alt, shift: k.modifiers.shift };
-                if let Some(command) = self.session.chat_key(&key) {
-                    let command = if command == Command::Chat(ChatCommand::Edit(field_edit::Command::Paste)) {
-                        match cx.read_from_clipboard().and_then(|c| c.text()).filter(|t| !t.is_empty()) {
-                            Some(text) => Command::Chat(ChatCommand::Edit(field_edit::Command::Insert(text))),
-                            None => return true,
-                        }
-                    } else { command };
-                    // A sent question shows at the newest rows.
-                    if command == Command::Chat(ChatCommand::Send) { self.chat_scroll = 0; }
-                    self.dispatch(command, cx);
-                }
+        let key = field_edit::Key { name: &name, text: k.key_char.as_deref(), control: k.modifiers.control, command: k.modifiers.platform, alt: k.modifiers.alt, shift: k.modifiers.shift };
+        match self.session.chat_pane_key(&key, self.key_command(ev)) {
+            // The menu takes the keys, and gives them back when it is dismissed.
+            ChatKey::Menu => { self.chat_focus = false; self.chat_return = true; return false; }
+            ChatKey::Run(id) => self.run(id, window, cx),
+            ChatKey::Leave => self.chat_focus = false,
+            ChatKey::Scroll { older, page } => {
+                let rows = if page { l.visible.saturating_sub(1).max(1) as isize } else { 1 };
+                self.chat_scroll_by(if older { rows } else { -rows }, &l);
             }
+            ChatKey::Do(command) => {
+                let command = if command == Command::Chat(ChatCommand::Edit(field_edit::Command::Paste)) {
+                    match cx.read_from_clipboard().and_then(|c| c.text()).filter(|t| !t.is_empty()) {
+                        Some(text) => Command::Chat(ChatCommand::Edit(field_edit::Command::Insert(text))),
+                        None => return true,
+                    }
+                } else { command };
+                // A sent question shows at the newest rows.
+                if command == Command::Chat(ChatCommand::Send) { self.chat_scroll = 0; }
+                self.dispatch(command, cx);
+            }
+            ChatKey::Ignored => {}
         }
         cx.notify();
         true
@@ -371,21 +318,6 @@ impl ReaderView {
 
 /// A row's text with its marks: strong and headings bold, emphasis slanted, code on its own ground, links and cited
 /// lines in the accent.
-/// A ground that reads on the pane in every theme: the fold's where it differs enough from the pane, else the pane's
-/// own nudged toward the text.
-fn lift(p: &lenz_content::theme::Palette) -> u32 {
-    if lenz_content::theme::contrast(p.fold_bg, p.sidebar_bg) >= 1.12 { p.fold_bg } else { lenz_content::theme::mix(p.sidebar_bg, p.fg, 0.09) }
-}
-
-/// `color` for small text on `fill`: the theme's where it reads there at 4.5:1, else moved toward the text colour
-/// until it does.
-fn legible(p: &lenz_content::theme::Palette, color: u32, fill: u32) -> u32 {
-    [0.0, 0.25, 0.5, 0.75].into_iter().map(|t| lenz_content::theme::mix(color, p.fg, t)).find(|c| lenz_content::theme::contrast(*c, fill) >= 4.5).unwrap_or(p.fg)
-}
-
-/// The dim colour on `fill`.
-fn quiet(p: &lenz_content::theme::Palette, fill: u32) -> u32 { legible(p, p.dim, fill) }
-
 #[allow(clippy::too_many_arguments)]
 fn paint_row(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content::theme::Palette, x: f32, y: f32, row: &Row, color: u32) {
     if row.text.is_empty() { return; }
@@ -423,8 +355,9 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
     lenz_gpui::fill(window, x, top, w, line_h(), p.header_bg);
     lenz_gpui::fill(window, x, top + line_h(), w, h - line_h(), p.sidebar_bg);
     lenz_gpui::fill(window, x, top, 1.0, h, p.border);
-    lenz_gpui::text(window, cx, m, x + PAD, top, "Chat", if l.focused { p.fg } else { quiet(p, p.header_bg) });
-    for (b, hit, label, enabled) in &l.buttons {
+    lenz_gpui::text(window, cx, m, x + PAD, top, rows::TITLE, if l.focused { p.fg } else { quiet(p, p.header_bg) });
+    for (b, hit, enabled) in &l.buttons {
+        let label = hit.label();
         let (bx, by, bw, bh) = at(b);
         let hover = *enabled && hot == Some(*b);
         match hit {
@@ -480,7 +413,7 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
                     let (cx0, cy, cw, ch) = at(&copy);
                     lenz_gpui::fill(window, cx0, cy, cw + PAD, ch, p.sidebar_bg);
                     if hot == Some(copy) { round(window, (cx0, cy + 2.0, cw, ch - 4.0), 4.0, raised); }
-                    lenz_gpui::text(window, cx, m, cx0 + char_w, cy, "Copy", if hot == Some(copy) { p.fg } else { dim });
+                    lenz_gpui::text(window, cx, m, cx0 + char_w, cy, ChatHit::Copy(row.turn).label(), if hot == Some(copy) { p.fg } else { dim });
                 }
                 RowKind::Sent => paint_row(window, cx, m, p, tx, y, row, quiet(p, lift)),
                 RowKind::Note => paint_row(window, cx, m, p, tx, y, row, dim),
@@ -494,15 +427,16 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
     for chip in &l.chips {
         let (cx0, cy, cw, ch) = at(&chip.bounds);
         let hover = hot.is_some_and(|h| chip.bounds.contains(&h.center()));
-        match chip.kind {
+        let kind = chip.chip.kind;
+        match kind {
             // One the user added is filled and stays; the one that follows the editor is an outline, in italics.
             ChipKind::Pinned => round(window, (cx0, cy, cw, ch), 4.0, if hover { raised } else { lift }),
             ChipKind::Follows | ChipKind::Offered => if hover { round(window, (cx0, cy, cw, ch), 4.0, lift); },
         }
-        lenz_gpui::markdown::outline(window, cx0, cy, cw, ch, 4.0, p.border, chip.kind == ChipKind::Offered);
+        lenz_gpui::markdown::outline(window, cx0, cy, cw, ch, 4.0, p.border, kind == ChipKind::Offered);
         let slanted = Font { style: gpui::FontStyle::Italic, ..m.font.clone() };
-        let font = if chip.kind == ChipKind::Follows { Metrics { font: &slanted, ..m } } else { m };
-        lenz_gpui::text(window, cx, font, cx0 + char_w, cy, &chip.label, if chip.kind == ChipKind::Offered { quiet(p, if hover { lift } else { p.sidebar_bg }) } else { p.fg });
+        let font = if kind == ChipKind::Follows { Metrics { font: &slanted, ..m } } else { m };
+        lenz_gpui::text(window, cx, font, cx0 + char_w, cy, &chip.label, if kind == ChipKind::Offered { quiet(p, if hover { lift } else { p.sidebar_bg }) } else { p.fg });
     }
     // The composer.
     let (fx, fy, fw, fh) = at(&l.field);

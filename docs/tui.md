@@ -502,14 +502,30 @@ pane shows only while it has the keys and takes the files' place. The composer i
 typed and pasted text, not an input method's composition, and the conversation's text cannot be selected: Copy takes
 a whole answer. While the pane has the keys, Find Action, F10 and the chat's own commands run, and other global
 shortcuts wait until Escape. A menu opened from the composer and dismissed with Escape returns the keys to it, as
-the first-send confirmation does, so what is typed next never lands in the document; a command chosen from the menu
-takes the keys where it goes. Tab does nothing in the composer.
+the first-send confirmation does, so what is typed next never lands in the document. One of the chat's own commands
+chosen from that menu (New Chat, Cancel Chat Answer, Copy Chat Answer, Widen Chat, Narrow Chat) leaves the keys in the
+composer, AI Chat chosen there hides the pane, and any other command takes the keys where it goes. Tab does nothing
+in the composer.
 
-Parity gap: the TUI does not draw the chat yet. Its menus list the same commands and the core runs them, but AI Chat
-shows nothing there, a question cannot be typed, and Widen Chat and Narrow Chat only change a saved width
-(`chat_columns`). The chat's GUI tests cover its keys, clicks, wheel, edge drag, focus hand-offs, a dialog over it,
-a running, cancelled and failed answer, a split and the find widget beside it, narrow and tiny windows in a dark and
-a light theme, and AI Features off; no parity replay covers it until the TUI draws it.
+The TUI draws the same pane from the same rows at the terminal's right, beside the files and above the results
+panel, with the same keys, controls, chips and commands; the core decides what each key and control does, so the two
+adapters cannot differ there. The differences are the terminal's:
+- The width is in columns, forty to begin with and saved as `chat_columns`. The border column drags, and Widen Chat
+  and Narrow Chat step two columns, between twenty-four columns and what leaves the files twenty-four. With fewer
+  than forty-eight columns for both, the pane shows only while it has the keys and takes the files' place; with fewer
+  than twelve columns or four rows it is not drawn and the keys return to the text.
+- The terminal pastes with its own paste keys (bracketed paste), and Ctrl+V says so. Copy uses the terminal's
+  clipboard (OSC 52).
+- There is no hover: a control looks the same until it is pressed. The wheel scrolls three rows.
+- Bold, emphasis, code and cited lines are styled by cell, so a mark starts and ends on a cell edge.
+
+Text that is not Lenz's own (an answer, a question, a file name, an error an endpoint returned) reaches neither
+adapter with a control character or a character that reorders or hides text: the core shows U+FFFD in its place, so
+an answer cannot drive the terminal or disguise a file's name.
+
+The chat's own tests in each adapter cover its keys, clicks, wheel, edge drag, focus hand-offs, a dialog over it, a
+running, cancelled and failed answer, narrow and tiny sizes, a window with no project, hostile text and AI Features
+off; the GUI's also cover a split and the find widget beside it and a dark and a light theme.
 
 The AI features are replayed through both adapters with the same keys and command-menu choices (`parity_tests` with
 `gui-test`), comparing the core state after each input and both projects' files at the end:
@@ -523,9 +539,13 @@ The AI features are replayed through both adapters with the same keys and comman
 - Sketch Class for State…: pick a proposed state, compare it with a second, dismiss N's picker of states, then close.
 - Record Values…: cancel the plan, run it and check the recorded chips, cancel a running driver through the
   terminal's Stop question, and Keep and Remove the files a run adds.
+- AI Chat: open it from the menu, type a question and send it, choose a chat command and another command from a
+  menu the composer opened, press Copy, a cited line, the chips and their ×, Add Selection to Chat, Cancel a running
+  answer and drop the late one, New Chat, then hide the pane from the menu and with ×. Each adapter's own drawn
+  controls are pressed, and who has the keys is compared after each step.
 
-Clicks, the wheel, tiny windows, the hit controls and One Case are covered by each adapter's own tests rather than
-this replay. No behaviour gap was found beyond the presentation differences named above.
+Clicks elsewhere, the wheel, tiny windows, the hit controls and One Case are covered by each adapter's own tests
+rather than this replay. No behaviour gap was found beyond the presentation differences named above.
 
 Ruby files record with a scratch driver outside the project, so a Ruby Recording adds and changes no project file. Its
 driver requires Lenz's helper (`LENZ_PROBE_HELPER`), which watches the steps listed in `LENZ_PROBE_STEPS` with a

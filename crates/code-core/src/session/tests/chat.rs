@@ -5,7 +5,7 @@
 use super::*;
 use crate::agent::chat::{Attached, ChatView, Cite, Reference, Status, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
 use crate::session::lineage_demo::{CART, LOCAL, ORDERS};
-use crate::session::{AgentsPaths, ChatCommand, ConsentChoice, ScriptedAgent, TestAgentsHost};
+use crate::session::{AgentsPaths, ChatChip, ChatCommand, ChatHit, ChatKey, ChipKind, ConsentChoice, ScriptedAgent, TestAgentsHost};
 use crate::workspace::Explorer;
 use lenz_content::field_edit;
 
@@ -626,4 +626,84 @@ fn a_tab_without_text_is_not_followed_and_one_with_text_is_answered_before_it_ha
         let turn = &view(&f.s).turns[turns];
         assert_eq!((&turn.status, turn.answer.as_deref()), (&Status::Done, Some("It is text.")), "{name}");
     }
+}
+
+#[test]
+fn the_panes_keys_chips_and_controls_mean_the_same_to_both_adapters() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("ok", &[("orders.rb", 3, 4)])]);
+    let named = |name: &'static str| field_edit::Key { name, ..Default::default() };
+    // AI Chat shows the pane, which takes the keys, and from the pane hides it.
+    assert_eq!((f.s.chat_toggle(false), f.s.chat_toggle(true)), (ChatCommand::Open, ChatCommand::Open), "a hidden pane has no keys to give back");
+    chat(&mut f.s, ChatCommand::Open);
+    assert_eq!((f.s.chat_toggle(false), f.s.chat_toggle(true)), (ChatCommand::Open, ChatCommand::Close));
+
+    // The pane's keys: menus pass on, its own commands run, the rest edits, scrolls, leaves or does nothing.
+    assert_eq!(f.s.chat_pane_key(&named("p"), Some(CommandId::FindAction)), ChatKey::Menu);
+    assert_eq!(f.s.chat_pane_key(&named("f10"), None), ChatKey::Menu);
+    for id in [CommandId::AiChat, CommandId::ChatNew, CommandId::CancelChat, CommandId::ChatCopyAnswer, CommandId::WidenChat, CommandId::NarrowChat] {
+        assert_eq!(f.s.chat_pane_key(&named("x"), Some(id)), ChatKey::Run(id));
+        assert!(ChatKey::own(id), "{id:?} chosen from a menu the composer opened leaves the keys there");
+    }
+    for id in [CommandId::ChatAddSelection, CommandId::FindAction, CommandId::Save, CommandId::FocusTerminal] { assert!(!ChatKey::own(id), "{id:?} takes the keys with it"); }
+    assert_eq!(f.s.chat_pane_key(&named("escape"), None), ChatKey::Leave);
+    assert_eq!(f.s.chat_pane_key(&named("tab"), None), ChatKey::Ignored);
+    for (name, older, page) in [("up", true, false), ("down", false, false), ("pageup", true, true), ("pagedown", false, true)] {
+        assert_eq!(f.s.chat_pane_key(&named(name), None), ChatKey::Scroll { older, page }, "{name}");
+    }
+    assert_eq!(f.s.chat_pane_key(&named("enter"), None), ChatKey::Do(Command::Chat(ChatCommand::Send)));
+    assert_eq!(f.s.chat_pane_key(&named("backspace"), None), ChatKey::Do(Command::Chat(ChatCommand::Remove(0))));
+    let typed = field_edit::Key { name: "a", text: Some("a"), ..Default::default() };
+    assert_eq!(f.s.chat_pane_key(&typed, None), ChatKey::Do(Command::Chat(ChatCommand::Edit(field_edit::Command::Insert("a".into())))));
+    // A key bound to another command does not run it from the composer, and an unknown key does nothing.
+    assert_eq!(f.s.chat_pane_key(&named("f3"), Some(CommandId::NextMatch)), ChatKey::Ignored);
+    assert_eq!(f.s.chat_pane_key(&typed, Some(CommandId::Save)), ChatKey::Do(Command::Chat(ChatCommand::Edit(field_edit::Command::Insert("a".into())))));
+
+    // The chips: what follows the editor, what was added, what is offered, each with what its parts do.
+    let chip = |name: &str, kind, index| ChatChip { name: name.into(), kind, index };
+    assert_eq!(f.s.state().chat_chips(), [chip("cart.rb", ChipKind::Follows, Some(0))]);
+    highlight(&mut f.s, Some("lib"));
+    chat(&mut f.s, ChatCommand::AddExplorerEntry);
+    let chips = f.s.state().chat_chips();
+    assert_eq!(chips, [chip("cart.rb", ChipKind::Follows, Some(0)), chip("lib/", ChipKind::Pinned, Some(1))]);
+    assert_eq!((chips[0].remove(), chips[0].press()), (Some(ChatHit::Remove(0)), Some(ChatHit::Pin)), "the followed file is taken off by its ×, kept by a press");
+    assert_eq!((chips[1].remove(), chips[1].press()), (Some(ChatHit::Remove(1)), None), "an added one stays until its ×");
+    chat(&mut f.s, ChatCommand::Remove(0));
+    let chips = f.s.state().chat_chips();
+    assert_eq!(chips, [chip("lib/", ChipKind::Pinned, Some(0)), chip("cart.rb", ChipKind::Offered, None)]);
+    assert_eq!((chips[1].remove(), chips[1].press()), (None, Some(ChatHit::Pin)), "the offered file is attached by a press");
+    // A chip's width holds its name, its mark and a column either side; a cut name keeps the mark.
+    assert_eq!((chips[0].width(), chips[0].label(8), chips[1].label(13)), (8, "lib/ ×".to_owned(), "+ cart.rb".to_owned()));
+    let long = chip("a_long_name.rb", ChipKind::Pinned, Some(0));
+    assert_eq!((long.width(), long.label(10), chip("a_long_name.rb", ChipKind::Offered, None).label(10)), (18, "a_lon… ×".to_owned(), "+ a_lon…".to_owned()));
+
+    // Each control runs one command; closing the pane and opening cited lines give the keys back to the text.
+    let hits = [
+        (ChatHit::New, ChatCommand::New, "New Chat", false), (ChatHit::Close, ChatCommand::Close, "×", true), (ChatHit::Cancel, ChatCommand::Cancel, "Cancel", false),
+        (ChatHit::Copy(2), ChatCommand::Copy(Some(2)), "Copy", false), (ChatHit::Cite { turn: 1, cite: 0 }, ChatCommand::OpenCite { turn: 1, cite: 0 }, "", true),
+        (ChatHit::Remove(3), ChatCommand::Remove(3), "", false), (ChatHit::Pin, ChatCommand::AddSelection, "", false),
+    ];
+    for (hit, command, label, leaves) in hits { assert_eq!((hit.command(), hit.label(), hit.leaves()), (command, label, leaves), "{hit:?}"); }
+    // The hint shows only while the pane has the keys and no answer runs.
+    assert_eq!((view(&f.s).hint(true), view(&f.s).hint(false)), (crate::agent::chat::rows::HINT, ""));
+    f.agent.hold.store(true, std::sync::atomic::Ordering::Relaxed);
+    chat(&mut f.s, ChatCommand::Edit(field_edit::Command::Insert("Why?".into())));
+    chat(&mut f.s, ChatCommand::Send);
+    assert!(view(&f.s).running().is_some() && view(&f.s).hint(true).is_empty(), "Cancel shows in its place");
+    chat(&mut f.s, ChatCommand::Cancel);
+    f.agent.hold.store(false, std::sync::atomic::Ordering::Relaxed);
+    wait_quiet(&mut f.s);
+}
+
+#[test]
+fn a_file_named_to_mislead_shows_marks_in_its_chip() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![]);
+    let name = "a\u{202e}br\u{7}.rb";
+    std::fs::write(f.root.join(name), "x = 1\n").unwrap();
+    open(&mut f.s, Command::Open(f.root.join(name)), name);
+    chat(&mut f.s, ChatCommand::Open);
+    let chips = f.s.state().chat_chips();
+    assert_eq!(chips.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["a\u{fffd}br\u{fffd}.rb"]);
+    assert!(!chips[0].label(40).chars().any(lenz_content::display::hides_text));
 }

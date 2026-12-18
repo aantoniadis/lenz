@@ -53,6 +53,119 @@ pub enum ChatCommand {
     Copy(Option<usize>),
 }
 
+/// A control of the chat pane, the same in both adapters: each places and draws its own, and runs what a press does
+/// from here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChatHit {
+    New,
+    Close,
+    Cancel,
+    /// Copy a turn's answer.
+    Copy(usize),
+    Cite { turn: usize, cite: usize },
+    /// Stop attaching the reference at this index.
+    Remove(usize),
+    /// Keep what the editor shows attached: the chip that follows it, or the one that offers it.
+    Pin,
+}
+
+impl ChatHit {
+    /// What the control shows. A chip's parts and a cited line show their own text.
+    pub fn label(self) -> &'static str {
+        match self {
+            ChatHit::New => "New Chat",
+            ChatHit::Close => "×",
+            ChatHit::Cancel => "Cancel",
+            ChatHit::Copy(_) => "Copy",
+            ChatHit::Cite { .. } | ChatHit::Remove(_) | ChatHit::Pin => "",
+        }
+    }
+
+    /// What a press runs.
+    pub fn command(self) -> ChatCommand {
+        match self {
+            ChatHit::New => ChatCommand::New,
+            ChatHit::Close => ChatCommand::Close,
+            ChatHit::Cancel => ChatCommand::Cancel,
+            ChatHit::Copy(turn) => ChatCommand::Copy(Some(turn)),
+            ChatHit::Cite { turn, cite } => ChatCommand::OpenCite { turn, cite },
+            ChatHit::Remove(index) => ChatCommand::Remove(index),
+            ChatHit::Pin => ChatCommand::AddSelection,
+        }
+    }
+
+    /// Whether a press gives the keys back to the text: the pane closes, or the cited lines open to be read.
+    pub fn leaves(self) -> bool { matches!(self, ChatHit::Close | ChatHit::Cite { .. }) }
+}
+
+/// A reference's chip: one the user added, the one that follows the editor, or the editor's file offered again once
+/// the chat stopped following it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChipKind { Pinned, Follows, Offered }
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChatChip {
+    /// The reference's name, safe to draw.
+    pub name: String,
+    pub kind: ChipKind,
+    /// Its place among the attached references; an offered chip has none.
+    pub index: Option<usize>,
+}
+
+impl ChatChip {
+    /// The columns the whole chip takes: its name, its mark, and a column either side.
+    pub fn width(&self) -> usize { lenz_content::wrap::width(&self.name) + 4 }
+
+    /// Its text in a chip `cols` columns wide: a name cut to it keeps its mark (`×` takes it off, `+` attaches it).
+    pub fn label(&self, cols: usize) -> String {
+        let name = crate::chrome::ellipsize(&self.name, cols.saturating_sub(4));
+        if self.kind == ChipKind::Offered { format!("+ {name}") } else { format!("{name} ×") }
+    }
+
+    /// What a press on its `×` does.
+    pub fn remove(&self) -> Option<ChatHit> {
+        match self.kind {
+            ChipKind::Pinned | ChipKind::Follows => self.index.map(ChatHit::Remove),
+            ChipKind::Offered => None,
+        }
+    }
+
+    /// What a press elsewhere on it does.
+    pub fn press(&self) -> Option<ChatHit> {
+        match self.kind {
+            ChipKind::Pinned => None,
+            ChipKind::Follows | ChipKind::Offered => Some(ChatHit::Pin),
+        }
+    }
+}
+
+/// What a key does while the chat pane has the keys, the same in both adapters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChatKey {
+    /// It opens a menu (Find Action, the application menu). The adapter passes it on, and gives the pane the keys
+    /// back when that menu is dismissed with Escape or one of the pane's own commands is chosen from it
+    /// ([`ChatKey::own`]); any other command chosen there takes the keys with it.
+    Menu,
+    /// One of the chat's own commands, by its binding.
+    Run(CommandId),
+    /// The keys go back to the text.
+    Leave,
+    /// The transcript scrolls a row or a page, towards its older rows or its newest.
+    Scroll { older: bool, page: bool },
+    /// The composer is edited, its text is sent, or the last reference is taken off.
+    Do(Command),
+    /// Nothing: the key reaches neither the composer nor the document.
+    Ignored,
+}
+
+impl ChatKey {
+    /// Whether `id` is one of the pane's own commands: its binding runs it from the composer, and chosen from a menu
+    /// the composer opened it leaves the keys in the composer (AI Chat hides the pane instead).
+    pub fn own(id: CommandId) -> bool {
+        matches!(id, CommandId::AiChat | CommandId::ChatNew | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::WidenChat | CommandId::NarrowChat)
+    }
+}
+
 /// What a chat worker reports.
 pub enum ChatEvent {
     /// The Context Pack, rendered, what it holds in a phrase for the confirmation, what of the attached code did not
@@ -133,6 +246,15 @@ impl State {
         self.chat_follow().map(|(reference, _)| reference).filter(|r| !view.pinned.contains(r))
     }
 
+    /// The pane's chips, in order: what is attached, then the editor's file once the chat stopped following it.
+    pub fn chat_chips(&self) -> Vec<ChatChip> {
+        let name = |reference: &Reference| lenz_content::display::field_text(&reference.label()).into_owned();
+        let mut chips: Vec<ChatChip> = self.chat_attached().iter().enumerate()
+            .map(|(index, a)| ChatChip { name: name(&a.reference), kind: if a.follows { ChipKind::Follows } else { ChipKind::Pinned }, index: Some(index) }).collect();
+        if let Some(offered) = self.chat_offered() { chips.push(ChatChip { name: name(&offered), kind: ChipKind::Offered, index: None }); }
+        chips
+    }
+
     /// What the next question attaches, in the composer's order: the active editor's file or selected lines while the
     /// chat follows it, then what the user attached.
     pub fn chat_attached(&self) -> Vec<Attached> {
@@ -164,6 +286,31 @@ impl Session {
             "backspace" if view.draft.is_empty() => self.state.chat_attached().len().checked_sub(1).map(|last| Command::Chat(ChatCommand::Remove(last))),
             _ => key.command().map(|c| Command::Chat(ChatCommand::Edit(c))),
         }
+    }
+
+    /// What a key does while the pane has the keys: `bound` is the command the keymap gives it, if any.
+    pub fn chat_pane_key(&self, key: &field_edit::Key, bound: Option<CommandId>) -> ChatKey {
+        match bound {
+            Some(CommandId::FindAction) => return ChatKey::Menu,
+            Some(id) if ChatKey::own(id) => return ChatKey::Run(id),
+            _ => {}
+        }
+        match key.name {
+            "escape" => ChatKey::Leave,
+            "f10" => ChatKey::Menu,
+            // Tab neither leaves the composer nor reaches the document, where it would indent.
+            "tab" => ChatKey::Ignored,
+            "up" => ChatKey::Scroll { older: true, page: false },
+            "down" => ChatKey::Scroll { older: false, page: false },
+            "pageup" => ChatKey::Scroll { older: true, page: true },
+            "pagedown" => ChatKey::Scroll { older: false, page: true },
+            _ => self.chat_key(key).map_or(ChatKey::Ignored, ChatKey::Do),
+        }
+    }
+
+    /// What AI Chat does: it shows the pane, which then takes the keys, or from the pane it hides it.
+    pub fn chat_toggle(&self, has_keys: bool) -> ChatCommand {
+        if has_keys && self.state.chat.as_ref().is_some_and(|v| v.shown) { ChatCommand::Close } else { ChatCommand::Open }
     }
 
     pub(super) fn chat_disabled(&self, id: CommandId) -> Option<&'static str> {

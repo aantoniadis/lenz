@@ -1493,6 +1493,13 @@ impl ReaderView {
     pub fn run(&mut self, id: CommandId, window: &mut Window, cx: &mut Context<Self>) {
         // A command the host hides runs from no button, key or menu either.
         if self.session.state().hidden(id) { return; }
+        // Chosen from a menu the chat's composer opened: one of the chat's own commands leaves the keys in the
+        // composer, any other takes them with it. (Find Action is that menu opening.)
+        #[cfg(feature = "ai")]
+        if self.chat_return && id != CommandId::FindAction {
+            self.chat_return = false;
+            if code_core::session::ChatKey::own(id) { self.chat_focus = true; }
+        }
         if matches!(id, CommandId::CopyRevision | CommandId::CopyActivityLog | CommandId::CopyServerDetails) && self.session.disabled(id).is_none() {
             self.run_command(id, window, cx);
             return self.mark_copied(cx);
@@ -2109,6 +2116,15 @@ impl ReaderView {
     pub fn set_agents_env_for_test(&mut self, paths: code_core::session::AgentsPaths, host: std::sync::Arc<code_core::session::TestAgentsHost>) {
         self.session.set_agents_env(paths, host);
     }
+
+    /// Where the chat pane's control `hit` is drawn, and whether the pane has the keys (other crates' tests).
+    #[cfg(all(feature = "test-support", feature = "ai"))]
+    pub fn chat_control_for_test(&mut self, hit: code_core::session::ChatHit) -> Option<gpui::Point<Pixels>> {
+        let char_w = self.char_w;
+        self.chat_layout().and_then(|l| l.point_of(hit, char_w))
+    }
+    #[cfg(all(feature = "test-support", feature = "ai"))]
+    pub fn chat_has_keys_for_test(&self) -> bool { self.chat_focus }
 
     /// Deletions go to this private trash, never the user's own (other crates' tests).
     #[cfg(feature = "test-support")]
@@ -4485,8 +4501,9 @@ impl ReaderView {
         self.reset_caret_blink();
         if self.modal.is_none() && self.input_state.capture.is_some() { self.cancel_input(true, cx); cx.stop_propagation(); return; }
         self.double_shift.interrupt();
+        // A press on a row of a menu the chat's composer opened is that menu's choice; any other press ends it.
         #[cfg(feature = "ai")]
-        { self.chat_return = false; }
+        if self.modal.is_none() { self.chat_return = false; }
         window.focus(&self.focus, cx);
         if self.field_click(ev, window, cx) { return; }
         if matches!(self.modal, Some(Modal::Branches { .. })) && !self.branch_hits_valid { return cx.notify(); }
@@ -7639,7 +7656,12 @@ impl Render for ReaderView {
             .on_key_down(cx.listener(Self::on_key))
             // Pointer positions come in window coordinates: each handler sees them in this view's own.
             .on_scroll(cx.listener(|v, ev: &ScrollEvent, window, cx| { let ev = ScrollEvent { position: v.local(ev.position), ..ev.clone() }; v.on_wheel(&ev, window, cx) }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|v, ev: &MouseDownEvent, window, cx| { let ev = v.local_down(ev); v.on_mouse_down(&ev, window, cx) }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|v, ev: &MouseDownEvent, window, cx| {
+                let ev = v.local_down(ev);
+                v.on_mouse_down(&ev, window, cx);
+                #[cfg(feature = "ai")]
+                if v.modal.is_none() { v.chat_return = false; }
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(|v, ev: &gpui::MouseUpEvent, window, cx| { let ev = v.local_up(ev); v.on_mouse_up(&ev, window, cx) }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|v, ev: &gpui::MouseUpEvent, window, cx| { let ev = v.local_up(ev); v.on_mouse_up(&ev, window, cx) }))
             .on_mouse_down(MouseButton::Middle, cx.listener(|v, ev: &MouseDownEvent, window, cx| { if v.modal.is_none() { let ev = v.local_down(ev); v.terminal_click(&ev, window, cx); } }))
