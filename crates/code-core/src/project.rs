@@ -735,7 +735,8 @@ pub fn scan(root: &Path, generation: u64, latest: &AtomicU64, mut send: impl FnM
             };
             let file = kind.is_file() || (kind.is_symlink() && entry.path().metadata().is_ok_and(|m| m.is_file()));
             let name = entry.file_name();
-            if !file || name == ".git" {
+            // A save's temporary file is gone by the time anything reads it.
+            if !file || name == ".git" || lenz_content::write::is_save_temporary(&name.to_string_lossy()) {
                 continue;
             }
             batch.push(format!("{prefix}{}", name.to_string_lossy()));
@@ -853,6 +854,7 @@ mod tests {
             ("app.log", ""), (".config/tool.toml", ""), (".git/HEAD", "ref"), ("docs/main.rs", ""), (".env", "SECRET=1\n"),
             (".env.local", ""), (".env.example", ""), ("web/.env.development", ""), ("web/node_modules/x/index.js", ""),
             ("web/.gitignore", "dist/\n"), ("web/dist/app.js", ""), ("only-ignored/.env", ""), ("sub/.git", "gitdir: elsewhere\n"),
+            ("src/.lenz-a1b2c3.lenz~", "a save in progress"),
         ];
         for (p, body) in files {
             std::fs::create_dir_all(root.join(p).parent().unwrap()).unwrap();
