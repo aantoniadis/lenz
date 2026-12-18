@@ -21,7 +21,7 @@ fn sketch_fixture(cx: &mut TestAppContext) -> (Fixture, std::path::PathBuf) {
     let r = root.clone();
     cx.update(|cx| f.view.update(cx, |v, cx| {
         v.session.set_agents_env(paths, std::sync::Arc::new(TestAgentsHost::default()));
-        v.session.set_sketch_env(scripted(vec![express()]), None);
+        v.session.set_sketch_env(scripted(vec![express(), pickup()]), None);
         v.dispatch(Command::OpenRoot(r.clone()), cx);
     }));
     settle(cx, &f, |v| v.session().state().project().is_some());

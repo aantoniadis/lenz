@@ -402,8 +402,9 @@ fn outside(file: &str) -> String { format!("{file:?} is not a path inside the pr
 #[derive(Clone, Debug)]
 pub enum Task {
     Lineage(lineage::Question),
-    /// A Sketch of `unit`; `last_attempt` keeps lines whose origins fail instead of refusing them.
-    Sketch { unit: result::Anchor, last_attempt: bool },
+    /// A Sketch of `unit` for `case` (any Case when none); `last_attempt` keeps lines whose origins fail instead of
+    /// refusing them.
+    Sketch { unit: result::Anchor, case: Option<sketch::Case>, last_attempt: bool },
     /// A Recording's driver, within what its recipe allows.
     Recording(recording::Rules),
 }
@@ -516,7 +517,7 @@ impl<'a> Toolbox<'a> {
     fn submit(&self, arguments: &str) -> (Reply, String, Outcome) {
         let checked = match &self.task {
             Task::Lineage(question) => lineage::submit(arguments, question, self.snapshot, self.evidence).map(Submitted::Lineage),
-            Task::Sketch { unit, last_attempt } => sketch::submit(arguments, unit, self.snapshot, *last_attempt).map(Submitted::Sketch),
+            Task::Sketch { unit, case, last_attempt } => sketch::submit(arguments, unit, case.as_ref(), self.snapshot, *last_attempt).map(Submitted::Sketch),
             Task::Recording(rules) => recording::submit(arguments, rules, self.snapshot).map(Submitted::Recording),
         };
         match checked {
@@ -797,7 +798,7 @@ mod tests {
 
     fn script(answer: Answer) -> Script { Script { asked: RefCell::new(vec![]), answer } }
 
-    fn sketch_task() -> Task { Task::Sketch { unit: at("shop/shipping.py", 1, 3, Some("cost")), last_attempt: false } }
+    fn sketch_task() -> Task { Task::Sketch { unit: at("shop/shipping.py", 1, 3, Some("cost")), case: None, last_attempt: false } }
 
     fn files() -> Files { Files::new(&[("shop/shipping.py", "def cost(speed):\n    if speed == 'pickup':\n        return 0\n")]) }
 

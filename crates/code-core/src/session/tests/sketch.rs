@@ -205,6 +205,32 @@ fn a_typed_case_is_asked_and_a_refused_last_attempt_is_kept_as_claimed() {
 }
 
 #[test]
+fn a_sketch_of_another_case_is_refused_so_the_pane_never_shows_it_as_the_asked_one() {
+    // The Agent first retells :express when :pickup was asked: refused, and its next answer is the one shown.
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), vec![express(), pickup()]);
+    let s = &mut f.s;
+    assert_eq!(proposals(s, false)[0], "speed = :pickup · 1 caller");
+    pick(s, PickerCommand::Choose);
+    settle(s, |s| !view(s).running());
+    let run = &view(s).runs[0];
+    assert_eq!(run.status, Status::Done, "{:?}", run.report);
+    assert_eq!(run.sketch.as_ref().map(|k| k.case.clone()), Some(case("speed", ":pickup")));
+    assert_eq!(view(s).title(), "cost for speed = :pickup");
+
+    // An Agent that only ever retells :express gets no Sketch for :pickup, not even from its last attempt.
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), vec![express()]);
+    let s = &mut f.s;
+    proposals(s, false);
+    pick(s, PickerCommand::Choose);
+    settle(s, |s| !view(s).running());
+    let run = &view(s).runs[0];
+    assert!(matches!(run.status, Status::Failed(_)), "{:?}", run.status);
+    assert!(run.sketch.is_none(), "no :express lines under the :pickup title");
+}
+
+#[test]
 fn cancel_close_and_dismiss_drop_late_work_and_the_picker_needs_a_method() {
     let d = tempfile::tempdir().unwrap();
     let mut f = fixture(d.path(), vec![express()]);

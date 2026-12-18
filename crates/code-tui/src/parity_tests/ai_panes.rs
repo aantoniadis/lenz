@@ -469,9 +469,9 @@ fn a_recording_cancelled_while_it_runs_records_nothing_alike_in_both_adapters(cx
 
 #[gpui::test]
 fn sketch_class_states_and_compare_alike_in_both_adapters(cx: &mut TestAppContext) {
-    use code_core::session::sketch_demo::{order_paid, ORDER};
+    use code_core::session::sketch_demo::{order_new, order_paid, ORDER};
     let done = |run: usize| move |s: &Session| s.state().sketch().and_then(|v| v.runs.get(run)).is_some_and(|r| r.status == code_core::agent::sketch::Status::Done);
-    let (mut p, agents) = pair(cx, &[("order.rb", ORDER)], &[], &[order_paid()], None, "order.rb");
+    let (mut p, agents) = pair(cx, &[("order.rb", ORDER)], &[], &[order_paid(), order_new()], None, "order.rb");
     let before = p.files();
     p.dispatch(Command::GoToLine(LineColumn { line: 7, column: Some(5) }));
     p.settle("Sketch Class for State… enabled", |s| s.disabled(CommandId::SketchClass).is_none());

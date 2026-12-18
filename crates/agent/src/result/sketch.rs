@@ -113,19 +113,25 @@ pub struct Freshness {
 /// `submit_sketch`'s input schema.
 pub fn schema() -> serde_json::Value { super::schema_of::<Submission>() }
 
-/// Reads and checks an agent's `submit_sketch` JSON for `unit`, the method Lenz asked about.
-pub fn submit(json: &str, unit: &Anchor, snapshot: &dyn Snapshot, last_attempt: bool) -> Result<Sketch, Refusal> {
-    check(&super::parse(json, WHAT)?, unit, snapshot, last_attempt)
+/// Reads and checks an agent's `submit_sketch` JSON for `unit`, the method Lenz asked about, and `case`, the Case it
+/// asked for (none when it named none).
+pub fn submit(json: &str, unit: &Anchor, case: Option<&Case>, snapshot: &dyn Snapshot, last_attempt: bool) -> Result<Sketch, Refusal> {
+    check(&super::parse(json, WHAT)?, unit, case, snapshot, last_attempt)
 }
 
-/// Checks `submission` against `unit`, the method Lenz asked about. Normally every problem refuses it, so the
-/// agent can fix it; on the `last_attempt` a line whose Origins do not resolve is kept as Claimed without them,
-/// and a fade that does not fit is dropped.
-pub fn check(submission: &Submission, unit: &Anchor, snapshot: &dyn Snapshot, last_attempt: bool) -> Result<Sketch, Refusal> {
+/// Checks `submission` against `unit`, the method Lenz asked about, and `asked`, the Case it asked for. Normally every
+/// problem refuses it, so the agent can fix it; on the `last_attempt` a line whose Origins do not resolve is kept as
+/// Claimed without them, and a fade that does not fit is dropped. A Sketch of another Case is refused even then: it
+/// would be shown, and cached, as the asked one's.
+pub fn check(submission: &Submission, unit: &Anchor, asked: Option<&Case>, snapshot: &dyn Snapshot, last_attempt: bool) -> Result<Sketch, Refusal> {
     let mut problems = Problems::default();
     let Some(pinned_unit) = pin(unit, "unit", snapshot, &mut problems) else { return Err(Refusal { what: WHAT, problems: problems.0 }) };
     problems.text("case.subject", &submission.case.subject, CASE, false);
     problems.text("case.value", &submission.case.value, CASE, false);
+    if let Some(asked) = asked.filter(|a| !same_case(a, &submission.case)) {
+        problems.add("case", format!("this retells `{} = {}`; Lenz asked for `{} = {}`: sketch that Case",
+            submission.case.subject.trim(), submission.case.value.trim(), asked.subject, asked.value));
+    }
     if submission.lines.is_empty() { problems.add("lines", "a Sketch has at least one line"); }
     if submission.lines.len() > MAX_LINES { problems.add("lines", format!("{} lines; keep it to {MAX_LINES}", submission.lines.len())); }
     if submission.faded.len() > MAX_FADED { problems.add("faded", format!("{} ranges; join neighbours to keep it to {MAX_FADED}", submission.faded.len())); }
@@ -164,6 +170,13 @@ pub fn check(submission: &Submission, unit: &Anchor, snapshot: &dyn Snapshot, la
     let summary = Summary { unit: unit.end.saturating_sub(unit.start) + 1, retold: covered(unit, &retold), faded: covered(unit, &faded.iter().map(|f| f.lines).collect::<Vec<_>>()) };
     let case = Case { subject: submission.case.subject.clone(), value: submission.case.value.clone() };
     problems.finish(WHAT, Sketch { format: FORMAT, unit: pinned_unit, case, lines, faded, summary })
+}
+
+/// Whether a submitted Case is `asked`, whatever its spacing: `:pickup` and ` :pickup`, `Speed.PICKUP` and
+/// `Speed . PICKUP`.
+fn same_case(asked: &Case, submitted: &CaseIn) -> bool {
+    let bare = |s: &str| s.split_whitespace().collect::<String>();
+    bare(&asked.subject) == bare(&submitted.subject) && bare(&asked.value) == bare(&submitted.value)
 }
 
 /// How many of `unit`'s lines `ranges` cover.
@@ -219,7 +232,7 @@ def shipping_cost(order, speed):
         })
     }
 
-    fn submit_value(json: &serde_json::Value, last: bool) -> Result<Sketch, Refusal> { submit(&json.to_string(), &unit(), &files(), last) }
+    fn submit_value(json: &serde_json::Value, last: bool) -> Result<Sketch, Refusal> { submit(&json.to_string(), &unit(), None, &files(), last) }
 
     #[test]
     fn a_valid_sketch_is_accepted_with_its_summary() {
@@ -253,15 +266,31 @@ def shipping_cost(order, speed):
         let lines: Vec<_> = last.lines.iter().map(|l| (l.origins.len(), l.support)).collect();
         assert_eq!(lines, [(1, Support::Verified), (1, Support::Verified), (1, Support::Claimed), (0, Support::Claimed)]);
         assert!(last.faded.is_empty(), "a fade over retold lines is dropped");
-        let gone = submit(&express().to_string(), &at("shop/gone.py", 1, 9, None), &files(), true).unwrap_err();
+        let gone = submit(&express().to_string(), &at("shop/gone.py", 1, 9, None), None, &files(), true).unwrap_err();
         assert_eq!(gone.problems, ["unit.file: shop/gone.py is not in the project; check the path with the project's search tools"],
             "a unit Lenz cannot find is refused even on the last attempt");
     }
 
     #[test]
+    fn a_sketch_of_another_case_is_refused_even_on_the_last_attempt() {
+        let asked = |value: &str| Case { subject: "speed".into(), value: value.into() };
+        let pickup = asked("Speed.PICKUP");
+        for last in [false, true] {
+            let refusal = submit(&express().to_string(), &unit(), Some(&pickup), &files(), last).unwrap_err();
+            assert_eq!(refusal.problems, ["case: this retells `speed = Speed.EXPRESS`; Lenz asked for `speed = Speed.PICKUP`: sketch that Case"]);
+        }
+        let mut spaced = express();
+        spaced["case"] = serde_json::json!({"subject": " speed", "value": "Speed . EXPRESS "});
+        assert!(submit(&spaced.to_string(), &unit(), Some(&asked("Speed.EXPRESS")), &files(), false).is_ok(), "spacing is not another Case");
+        let mut other_subject = express();
+        other_subject["case"]["subject"] = "order".into();
+        assert!(submit(&other_subject.to_string(), &unit(), Some(&asked("Speed.EXPRESS")), &files(), false).is_err());
+    }
+
+    #[test]
     fn editing_one_retold_line_makes_only_its_sketch_line_stale() {
         let mut files = files();
-        let sketch = submit(&express().to_string(), &unit(), &files, false).unwrap();
+        let sketch = submit(&express().to_string(), &unit(), None, &files, false).unwrap();
         files.edit("shop/shipping.py", "base * 2 + 5", "base * 3 + 5");
         let fresh = sketch.freshness(&files);
         assert_eq!(fresh.lines, [Fresh::Current, Fresh::Stale, Fresh::Current, Fresh::Current]);
@@ -275,11 +304,11 @@ def shipping_cost(order, speed):
         let files = Files::new(&[("src/main/java/Shipping.java", java), ("src/cost.rs", rust)]);
         let pickup = |start: u32, end: u32| serde_json::json!({"case": {"subject": "s", "value": "PICKUP"},
             "lines": [{"text": "return 0", "origins": [{"start": start, "end": end}], "value": "0"}], "faded": []}).to_string();
-        let java_sketch = submit(&pickup(4, 4), &at("src/main/java/Shipping.java", 2, 7, Some("cost")), &files, false).unwrap();
+        let java_sketch = submit(&pickup(4, 4), &at("src/main/java/Shipping.java", 2, 7, Some("cost")), None, &files, false).unwrap();
         assert_eq!(java_sketch.summary, Summary { unit: 6, retold: 1, faded: 0 });
-        assert!(submit(&pickup(3, 3), &at("src/cost.rs", 1, 6, Some("cost")), &files, false).is_ok());
-        assert!(submit(&pickup(7, 7), &at("src/cost.rs", 1, 6, Some("cost")), &files, false).is_err());
-        assert!(submit(&pickup(3, 3), &at("src/cost.rs", 1, 6, Some("price")), &files, false).unwrap_err().problems[0].starts_with("unit.symbol"));
+        assert!(submit(&pickup(3, 3), &at("src/cost.rs", 1, 6, Some("cost")), None, &files, false).is_ok());
+        assert!(submit(&pickup(7, 7), &at("src/cost.rs", 1, 6, Some("cost")), None, &files, false).is_err());
+        assert!(submit(&pickup(3, 3), &at("src/cost.rs", 1, 6, Some("price")), None, &files, false).unwrap_err().problems[0].starts_with("unit.symbol"));
     }
 
     #[test]

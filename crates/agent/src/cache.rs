@@ -371,7 +371,7 @@ mod tests {
         let mut cache = Cache::open(dir.path(), Path::new("/p")).with_bounds(3, u64::MAX);
         let sketch_ask = |value: &str| Ask::Sketch { unit: at("app/h.rb", 1, 5, Some("handler")), subject: "qty".into(), value: value.into() };
         let sketch = sketch::submit(r#"{"case": {"subject": "qty", "value": "1"}, "lines": [{"text": "render qty * 3", "origins": [{"start": 3, "end": 4}]}]}"#,
-            &at("app/h.rb", 1, 5, Some("handler")), &files, false).unwrap();
+            &at("app/h.rb", 1, 5, Some("handler")), None, &files, false).unwrap();
         for value in ["1", "2", "3", "4"] {
             cache.put(&sketch_ask(value), &model("opus"), Cached::Sketch(sketch.clone()), &files).unwrap();
         }

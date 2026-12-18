@@ -597,7 +597,7 @@ impl Session {
                 Err(why) => return send(SketchEvent::Failed(why)),
             };
             let model = model_of(&agent);
-            let mut toolbox = Toolbox::new(Task::Sketch { unit: unit.clone(), last_attempt: false }, &workspace, &workspace, &workspace);
+            let mut toolbox = Toolbox::new(Task::Sketch { unit: unit.clone(), case: Some(case.clone()), last_attempt: false }, &workspace, &workspace, &workspace);
             let text = question(scope, &unit, &label, &case);
             let asked = lenz_agent::run::Ask { system: ask::SKETCH_SYSTEM, question: &text, limits: ask::limits(&agent) };
             let place = Place { root: workspace.root(), relay: &relay };
@@ -612,7 +612,7 @@ impl Session {
             let outcome = runner.run(&agent, key, &mut toolbox, asked, &pack, place, &cancel, &mut progress);
             drop(toolbox);
             let kept = match (&outcome.ending, &outcome.partial) {
-                (Ending::Limit | Ending::NoResult(_), Some(json)) => lenz_agent::result::sketch::submit(json, &unit, &workspace, true).ok(),
+                (Ending::Limit | Ending::NoResult(_), Some(json)) => lenz_agent::result::sketch::submit(json, &unit, Some(&case), &workspace, true).ok(),
                 _ => None,
             };
             if let (Ending::Submitted(Submitted::Sketch(sketch)), Some(root)) = (&outcome.ending, cache_root) {

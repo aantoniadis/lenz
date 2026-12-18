@@ -20,7 +20,7 @@ fn sketch_app(dir: &Path) -> (App, std::path::PathBuf) {
     std::fs::create_dir_all(paths.agents.parent().unwrap()).unwrap();
     std::fs::write(&paths.agents, LOCAL).unwrap();
     a.session.set_agents_env(paths, Arc::new(TestAgentsHost::default()));
-    a.session.set_sketch_env(scripted(vec![express()]), None);
+    a.session.set_sketch_env(scripted(vec![express(), pickup()]), None);
     a.dispatch(Command::OpenRoot(root.clone()));
     settle(&mut a, |a| a.session.state().project().is_some());
     a.dispatch(Command::OpenRetained(root.join("shipping.rb")));

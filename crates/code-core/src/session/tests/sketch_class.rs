@@ -88,7 +88,8 @@ fn every_language_proposes_states_from_writes_and_sketches_its_class_with_proven
     ];
     for (((file, text, line, name), state), (lines, rows, proven)) in CLASSES.iter().zip(STATES).zip(expected) {
         let d = tempfile::tempdir().unwrap();
-        let mut f = fixture(d.path(), file, *line, vec![answer("status", state, lines.0)]);
+        let subject = rows[0].split(' ').next().unwrap_or_default();
+        let mut f = fixture(d.path(), file, *line, vec![answer(subject, state, lines.0)]);
         let s = &mut f.s;
         sketch(s, SketchCommand::OpenClass);
         assert_eq!(picker(s).scope, Scope::Class, "{file}");
@@ -104,7 +105,7 @@ fn every_language_proposes_states_from_writes_and_sketches_its_class_with_proven
         assert_eq!(v.scope, Scope::Class, "{file}");
         assert_eq!(v.runs[0].proven.iter().map(|l| (l.start, l.end)).collect::<Vec<_>>(), [proven], "{file}");
         let asked = f.agent.asked.lock().unwrap().clone();
-        let question = format!("Sketch the class `{name}`, lines {}–{} of {file}, for the state `{} = {state}`", lines.0, lines.1, rows[0].split(' ').next().unwrap_or_default());
+        let question = format!("Sketch the class `{name}`, lines {}–{} of {file}, for the state `{subject} = {state}`", lines.0, lines.1);
         assert!(asked[0].starts_with(&question), "{file}: {}", asked[0]);
         let last = text.lines().nth(lines.1 as usize - 1).unwrap_or_default();
         assert!(s.sketch_packs_for_test()[0].contains(last.trim()), "{file}: the pack holds the class to its last line");

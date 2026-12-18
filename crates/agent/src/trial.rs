@@ -75,7 +75,7 @@ fn test_cli(cli: Cli, agent: &Agent, key: Option<String>, relay: &Path, cancel: 
     let folder = tempdir().map_err(|e| format!("Lenz could not make a folder for the Test: {e}"))?;
     let snapshot = TestFiles;
     let backend = TestFiles;
-    let task = Task::Sketch { unit: crate::result::Anchor { file: TEST_FILE.into(), start: 1, end: 1, symbol: None }, last_attempt: true };
+    let task = Task::Sketch { unit: crate::result::Anchor { file: TEST_FILE.into(), start: 1, end: 1, symbol: None }, case: None, last_attempt: true };
     let mut toolbox = Toolbox::new(task, &backend, &snapshot, &crate::result::lineage::NoEvidence);
     let launch = cli::Launch { cli, program, relay, root: folder.path(), model: agent.model.as_deref(), key: key.as_deref(), timeout: CLI_TEST };
     let ask = Ask {
