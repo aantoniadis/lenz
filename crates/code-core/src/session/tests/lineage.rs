@@ -121,6 +121,25 @@ fn a_question_runs_the_agent_and_replay_steps_from_origin_to_target_opening_each
     assert!(s.disabled(CommandId::LineageReplay).is_some());
 }
 
+/// An Agent with Lenz's tools reads what it needs, so only the asked code goes; a guided one answers from the pack alone.
+#[test]
+fn only_a_guided_agent_is_sent_the_instruction_files_and_the_map() {
+    for (mode, whole) in [("explore", false), ("guided", true)] {
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("project")).unwrap();
+        std::fs::write(d.path().join("project/AGENTS.md"), "Prefer service objects.\n").unwrap();
+        let config = LOCAL.replace("model = \"qwen\"\n", &format!("model = \"qwen\"\nmode = \"{mode}\"\n"));
+        assert!(config.contains(mode), "{config}");
+        let mut f = fixture(d.path(), &config, answered(vec![answer()]), None);
+        settle(&mut f.s, |s| s.state().index_coverage().indexed == 2);
+        ask(&mut f.s);
+        settle(&mut f.s, |s| view(s).status == Status::Done);
+        let pack = &f.s.lineage_packs_for_test()[0];
+        assert!(pack.contains("@total = count * 2") && pack.contains("Instructions for agents: AGENTS.md"), "{mode}: {pack}");
+        assert_eq!((pack.contains("Prefer service objects."), pack.contains("## Repository map")), (whole, whole), "{mode}: {pack}");
+    }
+}
+
 #[test]
 fn an_open_lineage_follows_edits_of_the_code_it_goes_through() {
     use crate::agent::lineage::panel::Badge;

@@ -639,9 +639,9 @@ impl Session {
             (turn.left_out, turn.replayed) = (left_out, replayed);
             turn.note(format!("Gathering the code for {}", agent.id));
         }
-        let (tx, cancel) = (self.tx.clone(), self.chat_env.cancel.clone());
+        let (tx, cancel, explores) = (self.tx.clone(), self.chat_env.cancel.clone(), ask::explores(&agent));
         let started = std::thread::Builder::new().name("chat-pack".into()).spawn(move || {
-            let event = match workspace.pack_attached(&message, &wanted, room, &cancel) {
+            let event = match workspace.pack_attached(&message, &wanted, room, explores, &cancel) {
                 Ok(pack) => ChatEvent::Packed { pack: pack.render(), summary: pack.summary(), trimmed: pack.trimmed(), question },
                 Err(why) => ChatEvent::Failed(why),
             };

@@ -106,7 +106,7 @@ fn ai_context_release_probe() {
     let mut pack_chars = 0;
     for _ in 0..5 {
         let now = std::time::Instant::now();
-        let built = workspace.pack(&ask, 24_000, &cancel).expect("a pack");
+        let built = workspace.pack(&ask, 24_000, false, &cancel).expect("a pack");
         pack.push(ms(now));
         let text = built.render();
         pack_chars = text.len();

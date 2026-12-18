@@ -606,7 +606,7 @@ impl Session {
         if let Some(run) = self.state.sketch.as_mut().and_then(|v| v.run_of(request)) { run.note(format!("Gathering the code for {}", agent.id)); }
         if let Some(text) = self.sketch_unit_text(&unit) { self.sketch_env.asked.insert(request, text); }
         let (tx, cancel, cache_root) = (self.tx.clone(), self.sketch_env.cancel.clone(), self.sketch_env.cache_root.clone());
-        let (model, budget) = (model_of(&agent), ask::budget(&agent));
+        let (model, budget, explores) = (model_of(&agent), ask::budget(&agent), ask::explores(&agent));
         let label = self.state.sketch.as_ref().map(|v| v.label.clone()).unwrap_or_default();
         let text = question(scope, &unit, &label, &case);
         let send = move |event| { let _ = tx.send_blocking(Completion::Sketch { request, event }); };
@@ -622,7 +622,7 @@ impl Session {
             let why = if scope == Scope::Class { "the class to Sketch" } else { "the method to Sketch" };
             let wanted = Wanted { file: unit.file.clone(), lines: Lines { start: unit.start, end: unit.end }, why: why.into(), focus: None };
             let ask = PackAsk { text, target: Some(wanted), related: Vec::new() };
-            send(match workspace.pack(&ask, budget, &cancel) {
+            send(match workspace.pack(&ask, budget, explores, &cancel) {
                 Ok(pack) => SketchEvent::Packed { pack: pack.render(), summary: pack.summary(), proven },
                 Err(why) => SketchEvent::Failed(why),
             });

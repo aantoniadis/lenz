@@ -95,6 +95,7 @@ fn question<'a>(profile: &'a Profile, map: &'a RepoMap) -> Question<'a> {
         target: Some(excerpt("app/order.rb", 10, 40, "the asked method", Some(30))),
         profile: Some(profile),
         related: vec![excerpt("app/cart.rb", 5, 12, "caller", None), excerpt("lib/money.rb", 1, 8, "callee", None)],
+        conventions: &profile.conventions,
         map: Some(map),
     }
 }
@@ -165,7 +166,7 @@ fn a_question_longer_than_the_budget_still_leaves_room_for_the_asked_code() {
     assert_eq!(pack.parts[0].fit, Fit::Cut(None));
     assert!(pack.parts[1].text.contains("line 30 of app/order.rb"));
     assert!(pack.used() <= MIN_BUDGET);
-    let empty = Pack::build(Question { target: Some(Excerpt { text: vec![], ..excerpt("a.rb", 1, 1, "asked", None) }), profile: None, related: vec![], map: None, text: "Q" }, MIN_BUDGET);
+    let empty = Pack::build(Question { target: Some(Excerpt { text: vec![], ..excerpt("a.rb", 1, 1, "asked", None) }), profile: None, related: vec![], conventions: &[], map: None, text: "Q" }, MIN_BUDGET);
     assert_eq!(empty.parts[1].fit, Fit::Omitted);
     assert_eq!(empty.summary(), "the question");
     // A question about no particular code: the profile, the related code and the map still go.

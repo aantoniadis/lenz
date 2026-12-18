@@ -64,19 +64,19 @@ fn a_pack_sends_the_asked_method_first_and_fits_any_budget() {
             Wanted { file: "gone.rb".into(), lines: Lines { start: 1, end: 2 }, why: "caller".into(), focus: None },
         ],
     };
-    let roomy = ws.pack(&ask, 100_000, &Cancel::default()).unwrap();
+    let roomy = ws.pack(&ask, 100_000, false, &Cancel::default()).unwrap();
     assert!(roomy.render().starts_with("Trace where `total` gets its value.\n\n## app/models/order.rb lines 2–5 (the asked method)\n    2    def total(items)"));
     assert_eq!(roomy.summary(), "app/models/order.rb lines 2–5, the project profile, app/models/cart.rb lines 2–4, CLAUDE.md and a map of 3 files",
         "an excerpt that cannot be read is left out");
     for budget in [lenz_agent::context::MIN_BUDGET, 600, 2_000] {
-        let pack = ws.pack(&ask, budget, &Cancel::default()).unwrap();
+        let pack = ws.pack(&ask, budget, false, &Cancel::default()).unwrap();
         assert!(pack.used() <= budget);
         assert_eq!(pack.parts[1].kind, PartKind::Target);
         assert!(pack.parts[1].text.contains("Money.new(subtotal + shipping)"), "the focus line is always sent");
         assert_ne!(pack.parts[1].fit, Fit::Omitted);
     }
     let missing = Ask { target: Some(Wanted { file: "app/models/order.rb".into(), lines: Lines { start: 40, end: 41 }, why: "asked".into(), focus: None }), ..ask };
-    assert_eq!(ws.pack(&missing, 1_000, &Cancel::default()).unwrap_err(), "app/models/order.rb has no line 40");
+    assert_eq!(ws.pack(&missing, 1_000, false, &Cancel::default()).unwrap_err(), "app/models/order.rb has no line 40");
 }
 
 /// The map's second pass reads each picked file again: an open document's unsaved text counts, and a code file that

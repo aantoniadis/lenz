@@ -287,6 +287,8 @@ pub struct Question<'a> {
     pub target: Option<Excerpt>,
     pub profile: Option<&'a Profile>,
     pub related: Vec<Excerpt>,
+    /// The instruction files whose text goes, usually the profile's.
+    pub conventions: &'a [Convention],
     pub map: Option<&'a RepoMap>,
 }
 
@@ -321,7 +323,7 @@ impl Pack {
             pack.push_whole(PartKind::Profile, "the project profile".into(), text, &mut left);
         }
         for excerpt in &question.related { pack.push_excerpt(PartKind::Related, excerpt, &mut left, MIN_CUT_LINES); }
-        for convention in question.profile.map(|p| p.conventions.as_slice()).unwrap_or_default() {
+        for convention in question.conventions {
             let head = format!("## {}\n", convention.file);
             let room = left.saturating_sub(tokens(&head) + SEPARATOR);
             let kept = if pack.full { String::new() } else { cut_lines(&convention.text, room) };

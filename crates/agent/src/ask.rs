@@ -70,10 +70,8 @@ impl Runner for Agents {
                     let e = Error { failure: Failure::Program, message: format!("{}: give the endpoint's base URL and model in AI Agents…", agent.id) };
                     return Outcome { ending: Ending::Failed(e), usage: Usage::default(), turns: 0, partial: None };
                 };
-                match agent.mode.unwrap_or(Mode::Explore) {
-                    Mode::Explore => run::explore(&endpoint, toolbox, started, cancel, progress),
-                    Mode::Guided => run::guided(&endpoint, toolbox, ask, pack, cancel, progress),
-                }
+                if explores(agent) { run::explore(&endpoint, toolbox, started, cancel, progress) }
+                else { run::guided(&endpoint, toolbox, ask, pack, cancel, progress) }
             }
         }
     }
@@ -85,6 +83,10 @@ pub fn budget(agent: &Agent) -> usize {
     let budget = crate::context::budget(agent.context, Some(agent.max_question_tokens));
     if agent.kind.is_cli() { budget.min(CLI_BUDGET) } else { budget }
 }
+
+/// Whether `agent` reads the project itself with Lenz's tools. A guided one has only the Context Pack, so it alone is
+/// sent the instruction files and the repository map: for the others they are read again on every turn, unasked.
+pub fn explores(agent: &Agent) -> bool { agent.kind.is_cli() || agent.mode.unwrap_or(Mode::Explore) == Mode::Explore }
 
 /// The run's limits for `agent`.
 pub fn limits(agent: &Agent) -> Limits { Limits::new(agent.max_question_tokens) }

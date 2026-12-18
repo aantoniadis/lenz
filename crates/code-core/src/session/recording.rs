@@ -306,7 +306,7 @@ impl Session {
         let Some(workspace) = self.agent_workspace() else { return Effect::default() };
         self.recording_env.phase = Phase::Asking { lineage, recipe: Box::new(recipe) };
         self.recording_note(lineage, format!("Recording: gathering the code for {}", agent.id));
-        let (tx, cancel, budget) = (self.tx.clone(), self.recording_env.cancel.clone(), ask::budget(&agent));
+        let (tx, cancel, budget, explores) = (self.tx.clone(), self.recording_env.cancel.clone(), ask::budget(&agent), ask::explores(&agent));
         let text = self.recording_question(recipe).unwrap_or_default();
         let started = std::thread::Builder::new().name("recording-pack".into()).spawn(move || {
             let send = |event| { let _ = tx.send_blocking(Completion::Recording { request, event }); };
@@ -314,7 +314,7 @@ impl Session {
             let target = Wanted { file: asked.file.clone(), lines: around(&asked.file, asked.start), why: "the asked code".into(), focus: Some(asked.start) };
             let related = places.into_iter().map(|(file, line)| Wanted { lines: around(&file, line), file, why: "a step to observe".into(), focus: Some(line) }).collect();
             let ask = PackAsk { text, target: Some(target), related };
-            send(match workspace.pack(&ask, budget, &cancel) {
+            send(match workspace.pack(&ask, budget, explores, &cancel) {
                 Ok(pack) => RecordingEvent::Packed { pack: pack.render(), summary: pack.summary() },
                 Err(why) => RecordingEvent::Failed(why),
             });

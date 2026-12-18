@@ -332,7 +332,7 @@ impl Session {
         self.chat_card();
         self.lineage_env.asked = Some(target.text.clone());
         let (tx, cancel, cache_root) = (self.tx.clone(), self.lineage_env.cancel.clone(), self.lineage_env.cache_root.clone());
-        let (model, budget) = (model_of(&agent), ask::budget(&agent));
+        let (model, budget, explores) = (model_of(&agent), ask::budget(&agent), ask::explores(&agent));
         let question = target.question;
         let text = ask::lineage_question(&question, &target.label, filter);
         let send = move |event| { let _ = tx.send_blocking(Completion::Lineage { request, event }); };
@@ -347,7 +347,7 @@ impl Session {
             let lines = workspace.enclosing(&question.at.file, line).unwrap_or(Lines { start: line.saturating_sub(AROUND).max(1), end: line + AROUND });
             let wanted = Wanted { file: question.at.file.clone(), lines, why: "the asked code".into(), focus: Some(line) };
             let ask = PackAsk { text, target: Some(wanted), related: Vec::new() };
-            send(match workspace.pack(&ask, budget, &cancel) {
+            send(match workspace.pack(&ask, budget, explores, &cancel) {
                 Ok(pack) => LineageEvent::Packed { pack: pack.render(), summary: pack.summary() },
                 Err(why) => LineageEvent::Failed(why),
             });
