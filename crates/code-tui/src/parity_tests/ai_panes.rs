@@ -741,6 +741,8 @@ fn chat_asks_a_lineage_from_the_pane_and_keeps_its_card_alike_in_both_adapters(c
     let came_from = ChatHit::Ask(CommandId::LineageCameFrom);
     let rows = |s: &Session| chat(s).map(|c| c.rows).unwrap_or_default();
     let row = |kind: RowKind, text: &str| (kind, text.to_owned());
+    // The question sent at the end says what is Verified, which depends on the symbol index.
+    p.settle("the index", |s| s.state().index_coverage().indexed == 2);
     p.command(CommandId::AiChat);
     assert!(p.chat_keys());
 

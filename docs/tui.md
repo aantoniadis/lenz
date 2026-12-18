@@ -879,6 +879,8 @@ Both adapters build their menus, labels, availability and disabled reasons from 
   arrows); Terminal.app's default Esc b / Esc f arrive as Alt+B / Alt+F instead. Option+Shift+Left/Right keep moving the
   tab, so select by word with Ctrl+Shift+Left/Right, and Back/Forward stay in the menus there. Cmd+arrows do not reach a
   terminal, so Search Everywhere's query has no to-the-ends key (Ctrl+A clears it).
+- Lenz Code's AI features: a Lineage has no diagram here but the indented tree, and nothing shows the pointer over a
+  control ([AI features](#ai-features)).
 - The Version Picker's **Take ‹version›** buttons and the Conflict List's **File actions ▾** are toolbar items.
 - Terminal text selection and Linux primary selection belong to the emulator. Clipboard copy uses OSC 52 and needs terminal support; it transports exact text, and source control characters are drawn visibly.
 - Images are limited to cell geometry and colors, except where kitty graphics or Sixel apply as described above.
