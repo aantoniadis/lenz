@@ -10,6 +10,10 @@ use super::{Problems, Refusal, Snapshot, project_relative};
 
 /// The environment variable that names the file probes append their JSON lines to.
 pub const PROBE_ENV: &str = "LENZ_PROBE_FILE";
+/// The environment variable that names a recipe's probe helper, which a driver loads in place of writing probes.
+pub const HELPER_ENV: &str = "LENZ_PROBE_HELPER";
+/// The environment variable that names the steps a probe helper watches: `[{"file": absolute path, "line", "name"}]`.
+pub const STEPS_ENV: &str = "LENZ_PROBE_STEPS";
 
 const WHAT: &str = "Recording driver";
 const MAX_DRIVER: usize = 64 * 1024;
@@ -57,6 +61,8 @@ pub struct Rules {
     pub edit: bool,
     /// Commands a driver must replace with stand-ins, by name; it may add others.
     pub stand_ins: Vec<String>,
+    /// The recipe has a probe helper: the driver loads it ([`HELPER_ENV`]) instead of writing probes.
+    pub helper: bool,
 }
 
 /// A checked driver.
@@ -91,7 +97,11 @@ pub fn check(submission: &Submission, rules: &Rules, snapshot: &dyn Snapshot) ->
     problems.text("summary", &submission.summary, SUMMARY, false);
     if submission.driver.trim().is_empty() { problems.add("driver", "must not be empty"); }
     if submission.driver.len() > MAX_DRIVER { problems.add("driver", format!("{} KiB; keep it under {} KiB", submission.driver.len() / 1024, MAX_DRIVER / 1024)); }
-    if !submission.driver.contains(PROBE_ENV) { problems.add("driver", format!("write the probes to the file named by the {PROBE_ENV} environment variable")); }
+    match rules.helper {
+        true if !submission.driver.contains(HELPER_ENV) => problems.add("driver", format!("load Lenz's probe helper from the path in the {HELPER_ENV} environment variable")),
+        false if !submission.driver.contains(PROBE_ENV) => problems.add("driver", format!("write the probes to the file named by the {PROBE_ENV} environment variable")),
+        _ => {}
+    }
     let mut seen: Vec<String> = Vec::new();
     let mut files = |list: &[FileIn], field: &str, allowed: bool, why: &str, existing: bool, problems: &mut Problems| {
         if !list.is_empty() && !allowed { problems.add(field, why); return; }
@@ -150,7 +160,7 @@ mod tests {
 
     #[test]
     fn created_files_are_new_edited_files_exist_and_paths_stay_inside() {
-        let rules = Rules { create: true, edit: true, stand_ins: vec![] };
+        let rules = Rules { create: true, edit: true, stand_ins: vec![], helper: false };
         let driver = "ENV['LENZ_PROBE_FILE']";
         let refused = submitted(serde_json::json!({ "summary": "x", "driver": driver,
             "created": [{"path": "cart.rb", "content": ""}, {"path": "../out.rb", "content": ""}, {"path": "t.rb", "content": ""}],
@@ -167,11 +177,20 @@ mod tests {
 
     #[test]
     fn the_recipes_stand_ins_are_required_and_named_plainly() {
-        let rules = Rules { create: false, edit: false, stand_ins: vec!["rm".into(), "curl".into()] };
+        let rules = Rules { create: false, edit: false, stand_ins: vec!["rm".into(), "curl".into()], helper: false };
         let driver = "rm() { :; }; echo > \"$LENZ_PROBE_FILE\"";
         let refused = submitted(serde_json::json!({ "summary": "x", "driver": driver, "stand_ins": ["rm", "rm -rf"] }), &rules).unwrap_err();
         let text = refused.to_string();
         assert!(text.contains("stand_ins[1]: \"rm -rf\" is not a command name") && text.contains("stand_ins: replace curl with a stand-in"), "{text}");
         assert!(submitted(serde_json::json!({ "summary": "x", "driver": driver, "stand_ins": ["rm", "curl", "git"] }), &rules).is_ok());
+    }
+
+    #[test]
+    fn with_a_probe_helper_the_driver_loads_it_instead_of_writing_probes() {
+        let rules = Rules { helper: true, ..Rules::default() };
+        let refused = submitted(serde_json::json!({ "summary": "x", "driver": "File.write(ENV['LENZ_PROBE_FILE'], 1)" }), &rules).unwrap_err();
+        assert!(refused.to_string().contains("driver: load Lenz's probe helper from the path in the LENZ_PROBE_HELPER environment variable"), "{refused}");
+        let driver = "require ENV.fetch(\"LENZ_PROBE_HELPER\")\nLenzProbe.record { Cart.new.add(1) }\n";
+        assert!(submitted(serde_json::json!({ "summary": "x", "driver": driver }), &rules).is_ok());
     }
 }

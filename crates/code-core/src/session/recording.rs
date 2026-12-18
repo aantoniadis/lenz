@@ -10,6 +10,7 @@ use super::*;
 use super::test_runs::PrivateDir;
 use crate::agent::context::{Ask as PackAsk, Wanted};
 use crate::agent::recording::{self as rec, Plan, Reader, Recipe};
+use std::ffi::OsString;
 use lenz_agent::ask::{self, Place, RecordingStep};
 #[cfg(any(test, feature = "test-support"))]
 use lenz_agent::ask::Runner;
@@ -273,6 +274,8 @@ impl Session {
             return self.command(Command::Notice(format!("{}: {why}", CommandId::RecordValues.label())));
         }
         let (Some(recipe), Some(view)) = (self.recording_recipe(), self.state.lineage.as_ref()) else { return Effect::default() };
+        let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return Effect::default() };
+        let recipe = recipe.for_project(&root);
         let Some(graph) = view.graph.as_ref() else { return Effect::default() };
         let lineage = view.request;
         let asked = view.question.at.clone();
@@ -319,7 +322,19 @@ impl Session {
             let name = node.anchor.anchor.symbol.clone().unwrap_or_else(|| node.label.clone());
             Some(RecordingStep { file: node.anchor.anchor.file.clone(), line: node.anchor.anchor.start, name, example: examples.get(i).cloned().flatten() })
         }).collect();
-        Some(ask::recording_question(recipe.language, &recipe.command_text(), recipe.instructions, &steps))
+        Some(ask::recording_question(recipe.language, &recipe.command_text(), &recipe.instructions_text(), &steps))
+    }
+
+    /// The shown Lineage's steps, as the recipe's probe helper watches them.
+    fn recording_watches(&self) -> Vec<rec::Watch> {
+        let Some(graph) = self.state.lineage.as_ref().and_then(|v| v.graph.as_ref()) else { return Vec::new() };
+        let mut watches: Vec<rec::Watch> = Vec::new();
+        for node in graph.steps.iter().filter_map(|&i| graph.nodes.get(i)) {
+            let a = &node.anchor.anchor;
+            let watch = rec::Watch { file: a.file.clone(), line: a.start, name: a.symbol.clone().unwrap_or_else(|| node.label.clone()) };
+            if !watches.contains(&watch) { watches.push(watch); }
+        }
+        watches
     }
 
     fn recording_cancel(&mut self) -> Effect {
@@ -412,7 +427,8 @@ impl Session {
                         };
                         let label = self.recording_view(lineage).map(|v| v.label.clone()).unwrap_or_default();
                         match Plan::new(request, recipe, &agent, &label, recording, &root, &private) {
-                            Ok(plan) => {
+                            Ok(mut plan) => {
+                                if recipe.helper.is_some() { plan.steps = self.recording_watches(); }
                                 self.state.messages.push(format!("Recording: {report}"));
                                 self.recording_note(lineage, "Recording: waiting for Run or Cancel".into());
                                 self.recording_env.phase = Phase::Confirming { lineage, plan: Box::new(plan) };
@@ -584,8 +600,19 @@ impl Session {
             return self.recording_failed("the recipe has no command".into());
         };
         let label = format!("Recording: {}", plan.label);
-        let program = crate::terminal::Program { program: program.into(), args: args.iter().map(Into::into).collect(),
-            env: vec![(PROBE_ENV.into(), probe.clone().into_os_string())], cwd: prepared.cwd.clone(), label };
+        let runtime = match plan.recipe.runtime {
+            rec::Runtime::Plain => Vec::new(),
+            rec::Runtime::Ruby => crate::semantics::provider::ruby_provider_env(self.state.semantics.settings()),
+        };
+        let program = run_program(program, &runtime, &prepared.cwd);
+        let mut env: Vec<(OsString, OsString)> = runtime.iter().map(|(k, v)| (k.into(), v.into())).collect();
+        env.extend(plan.recipe.env.iter().map(|(k, v)| ((*k).into(), (*v).into())));
+        env.push((PROBE_ENV.into(), probe.clone().into_os_string()));
+        if let Some(dir) = probe.parent() && let Some(helper) = plan.recipe.helper {
+            env.push((rec::HELPER_ENV.into(), dir.join(helper.file).into_os_string()));
+            env.push((rec::STEPS_ENV.into(), dir.join(steps_file(request)).into_os_string()));
+        }
+        let program = crate::terminal::Program { program, args: args.iter().map(Into::into).collect(), env, cwd: prepared.cwd.clone(), label };
         let editing = !self.state.terminal.focused();
         let (terminal, mut effect) = match self.run_in_terminal(program, REUSE) {
             Ok(started) => started,
@@ -681,7 +708,10 @@ impl Session {
         }
         let mut scratch: Vec<PathBuf> = Vec::new();
         if let Some(plan) = plan.filter(|p| p.scratch()) { scratch.push(plan.driver.clone()); }
-        if let Ok(dir) = self.recording_env.private_dir() { scratch.push(dir.join(format!("probe-{request}.jsonl"))); }
+        if let Ok(dir) = self.recording_env.private_dir() {
+            scratch.push(dir.join(format!("probe-{request}.jsonl")));
+            scratch.push(dir.join(steps_file(request)));
+        }
         self.recording_env.cleaning += 1;
         let tx = self.tx.clone();
         let started = std::thread::Builder::new().name("recording-clean".into()).spawn(move || {
@@ -725,7 +755,29 @@ fn prepare(plan: &Plan, private: &Path) -> Result<Prepared, String> {
         undo(&plan.root, &prepared, plan);
         return Err(format!("Lenz could not write the driver ({why})"));
     }
+    if let Some(helper) = plan.recipe.helper {
+        // The steps by absolute path in the folder the run happens in: the worktree's copies when there is one.
+        let written = std::fs::write(private.join(helper.file), helper.source)
+            .and_then(|()| std::fs::write(private.join(steps_file(plan.request)), rec::steps_json(&plan.steps, &prepared.cwd)));
+        if let Err(why) = written {
+            undo(&plan.root, &prepared, plan);
+            return Err(format!("Lenz could not write its probe helper ({why})"));
+        }
+    }
     Ok(prepared)
+}
+
+/// The steps file of run `request`, in the private folder.
+fn steps_file(request: u64) -> String { format!("steps-{request}.json") }
+
+/// The program to start for `name`: one named with a folder (`bin/rails`) is in `cwd`, the folder the run happens in;
+/// a bare name is looked up on the runtime's `PATH` when it sets one, as the Tests tab does, else left to the terminal.
+fn run_program(name: &str, runtime: &[(String, String)], cwd: &Path) -> OsString {
+    let path = Path::new(name);
+    if path.components().count() > 1 { return if path.is_absolute() { name.into() } else { cwd.join(path).into_os_string() }; }
+    crate::semantics::provider::path_in(runtime)
+        .and_then(|p| crate::semantics::provider::find_executable(path, Some(p)))
+        .map_or_else(|| name.into(), PathBuf::into_os_string)
 }
 
 /// Removes the files `prepared` wrote into the project.
@@ -773,11 +825,12 @@ fn remove_empty(folders: &[PathBuf]) {
 /// files whose driver is a POSIX shell script (no Ruby needed) and the Agent's answers.
 #[cfg(any(test, feature = "test-support"))]
 pub mod recording_demo {
-    use crate::agent::recording::{Driver, Recipe};
+    use crate::agent::recording::{Driver, Recipe, Runtime};
 
     /// The demo's recipe: a scratch shell driver run with `sh`.
     pub const RECIPE: Recipe = Recipe { language: "Ruby", extensions: &["rb"], driver: Driver::Scratch { extension: "sh" }, command: &["sh", "{driver}"],
-        instructions: "Write a POSIX shell script.", create: false, edit: false, stand_ins: &[] };
+        variants: &[], env: &[], runtime: Runtime::Plain, helper: None, instructions: "Write a POSIX shell script.", note: "", create: false, edit: false,
+        stand_ins: &[] };
 
     /// Probes for the demo's first three steps (count twice, as in a loop); the last step is not reached.
     pub const DRIVER: &str = "p() { printf '%s\\n' \"$1\" >> \"$LENZ_PROBE_FILE\"; }\n\

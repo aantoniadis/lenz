@@ -23,7 +23,10 @@ fn git(root: &Path, args: &[&str]) -> String {
 }
 
 /// The Lineage demo, asked and shown, in a trusted Git project; the Agent then answers `driver` with `recipe`.
-fn fixture(d: &Path, recipe: Recipe, driver: String) -> Fixture {
+fn fixture(d: &Path, recipe: Recipe, driver: String) -> Fixture { fixture_with(d, recipe, driver, &[]) }
+
+/// [`fixture`] with `extra` files in the project (path, content, executable), committed with the demo's.
+fn fixture_with(d: &Path, recipe: Recipe, driver: String, extra: &[(&str, &str, bool)]) -> Fixture {
     let mut s = session(&d.join("session"));
     let paths = AgentsPaths { agents: d.join("config/lenz/agents.toml"), secrets: d.join("config/lenz/secrets.toml") };
     s.set_agents_env(paths.clone(), Arc::new(TestAgentsHost::default()));
@@ -33,6 +36,15 @@ fn fixture(d: &Path, recipe: Recipe, driver: String) -> Fixture {
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("cart.rb"), CART).unwrap();
     std::fs::write(root.join("orders.rb"), ORDERS).unwrap();
+    for (path, content, executable) in extra {
+        let file = root.join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, content).unwrap();
+        #[cfg(unix)]
+        if *executable { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap(); }
+        #[cfg(not(unix))]
+        let _ = executable;
+    }
     git(&root, &["init", "-q"]);
     git(&root, &["-c", "user.name=t", "-c", "user.email=t@example.com", "add", "."]);
     git(&root, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "demo"]);
@@ -325,4 +337,123 @@ fn files_added_in_a_worktree_reach_the_project_only_when_kept() {
     assert_eq!(files(&f.root), ["cart.rb", "orders.rb", "spec/", "spec/lenz/", "spec/lenz/lenz_recording_spec.sh"]);
     assert_eq!(std::fs::read_to_string(f.root.join("spec/lenz/lenz_recording_spec.sh")).unwrap(), edited_driver(0));
     assert_eq!(std::fs::read_to_string(f.root.join("cart.rb")).unwrap(), CART);
+}
+
+/// Ruby's own recipe, run for real: the scratch driver loads Lenz's TracePoint helper, which records every step,
+/// the `def` line's parameter included, and the project's files are untouched. Skipped where `ruby` (or for the
+/// Bundler case `bundle`) is not installed.
+mod ruby {
+    use super::*;
+    use crate::agent::recording::recipes;
+
+    /// The driver an Agent writes for the demo: load the files, make the call in `LenzProbe.record`.
+    const LOADS: &str = "require ENV.fetch(\"LENZ_PROBE_HELPER\")\nrequire File.expand_path(\"cart\", Dir.pwd)\nrequire File.expand_path(\"orders\", Dir.pwd)\nLenzProbe.record { Orders.new.create({ qty: \"5\" }) }\n";
+    /// The same under Rails' runner, which has loaded the app already.
+    const LOADED: &str = "require ENV.fetch(\"LENZ_PROBE_HELPER\")\nLenzProbe.record { Orders.new.create({ qty: \"5\" }) }\n";
+    /// A stand-in for Rails' `bin/rails runner`: it loads the app's code, then the script, and says what it was run
+    /// with; it refuses Spring and a Bundler that could write the lockfile.
+    const RAILS: &str = "#!/usr/bin/env ruby\nabort \"runner only\" unless ARGV[0] == \"runner\"\nabort \"Spring\" unless ENV[\"DISABLE_SPRING\"] == \"1\"\nabort \"Bundler may write\" unless ENV[\"BUNDLE_FROZEN\"] == \"true\"\nrequire File.expand_path(\"cart\", Dir.pwd)\nrequire File.expand_path(\"orders\", Dir.pwd)\nload ARGV[1]\n";
+    const GEMFILE: &str = "source \"https://rubygems.org\"\n";
+    const LOCK: &str = "GEM\n  remote: https://rubygems.org/\n  specs:\n\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n";
+
+    fn installed(program: &str) -> bool {
+        crate::semantics::provider::find_executable(Path::new(program), None).is_some()
+    }
+
+    fn recipe() -> Recipe { *recipes().iter().find(|r| r.language == "Ruby").expect("Ruby's recipe") }
+
+    /// The project's files and their bytes.
+    fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
+        files(root).into_iter().filter(|f| !f.ends_with('/')).map(|f| { let bytes = std::fs::read(root.join(&f)).unwrap(); (f, bytes) }).collect()
+    }
+
+    /// Records the demo with `driver` in a project with `extra` files; the plan's text.
+    fn recorded(extra: &[(&str, &str, bool)], driver: &str) -> (tempfile::TempDir, Fixture, String) {
+        let d = tempfile::tempdir().unwrap();
+        let mut f = fixture_with(d.path(), recipe(), recording(driver, &[], &[]), extra);
+        trust(&mut f.s);
+        let before = snapshot(&f.root);
+        record(&mut f.s);
+        let text = planned(&mut f.s);
+        f.s.dispatch(Command::RecordingChoice(RecordingChoice::Run));
+        finished(&mut f.s);
+        assert_eq!(snapshot(&f.root), before, "no project file touched");
+        assert_eq!(git(&f.root, &["status", "--porcelain", "--ignored"]), "", "nothing new in the project");
+        assert!(private(&f.s).iter().all(|n| n == "lenz_probe.rb"), "the driver, steps and probes are removed: {:?}", private(&f.s));
+        (d, f, text)
+    }
+
+    /// Every step is recorded with the run's values, which differ from the Lineage's illustrative ones.
+    fn assert_recorded(f: &Fixture) {
+        let v = view(&f.s);
+        assert_eq!(v.status_text(), "4 steps · Recorded 4 of 4 steps · 4 differ from the Agent's examples", "{:?} {:?}", v.log, f.s.state().messages);
+        let hits = |n| v.recorded(n).map(|r| r.hits.clone()).unwrap_or_default();
+        assert_eq!([hits(0), hits(1), hits(2), hits(3)], [vec!["\"5\"".to_owned()], vec!["\"5\"".to_owned()], vec!["5".to_owned()], vec!["5".to_owned()]]);
+    }
+
+    #[test]
+    fn plain_ruby_records_every_step_with_the_tracepoint_helper() {
+        if !installed("ruby") { eprintln!("skipped: no ruby"); return; }
+        let (_d, f, text) = recorded(&[], LOADS);
+        assert!(text.contains("(Ruby, driver by local)") && text.contains("Runs: ruby ") && text.contains("recording-1.rb"), "{text}");
+        assert!(text.contains("Probes: Lenz's lenz_probe.rb reads the values of 4 steps as the run passes them"), "{text}");
+        let asked = f.agent.asked.lock().unwrap().clone();
+        assert!(asked[1].contains("Lenz runs it as `ruby <driver>`") && asked[1].contains("LenzProbe.record"), "{}", asked[1]);
+        assert!(!asked[1].contains("bin/rails runner"), "{}", asked[1]);
+        assert_recorded(&f);
+    }
+
+    #[test]
+    fn a_bundled_project_runs_frozen_and_keeps_its_lockfile() {
+        if !installed("ruby") || !installed("bundle") { eprintln!("skipped: no ruby or bundle"); return; }
+        let (_d, f, text) = recorded(&[("Gemfile", GEMFILE, false), ("Gemfile.lock", LOCK, false)], LOADS);
+        assert!(text.contains("Runs: bundle exec ruby "), "{text}");
+        assert!(f.agent.asked.lock().unwrap()[1].contains("It runs with bundle exec"));
+        assert_recorded(&f);
+    }
+
+    #[test]
+    fn a_gemfile_without_a_lockfile_runs_plain_ruby_so_bundler_writes_none() {
+        if !installed("ruby") { eprintln!("skipped: no ruby"); return; }
+        let (_d, f, text) = recorded(&[("Gemfile", GEMFILE, false)], LOADS);
+        assert!(text.contains("Runs: ruby "), "{text}");
+        assert_recorded(&f);
+    }
+
+    /// The run's Ruby is the one `providers.ruby-lsp` selects, found on its `PATH` with its variables set, as the
+    /// Tests tab runs it; here a stand-in `ruby` that writes one probe with the provider's `GEM_HOME`.
+    #[cfg(unix)]
+    #[test]
+    fn the_run_uses_the_ruby_that_providers_ruby_lsp_selects() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let bin = d.path().join("rubies/3.3/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = d.path().join("ran");
+        let script = format!("#!/bin/sh\nprintf 'ran=%s arg=%s\\n' \"$0\" \"$1\" >> '{}'\nprintf '{{\"anchor\": \"orders.rb:3\", \"name\": \"qty\", \"value\": \"%s\", \"hit\": 1}}\\n' \"$GEM_HOME\" >> \"$LENZ_PROBE_FILE\"\n", log.display());
+        std::fs::write(bin.join("ruby"), script).unwrap();
+        std::fs::set_permissions(bin.join("ruby"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut f = fixture(d.path(), recipe(), recording(LOADS, &[], &[]));
+        let env = serde_json::json!({ "GEM_HOME": "/gems/3.3", "PATH": format!("{}:/usr/bin:/bin", bin.display()) });
+        super::super::test_runs::ruby_provider_env(&mut f.s, &d.path().join("session"), env);
+        trust(&mut f.s);
+        record(&mut f.s);
+        let _ = planned(&mut f.s);
+        f.s.dispatch(Command::RecordingChoice(RecordingChoice::Run));
+        finished(&mut f.s);
+        let ran = std::fs::read_to_string(&log).unwrap_or_default();
+        assert!(ran.starts_with(&format!("ran={} arg=", bin.join("ruby").display())) && ran.contains("recording-1.rb"), "{ran}");
+        assert_eq!(view(&f.s).recorded(0).map(|r| r.hits.clone()), Some(vec!["/gems/3.3".to_owned()]), "{:?}", f.s.state().messages);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_rails_app_runs_through_its_runner_without_spring() {
+        if !installed("ruby") { eprintln!("skipped: no ruby"); return; }
+        let (_d, f, text) = recorded(&[("bin/rails", RAILS, true), ("Gemfile", GEMFILE, false), ("Gemfile.lock", LOCK, false)], LOADED);
+        assert!(text.contains("Runs: bin/rails runner "), "{text}");
+        let asked = f.agent.asked.lock().unwrap().clone();
+        assert!(asked[1].contains("Lenz runs it as `bin/rails runner <driver>`") && asked[1].contains("ActiveRecord::Rollback"), "{}", asked[1]);
+        assert_recorded(&f);
+    }
 }

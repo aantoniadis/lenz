@@ -455,6 +455,14 @@ Remove removes it unless it changed since. A file from a worktree reaches the pr
 panel: kept files are named in the Activity Log and show in Git's local changes. Parity gap: none in behaviour; the
 TUI's hit controls read `‹hit`/`hit›` and its Stop is shorter than the GUI's Stop Recording.
 
+Ruby files record with a scratch driver outside the project, so a Ruby Recording adds and changes no project file. Its
+driver requires Lenz's helper (`LENZ_PROBE_HELPER`), which watches the steps listed in `LENZ_PROBE_STEPS` with a
+`TracePoint` and reads each value after its line ran, a `def` or block line's parameters as the call starts, and each
+pass of a loop as a hit. A Rails app (`bin/rails`) runs it with `bin/rails runner` and Spring off; a project with a
+`Gemfile` and `Gemfile.lock` runs it with `bundle exec ruby`; any other project runs it with `ruby`. Bundler runs frozen
+and never writes the lockfile, so a `Gemfile` without one runs plain `ruby`. The run uses the Ruby that
+`providers.ruby-lsp` selects, as the Tests tab does. Checked with Ruby 3.1, 3.2 and 3.3.
+
 The editor's gutter marks the draft's changes against a named baseline in both adapters: **M** (blue) for a modified
 line, **A** (green) for an added one and **D** where lines were deleted above, each a letter and not only a colour.
 Tracked files compare with HEAD (unsaved edits included, so Save keeps the marks), new files say they are new, and

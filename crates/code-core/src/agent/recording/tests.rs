@@ -3,7 +3,7 @@ use lenz_agent::result::lineage::{Direction, Node, NodeKind};
 use lenz_agent::result::{Anchor, Pinned, Support, Value};
 
 const RECIPE: Recipe = Recipe { language: "Shell", extensions: &["sh"], driver: Driver::Scratch { extension: "sh" }, command: &["sh", "{driver}"],
-    instructions: "Write a POSIX shell script.", create: false, edit: false, stand_ins: &[] };
+    variants: &[], env: &[], runtime: Runtime::Plain, helper: None, instructions: "Write a POSIX shell script.", note: "", create: false, edit: false, stand_ins: &[] };
 
 fn node(file: &str, line: u32, label: &str, value: Option<&str>) -> Node {
     Node { id: label.into(), kind: NodeKind::Transform, source: None, anchor: Pinned { anchor: Anchor { file: file.into(), start: line, end: line, symbol: None }, hash: String::new() },
@@ -123,5 +123,64 @@ fn a_plan_names_what_runs_where_and_which_files_it_adds_and_changes() {
     std::fs::write(root.join("test/lenz_recording_test.rb"), "").unwrap();
     assert_eq!(Plan::new(9, project, "local", "count", recording(vec![], vec![]), &root, &private).unwrap_err(), "test/lenz_recording_test.rb already exists; remove it before recording");
     assert!(RECIPE.records("lib/x.sh") && !RECIPE.records("x.rb"));
-    assert_eq!(project.rules(), Rules { create: true, edit: true, stand_ins: vec![] }, "a project driver adds a file");
+    assert_eq!(project.rules(), Rules { create: true, edit: true, stand_ins: vec![], helper: false }, "a project driver adds a file");
+}
+
+#[test]
+fn a_project_s_files_select_how_its_ruby_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let ruby = *recipes().iter().find(|r| r.language == "Ruby").expect("Ruby's recipe");
+    assert!(ruby.records("app/models/cart.rb") && ruby.records("lib/tasks/x.rake") && !ruby.records("cart.py"));
+    assert_eq!(ruby.rules(), Rules { create: false, edit: false, stand_ins: vec![], helper: true }, "a scratch driver that loads the helper");
+    let plain = ruby.for_project(dir.path());
+    assert_eq!((plain.command_text(), plain.env, plain.instructions_text()), ("ruby <driver>".to_owned(), &[][..], ruby.instructions.to_owned()));
+    std::fs::write(dir.path().join("Gemfile"), "").unwrap();
+    assert_eq!(ruby.for_project(dir.path()).command_text(), "ruby <driver>", "without a lockfile, bundle exec would write one");
+    std::fs::write(dir.path().join("Gemfile.lock"), "").unwrap();
+    let bundled = ruby.for_project(dir.path());
+    assert_eq!((bundled.command_text(), bundled.env), ("bundle exec ruby <driver>".to_owned(), &[("BUNDLE_FROZEN", "true")][..]));
+    assert!(bundled.instructions_text().ends_with("It runs with bundle exec, so the Gemfile's gems can be required by name."));
+    std::fs::create_dir_all(dir.path().join("bin")).unwrap();
+    std::fs::write(dir.path().join("bin/rails"), "").unwrap();
+    let rails = ruby.for_project(dir.path());
+    assert_eq!((rails.command_text(), rails.env), ("bin/rails runner <driver>".to_owned(), &[("DISABLE_SPRING", "1"), ("BUNDLE_FROZEN", "true")][..]));
+    assert!(rails.instructions_text().contains("ActiveRecord::Rollback") && rails.variants.is_empty());
+}
+
+#[test]
+fn the_steps_file_names_each_step_by_its_path_in_the_run_s_folder() {
+    let steps = [Watch { file: "lib/cart.rb".into(), line: 3, name: "count".into() }];
+    let json: serde_json::Value = serde_json::from_str(&steps_json(&steps, Path::new("/work/copy"))).unwrap();
+    assert_eq!(json, serde_json::json!([{"file": "/work/copy/lib/cart.rb", "line": 3, "name": "count"}]));
+}
+
+/// Lenz's Ruby helper alone, on the Ruby on `PATH`: a parameter on a `def` line and a block's, each pass of a loop,
+/// an instance variable and a constant, and a step whose file is named through a symlinked folder. Skipped without
+/// `ruby`.
+#[cfg(unix)]
+#[test]
+fn the_ruby_helper_records_parameters_loops_and_instance_variables() {
+    if crate::semantics::provider::find_executable(Path::new("ruby"), None).is_none() { eprintln!("skipped: no ruby"); return; }
+    let dir = tempfile::tempdir().unwrap();
+    let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+    std::fs::create_dir_all(&real).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    std::fs::write(real.join("shop.rb"), "class Shop\n  RATE = 2\n  def total(items)\n    sum = 0\n    items.each do |price|\n      sum += price * RATE\n    end\n    @last = sum\n    sum\n  end\nend\n").unwrap();
+    let watch = |line, name: &str| Watch { file: "shop.rb".into(), line, name: name.into() };
+    let steps = [watch(3, "items"), watch(5, "price"), watch(6, "sum"), watch(6, "RATE"), watch(8, "@last"), watch(9, "nope"), watch(4, "self.x")];
+    let helper = dir.path().join(ruby::HELPER.file);
+    std::fs::write(&helper, ruby::HELPER.source).unwrap();
+    std::fs::write(dir.path().join("steps.json"), steps_json(&steps, &link)).unwrap();
+    std::fs::write(dir.path().join("driver.rb"), "require ENV.fetch(\"LENZ_PROBE_HELPER\")\nrequire File.join(ARGV[0], \"shop\")\nputs LenzProbe.record { Shop.new.total([1, 2]) }\nShop.new.total([5])\n").unwrap();
+    let probes = dir.path().join("probes.jsonl");
+    let out = std::process::Command::new("ruby").arg(dir.path().join("driver.rb")).arg(&real).current_dir(dir.path())
+        .env(HELPER_ENV, &helper).env(STEPS_ENV, dir.path().join("steps.json")).env(lenz_agent::result::recording::PROBE_ENV, &probes).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "6\n", "record returns the block's value");
+    let mut reader = Reader::new(probes, vec![real.clone(), std::fs::canonicalize(&real).unwrap()], Vec::new());
+    reader.poll();
+    let seen: Vec<(u32, &str, &str, u32)> = reader.records.iter().map(|p| (p.line, p.name.as_str(), p.value.as_str(), p.hit)).collect();
+    assert!(reader.records.iter().all(|p| p.file == "shop.rb"), "{:?}", reader.records);
+    assert_eq!(seen, [(3, "items", "[1, 2]", 1), (5, "price", "1", 1), (6, "sum", "2", 1), (6, "RATE", "2", 1), (5, "price", "2", 2), (6, "sum", "6", 2), (6, "RATE", "2", 2), (8, "@last", "6", 1)],
+        "only inside record, each pass once, missing and unreadable names skipped");
 }
