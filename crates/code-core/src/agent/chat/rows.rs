@@ -11,7 +11,7 @@ use lenz_content::wrap;
 use super::{Card, CardKind, ChatView, Status, Turn};
 
 /// What a chat says before its first question.
-pub const EMPTY: &str = "Ask about this project. The question goes with what is attached below; the Agent can read more of the project, and changes no file.";
+pub const EMPTY: &str = "Ask about this project. The Agent is told what is attached below, reads the code it needs, and changes no file.";
 /// And what the controls under the composer ask.
 pub const EMPTY_ASKS: &str = "Came from, Goes to and Sketch ask about the name or the method at the caret in the file.";
 /// The composer's text while it is empty.

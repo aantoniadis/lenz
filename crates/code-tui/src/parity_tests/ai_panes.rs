@@ -660,9 +660,8 @@ fn chat_asks_cites_attaches_cancels_and_closes_alike_in_both_adapters(cx: &mut T
     let shown = p.both(chat).unwrap();
     assert_eq!(shown.turns, [("Why to_i?".to_owned(), Status::Done, Some(said.to_owned()), vec!["cart.rb:3".to_owned(), "orders.rb:3–4".to_owned()])]);
     assert!(shown.draft.is_empty() && shown.rows.iter().any(|(_, text)| text == "count = qty.to_i") && p.chat_keys(), "{shown:?}");
-    // The pack's repository map depends on how far each project's index got; what was attached and asked does not.
-    let sent = p.both(|s| s.chat_sent_for_test().iter().map(|(pack, question)| (pack.split("\n\n## Project").next().unwrap_or_default().to_owned(), question.clone())).collect::<Vec<_>>());
-    assert!(sent.len() == 1 && sent[0].0.contains("## cart.rb lines 1–6 (attached)") && sent[0].1.ends_with("Why to_i?"), "both sent the same file and question: {sent:?}");
+    let sent = p.both(|s| s.chat_sent_for_test().to_vec());
+    assert!(sent.len() == 1 && sent[0].1.contains("- cart.rb, open in the editor") && sent[0].1.ends_with("Why to_i?") && !sent[0].0.contains("qty.to_i"), "both sent the same reference and question: {sent:?}");
 
     // From a menu the composer opened: one of the chat's own commands leaves the keys in the composer, a dismissed
     // menu gives them back, and any other command takes them with it.

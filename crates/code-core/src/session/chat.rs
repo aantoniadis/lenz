@@ -217,7 +217,7 @@ impl ChatKey {
 pub enum ChatEvent {
     /// The Context Pack with the earlier turns, what the pack holds in a phrase for the confirmation, what of the
     /// attached code did not go whole, and the question's text.
-    Packed { given: Given, summary: String, trimmed: Vec<String>, question: String },
+    Packed { given: Given, summary: String, trimmed: Vec<String>, question: String, explores: bool },
     Progress(String),
     /// The run ended; `kept` is the last refused answer, without the citations Lenz could not check.
     Finished { outcome: Box<Outcome>, limit: u64, kept: Option<Answer> },
@@ -781,8 +781,8 @@ impl Session {
             Err(why) => return self.chat_done(request, ChatEvent::Failed(why)),
         };
         let Some(workspace) = self.agent_workspace() else { return self.chat_done(request, ChatEvent::Failed(NO_PROJECT.into())) };
-        let budget = ask::budget(&agent);
-        let (wanted, named) = workspace.attach(&ordered, caret);
+        let (budget, explores) = (ask::budget(&agent), ask::explores(&agent));
+        let (wanted, named) = workspace.attach(&ordered, caret, explores);
         let Some(view) = self.state.chat.as_ref() else { return Effect::default() };
         // The earlier turns get a quarter of what the Agent takes; the code gets what the question leaves.
         let earlier = view.earlier(|kind, view| self.state.chat_shown(kind, view, &workspace, agent.is_local()));
@@ -796,13 +796,13 @@ impl Session {
             (turn.left_out, turn.replayed) = (left_out, replayed);
             turn.note(format!("Gathering the code for {}", agent.id));
         }
-        let (tx, cancel, explores) = (self.tx.clone(), self.chat_env.cancel.clone(), ask::explores(&agent));
+        let (tx, cancel) = (self.tx.clone(), self.chat_env.cancel.clone());
         let started = std::thread::Builder::new().name("chat-pack".into()).spawn(move || {
             let event = match workspace.pack_attached(&message, &wanted, room, explores, &cancel) {
                 Ok(pack) => {
                     let (summary, trimmed) = (pack.summary(), pack.trimmed());
                     given.pack = pack.parts;
-                    ChatEvent::Packed { given, summary, trimmed, question }
+                    ChatEvent::Packed { given, summary, trimmed, question, explores }
                 }
                 Err(why) => ChatEvent::Failed(why),
             };
@@ -813,18 +813,21 @@ impl Session {
     }
 
     /// What turn `request` sends, for the first-send confirmation: the message, the earlier turns and the Lineages and
-    /// Sketches it replays, the folders whose file names go, and what the Context Pack holds.
-    fn chat_sends(&self, request: u64, summary: &str) -> String {
+    /// Sketches it replays, what is attached (to an Agent that `explores` by name, to another the folders' file names)
+    /// and what the Context Pack holds.
+    fn chat_sends(&self, request: u64, summary: &str, explores: bool) -> String {
         let Some(view) = self.state.chat.as_ref() else { return summary.to_owned() };
         let Some(turn) = view.turns.iter().find(|t| t.request == request) else { return summary.to_owned() };
         let mut what = String::from("your message");
+        let names: Vec<String> = turn.references.iter().map(Reference::described).collect();
+        if explores && !names.is_empty() { what.push_str(&format!(" (it names {})", names.join(", "))); }
         let (earlier, shown) = turn.replayed;
         if earlier > 0 { what.push_str(&format!(", {earlier} earlier turn{} of this chat", if earlier == 1 { "" } else { "s" })); }
         if shown > 0 { what.push_str(&format!(", {shown} Lineage or Sketch result{} it shows", if shown == 1 { "" } else { "s" })); }
-        for folder in turn.references.iter().filter(|r| matches!(r, Reference::Folder(_))) { what.push_str(&format!(", {}", folder.described())); }
+        for folder in turn.references.iter().filter(|r| !explores && matches!(r, Reference::Folder(_))) { what.push_str(&format!(", the file names in {}", folder.described())); }
         // A pack that fit nothing but the message calls itself "the question".
         if summary != "the question" { what.push_str(&format!(", with {summary}")); }
-        what.push_str(" (the Agent can read more of the project with Lenz's read-only tools)");
+        if explores { what.push_str(" (the Agent reads the code it needs, from the whole project, with Lenz's read-only tools)"); }
         what
     }
 
@@ -835,10 +838,10 @@ impl Session {
         match event {
             ChatEvent::Progress(line) => { turn.note(line); repaint }
             ChatEvent::Failed(why) => { self.chat_stopped(request, Status::Failed(why)); repaint }
-            ChatEvent::Packed { given, summary, trimmed, question } => {
+            ChatEvent::Packed { given, summary, trimmed, question, explores } => {
                 turn.trimmed = trimmed;
                 if self.state.consent.is_some() { return self.chat_done(request, ChatEvent::Failed(WAITING.into())); }
-                let what = self.chat_sends(request, &summary);
+                let what = self.chat_sends(request, &summary, explores);
                 match self.ask_agent(Feature::Chat, &what, move |s, agent| s.chat_run(request, agent, given, question)) {
                     Ok(effect) => {
                         // Still gathering: the question waits for the first-send confirmation.

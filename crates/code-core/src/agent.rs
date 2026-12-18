@@ -1,7 +1,7 @@
 //! What an agent's read-only tools see of the project: a [`Workspace`] captured on the UI thread (the folder, its
 //! files, the declaration index, the open documents' text and their latest problems), answering on a worker.
 //! Nothing here writes; every path stays inside the project folder.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -202,6 +202,23 @@ impl Workspace {
         }
         found.sort_by(|a, b| a.path.cmp(&b.path).then(a.line.cmp(&b.line)));
         Ok(found.into_iter().take(MAX_LOCATIONS).map(|h| Location { file: h.path.to_string(), line: h.line as u32 + 1, text: h.text.into(), note: None }).collect())
+    }
+
+    /// What `folder` (the project's own when none) holds: its files, then its folders with how many files each has.
+    fn list(&self, folder: Option<&str>) -> Result<Answer, String> {
+        let folder = folder.unwrap_or_default().trim_end_matches('/');
+        let folder = if folder == "." { "" } else { folder };
+        if !folder.is_empty() { tools::project_path(&self.root, folder)?; }
+        let files = chat::Reference::folder_files(folder, &self.files);
+        if files.is_empty() && !folder.is_empty() { return Err(format!("{folder} is not a folder of this project")); }
+        let skip = if folder.is_empty() { 0 } else { folder.len() + 1 };
+        let (mut held, mut folders) = (Vec::new(), BTreeMap::<&str, usize>::new());
+        for file in files {
+            match file[skip..].find('/') { Some(end) => *folders.entry(&file[..skip + end]).or_default() += 1, None => held.push(file.to_owned()) }
+        }
+        held.sort();
+        held.extend(folders.into_iter().map(|(folder, n)| format!("{folder}/ ({})", chat::files(n))));
+        Ok(Answer::Files(held))
     }
 
     fn diagnostics(&self, file: &str) -> Result<Answer, String> {
@@ -407,6 +424,7 @@ impl Backend for Workspace {
         match request {
             Request::Symbols { query } => self.symbols(query, cancel),
             Request::Read { file, lines } => self.read(file, *lines),
+            Request::Search { text, folder, .. } if text.is_empty() => self.list(folder.as_deref()),
             Request::Search { text, regex, folder } => self.search(text, *regex, false, folder.as_deref(), cancel).map(Answer::Locations),
             Request::Diagnostics { file } => self.diagnostics(file),
             Request::Tests { file } => self.tests(file, cancel),
@@ -521,6 +539,17 @@ mod tests {
         assert!(ask(&ws, Request::Search { text: "qty".into(), regex: false, folder: Some("app/car".into()) }).unwrap_err().contains("app/car"), "not \"no places\"");
         assert_eq!(files(ask(&ws, Request::Search { text: r"@\w+".into(), regex: true, folder: None })), vec![("app/cart.rb".into(), 3)]);
         assert!(ask(&ws, Request::Search { text: "(".into(), regex: true, folder: None }).is_err());
+    }
+
+    #[test]
+    fn an_empty_search_lists_what_a_folder_holds() {
+        let (_d, ws) = project(&[("app/cart.rb", CART), ("app/models/a.rb", ""), ("app/models/deep/b.rb", ""), ("app/views/c.erb", ""), ("apple.rb", "")]);
+        let list = |folder: Option<&str>| ask(&ws, Request::Search { text: String::new(), regex: false, folder: folder.map(str::to_owned) });
+        let held = |names: &[&str]| Ok(Answer::Files(names.iter().map(|n| (*n).to_owned()).collect()));
+        assert_eq!(list(Some("app")), held(&["app/cart.rb", "app/models/ (2 files)", "app/views/ (1 file)"]));
+        for root in [None, Some("."), Some("")] { assert_eq!(list(root), held(&["apple.rb", "app/ (4 files)"])); }
+        assert_eq!(list(Some("ap")), Err("ap is not a folder of this project".into()));
+        assert!(list(Some("../")).is_err());
     }
 
     #[test]

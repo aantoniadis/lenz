@@ -135,12 +135,15 @@ impl Workspace {
         self.build(&ask.text, target, related, budget, explores, cancel)
     }
 
-    /// The pack for `text` with what the user attached, the first as the asked code. Unlike [`Self::pack`], an excerpt
-    /// that cannot be read is an error: the user chose it, so the question does not go without it.
+    /// The pack for `text` with what the user attached, the first as the asked code; without its code for an Agent that
+    /// `explores`, which reads what it needs of it. Unlike [`Self::pack`], an excerpt that cannot be read is an error
+    /// either way: the user chose it, so the question does not go without it.
     pub fn pack_attached(&self, text: &str, attached: &[Wanted], budget: usize, explores: bool, cancel: &Cancel) -> Result<Pack, String> {
         // The reading tools' errors end with advice for the Agent (`…; list files with search`): the user gets the fact.
         let read = |w: &Wanted| self.excerpt(w).map_err(|why| why.split(';').next().unwrap_or_default().to_owned());
-        let mut excerpts = attached.iter().map(read).collect::<Result<Vec<_>, _>>()?.into_iter();
+        let mut excerpts = attached.iter().map(read).collect::<Result<Vec<_>, _>>()?;
+        if explores { excerpts.clear(); }
+        let mut excerpts = excerpts.into_iter();
         let target = excerpts.next();
         self.build(text, target, excerpts.collect(), budget, explores, cancel)
     }

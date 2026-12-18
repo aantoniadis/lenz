@@ -120,7 +120,8 @@ impl Tool {
                 by name only, so check each before relying on it.",
             Tool::Diagnostics => "List the errors and warnings Lenz knows for a file.",
             Tool::Read => "Read lines of a project file, numbered, at most 200 at a time.",
-            Tool::Search => "Search the project's files for text (or a regular expression), with each match's line.",
+            Tool::Search => "Search the project's files for text (or a regular expression), with each match's line. With an empty text, list what a \
+                folder holds: its files, and its folders with how many files each has.",
             Tool::Tests => "List the tests declared in a file.",
             Tool::GoToTest => "Find the test files for a source file, or the source files for a test file.",
             Tool::Blame => "Show who last changed each line of a range, when, and in which commit.",
@@ -208,7 +209,7 @@ pub struct RangeArgs {
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct SearchArgs {
-    /// The text to find, matched as written unless `regex` is true.
+    /// The text to find, matched as written unless `regex` is true. Empty, to list what `folder` holds.
     pub text: String,
     /// Treat `text` as a regular expression.
     #[serde(default)]
@@ -631,9 +632,10 @@ fn parse(tool: Tool, arguments: &str) -> Result<Request, String> {
         Tool::Log => { let (file, lines) = range(arguments, None)?; Request::Log { file, lines } }
         Tool::Search => {
             let a: SearchArgs = args(arguments)?;
-            if a.text.trim().is_empty() { return Err("text: give something to find".into()); }
+            // Empty lists the folder.
+            let text = if a.text.trim().is_empty() { String::new() } else { a.text };
             if let Some(folder) = &a.folder { file(folder.trim_end_matches('/'))?; }
-            Request::Search { text: a.text, regex: a.regex, folder: a.folder.map(|f| f.trim_end_matches('/').to_owned()) }
+            Request::Search { text, regex: a.regex, folder: a.folder.map(|f| f.trim_end_matches('/').to_owned()) }
         }
         Tool::SubmitLineage | Tool::SubmitSketch | Tool::SubmitRecording | Tool::SubmitAnswer => return Err("submit tools are not reading tools".into()),
     })
@@ -657,6 +659,7 @@ fn summarize(request: &Request) -> String {
         Request::Links(LinkKey::Line { file, line }) => format!("{file}:{line}"),
         Request::Diagnostics { file } | Request::Tests { file } | Request::GoToTest { file } => file.clone(),
         Request::Read { file, lines } | Request::Blame { file, lines } | Request::Log { file, lines } => range(file, lines),
+        Request::Search { text, folder, .. } if text.is_empty() => format!("files in {}", folder.as_deref().unwrap_or("the project")),
         Request::Search { text, folder, .. } => folder.as_ref().map_or_else(|| text.clone(), |f| format!("{text} in {f}")),
     }, 80)
 }
@@ -850,7 +853,7 @@ mod tests {
             ("outgoing_calls", place), ("supertypes", place), ("subtypes", place), ("hover", place), ("call_sites", place), ("write_sites", place),
             ("sources", r#"{"path": "app/", "name": " qty "}"#), ("sources", "{}"), ("links", r#"{"key": "order.paid"}"#), ("links", r#"{"file": "app/a.rb", "line": 4}"#),
             ("diagnostics", r#"{"file": "src/a.rb"}"#),
-            ("read", r#"{"file": "src/a.rb", "start": 1, "end": 200}"#), ("search", r#"{"text": "qty", "folder": "src/"}"#),
+            ("read", r#"{"file": "src/a.rb", "start": 1, "end": 200}"#), ("search", r#"{"text": "qty", "folder": "src/"}"#), ("search", r#"{"text": " ", "folder": "src/"}"#),
             ("tests", r#"{"file": "src/a.rb"}"#), ("go_to_test", r#"{"file": "src/a.rb"}"#), ("blame", r#"{"file": "src/a.rb", "start": 2, "end": 4}"#),
             ("log", r#"{"file": "src/a.rb", "start": 2, "end": 900}"#)] {
             let reply = tools.call(name, args, &cancel);
@@ -866,12 +869,13 @@ mod tests {
             Request::Sources { path: Some("app".into()), name: Some("qty".into()) }, Request::Sources { path: None, name: None },
             Request::Links(LinkKey::Key("order.paid".into())), Request::Links(LinkKey::Line { file: "app/a.rb".into(), line: 4 }),
             Request::Diagnostics { file: "src/a.rb".into() }, Request::Read { file: "src/a.rb".into(), lines: lines(1, 200) },
-            Request::Search { text: "qty".into(), regex: false, folder: Some("src".into()) }, Request::Tests { file: "src/a.rb".into() },
+            Request::Search { text: "qty".into(), regex: false, folder: Some("src".into()) }, Request::Search { text: String::new(), regex: false, folder: Some("src".into()) }, Request::Tests { file: "src/a.rb".into() },
             Request::GoToTest { file: "src/a.rb".into() }, Request::Blame { file: "src/a.rb".into(), lines: lines(2, 4) },
             Request::Log { file: "src/a.rb".into(), lines: lines(2, 900) },
         ]);
         let names: Vec<&str> = tools.log().0.iter().map(|e| e.tool.as_str()).collect();
-        assert_eq!(names.len(), 21);
+        assert_eq!(names.len(), 22);
+        assert!(tools.log().0.iter().any(|e| e.summary == "files in src"));
         for bad in [r#"{"key": "a", "file": "x.rb", "line": 1}"#, r#"{"file": "x.rb"}"#, r#"{"file": "x.rb", "line": 0}"#, "{}"] {
             assert_eq!(tools.call("links", bad, &cancel).text, "give either key, or file and line (counted from 1)", "{bad}");
         }

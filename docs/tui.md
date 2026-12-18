@@ -531,9 +531,15 @@ those lines. Up and Down choose, Enter, Tab or a click attaches the choice and p
 Escape closes the list. Enter sends nothing while a name is still being looked up. In the GUI a file or a folder
 dragged from the explorer, a tab, or files from a file manager attach when released over the pane, which says **Drop to
 attach**; what is not in the project is left out, with a message. Parity gap: the terminal app has no dragging onto the
-chat; `@` and **Add to Chat** attach the same. A folder sends the names of its files, not their text, and an attached file that cannot be read fails
-the question. What the user attached is packed first; the editor's file, attached unasked, goes last and is shortened
-around the caret. The earlier turns of the conversation go with each question while they fit, or stay in Claude Code's
+chat; `@` and **Add to Chat** attach the same.
+
+The chat sends references, not code: the question names each file, folder and range of lines, says which file is open
+in the editor and where the caret is, and the Agent reads what it needs with Lenz's tools, unsaved edits included. An
+attached file or line that does not exist fails the question before it is sent. Only an Agent without tools (an
+endpoint in **Guided** mode) is sent the code, since it can read nothing: what the user attached first, the editor's file
+last and shortened around the caret, and for a folder the names of its first forty files.
+
+The earlier turns of the conversation go with each question while they fit, or stay in Claude Code's
 running conversation. The answer is Markdown
 with the lines it cites; a cited line opens at the line it had when the answer came. **Cancel Chat Answer** stops a
 running question, **New Chat** starts over and keeps the typed text, and **Copy Chat Answer** copies the newest

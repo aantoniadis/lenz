@@ -63,12 +63,13 @@ impl Reference {
         }
     }
 
-    /// In full, for the first-send confirmation: `app/cart.rb`, `lines 3–9 of app/cart.rb`, `the file names in app/`.
+    /// In full, for the question and the first-send confirmation: `app/cart.rb`, `lines 3–9 of app/cart.rb`,
+    /// `the folder app/`.
     pub fn described(&self) -> String {
         match self {
             Reference::File(path) => path.clone(),
-            Reference::Folder(path) if path.is_empty() => "the project's file names".into(),
-            Reference::Folder(path) => format!("the file names in {path}/"),
+            Reference::Folder(path) if path.is_empty() => "the whole project".into(),
+            Reference::Folder(path) => format!("the folder {path}/"),
             Reference::Lines { file, start, end } if start == end => format!("line {start} of {file}"),
             Reference::Lines { file, start, end } => format!("lines {start}–{end} of {file}"),
         }
@@ -81,11 +82,12 @@ impl Reference {
 }
 
 impl super::Workspace {
-    /// What `references` send, in their order: an excerpt for each file or lines, and a line naming each for the
-    /// question. The Context Pack shortens a whole file that does not fit; `caret` is the line it keeps around in the
-    /// last reference, the editor's file. A folder sends the names of its files, never their text. Nothing is read
-    /// here.
-    pub fn attach(&self, references: &[Reference], caret: Option<u32>) -> (Vec<Wanted>, Vec<String>) {
+    /// What `references` send, in their order: a line naming each for the question, and an excerpt for each file or
+    /// lines, which only an Agent without tools is given: one that `explores` reads what it needs. The Context Pack
+    /// shortens a whole file that does not fit; `caret` is the line it keeps around in the last reference, the editor's
+    /// file. A folder never sends its files' text, and their names only to an Agent that cannot list them. Nothing is
+    /// read here.
+    pub fn attach(&self, references: &[Reference], caret: Option<u32>, explores: bool) -> (Vec<Wanted>, Vec<String>) {
         let mut wanted = Vec::new();
         let mut named = Vec::new();
         for (n, reference) in references.iter().enumerate() {
@@ -95,17 +97,24 @@ impl super::Workspace {
                 Reference::Lines { file, start, end } => wanted.push(Wanted { file: file.clone(), lines: Lines { start: *start, end: *end }, why: "attached".into(), focus: None }),
                 Reference::Folder(folder) => {
                     let files = Reference::folder_files(folder, self.files());
-                    let mut line = format!("{} ({}): {}", reference.described(), files.len(), files.iter().take(MAX_FOLDER_FILES).copied().collect::<Vec<_>>().join(", "));
-                    if files.len() > MAX_FOLDER_FILES { line.push_str(&format!(" and {} more", files.len() - MAX_FOLDER_FILES)); }
+                    let mut line = format!("{} ({})", reference.described(), self::files(files.len()));
+                    if !explores { line.push_str(&format!(": {}", files.iter().take(MAX_FOLDER_FILES).copied().collect::<Vec<_>>().join(", "))); }
+                    if !explores && files.len() > MAX_FOLDER_FILES { line.push_str(&format!(" and {} more", files.len() - MAX_FOLDER_FILES)); }
                     named.push(line);
                     continue;
                 }
             }
-            named.push(reference.described());
+            named.push(match focus {
+                Some(line) if matches!(reference, Reference::File(_)) => format!("{}, open in the editor with the caret on line {line}", reference.described()),
+                _ => reference.described(),
+            });
         }
         (wanted, named)
     }
 }
+
+/// `1 file`, `42 files`.
+pub(crate) fn files(n: usize) -> String { format!("{n} file{}", if n == 1 { "" } else { "s" }) }
 
 /// A reference in the composer's row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,7 +233,7 @@ pub struct Turn {
     /// The question went to the Agent. One that failed before, or whose confirmation was declined, never did, and no
     /// later question replays it.
     pub sent: bool,
-    /// What of the attached code did not go whole: `big.rb lines 140–160 (shortened)`, `not a.rb lines 1–9 (no room)`.
+    /// What of the code an Agent without tools is sent did not go whole: `big.rb lines 140–160 (shortened)`, `not a.rb lines 1–9 (no room)`.
     pub trimmed: Vec<String>,
     /// Set, the turn is a card: no question of the chat's, and nothing is sent for it. A later question replays what
     /// its view shows.
@@ -251,7 +260,7 @@ impl Turn {
         self.status = Status::Done;
     }
 
-    /// What of the attached code the Agent was not given whole, in a line; None when all of it went.
+    /// What of its code such an Agent was not given whole, in a line; None when nothing was left out.
     pub fn sent_in_part(&self) -> Option<String> {
         (!self.trimmed.is_empty()).then(|| format!("Sent in part: {}", self.trimmed.join(", ")))
     }
@@ -343,8 +352,8 @@ mod tests {
         let file = Reference::File("app/cart.rb".into());
         assert_eq!((file.label().as_str(), file.described().as_str()), ("cart.rb", "app/cart.rb"));
         let folder = Reference::Folder("app/models".into());
-        assert_eq!((folder.label().as_str(), folder.described().as_str()), ("models/", "the file names in app/models/"));
-        assert_eq!((Reference::Folder(String::new()).label().as_str(), Reference::Folder(String::new()).described().as_str()), ("the project", "the project's file names"));
+        assert_eq!((folder.label().as_str(), folder.described().as_str()), ("models/", "the folder app/models/"));
+        assert_eq!((Reference::Folder(String::new()).label().as_str(), Reference::Folder(String::new()).described().as_str()), ("the project", "the whole project"));
         assert_eq!(Cite { file: "app/cart.rb".into(), start: 2, end: 2 }.label(), "cart.rb:2");
     }
 
@@ -361,17 +370,19 @@ mod tests {
         let files: Vec<std::sync::Arc<str>> = (0..MAX_FOLDER_FILES + 2).map(|n| format!("app/f{n:02}.rb").into()).chain(["cart.rb".into()]).collect();
         let workspace = crate::agent::Workspace::new("/nowhere".into(), files.into(), Vec::new());
         let references = [Reference::Lines { file: "app/f00.rb".into(), start: 2, end: 3 }, Reference::Folder("app".into()), Reference::File("cart.rb".into())];
-        let (wanted, named) = workspace.attach(&references, Some(7));
+        let (wanted, named) = workspace.attach(&references, Some(7), false);
         assert_eq!(wanted, [
             Wanted { file: "app/f00.rb".into(), lines: Lines { start: 2, end: 3 }, why: "attached".into(), focus: None },
             Wanted { file: "cart.rb".into(), lines: Lines { start: 1, end: u32::MAX }, why: "attached".into(), focus: Some(7) },
         ]);
         assert_eq!(named[0], "lines 2–3 of app/f00.rb");
-        assert!(named[1].starts_with("the file names in app/ (42): app/f00.rb, app/f01.rb, ") && named[1].ends_with("app/f39.rb and 2 more"), "{}", named[1]);
-        assert_eq!(named[2], "cart.rb");
+        assert!(named[1].starts_with("the folder app/ (42 files): app/f00.rb, app/f01.rb, ") && named[1].ends_with("app/f39.rb and 2 more"), "{}", named[1]);
+        assert_eq!(named[2], "cart.rb, open in the editor with the caret on line 7");
+        // One with tools lists the folder itself.
+        assert_eq!(workspace.attach(&references, Some(7), true).1[1], "the folder app/ (42 files)");
         // The caret belongs to the last reference only, and only to a whole file.
-        assert!(workspace.attach(&references[..2], Some(7)).0.iter().all(|w| w.focus.is_none()));
-        assert!(workspace.attach(&references, None).0.iter().all(|w| w.focus.is_none()));
+        assert!(workspace.attach(&references[..2], Some(7), false).0.iter().all(|w| w.focus.is_none()));
+        assert!(workspace.attach(&references, None, false).0.iter().all(|w| w.focus.is_none()));
     }
 
     #[test]

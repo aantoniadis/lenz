@@ -119,10 +119,10 @@ fn a_question_goes_with_the_editors_file_and_the_answer_shows_its_checked_citati
     assert_eq!(turn.references, [Reference::File("cart.rb".into())]);
     assert_eq!(turn.agent.as_deref(), Some("local · qwen"));
     assert!(turn.report.is_some() && turn.status_text() == turn.report.clone().unwrap(), "{:?}", turn.report);
-    assert_eq!(asked(&f), ["The user attached:\n- cart.rb\n\nThe user asks:\nWhy to_i?"]);
+    // The Agent reads the code itself: the question says where, and no code goes with it.
+    assert_eq!(asked(&f), ["The user attached:\n- cart.rb, open in the editor with the caret on line 4\n\nThe user asks:\nWhy to_i?"]);
     let (pack, question) = &f.s.chat_sent_for_test()[0];
-    assert!(pack.starts_with("Why to_i?") && pack.contains("## cart.rb lines 1–6 (attached)") && pack.contains("count = qty.to_i"), "{pack}");
-    assert!(!pack.contains("only-in-tax"), "a file nobody attached is not sent: {pack}");
+    assert!(pack.starts_with("Why to_i?") && pack.contains("## Project") && !pack.contains("qty.to_i") && !pack.contains("cart.rb lines"), "{pack}");
     assert_eq!(*question, asked(&f)[0]);
 
     // The citation opens its line; the next question replays the turn before it.
@@ -132,7 +132,7 @@ fn a_question_goes_with_the_editors_file_and_the_answer_shows_its_checked_citati
     assert_eq!(attached(&f.s), [follows(Reference::File("cart.rb".into()))]);
     ask(&mut f.s, "Who calls add?");
     settle(&mut f.s, |s| last(s).status == Status::Done);
-    assert_eq!(asked(&f)[1], format!("The conversation so far, oldest first:\n\nUser: Why to_i?\nYou: {said}\n\nThe user attached:\n- cart.rb\n\nThe user asks:\nWho calls add?"));
+    assert_eq!(asked(&f)[1], format!("The conversation so far, oldest first:\n\nUser: Why to_i?\nYou: {said}\n\nThe user attached:\n- cart.rb, open in the editor with the caret on line 3\n\nThe user asks:\nWho calls add?"));
     assert_eq!(view(&f.s).turns.len(), 2);
 
     // Hidden, the conversation is kept; shown again, it is there.
@@ -174,7 +174,7 @@ fn references_follow_the_selection_and_are_added_removed_and_started_over() {
     highlight(s, Some("lib"));
     chat(s, ChatCommand::AddExplorerEntry);
     assert_eq!(attached(s).len(), 5);
-    assert_eq!(s.state().messages.last().map(String::as_str), Some("the file names in lib/ is already attached to the chat"));
+    assert_eq!(s.state().messages.last().map(String::as_str), Some("the folder lib/ is already attached to the chat"));
     highlight(s, Some("gone.rb"));
     assert_eq!(s.disabled(CommandId::ChatAddExplorerEntry), Some("Highlight a file or folder in the explorer"));
     chat(s, ChatCommand::AddExplorerEntry);
@@ -187,13 +187,12 @@ fn references_follow_the_selection_and_are_added_removed_and_started_over() {
     assert!(!view(s).follow);
     assert!(!chat(s, ChatCommand::Remove(9)).repaint, "no such reference");
 
-    // A folder sends its file names, never their text; each excerpt is named.
+    // Each is named, and none sends its text.
     ask(s, "What is RATE?");
     settle(s, |s| last(s).status == Status::Done);
     let (pack, question) = s.chat_sent_for_test()[0].clone();
-    assert_eq!(question, "The user attached:\n- lines 2–3 of cart.rb\n- orders.rb\n- the file names in lib/ (1): lib/tax.rb\n\nThe user asks:\nWhat is RATE?");
-    assert!(pack.contains("## cart.rb lines 2–3 (attached)") && pack.contains("## orders.rb lines 1–6 (attached)"), "{pack}");
-    assert!(!pack.contains("only-in-tax") && !question.contains("only-in-tax"), "{pack}");
+    assert_eq!(question, "The user attached:\n- lines 2–3 of cart.rb\n- orders.rb\n- the folder lib/ (1 file)\n\nThe user asks:\nWhat is RATE?");
+    assert!(!pack.contains("(attached)") && !pack.contains("qty") && !pack.contains("only-in-tax"), "{pack}");
     assert_eq!(last(s).references.len(), 3);
 
     // New Chat: no turns, nothing attached, the editor followed again; what is typed stays.
@@ -308,9 +307,8 @@ fn a_remote_agent_waits_for_the_confirmation_which_names_what_goes() {
     ask(&mut f.s, "Why to_i?");
     settle(&mut f.s, |s| last(s).status == Status::Confirming);
     let text = f.s.consent_text().expect("the confirmation names what is sent");
-    // The repository map joins the list once the project is indexed, so the list's end is not fixed.
-    assert!(text.starts_with("Chat sends your message, the file names in lib/, with cart.rb lines 1–6") && text.contains("the project profile"), "{text}");
-    assert!(text.contains("(the Agent can read more of the project with Lenz's read-only tools) to router") && text.contains("openrouter.ai"), "{text}");
+    assert!(text.starts_with("Chat sends your message (it names cart.rb, the folder lib/), with the project profile"), "{text}");
+    assert!(text.contains("(the Agent reads the code it needs, from the whole project, with Lenz's read-only tools) to router") && text.contains("openrouter.ai"), "{text}");
     assert_eq!(last(&f.s).status_text(), "Waiting for your answer before anything is sent");
     f.s.dispatch(Command::ConsentChoice(ConsentChoice::Cancel));
     assert_eq!(last(&f.s).status, Status::Cancelled);
@@ -350,11 +348,11 @@ fn a_question_that_was_never_sent_is_not_replayed_with_the_next() {
     ask(&mut f.s, "Why to_i?");
     settle(&mut f.s, |s| last(s).status == Status::Confirming);
     let text = f.s.consent_text().expect("the confirmation names what is sent");
-    assert!(text.starts_with("Chat sends your message, with cart.rb lines 1–6"), "{text}");
+    assert!(text.starts_with("Chat sends your message (it names cart.rb), with "), "{text}");
     f.s.dispatch(Command::ConsentChoice(ConsentChoice::Send));
     settle(&mut f.s, |s| last(s).status == Status::Done);
     assert_eq!(view(&f.s).turns.iter().map(|t| t.sent).collect::<Vec<_>>(), [false, true]);
-    assert_eq!(asked(&f), ["The user attached:\n- cart.rb\n\nThe user asks:\nWhy to_i?"]);
+    assert_eq!(asked(&f), ["The user attached:\n- cart.rb, open in the editor with the caret on line 4\n\nThe user asks:\nWhy to_i?"]);
     assert!(f.s.chat_sent_for_test().iter().all(|(pack, question)| !pack.contains("secret plan") && !question.contains("secret plan")));
     // The answered one is replayed; the declined one still is not.
     ask(&mut f.s, "And then?");
@@ -363,9 +361,9 @@ fn a_question_that_was_never_sent_is_not_replayed_with_the_next() {
 }
 
 #[test]
-fn what_the_user_added_goes_before_the_editors_long_file_which_is_shortened_around_the_caret() {
+fn an_agent_without_tools_is_sent_the_code_what_the_user_added_before_the_editors_long_file() {
     let d = tempfile::tempdir().unwrap();
-    let small = format!("{LOCAL}max_question_tokens = 1024\n");
+    let small = format!("{LOCAL}mode = \"guided\"\nmax_question_tokens = 1024\n");
     let mut f = fixture(d.path(), &small, vec![answer("0.24.", &[])]);
     let big: String = (1..=400).map(|n| format!("  total += item_{n:03}.price.to_i\n")).collect();
     std::fs::write(f.root.join("big.rb"), big).unwrap();
@@ -380,11 +378,28 @@ fn what_the_user_added_goes_before_the_editors_long_file_which_is_shortened_arou
     // The file the user chose went whole; the editor's file, which does not fit, kept the lines around the caret.
     let (pack, question) = &f.s.chat_sent_for_test()[0];
     assert!(pack.contains("only-in-tax") && pack.contains("item_200") && !pack.contains("item_001") && !pack.contains("item_400"), "{pack}");
-    assert_eq!(question, "The user attached:\n- lib/tax.rb\n- big.rb\n\nThe user asks:\nWhat rate?");
+    assert_eq!(question, "The user attached:\n- lib/tax.rb\n- big.rb, open in the editor with the caret on line 200\n\nThe user asks:\nWhat rate?");
     let turn = last(&f.s);
     assert_eq!(turn.references, [Reference::File("big.rb".into()), Reference::File("lib/tax.rb".into())], "the turn lists them as the pane showed them");
     assert!(matches!(turn.trimmed.as_slice(), [one] if one.starts_with("big.rb lines ") && one.ends_with(" (shortened)")), "{:?}", turn.trimmed);
     assert!(turn.sent_in_part().is_some_and(|line| line.starts_with("Sent in part: big.rb lines ")));
+}
+
+#[test]
+fn the_confirmation_names_the_code_and_the_file_names_an_agent_without_tools_is_sent() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), &format!("{REMOTE}mode = \"guided\"\n"), vec![answer("It is cast.", &[])]);
+    chat(&mut f.s, ChatCommand::Open);
+    highlight(&mut f.s, Some("lib"));
+    chat(&mut f.s, ChatCommand::AddExplorerEntry);
+    ask(&mut f.s, "Why to_i?");
+    settle(&mut f.s, |s| last(s).status == Status::Confirming);
+    let text = f.s.consent_text().expect("the confirmation names what is sent");
+    assert!(text.starts_with("Chat sends your message, the file names in the folder lib/, with cart.rb lines 1–6") && !text.contains("read-only tools"), "{text}");
+    f.s.dispatch(Command::ConsentChoice(ConsentChoice::Send));
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    let (pack, question) = &f.s.chat_sent_for_test()[0];
+    assert!(pack.contains("count = qty.to_i") && !pack.contains("only-in-tax") && question.contains("- the folder lib/ (1 file): lib/tax.rb\n"), "{pack}\n{question}");
 }
 
 #[test]
@@ -991,7 +1006,7 @@ fn a_question_knows_closed_results_as_the_code_is_now_and_says_so_before_the_fir
     ask(&mut f.s, "Why 21?");
     settle(&mut f.s, |s| s.consent_text().is_some());
     let text = f.s.consent_text().unwrap();
-    assert!(text.contains("Chat sends your message, 2 Lineage or Sketch results it shows, with "), "{text}");
+    assert!(text.contains("Chat sends your message (it names shipping.rb), 2 Lineage or Sketch results it shows, with "), "{text}");
     f.s.dispatch(Command::ConsentChoice(ConsentChoice::Send));
     settle(&mut f.s, |s| last(s).answer.is_some());
     let sent = asked(&f).pop().unwrap();
