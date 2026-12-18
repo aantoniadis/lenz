@@ -74,13 +74,13 @@ fn answered(outcome: &Outcome) -> bool { matches!(outcome.ending, Ending::Submit
 fn a_follow_up_goes_to_the_same_process_with_only_what_it_was_not_given() {
     let (fake, conversations) = (Fake::new(), Conversations::default());
     let turn = |number: u64, text: &str| Earlier { key: turn_key(number), text: text.into() };
-    let first = Given { pack: vec![part("cart.rb lines 1–9", "def add")], earlier: vec![turn(1, "User: hello")], turn: Some(2), left_out: 0 };
+    let first = Given { pack: vec![part("cart.rb lines 1–9", "def add")], earlier: vec![turn(1, "User: hello")], turn: Some(2), left_out: vec![] };
     let outcome = fake.ask(&conversations, "What is a cart?", &first, &Cancel::default(), &mut |_| {});
-    assert!(answered(&outcome) && !outcome.continued, "{outcome:?}");
-    let second = Given { pack: vec![part("cart.rb lines 1–9", "def add"), part("order.rb lines 2–3", "def total")], turn: Some(4), left_out: 0,
+    assert!(answered(&outcome), "{outcome:?}");
+    let second = Given { pack: vec![part("cart.rb lines 1–9", "def add"), part("order.rb lines 2–3", "def total")], turn: Some(4), left_out: vec![],
         earlier: vec![turn(1, "User: hello"), turn(2, "User: What is a cart?"), Earlier { key: key(&"a Lineage"), text: "a Lineage".into() }] };
     let again = fake.ask(&conversations, "And an order?", &second, &Cancel::default(), &mut |_| {});
-    assert!(answered(&again) && again.continued, "{again:?}");
+    assert!(answered(&again) && fake.count("start") == 1, "{again:?}");
     // The process reports its whole cost and each question's own tokens.
     for outcome in [&outcome, &again] {
         assert_eq!((outcome.usage.total(), outcome.turns), (1050, 1));
@@ -92,6 +92,20 @@ fn a_follow_up_goes_to_the_same_process_with_only_what_it_was_not_given() {
     assert_eq!(fake.asked(), ["RULES\n\ndef add\n\nThe conversation so far, oldest first:\n\nUser: hello\n\nWhat is a cart?\n\nFinish with submit_answer.",
         "def total\n\nYou were given these earlier in this conversation, and they have not changed: how to answer with submit_answer, cart.rb lines 1–9.\n\n\
 The conversation so far, oldest first:\n\na Lineage\n\nAnd an order?\n\nFinish with submit_answer."]);
+}
+
+#[test]
+fn the_turns_that_did_not_fit_count_as_unsent_until_the_conversation_holds_them() {
+    let (fake, conversations) = (Fake::new(), Conversations::default());
+    let ask = |given: Given| fake.ask(&conversations, "And?", &given, &Cancel::default(), &mut |_| {}).unsent;
+    assert_eq!(ask(Given { turn: Some(1), ..Given::default() }), 0);
+    // The conversation heard turn 1 itself; it never got turn 7, asked of another Agent.
+    assert_eq!(ask(Given { left_out: vec![turn_key(1)], turn: Some(2), ..Given::default() }), 0);
+    assert_eq!(ask(Given { left_out: vec![turn_key(1), turn_key(7)], turn: Some(8), ..Given::default() }), 1);
+    conversations.close();
+    let after = || Given { left_out: vec![turn_key(1), turn_key(2)], turn: Some(9), ..Given::default() };
+    assert_eq!(ask(after()), 2, "a new conversation got neither");
+    assert_eq!(ask(Given { turn: Some(10), ..after() }), 2, "nor does it have them at its second question");
 }
 
 #[test]
@@ -123,7 +137,7 @@ fn cancelling_stops_the_question_and_keeps_the_conversation() {
     assert!(started.elapsed() < Duration::from_secs(4), "{:?}", started.elapsed());
     assert_eq!(outcome.usage.total(), 1010, "its messages are counted though its result counts none");
     let next = fake.plain(&conversations, "And now?");
-    assert!(answered(&next) && next.continued, "{next:?}");
+    assert!(answered(&next), "{next:?}");
     assert_eq!(fake.count("start"), 1);
 }
 
@@ -135,7 +149,7 @@ fn a_process_that_ignores_the_interrupts_is_ended_and_the_next_question_starts_o
     let outcome = fake.ask(&conversations, "DEAF", &given, &cancel, &mut |p| if matches!(p, Progress::Text(_)) { cancel.cancel() });
     assert_eq!(outcome.ending, Ending::Cancelled);
     let next = fake.ask(&conversations, "And now?", &given, &Cancel::default(), &mut |_| {});
-    assert!(answered(&next) && !next.continued, "{next:?}");
+    assert!(answered(&next), "{next:?}");
     assert_eq!(fake.count("start"), 2);
     assert!(fake.asked()[1].starts_with("RULES\n\ndef add\n\nAnd now?"), "{:?}", fake.asked());
 }
@@ -150,7 +164,7 @@ fn a_conversation_that_died_or_lost_lenz_tools_starts_over() {
     // Its tools are gone when the next question starts: asked once more in a new one, which says why it fails too.
     let outcome = fake.plain(&conversations, "LOST");
     assert!(matches!(&outcome.ending, Ending::Failed(e) if e.message.contains("could not start Lenz's tools (failed)")), "{outcome:?}");
-    assert_eq!((fake.count("start"), outcome.continued), (3, false));
+    assert_eq!(fake.count("start"), 3);
 }
 
 #[test]
@@ -158,10 +172,13 @@ fn a_long_or_an_idle_conversation_is_not_continued() {
     let fake = Fake::new();
     let conversations = Conversations { idle: Duration::from_millis(300), ..Conversations::default() };
     assert!(answered(&fake.plain(&conversations, "LONG")));
-    assert!(!fake.plain(&conversations, "One").continued, "it held 150,000 tokens");
-    assert!(fake.plain(&conversations, "Two").continued);
+    assert!(answered(&fake.plain(&conversations, "One")));
+    assert_eq!(fake.count("start"), 2, "it held 150,000 tokens");
+    assert!(answered(&fake.plain(&conversations, "Two")));
+    assert_eq!(fake.count("start"), 2);
     fake.ended(2);
-    assert!(!fake.plain(&conversations, "Three").continued);
+    assert!(answered(&fake.plain(&conversations, "Three")));
+    assert_eq!(fake.count("start"), 3);
 }
 
 #[test]
@@ -173,9 +190,10 @@ fn closing_ends_an_idle_conversation_at_once_and_a_busy_one_after_its_question()
     assert!(started.elapsed() < Duration::from_millis(100), "closing does not wait: {:?}", started.elapsed());
     fake.ended(1);
     let outcome = fake.ask(&conversations, "Two", &Given::default(), &Cancel::default(), &mut |p| if matches!(p, Progress::Text(_)) { conversations.close() });
-    assert!(answered(&outcome) && !outcome.continued, "{outcome:?}");
+    assert!(answered(&outcome), "{outcome:?}");
     fake.ended(2);
-    assert!(!fake.plain(&conversations, "Three").continued);
+    assert!(answered(&fake.plain(&conversations, "Three")));
+    assert_eq!(fake.count("start"), 3);
 }
 
 #[test]
@@ -190,7 +208,7 @@ fn a_second_question_waits_for_the_first_and_can_be_cancelled_while_it_waits() {
         let outcome = fake.ask(&conversations, "Never asked", &Given::default(), &cancel, &mut |p| if p == Progress::Waiting { cancel.cancel() });
         assert_eq!(outcome.ending, Ending::Cancelled);
         let outcome = fake.ask(&conversations, "Asked", &Given::default(), &Cancel::default(), &mut |p| if p == Progress::Waiting { first.cancel() });
-        assert!(answered(&outcome) && outcome.continued, "{outcome:?}");
+        assert!(answered(&outcome), "{outcome:?}");
         assert_eq!(running.join().unwrap().ending, Ending::Cancelled);
     });
     assert_eq!(fake.asked().len(), 2);
@@ -202,7 +220,7 @@ fn another_model_starts_another_conversation_and_ends_the_one_before() {
     let (fake, conversations) = (Fake::new(), Conversations::default());
     assert!(answered(&fake.plain(&conversations, "One")));
     let other = fake.ask_as(Some("opus"), &files(), &conversations, "Two", &Given::default(), &Cancel::default(), &mut |_| {});
-    assert!(answered(&other) && !other.continued, "{other:?}");
+    assert!(answered(&other), "{other:?}");
     fake.ended(1);
     assert_eq!(fake.count("start"), 2);
 }

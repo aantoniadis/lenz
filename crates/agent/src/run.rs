@@ -58,13 +58,13 @@ pub struct Outcome {
     /// The last submission Lenz refused, as sent: the partial result when the run stopped early. None once Lenz
     /// accepted one.
     pub partial: Option<String>,
-    /// It was asked in a conversation that had questions before it, which the Agent still knew.
-    pub continued: bool,
+    /// How many of the chat's earlier turns did not fit and are not in the Agent's conversation either.
+    pub unsent: usize,
 }
 
 impl Outcome {
     /// A question that ended before the Agent did anything.
-    pub fn ended(ending: Ending) -> Outcome { Outcome { ending, usage: Usage::default(), turns: 0, partial: None, continued: false } }
+    pub fn ended(ending: Ending) -> Outcome { Outcome { ending, usage: Usage::default(), turns: 0, partial: None, unsent: 0 } }
 
     /// A sentence for the run's status line: how it ended and what it used.
     pub fn report(&self, limit: u64) -> String {
@@ -118,7 +118,7 @@ struct Run<'a> {
 impl Run<'_> {
     fn outcome(self, ending: Ending) -> Outcome {
         let partial = if matches!(ending, Ending::Submitted(_)) { None } else { self.partial };
-        Outcome { ending, usage: self.usage, turns: self.turns, partial, continued: false }
+        Outcome { ending, usage: self.usage, turns: self.turns, partial, unsent: 0 }
     }
 
     /// Tokens a reply may use: what the question has left, at most [`MAX_REPLY_TOKENS`]. `None` once too few remain.

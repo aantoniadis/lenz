@@ -484,7 +484,7 @@ impl Runner for ScriptedAgent {
         cancel: &Cancel, progress: &mut dyn FnMut(Progress)) -> Outcome {
         use std::sync::atomic::Ordering;
         self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(given.replayed(ask.question));
-        let outcome = |ending, turns| Outcome { turns, continued: self.continues, ..Outcome::ended(ending) };
+        let outcome = |ending, turns| Outcome { turns, unsent: if self.continues { 0 } else { given.left_out.len() }, ..Outcome::ended(ending) };
         while self.hold.load(Ordering::Relaxed) {
             if cancel.is_cancelled() { return outcome(Ending::Cancelled, 0); }
             std::thread::sleep(std::time::Duration::from_millis(2));

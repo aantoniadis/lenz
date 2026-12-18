@@ -68,12 +68,12 @@ impl Runner for Agents {
         let question = given.replayed(ask.question);
         let with_pack = format!("{pack}\n\n{question}");
         let started = Ask { question: &with_pack, ..ask };
-        match Cli::of(agent.kind) {
+        let mut outcome = match Cli::of(agent.kind) {
             Some(cli) => {
                 let launch = cli::Launch { cli, program: agent.program().unwrap_or_default(), relay: place.relay, root: place.root,
                     model: agent.model.as_deref(), key: key.as_deref(), timeout: cli::TIMEOUT };
                 match cli {
-                    Cli::Claude => self.0.ask(&agent.id, &launch, toolbox, ask, given, cancel, progress),
+                    Cli::Claude => return self.0.ask(&agent.id, &launch, toolbox, ask, given, cancel, progress),
                     Cli::Codex => cli::ask(&launch, toolbox, started, cancel, progress),
                 }
             }
@@ -85,7 +85,9 @@ impl Runner for Agents {
                 if explores(agent) { run::explore(&endpoint, toolbox, started, cancel, progress) }
                 else { run::guided(&endpoint, toolbox, Ask { question: &question, ..ask }, &pack, cancel, progress) }
             }
-        }
+        };
+        outcome.unsent = given.left_out.len();
+        outcome
     }
 }
 
@@ -175,18 +177,23 @@ pub enum Said<'a> {
 pub fn chat_given(number: u64, earlier: &[Said<'_>], budget: usize) -> Given {
     let mut kept: Vec<Earlier> = Vec::new();
     let mut used = 0;
+    let shown = |text: &str| format!("Lenz showed the user a {text}");
     for said in earlier.iter().rev() {
         let (key, text) = match said {
             Said::Turn { number, question, answer } => (Some(live::turn_key(*number)), format!("User: {}\nYou: {}", question.trim(), answer.map_or("(no answer)", str::trim))),
             // Told again once it says something else: another step selected, recorded values.
-            Said::Shown(text) => match shortened(text, budget.saturating_sub(used + 2)) { Some(text) => (None, format!("Lenz showed the user a {text}")), None => break },
+            Said::Shown(text) => match shortened(text, budget.saturating_sub(used + 2)) { Some(text) => (None, shown(&text)), None => break },
         };
         used += crate::context::tokens(&text) + 2;
         if used > budget { break; }
         kept.push(Earlier { key: key.unwrap_or_else(|| live::key(&text)), text });
     }
     kept.reverse();
-    Given { left_out: earlier.len() - kept.len(), earlier: kept, turn: Some(number), pack: Vec::new() }
+    let left_out = earlier[..earlier.len() - kept.len()].iter().map(|said| match said {
+        Said::Turn { number, .. } => live::turn_key(*number),
+        Said::Shown(text) => live::key(&shown(text)),
+    }).collect();
+    Given { left_out, earlier: kept, turn: Some(number), pack: Vec::new() }
 }
 
 /// The chat question's text: what the user attached, and the message.

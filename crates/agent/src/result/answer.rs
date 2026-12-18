@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Anchor, Pinned, Problems, Refusal, Snapshot, pin};
+use super::{Anchor, Pinned, Problems, Refusal, Snapshot, mentions, pin, project_relative, short_name};
 
 /// The longest answer, in characters.
 pub const MAX_CHARS: usize = 24_000;
@@ -43,6 +43,9 @@ pub fn submit(json: &str, snapshot: &dyn Snapshot, last_attempt: bool) -> Result
     let mut lenient = Problems::default();
     let mut cites: Vec<Pinned> = Vec::new();
     for (i, cite) in submission.cites.iter().take(MAX_CITES).enumerate() {
+        // A name the file does not have is the agent's own words for right lines; one it has elsewhere doubts the lines.
+        let has = |name: &String| project_relative(&cite.file) && snapshot.text(&cite.file).is_some_and(|text| text.lines().any(|line| mentions(line, short_name(name))));
+        let cite = &Anchor { symbol: cite.symbol.clone().filter(has), ..cite.clone() };
         let Some(pinned) = pin(cite, &format!("cites[{i}]"), snapshot, &mut lenient) else { continue };
         if !cites.iter().any(|c| c.anchor == pinned.anchor) { cites.push(pinned); }
     }
@@ -80,6 +83,18 @@ mod tests {
         }
         let kept = submit(&json("See the cast.", cites), &files, true).unwrap();
         assert_eq!(kept.cites.len(), 1, "the last attempt keeps the answer and the one real citation");
+    }
+
+    #[test]
+    fn a_citation_named_by_words_the_file_does_not_have_keeps_its_lines() {
+        let files = Files::new(&[("cart.rb", CART)]);
+        let cite = |symbol: &str| format!(r#"{{"file": "cart.rb", "start": 3, "end": 3, "symbol": "{symbol}"}}"#);
+        let kept = submit(&json("See the cast.", &cite("the cast to a number")), &files, false).unwrap();
+        assert_eq!(kept.cites.iter().map(|c| (c.anchor.start, c.anchor.symbol.as_deref())).collect::<Vec<_>>(), [(3, None)]);
+        let refused = submit(&json("See the cast.", &cite("Cart")), &files, false).unwrap_err().to_string();
+        assert!(refused.contains("Cart is not written on lines 3–3; cart.rb has it on line 1"), "the name is elsewhere, so the lines are in doubt: {refused}");
+        let outside = r#"{"file": "../etc/passwd", "start": 1, "end": 1, "symbol": "root"}"#;
+        assert!(submit(&json("See it.", outside), &files, false).unwrap_err().to_string().contains("not a path inside the project"));
     }
 
     #[test]

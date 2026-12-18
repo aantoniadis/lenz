@@ -71,7 +71,7 @@ fn a_recording_question_names_the_command_the_recipe_and_each_step() {
 /// What an Agent that keeps no conversation is sent, and how many turns were left out.
 fn replayed(earlier: &[Said<'_>], attached: &[String], message: &str, budget: usize) -> (String, usize) {
     let given = chat_given(9, earlier, budget);
-    (given.replayed(&chat_question(attached, message)), given.left_out)
+    (given.replayed(&chat_question(attached, message)), given.left_out.len())
 }
 
 #[test]

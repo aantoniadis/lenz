@@ -426,7 +426,7 @@ impl Process {
                 None
             }
             Inbound::Line(id, line) => {
-                let handled = mcp::handle(&line, run);
+                let handled = mcp::handle(&line, run, self.cli == Cli::Codex);
                 if let (Some(response), Some(writer)) = (handled.response, self.writers.get_mut(&id)) {
                     let _ = writer.write_all(response.as_bytes()).and_then(|()| writer.write_all(b"\n"));
                 }

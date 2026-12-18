@@ -12,11 +12,20 @@ fn result(handled: &Handled) -> Value {
 }
 
 #[test]
+fn an_agent_asked_one_question_is_offered_only_its_submit_tool() {
+    let files = files();
+    let mut toolbox = Toolbox::new(task(), &Reader, &files, &lineage::NoEvidence);
+    let listed = result(&handle(&message(1, "tools/list", json!({})), Some((&mut toolbox, &Cancel::default())), true));
+    let names: Vec<&str> = listed["result"]["tools"].as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    assert_eq!((names.len(), names.iter().filter(|n| n.starts_with("submit_")).copied().collect::<Vec<_>>()), (20, vec!["submit_sketch"]));
+}
+
+#[test]
 fn lenz_answers_the_handshake_lists_its_tools_and_runs_calls_through_the_toolbox() {
     let files = files();
     let mut toolbox = Toolbox::new(task(), &Reader, &files, &lineage::NoEvidence);
     let cancel = Cancel::default();
-    let mut send = |line: &str, asked: bool| handle(line, asked.then_some((&mut toolbox, &cancel)));
+    let mut send = |line: &str, asked: bool| handle(line, asked.then_some((&mut toolbox, &cancel)), false);
 
     let init = result(&send(&message(1, "initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {} })), true));
     assert_eq!(init["result"]["protocolVersion"], "2025-06-18");

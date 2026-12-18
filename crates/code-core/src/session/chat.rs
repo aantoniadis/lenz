@@ -644,7 +644,7 @@ impl Session {
         let earlier = view.earlier(|kind, view| self.state.chat_shown(kind, view, &workspace, agent.is_local()));
         let mut given = ask::chat_given(request, &earlier, budget / 4);
         let question = ask::chat_question(&named, &message);
-        let left_out = given.left_out;
+        let left_out = given.left_out.len();
         let shown = earlier.iter().skip(left_out).filter(|said| matches!(said, Said::Shown(_))).count();
         let replayed = (earlier.len() - left_out - shown, shown);
         let room = budget.saturating_sub(lenz_agent::context::tokens(&given.replayed(&question))).max(lenz_agent::context::MIN_BUDGET);
@@ -705,7 +705,7 @@ impl Session {
                 }
             }
             ChatEvent::Finished { outcome, limit, kept } => {
-                let (mut report, continued) = (outcome.report(limit), outcome.continued);
+                let (mut report, unsent) = (outcome.report(limit), outcome.unsent);
                 let answer = match outcome.ending {
                     Ending::Submitted(Submitted::Answer(answer)) => answer,
                     Ending::Limit | Ending::NoResult(_) if kept.is_some() => {
@@ -720,8 +720,7 @@ impl Session {
                     }
                     Ending::Limit | Ending::NoResult(_) | Ending::Failed(_) => { self.chat_stopped(request, Status::Failed(report)); return repaint }
                 };
-                // A conversation that went on still holds the turns that did not fit.
-                if turn.left_out > 0 && !continued { report.push_str(&format!(". The {} oldest turn{} did not fit and went unsent", turn.left_out, if turn.left_out == 1 { "" } else { "s" })); }
+                if unsent > 0 { report.push_str(&format!(". The {} oldest turn{} did not fit and went unsent", unsent, if unsent == 1 { "" } else { "s" })); }
                 turn.report = Some(report.clone());
                 turn.show(answer);
                 self.state.messages.push(format!("Chat: {report}"));

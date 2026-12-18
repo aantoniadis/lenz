@@ -40,8 +40,8 @@ pub struct Given {
     pub pack: Vec<Part>,
     /// What was said and shown before this question, oldest first.
     pub earlier: Vec<Earlier>,
-    /// How many older turns did not fit.
-    pub left_out: usize,
+    /// The keys of the older turns that did not fit.
+    pub left_out: Vec<u64>,
     /// A chat question's own number, by which the next ones name it in `earlier`.
     pub turn: Option<u64>,
 }
@@ -59,7 +59,7 @@ impl Given {
     fn told<'a>(&self, earlier: impl Iterator<Item = &'a Earlier>) -> String {
         let told: Vec<&str> = earlier.map(|e| e.text.as_str()).collect();
         if told.is_empty() { return String::new(); }
-        let head = if self.left_out == 0 { "The conversation so far, oldest first:" } else { "The latest turns of the conversation so far, oldest first:" };
+        let head = if self.left_out.is_empty() { "The conversation so far, oldest first:" } else { "The latest turns of the conversation so far, oldest first:" };
         format!("{head}\n\n{}\n\n", told.join("\n\n"))
     }
 
@@ -188,7 +188,7 @@ impl Conversations {
             // The process went away between questions, or lost Lenz's tools: ask in a new one.
             let lost = matches!(&outcome.ending, Ending::Failed(e) if e.failure == Failure::Program) && outcome.usage.total() == 0 && !process.reusable();
             if continued && lost { turn.live = None; continue; }
-            outcome.continued = continued;
+            outcome.unsent = given.left_out.iter().filter(|key| !memory.given.contains(key)).count();
             return outcome;
         }
     }

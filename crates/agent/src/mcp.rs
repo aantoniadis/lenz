@@ -165,8 +165,9 @@ pub struct Handled {
 }
 
 /// Answers one JSON-RPC message from the agent. Without a `question` (none is being asked, or Lenz has not checked the
-/// agent yet) its tool calls are refused; listing tools and the handshake still work.
-pub fn handle(line: &str, question: Option<(&mut Toolbox<'_>, &Cancel)>) -> Handled {
+/// agent yet) its tool calls are refused; listing tools and the handshake still work. An agent asked `one` question is
+/// offered only its submit tool.
+pub fn handle(line: &str, question: Option<(&mut Toolbox<'_>, &Cancel)>, one: bool) -> Handled {
     let message: Value = match serde_json::from_str(line) {
         Ok(message) => message,
         Err(_) => return respond(&Value::Null, Err((-32700, "Parse error".into()))),
@@ -188,7 +189,8 @@ pub fn handle(line: &str, question: Option<(&mut Toolbox<'_>, &Cancel)>) -> Hand
         }
         "ping" => respond(id, Ok(json!({}))),
         "tools/list" => {
-            let tools: Vec<Value> = tools::every_definition().into_iter().map(|d| json!({
+            let offered = match &question { Some((toolbox, _)) if one => tools::definitions(&toolbox.task), _ => tools::every_definition() };
+            let tools: Vec<Value> = offered.into_iter().map(|d| json!({
                 "name": d.name,
                 "description": d.description,
                 "inputSchema": d.input_schema,
