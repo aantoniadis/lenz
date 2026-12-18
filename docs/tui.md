@@ -501,6 +501,20 @@ sources a build plugin generates, and code only a framework container can constr
 without its daemon, so each build starts cold; code on other threads than the one calling `record` is not recorded.
 Checked with JDK 21, Maven 3.9 and Gradle 8.14 with Kotlin 2.0.
 
+Rust files record with a test module rather than a scratch program, so the driver can use private items: the Agent
+names an existing `.rs` file of the project, and the plan shows it under Changes. In a throwaway Git worktree that
+carries the uncommitted changes (tracked edits through `git stash create`, which touches no stash or index, and new
+files that Git does not ignore, up to 64 MiB), Lenz appends `#[cfg(test)] #[path = "..."] mod lenz_recording;` to that
+file's end, so every existing line keeps its number. Lenz's helper (`lenz_probe_gdb.py`, Python 3.8 or later) builds
+the package's tests with `cargo test --no-run` in a `lenz-recording` profile (full debug info, no optimisation) in the
+project's own target folder, so later builds reuse the dependencies; `cargo clean` removes it. A lock file Git ignores
+is copied from the project into the worktree. The helper then runs the driver's `record` test under gdb (`rust-gdb`
+when installed) and reads each step as its line ends, a function's own line its parameters, as gdb prints them. The
+run uses rust-analyzer's environment, so it finds the same `cargo`. Limits: Linux only (macOS's debugger is lldb and
+Windows has neither); a block's tail expression line (`count` before `}`) is left unread; code on other threads than
+the test's (a multi-thread runtime's tasks, thread pools) is not recorded; `no_std`, embedded, WebAssembly and
+proc-macro crates are not recordable. Checked with Rust 1.97, gdb 15 and Python 3.13.
+
 The editor's gutter marks the draft's changes against a named baseline in both adapters: **M** (blue) for a modified
 line, **A** (green) for an added one and **D** where lines were deleted above, each a letter and not only a colour.
 Tracked files compare with HEAD (unsaved edits included, so Save keeps the marks), new files say they are new, and

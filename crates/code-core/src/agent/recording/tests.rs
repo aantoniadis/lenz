@@ -100,7 +100,7 @@ fn a_plan_names_what_runs_where_and_which_files_it_adds_and_changes() {
     let (root, private) = (dir.path().join("project"), dir.path().join("private"));
     std::fs::create_dir_all(root.join("test")).unwrap();
     let recording = |created: Vec<File>, edited: Vec<File>| Recording { summary: "Adds 3 to a new cart".into(), driver: "echo > \"$LENZ_PROBE_FILE\"".into(),
-        created, edited, stand_ins: vec!["rm".into()], not_recordable: None };
+        created, edited, stand_ins: vec!["rm".into()], not_recordable: None, module: None };
     let plan = Plan::new(7, RECIPE, "local", "count", recording(vec![], vec![]), &root, &private).unwrap();
     assert_eq!(plan.driver, private.join("recording-7.sh"));
     assert_eq!(plan.command, ["sh".to_owned(), private.join("recording-7.sh").to_string_lossy().into_owned()]);
@@ -117,13 +117,13 @@ fn a_plan_names_what_runs_where_and_which_files_it_adds_and_changes() {
     assert_eq!((plan.driver.clone(), plan.command_line()), (root.join("test/lenz_recording_test.rb"), "ruby -Itest test/lenz_recording_test.rb".to_owned()));
     assert!(plan.worktree());
     let text = plan.text();
-    assert!(text.contains("In: a throwaway copy of the project (a Git worktree), removed afterwards"), "{text}");
+    assert!(text.contains("In: a throwaway copy of the project (a Git worktree with your uncommitted changes), removed afterwards"), "{text}");
     assert!(text.contains("Adds to the project: test/lenz_recording_test.rb, test/helper.rb (you keep or remove each afterwards)"), "{text}");
     assert!(text.contains("Changes: cart.rb (only in the throwaway copy)"), "{text}");
     std::fs::write(root.join("test/lenz_recording_test.rb"), "").unwrap();
     assert_eq!(Plan::new(9, project, "local", "count", recording(vec![], vec![]), &root, &private).unwrap_err(), "test/lenz_recording_test.rb already exists; remove it before recording");
     assert!(RECIPE.records("lib/x.sh") && !RECIPE.records("x.rb"));
-    assert_eq!(project.rules(), Rules { create: true, edit: true, stand_ins: vec![], probes: Probes::Written }, "a project driver adds a file");
+    assert_eq!(project.rules(), Rules { create: true, edit: true, stand_ins: vec![], probes: Probes::Written, module: false }, "a project driver adds a file");
 }
 
 #[test]
@@ -131,7 +131,7 @@ fn a_project_s_files_select_how_its_ruby_runs() {
     let dir = tempfile::tempdir().unwrap();
     let ruby = *recipes().iter().find(|r| r.language == "Ruby").expect("Ruby's recipe");
     assert!(ruby.records("app/models/cart.rb") && ruby.records("lib/tasks/x.rake") && !ruby.records("cart.py"));
-    assert_eq!(ruby.rules(), Rules { create: false, edit: false, stand_ins: vec![], probes: Probes::Loaded }, "a scratch driver that loads the helper");
+    assert_eq!(ruby.rules(), Rules { create: false, edit: false, stand_ins: vec![], probes: Probes::Loaded, module: false }, "a scratch driver that loads the helper");
     let plain = ruby.for_project(dir.path());
     assert_eq!((plain.command_text(), plain.env, plain.instructions_text()), ("ruby <driver>".to_owned(), &[][..], ruby.instructions.to_owned()));
     std::fs::write(dir.path().join("Gemfile"), "").unwrap();
@@ -198,7 +198,7 @@ fn each_extension_has_one_recipe_and_typescript_runs_with_its_types_stripped() {
     let by = |language: &str| *recipes().iter().find(|r| r.language == language).expect("a recipe");
     let (js, ts) = (by("JavaScript"), by("TypeScript"));
     assert!(js.records("src/a.mjs") && js.records("a.cjs") && !js.records("a.ts") && ts.records("a.mts") && !ts.records("a.tsx"));
-    assert_eq!(js.rules(), Rules { create: false, edit: false, stand_ins: vec![], probes: Probes::Loaded });
+    assert_eq!(js.rules(), Rules { create: false, edit: false, stand_ins: vec![], probes: Probes::Loaded, module: false });
     assert_eq!((js.command_text(), ts.command_text()), ("node <driver>".to_owned(), "node --experimental-strip-types --disable-warning=ExperimentalWarning <driver>".to_owned()));
     assert!(ts.instructions_text().contains("type stripping") && js.instructions_text().contains("not_recordable"));
 }
@@ -249,7 +249,7 @@ fn a_jvm_project_s_build_files_select_its_build_and_the_plan_names_it() {
     assert!(kotlin.instructions_text().contains("CartKt") && kotlin.instructions_text().contains("record(() -> ...)"));
 
     let recording = Recording { summary: "Adds 5".into(), driver: "class R { static <T> T record(Callable<T> c) {} }".into(), created: vec![], edited: vec![],
-        stand_ins: vec![], not_recordable: None };
+        stand_ins: vec![], not_recordable: None, module: None };
     let mut plan = Plan::new(3, java.for_project(&root), "local", "count", recording, &root, &private).unwrap();
     let helper = private.join("lenz_probe.java").to_string_lossy().into_owned();
     assert_eq!(plan.command, ["java".to_owned(), helper, "maven".into(), private.join("recording-3.java").to_string_lossy().into_owned()]);
@@ -258,4 +258,34 @@ fn a_jvm_project_s_build_files_select_its_build_and_the_plan_names_it() {
     assert!(plan.text().contains("into Lenz's private folder (the last build took 12.3s)\n"), "{}", plan.text());
     plan.recipe = by("Ruby");
     assert!(!plan.text().contains("Build:"), "a recipe that does not build names none");
+}
+
+/// Rust's driver is a test module: the plan appends `mod lenz_recording` to the end of the file the Agent named, only
+/// in the worktree, so every existing line keeps its number, and the command names that file.
+#[test]
+fn a_rust_driver_is_a_test_module_appended_to_the_file_the_agent_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let (root, private) = (dir.path().join("project"), dir.path().join("private"));
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::write(root.join("src/cart.rs"), "pub fn add(n: u32) -> u32 {\n    n + 1\n}").unwrap();
+    let rust = *recipes().iter().find(|r| r.language == "Rust").expect("a recipe");
+    assert!(rust.records("src/cart.rs") && rust.rules().module && rust.rules().probes == Probes::Run);
+    assert_eq!(rust.command_text(), "python3 <Lenz's helper> <module> <driver>");
+    let recording = |module: Option<&str>| Recording { summary: "Adds 1".into(), driver: "use super::*;\n#[test]\nfn record() { add(1); }\n".into(),
+        created: vec![], edited: vec![], stand_ins: vec![], not_recordable: None, module: module.map(str::to_owned) };
+
+    let plan = Plan::new(4, rust, "local", "n", recording(Some("src/cart.rs")), &root, &private).unwrap();
+    let driver = private.join("recording-4.rs");
+    assert_eq!(plan.driver, driver);
+    assert_eq!(plan.command, ["python3".to_owned(), private.join("lenz_probe_gdb.py").to_string_lossy().into_owned(), "src/cart.rs".into(), driver.to_string_lossy().into_owned()]);
+    assert_eq!(plan.edited.len(), 1);
+    assert_eq!(plan.edited[0].content, format!("pub fn add(n: u32) -> u32 {{\n    n + 1\n}}\n\n#[cfg(test)]\n#[path = {:?}]\nmod lenz_recording;\n", driver.to_string_lossy()));
+    assert!(plan.worktree() && plan.scratch());
+    let text = plan.text();
+    assert!(text.contains("In: a throwaway copy of the project (a Git worktree with your uncommitted changes), removed afterwards\n"), "{text}");
+    assert!(text.contains("Changes: src/cart.rs (only in the throwaway copy)\n") && text.contains("Build: cargo builds the package's tests"), "{text}");
+    assert_eq!(std::fs::read_to_string(root.join("src/cart.rs")).unwrap(), "pub fn add(n: u32) -> u32 {\n    n + 1\n}", "the project's file is unchanged");
+
+    assert!(Plan::new(5, rust, "local", "n", recording(None), &root, &private).is_err(), "a test module needs its file");
+    assert!(Plan::new(5, rust, "local", "n", recording(Some("../outside.rs")), &root, &private).is_err(), "inside the project only");
 }

@@ -253,7 +253,7 @@ fn a_driver_that_changes_files_runs_in_a_throwaway_worktree_removed_on_success_f
     trust(s);
     record(s);
     let text = planned(s);
-    assert!(text.contains("In: a throwaway copy of the project (a Git worktree), removed afterwards"), "{text}");
+    assert!(text.contains("In: a throwaway copy of the project (a Git worktree with your uncommitted changes), removed afterwards"), "{text}");
     assert!(text.contains("Changes: cart.rb (only in the throwaway copy)"), "{text}");
     s.dispatch(Command::RecordingChoice(RecordingChoice::Run));
     finished(s);
@@ -511,7 +511,7 @@ mod languages {
         finished(&mut f.s);
         assert_eq!(snapshot(&f.root), before, "no project file touched");
         assert_eq!(git(&f.root, &["status", "--porcelain", "--ignored"]), "", "nothing new in the project (no __pycache__)");
-        assert!(private(&f.s).iter().all(|n| n.starts_with("lenz_probe.")), "the driver, steps, stand-ins and probes are removed: {:?}", private(&f.s));
+        assert!(private(&f.s).iter().all(|n| n.starts_with("lenz_probe")), "the driver, steps, stand-ins and probes are removed: {:?}", private(&f.s));
         (d, f, text)
     }
 
@@ -723,7 +723,7 @@ mod languages {
         assert!(again.contains("(the last build took ") && again.contains("s)\n"), "{again}");
         f.s.dispatch(Command::RecordingChoice(RecordingChoice::Cancel));
         finished(&mut f.s);
-        assert!(private(&f.s).iter().all(|n| n.starts_with("lenz_probe.")), "{:?}", private(&f.s));
+        assert!(private(&f.s).iter().all(|n| n.starts_with("lenz_probe")), "{:?}", private(&f.s));
     }
 
     const POM: &str = "<project xmlns=\"http://maven.apache.org/POM/4.0.0\">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>shop</groupId>\n  <artifactId>shop</artifactId>\n  <version>1.0</version>\n</project>\n";
@@ -760,5 +760,49 @@ mod languages {
         assert!(text.contains("(Kotlin, driver by local)") && text.contains("lenz_probe.java gradle ") && text.contains("Build: Gradle compiles"), "{text}");
         assert!(f.agent.asked.lock().unwrap()[1].contains("static methods of its CartKt class"));
         assert_jvm_recorded(&f);
+    }
+
+    const CARGO_TOML: &str = "[package]\nname = \"shop\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[dependencies]\n";
+    const LIB_RS: &str = "pub mod cart;\npub mod orders;\n";
+    const CART_RS: &str = "pub struct Cart {\n    pub total: u32,\n}\n\nimpl Cart {\n    pub fn add(&mut self, _item: Option<&str>, qty: &str) -> u32 {\n        let count: u32 = qty.parse().unwrap();\n        self.total = count * 2;\n        count\n    }\n}\n";
+    const ORDERS_RS: &str = "use std::collections::HashMap;\nuse crate::cart::Cart;\n\npub fn create(params: &HashMap<&str, &str>) -> u32 {\n    let qty = params.get(\"qty\").map(|qty| qty.trim()).unwrap();\n    Cart { total: 0 }.add(None, qty)\n}\n";
+    const RUST_DRIVER: &str = "use super::*;\n\n#[test]\nfn record() {\n    let params = HashMap::from([(\"qty\", \"5\")]);\n    let count = create(&params);\n    println!(\"{count}\");\n}\n";
+
+    /// Rust: the driver is a test module appended to src/orders.rs in a worktree with the uncommitted changes (an
+    /// edited and a new file reach the run, never the project); a closure on a step's line adds no hit; cargo builds into the project's target folder in the
+    /// lenz-recording profile and gdb reads the steps, a function's own line its parameter. Skipped without cargo,
+    /// gdb or python3.
+    #[test]
+    fn rust_records_a_test_module_through_gdb_in_a_worktree_with_the_uncommitted_changes() {
+        if !installed("cargo") || !installed("python3") || !(installed("gdb") || installed("rust-gdb")) { eprintln!("skipped: no cargo, gdb or python3"); return; }
+        let mut demo = node_demo(("src/cart.rs", CART_RS), ("src/orders.rs", ORDERS_RS), [5, 6, 7, 8]);
+        demo.lineage = demo.lineage.replace("this.total", "self.total");
+        let mut answer: serde_json::Value = serde_json::from_str(&recording(RUST_DRIVER, &[], &[])).unwrap();
+        answer["module"] = serde_json::json!("src/orders.rs");
+        let d = tempfile::tempdir().unwrap();
+        let extra = [("Cargo.toml", CARGO_TOML, false), ("src/lib.rs", LIB_RS, false), (".gitignore", "/target\n", false)];
+        let mut f = fixture_of(d.path(), demo, recipe("Rust"), answer.to_string(), &extra);
+        trust(&mut f.s);
+        // Uncommitted: a new module and lib.rs naming it; the run must see both or it does not build.
+        std::fs::write(f.root.join("src/extra.rs"), "pub fn one() -> u32 { 1 }\n").unwrap();
+        std::fs::write(f.root.join("src/lib.rs"), format!("{LIB_RS}pub mod extra;\n")).unwrap();
+        let source = |root: &Path| snapshot(root).into_iter().filter(|(p, _)| !p.starts_with("target/")).collect::<Vec<_>>();
+        let before = source(&f.root);
+        record(&mut f.s);
+        let text = planned(&mut f.s);
+        assert!(text.contains("(Rust, driver by local)") && text.contains("lenz_probe_gdb.py src/orders.rs ") && text.contains("recording-1.rs"), "{text}");
+        assert!(text.contains("In: a throwaway copy of the project (a Git worktree with your uncommitted changes), removed afterwards"), "{text}");
+        assert!(text.contains("Changes: src/orders.rs (only in the throwaway copy)") && text.contains("Build: cargo builds the package's tests"), "{text}");
+        assert!(f.agent.asked.lock().unwrap()[1].contains("use super::*;"));
+        f.s.dispatch(Command::RecordingChoice(RecordingChoice::Run));
+        finished(&mut f.s);
+        assert_eq!(view(&f.s).status_text(), "4 steps · Recorded 4 of 4 steps · 4 differ from the Agent's examples", "{:?} {:?}", view(&f.s).log, f.s.state().messages);
+        assert_eq!([hits(&f, 0), hits(&f, 1), hits(&f, 2), hits(&f, 3)], [vec!["\"5\"".to_owned()], vec!["\"5\"".to_owned()], vec!["5".to_owned()], vec!["10".to_owned()]]);
+        assert!(f.s.state().messages.iter().any(|m| m.starts_with("Recording: the build took ")), "{:?}", f.s.state().messages);
+        assert_eq!(source(&f.root), before, "no project source touched");
+        assert_eq!(git(&f.root, &["status", "--porcelain", "--ignored"]), " M src/lib.rs\n?? src/extra.rs\n!! target/\n", "only the build output is new");
+        if std::env::var_os("CARGO_TARGET_DIR").is_none() { assert!(f.root.join("target/lenz-recording").is_dir(), "{:?}", files(&f.root)); }
+        assert_eq!(worktrees(&f.root), 1, "the worktree is removed");
+        assert!(private(&f.s).iter().all(|n| n.starts_with("lenz_probe")), "{:?}", private(&f.s));
     }
 }

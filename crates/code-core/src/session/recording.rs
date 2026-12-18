@@ -341,6 +341,8 @@ impl Session {
                 .map(|p| settings.launch(p).env).unwrap_or_default(),
             rec::Runtime::Java => crate::semantics::provider::PROVIDERS.iter().find(|p| p.id == "jdtls")
                 .map(|p| settings.launch(p).env).unwrap_or_default(),
+            rec::Runtime::Rust => crate::semantics::provider::PROVIDERS.iter().find(|p| p.id == "rust-analyzer")
+                .map(|p| settings.launch(p).env).unwrap_or_default(),
         };
         if plan.recipe.runtime == rec::Runtime::Java && let Some(program) = plan.command.first_mut() && program == "java" {
             // The JDK JAVA_HOME names, as Maven and Gradle find it.
@@ -670,6 +672,7 @@ impl Session {
             env.push((rec::STEPS_ENV.into(), dir.join(steps_file(request)).into_os_string()));
             env.push((rec::WORK_ENV.into(), dir.join(work_dir(request)).into_os_string()));
         }
+        env.push((rec::PROJECT_ENV.into(), plan.root.clone().into_os_string()));
         let program = crate::terminal::Program { program, args: args.iter().map(Into::into).collect(), env, cwd: prepared.cwd.clone(), label };
         let editing = !self.state.terminal.focused();
         let (terminal, mut effect) = match self.run_in_terminal(program, REUSE) {
@@ -803,13 +806,20 @@ fn prepare(plan: &Plan, private: &Path) -> Result<Prepared, String> {
     if plan.worktree() {
         let path = private.join(format!("worktree-{}", plan.request));
         let shown = path.to_string_lossy().into_owned();
-        lenz_content::git::run(&plan.root, &["worktree", "add", "--detach", &shown, "HEAD"])
+        // The working tree as it is: `git stash create` commits the uncommitted changes to tracked files without
+        // touching the stash, the index or any file; untracked files are copied below.
+        let base = lenz_content::git::run(&plan.root, &["stash", "create"]).ok().map(|b| String::from_utf8_lossy(&b).trim().to_owned()).filter(|s| !s.is_empty());
+        lenz_content::git::run(&plan.root, &["worktree", "add", "--detach", &shown, base.as_deref().unwrap_or("HEAD")])
             .map_err(|e| format!("Lenz could not make a throwaway copy of the project with Git ({})", e.trim()))?;
         let worktree = Worktree { root: plan.root.clone(), path: path.clone(), removed: false };
         // The project may be a folder inside the repository.
         let prefix = lenz_content::git::run(&plan.root, &["rev-parse", "--show-prefix"]).ok().map(|b| String::from_utf8_lossy(&b).trim().to_owned()).unwrap_or_default();
         prepared.cwd = if prefix.is_empty() { path } else { path.join(prefix) };
         prepared.worktree = Some(worktree);
+        if let Err(why) = copy_untracked(&plan.root, &prepared.cwd) {
+            undo(&plan.root, &prepared, plan);
+            return Err(format!("Lenz could not copy the project's new files into the throwaway copy ({why})"));
+        }
         for file in &plan.edited {
             let target = lenz_agent::tools::project_path(&prepared.cwd, &file.path)?;
             std::fs::write(&target, &file.content).map_err(|e| format!("Lenz could not change {} in the throwaway copy ({e})", file.path))?;
@@ -841,6 +851,27 @@ fn prepare(plan: &Plan, private: &Path) -> Result<Prepared, String> {
         }
     }
     Ok(prepared)
+}
+
+/// The most bytes of untracked files a worktree gets copied; past it the copy is refused, as a sign of build output
+/// the project does not ignore.
+const UNTRACKED_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Copies the project's untracked, not ignored files (new source files) into the worktree at `to`.
+fn copy_untracked(root: &Path, to: &Path) -> Result<(), String> {
+    let listed = lenz_content::git::run(root, &["ls-files", "-z", "--others", "--exclude-standard"]).map_err(|e| e.trim().to_owned())?;
+    let mut bytes = 0;
+    for name in listed.split(|b| *b == 0).filter(|n| !n.is_empty()) {
+        let name = String::from_utf8_lossy(name);
+        let (from, target) = (root.join(name.as_ref()), lenz_agent::tools::project_path(to, &name)?);
+        let Ok(meta) = std::fs::symlink_metadata(&from) else { continue };
+        if !meta.is_file() { continue; }
+        bytes += meta.len();
+        if bytes > UNTRACKED_BYTES { return Err(format!("untracked files over {} MiB", UNTRACKED_BYTES / 1024 / 1024)); }
+        if let Some(parent) = target.parent() { std::fs::create_dir_all(parent).map_err(|e| e.to_string())?; }
+        std::fs::copy(&from, &target).map_err(|e| format!("{name}: {e}"))?;
+    }
+    Ok(())
 }
 
 /// The steps file of run `request`, in the private folder.

@@ -200,6 +200,7 @@ pub struct Drive {
 
 enum Event {
     Out(String),
+    /// stdout or stderr closed; the run ends after both, so the last stderr lines are kept for its error.
     OutEnd,
     Mcp(Inbound),
 }
@@ -270,7 +271,8 @@ pub fn drive(drive: Drive, mut command: Command, bridge: &Bridge, toolbox: &mut 
     let mut stopped: Option<Stopped> = None;
     let mut stopping: Option<(Instant, u8)> = None;
     let mut exited: Option<(ExitStatus, Instant)> = None;
-    let mut output_ended = false;
+    // stdout's and stderr's ends still to come.
+    let mut open_outputs = 2u8;
     let started = Instant::now();
     loop {
         if exited.is_none() {
@@ -282,14 +284,14 @@ pub fn drive(drive: Drive, mut command: Command, bridge: &Bridge, toolbox: &mut 
             if stopped.is_some() { escalate(&mut child, &mut stopping); }
             if let Ok(Some(status)) = child.try_wait() { exited = Some((status, Instant::now())); }
         }
-        if let Some((_, at)) = exited && (output_ended || at.elapsed() > DRAIN) { break; }
+        if let Some((_, at)) = exited && (open_outputs == 0 || at.elapsed() > DRAIN) { break; }
         let event = match inbox.recv_timeout(POLL) {
             Ok(event) => event,
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => { output_ended = true; continue; }
+            Err(mpsc::RecvTimeoutError::Disconnected) => { open_outputs = 0; continue; }
         };
         match event {
-            Event::OutEnd => output_ended = true,
+            Event::OutEnd => open_outputs = open_outputs.saturating_sub(1),
             Event::Out(line) => {
                 let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
                 let unsafe_run = match cli {
@@ -389,6 +391,7 @@ fn signal(child: &Child, signal: libc::c_int) {
 /// Reads the agent's stdout lines into `events` and keeps the end of its stderr in `stderr`, on threads that end
 /// when the agent closes them.
 fn read_output(child: &mut Child, events: mpsc::Sender<Event>, stderr: Arc<Mutex<String>>) {
+    let errors = events.clone();
     if let Some(out) = child.stdout.take() {
         let _ = thread::Builder::new().name("lenz-cli-out".into()).spawn(move || {
             for line in BufReader::new(out).lines() {
@@ -408,6 +411,7 @@ fn read_output(child: &mut Child, events: mpsc::Sender<Event>, stderr: Arc<Mutex
                 let extra = kept.chars().count().saturating_sub(STDERR_CHARS);
                 if extra > 0 { *kept = kept.chars().skip(extra).collect(); }
             }
+            let _ = errors.send(Event::OutEnd);
         });
     }
 }

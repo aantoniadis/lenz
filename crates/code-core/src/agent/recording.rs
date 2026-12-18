@@ -25,6 +25,10 @@ pub enum Driver {
     /// A file added to the project (a test the runner needs), at `folder/lenz_recording<suffix>`; the user keeps or
     /// removes it afterwards.
     Project { folder: &'static str, suffix: &'static str },
+    /// A scratch file with this extension that is a test module: Lenz adds it as `mod lenz_recording` at the end of
+    /// the existing project file the Agent names ([`Recording::module`]), in a throwaway worktree, so it can use that
+    /// module's private items while every existing line stays where it is.
+    Module { extension: &'static str },
 }
 
 /// A way to run a recipe's driver that a project's files select, such as `bin/rails runner` for a Rails app.
@@ -82,6 +86,8 @@ pub enum Runtime {
     /// The JDK that `JAVA_HOME` names in the Java language server's environment or Lenz's own, else `java` on that
     /// environment's `PATH`: the command's `java`.
     Java,
+    /// rust-analyzer's environment, so the run finds the same `cargo`.
+    Rust,
 }
 
 pub use lenz_agent::result::recording::{HELPER_ENV, STEPS_ENV};
@@ -90,6 +96,8 @@ pub use lenz_agent::result::recording::{HELPER_ENV, STEPS_ENV};
 pub const WORK_ENV: &str = "LENZ_PROBE_WORK";
 /// The file in [`WORK_ENV`]'s folder where a helper that builds writes how long the build took, in seconds.
 pub const BUILD_SECONDS: &str = "build-seconds";
+/// The project's folder, for a helper running in a throwaway worktree of it: Rust's builds into its target folder.
+pub const PROJECT_ENV: &str = "LENZ_PROJECT";
 
 /// How one language records: data and instructions for the Agent, not code in the core.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,8 +107,9 @@ pub struct Recipe {
     /// The source files it records, by extension: `rb`.
     pub extensions: &'static [&'static str],
     pub driver: Driver,
-    /// The command, each argument a word; `{driver}` is the driver's path and `{helper}` the probe helper's. A
-    /// program named with a folder (`bin/rails`) is in the folder the run happens in.
+    /// The command, each argument a word; `{driver}` is the driver's path, `{helper}` the probe helper's and
+    /// `{module}` the project file a [`Driver::Module`] goes in. A program named with a folder (`bin/rails`) is in the
+    /// folder the run happens in.
     pub command: &'static [&'static str],
     /// Other ways to run it, the first whose files a project has replacing [`Recipe::command`] ([`Recipe::for_project`]).
     pub variants: &'static [Variant],
@@ -140,6 +149,7 @@ impl Recipe {
     /// What the driver may do, for the Agent's submission check.
     pub fn rules(&self) -> Rules {
         Rules { create: self.create || matches!(self.driver, Driver::Project { .. }), edit: self.edit, stand_ins: self.stand_ins.iter().map(|s| (*s).to_owned()).collect(),
+            module: matches!(self.driver, Driver::Module { .. }),
             probes: match self.helper {
                 None => Probes::Written,
                 Some(h) if h.runs_driver => Probes::Run,
@@ -148,7 +158,9 @@ impl Recipe {
     }
 
     /// The command as the Agent reads it, with `{driver}` and `{helper}` named plainly.
-    pub fn command_text(&self) -> String { self.command.join(" ").replace("{driver}", "<driver>").replace("{helper}", "<Lenz's helper>") }
+    pub fn command_text(&self) -> String {
+        self.command.join(" ").replace("{driver}", "<driver>").replace("{helper}", "<Lenz's helper>").replace("{module}", "<module>")
+    }
 
     /// The instructions with the variant's note, for the Agent.
     pub fn instructions_text(&self) -> String {
@@ -194,9 +206,10 @@ mod java;
 mod javascript;
 mod python;
 mod ruby;
+mod rust;
 
 /// The recipes this build has, by language.
-pub fn recipes() -> &'static [Recipe] { &[ruby::RECIPE, python::RECIPE, bash::RECIPE, javascript::JAVASCRIPT, javascript::TYPESCRIPT_RECIPE, java::JAVA, java::KOTLIN_RECIPE] }
+pub fn recipes() -> &'static [Recipe] { &[ruby::RECIPE, python::RECIPE, bash::RECIPE, javascript::JAVASCRIPT, javascript::TYPESCRIPT_RECIPE, java::JAVA, java::KOTLIN_RECIPE, rust::RECIPE] }
 
 /// What one Recording runs, shown for confirmation before anything runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -233,9 +246,22 @@ impl Plan {
     /// Builds the plan for `recording`, numbered `request`: a scratch driver goes in `private` (the session's own
     /// folder), a project driver at its recipe's place, refused when that file exists.
     pub fn new(request: u64, recipe: Recipe, agent: &str, label: &str, recording: Recording, root: &Path, private: &Path) -> Result<Plan, String> {
-        let Recording { summary, driver: driver_text, mut created, edited, stand_ins, not_recordable } = recording;
+        let Recording { summary, driver: driver_text, mut created, mut edited, stand_ins, not_recordable, module } = recording;
         if let Some(why) = not_recordable { return Err(format!("not recordable: {why}")); }
         let (driver, shown) = match recipe.driver {
+            Driver::Module { extension } => {
+                let path = private.join(format!("recording-{request}.{extension}"));
+                let module = module.as_deref().ok_or("the Agent named no file for the test module")?;
+                let file = lenz_agent::tools::project_path(root, module)?;
+                let text = std::fs::read_to_string(&file).map_err(|e| format!("Lenz could not read {module} ({e})"))?;
+                // At the end, so every existing line keeps its number; `#[path]` reads the scratch driver.
+                let mut content = text;
+                if !content.is_empty() && !content.ends_with('\n') { content.push('\n'); }
+                content.push_str(&format!("\n#[cfg(test)]\n#[path = {:?}]\nmod lenz_recording;\n", path.to_string_lossy()));
+                edited.retain(|f| f.path != module);
+                edited.push(File { path: module.to_owned(), content });
+                (path.clone(), path.to_string_lossy().into_owned())
+            }
             Driver::Scratch { extension } => {
                 let path = private.join(format!("recording-{request}.{extension}"));
                 (path.clone(), path.to_string_lossy().into_owned())
@@ -250,7 +276,8 @@ impl Plan {
             }
         };
         let helper = recipe.helper.map(|h| private.join(h.file).to_string_lossy().into_owned()).unwrap_or_default();
-        let command = recipe.command.iter().map(|a| a.replace("{driver}", &shown).replace("{helper}", &helper)).collect();
+        let module = edited.last().filter(|_| matches!(recipe.driver, Driver::Module { .. })).map(|f| f.path.clone()).unwrap_or_default();
+        let command = recipe.command.iter().map(|a| a.replace("{driver}", &shown).replace("{helper}", &helper).replace("{module}", &module)).collect();
         Ok(Plan { request, recipe, agent: agent.to_owned(), summary, label: label.to_owned(), driver, driver_text, command, root: root.to_owned(), created, edited, stand_ins,
             steps: Vec::new(), env: Vec::new(), last_build: None })
     }
@@ -259,7 +286,7 @@ impl Plan {
     pub fn worktree(&self) -> bool { !self.edited.is_empty() }
 
     /// The driver is a scratch file outside the project.
-    pub fn scratch(&self) -> bool { matches!(self.recipe.driver, Driver::Scratch { .. }) }
+    pub fn scratch(&self) -> bool { matches!(self.recipe.driver, Driver::Scratch { .. } | Driver::Module { .. }) }
 
     /// The command as one line, each argument quoted when it needs it.
     pub fn command_line(&self) -> String {
@@ -273,7 +300,7 @@ impl Plan {
         text.push_str(&format!("The driver: {}\n", self.summary));
         text.push_str(&format!("Runs: {}\n", self.command_line()));
         text.push_str(&match self.worktree() {
-            true => "In: a throwaway copy of the project (a Git worktree), removed afterwards\n".to_owned(),
+            true => "In: a throwaway copy of the project (a Git worktree with your uncommitted changes), removed afterwards\n".to_owned(),
             false => format!("In: {}\n", self.root.display()),
         });
         let names = |files: &[File]| files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>().join(", ");

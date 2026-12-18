@@ -48,6 +48,10 @@ pub struct Submission {
     /// (`The steps need a browser: they read window.location`). Lenz then runs nothing.
     #[serde(default)]
     pub not_recordable: Option<String>,
+    /// Only when the recipe's driver is a test module: the existing project file it goes in (`src/cart.rs`), whose
+    /// private items it can then use. Lenz adds the module there in a throwaway copy of the project.
+    #[serde(default)]
+    pub module: Option<String>,
 }
 
 /// A file and its whole text.
@@ -69,6 +73,8 @@ pub struct Rules {
     pub stand_ins: Vec<String>,
     /// Where the probes come from.
     pub probes: Probes,
+    /// The driver is a test module Lenz adds to an existing project file the submission names in `module`.
+    pub module: bool,
 }
 
 /// Where a recipe's probes come from, which decides what its driver must contain.
@@ -94,6 +100,8 @@ pub struct Recording {
     pub stand_ins: Vec<String>,
     /// The Agent's reason the steps cannot be recorded; the rest is then empty.
     pub not_recordable: Option<String>,
+    /// The project file the driver goes in as a test module, for a recipe whose driver is one.
+    pub module: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -118,7 +126,8 @@ pub fn check(submission: &Submission, rules: &Rules, snapshot: &dyn Snapshot) ->
     if let Some(why) = submission.not_recordable.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
         problems.text("not_recordable", why, REASON, false);
         if !submission.driver.trim().is_empty() { problems.add("driver", "leave it empty with not_recordable"); }
-        let recording = Recording { summary: String::new(), driver: String::new(), created: Vec::new(), edited: Vec::new(), stand_ins: Vec::new(), not_recordable: Some(why.to_owned()) };
+        let recording = Recording { summary: String::new(), driver: String::new(), created: Vec::new(), edited: Vec::new(), stand_ins: Vec::new(),
+            not_recordable: Some(why.to_owned()), module: None };
         return problems.finish(WHAT, recording);
     }
     problems.text("summary", &submission.summary, SUMMARY, false);
@@ -129,6 +138,14 @@ pub fn check(submission: &Submission, rules: &Rules, snapshot: &dyn Snapshot) ->
         Probes::Written if !submission.driver.contains(PROBE_ENV) => problems.add("driver", format!("write the probes to the file named by the {PROBE_ENV} environment variable")),
         Probes::Run if !submission.driver.contains("record(") => problems.add("driver", "define record(...) and make the call in it: Lenz's helper records while it runs"),
         Probes::Written | Probes::Loaded | Probes::Run => {}
+    }
+    let module = submission.module.as_deref().map(str::trim).filter(|m| !m.is_empty());
+    match (rules.module, module) {
+        (true, None) => problems.add("module", "name the existing project file the test module goes in"),
+        (true, Some(path)) if !project_relative(path) => problems.add("module", format!("{path:?} is not a path inside the project; give it relative to the project folder")),
+        (true, Some(path)) if snapshot.text(path).is_none() => problems.add("module", format!("{path} is not in the project; name an existing file")),
+        (false, Some(_)) => problems.add("module", "this recipe's driver is not a test module; leave it out"),
+        (true, Some(_)) | (false, None) => {}
     }
     let mut seen: Vec<String> = Vec::new();
     let mut files = |list: &[FileIn], field: &str, allowed: bool, why: &str, existing: bool, problems: &mut Problems| {
@@ -158,7 +175,7 @@ pub fn check(submission: &Submission, rules: &Rules, snapshot: &dyn Snapshot) ->
     }
     let copy = |list: &[FileIn]| list.iter().map(|f| File { path: f.path.clone(), content: f.content.clone() }).collect();
     let recording = Recording { summary: submission.summary.trim().to_owned(), driver: submission.driver.clone(), created: copy(&submission.created),
-        edited: copy(&submission.edited), stand_ins: submission.stand_ins.clone(), not_recordable: None };
+        edited: copy(&submission.edited), stand_ins: submission.stand_ins.clone(), not_recordable: None, module: module.map(str::to_owned) };
     problems.finish(WHAT, recording)
 }
 
@@ -188,7 +205,7 @@ mod tests {
 
     #[test]
     fn created_files_are_new_edited_files_exist_and_paths_stay_inside() {
-        let rules = Rules { create: true, edit: true, stand_ins: vec![], probes: Probes::Written };
+        let rules = Rules { create: true, edit: true, stand_ins: vec![], probes: Probes::Written, module: false };
         let driver = "ENV['LENZ_PROBE_FILE']";
         let refused = submitted(serde_json::json!({ "summary": "x", "driver": driver,
             "created": [{"path": "cart.rb", "content": ""}, {"path": "../out.rb", "content": ""}, {"path": "t.rb", "content": ""}],
@@ -205,7 +222,7 @@ mod tests {
 
     #[test]
     fn the_recipes_stand_ins_are_required_and_named_plainly() {
-        let rules = Rules { create: false, edit: false, stand_ins: vec!["rm".into(), "curl".into()], probes: Probes::Written };
+        let rules = Rules { create: false, edit: false, stand_ins: vec!["rm".into(), "curl".into()], probes: Probes::Written, module: false };
         let driver = "rm() { :; }; echo > \"$LENZ_PROBE_FILE\"";
         let refused = submitted(serde_json::json!({ "summary": "x", "driver": driver, "stand_ins": ["rm", "rm -rf"] }), &rules).unwrap_err();
         let text = refused.to_string();
@@ -229,6 +246,21 @@ mod tests {
         assert!(refused.to_string().contains("driver: load Lenz's probe helper from the path in the LENZ_PROBE_HELPER environment variable"), "{refused}");
         let driver = "require ENV.fetch(\"LENZ_PROBE_HELPER\")\nLenzProbe.record { Cart.new.add(1) }\n";
         assert!(submitted(serde_json::json!({ "summary": "x", "driver": driver }), &rules).is_ok());
+    }
+
+    #[test]
+    fn a_test_module_driver_names_the_existing_file_it_goes_in() {
+        let rules = Rules { probes: Probes::Run, module: true, ..Rules::default() };
+        let snapshot = Files::new(&[("src/cart.rs", "pub fn add() {}\n")]);
+        let driver = "use super::*;\n#[test]\nfn record() { add(); }\n";
+        let submit = |module: serde_json::Value, rules: &Rules| check(&serde_json::from_value(serde_json::json!({ "summary": "x", "driver": driver, "module": module })).unwrap(), rules, &snapshot);
+        assert_eq!(submit(serde_json::json!("src/cart.rs"), &rules).unwrap().module.as_deref(), Some("src/cart.rs"));
+        let refused = |module, rules: &Rules| submit(module, rules).unwrap_err().to_string();
+        assert!(refused(serde_json::Value::Null, &rules).contains("module: name the existing project file the test module goes in"));
+        assert!(refused(serde_json::json!("src/missing.rs"), &rules).contains("module: src/missing.rs is not in the project"));
+        assert!(refused(serde_json::json!("../x.rs"), &rules).contains("is not a path inside the project"));
+        let plain = Rules { probes: Probes::Run, ..Rules::default() };
+        assert!(refused(serde_json::json!("src/cart.rs"), &plain).contains("module: this recipe's driver is not a test module; leave it out"));
     }
 
     #[test]
