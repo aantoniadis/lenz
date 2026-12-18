@@ -122,10 +122,21 @@ pub struct Row {
     pub kind: RowKind,
     pub text: String,
     pub marks: Vec<(Range<usize>, Mark)>,
+    /// Set, it goes on with the line of the row before it, which was wrapped.
+    pub joins: Option<Join>,
+}
+
+/// How a wrapped row goes on with the one before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Join {
+    /// A space was between them.
+    pub space: bool,
+    /// The bytes of indentation it starts with.
+    pub lead: usize,
 }
 
 impl Row {
-    fn plain(turn: usize, kind: RowKind, text: String) -> Row { Row { turn, kind, text, marks: Vec::new() } }
+    fn plain(turn: usize, kind: RowKind, text: String) -> Row { Row { turn, kind, text, marks: Vec::new(), joins: None } }
 }
 
 /// A piece of an answer before it is wrapped: a paragraph, a heading, a list item, a table row or one line of code.
@@ -211,16 +222,19 @@ fn wrap_block(turn: usize, block: &Block, cols: usize, out: &mut Vec<Row>) {
     let lead_w = wrap::width(lead);
     let room = cols.saturating_sub(lead_w).max(1);
     let hang = wrap::continuation_indent(&block.text, room);
-    let mut from = 0;
+    let (mut from, mut space) = (0, false);
     for (n, to) in wrap::wrap_starts(&block.text, room).into_iter().chain([block.text.len()]).enumerate() {
         // Spaces at a row's edge hang past it: they are not drawn.
-        let shown = block.text.get(from..to).unwrap_or_default().trim_end();
+        let whole = block.text.get(from..to).unwrap_or_default();
+        let shown = whole.trim_end();
         let prefix = if n == 0 { lead.to_owned() } else { " ".repeat(lead_w + hang) };
         let marks = block.marks.iter().filter_map(|(range, mark)| {
             let (start, end) = (range.start.max(from), range.end.min(from + shown.len()));
             (start < end).then(|| (prefix.len() + start - from..prefix.len() + end - from, *mark))
         }).collect();
-        out.push(Row { turn, kind: block.kind, text: format!("{prefix}{shown}"), marks });
+        let joins = (n > 0).then_some(Join { space, lead: prefix.len() });
+        space = shown.len() < whole.len();
+        out.push(Row { turn, kind: block.kind, text: format!("{prefix}{shown}"), marks, joins });
         from = to;
     }
 }
@@ -250,7 +264,7 @@ fn cite_rows(n: usize, turn: &Turn, cols: usize, out: &mut Vec<Row>) {
 /// What an Agent does now, on one row.
 fn live_row(n: usize, kind: RowKind, text: &str, cols: usize) -> Row {
     let text = crate::chrome::ellipsize(&visible(text), cols);
-    Row { turn: n, kind, marks: vec![(0..text.len(), Mark::Live)], text }
+    Row { turn: n, kind, marks: vec![(0..text.len(), Mark::Live)], text, joins: None }
 }
 
 /// A card: what was asked and how it went on one ground, as a question and what it attached are, then the way to
@@ -268,7 +282,7 @@ fn card_rows(n: usize, card: &Card, opens: bool, cols: usize, out: &mut Vec<Row>
     if opens {
         out.push(Row::plain(n, RowKind::Blank, String::new()));
         let text = crate::chrome::ellipsize(card.kind.open_label(), cols);
-        out.push(Row { turn: n, kind: RowKind::Cites, marks: vec![(0..text.len(), Mark::Open { kind: card.kind, view: card.view })], text });
+        out.push(Row { turn: n, kind: RowKind::Cites, marks: vec![(0..text.len(), Mark::Open { kind: card.kind, view: card.view })], text, joins: None });
     }
 }
 

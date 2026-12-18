@@ -306,6 +306,8 @@ pub(crate) struct App {
     pub(crate) chat_drag: Option<u16>,
     /// When to draw the light over what an Agent does now again.
     pub(crate) agent_light: Option<Instant>,
+    /// Whether a press in the conversation is held.
+    pub(crate) chat_pick: bool,
     /// Keys go to the Sketch panel's list.
     #[cfg(feature = "ai")]
     pub sketch_focus: bool,
@@ -422,6 +424,7 @@ impl App {
             #[cfg(feature = "ai")]
             chat_drag: None,
             agent_light: None,
+            chat_pick: false,
             #[cfg(feature = "ai")]
             sketch_focus: false,
             #[cfg(feature = "ai")]
@@ -3661,7 +3664,7 @@ impl App {
             }
         }
         #[cfg(feature = "ai")]
-        if self.chat_edge(event) { return; }
+        if self.chat_edge(event) || self.chat_selecting(event) { return; }
         // A dialog opened mid-drag ends it, keeping the size from before.
         if self.modal.is_some() { self.explorer_drag = None; self.split_drag = None; self.results_drag = None; self.results_list_drag = None; self.terminal_resize = None; self.scrollbar_drag = None; }
         // The results heading drags the panel's share of the height.

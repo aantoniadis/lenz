@@ -3,6 +3,7 @@
 //! the core's chat commands; the pane keeps only its width, its scroll and whether it has the keys.
 use super::*;
 use code_core::agent::chat::CardKind;
+use code_core::agent::chat::select::{Selection, Spot};
 use code_core::agent::chat::rows::{self, legible, lift, quiet, Mark, Row, RowKind};
 use code_core::session::{ChatAct, ChatCommand, ChatHit, ChatKey, ChipKind};
 use crate::app::{key_press, Focus};
@@ -196,7 +197,41 @@ impl App {
         self.layout.chat.controls.iter().find(|(rect, hit)| hit.tip().is_some() && rect.contains(ratatui::layout::Position::new(x, y))).map(|(_, hit)| *hit)
     }
 
-    /// A pointer event over the pane: a control runs, the composer takes the caret, the wheel scrolls.
+    /// The place in the conversation nearest to a cell, with its rows: past its top or bottom, on the edge row in view.
+    fn chat_spot(&self, x: u16, y: u16) -> Option<(std::rc::Rc<Vec<Row>>, usize, Spot)> {
+        let (body, most) = (self.layout.chat.body, self.layout.chat.most);
+        let (_, cols, rows) = self.chat_rows.as_ref()?;
+        let row = most - self.chat_scroll.min(most) + usize::from(y.saturating_sub(body.y).min(body.height.saturating_sub(1)));
+        // Below its last row is that row's end.
+        let spot = match rows.last() {
+            Some(last) if row >= rows.len() => Spot { row: rows.len() - 1, at: last.text.len() },
+            _ => Spot::near(rows, row, f32::from(x.saturating_sub(body.x + 1)))?,
+        };
+        Some((rows.clone(), *cols, spot))
+    }
+
+    /// The pointer after a press in the conversation, until it is released: the selection goes with it, and past an
+    /// edge the rows scroll. `true` when the event was the drag's.
+    pub(crate) fn chat_selecting(&mut self, event: MouseEvent) -> bool {
+        if !self.chat_pick { return false; }
+        match event.kind {
+            MouseEventKind::Drag(MouseButton::Left) if self.modal.is_none() => {
+                let chat = &self.layout.chat;
+                if event.row < chat.body.y { self.chat_scroll = self.chat_scroll.saturating_add(1).min(chat.most); }
+                if event.row >= chat.body.bottom() { self.chat_scroll = self.chat_scroll.saturating_sub(1); }
+                let held = self.session.state().chat().and_then(|v| v.selection);
+                if let Some(((rows, _, spot), held)) = self.chat_spot(event.column, event.row).zip(held) {
+                    self.dispatch(Command::Chat(ChatCommand::Select(Some(held.drag(&rows, spot)))));
+                }
+                true
+            }
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => false,
+            _ => { self.chat_pick = false; event.kind == MouseEventKind::Up(MouseButton::Left) }
+        }
+    }
+
+    /// A pointer event over the pane: a control runs, the composer takes the caret, the conversation starts a selection
+    /// (two presses take the word, three the paragraph), the wheel scrolls.
     pub(crate) fn chat_mouse(&mut self, event: MouseEvent) {
         let point = ratatui::layout::Position::new(event.column, event.row);
         match event.kind {
@@ -211,6 +246,12 @@ impl App {
                         ChatAct::Run(id) => self.run(id),
                         ChatAct::Go { kind, view } => self.open_card(kind, view),
                     };
+                }
+                if self.layout.chat.body.contains(point) && let Some((rows, cols, spot)) = self.chat_spot(event.column, event.row) {
+                    let clicks = crate::app::count_click(&mut self.terminal_clicks, (event.column, event.row));
+                    let before = self.session.state().chat().and_then(|v| v.selection).filter(|_| event.modifiers.contains(KeyModifiers::SHIFT));
+                    self.chat_pick = clicks == 1;
+                    return self.dispatch(Command::Chat(ChatCommand::Select(Some(Selection::press(&rows, cols, spot, usize::from(clicks), before)))));
                 }
                 let field = self.layout.chat.field;
                 if !field.contains(point) { return; }
@@ -228,6 +269,7 @@ impl App {
                     caret = range.start + at + grapheme.len();
                 }
                 self.dispatch(Command::Chat(ChatCommand::Edit(field_edit::Command::Select { anchor: caret, caret })));
+                self.dispatch(Command::Chat(ChatCommand::Select(None)));
             }
             MouseEventKind::ScrollUp => self.chat_scroll = self.chat_scroll.saturating_add(3).min(self.layout.chat.most),
             MouseEventKind::ScrollDown => self.chat_scroll = self.chat_scroll.saturating_sub(3),
@@ -294,6 +336,7 @@ impl App {
         self.chat_seen = rows.len();
         self.chat_scroll = self.chat_scroll.min(most);
         let first = most - self.chat_scroll;
+        let picked = view.selection.and_then(|s| s.span(&rows));
         let mut controls: Vec<(Rect, ChatHit)> = Vec::new();
         let now = std::time::Instant::now();
         self.agent_light = self.session.state().agent_works().then(|| now + code_core::agent::wait::TICK);
@@ -373,6 +416,11 @@ impl App {
                 RowKind::Failed => marked(buf, at, row, style(legible(p, p.error, p.sidebar_bg), p.sidebar_bg), p.sidebar_bg, p),
                 RowKind::Text => marked(buf, at, row, style(p.fg, p.sidebar_bg), p.sidebar_bg, p),
                 RowKind::Heading => marked(buf, at, row, style(p.fg, p.sidebar_bg).add_modifier(Modifier::BOLD), p.sidebar_bg, p),
+            }
+            if let Some(range) = picked.and_then(|span| Selection::within(span, first + n, row)) {
+                let cell = |to: usize| wrap::width(row.text.get(..to).unwrap_or_default()).min(cols) as u16;
+                let (from, to) = (cell(range.start), cell(range.end));
+                buf.set_style(Rect::new(at.x + from, y, to.saturating_sub(from), 1), style(p.fg, p.sel_bg));
             }
         }
         lenz_terminal_ui::scroll_thumb(buf, inner.right() - 1, body_top, visible as u16, (rows.len(), first, visible), style(dim, p.sidebar_bg));

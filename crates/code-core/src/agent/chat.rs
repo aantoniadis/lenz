@@ -12,6 +12,7 @@ use super::sketch::SketchView;
 
 pub mod mention;
 pub mod rows;
+pub mod select;
 
 pub use super::lineage::{Status, MAX_LOG};
 
@@ -302,6 +303,8 @@ pub struct ChatView {
     pub cursor: field_edit::Cursor,
     /// The files an `@word` of it offers, as last asked for: see [`ChatView::mention`].
     pub(crate) mention: Option<mention::Mention>,
+    /// What is selected of the transcript: see [`select::Selection`].
+    pub selection: Option<select::Selection>,
     /// Whether the pane shows; hidden, the conversation is kept.
     pub shown: bool,
 }

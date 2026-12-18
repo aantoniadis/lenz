@@ -428,7 +428,7 @@ fn gui_ai_features_off_takes_the_chat_pane_away_and_gives_the_files_its_width(cx
     assert_eq!(panes(&mut v, &f).iter().map(|(bar, text, _)| (bar.1, text.right())).collect::<Vec<_>>(), before.iter().map(|(bar, text, _)| (bar.1, text.right())).collect::<Vec<_>>());
     v.simulate_keystrokes("f10");
     let rows: Vec<String> = f.view.read_with(&v, |r, _| r.modal_rows().into_iter().map(|row| row.0).collect());
-    for id in [CommandId::AiChat, CommandId::ChatNew, CommandId::ChatCopyAnswer, CommandId::WidenChat, CommandId::NarrowChat] {
+    for id in [CommandId::AiChat, CommandId::ChatNew, CommandId::ChatCopyAnswer, CommandId::ChatCopySelection, CommandId::WidenChat, CommandId::NarrowChat] {
         assert!(!rows.iter().any(|l| l.starts_with(id.label())), "{} is offered while AI is off", id.label());
     }
     v.simulate_keystrokes("escape");
@@ -963,5 +963,65 @@ fn gui_chat_takes_files_dragged_from_the_explorer_a_tab_and_outside_right_after_
         });
         assert_eq!(pinned(&mut v), ["orders.rb ×"], "typed: {typed}");
     }
+    unchanged(cx, &f, &root);
+}
+
+/// The middle of the `col`th column of the row in view that has `text`.
+fn place(v: &mut VisualTestContext, f: &Fixture, text: &str, col: f32) -> gpui::Point<Pixels> {
+    draw(v);
+    f.view.update(v, |r, _| {
+        let w = r.char_w;
+        let l = r.chat_layout().unwrap();
+        let n = l.rows.iter().skip(l.first).take(l.visible).position(|row| row.text.contains(text)).unwrap_or_else(|| panic!("no row with {text}"));
+        gpui::point(l.body.left() + px(10.0 + (col + 0.2) * w), l.body.top() + px((n as f32 + 0.5) * line_h()))
+    })
+}
+
+#[gpui::test]
+fn gui_chat_text_is_selected_by_drags_and_double_presses_and_copied(cx: &mut TestAppContext) {
+    let (f, root) = chat_fixture(cx, vec![answer(ANSWER, &[("cart.rb", 2, 4)])]);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    draw(&mut v);
+    open_chat(&mut v, &f);
+    ask(cx, &mut v, &f, "Why the cast?");
+    let copied = |v: &mut VisualTestContext| { let text = v.read_from_clipboard().and_then(|c| c.text()); v.write_to_clipboard(ClipboardItem::new_string("before".into())); text };
+    copied(&mut v);
+    // A drag from one row to another, then Copy with the keys.
+    let (from, to) = (place(&mut v, &f, "qty is cast", 4.0), place(&mut v, &f, "• two", 5.0));
+    v.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
+    v.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
+    assert!(f.view.update(&mut v, |r, _| r.chat_layout().unwrap().picked.is_some()), "shown while it is dragged");
+    v.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
+    // Released, the pointer selects no further.
+    let away = place(&mut v, &f, "Why the cast?", 0.0);
+    v.simulate_mouse_move(away, None, Modifiers::default());
+    v.simulate_keystrokes("ctrl-c");
+    assert_eq!(copied(&mut v).as_deref(), Some("is cast with to_i in the cart.\n\n  • one\n  • t"));
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    assert_eq!(cx.update(|cx| cx.read_from_primary()).and_then(|c| c.text()).as_deref(), Some("is cast with to_i in the cart.\n\n  • one\n  • t"));
+    // Two presses take a word, and the menu copies it.
+    let word = place(&mut v, &f, "count = qty", 2.0);
+    v.simulate_event(gpui::MouseDownEvent { button: MouseButton::Left, position: word, modifiers: Modifiers::default(), click_count: 2, first_mouse: false });
+    v.simulate_event(gpui::MouseUpEvent { button: MouseButton::Left, position: word, modifiers: Modifiers::default(), click_count: 2 });
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().disabled(CommandId::ChatCopySelection)), None);
+    v.update(|window, cx| f.view.update(cx, |r, cx| r.run(CommandId::ChatCopySelection, window, cx)));
+    assert_eq!(copied(&mut v).as_deref(), Some("count"));
+    // A drag held past the top scrolls on, and the selection goes with it.
+    v.simulate_resize(gpui::size(px(900.0), px(330.0)));
+    draw(&mut v);
+    let top = f.view.update(&mut v, |r, _| { let l = r.chat_layout().unwrap(); assert!(l.first > 2, "{} rows above", l.first); gpui::point(l.body.left() + px(12.0), l.body.top() - px(40.0)) });
+    let start = place(&mut v, &f, "count = qty", 3.0);
+    v.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+    v.simulate_mouse_move(top, MouseButton::Left, Modifiers::default());
+    for _ in 0..60 { v.executor().advance_clock(lenz_gpui::scroll::DRAG_TICK); v.run_until_parked(); }
+    draw(&mut v);
+    let (first, picked) = f.view.update(&mut v, |r, _| { let l = r.chat_layout().unwrap(); (l.first, l.picked) });
+    assert!(first == 0 && picked.is_some_and(|(from, _)| from.row == 0), "{first} {picked:?}");
+    v.simulate_mouse_up(top, MouseButton::Left, Modifiers::default());
+    // A press in the composer takes it off, and its own text is what Copy takes.
+    let field = f.view.update(&mut v, |r, _| r.chat_layout().unwrap().field.center());
+    v.simulate_click(field, Modifiers::default());
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().disabled(CommandId::ChatCopySelection)), Some("Select text of the chat with the mouse first"));
     unchanged(cx, &f, &root);
 }

@@ -9,6 +9,7 @@ use super::*;
 use super::lineage_work::{NO_PROJECT, NO_PROJECT_FILE};
 use crate::agent::chat::{mention::{self, Mention}, rows, Attached, Card, CardKind, ChatView, Kept, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
 use crate::agent::lineage::Status;
+use crate::agent::chat::select::Selection;
 use crate::agent::wait::Wait;
 use lenz_agent::ask::{self, Place, Runner, Said};
 use lenz_agent::config::{Agent, Feature};
@@ -21,6 +22,7 @@ use lenz_content::field_edit;
 const BUSY: &str = "Wait for the answer, or cancel it";
 const NOT_RUNNING: &str = "No chat answer is running";
 const NO_ANSWER: &str = "The chat has no answer yet";
+const NO_SELECTION: &str = "Select text of the chat with the mouse first";
 const HIDDEN: &str = "The chat is not shown";
 const EMPTY: &str = "The chat has no conversation yet";
 const NO_MESSAGE: &str = "Type a question first";
@@ -69,6 +71,10 @@ pub enum ChatCommand {
     OpenCite { turn: usize, cite: usize },
     /// Copy a turn's answer as the Agent wrote it; `None` copies the newest answer.
     Copy(Option<usize>),
+    /// Select text of the transcript, or nothing.
+    Select(Option<Selection>),
+    /// Copy the selected text.
+    CopySelection,
 }
 
 /// A control of the chat pane, the same in both adapters: each places and draws its own, and runs what a press does
@@ -220,7 +226,7 @@ impl ChatKey {
     /// Whether `id` is one of the pane's own commands: its binding runs it from the composer, and chosen from a menu
     /// the composer opened it leaves the keys in the composer (AI Chat hides the pane instead).
     pub fn own(id: CommandId) -> bool {
-        matches!(id, CommandId::AiChat | CommandId::ChatNew | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::WidenChat | CommandId::NarrowChat)
+        matches!(id, CommandId::AiChat | CommandId::ChatNew | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::ChatCopySelection | CommandId::WidenChat | CommandId::NarrowChat)
     }
 }
 
@@ -271,6 +277,7 @@ fn command_of(id: CommandId) -> Option<ChatCommand> {
         CommandId::ChatNew => ChatCommand::New,
         CommandId::CancelChat => ChatCommand::Cancel,
         CommandId::ChatCopyAnswer => ChatCommand::Copy(None),
+        CommandId::ChatCopySelection => ChatCommand::CopySelection,
         _ => return None,
     })
 }
@@ -355,6 +362,12 @@ impl State {
         chat.into_iter().chain(lineage).chain(sketch)
     }
 
+    /// The selected text of the transcript, while its rows still say it.
+    pub fn chat_selected_text(&self) -> Option<String> {
+        let selection = self.chat.as_ref()?.selection?;
+        selection.text(&self.chat_rows(selection.cols()))
+    }
+
     /// Whether the panes have a line that moves: an adapter then draws again every [`crate::agent::wait::TICK`].
     pub fn agent_works(&self) -> bool { self.agent_waits().next().is_some() }
 
@@ -431,6 +444,8 @@ impl Session {
         let view = self.state.chat.as_ref().filter(|v| v.shown)?;
         match key.name {
             "enter" => Some(Command::Chat(ChatCommand::Send)),
+            // Copy takes the transcript's selection unless the composer has one of its own.
+            _ if key.command() == Some(field_edit::Command::Copy) && view.cursor.selection(&view.draft).is_none() && view.selection.is_some() => Some(Command::Chat(ChatCommand::CopySelection)),
             // With nothing typed, Backspace takes the last reference off.
             "backspace" if view.draft.is_empty() => self.state.chat_attached().len().checked_sub(1).map(|last| Command::Chat(ChatCommand::Remove(last))),
             _ => key.command().map(|c| Command::Chat(ChatCommand::Edit(c))),
@@ -482,6 +497,7 @@ impl Session {
             CommandId::ChatNew => view.is_none_or(|v| v.turns.is_empty() && v.pinned.is_empty()).then_some(EMPTY),
             CommandId::CancelChat => view.is_none_or(|v| v.running().is_none()).then_some(NOT_RUNNING),
             CommandId::ChatCopyAnswer => view.is_none_or(|v| v.turns.iter().all(|t| t.answer.is_none())).then_some(NO_ANSWER),
+            CommandId::ChatCopySelection => self.state.chat_selected_text().is_none().then_some(NO_SELECTION),
             CommandId::WidenChat | CommandId::NarrowChat => view.is_none_or(|v| !v.shown).then_some(HIDDEN),
             _ => None,
         }
@@ -560,6 +576,16 @@ impl Session {
                 let Some(answer) = answered.and_then(|t| t.answer.clone()) else { return Effect::default() };
                 self.state.messages.push("Copied the answer".into());
                 Effect { repaint: true, copy: Some(answer), ..Effect::default() }
+            }
+            ChatCommand::Select(selection) => {
+                // One selection at a time: what Copy takes is what the pane shows.
+                if let Some(view) = self.state.chat.as_mut() { view.selection = selection; view.cursor.anchor = None; }
+                Effect { repaint: true, ..Effect::default() }
+            }
+            ChatCommand::CopySelection => {
+                let Some(text) = self.state.chat_selected_text() else { return Effect::default() };
+                self.state.messages.push("Copied".into());
+                Effect { repaint: true, copy: Some(text), ..Effect::default() }
             }
             ChatCommand::OpenCite { turn, cite } => {
                 let Some(cite) = self.state.chat.as_ref().and_then(|v| v.turns.get(turn)).and_then(|t| t.cites.get(cite)) else { return Effect::default() };

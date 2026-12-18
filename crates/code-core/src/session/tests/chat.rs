@@ -637,7 +637,7 @@ fn an_answer_is_copied_a_reference_taken_off_is_offered_and_backspace_takes_the_
     let d = tempfile::tempdir().unwrap();
     let said = "It is **cast** in `cart.rb`.";
     let mut f = fixture(d.path(), LOCAL, vec![answer(said, &[])]);
-    for id in [CommandId::ChatCopyAnswer, CommandId::WidenChat, CommandId::NarrowChat] { assert!(id.is_ai(), "{id:?}"); }
+    for id in [CommandId::ChatCopyAnswer, CommandId::ChatCopySelection, CommandId::WidenChat, CommandId::NarrowChat] { assert!(id.is_ai(), "{id:?}"); }
     assert_eq!(f.s.disabled(CommandId::ChatCopyAnswer), Some("The chat has no answer yet"));
     assert_eq!(f.s.disabled(CommandId::WidenChat), Some("The chat is not shown"));
     assert!(chat(&mut f.s, ChatCommand::Copy(None)).copy.is_none(), "no chat, nothing to copy");
@@ -726,7 +726,7 @@ fn the_panes_keys_chips_and_controls_mean_the_same_to_both_adapters() {
     // The pane's keys: menus pass on, its own commands run, the rest edits, scrolls, leaves or does nothing.
     assert_eq!(f.s.chat_pane_key(&named("p"), Some(CommandId::FindAction)), ChatKey::Menu);
     assert_eq!(f.s.chat_pane_key(&named("f10"), None), ChatKey::Menu);
-    for id in [CommandId::AiChat, CommandId::ChatNew, CommandId::CancelChat, CommandId::ChatCopyAnswer, CommandId::WidenChat, CommandId::NarrowChat] {
+    for id in [CommandId::AiChat, CommandId::ChatNew, CommandId::CancelChat, CommandId::ChatCopyAnswer, CommandId::ChatCopySelection, CommandId::WidenChat, CommandId::NarrowChat] {
         assert_eq!(f.s.chat_pane_key(&named("x"), Some(id)), ChatKey::Run(id));
         assert!(ChatKey::own(id), "{id:?} chosen from a menu the composer opened leaves the keys there");
     }

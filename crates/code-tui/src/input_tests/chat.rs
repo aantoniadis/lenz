@@ -691,7 +691,7 @@ fn tui_ai_features_off_takes_the_chat_pane_and_its_commands_away() {
     for gone in ["Why to_i?", "New Chat", PLACEHOLDER, HINT] { assert!(!screen.contains(gone), "{gone} still shows:\n{screen}"); }
     press(&mut a, KeyCode::F(10));
     let labels: Vec<String> = a.choices().into_iter().map(|c| c.label).collect();
-    for id in [CommandId::AiChat, CommandId::ChatNew, CommandId::ChatAddSelection, CommandId::ChatCopyAnswer, CommandId::WidenChat, CommandId::NarrowChat] {
+    for id in [CommandId::AiChat, CommandId::ChatNew, CommandId::ChatAddSelection, CommandId::ChatCopyAnswer, CommandId::ChatCopySelection, CommandId::WidenChat, CommandId::NarrowChat] {
         assert!(!labels.iter().any(|l| l.ends_with(id.label())), "{} is offered while AI is off", id.label());
     }
     press(&mut a, KeyCode::Esc);
@@ -973,5 +973,54 @@ fn tui_chat_an_at_sign_lists_the_projects_files_for_keys_and_clicks_in_any_size(
     assert!(offered(&mut a, 100, 30).is_empty() && a.chat_has_keys());
     press(&mut a, KeyCode::Esc);
     assert!(!a.chat_has_keys());
+    unchanged(&mut a, &root);
+}
+
+/// The cell of the `col`th column of the row in view that has `text`.
+fn place(a: &mut App, text: &str, col: u16) -> (u16, u16) {
+    let screen = draw_screen(a, 120, 40);
+    let area = a.layout.chat.area;
+    let y = lines(&screen, 120).iter().position(|l| l.chars().skip(usize::from(area.x)).collect::<String>().contains(text)).unwrap_or_else(|| panic!("no row with {text}: {screen}"));
+    (a.layout.chat.body.x + 1 + col, y as u16)
+}
+
+#[test]
+fn tui_chat_text_is_selected_by_drags_and_double_presses_and_copied() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut a, root) = chat_app(d.path(), LOCAL, scripted(vec![answer(ANSWER, &[("cart.rb", 2, 4)])]));
+    palette(&mut a, "ai chat");
+    ask(&mut a, "Why the cast?");
+    // A drag from one row to another, then Copy with the keys.
+    let ((x, y), (to_x, to_y)) = (place(&mut a, "qty is cast", 4), place(&mut a, "• two", 5));
+    mouse(&mut a, MouseEventKind::Down(MouseButton::Left), x, y);
+    mouse(&mut a, MouseEventKind::Drag(MouseButton::Left), to_x, to_y);
+    mouse(&mut a, MouseEventKind::Up(MouseButton::Left), to_x, to_y);
+    // Released, the pointer selects no further.
+    mouse(&mut a, MouseEventKind::Moved, x, y - 3);
+    key(&mut a, KeyCode::Char('c'), KeyModifiers::CONTROL);
+    assert_eq!(a.copy.take().as_deref(), Some("is cast with to_i in the cart.\n\n  • one\n  • t"));
+    shot(&mut a, 120, 40, "chat-selected");
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+    terminal.draw(|f| a.draw(f)).unwrap();
+    let ground = |x: u16, y: u16| terminal.backend().buffer()[(x, y)].bg;
+    assert!(ground(x, y) != ground(x - 1, y) && ground(x, y) == ground(to_x - 1, to_y) && ground(to_x, to_y) == ground(x - 1, y), "only what is selected is on its ground");
+    // Two presses take a word, and the palette copies it.
+    let (x, y) = place(&mut a, "count = qty", 2);
+    for _ in 0..2 { mouse(&mut a, MouseEventKind::Down(MouseButton::Left), x, y); mouse(&mut a, MouseEventKind::Up(MouseButton::Left), x, y); }
+    palette(&mut a, "copy chat selection");
+    assert_eq!(a.copy.take().as_deref(), Some("count"));
+    // A drag past the top scrolls on, and the selection goes with it.
+    draw(&mut a, 120, 14);
+    let (body, most) = (a.layout.chat.body, a.layout.chat.most);
+    assert!(most > 2, "{most} rows above");
+    mouse(&mut a, MouseEventKind::Down(MouseButton::Left), body.x + 3, body.y + 1);
+    for n in 0..most as u16 + 2 { mouse(&mut a, MouseEventKind::Drag(MouseButton::Left), body.x + 1 + n % 2, body.y - 1); }
+    mouse(&mut a, MouseEventKind::Up(MouseButton::Left), body.x + 1, body.y - 1);
+    assert_eq!(a.chat_scroll, most);
+    assert!(a.session.state().chat_selected_text().is_some_and(|t| t.contains("y the cast?")), "{:?}", a.session.state().chat_selected_text());
+    // A press in the composer takes it off.
+    let field = a.layout.chat.field;
+    click(&mut a, field.x + 1, field.y);
+    assert_eq!(a.session.disabled(CommandId::ChatCopySelection), Some("Select text of the chat with the mouse first"));
     unchanged(&mut a, &root);
 }

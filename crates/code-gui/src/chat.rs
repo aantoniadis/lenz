@@ -5,6 +5,7 @@
 use super::*;
 use code_core::agent::chat::CardKind;
 use code_core::agent::chat::mention::MentionRow;
+use code_core::agent::chat::select::{Selection, Spot};
 use code_core::agent::chat::rows::{self, legible, lift, quiet, Mark, Row, RowKind};
 use code_core::session::{ChatAct, ChatChip, ChatCommand, ChatKey};
 pub(super) use code_core::session::{ChatHit, ChipKind};
@@ -37,6 +38,9 @@ pub(super) struct ChatLayout {
     /// The transcript's rows and the part of them that shows.
     pub body: Bounds<Pixels>,
     pub rows: std::rc::Rc<Vec<Row>>,
+    /// The columns they were laid out in, and what is selected of them.
+    pub cols: usize,
+    pub picked: Option<(Spot, Spot)>,
     /// For the turns whose row says what an Agent does now: how far the light over it is, and how long it has taken.
     pub waits: Vec<(usize, std::time::Duration, String)>,
     pub first: usize,
@@ -118,6 +122,15 @@ impl ChatLayout {
             }
         }
         out
+    }
+
+    /// The place in the conversation nearest to a point: past its top or bottom, on the edge row in view.
+    fn spot(&self, at: gpui::Point<Pixels>, char_w: f32) -> Option<Spot> {
+        let down = (f32::from(at.y - self.body.top()) / line_h()).floor();
+        let row = self.first + (down.max(0.0) as usize).min(self.visible.saturating_sub(1));
+        // Below its last row is that row's end.
+        if row >= self.rows.len() { return self.rows.last().map(|last| Spot { row: self.rows.len() - 1, at: last.text.len() }); }
+        Spot::near(&self.rows, row, (f32::from(at.x - self.body.left()) - PAD) / char_w)
     }
 
     /// The control at a point, with its bounds.
@@ -272,13 +285,60 @@ impl ReaderView {
         let now = std::time::Instant::now();
         let waits = rows.iter().skip(first).take(visible + 1).filter(|r| r.marks.iter().any(|(_, mark)| *mark == Mark::Live))
             .filter_map(|r| self.session.state().chat_wait(r.turn).map(|w| (r.turn, now.saturating_duration_since(w.since()), w.meter(now)))).collect();
+        let picked = view.selection.and_then(|s| s.span(&rows));
         let dropping = self.chat_drop;
         let hint_text = if dropping { "Drop to attach" } else { view.hint(self.chat_focus) };
         Some(ChatLayout {
-            bounds: rect(x, top, width, bottom - top), buttons, body, rows, waits, first, visible, chips, target, tip, mention,
+            bounds: rect(x, top, width, bottom - top), buttons, body, cols, picked, rows, waits, first, visible, chips, target, tip, mention,
             field: rect(x + PAD, field_top, width - 2.0 * PAD, field_h), draft, cursor, lines, line_first,
             hint, hint_text, focused: self.chat_focus, dropping,
         })
+    }
+
+    /// Selects text of the conversation; on Linux a selection that is not empty becomes the primary selection.
+    fn chat_select(&mut self, l: &ChatLayout, selection: Selection, cx: &mut Context<Self>) {
+        if self.session.state().chat().is_some_and(|v| v.selection == Some(selection)) { return; }
+        self.dispatch(Command::Chat(ChatCommand::Select(Some(selection))), cx);
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if let Some(text) = selection.text(&l.rows) { cx.write_to_primary(ClipboardItem::new_string(text)); }
+        #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+        let _ = l;
+    }
+
+    /// Takes the held selection to the pointer, or to the edge row nearest to it.
+    fn chat_drag_to(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(l) = self.chat_layout() else { return };
+        let Some(selection) = self.session.state().chat().and_then(|v| v.selection) else { return };
+        if let Some(spot) = l.spot(at, self.char_w) { self.chat_select(&l, selection.drag(&l.rows, spot), cx); }
+    }
+
+    /// The pointer moves with the button down after a press in the conversation. `false` when no such press is held.
+    pub(super) fn chat_drag_move(&mut self, ev: &gpui::MouseMoveEvent, cx: &mut Context<Self>) -> bool {
+        if self.chat_drag_at.is_none() { return false; }
+        if ev.pressed_button != Some(MouseButton::Left) || self.modal.is_some() { self.chat_drag_at = None; return false; }
+        self.chat_drag_at = Some(ev.position);
+        self.chat_drag_to(ev.position, cx);
+        if !self.chat_ticking {
+            self.chat_ticking = true;
+            cx.spawn(async move |this, cx| {
+                let mut part = 0.0;
+                loop {
+                    cx.background_executor().timer(lenz_gpui::scroll::DRAG_TICK).await;
+                    if !this.update(cx, |v: &mut Self, cx| v.chat_drag_tick(&mut part, cx)).unwrap_or(false) { break; }
+                }
+            }).detach();
+        }
+        true
+    }
+
+    /// Held past the conversation's top or bottom, the selection scrolls on with it. `false` once nothing is held there.
+    fn chat_drag_tick(&mut self, part: &mut f32, cx: &mut Context<Self>) -> bool {
+        let held = self.chat_drag_at.filter(|_| self.modal.is_none()).zip(self.chat_layout());
+        let past = held.as_ref().map_or(0.0, |(at, l)| f32::from(at.y - l.body.top()).min(0.0) + f32::from(at.y - l.body.bottom()).max(0.0));
+        let Some((at, l)) = held.filter(|_| past != 0.0) else { self.chat_ticking = false; return false };
+        let steps = lenz_gpui::scroll::steps(part, lenz_gpui::scroll::drag_rows(past, line_h()));
+        if steps != 0 { self.chat_scroll_by(-(steps as isize), &l); self.chat_drag_to(at, cx); cx.notify(); }
+        true
     }
 
     /// Runs what a control of the pane does.
@@ -304,9 +364,11 @@ impl ReaderView {
         if self.session.state().chat_card_open(kind, view) { self.focus_agent_panel(cx); }
     }
 
-    /// A press in the pane: a control runs, the composer takes the caret. `false` outside the pane and on its edge,
+    /// A press in the pane: a control runs, the composer takes the caret, the conversation starts a selection (two
+    /// presses take the word, three the paragraph, Shift goes on from the last one). `false` outside the pane and on its edge,
     /// which is dragged.
-    pub(super) fn chat_down(&mut self, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn chat_down(&mut self, ev: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let at = ev.position;
         if !self.over_chat(at) || matches!(self.divider_at(f32::from(at.x), f32::from(at.y)), Some(Drag::Chat)) { return false; }
         let Some(l) = self.chat_layout().filter(|l| l.bounds.contains(&at)) else { return false };
         self.focus_chat(cx);
@@ -320,18 +382,24 @@ impl ReaderView {
                 let view = lenz_gpui::field::View { text, cursor: field_edit::Cursor { caret: Some(0), anchor: None }, bounds, char_w: self.char_w, active: false };
                 let caret = range.start + lenz_gpui::field::hit_test(view, at, window, metrics(&self.font));
                 self.dispatch(Command::Chat(ChatCommand::Edit(field_edit::Command::Select { anchor: caret, caret })), cx);
+                self.dispatch(Command::Chat(ChatCommand::Select(None)), cx);
             }
+        } else if l.body.contains(&at) && let Some(spot) = l.spot(at, self.char_w) {
+            let before = self.session.state().chat().and_then(|v| v.selection).filter(|_| ev.modifiers.shift);
+            self.chat_select(&l, Selection::press(&l.rows, l.cols, spot, ev.click_count, before), cx);
+            self.chat_drag_at = (ev.click_count <= 1).then_some(at);
         }
         cx.notify();
         true
     }
 
-    /// The pointer over the pane: the control under it is raised. `false` outside the pane.
+    /// The pointer over the pane: the control under it is raised. Whether text that can be selected is under it.
     pub(super) fn chat_move(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) -> bool {
         let over = self.modal.is_none() && self.over_chat(at);
-        let hover = if over { self.chat_layout().and_then(|l| l.control_at(at, self.char_w)).map(|(b, _)| b) } else { None };
+        let l = if over { self.chat_layout() } else { None };
+        let hover = l.as_ref().and_then(|l| l.control_at(at, self.char_w)).map(|(b, _)| b);
         if hover != self.chat_hover { self.chat_hover = hover; cx.notify(); }
-        over
+        hover.is_none() && l.is_some_and(|l| l.field.contains(&at) || l.body.contains(&at) && !l.rows.is_empty())
     }
 
     /// Files released at `at` are attached when that is in the pane, which then has the keys. `false` elsewhere.
@@ -399,13 +467,14 @@ impl ReaderView {
 }
 
 /// A row's text with its marks: strong and headings bold, emphasis slanted, code on its own ground, links and cited
-/// lines in the accent.
+/// lines in the accent; `picked` bytes of it on the selection's ground.
 #[allow(clippy::too_many_arguments)]
-fn paint_row(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content::theme::Palette, x: f32, y: f32, row: &Row, color: u32) {
+fn paint_row(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content::theme::Palette, x: f32, y: f32, row: &Row, color: u32, picked: Option<&std::ops::Range<usize>>) {
     if row.text.is_empty() { return; }
     let heading = row.kind == RowKind::Heading;
     let mut cuts = vec![0, row.text.len()];
     for (range, _) in &row.marks { cuts.extend([range.start.min(row.text.len()), range.end.min(row.text.len())]); }
+    cuts.extend(picked.iter().flat_map(|range| [range.start.min(row.text.len()), range.end.min(row.text.len())]));
     cuts.sort_unstable();
     cuts.dedup();
     let runs: Vec<gpui::TextRun> = cuts.windows(2).filter(|w| row.text.is_char_boundary(w[0]) && row.text.is_char_boundary(w[1])).map(|w| {
@@ -415,7 +484,9 @@ fn paint_row(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content
         if mark == Some(Mark::Emphasis) { font.style = gpui::FontStyle::Italic; }
         // A cited line and the way to a card's view sit on a chip, a link on the pane.
         let fg = match mark { Some(Mark::Cite(_) | Mark::Open { .. }) => legible(p, p.accent, lift(p)), Some(Mark::Link) => legible(p, p.accent, p.sidebar_bg), _ => color };
-        gpui::TextRun { len: w[1] - w[0], font, color: lenz_gpui::color(fg), background_color: (mark == Some(Mark::Code)).then(|| lenz_gpui::color(lift(p))), underline: None, strikethrough: None }
+        let on = picked.is_some_and(|range| range.start <= w[0] && w[1] <= range.end);
+        let (fg, ground) = if on { (legible(p, fg, p.sel_bg), Some(p.sel_bg)) } else { (fg, (mark == Some(Mark::Code)).then(|| lift(p))) };
+        gpui::TextRun { len: w[1] - w[0], font, color: lenz_gpui::color(fg), background_color: ground.map(lenz_gpui::color), underline: None, strikethrough: None }
     }).collect();
     if runs.iter().map(|r| r.len).sum::<usize>() != row.text.len() { return lenz_gpui::text(window, cx, m, x, y, &row.text, color); }
     // Bidi controls show as a mark of the same length, so the runs' offsets hold.
@@ -495,6 +566,8 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
         }
         for (n, row) in shown() {
             let y = by + n as f32 * line_h();
+            let picked = l.picked.and_then(|span| Selection::within(span, l.first + n, row)).filter(|range| !range.is_empty());
+            let picked = picked.as_ref();
             match row.kind {
                 _ if row.marks.iter().any(|(_, mark)| *mark == Mark::Live) => {
                     let ground = if asked(row) { lift } else { p.sidebar_bg };
@@ -504,27 +577,27 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
                 RowKind::Rule => lenz_gpui::fill(window, tx, y + line_h() / 2.0, bw - 2.0 * PAD, 1.0, p.border),
                 RowKind::Code => {
                     lenz_gpui::fill(window, tx - 6.0, y, bw - 2.0 * PAD + 12.0, line_h(), p.bg);
-                    lenz_gpui::text(window, cx, m, tx, y, &row.text, p.fg);
+                    paint_row(window, cx, m, p, tx, y, row, p.fg, picked);
                 }
                 RowKind::Cites => {
                     for (range, _) in &row.marks {
                         let chip = l.cite_bounds(n, row, range, char_w);
                         round(window, at(&chip), 4.0, if hot == Some(chip) { raised } else { lift });
                     }
-                    paint_row(window, cx, m, p, tx, y, row, p.fg);
+                    paint_row(window, cx, m, p, tx, y, row, p.fg, picked);
                 }
                 RowKind::Agent => {
-                    lenz_gpui::text(window, cx, m, tx, y, &row.text, dim);
+                    paint_row(window, cx, m, p, tx, y, row, dim, picked);
                     let copy = l.copy_bounds(n, char_w);
                     let (cx0, cy, cw, ch) = at(&copy);
                     lenz_gpui::fill(window, cx0, cy, cw + PAD, ch, p.sidebar_bg);
                     if hot == Some(copy) { round(window, (cx0, cy + 2.0, cw, ch - 4.0), 4.0, raised); }
                     lenz_gpui::text(window, cx, m, cx0 + char_w, cy, ChatHit::Copy(row.turn).label(), if hot == Some(copy) { p.fg } else { dim });
                 }
-                RowKind::Sent => paint_row(window, cx, m, p, tx, y, row, quiet(p, lift)),
-                RowKind::Note => paint_row(window, cx, m, p, tx, y, row, dim),
-                RowKind::Failed => paint_row(window, cx, m, p, tx, y, row, legible(p, p.error, p.sidebar_bg)),
-                RowKind::Question | RowKind::Text | RowKind::Heading => paint_row(window, cx, m, p, tx, y, row, p.fg),
+                RowKind::Sent => paint_row(window, cx, m, p, tx, y, row, quiet(p, lift), picked),
+                RowKind::Note => paint_row(window, cx, m, p, tx, y, row, dim, picked),
+                RowKind::Failed => paint_row(window, cx, m, p, tx, y, row, legible(p, p.error, p.sidebar_bg), picked),
+                RowKind::Question | RowKind::Text | RowKind::Heading => paint_row(window, cx, m, p, tx, y, row, p.fg, picked),
             }
         }
     });

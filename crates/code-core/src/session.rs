@@ -1096,6 +1096,7 @@ pub enum CommandId {
     CancelChat,
     /// Copy the chat's newest answer, as the Agent wrote it.
     ChatCopyAnswer,
+    ChatCopySelection,
     /// Grow or shrink the chat pane.
     WidenChat,
     NarrowChat,
@@ -1336,7 +1337,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 337] = [
+    pub const ALL: [CommandId; 338] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1517,6 +1518,7 @@ impl CommandId {
         Self::ChatNew,
         Self::CancelChat,
         Self::ChatCopyAnswer,
+        Self::ChatCopySelection,
         Self::WidenChat,
         Self::NarrowChat,
         Self::NewWindow,
@@ -1840,6 +1842,7 @@ impl CommandId {
             Self::ChatNew => "New Chat",
             Self::CancelChat => "Cancel Chat Answer",
             Self::ChatCopyAnswer => "Copy Chat Answer",
+            Self::ChatCopySelection => "Copy Chat Selection",
             Self::WidenChat => "Widen Chat",
             Self::NarrowChat => "Narrow Chat",
             Self::NewWindow => "New Window",
@@ -4663,7 +4666,7 @@ impl Session {
             | CommandId::CloseLineage => self.lineage_disabled(id),
             CommandId::FocusAgentPanel | CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
             CommandId::RecordValues | CommandId::CancelRecording | CommandId::RecordingPreviousHit | CommandId::RecordingNextHit => self.recording_disabled(id),
-            CommandId::AiChat | CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::CancelChat | CommandId::ChatCopyAnswer
+            CommandId::AiChat | CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::ChatCopySelection
             | CommandId::WidenChat | CommandId::NarrowChat => self.chat_disabled(id),
             CommandId::SplitRight => (self.state.settings.split == Some(Split::Columns)).then_some("Already split side by side"),
             CommandId::SplitDown => (self.state.settings.split == Some(Split::Rows)).then_some("Already split one above the other"),

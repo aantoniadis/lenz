@@ -589,11 +589,14 @@ followed chip keeps it, and once the chat stopped following the editor a `+` chi
 opens with a click, and each answer has **Copy**. The pane's left edge drags, and **Widen Chat** and **Narrow Chat**
 step it; the width is saved (`chat_width` in the layout). In a window too narrow for the files and the chat, the
 pane shows only while it has the keys and takes the files' place. The composer is one soft-wrapped line and takes
-typed and pasted text, not an input method's composition, and the conversation's text cannot be selected: Copy takes
-a whole answer. While the pane has the keys, Find Action, F10 and the chat's own commands run, and other global
+typed and pasted text, not an input method's composition. The conversation's text is selected with the mouse: a drag
+takes what it covers and scrolls past the pane's top and bottom, two presses take a word and three a paragraph, and
+Copy (or **Copy Chat Selection**) takes it with wrapped lines joined again. A terminal scrolls on only while the held
+pointer moves. What a running question says (its steps, what the Agent does now with a light moving over it, the time
+and the tokens) changes under a selection, which then goes. While the pane has the keys, Find Action, F10 and the chat's own commands run, and other global
 shortcuts wait until Escape. A menu opened from the composer and dismissed with Escape returns the keys to it, as
 the first-send confirmation does, so what is typed next never lands in the document. One of the chat's own commands
-chosen from that menu (New Chat, Cancel Chat Answer, Copy Chat Answer, Widen Chat, Narrow Chat) leaves the keys in the
+chosen from that menu (New Chat, Cancel Chat Answer, Copy Chat Answer, Copy Chat Selection, Widen Chat, Narrow Chat) leaves the keys in the
 composer, AI Chat chosen there hides the pane, and any other command takes the keys where it goes. A press outside
 the menu ends it where the press landed. Another panel that takes the keys (the explorer, Logs, the terminal, a
 Lineage, a Sketch) has them until it lets go, and then the text has them: the pane takes the keys only by a press in
