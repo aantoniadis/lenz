@@ -273,11 +273,15 @@ pub fn check(submission: &Submission, question: &Question, snapshot: &dyn Snapsh
     if !problems.0.is_empty() { return Err(Refusal { what: WHAT, problems: problems.0 }); }
 
     // every part resolved: Lenz decides what its evidence confirms
-    let nodes: Vec<Node> = nodes_in.iter().zip(nodes).filter_map(|(n, anchor)| {
+    let nodes: Vec<Node> = nodes_in.iter().zip(nodes).enumerate().filter_map(|(i, (n, anchor))| {
         let anchor = anchor?;
+        // A source has nothing before it and a merge has several: any other is a step on the way. Asking the agent to
+        // relabel it would cost the whole submission again.
+        let inputs = pairs.iter().filter(|&&(_, to)| to == i).count();
+        let kind = if n.kind == NodeKind::Source && inputs > 0 || n.kind == NodeKind::Merge && inputs < 2 { NodeKind::Transform } else { n.kind };
         let support = support(n.anchor.symbol.as_deref().is_some_and(|s| evidence.symbol(&anchor.anchor, s)));
         let illustrative = |v: &Option<String>| v.clone().map(Value::illustrative);
-        Some(Node { id: n.id.clone(), kind: n.kind, source: n.source.filter(|_| n.kind == NodeKind::Source), anchor, label: n.label.clone(),
+        Some(Node { id: n.id.clone(), kind, source: n.source.filter(|_| kind == NodeKind::Source), anchor, label: n.label.clone(),
             explanation: n.explanation.clone(), value: illustrative(&n.value), before: illustrative(&n.before), after: illustrative(&n.after), support })
     }).collect();
     let edges: Vec<Edge> = edges.into_iter().filter_map(|(from, to, i, at)| {
@@ -317,8 +321,7 @@ fn order(count: usize, edges: &[(usize, usize)]) -> Vec<usize> {
     order
 }
 
-/// The shape a question asks for: every node leads to the focus (came from) or follows from it (goes to); merges
-/// have several inputs and sources none.
+/// The shape a question asks for: every node leads to the focus (came from) or follows from it (goes to).
 fn graph_rules(direction: Direction, focus: usize, nodes: &[NodeIn], edges: &[(usize, usize)], problems: &mut Problems) {
     let id = |i: usize| nodes.get(i).map_or("", |n| n.id.as_str());
     let reach = |start: usize, forward: bool| {
@@ -340,11 +343,6 @@ fn graph_rules(direction: Direction, focus: usize, nodes: &[NodeIn], edges: &[(u
     if !loose.is_empty() || wrong_way {
         let what = if loose.is_empty() { format!("edges touch {} the wrong way", id(focus)) } else { format!("{} not connected that way", loose.join(", ")) };
         problems.add("edges", format!("{what}: for this question {rule}"));
-    }
-    for (i, n) in nodes.iter().enumerate() {
-        let inputs = edges.iter().filter(|&&(_, t)| t == i).count();
-        if n.kind == NodeKind::Merge && inputs < 2 { problems.add(&format!("nodes[{i}]"), format!("{} is a merge with {inputs} incoming edge(s); a merge combines at least two, else make it a transform", n.id)); }
-        if n.kind == NodeKind::Source && inputs > 0 { problems.add(&format!("nodes[{i}]"), format!("{} is a source with incoming edges; a source is where the value enters, else make it a transform", n.id)); }
     }
 }
 
@@ -524,10 +522,9 @@ export class Cart {
         merge["nodes"][3]["kind"] = "merge".into();
         merge["nodes"][1]["kind"] = "source".into();
         merge["nodes"][1]["source"] = "literal".into();
-        assert_eq!(submit_value(&merge, &question()).unwrap_err().problems, [
-            "nodes[1]: qty is a source with incoming edges; a source is where the value enters, else make it a transform",
-            "nodes[3]: capped is a merge with 1 incoming edge(s); a merge combines at least two, else make it a transform",
-        ]);
+        let relabelled = submit_value(&merge, &question()).unwrap();
+        assert_eq!([1, 3].map(|i: usize| (relabelled.nodes[i].kind, relabelled.nodes[i].source)), [(NodeKind::Transform, None); 2],
+            "a source with something before it and a merge of one value are steps on the way: no reason to ask again");
         let mut doubled = good();
         doubled["edges"].as_array_mut().unwrap().push(serde_json::json!({"from": "query", "to": "qty", "kind": "renamed", "explanation": "again"}));
         doubled["nodes"][1]["id"] = "query".into();
