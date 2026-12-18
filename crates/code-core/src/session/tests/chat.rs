@@ -298,7 +298,8 @@ fn a_remote_agent_waits_for_the_confirmation_which_names_what_goes() {
     ask(&mut f.s, "Why to_i?");
     settle(&mut f.s, |s| last(s).status == Status::Confirming);
     let text = f.s.consent_text().expect("the confirmation names what is sent");
-    assert!(text.starts_with("Chat sends your message, the file names in lib/, with cart.rb lines 1–6 and the project profile (the Agent"), "{text}");
+    // The repository map joins the list once the project is indexed, so the list's end is not fixed.
+    assert!(text.starts_with("Chat sends your message, the file names in lib/, with cart.rb lines 1–6") && text.contains("the project profile"), "{text}");
     assert!(text.contains("(the Agent can read more of the project with Lenz's read-only tools) to router") && text.contains("openrouter.ai"), "{text}");
     assert_eq!(last(&f.s).status_text(), "Waiting for your answer before anything is sent");
     f.s.dispatch(Command::ConsentChoice(ConsentChoice::Cancel));
