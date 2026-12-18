@@ -455,6 +455,19 @@ Remove removes it unless it changed since. A file from a worktree reaches the pr
 panel: kept files are named in the Activity Log and show in Git's local changes. Parity gap: none in behaviour; the
 TUI's hit controls read `‹hit`/`hit›` and its Stop is shorter than the GUI's Stop Recording.
 
+The AI features are replayed through both adapters with the same keys and command-menu choices (`parity_tests` with
+`gui-test`), comparing the core state after each input and both projects' files at the end:
+- AI Agents…: set an Agent up and confirm the first send.
+- Lineage: ask from the menu, open another file while the Agent works, Cancel, drop the late answer, ask again from
+  the origin, step Replay with R, arrows, Home and End, ask the narrowed Why Can This Be Nil?, then close.
+- Sketch: pick a typed Case and a proposed second Case with Compare Cases…, select lines across both, dismiss N's
+  picker, then close.
+- Record Values…: cancel the plan, run it and check the recorded chips, cancel a running driver through the
+  terminal's Stop question, and Keep and Remove the files a run adds.
+
+Clicks, the wheel, tiny windows, the hit controls and One Case are covered by each adapter's own tests rather than
+this replay. No behaviour gap was found beyond the presentation differences named above.
+
 Ruby files record with a scratch driver outside the project, so a Ruby Recording adds and changes no project file. Its
 driver requires Lenz's helper (`LENZ_PROBE_HELPER`), which watches the steps listed in `LENZ_PROBE_STEPS` with a
 `TracePoint` and reads each value after its line ran, a `def` or block line's parameters as the call starts, and each

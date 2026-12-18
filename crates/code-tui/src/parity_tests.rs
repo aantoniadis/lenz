@@ -8,6 +8,8 @@ mod test_runs;
 mod hierarchy_marks;
 #[cfg(feature = "ai")]
 mod agents;
+#[cfg(feature = "ai")]
+mod ai_panes;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use gpui::{AppContext, TestAppContext, VisualTestContext};

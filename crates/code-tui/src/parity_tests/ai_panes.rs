@@ -1,0 +1,468 @@
+//! Lineage, Sketch and Recording replayed with the same keys and command-menu choices in both adapters: after each
+//! input both sessions hold the same semantic state (status, step, selection, view, the open file, value chips,
+//! fades, dialogs), and both projects end with the same files. Scripted Agents answer; a Recording's shell driver
+//! really runs.
+use super::*;
+use code_core::agent::lineage::Status;
+use code_core::agent::recording::{Driver, Recipe};
+use code_core::session::lineage_demo::{answer, CART, LOCAL, ORDERS};
+use code_core::session::{AgentsPaths, ScriptedAgent, TestAgentsHost};
+use lenz_content::goto::LineColumn;
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+
+/// Both adapters over their own copy of one project: the GUI in a test window, the TUI drawn to a test terminal.
+struct Pair {
+    gui: gpui::Entity<ReaderView>,
+    visual: VisualTestContext,
+    tui: App,
+    terminal: ratatui::Terminal<ratatui::backend::TestBackend>,
+    roots: [PathBuf; 2],
+    _dir: tempfile::TempDir,
+}
+
+/// Each side's Agents: one scripted Agent per adapter, so both hear the same questions.
+struct Agents { lineage: [Arc<ScriptedAgent>; 2], sketch: [Arc<ScriptedAgent>; 2] }
+
+fn git(root: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git").current_dir(root).args(args).output().unwrap();
+    assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// `files` in a project for each adapter (a Git repository when `repo`), a local Agent configured, `lineage` and
+/// `sketch` answering, `recipe` for Recordings, `open` showing.
+fn pair(cx: &mut TestAppContext, files: &[(&str, &str)], lineage: &[String], sketch: &[String], recipe: Option<Recipe>, open: &str) -> (Pair, Agents) {
+    let dir = tempfile::tempdir().unwrap();
+    let scripted = |answers: &[String]| Arc::new(ScriptedAgent { answers: answers.to_vec(), ..Default::default() });
+    let agents = Agents { lineage: [scripted(lineage), scripted(lineage)], sketch: [scripted(sketch), scripted(sketch)] };
+    let make = |side: usize| -> (Session, PathBuf) {
+        let base = dir.path().join(["gui", "tui"][side]);
+        let root = base.join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        for (name, text) in files {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        if recipe.is_some() {
+            git(&root, &["init", "-q"]);
+            git(&root, &["-c", "user.name=t", "-c", "user.email=t@example.com", "add", "."]);
+            git(&root, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "demo"]);
+        }
+        let paths = AgentsPaths { agents: base.join("config/lenz/agents.toml"), secrets: base.join("config/lenz/secrets.toml") };
+        std::fs::create_dir_all(paths.agents.parent().unwrap()).unwrap();
+        std::fs::write(&paths.agents, LOCAL).unwrap();
+        let mut session = Session::new(config(&base.join("private")));
+        session.set_agents_env(paths, Arc::new(TestAgentsHost::default()));
+        session.set_lineage_env(agents.lineage[side].clone(), None);
+        session.set_sketch_env(agents.sketch[side].clone(), None);
+        if let Some(recipe) = recipe { session.set_recording_env(agents.lineage[side].clone(), vec![recipe]); }
+        session.dispatch(Command::OpenRoot(root.clone()));
+        (session, root)
+    };
+    let ((gs, groot), (ts, troot)) = (make(0), make(1));
+    let gui = cx.new(|cx| ReaderView::new(gs, None, cx));
+    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(gpui::size(gpui::px(1100.0), gpui::px(640.0)));
+    let focus = gui.read_with(&visual, |v, _| v.focus_handle());
+    visual.update(|w, cx| focus.focus(w, cx));
+    let mut tui = App::new(config(&dir.path().join("tui-app")), None);
+    tui.session = ts;
+    let terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 32)).unwrap();
+    let mut p = Pair { gui, visual, tui, terminal, roots: [groot, troot], _dir: dir };
+    p.settle("the project", |s| s.state().project().is_some());
+    if recipe.is_some() {
+        p.dispatch(Command::SetProjectToolsTrusted(true));
+        p.settle("trust", |s| s.disabled(CommandId::UntrustProjectTools).is_none());
+    }
+    p.open(open);
+    (p, agents)
+}
+
+impl Pair {
+    /// Works both sessions' completions until `done` holds in both.
+    fn settle(&mut self, what: &str, done: impl Fn(&Session) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            self.gui.update(&mut self.visual, |v, cx| v.poll(cx));
+            while let Ok(c) = self.tui.session.completions().try_recv() { self.tui.apply(c); }
+            if self.gui.read_with(&self.visual, |v, _| done(v.session())) && done(&self.tui.session) { break; }
+            assert!(Instant::now() < deadline, "both adapters did not reach {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.draw();
+    }
+
+    /// Works both sessions' completions for `ms` milliseconds, for late work that must change nothing.
+    fn drain(&mut self, ms: u64) {
+        let until = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < until {
+            self.gui.update(&mut self.visual, |v, cx| v.poll(cx));
+            while let Ok(c) = self.tui.session.completions().try_recv() { self.tui.apply(c); }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.draw();
+    }
+
+    fn draw(&mut self) {
+        self.visual.update(|w, cx| { let _ = w.draw(cx); });
+        let tui = &mut self.tui;
+        self.terminal.draw(|f| tui.draw(f)).unwrap();
+    }
+
+    /// A command as the core runs it in both, for setup that is not under test.
+    fn dispatch(&mut self, command: Command) {
+        let c = command.clone();
+        self.gui.update(&mut self.visual, |v, cx| v.dispatch_for_test(c, cx));
+        self.tui.dispatch(command);
+    }
+
+    fn open(&mut self, name: &str) {
+        let [g, t] = self.roots.clone();
+        self.gui.update(&mut self.visual, |v, cx| v.dispatch_for_test(Command::Open(g.join(name)), cx));
+        self.tui.dispatch(Command::Open(t.join(name)));
+        let name = name.to_owned();
+        self.settle(&format!("{name} open"), move |s| s.state().loading().is_none() && s.state().current_source().is_some_and(|d| d.source().ends_with(&name)));
+    }
+
+    /// The same key in both: `gui` as GPUI names it, `code` and `modifiers` as the terminal sends it.
+    fn key(&mut self, gui: &str, code: KeyCode, modifiers: KeyModifiers) {
+        self.visual.simulate_keystrokes(gui);
+        self.tui.handle(Event::Key(KeyEvent::new(code, modifiers)));
+        self.draw();
+    }
+
+    /// `id` chosen from each adapter's command menu (F10) with Down and Enter.
+    fn command(&mut self, id: CommandId) {
+        self.visual.simulate_keystrokes("f10");
+        let at = self.gui.read_with(&self.visual, |v, _| v.session().command_menu().iter().position(|a| a.id == id)).unwrap_or_else(|| panic!("no {id:?} in the GUI menu"));
+        for _ in 0..at { self.visual.simulate_keystrokes("down"); }
+        self.visual.simulate_keystrokes("enter");
+        self.tui.handle(Event::Key(KeyEvent::new(KeyCode::F(10), KeyModifiers::NONE)));
+        let at = self.tui.choices().iter().position(|c| matches!(c.target, crate::app::ChoiceTarget::Action(x) if x == id)).unwrap_or_else(|| panic!("no {id:?} in the TUI menu"));
+        for _ in 0..at { self.tui.handle(Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))); }
+        self.tui.handle(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+        self.draw();
+    }
+
+    /// Both sessions' view of one thing, with each project's own root written as ROOT.
+    fn both<T: std::fmt::Debug + PartialEq>(&self, of: impl Fn(&Session) -> T) -> T {
+        let g = self.gui.read_with(&self.visual, |v, _| of(v.session()));
+        let t = of(&self.tui.session);
+        assert_eq!(g, t, "the GUI and the TUI differ");
+        t
+    }
+
+    /// Each project's files and their bytes, by path from its root.
+    fn files(&self) -> Vec<(String, Vec<u8>)> {
+        let list = |root: &Path| {
+            let mut out = Vec::new();
+            let mut stack = vec![root.to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                    let path = entry.path();
+                    if path.file_name().is_some_and(|n| n == ".git") { continue; }
+                    if path.is_dir() { stack.push(path); continue; }
+                    out.push((path.strip_prefix(root).unwrap().display().to_string(), std::fs::read(&path).unwrap()));
+                }
+            }
+            out.sort();
+            out
+        };
+        let (g, t) = (list(&self.roots[0]), list(&self.roots[1]));
+        assert_eq!(g, t, "both projects hold the same files");
+        t
+    }
+}
+
+/// What a Lineage shows, in the terms both adapters present.
+#[derive(Debug, PartialEq)]
+struct LineageShown {
+    title: String,
+    status: Status,
+    graph: bool,
+    step: usize,
+    selected: Option<usize>,
+    view: code_core::agent::lineage::View,
+    file: Option<String>,
+    chips: Vec<(u32, String)>,
+}
+
+fn lineage(s: &Session) -> Option<LineageShown> {
+    let v = s.state().lineage()?;
+    let tab = s.state().active()?.id();
+    Some(LineageShown {
+        title: v.title(), status: v.status.clone(), graph: v.graph.is_some(), step: v.step, selected: v.selected, view: v.view,
+        file: s.state().current_source().and_then(|d| d.source().file_name().map(|n| n.to_string_lossy().into_owned())),
+        chips: s.state().lineage_chips(tab).into_iter().map(|c| (c.line, c.text)).collect(),
+    })
+}
+
+fn file(s: &Session) -> Option<String> { s.state().current_source().and_then(|d| d.source().file_name().map(|n| n.to_string_lossy().into_owned())) }
+
+#[gpui::test]
+fn lineage_asks_steps_cancels_and_resets_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let (mut p, agents) = pair(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], &[answer()], &[], None, "cart.rb");
+    let before = p.files();
+    p.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+
+    // Asked while the Agent holds; another file opened mid-run; Cancel from the menu; the late answer is dropped.
+    for a in &agents.lineage { a.hold.store(true, Ordering::Relaxed); }
+    p.command(CommandId::LineageCameFrom);
+    p.settle("asking", |s| s.state().lineage().is_some_and(|v| matches!(v.status, Status::Asking { .. })));
+    let asking = p.both(lineage).expect("a Lineage");
+    assert_eq!((asking.title.as_str(), asking.graph), ("Where did count come from?", false));
+    p.open("orders.rb");
+    assert_eq!(p.both(|s| lineage(s).map(|l| l.status)), Some(asking.status.clone()), "switching files keeps the question running");
+    p.command(CommandId::CancelLineage);
+    assert_eq!(p.both(|s| lineage(s).map(|l| l.status)), Some(Status::Cancelled));
+    for a in &agents.lineage { a.hold.store(false, Ordering::Relaxed); }
+    p.drain(300);
+    assert_eq!(p.both(|s| lineage(s).map(|l| (l.status, l.graph))), Some((Status::Cancelled, false)));
+
+    // Asked again from cart.rb: a fresh question at the origin, the asked value selected.
+    p.open("cart.rb");
+    p.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+    p.command(CommandId::LineageCameFrom);
+    p.settle("the answer", |s| s.state().lineage().is_some_and(|v| v.status == Status::Done));
+    let shown = p.both(lineage).expect("a Lineage");
+    assert_eq!((shown.step, shown.selected, shown.graph), (0, Some(3), true));
+    assert_eq!(shown.chips.len(), 3, "{:?}", shown.chips);
+
+    // Replay by the same keys: each step opens its file in both.
+    for (gui, code, step) in [("r", KeyCode::Char('r'), 0), ("down", KeyCode::Down, 1), ("end", KeyCode::End, 3), ("up", KeyCode::Up, 2),
+        ("left", KeyCode::Left, 1), ("right", KeyCode::Right, 2), ("home", KeyCode::Home, 0)] {
+        p.key(gui, code, KeyModifiers::NONE);
+        p.settle("the step's file", |s| s.state().loading().is_none());
+        let now = p.both(lineage).expect("a Lineage");
+        assert_eq!(now.step, step, "{gui}");
+        assert_eq!(now.view, code_core::agent::lineage::View::Replay, "{gui}");
+    }
+    // Typing goes to the pane in both, never into a document; Escape closes the Lineage and its chips.
+    p.key("x", KeyCode::Char('x'), KeyModifiers::NONE);
+    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(p.both(lineage), None);
+    assert!(p.both(|s| s.state().active().map(|t| s.state().lineage_chips(t.id()).is_empty())) == Some(true));
+    p.both(file);
+
+    // A narrowed question from the menu, back on the asked line.
+    p.open("cart.rb");
+    p.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+    p.command(CommandId::LineageWhyNil);
+    p.settle("the narrowed answer", |s| s.state().lineage().is_some_and(|v| !v.status.running()));
+    let narrowed = p.both(lineage).expect("a Lineage");
+    assert_eq!((narrowed.title.as_str(), narrowed.status), ("Where did count come from? (why can this be nil?)", Status::Done));
+    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(p.both(lineage), None);
+    assert_eq!(p.files(), before, "no file changed");
+    assert_eq!(agents.lineage[0].asked.lock().unwrap().len(), agents.lineage[1].asked.lock().unwrap().len());
+}
+
+/// What the Case picker and a Sketch show, in the terms both adapters present.
+#[derive(Debug, PartialEq)]
+struct SketchShown {
+    picker: Option<(String, Vec<String>, usize, String, bool)>,
+    title: Option<String>,
+    runs: Vec<(String, String)>,
+    selected: Option<(usize, usize)>,
+    compared: bool,
+    fades: Vec<usize>,
+    file: Option<String>,
+}
+
+fn sketch(s: &Session) -> SketchShown {
+    let state = s.state();
+    let tab = state.active().map(|t| t.id());
+    SketchShown {
+        picker: state.case_picker().map(|p| (p.title(), p.proposals.iter().map(|x| x.label()).collect(), p.selected, p.typed.clone(), p.loading)),
+        title: state.sketch().map(|v| v.title()),
+        runs: state.sketch().map(|v| v.runs.iter().map(|r| (format!("{} = {}", r.case.subject, r.case.value), format!("{:?}", r.status))).collect()).unwrap_or_default(),
+        selected: state.sketch().and_then(|v| v.selected),
+        compared: state.sketch().is_some_and(|v| v.comparison.is_some()),
+        fades: tab.map(|t| state.sketch_fades(t).into_iter().map(|(line, _)| line).collect()).unwrap_or_default(),
+        file: file(s),
+    }
+}
+
+#[gpui::test]
+fn sketch_two_cases_and_compare_alike_in_both_adapters(cx: &mut TestAppContext) {
+    use code_core::session::sketch_demo::{express, pickup, ORDERS, SHIPPING};
+    let done = |run: usize| move |s: &Session| s.state().sketch().and_then(|v| v.runs.get(run)).is_some_and(|r| r.status == code_core::agent::sketch::Status::Done);
+    let (mut p, agents) = pair(cx, &[("shipping.rb", SHIPPING), ("orders.rb", ORDERS)], &[], &[express(), pickup()], None, "shipping.rb");
+    let before = p.files();
+    p.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
+    p.settle("Sketch for Case… enabled", |s| s.disabled(CommandId::SketchCase).is_none());
+
+    // Sketch for Case… from the menu; the typed row, a pasted Case, Enter.
+    p.command(CommandId::SketchCase);
+    p.settle("the proposals", |s| s.state().case_picker().is_some_and(|x| !x.loading));
+    let opened = p.both(sketch);
+    assert!(opened.picker.as_ref().is_some_and(|x| !x.1.is_empty()), "{opened:?}");
+    p.key("up", KeyCode::Up, KeyModifiers::NONE);
+    p.key("ctrl-a", KeyCode::Char('a'), KeyModifiers::CONTROL);
+    p.visual.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("speed = :express".into())));
+    p.visual.simulate_keystrokes("ctrl-v");
+    p.tui.handle(Event::Paste("speed = :express".into()));
+    assert_eq!(p.both(sketch).picker.map(|x| x.3), Some("speed = :express".into()));
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the first Sketch", done(0));
+    let first = p.both(sketch);
+    assert_eq!(first.title.as_deref(), Some("cost for speed = :express"));
+
+    // c: Compare Cases…; Enter asks the proposed second Case; both Sketches line up.
+    p.key("c", KeyCode::Char('c'), KeyModifiers::NONE);
+    p.settle("the second proposals", |s| s.state().case_picker().is_some_and(|x| !x.loading));
+    let compare = p.both(sketch);
+    assert_eq!(compare.picker.as_ref().map(|x| (x.0.as_str(), x.1.clone())), Some(("Compare cost with Case…", vec!["speed = :pickup · 1 caller".to_string()])));
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the second Sketch", done(1));
+    let both = p.both(sketch);
+    assert_eq!((both.title.as_deref(), both.compared, both.picker.is_none()), (Some("cost: speed = :express vs speed = :pickup"), true, true));
+
+    // Lines selected by the same keys: Down, End, Left and Right across the Cases, with the same fades.
+    for (gui, code) in [("down", KeyCode::Down), ("end", KeyCode::End), ("left", KeyCode::Left), ("right", KeyCode::Right), ("home", KeyCode::Home)] {
+        p.key(gui, code, KeyModifiers::NONE);
+        assert!(p.both(sketch).selected.is_some(), "{gui}");
+    }
+    // N offers another Case; Escape there asks nothing and keeps both Sketches.
+    p.key("n", KeyCode::Char('n'), KeyModifiers::NONE);
+    p.settle("another Case's proposals", |s| s.state().case_picker().is_some_and(|x| !x.loading));
+    assert!(p.both(sketch).picker.is_some_and(|x| x.0 == "Sketch cost for Case…"));
+    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+    let kept = p.both(sketch);
+    assert_eq!((kept.picker, kept.runs.len()), (None, 2));
+    // Escape closes the Sketch and its fades in both; no file changed.
+    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+    let closed = p.both(sketch);
+    assert_eq!((closed.title, closed.fades.len(), closed.picker), (None, 0, None));
+    assert_eq!(p.files(), before);
+    assert_eq!(agents.sketch[0].asked.lock().unwrap().len(), agents.sketch[1].asked.lock().unwrap().len());
+}
+
+/// A Recording's dialog and what the Lineage shows of it, with each project's root written as ROOT.
+#[derive(Debug, PartialEq)]
+struct RecordingShown {
+    dialog: Option<(&'static str, String)>,
+    busy: bool,
+    chips: Vec<(u32, String)>,
+    terminal_tabs: usize,
+}
+
+/// `text` with each session's own scratch folder (`lenz-recording-<process>-<session>-<n>`) written as SCRATCH.
+fn scratch(text: &str) -> String {
+    let mut parts = text.split("lenz-recording-");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        out.push_str("SCRATCH");
+        if let Some((_, after)) = part.split_once('/') { out.push('/'); out.push_str(after); }
+    }
+    out
+}
+
+impl Pair {
+    fn recording(&self) -> RecordingShown {
+        let shown = |s: &Session, root: &Path| {
+            let real = std::fs::canonicalize(root).unwrap().display().to_string();
+            RecordingShown {
+                dialog: s.recording_prompt().map(|(t, text)| (t, scratch(&text.replace(&real, "ROOT").replace(&root.display().to_string(), "ROOT")))),
+                busy: s.recording(),
+                chips: lineage(s).map(|l| l.chips).unwrap_or_default(),
+                terminal_tabs: s.state().terminal().tabs().len(),
+            }
+        };
+        let g = self.gui.read_with(&self.visual, |v, _| shown(v.session(), &self.roots[0]));
+        let t = shown(&self.tui.session, &self.roots[1]);
+        assert_eq!(g, t, "the GUI and the TUI differ");
+        t
+    }
+
+    fn finished(&mut self) {
+        self.settle("the Recording's end", |s| !s.recording() && !s.recording_cleaning_for_test());
+    }
+
+    /// Asks the Lineage once, then Record values from the menu, until the plan shows.
+    fn record(&mut self) {
+        if self.both(|s| s.state().lineage().is_none()) {
+            self.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+            self.command(CommandId::LineageCameFrom);
+            self.settle("the Lineage", |s| s.state().lineage().is_some_and(|v| v.status == Status::Done));
+        }
+        self.command(CommandId::RecordValues);
+        self.settle("the plan", |s| s.recording_prompt().is_some() || !s.recording());
+        assert_eq!(self.recording().dialog.map(|d| d.0), Some(code_core::session::RECORDING_PLAN_TITLE));
+    }
+}
+
+#[gpui::test]
+fn recording_confirms_and_cancels_alike_in_both_adapters(cx: &mut TestAppContext) {
+    use code_core::session::recording_demo::{answer as recording, DRIVER, RECIPE};
+    let (mut p, _agents) = pair(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], &[answer(), recording(DRIVER, &[], &[])], &[], Some(RECIPE), "cart.rb");
+    let before = p.files();
+    // Escape cancels the plan: nothing runs in either.
+    p.record();
+    let plan = p.recording();
+    assert!(plan.dialog.as_ref().is_some_and(|d| d.1.starts_with("Record the values of count in one real run")), "{plan:?}");
+    p.key("x", KeyCode::Char('x'), KeyModifiers::NONE);
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(p.recording(), plan, "the dialog keeps every key and Enter runs nothing");
+    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+    p.finished();
+    let cancelled = p.recording();
+    assert_eq!((cancelled.dialog, cancelled.busy, cancelled.terminal_tabs), (None, false, 0));
+    // R runs it once in a terminal tab; the recorded values replace the examples in both.
+    p.record();
+    p.key("r", KeyCode::Char('r'), KeyModifiers::NONE);
+    p.finished();
+    let recorded = p.recording();
+    assert_eq!((recorded.dialog.as_ref(), recorded.terminal_tabs), (None, 1));
+    assert!(recorded.chips.iter().any(|(_, t)| t.contains("count = 5")), "{:?}", recorded.chips);
+    assert_eq!(p.files(), before, "a driver in a scratch file leaves the project as it was");
+}
+
+#[gpui::test]
+fn files_a_recording_adds_are_kept_and_removed_alike_in_both_adapters(cx: &mut TestAppContext) {
+    use code_core::session::recording_demo::{answer as recording, DRIVER, RECIPE};
+    let recipe = Recipe { driver: Driver::Project { folder: "spec", suffix: "_spec.sh" }, create: true, ..RECIPE };
+    let driver = recording(DRIVER, &[("spec/helper.sh", "# helper\n"), ("spec/other.sh", "# other\n")], &[]);
+    let (mut p, _agents) = pair(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], &[answer(), driver], &[], Some(recipe), "cart.rb");
+    p.record();
+    p.key("r", KeyCode::Char('r'), KeyModifiers::NONE);
+    p.finished();
+    let review = p.recording();
+    let (title, text) = review.dialog.clone().expect("the first added file");
+    assert_eq!(title, code_core::session::RECORDING_REVIEW_TITLE);
+    assert!(text.starts_with("The Recording added spec/lenz_recording_spec.sh (2 more after it)"), "{text}");
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(p.recording(), review, "Enter answers nothing");
+    // K keeps the driver, Escape removes the helper, Escape removes the last.
+    p.key("k", KeyCode::Char('k'), KeyModifiers::NONE);
+    assert!(p.recording().dialog.is_some_and(|d| d.1.starts_with("The Recording added spec/helper.sh (1 more after it)")));
+    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+    assert!(p.recording().dialog.is_some_and(|d| d.1.starts_with("The Recording added spec/other.sh.")));
+    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(p.recording().dialog, None);
+    let names: Vec<String> = p.files().into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names, ["cart.rb", "orders.rb", "spec/lenz_recording_spec.sh"]);
+}
+
+#[gpui::test]
+fn a_recording_cancelled_while_it_runs_records_nothing_alike_in_both_adapters(cx: &mut TestAppContext) {
+    use code_core::session::recording_demo::{answer as recording, RECIPE};
+    let driver = recording("echo \"$LENZ_PROBE_FILE\"\nexec sleep 1000\n", &[], &[]);
+    let (mut p, _agents) = pair(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], &[answer(), driver], &[], Some(RECIPE), "cart.rb");
+    let before = p.files();
+    p.record();
+    let examples = p.recording().chips;
+    p.key("r", KeyCode::Char('r'), KeyModifiers::NONE);
+    p.settle("the driver running", |s| s.state().terminal().active().is_some_and(|t| t.running()));
+    // Cancel Recording from the menu; the terminal asks before stopping its program, and Enter stops it.
+    p.command(CommandId::CancelRecording);
+    p.settle("the Stop question", |s| s.state().terminal().prompt().is_some());
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.finished();
+    let cancelled = p.recording();
+    assert_eq!((cancelled.dialog, cancelled.busy), (None, false));
+    assert_eq!(cancelled.chips, examples, "the examples stay: nothing was recorded");
+    assert_eq!(p.files(), before);
+}
