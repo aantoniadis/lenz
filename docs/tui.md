@@ -422,8 +422,8 @@ confirmation takes every key before the editor and keeps its buttons in tiny ter
 **Claude Code runs as one conversation.** Lineage, Sketch, Recording and the chat ask the same running `claude`, so a
 later question is sent only what that conversation was not given yet, and is told which of the files it knows changed
 since. Claude Code starts at the first question, never with the app, and holds about 150 MiB while it rests. One
-question runs at a time: another waits (`Waiting for the question before this one`), so several Sketch Cases asked at
-once answer one after another. Cancel stops the question and keeps the conversation. It ends with **New Chat**,
+question runs at a time: a chat question asked while a Lineage or a Sketch runs waits (`Waiting for the question before
+this one`), and the other way round. Cancel stops the question and keeps the conversation. It ends with **New Chat**,
 opening another folder, turning AI Features off, closing the window, or an hour without a question, and once it holds
 100,000 tokens; a changed Agent or model starts its own. The next question then starts a new conversation, with the
 chat's earlier turns as text. Codex, OpenRouter and local servers start afresh with each question.

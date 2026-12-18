@@ -8,8 +8,8 @@ Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsucces
 
 A first real "Where Did This Come From?" (a TypeScript project, Claude Opus 5.5) was reported as 258,042 tokens. Most of
 it was one conversation's own text re-read from the cache at each of its turns; the rest was a Context Pack sent to an
-Agent that reads the project itself. Each question is one run of the release app on a private Xvfb, n = 1, and the
-Agent's own path differs from run to run, so small differences between rows mean nothing.
+Agent that reads the project itself. Each row is one run of the release app on a private Xvfb, and the Agent's
+own path differs from run to run.
 
 | Question | Turns | Time | Added tokens | Re-read | Reported cost |
 |---|---|---|---|---|---|
@@ -18,19 +18,32 @@ Agent's own path differs from run to run, so small differences between rows mean
 | Running conversation: the same question, first | 8 | 63 s | 48,199 | 182,790 | $0.53 |
 | then a chat question with the file attached | 2 | 10 s | 12,722 | 88,775 | $0.13 |
 | then "Where Does This Go?" | 5 | 30 s | 12,834 | 266,745 | $0.21 |
+| New process: "Where Does This Go?" alone | 4 | 21 s | 13,712 | 56,117 | $0.15 |
 
-- The first question costs the same; the saving is in the follow-ups, which were sent 28,417 and 422 characters. A
-  follow-up's "Where Does This Go?" was not measured in a process of its own, so the saving for it is not known.
-- Both Lineages were refused once for a label Lenz could correct (a source with something before it, a merge of one
-  value), each refusal costing the whole submission again. Lenz now corrects them.
-- The re-read grows with the conversation and is not under the token limit; a new one starts at 100,000 tokens.
+Single runs settle nothing (the last two rows would say the conversation costs more), so the same chat was repeated:
+"Came from", "Goes to", then a chat question, in one running process, and with the process ended between questions, so
+that each starts a new one and is sent the chat so far, as before. Claude Haiku 5.5, five runs a side, interleaved.
+Medians [range]; the cost is these runs' tokens at Claude Opus 5.5's prices:
+
+| Question | One process | New process each | |
+|---|---|---|---|
+| Came from (first in both) | 20.3 ¢ [14.7–22.9], 24 s | 16.4 ¢ [13.4–19.8], 20 s | the same work; the gap is run to run |
+| Goes to | 7.8 ¢ [7.4–16.7], 10 s | 24.5 ¢ [20.7–24.7], 27 s | a third |
+| Chat | 13.5 ¢ [13.3–14.2], 8 s | 18.6 ¢ [16.4–20.1], 13 s | 27% less |
+| Whole chat | 41.9 ¢ [36.1–53.7], 41 s [34–54] | 59.0 ¢ [52.7–62.5], 59 s [53–61] | 29% less |
+
+- The saving is in what the Agent does not read and write again: "Goes to" wrote 1,733 tokens against 6,200 and added
+  2,836 to the cache against 11,084. A question about other code saves less; that was not measured.
+- A refused result costs the whole submission again. Lenz now corrects a Lineage's source that has something before it
+  and its merge of one value, and keeps an answer's citation whose name the file does not have.
+- The cache entries were written with a one-hour life, as long as a conversation rests, so a question after a pause should
+  still re-read cheaply (no pause was tried). The re-read grows with the conversation and is not under the token limit; a new one starts at 100,000 tokens.
 - An interrupt sent right behind a question is acknowledged and ignored, so Lenz repeats it every 500 ms, four times,
-  before it signals the process. A real Cancel took 4.7 s from the question to the end, and the next question was
-  answered in 2.6 s in the same process (Claude Haiku 5.5).
-- A resting process holds about 156 MiB RSS (one reading) and runs no timer of Lenz's. Closing the window ended it
-  within 0.1 s and left no `lenz-mcp-*` folder.
-- The tradeoff: questions share one conversation, so Sketch Cases asked together run one after another instead of side
-  by side. The time of several was not measured.
+  before it signals the process. After a real Cancel the next question was answered in 2.6 s by the same process.
+- A resting process holds about 156 MiB RSS (one reading). Closing the window, quitting the terminal app and SIGTERM
+  ended it within 0.3 s and left no `lenz-mcp-*` folder.
+- The tradeoff: the questions of one conversation run one after another, where a chat question beside a Lineage used to
+  run at once.
 
 Not measured: a conversation that reaches its 100,000 tokens, an hour's rest, or a lost process with the real program
 (tests cover all three with a stand-in), launch and editing again (the app starts nothing until a question), macOS

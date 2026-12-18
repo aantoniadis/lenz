@@ -504,9 +504,9 @@ alternating Linux release rounds. Terminal input overlaps it, at **0.8–1.1 ms*
 GUI's file-backed resident pages by about **1.7 MiB**; heap is unchanged. AI Features are a setting, off until turned on in
 the application menu; off, no AI command or pane shows. On, with an Agent configured and idle, Lenz reads no
 Agent file and opens no connection. A Context Pack for a 10,000-file project takes about **220 ms**, and repeated
-Lineage and Sketch panes settle in a stable memory range. Claude Code answers in one running conversation: in one real
-session a follow-up cost **$0.13–0.21** against $0.53 for the first question, and the resting `claude` process holds
-about 150 MiB of its own until the chat ends or an hour passes. A leaner repository map is **pending agreement**: it saves
+Lineage and Sketch panes settle in a stable memory range. Claude Code answers in one running conversation: three
+related questions took **41 s** against 59 s with a new process for each, at about **29% less** cost (medians of five real runs
+a side with Claude Haiku 5.5), and the resting `claude` process holds about 150 MiB of its own until the chat ends or an hour passes. A leaner repository map is **pending agreement**: it saves
 about 9 MiB and is 5–10% slower. A desktop frame with a Lineage or Sketch open takes **0.13–0.17 ms** against 0.08 ms
 without, and a terminal frame with the chat open **0.25 ms** against 0.22 ms. See the notebook entries for
 [the chat and views](docs/optimization-notebook.md#ai-chat-pane-and-reworked-views--2026-12-18),
