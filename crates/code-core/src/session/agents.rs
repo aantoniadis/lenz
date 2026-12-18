@@ -89,6 +89,7 @@ impl Session {
             // Closing the Lineage stops its Recording; the Sketch closes its picker.
             self.close_lineage();
             self.close_sketch();
+            self.close_chat();
             self.close_agents();
             if self.state.consent.is_some() { self.drop_consent(); }
             self.state.active_agent = None;
@@ -257,6 +258,8 @@ impl Session {
         let (config, agent) = self.choose_agent_in(feature)?;
         let folder = self.agents_folder();
         if config.agreed(&agent, folder.as_deref()) { return Ok(then(self, agent)); }
+        // One confirmation waits at a time: a chat question whose confirmation this one replaces sends nothing.
+        if self.agents_env.pending.is_some() { self.chat_consent_cancelled(); }
         self.state.consent = Some(lenz_agent::policy::consent_text(feature, &agent, folder.as_deref(), what));
         self.agents_env.pending = Some(Pending { agent, folder, then: Box::new(then) });
         Ok(Effect { repaint: true, ..Effect::default() })
@@ -301,6 +304,7 @@ impl Session {
             self.lineage_consent_cancelled();
             self.sketch_consent_cancelled();
             self.recording_consent_cancelled();
+            self.chat_consent_cancelled();
             return repaint;
         }
         if let Some(folder) = &pending.folder {

@@ -19,7 +19,7 @@
 //! key = "none"                   # keyring | plaintext | none; or api_key_env = "VARIABLE"
 //! max_question_tokens = 100000   # optional; the default is DEFAULT_QUESTION_TOKENS
 //!
-//! [routing]                      # optional: a feature's Agent instead of the default
+//! [routing]                      # optional: a feature's Agent (lineage, sketch, chat) instead of the default
 //! sketch = "local"
 //!
 //! [projects."/home/me/work/shop"] # the project folder's real path; the nearest one holding a folder applies
@@ -245,16 +245,18 @@ fn loopback(url: &str) -> bool {
 pub enum Feature {
     Lineage,
     Sketch,
+    Chat,
 }
 
 impl Feature {
-    pub const ALL: [Feature; 2] = [Feature::Lineage, Feature::Sketch];
+    pub const ALL: [Feature; 3] = [Feature::Lineage, Feature::Sketch, Feature::Chat];
 
     /// Its key under `[routing]`.
     pub fn key(self) -> &'static str {
         match self {
             Feature::Lineage => "lineage",
             Feature::Sketch => "sketch",
+            Feature::Chat => "chat",
         }
     }
 
@@ -264,6 +266,7 @@ impl Feature {
         match self {
             Feature::Lineage => "Lineage",
             Feature::Sketch => "Sketch",
+            Feature::Chat => "Chat",
         }
     }
 }

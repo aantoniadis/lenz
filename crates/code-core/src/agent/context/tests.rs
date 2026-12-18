@@ -58,7 +58,7 @@ fn a_pack_sends_the_asked_method_first_and_fits_any_budget() {
     let (_d, ws) = shop();
     let ask = Ask {
         text: "Trace where `total` gets its value.".into(),
-        target: Wanted { file: "app/models/order.rb".into(), lines: Lines { start: 2, end: 5 }, why: "the asked method".into(), focus: Some(4) },
+        target: Some(Wanted { file: "app/models/order.rb".into(), lines: Lines { start: 2, end: 5 }, why: "the asked method".into(), focus: Some(4) }),
         related: vec![
             Wanted { file: "app/models/cart.rb".into(), lines: Lines { start: 2, end: 4 }, why: "caller".into(), focus: Some(3) },
             Wanted { file: "gone.rb".into(), lines: Lines { start: 1, end: 2 }, why: "caller".into(), focus: None },
@@ -75,7 +75,7 @@ fn a_pack_sends_the_asked_method_first_and_fits_any_budget() {
         assert!(pack.parts[1].text.contains("Money.new(subtotal + shipping)"), "the focus line is always sent");
         assert_ne!(pack.parts[1].fit, Fit::Omitted);
     }
-    let missing = Ask { target: Wanted { file: "app/models/order.rb".into(), lines: Lines { start: 40, end: 41 }, why: "asked".into(), focus: None }, ..ask };
+    let missing = Ask { target: Some(Wanted { file: "app/models/order.rb".into(), lines: Lines { start: 40, end: 41 }, why: "asked".into(), focus: None }), ..ask };
     assert_eq!(ws.pack(&missing, 1_000, &Cancel::default()).unwrap_err(), "app/models/order.rb has no line 40");
 }
 

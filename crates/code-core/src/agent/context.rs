@@ -32,7 +32,8 @@ pub struct Wanted {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ask {
     pub text: String,
-    pub target: Wanted,
+    /// The asked code; none when the question is about no particular code.
+    pub target: Option<Wanted>,
     pub related: Vec<Wanted>,
 }
 
@@ -129,12 +130,26 @@ impl Workspace {
     /// The pack for `ask` within `budget` tokens. The asked code must be readable; a related excerpt that cannot be
     /// read is left out.
     pub fn pack(&self, ask: &Ask, budget: usize, cancel: &Cancel) -> Result<Pack, String> {
-        let target = self.excerpt(&ask.target)?;
+        let target = ask.target.as_ref().map(|t| self.excerpt(t)).transpose()?;
         let related = ask.related.iter().filter_map(|w| self.excerpt(w).ok()).collect();
+        self.build(&ask.text, target, related, budget, cancel)
+    }
+
+    /// The pack for `text` with what the user attached, the first as the asked code. Unlike [`Self::pack`], an excerpt
+    /// that cannot be read is an error: the user chose it, so the question does not go without it.
+    pub fn pack_attached(&self, text: &str, attached: &[Wanted], budget: usize, cancel: &Cancel) -> Result<Pack, String> {
+        // The reading tools' errors end with advice for the Agent (`…; list files with search`): the user gets the fact.
+        let read = |w: &Wanted| self.excerpt(w).map_err(|why| why.split(';').next().unwrap_or_default().to_owned());
+        let mut excerpts = attached.iter().map(read).collect::<Result<Vec<_>, _>>()?.into_iter();
+        let target = excerpts.next();
+        self.build(text, target, excerpts.collect(), budget, cancel)
+    }
+
+    fn build(&self, text: &str, target: Option<Excerpt>, related: Vec<Excerpt>, budget: usize, cancel: &Cancel) -> Result<Pack, String> {
         let profile = self.profile();
         if cancel.is_cancelled() { return Err(cancelled()); }
         let (map, _) = self.repo_map(cancel)?;
-        Ok(Pack::build(Question { text: &ask.text, target, profile: Some(&profile), related, map: Some(&map) }, budget))
+        Ok(Pack::build(Question { text, target, profile: Some(&profile), related, map: Some(&map) }, budget))
     }
 }
 

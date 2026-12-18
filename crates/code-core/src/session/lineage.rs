@@ -284,7 +284,7 @@ impl Session {
             let line = question.at.start;
             let lines = workspace.enclosing(&question.at.file, line).unwrap_or(Lines { start: line.saturating_sub(AROUND).max(1), end: line + AROUND });
             let wanted = Wanted { file: question.at.file.clone(), lines, why: "the asked code".into(), focus: Some(line) };
-            let ask = PackAsk { text, target: wanted, related: Vec::new() };
+            let ask = PackAsk { text, target: Some(wanted), related: Vec::new() };
             send(match workspace.pack(&ask, budget, &cancel) {
                 Ok(pack) => LineageEvent::Packed { pack: pack.render(), summary: pack.summary() },
                 Err(why) => LineageEvent::Failed(why),
@@ -337,6 +337,7 @@ impl Session {
                     Ending::Cancelled => view.status = Status::Cancelled,
                     Ending::Submitted(Submitted::Sketch(_)) => view.status = Status::Failed("The Agent answered with a Sketch".into()),
                     Ending::Submitted(Submitted::Recording(_)) => view.status = Status::Failed("The Agent answered with a Recording driver".into()),
+                    Ending::Submitted(Submitted::Answer(_)) => view.status = Status::Failed("The Agent answered in words, not with a Lineage".into()),
                     Ending::Limit | Ending::NoResult(_) | Ending::Failed(_) => view.status = Status::Failed(report),
                 }
                 repaint

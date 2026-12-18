@@ -126,6 +126,11 @@ pub use sketch_work::{PickerCommand, SketchCommand, SketchEvent, NO_CLASS as SKE
 #[cfg(all(feature = "ai", any(test, feature = "test-support")))]
 pub use sketch_work::sketch_demo;
 #[cfg(feature = "ai")]
+#[path = "session/chat.rs"]
+mod chat_work;
+#[cfg(feature = "ai")]
+pub use chat_work::{ChatCommand, ChatEvent};
+#[cfg(feature = "ai")]
 #[path = "session/recording.rs"]
 mod recording_work;
 #[cfg(feature = "ai")]
@@ -751,6 +756,9 @@ pub enum Command {
     /// Sketch for Case…: the Case picker, a Case's run, Compare and the panel's actions ([`State::sketch`]).
     #[cfg(feature = "ai")]
     Sketch(SketchCommand),
+    /// The chat pane: its composer, references, Send, Cancel and the lines an answer cites ([`State::chat`]).
+    #[cfg(feature = "ai")]
+    Chat(ChatCommand),
     /// Record Values…, its Cancel and the hit scrubber ([`Session::recording`]).
     #[cfg(feature = "ai")]
     Recording(RecordingCommand),
@@ -1074,6 +1082,16 @@ pub enum CommandId {
     RecordingPreviousHit,
     /// The selected step's next recorded hit.
     RecordingNextHit,
+    /// Show the chat pane and put the keys in its composer, or hide it from there (the adapter owns the keys).
+    AiChat,
+    /// Attach the editor's selected lines, or its file, to the chat's next questions.
+    ChatAddSelection,
+    /// Attach the explorer's highlighted file or folder to the chat's next questions.
+    ChatAddExplorerEntry,
+    /// Start the chat's conversation over.
+    ChatNew,
+    /// Stop the chat's running answer.
+    CancelChat,
     /// A separate window with its own session (the adapter creates it).
     NewWindow,
     Definition,
@@ -1307,7 +1325,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 328] = [
+    pub const ALL: [CommandId; 333] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1481,6 +1499,11 @@ impl CommandId {
         Self::CancelRecording,
         Self::RecordingPreviousHit,
         Self::RecordingNextHit,
+        Self::AiChat,
+        Self::ChatAddSelection,
+        Self::ChatAddExplorerEntry,
+        Self::ChatNew,
+        Self::CancelChat,
         Self::NewWindow,
         Self::Definition,
         Self::PeekDefinition,
@@ -1795,6 +1818,11 @@ impl CommandId {
             Self::CancelRecording => "Cancel Recording",
             Self::RecordingPreviousHit => "Previous Hit",
             Self::RecordingNextHit => "Next Hit",
+            Self::AiChat => "AI Chat",
+            Self::ChatAddSelection => "Add Selection to Chat",
+            Self::ChatAddExplorerEntry => "Add to Chat",
+            Self::ChatNew => "New Chat",
+            Self::CancelChat => "Cancel Chat Answer",
             Self::NewWindow => "New Window",
             Self::Definition => "Go to Definition",
             Self::PeekDefinition => "Peek Definition",
@@ -2037,6 +2065,9 @@ pub enum Completion {
     /// A Sketch's work reported (the Case picker's proposals or a Case's run), for request `request`.
     #[cfg(feature = "ai")]
     Sketch { request: u64, event: SketchEvent },
+    /// A chat question's work reported, for request `request`.
+    #[cfg(feature = "ai")]
+    Chat { request: u64, event: ChatEvent },
     /// A Recording's work reported, for request `request`.
     #[cfg(feature = "ai")]
     Recording { request: u64, event: RecordingEvent },
@@ -2222,6 +2253,8 @@ impl Input {
                 Completion::Lineage { .. } => "lineage",
                 #[cfg(feature = "ai")]
                 Completion::Sketch { .. } => "sketch",
+                #[cfg(feature = "ai")]
+                Completion::Chat { .. } => "chat",
                 #[cfg(feature = "ai")]
                 Completion::Recording { .. } => "recording",
                 Completion::ExplorerCopied { .. } => "explorer copy",
@@ -2424,6 +2457,9 @@ pub struct State {
     /// The Case picker of Sketch for Case… or Compare Cases…, while open.
     #[cfg(feature = "ai")]
     case_picker: Option<crate::agent::sketch::Picker>,
+    /// The chat's conversation, references and composer, once opened.
+    #[cfg(feature = "ai")]
+    chat: Option<crate::agent::chat::ChatView>,
     runtime_saving: Option<u64>,
     provider_saves: usize,
     /// The semantic request being answered.
@@ -3784,6 +3820,9 @@ pub struct Session {
     /// How Sketch asks and caches, and its picker's and runs' identities.
     #[cfg(feature = "ai")]
     sketch_env: sketch_work::SketchEnv,
+    /// How the chat asks, and its running question's identity.
+    #[cfg(feature = "ai")]
+    chat_env: chat_work::ChatEnv,
     /// How Recording asks and runs, and its current run.
     #[cfg(feature = "ai")]
     recording_env: recording_work::RecordingEnv,
@@ -4108,6 +4147,8 @@ impl Session {
             #[cfg(feature = "ai")]
             sketch_env: sketch_work::SketchEnv::user(),
             #[cfg(feature = "ai")]
+            chat_env: chat_work::ChatEnv::user(),
+            #[cfg(feature = "ai")]
             recording_env: recording_work::RecordingEnv::user(),
             state: State {
                 host: None,
@@ -4162,6 +4203,8 @@ impl Session {
                 sketch: None,
                 #[cfg(feature = "ai")]
                 case_picker: None,
+                #[cfg(feature = "ai")]
+                chat: None,
                 results: None,
                 navigation: None,
                 index: DeclIndex::new(index::INDEX_BYTES),
@@ -4403,9 +4446,14 @@ impl Session {
         self.state.view(t.id).is_none_or(|v| v.folds().is_none()).then_some("Folds are not ready yet")
     }
 
-    /// `entries` without the commands a host hides, and without a separator left first, last or doubled.
-    pub(crate) fn shown_entries(&self, entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
-        if self.state.host.is_none() { return entries; }
+    /// `entries` without the commands that are hidden (a host's, and the AI commands while AI Features are off);
+    /// under a host, also without a separator left first, last or doubled.
+    pub(crate) fn shown_entries(&self, mut entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
+        if self.state.host.is_none() {
+            // An AI command sits beside its neighbours without a separator of its own, so none is left over.
+            entries.retain(|e| !matches!(e, MenuEntry::Command(id) if self.state.hidden(*id)));
+            return entries;
+        }
         let mut out: Vec<MenuEntry> = Vec::with_capacity(entries.len());
         for entry in entries {
             match entry {
@@ -4477,6 +4525,9 @@ impl Session {
 
     #[cfg(not(feature = "ai"))]
     fn sketch_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
+
+    #[cfg(not(feature = "ai"))]
+    fn chat_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
 
     #[cfg(not(feature = "ai"))]
     fn recording_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
@@ -4562,6 +4613,7 @@ impl Session {
             | CommandId::CloseLineage => self.lineage_disabled(id),
             CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
             CommandId::RecordValues | CommandId::CancelRecording | CommandId::RecordingPreviousHit | CommandId::RecordingNextHit => self.recording_disabled(id),
+            CommandId::AiChat | CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::CancelChat => self.chat_disabled(id),
             CommandId::SplitRight => (self.state.settings.split == Some(Split::Columns)).then_some("Already split side by side"),
             CommandId::SplitDown => (self.state.settings.split == Some(Split::Rows)).then_some("Already split one above the other"),
             CommandId::Unsplit | CommandId::FocusOtherPane | CommandId::EnlargeFirstPane | CommandId::EnlargeSecondPane => self.state.settings.split.is_none().then_some("The file panel is not split"),
@@ -5327,7 +5379,7 @@ impl Session {
         if text {
             entries.extend([CommandId::Definition, CommandId::PeekDefinition, CommandId::TypeDefinition, CommandId::Implementation, CommandId::GoToSuper, CommandId::Usages, CommandId::CallHierarchy, CommandId::TypeHierarchy, CommandId::Documentation, CommandId::RenameSymbol].map(C));
             entries.extend([Separator, C(CommandId::Collapse), C(CommandId::Expand), C(CommandId::CollapseAll), C(CommandId::ExpandAll)]);
-            entries.extend([Separator, C(CommandId::Copy), C(CommandId::SendSelectionToTerminal), C(CommandId::Cut), C(CommandId::Paste), C(CommandId::Delete), C(CommandId::ReadOnlyMode), C(CommandId::CopyPath), C(CommandId::CopyPathLine), C(CommandId::CopyReference)]);
+            entries.extend([Separator, C(CommandId::Copy), C(CommandId::SendSelectionToTerminal), C(CommandId::Cut), C(CommandId::Paste), C(CommandId::Delete), C(CommandId::ReadOnlyMode), C(CommandId::CopyPath), C(CommandId::CopyPathLine), C(CommandId::CopyReference), C(CommandId::ChatAddSelection)]);
         } else {
             if matches!(self.state.rendering(), Some(Rendering::Preview(_))) {
                 entries.extend([C(CommandId::Copy), C(CommandId::CopyCodeBlock), Separator, C(CommandId::ShowInSource), C(CommandId::FollowLink), Separator]);
@@ -5368,7 +5420,7 @@ impl Session {
     fn tree_menu_entries(&self) -> Vec<MenuEntry> {
         use MenuEntry::{Command as C, Separator};
         vec![C(CommandId::NewExplorerFile), C(CommandId::NewExplorerFolder), Separator,
-            C(CommandId::CopyExplorerName), C(CommandId::CopyExplorerFullPath), C(CommandId::CopyExplorerRelativePath), C(CommandId::PasteTerminalPath), Separator,
+            C(CommandId::CopyExplorerName), C(CommandId::CopyExplorerFullPath), C(CommandId::CopyExplorerRelativePath), C(CommandId::PasteTerminalPath), C(CommandId::ChatAddExplorerEntry), Separator,
             C(CommandId::CopyExplorerEntry), C(CommandId::PasteExplorerEntry), C(CommandId::CancelExplorerCopy), Separator,
             C(CommandId::RunExplorerTests), Separator,
             C(CommandId::RenameExplorerEntry), C(CommandId::MoveExplorerEntry), Separator,
@@ -5979,7 +6031,7 @@ impl Session {
         // AI Features off: an Agent's command does nothing, however it was reached.
         #[cfg(feature = "ai")]
         if !self.state.ai_on() && matches!(&command, Command::OpenAgents | Command::Agents(_) | Command::AgentsEdit(_) | Command::ReloadAgents
-            | Command::Lineage(_) | Command::Sketch(_) | Command::Recording(_)) { return Effect::default(); }
+            | Command::Lineage(_) | Command::Sketch(_) | Command::Chat(_) | Command::Recording(_)) { return Effect::default(); }
 
         let repaint = Effect { repaint: true, copy: None, ..Effect::default() };
         match command {
@@ -7381,6 +7433,8 @@ impl Session {
             #[cfg(feature = "ai")]
             Command::Sketch(command) => self.sketch(command),
             #[cfg(feature = "ai")]
+            Command::Chat(command) => self.chat(command),
+            #[cfg(feature = "ai")]
             Command::Recording(command) => self.recording_command(command),
             #[cfg(feature = "ai")]
             Command::RecordingChoice(choice) => self.recording_choice(choice),
@@ -8484,6 +8538,8 @@ impl Session {
             Completion::Lineage { request, event } => self.lineage_done(request, event),
             #[cfg(feature = "ai")]
             Completion::Sketch { request, event } => self.sketch_done(request, event),
+            #[cfg(feature = "ai")]
+            Completion::Chat { request, event } => self.chat_done(request, event),
             #[cfg(feature = "ai")]
             Completion::Recording { request, event } => self.recording_done(request, event),
             Completion::ArchiveListed(listed) => self.archive_listed(listed),
@@ -10802,9 +10858,9 @@ impl Session {
         self.state.places = Default::default();
         self.state.missing.clear();
         self.places_file = None;
-        // A Lineage is about the folder it was asked in.
+        // A Lineage is about the folder it was asked in, and so are a chat's turns and references.
         #[cfg(feature = "ai")]
-        self.close_lineage();
+        { self.close_lineage(); self.chat_reset(); }
         self.state.project = Some(Project::new(root.clone(), generation, self.state.settings.folders_first));
         // Trust is decided on the folder with its links resolved (one lookup as it opens); a dialog about the folder
         // before it does not apply.

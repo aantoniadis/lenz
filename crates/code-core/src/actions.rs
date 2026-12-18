@@ -69,6 +69,9 @@ pub enum InterfaceAction {
     About,
     /// Open the AI Agents dialog: dispatch [`Command::OpenAgents`] and show [`crate::State::agents`].
     AiAgents,
+    /// Show the chat pane ([`crate::session::ChatCommand::Open`]) and give its composer the keys; from the composer,
+    /// hide it ([`crate::session::ChatCommand::Close`]) and give them back to the editor.
+    AiChat,
     OpenInEditor,
     OpenWithDefaultApp,
     CompareWith,
@@ -247,6 +250,16 @@ impl Session {
             CommandId::About => return CatalogAction::Interface(InterfaceAction::About),
             CommandId::AiFeatures => Command::SetAiFeatures(!state.ai_on()),
             CommandId::AiAgents => return CatalogAction::Interface(InterfaceAction::AiAgents),
+            CommandId::AiChat => return CatalogAction::Interface(InterfaceAction::AiChat),
+            CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::CancelChat => {
+                #[cfg(feature = "ai")]
+                match crate::session::Session::chat_command_of(id) {
+                    Some(command) => Command::Chat(command),
+                    None => return CatalogAction::Disabled("Not a chat command"),
+                }
+                #[cfg(not(feature = "ai"))]
+                return CatalogAction::Disabled(crate::session::NO_AI);
+            }
             #[cfg(feature = "ai")]
             CommandId::ReloadAgents => Command::ReloadAgents,
             #[cfg(not(feature = "ai"))]
@@ -576,10 +589,12 @@ pub enum CommandGroup {
     Lineage,
     /// Sketch: a method retold for one Case, and two Cases compared.
     Sketch,
+    /// The chat pane: questions about the project, with the code attached to them.
+    Chat,
 }
 
 impl CommandGroup {
-    pub const ALL: [Self; 40] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::Run, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::Lineage, Self::Sketch, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
+    pub const ALL: [Self; 41] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::Run, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::Lineage, Self::Sketch, Self::Chat, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
 
     /// Every group, each menu followed by its submenus: the order the full command menu lists them in.
     pub fn nested() -> Vec<Self> {
@@ -628,6 +643,7 @@ impl CommandGroup {
             Self::Problems => Some(Self::Navigate),
             Self::Lineage => Some(Self::Navigate),
             Self::Sketch => Some(Self::Navigate),
+            Self::Chat => Some(Self::View),
             Self::FindOptions => Some(Self::Find),
             Self::Selections => Some(Self::Selection),
             Self::Lines => Some(Self::Selection),
@@ -674,6 +690,7 @@ impl CommandGroup {
             Self::Problems => "Problems",
             Self::Lineage => "Lineage",
             Self::Sketch => "Sketch",
+            Self::Chat => "Chat",
             Self::FindOptions => "Find Options",
             Self::Selections => "Selections and Cursors",
             Self::Lines => "Lines and Indentation",
@@ -748,6 +765,8 @@ impl CommandId {
             | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => return G::Lineage,
             Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch => return G::Sketch,
+            Self::AiChat | Self::ChatAddSelection | Self::ChatNew | Self::CancelChat => return G::Chat,
+            Self::ChatAddExplorerEntry => return G::Explorer,
             _ => {}
         }
         match self {
@@ -797,6 +816,8 @@ impl CommandId {
             | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
             | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => G::Navigate,
+            Self::AiChat | Self::ChatAddSelection | Self::ChatNew | Self::CancelChat => G::View,
+            Self::ChatAddExplorerEntry => G::File,
             Self::ChooseTheme | Self::About | Self::AiFeatures | Self::AiAgents | Self::ReloadAgents | Self::CloseWindow | Self::QuitAll
             | Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => G::Application,
         }
@@ -811,7 +832,8 @@ impl CommandId {
         matches!(self, Self::AiAgents | Self::ReloadAgents | Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore
             | Self::LineageFirst | Self::LineageBack | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
             | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
-            | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit)
+            | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit
+            | Self::AiChat | Self::ChatAddSelection | Self::ChatAddExplorerEntry | Self::ChatNew | Self::CancelChat)
     }
 
     /// Lenz commands whose chords still run while the terminal has the keys; every other key goes to its program.

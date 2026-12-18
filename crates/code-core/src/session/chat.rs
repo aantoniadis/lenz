@@ -1,0 +1,422 @@
+//! The chat's orchestration, the same for both adapters: a question typed in the composer goes to the Agent the
+//! project's rules choose for Chat, with what is attached (the active editor's file or selected lines while the chat
+//! follows it, and the files, folders and lines the user added), the conversation's earlier turns and a Context Pack
+//! gathered on a worker. The first send to a destination is confirmed; the Agent reads more with Lenz's read-only
+//! tools and submits an answer whose citations Lenz checks. The chat only reads: no answer changes a file. One answer
+//! runs at a time, beside a Lineage or a Sketch; work for a cancelled or older question is dropped by its request
+//! number. A question that ends without an answer returns to an empty composer.
+use super::*;
+use super::lineage_work::{NO_PROJECT, NO_PROJECT_FILE};
+use crate::agent::chat::{Attached, ChatView, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
+use crate::agent::lineage::Status;
+use lenz_agent::ask::{self, Place, Runner};
+use lenz_agent::config::{Agent, Feature};
+use lenz_agent::result::answer::{self, Answer};
+use lenz_agent::run::{Ending, Outcome, Progress};
+use lenz_agent::tools::{Cancel, Submitted, Task, Toolbox};
+use lenz_content::field_edit;
+
+const BUSY: &str = "Wait for the answer, or cancel it";
+const NOT_RUNNING: &str = "No chat answer is running";
+const EMPTY: &str = "The chat has no conversation yet";
+const NO_MESSAGE: &str = "Type a question first";
+const NO_ENTRY: &str = "Highlight a file or folder in the explorer";
+/// One first-send confirmation waits at a time; the chat does not replace another feature's.
+const WAITING: &str = "Another question waits for your answer: answer it, then ask again";
+
+/// A chat command, the same from both adapters' menus, keys and clicks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChatCommand {
+    /// Show the pane; the conversation it had is still there.
+    Open,
+    /// Hide the pane. A running answer goes on.
+    Close,
+    /// Edit the composer's text.
+    Edit(field_edit::Command),
+    /// Ask the composer's text.
+    Send,
+    /// Stop the running answer; its question returns to the composer.
+    Cancel,
+    /// Attach the active editor's selected lines, or its file when nothing is selected.
+    AddSelection,
+    /// Attach the file or folder highlighted in the explorer.
+    AddExplorerEntry,
+    /// Detach reference `0` of [`State::chat_attached`]; detaching the one that follows the editor stops following.
+    Remove(usize),
+    /// Start over: no turns, nothing attached, following the editor again. The composer's text stays.
+    New,
+    /// Open the lines an answer cites.
+    OpenCite { turn: usize, cite: usize },
+}
+
+/// What a chat worker reports.
+pub enum ChatEvent {
+    /// The Context Pack, rendered, what it holds in a phrase for the confirmation, and the question's text.
+    Packed { pack: String, summary: String, question: String },
+    Progress(String),
+    /// The run ended; `kept` is the last refused answer, without the citations Lenz could not check.
+    Finished { outcome: Box<Outcome>, limit: u64, kept: Option<Answer> },
+    Failed(String),
+}
+
+/// How the chat asks: the Agents in `agents.toml` unless a test gives a script.
+pub(super) struct ChatEnv {
+    runner: Arc<dyn Runner>,
+    /// Stops the running answer's work.
+    cancel: Cancel,
+    next: u64,
+    /// Each question as sent: its Context Pack and its text.
+    #[cfg(any(test, feature = "test-support"))]
+    sent: Vec<(String, String)>,
+}
+
+impl ChatEnv {
+    pub(super) fn user() -> ChatEnv {
+        ChatEnv { runner: Arc::new(ask::Agents), cancel: Cancel::default(), next: 0,
+            #[cfg(any(test, feature = "test-support"))]
+            sent: Vec::new() }
+    }
+
+    /// Stops the running answer's work and numbers the next question.
+    fn restart(&mut self) -> u64 {
+        self.cancel.cancel();
+        self.cancel = Cancel::default();
+        self.next += 1;
+        self.next
+    }
+}
+
+fn command_of(id: CommandId) -> Option<ChatCommand> {
+    Some(match id {
+        CommandId::ChatAddSelection => ChatCommand::AddSelection,
+        CommandId::ChatAddExplorerEntry => ChatCommand::AddExplorerEntry,
+        CommandId::ChatNew => ChatCommand::New,
+        CommandId::CancelChat => ChatCommand::Cancel,
+        _ => return None,
+    })
+}
+
+impl State {
+    /// The chat, once it was opened: its turns, the composer and whether the pane shows.
+    pub fn chat(&self) -> Option<&ChatView> { self.chat.as_ref() }
+
+    /// The active editor's file in the project, or the lines its selection holds, and the caret's line (from 1).
+    /// None for a tab without text or outside the project.
+    fn chat_follow(&self) -> Option<(Reference, u32)> {
+        let project = self.project.as_ref()?;
+        let tab = self.active()?;
+        let file = crate::agent::lineage::project_file(project.root(), &tab.source)?;
+        let view = self.view(tab.id)?;
+        let (snapshot, selection) = (view.snapshot(), tab.selection()?);
+        let caret = snapshot.line_of(selection.head) as u32 + 1;
+        let range = selection.range();
+        if range.is_empty() { return Some((Reference::File(file), caret)); }
+        let (first, mut last) = (snapshot.line_of(range.start), snapshot.line_of(range.end));
+        // A selection that ends at a line's start does not hold that line.
+        if last > first && snapshot.line_range(last).is_some_and(|r| r.start == range.end) { last -= 1; }
+        Some((Reference::Lines { file, start: first as u32 + 1, end: last as u32 + 1 }, caret))
+    }
+
+    /// What the next question attaches, in the composer's order: the active editor's file or selected lines while the
+    /// chat follows it, then what the user attached.
+    pub fn chat_attached(&self) -> Vec<Attached> {
+        let Some(view) = self.chat.as_ref() else { return Vec::new() };
+        let follows = view.follow.then(|| self.chat_follow()).flatten().map(|(reference, _)| reference).filter(|r| !view.pinned.contains(r));
+        follows.into_iter().map(|reference| Attached { reference, follows: true })
+            .chain(view.pinned.iter().cloned().map(|reference| Attached { reference, follows: false })).collect()
+    }
+}
+
+impl Session {
+    /// Ask the chat's questions through this runner instead of the Agents in `agents.toml`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_chat_env(&mut self, runner: Arc<dyn Runner>) { self.chat_env.runner = runner; }
+
+    /// Each chat question as sent, in order: its Context Pack and its text.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn chat_sent_for_test(&self) -> &[(String, String)] { &self.chat_env.sent }
+
+    /// The command a chat menu item runs.
+    pub(crate) fn chat_command_of(id: CommandId) -> Option<ChatCommand> { command_of(id) }
+
+    /// What a key does in the composer, the same in both adapters; `None` when the composer ignores it.
+    pub fn chat_key(&self, key: &field_edit::Key) -> Option<Command> {
+        self.state.chat.as_ref().filter(|v| v.shown)?;
+        match key.name {
+            "enter" => Some(Command::Chat(ChatCommand::Send)),
+            _ => key.command().map(|c| Command::Chat(ChatCommand::Edit(c))),
+        }
+    }
+
+    pub(super) fn chat_disabled(&self, id: CommandId) -> Option<&'static str> {
+        let view = self.state.chat.as_ref();
+        match id {
+            CommandId::ChatAddSelection => self.state.chat_follow().is_none().then_some(NO_PROJECT_FILE),
+            CommandId::ChatAddExplorerEntry => self.explorer_path().is_none().then_some(NO_ENTRY),
+            CommandId::ChatNew => view.is_none_or(|v| v.turns.is_empty() && v.pinned.is_empty()).then_some(EMPTY),
+            CommandId::CancelChat => view.is_none_or(|v| v.running().is_none()).then_some(NOT_RUNNING),
+            _ => None,
+        }
+    }
+
+    pub(super) fn chat(&mut self, command: ChatCommand) -> Effect {
+        let repaint = Effect { repaint: true, ..Effect::default() };
+        match command {
+            ChatCommand::Open => {
+                self.state.chat.get_or_insert_with(ChatView::new).shown = true;
+                repaint
+            }
+            ChatCommand::Close => {
+                let Some(view) = self.state.chat.as_mut().filter(|v| v.shown) else { return Effect::default() };
+                view.shown = false;
+                repaint
+            }
+            ChatCommand::Edit(edit) => {
+                let Some(view) = self.state.chat.as_mut() else { return Effect::default() };
+                // A paste keeps its line breaks as spaces: the composer is one line, wrapped.
+                let mut text = std::mem::take(&mut view.draft);
+                let outcome = view.cursor.execute_limited(&mut text, edit, MAX_MESSAGE_BYTES);
+                view.draft = text;
+                Effect { repaint: true, copy: outcome.copy, ..Effect::default() }
+            }
+            ChatCommand::Send => self.chat_send(),
+            ChatCommand::Cancel => {
+                let Some(turn) = self.state.chat.as_ref().and_then(|v| v.running()) else { return Effect::default() };
+                let (request, confirming) = (turn.request, turn.status == Status::Confirming);
+                self.chat_env.restart();
+                if confirming { self.drop_consent(); }
+                self.chat_stopped(request, Status::Cancelled);
+                repaint
+            }
+            ChatCommand::AddSelection => {
+                let Some((reference, _)) = self.state.chat_follow() else { return Effect::default() };
+                self.chat_add(reference)
+            }
+            ChatCommand::AddExplorerEntry => {
+                if self.explorer_path().is_none() { return Effect::default(); }
+                let Some(project) = self.state.project.as_ref() else { return Effect::default() };
+                let selected = self.state.explorer.selected.clone().unwrap_or_default();
+                let folder = selected.is_empty() || project.has_dir(&selected);
+                self.chat_add(if folder { Reference::Folder(selected) } else { Reference::File(selected) })
+            }
+            ChatCommand::Remove(index) => {
+                let Some(entry) = self.state.chat_attached().into_iter().nth(index) else { return Effect::default() };
+                let Some(view) = self.state.chat.as_mut() else { return Effect::default() };
+                if entry.follows { view.follow = false; } else { view.pinned.retain(|r| *r != entry.reference); }
+                repaint
+            }
+            ChatCommand::New => self.chat_reset(),
+            ChatCommand::OpenCite { turn, cite } => {
+                let Some(cite) = self.state.chat.as_ref().and_then(|v| v.turns.get(turn)).and_then(|t| t.cites.get(cite)) else { return Effect::default() };
+                let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return Effect::default() };
+                let Ok(path) = lenz_agent::tools::project_path(&root, &cite.file) else { return Effect::default() };
+                let at = lenz_content::goto::LineColumn { line: cite.start, column: None };
+                let effect = self.command(Command::OpenAt { path, at });
+                Effect { repaint: true, ..effect }
+            }
+        }
+    }
+
+    /// Attaches `reference` for the next questions, showing the pane.
+    fn chat_add(&mut self, reference: Reference) -> Effect {
+        let view = self.state.chat.get_or_insert_with(ChatView::new);
+        view.shown = true;
+        if view.pinned.contains(&reference) {
+            self.state.messages.push(format!("{} is already attached to the chat", reference.described()));
+        } else if view.pinned.len() == MAX_REFERENCES {
+            self.state.messages.push(format!("The chat holds {MAX_REFERENCES} references: remove one first"));
+        } else {
+            view.pinned.push(reference);
+        }
+        Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// Starts the conversation over, stopping its running answer: for New Chat, and for another project folder, whose
+    /// files the references and the turns would not be about. The composer's text stays.
+    pub(super) fn chat_reset(&mut self) -> Effect {
+        let Some(view) = self.state.chat.as_mut() else { return Effect::default() };
+        let confirming = view.running().is_some_and(|t| t.status == Status::Confirming);
+        view.turns.clear();
+        view.pinned.clear();
+        view.follow = true;
+        self.chat_env.restart();
+        if confirming { self.drop_consent(); }
+        Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// Closes the chat and forgets its conversation, stopping its running answer: AI Features were turned off.
+    pub(super) fn close_chat(&mut self) -> Effect {
+        let Some(view) = self.state.chat.take() else { return Effect::default() };
+        self.chat_env.restart();
+        if view.running().is_some_and(|t| t.status == Status::Confirming) { self.drop_consent(); }
+        Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// The chat's first-send confirmation was answered Cancel, or another question's took its place: nothing was sent.
+    pub(super) fn chat_consent_cancelled(&mut self) {
+        let Some(request) = self.state.chat.as_ref().and_then(|v| v.running()).filter(|t| t.status == Status::Confirming).map(|t| t.request) else { return };
+        self.chat_env.restart();
+        if let Some(turn) = self.state.chat.as_mut().and_then(|v| v.turn_mut(request)) { turn.note("Nothing was sent".into()); }
+        self.chat_stopped(request, Status::Cancelled);
+    }
+
+    /// Ends turn `request` without an answer and gives its question back to an empty composer, so it is not typed
+    /// again.
+    fn chat_stopped(&mut self, request: u64, status: Status) {
+        let Some(view) = self.state.chat.as_mut() else { return };
+        let Some(turn) = view.turn_mut(request) else { return };
+        if let Status::Failed(why) = &status { turn.note(why.clone()); }
+        turn.status = status;
+        let question = turn.question.clone();
+        if view.draft.is_empty() {
+            view.draft = question;
+            view.cursor = field_edit::Cursor::default();
+        }
+    }
+
+    fn chat_send(&mut self) -> Effect {
+        let repaint = Effect { repaint: true, ..Effect::default() };
+        let Some(view) = self.state.chat.as_ref() else { return Effect::default() };
+        let message = view.draft.trim().to_owned();
+        let refused = if message.is_empty() { Some(NO_MESSAGE) } else if view.running().is_some() { Some(BUSY) } else if self.state.project.is_none() { Some(NO_PROJECT) } else { None };
+        if let Some(why) = refused {
+            self.state.messages.push(why.into());
+            return repaint;
+        }
+        let attached = self.state.chat_attached();
+        // A whole file that does not fit is shortened around the caret, when it is the editor's.
+        let caret = attached.first().filter(|a| a.follows && matches!(a.reference, Reference::File(_))).and_then(|_| self.state.chat_follow()).map(|(_, line)| line);
+        let references: Vec<Reference> = attached.into_iter().map(|a| a.reference).collect();
+        let request = self.chat_env.restart();
+        let Some(view) = self.state.chat.as_mut() else { return Effect::default() };
+        view.push(Turn::new(request, message.clone(), references.clone()));
+        view.draft.clear();
+        view.cursor = field_edit::Cursor::default();
+        let agent = match self.choose_agent(Feature::Chat) {
+            Ok(agent) => agent,
+            Err(why) => return self.chat_done(request, ChatEvent::Failed(why)),
+        };
+        let Some(workspace) = self.agent_workspace() else { return self.chat_done(request, ChatEvent::Failed(NO_PROJECT.into())) };
+        let budget = ask::budget(&agent);
+        let (wanted, named) = workspace.attach(&references, caret);
+        let Some(view) = self.state.chat.as_mut() else { return Effect::default() };
+        // The earlier turns get a quarter of what the Agent takes; the code gets what the question leaves.
+        let (question, left_out) = ask::chat_question(&view.earlier(), &named, &message, budget / 4);
+        let room = budget.saturating_sub(lenz_agent::context::tokens(&question)).max(lenz_agent::context::MIN_BUDGET);
+        if let Some(turn) = view.turn_mut(request) {
+            turn.left_out = left_out;
+            turn.note(format!("Gathering the code for {}", agent.id));
+        }
+        let (tx, cancel) = (self.tx.clone(), self.chat_env.cancel.clone());
+        let started = std::thread::Builder::new().name("chat-pack".into()).spawn(move || {
+            let event = match workspace.pack_attached(&message, &wanted, room, &cancel) {
+                Ok(pack) => ChatEvent::Packed { pack: pack.render(), summary: pack.summary(), question },
+                Err(why) => ChatEvent::Failed(why),
+            };
+            let _ = tx.send_blocking(Completion::Chat { request, event });
+        });
+        if started.is_err() { return self.chat_done(request, ChatEvent::Failed("Lenz could not start a worker thread".into())); }
+        repaint
+    }
+
+    /// What turn `request` sends, for the first-send confirmation: the message, the earlier turns it replays, the
+    /// folders whose file names go, and what the Context Pack holds.
+    fn chat_sends(&self, request: u64, summary: &str) -> String {
+        let Some(view) = self.state.chat.as_ref() else { return summary.to_owned() };
+        let Some(turn) = view.turns.iter().find(|t| t.request == request) else { return summary.to_owned() };
+        let mut what = String::from("your message");
+        let earlier = view.turns.len().saturating_sub(1).saturating_sub(turn.left_out);
+        if earlier > 0 { what.push_str(&format!(", {earlier} earlier turn{} of this chat", if earlier == 1 { "" } else { "s" })); }
+        for folder in turn.references.iter().filter(|r| matches!(r, Reference::Folder(_))) { what.push_str(&format!(", {}", folder.described())); }
+        // A pack that fit nothing but the message calls itself "the question".
+        if summary != "the question" { what.push_str(&format!(", with {summary}")); }
+        what.push_str(" (the Agent can read more of the project with Lenz's read-only tools)");
+        what
+    }
+
+    /// A worker's report; one for a cancelled or older question is dropped.
+    pub(super) fn chat_done(&mut self, request: u64, event: ChatEvent) -> Effect {
+        let repaint = Effect { repaint: true, ..Effect::default() };
+        let Some(turn) = self.state.chat.as_mut().and_then(|v| v.turn_mut(request)).filter(|t| t.status.running()) else { return Effect::default() };
+        match event {
+            ChatEvent::Progress(line) => { turn.note(line); repaint }
+            ChatEvent::Failed(why) => { self.chat_stopped(request, Status::Failed(why)); repaint }
+            ChatEvent::Packed { pack, summary, question } => {
+                if self.state.consent.is_some() { return self.chat_done(request, ChatEvent::Failed(WAITING.into())); }
+                let what = self.chat_sends(request, &summary);
+                match self.ask_agent(Feature::Chat, &what, move |s, agent| s.chat_run(request, agent, pack, question)) {
+                    Ok(effect) => {
+                        // Still gathering: the question waits for the first-send confirmation.
+                        if let Some(turn) = self.state.chat.as_mut().and_then(|v| v.turn_mut(request)).filter(|t| t.status == Status::Preparing) { turn.status = Status::Confirming; }
+                        Effect { repaint: true, ..effect }
+                    }
+                    Err(why) => self.chat_done(request, ChatEvent::Failed(why)),
+                }
+            }
+            ChatEvent::Finished { outcome, limit, kept } => {
+                let mut report = outcome.report(limit);
+                let answer = match outcome.ending {
+                    Ending::Submitted(Submitted::Answer(answer)) => answer,
+                    Ending::Limit | Ending::NoResult(_) if kept.is_some() => {
+                        let Some(kept) = kept else { return repaint };
+                        report.push_str(". Kept the last attempt without the lines Lenz could not find");
+                        kept
+                    }
+                    Ending::Cancelled => { self.chat_stopped(request, Status::Cancelled); return repaint }
+                    Ending::Submitted(Submitted::Lineage(_) | Submitted::Sketch(_) | Submitted::Recording(_)) => {
+                        self.chat_stopped(request, Status::Failed("The Agent did not answer in words".into()));
+                        return repaint;
+                    }
+                    Ending::Limit | Ending::NoResult(_) | Ending::Failed(_) => { self.chat_stopped(request, Status::Failed(report)); return repaint }
+                };
+                if turn.left_out > 0 { report.push_str(&format!(". The {} oldest turn{} did not fit and went unsent", turn.left_out, if turn.left_out == 1 { "" } else { "s" })); }
+                turn.report = Some(report.clone());
+                turn.show(answer);
+                self.state.messages.push(format!("Chat: {report}"));
+                repaint
+            }
+        }
+    }
+
+    /// Runs the Agent once the question may be sent.
+    fn chat_run(&mut self, request: u64, agent: Agent, pack: String, question: String) -> Effect {
+        let Some(turn) = self.state.chat.as_mut().and_then(|v| v.turn_mut(request)).filter(|t| t.status.running()) else { return Effect::default() };
+        turn.status = Status::Asking { agent: agent.id.clone() };
+        turn.agent = Some(format!("{} · {}", agent.id, agent.model.as_deref().unwrap_or("default")));
+        turn.note(format!("Asking {}", agent.id));
+        #[cfg(any(test, feature = "test-support"))]
+        self.chat_env.sent.push((pack.clone(), question.clone()));
+        let Some(workspace) = self.agent_workspace() else { return self.chat_done(request, ChatEvent::Failed(NO_PROJECT.into())) };
+        let host = self.agents_host();
+        let (tx, cancel, runner) = (self.tx.clone(), self.chat_env.cancel.clone(), self.chat_env.runner.clone());
+        let relay = std::env::current_exe().unwrap_or_default();
+        let progress_tx = tx.clone();
+        let started = std::thread::Builder::new().name("chat-run".into()).spawn(move || {
+            let send = |event| { let _ = tx.send_blocking(Completion::Chat { request, event }); };
+            let key = match host.map(|h| h.read_key(&agent)).transpose() {
+                Ok(key) => key.flatten(),
+                Err(why) => return send(ChatEvent::Failed(why)),
+            };
+            let mut toolbox = Toolbox::new(Task::Chat { last_attempt: false }, &workspace, &workspace, &workspace);
+            let asked = lenz_agent::run::Ask { system: ask::CHAT_SYSTEM, question: &question, limits: ask::limits(&agent) };
+            let place = Place { root: workspace.root(), relay: &relay };
+            let mut progress = |p: Progress| {
+                let line = match p {
+                    Progress::Tool { name, summary, is_error } => format!("{name} {summary}{}", if is_error { " (refused)" } else { "" }),
+                    Progress::Usage(usage) => format!("{} tokens so far", lenz_agent::trial::thousands(usage.total())),
+                    Progress::Text(_) => return,
+                };
+                let _ = progress_tx.send_blocking(Completion::Chat { request, event: ChatEvent::Progress(line) });
+            };
+            let outcome = runner.run(&agent, key, &mut toolbox, asked, &pack, place, &cancel, &mut progress);
+            drop(toolbox);
+            let kept = match (&outcome.ending, &outcome.partial) {
+                (Ending::Limit | Ending::NoResult(_), Some(json)) => answer::submit(json, &workspace, true).ok(),
+                _ => None,
+            };
+            send(ChatEvent::Finished { outcome: Box::new(outcome), limit: agent.max_question_tokens, kept });
+        });
+        if started.is_err() { return self.chat_done(request, ChatEvent::Failed("Lenz could not start a worker thread".into())); }
+        Effect { repaint: true, ..Effect::default() }
+    }
+}

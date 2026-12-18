@@ -67,3 +67,23 @@ fn a_recording_question_names_the_command_the_recipe_and_each_step() {
     assert!(text.contains("Recipe:\nUse TracePoint.") && text.contains("1. cart.rb:3 `qty` (the Lineage's example: 3)\n2. orders.rb:9 `count`\n"), "{text}");
     assert!(RECORDING_SYSTEM.contains("LENZ_PROBE_FILE") && RECORDING_SYSTEM.contains("submit_recording"));
 }
+
+#[test]
+fn a_chat_question_replays_the_newest_turns_that_fit_and_says_what_is_attached() {
+    let earlier = [
+        Said { question: "What is a cart?", answer: Some("A list of items.") },
+        Said { question: "Who adds to it?", answer: None },
+        Said { question: "  And who empties it? ", answer: Some("Checkout does.\n") },
+    ];
+    let (text, dropped) = chat_question(&earlier, &["cart.rb lines 2–5".into(), "the folder app/ (3 files): a.rb, b.rb, c.rb".into()], " Why twice? ", 1_000);
+    assert_eq!(dropped, 0);
+    assert_eq!(text, "The conversation so far, oldest first:\n\nUser: What is a cart?\nYou: A list of items.\n\nUser: Who adds to it?\nYou: (no answer)\n\n\
+User: And who empties it?\nYou: Checkout does.\n\nThe user attached:\n- cart.rb lines 2–5\n- the folder app/ (3 files): a.rb, b.rb, c.rb\n\nThe user asks:\nWhy twice?");
+
+    // A small budget keeps the newest turn only; none at all still asks the question.
+    let (text, dropped) = chat_question(&earlier, &[], "Why twice?", 20);
+    assert_eq!(dropped, 2);
+    assert!(text.starts_with("The latest turns of the conversation so far, oldest first:\n\nUser: And who empties it?") && !text.contains("What is a cart?"), "{text}");
+    assert_eq!(chat_question(&earlier, &[], "Why twice?", 0), ("The user asks:\nWhy twice?".into(), 3));
+    assert_eq!(chat_question(&[], &[], "Why twice?", 1_000), ("The user asks:\nWhy twice?".into(), 0));
+}

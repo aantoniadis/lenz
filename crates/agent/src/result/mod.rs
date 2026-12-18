@@ -1,5 +1,5 @@
-//! What agents answer with, after Lenz has checked it: a [`lineage::Lineage`] or a [`sketch::Sketch`], every part
-//! anchored to lines of the project. The model claims, Lenz checks:
+//! What agents answer with, after Lenz has checked it: a [`lineage::Lineage`], a [`sketch::Sketch`] or a chat
+//! [`answer::Answer`], every part anchored to lines of the project. The model claims, Lenz checks:
 //! - An agent submits JSON matching a schema generated from the submission types ([`lineage::schema`],
 //!   [`sketch::schema`]).
 //! - Lenz resolves every anchor against the project's current text ([`Snapshot`]) and refuses the submission with
@@ -7,6 +7,7 @@
 //! - Lenz decides Verified or Claimed from its own evidence ([`lineage::Evidence`]), never from the agent.
 //! - A checked result keeps a hash of the text under each anchor, so [`Pinned::freshness`] later says which parts
 //!   an edit has moved or made stale. Results serialize in a versioned format ([`FORMAT`]) for a later Save As.
+pub mod answer;
 pub mod lineage;
 pub mod recording;
 pub mod sketch;

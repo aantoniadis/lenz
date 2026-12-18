@@ -1,0 +1,264 @@
+//! What the chat shows, the same in both adapters: the conversation's turns (the question, what was attached, the
+//! Agent's progress and its checked answer with the lines it cites), the references attached to the next question
+//! and the composer's text. Adapters draw it; only the session changes it. Read-only: an answer never changes a file.
+use lenz_agent::ask::Said;
+use lenz_agent::result::Lines;
+use lenz_agent::result::answer::Answer;
+use lenz_content::field_edit;
+
+use super::context::Wanted;
+
+pub use super::lineage::{Status, MAX_LOG};
+
+/// Turns a conversation keeps; the oldest goes when another is asked.
+pub const MAX_TURNS: usize = 60;
+/// References one question attaches, at most.
+pub const MAX_REFERENCES: usize = 12;
+/// The longest message, in bytes: with the earlier turns it must fit a command line for a command-line agent.
+pub const MAX_MESSAGE_BYTES: usize = 8_000;
+/// File names a folder reference lists, at most.
+pub const MAX_FOLDER_FILES: usize = 40;
+
+/// Code the user attached to a question, by its path in the project (`/` separators).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reference {
+    File(String),
+    /// A folder, without a trailing `/`; the project folder itself is empty.
+    Folder(String),
+    /// Lines `start..=end` of a file, counted from 1.
+    Lines { file: String, start: u32, end: u32 },
+}
+
+fn name(path: &str) -> &str { path.rsplit('/').next().unwrap_or(path) }
+
+fn span(start: u32, end: u32) -> String { if start == end { start.to_string() } else { format!("{start}–{end}") } }
+
+impl Reference {
+    /// Its path in the project.
+    pub fn path(&self) -> &str {
+        match self { Reference::File(path) | Reference::Folder(path) | Reference::Lines { file: path, .. } => path }
+    }
+
+    /// As a chip names it: `cart.rb`, `cart.rb:3–9`, `models/`.
+    pub fn label(&self) -> String {
+        match self {
+            Reference::File(path) => name(path).to_owned(),
+            Reference::Folder(path) if path.is_empty() => "the project".into(),
+            Reference::Folder(path) => format!("{}/", name(path)),
+            Reference::Lines { file, start, end } => format!("{}:{}", name(file), span(*start, *end)),
+        }
+    }
+
+    /// In full, for the first-send confirmation: `app/cart.rb`, `lines 3–9 of app/cart.rb`, `the file names in app/`.
+    pub fn described(&self) -> String {
+        match self {
+            Reference::File(path) => path.clone(),
+            Reference::Folder(path) if path.is_empty() => "the project's file names".into(),
+            Reference::Folder(path) => format!("the file names in {path}/"),
+            Reference::Lines { file, start, end } if start == end => format!("line {start} of {file}"),
+            Reference::Lines { file, start, end } => format!("lines {start}–{end} of {file}"),
+        }
+    }
+
+    /// The project's files a folder reference names: those under it, in the project's order.
+    pub fn folder_files<'a>(folder: &str, files: &'a [std::sync::Arc<str>]) -> Vec<&'a str> {
+        files.iter().map(|f| &**f).filter(|f| folder.is_empty() || f.strip_prefix(folder).is_some_and(|rest| rest.starts_with('/'))).collect()
+    }
+}
+
+impl super::Workspace {
+    /// What `references` send, in their order: an excerpt for each file or lines (a whole file is shortened by the
+    /// Context Pack to what fits, around line `caret` for the first), and a line naming each for the question. A
+    /// folder sends the names of its files, never their text. Nothing is read here.
+    pub fn attach(&self, references: &[Reference], caret: Option<u32>) -> (Vec<Wanted>, Vec<String>) {
+        let mut wanted = Vec::new();
+        let mut named = Vec::new();
+        for reference in references {
+            let focus = caret.filter(|_| wanted.is_empty());
+            match reference {
+                Reference::File(file) => wanted.push(Wanted { file: file.clone(), lines: Lines { start: 1, end: u32::MAX }, why: "attached".into(), focus }),
+                Reference::Lines { file, start, end } => wanted.push(Wanted { file: file.clone(), lines: Lines { start: *start, end: *end }, why: "attached".into(), focus: None }),
+                Reference::Folder(folder) => {
+                    let files = Reference::folder_files(folder, self.files());
+                    let mut line = format!("{} ({}): {}", reference.described(), files.len(), files.iter().take(MAX_FOLDER_FILES).copied().collect::<Vec<_>>().join(", "));
+                    if files.len() > MAX_FOLDER_FILES { line.push_str(&format!(" and {} more", files.len() - MAX_FOLDER_FILES)); }
+                    named.push(line);
+                    continue;
+                }
+            }
+            named.push(reference.described());
+        }
+        (wanted, named)
+    }
+}
+
+/// A reference in the composer's row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Attached {
+    pub reference: Reference,
+    /// It follows the active editor (its file, or its selected lines) until removed.
+    pub follows: bool,
+}
+
+/// Lines an answer cites, checked against the project when the answer was accepted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cite {
+    pub file: String,
+    pub start: u32,
+    pub end: u32,
+}
+
+impl Cite {
+    /// As a chip names it: `cart.rb:3–9`.
+    pub fn label(&self) -> String { format!("{}:{}", name(&self.file), span(self.start, self.end)) }
+}
+
+/// One question and what came of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Turn {
+    pub request: u64,
+    pub question: String,
+    /// What was attached when it was asked.
+    pub references: Vec<Reference>,
+    pub status: Status,
+    /// What Lenz and the Agent did, newest last.
+    pub log: Vec<String>,
+    /// The checked answer, in Markdown.
+    pub answer: Option<String>,
+    pub cites: Vec<Cite>,
+    /// How the run ended and what it used.
+    pub report: Option<String>,
+    /// The Agent and model that answered: `local · qwen`.
+    pub agent: Option<String>,
+    /// Earlier turns the question could not replay within the Agent's budget, the oldest.
+    pub left_out: usize,
+}
+
+impl Turn {
+    pub fn new(request: u64, question: String, references: Vec<Reference>) -> Turn {
+        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), answer: None, cites: Vec::new(), report: None, agent: None, left_out: 0 }
+    }
+
+    pub fn note(&mut self, line: String) {
+        if self.log.len() == MAX_LOG { self.log.remove(0); }
+        self.log.push(line);
+    }
+
+    pub fn show(&mut self, answer: Answer) {
+        self.cites = answer.cites.into_iter().map(|c| Cite { file: c.anchor.file, start: c.anchor.start, end: c.anchor.end }).collect();
+        self.answer = Some(answer.text);
+        self.status = Status::Done;
+    }
+
+    /// The line under the question while there is no answer: `Gathering the code…`, `Asking local…`, the failure.
+    pub fn status_text(&self) -> String {
+        match &self.status {
+            Status::Preparing => "Gathering the code…".into(),
+            Status::Confirming => "Waiting for your answer before anything is sent".into(),
+            Status::Asking { agent } => match self.log.last() {
+                Some(last) => format!("Asking {agent}… {last}"),
+                None => format!("Asking {agent}…"),
+            },
+            Status::Done => self.report.clone().unwrap_or_default(),
+            Status::Failed(why) => why.clone(),
+            Status::Cancelled => "Cancelled: no answer".into(),
+        }
+    }
+}
+
+/// The conversation and the composer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChatView {
+    pub turns: Vec<Turn>,
+    /// References the user attached; they stay for the next question until removed.
+    pub pinned: Vec<Reference>,
+    /// Whether the active editor's file or selection is attached too.
+    pub follow: bool,
+    /// The composer's text and caret.
+    pub draft: String,
+    pub cursor: field_edit::Cursor,
+    /// Whether the pane shows; hidden, the conversation is kept.
+    pub shown: bool,
+}
+
+impl ChatView {
+    pub fn new() -> ChatView { ChatView { follow: true, shown: true, ..ChatView::default() } }
+
+    /// The turn the Agent is answering.
+    pub fn running(&self) -> Option<&Turn> { self.turns.last().filter(|t| t.status.running()) }
+
+    pub fn turn_mut(&mut self, request: u64) -> Option<&mut Turn> { self.turns.iter_mut().find(|t| t.request == request) }
+
+    /// The turns before the last, as the next question replays them.
+    pub fn earlier(&self) -> Vec<Said<'_>> {
+        let before = self.turns.len().saturating_sub(1);
+        self.turns.iter().take(before).map(|t| Said { question: &t.question, answer: t.answer.as_deref() }).collect()
+    }
+
+    pub fn push(&mut self, turn: Turn) {
+        if self.turns.len() == MAX_TURNS { self.turns.remove(0); }
+        self.turns.push(turn);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn references_name_themselves_for_chips_and_in_full() {
+        let lines = Reference::Lines { file: "app/models/cart.rb".into(), start: 3, end: 9 };
+        assert_eq!((lines.label().as_str(), lines.described().as_str(), lines.path()), ("cart.rb:3–9", "lines 3–9 of app/models/cart.rb", "app/models/cart.rb"));
+        let line = Reference::Lines { file: "cart.rb".into(), start: 4, end: 4 };
+        assert_eq!((line.label().as_str(), line.described().as_str()), ("cart.rb:4", "line 4 of cart.rb"));
+        let file = Reference::File("app/cart.rb".into());
+        assert_eq!((file.label().as_str(), file.described().as_str()), ("cart.rb", "app/cart.rb"));
+        let folder = Reference::Folder("app/models".into());
+        assert_eq!((folder.label().as_str(), folder.described().as_str()), ("models/", "the file names in app/models/"));
+        assert_eq!((Reference::Folder(String::new()).label().as_str(), Reference::Folder(String::new()).described().as_str()), ("the project", "the project's file names"));
+        assert_eq!(Cite { file: "app/cart.rb".into(), start: 2, end: 2 }.label(), "cart.rb:2");
+    }
+
+    #[test]
+    fn a_folder_reference_lists_only_what_is_under_it() {
+        let files: Vec<std::sync::Arc<str>> = ["app/a.rb", "app/models/b.rb", "apple/c.rb", "d.rb"].into_iter().map(Into::into).collect();
+        assert_eq!(Reference::folder_files("app", &files), ["app/a.rb", "app/models/b.rb"], "a sibling that starts alike is not inside");
+        assert_eq!(Reference::folder_files("", &files).len(), 4);
+        assert!(Reference::folder_files("app/a.rb", &files).is_empty());
+    }
+
+    #[test]
+    fn attached_references_become_excerpts_and_a_folder_only_its_file_names() {
+        let files: Vec<std::sync::Arc<str>> = (0..MAX_FOLDER_FILES + 2).map(|n| format!("app/f{n:02}.rb").into()).chain(["cart.rb".into()]).collect();
+        let workspace = crate::agent::Workspace::new("/nowhere".into(), files.into(), Vec::new());
+        let references = [Reference::File("cart.rb".into()), Reference::Folder("app".into()), Reference::Lines { file: "app/f00.rb".into(), start: 2, end: 3 }];
+        let (wanted, named) = workspace.attach(&references, Some(7));
+        assert_eq!(wanted, [
+            Wanted { file: "cart.rb".into(), lines: Lines { start: 1, end: u32::MAX }, why: "attached".into(), focus: Some(7) },
+            Wanted { file: "app/f00.rb".into(), lines: Lines { start: 2, end: 3 }, why: "attached".into(), focus: None },
+        ]);
+        assert_eq!(named[0], "cart.rb");
+        assert!(named[1].starts_with("the file names in app/ (42): app/f00.rb, app/f01.rb, ") && named[1].ends_with("app/f39.rb and 2 more"), "{}", named[1]);
+        assert_eq!(named[2], "lines 2–3 of app/f00.rb");
+        // The caret belongs to the first excerpt only when that is a whole file.
+        assert_eq!(workspace.attach(&references[1..], Some(7)).0[0].focus, None);
+    }
+
+    #[test]
+    fn a_conversation_keeps_its_newest_turns_and_replays_all_but_the_last() {
+        let mut view = ChatView::new();
+        assert!(view.follow && view.shown && view.running().is_none());
+        for n in 0..=MAX_TURNS as u64 {
+            let mut turn = Turn::new(n, format!("q{n}"), Vec::new());
+            turn.show(Answer { text: format!("a{n}"), cites: Vec::new() });
+            view.push(turn);
+        }
+        assert_eq!((view.turns.len(), view.turns[0].question.as_str()), (MAX_TURNS, "q1"));
+        let earlier = view.earlier();
+        assert_eq!(earlier.len(), MAX_TURNS - 1);
+        assert_eq!(earlier[0], Said { question: "q1", answer: Some("a1") });
+        view.push(Turn::new(99, "now".into(), Vec::new()));
+        assert_eq!(view.running().map(|t| t.request), Some(99));
+        assert_eq!(view.turns.last().unwrap().status_text(), "Gathering the code…");
+    }
+}

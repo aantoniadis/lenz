@@ -283,7 +283,8 @@ pub struct Excerpt {
 pub struct Question<'a> {
     /// What the Agent is asked, with Lenz's instructions for it.
     pub text: &'a str,
-    pub target: Excerpt,
+    /// The asked code; none for a question about no particular code (a chat with nothing attached).
+    pub target: Option<Excerpt>,
     pub profile: Option<&'a Profile>,
     pub related: Vec<Excerpt>,
     pub map: Option<&'a RepoMap>,
@@ -308,12 +309,12 @@ impl Pack {
         let mut pack = Pack { parts: Vec::new(), budget, full: false };
         let mut left = budget;
         // The question always goes, shortened only when it would leave the asked code less than half the budget.
-        let target = tokens(&question.target.text.join("\n")) + question.target.text.len() * 3 + 16;
+        let target = question.target.as_ref().map_or(0, |t| tokens(&t.text.join("\n")) + t.text.len() * 3 + 16);
         let asked = cut_text(question.text, left.saturating_sub(target.min(budget / 2)));
         left = left.saturating_sub(tokens(&asked) + SEPARATOR);
         pack.parts.push(Part { kind: PartKind::Question, label: "the question".into(), fit: if asked.len() < question.text.len() { Fit::Cut(None) } else { Fit::Whole }, text: asked });
         // The asked code, as much as fits: at least its focus line.
-        pack.push_excerpt(PartKind::Target, &question.target, &mut left, 1);
+        if let Some(target) = &question.target { pack.push_excerpt(PartKind::Target, target, &mut left, 1); }
         if let Some(profile) = question.profile {
             let summary = profile.summary();
             let text = format!("## Project\n{summary}");

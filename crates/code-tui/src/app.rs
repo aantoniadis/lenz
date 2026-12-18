@@ -1022,6 +1022,11 @@ impl App {
                 #[cfg(not(feature = "ai"))]
                 return
             }
+            InterfaceAction::AiChat => {
+                #[cfg(feature = "ai")]
+                self.dispatch(Command::Chat(code_core::session::ChatCommand::Open));
+                return
+            }
             InterfaceAction::PasteTerminalPath => Prompt::TerminalPath,
             InterfaceAction::WorkspaceInput { rename } => Prompt::WorkspaceInput { rename },
             InterfaceAction::RenameTerminal(id) => Prompt::RenameTerminal { id },

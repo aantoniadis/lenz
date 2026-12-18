@@ -18,6 +18,7 @@ use crate::index::Indexed;
 use crate::semantics::Question;
 use crate::text::TextSnapshot;
 
+pub mod chat;
 pub mod context;
 mod evidence;
 pub mod lineage;

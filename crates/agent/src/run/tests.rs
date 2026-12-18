@@ -116,6 +116,38 @@ fn cancelling_stops_between_and_during_turns_and_failures_are_reported() {
     assert!(matches!(explore_with(&refusal, Limits::new(100_000), &Cancel::default()).0.ending, Ending::NoResult(why) if why.contains("declined")));
 }
 
+#[test]
+fn a_chat_run_reads_then_submits_an_answer_whose_citations_lenz_checks() {
+    use crate::tools::Submitted;
+    let files = files();
+    let chat = Task::Chat { last_attempt: false };
+    let names: Vec<&str> = crate::tools::definitions(&chat).into_iter().map(|d| d.name).collect();
+    assert!(names.contains(&"submit_answer") && names.contains(&"read") && !names.contains(&"submit_sketch") && !names.contains(&"submit_lineage"), "{names:?}");
+    let wrong = r#"{"answer": "Pickup is free.", "cites": [{"file": "shop/shipping.py", "start": 9, "end": 9}]}"#;
+    let right = r#"{"answer": "Pickup is free: shop/shipping.py:3.", "cites": [{"file": "shop/shipping.py", "start": 2, "end": 3}]}"#;
+    let script = Script::new(vec![
+        calls(&[("read", r#"{"file": "shop/shipping.py", "start": 1, "end": 3}"#), ("submit_sketch", GOOD)], usage(900, 40)),
+        calls(&[("submit_answer", wrong)], usage(1000, 60)),
+        calls(&[("submit_answer", right)], usage(1100, 60)),
+    ]);
+    let mut toolbox = Toolbox::new(chat.clone(), &Reader, &files, &lineage::NoEvidence);
+    let outcome = explore(&script, &mut toolbox, Ask { system: "system", question: "Is pickup free?", limits: Limits::new(100_000) }, &Cancel::default(), &mut |_| {});
+    let Ending::Submitted(Submitted::Answer(answer)) = outcome.ending else { panic!("{outcome:?}") };
+    assert_eq!(answer.text, "Pickup is free: shop/shipping.py:3.");
+    assert_eq!(answer.cites.iter().map(|c| (c.anchor.start, c.anchor.end)).collect::<Vec<_>>(), [(2, 3)]);
+    let sent = script.sent.lock().unwrap();
+    assert!(matches!(&sent[1].0.last(), Some(Message::Tool { content, is_error: true, .. }) if content.contains("no tool named submit_sketch")), "another feature's submit tool is not offered");
+    assert!(matches!(&sent[2].0.last(), Some(Message::Tool { content, is_error: true, .. }) if content.contains("cites[0]: line 9 does not exist")), "{:?}", sent[2].0.last());
+    drop(sent);
+
+    // An endpoint without tools answers with the same JSON.
+    let script = Script::new(vec![says(right, usage(500, 100))]);
+    let mut toolbox = Toolbox::new(chat, &Reader, &files, &lineage::NoEvidence);
+    let outcome = guided(&script, &mut toolbox, Ask { system: "system", question: "Is pickup free?", limits: Limits::new(100_000) }, "PACK", &Cancel::default(), &mut |_| {});
+    assert!(matches!(&outcome.ending, Ending::Submitted(Submitted::Answer(a)) if a.cites.len() == 1), "{outcome:?}");
+    assert!(matches!(&script.sent.lock().unwrap()[0].0[1], Message::User(text) if text.contains("\"answer\"") && text.contains("\"cites\"")), "the schema is in the question");
+}
+
 fn guided_with(script: &Script) -> Outcome {
     let files = files();
     let mut toolbox = Toolbox::new(task(), &Reader, &files, &lineage::NoEvidence);

@@ -1625,6 +1625,10 @@ impl ReaderView {
                     #[cfg(feature = "ai")]
                     self.open_agents(cx);
                 }
+                InterfaceAction::AiChat => {
+                    #[cfg(feature = "ai")]
+                    self.dispatch(Command::Chat(code_core::session::ChatCommand::Open), cx);
+                }
                 InterfaceAction::About => {
                     self.dispatch(Command::CloseDocumentation, cx);
                     self.modal_scroll.set(0);

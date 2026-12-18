@@ -313,7 +313,7 @@ impl Session {
             let around = |file: &str, line: u32| workspace.enclosing(file, line).unwrap_or(Lines { start: line.saturating_sub(AROUND).max(1), end: line + AROUND });
             let target = Wanted { file: asked.file.clone(), lines: around(&asked.file, asked.start), why: "the asked code".into(), focus: Some(asked.start) };
             let related = places.into_iter().map(|(file, line)| Wanted { lines: around(&file, line), file, why: "a step to observe".into(), focus: Some(line) }).collect();
-            let ask = PackAsk { text, target, related };
+            let ask = PackAsk { text, target: Some(target), related };
             send(match workspace.pack(&ask, budget, &cancel) {
                 Ok(pack) => RecordingEvent::Packed { pack: pack.render(), summary: pack.summary() },
                 Err(why) => RecordingEvent::Failed(why),
@@ -503,7 +503,7 @@ impl Session {
                         }
                     }
                     Ending::Cancelled => { self.recording_env.phase = Phase::Idle; repaint }
-                    Ending::Submitted(Submitted::Lineage(_) | Submitted::Sketch(_)) => self.recording_failed("the Agent did not answer with a driver".into()),
+                    Ending::Submitted(Submitted::Lineage(_) | Submitted::Sketch(_) | Submitted::Answer(_)) => self.recording_failed("the Agent did not answer with a driver".into()),
                     Ending::Limit | Ending::NoResult(_) | Ending::Failed(_) => self.recording_failed(report),
                 }
             }

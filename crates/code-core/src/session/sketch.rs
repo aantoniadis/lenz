@@ -435,7 +435,7 @@ impl Session {
             }
             let why = if scope == Scope::Class { "the class to Sketch" } else { "the method to Sketch" };
             let wanted = Wanted { file: unit.file.clone(), lines: Lines { start: unit.start, end: unit.end }, why: why.into(), focus: None };
-            let ask = PackAsk { text, target: wanted, related: Vec::new() };
+            let ask = PackAsk { text, target: Some(wanted), related: Vec::new() };
             send(match workspace.pack(&ask, budget, &cancel) {
                 Ok(pack) => SketchEvent::Packed { pack: pack.render(), summary: pack.summary(), proven },
                 Err(why) => SketchEvent::Failed(why),
@@ -504,6 +504,7 @@ impl Session {
                     Ending::Cancelled => { run.status = Status::Cancelled; None }
                     Ending::Submitted(Submitted::Lineage(_)) => { run.status = Status::Failed("The Agent answered with a Lineage".into()); None }
                     Ending::Submitted(Submitted::Recording(_)) => { run.status = Status::Failed("The Agent answered with a Recording driver".into()); None }
+                    Ending::Submitted(Submitted::Answer(_)) => { run.status = Status::Failed("The Agent answered in words, not with a Sketch".into()); None }
                     Ending::Limit | Ending::NoResult(_) | Ending::Failed(_) => { run.status = Status::Failed(report); None }
                 };
                 let Some((sketch, report)) = shown else { return repaint };

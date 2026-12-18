@@ -99,7 +99,7 @@ fn ai_context_release_probe() {
     let rss_after_maps = memory_mib();
     let ask = Ask {
         text: "Where did the value of `first` come from?".into(),
-        target: Wanted { file: "src/m000/f00000.rs".into(), lines: Lines { start: 15, end: 19 }, why: "the asked method".into(), focus: Some(16) },
+        target: Some(Wanted { file: "src/m000/f00000.rs".into(), lines: Lines { start: 15, end: 19 }, why: "the asked method".into(), focus: Some(16) }),
         related: vec![Wanted { file: "src/m000/f00003.rs".into(), lines: Lines { start: 27, end: 30 }, why: "a helper it calls".into(), focus: None }],
     };
     let mut pack = Vec::new();

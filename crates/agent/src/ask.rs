@@ -127,6 +127,58 @@ pub fn lineage_question(question: &Question, label: &str, filter: Option<Filter>
     text
 }
 
+/// What every chat question tells the Agent.
+pub const CHAT_SYSTEM: &str = "\
+You answer a developer's questions about their project in Lenz, a code editor. You only read: you cannot change a \
+file, run a command or reach the network, and you say so when asked to.
+
+The code the user attached comes first, then what Lenz gathered about the project. Read what else you need with \
+Lenz's tools: they are read-only and see the project as the editor has it, unsaved edits included. Say only what \
+you have read; when you do not know, say what you would read next.
+
+Answer in Markdown: the answer first, in plain short sentences, then the reasoning that supports it. Name code by \
+its path and line, like `src/cart.ts:12`. When the user asks for a change, show it as a fenced code block with the \
+file's path above it; the user applies it themselves.
+
+Then call submit_answer once, with the answer and the lines it rests on as cites. The user sees only what you \
+submit, so write nothing outside the call. If Lenz refuses it, fix what it lists and submit again.";
+
+/// An earlier turn of the conversation, as the next question replays it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Said<'a> {
+    pub question: &'a str,
+    /// None: the turn had no answer (it failed or was cancelled).
+    pub answer: Option<&'a str>,
+}
+
+/// The chat question's text: the earlier turns that fit `budget` tokens (the newest kept, the oldest dropped), what
+/// the user attached, and the message. Also how many earlier turns were left out.
+pub fn chat_question(earlier: &[Said<'_>], attached: &[String], message: &str, budget: usize) -> (String, usize) {
+    let turn = |said: &Said<'_>| format!("User: {}\nYou: {}", said.question.trim(), said.answer.map_or("(no answer)", str::trim));
+    let mut kept: Vec<String> = Vec::new();
+    let mut used = 0;
+    for said in earlier.iter().rev() {
+        let text = turn(said);
+        used += crate::context::tokens(&text) + 2;
+        if used > budget { break; }
+        kept.push(text);
+    }
+    let dropped = earlier.len() - kept.len();
+    let mut text = String::new();
+    if !kept.is_empty() {
+        text.push_str(if dropped == 0 { "The conversation so far, oldest first:\n\n" } else { "The latest turns of the conversation so far, oldest first:\n\n" });
+        for said in kept.iter().rev() { text.push_str(said); text.push_str("\n\n"); }
+    }
+    if !attached.is_empty() {
+        text.push_str("The user attached:\n");
+        for line in attached { text.push_str("- "); text.push_str(line); text.push('\n'); }
+        text.push('\n');
+    }
+    text.push_str("The user asks:\n");
+    text.push_str(message.trim());
+    (text, dropped)
+}
+
 /// What every Sketch question tells the Agent.
 pub const SKETCH_SYSTEM: &str = "\
 You retell code for Lenz, a code editor. Lenz shows your Sketch beside the original method (or class): a few plain \

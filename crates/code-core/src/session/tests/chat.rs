@@ -1,0 +1,497 @@
+//! The chat through the session with a scripted Agent: what a question attaches and sends, the checked answer and
+//! its citations, earlier turns replayed within the Agent's budget, references added, removed and reset, the
+//! first-send confirmation beside a Lineage's, Cancel, failures, and what turning AI Features off or opening another
+//! folder does. Every test uses temporary folders and an in-memory keyring.
+use super::*;
+use crate::agent::chat::{Attached, ChatView, Cite, Reference, Status, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
+use crate::session::lineage_demo::{CART, LOCAL, ORDERS};
+use crate::session::{AgentsPaths, ChatCommand, ConsentChoice, ScriptedAgent, TestAgentsHost};
+use crate::workspace::Explorer;
+use lenz_content::field_edit;
+
+const REMOTE: &str = "default = \"router\"\n[agents.router]\nkind = \"openai-compatible\"\nbase_url = \"https://openrouter.ai/api/v1\"\nmodel = \"m\"\napi_key_env = \"OPENROUTER_API_KEY\"\n";
+/// Only this file says it, so a pack or a question that holds it sent the file's text.
+const TAX: &str = "module Tax\n  RATE = 0.24 # only-in-tax\nend\n";
+
+struct Fixture {
+    s: Session,
+    root: PathBuf,
+    agent: Arc<ScriptedAgent>,
+    paths: AgentsPaths,
+}
+
+/// A project with cart.rb open and the caret on line 4; `config` as `agents.toml` and an Agent that answers `answers`.
+fn fixture(d: &Path, config: &str, answers: Vec<String>) -> Fixture {
+    let mut s = session(&d.join("session"));
+    let paths = AgentsPaths { agents: d.join("config/lenz/agents.toml"), secrets: d.join("config/lenz/secrets.toml") };
+    s.set_agents_env(paths.clone(), Arc::new(TestAgentsHost::default()));
+    std::fs::create_dir_all(paths.agents.parent().unwrap()).unwrap();
+    std::fs::write(&paths.agents, config).unwrap();
+    let root = d.join("project");
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    std::fs::write(root.join("cart.rb"), CART).unwrap();
+    std::fs::write(root.join("orders.rb"), ORDERS).unwrap();
+    std::fs::write(root.join("lib/tax.rb"), TAX).unwrap();
+    s.dispatch(Command::OpenRoot(root.clone()));
+    settle(&mut s, scanned);
+    let agent = Arc::new(ScriptedAgent { answers, ..Default::default() });
+    s.set_chat_env(agent.clone());
+    open(&mut s, Command::Open(root.join("cart.rb")), "cart.rb");
+    s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(5) }));
+    Fixture { s, root, agent, paths }
+}
+
+fn answer(text: &str, cites: &[(&str, u32, u32)]) -> String {
+    let cites: Vec<_> = cites.iter().map(|(file, start, end)| serde_json::json!({"file": file, "start": start, "end": end})).collect();
+    serde_json::json!({"answer": text, "cites": cites}).to_string()
+}
+
+fn chat(s: &mut Session, command: ChatCommand) -> Effect { s.dispatch(Command::Chat(command)) }
+
+fn view(s: &Session) -> &ChatView { s.state().chat().expect("the chat was opened") }
+
+fn last(s: &Session) -> &Turn { view(s).turns.last().expect("a question was asked") }
+
+fn attached(s: &Session) -> Vec<Attached> { s.state().chat_attached() }
+
+fn follows(reference: Reference) -> Attached { Attached { reference, follows: true } }
+
+fn pinned(reference: Reference) -> Attached { Attached { reference, follows: false } }
+
+fn lines(file: &str, start: u32, end: u32) -> Reference { Reference::Lines { file: file.into(), start, end } }
+
+/// Types `text` in the composer as its keys would, then presses Enter.
+fn ask(s: &mut Session, text: &str) {
+    chat(s, ChatCommand::Open);
+    let typed = s.chat_key(&field_edit::Key { name: "x", text: Some(text), ..Default::default() }).expect("the composer takes text");
+    s.dispatch(typed);
+    assert_eq!(view(s).draft, text);
+    let enter = s.chat_key(&field_edit::Key { name: "enter", ..Default::default() }).expect("Enter sends");
+    assert_eq!(enter, Command::Chat(ChatCommand::Send));
+    s.dispatch(enter);
+}
+
+fn asked(f: &Fixture) -> Vec<String> { f.agent.asked.lock().unwrap().clone() }
+
+/// Waits until the Agent was asked `count` questions: a run's thread starts after its turn says Asking.
+fn sent(f: &mut Fixture, count: usize) {
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while f.agent.asked.lock().unwrap().len() < count {
+        assert!(std::time::Instant::now() < until, "timed out");
+        wait_quiet(&mut f.s);
+    }
+}
+
+fn highlight(s: &mut Session, path: Option<&str>) {
+    s.dispatch(Command::SetExplorer(Explorer { visible: true, selected: path.map(str::to_owned), top: None }));
+}
+
+/// Dispatches whatever workers report for half a second, so late results get their chance to arrive.
+fn wait_quiet(s: &mut Session) {
+    let rx = s.completions();
+    let until = std::time::Instant::now() + Duration::from_millis(500);
+    while std::time::Instant::now() < until {
+        if let Ok(c) = rx.recv_blocking_timeout() { s.dispatch(c); }
+    }
+}
+
+#[test]
+fn a_question_goes_with_the_editors_file_and_the_answer_shows_its_checked_citations() {
+    let d = tempfile::tempdir().unwrap();
+    let said = "`qty` is cast with `to_i` in cart.rb:3.";
+    let mut f = fixture(d.path(), LOCAL, vec![answer(said, &[("cart.rb", 3, 3)])]);
+    assert!(f.s.state().chat().is_none() && attached(&f.s).is_empty(), "nothing about the chat exists until it is opened");
+    assert_eq!(f.s.chat_key(&field_edit::Key { name: "enter", ..Default::default() }), None, "a closed chat takes no keys");
+    for id in [CommandId::AiChat, CommandId::ChatAddSelection, CommandId::ChatAddExplorerEntry, CommandId::ChatNew, CommandId::CancelChat] { assert!(id.is_ai(), "{id:?}"); }
+    assert_eq!(f.s.action(CommandId::AiChat), crate::actions::CatalogAction::Interface(crate::actions::InterfaceAction::AiChat));
+
+    chat(&mut f.s, ChatCommand::Open);
+    assert!(view(&f.s).shown && view(&f.s).turns.is_empty());
+    assert_eq!(attached(&f.s), [follows(Reference::File("cart.rb".into()))], "the chat follows the active editor");
+    ask(&mut f.s, "Why to_i?");
+    assert_eq!((last(&f.s).question.as_str(), view(&f.s).draft.as_str()), ("Why to_i?", ""), "the composer empties as the question goes");
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+
+    let turn = last(&f.s);
+    assert_eq!(turn.answer.as_deref(), Some(said));
+    assert_eq!(turn.cites, [Cite { file: "cart.rb".into(), start: 3, end: 3 }]);
+    assert_eq!(turn.references, [Reference::File("cart.rb".into())]);
+    assert_eq!(turn.agent.as_deref(), Some("local · qwen"));
+    assert!(turn.report.is_some() && turn.status_text() == turn.report.clone().unwrap(), "{:?}", turn.report);
+    assert_eq!(asked(&f), ["The user attached:\n- cart.rb\n\nThe user asks:\nWhy to_i?"]);
+    let (pack, question) = &f.s.chat_sent_for_test()[0];
+    assert!(pack.starts_with("Why to_i?") && pack.contains("## cart.rb lines 1–6 (attached)") && pack.contains("count = qty.to_i"), "{pack}");
+    assert!(!pack.contains("only-in-tax"), "a file nobody attached is not sent: {pack}");
+    assert_eq!(*question, asked(&f)[0]);
+
+    // The citation opens its line; the next question replays the turn before it.
+    open(&mut f.s, Command::Open(f.root.join("orders.rb")), "orders.rb");
+    chat(&mut f.s, ChatCommand::OpenCite { turn: 0, cite: 0 });
+    settle(&mut f.s, |s| s.state().loading().is_none() && s.state().current_source().is_some_and(|d| d.source().ends_with("cart.rb")));
+    assert_eq!(attached(&f.s), [follows(Reference::File("cart.rb".into()))]);
+    ask(&mut f.s, "Who calls add?");
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    assert_eq!(asked(&f)[1], format!("The conversation so far, oldest first:\n\nUser: Why to_i?\nYou: {said}\n\nThe user attached:\n- cart.rb\n\nThe user asks:\nWho calls add?"));
+    assert_eq!(view(&f.s).turns.len(), 2);
+
+    // Hidden, the conversation is kept; shown again, it is there.
+    assert!(chat(&mut f.s, ChatCommand::Close).repaint && !view(&f.s).shown);
+    assert_eq!(f.s.chat_key(&field_edit::Key { name: "enter", ..Default::default() }), None);
+    chat(&mut f.s, ChatCommand::Open);
+    assert!(view(&f.s).shown && view(&f.s).turns.len() == 2);
+}
+
+#[test]
+fn references_follow_the_selection_and_are_added_removed_and_started_over() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("It is a rate.", &[])]);
+    let s = &mut f.s;
+    assert_eq!(s.disabled(CommandId::ChatNew), Some("The chat has no conversation yet"));
+    assert_eq!(s.disabled(CommandId::CancelChat), Some("No chat answer is running"));
+    assert_eq!(s.disabled(CommandId::ChatAddSelection), None);
+    chat(s, ChatCommand::Open);
+
+    // Lines 2 and 3 selected to the start of line 4: line 4 is not held.
+    let line_start = |n: usize| CART.lines().take(n - 1).map(|l| l.len() + 1).sum::<usize>();
+    s.dispatch(Command::Select(Selection { anchor: line_start(2) + 2, head: line_start(4) }));
+    assert_eq!(attached(s), [follows(lines("cart.rb", 2, 3))]);
+    // Attached, the selection stays when the caret moves on, and the editor is followed beside it.
+    chat(s, ChatCommand::AddSelection);
+    assert_eq!(attached(s), [pinned(lines("cart.rb", 2, 3))], "the same lines are not attached twice");
+    s.dispatch(Command::GoToLine(LineColumn { line: 5, column: None }));
+    assert_eq!(attached(s), [follows(Reference::File("cart.rb".into())), pinned(lines("cart.rb", 2, 3))]);
+
+    // The explorer's file, a folder and the project folder itself.
+    assert_eq!(s.disabled(CommandId::ChatAddExplorerEntry), None);
+    for (path, reference) in [(Some("orders.rb"), Reference::File("orders.rb".into())), (Some("lib"), Reference::Folder("lib".into())), (None, Reference::Folder(String::new()))] {
+        highlight(s, path);
+        let crate::actions::CatalogAction::Command(add) = s.action(CommandId::ChatAddExplorerEntry) else { panic!("Add to Chat is offered") };
+        s.dispatch(add);
+        assert_eq!(attached(s).last(), Some(&pinned(reference)));
+    }
+    assert_eq!(attached(s).len(), 5);
+    highlight(s, Some("lib"));
+    chat(s, ChatCommand::AddExplorerEntry);
+    assert_eq!(attached(s).len(), 5);
+    assert_eq!(s.state().messages.last().map(String::as_str), Some("the file names in lib/ is already attached to the chat"));
+    highlight(s, Some("gone.rb"));
+    assert_eq!(s.disabled(CommandId::ChatAddExplorerEntry), Some("Highlight a file or folder in the explorer"));
+    chat(s, ChatCommand::AddExplorerEntry);
+    assert_eq!(attached(s).len(), 5);
+
+    // Removing: the project folder, then the editor's file, which stops following until the chat starts over.
+    chat(s, ChatCommand::Remove(4));
+    chat(s, ChatCommand::Remove(0));
+    assert_eq!(attached(s), [pinned(lines("cart.rb", 2, 3)), pinned(Reference::File("orders.rb".into())), pinned(Reference::Folder("lib".into()))]);
+    assert!(!view(s).follow);
+    assert!(!chat(s, ChatCommand::Remove(9)).repaint, "no such reference");
+
+    // A folder sends its file names, never their text; each excerpt is named.
+    ask(s, "What is RATE?");
+    settle(s, |s| last(s).status == Status::Done);
+    let (pack, question) = s.chat_sent_for_test()[0].clone();
+    assert_eq!(question, "The user attached:\n- lines 2–3 of cart.rb\n- orders.rb\n- the file names in lib/ (1): lib/tax.rb\n\nThe user asks:\nWhat is RATE?");
+    assert!(pack.contains("## cart.rb lines 2–3 (attached)") && pack.contains("## orders.rb lines 1–6 (attached)"), "{pack}");
+    assert!(!pack.contains("only-in-tax") && !question.contains("only-in-tax"), "{pack}");
+    assert_eq!(last(s).references.len(), 3);
+
+    // New Chat: no turns, nothing attached, the editor followed again; what is typed stays.
+    chat(s, ChatCommand::Edit(field_edit::Command::Insert("next".into())));
+    assert_eq!(s.disabled(CommandId::ChatNew), None);
+    chat(s, ChatCommand::New);
+    assert!(view(s).turns.is_empty() && view(s).follow && view(s).draft == "next");
+    assert_eq!(attached(s), [follows(Reference::File("cart.rb".into()))]);
+
+    // No more than the limit are held.
+    let spans: Vec<(usize, usize)> = (1..=6).flat_map(|first| (first..=6).map(move |last| (first, last))).take(MAX_REFERENCES + 1).collect();
+    for (first, last) in spans {
+        s.dispatch(Command::Select(Selection { anchor: line_start(first), head: line_start(last) + 1 }));
+        chat(s, ChatCommand::AddSelection);
+    }
+    assert_eq!(view(s).pinned.len(), MAX_REFERENCES);
+    assert_eq!(s.state().messages.last().map(String::as_str), Some("The chat holds 12 references: remove one first"));
+}
+
+#[test]
+fn the_context_menus_offer_the_chat_only_while_ai_features_are_on() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, Vec::new());
+    let (editor, explorer) = (MenuEntry::Command(CommandId::ChatAddSelection), MenuEntry::Command(CommandId::ChatAddExplorerEntry));
+    assert!(f.s.context_menu().contains(&editor) && f.s.tree_menu().contains(&explorer));
+    let (with_chat, tree_with_chat) = (f.s.context_menu(), f.s.tree_menu());
+    f.s.dispatch(Command::SetAiFeatures(false));
+    let without = |menu: Vec<MenuEntry>, entry: &MenuEntry| menu.into_iter().filter(|e| e != entry).collect::<Vec<_>>();
+    assert_eq!(f.s.context_menu(), without(with_chat, &editor), "only the chat's entry goes, and no separator is left over");
+    assert_eq!(f.s.tree_menu(), without(tree_with_chat, &explorer));
+}
+
+#[test]
+fn an_answer_citing_lines_that_do_not_exist_is_refused_and_the_last_attempt_kept_without_them() {
+    let d = tempfile::tempdir().unwrap();
+    let wrong = answer("See the cast.", &[("cart.rb", 3, 3), ("cart.rb", 40, 41), ("nowhere.rb", 1, 1)]);
+    let mut f = fixture(d.path(), LOCAL, vec![wrong.clone(), answer("See the cast in cart.rb:3.", &[("cart.rb", 3, 3)])]);
+    ask(&mut f.s, "Where is it cast?");
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    assert_eq!(last(&f.s).answer.as_deref(), Some("See the cast in cart.rb:3."), "the Agent fixed what Lenz listed");
+    assert!(last(&f.s).log.iter().any(|l| l.contains("submit_answer") && l.contains("(refused)")), "{:?}", last(&f.s).log);
+
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![wrong]);
+    ask(&mut f.s, "Where is it cast?");
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    let turn = last(&f.s);
+    assert_eq!((turn.answer.as_deref(), turn.cites.as_slice()), (Some("See the cast."), [Cite { file: "cart.rb".into(), start: 3, end: 3 }].as_slice()));
+    assert!(turn.report.as_deref().is_some_and(|r| r.ends_with("Kept the last attempt without the lines Lenz could not find")), "{:?}", turn.report);
+
+    // An answer Lenz cannot read at all is a failure, and the question returns to the composer.
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec!["{\"answer\": \"  \"}".into()]);
+    ask(&mut f.s, "Where is it cast?");
+    settle(&mut f.s, |s| !last(s).status.running());
+    assert!(matches!(&last(&f.s).status, Status::Failed(why) if why.starts_with("No result")), "{:?}", last(&f.s).status);
+    assert_eq!((last(&f.s).answer.as_deref(), view(&f.s).draft.as_str()), (None, "Where is it cast?"));
+}
+
+#[test]
+fn cancel_returns_the_question_and_a_late_answer_is_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("Late.", &[])]);
+    f.agent.hold.store(true, std::sync::atomic::Ordering::Relaxed);
+    ask(&mut f.s, "Why to_i?");
+    settle(&mut f.s, |s| matches!(last(s).status, Status::Asking { .. }));
+    assert_eq!(last(&f.s).status_text(), "Asking local… Asking local");
+    assert_eq!(f.s.disabled(CommandId::CancelChat), None);
+
+    // One answer at a time: a second question waits in the composer.
+    chat(&mut f.s, ChatCommand::Edit(field_edit::Command::Insert("And then?".into())));
+    chat(&mut f.s, ChatCommand::Send);
+    assert_eq!(f.s.state().messages.last().map(String::as_str), Some("Wait for the answer, or cancel it"));
+    assert_eq!((view(&f.s).turns.len(), view(&f.s).draft.as_str()), (1, "And then?"));
+
+    let crate::actions::CatalogAction::Command(cancel) = f.s.action(CommandId::CancelChat) else { panic!("Cancel Chat Answer is offered") };
+    f.s.dispatch(cancel);
+    assert_eq!(last(&f.s).status, Status::Cancelled);
+    assert_eq!(view(&f.s).draft, "And then?", "what was typed since is not replaced");
+    f.agent.hold.store(false, std::sync::atomic::Ordering::Relaxed);
+    wait_quiet(&mut f.s);
+    assert_eq!((last(&f.s).status.clone(), last(&f.s).answer.clone()), (Status::Cancelled, None), "the stopped run's answer is not shown");
+    assert_eq!(f.s.disabled(CommandId::CancelChat), Some("No chat answer is running"));
+
+    // With an empty composer the cancelled question comes back, and the next answer replays it as unanswered.
+    chat(&mut f.s, ChatCommand::Edit(field_edit::Command::Clear));
+    f.agent.hold.store(true, std::sync::atomic::Ordering::Relaxed);
+    chat(&mut f.s, ChatCommand::Edit(field_edit::Command::Insert("Again?".into())));
+    chat(&mut f.s, ChatCommand::Send);
+    sent(&mut f, 2);
+    chat(&mut f.s, ChatCommand::Cancel);
+    assert_eq!(view(&f.s).draft, "Again?");
+    assert!(asked(&f)[1].starts_with("The conversation so far, oldest first:\n\nUser: Why to_i?\nYou: (no answer)\n\n"), "{}", asked(&f)[1]);
+}
+
+#[test]
+fn a_remote_agent_waits_for_the_confirmation_which_names_what_goes() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), REMOTE, vec![answer("It is cast.", &[])]);
+    chat(&mut f.s, ChatCommand::Open);
+    highlight(&mut f.s, Some("lib"));
+    chat(&mut f.s, ChatCommand::AddExplorerEntry);
+    ask(&mut f.s, "Why to_i?");
+    settle(&mut f.s, |s| last(s).status == Status::Confirming);
+    let text = f.s.consent_text().expect("the confirmation names what is sent");
+    assert!(text.starts_with("Chat sends your message, the file names in lib/, with cart.rb lines 1–6 and the project profile (the Agent"), "{text}");
+    assert!(text.contains("(the Agent can read more of the project with Lenz's read-only tools) to router") && text.contains("openrouter.ai"), "{text}");
+    assert_eq!(last(&f.s).status_text(), "Waiting for your answer before anything is sent");
+    f.s.dispatch(Command::ConsentChoice(ConsentChoice::Cancel));
+    assert_eq!(last(&f.s).status, Status::Cancelled);
+    assert!(last(&f.s).log.iter().any(|l| l == "Nothing was sent") && view(&f.s).draft == "Why to_i?");
+    assert!(asked(&f).is_empty() && f.s.chat_sent_for_test().is_empty(), "nothing was sent");
+
+    // Cancel Chat Answer and New Chat while it waits dismiss the confirmation too.
+    chat(&mut f.s, ChatCommand::Send);
+    settle(&mut f.s, |s| last(s).status == Status::Confirming);
+    chat(&mut f.s, ChatCommand::Cancel);
+    assert_eq!((f.s.consent_text(), last(&f.s).status.clone()), (None, Status::Cancelled));
+    chat(&mut f.s, ChatCommand::Send);
+    settle(&mut f.s, |s| last(s).status == Status::Confirming);
+    chat(&mut f.s, ChatCommand::New);
+    assert!(f.s.consent_text().is_none() && view(&f.s).turns.is_empty());
+
+    // Sent: the answer is shown, the destination is remembered and the second turn is named in no confirmation.
+    chat(&mut f.s, ChatCommand::Edit(field_edit::Command::Clear));
+    ask(&mut f.s, "Why to_i?");
+    settle(&mut f.s, |s| last(s).status == Status::Confirming);
+    f.s.dispatch(Command::ConsentChoice(ConsentChoice::Send));
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    assert!(std::fs::read_to_string(&f.paths.agents).unwrap().contains("openrouter.ai"), "the answer is remembered for the project");
+    assert_eq!(asked(&f).len(), 1);
+}
+
+#[test]
+fn one_confirmation_waits_at_a_time_beside_a_lineage() {
+    use crate::session::LineageCommand;
+    use lenz_agent::result::lineage::Direction;
+    let lineage = |s: &mut Session| s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None }));
+    let lineage_status = |s: &Session| s.state().lineage().map(|v| v.status.clone());
+
+    // The chat's confirmation waits; a Lineage question's takes its place, and the chat question sends nothing.
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), REMOTE, vec![answer("It is cast.", &[])]);
+    f.s.set_lineage_env(Arc::new(ScriptedAgent::default()), None);
+    f.s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+    ask(&mut f.s, "Why to_i?");
+    settle(&mut f.s, |s| last(s).status == Status::Confirming);
+    lineage(&mut f.s);
+    settle(&mut f.s, |s| lineage_status(s) == Some(Status::Confirming));
+    assert_eq!(last(&f.s).status, Status::Cancelled);
+    assert!(f.s.consent_text().is_some_and(|t| t.starts_with("Lineage sends")), "{:?}", f.s.consent_text());
+    assert!(asked(&f).is_empty());
+
+    // A Lineage's confirmation waits; the chat question does not replace it.
+    chat(&mut f.s, ChatCommand::Send);
+    settle(&mut f.s, |s| !last(s).status.running());
+    assert_eq!(last(&f.s).status, Status::Failed("Another question waits for your answer: answer it, then ask again".into()));
+    assert_eq!(lineage_status(&f.s), Some(Status::Confirming));
+    assert!(f.s.consent_text().is_some_and(|t| t.starts_with("Lineage sends")));
+    assert!(asked(&f).is_empty());
+}
+
+#[test]
+fn a_question_that_cannot_go_says_why_and_returns_to_the_composer() {
+    // No Agent is set up.
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), "", vec![answer("Never.", &[])]);
+    ask(&mut f.s, "Why to_i?");
+    assert_eq!(last(&f.s).status, Status::Failed(lenz_agent::policy::NO_AGENT.into()));
+    assert_eq!(view(&f.s).draft, "Why to_i?");
+
+    // Local Agents Only with only a remote Agent.
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), REMOTE, vec![answer("Never.", &[])]);
+    let root = std::fs::canonicalize(&f.root).unwrap();
+    std::fs::write(&f.paths.agents, format!("{REMOTE}\n[projects.\"{}\"]\nlocal_only = true\n", root.display())).unwrap();
+    ask(&mut f.s, "Why to_i?");
+    assert!(matches!(&last(&f.s).status, Status::Failed(why) if why.starts_with("router: ")), "{:?}", last(&f.s).status);
+    assert!(asked(&f).is_empty() && f.s.consent_text().is_none());
+
+    // An attached file that is gone: the question does not go without it.
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("Never.", &[])]);
+    chat(&mut f.s, ChatCommand::Open);
+    highlight(&mut f.s, Some("orders.rb"));
+    chat(&mut f.s, ChatCommand::AddExplorerEntry);
+    std::fs::remove_file(f.root.join("orders.rb")).unwrap();
+    ask(&mut f.s, "Who calls add?");
+    settle(&mut f.s, |s| !last(s).status.running());
+    assert_eq!(last(&f.s).status, Status::Failed("orders.rb does not exist".into()));
+    assert!(asked(&f).is_empty() && view(&f.s).draft == "Who calls add?");
+
+    // Nothing typed, and no project folder.
+    chat(&mut f.s, ChatCommand::Edit(field_edit::Command::Clear));
+    chat(&mut f.s, ChatCommand::Send);
+    assert_eq!(f.s.state().messages.last().map(String::as_str), Some("Type a question first"));
+    let d = tempfile::tempdir().unwrap();
+    let mut s = session(&d.path().join("session"));
+    s.set_agents_env(AgentsPaths { agents: d.path().join("agents.toml"), secrets: d.path().join("secrets.toml") }, Arc::new(TestAgentsHost::default()));
+    chat(&mut s, ChatCommand::Open);
+    assert!(attached(&s).is_empty());
+    assert_eq!(s.disabled(CommandId::ChatAddSelection), Some(crate::session::LINEAGE_NO_PROJECT_FILE));
+    chat(&mut s, ChatCommand::Edit(field_edit::Command::Insert("Hello?".into())));
+    chat(&mut s, ChatCommand::Send);
+    assert_eq!(s.state().messages.last().map(String::as_str), Some(crate::session::LINEAGE_NO_PROJECT));
+    assert!(view(&s).turns.is_empty() && view(&s).draft == "Hello?");
+}
+
+#[test]
+fn the_oldest_turns_are_left_out_when_they_do_not_fit_and_the_answer_says_so() {
+    let d = tempfile::tempdir().unwrap();
+    // The smallest budget: 512 tokens, a quarter of it for earlier turns.
+    let small = format!("{LOCAL}max_question_tokens = 1024\n");
+    let long = format!("It is cast. {}", "The cast keeps the count whole. ".repeat(20));
+    let mut f = fixture(d.path(), &small, vec![answer(&long, &[])]);
+    ask(&mut f.s, "Why to_i?");
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    ask(&mut f.s, "And then?");
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    assert_eq!(last(&f.s).left_out, 1);
+    assert!(asked(&f)[1].starts_with("The user attached:"), "the long first turn did not fit: {}", asked(&f)[1]);
+    assert!(last(&f.s).report.as_deref().is_some_and(|r| r.ends_with("The 1 oldest turn did not fit and went unsent")), "{:?}", last(&f.s).report);
+    // A cancelled turn is short: it fits, and the long ones before it still do not.
+    f.agent.hold.store(true, std::sync::atomic::Ordering::Relaxed);
+    ask(&mut f.s, "Really?");
+    sent(&mut f, 3);
+    chat(&mut f.s, ChatCommand::Cancel);
+    chat(&mut f.s, ChatCommand::Edit(field_edit::Command::Clear));
+    ask(&mut f.s, "Well?");
+    sent(&mut f, 4);
+    assert_eq!(last(&f.s).left_out, 2);
+    assert!(asked(&f)[3].starts_with("The latest turns of the conversation so far, oldest first:\n\nUser: Really?\nYou: (no answer)\n\n"), "{}", asked(&f)[3]);
+}
+
+#[test]
+fn the_composer_is_one_line_within_its_limit() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, Vec::new());
+    let s = &mut f.s;
+    assert!(!chat(s, ChatCommand::Edit(field_edit::Command::Insert("x".into()))).repaint, "no chat, no composer");
+    chat(s, ChatCommand::Open);
+    chat(s, ChatCommand::Edit(field_edit::Command::Insert("Why\r\ndoes it\ncast?\n".into())));
+    assert_eq!(view(s).draft, "Why does it cast?", "a paste keeps its line breaks as spaces");
+    chat(s, ChatCommand::Edit(field_edit::Command::SelectAll));
+    assert_eq!(chat(s, ChatCommand::Edit(field_edit::Command::Cut)).copy.as_deref(), Some("Why does it cast?"));
+    assert_eq!(view(s).draft, "");
+    chat(s, ChatCommand::Edit(field_edit::Command::Insert("é".repeat(MAX_MESSAGE_BYTES))));
+    assert_eq!(view(s).draft.len(), MAX_MESSAGE_BYTES);
+    // Up and Down are the adapter's (they scroll the conversation), Escape too.
+    for name in ["up", "down", "escape", "tab"] { assert_eq!(s.chat_key(&field_edit::Key { name, ..Default::default() }), None, "{name}"); }
+}
+
+#[test]
+fn turning_ai_features_off_stops_the_answer_and_forgets_the_chat() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("Late.", &[])]);
+    f.agent.hold.store(true, std::sync::atomic::Ordering::Relaxed);
+    ask(&mut f.s, "Why to_i?");
+    settle(&mut f.s, |s| matches!(last(s).status, Status::Asking { .. }));
+    f.s.dispatch(Command::SetAiFeatures(false));
+    assert!(f.s.state().chat().is_none() && attached(&f.s).is_empty());
+    f.agent.hold.store(false, std::sync::atomic::Ordering::Relaxed);
+    wait_quiet(&mut f.s);
+    assert!(f.s.state().chat().is_none(), "the stopped run's answer opens nothing");
+    for id in [CommandId::AiChat, CommandId::ChatAddSelection, CommandId::ChatAddExplorerEntry, CommandId::ChatNew, CommandId::CancelChat] {
+        assert!(f.s.state().hidden(id), "{id:?}");
+        assert_eq!(f.s.disabled(id), Some(crate::session::AI_OFF), "{id:?}");
+    }
+    chat(&mut f.s, ChatCommand::Open);
+    chat(&mut f.s, ChatCommand::AddSelection);
+    assert!(f.s.state().chat().is_none(), "a chat command does nothing while AI Features are off");
+
+    // Off while the first-send confirmation waits: it is dismissed and nothing goes.
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), REMOTE, vec![answer("Never.", &[])]);
+    ask(&mut f.s, "Why to_i?");
+    settle(&mut f.s, |s| last(s).status == Status::Confirming);
+    f.s.dispatch(Command::SetAiFeatures(false));
+    assert!(f.s.state().chat().is_none() && f.s.consent_text().is_none());
+    f.s.dispatch(Command::ConsentChoice(ConsentChoice::Send));
+    wait_quiet(&mut f.s);
+    assert!(asked(&f).is_empty());
+}
+
+#[test]
+fn another_project_folder_starts_the_chat_over_and_keeps_what_is_typed() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("It is cast.", &[("cart.rb", 3, 3)])]);
+    ask(&mut f.s, "Why to_i?");
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    chat(&mut f.s, ChatCommand::AddSelection);
+    chat(&mut f.s, ChatCommand::Edit(field_edit::Command::Insert("next".into())));
+    f.agent.hold.store(true, std::sync::atomic::Ordering::Relaxed);
+    let other = d.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("cart.rb"), "# another cart\n").unwrap();
+    f.s.dispatch(Command::OpenRoot(other.clone()));
+    settle(&mut f.s, |s| s.state().project.as_ref().is_some_and(|p| p.root() == other));
+    let view = view(&f.s);
+    assert!(view.turns.is_empty() && view.pinned.is_empty() && view.follow && view.shown, "the turns and references were about the other folder");
+    assert_eq!(view.draft, "next");
+}
