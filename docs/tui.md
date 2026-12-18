@@ -384,6 +384,8 @@ Language Servers menu, F10 and Find Action open it again; **Trust Project Tools 
 Project Tools in This Folder** stay in the same menus ([folder
 trust](code/providers.md#project-tools-and-folder-trust)).
 
+## AI features
+
 **AI Features** (the application menu, F10 and Find Action) is the setting every AI feature below waits for. It is
 off until you turn it on, and both adapters read the one saved setting (`ai_features` in `settings.json`). Lenz SQL
 has neither the setting nor the AI commands: they ask about a project folder, and it opens none. While it is off the setting is the only AI entry: AI Agents…, Reload Agents, AI Chat, Lineage, Sketch and
@@ -661,6 +663,8 @@ run uses rust-analyzer's environment, so it finds the same `cargo`. Limits: Linu
 Windows has neither); a block's tail expression line (`count` before `}`) is left unread; code on other threads than
 the test's (a multi-thread runtime's tasks, thread pools) is not recorded; `no_std`, embedded, WebAssembly and
 proc-macro crates are not recordable. Checked with Rust 1.97, gdb 15 and Python 3.13.
+
+## Draft marks, Find and the explorer
 
 The editor's gutter marks the draft's changes against a named baseline in both adapters: **M** (blue) for a modified
 line, **A** (green) for an added one and **D** where lines were deleted above, each a letter and not only a colour.

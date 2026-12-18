@@ -109,6 +109,11 @@ medians were **2.33/10.45 ms**; see [validation results and frontend measurement
   with the same label and disabled reason in the window and the terminal.
 - **Read** syntax-highlighted text, images and rendered Markdown. Toggle source/preview
   with `Ctrl+Shift+V`, soft wrap with `Alt+Z`, and search with `Ctrl+F`.
+- **Understand code with an AI agent you choose**, off until you turn on **AI Features** in the application menu: Claude
+  Code, Codex, OpenRouter or a local OpenAI-compatible server. **AI Chat** answers about the file, the selected lines
+  and the files and folders you attach, and changes nothing. **Lineage** shows where a value came from or goes, step by
+  step in the code, and tells a step Lenz confirmed (*Verified*) from one only the agent says (*Claimed*); **Sketch**
+  retells a method for one case beside the original. See the [guide](docs/tui.md#ai-features), which covers both apps.
 - **Share appearance** with Diff: theme selection, custom themes and desktop font
   preferences. Each app keeps its own documents and navigation state.
 
