@@ -632,13 +632,7 @@ impl SketchView {
     /// The panel's list: the first Case's lines or, once both Sketches of a Compare are shown, the lines both share
     /// side by side and those only one has.
     pub fn list(&self) -> Vec<ListRow> {
-        let cell = |run: usize, line: usize| -> Option<Cell> {
-            let r = self.runs.get(run)?;
-            let l = r.sketch.as_ref()?.lines.get(line)?;
-            let origins = l.origins.iter().map(|o| if o.anchor.start == o.anchor.end { format!("L{}", o.anchor.start) } else { format!("L{}–{}", o.anchor.start, o.anchor.end) });
-            Some(Cell { run, line, text: l.text.clone(), value: l.value.as_ref().map(|v| v.text.clone()), origins: origins.collect::<Vec<_>>().join(", "),
-                claimed: l.support == Support::Claimed, stale: r.fresh.as_ref().and_then(|f| f.lines.get(line)) == Some(&Fresh::Stale) })
-        };
+        let cell = |run: usize, line: usize| self.cell(run, line);
         let lines = |run: usize| self.runs.get(run).and_then(|r| r.sketch.as_ref()).map_or(0, |s| s.lines.len());
         match &self.comparison {
             Some(comparison) => comparison.rows(lines(0), lines(1)).into_iter().map(|row| match row {
@@ -648,6 +642,34 @@ impl SketchView {
             }).collect(),
             None => (0..lines(0)).map(|line| ListRow { left: cell(0, line), right: None, differs: false, compare: false }).collect(),
         }
+    }
+
+    /// The Sketch in words, for a question asked after it: the method, then each answered Case's lines. None before
+    /// there is an answer.
+    pub fn told(&self) -> Option<String> {
+        let one_line = |text: &str| crate::agent::chat::rows::visible(text.trim()).replace(['\n', '\t'], " ");
+        let mut out = format!("Sketch: {} (lines {}–{} of {})", one_line(&self.title()), self.unit.start, self.unit.end, self.unit.file);
+        let before = out.len();
+        for (at, run) in self.runs.iter().enumerate() {
+            let Some(sketch) = &run.sketch else { continue };
+            let faded: Vec<String> = run.faded_lines(&sketch.unit.anchor).iter().map(|(line, _)| line.to_string()).collect();
+            let skips = if faded.is_empty() { String::new() } else { format!(", where lines {} do not run", faded.join(", ")) };
+            out.push_str(&format!("\nFor {} = {}{skips}:", one_line(&run.case.subject), one_line(&run.case.value)));
+            for cell in (0..sketch.lines.len()).filter_map(|line| self.cell(at, line)) {
+                let parts: String = cell.parts(false).into_iter().map(|(text, _)| text).collect();
+                let note = if cell.stale { " (its code changed since)" } else if cell.claimed { " (claimed)" } else { "" };
+                out.push_str(&format!("\n{}. {}{note}", cell.line + 1, one_line(parts.trim_start_matches(['┄', ' ']))));
+            }
+        }
+        (out.len() > before).then_some(out)
+    }
+
+    fn cell(&self, run: usize, line: usize) -> Option<Cell> {
+        let r = self.runs.get(run)?;
+        let l = r.sketch.as_ref()?.lines.get(line)?;
+        let origins = l.origins.iter().map(|o| if o.anchor.start == o.anchor.end { format!("L{}", o.anchor.start) } else { format!("L{}–{}", o.anchor.start, o.anchor.end) });
+        Some(Cell { run, line, text: l.text.clone(), value: l.value.as_ref().map(|v| v.text.clone()), origins: origins.collect::<Vec<_>>().join(", "),
+            claimed: l.support == Support::Claimed, stale: r.fresh.as_ref().and_then(|f| f.lines.get(line)) == Some(&Fresh::Stale) })
     }
 
     /// The command that selects row `at` of the list: its `right` cell where it has one, else the other.

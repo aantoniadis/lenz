@@ -71,9 +71,9 @@ fn a_recording_question_names_the_command_the_recipe_and_each_step() {
 #[test]
 fn a_chat_question_replays_the_newest_turns_that_fit_and_says_what_is_attached() {
     let earlier = [
-        Said { question: "What is a cart?", answer: Some("A list of items.") },
-        Said { question: "Who adds to it?", answer: None },
-        Said { question: "  And who empties it? ", answer: Some("Checkout does.\n") },
+        Said::Turn { question: "What is a cart?", answer: Some("A list of items.") },
+        Said::Turn { question: "Who adds to it?", answer: None },
+        Said::Turn { question: "  And who empties it? ", answer: Some("Checkout does.\n") },
     ];
     let (text, dropped) = chat_question(&earlier, &["cart.rb lines 2–5".into(), "the folder app/ (3 files): a.rb, b.rb, c.rb".into()], " Why twice? ", 1_000);
     assert_eq!(dropped, 0);
@@ -86,4 +86,21 @@ User: And who empties it?\nYou: Checkout does.\n\nThe user attached:\n- cart.rb 
     assert!(text.starts_with("The latest turns of the conversation so far, oldest first:\n\nUser: And who empties it?") && !text.contains("What is a cart?"), "{text}");
     assert_eq!(chat_question(&earlier, &[], "Why twice?", 0), ("The user asks:\nWhy twice?".into(), 3));
     assert_eq!(chat_question(&[], &[], "Why twice?", 1_000), ("The user asks:\nWhy twice?".into(), 0));
+}
+
+#[test]
+fn a_chat_question_replays_what_lenz_showed_whole_or_with_its_first_rows() {
+    let steps: String = (1..=30).map(|n| format!("\n{n}. cart.rb:{n} `count` = {n} (transform, verified): Counted once more.")).collect();
+    let earlier = [Said::Turn { question: "What is a cart?", answer: Some("A list.") }, Said::Shown(format!("Lineage: Where did count come from?{steps}"))];
+    let (text, dropped) = chat_question(&earlier, &[], "Why 3?", 5_000);
+    assert_eq!(dropped, 0);
+    assert!(text.contains("You: A list.\n\nLenz showed the user a Lineage: Where did count come from?\n1. cart.rb:1 `count` = 1") && text.contains("\n30. cart.rb:30"), "{text}");
+    // Too long for its share: the first steps go, with how many did not, and nothing older.
+    let (text, dropped) = chat_question(&earlier, &[], "Why 3?", 200);
+    assert_eq!(dropped, 1);
+    assert!(text.contains("\n3. cart.rb:3 ") && !text.contains("\n30. ") && text.contains(" more rows did not fit)\n\nThe user asks:\nWhy 3?"), "{text}");
+    let replayed = text.split("The user asks:").next().unwrap();
+    assert!(crate::context::tokens(replayed) <= 200 + 20, "its share, with the heading: {}", crate::context::tokens(replayed));
+    // Not even one step: it counts as left out.
+    assert_eq!(chat_question(&earlier, &[], "Why 3?", 20), ("The user asks:\nWhy 3?".into(), 2));
 }

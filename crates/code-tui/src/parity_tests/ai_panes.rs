@@ -736,7 +736,7 @@ fn chat_asks_a_lineage_from_the_pane_and_keeps_its_card_alike_in_both_adapters(c
     use code_core::agent::chat::rows::RowKind;
     use code_core::agent::chat::CardKind;
     use code_core::session::ChatHit;
-    let (mut p, agents) = pair_with(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], &[answer()], &[], &[], None, "cart.rb");
+    let (mut p, agents) = pair_with(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], &[answer()], &[], &[serde_json::json!({"answer": "It was cast.", "cites": []}).to_string()], None, "cart.rb");
     let before = p.files();
     let came_from = ChatHit::Ask(CommandId::LineageCameFrom);
     let rows = |s: &Session| chat(s).map(|c| c.rows).unwrap_or_default();
@@ -779,6 +779,14 @@ fn chat_asks_a_lineage_from_the_pane_and_keeps_its_card_alike_in_both_adapters(c
         assert!(!p.chat_keys());
         assert_eq!(p.both(lineage).as_ref(), Some(&shown));
     }
+
+    // A question typed after the card is sent with the Lineage's steps and the one selected, the same from both.
+    p.command(CommandId::AiChat);
+    p.typed("Why 3?");
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the answer", |s| s.state().chat().is_some_and(|c| c.turns.last().is_some_and(|t| t.answer.is_some())));
+    let sent = p.both(|s| s.chat_sent_for_test().iter().map(|(_, question)| question.clone()).collect::<Vec<_>>());
+    assert!(sent.len() == 1 && sent[0].contains("\n3. cart.rb:3 `count` = 3 (") && sent[0].contains("It is open, with step 4 selected.") && sent[0].ends_with("Why 3?"), "{sent:?}");
     assert_eq!(agents.lineage.iter().map(|a| a.asked.lock().unwrap().len()).collect::<Vec<_>>(), [1, 1]);
     assert_eq!(p.files(), before, "asking changed no file");
 }

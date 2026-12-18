@@ -9,7 +9,7 @@ use super::*;
 use super::lineage_work::{NO_PROJECT, NO_PROJECT_FILE};
 use crate::agent::chat::{rows, Attached, Card, CardKind, ChatView, Kept, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
 use crate::agent::lineage::Status;
-use lenz_agent::ask::{self, Place, Runner};
+use lenz_agent::ask::{self, Place, Runner, Said};
 use lenz_agent::config::{Agent, Feature};
 use lenz_agent::result::answer::{self, Answer};
 use lenz_agent::run::{Ending, Outcome, Progress};
@@ -266,6 +266,27 @@ impl State {
             CardKind::Lineage => self.lineage.as_ref().is_some_and(|v| v.request == view),
             CardKind::Sketch => self.sketch.as_ref().is_some_and(|v| v.id == view),
         }
+    }
+
+    /// What the Lineage or Sketch of a card shows, in words and checked against `code`: the open view, else what the
+    /// chat kept of it. None without an answer. `recorded`: with the values of a Recording.
+    fn chat_shown(&self, kind: CardKind, view: u64, code: &dyn lenz_agent::result::Snapshot, recorded: bool) -> Option<String> {
+        let kept = || self.chat.as_ref()?.kept.iter().find(|k| k.key() == (kind, view));
+        let open = self.chat_card_open(kind, view);
+        let (mut text, on) = match kind {
+            CardKind::Lineage => {
+                let mut v = match self.lineage.as_ref().filter(|_| open) { Some(v) => v.clone(), None => match kept()? { Kept::Lineage(v) => (**v).clone(), Kept::Sketch(_) => return None } };
+                v.fresh = v.graph.as_ref().map(|g| g.freshness(code));
+                (v.told(recorded)?, v.selected.map(|_| format!("step {}", v.step + 1)))
+            }
+            CardKind::Sketch => {
+                let mut v = match self.sketch.as_ref().filter(|_| open) { Some(v) => v.clone(), None => match kept()? { Kept::Sketch(v) => (**v).clone(), Kept::Lineage(_) => return None } };
+                for run in &mut v.runs { run.fresh = run.sketch.as_ref().map(|s| s.freshness(code)); }
+                (v.told()?, v.selected.and_then(|(run, line)| Some(format!("line {} for {}", line + 1, v.runs.get(run)?.case.value))))
+            }
+        };
+        if let Some(on) = on.filter(|_| open) { text.push_str(&format!("\nIt is open, with {on} selected.")); }
+        Some(text)
     }
 
     /// The Lineage or Sketch closed last that a card opens again.
@@ -607,12 +628,15 @@ impl Session {
         let Some(workspace) = self.agent_workspace() else { return self.chat_done(request, ChatEvent::Failed(NO_PROJECT.into())) };
         let budget = ask::budget(&agent);
         let (wanted, named) = workspace.attach(&ordered, caret);
-        let Some(view) = self.state.chat.as_mut() else { return Effect::default() };
+        let Some(view) = self.state.chat.as_ref() else { return Effect::default() };
         // The earlier turns get a quarter of what the Agent takes; the code gets what the question leaves.
-        let (question, left_out) = ask::chat_question(&view.earlier(), &named, &message, budget / 4);
+        let earlier = view.earlier(|kind, view| self.state.chat_shown(kind, view, &workspace, agent.is_local()));
+        let (question, left_out) = ask::chat_question(&earlier, &named, &message, budget / 4);
+        let shown = earlier.iter().skip(left_out).filter(|said| matches!(said, Said::Shown(_))).count();
+        let replayed = (earlier.len() - left_out - shown, shown);
         let room = budget.saturating_sub(lenz_agent::context::tokens(&question)).max(lenz_agent::context::MIN_BUDGET);
-        if let Some(turn) = view.turn_mut(request) {
-            turn.left_out = left_out;
+        if let Some(turn) = self.state.chat.as_mut().and_then(|v| v.turn_mut(request)) {
+            (turn.left_out, turn.replayed) = (left_out, replayed);
             turn.note(format!("Gathering the code for {}", agent.id));
         }
         let (tx, cancel) = (self.tx.clone(), self.chat_env.cancel.clone());
@@ -627,14 +651,15 @@ impl Session {
         repaint
     }
 
-    /// What turn `request` sends, for the first-send confirmation: the message, the earlier turns it replays, the
-    /// folders whose file names go, and what the Context Pack holds.
+    /// What turn `request` sends, for the first-send confirmation: the message, the earlier turns and the Lineages and
+    /// Sketches it replays, the folders whose file names go, and what the Context Pack holds.
     fn chat_sends(&self, request: u64, summary: &str) -> String {
         let Some(view) = self.state.chat.as_ref() else { return summary.to_owned() };
         let Some(turn) = view.turns.iter().find(|t| t.request == request) else { return summary.to_owned() };
         let mut what = String::from("your message");
-        let earlier = view.earlier().len().saturating_sub(turn.left_out);
+        let (earlier, shown) = turn.replayed;
         if earlier > 0 { what.push_str(&format!(", {earlier} earlier turn{} of this chat", if earlier == 1 { "" } else { "s" })); }
+        if shown > 0 { what.push_str(&format!(", {shown} Lineage or Sketch result{} it shows", if shown == 1 { "" } else { "s" })); }
         for folder in turn.references.iter().filter(|r| matches!(r, Reference::Folder(_))) { what.push_str(&format!(", {}", folder.described())); }
         // A pack that fit nothing but the message calls itself "the question".
         if summary != "the question" { what.push_str(&format!(", with {summary}")); }

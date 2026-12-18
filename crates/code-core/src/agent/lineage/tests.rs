@@ -315,3 +315,20 @@ fn a_recording_replaces_examples_with_hits_and_marks_steps_not_reached() {
     assert!(v.select(1));
     assert!(!v.step_hit(true), "a step not reached has no hits");
 }
+
+#[test]
+fn a_lineage_in_words_holds_recorded_values_only_for_an_agent_on_this_machine() {
+    let mut v = view();
+    v.graph.as_mut().unwrap().nodes[2].explanation = "Priced\nper item.".into();
+    let told = v.told(false).unwrap();
+    assert!(told.starts_with("Lineage: Where did @total come from?\n1. cart.rb:2 `price` = 12 (source, claimed): \n2. orders.rb:4 `qty` = 3 ("), "{told}");
+    assert!(told.contains("\n3. cart.rb:5 `price * qty` = 37 (gives 36) (merge, assigned from step 1, assigned from step 2, claimed): Priced per item."), "{told}");
+    assert_eq!(told, v.told(true).unwrap(), "nothing is recorded yet");
+
+    let probe = crate::agent::recording::Probe { file: "orders.rb".into(), line: 4, name: "qty".into(), value: "secret-7".into(), hit: 1 };
+    v.record(crate::agent::recording::observe(v.graph.as_ref().unwrap(), &[probe], &v.examples()));
+    assert!(v.told(true).unwrap().contains("`qty` = secret-7 (") && v.told(true).unwrap().contains("recorded in a real run"), "{:?}", v.told(true));
+    let told = v.told(false).unwrap();
+    assert!(!told.contains("secret-7") && told.contains("`qty` = 3 (an example; the user also has a recording of a real run, which you are not given)"), "{told}");
+    assert!(LineageView::new(2, v.question.clone(), "x".into(), None).told(true).is_none());
+}

@@ -136,6 +136,31 @@ impl LineageView {
         Some((match record.and_then(|r| r.note()) { Some(note) => format!("{value} ({note})"), None => value }, false))
     }
 
+    /// The Lineage in words, for a question asked after it: what was asked, then a row for each step. A recorded value
+    /// is in it only when `recorded`: it comes from a run on this machine, and only an Agent there is given it. None
+    /// before there is an answer.
+    pub fn told(&self, recorded: bool) -> Option<String> {
+        let graph = self.graph.as_ref()?;
+        let examples = self.examples();
+        let number = |node: usize| graph.steps.iter().position(|n| *n == node).map(|at| at + 1);
+        let mut out = format!("Lineage: {}", one_line(&self.title()));
+        for (at, &node) in graph.steps.iter().enumerate() {
+            let (Some(step), Some((file, line, _))) = (graph.nodes.get(node), self.lines(node)) else { continue };
+            let value = match self.recorded(node) {
+                Some(_) if recorded => self.value(node).map(|(v, _)| format!("{v} (recorded in a real run)")),
+                Some(_) => Some(match examples.get(node).cloned().flatten() {
+                    Some(example) => format!("{} (an example; the user also has a recording of a real run, which you are not given)", one_line(&example)),
+                    None => "not given: the user has it from a recording of a real run".into(),
+                }),
+                None => self.value(node).map(|(v, _)| v),
+            };
+            let from = graph.edges.iter().filter(|e| e.to == node).filter_map(|e| Some(format!("{} from step {}", edge_label(e.kind), number(e.from)?)));
+            let what: Vec<String> = [self.what(node)].into_iter().chain(from).chain([self.badge(node).label().to_lowercase()]).collect();
+            out.push_str(&format!("\n{}. {file}:{line} `{}`{} ({}): {}", at + 1, self.name(node), value.map(|v| format!(" = {v}")).unwrap_or_default(), what.join(", "), one_line(&step.explanation)));
+        }
+        Some(out)
+    }
+
     /// The header's controls, from the right: Close, what stops or starts work, the other view (`whole` is what the
     /// adapter calls the one that shows every step), the steps, and a loop's hits last, as only some steps have them.
     pub fn controls(&self, recording: bool, cols: usize, whole: &'static str) -> Vec<(CommandId, &'static str)> {

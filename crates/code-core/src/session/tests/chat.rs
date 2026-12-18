@@ -774,12 +774,14 @@ fn a_lineage_or_sketch_asked_beside_a_chat_keeps_a_card_that_reads_its_view_unti
     assert!(rows(&f.s).ends_with(&[row(RowKind::Sent, "4 steps"), row(RowKind::Blank, ""), row(RowKind::Cites, "Open Lineage")]), "{:?}", rows(&f.s));
     assert_eq!(cards(&f.s)[0].notes, [("Gathering the code…".to_owned(), false)], "the kept card is read only once its view goes");
 
-    // A card is no question: the next one replays the answered question and nothing of the card, and New Chat is
-    // not what the card waits for.
+    // A card is no question of its own, but the next one knows what the view shows, at its place in the conversation.
     ask(&mut f.s, "And then?");
     settle(&mut f.s, |s| last(s).answer.is_some());
     let sent = asked(&f).pop().unwrap();
-    assert!(sent.contains("Why to_i?") && sent.contains("It is cast.") && !sent.contains("Where did count") && !sent.contains("4 steps"), "{sent}");
+    let at = |text: &str| sent.find(text).unwrap_or_else(|| panic!("{text} in {sent}"));
+    assert!(at("You: It is cast.") < at("Lenz showed the user a Lineage: Where did count come from?\n1. orders.rb:3 `params[:qty]` = \"3\" (source · request, ") && at("It is open, with step 4 selected.") < at("The user asks:\nAnd then?"), "{sent}");
+    assert!(sent.contains("\n3. cart.rb:3 `count` = 3 (transform, assigned from step 2, "), "{sent}");
+    assert_eq!(last(&f.s).replayed, (1, 1));
     assert_eq!(view(&f.s).turns.iter().map(|t| t.card.is_some()).collect::<Vec<_>>(), [false, true, false]);
 
     // A Sketch replaces the Lineage: the Lineage's card keeps what it showed and the way to it; the Sketch's reads
@@ -890,6 +892,55 @@ fn a_card_opens_its_closed_view_again_without_the_agent_and_checked_against_the_
     assert!(f.s.state().chat_closed().is_none());
     f.s.dispatch(Command::Sketch(SketchCommand::Close));
     assert_eq!((f.s.state().chat_closed(), f.s.disabled(CommandId::FocusAgentPanel)), (None, Some("No Lineage or Sketch is open")), "a view without a card is gone");
+}
+
+#[test]
+fn a_question_knows_closed_results_as_the_code_is_now_and_says_so_before_the_first_send() {
+    use crate::session::sketch_demo::{express, SHIPPING};
+    use crate::session::{lineage_demo, LineageCommand, SketchCommand};
+    use lenz_agent::result::lineage::Direction;
+    use lenz_agent::result::sketch::Case;
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("Yes.", &[])]);
+    f.s.set_lineage_env(Arc::new(ScriptedAgent { answers: vec![lineage_demo::answer()], ..Default::default() }), None);
+    f.s.set_sketch_env(Arc::new(ScriptedAgent { answers: vec![express()], ..Default::default() }), None);
+    std::fs::write(f.root.join("shipping.rb"), SHIPPING).unwrap();
+    chat(&mut f.s, ChatCommand::Open);
+    f.s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+    f.s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None }));
+    settle(&mut f.s, |s| s.state().lineage().is_some_and(|v| v.graph.is_some()));
+    // One value is from a Recording: a run on this machine.
+    let traced = f.s.state.lineage.as_mut().unwrap();
+    let probe = crate::agent::recording::Probe { file: "cart.rb".into(), line: 3, name: "count".into(), value: "7001".into(), hit: 1 };
+    traced.record(crate::agent::recording::observe(traced.graph.as_ref().unwrap(), &[probe], &traced.examples()));
+    open(&mut f.s, Command::Open(f.root.join("shipping.rb")), "shipping.rb");
+    f.s.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
+    settle(&mut f.s, |s| s.disabled(CommandId::SketchCase).is_none());
+    f.s.dispatch(Command::Sketch(SketchCommand::Ask { case: Case { subject: "speed".into(), value: ":express".into() }, compare: false }));
+    settle(&mut f.s, |s| s.state().sketch().is_some_and(|v| v.runs[0].sketch.is_some()));
+    f.s.dispatch(Command::Sketch(SketchCommand::Close));
+    // Both are closed, and a step's line changed since. A remote Agent is asked first, so what goes is said first.
+    std::fs::write(f.root.join("orders.rb"), format!("# later\n{}", lineage_demo::ORDERS.replace("params[:qty]", "params[:count]"))).unwrap();
+    std::fs::write(&f.paths.agents, REMOTE).unwrap();
+    f.s.dispatch(Command::ReloadAgents);
+    ask(&mut f.s, "Why 21?");
+    settle(&mut f.s, |s| s.consent_text().is_some());
+    let text = f.s.consent_text().unwrap();
+    assert!(text.contains("Chat sends your message, 2 Lineage or Sketch results it shows, with "), "{text}");
+    f.s.dispatch(Command::ConsentChoice(ConsentChoice::Send));
+    settle(&mut f.s, |s| last(s).answer.is_some());
+    let sent = asked(&f).pop().unwrap();
+    let at = |text: &str| sent.find(text).unwrap_or_else(|| panic!("{text} in {sent}"));
+    assert!(at("a Lineage: Where did count come from?") < at("a Sketch: cost for speed = :express (lines 2–"), "{sent}");
+    assert!(sent.contains("`params[:qty]` = \"3\" (an example; the user also has a recording of a real run, which you are not given) (source · request, changed since)") && !sent.contains("It is open"), "{sent}");
+    assert!(sent.contains("\nFor speed = :express, where lines ") && sent.contains("\n2. base = base * 2 + 5  = 21  ← L7–8"), "{sent}");
+    assert!(f.s.chat_sent_for_test().iter().all(|(pack, question)| !pack.contains("7001") && !question.contains("7001")), "a recorded value stays on this machine");
+    // An Agent on this machine is given it.
+    std::fs::write(&f.paths.agents, LOCAL).unwrap();
+    f.s.dispatch(Command::ReloadAgents);
+    ask(&mut f.s, "And 7001?");
+    settle(&mut f.s, |s| last(s).answer.is_some());
+    assert!(f.s.chat_sent_for_test().last().unwrap().1.contains("`count` = 7001 (the Agent said 3) (recorded in a real run) (transform, "), "{:?}", f.s.chat_sent_for_test().last());
 }
 
 #[test]

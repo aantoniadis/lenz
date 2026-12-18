@@ -140,25 +140,33 @@ Answer in Markdown: the answer first, in plain short sentences, then the reasoni
 its path and line, like `src/cart.ts:12`. When the user asks for a change, show it as a fenced code block with the \
 file's path above it; the user applies it themselves.
 
+The conversation may hold a Lineage (the steps a value went through) or a Sketch (a method retold for one case) that \
+Lenz showed the user. A question about a step, a line or a value there is about those. Their values illustrate unless \
+they say recorded, and the code decides where it disagrees with them: read it before you rely on them.
+
 Then call submit_answer once, with the answer and the lines it rests on as cites. The user sees only what you \
 submit, so write nothing outside the call. If Lenz refuses it, fix what it lists and submit again.";
 
-/// An earlier turn of the conversation, as the next question replays it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Said<'a> {
-    pub question: &'a str,
-    /// None: the turn had no answer (it failed or was cancelled).
-    pub answer: Option<&'a str>,
+/// An earlier part of the conversation, as the next question replays it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Said<'a> {
+    /// A question; without an answer when it failed or was cancelled.
+    Turn { question: &'a str, answer: Option<&'a str> },
+    /// A Lineage or a Sketch shown there, in words: a row saying which, then a row for each step or line.
+    Shown(String),
 }
 
 /// The chat question's text: the earlier turns that fit `budget` tokens (the newest kept, the oldest dropped), what
-/// the user attached, and the message. Also how many earlier turns were left out.
+/// the user attached, and the message. Also how many earlier turns were left out. A Lineage or Sketch too long for what
+/// is left goes with its first rows.
 pub fn chat_question(earlier: &[Said<'_>], attached: &[String], message: &str, budget: usize) -> (String, usize) {
-    let turn = |said: &Said<'_>| format!("User: {}\nYou: {}", said.question.trim(), said.answer.map_or("(no answer)", str::trim));
     let mut kept: Vec<String> = Vec::new();
     let mut used = 0;
     for said in earlier.iter().rev() {
-        let text = turn(said);
+        let text = match said {
+            Said::Turn { question, answer } => format!("User: {}\nYou: {}", question.trim(), answer.map_or("(no answer)", str::trim)),
+            Said::Shown(text) => match shortened(text, budget.saturating_sub(used + 2)) { Some(text) => format!("Lenz showed the user a {text}"), None => break },
+        };
         used += crate::context::tokens(&text) + 2;
         if used > budget { break; }
         kept.push(text);
@@ -177,6 +185,22 @@ pub fn chat_question(earlier: &[Said<'_>], attached: &[String], message: &str, b
     text.push_str("The user asks:\n");
     text.push_str(message.trim());
     (text, dropped)
+}
+
+/// The first rows of `text` that fit `budget` tokens with what introduces them, saying so when some do not; None when
+/// not even one step or line does.
+fn shortened(text: &str, budget: usize) -> Option<String> {
+    const LEAD: usize = 12;
+    if crate::context::tokens(text) + LEAD <= budget { return Some(text.to_owned()); }
+    let rows: Vec<&str> = text.lines().collect();
+    let mut out = String::new();
+    for (n, row) in rows.iter().enumerate() {
+        let cut = format!("{out}{row}\n({} more rows did not fit)", rows.len() - n - 1);
+        if crate::context::tokens(&cut) + LEAD > budget { return (n > 1).then(|| format!("{out}({} more rows did not fit)", rows.len() - n)); }
+        out.push_str(row);
+        out.push('\n');
+    }
+    Some(out)
 }
 
 /// What every Sketch question tells the Agent.

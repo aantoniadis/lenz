@@ -209,18 +209,21 @@ pub struct Turn {
     pub agent: Option<String>,
     /// Earlier turns the question could not replay within the Agent's budget, the oldest.
     pub left_out: usize,
+    /// What it did replay: earlier questions, and Lineages and Sketches shown between them.
+    pub replayed: (usize, usize),
     /// The question went to the Agent. One that failed before, or whose confirmation was declined, never did, and no
     /// later question replays it.
     pub sent: bool,
     /// What of the attached code did not go whole: `big.rb lines 140–160 (shortened)`, `not a.rb lines 1–9 (no room)`.
     pub trimmed: Vec<String>,
-    /// Set, the turn is a card: no question of the chat's, nothing sent, and no later question replays it.
+    /// Set, the turn is a card: no question of the chat's, and nothing is sent for it. A later question replays what
+    /// its view shows.
     pub card: Option<Card>,
 }
 
 impl Turn {
     pub fn new(request: u64, question: String, references: Vec<Reference>) -> Turn {
-        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), answer: None, blocks: Vec::new(), cites: Vec::new(), report: None, agent: None, left_out: 0, sent: false, trimmed: Vec::new(), card: None }
+        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), answer: None, blocks: Vec::new(), cites: Vec::new(), report: None, agent: None, left_out: 0, replayed: (0, 0), sent: false, trimmed: Vec::new(), card: None }
     }
 
     /// The turn that keeps `card` in the conversation.
@@ -299,10 +302,14 @@ impl ChatView {
 
     pub fn has_cards(&self) -> bool { self.turns.iter().any(|t| t.card.is_some()) }
 
-    /// The turns before the newest question that went to the Agent, as that question replays them.
-    pub fn earlier(&self) -> Vec<Said<'_>> {
+    /// The turns before the newest question that went to the Agent, as that question replays them; `shown` puts the
+    /// view of a card in words.
+    pub fn earlier(&self, shown: impl Fn(CardKind, u64) -> Option<String>) -> Vec<Said<'_>> {
         let before = self.turns.iter().rposition(|t| t.card.is_none()).unwrap_or(0);
-        self.turns.iter().take(before).filter(|t| t.sent).map(|t| Said { question: &t.question, answer: t.answer.as_deref() }).collect()
+        self.turns.iter().take(before).filter_map(|t| match &t.card {
+            Some(card) => shown(card.kind, card.view).map(Said::Shown),
+            None => t.sent.then(|| Said::Turn { question: &t.question, answer: t.answer.as_deref() }),
+        }).collect()
     }
 
     pub fn push(&mut self, turn: Turn) {
@@ -366,15 +373,15 @@ mod tests {
             view.push(turn);
         }
         assert_eq!((view.turns.len(), view.turns[0].question.as_str()), (MAX_TURNS, "q1"));
-        let earlier = view.earlier();
+        let earlier = view.earlier(|_, _| None);
         assert_eq!(earlier.len(), MAX_TURNS - 1);
-        assert_eq!(earlier[0], Said { question: "q1", answer: Some("a1") });
+        assert_eq!(earlier[0], Said::Turn { question: "q1", answer: Some("a1") });
         view.push(Turn::new(99, "now".into(), Vec::new()));
         assert_eq!(view.running().map(|t| t.request), Some(99));
         assert_eq!(view.turns.last().unwrap().status_text(), "Gathering the code…");
         // A question that never went (99) is not replayed by the one after it.
         view.push(Turn::new(100, "then".into(), Vec::new()));
-        assert_eq!(view.earlier().last(), Some(&Said { question: "q60", answer: Some("a60") }));
+        assert_eq!(view.earlier(|_, _| None).last(), Some(&Said::Turn { question: "q60", answer: Some("a60") }));
         let turn = view.turns.last_mut().unwrap();
         assert_eq!(turn.sent_in_part(), None);
         turn.trimmed = vec!["big.rb lines 4–9 (shortened)".into(), "not a.rb lines 1–3 (no room)".into()];

@@ -525,8 +525,14 @@ control opens it again as it was, without asking the Agent, and marks the steps 
 takes the open view's place, whose own card keeps it, but not while that one's question or Recording runs. A view
 closed while its Agent still worked says so and has nothing to open; of a Compare, the answered Case opens. The chat
 keeps a closed view as long as its card: New Chat, another folder, or turning AI Features off forgets both. A card is
-no question: it is never sent to an Agent, a later question does not replay it, it does not hold up a question, and it
-counts among the sixty turns.
+no question: nothing is sent for it, it does not hold up a question, and it counts among the sixty turns.
+
+A later question knows what the card's view shows, open or closed, at its place in the conversation: a Lineage's steps
+with their lines, values and what happens there, a Sketch's lines for each answered Case, what changed in the code
+since, and which step or line of an open one is selected. One without an answer adds nothing. They share the quarter
+of the Agent's budget that earlier turns get; a long one goes with its first rows and says so. The first-send
+confirmation counts them. A value from **Record Values…** comes from a run on this machine, so only an Agent on this
+machine is given it: any other gets the example it replaced.
 
 The GUI draws the chat as a pane at the window's right, beside the files and above the panels: a title row with **New
 Chat** and **×**, the conversation, the references as chips, the composer and under it **Came from**, **Goes to**
@@ -591,7 +597,7 @@ The AI features are replayed through both adapters with the same keys and comman
   controls are pressed, and who has the keys is compared after each step.
 - Asking from the chat: press Came from with the caret on no name and then on one, compare the card while the Agent
   works and when it has answered, take the keys back with AI Chat, press the card's Open Lineage, close the Lineage
-  with its Escape, and open it again from its card and with Focus Lineage or Sketch. A Sketch asked from the pane is covered by each adapter's own tests.
+  with its Escape, open it again from its card and with Focus Lineage or Sketch, and ask about it in the chat. A Sketch asked from the pane is covered by each adapter's own tests.
 
 Clicks elsewhere, the wheel, tiny windows, the hit controls and One Case are covered by each adapter's own tests
 rather than this replay. No behaviour gap was found beyond the presentation differences named above.
