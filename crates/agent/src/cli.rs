@@ -1,10 +1,10 @@
-//! Command-line agents (Claude Code, Codex) answering headless, read-only, with Lenz's tools as their only tools: the
-//! commands ticket 02 verified, the CLI's event stream read into the shared [`Progress`], usage counted as it arrives,
-//! and cancellation. A [`Process`] of Claude Code takes question after question on its input, keeping what it read,
-//! and rests between them ([`Process::rest`]); Codex takes one, on its command line. Blocking: call it on background
-//! work.
+//! Command-line agents (Claude Code, Codex, Pi) answering headless, read-only, with Lenz's tools as the model's only
+//! tools: the commands Lenz verified, the CLI's event stream read into the shared [`Progress`], usage counted as it
+//! arrives, and cancellation. A [`Process`] of Claude Code or Pi takes question after question on its input, keeping
+//! what it read, and rests between them ([`Process::rest`]); Codex takes one, on its command line. Blocking: call it on
+//! background work.
 //!
-//! The per-question token limit is enforced while Claude Code runs (it reports usage per message; a message's output
+//! The per-question token limit is enforced while Claude Code and Pi run (they report usage per message; Claude Code's
 //! is complete only in the final total, so a run can pass the limit by what it wrote). Codex reports
 //! usage only when its turn completes, so for Codex the limit cannot stop a run early: Lenz's wall-clock limit does,
 //! and the usage is reported afterwards.
@@ -25,10 +25,12 @@ use crate::mcp::{self, Bridge, Inbound};
 use crate::run::{Ask, Ending, Limits, Outcome, Progress};
 use crate::tools::{Cancel, Toolbox};
 
+pub(crate) mod pi;
+
 /// The time one question may take, start to finish.
 pub const TIMEOUT: Duration = Duration::from_secs(15 * 60);
-/// The time `--version` may take.
-const VERSION_WAIT: Duration = Duration::from_secs(10);
+/// The time `--version` and Pi's `--list-models` may take.
+const PRINT_WAIT: Duration = Duration::from_secs(10);
 /// After Lenz accepts a result, the time the agent has to finish its turn before Lenz stops it.
 const AFTER_SUBMIT: Duration = Duration::from_secs(30);
 /// Between stopping signals: an interrupt, then a terminate, then a kill; also the time the last of the CLI's own
@@ -68,6 +70,7 @@ pub fn parse_version(text: &str) -> Option<Version> {
 pub enum Cli {
     Claude,
     Codex,
+    Pi,
 }
 
 impl Cli {
@@ -75,39 +78,46 @@ impl Cli {
         match kind {
             Kind::ClaudeCode => Some(Cli::Claude),
             Kind::Codex => Some(Cli::Codex),
+            Kind::Pi => Some(Cli::Pi),
             Kind::OpenAiCompatible | Kind::Anthropic => None,
         }
     }
 
-    pub fn name(self) -> &'static str { match self { Cli::Claude => "Claude Code", Cli::Codex => "Codex" } }
+    pub fn name(self) -> &'static str { match self { Cli::Claude => "Claude Code", Cli::Codex => "Codex", Cli::Pi => "Pi" } }
+
+    /// Whether one process takes question after question on its input, keeping what it read.
+    pub fn converses(self) -> bool { self != Cli::Codex }
 
     /// The oldest version whose read-only, isolated headless command Lenz has verified.
-    pub fn minimum(self) -> Version { match self { Cli::Claude => Version(2, 1, 350), Cli::Codex => Version(0, 178, 0) } }
+    pub fn minimum(self) -> Version { match self { Cli::Claude => Version(2, 1, 350), Cli::Codex => Version(0, 178, 0), Cli::Pi => Version(1, 10, 0) } }
 
-    /// The environment variable a stored key goes in.
-    fn key_variable(self) -> &'static str { match self { Cli::Claude => "ANTHROPIC_API_KEY", Cli::Codex => "CODEX_API_KEY" } }
+    /// The environment variable a stored key goes in; Pi keeps its providers' keys itself.
+    fn key_variable(self) -> Option<&'static str> { match self { Cli::Claude => Some("ANTHROPIC_API_KEY"), Cli::Codex => Some("CODEX_API_KEY"), Cli::Pi => None } }
 
     fn failed(self, message: String) -> Error { Error { failure: Failure::Program, message: format!("{}: {message}", self.name()) } }
 }
 
+/// What `program` prints for `args`, which only make it print something and end.
+pub(crate) fn printed(cli: Cli, program: &str, args: &[&str]) -> Result<String, Error> {
+    let mut child = Command::new(program).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
+        .map_err(|e| cli.failed(format!("Lenz could not run {program} ({e}); install it or set its command in AI Agents")))?;
+    // Read while it runs: a long list fills the pipe.
+    let (send, read) = mpsc::channel();
+    let mut out = child.stdout.take();
+    thread::spawn(move || {
+        let mut text = Vec::new();
+        if let Some(out) = &mut out { let _ = out.read_to_end(&mut text); }
+        let _ = send.send(String::from_utf8_lossy(&text).into_owned());
+    });
+    let text = read.recv_timeout(PRINT_WAIT);
+    if text.is_err() { let _ = child.kill(); }
+    let _ = child.wait();
+    text.map_err(|_| cli.failed(format!("{program} {} did not answer", args.join(" "))))
+}
+
 /// Runs `program --version` and checks it is at least [`Cli::minimum`].
 pub fn check_version(cli: Cli, program: &str) -> Result<Version, Error> {
-    let mut child = Command::new(program).arg("--version").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn()
-        .map_err(|e| cli.failed(format!("Lenz could not run {program} ({e}); install it or set its command in AI Agents")))?;
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < VERSION_WAIT => thread::sleep(POLL),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(cli.failed(format!("{program} --version did not answer")));
-            }
-        }
-    }
-    let mut printed = String::new();
-    if let Some(mut out) = child.stdout.take() { let _ = out.read_to_string(&mut printed); }
+    let printed = printed(cli, program, &["--version"])?;
     let version = parse_version(&printed).ok_or_else(|| cli.failed(format!("{program} --version printed no version")))?;
     if version < cli.minimum() {
         return Err(cli.failed(format!("version {version} is older than {}, the oldest Lenz works with; update it", cli.minimum())));
@@ -132,8 +142,8 @@ pub struct Launch<'a> {
 
 impl Launch<'_> {
     /// The command: read-only, isolated from the project's own settings, hooks and servers, with Lenz's MCP server
-    /// (through `bridge`) as its only tools. Claude Code reads its questions from its input; Codex has `ask` on the
-    /// command line.
+    /// (through `bridge`) as its only tools. Claude Code and Pi read their questions from their input; Codex has `ask`
+    /// on the command line.
     pub fn command(&self, bridge: &Bridge, ask: Ask<'_>) -> Result<Command, Error> {
         let relay = self.relay.to_string_lossy().into_owned();
         let file = bridge.file().to_string_lossy().into_owned();
@@ -166,8 +176,15 @@ impl Launch<'_> {
                 if let Some(model) = self.model { command.args(["-m", model]); }
                 command.arg(prompt);
             }
+            Cli::Pi => {
+                let Some(model) = self.model else { return Err(self.cli.failed("choose its model in AI Agents; its own default may run anywhere".into())) };
+                let extension = bridge.file().with_file_name("lenz.mjs");
+                std::fs::write(&extension, pi::EXTENSION).map_err(|e| no_tools(self.cli, e))?;
+                command.args(pi::ARGS).arg("--extension").arg(extension).args(["--model", model]);
+                if !ask.system.is_empty() { command.args(["--system-prompt", ask.system]); }
+            }
         }
-        if let Some(key) = self.key { command.env(self.cli.key_variable(), key); }
+        if let (Some(key), Some(variable)) = (self.key, self.cli.key_variable()) { command.env(variable, key); }
         Ok(command)
     }
 }
@@ -213,14 +230,16 @@ enum Stopped {
 /// What the event stream said about a question, as it arrives.
 #[derive(Default)]
 struct Seen {
-    /// Claude Code: usage by message id; a message's usage repeats on each of its blocks.
+    /// Claude Code and Pi: usage by message; Claude Code repeats a message's usage on each of its blocks.
     messages: HashMap<String, Usage>,
     /// The CLI's own total once it reports one, which replaces the sum of messages.
     total: Option<Usage>,
-    /// Claude Code checked its tools and servers.
+    /// Its tools were checked to be Lenz's only.
     ready: bool,
-    /// Claude Code's result came: the question is over.
+    /// The question is over.
     done: bool,
+    /// Pi summarized the conversation: what it was given is no longer there word for word.
+    forgot: bool,
     /// What the questions before this one cost: the CLI reports the whole process's cost.
     cost_before: f64,
     /// The tokens the last message read and wrote: the conversation's length.
@@ -239,10 +258,12 @@ impl Seen {
     }
 }
 
-/// A running agent process: Claude Code, asked question after question, or Codex, which ends with its one question.
+/// A running agent process: Claude Code or Pi, asked question after question, or Codex, which ends with its one question.
 /// Dropped, it is told to end and waited for: drop it on background work.
 pub struct Process {
     cli: Cli,
+    /// The model setting it started with, which Pi must be running.
+    model: Option<String>,
     child: Child,
     /// Lines for its input, written on a thread so that a full pipe holds up nothing; Codex has none.
     input: Option<mpsc::Sender<String>>,
@@ -270,14 +291,16 @@ impl Process {
         check_version(launch.cli, launch.program)?;
         let bridge = Bridge::open().map_err(|e| no_tools(launch.cli, e))?;
         let command = launch.command(&bridge, ask)?;
-        Process::spawn(launch.cli, command, bridge)
+        let mut process = Process::spawn(launch.cli, command, bridge)?;
+        process.model = launch.model.map(str::to_owned);
+        Ok(process)
     }
 
     /// Starts `command`, built for `bridge`.
     fn spawn(cli: Cli, mut command: Command, bridge: Bridge) -> Result<Process, Error> {
         let (events, inbox) = mpsc::channel::<Event>();
         bridge.serve(events.clone(), Event::Mcp).map_err(|e| no_tools(cli, e))?;
-        command.stdin(if cli == Cli::Claude { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+        command.stdin(if cli.converses() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
         let mut child = command.spawn()
@@ -285,13 +308,13 @@ impl Process {
         let stderr = Arc::new(Mutex::new(String::new()));
         let input = child.stdin.take().map(write_input);
         read_output(&mut child, events.clone(), stderr.clone());
-        Ok(Process { cli, child, input, bridge, events, inbox, writers: HashMap::new(), stderr, open_outputs: 2, exited: None, stopping: None,
+        Ok(Process { cli, model: None, child, input, bridge, events, inbox, writers: HashMap::new(), stderr, open_outputs: 2, exited: None, stopping: None,
             ready: cli == Cli::Codex, questions: 0, cost: 0.0, context: 0 })
     }
 
     /// Whether it can take another question: it ended the last one itself and still runs.
     pub fn reusable(&mut self) -> bool {
-        self.cli == Cli::Claude && self.exited.is_none() && self.stopping.is_none_or(|(_, step)| step < INTERRUPTS) && matches!(self.child.try_wait(), Ok(None))
+        self.cli.converses() && self.exited.is_none() && self.stopping.is_none_or(|(_, step)| step < INTERRUPTS) && matches!(self.child.try_wait(), Ok(None))
     }
 
     /// The tokens its conversation holds.
@@ -305,7 +328,13 @@ impl Process {
         let mut outcome = Outcome::ended(Ending::Cancelled);
         self.questions += 1;
         self.stopping = None;
-        self.say(&serde_json::json!({ "type": "user", "message": { "role": "user", "content": question } }));
+        let question = match cli {
+            Cli::Pi => serde_json::json!({ "type": "prompt", "message": pi::message(question) }),
+            Cli::Claude | Cli::Codex => serde_json::json!({ "type": "user", "message": { "role": "user", "content": question } }),
+        };
+        // Pi may run any provider's model: it is asked once Lenz knows that it runs the chosen one.
+        let mut held = (cli == Cli::Pi && !self.ready).then_some(&question);
+        if held.is_none() { self.say(&question); }
 
         let mut seen = Seen { ready: self.ready, cost_before: self.cost, ..Seen::default() };
         // What the agent last said: a chat's answer when it finishes without submitting one.
@@ -326,7 +355,7 @@ impl Process {
                     else if submitted_at.is_some_and(|at| at.elapsed() > AFTER_SUBMIT) { Some(Stopped::Submitted) }
                     else { None };
                 if let Some(reason) = reason && stopped.is_none() { stopped = Some(reason); }
-                if let Some(why) = &stopped { self.stop(!matches!(why, Stopped::Unsafe(_))); }
+                if let Some(why) = &stopped { self.stop(held.is_none() && !matches!(why, Stopped::Unsafe(_))); }
                 if let Ok(Some(status)) = self.child.try_wait() { self.exited = Some((status, Instant::now())); }
             }
             if let Some((_, at)) = self.exited && (self.open_outputs == 0 || at.elapsed() > DRAIN) { break; }
@@ -339,13 +368,15 @@ impl Process {
                     let unsafe_run = match cli {
                         Cli::Claude => claude_event(&event, &mut seen, &mut progress),
                         Cli::Codex => codex_event(&event, &mut seen, &mut progress),
+                        Cli::Pi => pi::event(&event, self.model.as_deref().unwrap_or_default(), &mut seen, &mut progress),
                     };
                     if seen.ready && !self.ready { self.ready = true; self.bridge.shut(); }
+                    if self.ready && stopped.is_none() && let Some(question) = held.take() { self.say(question); }
                     if seen.usage() != reported { reported = seen.usage(); progress(Progress::Usage(reported)); }
                     if stopped.is_none() {
                         if let Some(why) = unsafe_run { stopped = Some(Stopped::Unsafe(why)); }
                         else if seen.usage().total() >= limits.tokens && submitted.is_none() { stopped = Some(Stopped::Limit); }
-                        else if cli == Cli::Claude && seen.messages.len() > limits.turns && submitted.is_none() { stopped = Some(Stopped::Turns); }
+                        else if cli.converses() && seen.messages.len() > limits.turns && submitted.is_none() { stopped = Some(Stopped::Turns); }
                     }
                 }
                 Event::Mcp(inbound) => {
@@ -365,7 +396,7 @@ impl Process {
 
         outcome.usage = seen.usage();
         self.cost += outcome.usage.cost.unwrap_or_default();
-        if seen.context > 0 { self.context = seen.context; }
+        if seen.forgot { self.context = u64::MAX; } else if seen.context > 0 { self.context = seen.context; }
         outcome.turns = seen.messages.len().max(usize::from(outcome.usage.total() > 0));
         outcome.ending = if let Some(result) = submitted { outcome.partial = None; Ending::Submitted(result) } else {
             match stopped {
@@ -381,7 +412,7 @@ impl Process {
                 None if seen.subtype.as_deref() == Some("error_max_turns") => Ending::NoResult("the agent reached its turn limit".into()),
                 None => match (seen.error.take(), self.exited.map(|(status, _)| status)) {
                     (Some(error), _) => Ending::Failed(cli.failed(error)),
-                    (None, Some(status)) if !status.success() || cli == Cli::Claude && !seen.done => {
+                    (None, Some(status)) if !status.success() || cli.converses() && !seen.done => {
                         let tail = self.stderr.lock().map(|s| s.trim().to_owned()).unwrap_or_default();
                         Ending::Failed(cli.failed(if tail.is_empty() { format!("it stopped ({status})") } else { format!("it stopped ({status}): {tail}") }))
                     }
@@ -452,7 +483,8 @@ impl Process {
         self.stopping = Some((Instant::now(), step));
         if step < INTERRUPTS {
             let id = format!("stop-{}-{step}", self.questions);
-            self.say(&serde_json::json!({ "type": "control_request", "request_id": id, "request": { "subtype": "interrupt" } }));
+            self.say(&if self.cli == Cli::Pi { serde_json::json!({ "type": "abort", "id": id }) }
+                else { serde_json::json!({ "type": "control_request", "request_id": id, "request": { "subtype": "interrupt" } }) });
             return;
         }
         #[cfg(unix)]
@@ -465,7 +497,7 @@ impl Process {
 }
 
 impl Drop for Process {
-    /// Closing its input ends Claude Code by itself; signals end one that stays.
+    /// Closing its input ends Claude Code and Pi by themselves; signals end one that stays.
     fn drop(&mut self) {
         self.input = None;
         for writer in self.writers.values() { let _ = writer.shutdown(std::net::Shutdown::Both); }

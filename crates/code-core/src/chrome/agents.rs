@@ -110,7 +110,7 @@ pub fn sheet(setup: &Setup) -> Sheet {
             for (i, row) in setup.rows().iter().enumerate() {
                 let mut value = row.kind.label().to_owned();
                 if let Some(model) = &row.model { value += " · "; value += model; }
-                value += if row.local { " · local" } else { " · remote" };
+                if let Some(locality) = row.locality { value += " · "; value += locality; }
                 value += " · ";
                 value += row.status.label();
                 let label = if row.default { format!("{} (default)", row.id) } else { row.id.clone() };

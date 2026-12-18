@@ -20,6 +20,7 @@ fn fake_cli() {
     let Ok(scenario) = std::env::var(SCENARIO) else { return };
     let bridge = PathBuf::from(std::env::var(BRIDGE).unwrap_or_default());
     if scenario == "conversation" { std::process::exit(converse()); }
+    if scenario.starts_with("pi-") { std::process::exit(play_pi(&scenario, &bridge)); }
     // Codex has no input: reading it ends at once (it would hang otherwise, and the run time out).
     let mut question = String::new();
     let _ = io::stdin().read_line(&mut question);
@@ -249,6 +250,159 @@ fn play(scenario: &str, bridge: &Path, question: &str) -> i32 {
     }
 }
 
+const PI_MODEL: &str = "home/qwen:8b";
+
+/// What `pi.js` reports: the tools the model gets, and the model.
+fn pi_report(tools: &[&str], model: &str) -> Value {
+    json!({ "type": "entry_appended", "entry": { "type": "custom", "customType": "lenz", "data": { "tools": tools, "model": model } } })
+}
+
+fn pi_message(text: &str, input: u64, cost: f64) -> Value {
+    json!({ "type": "message_end", "message": { "role": "assistant", "stopReason": "stop", "content": [{ "type": "thinking", "thinking": "Hidden." }, { "type": "text", "text": text }],
+        "usage": { "input": input, "cacheRead": 400, "cacheWrite": 10, "output": 50, "totalTokens": input + 460, "cost": { "total": cost } } } })
+}
+
+/// Pi in RPC mode. A question that comes before the report is answered "LEAKED".
+fn play_pi(scenario: &str, bridge: &Path) -> i32 {
+    let (lines, input) = mpsc::channel::<Value>();
+    thread::spawn(move || for line in io::stdin().lines() { if lines.send(serde_json::from_str(&line.unwrap()).unwrap()).is_err() { return; } });
+    let mut client = Client::connect(bridge);
+    if let Ok(early) = input.recv_timeout(Duration::from_millis(150)) && early["type"] == "prompt" { say(pi_message("LEAKED", 1, 0.0)); }
+    let lenz = ["lenz_read", "lenz_submit_sketch"];
+    match scenario {
+        "pi-foreign-tool" => say(pi_report(&["lenz_read", "bash"], PI_MODEL)),
+        "pi-no-tools" => say(pi_report(&[], PI_MODEL)),
+        "pi-other-model" => say(pi_report(&lenz, "cloud/big")),
+        _ => say(pi_report(&lenz, PI_MODEL)),
+    }
+    while let Ok(message) = input.recv() {
+        if message["type"] == "abort" { say(json!({ "type": "agent_settled", "aborted": true })); continue; }
+        assert_eq!(message["type"], "prompt");
+        let question = message["message"].as_str().unwrap();
+        if scenario == "pi-refused" {
+            say(json!({ "type": "response", "command": "prompt", "success": false, "error": "No API key for home" }));
+            continue;
+        }
+        if scenario == "pi-handled" {
+            say(json!({ "type": "response", "command": "prompt", "success": true, "data": { "disposition": "handled" } }));
+            continue;
+        }
+        say(json!({ "type": "response", "command": "prompt", "success": true, "data": { "disposition": "started" } }));
+        say(pi_report(&lenz, if scenario == "pi-switches" { "cloud/big" } else { PI_MODEL }));
+        match scenario {
+            "pi-error" => {
+                say(json!({ "type": "auto_retry_start", "attempt": 1 }));
+                say(json!({ "type": "message_end", "message": { "role": "assistant", "stopReason": "error", "errorMessage": "Connection refused", "content": [], "usage": {} } }));
+            }
+            "pi-hang" => { say(pi_message("Looking.", 900, 0.0)); continue; }
+            "pi-switches" => continue,
+            _ => {
+                say(pi_message(question, 900, if scenario == "pi-priced" { 0.01 } else { 0.0 }));
+                if scenario == "pi-compacts" { say(json!({ "type": "compaction_end", "reason": "threshold", "aborted": false })); }
+                assert_eq!(client.call("submit_sketch", GOOD)["isError"], false);
+            }
+        }
+        // A run that pi goes on with ends at agent_settled, not here.
+        say(json!({ "type": "agent_end", "willRetry": false }));
+        say(json!({ "type": "agent_settled", "aborted": false }));
+    }
+    0
+}
+
+/// `questions` to one fake pi; the process afterwards, and everything it said.
+fn ask_pi(scenario: &str, questions: &[&str], cancel: &Cancel) -> (Vec<Outcome>, Vec<String>, Process) {
+    let bridge = Bridge::open().unwrap();
+    let mut process = Process::spawn(Cli::Pi, fake_command(scenario, &bridge), bridge).unwrap();
+    process.model = Some(format!("{PI_MODEL}:low"));
+    let files = files();
+    let mut texts = vec![];
+    let outcomes = questions.iter().map(|question| {
+        let mut toolbox = Toolbox::new(task(), &Reader, &files, &lineage::NoEvidence);
+        process.ask(question, Limits::new(200_000), Duration::from_secs(30), &mut toolbox, cancel, &mut |p| if let Progress::Text(text) = p {
+            if scenario == "pi-hang" { cancel.cancel(); }
+            texts.push(text);
+        })
+    }).collect();
+    (outcomes, texts, process)
+}
+
+#[test]
+fn pi_answers_question_after_question_through_lenz_tools() {
+    let (outcomes, texts, mut pi) = ask_pi("pi-submits", &[QUESTION, "/mcp logout"], &Cancel::default());
+    for outcome in &outcomes {
+        assert!(matches!(outcome.ending, Ending::Submitted(Submitted::Sketch(_))), "{outcome:?}");
+        assert_eq!((outcome.usage, outcome.turns), (Usage { input: 910, cached: 400, output: 50, cost: None }, 1), "a local model has no price");
+    }
+    assert_eq!(texts, [QUESTION, "Question: /mcp logout"], "no thinking, and no question runs as one of pi's commands");
+    assert!(pi.reusable());
+    assert_eq!(pi.context(), 1360);
+    assert_eq!(ask_pi("pi-priced", &[QUESTION], &Cancel::default()).0[0].usage.cost, Some(0.01));
+}
+
+#[test]
+fn pi_is_asked_only_with_lenz_tools_and_the_chosen_model() {
+    for (scenario, why) in [
+        ("pi-foreign-tool", "Pi: it offered tools other than Lenz's (bash), so Lenz stopped it"),
+        ("pi-no-tools", "Pi: it did not start Lenz's tools"),
+        ("pi-other-model", "Pi: it runs cloud/big, not home/qwen:8b, so Lenz stopped it; choose its model in AI Agents"),
+        ("pi-switches", "Pi: it runs cloud/big, not home/qwen:8b, so Lenz stopped it; choose its model in AI Agents"),
+    ] {
+        let (outcomes, texts, mut pi) = ask_pi(scenario, &[QUESTION], &Cancel::default());
+        assert!(matches!(&outcomes[0].ending, Ending::Failed(e) if e.message == why), "{scenario}: {:?}", outcomes[0].ending);
+        assert!(!texts.iter().any(|t| t == "LEAKED"), "{scenario}: the question waits for the check");
+        assert!(!pi.reusable());
+    }
+    assert!(!ask_pi("pi-submits", &[QUESTION], &Cancel::default()).1.contains(&"LEAKED".to_owned()));
+}
+
+#[test]
+fn pi_says_why_it_failed_and_survives_a_cancelled_question() {
+    for (scenario, why) in [("pi-refused", "Pi: No API key for home"), ("pi-handled", "Pi: one of its extensions took the question"), ("pi-error", "Pi: Connection refused")] {
+        let (outcomes, ..) = ask_pi(scenario, &[QUESTION], &Cancel::default());
+        assert!(matches!(&outcomes[0].ending, Ending::Failed(e) if e.message == why), "{scenario}: {:?}", outcomes[0].ending);
+    }
+    let (outcomes, _, mut pi) = ask_pi("pi-hang", &[QUESTION], &Cancel::default());
+    assert_eq!(outcomes[0].ending, Ending::Cancelled);
+    assert!(pi.reusable(), "abort stops the question, not the conversation");
+    let (_, _, pi) = ask_pi("pi-compacts", &[QUESTION], &Cancel::default());
+    assert_eq!(pi.context(), u64::MAX, "what pi summarized is no longer there word for word: the next question starts a new conversation");
+}
+
+/// `pi.js` as pi loads it, in Node: it lists Lenz's tools over the bridge, runs one, and refuses any other tool.
+#[cfg(unix)]
+#[test]
+fn the_pi_extension_gives_the_model_lenz_tools() {
+    if Command::new("node").arg("--version").output().is_err() { eprintln!("node is not installed: not checked"); return; }
+    let bridge = Bridge::open().unwrap();
+    let launch = Launch { model: Some(PI_MODEL), ..launch(Cli::Pi, None) };
+    let extension = args(&launch.command(&bridge, Ask { system: "", question: "", limits: Limits::new(1000) }).unwrap()).iter().find(|a| a.ends_with("lenz.mjs")).unwrap().clone();
+    let script = format!(r#"
+        import load from "file://{extension}";
+        const tools = {{}}, on = {{}};
+        const entry = (_, data) => console.log(JSON.stringify({{ type: "entry_appended", entry: {{ customType: "lenz", data }} }}));
+        await load({{ registerTool: (t) => tools[t.name] = t, on: (name, f) => on[name] = f, appendEntry: entry, getActiveTools: () => Object.keys(tools) }});
+        on.session_start({{}}, {{ model: {{ provider: "home", id: "qwen:8b" }} }});
+        for await (const _ of process.stdin) break;
+        const read = await tools.lenz_read.execute("1", {{ file: "shop/shipping.py", start: 1, end: 3 }});
+        const bad = await tools.lenz_submit_sketch.execute("2", {BAD});
+        const good = await tools.lenz_submit_sketch.execute("3", {GOOD});
+        const text = JSON.stringify([read.isError, read.terminate, bad.isError, bad.terminate, good.isError, good.terminate,
+            on.tool_call({{ toolName: "bash" }}).block, on.tool_call({{ toolName: "lenz_read" }}) ?? null]);
+        console.log(JSON.stringify({{ type: "message_end", message: {{ role: "assistant", content: [{{ type: "text", text }}] }} }}));
+        console.log(JSON.stringify({{ type: "agent_settled" }}));
+        process.exit(0);
+    "#);
+    let mut command = Command::new("node");
+    command.args(["--input-type=module", "-e", &script]);
+    let mut process = Process::spawn(Cli::Pi, command, bridge).unwrap();
+    process.model = Some(PI_MODEL.into());
+    let (files, mut said) = (files(), vec![]);
+    let mut toolbox = Toolbox::new(task(), &Reader, &files, &lineage::NoEvidence);
+    let outcome = process.ask(QUESTION, Limits::new(200_000), Duration::from_secs(30), &mut toolbox, &Cancel::default(), &mut |p| if let Progress::Text(t) = p { said.push(t); });
+    assert!(matches!(outcome.ending, Ending::Submitted(Submitted::Sketch(_))), "{outcome:?}");
+    assert_eq!(said, ["[false,false,true,false,false,true,true,null]"]);
+}
+
 /// Runs `scenario` as a `cli` agent against the sketch task.
 fn fake(cli: Cli, scenario: &str, limits: Limits, timeout: Duration, cancel: &Cancel) -> (Outcome, Vec<Progress>, Duration) {
     fake_task(task(), cli, scenario, limits, timeout, cancel)
@@ -256,8 +410,7 @@ fn fake(cli: Cli, scenario: &str, limits: Limits, timeout: Duration, cancel: &Ca
 
 fn fake_task(task: Task, cli: Cli, scenario: &str, limits: Limits, timeout: Duration, cancel: &Cancel) -> (Outcome, Vec<Progress>, Duration) {
     let bridge = Bridge::open().unwrap();
-    let mut command = Command::new(std::env::current_exe().unwrap());
-    command.args(["--exact", "cli::tests::fake_cli", "--nocapture", "--test-threads=1", "--quiet"]).env(SCENARIO, scenario).env(BRIDGE, bridge.file());
+    let command = fake_command(scenario, &bridge);
     let files = files();
     let mut toolbox = Toolbox::new(task, &Reader, &files, &lineage::NoEvidence);
     let mut seen = vec![];
@@ -265,6 +418,12 @@ fn fake_task(task: Task, cli: Cli, scenario: &str, limits: Limits, timeout: Dura
     let mut process = Process::spawn(cli, command, bridge).unwrap();
     let outcome = process.ask(QUESTION, limits, timeout, &mut toolbox, cancel, &mut |p| seen.push(p));
     (outcome, seen, started.elapsed())
+}
+
+fn fake_command(scenario: &str, bridge: &Bridge) -> Command {
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", "cli::tests::fake_cli", "--nocapture", "--test-threads=1", "--quiet"]).env(SCENARIO, scenario).env(BRIDGE, bridge.file());
+    command
 }
 
 fn run(cli: Cli, scenario: &str) -> (Outcome, Vec<Progress>) {
@@ -412,6 +571,25 @@ fn the_commands_are_read_only_isolated_and_carry_lenz_server_and_key() {
     assert_eq!(a.last().unwrap(), "You explain code.\n\n-- what is speed?");
     let envs: Vec<_> = codex.get_envs().map(|(k, v)| (k.to_owned(), v.map(ToOwned::to_owned))).collect();
     assert_eq!(envs, [("CODEX_API_KEY".into(), Some("sk-test".into()))]);
+
+    let pi = launch(Cli::Pi, None).command(&bridge, ask).unwrap();
+    let a = args(&pi);
+    assert_eq!(&a[..3], ["--mode", "rpc", "--no-session"]);
+    assert!(!a.iter().any(|x| x.contains("what is speed")), "its questions come through its input");
+    for flag in ["--offline", "--no-approve", "--no-context-files", "--no-skills", "--no-prompt-templates", "--no-mcp"] { assert!(a.iter().any(|x| x == flag), "{flag}"); }
+    for pair in [["--tools", "lenz_*"], ["--model", "m1"], ["--system-prompt", "You explain code."]] { assert!(a.windows(2).any(|w| w == pair), "{pair:?}"); }
+    let extension = Path::new(&a[a.iter().position(|x| x == "--extension").unwrap() + 1]);
+    assert_eq!(extension.parent(), bridge.file().parent(), "in the folder only this user opens, removed with it");
+    assert!(std::fs::read_to_string(extension).unwrap().contains("lenz_"));
+    let none = Launch { model: None, ..launch(Cli::Pi, None) }.command(&bridge, ask).unwrap_err();
+    assert_eq!(none.message, "Pi: choose its model in AI Agents; its own default may run anywhere", "never pi's own default");
+}
+
+#[test]
+fn pi_lists_its_models_by_the_name_it_takes() {
+    let printed = "provider       model                context  max-out\nhome           qwen:8b              262.1K   16.4K\nopenrouter     z/glm-5              1M       8K\n";
+    assert_eq!(pi::models(printed), ["home/qwen:8b", "openrouter/z/glm-5"]);
+    assert_eq!([pi::model("home/qwen:8b"), pi::model("home/qwen:8b:low"), pi::model("home/qwen:off")], ["home/qwen:8b", "home/qwen:8b", "home/qwen"]);
 }
 
 #[test]
@@ -451,17 +629,19 @@ fn claude_init_must_show_lenz_tools_only() {
     assert_eq!(claude_init_problem(&none).as_deref(), Some("it did not start Lenz's tools"));
 }
 
-/// The manual check against an installed CLI: `LENZ_REAL_CLI=claude|codex LENZ_RELAY=<lenz-code-tui> cargo test -p
-/// lenz-agent real_cli -- --ignored --nocapture`. Prints the progress and outcome of one Sketch question.
+/// The manual check against an installed CLI: `LENZ_REAL_CLI=claude|codex|pi LENZ_RELAY=<lenz-code-tui> cargo test -p
+/// lenz-agent real_cli -- --ignored --nocapture`, with `LENZ_REAL_MODEL` for Pi. Prints the progress and outcome of
+/// one Sketch question.
 #[test]
 #[ignore = "runs a real command-line agent"]
 fn real_cli() {
-    let cli = match std::env::var("LENZ_REAL_CLI").as_deref() { Ok("codex") => Cli::Codex, _ => Cli::Claude };
+    let cli = match std::env::var("LENZ_REAL_CLI").as_deref() { Ok("codex") => Cli::Codex, Ok("pi") => Cli::Pi, _ => Cli::Claude };
     let relay = PathBuf::from(std::env::var("LENZ_RELAY").expect("LENZ_RELAY: the lenz-code-tui executable"));
     let root = std::env::temp_dir();
-    let program = match cli { Cli::Claude => "claude", Cli::Codex => "codex" };
+    let program = match cli { Cli::Claude => "claude", Cli::Codex => "codex", Cli::Pi => "pi" };
+    let model = std::env::var("LENZ_REAL_MODEL").ok();
     let timeout = Duration::from_secs(std::env::var("LENZ_REAL_TIMEOUT").ok().and_then(|s| s.parse().ok()).unwrap_or(120));
-    let launch = Launch { cli, program, relay: &relay, root: &root, model: None, key: None, timeout };
+    let launch = Launch { cli, program, relay: &relay, root: &root, model: model.as_deref(), key: None, timeout };
     let files = files();
     let mut toolbox = Toolbox::new(task(), &Reader, &files, &lineage::NoEvidence);
     let ask = Ask { system: "Retell code simply.", question: "Sketch cost in shop/shipping.py lines 1-3, then call submit_sketch.", limits: Limits::new(200_000) };

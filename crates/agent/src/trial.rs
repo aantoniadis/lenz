@@ -92,10 +92,12 @@ fn test_cli(cli: Cli, agent: &Agent, key: Option<String>, relay: &Path, cancel: 
     let lines = vec![
         ("Version".to_owned(), version.to_string()),
         ("Lenz's tools".to_owned(), if read { "it read a file through them".into() } else { "it did not call them".into() }),
-        ("Its own tools".to_owned(), "none: it runs read-only, with Lenz's tools only".into()),
+        ("Its own tools".to_owned(), if cli == Cli::Pi { "none: its model gets Lenz's tools only. Your own pi extensions still load".into() }
+            else { "none: it runs read-only, with Lenz's tools only".into() }),
         ("The Test used".to_owned(), spent),
     ];
-    Ok(Card { ok: read, lines, note: Some(format!("Test asked {} one small real question, billed to its own account.", cli.name())),
+    let to = if cli == Cli::Pi { format!("sent to {}", agent.model.as_deref().unwrap_or_default()) } else { "billed to its own account".into() };
+    Ok(Card { ok: read, lines, note: Some(format!("Test asked {} one small real question, {to}.", cli.name())),
         mode: None, context: None })
 }
 
@@ -162,10 +164,11 @@ pub struct Detected {
 /// (`env` reads a variable; only whether it is set is used). Ids avoid `taken`.
 pub fn detect(program: &dyn Fn(&str) -> Option<PathBuf>, env: &dyn Fn(&str) -> Option<String>, taken: &[String]) -> Vec<Detected> {
     let mut found = vec![];
-    for kind in [Kind::ClaudeCode, Kind::Codex] {
+    for kind in [Kind::ClaudeCode, Kind::Codex, Kind::Pi] {
         let name = kind.default_command().unwrap_or_default();
         if program(name).is_some() {
-            found.push(Detected { label: kind.label().into(), detail: format!("{name} on PATH; it signs in on its own"), agent: Agent::new(&free(name, taken), kind) });
+            let next = if kind == Kind::Pi { "choose one of its models" } else { "it signs in on its own" };
+            found.push(Detected { label: kind.label().into(), detail: format!("{name} on PATH; {next}"), agent: Agent::new(&free(name, taken), kind) });
         }
     }
     let set = |name: &str| env(name).is_some_and(|v| !v.trim().is_empty());
@@ -222,8 +225,12 @@ fn servers_at(servers: &[(&str, &str, u16)], taken: &[String], cancel: &Cancel) 
     found
 }
 
-/// The models `agent`'s endpoint lists, for its form's model field.
+/// The models `agent`'s endpoint or pi lists, for its form's model field.
 pub fn models(agent: &Agent, key: Option<String>) -> Result<Vec<Model>, String> {
+    if agent.kind == Kind::Pi {
+        let printed = cli::printed(Cli::Pi, agent.program().unwrap_or_default(), &cli::pi::LIST).map_err(|e| e.message)?;
+        return Ok(cli::pi::models(&printed).into_iter().map(|id| Model { id, context: None }).collect());
+    }
     let mut agent = agent.clone();
     if agent.model.is_none() { agent.model = Some(String::new()); }
     Endpoint::new(&agent, key).ok_or("Give the endpoint's base URL first")?.models().map_err(|e| e.message)

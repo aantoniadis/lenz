@@ -89,7 +89,7 @@ fn an_endpoint_form_picks_a_kind_then_its_fields_and_refuses_what_is_missing() {
     assert_eq!(form(&setup).fields.iter().map(|f| f.id).collect::<Vec<_>>(),
         [FieldId::Kind, FieldId::Name, FieldId::Command, FieldId::Model, FieldId::Tokens]);
     focus(&mut setup, &host, FieldId::Kind);
-    run(&mut setup, &host, [Command::Cycle(1), Command::Cycle(1)]);
+    run(&mut setup, &host, [Command::Cycle(1), Command::Cycle(1), Command::Cycle(1)]);
     assert_eq!(form(&setup).kind(), Kind::OpenAiCompatible);
     assert_eq!(form(&setup).fields.iter().map(|f| f.id).collect::<Vec<_>>(), [FieldId::Kind, FieldId::Name, FieldId::Preset, FieldId::BaseUrl,
         FieldId::Model, FieldId::Context, FieldId::Mode, FieldId::KeyStore, FieldId::Tokens]);
@@ -129,7 +129,7 @@ fn an_endpoint_form_picks_a_kind_then_its_fields_and_refuses_what_is_missing() {
     let text = std::fs::read_to_string(&paths(&dir).agents).unwrap();
     assert!(text.contains("max_question_tokens = 150000") && !text.contains("sk-or"), "{text}");
     assert_eq!(setup.rows()[0].status, Status::Ready);
-    assert!(!setup.rows()[0].local);
+    assert_eq!(setup.rows()[0].locality, Some("remote"));
 
     // Editing shows no key and keeps the stored one when left empty.
     run(&mut setup, &host, [Command::Edit]);
@@ -237,7 +237,7 @@ fn tests_and_model_lists_run_as_jobs_and_late_results_are_dropped() {
     // Listing models fills the model field and lets it cycle through them.
     run(&mut setup, &host, [Command::Add, Command::Manually]);
     focus(&mut setup, &host, FieldId::Kind);
-    run(&mut setup, &host, [Command::Cycle(2)]);
+    run(&mut setup, &host, [Command::Cycle(3)]);
     assert_eq!(setup.available(&Command::ListModels).unwrap_err(), "Give the base URL first");
     type_in(&mut setup, &host, FieldId::BaseUrl, "http://127.0.0.1:11434/v1");
     assert_eq!(form(&setup).value(FieldId::Preset), "Ollama", "a known address names its preset");
@@ -250,7 +250,32 @@ fn tests_and_model_lists_run_as_jobs_and_late_results_are_dropped() {
     type_in(&mut setup, &host, FieldId::Name, "ollama");
     run(&mut setup, &host, [Command::Save]);
     let row = setup.rows().iter().find(|r| r.id == "ollama").unwrap();
-    assert!(row.local && row.status == Status::Ready);
+    assert!(row.locality == Some("local") && row.status == Status::Ready);
+}
+
+#[test]
+fn a_pi_agent_takes_one_of_the_models_pi_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Fake { programs: vec!["pi"], ..Fake::default() };
+    let mut setup = Setup::open(paths(&dir), Place::default(), &host);
+    run(&mut setup, &host, [Command::Pick]);
+    assert_eq!((form(&setup).kind(), form(&setup).value(FieldId::Name)), (Kind::Pi, "pi"));
+    for wrong in ["", "qwen"] {
+        type_in(&mut setup, &host, FieldId::Model, wrong);
+        run(&mut setup, &host, [Command::Save]);
+        assert_eq!(form(&setup).focused().unwrap().error.as_deref(), Some("Name the provider and the model, or List Models"), "{wrong:?}");
+        assert!(matches!(setup.command(Command::Test, &host), Effect::None), "nothing is sent to a model nobody chose");
+    }
+    let Effect::Job(job) = setup.command(Command::ListModels, &host) else { panic!() };
+    assert!(matches!(&job.what, JobKind::Models { agent, key: None } if agent.kind == Kind::Pi && agent.program() == Some("pi")));
+    setup.finished(Done::Models(job.work, Ok(vec!["cloud/big".into(), "home/qwen:8b".into()])));
+    focus(&mut setup, &host, FieldId::Model);
+    assert_eq!(form(&setup).value(FieldId::Model), "qwen", "what was typed stays");
+    type_in(&mut setup, &host, FieldId::Model, "home/qwen:8b:low");
+    run(&mut setup, &host, [Command::Save]);
+    let row = &setup.rows()[0];
+    assert_eq!((row.model.as_deref(), row.locality, row.status.clone()), (Some("home/qwen:8b:low"), None, Status::Ready));
+    assert_eq!(Active::of(setup.config(), Place::default()).unwrap().label(), "pi");
 }
 
 #[test]

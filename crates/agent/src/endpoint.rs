@@ -194,7 +194,7 @@ impl Endpoint {
             Kind::OpenAiCompatible => (Protocol::OpenAi, agent.base_url.clone()?, agent.model.clone()?),
             Kind::Anthropic => (Protocol::Anthropic, agent.base_url.clone().unwrap_or_else(|| crate::config::ANTHROPIC_URL.into()),
                 agent.model.clone().unwrap_or_else(|| ANTHROPIC_MODEL.into())),
-            Kind::ClaudeCode | Kind::Codex => return None,
+            Kind::ClaudeCode | Kind::Codex | Kind::Pi => return None,
         };
         let base = base.trim_end_matches('/').to_owned();
         let openrouter = base.contains("openrouter.ai");

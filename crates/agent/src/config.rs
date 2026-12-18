@@ -7,8 +7,12 @@
 //! default = "claude"
 //!
 //! [agents.claude]
-//! kind = "claude-code"           # claude-code | codex | openai-compatible | anthropic
+//! kind = "claude-code"           # claude-code | codex | pi | openai-compatible | anthropic
 //! model = "opus"                 # optional for Claude Code and Codex
+//!
+//! [agents.pi]
+//! kind = "pi"
+//! model = "ollama/qwen3:8b:low"  # provider/model as `pi --list-models` shows them; a thinking level may follow
 //!
 //! [agents.local]
 //! kind = "openai-compatible"
@@ -53,6 +57,9 @@ pub enum Kind {
     ClaudeCode,
     /// The `codex` command-line agent, run headless with Lenz's tools only.
     Codex,
+    /// The `pi` command-line agent, run headless with Lenz's tools only: any model pi is set up with, one on this
+    /// computer too.
+    Pi,
     /// Any endpoint speaking OpenAI's chat completions with tool calls: OpenRouter, Ollama, LM Studio, vLLM, …
     OpenAiCompatible,
     /// Anthropic's Messages API.
@@ -60,13 +67,14 @@ pub enum Kind {
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::ClaudeCode, Kind::Codex, Kind::OpenAiCompatible, Kind::Anthropic];
+    pub const ALL: [Kind; 5] = [Kind::ClaudeCode, Kind::Codex, Kind::Pi, Kind::OpenAiCompatible, Kind::Anthropic];
 
     /// The `kind` value in `agents.toml`.
     pub fn key(self) -> &'static str {
         match self {
             Kind::ClaudeCode => "claude-code",
             Kind::Codex => "codex",
+            Kind::Pi => "pi",
             Kind::OpenAiCompatible => "openai-compatible",
             Kind::Anthropic => "anthropic",
         }
@@ -78,19 +86,21 @@ impl Kind {
         match self {
             Kind::ClaudeCode => "Claude Code",
             Kind::Codex => "Codex",
+            Kind::Pi => "Pi",
             Kind::OpenAiCompatible => "OpenAI-compatible endpoint",
             Kind::Anthropic => "Anthropic API",
         }
     }
 
     /// A command-line agent that signs in on its own; the others are endpoints Lenz calls with a key.
-    pub fn is_cli(self) -> bool { matches!(self, Kind::ClaudeCode | Kind::Codex) }
+    pub fn is_cli(self) -> bool { matches!(self, Kind::ClaudeCode | Kind::Codex | Kind::Pi) }
 
     /// The program a command-line agent runs when its `command` is unset.
     pub fn default_command(self) -> Option<&'static str> {
         match self {
             Kind::ClaudeCode => Some("claude"),
             Kind::Codex => Some("codex"),
+            Kind::Pi => Some("pi"),
             Kind::OpenAiCompatible | Kind::Anthropic => None,
         }
     }
@@ -149,7 +159,7 @@ pub struct Agent {
     pub command: Option<String>,
     /// An endpoint's base URL; required for [`Kind::OpenAiCompatible`]. Anthropic's defaults to [`ANTHROPIC_URL`].
     pub base_url: Option<String>,
-    /// The model; required for [`Kind::OpenAiCompatible`], the agent's own default otherwise.
+    /// The model; required for [`Kind::OpenAiCompatible`] and [`Kind::Pi`], the agent's own default otherwise.
     pub model: Option<String>,
     /// An endpoint model's context window in tokens, when the endpoint does not say.
     pub context: Option<u64>,
@@ -193,7 +203,7 @@ impl Agent {
         match self.kind {
             Kind::OpenAiCompatible => self.base_url.as_deref(),
             Kind::Anthropic => Some(self.base_url.as_deref().unwrap_or(ANTHROPIC_URL)),
-            Kind::ClaudeCode | Kind::Codex => None,
+            Kind::ClaudeCode | Kind::Codex | Kind::Pi => None,
         }
     }
 
@@ -201,11 +211,19 @@ impl Agent {
     /// and Anthropic's API send it to a provider, whatever their settings.
     pub fn is_local(&self) -> bool { self.kind == Kind::OpenAiCompatible && self.url().is_some_and(loopback) }
 
+    /// Where it runs, for the user; none for Pi, whose model may be on this computer or anywhere else. It counts as
+    /// remote then.
+    pub fn locality(&self) -> Option<&'static str> {
+        if self.kind == Kind::Pi { None } else if self.is_local() { Some("local") } else { Some("remote") }
+    }
+
     /// Where code sent to this Agent goes, as a project's `send_to` names it: the command-line agent (it decides
-    /// its provider) or the endpoint's host, lowercased. A renamed Agent keeps it; a changed endpoint does not.
+    /// its provider), with Pi's model, or the endpoint's host, lowercased. A renamed Agent keeps it; a changed endpoint
+    /// or Pi model does not.
     pub fn destination(&self) -> String {
         match self.kind {
             Kind::ClaudeCode | Kind::Codex => self.kind.key().to_owned(),
+            Kind::Pi => format!("pi {}", self.pi_model()),
             Kind::OpenAiCompatible | Kind::Anthropic => self.url().map(host).unwrap_or_default().to_ascii_lowercase(),
         }
     }
@@ -215,10 +233,19 @@ impl Agent {
         match self.kind {
             Kind::ClaudeCode => "Claude Code, which sends it to Anthropic".into(),
             Kind::Codex => "Codex, which sends it to OpenAI".into(),
+            Kind::Pi => format!("Pi, which sends it to {} (Lenz cannot tell whether that model runs on this computer)", self.pi_model()),
             Kind::Anthropic => format!("Anthropic's API at {}", self.destination()),
             Kind::OpenAiCompatible => format!("the endpoint at {}", self.destination()),
         }
     }
+}
+
+impl Agent {
+    fn pi_model(&self) -> &str { crate::cli::pi::model(self.model.as_deref().unwrap_or_default()) }
+
+    /// Whether a Pi Agent names the model it asks. Pi's own default, or its best match for a part of a name, may run
+    /// anywhere.
+    pub(crate) fn lacks_pi_model(&self) -> bool { self.kind == Kind::Pi && !self.model.as_deref().is_some_and(crate::cli::pi::names_a_model) }
 }
 
 /// `url`'s host (no user, port or brackets).
@@ -355,8 +382,8 @@ fn agent(id: &str, value: &toml::Value, problems: &mut Vec<String>) -> Option<Ag
     if !valid_id(id) { return fail("a name has only letters, digits, - and _".into()); }
     let Some(table) = value.as_table() else { return fail("expected a table of settings".into()) };
     let kind = match table.get("kind").map(|k| k.as_str().and_then(Kind::from_key)) {
-        None => return fail("missing kind (claude-code, codex, openai-compatible or anthropic)".into()),
-        Some(None) => return fail("kind is one of claude-code, codex, openai-compatible and anthropic".into()),
+        None => return fail("missing kind (claude-code, codex, pi, openai-compatible or anthropic)".into()),
+        Some(None) => return fail("kind is one of claude-code, codex, pi, openai-compatible and anthropic".into()),
         Some(Some(kind)) => kind,
     };
     let mut agent = Agent::new(id, kind);
@@ -393,6 +420,7 @@ fn agent(id: &str, value: &toml::Value, problems: &mut Vec<String>) -> Option<Ag
     }
     if kind == Kind::OpenAiCompatible && agent.base_url.is_none() { return fail("an OpenAI-compatible Agent needs a base_url".into()); }
     if kind == Kind::OpenAiCompatible && agent.model.is_none() { return fail("an OpenAI-compatible Agent needs a model".into()); }
+    if agent.lacks_pi_model() { return fail("a Pi Agent needs a model: its provider and name, as pi --list-models shows them, such as ollama/qwen3:8b".into()); }
     if kind == Kind::Anthropic && agent.key == Key::None { return fail("Anthropic's API needs a key: keyring, plaintext or api_key_env".into()); }
     problems.append(&mut notes);
     Some(agent)
@@ -556,11 +584,11 @@ local_only = "yes"
             "both: key and api_key_env both say where the key is; keep one (key = \"keyring\" here)",
             "ftp: base_url starts with http:// or https://",
             "keyless: Anthropic's API needs a key: keyring, plaintext or api_key_env",
-            "nokind: missing kind (claude-code, codex, openai-compatible or anthropic)",
+            "nokind: missing kind (claude-code, codex, pi, openai-compatible or anthropic)",
             "nomodel: an OpenAI-compatible Agent needs a model",
             "nourl: an OpenAI-compatible Agent needs a base_url",
             "ok: base_url is not a setting of a Codex Agent; it is ignored",
-            "what: kind is one of claude-code, codex, openai-compatible and anthropic",
+            "what: kind is one of claude-code, codex, pi, openai-compatible and anthropic",
             "zero: max_question_tokens expects a positive whole number",
             "default: no Agent is named gone",
             "routing.explain: Lenz has no feature named explain; it is ignored",
@@ -571,6 +599,17 @@ local_only = "yes"
             "colour: not a setting of agents.toml; it is ignored",
         ]);
         assert!(parse("[agents\n").unwrap_err().starts_with("agents.toml has an error"));
+    }
+
+    #[test]
+    fn pi_needs_a_named_model_and_code_goes_to_that_model() {
+        let (config, problems) = parse("[agents.any]\nkind = \"pi\"\n[agents.fuzzy]\nkind = \"pi\"\nmodel = \"qwen\"\n[agents.home]\nkind = \"pi\"\nmodel = \"home/qwen:8b:low\"\n").unwrap();
+        assert_eq!(problems, ["any: a Pi Agent needs a model: its provider and name, as pi --list-models shows them, such as ollama/qwen3:8b",
+            "fuzzy: a Pi Agent needs a model: its provider and name, as pi --list-models shows them, such as ollama/qwen3:8b"], "pi's own default, or its best match, may run anywhere");
+        let home = config.agent("home").unwrap();
+        assert_eq!((home.program(), home.is_local(), home.locality()), (Some("pi"), false, None), "Lenz cannot tell where pi's model runs, so it asks before sending code");
+        assert_eq!(home.destination(), "pi home/qwen:8b", "another model is another destination, its thinking level is not");
+        assert_eq!(home.destination_text(), "Pi, which sends it to home/qwen:8b (Lenz cannot tell whether that model runs on this computer)");
     }
 
     #[test]

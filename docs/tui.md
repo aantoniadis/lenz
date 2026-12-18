@@ -399,10 +399,10 @@ setting nor the commands.
 
 **AI Agents…** (the application menu, F10 and Find Action, with AI Features on) opens the same
 shared dialog in both adapters: the Agents in `agents.toml`, with their kind, model, local or remote and status; Add,
-Edit, Test, Set Default, Delete and Reload; first use offers the Agents found on this machine (Claude Code, Codex,
+Edit, Test, Set Default, Delete and Reload; first use offers the Agents found on this machine (Claude Code, Codex, Pi,
 local servers) or another kind. The form's fields, validation, focus and keys are the core's: Tab and Shift+Tab or
 Up/Down move between fields, Left/Right (or Space) change a choice, Enter saves, Ctrl+T tests, F4 lists the endpoint's
-models, Escape steps back and then closes. An API key is masked, never copied or cut, and goes to the OS keyring (or
+or Pi's models, Escape steps back and then closes. An API key is masked, never copied or cut, and goes to the OS keyring (or
 the file or variable chosen); only `agents.toml` and that store change. Tests and model lists run off the input
 thread, and a closed dialog's result is dropped. Nothing is read at startup: after the first AI command, an **AI:**
 item in the status bar (both adapters) names the default Agent, in the error colour when it cannot answer, and a click
@@ -419,17 +419,26 @@ and where it sends it; Enter or S sends and remembers the destination for that p
 sends nothing. Outside a project folder it asks each time. **Forget Consent** (F) makes the project ask again. The
 confirmation takes every key before the editor and keeps its buttons in tiny terminals.
 
-**Claude Code runs as one conversation.** Lineage, Sketch, Recording and the chat ask the same running `claude`, so a
-later question is sent only what that conversation was not given yet, and is told which of the files it knows changed
-since. Claude Code starts at the first question, never with the app, and holds about 150 MiB while it rests. One
+**Pi** (`pi` 1.10 or later) brings any model it is set up with, one on this computer too. Its Agent names one
+(`provider/model`, from List Models; a thinking level such as `:low` may follow): Lenz never falls back to pi's own
+default, asks nothing before pi reports that it runs the named model with Lenz's tools only, and stops it otherwise.
+Lenz starts pi without its built-in tools, its MCP support, its saved sessions and anything from the project
+(settings, extensions, `AGENTS.md`); your own pi extensions still load, since pi's models may come from them, but a
+tool they add cannot run. Lenz cannot tell where pi's model runs, so Pi counts as a remote Agent: it asks before
+sending a project's code, once for each model, Local Agents Only refuses it, and values a Recording saw are not sent to
+it. A local server set up as an OpenAI-compatible endpoint has none of these limits.
+
+**Claude Code and Pi run as one conversation.** Lineage, Sketch, Recording and the chat ask the same running process, so
+a later question is sent only what that conversation was not given yet, and is told which of the files it knows changed
+since. It starts at the first question, never with the app, and holds about 150 to 170 MiB while it rests. One
 question runs at a time: a chat question asked while a Lineage or a Sketch runs waits (`Waiting for the question before
 this one`), and the other way round. Cancel stops the question and keeps the conversation. It ends with **New Chat**,
 opening another folder, turning AI Features off, closing the window, or an hour without a question, and once it holds
-100,000 tokens; a changed Agent or model starts its own. The next question then starts a new conversation, with the
+100,000 tokens or Pi summarized it; a changed Agent or model starts its own. The next question then starts a new conversation, with the
 chat's earlier turns as text. Codex, OpenRouter and local servers start afresh with each question.
 
 An Agent's **Token limit per question** (200,000 unless set) counts what a question adds: the text sent, what the
-Agent reads for it and what it writes. What Claude Code re-reads of the conversation from its cache is shown beside it
+Agent reads for it and what it writes. What the Agent re-reads of the conversation from its cache is shown beside it
 (`re-read from cache`) and not counted: it costs a small part of the price, but grows with the conversation. A question
 also ends after 40 turns or 15 minutes.
 

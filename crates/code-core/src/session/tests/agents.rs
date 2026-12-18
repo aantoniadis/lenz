@@ -82,7 +82,7 @@ fn nothing_is_read_before_an_ai_command_and_then_the_status_bar_names_the_agent(
 
     s.dispatch(Command::ReloadAgents);
     let active = s.state().active_agent().expect("the default Agent");
-    assert_eq!((active.id.as_str(), active.local, active.label()), ("local", true, "local · local".to_string()));
+    assert_eq!((active.id.as_str(), active.locality, active.label()), ("local", Some("local"), "local · local".to_string()));
     assert_eq!(s.state().messages.last().map(String::as_str), Some("Reloaded agents.toml: 1 Agent"));
     assert!(s.state().agents().is_none(), "Reload Agents does not open the dialog");
 }
@@ -225,7 +225,7 @@ fn adding_an_agent_writes_only_agents_toml_and_the_secret_store_and_sets_the_sta
     assert_eq!(dialog(&s).page(), &Page::List, "{:?}", dialog(&s).notice());
     assert_eq!(dialog(&s).notice().unwrap().text, "Saved router; it is the default Agent");
     let active = s.state().active_agent().unwrap();
-    assert_eq!((active.id.as_str(), active.local), ("router", false));
+    assert_eq!((active.id.as_str(), active.locality), ("router", Some("remote")));
     assert_eq!(files(paths.agents.parent().unwrap()), ["agents.toml"], "the key is in the keyring, not in a file");
     assert!(!std::fs::read_to_string(&paths.agents).unwrap().contains("sk-or"));
     assert_eq!(host.keys.lock().unwrap().get("router").map(String::as_str), Some("sk-or-secret"));

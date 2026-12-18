@@ -61,8 +61,8 @@ pub struct Row {
     pub model: Option<String>,
     pub status: Status,
     pub default: bool,
-    /// Code sent to it stays on this computer.
-    pub local: bool,
+    /// [`Agent::locality`].
+    pub locality: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -412,9 +412,9 @@ impl Setup {
             },
             (Page::Form(form), Command::Test | Command::ListModels | Command::Save) => match form.busy {
                 Some(Busy::Testing) => Err("A Test is running".into()),
-                Some(Busy::Listing) => Err("Lenz is asking the endpoint for its models".into()),
-                None if *command == Command::ListModels && form.kind() != Kind::OpenAiCompatible => Err("Only an OpenAI-compatible endpoint lists models here".into()),
-                None if *command == Command::ListModels && form.value(FieldId::BaseUrl).trim().is_empty() => Err("Give the base URL first".into()),
+                Some(Busy::Listing) => Err(format!("Lenz is asking {} for its models", if form.kind() == Kind::Pi { "pi" } else { "the endpoint" })),
+                None if *command == Command::ListModels && !matches!(form.kind(), Kind::OpenAiCompatible | Kind::Pi) => Err("Only Pi and an OpenAI-compatible endpoint list models here".into()),
+                None if *command == Command::ListModels && form.kind() == Kind::OpenAiCompatible && form.value(FieldId::BaseUrl).trim().is_empty() => Err("Give the base URL first".into()),
                 None => Ok(()),
             },
             _ => Err("Not on this page".into()),
@@ -488,7 +488,7 @@ impl Setup {
             Done::Models(work, result) if work == self.work => if let Page::Form(form) = &mut self.page && form.busy == Some(Busy::Listing) {
                 form.busy = None;
                 match result {
-                    Ok(models) if models.is_empty() => form.error = Some("The endpoint lists no models: type the model's name".into()),
+                    Ok(models) if models.is_empty() => form.error = Some(if form.kind() == Kind::Pi { "pi lists no models: set one up in pi first".into() } else { "The endpoint lists no models: type the model's name".into() }),
                     Ok(models) => {
                         if form.value(FieldId::Model).trim().is_empty() && let Some(first) = models.first() { form.set(FieldId::Model, first.clone()); }
                         let shown: Vec<&str> = models.iter().take(5).map(String::as_str).collect();
@@ -591,9 +591,7 @@ impl Setup {
         self.work += 1;
         let work = self.work;
         let Page::Form(form) = &mut self.page else { return Effect::None };
-        let mut agent = Agent::new("models", Kind::OpenAiCompatible);
-        agent.base_url = Some(form.value(FieldId::BaseUrl).trim().to_owned());
-        agent.key = form.key_store_setting();
+        let agent = Agent { id: "models".into(), ..form.agent_loose() };
         let stored = form.editing.as_deref().and_then(|id| self.config.agent(id)).cloned();
         let key = form.key_for_test(&agent, stored.as_ref(), host);
         form.busy = Some(Busy::Listing);
@@ -681,7 +679,7 @@ pub fn rows(config: &Config, place: Place<'_>, host: &dyn Host) -> Vec<Row> {
     config.agents.iter().map(|agent| Row {
         id: agent.id.clone(), kind: agent.kind, model: agent.model.clone(),
         status: status::check(agent, config.unavailable(agent, place), &probe),
-        default: config.default.as_deref() == Some(agent.id.as_str()), local: agent.is_local(),
+        default: config.default.as_deref() == Some(agent.id.as_str()), locality: agent.locality(),
     }).collect()
 }
 
@@ -759,12 +757,12 @@ impl Form {
         let store = match &agent.key { Key::None => KeyStore::None, Key::Keyring => KeyStore::Keyring, Key::Plaintext => KeyStore::Plaintext, Key::Env(_) => KeyStore::Env };
         let text = |v: &Option<String>| v.clone().unwrap_or_default();
         match kind {
-            Kind::ClaudeCode | Kind::Codex => {
+            Kind::ClaudeCode | Kind::Codex | Kind::Pi => {
                 let mut command = field(FieldId::Command, "Command", text(&agent.command), Input::Text);
                 command.hint = Some(format!("A program on PATH or a path; empty runs {}", kind.default_command().unwrap_or_default()));
                 fields.push(command);
                 let mut model = field(FieldId::Model, "Model", text(&agent.model), Input::Text);
-                model.hint = Some(format!("Empty uses {}'s own default", kind.label()));
+                model.hint = Some(if kind == Kind::Pi { "Provider and name, as List Models shows them; add :low for shorter thinking".into() } else { format!("Empty uses {}'s own default", kind.label()) });
                 fields.push(model);
             }
             Kind::OpenAiCompatible => {
@@ -906,6 +904,7 @@ impl Form {
             }
             if agent.model.is_none() { errors.push((FieldId::Model, "Name the model, or List Models".into())); }
         }
+        if agent.lacks_pi_model() { errors.push((FieldId::Model, "Name the provider and the model, or List Models".into())); }
         if agent.kind == Kind::Anthropic && let Some(url) = agent.base_url.as_deref() && !url.starts_with("https://") && !url.starts_with("http://") {
             errors.push((FieldId::BaseUrl, "Start it with https://".into()));
         }
@@ -955,7 +954,8 @@ fn store_key(store: KeyStore, env: &str) -> Key {
 pub struct Active {
     pub id: String,
     pub kind: Kind,
-    pub local: bool,
+    /// [`Agent::locality`].
+    pub locality: Option<&'static str>,
     /// Why it cannot run in this project, when it cannot.
     pub unavailable: Option<&'static str>,
 }
@@ -965,11 +965,11 @@ impl Active {
         let project = place.folder.and_then(|f| config.project(f)).and_then(|p| p.default.as_deref());
         let sole = match config.agents.as_slice() { [only] => Some(only.id.as_str()), _ => None };
         let agent = project.or(config.default.as_deref()).or(sole).and_then(|id| config.agent(id))?;
-        Some(Active { id: agent.id.clone(), kind: agent.kind, local: agent.is_local(), unavailable: config.unavailable(agent, place) })
+        Some(Active { id: agent.id.clone(), kind: agent.kind, locality: agent.locality(), unavailable: config.unavailable(agent, place) })
     }
 
     /// `claude · remote`.
-    pub fn label(&self) -> String { format!("{} · {}", self.id, if self.local { "local" } else { "remote" }) }
+    pub fn label(&self) -> String { self.locality.map_or_else(|| self.id.clone(), |locality| format!("{} · {locality}", self.id)) }
 }
 
 #[cfg(test)]

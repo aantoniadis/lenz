@@ -72,10 +72,8 @@ impl Runner for Agents {
             Some(cli) => {
                 let launch = cli::Launch { cli, program: agent.program().unwrap_or_default(), relay: place.relay, root: place.root,
                     model: agent.model.as_deref(), key: key.as_deref(), timeout: cli::TIMEOUT };
-                match cli {
-                    Cli::Claude => return self.0.ask(&agent.id, &launch, toolbox, ask, given, cancel, progress),
-                    Cli::Codex => cli::ask(&launch, toolbox, started, cancel, progress),
-                }
+                if cli.converses() { return self.0.ask(&agent.id, &launch, toolbox, ask, given, cancel, progress); }
+                cli::ask(&launch, toolbox, started, cancel, progress)
             }
             None => {
                 let Some(endpoint) = Endpoint::new(agent, key) else {

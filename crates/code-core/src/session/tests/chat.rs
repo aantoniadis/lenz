@@ -230,7 +230,7 @@ fn the_context_menus_offer_the_chat_only_while_ai_features_are_on() {
     assert_eq!(f.s.context_menu(), off, "no entry and no separator of its own while AI is off");
     f.s.dispatch(Command::SetAiFeatures(true));
     let menu = f.s.context_menu();
-    assert_eq!(menu[..2], [editor.clone(), MenuEntry::Separator]);
+    assert_eq!(menu[..2], [editor, MenuEntry::Separator]);
     assert_eq!(menu.iter().filter(|e| **e == editor).count(), 1);
 }
 

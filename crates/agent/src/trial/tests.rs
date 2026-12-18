@@ -19,16 +19,17 @@ fn models_server(body: &'static str) -> u16 {
 
 #[test]
 fn first_use_offers_what_is_installed_and_keys_in_the_environment_without_reading_them() {
-    let program = |name: &str| (name == "claude").then(|| PathBuf::from("/usr/bin/claude"));
+    let program = |name: &str| ["claude", "pi"].contains(&name).then(|| PathBuf::from("/usr/bin").join(name));
     let env = |name: &str| match name { "OPENROUTER_API_KEY" => Some("sk-or-secret".to_owned()), "OPENAI_API_KEY" => Some("  ".to_owned()), _ => None };
     let found = detect(&program, &env, &["claude".to_owned()]);
     let shown: Vec<(&str, &str, &str)> = found.iter().map(|d| (d.label.as_str(), d.agent.id.as_str(), d.detail.as_str())).collect();
     assert_eq!(shown, [
         ("Claude Code", "claude-2", "claude on PATH; it signs in on its own"),
+        ("Pi", "pi", "pi on PATH; choose one of its models"),
         ("OpenRouter", "openrouter", "a key in the OPENROUTER_API_KEY environment variable; choose a model"),
     ], "a taken id gets a suffix; an empty variable is not a key");
-    assert_eq!(found[1].agent.key, Key::Env("OPENROUTER_API_KEY".into()), "the key stays in the environment");
-    assert_eq!(found[1].agent.base_url.as_deref(), Some("https://openrouter.ai/api/v1"));
+    assert_eq!(found[2].agent.key, Key::Env("OPENROUTER_API_KEY".into()), "the key stays in the environment");
+    assert_eq!(found[2].agent.base_url.as_deref(), Some("https://openrouter.ai/api/v1"));
     assert!(!format!("{found:?}").contains("sk-or-secret"));
     assert!(detect(&|_| None, &|_| None, &[]).is_empty());
 }
@@ -59,6 +60,28 @@ fn a_failed_test_says_why() {
     let mut cli = Agent::new("claude", Kind::ClaudeCode);
     cli.command = Some("/nonexistent/claude".into());
     assert!(test(&cli, None, Path::new("lenz"), &Cancel::default()).unwrap_err().starts_with("Claude Code: Lenz could not run /nonexistent/claude"));
+}
+
+#[cfg(unix)]
+#[test]
+fn pi_names_its_models() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = tempfile::tempdir().unwrap();
+    let mut agent = Agent::new("pi", Kind::Pi);
+    let mut script = |text: &str| {
+        let path = folder.path().join("pi");
+        std::fs::write(&path, format!("#!/bin/sh\n{text}\n")).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        agent.command = Some(path.to_string_lossy().into_owned());
+        models(&agent, None).map(|m| m.into_iter().map(|m| m.id).collect::<Vec<_>>())
+    };
+    // More than a pipe holds, so a reader that waits for the program to end first would hang.
+    let many = "printf 'provider model context\\n'; i=0; while [ $i -lt 4000 ]; do printf 'home model-%s 262.1K 16.4K yes\\n' $i; i=$((i+1)); done";
+    let listed = script(many).unwrap();
+    assert_eq!((listed.len(), listed[0].as_str()), (4000, "home/model-0"));
+    assert_eq!(script("exit 3").unwrap(), Vec::<String>::new());
+    agent.command = Some("/nonexistent/pi".into());
+    assert!(models(&agent, None).unwrap_err().starts_with("Pi: Lenz could not run /nonexistent/pi"));
 }
 
 #[test]
