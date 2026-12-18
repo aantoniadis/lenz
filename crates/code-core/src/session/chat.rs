@@ -107,13 +107,15 @@ impl State {
     pub fn chat(&self) -> Option<&ChatView> { self.chat.as_ref() }
 
     /// The active editor's file in the project, or the lines its selection holds, and the caret's line (from 1): the
-    /// first line shown while the file has no caret yet. None for a tab without text or outside the project.
+    /// first line shown while the file has no caret yet. None for a tab without text (an image, a binary file) or
+    /// outside the project: the Agent's reading tools could not read it, and the question would fail.
     fn chat_follow(&self) -> Option<(Reference, u32)> {
         let project = self.project.as_ref()?;
         let tab = self.active()?;
         let file = crate::agent::lineage::project_file(project.root(), &tab.source)?;
         let view = self.view(tab.id)?;
         let snapshot = view.snapshot();
+        if snapshot.source_meta().is_binary() { return None; }
         let Some(selection) = tab.selection() else { return Some((Reference::File(file), tab.top_line() as u32 + 1)) };
         let caret = snapshot.line_of(selection.head) as u32 + 1;
         let range = selection.range();

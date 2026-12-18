@@ -15,8 +15,14 @@ fn answer(text: &str, cites: &[(&str, u32, u32)]) -> String {
     serde_json::json!({"answer": text, "cites": cites}).to_string()
 }
 
-/// A project with cart.rb open and an Agent that answers `answers` in turn.
+const REMOTE: &str = "default = \"router\"\n[agents.router]\nkind = \"openai-compatible\"\nbase_url = \"https://openrouter.ai/api/v1\"\nmodel = \"m\"\napi_key_env = \"OPENROUTER_API_KEY\"\n";
+
+/// A project with cart.rb open and a local Agent whose run tries `answers` in turn.
 fn chat_fixture(cx: &mut TestAppContext, answers: Vec<String>) -> (Fixture, std::path::PathBuf) {
+    chat_fixture_with(cx, LOCAL, std::sync::Arc::new(ScriptedAgent { answers, ..Default::default() }))
+}
+
+fn chat_fixture_with(cx: &mut TestAppContext, config: &str, agent: std::sync::Arc<ScriptedAgent>) -> (Fixture, std::path::PathBuf) {
     let f = fixture(cx, None);
     let root = f.dir.path().join("project");
     std::fs::create_dir_all(&root).unwrap();
@@ -24,11 +30,11 @@ fn chat_fixture(cx: &mut TestAppContext, answers: Vec<String>) -> (Fixture, std:
     std::fs::write(root.join("orders.rb"), ORDERS).unwrap();
     let paths = AgentsPaths { agents: f.dir.path().join("config/lenz/agents.toml"), secrets: f.dir.path().join("config/lenz/secrets.toml") };
     std::fs::create_dir_all(paths.agents.parent().unwrap()).unwrap();
-    std::fs::write(&paths.agents, LOCAL).unwrap();
+    std::fs::write(&paths.agents, config).unwrap();
     let r = root.clone();
     cx.update(|cx| f.view.update(cx, |v, cx| {
         v.session.set_agents_env(paths, std::sync::Arc::new(TestAgentsHost::default()));
-        v.session.set_chat_env(std::sync::Arc::new(ScriptedAgent { answers, ..Default::default() }));
+        v.session.set_chat_env(agent);
         v.dispatch(Command::OpenRoot(r.clone()), cx);
     }));
     settle(cx, &f, |v| v.session().state().project().is_some());
@@ -375,7 +381,7 @@ fn gui_chat_fits_narrow_and_tiny_windows_in_both_themes_and_clamps_its_scroll(cx
                 assert!(l.buttons.iter().all(|(b, ..)| b.left() >= l.bounds.left() && b.right() <= l.bounds.right()), "{w}x{h}");
                 assert!(files.is_none_or(|right| right <= l.bounds.left()), "{w}x{h}: the text ends at the pane");
                 // Too narrow for both, the pane has the files' place while it has the keys.
-                if w < 380.0 { assert!(l.focused && l.bounds.left() == px(r.sidebar_w)); }
+                if w - r.sidebar_w < 380.0 { assert!(l.focused && l.bounds.left() == px(r.sidebar_w), "{w}x{h}: {:?} beside {}", l.bounds, r.sidebar_w); }
             });
         }
     }
@@ -422,5 +428,143 @@ fn gui_ai_features_off_takes_the_chat_pane_away_and_gives_the_files_its_width(cx
     assert!(f.view.update(&mut v, |r, _| r.chat_layout().is_none()));
     open_chat(&mut v, &f);
     assert_eq!(f.view.read_with(&v, |r, _| r.session().state().chat().map(|c| c.turns.len())), Some(0));
+    unchanged(cx, &f, &root);
+}
+
+fn text(v: &VisualTestContext, f: &Fixture) -> String {
+    f.view.read_with(v, |r, _| { let s = r.session().state().current_source().unwrap(); s.copy_range(0..s.len_bytes()).unwrap() })
+}
+
+fn status(v: &VisualTestContext, f: &Fixture) -> Option<code_core::agent::chat::Status> {
+    f.view.read_with(v, |r, _| r.session().state().chat().and_then(|c| c.turns.last()).map(|t| t.status.clone()))
+}
+
+#[gpui::test]
+fn gui_chat_cancels_a_running_answer_shows_a_failed_one_and_closes_by_clicks(cx: &mut TestAppContext) {
+    use code_core::agent::chat::Status;
+    use std::sync::atomic::Ordering;
+    // The Agent's run has nothing Lenz accepts: released, the question fails.
+    let agent = std::sync::Arc::new(ScriptedAgent::default());
+    agent.hold.store(true, Ordering::Relaxed);
+    let (f, root) = chat_fixture_with(cx, LOCAL, agent.clone());
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    draw(&mut v);
+    open_chat(&mut v, &f);
+    assert!(f.view.update(&mut v, |r, _| { let (l, w) = (r.chat_layout().unwrap(), r.char_w); l.point_of(ChatHit::Cancel, w).is_none() && !l.hint_text.is_empty() }), "idle: no Cancel, and the keys' hint");
+    v.simulate_input("Why?");
+    v.simulate_keystrokes("enter");
+    let asked = agent.clone();
+    settle(cx, &f, move |_| asked.asked.lock().unwrap().len() == 1);
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| { let l = r.chat_layout().unwrap(); l.hint_text.is_empty() && l.rows.iter().any(|row| row.kind == RowKind::Note && !row.text.is_empty()) && !l.rows.iter().any(|row| row.kind == RowKind::Agent) }), "running: how it is going, no answer yet and no send hint");
+    // Enter while it runs sends nothing more and keeps what is typed.
+    v.simulate_input("And then?");
+    v.simulate_keystrokes("enter");
+    assert_eq!((draft(&mut v, &f), f.view.read_with(&v, |r, _| r.session().state().chat().map(|c| c.turns.len()))), ("And then?".to_owned(), Some(1)));
+    v.simulate_keystrokes("ctrl-a backspace");
+    // Cancel stops it, the question returns to the composer, and the late answer changes nothing.
+    let cancel = control(&mut v, &f, ChatHit::Cancel);
+    v.simulate_mouse_move(cancel, None, Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| r.chat_hover.is_some()));
+    v.simulate_click(cancel, Modifiers::default());
+    assert_eq!((status(&v, &f), draft(&mut v, &f)), (Some(Status::Cancelled), "Why?".to_owned()));
+    assert!(f.view.read_with(&v, |r, _| r.chat_focus), "Cancel leaves the keys in the composer");
+    agent.hold.store(false, Ordering::Relaxed);
+    settle(cx, &f, |r| r.session().state().loading().is_none());
+    assert_eq!(status(&v, &f), Some(Status::Cancelled));
+    assert!(f.view.update(&mut v, |r, _| { let (l, w) = (r.chat_layout().unwrap(), r.char_w); l.point_of(ChatHit::Cancel, w).is_none() }), "nothing runs, nothing to cancel");
+    // Sent again and not held, it fails: the pane says why in its own row and offers no Copy for it.
+    v.simulate_keystrokes("enter");
+    settle(cx, &f, |r| r.session().state().chat().is_some_and(|c| c.turns.len() == 2 && c.running().is_none()));
+    assert!(matches!(status(&v, &f), Some(Status::Failed(_))), "{:?}", status(&v, &f));
+    let shown = rows(&mut v, &f);
+    assert!(shown.iter().any(|(kind, text)| *kind == RowKind::Failed && !text.is_empty()), "{shown:#?}");
+    assert!(f.view.update(&mut v, |r, _| { let (l, w) = (r.chat_layout().unwrap(), r.char_w); l.point_of(ChatHit::Copy(1), w).is_none() }), "a failed turn has no answer to copy");
+    // × hides the pane and gives the keys back to the text.
+    let close = control(&mut v, &f, ChatHit::Close);
+    v.simulate_click(close, Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| r.chat_layout().is_none() && !r.chat_focus && !r.panel_focus() && r.chat_w == 0.0 && r.session().state().chat().is_some_and(|c| !c.shown && c.turns.len() == 2)));
+    unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_chat_has_the_keys_again_after_a_dismissed_menu_tab_and_its_own_confirmation(cx: &mut TestAppContext) {
+    let (f, root) = chat_fixture_with(cx, REMOTE, std::sync::Arc::new(ScriptedAgent { answers: vec![answer("It is cast.", &[])], ..Default::default() }));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    draw(&mut v);
+    open_chat(&mut v, &f);
+    // A menu opened from the composer and dismissed: the next keys are still the composer's, not the document's.
+    for (menu, typed) in [("f10", "a"), ("ctrl-shift-p", "b")] {
+        v.simulate_keystrokes(menu);
+        assert!(f.view.read_with(&v, |r, _| r.modal.is_some()), "{menu} opens its menu from the chat");
+        v.simulate_input("zz");
+        v.simulate_keystrokes("escape");
+        assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.chat_focus), "{menu}, dismissed, returns the keys");
+        v.simulate_input(typed);
+    }
+    assert_eq!((draft(&mut v, &f), text(&v, &f).as_str()), ("ab".to_owned(), CART));
+    // Tab moves nothing and indents nothing.
+    v.simulate_keystrokes("tab");
+    v.simulate_input("c");
+    assert_eq!((draft(&mut v, &f), text(&v, &f).as_str(), f.view.read_with(&v, |r, _| r.chat_focus)), ("abc".to_owned(), CART, true));
+    // A command chosen from the menu that is not the chat's takes the keys with it.
+    choose_menu_command(&mut v, &f, CommandId::FocusTerminal);
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| !r.chat_focus && r.session().state().terminal().focused()));
+    v.simulate_keystrokes("ctrl-alt-0");
+    let composer = f.view.update(&mut v, |r, _| r.chat_layout().unwrap().field.center());
+    v.simulate_click(composer, Modifiers::default());
+    // Enter raises the first-send confirmation over the pane; answered or dismissed, the composer has the keys.
+    v.simulate_keystrokes("enter");
+    settle(cx, &f, |r| matches!(r.modal, Some(Modal::StatusDetails { kind: Details::Consent, .. })));
+    v.simulate_input("x");
+    assert_eq!(draft(&mut v, &f), "", "the dialog has the keys");
+    v.simulate_keystrokes("escape");
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.chat_focus));
+    assert_eq!(draft(&mut v, &f), "abc", "declined, the question is back in the composer");
+    v.simulate_input("d");
+    assert_eq!((draft(&mut v, &f), text(&v, &f).as_str()), ("abcd".to_owned(), CART));
+    v.simulate_keystrokes("enter");
+    settle(cx, &f, |r| matches!(r.modal, Some(Modal::StatusDetails { kind: Details::Consent, .. })));
+    v.simulate_keystrokes("enter");
+    settle(cx, &f, |r| r.session().state().chat().is_some_and(|c| c.turns.last().is_some_and(|t| t.answer.is_some())));
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.chat_focus));
+    v.simulate_input("next");
+    assert_eq!((draft(&mut v, &f), text(&v, &f).as_str()), ("next".to_owned(), CART));
+    unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_chat_open_keeps_a_split_and_the_find_widget_left_of_it(cx: &mut TestAppContext) {
+    let (f, root) = chat_fixture(cx, vec![]);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    draw(&mut v);
+    open_chat(&mut v, &f);
+    let left = f.view.update(&mut v, |r, _| r.chat_layout().unwrap().bounds.left());
+    let text_at = f.view.read_with(&v, |r, _| r.panes[0].text.center());
+    v.simulate_click(text_at, Modifiers::default());
+    choose_menu_command(&mut v, &f, CommandId::SplitRight);
+    let split = panes(&mut v, &f);
+    assert_eq!(split.len(), 2, "{split:?}");
+    assert!(split.iter().all(|(bar, text, strip)| px(bar.1) <= left && text.right() <= left && strip.right() <= left && text.size.width > px(60.0)), "{split:?} left of {left:?}");
+    assert_eq!(f.view.update(&mut v, |r, _| r.chat_layout().unwrap().bounds.left()), left, "a split takes the files' room, not the chat's");
+    // The split's divider drags within the files; the chat's edge is its own.
+    let (x, y) = (f32::from(split[1].1.left()) - 1.0, f32::from(split[1].1.center().y));
+    drag(&mut v, (x, y), (f32::from(left) - 20.0, y));
+    assert!(panes(&mut v, &f).iter().all(|(_, text, _)| text.right() <= left), "dragged to the chat, the second pane still ends there");
+    v.simulate_keystrokes("ctrl-f");
+    v.simulate_input("qty");
+    settle(cx, &f, find_settled);
+    draw(&mut v);
+    let boxes: Vec<Bounds<Pixels>> = f.view.read_with(&v, |r, _| r.panes.iter().filter_map(|g| r.find_box(g)).map(|b| b.bounds).collect());
+    assert!(!boxes.is_empty() && boxes.iter().all(|b| b.right() <= left && b.left() >= px(0.0)), "{boxes:?} left of {left:?}");
+    assert_eq!(draft(&mut v, &f), "", "Find's keys are not the chat's");
+    v.simulate_keystrokes("escape");
+    choose_menu_command(&mut v, &f, CommandId::SplitDown);
+    assert!(panes(&mut v, &f).iter().all(|(bar, text, strip)| px(bar.1) <= left && text.right() <= left && strip.right() <= left));
     unchanged(cx, &f, &root);
 }

@@ -330,7 +330,7 @@ impl ReaderView {
         if !self.chat_focus { return false; }
         let Some(l) = self.chat_layout().filter(|l| l.focused) else { return false };
         match self.key_command(ev) {
-            Some(CommandId::FindAction) => { self.chat_focus = false; return false; }
+            Some(CommandId::FindAction) => { self.chat_focus = false; self.chat_return = true; return false; }
             Some(id @ (CommandId::AiChat | CommandId::ChatNew | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::WidenChat | CommandId::NarrowChat)) => {
                 self.run(id, window, cx);
                 return true;
@@ -342,7 +342,9 @@ impl ReaderView {
         let page = l.visible.saturating_sub(1).max(1) as isize;
         match name.as_str() {
             "escape" => self.chat_focus = false,
-            "tab" | "f10" => { self.chat_focus = false; return false; }
+            "f10" => { self.chat_focus = false; self.chat_return = true; return false; }
+            // Tab neither leaves the composer nor reaches the document, where it would indent.
+            "tab" => {}
             "up" => self.chat_scroll_by(1, &l),
             "down" => self.chat_scroll_by(-1, &l),
             "pageup" => self.chat_scroll_by(page, &l),
@@ -375,11 +377,14 @@ fn lift(p: &lenz_content::theme::Palette) -> u32 {
     if lenz_content::theme::contrast(p.fold_bg, p.sidebar_bg) >= 1.12 { p.fold_bg } else { lenz_content::theme::mix(p.sidebar_bg, p.fg, 0.09) }
 }
 
-/// The dim colour for small text on `fill`: the theme's where it reads there at 4.5:1, else moved toward the text
-/// colour until it does.
-fn quiet(p: &lenz_content::theme::Palette, fill: u32) -> u32 {
-    [0.0, 0.25, 0.5, 0.75].into_iter().map(|t| lenz_content::theme::mix(p.dim, p.fg, t)).find(|c| lenz_content::theme::contrast(*c, fill) >= 4.5).unwrap_or(p.fg)
+/// `color` for small text on `fill`: the theme's where it reads there at 4.5:1, else moved toward the text colour
+/// until it does.
+fn legible(p: &lenz_content::theme::Palette, color: u32, fill: u32) -> u32 {
+    [0.0, 0.25, 0.5, 0.75].into_iter().map(|t| lenz_content::theme::mix(color, p.fg, t)).find(|c| lenz_content::theme::contrast(*c, fill) >= 4.5).unwrap_or(p.fg)
 }
+
+/// The dim colour on `fill`.
+fn quiet(p: &lenz_content::theme::Palette, fill: u32) -> u32 { legible(p, p.dim, fill) }
 
 #[allow(clippy::too_many_arguments)]
 fn paint_row(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content::theme::Palette, x: f32, y: f32, row: &Row, color: u32) {
@@ -394,7 +399,8 @@ fn paint_row(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content
         let mut font = m.font.clone();
         if heading || mark == Some(Mark::Strong) { font.weight = gpui::FontWeight::BOLD; }
         if mark == Some(Mark::Emphasis) { font.style = gpui::FontStyle::Italic; }
-        let fg = match mark { Some(Mark::Link | Mark::Cite(_)) => p.accent, _ => color };
+        // A cited line sits on its chip, a link on the pane.
+        let fg = match mark { Some(Mark::Cite(_)) => legible(p, p.accent, lift(p)), Some(Mark::Link) => legible(p, p.accent, p.sidebar_bg), _ => color };
         gpui::TextRun { len: w[1] - w[0], font, color: lenz_gpui::color(fg), background_color: (mark == Some(Mark::Code)).then(|| lenz_gpui::color(lift(p))), underline: None, strikethrough: None }
     }).collect();
     if runs.iter().map(|r| r.len).sum::<usize>() != row.text.len() { return lenz_gpui::text(window, cx, m, x, y, &row.text, color); }
@@ -417,7 +423,7 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
     lenz_gpui::fill(window, x, top, w, line_h(), p.header_bg);
     lenz_gpui::fill(window, x, top + line_h(), w, h - line_h(), p.sidebar_bg);
     lenz_gpui::fill(window, x, top, 1.0, h, p.border);
-    lenz_gpui::text(window, cx, m, x + PAD, top, "Chat", if l.focused { p.fg } else { p.dim });
+    lenz_gpui::text(window, cx, m, x + PAD, top, "Chat", if l.focused { p.fg } else { quiet(p, p.header_bg) });
     for (b, hit, label, enabled) in &l.buttons {
         let (bx, by, bw, bh) = at(b);
         let hover = *enabled && hot == Some(*b);
@@ -428,7 +434,7 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
             _ => {}
         }
         let tx = bx + ((bw - lenz_content::wrap::width(label) as f32 * char_w) / 2.0).max(0.0);
-        lenz_gpui::text(window, cx, m, tx, by, label, if *enabled { p.fg } else { p.dim });
+        lenz_gpui::text(window, cx, m, tx, by, label, if *enabled { p.fg } else { quiet(p, p.header_bg) });
     }
     // The transcript: a question on a raised ground with what it attached, the answer below it.
     let (bx, by, bw, bh) = at(&l.body);
@@ -478,7 +484,7 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
                 }
                 RowKind::Sent => paint_row(window, cx, m, p, tx, y, row, quiet(p, lift)),
                 RowKind::Note => paint_row(window, cx, m, p, tx, y, row, dim),
-                RowKind::Failed => paint_row(window, cx, m, p, tx, y, row, p.error),
+                RowKind::Failed => paint_row(window, cx, m, p, tx, y, row, legible(p, p.error, p.sidebar_bg)),
                 RowKind::Question | RowKind::Text | RowKind::Heading => paint_row(window, cx, m, p, tx, y, row, p.fg),
             }
         }

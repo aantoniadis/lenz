@@ -111,7 +111,9 @@ fn cancelling_stops_between_and_during_turns_and_failures_are_reported() {
     assert_eq!(script.sent.lock().unwrap().len(), 1, "no request after cancelling");
     let failed = Script::new(vec![Err(Error { failure: Failure::Refused(401), message: "The endpoint refused the key (401)".into() })]);
     let (outcome, _) = explore_with(&failed, Limits::new(100_000), &Cancel::default());
-    assert!(outcome.report(1).starts_with("The endpoint refused the key (401); 0 tokens"));
+    assert_eq!(outcome.report(1), "The endpoint refused the key (401)", "nothing was used, so the report is the reason alone");
+    let spent = Outcome { ending: Ending::NoResult("the answer was cut short.".into()), usage: usage(10, 10), turns: 1, partial: None };
+    assert_eq!(spent.report(1), "No result: the answer was cut short; 20 tokens (10 in, 10 out)");
     let refusal = Script::new(vec![Ok(Turn { text: String::new(), calls: vec![], usage: usage(1, 1), stop: Stop::Refusal(String::new()), raw: None })]);
     assert!(matches!(explore_with(&refusal, Limits::new(100_000), &Cancel::default()).0.ending, Ending::NoResult(why) if why.contains("declined")));
 }

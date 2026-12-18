@@ -596,12 +596,34 @@ fn an_answer_is_copied_a_reference_taken_off_is_offered_and_backspace_takes_the_
 }
 
 #[test]
-fn a_file_without_a_caret_yet_is_followed_by_its_first_shown_line() {
+fn a_tab_without_text_is_not_followed_and_one_with_text_is_answered_before_it_has_a_caret() {
     let d = tempfile::tempdir().unwrap();
-    let mut f = fixture(d.path(), LOCAL, Vec::new());
-    let orders = f.root.join("orders.rb");
-    f.s.dispatch(Command::Open(orders));
-    wait_quiet(&mut f.s);
+    let mut f = fixture(d.path(), LOCAL, vec![answer("It is text.", &[])]);
+    let png: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89];
+    std::fs::write(f.root.join("logo.png"), png).unwrap();
+    std::fs::write(f.root.join("data.bin"), [0u8, 159, 146, 150, 0, 1, 2, 255, 254, 0]).unwrap();
+    std::fs::write(f.root.join("table.csv"), "a,b\n1,2\n").unwrap();
+    std::fs::write(f.root.join("notes.md"), "# Notes\n\ntext\n").unwrap();
+    std::fs::write(f.root.join("latin.txt"), b"caf\xe9 au lait\n").unwrap();
+    std::fs::write(f.root.join("pic.svg"), "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\"/>\n").unwrap();
     chat(&mut f.s, ChatCommand::Open);
-    assert_eq!(attached(&f.s), [follows(Reference::File("orders.rb".into()))], "a file just opened goes with the question");
+    // An image and a binary file: the reading tools could not read them, so nothing is attached or offered.
+    for name in ["logo.png", "data.bin"] {
+        f.s.dispatch(Command::Open(f.root.join(name)));
+        wait_quiet(&mut f.s);
+        assert!(attached(&f.s).is_empty() && f.s.state().chat_offered().is_none(), "{name}: {:?}", attached(&f.s));
+        assert_eq!(f.s.disabled(CommandId::ChatAddSelection), Some("Open a file of the project"), "{name}");
+    }
+    // Text in any presentation, with no caret placed yet: followed, and a question about it is answered.
+    for name in ["table.csv", "notes.md", "latin.txt", "pic.svg", "orders.rb"] {
+        f.s.dispatch(Command::Open(f.root.join(name)));
+        wait_quiet(&mut f.s);
+        assert_eq!(attached(&f.s), [follows(Reference::File(name.into()))], "{name}");
+        let turns = view(&f.s).turns.len();
+        ask(&mut f.s, "What is this?");
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while view(&f.s).running().is_some() && std::time::Instant::now() < until { wait_quiet(&mut f.s); }
+        let turn = &view(&f.s).turns[turns];
+        assert_eq!((&turn.status, turn.answer.as_deref()), (&Status::Done, Some("It is text.")), "{name}");
+    }
 }

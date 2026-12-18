@@ -52,12 +52,14 @@ impl Outcome {
             Some(cost) => format!("{} tokens ({} in, {} out), {cost:.4} reported cost", self.usage.total(), self.usage.input, self.usage.output),
             None => format!("{} tokens ({} in, {} out)", self.usage.total(), self.usage.input, self.usage.output),
         };
+        // A run that used nothing says only how it ended; a reason's own full stop does not meet the semicolon.
+        let ended = |how: String| if self.usage.total() == 0 { how } else { format!("{}; {used}", how.trim_end_matches('.')) };
         match &self.ending {
             Ending::Submitted(_) => format!("Done in {} turn{}; {used}", self.turns, if self.turns == 1 { "" } else { "s" }),
             Ending::Limit => format!("Stopped at this Agent's limit of {limit} tokens per question; {used}. Raise the limit in AI Agents to go further"),
-            Ending::Cancelled => format!("Cancelled; {used}"),
-            Ending::NoResult(why) => format!("No result: {why}; {used}"),
-            Ending::Failed(e) => format!("{e}; {used}"),
+            Ending::Cancelled => ended("Cancelled".into()),
+            Ending::NoResult(why) => ended(format!("No result: {why}")),
+            Ending::Failed(e) => ended(e.to_string()),
         }
     }
 }
