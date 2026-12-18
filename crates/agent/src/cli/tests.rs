@@ -409,6 +409,9 @@ fn the_pi_extension_gives_the_model_lenz_tools() {
     let outcome = process.ask(QUESTION, Limits::new(200_000), Duration::from_secs(30), &mut toolbox, &Cancel::default(), &mut |p| if let Progress::Text(t) = p { said.push(t); });
     assert!(matches!(outcome.ending, Ending::Submitted(Submitted::Sketch(_))), "{outcome:?}");
     assert_eq!(said, ["[false,false,true,false,false,true,true,null]"]);
+    // Lenz may quit without waiting for pi, so the extension takes its folder away.
+    process.child.wait().unwrap();
+    assert!(!Path::new(&extension).parent().unwrap().exists());
 }
 
 /// Runs `scenario` as a `cli` agent against the sketch task.

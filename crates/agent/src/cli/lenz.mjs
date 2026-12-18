@@ -1,7 +1,8 @@
 // Lenz's tools for pi, and the check that the model gets no others. Lenz writes this file beside its bridge file and
 // starts pi with it. It talks to that Lenz as an MCP client does, one JSON-RPC message a line, with no process between.
-import { readFileSync } from "node:fs";
+import { readFileSync, rmdirSync, rmSync } from "node:fs";
 import { connect } from "node:net";
+import { tmpdir } from "node:os";
 
 const PREFIX = "lenz_";
 
@@ -32,6 +33,15 @@ export default async function (pi) {
     if (gone) return reject(gone);
     waiting.set(++next, { resolve, reject });
     send({ id: next, method, params });
+  });
+
+  // Lenz removes this folder, pi's own working folder, when it ends pi; a Lenz that quits leaves it to pi.
+  process.on("exit", () => {
+    try {
+      process.chdir(tmpdir());
+      rmSync(new URL(import.meta.url), { force: true });
+      rmdirSync(new URL(".", import.meta.url));
+    } catch {}
   });
 
   socket.write(token + "\n");

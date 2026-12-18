@@ -87,12 +87,13 @@ impl Bridge {
         Ok(())
     }
 
-    /// Takes no more connections and removes the token's file. The open ones go on, and the folder stays until the
-    /// bridge is dropped: pi runs in it.
+    /// Takes no more connections and removes the token's file. The open ones go on. A folder that holds more stays
+    /// until the bridge is dropped: pi runs in it.
     pub fn shut(&mut self) {
         if self.listener.take().is_none() { return; }
         self.stop.store(true, Ordering::Relaxed);
         let _ = std::fs::remove_file(&self.file);
+        let _ = std::fs::remove_dir(&self.folder);
     }
 }
 
