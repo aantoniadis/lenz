@@ -124,7 +124,7 @@ impl ChatLayout {
     }
 
     /// A control's middle, for tests that press it.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(feature = "test-support")]
     pub fn point_of(&self, hit: ChatHit, char_w: f32) -> Option<gpui::Point<Pixels>> {
         self.controls(char_w).into_iter().find(|(_, h)| *h == hit).map(|(b, _)| b.center())
     }

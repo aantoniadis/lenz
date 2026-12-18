@@ -686,7 +686,7 @@ pub fn rank_near(batches: &[Arc<[Entry]>], query: &str, nearby: &Nearby, current
 #[cfg(feature = "ai")]
 pub(crate) fn rank_with_folders(batches: &[Arc<[Entry]>], query: &str, folders: bool, limit: usize, current: impl Fn() -> bool) -> Option<Vec<(Arc<str>, bool)>> {
     let q = query.to_lowercase();
-    let parent = |path: &str| path.rfind('/').unwrap_or(0);
+    fn parent(path: &str) -> &str { path.rsplit_once('/').map_or("", |(folder, _)| folder) }
     let score = |q: &str, lower: &str, path: &str| lenz_content::fuzzy::score_lowered(q, lower, path.len()).filter(|_| lower.contains(q) || lenz_content::fuzzy::word_starts(q, path));
     let mut hits: Vec<(i64, &str, bool)> = Vec::new();
     let best = |hits: &mut Vec<(i64, &str, bool)>| { hits.sort_by_key(|h| std::cmp::Reverse(h.0)); hits.truncate(limit); };
@@ -695,12 +695,12 @@ pub(crate) fn rank_with_folders(batches: &[Arc<[Entry]>], query: &str, folders: 
         if i % 4096 == 0 && !current() { return None; }
         if let Some(score) = score(&q, &e.lower, &e.path) { hits.push((score, &e.path, false)); }
         // A folder's files come together, so most paths stop at the first comparison.
-        let mut folder = &e.path[..parent(&e.path)];
+        let mut folder = parent(&e.path);
         if folders && folder != last {
             last = folder;
             while !folder.is_empty() && seen.insert(folder) {
                 if let Some(score) = score(q.trim_end_matches('/'), &folder.to_lowercase(), folder) { hits.push((score, folder, true)); }
-                folder = &folder[..parent(folder)];
+                folder = parent(folder);
             }
         }
         if hits.len() >= FINDER_LIMIT * 8 { best(&mut hits); }

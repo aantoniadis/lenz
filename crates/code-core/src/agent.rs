@@ -214,7 +214,7 @@ impl Workspace {
         let skip = if folder.is_empty() { 0 } else { folder.len() + 1 };
         let (mut held, mut folders) = (Vec::new(), BTreeMap::<&str, usize>::new());
         for file in files {
-            match file[skip..].find('/') { Some(end) => *folders.entry(&file[..skip + end]).or_default() += 1, None => held.push(file.to_owned()) }
+            match file.get(skip..).and_then(|rest| file.get(..skip + rest.find('/')?)) { Some(folder) => *folders.entry(folder).or_default() += 1, None => held.push(file.to_owned()) }
         }
         held.sort();
         held.extend(folders.into_iter().map(|(folder, n)| format!("{folder}/ ({})", chat::files(n))));
