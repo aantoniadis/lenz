@@ -291,6 +291,17 @@ fn gui_chat_has_the_keys_alone_and_hands_them_to_the_tree_the_terminal_and_the_t
     v.simulate_click(composer, Modifiers::default());
     v.simulate_keystrokes("ctrl-a ctrl-x delete ctrl-z ctrl-s ctrl-d");
     assert_eq!(draft(&mut v, &f), "", "Select All and Cut are the composer's");
+    // A press on Logs gives the log the keys; closed, the text has them and the composer does not take them back.
+    let logs = f.view.read_with(&v, |r, _| r.activity_button().expect("the status bar's Logs").0.center());
+    v.simulate_click(logs, Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| r.log_focus && !r.chat_focus && r.chat_layout().is_some_and(|l| !l.focused)));
+    v.simulate_input("z");
+    assert_eq!(draft(&mut v, &f), "", "keys in the log do not type in the chat");
+    v.simulate_keystrokes("escape");
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| !r.log_focus && !r.chat_focus), "the log let go: the keys are the text's");
+    v.simulate_click(composer, Modifiers::default());
     // Find Action leaves the pane for the menu; the terminal's own focus key is the pane's while it has the keys.
     v.simulate_input("e");
     v.simulate_keystrokes("ctrl-alt-t");
@@ -526,6 +537,17 @@ fn gui_chat_has_the_keys_again_after_a_dismissed_menu_tab_and_its_own_confirmati
     choose_menu_command(&mut v, &f, CommandId::AiChat);
     draw(&mut v);
     assert!(f.view.update(&mut v, |r, _| r.chat_focus && r.chat_layout().is_some()), "shown, the pane takes the keys");
+    // A right press ends the composer's menu too: the menu it opens, dismissed, leaves the keys in the text.
+    v.simulate_keystrokes("f10");
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_some() && r.chat_return));
+    let over_text = f.view.read_with(&v, |r, _| r.panes[0].text.center());
+    v.simulate_event(gpui::MouseDownEvent { button: MouseButton::Right, position: over_text, modifiers: Modifiers::default(), click_count: 1, first_mouse: false });
+    v.simulate_keystrokes("escape");
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && !r.chat_focus && !r.chat_return));
+    choose_menu_command(&mut v, &f, CommandId::AiChat);
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| r.chat_focus && r.chat_layout().is_some()), "AI Chat gives the shown pane the keys: it was not owed them");
     // A command chosen from the menu that is not the chat's takes the keys with it.
     choose_menu_command(&mut v, &f, CommandId::FocusTerminal);
     draw(&mut v);
@@ -619,4 +641,30 @@ fn gui_chat_in_a_window_with_no_project_takes_the_keys_from_the_welcome_screen(c
     v.simulate_click(close, Modifiers::default());
     draw(&mut v);
     assert!(f.view.update(&mut v, |r, _| r.chat_layout().is_none() && !r.chat_focus && r.session().state().chat().is_some_and(|c| !c.shown)));
+}
+
+#[gpui::test]
+fn gui_chat_lays_out_no_control_or_reordering_character_from_an_answer_or_a_file_name(cx: &mut TestAppContext) {
+    // An answer that would reorder a line and carries terminal controls, citing a file named to mislead.
+    let hostile = "Run \u{1b}]52;c;ZXZpbA==\u{7} now\u{1b}[2J.\n\n`safe\u{202e}txt.exe` is \u{9b}31m**fine**\r\n\n```\nrm -rf\u{1b}[1A /\n```";
+    let name = "a\u{202e}br.rb";
+    let (f, root) = chat_fixture(cx, vec![answer(hostile, &[(name, 1, 1)])]);
+    std::fs::write(root.join(name), "x = 1\n").unwrap();
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Open(root.join(name)), cx));
+    settle(cx, &f, |r| active_is(name)(r));
+    open_chat(&mut v, &f);
+    ask(cx, &mut v, &f, "Is it safe?");
+    assert!(f.view.read_with(&v, |r, _| r.session().state().chat().is_some_and(|c| c.turns[0].answer.as_deref() == Some(hostile) && c.turns[0].cites.len() == 1)));
+    let mut shown: Vec<String> = rows(&mut v, &f).into_iter().map(|(_, text)| text).collect();
+    shown.extend(chips(&mut v, &f).into_iter().map(|(label, _)| label));
+    let shown = shown.join("\n");
+    assert!(!shown.chars().any(|c| c != '\n' && lenz_content::display::hides_text(c)), "a hidden character was laid out: {shown:?}");
+    assert!(shown.contains("a\u{fffd}br.rb ×") && shown.contains("\u{fffd}]52;c;ZXZpbA==\u{fffd} now\u{fffd}[2J.") && shown.contains("safe\u{fffd}txt.exe") && shown.contains("rm -rf\u{fffd}[1A /"), "what was hidden shows as a mark: {shown}");
+    // Copy still gives the answer as the Agent wrote it.
+    let copy = control(&mut v, &f, ChatHit::Copy(0));
+    v.simulate_click(copy, Modifiers::default());
+    assert_eq!(v.update(|_, cx| cx.read_from_clipboard().and_then(|c| c.text())).as_deref(), Some(hostile));
+    assert_eq!(std::fs::read_to_string(root.join("cart.rb")).unwrap(), CART);
 }

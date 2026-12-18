@@ -2249,6 +2249,9 @@ impl ReaderView {
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.reset_caret_blink(); cx.notify();
+        // The menu the chat's composer opened is gone, however it went: the composer is not owed the keys.
+        #[cfg(feature = "ai")]
+        if self.modal.is_none() { self.chat_return = false; }
         let k = &ev.keystroke;
         if !matches!(k.key.as_str(), "shift" | "control" | "alt" | "super" | "meta" | "fn") { self.double_shift.interrupt(); }
         let (key, ctrl, shift) = (k.key.as_str(), k.modifiers.control || k.modifiers.platform, k.modifiers.shift);
@@ -4943,6 +4946,9 @@ impl ReaderView {
     /// A right-click in a pane's text: that pane takes focus, the caret moves to the pointer unless it is inside
     /// the selection, and the context menu opens there.
     fn on_right_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A right press ends the menu the chat's composer opened: what it opens is its own.
+        #[cfg(feature = "ai")]
+        { self.chat_return = false; }
         if self.modal.is_none() && self.activity_layout().is_some_and(|l| l.bounds.contains(&ev.position)) { return; }
         if self.modal.is_none() && self.lineage_layout().is_some_and(|l| l.bounds.contains(&ev.position)) { return; }
         #[cfg(feature = "ai")]

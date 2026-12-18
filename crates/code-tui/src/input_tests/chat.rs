@@ -85,22 +85,41 @@ fn ask(a: &mut App, question: &str) {
     settle(a, |a| a.session.state().chat().is_some_and(|c| !c.turns.is_empty() && c.running().is_none()));
 }
 
-/// With `LENZ_SHOT_DIR` set, writes the screen as drawn (cells, colours, weights) to `name`.html there, to look at.
+/// The pane as drawn in a dark and a light theme: every text cell is at least 4.5:1 on its ground (the border, the
+/// rules and the scrollbar's thumb are not text). With `LENZ_SHOT_DIR` set, each screen is also written there as
+/// `name`-theme.html (cells, colours, weights), to look at.
 fn shot(a: &mut App, width: u16, height: u16, name: &str) {
+    use lenz_content::theme::{contrast, ThemeCommand, ThemeSelection};
     use ratatui::style::{Color, Modifier};
-    let Some(dir) = std::env::var_os("LENZ_SHOT_DIR") else { return };
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
-    terminal.draw(|f| a.draw(f)).unwrap();
-    let rgb = |c: Color, other: &str| if let Color::Rgb(r, g, b) = c { format!("#{r:02x}{g:02x}{b:02x}") } else { other.to_owned() };
-    let mut html = String::from("<meta charset=utf-8><pre style=\"font:16px/1.25 'JetBrains Mono',monospace;margin:0;display:inline-block\">");
-    for (n, cell) in terminal.backend().buffer().content.iter().enumerate() {
-        let m = cell.modifier;
-        let more = format!("{}{}{}", if m.contains(Modifier::BOLD) { ";font-weight:bold" } else { "" }, if m.contains(Modifier::ITALIC) { ";font-style:italic" } else { "" }, if m.contains(Modifier::UNDERLINED) { ";text-decoration:underline" } else { "" });
-        let symbol = cell.symbol().replace('&', "&amp;").replace('<', "&lt;");
-        html.push_str(&format!("<span style=\"color:{};background:{}{more}\">{symbol}</span>", rgb(cell.fg, "#ccc"), rgb(cell.bg, "#222")));
-        if (n + 1) % usize::from(width) == 0 { html.push('\n'); }
+    let rgb = |c: Color| if let Color::Rgb(r, g, b) = c { Some(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)) } else { None };
+    for theme in ["github-light", "darcula"] {
+        a.dispatch(Command::Theme(ThemeCommand::Select(ThemeSelection::from_id(theme).unwrap())));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| a.draw(f)).unwrap();
+        let (buffer, area) = (terminal.backend().buffer(), a.layout.chat.area);
+        assert!(!area.is_empty(), "{name}: the pane is drawn");
+        let mut text = 0;
+        for y in area.y..area.bottom() {
+            for x in area.x + 1..area.right() {
+                let cell = &buffer[(x, y)];
+                if cell.symbol().trim().is_empty() || ["─", "┃"].contains(&cell.symbol()) { continue; }
+                let (Some(fg), Some(bg)) = (rgb(cell.fg), rgb(cell.bg)) else { panic!("{name} in {theme}: {:?} at {x},{y} has no theme colour", cell.symbol()) };
+                assert!(contrast(fg, bg) >= 4.5, "{name} in {theme}: {:?} at {x},{y} is {:.2}:1 (#{fg:06x} on #{bg:06x})", cell.symbol(), contrast(fg, bg));
+                text += 1;
+            }
+        }
+        assert!(text > 20, "{name} in {theme}: the pane's text was looked at");
+        let Some(dir) = std::env::var_os("LENZ_SHOT_DIR") else { continue };
+        let mut html = String::from("<meta charset=utf-8><pre style=\"font:16px/1.25 'JetBrains Mono',monospace;margin:0;display:inline-block\">");
+        for (n, cell) in buffer.content.iter().enumerate() {
+            let m = cell.modifier;
+            let more = format!("{}{}{}", if m.contains(Modifier::BOLD) { ";font-weight:bold" } else { "" }, if m.contains(Modifier::ITALIC) { ";font-style:italic" } else { "" }, if m.contains(Modifier::UNDERLINED) { ";text-decoration:underline" } else { "" });
+            let symbol = cell.symbol().replace('&', "&amp;").replace('<', "&lt;");
+            html.push_str(&format!("<span style=\"color:#{:06x};background:#{:06x}{more}\">{symbol}</span>", rgb(cell.fg).unwrap_or(0xcccccc), rgb(cell.bg).unwrap_or(0x222222)));
+            if (n + 1) % usize::from(width) == 0 { html.push('\n'); }
+        }
+        std::fs::write(Path::new(&dir).join(format!("{name}-{theme}.html")), html).unwrap();
     }
-    std::fs::write(Path::new(&dir).join(format!("{name}.html")), html).unwrap();
 }
 
 fn unchanged(a: &mut App, root: &Path) {
@@ -218,6 +237,7 @@ fn tui_chat_keys_go_to_the_composer_and_a_dismissed_menu_gives_them_back() {
     // Escape gives the keys back to the text; AI Chat takes them again, and from the pane hides it.
     press(&mut a, KeyCode::Esc);
     assert_eq!(a.focus, Focus::Text);
+    shot(&mut a, 120, 30, "chat-without-the-keys");
     let screen = draw_screen(&mut a, 120, 30);
     assert!(screen.contains("hi!") && !screen.contains(HINT), "{screen}");
     palette(&mut a, "AI Chat");
@@ -225,6 +245,71 @@ fn tui_chat_keys_go_to_the_composer_and_a_dismissed_menu_gives_them_back() {
     palette(&mut a, "AI Chat");
     draw(&mut a, 120, 30);
     assert!(a.focus == Focus::Text && a.layout.chat.area.is_empty() && a.session.state().chat().is_some_and(|c| !c.shown && c.draft == "hi!"), "hidden, with what was typed kept");
+    unchanged(&mut a, &root);
+}
+
+#[test]
+fn tui_chat_has_the_keys_alone_and_hands_them_to_the_explorer_the_logs_the_terminal_and_the_text() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root) = chat_app(dir.path(), LOCAL, scripted(vec![]));
+    palette(&mut a, "AI Chat");
+    draw(&mut a, 120, 30);
+    typed(&mut a, "a");
+    assert_eq!(draft(&a), "a");
+    // A press past the text's end: the caret goes after it.
+    let composer = |a: &mut App| { draw(a, 120, 30); let field = a.layout.chat.field; click(a, field.right() - 2, field.y); draw(a, 120, 30); };
+    // The explorer takes them with a click; AI Chat takes them back.
+    settle(&mut a, |a| a.session.state().tree_rows().count() >= 2);
+    draw(&mut a, 120, 30);
+    let tree = a.layout.tree;
+    click(&mut a, tree.x + 2, tree.y + 1);
+    opened(&mut a, "orders.rb");
+    press(&mut a, KeyCode::Up);
+    assert_eq!((a.focus, draft(&a)), (Focus::Tree, "a".to_owned()), "keys in the explorer do not type in the chat");
+    palette(&mut a, "AI Chat");
+    assert!(a.chat_has_keys() && a.session.state().chat().is_some_and(|c| c.shown), "shown but without the keys, AI Chat gives them");
+    // A press on Logs gives the log the keys; closed, the text has them and the composer does not take them back.
+    draw(&mut a, 120, 30);
+    let logs = a.layout.controls.iter().find(|(id, _)| *id == CommandId::ToggleActivityLog).expect("the status bar's Logs").1;
+    click(&mut a, logs.x, logs.y);
+    draw(&mut a, 120, 30);
+    assert!(a.session.state().activity_log_shown() && a.log_focus && !a.chat_has_keys());
+    typed(&mut a, "x");
+    a.handle(Event::Paste("y".into()));
+    assert_eq!(draft(&a), "a", "keys in the log do not type in the chat");
+    press(&mut a, KeyCode::Esc);
+    draw(&mut a, 120, 30);
+    assert!(!a.log_focus && a.focus == Focus::Text && !a.chat_has_keys(), "the log let go: the keys are the text's");
+    // A click in the composer takes them from the log's panel too.
+    click(&mut a, logs.x, logs.y);
+    draw(&mut a, 120, 30);
+    if !a.session.state().activity_log_shown() { click(&mut a, logs.x, logs.y); }
+    composer(&mut a);
+    typed(&mut a, "b");
+    assert_eq!((draft(&a), a.chat_has_keys(), a.log_focus), ("ab".to_owned(), true, false));
+    let panel = a.layout.activity;
+    click(&mut a, panel.x + 2, panel.y + 1);
+    draw(&mut a, 120, 30);
+    assert!(a.log_focus && a.focus == Focus::Text && !a.chat_has_keys(), "a press in the log's panel takes the keys for good");
+    // The terminal takes them; a click in the composer takes them from it; a press in the terminal takes them again.
+    composer(&mut a);
+    a.dispatch(Command::Terminal(code_core::terminal::Command::Show));
+    draw(&mut a, 120, 30);
+    assert!(a.session.state().terminal().focused() && a.focus == Focus::Text && !a.chat_has_keys());
+    composer(&mut a);
+    typed(&mut a, "c");
+    assert_eq!((draft(&a), a.chat_has_keys(), a.session.state().terminal().focused()), ("abc".to_owned(), true, false));
+    let shell = a.layout.terminal.area;
+    click(&mut a, shell.x + 2, shell.bottom() - 1);
+    draw(&mut a, 120, 30);
+    assert!(a.session.state().terminal().focused() && a.focus == Focus::Text && !a.chat_has_keys());
+    // A click in the text gives them to the text; its keys never reach the composer.
+    composer(&mut a);
+    let text = a.layout.panes[0].text;
+    click(&mut a, text.x + 8, text.y + 1);
+    assert_eq!(a.focus, Focus::Text);
+    press(&mut a, KeyCode::Down);
+    assert_eq!(draft(&a), "abc");
     unchanged(&mut a, &root);
 }
 
@@ -417,6 +502,7 @@ fn tui_chat_cancels_a_running_answer_shows_a_failed_one_and_closes_by_clicks() {
     settle(&mut a, |a| a.session.state().loading().is_none());
     draw(&mut a, 120, 30);
     assert!(status(&a) == Some(Status::Cancelled) && !has(&a, ChatHit::Cancel), "nothing runs, nothing to cancel");
+    shot(&mut a, 120, 30, "chat-cancelled");
     // Sent again and not held, it fails: the pane says why and offers no Copy for it.
     press(&mut a, KeyCode::Enter);
     settle(&mut a, |a| a.session.state().chat().is_some_and(|c| c.turns.len() == 2 && c.running().is_none()));
@@ -526,16 +612,23 @@ fn tui_chat_draws_no_control_or_reordering_character_from_an_answer_or_a_file_na
     press_control(&mut a, ChatHit::Pin);
     ask(&mut a, "Is it safe?");
     assert!(a.session.state().chat().is_some_and(|c| c.turns[0].answer.as_deref() == Some(hostile) && c.turns[0].cites.len() == 1), "{:?}", status(&a));
+    // What a run reports also shows in the status bar and in Logs: an endpoint's error is not Lenz's own text either.
+    a.dispatch(Command::Notice("Chat: the endpoint said \u{1b}]0;title\u{7}no\u{202e}".into()));
+    a.run(CommandId::ToggleActivityLog);
     for (w, h) in [(120u16, 30u16), (60, 20), (40, 12)] {
         a.focus = Focus::Chat;
+        a.log_focus = false;
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
         terminal.draw(|f| a.draw(f)).unwrap();
         let pane = a.layout.chat.area;
         assert!(!pane.is_empty(), "{w}x{h}");
         let buffer = terminal.backend().buffer();
+        // Nothing on the whole screen: the pane, the tabs and the explorer with the file's name, the status bar, Logs.
+        let screen: String = buffer.content.iter().map(|c| c.symbol()).collect();
+        assert!(!screen.chars().any(lenz_content::display::hides_text), "{w}x{h}: a hidden character reached the terminal: {:?}", screen.chars().filter(|c| lenz_content::display::hides_text(*c)).collect::<String>());
+        if h == 30 { assert!(screen.contains("the endpoint said") && a.session.state().activity_log_shown(), "the report shows in Logs: {screen}"); }
         let mut shown = String::new();
         for y in pane.y..pane.bottom() { for x in pane.x..pane.right() { shown.push_str(buffer[(x, y)].symbol()); } }
-        assert!(!shown.chars().any(lenz_content::display::hides_text), "{w}x{h}: a hidden character reached the terminal: {:?}", shown.chars().filter(|c| lenz_content::display::hides_text(*c)).collect::<String>());
         assert!(shown.contains("a\u{fffd}br.rb ×"), "{w}x{h}: what was hidden shows as a mark: {shown}");
         if h == 30 { assert!(shown.contains("\u{fffd}]52;c;ZXZpbA==\u{fffd} now\u{fffd}[2J.") && shown.contains("safe\u{fffd}txt.exe") && shown.contains("rm -rf\u{fffd}[1A /"), "the answer's text shows beside the marks: {shown}"); }
     }

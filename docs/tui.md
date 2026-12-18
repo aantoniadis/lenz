@@ -504,8 +504,10 @@ a whole answer. While the pane has the keys, Find Action, F10 and the chat's own
 shortcuts wait until Escape. A menu opened from the composer and dismissed with Escape returns the keys to it, as
 the first-send confirmation does, so what is typed next never lands in the document. One of the chat's own commands
 chosen from that menu (New Chat, Cancel Chat Answer, Copy Chat Answer, Widen Chat, Narrow Chat) leaves the keys in the
-composer, AI Chat chosen there hides the pane, and any other command takes the keys where it goes. Tab does nothing
-in the composer.
+composer, AI Chat chosen there hides the pane, and any other command takes the keys where it goes. A press outside
+the menu ends it where the press landed. Another panel that takes the keys (the explorer, Logs, the terminal, a
+Lineage, a Sketch) has them until it lets go, and then the text has them: the pane takes the keys only by a press in
+it or by AI Chat. Tab does nothing in the composer.
 
 The TUI draws the same pane from the same rows at the terminal's right, beside the files and above the results
 panel, with the same keys, controls, chips and commands; the core decides what each key and control does, so the two
@@ -519,13 +521,16 @@ adapters cannot differ there. The differences are the terminal's:
 - There is no hover: a control looks the same until it is pressed. The wheel scrolls three rows.
 - Bold, emphasis, code and cited lines are styled by cell, so a mark starts and ends on a cell edge.
 
-Text that is not Lenz's own (an answer, a question, a file name, an error an endpoint returned) reaches neither
-adapter with a control character or a character that reorders or hides text: the core shows U+FFFD in its place, so
-an answer cannot drive the terminal or disguise a file's name.
+In the pane, text that is not Lenz's own (an answer, a question, an Agent's name, a file name, an error an endpoint
+returned) is laid out with U+FFFD in place of each control character and each character that reorders or hides
+text, in both adapters, so an answer cannot disguise a file's name there. The terminal draws no control character
+anywhere, so a run's report in the status bar or in Logs cannot drive it either. Copy gives the answer as the Agent
+wrote it.
 
-The chat's own tests in each adapter cover its keys, clicks, wheel, edge drag, focus hand-offs, a dialog over it, a
-running, cancelled and failed answer, narrow and tiny sizes, a window with no project, hostile text and AI Features
-off; the GUI's also cover a split and the find widget beside it and a dark and a light theme.
+The chat's own tests in each adapter cover its keys, clicks, wheel, edge drag, focus hand-offs to the explorer, Logs,
+the terminal and the text, a dialog over it, a running, cancelled and failed answer, narrow and tiny sizes, a window
+with no project, hostile text, a dark and a light theme and AI Features off; the TUI's check each text cell of the
+pane for 4.5:1 against its ground in both themes, and the GUI's also cover a split and the find widget beside it.
 
 The AI features are replayed through both adapters with the same keys and command-menu choices (`parity_tests` with
 `gui-test`), comparing the core state after each input and both projects' files at the end:

@@ -53,6 +53,12 @@ impl App {
         self.focus == Focus::Chat && !self.log_focus && !self.lineage_focus && !self.sketch_focus && !self.session.state().terminal().focused()
     }
 
+    /// Another panel that took the keys since has them, and the text has them after it: the pane never takes them
+    /// back unasked (as in the GUI).
+    fn chat_yield(&mut self) {
+        if self.focus == Focus::Chat && !self.chat_has_keys() { self.focus = Focus::Text; }
+    }
+
     /// Gives the pane the keys, taking them from every other panel and from the terminal.
     pub(crate) fn focus_chat(&mut self) {
         if self.session.state().terminal().focused() { self.terminal_command(code_core::terminal::Command::Focus(false)); }
@@ -81,6 +87,7 @@ impl App {
 
     /// A key while the pane has the keys; `false` passes it on.
     pub(crate) fn chat_key(&mut self, key: KeyEvent) -> bool {
+        self.chat_yield();
         if !self.chat_has_keys() || self.modal.is_some() { return false; }
         let text = if let KeyCode::Char(c) = key.code { c.to_string() } else { String::new() };
         let name = match key.code {
@@ -132,6 +139,7 @@ impl App {
 
     /// Pasted text while the pane has the keys goes to the composer. `false` when it does not have them.
     pub(crate) fn chat_paste(&mut self, text: &str) -> bool {
+        self.chat_yield();
         if !self.chat_has_keys() || self.modal.is_some() { return false; }
         self.dispatch(Command::Chat(ChatCommand::Edit(field_edit::Command::Insert(text.to_owned()))));
         true
@@ -205,6 +213,7 @@ impl App {
 
     /// Draws the pane in the right columns of `reading`, which keeps the rest for the files.
     pub(super) fn draw_chat(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, reading: &mut Rect, p: &Palette) {
+        self.chat_yield();
         let width = self.chat_width(reading.width);
         // Hidden, or too small for a row of text above the composer: nothing shows and the keys go back to the text.
         if width < 12 || reading.height < 4 {
