@@ -25,8 +25,24 @@ fn git(root: &Path, args: &[&str]) -> String {
 /// The Lineage demo, asked and shown, in a trusted Git project; the Agent then answers `driver` with `recipe`.
 fn fixture(d: &Path, recipe: Recipe, driver: String) -> Fixture { fixture_with(d, recipe, driver, &[]) }
 
+/// A Lineage to record: the project's files, the Agent's answer and where it is asked.
+struct Demo<'a> {
+    files: &'a [(&'a str, &'a str)],
+    lineage: String,
+    file: &'a str,
+    at: LineColumn,
+}
+
+/// The Lineage demo's Ruby files.
+fn ruby_demo() -> Demo<'static> {
+    Demo { files: &[("cart.rb", CART), ("orders.rb", ORDERS)], lineage: answer(), file: "cart.rb", at: LineColumn { line: 4, column: Some(14) } }
+}
+
 /// [`fixture`] with `extra` files in the project (path, content, executable), committed with the demo's.
-fn fixture_with(d: &Path, recipe: Recipe, driver: String, extra: &[(&str, &str, bool)]) -> Fixture {
+fn fixture_with(d: &Path, recipe: Recipe, driver: String, extra: &[(&str, &str, bool)]) -> Fixture { fixture_of(d, ruby_demo(), recipe, driver, extra) }
+
+/// [`fixture_with`] for `demo`.
+fn fixture_of(d: &Path, demo: Demo, recipe: Recipe, driver: String, extra: &[(&str, &str, bool)]) -> Fixture {
     let mut s = session(&d.join("session"));
     let paths = AgentsPaths { agents: d.join("config/lenz/agents.toml"), secrets: d.join("config/lenz/secrets.toml") };
     s.set_agents_env(paths.clone(), Arc::new(TestAgentsHost::default()));
@@ -34,8 +50,7 @@ fn fixture_with(d: &Path, recipe: Recipe, driver: String, extra: &[(&str, &str, 
     std::fs::write(&paths.agents, LOCAL).unwrap();
     let root = d.join("project");
     std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("cart.rb"), CART).unwrap();
-    std::fs::write(root.join("orders.rb"), ORDERS).unwrap();
+    for (path, content) in demo.files { std::fs::write(root.join(path), content).unwrap(); }
     for (path, content, executable) in extra {
         let file = root.join(path);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -50,11 +65,11 @@ fn fixture_with(d: &Path, recipe: Recipe, driver: String, extra: &[(&str, &str, 
     git(&root, &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "demo"]);
     s.dispatch(Command::OpenRoot(root.clone()));
     settle(&mut s, |s| s.state().project.is_some());
-    let agent = Arc::new(ScriptedAgent { answers: vec![answer(), driver], ..Default::default() });
+    let agent = Arc::new(ScriptedAgent { answers: vec![demo.lineage, driver], ..Default::default() });
     s.set_lineage_env(agent.clone(), None);
     s.set_recording_env(agent.clone(), vec![recipe]);
-    open(&mut s, Command::Open(root.join("cart.rb")), "cart.rb");
-    s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+    open(&mut s, Command::Open(root.join(demo.file)), demo.file);
+    s.dispatch(Command::GoToLine(demo.at));
     s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None }));
     settle(&mut s, |s| view(s).status == Status::Done);
     Fixture { s, root, agent }
@@ -455,5 +470,137 @@ mod ruby {
         let asked = f.agent.asked.lock().unwrap().clone();
         assert!(asked[1].contains("Lenz runs it as `bin/rails runner <driver>`") && asked[1].contains("ActiveRecord::Rollback"), "{}", asked[1]);
         assert_recorded(&f);
+    }
+}
+
+/// Python's and Bash's recipes, run for real with Lenz's helpers. Skipped where `python3` or `bash` is missing.
+mod python_and_bash {
+    use super::*;
+    use crate::agent::recording::recipes;
+
+    fn installed(program: &str) -> bool { crate::semantics::provider::find_executable(Path::new(program), None).is_some() }
+
+    fn recipe(language: &str) -> Recipe { *recipes().iter().find(|r| r.language == language).expect("a recipe") }
+
+    fn snapshot(root: &Path) -> Vec<(String, Vec<u8>)> {
+        files(root).into_iter().filter(|f| !f.ends_with('/')).map(|f| { let bytes = std::fs::read(root.join(&f)).unwrap(); (f, bytes) }).collect()
+    }
+
+    /// The Agent's answer with `stand_ins` named.
+    fn answer_with(driver: &str, stand_ins: &[&str]) -> String {
+        let mut answer: serde_json::Value = serde_json::from_str(&recording(driver, &[], &[])).unwrap();
+        answer["stand_ins"] = serde_json::json!(stand_ins);
+        answer.to_string()
+    }
+
+    /// Records `demo` with `answer`: the plan's text; the project is unchanged and the private folder cleaned.
+    fn recorded(demo: Demo, language: &str, answer: String, extra: &[(&str, &str, bool)]) -> (tempfile::TempDir, Fixture, String) {
+        let d = tempfile::tempdir().unwrap();
+        let mut f = fixture_of(d.path(), demo, recipe(language), answer, extra);
+        trust(&mut f.s);
+        let before = snapshot(&f.root);
+        record(&mut f.s);
+        let text = planned(&mut f.s);
+        f.s.dispatch(Command::RecordingChoice(RecordingChoice::Run));
+        finished(&mut f.s);
+        assert_eq!(snapshot(&f.root), before, "no project file touched");
+        assert_eq!(git(&f.root, &["status", "--porcelain", "--ignored"]), "", "nothing new in the project (no __pycache__)");
+        let helper = format!("lenz_probe.{}", if language == "Python" { "py" } else { "sh" });
+        assert!(private(&f.s).iter().all(|n| *n == helper), "the driver, steps, stand-ins and probes are removed: {:?}", private(&f.s));
+        (d, f, text)
+    }
+
+    fn hits(f: &Fixture, n: usize) -> Vec<String> { view(&f.s).recorded(n).map(|r| r.hits.clone()).unwrap_or_default() }
+
+    const CART: &str = "class Cart:\n    def add(self, item, qty):\n        count = int(qty)\n        self.total = count * 2\n        return count\n";
+    const ORDERS: &str = "from cart import Cart\n\n\ndef create(params):\n    qty = params[\"qty\"]\n    return Cart().add(None, qty)\n";
+    const DRIVER: &str = "import os, sys\nsys.path.insert(0, os.path.dirname(os.environ[\"LENZ_PROBE_HELPER\"]))\nimport lenz_probe\nsys.path.insert(0, os.getcwd())\nfrom orders import create\nwith lenz_probe.record():\n    create({\"qty\": \"5\"})\n";
+
+    fn python_demo() -> Demo<'static> {
+        let lineage = serde_json::json!({
+            "focus": "used",
+            "nodes": [
+                {"id": "param", "kind": "source", "source": "request", "anchor": {"file": "orders.py", "start": 5, "end": 5, "symbol": "qty"},
+                 "label": "params[\"qty\"]", "explanation": "The quantity arrives with the request.", "value": "'3'"},
+                {"id": "qty", "kind": "transform", "anchor": {"file": "cart.py", "start": 2, "end": 2, "symbol": "qty"}, "label": "qty", "explanation": "add receives it.", "value": "'3'"},
+                {"id": "count", "kind": "transform", "anchor": {"file": "cart.py", "start": 3, "end": 3, "symbol": "count"}, "label": "count", "explanation": "Converted.", "value": "3"},
+                {"id": "used", "kind": "target", "anchor": {"file": "cart.py", "start": 4, "end": 4, "symbol": "self.total"}, "label": "self.total", "explanation": "Doubled.", "value": "6"}
+            ],
+            "edges": [
+                {"from": "param", "to": "qty", "kind": "passed", "explanation": "Passed to add.", "at": {"file": "orders.py", "start": 6, "end": 6, "symbol": "add"}},
+                {"from": "qty", "to": "count", "kind": "assigned", "explanation": "int(qty)"},
+                {"from": "count", "to": "used", "kind": "assigned", "explanation": "count * 2"}
+            ]
+        }).to_string();
+        Demo { files: &[("cart.py", CART), ("orders.py", ORDERS)], lineage, file: "cart.py", at: LineColumn { line: 4, column: Some(22) } }
+    }
+
+    #[test]
+    fn python_records_every_step_with_settrace_and_writes_no_bytecode() {
+        if !installed("python3") { eprintln!("skipped: no python3"); return; }
+        let (_d, f, text) = recorded(python_demo(), "Python", recording(DRIVER, &[], &[]), &[]);
+        assert!(text.contains("(Python, driver by local)") && text.contains("python") && text.contains("recording-1.py"), "{text}");
+        assert!(text.contains("Probes: Lenz's lenz_probe.py reads the values of 4 steps"), "{text}");
+        assert!(f.agent.asked.lock().unwrap()[1].contains("with lenz_probe.record():"));
+        assert_eq!(view(&f.s).status_text(), "4 steps · Recorded 4 of 4 steps · 4 differ from the Agent's examples", "{:?} {:?}", view(&f.s).log, f.s.state().messages);
+        assert_eq!([hits(&f, 0), hits(&f, 1), hits(&f, 2), hits(&f, 3)], [vec!["'5'".to_owned()], vec!["'5'".to_owned()], vec!["5".to_owned()], vec!["10".to_owned()]]);
+    }
+
+    /// The project's own virtual environment runs the driver, activated: here a stand-in interpreter that writes one
+    /// probe with the `VIRTUAL_ENV` it was given.
+    #[cfg(unix)]
+    #[test]
+    fn the_project_s_virtual_environment_runs_the_driver() {
+        const PYTHON: &str = "#!/bin/sh\nprintf '{\"anchor\": \"orders.py:5\", \"name\": \"qty\", \"value\": \"%s\", \"hit\": 1}\\n' \"$VIRTUAL_ENV|$PYTHONDONTWRITEBYTECODE\" >> \"$LENZ_PROBE_FILE\"\n";
+        let (_d, f, text) = recorded(python_demo(), "Python", recording(DRIVER, &[], &[]), &[(".venv/pyvenv.cfg", "home = /usr/bin\n", false), (".venv/bin/python", PYTHON, true)]);
+        let venv = f.root.join(".venv");
+        assert!(text.contains(&format!("Runs: {} ", venv.join("bin/python").display())), "{text}");
+        assert_eq!(hits(&f, 0), [format!("{}|1", venv.display())]);
+    }
+
+    const DEPLOY: &str = "#!/usr/bin/env bash\nset -euo pipefail\nname() {\n  local env=$1\n  local tag=\"app-$env\"\n  for i in 1 2; do\n    tag=\"$tag.$i\"\n  done\n  echo \"$tag\"\n}\ntarget=$(name \"$1\")\nrm -rf \"$PWD/keep.txt\"\ncommand rm -f \"$PWD/keep.txt\"\nsh -c 'rm -f \"$PWD/keep.txt\"'\nprintf '%s\\n' \"$PWD/keep.txt\" | xargs rm -f\ngit push origin main\necho \"deployed $target\"\n";
+    const STAND_INS: [&str; 9] = ["rm", "mv", "curl", "wget", "git", "ssh", "scp", "rsync", "sudo"];
+
+    fn bash_demo() -> Demo<'static> {
+        let node = |id: &str, kind: &str, line: u32, name: &str, value: &str| serde_json::json!({"id": id, "kind": kind, "anchor": {"file": "deploy.sh", "start": line, "end": line, "symbol": name},
+            "label": format!("${name}"), "explanation": "A step.", "value": value});
+        let mut first = node("env", "source", 4, "env", "prod");
+        first["source"] = "parameter".into();
+        let lineage = serde_json::json!({
+            "focus": "target",
+            "nodes": [first, node("tag", "transform", 5, "tag", "app-prod"), node("loop", "transform", 7, "tag", "app-prod.1"), node("target", "target", 11, "target", "app-prod.1.2")],
+            "edges": [
+                {"from": "env", "to": "tag", "kind": "assigned", "explanation": "Prefixed."},
+                {"from": "tag", "to": "loop", "kind": "assigned", "explanation": "Suffixed in a loop."},
+                {"from": "loop", "to": "target", "kind": "returned", "explanation": "Echoed back."}
+            ]
+        }).to_string();
+        Demo { files: &[("deploy.sh", DEPLOY), ("keep.txt", "keep me\n")], lineage, file: "deploy.sh", at: LineColumn { line: 11, column: Some(1) } }
+    }
+
+    #[test]
+    fn bash_records_through_traps_and_its_stand_ins_stop_the_real_commands() {
+        if !installed("bash") || cfg!(not(unix)) { eprintln!("skipped: no bash"); return; }
+        let driver = "source \"$LENZ_PROBE_HELPER\"\nlenz_probe_record source \"$PWD/deploy.sh\" staging\n";
+        let (_d, f, text) = recorded(bash_demo(), "Bash", answer_with(driver, &STAND_INS), &[]);
+        assert!(text.contains("Runs: bash ") && text.contains("Stand-ins: rm, mv, curl, wget, git, ssh, scp, rsync, sudo (programs first on PATH that only log their arguments)"), "{text}");
+        assert_eq!(std::fs::read_to_string(f.root.join("keep.txt")).unwrap(), "keep me\n", "rm, command rm, a child's rm and xargs rm reached the stand-in");
+        // Under `set -e`, a real `git push` to the missing remote would end the script with status 128.
+        assert_eq!(f.s.state().terminal().active().and_then(|t| t.exit()).and_then(|e| e.code), Some(0), "git push reached the stand-in");
+        assert_eq!(view(&f.s).status_text(), "4 steps · Recorded 4 of 4 steps · 4 differ from the Agent's examples", "{:?} {:?}", view(&f.s).log, f.s.state().messages);
+        assert_eq!([hits(&f, 0), hits(&f, 1), hits(&f, 2), hits(&f, 3)],
+            [vec!["staging".to_owned()], vec!["app-staging".to_owned()], vec!["app-staging.1".to_owned(), "app-staging.1.2".to_owned()], vec!["app-staging.1.2".to_owned()]]);
+    }
+
+    #[test]
+    fn a_bash_driver_must_name_the_recipe_s_stand_ins() {
+        if !installed("bash") { eprintln!("skipped: no bash"); return; }
+        let d = tempfile::tempdir().unwrap();
+        let mut f = fixture_of(d.path(), bash_demo(), recipe("Bash"), answer_with("source \"$LENZ_PROBE_HELPER\"\n", &["rm"]), &[]);
+        trust(&mut f.s);
+        record(&mut f.s);
+        settle(&mut f.s, |s| !s.recording());
+        assert!(f.s.recording_prompt().is_none(), "refused before any plan");
+        assert!(view(&f.s).log.iter().any(|l| l.contains("refused")), "{:?}", view(&f.s).log);
     }
 }

@@ -4,10 +4,10 @@
 //!
 //! Bundler runs frozen: it reads the lockfile and never writes it, and a project without one runs on plain `ruby`, as
 //! `bundle exec` would make one. Spring stays off, as in the Tests tab, so the run is this process and its probes.
-use super::{Driver, Helper, Recipe, Runtime, Variant};
+use super::{Driver, Helper, Recipe, Runtime, Steps, Variant};
 
 /// The helper the driver requires: Ruby 2.6 or later (`TracePoint#enable` with a block).
-pub const HELPER: Helper = Helper { file: "lenz_probe.rb", source: include_str!("lenz_probe.rb") };
+pub const HELPER: Helper = Helper { file: "lenz_probe.rb", source: include_str!("lenz_probe.rb"), steps: Steps::Json };
 
 const INSTRUCTIONS: &str = "\
 Write a Ruby script; it is a scratch file outside the project, and the working directory is the project's root.
@@ -36,7 +36,7 @@ pub const RECIPE: Recipe = Recipe {
     driver: Driver::Scratch { extension: "rb" },
     command: &["ruby", "{driver}"],
     variants: &[
-        Variant { requires: &["bin/rails"], command: &["bin/rails", "runner", "{driver}"], env: &[("DISABLE_SPRING", "1"), ("BUNDLE_FROZEN", "true")], note: RAILS },
+        Variant { requires: &["bin/rails"], command: &["bin/rails", "runner", "{driver}"], env: &[("DISABLE_SPRING", "1"), ("DISABLE_BOOTSNAP", "1"), ("BUNDLE_FROZEN", "true")], note: RAILS },
         Variant { requires: &["Gemfile", "Gemfile.lock"], command: &["bundle", "exec", "ruby", "{driver}"], env: &[("BUNDLE_FROZEN", "true")], note: BUNDLED },
     ],
     env: &[],

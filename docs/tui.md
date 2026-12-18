@@ -461,7 +461,19 @@ driver requires Lenz's helper (`LENZ_PROBE_HELPER`), which watches the steps lis
 pass of a loop as a hit. A Rails app (`bin/rails`) runs it with `bin/rails runner` and Spring off; a project with a
 `Gemfile` and `Gemfile.lock` runs it with `bundle exec ruby`; any other project runs it with `ruby`. Bundler runs frozen
 and never writes the lockfile, so a `Gemfile` without one runs plain `ruby`. The run uses the Ruby that
-`providers.ruby-lsp` selects, as the Tests tab does. Checked with Ruby 3.1, 3.2 and 3.3.
+`providers.ruby-lsp` selects, as the Tests tab does; Rails runs with Bootsnap off, though Rails may still append to its
+log. Checked with Ruby 3.1, 3.2 and 3.3.
+
+Python and Bash files record the same way, each with its own helper. Python's (`lenz_probe.py`, `sys.settrace`) runs in
+`with lenz_probe.record():` on the project's interpreter: the environment Pyright's settings configure, else the
+project's `.venv` or `venv` (activated), else `python3` on `PATH`. Bytecode caches stay off, so importing the project
+writes no `__pycache__`. Checked with Python 3.11, 3.12 and 3.13. Bash's (`lenz_probe.sh`, Bash 4.2 or later, `DEBUG`
+and `RETURN` traps) runs a script with `lenz_probe_record source "$PWD/deploy.sh" staging`, or a function; it works
+under `set -euo pipefail` and counts loop passes as hits. A Recording's stand-ins (for Bash always `rm`, `mv`, `curl`,
+`wget`, `git`, `ssh`, `scp`, `rsync` and `sudo`, plus any the Agent names) are programs Lenz puts first on the run's
+`PATH`. They log their arguments and change nothing, so `rm`, `command rm`, `xargs rm` and child scripts all reach them.
+A command named by its full path (`/bin/rm`) is not replaced; the plan shows the whole driver before anything runs.
+Platform gap: on Windows, Lenz writes no stand-in programs.
 
 The editor's gutter marks the draft's changes against a named baseline in both adapters: **M** (blue) for a modified
 line, **A** (green) for an added one and **D** where lines were deleted above, each a letter and not only a colour.

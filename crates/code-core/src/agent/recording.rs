@@ -47,6 +47,18 @@ pub struct Helper {
     /// Its file name in the private folder: `lenz_probe.rb`.
     pub file: &'static str,
     pub source: &'static str,
+    /// How it reads the steps file.
+    pub steps: Steps,
+}
+
+/// The steps file's format, as a helper reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Steps {
+    /// `[{"file": absolute path, "line", "name"}]`.
+    Json,
+    /// One step a line: absolute path, line and name, separated by tabs (for a shell without a JSON reader). A step
+    /// whose path or name holds a tab or a line break is left out.
+    Tabs,
 }
 
 /// The environment a recipe's command runs in.
@@ -57,6 +69,9 @@ pub enum Runtime {
     /// The Ruby `providers.ruby-lsp` selects, as the Tests tab runs Ruby
     /// ([`crate::semantics::provider::ruby_provider_env`]).
     Ruby,
+    /// The project's Python: its configured environment, else its `.venv` or `venv`, else `python3` on `PATH`. The
+    /// command's `python` is that interpreter.
+    Python,
 }
 
 pub use lenz_agent::result::recording::{HELPER_ENV, STEPS_ENV};
@@ -128,18 +143,36 @@ pub struct Watch {
     pub name: String,
 }
 
-/// The steps file's JSON for a run in `cwd`.
-pub fn steps_json(steps: &[Watch], cwd: &Path) -> String {
-    let steps: Vec<serde_json::Value> = steps.iter().map(|w| serde_json::json!({
-        "file": cwd.join(&w.file).to_string_lossy(), "line": w.line, "name": w.name,
-    })).collect();
-    serde_json::Value::Array(steps).to_string()
+/// The steps file for a run in `cwd`, in the helper's format.
+pub fn steps_text(format: Steps, steps: &[Watch], cwd: &Path) -> String {
+    match format {
+        Steps::Json => {
+            let steps: Vec<serde_json::Value> = steps.iter().map(|w| serde_json::json!({
+                "file": cwd.join(&w.file).to_string_lossy(), "line": w.line, "name": w.name,
+            })).collect();
+            serde_json::Value::Array(steps).to_string()
+        }
+        Steps::Tabs => steps.iter().filter_map(|w| {
+            let file = cwd.join(&w.file).to_string_lossy().into_owned();
+            let plain = |s: &str| !s.contains(['\t', '\n', '\r']);
+            (plain(&file) && plain(&w.name)).then(|| format!("{file}\t{}\t{}\n", w.line, w.name))
+        }).collect(),
+    }
 }
 
+/// A stand-in program for `name` on `PATH`: it logs its arguments to the terminal and changes nothing. `name` is a
+/// plain command name (the submission check's).
+pub fn stand_in_script(name: &str) -> String {
+    format!("#!/bin/sh\n# Lenz's stand-in for {name} during a Recording: it logs its arguments and changes nothing.\n\
+        printf 'lenz stand-in: %s' '{name}' >&2\nfor a in \"$@\"; do printf ' %s' \"$a\" >&2; done\nprintf '\\n' >&2\nexit 0\n")
+}
+
+mod bash;
+mod python;
 mod ruby;
 
 /// The recipes this build has, by language.
-pub fn recipes() -> &'static [Recipe] { &[ruby::RECIPE] }
+pub fn recipes() -> &'static [Recipe] { &[ruby::RECIPE, python::RECIPE, bash::RECIPE] }
 
 /// What one Recording runs, shown for confirmation before anything runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,6 +199,8 @@ pub struct Plan {
     pub stand_ins: Vec<String>,
     /// The steps the recipe's probe helper watches; empty without one.
     pub steps: Vec<Watch>,
+    /// Variables the run sets: the runtime's, then the recipe's.
+    pub env: Vec<(String, String)>,
 }
 
 impl Plan {
@@ -188,7 +223,7 @@ impl Plan {
             }
         };
         let command = recipe.command.iter().map(|a| a.replace("{driver}", &shown)).collect();
-        Ok(Plan { request, recipe, agent: agent.to_owned(), summary, label: label.to_owned(), driver, driver_text, command, root: root.to_owned(), created, edited, stand_ins, steps: Vec::new() })
+        Ok(Plan { request, recipe, agent: agent.to_owned(), summary, label: label.to_owned(), driver, driver_text, command, root: root.to_owned(), created, edited, stand_ins, steps: Vec::new(), env: Vec::new() })
     }
 
     /// Whether the run happens in a throwaway worktree: the driver changes project files.
@@ -222,7 +257,7 @@ impl Plan {
             true => "Changes: no project files\n".to_owned(),
             false => format!("Changes: {} (only in the throwaway copy)\n", names(&self.edited)),
         });
-        if !self.stand_ins.is_empty() { text.push_str(&format!("Stand-ins: {} (these only log their arguments)\n", self.stand_ins.join(", "))); }
+        if !self.stand_ins.is_empty() { text.push_str(&format!("Stand-ins: {} (programs first on PATH that only log their arguments)\n", self.stand_ins.join(", "))); }
         if let Some(helper) = self.recipe.helper {
             let n = self.steps.len();
             text.push_str(&format!("Probes: Lenz's {} reads the values of {n} step{} as the run passes them\n", helper.file, if n == 1 { "" } else { "s" }));

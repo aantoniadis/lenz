@@ -107,7 +107,7 @@ fn a_plan_names_what_runs_where_and_which_files_it_adds_and_changes() {
     let text = plan.text();
     assert!(text.starts_with("Record the values of count in one real run (Shell, driver by local)."), "{text}");
     assert!(text.contains("The driver: Adds 3 to a new cart\nRuns: sh ") && text.contains(&format!("In: {}\n", root.display())), "{text}");
-    assert!(text.contains("Adds to the project: nothing (the driver is a scratch file Lenz removes afterwards)\nChanges: no project files\nStand-ins: rm (these only log their arguments)"), "{text}");
+    assert!(text.contains("Adds to the project: nothing (the driver is a scratch file Lenz removes afterwards)\nChanges: no project files\nStand-ins: rm (programs first on PATH that only log their arguments)"), "{text}");
     assert!(text.ends_with("Driver:\necho > \"$LENZ_PROBE_FILE\""), "{text}");
 
     // A project driver goes in the recipe's folder and is listed with the files the run adds; changed files mean a worktree.
@@ -143,15 +143,17 @@ fn a_project_s_files_select_how_its_ruby_runs() {
     std::fs::create_dir_all(dir.path().join("bin")).unwrap();
     std::fs::write(dir.path().join("bin/rails"), "").unwrap();
     let rails = ruby.for_project(dir.path());
-    assert_eq!((rails.command_text(), rails.env), ("bin/rails runner <driver>".to_owned(), &[("DISABLE_SPRING", "1"), ("BUNDLE_FROZEN", "true")][..]));
+    assert_eq!((rails.command_text(), rails.env), ("bin/rails runner <driver>".to_owned(), &[("DISABLE_SPRING", "1"), ("DISABLE_BOOTSNAP", "1"), ("BUNDLE_FROZEN", "true")][..]));
     assert!(rails.instructions_text().contains("ActiveRecord::Rollback") && rails.variants.is_empty());
 }
 
 #[test]
 fn the_steps_file_names_each_step_by_its_path_in_the_run_s_folder() {
     let steps = [Watch { file: "lib/cart.rb".into(), line: 3, name: "count".into() }];
-    let json: serde_json::Value = serde_json::from_str(&steps_json(&steps, Path::new("/work/copy"))).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&steps_text(Steps::Json, &steps, Path::new("/work/copy"))).unwrap();
     assert_eq!(json, serde_json::json!([{"file": "/work/copy/lib/cart.rb", "line": 3, "name": "count"}]));
+    let tabbed = [Watch { file: "deploy.sh".into(), line: 4, name: "tag".into() }, Watch { file: "a\tb.sh".into(), line: 1, name: "x".into() }];
+    assert_eq!(steps_text(Steps::Tabs, &tabbed, Path::new("/work")), "/work/deploy.sh\t4\ttag\n", "a path with a tab is left out");
 }
 
 /// Lenz's Ruby helper alone, on the Ruby on `PATH`: a parameter on a `def` line and a block's, each pass of a loop,
@@ -170,7 +172,7 @@ fn the_ruby_helper_records_parameters_loops_and_instance_variables() {
     let steps = [watch(3, "items"), watch(5, "price"), watch(6, "sum"), watch(6, "RATE"), watch(8, "@last"), watch(9, "nope"), watch(4, "self.x")];
     let helper = dir.path().join(ruby::HELPER.file);
     std::fs::write(&helper, ruby::HELPER.source).unwrap();
-    std::fs::write(dir.path().join("steps.json"), steps_json(&steps, &link)).unwrap();
+    std::fs::write(dir.path().join("steps.json"), steps_text(Steps::Json, &steps, &link)).unwrap();
     std::fs::write(dir.path().join("driver.rb"), "require ENV.fetch(\"LENZ_PROBE_HELPER\")\nrequire File.join(ARGV[0], \"shop\")\nputs LenzProbe.record { Shop.new.total([1, 2]) }\nShop.new.total([5])\n").unwrap();
     let probes = dir.path().join("probes.jsonl");
     let out = std::process::Command::new("ruby").arg(dir.path().join("driver.rb")).arg(&real).current_dir(dir.path())

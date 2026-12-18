@@ -95,6 +95,8 @@ pub struct Prepared {
     /// Files written into the project itself (no worktree), relative to it, with the folders made for them.
     written: Vec<String>,
     folders: Vec<PathBuf>,
+    /// The folder of stand-in programs put first on the run's PATH, in the private folder.
+    stand_ins: Option<PathBuf>,
 }
 
 /// Where a Recording is.
@@ -325,6 +327,44 @@ impl Session {
         Some(ask::recording_question(recipe.language, &recipe.command_text(), &recipe.instructions_text(), &steps))
     }
 
+    /// Sets the plan's program and variables from its recipe's runtime, so the plan shows the program that runs: the
+    /// provider's Ruby, or the project's Python interpreter for `asked`'s project.
+    fn recording_runtime(&self, plan: &mut Plan, asked: &Path) {
+        let settings = self.state.semantics.settings();
+        let mut env = match plan.recipe.runtime {
+            rec::Runtime::Plain | rec::Runtime::Python => Vec::new(),
+            rec::Runtime::Ruby => crate::semantics::provider::ruby_provider_env(settings),
+        };
+        if let Some(program) = plan.command.first_mut() {
+            if plan.recipe.runtime == rec::Runtime::Python && program == "python" {
+                let project = self.state.project.as_ref().map(|p| p.root().to_path_buf());
+                match python_interpreter(asked, project.as_deref(), settings) {
+                    Some((python, prefix)) => {
+                        *program = python.to_string_lossy().into_owned();
+                        if let Some(prefix) = prefix {
+                            // As an activated environment: its tools first on PATH.
+                            let bin = prefix.join(if cfg!(windows) { "Scripts" } else { "bin" });
+                            let mut path = vec![bin];
+                            path.extend(std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).unwrap_or_default());
+                            if let Ok(joined) = std::env::join_paths(path) { env.push(("PATH".into(), joined.to_string_lossy().into_owned())); }
+                            env.push(("VIRTUAL_ENV".into(), prefix.to_string_lossy().into_owned()));
+                        }
+                    }
+                    None => {
+                        let found = ["python3", "python"].iter().find_map(|n| crate::semantics::provider::find_executable(Path::new(n), None));
+                        *program = found.map_or_else(|| "python3".to_owned(), |p| p.to_string_lossy().into_owned());
+                    }
+                }
+            } else if Path::new(program.as_str()).components().count() == 1
+                && let Some(found) = crate::semantics::provider::path_in(&env).and_then(|p| crate::semantics::provider::find_executable(Path::new(program.as_str()), Some(p))) {
+                // A bare name on the runtime's PATH, as the Tests tab finds it.
+                *program = found.to_string_lossy().into_owned();
+            }
+        }
+        env.extend(plan.recipe.env.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())));
+        plan.env = env;
+    }
+
     /// The shown Lineage's steps, as the recipe's probe helper watches them.
     fn recording_watches(&self) -> Vec<rec::Watch> {
         let Some(graph) = self.state.lineage.as_ref().and_then(|v| v.graph.as_ref()) else { return Vec::new() };
@@ -429,6 +469,8 @@ impl Session {
                         match Plan::new(request, recipe, &agent, &label, recording, &root, &private) {
                             Ok(mut plan) => {
                                 if recipe.helper.is_some() { plan.steps = self.recording_watches(); }
+                                let asked = self.recording_view(lineage).map(|v| root.join(&v.question.at.file)).unwrap_or_else(|| root.clone());
+                                self.recording_runtime(&mut plan, &asked);
                                 self.state.messages.push(format!("Recording: {report}"));
                                 self.recording_note(lineage, "Recording: waiting for Run or Cancel".into());
                                 self.recording_env.phase = Phase::Confirming { lineage, plan: Box::new(plan) };
@@ -600,13 +642,12 @@ impl Session {
             return self.recording_failed("the recipe has no command".into());
         };
         let label = format!("Recording: {}", plan.label);
-        let runtime = match plan.recipe.runtime {
-            rec::Runtime::Plain => Vec::new(),
-            rec::Runtime::Ruby => crate::semantics::provider::ruby_provider_env(self.state.semantics.settings()),
-        };
-        let program = run_program(program, &runtime, &prepared.cwd);
-        let mut env: Vec<(OsString, OsString)> = runtime.iter().map(|(k, v)| (k.into(), v.into())).collect();
-        env.extend(plan.recipe.env.iter().map(|(k, v)| ((*k).into(), (*v).into())));
+        let program = run_program(program, &prepared.cwd);
+        let mut env: Vec<(OsString, OsString)> = plan.env.iter().filter(|(k, _)| k != "PATH").map(|(k, v)| (k.into(), v.into())).collect();
+        let path = plan.env.iter().rev().find(|(k, _)| k == "PATH").map(|(_, v)| OsString::from(v)).or_else(|| std::env::var_os("PATH"));
+        // The stand-ins come first on PATH, so the run's commands and its children's reach them.
+        let stand_ins = prepared.stand_ins.clone().into_iter().chain(path.iter().flat_map(std::env::split_paths));
+        if let Ok(joined) = std::env::join_paths(stand_ins) { env.push(("PATH".into(), joined)); }
         env.push((PROBE_ENV.into(), probe.clone().into_os_string()));
         if let Some(dir) = probe.parent() && let Some(helper) = plan.recipe.helper {
             env.push((rec::HELPER_ENV.into(), dir.join(helper.file).into_os_string()));
@@ -688,7 +729,7 @@ impl Session {
     /// Removes the worktree, the scratch driver and the probes' file on a worker; files the run added to the project
     /// are kept for the review (`added`), the rest removed now.
     fn recording_clean(&mut self, request: u64, prepared: Prepared, plan: Option<&Plan>, added: Vec<lenz_agent::result::recording::File>) {
-        let Prepared { worktree, written, folders, .. } = prepared;
+        let Prepared { worktree, written, folders, stand_ins, .. } = prepared;
         let root = plan.map(|p| p.root.clone());
         let in_project = worktree.is_none();
         // Files written into the project itself and not offered for the review are removed at once.
@@ -717,6 +758,7 @@ impl Session {
         let started = std::thread::Builder::new().name("recording-clean".into()).spawn(move || {
             let mut problems = problems;
             for file in scratch { let _ = std::fs::remove_file(file); }
+            if let Some(dir) = stand_ins { let _ = std::fs::remove_dir_all(dir); }
             if let Some(mut worktree) = worktree && let Err(why) = worktree.remove() { problems.push(why); }
             let _ = tx.send_blocking(Completion::Recording { request, event: RecordingEvent::Cleaned(problems) });
         });
@@ -727,7 +769,7 @@ impl Session {
 /// Makes the worktree when the plan changes project files and writes the plan's files; on failure removes what it
 /// wrote.
 fn prepare(plan: &Plan, private: &Path) -> Result<Prepared, String> {
-    let mut prepared = Prepared { cwd: plan.root.clone(), worktree: None, written: Vec::new(), folders: Vec::new() };
+    let mut prepared = Prepared { cwd: plan.root.clone(), worktree: None, written: Vec::new(), folders: Vec::new(), stand_ins: None };
     if plan.worktree() {
         let path = private.join(format!("worktree-{}", plan.request));
         let shown = path.to_string_lossy().into_owned();
@@ -755,10 +797,14 @@ fn prepare(plan: &Plan, private: &Path) -> Result<Prepared, String> {
         undo(&plan.root, &prepared, plan);
         return Err(format!("Lenz could not write the driver ({why})"));
     }
+    if !plan.stand_ins.is_empty() && let Err(why) = write_stand_ins(plan, private, &mut prepared) {
+        undo(&plan.root, &prepared, plan);
+        return Err(format!("Lenz could not write the stand-ins ({why})"));
+    }
     if let Some(helper) = plan.recipe.helper {
         // The steps by absolute path in the folder the run happens in: the worktree's copies when there is one.
         let written = std::fs::write(private.join(helper.file), helper.source)
-            .and_then(|()| std::fs::write(private.join(steps_file(plan.request)), rec::steps_json(&plan.steps, &prepared.cwd)));
+            .and_then(|()| std::fs::write(private.join(steps_file(plan.request)), rec::steps_text(helper.steps, &plan.steps, &prepared.cwd)));
         if let Err(why) = written {
             undo(&plan.root, &prepared, plan);
             return Err(format!("Lenz could not write its probe helper ({why})"));
@@ -770,14 +816,45 @@ fn prepare(plan: &Plan, private: &Path) -> Result<Prepared, String> {
 /// The steps file of run `request`, in the private folder.
 fn steps_file(request: u64) -> String { format!("steps-{request}.json") }
 
-/// The program to start for `name`: one named with a folder (`bin/rails`) is in `cwd`, the folder the run happens in;
-/// a bare name is looked up on the runtime's `PATH` when it sets one, as the Tests tab does, else left to the terminal.
-fn run_program(name: &str, runtime: &[(String, String)], cwd: &Path) -> OsString {
+/// The program to start for `name`: one named with a relative folder (`bin/rails`) is in `cwd`, the folder the run
+/// happens in; others as they are (a bare name was looked up when the plan was made, else the terminal finds it).
+fn run_program(name: &str, cwd: &Path) -> OsString {
     let path = Path::new(name);
-    if path.components().count() > 1 { return if path.is_absolute() { name.into() } else { cwd.join(path).into_os_string() }; }
-    crate::semantics::provider::path_in(runtime)
-        .and_then(|p| crate::semantics::provider::find_executable(path, Some(p)))
-        .map_or_else(|| name.into(), PathBuf::into_os_string)
+    if path.components().count() > 1 && path.is_relative() { cwd.join(path).into_os_string() } else { name.into() }
+}
+
+/// The interpreter of the Python project holding `file`, and its environment's folder: the environment Pyright's
+/// settings configure, else the project's `.venv` or `venv`. `None`: neither, so the run uses `python3` on `PATH`.
+/// Recording runs only in a trusted folder, where the project's own interpreter may run.
+fn python_interpreter(file: &Path, project: Option<&Path>, settings: &crate::semantics::provider::Settings) -> Option<(PathBuf, Option<PathBuf>)> {
+    use crate::semantics::provider as p;
+    let root = project.filter(|r| file.starts_with(r)).map(Path::to_path_buf).or_else(|| file.parent().map(Path::to_path_buf))?;
+    let workspace = p::python_root(file, project, p::lookup_bound(file, project, settings).as_deref()).unwrap_or_else(|| root.clone());
+    if let Some(pyright) = p::PROVIDERS.iter().find(|x| x.id == "pyright")
+        && let Ok(Some(c)) = crate::semantics::python::configured(&workspace, &settings.initialization(pyright, Some(&workspace)), &root)
+        && let Some(python) = c.interpreter.filter(|i| i.is_file()) {
+        return Some((python, c.prefix));
+    }
+    let bin = if cfg!(windows) { "Scripts/python.exe" } else { "bin/python" };
+    [&workspace, &root].into_iter().flat_map(|d| [d.join(".venv"), d.join("venv")])
+        .find(|prefix| prefix.join("pyvenv.cfg").is_file() && prefix.join(bin).is_file())
+        .map(|prefix| (prefix.join(bin), Some(prefix)))
+}
+
+/// Writes a stand-in program for each of the plan's stand-ins in a folder of the private folder ([`rec::stand_in_script`]).
+/// Not on Windows, where the plan's stand-ins are the driver's own.
+fn write_stand_ins(plan: &Plan, private: &Path, prepared: &mut Prepared) -> std::io::Result<()> {
+    if cfg!(windows) { return Ok(()); }
+    let dir = private.join(format!("stand-ins-{}", plan.request));
+    std::fs::create_dir_all(&dir)?;
+    prepared.stand_ins = Some(dir.clone());
+    for name in &plan.stand_ins {
+        let file = dir.join(name);
+        std::fs::write(&file, rec::stand_in_script(name))?;
+        #[cfg(unix)]
+        { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755))?; }
+    }
+    Ok(())
 }
 
 /// Removes the files `prepared` wrote into the project.
@@ -787,6 +864,7 @@ fn undo(root: &Path, prepared: &Prepared, plan: &Plan) {
         let _ = remove_written(root, path, content);
     }
     remove_empty(&prepared.folders);
+    if let Some(dir) = &prepared.stand_ins { let _ = std::fs::remove_dir_all(dir); }
 }
 
 /// Writes a new file at `path` under `root`, refusing one that exists; records the folders it makes.
