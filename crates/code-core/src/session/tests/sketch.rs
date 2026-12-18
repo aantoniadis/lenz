@@ -158,7 +158,7 @@ fn cases_are_proposed_from_branches_and_callers_and_a_chosen_case_is_sketched_wi
     assert_eq!(run.status_text(), "3 lines · 4 of 12 faded");
     let asked = f.agent.asked.lock().unwrap().clone();
     assert!(asked[0].starts_with("Sketch `cost`, lines 2–13 of shipping.rb, for the Case `speed = :express`"), "{}", asked[0]);
-    assert!(s.sketch_packs_for_test()[0].contains("base = base * 2 + 5"), "the pack holds the method");
+    assert!(!s.sketch_packs_for_test()[0].contains("base = base * 2 + 5"), "the Agent reads the method itself");
     let tab = shipping_tab(s);
     assert_eq!(s.state().sketch_fades(tab), [(4, FadeBy::Proven), (8, FadeBy::Model), (9, FadeBy::Proven), (10, FadeBy::Model)]);
     assert!(s.state().sketch_origins(tab).is_empty(), "no line is selected yet");

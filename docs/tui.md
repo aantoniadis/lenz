@@ -435,8 +435,9 @@ also ends after 40 turns or 15 minutes.
 
 **Navigate › Lineage** (with AI Features on) asks the project's Agent about the name at the caret: **Where Did This Come
 From?**, **Where Does This Go?**, and the narrowed **Why Can This Be Nil?** and **Writes Before Here**. The core runs the
-question for both adapters: a cached answer that still matches the code, else the Context Pack for that Agent, the
-confirmation above for a remote Agent, the Agent with Lenz's read-only tools, Lenz's checks and the cache. **Cancel
+question for both adapters: a cached answer that still matches the code, else a question that says where the name is and
+holds no code (Lineage, Sketch and Recording alike; only an Agent without tools, an endpoint in **Guided** mode, is sent
+the code around it), the confirmation above for a remote Agent, the Agent with Lenz's read-only tools, Lenz's checks and the cache. **Cancel
 Lineage** stops it; asking again or opening another folder drops the old answer, and an answer whose asked line was
 edited meanwhile is refused. **First / Previous / Next / Last Step** and **Replay Lineage** move through the steps and
 open each step's line in both adapters. Both adapters show the answer in a Lineage panel above the Activity Log.

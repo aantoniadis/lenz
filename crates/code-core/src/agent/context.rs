@@ -28,6 +28,17 @@ pub struct Wanted {
     pub focus: Option<u32>,
 }
 
+/// Said of an Agent with Lenz's tools in the first-send confirmation: the code it reads is not in the question.
+pub const READS: &str = " (the Agent reads the code it needs, from the whole project, with Lenz's read-only tools)";
+
+/// What `pack` sends, for the first-send confirmation of an Agent that `explores` or not.
+pub fn sends(pack: &Pack, explores: bool) -> String {
+    let held = pack.summary();
+    if !explores { return held; }
+    // A pack that fit nothing else calls itself "the question".
+    if held == "the question" { format!("{held}{READS}") } else { format!("the question, with {held}{READS}") }
+}
+
 /// What a question asks about: its text, the asked code and what else the caller found related, in its order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Ask {
@@ -128,22 +139,20 @@ impl Workspace {
     }
 
     /// The pack for `ask` within `budget` tokens. The asked code must be readable; a related excerpt that cannot be
-    /// read is left out. `explores`: the Agent reads the project itself ([`lenz_agent::ask::explores`]).
+    /// read is left out. An Agent that `explores` ([`lenz_agent::ask::explores`]) reads the project itself and is given
+    /// no code: its question says where to look.
     pub fn pack(&self, ask: &Ask, budget: usize, explores: bool, cancel: &Cancel) -> Result<Pack, String> {
         let target = ask.target.as_ref().map(|t| self.excerpt(t)).transpose()?;
         let related = ask.related.iter().filter_map(|w| self.excerpt(w).ok()).collect();
         self.build(&ask.text, target, related, budget, explores, cancel)
     }
 
-    /// The pack for `text` with what the user attached, the first as the asked code; without its code for an Agent that
-    /// `explores`, which reads what it needs of it. Unlike [`Self::pack`], an excerpt that cannot be read is an error
-    /// either way: the user chose it, so the question does not go without it.
+    /// The pack for `text` with what the user attached, the first as the asked code. Unlike [`Self::pack`], an excerpt
+    /// that cannot be read is an error: the user chose it, so the question does not go without it.
     pub fn pack_attached(&self, text: &str, attached: &[Wanted], budget: usize, explores: bool, cancel: &Cancel) -> Result<Pack, String> {
         // The reading tools' errors end with advice for the Agent (`…; list files with search`): the user gets the fact.
         let read = |w: &Wanted| self.excerpt(w).map_err(|why| why.split(';').next().unwrap_or_default().to_owned());
-        let mut excerpts = attached.iter().map(read).collect::<Result<Vec<_>, _>>()?;
-        if explores { excerpts.clear(); }
-        let mut excerpts = excerpts.into_iter();
+        let mut excerpts = attached.iter().map(read).collect::<Result<Vec<_>, _>>()?.into_iter();
         let target = excerpts.next();
         self.build(text, target, excerpts.collect(), budget, explores, cancel)
     }
@@ -153,6 +162,7 @@ impl Workspace {
         if cancel.is_cancelled() { return Err(cancelled()); }
         let map = if explores { None } else { Some(self.repo_map(cancel)?.0) };
         let conventions = if explores { &[] } else { profile.conventions.as_slice() };
+        let (target, related) = if explores { (None, Vec::new()) } else { (target, related) };
         Ok(Pack::build(Question { text, target, profile: Some(&profile), related, conventions, map: map.as_ref() }, budget))
     }
 }

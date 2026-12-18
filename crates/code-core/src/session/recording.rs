@@ -315,7 +315,7 @@ impl Session {
             let related = places.into_iter().map(|(file, line)| Wanted { lines: around(&file, line), file, why: "a step to observe".into(), focus: Some(line) }).collect();
             let ask = PackAsk { text, target: Some(target), related };
             send(match workspace.pack(&ask, budget, explores, &cancel) {
-                Ok(pack) => RecordingEvent::Packed { summary: pack.summary(), pack: pack.parts },
+                Ok(pack) => RecordingEvent::Packed { summary: crate::agent::context::sends(&pack, explores), pack: pack.parts },
                 Err(why) => RecordingEvent::Failed(why),
             });
         });

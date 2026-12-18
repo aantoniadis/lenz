@@ -649,7 +649,7 @@ impl Session {
             let wanted = Wanted { file: unit.file.clone(), lines: Lines { start: unit.start, end: unit.end }, why: why.into(), focus: None };
             let ask = PackAsk { text, target: Some(wanted), related: Vec::new() };
             send(match workspace.pack(&ask, budget, explores, &cancel) {
-                Ok(pack) => SketchEvent::Packed { summary: pack.summary(), pack: pack.parts, proven },
+                Ok(pack) => SketchEvent::Packed { summary: crate::agent::context::sends(&pack, explores), pack: pack.parts, proven },
                 Err(why) => SketchEvent::Failed(why),
             });
         });

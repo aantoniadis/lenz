@@ -351,7 +351,7 @@ impl Session {
             let wanted = Wanted { file: question.at.file.clone(), lines, why: "the asked code".into(), focus: Some(line) };
             let ask = PackAsk { text, target: Some(wanted), related: Vec::new() };
             send(match workspace.pack(&ask, budget, explores, &cancel) {
-                Ok(pack) => LineageEvent::Packed { summary: pack.summary(), pack: pack.parts },
+                Ok(pack) => LineageEvent::Packed { summary: crate::agent::context::sends(&pack, explores), pack: pack.parts },
                 Err(why) => LineageEvent::Failed(why),
             });
         });

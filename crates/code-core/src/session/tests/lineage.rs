@@ -79,7 +79,7 @@ fn a_question_runs_the_agent_and_replay_steps_from_origin_to_target_opening_each
     assert_eq!(asked.len(), 1);
     assert!(asked[0].starts_with("Where did the value of `count` at line 4 of cart.rb come from?"), "{}", asked[0]);
     let pack = s.lineage_packs_for_test().first().cloned().unwrap_or_default();
-    assert!(pack.contains("@total = count * 2"), "the pack holds the asked code: {pack}");
+    assert!(pack.contains("line 4 of cart.rb") && !pack.contains("@total = count * 2"), "the Agent reads the asked code itself: {pack}");
 
     // Replay's moves open each step's file at its line; End then Up steps back once from the last.
     s.dispatch(Command::Lineage(LineageCommand::ToggleReplay));
@@ -121,9 +121,9 @@ fn a_question_runs_the_agent_and_replay_steps_from_origin_to_target_opening_each
     assert!(s.disabled(CommandId::LineageReplay).is_some());
 }
 
-/// An Agent with Lenz's tools reads what it needs, so only the asked code goes; a guided one answers from the pack alone.
+/// An Agent with Lenz's tools reads what it needs, so no code goes; a guided one answers from the pack alone.
 #[test]
-fn only_a_guided_agent_is_sent_the_instruction_files_and_the_map() {
+fn only_a_guided_agent_is_sent_the_code_the_instruction_files_and_the_map() {
     for (mode, whole) in [("explore", false), ("guided", true)] {
         let d = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(d.path().join("project")).unwrap();
@@ -135,8 +135,8 @@ fn only_a_guided_agent_is_sent_the_instruction_files_and_the_map() {
         ask(&mut f.s);
         settle(&mut f.s, |s| view(s).status == Status::Done);
         let pack = &f.s.lineage_packs_for_test()[0];
-        assert!(pack.contains("@total = count * 2") && pack.contains("Instructions for agents: AGENTS.md"), "{mode}: {pack}");
-        assert_eq!((pack.contains("Prefer service objects."), pack.contains("## Repository map")), (whole, whole), "{mode}: {pack}");
+        assert!(pack.contains("Instructions for agents: AGENTS.md"), "{mode}: {pack}");
+        assert_eq!((pack.contains("@total = count * 2"), pack.contains("Prefer service objects."), pack.contains("## Repository map")), (whole, whole, whole), "{mode}: {pack}");
     }
 }
 
@@ -336,7 +336,7 @@ fn a_remote_agent_waits_for_the_first_send_confirmation_and_cancel_sends_nothing
     ask(&mut f.s);
     settle(&mut f.s, |s| view(s).status == Status::Confirming);
     let text = f.s.consent_text().expect("the confirmation names what is sent");
-    assert!(text.contains("openrouter.ai"), "{text}");
+    assert!(text.starts_with("Lineage sends the question, with the project profile (the Agent reads the code it needs, from the whole project, ") && text.contains("openrouter.ai"), "{text}");
     f.s.dispatch(Command::ConsentChoice(crate::session::ConsentChoice::Cancel));
     assert_eq!(view(&f.s).status, Status::Cancelled);
     assert!(f.agent.asked.lock().unwrap().is_empty(), "nothing was sent");

@@ -827,7 +827,7 @@ impl Session {
         for folder in turn.references.iter().filter(|r| !explores && matches!(r, Reference::Folder(_))) { what.push_str(&format!(", the file names in {}", folder.described())); }
         // A pack that fit nothing but the message calls itself "the question".
         if summary != "the question" { what.push_str(&format!(", with {summary}")); }
-        if explores { what.push_str(" (the Agent reads the code it needs, from the whole project, with Lenz's read-only tools)"); }
+        if explores { what.push_str(crate::agent::context::READS); }
         what
     }
 
