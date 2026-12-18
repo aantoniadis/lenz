@@ -695,11 +695,10 @@ fn chat_asks_cites_attaches_cancels_and_closes_alike_in_both_adapters(cx: &mut T
     assert!(!p.chat_keys());
     p.command(CommandId::ChatAddSelection);
     assert_eq!(p.both(chat).unwrap().chips, [("orders.rb ×".to_owned(), ChipKind::Pinned)]);
-    assert!(!p.chat_keys(), "Add Selection leaves the keys in the text");
+    assert!(p.chat_keys(), "the question comes next: typed into the text it would replace the selected code");
 
     // A second question is cancelled while the Agent works: it returns to the composer in both.
     for agent in &agents.chat { agent.hold.store(true, Ordering::Relaxed); }
-    p.command(CommandId::AiChat);
     assert!(p.chat_keys(), "AI Chat gives a shown pane the keys");
     p.typed("And then?");
     p.key("enter", KeyCode::Enter, KeyModifiers::NONE);

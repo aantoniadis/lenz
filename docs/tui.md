@@ -524,7 +524,8 @@ Context Pack, the first-send confirmation for a remote Agent (one at a time: a q
 refused), Lenz's read-only tools and the same token limit. A question goes with its references, at most twelve: the
 editor's file, or the lines of its selection, follows the editor until it is removed or kept (an image or a binary
 file is not followed: the Agent could not read it); **Add Selection to Chat** keeps the editor's file or selected
-lines (first in the editor's right-click menu while code is selected), and **Add to Chat** (the explorer's menu) keeps
+lines (first in the editor's right-click menu while code is selected) and gives the composer the keys, so the question
+can be typed at once, and **Add to Chat** (the explorer's menu) keeps
 the highlighted file or folder. An `@` in the composer lists the open files, and letters after it the project's files
 and folders, at most eight, ranked as Go to File ranks them; `@cart.rb:10-20`, or `:10`, lists the files that have
 those lines. Up and Down choose, Enter, Tab or a click attaches the choice and puts its name where the `@` word was, and

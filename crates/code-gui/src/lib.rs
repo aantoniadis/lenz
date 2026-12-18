@@ -1515,6 +1515,12 @@ impl ReaderView {
             self.run_command(id, window, cx);
             return self.mark_copied(cx);
         }
+        // The question comes next: typed into the text it would replace the selected code.
+        #[cfg(feature = "ai")]
+        if id == CommandId::ChatAddSelection && self.session.disabled(id).is_none() {
+            self.run_command(id, window, cx);
+            return self.focus_chat(cx);
+        }
         self.run_command(id, window, cx);
     }
 

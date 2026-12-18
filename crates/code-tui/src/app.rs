@@ -839,6 +839,12 @@ impl App {
             self.copied = true;
             return;
         }
+        // The question comes next: typed into the text it would replace the selected code.
+        #[cfg(feature = "ai")]
+        if id == CommandId::ChatAddSelection && self.session.disabled(id).is_none() {
+            self.run_command(id);
+            return self.focus_chat();
+        }
         self.run_command(id);
     }
 
