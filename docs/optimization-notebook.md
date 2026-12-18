@@ -4,6 +4,44 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## AI chat pane and reworked views — 2026-12-18
+
+Lenz Code with AI Features as a setting (off by default), the chat pane, the reworked Lineage and Sketch views and the
+marks in the code, at `b201830b`, against `main`'s merge base (`49b4143`), which has no AI. Normal release profiles,
+the terminal app built alone, one Linux machine, private Xvfb with lavapipe. Three rounds with the build that goes
+first alternating, each running `code-launch-bench.py` (10 trials), `code-editor-gui-bench.py` (20 rounds) and
+`code-tui-bench.py` (100,000 lines, 20 rounds, 5 s stress). The setting is off, as on a first start. Ranges are the
+three rounds' medians, baseline then candidate:
+
+- GUI warm launch 188.4–194.6 and 187.6–191.1 ms; fresh-cache 185.6–191.7 and 187.7–189.7 ms. Edit 15.4–15.9 in
+  both; Undo 2.2 and 2.2–2.8 ms; Redo 7.5–8.5 in both; Save 13.3–13.5 and 13.3–13.4 ms.
+- GUI ten tabs settled 224.9–225.6 and 226.8–227.3 MiB; editor settled 203.8–204.6 and 205.0–207.1 MiB, and while
+  editing 203.4–208.6 and 212.4–213.6 MiB. That last gap did not repeat: in three more pairs, run side by side and read
+  from `smaps_rollup`, resident memory was 198.4–204.5 and 200.2–201.4 MiB, anonymous memory 66.3–72.6 and
+  66.6–67.8 MiB, and file pages 109.0–109.3 and 110.6–111.2 MiB. What remains is about 1.7 MiB of the larger
+  executable.
+- TUI first content 14.0–16.4 and 14.6–15.3 ms; input first byte 0.58–0.93 and 0.79–1.10 ms; stress 0.75–0.80 and
+  0.74–0.85 ms; idle CPU 0 in both. Settled RSS 53.0–53.1 and 48.2–57.7 MiB, peak 61.4–61.8 and 55.9–68.2 MiB: the
+  bimodal level of the 2026-12-07 entry. Inconclusive: the input ranges overlap with the candidate's higher, and 20
+  keystrokes a round do not settle it. Adding the terminal chat pane alone measured 0.786 → 0.770 ms over 360
+  keystrokes a side.
+- Stripped executables: `lenz-code` 98,071,992 and 105,990,336 B (+7.9 MB, +8.1%); `lenz-code-tui` 69,659,784 and
+  78,682,328 B (+9.0 MB, +13.0%).
+
+Frames with the setting on (release probes `ai_panes_perf` and `tui_chat_pane_perf`, medians), from the first version
+of each view to the reworked one:
+
+- GUI at 1440 × 900: Lineage diagram 0.115 → 0.134 ms, Replay 0.098 → 0.146 ms, Sketch 0.133 → 0.172 ms, Compare
+  0.144 → 0.169 ms; a frame with no AI view 0.077 ms.
+- TUI at 160 × 48: 0.219 ms with the chat hidden and 0.249 ms open over an answer of 1,285 rows; a typed key 0.254 ms; a
+  Lineage 0.262 → about 0.29 ms; a Sketch beside its chat card 0.287 → 0.311 ms.
+
+A keystroke in a 20,000-line file that a 60-step Lineage goes through took 124 ms once lines had moved, as first written:
+every step looked for its lines in the whole file. Splitting and hashing each file once brought it to 1.8 ms, and
+0.23 ms while no line has moved (`lineage_refresh_perf`).
+
+Not measured: frames on a physical display, GPU memory, real Agents over the network, macOS and Windows.
+
 ## AI code understanding — 2026-12-18
 
 Lenz Code with the `ai` feature (Lineage, Sketch, Recording, the AI Agents dialog) against `main`'s merge base

@@ -499,13 +499,16 @@ unmeasured.
 
 ### Lenz Code
 
-Building in the AI features (the default) left launch, editing and terminal input within the baseline's round-to-round
-spread in alternating Linux release rounds. The executables grow by **7.5 MB** (GUI) and **8.7 MB** (TUI), and
-file-backed resident pages by about **1.5 MiB**; heap is unchanged. AI Features are a setting, off until turned on in
+Building in the AI features (the default) left launch and editing within the baseline's round-to-round spread in
+alternating Linux release rounds. Terminal input overlaps it, at **0.8–1.1 ms** against 0.6–0.9 ms. The executables grow by **7.9 MB** (GUI) and **9.0 MB** (TUI), and the
+GUI's file-backed resident pages by about **1.7 MiB**; heap is unchanged. AI Features are a setting, off until turned on in
 the application menu; off, no AI command or pane shows. On, with an Agent configured and idle, Lenz reads no
 Agent file and opens no connection. A Context Pack for a 10,000-file project takes about **220 ms**, and repeated
 Lineage and Sketch panes settle in a stable memory range. A leaner repository map is **pending agreement**: it saves
-about 9 MiB and is 5–10% slower. See the [notebook entry](docs/optimization-notebook.md#ai-code-understanding--2026-12-18).
+about 9 MiB and is 5–10% slower. A desktop frame with a Lineage or Sketch open takes **0.13–0.17 ms** against 0.08 ms
+without, and a terminal frame with the chat open **0.25 ms** against 0.22 ms. See the notebook entries for
+[the chat and views](docs/optimization-notebook.md#ai-chat-pane-and-reworked-views--2026-12-18) and
+[the Agent work](docs/optimization-notebook.md#ai-code-understanding--2026-12-18).
 
 Running Ruby tests leaves ordinary files unchanged. A test file's background parse takes **2–10%** longer, after its text
 is shown: **25.5→27.9 ms** at 56 KB and **495.7→520.3 ms** at 1 MiB. Drawing it with a run control on every test costs
