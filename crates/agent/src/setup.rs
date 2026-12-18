@@ -493,7 +493,7 @@ impl Setup {
                         if form.value(FieldId::Model).trim().is_empty() && let Some(first) = models.first() { form.set(FieldId::Model, first.clone()); }
                         let shown: Vec<&str> = models.iter().take(5).map(String::as_str).collect();
                         let more = if models.len() > 5 { format!(" and {} more", models.len() - 5) } else { String::new() };
-                        form.hint(FieldId::Model, Some(format!("Listed: {}{more}; change with the arrow keys", shown.join(", "))));
+                        form.hint(FieldId::Model, Some(format!("Listed: {}{more}; Page Up and Page Down change it", shown.join(", "))));
                         form.models = models;
                         form.error = None;
                     }
