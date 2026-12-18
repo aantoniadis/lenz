@@ -204,7 +204,7 @@ pub struct SearchArgs {
     /// Treat `text` as a regular expression.
     #[serde(default)]
     pub regex: bool,
-    /// Only files under this folder, relative to the project folder.
+    /// Only this file, or the files under this folder, relative to the project folder.
     #[serde(default)]
     pub folder: Option<String>,
 }

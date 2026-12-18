@@ -172,7 +172,10 @@ impl Workspace {
         if text.is_empty() { return Err("Give the text to find".into()); }
         if let Some(folder) = folder { tools::project_path(&self.root, folder)?; }
         let folder = folder.map(|f| f.trim_end_matches('/')).filter(|f| !f.is_empty() && *f != ".");
-        let within = |f: &str| folder.is_none_or(|d| f.strip_prefix(d).is_some_and(|rest| rest.starts_with('/')));
+        let within = |f: &str| folder.is_none_or(|d| f.strip_prefix(d).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')));
+        if let Some(folder) = folder && !self.files.iter().any(|f| within(f)) && !self.open.keys().any(|f| within(f)) {
+            return Err(format!("{folder} is not a file or folder of this project"));
+        }
         // Lowercase text matches any case; any capital asks for exactly that case.
         let options = lenz_content::find::FindOptions { case: text.chars().any(char::is_uppercase), word, regex };
         let query = lenz_content::find::Query { text: text.to_owned(), options };
@@ -514,6 +517,8 @@ mod tests {
             vec![("app/cart.rb".into(), 2), ("app/cart.rb".into(), 3), ("lib/qty.rb".into(), 1), ("notes.txt".into(), 1)]);
         assert_eq!(files(ask(&ws, Request::Search { text: "QTY".into(), regex: false, folder: None })), vec![("lib/qty.rb".into(), 1)]);
         assert_eq!(files(ask(&ws, Request::Search { text: "qty".into(), regex: false, folder: Some("app".into()) })).len(), 2);
+        assert_eq!(files(ask(&ws, Request::Search { text: "qty".into(), regex: false, folder: Some("app/cart.rb".into()) })).len(), 2, "one file");
+        assert!(ask(&ws, Request::Search { text: "qty".into(), regex: false, folder: Some("app/car".into()) }).unwrap_err().contains("app/car"), "not \"no places\"");
         assert_eq!(files(ask(&ws, Request::Search { text: r"@\w+".into(), regex: true, folder: None })), vec![("app/cart.rb".into(), 3)]);
         assert!(ask(&ws, Request::Search { text: "(".into(), regex: true, folder: None }).is_err());
     }
