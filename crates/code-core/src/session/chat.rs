@@ -9,6 +9,7 @@ use super::*;
 use super::lineage_work::{NO_PROJECT, NO_PROJECT_FILE};
 use crate::agent::chat::{mention::{self, Mention}, rows, Attached, Card, CardKind, ChatView, Kept, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
 use crate::agent::lineage::Status;
+use crate::agent::wait::Wait;
 use lenz_agent::ask::{self, Place, Runner, Said};
 use lenz_agent::config::{Agent, Feature};
 use lenz_agent::live::Given;
@@ -228,7 +229,7 @@ pub enum ChatEvent {
     /// The Context Pack with the earlier turns, what the pack holds in a phrase for the confirmation, what of the
     /// attached code did not go whole, and the question's text.
     Packed { given: Given, summary: String, trimmed: Vec<String>, question: String, explores: bool },
-    Progress(String),
+    Progress(Progress),
     /// The run ended; `kept` is the last refused answer, without the citations Lenz could not check.
     Finished { outcome: Box<Outcome>, limit: u64, kept: Option<Answer> },
     Failed(String),
@@ -344,6 +345,27 @@ impl State {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         (view.stamp(), self.chat_live().map(|(card, _)| card)).hash(&mut hash);
         hash.finish()
+    }
+
+    /// The waits of the questions an Agent or Lenz works on now: the chat's, the Lineage's, the Sketch's Cases.
+    fn agent_waits(&self) -> impl Iterator<Item = &Wait> {
+        let chat = self.chat.as_ref().and_then(ChatView::running).filter(|t| t.status.works()).map(|t| &t.wait);
+        let lineage = self.lineage.as_ref().filter(|v| v.status.works()).map(|v| &v.wait);
+        let sketch = self.sketch.iter().flat_map(|v| &v.runs).filter(|r| r.status.works()).map(|r| &r.wait);
+        chat.into_iter().chain(lineage).chain(sketch)
+    }
+
+    /// Whether the panes have a line that moves: an adapter then draws again every [`crate::agent::wait::TICK`].
+    pub fn agent_works(&self) -> bool { self.agent_waits().next().is_some() }
+
+    /// The wait a transcript row marked [`rows::Mark::Live`] shows: its question's, or its card's view's.
+    pub fn chat_wait(&self, turn: usize) -> Option<&Wait> {
+        let turn = self.chat.as_ref()?.turns.get(turn)?;
+        match turn.card.as_ref().map(|c| c.kind) {
+            None => Some(&turn.wait),
+            Some(CardKind::Lineage) => self.lineage.as_ref().map(|v| &v.wait),
+            Some(CardKind::Sketch) => self.sketch.as_ref()?.working().map(|r| &r.wait),
+        }
     }
 
     /// The active editor's file in the project, or the lines its selection holds, and the caret's line (from 1): the
@@ -846,7 +868,7 @@ impl Session {
         let repaint = Effect { repaint: true, ..Effect::default() };
         let Some(turn) = self.state.chat.as_mut().and_then(|v| v.turn_mut(request)).filter(|t| t.status.running()) else { return Effect::default() };
         match event {
-            ChatEvent::Progress(line) => { turn.note(line); repaint }
+            ChatEvent::Progress(p) => { turn.progress(&p); repaint }
             ChatEvent::Failed(why) => { self.chat_stopped(request, Status::Failed(why)); repaint }
             ChatEvent::Packed { given, summary, trimmed, question, explores } => {
                 turn.trimmed = trimmed;
@@ -890,6 +912,7 @@ impl Session {
     fn chat_run(&mut self, request: u64, agent: Agent, given: Given, question: String) -> Effect {
         let Some(turn) = self.state.chat.as_mut().and_then(|v| v.turn_mut(request)).filter(|t| t.status.running()) else { return Effect::default() };
         turn.status = Status::Asking { agent: agent.id.clone() };
+        turn.wait = Wait::default();
         turn.agent = Some(format!("{} · {}", agent.id, agent.model.as_deref().unwrap_or("default")));
         turn.sent = true;
         // From here the log is what the Agent does, which the status line shows.
@@ -910,9 +933,10 @@ impl Session {
             let mut toolbox = Toolbox::new(Task::Chat { last_attempt: false }, &workspace, &workspace, &workspace);
             let asked = lenz_agent::run::Ask { system: ask::CHAT_SYSTEM, question: &question, limits: ask::limits(&agent) };
             let place = Place { root: workspace.root(), relay: &relay };
+            let mut news = crate::agent::wait::News::default();
             let mut progress = |p: Progress| {
-                let Some(line) = p.line() else { return };
-                let _ = progress_tx.send_blocking(Completion::Chat { request, event: ChatEvent::Progress(line) });
+                if !news.is(&p) { return; }
+                let _ = progress_tx.send_blocking(Completion::Chat { request, event: ChatEvent::Progress(p) });
             };
             let outcome = runner.run(&agent, key, &mut toolbox, asked, &given, place, &cancel, &mut progress);
             drop(toolbox);

@@ -34,6 +34,9 @@ pub enum Status {
 impl Status {
     /// Whether work is under way that Cancel stops.
     pub fn running(&self) -> bool { matches!(self, Status::Preparing | Status::Confirming | Status::Asking { .. }) }
+
+    /// Whether Lenz or the Agent works on it: it runs, and nothing waits for the user.
+    pub fn works(&self) -> bool { matches!(self, Status::Preparing | Status::Asking { .. }) }
 }
 
 /// Where a shown Lineage came from.
@@ -120,6 +123,8 @@ pub struct LineageView {
     pub status: Status,
     /// What the run reported, oldest first, at most [`MAX_LOG`].
     pub log: Vec<String>,
+    /// What it does now and for how long, while it runs.
+    pub wait: super::wait::Wait,
     /// How the run ended and what it used.
     pub report: Option<String>,
     pub graph: Option<Lineage>,
@@ -141,7 +146,7 @@ pub struct LineageView {
 
 impl LineageView {
     pub fn new(request: u64, question: Question, label: String, filter: Option<Filter>) -> LineageView {
-        LineageView { request, question, label, filter, status: Status::Preparing, log: Vec::new(), report: None, graph: None, origin: None,
+        LineageView { request, question, label, filter, status: Status::Preparing, log: Vec::new(), wait: Default::default(), report: None, graph: None, origin: None,
             arithmetic: Vec::new(), fresh: None, step: 0, selected: None, view: View::default(), recording: None, recording_note: None }
     }
 
@@ -152,6 +157,12 @@ impl LineageView {
             Direction::GoesTo => format!("Where does {} go?", self.label),
         };
         match self.filter { Some(f) => format!("{asked} ({})", f.label()), None => asked }
+    }
+
+    /// Takes in what the run reported: a finished step is kept as a line.
+    pub fn progress(&mut self, p: &lenz_agent::run::Progress) {
+        self.wait.saw(p);
+        if let Some(step) = p.step() { self.note(step); }
     }
 
     /// Keeps a progress line.
@@ -340,9 +351,8 @@ impl LineageView {
     /// What the run is doing, or how it ended, in a line.
     pub fn status_text(&self) -> String {
         match &self.status {
-            Status::Preparing => "Gathering the code…".into(),
+            Status::Preparing | Status::Asking { .. } => self.wait.line(&self.status).unwrap_or_default(),
             Status::Confirming => "Waiting for the confirmation".into(),
-            Status::Asking { agent } => format!("Asking {agent}…"),
             Status::Done => {
                 let steps = self.steps();
                 format!("{steps} step{}{}", if steps == 1 { "" } else { "s" }, self.status_rest())

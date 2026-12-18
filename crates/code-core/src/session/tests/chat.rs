@@ -242,7 +242,7 @@ fn an_answer_citing_lines_that_do_not_exist_is_refused_and_the_last_attempt_kept
     ask(&mut f.s, "Where is it cast?");
     settle(&mut f.s, |s| last(s).status == Status::Done);
     assert_eq!(last(&f.s).answer.as_deref(), Some("See the cast in cart.rb:3."), "the Agent fixed what Lenz listed");
-    assert!(last(&f.s).log.iter().any(|l| l.contains("submit_answer") && l.contains("(refused)")), "{:?}", last(&f.s).log);
+    assert!(last(&f.s).log.iter().any(|l| l == "Lenz sent the result back to be corrected"), "{:?}", last(&f.s).log);
 
     let d = tempfile::tempdir().unwrap();
     let mut f = fixture(d.path(), LOCAL, vec![wrong]);
@@ -270,6 +270,10 @@ fn cancel_returns_the_question_and_a_late_answer_is_dropped() {
     settle(&mut f.s, |s| matches!(last(s).status, Status::Asking { .. }));
     assert_eq!(last(&f.s).status_text(), "Asking local…");
     assert_eq!(f.s.disabled(CommandId::CancelChat), None);
+    // What it does now is one row that the panes light, with the clock of its own question.
+    let live: Vec<_> = f.s.state().chat_rows(40).into_iter().filter(|r| r.marks.iter().any(|(_, m)| *m == crate::agent::chat::rows::Mark::Live)).collect();
+    assert!(live.len() == 1 && live[0].text == "Asking local…" && live[0].marks[0].0 == (0..live[0].text.len()), "{live:?}");
+    assert!(f.s.state().agent_works() && f.s.state().chat_wait(live[0].turn).is_some());
 
     // One answer at a time: a second question waits in the composer.
     chat(&mut f.s, ChatCommand::Edit(field_edit::Command::Insert("And then?".into())));
@@ -856,7 +860,7 @@ fn a_lineage_or_sketch_asked_beside_a_chat_keeps_a_card_that_reads_its_view_unti
     came_from(&mut f.s);
     settle(&mut f.s, |s| matches!(traced(s), Some(Status::Asking { .. })));
     let request = f.s.state().lineage().unwrap().request;
-    assert_eq!(cards(&f.s), [Card { kind: CardKind::Lineage, view: request, title: "Where did count come from?".into(), notes: vec![("Gathering the code…".into(), false)], reopens: false }]);
+    assert_eq!(cards(&f.s), [Card { kind: CardKind::Lineage, view: request, title: "Where did count come from?".into(), notes: vec![("Gathering the code…".into(), false)], live: vec![0], reopens: false }]);
     assert!(view(&f.s).turns[1].card.is_some() && view(&f.s).running().is_some_and(|t| t.question == "Why to_i?"));
     assert_eq!((f.s.disabled(CommandId::CancelChat), view(&f.s).hint(true)), (None, ""));
     let laid = f.s.state().chat_rows(60);

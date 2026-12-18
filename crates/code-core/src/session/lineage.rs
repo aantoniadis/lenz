@@ -53,7 +53,7 @@ pub enum LineageEvent {
     /// The Context Pack, and what it holds in a sentence for the confirmation.
     Packed { pack: Vec<Part>, summary: String },
     /// A line of progress.
-    Progress(String),
+    Progress(Progress),
     Finished { outcome: Box<Outcome>, model: Model, limit: u64 },
     Failed(String),
 }
@@ -383,7 +383,7 @@ impl Session {
         let repaint = Effect { repaint: true, ..Effect::default() };
         let Some(view) = self.state.lineage.as_mut().filter(|v| v.request == request && v.status.running()) else { return Effect::default() };
         match event {
-            LineageEvent::Progress(line) => { view.note(line); repaint }
+            LineageEvent::Progress(p) => { view.progress(&p); repaint }
             LineageEvent::Failed(why) => {
                 view.note(why.clone());
                 view.status = Status::Failed(why);
@@ -445,6 +445,7 @@ impl Session {
     fn lineage_run(&mut self, request: u64, agent: Agent, pack: Vec<Part>) -> Effect {
         let Some(view) = self.state.lineage.as_mut().filter(|v| v.request == request && v.status.running()) else { return Effect::default() };
         view.status = Status::Asking { agent: agent.id.clone() };
+        view.wait = Default::default();
         view.note(format!("Asking {}", agent.id));
         let (question, label, filter) = (view.question.clone(), view.label.clone(), view.filter);
         #[cfg(any(test, feature = "test-support"))]
@@ -466,9 +467,10 @@ impl Session {
             let asked = lenz_agent::run::Ask { system: ask::LINEAGE_SYSTEM, question: &text, limits: ask::limits(&agent) };
             let place = Place { root: workspace.root(), relay: &relay };
             let given = Given { pack, ..Given::default() };
+            let mut news = crate::agent::wait::News::default();
             let mut progress = |p: Progress| {
-                let Some(line) = p.line() else { return };
-                let _ = progress_tx.send_blocking(Completion::Lineage { request, event: LineageEvent::Progress(line) });
+                if !news.is(&p) { return; }
+                let _ = progress_tx.send_blocking(Completion::Lineage { request, event: LineageEvent::Progress(p) });
             };
             let outcome = runner.run(&agent, key, &mut toolbox, asked, &given, place, &cancel, &mut progress);
             if let (Ending::Submitted(Submitted::Lineage(graph)), None, Some(root)) = (&outcome.ending, filter, cache_root) {

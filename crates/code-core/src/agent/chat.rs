@@ -163,17 +163,19 @@ pub struct Card {
     pub title: String,
     /// How it went, a line each; `true` marks a failure.
     pub notes: Vec<(String, bool)>,
+    /// Which notes say what an Agent does now, by index; none once the view is gone.
+    pub live: Vec<usize>,
     /// Its view is gone and the chat keeps it ([`ChatView::kept`]): the card opens it again.
     pub reopens: bool,
 }
 
 impl Card {
     pub(crate) fn lineage(v: &LineageView) -> Card {
-        Card { kind: CardKind::Lineage, view: v.request, title: v.title(), notes: vec![(v.status_text(), matches!(v.status, Status::Failed(_)))], reopens: false }
+        Card { kind: CardKind::Lineage, view: v.request, title: v.title(), notes: vec![(v.status_text(), matches!(v.status, Status::Failed(_)))], live: if v.status.works() { vec![0] } else { Vec::new() }, reopens: false }
     }
 
     pub(crate) fn sketch(v: &SketchView) -> Card {
-        Card { kind: CardKind::Sketch, view: v.id, title: v.title(), notes: v.status_lines(), reopens: false }
+        Card { kind: CardKind::Sketch, view: v.id, title: v.title(), notes: v.status_lines(), live: (0..v.runs.len()).filter(|&n| v.runs[n].status.works()).collect(), reopens: false }
     }
 }
 
@@ -218,6 +220,8 @@ pub struct Turn {
     pub status: Status,
     /// What Lenz and the Agent did, newest last.
     pub log: Vec<String>,
+    /// What it does now and for how long, while it runs.
+    pub wait: super::wait::Wait,
     /// The checked answer, in Markdown, and its pieces as the panes lay them out.
     pub answer: Option<String>,
     pub blocks: Vec<rows::Block>,
@@ -242,11 +246,17 @@ pub struct Turn {
 
 impl Turn {
     pub fn new(request: u64, question: String, references: Vec<Reference>) -> Turn {
-        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), answer: None, blocks: Vec::new(), cites: Vec::new(), report: None, agent: None, left_out: 0, replayed: (0, 0), sent: false, trimmed: Vec::new(), card: None }
+        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), wait: Default::default(), answer: None, blocks: Vec::new(), cites: Vec::new(), report: None, agent: None, left_out: 0, replayed: (0, 0), sent: false, trimmed: Vec::new(), card: None }
     }
 
     /// The turn that keeps `card` in the conversation.
     pub fn card(card: Card) -> Turn { Turn { status: Status::Done, card: Some(card), ..Turn::new(0, String::new(), Vec::new()) } }
+
+    /// Takes in what the run reported: a finished step is kept as a line.
+    pub fn progress(&mut self, p: &lenz_agent::run::Progress) {
+        self.wait.saw(p);
+        if let Some(step) = p.step() { self.note(step); }
+    }
 
     pub fn note(&mut self, line: String) {
         if self.log.len() == MAX_LOG { self.log.remove(0); }
@@ -268,12 +278,8 @@ impl Turn {
     /// The line under the question while there is no answer: `Gathering the code…`, `Asking local…`, the failure.
     pub fn status_text(&self) -> String {
         match &self.status {
-            Status::Preparing => "Gathering the code…".into(),
+            Status::Preparing | Status::Asking { .. } => self.wait.line(&self.status).unwrap_or_default(),
             Status::Confirming => "Waiting for your answer before anything is sent".into(),
-            Status::Asking { agent } => match self.log.last() {
-                Some(last) => format!("Asking {agent}… {last}"),
-                None => format!("Asking {agent}…"),
-            },
             Status::Done => self.report.clone().unwrap_or_default(),
             Status::Failed(why) => why.clone(),
             Status::Cancelled => "Cancelled: no answer".into(),
@@ -317,7 +323,7 @@ impl ChatView {
     /// Before its view goes: the card says what it showed last, and opens what is `kept` of it.
     pub(crate) fn keep(&mut self, card: Card, kept: Option<Kept>) {
         let Some(of) = self.card_mut(card.kind, card.view) else { return };
-        *of = card;
+        *of = Card { live: Vec::new(), ..card };
         self.kept.extend(kept);
     }
 

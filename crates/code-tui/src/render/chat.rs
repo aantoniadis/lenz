@@ -41,6 +41,7 @@ fn marked(buf: &mut Buffer, at: Rect, row: &Row, base: Style, ground: u32, p: &P
             Mark::Strong => base.add_modifier(Modifier::BOLD),
             Mark::Emphasis => base.add_modifier(Modifier::ITALIC),
             Mark::Code => style(p.fg, lift(p)),
+            Mark::Live => continue,
             Mark::Link => style(legible(p, p.accent, ground), ground).add_modifier(Modifier::UNDERLINED),
             Mark::Cite(_) | Mark::Open { .. } => style(legible(p, p.accent, lift(p)), lift(p)),
         };
@@ -237,6 +238,7 @@ impl App {
     /// Draws the pane in the right columns of `reading`, which keeps the rest for the files.
     pub(super) fn draw_chat(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, reading: &mut Rect, p: &Palette) {
         self.chat_yield();
+        self.agent_light = None;
         let width = self.chat_width(reading.width);
         // Hidden, or too small for a row of text above the composer: nothing shows and the keys go back to the text.
         if width < 12 || reading.height < 4 {
@@ -293,6 +295,8 @@ impl App {
         self.chat_scroll = self.chat_scroll.min(most);
         let first = most - self.chat_scroll;
         let mut controls: Vec<(Rect, ChatHit)> = Vec::new();
+        let now = std::time::Instant::now();
+        self.agent_light = self.session.state().agent_works().then(|| now + code_core::agent::wait::TICK);
         let (lifted, dim, accent) = (lift(p), quiet(p, p.sidebar_bg), legible(p, p.accent, p.sidebar_bg));
         let buf = frame.buffer_mut();
         fill(buf, area, style(p.fg, p.sidebar_bg));
@@ -316,6 +320,21 @@ impl App {
             let y = body_top + n as u16;
             let at = Rect::new(text_x, y, cols as u16, 1);
             match row.kind {
+                // What an Agent does now, with a light moving over it, and how long it has taken where that fits.
+                _ if row.marks.iter().any(|(_, mark)| *mark == Mark::Live) => {
+                    let ground = if row.kind == RowKind::Sent { lifted } else { p.sidebar_bg };
+                    if row.kind == RowKind::Sent { fill(buf, Rect::new(inner.x, y, inner.width, 1), style(p.fg, ground)); }
+                    line(buf, at, &row.text, style(quiet(p, ground), ground));
+                    let Some(wait) = self.session.state().chat_wait(row.turn) else { continue };
+                    let wide = wrap::width(&row.text).min(cols);
+                    for col in 0..wide {
+                        let light = code_core::agent::wait::color(p, ground, col, wide, now.saturating_duration_since(wait.since()));
+                        buf.set_style(Rect::new(at.x + col as u16, y, 1, 1), style(light, ground));
+                    }
+                    let meter = wait.meter(now);
+                    let end = wrap::width(&meter);
+                    if wide + 2 + end <= cols { line(buf, Rect::new(at.right() - end as u16, y, end as u16, 1), &meter, style(quiet(p, ground), ground)); }
+                }
                 RowKind::Blank => {}
                 RowKind::Rule => line(buf, at, &row.text, style(p.border, p.sidebar_bg)),
                 RowKind::Code => {
@@ -343,7 +362,7 @@ impl App {
                         let hit = match mark {
                             Mark::Cite(cite) => ChatHit::Cite { turn: row.turn, cite: *cite },
                             Mark::Open { kind, view } => ChatHit::Open { kind: *kind, view: *view },
-                            Mark::Strong | Mark::Emphasis | Mark::Code | Mark::Link => continue,
+                            Mark::Strong | Mark::Emphasis | Mark::Code | Mark::Link | Mark::Live => continue,
                         };
                         let cell = |to: usize| wrap::width(row.text.get(..to).unwrap_or_default()).min(cols) as u16;
                         let (from, to) = (cell(range.start), cell(range.end));

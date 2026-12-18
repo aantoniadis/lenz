@@ -9,6 +9,7 @@ use lenz_content::theme::{self, Palette};
 use lenz_content::wrap;
 
 use super::{Card, CardKind, ChatView, Status, Turn};
+use crate::agent::wait::STEPS;
 
 /// What a chat says before its first question.
 pub const EMPTY: &str = "Ask about this project. The Agent is told what is attached below, reads the code it needs, and changes no file.";
@@ -87,6 +88,9 @@ pub enum Mark {
     Cite(usize),
     /// A card's way to its open view: a click gives that view the keys.
     Open { kind: CardKind, view: u64 },
+    /// What an Agent does now: a light moves over it, and how long it has taken shows at the row's end
+    /// ([`crate::session::State::chat_wait`]).
+    Live,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -243,6 +247,12 @@ fn cite_rows(n: usize, turn: &Turn, cols: usize, out: &mut Vec<Row>) {
     if !row.text.is_empty() { out.push(row); }
 }
 
+/// What an Agent does now, on one row.
+fn live_row(n: usize, kind: RowKind, text: &str, cols: usize) -> Row {
+    let text = crate::chrome::ellipsize(&visible(text), cols);
+    Row { turn: n, kind, marks: vec![(0..text.len(), Mark::Live)], text }
+}
+
 /// A card: what was asked and how it went on one ground, as a question and what it attached are, then the way to
 /// its view while that is open. A failure is said below the card, as a question's is.
 fn card_rows(n: usize, card: &Card, opens: bool, cols: usize, out: &mut Vec<Row>) {
@@ -251,7 +261,8 @@ fn card_rows(n: usize, card: &Card, opens: bool, cols: usize, out: &mut Vec<Row>
     if let Some(row) = out.get_mut(first).filter(|r| r.text.starts_with(label)) { row.marks.push((0..label.len(), Mark::Strong)); }
     let failed = card.notes.iter().any(|(_, failed)| *failed);
     if failed { out.push(Row::plain(n, RowKind::Blank, String::new())); }
-    for (note, bad) in &card.notes {
+    for (at, (note, bad)) in card.notes.iter().enumerate() {
+        if card.live.contains(&at) { out.push(live_row(n, RowKind::Sent, note, cols)); continue; }
         wrap_plain(n, if *bad { RowKind::Failed } else if failed { RowKind::Note } else { RowKind::Sent }, note, cols, out);
     }
     if opens {
@@ -293,6 +304,11 @@ pub fn transcript(view: &ChatView, live: Option<&Card>, cols: usize) -> Vec<Row>
                 cite_rows(n, turn, cols, &mut rows);
             }
             if let Some(report) = &turn.report { wrap_plain(n, RowKind::Note, report, cols, &mut rows); }
+        } else if let Some(doing) = turn.wait.line(&turn.status) {
+            // What it did, the newest steps last, then what it does now. Lenz's own gathering is one step.
+            let steps = if matches!(turn.status, Status::Asking { .. }) { turn.log.as_slice() } else { &[] };
+            for step in steps.iter().skip(steps.len().saturating_sub(STEPS)) { rows.push(Row::plain(n, RowKind::Note, crate::chrome::ellipsize(&visible(step), cols))); }
+            rows.push(live_row(n, RowKind::Note, &doing, cols));
         } else {
             let kind = if matches!(turn.status, Status::Failed(_)) { RowKind::Failed } else { RowKind::Note };
             wrap_plain(n, kind, &turn.status_text(), cols, &mut rows);
@@ -348,6 +364,7 @@ impl ChatView {
         for turn in &self.turns {
             (turn.request, std::mem::discriminant(&turn.status), turn.log.len(), turn.log.last(), turn.answer.as_ref().map(String::len), &turn.report, turn.trimmed.len()).hash(&mut hash);
             if let Status::Failed(why) = &turn.status { why.hash(&mut hash); }
+            turn.wait.line(&turn.status).hash(&mut hash);
             turn.card.hash(&mut hash);
         }
         hash.finish()
@@ -423,6 +440,18 @@ mod tests {
         let rows = transcript(&view, None, 26);
         assert_eq!(texts(&rows[11..]), [(RowKind::Blank, ""), (RowKind::Question, "And then?"), (RowKind::Blank, ""), (RowKind::Note, "Gathering the code…")]);
         assert!(rows[11..].iter().all(|r| r.turn == 1));
+        // While it works: its newest steps, then what it does now, each on one row.
+        let turn = &mut view.turns[1];
+        turn.status = Status::Asking { agent: "local".into() };
+        let still = view.stamp();
+        for n in 1..=6 { view.turns[1].progress(&lenz_agent::run::Progress::Tool { name: "read".into(), summary: format!("app/a-long-name-{n}.rb:1–20"), is_error: false }); }
+        assert_ne!(view.stamp(), still);
+        let shown = transcript(&view, None, 26);
+        assert_eq!(texts(&shown[14..]), [
+            (RowKind::Note, "Read app/a-long-name-3.rb…"), (RowKind::Note, "Read app/a-long-name-4.rb…"), (RowKind::Note, "Read app/a-long-name-5.rb…"), (RowKind::Note, "Read app/a-long-name-6.rb…"),
+            (RowKind::Note, "local is thinking…"),
+        ]);
+        assert_eq!(marked(shown.last().unwrap()), [("local is thinking…", Mark::Live)]);
         // One column still gives rows, none wider than it.
         assert!(transcript(&view, None, 1).iter().all(|r| wrap::width(&r.text) <= 1));
     }

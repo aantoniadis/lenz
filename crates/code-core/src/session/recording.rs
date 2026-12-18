@@ -534,7 +534,7 @@ impl Session {
             let place = Place { root: workspace.root(), relay: &relay };
             let given = Given { pack, ..Given::default() };
             let mut progress = |p: Progress| {
-                let Some(line) = p.line() else { return };
+                let Some(line) = p.step() else { return };
                 let _ = progress_tx.send_blocking(Completion::Recording { request, event: RecordingEvent::Progress(line) });
             };
             let outcome = runner.run(&agent, key, &mut toolbox, asked, &given, place, &cancel, &mut progress);

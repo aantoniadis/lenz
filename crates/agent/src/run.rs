@@ -26,14 +26,34 @@ pub enum Progress {
 }
 
 impl Progress {
-    /// The line a feature's status shows for it; none for the model's own words, which are not the result.
-    pub fn line(&self) -> Option<String> {
-        match self {
-            Progress::Tool { name, summary, is_error } => Some(format!("{name} {summary}{}", if *is_error { " (refused)" } else { "" })),
-            Progress::Usage(usage) => Some(format!("{} tokens so far", thousands(usage.total()))),
-            Progress::Waiting => Some("Waiting for the question before this one".into()),
-            Progress::Text(_) => None,
-        }
+    /// A finished step in words: `Read cart.rb:1–30`, `Searched qty in src`. None for the model's own words and for
+    /// what it used, which are no step.
+    pub fn step(&self) -> Option<String> {
+        let Progress::Tool { name, summary, is_error } = self else { return None };
+        let did = match name.as_str() {
+            "read" => "Read",
+            "search" if summary.starts_with("files in ") => "Listed",
+            "search" => "Searched",
+            "symbols" => "Looked up",
+            "definition" => "Found the definition,",
+            "references" => "Found the uses,",
+            "incoming_calls" | "call_sites" => "Found the callers,",
+            "outgoing_calls" => "Found the calls,",
+            "write_sites" => "Found the writes,",
+            "supertypes" | "subtypes" => "Found the types,",
+            "hover" => "Read the type,",
+            "sources" => "Listed",
+            "links" => "Followed",
+            "diagnostics" => "Read the problems,",
+            "tests" | "go_to_test" => "Found the tests,",
+            "blame" | "log" => "Read the history,",
+            "submit_answer" | "submit_lineage" | "submit_sketch" | "submit_recording" =>
+                return Some(if *is_error { "Lenz sent the result back to be corrected" } else { "Lenz accepted the result" }.into()),
+            other => other,
+        };
+        // A call Lenz could not read has its arguments as its summary.
+        if *is_error && summary.starts_with('{') { return Some(format!("{} refused, trying again", did.trim_end_matches(','))); }
+        Some(format!("{did} {summary}{}", if *is_error { " (refused)" } else { "" }).trim_end().to_owned())
     }
 }
 

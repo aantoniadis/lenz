@@ -168,6 +168,8 @@ pub struct Run {
     pub status: Status,
     /// What the run reported, oldest first, at most [`MAX_LOG`].
     pub log: Vec<String>,
+    /// What it does now and for how long, while it runs.
+    pub wait: super::wait::Wait,
     /// How the run ended and what it used.
     pub report: Option<String>,
     pub sketch: Option<Sketch>,
@@ -180,7 +182,13 @@ pub struct Run {
 
 impl Run {
     pub fn new(request: u64, case: Case) -> Run {
-        Run { request, case, status: Status::Preparing, log: Vec::new(), report: None, sketch: None, origin: None, fresh: None, proven: Vec::new() }
+        Run { request, case, status: Status::Preparing, log: Vec::new(), wait: Default::default(), report: None, sketch: None, origin: None, fresh: None, proven: Vec::new() }
+    }
+
+    /// Takes in what the run reported: a finished step is kept as a line.
+    pub fn progress(&mut self, p: &lenz_agent::run::Progress) {
+        self.wait.saw(p);
+        if let Some(step) = p.step() { self.note(step); }
     }
 
     pub fn note(&mut self, line: String) {
@@ -191,9 +199,8 @@ impl Run {
     /// The status line: `Asking claude…`, `6 lines · 4 of 12 faded · from the cache`, the failure.
     pub fn status_text(&self) -> String {
         match &self.status {
-            Status::Preparing => "Gathering the code…".into(),
+            Status::Preparing | Status::Asking { .. } => self.wait.line(&self.status).unwrap_or_default(),
             Status::Confirming => "Waiting for the confirmation".into(),
-            Status::Asking { agent } => format!("Asking {agent}…"),
             Status::Done => {
                 let Some(sketch) = &self.sketch else { return "No Sketch".into() };
                 let lines = if sketch.lines.len() == 1 { "1 line".to_owned() } else { format!("{} lines", sketch.lines.len()) };
@@ -488,6 +495,9 @@ impl SketchView {
 
     /// The run a request belongs to.
     pub fn run_of(&mut self, request: u64) -> Option<&mut Run> { self.runs.iter_mut().find(|r| r.request == request) }
+
+    /// The first run Lenz or an Agent works on.
+    pub fn working(&self) -> Option<&Run> { self.runs.iter().find(|r| r.status.works()) }
 
     /// Whether any run is working.
     pub fn running(&self) -> bool { self.runs.iter().any(|r| r.status.running()) }

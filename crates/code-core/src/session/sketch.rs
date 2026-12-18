@@ -82,7 +82,7 @@ pub enum SketchEvent {
     Cached { hit: Box<cache::Hit>, proven: Vec<Lines> },
     /// The Context Pack, rendered, what it holds in a sentence for the confirmation, and the proven lines.
     Packed { pack: Vec<Part>, summary: String, proven: Vec<Lines> },
-    Progress(String),
+    Progress(Progress),
     /// The run ended; `kept` is the last refused attempt, checked again with its unresolved lines Claimed.
     Finished { outcome: Box<Outcome>, model: Model, limit: u64, kept: Option<Sketch> },
     Failed(String),
@@ -689,7 +689,7 @@ impl Session {
         let Some(run) = self.state.sketch.as_mut().and_then(|v| v.run_of(request)).filter(|r| r.status.running()) else { return Effect::default() };
         match event {
             SketchEvent::Proposed(_) => Effect::default(),
-            SketchEvent::Progress(line) => { run.note(line); repaint }
+            SketchEvent::Progress(p) => { run.progress(&p); repaint }
             SketchEvent::Failed(why) => {
                 run.note(why.clone());
                 run.status = Status::Failed(why);
@@ -815,6 +815,7 @@ impl Session {
         let (unit, label, scope) = (view.unit.clone(), view.label.clone(), view.scope);
         let Some(run) = view.run_of(request).filter(|r| r.status.running()) else { return Effect::default() };
         run.status = Status::Asking { agent: agent.id.clone() };
+        run.wait = Default::default();
         run.note(format!("Asking {}", agent.id));
         let case = run.case.clone();
         #[cfg(any(test, feature = "test-support"))]
@@ -836,9 +837,10 @@ impl Session {
             let asked = lenz_agent::run::Ask { system: ask::SKETCH_SYSTEM, question: &text, limits: ask::limits(&agent) };
             let place = Place { root: workspace.root(), relay: &relay };
             let given = Given { pack, ..Given::default() };
+            let mut news = crate::agent::wait::News::default();
             let mut progress = |p: Progress| {
-                let Some(line) = p.line() else { return };
-                let _ = progress_tx.send_blocking(Completion::Sketch { request, event: SketchEvent::Progress(line) });
+                if !news.is(&p) { return; }
+                let _ = progress_tx.send_blocking(Completion::Sketch { request, event: SketchEvent::Progress(p) });
             };
             let outcome = runner.run(&agent, key, &mut toolbox, asked, &given, place, &cancel, &mut progress);
             drop(toolbox);

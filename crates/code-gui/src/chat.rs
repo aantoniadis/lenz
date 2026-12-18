@@ -37,6 +37,8 @@ pub(super) struct ChatLayout {
     /// The transcript's rows and the part of them that shows.
     pub body: Bounds<Pixels>,
     pub rows: std::rc::Rc<Vec<Row>>,
+    /// For the turns whose row says what an Agent does now: how far the light over it is, and how long it has taken.
+    pub waits: Vec<(usize, std::time::Duration, String)>,
     pub first: usize,
     pub visible: usize,
     pub chips: Vec<Chip>,
@@ -108,7 +110,7 @@ impl ChatLayout {
                     let hit = match mark {
                         Mark::Cite(cite) => ChatHit::Cite { turn: row.turn, cite: *cite },
                         Mark::Open { kind, view } => ChatHit::Open { kind: *kind, view: *view },
-                        Mark::Strong | Mark::Emphasis | Mark::Code | Mark::Link => return None,
+                        Mark::Strong | Mark::Emphasis | Mark::Code | Mark::Link | Mark::Live => return None,
                     };
                     Some((self.cite_bounds(shown, row, range, char_w), hit))
                 })),
@@ -267,10 +269,13 @@ impl ReaderView {
             let h = offered.len() as f32 * line_h() + 2.0 * GAP;
             (rect(x + PAD, f32::from(body.bottom()) - h, width - 2.0 * PAD, h), offered)
         });
+        let now = std::time::Instant::now();
+        let waits = rows.iter().skip(first).take(visible + 1).filter(|r| r.marks.iter().any(|(_, mark)| *mark == Mark::Live))
+            .filter_map(|r| self.session.state().chat_wait(r.turn).map(|w| (r.turn, now.saturating_duration_since(w.since()), w.meter(now)))).collect();
         let dropping = self.chat_drop;
         let hint_text = if dropping { "Drop to attach" } else { view.hint(self.chat_focus) };
         Some(ChatLayout {
-            bounds: rect(x, top, width, bottom - top), buttons, body, rows, first, visible, chips, target, tip, mention,
+            bounds: rect(x, top, width, bottom - top), buttons, body, rows, waits, first, visible, chips, target, tip, mention,
             field: rect(x + PAD, field_top, width - 2.0 * PAD, field_h), draft, cursor, lines, line_first,
             hint, hint_text, focused: self.chat_focus, dropping,
         })
@@ -421,6 +426,23 @@ fn paint_row(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content
     let _ = line.paint(at, px(m.line_h), gpui::TextAlign::Left, None, window, cx);
 }
 
+/// What an Agent does now, with a light moving over it, and at the row's end how long it has taken where that fits.
+#[allow(clippy::too_many_arguments)]
+fn paint_live(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content::theme::Palette, (x, y, w): (f32, f32, f32), text: &str, ground: u32, wait: Option<&(usize, std::time::Duration, String)>, char_w: f32) {
+    let Some((_, elapsed, meter)) = wait else { return lenz_gpui::text(window, cx, m, x, y, text, quiet(p, ground)) };
+    let cols = lenz_content::wrap::width(text);
+    let mut at = 0;
+    let runs: Vec<gpui::TextRun> = text.chars().map(|c| {
+        let color = code_core::agent::wait::color(p, ground, at, cols, *elapsed);
+        at += lenz_content::wrap::width(c.encode_utf8(&mut [0; 4]));
+        gpui::TextRun { len: c.len_utf8(), font: m.font.clone(), color: lenz_gpui::color(color), background_color: None, underline: None, strikethrough: None }
+    }).collect();
+    let line = window.text_system().shape_line(gpui::SharedString::from(text.to_owned()), px(m.font_size), &runs, None);
+    let _ = line.paint(gpui::point(px(x), px(y)), px(m.line_h), gpui::TextAlign::Left, None, window, cx);
+    let end = lenz_content::wrap::width(meter) as f32 * char_w;
+    if (cols + 2) as f32 * char_w + end <= w { lenz_gpui::text(window, cx, m, x + w - end, y, meter, quiet(p, ground)); }
+}
+
 /// Paints the pane at the window's origin `(x0, y0)`; `hot` is the control under the pointer.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content::theme::Palette, x0: f32, y0: f32, l: &ChatLayout, char_w: f32, hot: Option<Bounds<Pixels>>) {
@@ -474,6 +496,10 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
         for (n, row) in shown() {
             let y = by + n as f32 * line_h();
             match row.kind {
+                _ if row.marks.iter().any(|(_, mark)| *mark == Mark::Live) => {
+                    let ground = if asked(row) { lift } else { p.sidebar_bg };
+                    paint_live(window, cx, m, p, (tx, y, bw - 2.0 * PAD), &row.text, ground, l.waits.iter().find(|(turn, ..)| *turn == row.turn), char_w);
+                }
                 RowKind::Blank => {}
                 RowKind::Rule => lenz_gpui::fill(window, tx, y + line_h() / 2.0, bw - 2.0 * PAD, 1.0, p.border),
                 RowKind::Code => {

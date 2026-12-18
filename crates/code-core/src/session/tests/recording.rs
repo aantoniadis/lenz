@@ -658,7 +658,7 @@ mod languages {
         record(&mut f.s);
         settle(&mut f.s, |s| !s.recording());
         assert!(f.s.recording_prompt().is_none(), "refused before any plan");
-        assert!(view(&f.s).log.iter().any(|l| l.contains("refused")), "{:?}", view(&f.s).log);
+        assert!(view(&f.s).log.iter().any(|l| l.contains("sent the result back")), "{:?}", view(&f.s).log);
     }
 
     /// Node with type stripping: 22.6 or later.

@@ -304,6 +304,8 @@ pub(crate) struct App {
     /// The chat pane's width while its left edge is dragged.
     #[cfg(feature = "ai")]
     pub(crate) chat_drag: Option<u16>,
+    /// When to draw the light over what an Agent does now again.
+    pub(crate) agent_light: Option<Instant>,
     /// Keys go to the Sketch panel's list.
     #[cfg(feature = "ai")]
     pub sketch_focus: bool,
@@ -419,6 +421,7 @@ impl App {
             chat_hover: None,
             #[cfg(feature = "ai")]
             chat_drag: None,
+            agent_light: None,
             #[cfg(feature = "ai")]
             sketch_focus: false,
             #[cfg(feature = "ai")]
@@ -680,7 +683,7 @@ impl App {
         self.sync_change_inspector();
     }
     pub fn next_deadline(&self) -> Option<Instant> {
-        if self.source_redraw { Some(Instant::now()) } else { self.hover.map(|h| h.due) }
+        if self.source_redraw { Some(Instant::now()) } else { self.hover.map(|h| h.due).into_iter().chain(self.agent_light).min() }
     }
     fn hover_current(&self, hover: Hover) -> bool {
         self.modal.is_none()
@@ -694,7 +697,7 @@ impl App {
                 })
     }
     pub fn tick(&mut self, now: Instant) -> bool {
-        let repaint = std::mem::take(&mut self.source_redraw);
+        let repaint = std::mem::take(&mut self.source_redraw) | self.agent_light.take_if(|at| *at <= now).is_some();
         let Some(hover) = self.hover else {
             return repaint;
         };
