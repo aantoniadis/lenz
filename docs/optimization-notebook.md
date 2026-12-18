@@ -4,6 +4,60 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## AI code understanding — 2026-12-18
+
+Lenz Code with the `ai` feature (Lineage, Sketch, Recording, the AI Agents dialog) against `main`'s merge base
+(`49b4143`), which has none of it. Candidates from `ff2297f`, built twice: `ai` (the default) and with
+`--no-default-features` (AI compiled out). Normal release profiles, the terminal app built alone; private Xvfb with
+lavapipe on a 4-CPU Linux container. Three rounds, each running the three builds in rotated order through
+`code-launch-bench.py` (20 trials), `code-editor-gui-bench.py` (30 rounds) and `code-tui-bench.py` (100,000 lines,
+30 rounds, 10 s stress). Ranges are the three rounds' medians, in baseline, AI out, AI in order:
+
+- GUI warm launch 223.2–244.3, 219.6–229.0, 223.8–244.0 ms; fresh-cache 229.4–237.6, 219.8–232.5, 221.6–233.6 ms.
+  Edit 5.6–7.9, 2.9–6.6, 3.9–5.7 ms; Undo 12.1–13.6, 3.4–12.6, 12.6–13.7 ms; Save 14.0–15.1, 12.4–16.3,
+  15.4–16.9 ms. No direction holds across rounds.
+- GUI ten tabs settled 214.8–215.4, 218.8–219.3, 216.3–217.2 MiB; editor settled 205.6–207.1, 208.8–209.7,
+  209.4–215.2 MiB. Five idle launches read from `smaps_rollup` put the difference in file-backed pages: anonymous
+  memory 56.1, 55.9 and 56.1 MiB, file pages 106.2, 107.8 and 107.7 MiB (medians).
+- TUI first content 25.7–32.1, 23.9–29.1, 26.3–31.2 ms; input first byte 1.3–1.4, 1.2–1.4, 1.2–1.4 ms; stress
+  1.4–1.7, 1.5–1.7, 1.5–1.8 ms; idle CPU 0 in all. Settled RSS 49.6–53.3, 50.4–54.1, 54.9–55.2 MiB, peak
+  55.3–63.4, 56.0–64.2, 65.0–65.2 MiB. Six more alternating baseline/AI pairs overlap (settled 53.3–59.2 against
+  50.6–60.9 MiB, peak 63.4–64.8 against 56.7–66.9 MiB): the bimodal settled level of the 2026-12-07 entry. Idle TUI
+  anonymous memory 9.6, 9.6 and 9.8 MiB, file pages 13.2, 14.3 and 14.7 MiB (medians of five).
+- Stripped executables: `lenz-code` 98,081,912, 98,053,112 and 105,614,080 B (AI in: +7.5 MB, +7.7%);
+  `lenz-code-tui` 69,659,464, 69,791,432 and 78,393,624 B (+8.7 MB, +12.5%). The cost of building AI in, which is
+  the default; `--no-default-features` takes it out.
+- Idle with an Agent configured: under `strace` with an `agents.toml` present (TUI keys then quit; GUI 12 s), the AI
+  build opens no Agents, secrets or Agent-result file and connects nowhere; the same four D-Bus connection attempts
+  occur in all three builds. `agents.toml` is read only when an AI command runs, so configured-and-idle and
+  not-configured share one path.
+- The declaration index is unchanged since the baseline (`index.rs`, `project.rs`); the new syntax analysis
+  (`highlight/sites.rs`, `cases.rs`) is called only by Agent work.
+
+Agent work (release probes in `session/tests/ai_perf.rs`, `--ignored`):
+
+- `ai_context_release_probe`, 10,000 generated Rust files in 200 folders: index 3.35–3.41 s; a question's capture
+  0.36–0.38 ms; project profile about 10 ms; repository map 205–226 ms (its 5,000-file cap, 25,000 symbols); Context
+  Pack 217–223 ms within a 24,000-character budget. RSS 46 → 68–69 MiB after the first map, then flat.
+- Inconclusive, pending agreement: the map keeps each read file's text until it has its names. Four variants that
+  count while reading saved 8–11 MiB of that high-water mark and were all slower, each alternated three times with
+  the kept map (about 206 ms): reading twice 313–326 ms at 57.9 MiB; a per-file seen set of every word 262–266 ms at
+  about 60.5 MiB; one table of every word with a last-text stamp 232–236 ms (SipHash) and 215–218 ms (foldhash) at
+  58–60 MiB; counting every indexed declaration name while reading (no word table) 225–226 ms at 59–60 MiB, as the
+  candidate set is twice the mapped one. None was kept.
+- `ai_panes_release_probe` (workload 2), 2,000 and 4,000 cycles each of Lineage ask, Replay and Close, and of the
+  Sketch picker, Choose and Close, with a scripted Agent: Lineage 0.42–0.47 ms, Sketch 2.2–2.4 ms of core work per
+  cycle; every Close left no pane, chips or fades. Sketch is flat (70.4–73.2 MiB across 2,000 cycles; 71.5–71.7
+  across 4,000). Lineage rises over its first 1,000 cycles to about 80 MiB and then holds 80–86 MiB. A first phase
+  that only moves between the same two files with no Agent rises faster (35 → 62–66 MiB over 2,000 cycles), and a
+  temporary copy of that loop in the baseline grew the same way (30–33 → 55–60 MiB) and levelled at 68–71 MiB by
+  3,000 cycles, so the rise belongs to navigation and the allocator, not to AI. `MALLOC_ARENA_MAX=2` did not
+  change it. Workload 1 also kept every question and Pack that test builds record, and grew about 1 KiB a cycle
+  more; workload 2 drops them each cycle.
+
+Not measured: Lenz SQL (also builds `ai` by default), real Agents over the network (only the scripted Agent and
+the Agent-free idle path), GPU memory, macOS and Windows.
+
 ## Lenz SQL release validation — 2026-12-07
 
 The first full measurement of Lenz SQL (SQLite, DuckDB through the CLI, PostgreSQL, Redshift untested), and Lenz Code

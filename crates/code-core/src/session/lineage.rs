@@ -126,6 +126,10 @@ impl Session {
     #[cfg(any(test, feature = "test-support"))]
     pub fn lineage_packs_for_test(&self) -> &[String] { &self.lineage_env.packs }
 
+    /// Drops the Packs kept for tests, so a long probe measures only what a release build keeps.
+    #[cfg(test)]
+    pub(crate) fn forget_lineage_packs_for_test(&mut self) { self.lineage_env.packs = Vec::new(); }
+
     /// The command a Lineage menu item runs.
     pub(crate) fn lineage_command_of(id: CommandId) -> Option<LineageCommand> { command_of(id) }
 

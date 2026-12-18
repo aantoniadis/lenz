@@ -127,7 +127,7 @@ fn ai_context_release_probe() {
 }
 
 /// A session with `files` in a project, a local Agent answering `answers` for Lineage and Sketch, and `file` open.
-fn ai_session(d: &Path, files: &[(&str, &str)], answers: Vec<String>, file: &str) -> (Session, PathBuf) {
+fn ai_session(d: &Path, files: &[(&str, &str)], answers: Vec<String>, file: &str) -> (Session, PathBuf, Arc<ScriptedAgent>) {
     let mut s = session(&d.join("session"));
     let paths = AgentsPaths { agents: d.join("config/lenz/agents.toml"), secrets: d.join("config/lenz/secrets.toml") };
     s.set_agents_env(paths.clone(), Arc::new(TestAgentsHost::default()));
@@ -140,13 +140,22 @@ fn ai_session(d: &Path, files: &[(&str, &str)], answers: Vec<String>, file: &str
     settle(&mut s, |s| s.state().project.is_some());
     let agent = Arc::new(ScriptedAgent { answers, ..Default::default() });
     s.set_lineage_env(agent.clone(), None);
-    s.set_sketch_env(agent, None);
+    s.set_sketch_env(agent.clone(), None);
     open(&mut s, Command::Open(root.join(file)), file);
-    (s, root)
+    (s, root, agent)
+}
+
+/// What only a test build keeps (each question and Pack, for assertions), dropped so memory shows what a release
+/// build keeps. Workload version 2: version 1 kept them and grew by about 1 KiB a cycle.
+fn forget_test_records(s: &mut Session, agent: &ScriptedAgent) {
+    s.forget_lineage_packs_for_test();
+    s.forget_sketch_packs_for_test();
+    *agent.asked.lock().unwrap() = Vec::new();
 }
 
 /// Lineage and Sketch opened, used and closed again and again (a scripted Agent; Replay opens each step's file):
 /// memory is sampled every 25 cycles and must settle in a stable range, and every Close leaves no pane, chip or fade.
+/// A first phase only moves between the same files, with no Agent, so Lineage's memory can be read against it.
 #[test]
 #[ignore = "explicit release probe: AI pane open/close memory stability"]
 fn ai_panes_release_probe() {
@@ -154,10 +163,21 @@ fn ai_panes_release_probe() {
     let cycles: usize = std::env::var("LENZ_AI_PANES_CYCLES").ok().and_then(|c| c.parse().ok()).unwrap_or(300);
     let start = std::time::Instant::now();
     let mut samples = vec![serde_json::json!({"phase": "start", "cycle": 0, "seconds": 0.0, "rss_mib": memory_mib()})];
+    // The same files opened and moved between with no Agent: what navigation alone costs, for comparison.
+    {
+        let d = tempfile::tempdir().unwrap();
+        let (mut s, root, _agent) = ai_session(d.path(), &[("cart.rb", lineage_demo::CART), ("orders.rb", lineage_demo::ORDERS)], Vec::new(), "cart.rb");
+        for cycle in 1..=cycles {
+            open(&mut s, Command::Open(root.join("cart.rb")), "cart.rb");
+            s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+            open(&mut s, Command::Open(root.join("orders.rb")), "orders.rb");
+            if cycle % 25 == 0 { samples.push(serde_json::json!({"phase": "navigation", "cycle": cycle, "seconds": start.elapsed().as_secs_f64(), "rss_mib": memory_mib()})); }
+        }
+    }
     let mut lineage_ms = Vec::new();
     {
         let d = tempfile::tempdir().unwrap();
-        let (mut s, root) = ai_session(d.path(), &[("cart.rb", lineage_demo::CART), ("orders.rb", lineage_demo::ORDERS)], vec![lineage_demo::answer()], "cart.rb");
+        let (mut s, root, agent) = ai_session(d.path(), &[("cart.rb", lineage_demo::CART), ("orders.rb", lineage_demo::ORDERS)], vec![lineage_demo::answer()], "cart.rb");
         for cycle in 1..=cycles {
             open(&mut s, Command::Open(root.join("cart.rb")), "cart.rb");
             s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
@@ -171,13 +191,14 @@ fn ai_panes_release_probe() {
             s.dispatch(Command::Lineage(LineageCommand::Close));
             let tab = s.state().active().map(|t| t.id).expect("a tab");
             assert!(s.state().lineage().is_none() && s.state().lineage_chips(tab).is_empty());
+            forget_test_records(&mut s, &agent);
             if cycle % 25 == 0 { samples.push(serde_json::json!({"phase": "lineage", "cycle": cycle, "seconds": start.elapsed().as_secs_f64(), "rss_mib": memory_mib()})); }
         }
     }
     let mut sketch_ms = Vec::new();
     {
         let d = tempfile::tempdir().unwrap();
-        let (mut s, _root) = ai_session(d.path(), &[("shipping.rb", sketch_demo::SHIPPING), ("orders.rb", sketch_demo::ORDERS)], vec![sketch_demo::express()], "shipping.rb");
+        let (mut s, _root, agent) = ai_session(d.path(), &[("shipping.rb", sketch_demo::SHIPPING), ("orders.rb", sketch_demo::ORDERS)], vec![sketch_demo::express()], "shipping.rb");
         s.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
         settle(&mut s, |s| s.disabled(CommandId::SketchCase).is_none());
         for cycle in 1..=cycles {
@@ -191,12 +212,13 @@ fn ai_panes_release_probe() {
             s.dispatch(Command::Sketch(SketchCommand::Close));
             let tab = s.state().active().map(|t| t.id).expect("a tab");
             assert!(s.state().sketch().is_none() && s.state().sketch_fades(tab).is_empty());
+            forget_test_records(&mut s, &agent);
             if cycle % 25 == 0 { samples.push(serde_json::json!({"phase": "sketch", "cycle": cycle, "seconds": start.elapsed().as_secs_f64(), "rss_mib": memory_mib()})); }
         }
     }
     samples.push(serde_json::json!({"phase": "end", "cycle": cycles, "seconds": start.elapsed().as_secs_f64(), "rss_mib": memory_mib()}));
     eprintln!("AI_PANES_PROBE {}", serde_json::json!({
-        "workload_version": 1, "cycles_each": cycles, "seconds": start.elapsed().as_secs_f64(),
+        "workload_version": 2, "cycles_each": cycles, "seconds": start.elapsed().as_secs_f64(),
         "lineage_ms_median": median(lineage_ms), "sketch_ms_median": median(sketch_ms),
         "samples": samples, "memory_kind": memory_kind(),
         "correctness": "every Lineage has 4 steps and Replay opens orders.rb; every Sketch run is Done; every Close leaves no pane, chips or fades",

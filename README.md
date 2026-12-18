@@ -494,6 +494,13 @@ unmeasured.
 
 ### Lenz Code
 
+Building in the AI features (the default) left launch, editing and terminal input within the baseline's round-to-round
+spread in alternating Linux release rounds. The executables grow by **7.5 MB** (GUI) and **8.7 MB** (TUI), and
+file-backed resident pages by about **1.5 MiB**; heap is unchanged. With an Agent configured and idle, Lenz reads no
+Agent file and opens no connection. A Context Pack for a 10,000-file project takes about **220 ms**, and repeated
+Lineage and Sketch panes settle in a stable memory range. A leaner repository map is **pending agreement**: it saves
+about 9 MiB and is 5–10% slower. See the [notebook entry](docs/optimization-notebook.md#ai-code-understanding--2026-12-18).
+
 Running Ruby tests leaves ordinary files unchanged. A test file's background parse takes **2–10%** longer, after its text
 is shown: **25.5→27.9 ms** at 56 KB and **495.7→520.3 ms** at 1 MiB. Drawing it with a run control on every test costs
 about **34 µs** more per desktop frame (**274→308 µs**). These figures come from alternating Linux release pairs. Both

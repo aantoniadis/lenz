@@ -78,3 +78,18 @@ fn a_pack_sends_the_asked_method_first_and_fits_any_budget() {
     let missing = Ask { target: Wanted { file: "app/models/order.rb".into(), lines: Lines { start: 40, end: 41 }, why: "asked".into(), focus: None }, ..ask };
     assert_eq!(ws.pack(&missing, 1_000, &Cancel::default()).unwrap_err(), "app/models/order.rb has no line 40");
 }
+
+/// The map's second pass reads each picked file again: an open document's unsaved text counts, and a code file that
+/// turns out binary is skipped rather than counted.
+#[test]
+fn the_map_counts_open_documents_text_and_skips_binary_code_files() {
+    let (d, ws) = project(&[("lib/money.rb", MONEY), ("app/models/cart.rb", "class Cart\nend\n"), ("app/blob.rb", "x")]);
+    std::fs::write(d.path().join("app/blob.rb"), b"Money\0\x01\x02").unwrap();
+    let unsaved = "class Cart\n  def total\n    Money.new(1)\n  end\nend\n";
+    let document = crate::document::Document::decode(d.path().join("app/models/cart.rb"), 1, unsaved.as_bytes());
+    let ws = ws.with_open("app/models/cart.rb".into(), std::sync::Arc::new(crate::text::TextSnapshot::from_document(crate::text::BufferId(1), &document)));
+    let (map, counted) = ws.repo_map(&Cancel::default()).unwrap();
+    assert_eq!(map.files.iter().map(|f| (f.file.as_str(), f.score)).collect::<Vec<_>>(), [("lib/money.rb", 1), ("app/models/cart.rb", 0)],
+        "Money is mentioned only in the cart's unsaved text; the binary file's bytes count for nothing");
+    assert_eq!((counted.files, counted.skipped), (2, 1));
+}

@@ -154,6 +154,10 @@ impl Session {
     #[cfg(any(test, feature = "test-support"))]
     pub fn sketch_packs_for_test(&self) -> &[String] { &self.sketch_env.packs }
 
+    /// Drops the Packs kept for tests, so a long probe measures only what a release build keeps.
+    #[cfg(test)]
+    pub(crate) fn forget_sketch_packs_for_test(&mut self) { self.sketch_env.packs = Vec::new(); }
+
     /// The command a Sketch menu item runs.
     pub(crate) fn sketch_command_of(id: CommandId) -> Option<SketchCommand> { command_of(id) }
 
