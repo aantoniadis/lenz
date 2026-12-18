@@ -111,7 +111,7 @@ fn cases_are_proposed_from_branches_and_callers_and_a_chosen_case_is_sketched_wi
     // Selecting a line highlights its Origins; a line the Sketch does not have changes nothing.
     sketch(s, SketchCommand::Select { run: 0, line: 1 });
     assert_eq!(view(s).selected, Some((0, 1)));
-    assert_eq!(s.state().sketch_origins(tab), [6..=7]);
+    assert_eq!(s.state().sketch_origins(tab), std::iter::once(6..=7).collect::<Vec<_>>());
     sketch(s, SketchCommand::Select { run: 0, line: 9 });
     assert_eq!(view(s).selected, Some((0, 1)));
 
@@ -161,7 +161,7 @@ fn compare_asks_a_second_case_and_lines_the_sketches_up() {
     // The editor fades the selected run's lines.
     sketch(s, SketchCommand::Select { run: 1, line: 1 });
     let tab = shipping_tab(s);
-    assert_eq!(s.state().sketch_origins(tab), [3..=4]);
+    assert_eq!(s.state().sketch_origins(tab), std::iter::once(3..=4).collect::<Vec<_>>());
     assert!(s.state().sketch_fades(tab).contains(&(7, FadeBy::Proven)));
 
     sketch(s, SketchCommand::EndCompare);

@@ -100,7 +100,7 @@ fn tui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks() {
     let tab = a.session.state().active().unwrap().id();
     key(&mut a, KeyCode::Down, KeyModifiers::NONE);
     assert_eq!(selected(&a), Some((0, 1)));
-    assert_eq!(a.session.state().sketch_origins(tab), [6..=7]);
+    assert_eq!(a.session.state().sketch_origins(tab), std::iter::once(6..=7).collect::<Vec<_>>());
     key(&mut a, KeyCode::End, KeyModifiers::NONE);
     assert_eq!(selected(&a), Some((0, 2)));
     key(&mut a, KeyCode::Up, KeyModifiers::NONE);
