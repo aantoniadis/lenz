@@ -946,7 +946,7 @@ fn tui_chat_an_at_sign_lists_the_projects_files_for_keys_and_clicks_in_any_size(
         for width in [1, 12, 30, 100] {
             a.focus = Focus::Chat;
             let rows = offered(&mut a, width, height);
-            assert!(rows.is_empty() || rows.iter().any(|(n, _)| *n == 1), "{width}x{height}: {rows:?}");
+            assert!(!a.chat_has_keys() || rows.iter().any(|(n, _)| *n == 1), "{width}x{height}: the keys are the list's, so it shows: {rows:?}");
         }
     }
     a.focus = Focus::Chat;

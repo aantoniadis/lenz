@@ -1174,11 +1174,21 @@ fn enter_waits_for_the_names_ranking_escape_closes_the_list_and_a_late_ranking_i
     chat(s, ChatCommand::PickMention(None));
     assert_eq!((view(s).draft.as_str(), view(s).pinned.len()), ("@tax", MAX_REFERENCES));
 
-    // Another folder: its own files, not the ones listed before.
+    // Scattered letters are no match; the starts of a path's words are.
+    chat(s, ChatCommand::Edit(field_edit::Command::Clear));
+    assert!(mention(s, "@ordb").is_empty());
+    chat(s, ChatCommand::Edit(field_edit::Command::Clear));
+    assert_eq!(mention(s, "@lt"), ["lib/tax.rb"]);
+
+    // Another folder: its own files, and until they are known nothing of the ones listed before.
+    chat(s, ChatCommand::Edit(field_edit::Command::Clear));
+    assert_eq!(mention(s, "@tax"), ["lib/tax.rb"]);
     let other = d.path().join("other");
     std::fs::create_dir_all(&other).unwrap();
     std::fs::write(other.join("taxes.py"), "x = 1\n").unwrap();
     s.dispatch(Command::OpenRoot(other));
+    assert!(view(s).mention().is_some_and(|m| !m.ready && m.hits.is_empty()));
+    assert_eq!(key(s, "enter"), ChatKey::Ignored);
     settle(s, scanned);
     assert_eq!(offered(s), ["taxes.py"]);
 }

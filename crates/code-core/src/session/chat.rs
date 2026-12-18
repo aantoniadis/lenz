@@ -612,6 +612,12 @@ impl Session {
         });
     }
 
+    /// Another folder opens: what an `@word` listed was the old one's. The new folder's scan ranks the word again.
+    pub(super) fn chat_forget_mention(&mut self) {
+        self.chat_env.mention.fetch_add(1, Ordering::Relaxed);
+        if let Some(mention) = self.state.chat.as_mut().and_then(|v| v.mention.as_mut()) { (mention.hits, mention.at, mention.ready) = (Vec::new(), 0, false); }
+    }
+
     /// The open tabs' files in the project, the active one first.
     fn chat_open_files(&self) -> Vec<String> {
         let Some(project) = self.state.project.as_ref() else { return Vec::new() };

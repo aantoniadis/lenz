@@ -248,8 +248,9 @@ impl ReaderView {
         if running && width >= cancel_w + 2.0 * PAD {
             buttons.push((rect(x + width - PAD - cancel_w, bottom - hint_h, cancel_w, line_h()), ChatHit::Cancel, true));
         }
-        // Over the transcript's last rows, as wide as the composer: as many rows as it has room for.
-        let room = ((f32::from(body.size.height) - 2.0 * GAP) / line_h()).floor().max(0.0) as usize;
+        // Over the transcript's last rows, as wide as the composer: as many rows as it has room for, and one in the
+        // shortest pane, so the keys never act on a list that is not drawn.
+        let room = ((f32::from(body.size.height) - 2.0 * GAP) / line_h()).floor().max(1.0) as usize;
         let offered = view.mention_rows(self.chat_focus, (((width - 2.0 * PAD) / self.char_w).floor() as usize).saturating_sub(2), room);
         let mention = (!offered.is_empty()).then(|| {
             let h = offered.len() as f32 * line_h() + 2.0 * GAP;

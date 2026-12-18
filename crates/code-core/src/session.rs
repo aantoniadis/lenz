@@ -10921,7 +10921,7 @@ impl Session {
         self.places_file = None;
         // A Lineage is about the folder it was asked in, and so are a chat's turns and references.
         #[cfg(feature = "ai")]
-        { self.close_lineage(); self.chat_reset(); }
+        { self.close_lineage(); self.chat_reset(); self.chat_forget_mention(); }
         self.state.project = Some(Project::new(root.clone(), generation, self.state.settings.folders_first));
         // Trust is decided on the folder with its links resolved (one lookup as it opens); a dialog about the folder
         // before it does not apply.

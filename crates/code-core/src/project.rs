@@ -681,23 +681,25 @@ pub fn rank_near(batches: &[Arc<[Entry]>], query: &str, nearby: &Nearby, current
 }
 
 /// The best `limit` files of `batches` for `query`, and with `folders` the folders that hold them (`true`), ranked as
-/// [`rank`] ranks. `None` once `current` says the query or project was superseded.
+/// [`rank`] ranks. A path holds the query whole or at its words' starts: in a short list, scattered letters are noise.
+/// `None` once `current` says the query or project was superseded.
 #[cfg(feature = "ai")]
 pub(crate) fn rank_with_folders(batches: &[Arc<[Entry]>], query: &str, folders: bool, limit: usize, current: impl Fn() -> bool) -> Option<Vec<(Arc<str>, bool)>> {
     let q = query.to_lowercase();
     let parent = |path: &str| path.rfind('/').unwrap_or(0);
+    let score = |q: &str, lower: &str, path: &str| lenz_content::fuzzy::score_lowered(q, lower, path.len()).filter(|_| lower.contains(q) || lenz_content::fuzzy::word_starts(q, path));
     let mut hits: Vec<(i64, &str, bool)> = Vec::new();
     let best = |hits: &mut Vec<(i64, &str, bool)>| { hits.sort_by_key(|h| std::cmp::Reverse(h.0)); hits.truncate(limit); };
     let (mut seen, mut last) = (std::collections::HashSet::new(), "");
     for (i, e) in batches.iter().flat_map(|b| b.iter()).enumerate() {
         if i % 4096 == 0 && !current() { return None; }
-        if let Some(score) = lenz_content::fuzzy::score_lowered(&q, &e.lower, e.path.len()) { hits.push((score, &e.path, false)); }
+        if let Some(score) = score(&q, &e.lower, &e.path) { hits.push((score, &e.path, false)); }
         // A folder's files come together, so most paths stop at the first comparison.
         let mut folder = &e.path[..parent(&e.path)];
         if folders && folder != last {
             last = folder;
             while !folder.is_empty() && seen.insert(folder) {
-                if let Some(score) = lenz_content::fuzzy::score_lowered(q.trim_end_matches('/'), &folder.to_lowercase(), folder.len()) { hits.push((score, folder, true)); }
+                if let Some(score) = score(q.trim_end_matches('/'), &folder.to_lowercase(), folder) { hits.push((score, folder, true)); }
                 folder = &folder[..parent(folder)];
             }
         }

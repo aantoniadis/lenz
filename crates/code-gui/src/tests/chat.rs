@@ -865,6 +865,26 @@ fn gui_chat_an_at_sign_lists_the_projects_files_for_keys_and_clicks(cx: &mut Tes
     v.simulate_click(at, gpui::Modifiers::default());
     assert_eq!(draft(&mut v, &f), "compare orders.rb with cart.rb ");
     assert!(f.view.read_with(&v, |r, _| r.chat_has_keys_for_test()));
+    // Whatever the window's size and theme, a pane with the keys shows the highlighted row, inside the pane.
+    v.simulate_input("@r");
+    assert_eq!(offered(cx, &mut v, &f).len(), 2);
+    v.simulate_keystrokes("down");
+    for theme in ["darcula", "github-light"] {
+        f.view.update(&mut v, |r, cx| r.dispatch(Command::Theme(ThemeCommand::Select(ThemeSelection::from_id(theme).unwrap())), cx));
+        for (w, h) in [(1100.0, 640.0), (420.0, 420.0), (300.0, 200.0), (900.0, 150.0), (180.0, 140.0), (1.0, 1.0), (1100.0, 640.0)] {
+            v.simulate_resize(size(px(w), px(h)));
+            draw(&mut v);
+            f.view.update_in(&mut v, |r, window, cx| if !r.chat_focus { r.run(CommandId::AiChat, window, cx) });
+            draw(&mut v);
+            f.view.update(&mut v, |r, _| {
+                let Some(l) = r.chat_layout() else { return assert!(!r.chat_focus, "{w}x{h}") };
+                let (list, rows) = l.mention.as_ref().unwrap_or_else(|| panic!("{w}x{h}: the keys are the list's, so it shows"));
+                assert!(rows.iter().any(|row| row.selected), "{w}x{h}: {rows:?}");
+                assert!(list.top() >= l.bounds.top() && list.bottom() <= l.field.top() && list.left() >= l.bounds.left() && list.right() <= l.bounds.right(), "{w}x{h}: {list:?} in {:?}", l.bounds);
+            });
+        }
+    }
+    v.simulate_keystrokes("backspace backspace");
     // Escape closes the list only; the second one leaves the pane.
     v.simulate_input("@ord");
     assert!(!offered(cx, &mut v, &f).is_empty());
