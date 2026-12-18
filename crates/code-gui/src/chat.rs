@@ -255,9 +255,14 @@ impl ReaderView {
                 Some(why) => self.dispatch(Command::Notice(why.into()), cx),
                 None => self.run(id, window, cx),
             },
+            // Only to a panel that is on screen: a key must not reach (and Escape close) one that is not.
             ChatAct::Go(kind) => {
-                (self.lineage_focus, self.sketch_focus) = match kind { CardKind::Lineage => (true, false), CardKind::Sketch => (false, true) };
-                self.log_focus = false;
+                let shown = match kind { CardKind::Lineage => self.lineage_layout().is_some(), CardKind::Sketch => self.sketch_layout().is_some() };
+                if shown {
+                    (self.lineage_focus, self.sketch_focus) = match kind { CardKind::Lineage => (true, false), CardKind::Sketch => (false, true) };
+                    self.log_focus = false;
+                    self.chat_focus = false;
+                }
             }
         }
     }

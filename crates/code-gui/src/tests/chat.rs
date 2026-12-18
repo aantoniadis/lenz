@@ -715,10 +715,10 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     settle(cx, &f, |r| matches!(r.session().state().lineage().map(|l| &l.status), Some(Status::Asking { .. })));
     let shown = rows(&mut v, &f);
     assert!(f.view.read_with(&v, |r, _| r.lineage_focus && !r.chat_focus), "the Lineage has the keys");
-    assert_eq!(shown, [row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Blank, ""), row(RowKind::Note, "Asking local…"), row(RowKind::Cites, "Open Lineage")]);
+    assert_eq!(shown, [row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Sent, "Asking local…"), row(RowKind::Blank, ""), row(RowKind::Cites, "Open Lineage")]);
     tracer.hold.store(false, Relaxed);
     settle(cx, &f, |r| r.session().state().lineage().is_some_and(|l| l.status == Status::Done));
-    assert_eq!(rows(&mut v, &f)[2..], [row(RowKind::Note, "4 steps"), row(RowKind::Cites, "Open Lineage")]);
+    assert_eq!(rows(&mut v, &f)[1..], [row(RowKind::Sent, "4 steps"), row(RowKind::Blank, ""), row(RowKind::Cites, "Open Lineage")]);
 
     // The text takes the keys by a press; the card's control gives them to the Lineage again. Both themes draw it.
     let text = panes(&mut v, &f)[0].1.center();
@@ -733,6 +733,43 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     v.simulate_click(open, Modifiers::default());
     draw(&mut v);
     assert!(f.view.read_with(&v, |r, _| r.lineage_focus && !r.chat_focus && !r.sketch_focus));
+    // With Logs in front, and then the terminal: the control takes the keys from each, to a Lineage on screen.
+    let logs = f.view.read_with(&v, |r, _| r.activity_button().expect("the status bar's Logs").0.center());
+    v.simulate_click(logs, Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.log_focus && !r.lineage_focus));
+    let open = control(&mut v, &f, ChatHit::Open(CardKind::Lineage));
+    v.simulate_click(open, Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| r.lineage_focus && !r.log_focus && !r.chat_focus && r.lineage_layout().is_some()));
+    v.simulate_click(logs, Modifiers::default());
+    choose_menu_command(&mut v, &f, CommandId::FocusTerminal);
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.session().state().terminal().focused() && !r.lineage_focus));
+    let open = control(&mut v, &f, ChatHit::Open(CardKind::Lineage));
+    v.simulate_click(open, Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| r.lineage_focus && !r.session().state().terminal().focused() && !r.chat_focus && r.lineage_layout().is_some()));
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Terminal(code_core::terminal::Command::Hide), cx));
+    // A window with room for the pane and none for the Lineage: the control leaves the keys in the composer, so
+    // no key reaches (and Escape does not close) a Lineage that is not on screen.
+    let mut hidden = false;
+    for h in (120..=320).rev().step_by(4) {
+        v.simulate_resize(size(px(1100.0), px(h as f32)));
+        draw(&mut v);
+        let at = f.view.update(&mut v, |r, _| { let w = r.char_w; r.lineage_layout().is_none().then(|| r.chat_layout().and_then(|l| l.point_of(ChatHit::Open(CardKind::Lineage), w))).flatten() });
+        let Some(at) = at else { continue };
+        hidden = true;
+        v.simulate_click(at, Modifiers::default());
+        draw(&mut v);
+        assert!(f.view.read_with(&v, |r, _| !r.lineage_focus && r.chat_focus), "{h}: the keys stay in the composer");
+        v.simulate_keystrokes("escape");
+        assert!(f.view.read_with(&v, |r, _| r.session().state().lineage().is_some() && !r.chat_focus), "{h}: Escape leaves the composer and closes nothing");
+        break;
+    }
+    assert!(hidden, "some height shows the pane and not the Lineage");
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    draw(&mut v);
 
     // Sketch asks for a Case over the pane: dismissed, the composer has the keys again; a Case chosen, the Sketch
     // takes them, and the Lineage's card keeps what it said without the way to it.
@@ -757,8 +794,8 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     settle(cx, &f, |r| r.session().state().sketch().is_some_and(|s| s.runs[0].status == Status::Done));
     let shown = rows(&mut v, &f);
     assert!(f.view.read_with(&v, |r, _| r.sketch_focus && !r.chat_focus && r.session().state().lineage().is_none()));
-    assert_eq!(shown[..3], [row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Blank, ""), row(RowKind::Note, "4 steps")]);
-    assert!(shown[3..].starts_with(&[row(RowKind::Blank, ""), row(RowKind::Question, "Sketch  cost for speed = :express")]) && shown.ends_with(&[row(RowKind::Cites, "Open Sketch")]), "{shown:?}");
+    assert_eq!(shown[..2], [row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Sent, "4 steps")]);
+    assert!(shown[2..].starts_with(&[row(RowKind::Blank, ""), row(RowKind::Question, "Sketch  cost for speed = :express")]) && shown.ends_with(&[row(RowKind::Cites, "Open Sketch")]), "{shown:?}");
     let controls = |v: &mut VisualTestContext| f.view.update(v, |r, _| { let w = r.char_w; r.chat_layout().map(|l| (l.point_of(ChatHit::Open(CardKind::Sketch), w).is_some(), l.point_of(ChatHit::Open(CardKind::Lineage), w).is_some())) });
     assert_eq!(controls(&mut v), Some((true, false)));
 

@@ -689,7 +689,7 @@ fn the_panes_keys_chips_and_controls_mean_the_same_to_both_adapters() {
     let asks = [(CommandId::LineageCameFrom, "Came from"), (CommandId::LineageGoesTo, "Goes to"), (CommandId::SketchCase, "Sketch")];
     assert_eq!(ChatHit::ASKS.map(|hit| (hit.act(), hit.label(), hit.leaves())).to_vec(), asks.map(|(id, label)| (ChatAct::Run(id), label, false)).to_vec());
     for (kind, label) in [(CardKind::Lineage, "Open Lineage"), (CardKind::Sketch, "Open Sketch")] {
-        assert_eq!((ChatHit::Open(kind).act(), ChatHit::Open(kind).label(), ChatHit::Open(kind).leaves()), (ChatAct::Go(kind), label, true));
+        assert_eq!((ChatHit::Open(kind).act(), ChatHit::Open(kind).label(), ChatHit::Open(kind).leaves()), (ChatAct::Go(kind), label, false));
     }
     // The hint shows only while the pane has the keys and no answer runs.
     assert_eq!((view(&f.s).hint(true), view(&f.s).hint(false)), (crate::agent::chat::rows::HINT, ""));
@@ -756,10 +756,11 @@ fn a_lineage_or_sketch_asked_beside_a_chat_keeps_a_card_that_reads_its_view_unti
     assert_eq!(cards(&f.s), [Card { kind: CardKind::Lineage, view: request, title: "Where did count come from?".into(), notes: vec![("Gathering the code…".into(), false)] }]);
     assert!(view(&f.s).turns[1].card.is_some() && view(&f.s).running().is_some_and(|t| t.question == "Why to_i?"));
     assert_eq!((f.s.disabled(CommandId::CancelChat), view(&f.s).hint(true)), (None, ""));
-    assert_eq!(rows(&f.s)[4..], [row(RowKind::Blank, ""), row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Blank, ""), row(RowKind::Note, "Asking local…"), row(RowKind::Cites, "Open Lineage")]);
     let laid = f.s.state().chat_rows(60);
-    assert_eq!(laid[5].marks, [(0..7, Mark::Strong)]);
-    assert_eq!((laid[8].marks.clone(), laid[8].turn), (vec![(0..12, Mark::Open(CardKind::Lineage))], 1));
+    let title = laid.iter().position(|r| r.text == "Lineage  Where did count come from?").expect("the card's title row");
+    assert_eq!(rows(&f.s)[title - 1..], [row(RowKind::Blank, ""), row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Sent, "Asking local…"), row(RowKind::Blank, ""), row(RowKind::Cites, "Open Lineage")]);
+    assert_eq!(laid[title].marks, [(0..7, Mark::Strong)]);
+    assert_eq!((laid[title + 3].marks.clone(), laid[title + 3].turn), (vec![(0..12, Mark::Open(CardKind::Lineage))], 1));
     let asking = f.s.state().chat_stamp();
     f.agent.hold.store(false, Relaxed);
     settle(&mut f.s, |s| view(s).turns[0].answer.is_some());
@@ -769,7 +770,7 @@ fn a_lineage_or_sketch_asked_beside_a_chat_keeps_a_card_that_reads_its_view_unti
     tracer.hold.store(false, Relaxed);
     settle(&mut f.s, |s| traced(s) == Some(Status::Done));
     assert_ne!(f.s.state().chat_stamp(), asking);
-    assert!(rows(&f.s).ends_with(&[row(RowKind::Note, "4 steps"), row(RowKind::Cites, "Open Lineage")]), "{:?}", rows(&f.s));
+    assert!(rows(&f.s).ends_with(&[row(RowKind::Sent, "4 steps"), row(RowKind::Blank, ""), row(RowKind::Cites, "Open Lineage")]), "{:?}", rows(&f.s));
     assert_eq!(cards(&f.s)[0].notes, [("Gathering the code…".to_owned(), false)], "the kept card is read only once its view goes");
 
     // A card is no question: the next one replays the answered question and nothing of the card, and New Chat is
@@ -793,8 +794,8 @@ fn a_lineage_or_sketch_asked_beside_a_chat_keeps_a_card_that_reads_its_view_unti
     let kept = cards(&f.s);
     assert_eq!((kept.len(), kept[0].notes.clone(), kept[1].kind, kept[1].title.as_str()), (2, vec![("4 steps".to_owned(), false)], CardKind::Sketch, "cost for speed = :express"));
     let shown = rows(&f.s);
-    assert!(shown.contains(&row(RowKind::Note, "4 steps")) && !shown.contains(&row(RowKind::Cites, "Open Lineage")), "{shown:?}");
-    assert!(shown.ends_with(&[row(RowKind::Question, "Sketch  cost for speed = :express"), row(RowKind::Blank, ""), row(RowKind::Note, "Asking local…"), row(RowKind::Cites, "Open Sketch")]), "{shown:?}");
+    assert!(shown.contains(&row(RowKind::Sent, "4 steps")) && !shown.contains(&row(RowKind::Cites, "Open Lineage")), "{shown:?}");
+    assert!(shown.ends_with(&[row(RowKind::Question, "Sketch  cost for speed = :express"), row(RowKind::Sent, "Asking local…"), row(RowKind::Blank, ""), row(RowKind::Cites, "Open Sketch")]), "{shown:?}");
 
     // Closed while its Agent works, the card says so; no card opens a view that is gone.
     f.s.dispatch(Command::Sketch(SketchCommand::Close));
@@ -808,7 +809,7 @@ fn a_lineage_or_sketch_asked_beside_a_chat_keeps_a_card_that_reads_its_view_unti
     f.s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
     came_from(&mut f.s);
     let failed = rows(&f.s);
-    assert!(matches!(traced(&f.s), Some(Status::Failed(_))) && failed[failed.len() - 2].0 == RowKind::Failed && failed.ends_with(&[row(RowKind::Cites, "Open Lineage")]), "{failed:?}");
+    assert!(matches!(traced(&f.s), Some(Status::Failed(_))) && failed[failed.len() - 3].0 == RowKind::Failed && failed.ends_with(&[row(RowKind::Blank, ""), row(RowKind::Cites, "Open Lineage")]), "{failed:?}");
     chat(&mut f.s, ChatCommand::New);
     assert!(view(&f.s).turns.is_empty() && f.s.state().lineage().is_some());
     assert!(rows(&f.s).iter().all(|(kind, _)| *kind == RowKind::Note || *kind == RowKind::Blank));

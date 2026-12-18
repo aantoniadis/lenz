@@ -82,7 +82,8 @@ pub enum ChatAct {
     /// The adapter runs the command as its key or the menu would: the view it opens takes the keys, and a command
     /// that cannot run says why.
     Run(CommandId),
-    /// The adapter gives that view's panel the keys.
+    /// The adapter gives that view's panel the keys where it draws the panel; in a window with no room for it the
+    /// press does nothing, so no key reaches a panel that is not on screen.
     Go(CardKind),
 }
 
@@ -121,9 +122,9 @@ impl ChatHit {
         })
     }
 
-    /// Whether a press takes the keys from the composer whatever comes of it: the pane closes, the cited lines open
-    /// to be read, or the open view is gone to. An ask takes them only when its view opens.
-    pub fn leaves(self) -> bool { matches!(self, ChatHit::Close | ChatHit::Cite { .. } | ChatHit::Open(_)) }
+    /// Whether a press gives the keys back to the text: the pane closes, or the cited lines open to be read. An ask
+    /// and a card's control give them to a view's panel, and only when that panel shows.
+    pub fn leaves(self) -> bool { matches!(self, ChatHit::Close | ChatHit::Cite { .. }) }
 }
 
 /// A reference's chip: one the user added, the one that follows the editor, or the editor's file offered again once

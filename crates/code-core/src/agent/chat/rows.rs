@@ -65,7 +65,7 @@ pub enum RowKind {
     Blank,
     /// The user's question.
     Question,
-    /// What the question attached: `with cart.rb, models/`.
+    /// The quiet line on a question's ground: what it attached (`with cart.rb, models/`), or how a card's view went.
     Sent,
     /// Who answered: `local · qwen`.
     Agent,
@@ -214,14 +214,19 @@ fn cite_rows(n: usize, turn: &Turn, cols: usize, out: &mut Vec<Row>) {
     if !row.text.is_empty() { out.push(row); }
 }
 
-/// A card: what was asked on a question's ground, how it went below it, and the way to its view while that is open.
+/// A card: what was asked and how it went on one ground, as a question and what it attached are, then the way to
+/// its view while that is open. A failure is said below the card, as a question's is.
 fn card_rows(n: usize, card: &Card, open: bool, cols: usize, out: &mut Vec<Row>) {
     let (label, first) = (card.kind.label(), out.len());
     wrap_plain(n, RowKind::Question, &format!("{label}  {}", card.title), cols, out);
     if let Some(row) = out.get_mut(first).filter(|r| r.text.starts_with(label)) { row.marks.push((0..label.len(), Mark::Strong)); }
-    out.push(Row::plain(n, RowKind::Blank, String::new()));
-    for (note, failed) in &card.notes { wrap_plain(n, if *failed { RowKind::Failed } else { RowKind::Note }, note, cols, out); }
+    let failed = card.notes.iter().any(|(_, failed)| *failed);
+    if failed { out.push(Row::plain(n, RowKind::Blank, String::new())); }
+    for (note, bad) in &card.notes {
+        wrap_plain(n, if *bad { RowKind::Failed } else if failed { RowKind::Note } else { RowKind::Sent }, note, cols, out);
+    }
     if open {
+        out.push(Row::plain(n, RowKind::Blank, String::new()));
         let text = crate::chrome::ellipsize(card.kind.open_label(), cols);
         out.push(Row { turn: n, kind: RowKind::Cites, marks: vec![(0..text.len(), Mark::Open(card.kind))], text });
     }

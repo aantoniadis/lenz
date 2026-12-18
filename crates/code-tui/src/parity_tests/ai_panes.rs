@@ -736,11 +736,11 @@ fn chat_asks_a_lineage_from_the_pane_and_keeps_its_card_alike_in_both_adapters(c
     p.press(came_from);
     p.settle("asking", |s| s.state().lineage().is_some_and(|v| matches!(v.status, Status::Asking { .. })));
     p.drain(50);
-    assert_eq!(p.both(rows), [row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Blank, ""), row(RowKind::Note, "Asking local…"), row(RowKind::Cites, "Open Lineage")]);
+    assert_eq!(p.both(rows), [row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Sent, "Asking local…"), row(RowKind::Blank, ""), row(RowKind::Cites, "Open Lineage")]);
     assert!(!p.chat_keys());
     for a in &agents.lineage { a.hold.store(false, Ordering::Relaxed); }
     p.settle("the Lineage", |s| s.state().lineage().is_some_and(|v| v.status == Status::Done));
-    assert_eq!(p.both(rows)[2..], [row(RowKind::Note, "4 steps"), row(RowKind::Cites, "Open Lineage")]);
+    assert_eq!(p.both(rows)[1..], [row(RowKind::Sent, "4 steps"), row(RowKind::Blank, ""), row(RowKind::Cites, "Open Lineage")]);
 
     // AI Chat gives the composer the keys beside the open Lineage; the card's control gives them to the Lineage,
     // whose Escape then closes it in both. The card keeps what it said, without the way to a view that is gone.
@@ -750,6 +750,6 @@ fn chat_asks_a_lineage_from_the_pane_and_keeps_its_card_alike_in_both_adapters(c
     assert!(!p.chat_keys() && p.both(lineage).is_some());
     p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
     assert!(p.both(lineage).is_none(), "the Lineage had the keys in both");
-    assert_eq!(p.both(rows), [row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Blank, ""), row(RowKind::Note, "4 steps")]);
+    assert_eq!(p.both(rows), [row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Sent, "4 steps")]);
     assert_eq!(p.files(), before, "asking changed no file");
 }

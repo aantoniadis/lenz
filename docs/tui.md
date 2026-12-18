@@ -492,8 +492,9 @@ answer as the Agent wrote it. A conversation keeps its newest sixty turns, runs 
 not kept across restarts. The answer arrives whole, not as it is written.
 
 A Lineage or a Sketch asked while there is a chat (from the pane, the menu or a key) leaves a card in the
-conversation: what was asked, and how it went. The card of the open Lineage or Sketch reads that view, so it says
-what the panel says, and its **Open Lineage** or **Open Sketch** gives the panel the keys. When the view is closed
+conversation: what was asked, and how it went (`Asking local…`, `4 steps`, the failure). The card of the open
+Lineage or Sketch reads that from the view each time it is drawn, and its **Open Lineage** or **Open Sketch** gives
+the panel the keys, in a window with room to show the panel. When the view is closed
 or replaced by another, its card keeps what it said last and has no way to a view that is gone; one closed while
 its Agent still worked says so. A card is no question: it is never sent to an Agent, a later question does not
 replay it, it does not hold up a question, and it counts among the sixty turns.

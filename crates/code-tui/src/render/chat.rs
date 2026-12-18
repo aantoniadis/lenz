@@ -191,9 +191,13 @@ impl App {
                         ChatAct::Do(command) => self.dispatch(Command::Chat(command)),
                         // As the menu runs it: the view it opens takes the keys, and one that cannot run says why.
                         ChatAct::Run(id) => self.run(id),
+                        // Only to a panel that is on screen: a key must not reach (and Escape close) one that is not.
                         ChatAct::Go(kind) => {
-                            (self.lineage_focus, self.sketch_focus) = match kind { CardKind::Lineage => (true, false), CardKind::Sketch => (false, true) };
-                            self.log_focus = false;
+                            let shown = match kind { CardKind::Lineage => !self.layout.lineage.is_empty(), CardKind::Sketch => !self.layout.sketch.is_empty() };
+                            if shown {
+                                (self.lineage_focus, self.sketch_focus) = match kind { CardKind::Lineage => (true, false), CardKind::Sketch => (false, true) };
+                                self.log_focus = false;
+                            }
                         }
                     };
                 }

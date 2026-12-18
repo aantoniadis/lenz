@@ -745,6 +745,21 @@ fn tui_chat_pane_perf() {
     a.dispatch(Command::Chat(code_core::session::ChatCommand::New));
     let bare = timed(&mut a, &mut |_| {});
     eprintln!("the stamp: {plain:.0} ns with no card, {carded:.0} ns reading an open Lineage; a frame with the Lineage open (median, p95 ms): its card in the long chat {lineage:.3?}, an empty chat {bare:.3?}");
+    // And reading a finished Sketch, whose status counts its faded lines.
+    use code_core::session::sketch_demo::{express, SHIPPING};
+    std::fs::write(_root.join("shipping.rb"), SHIPPING).unwrap();
+    a.session.set_sketch_env(scripted(vec![express()]), None);
+    a.dispatch(Command::OpenRetained(_root.join("shipping.rb")));
+    opened(&mut a, "shipping.rb");
+    a.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
+    settle(&mut a, |a| a.session.disabled(CommandId::SketchCase).is_none());
+    let case = code_core::agent::sketch::Case { subject: "speed".into(), value: ":express".into() };
+    a.dispatch(Command::Sketch(code_core::session::SketchCommand::Ask { case, compare: false }));
+    settle(&mut a, |a| a.session.state().sketch().is_some_and(|v| v.runs[0].status == Status::Done));
+    assert!(a.session.state().chat().is_some_and(|c| c.has_cards()));
+    let sketched = stamp(&a);
+    let sketch = timed(&mut a, &mut |_| {});
+    eprintln!("the stamp reading a finished Sketch: {sketched:.0} ns; a frame with the Sketch open and its card (median, p95 ms): {sketch:.3?}");
 }
 
 #[test]
@@ -802,6 +817,22 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
     press_control(&mut a, ChatHit::Open(CardKind::Lineage));
     draw(&mut a, 120, 30);
     assert!(a.lineage_focus && !a.chat_has_keys() && a.focus == Focus::Text);
+    // With Logs in front, and then the terminal: the control takes the keys from each, to a Lineage on screen.
+    a.run(CommandId::ToggleActivityLog);
+    draw(&mut a, 120, 30);
+    assert!(a.log_focus && !a.lineage_focus);
+    press_control(&mut a, ChatHit::Open(CardKind::Lineage));
+    draw(&mut a, 120, 30);
+    assert!(a.lineage_focus && !a.log_focus && !a.chat_has_keys() && !a.layout.lineage.is_empty());
+    a.run(CommandId::ToggleActivityLog);
+    a.dispatch(Command::Terminal(code_core::terminal::Command::Show));
+    draw(&mut a, 120, 30);
+    assert!(a.session.state().terminal().focused() && !a.lineage_focus);
+    press_control(&mut a, ChatHit::Open(CardKind::Lineage));
+    draw(&mut a, 120, 30);
+    assert!(a.lineage_focus && !a.session.state().terminal().focused() && !a.chat_has_keys() && !a.layout.lineage.is_empty());
+    a.dispatch(Command::Terminal(code_core::terminal::Command::Hide));
+    draw(&mut a, 120, 30);
 
     // Sketch asks for a Case over the pane: dismissed, the composer has the keys again; a Case chosen, the Sketch
     // takes them, and the Lineage's card keeps what it said without the way to it.
@@ -838,6 +869,8 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
         draw(&mut a, 120, height);
         let (any, all) = (ChatHit::ASKS.iter().any(|hit| has(&a, *hit)), ChatHit::ASKS.iter().all(|hit| has(&a, *hit)));
         if a.layout.chat.area.width == 0 { continue; }
+        // A card's control shows only beside its panel: no press sends the keys to a Sketch that is not on screen.
+        assert!(!has(&a, ChatHit::Open(CardKind::Sketch)) || !a.layout.sketch.is_empty(), "{height} rows");
         assert!(a.layout.chat.field.height >= 1 && a.layout.chat.body.height >= 1, "the composer and a row of the conversation stay at {height} rows");
         if !all { dropped = true; assert!(!any || a.layout.chat.controls.iter().any(|(_, hit)| matches!(hit, ChatHit::Remove(_) | ChatHit::Pin)), "asks go before the references at {height} rows"); }
     }
