@@ -48,6 +48,8 @@ mod lineage;
 mod sketch;
 #[cfg(feature = "ai")]
 mod recording;
+#[cfg(feature = "ai")]
+mod ai_perf;
 mod project_syntax;
 mod branch_inventory;
 mod scratch_numbering;
