@@ -3,6 +3,11 @@
 //! that test one subject (`if speed == Speed.PICKUP`, `match speed`, `case "$1" in`), so Lenz can propose Cases and
 //! prove which lines cannot run for one. Parsed on the syntax pool inside its arena, like the other analyses here.
 //!
+//! A class is read the same way for a Sketch of the class in one state ([`class_while`]): its fields with their
+//! declared types, every method's branches, and the constants its code assigns to its fields (`@status = :paid`,
+//! `self.status = Status.PAID`). A Bash file is read as its own module, its variables as the fields. Not read: fields
+//! set through setters or reflection, a Rust struct's fields in another file.
+//!
 //! A branch is read when its test compares a subject with values (`==`, `!=`, `is`, `in`, `||` of those), or tests
 //! it alone (`if fast`, `unless fast`, `!fast`). Not read, per language (the test reads as [`Test::Other`], which
 //! proves nothing):
@@ -109,6 +114,37 @@ pub fn unit_while(lang: Language, text: Arc<str>, lines: (u32, u32), name: Strin
         let parameters = read.parameter_list(function).map(|list| read.typed(list)).unwrap_or_default();
         let branches = read.body(function).map(|body| read.branches(body)).unwrap_or_default();
         current().then_some(Unit { parameters, branches })
+    })
+}
+
+/// A class's state, for a Sketch of the class for one state: the fields it declares with a type, the branches in its
+/// methods (each method's own, as [`unit_while`] reads them) and the constants its code assigns to its fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Class {
+    /// The fields declared with a type (a Rust impl's struct's fields, from the same file).
+    pub fields: Vec<Typed>,
+    pub branches: Vec<Branch>,
+    /// Each constant assigned to a field, in order: the field (as a branch names its subject) and the value.
+    pub writes: Vec<(String, Value)>,
+    /// The methods: name and lines (0-based, inclusive).
+    pub methods: Vec<(String, (u32, u32))>,
+}
+
+/// The class, module, object, Rust impl or (Bash) the whole file named `name` declared on lines `lines` (0-based,
+/// inclusive) of `text`; `None` when it is not found, `lang` is not read ([`has_cases`]), or once `current` says the
+/// work is obsolete.
+pub fn class_while(lang: Language, text: Arc<str>, lines: (u32, u32), name: String, current: impl Fn() -> bool + Send + 'static) -> Option<Class> {
+    if !has_cases(lang) { return None; }
+    on_worker(move || {
+        let current = within(PARSE_LIMIT, &current);
+        // The compiled grammar persists: it is loaded before the parse's arena, which goes away with the parse.
+        let language = &config(lang)?.language;
+        let _arena = crate::syntax_arena::Scope::begin(text.len());
+        let tree = parse(language, &text, &current)?;
+        let read = Reader { lang, text: &text };
+        let class = if lang == Language::Bash { tree.root_node() } else { read.class(tree.root_node(), lines, &name)? };
+        let found = read.class_state(tree.root_node(), class, &name);
+        current().then_some(found)
     })
 }
 
@@ -376,7 +412,9 @@ impl Reader<'_> {
         let plain = !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
         let kind_ok = matches!(node.kind(), "identifier" | "simple_identifier" | "attribute" | "member_expression" | "field_expression" | "field_access"
             | "instance_variable" | "simple_expansion" | "expansion" | "string" | "word" | "navigation_expression" | "self");
-        (plain && kind_ok && !s.chars().next().is_some_and(|c| c.is_uppercase())).then(|| s.to_owned())
+        // A Bash expansion is a variable whatever its case (`$STATE`); elsewhere a capital names a constant.
+        let expanded = self.lang == Language::Bash && raw.trim_matches('"').starts_with('$');
+        (plain && kind_ok && (expanded || !s.chars().next().is_some_and(|c| c.is_uppercase()))).then(|| s.to_owned())
     }
 
     /// A literal, a named constant, a Bash word: never a variable.
@@ -445,6 +483,174 @@ impl Reader<'_> {
             "not in" => Test::IsNot(listed(other)),
             _ => return None,
         }))
+    }
+
+    /// The class's name node, when `node` declares a class (a Rust impl: its type).
+    fn class_name<'t>(&self, node: Node<'t>) -> Option<Node<'t>> {
+        use Language::*;
+        match (self.lang, node.kind()) {
+            (Ruby, "class" | "module") | (Python, "class_definition") | (Java, "class_declaration" | "record_declaration" | "enum_declaration")
+            | (JavaScript | TypeScript | Tsx, "class_declaration" | "abstract_class_declaration" | "class") => node.child_by_field_name("name"),
+            (Kotlin, "class_declaration" | "object_declaration") => named_children(node).into_iter().find(|c| c.kind() == "type_identifier"),
+            (Rust, "impl_item") => {
+                let ty = node.child_by_field_name("type")?;
+                if ty.kind() == "generic_type" { ty.child_by_field_name("type") } else { Some(ty) }
+            }
+            _ => None,
+        }
+    }
+
+    /// The class named `name` (its last segment: `Shop::Order` is `Order`) whose name is on lines `lines`.
+    fn class<'t>(&self, root: Node<'t>, lines: (u32, u32), name: &str) -> Option<Node<'t>> {
+        let wanted = name.rsplit([':', '.', ' ']).next().unwrap_or(name);
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            if (node.end_position().row as u32) < lines.0 || node.start_position().row as u32 > lines.1 { continue; }
+            if let Some(found) = self.class_name(node) {
+                let raw = self.raw(found);
+                let last = raw.rsplit([':', '.']).next().unwrap_or(raw);
+                if last == wanted && (lines.0..=lines.1).contains(&(found.start_position().row as u32)) { return Some(node); }
+            }
+            let mut kids = children(node);
+            kids.reverse();
+            stack.extend(kids);
+        }
+        None
+    }
+
+    /// What [`Class`] holds for `class`, a node of the tree under `root`.
+    fn class_state(&self, root: Node, class: Node, name: &str) -> Class {
+        let mut out = Class::default();
+        let mut stack = vec![class];
+        while let Some(node) = stack.pop() {
+            if node.id() != class.id() && self.class_name(node).is_some() { continue; }
+            if let Some(found) = self.function_name(node) {
+                out.methods.push((self.raw(found).to_owned(), (node.start_position().row as u32, last_line(node))));
+                if let Some(body) = self.body(node) { out.branches.extend(self.branches(body)); }
+            }
+            if let Some(write) = self.write(node) { out.writes.push(write); }
+            if let Some(field) = self.field(node) { out.fields.push(field); }
+            let mut kids = named_children(node);
+            kids.reverse();
+            stack.extend(kids);
+        }
+        // A Rust impl's state is its struct's, declared beside it.
+        if self.lang == Language::Rust {
+            let wanted = name.rsplit([':', ' ']).next().unwrap_or(name);
+            let mut stack = vec![root];
+            while let Some(node) = stack.pop() {
+                if node.kind() == "struct_item" && node.child_by_field_name("name").is_some_and(|n| self.raw(n) == wanted) {
+                    let list = node.child_by_field_name("body").map(named_children).unwrap_or_default();
+                    out.fields.extend(list.into_iter().filter_map(|f| self.field(f)));
+                    break;
+                }
+                stack.extend(named_children(node));
+            }
+        }
+        out.branches.truncate(MAX_BRANCHES);
+        out
+    }
+
+    /// A constant assigned to a field: `@status = :paid`, `self.status = Status.PAID`, `this.status = 'paid'`,
+    /// a field declared with one (`private Status status = Status.NEW;`), a Bash `STATE=ready`.
+    fn write(&self, node: Node) -> Option<(String, Value)> {
+        use Language::*;
+        let (left, right) = match (self.lang, node.kind()) {
+            (Ruby | Python, "assignment") | (Java | JavaScript | TypeScript | Tsx | Rust, "assignment_expression") => {
+                (node.child_by_field_name("left")?, node.child_by_field_name("right")?)
+            }
+            (Kotlin, "assignment") => {
+                let kids = named_children(node);
+                (*kids.first()?, *kids.last()?)
+            }
+            (Kotlin, "property_declaration") => {
+                let kids = named_children(node);
+                let declared = kids.iter().find(|c| c.kind() == "variable_declaration")?;
+                (named_children(*declared).into_iter().next()?, *kids.last().filter(|k| k.id() != declared.id())?)
+            }
+            (Kotlin, "class_parameter") => {
+                let kids = named_children(node);
+                let name = *kids.iter().find(|c| c.kind() == "simple_identifier")?;
+                let last = *kids.last()?;
+                if last.id() == name.id() || last.kind().ends_with("type") || last.kind() == "user_type" { return None; }
+                (name, last)
+            }
+            (Java, "variable_declarator") if node.parent().is_some_and(|p| p.kind() == "field_declaration") => {
+                (node.child_by_field_name("name")?, node.child_by_field_name("value")?)
+            }
+            (JavaScript | TypeScript | Tsx, "field_definition" | "public_field_definition") => {
+                let name = node.child_by_field_name("property").or_else(|| node.child_by_field_name("name"))?;
+                (name, node.child_by_field_name("value")?)
+            }
+            (Rust, "field_initializer") => (node.child_by_field_name("field")?, node.child_by_field_name("value")?),
+            (Bash, "variable_assignment") => (node.child_by_field_name("name")?, node.child_by_field_name("value")?),
+            _ => return None,
+        };
+        // A Python, JavaScript or Kotlin local (`status = 1` inside a method) is not the object's.
+        let local = match self.lang {
+            Python => left.kind() == "identifier" && self.in_function(node),
+            JavaScript | TypeScript | Tsx => left.kind() == "identifier",
+            Ruby => left.kind() == "identifier",
+            _ => false,
+        };
+        if local { return None; }
+        let subject = self.field_subject(left)?;
+        let value = self.value(right);
+        value.constant.then_some((subject, value))
+    }
+
+    /// Whether `node` sits inside a function (not directly in a class body).
+    fn in_function(&self, node: Node) -> bool {
+        let mut at = node.parent();
+        while let Some(parent) = at {
+            if self.function_name(parent).is_some() { return true; }
+            if self.class_name(parent).is_some() { return false; }
+            at = parent.parent();
+        }
+        false
+    }
+
+    /// The field an assignment's left side names, as a branch names its subject.
+    fn field_subject(&self, left: Node) -> Option<String> {
+        if let Some(subject) = self.subject(left) { return Some(subject); }
+        // Kotlin: `this.status` or `status` as a directly assignable expression; Java/TS: a property name.
+        let raw = self.raw(left).trim();
+        let s = raw.strip_prefix("this.").or_else(|| raw.strip_prefix("self.")).unwrap_or(raw);
+        let plain = !s.is_empty() && s.chars().all(|c| c.is_alphanumeric() || c == '_');
+        let kinds = matches!(left.kind(), "directly_assignable_expression" | "property_identifier" | "field_identifier" | "simple_identifier" | "variable_name" | "identifier");
+        (plain && kinds && (self.lang == Language::Bash || !s.chars().next().is_some_and(|c| c.is_uppercase()))).then(|| s.to_owned())
+    }
+
+    /// A field declared with a type: `private Status status;`, `var status: Status`, `status: Status`, Rust's
+    /// `status: Status`, Python's `status: Status` in a class body.
+    fn field(&self, node: Node) -> Option<Typed> {
+        use Language::*;
+        let (name, ty) = match (self.lang, node.kind()) {
+            (Java, "field_declaration") => {
+                let declarator = node.child_by_field_name("declarator")?;
+                (declarator.child_by_field_name("name")?, node.child_by_field_name("type")?)
+            }
+            (Kotlin, "property_declaration") => {
+                let declared = named_children(node).into_iter().find(|c| c.kind() == "variable_declaration")?;
+                let kids = named_children(declared);
+                (*kids.first()?, *kids.get(1)?)
+            }
+            (Kotlin, "class_parameter") => {
+                let kids = named_children(node);
+                let name = kids.iter().find(|c| c.kind() == "simple_identifier")?;
+                (*name, *kids.iter().find(|c| c.kind().ends_with("type") || c.kind() == "user_type")?)
+            }
+            (TypeScript | Tsx, "public_field_definition") => (node.child_by_field_name("name")?, node.child_by_field_name("type")?.named_child(0)?),
+            (Rust, "field_declaration") => (node.child_by_field_name("name")?, node.child_by_field_name("type")?),
+            (Python, "assignment") if node.child_by_field_name("type").is_some() => {
+                let left = node.child_by_field_name("left")?;
+                if left.kind() == "identifier" && self.in_function(node) { return None; }
+                (left, node.child_by_field_name("type")?)
+            }
+            _ => return None,
+        };
+        let name = self.field_subject(name)?;
+        Some(Typed { name, ty: self.type_name(ty), choices: self.choices(ty) })
     }
 
     /// A body's statements: a block's named children, else the node itself.
