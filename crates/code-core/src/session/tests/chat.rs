@@ -224,6 +224,15 @@ fn the_context_menus_offer_the_chat_only_while_ai_features_are_on() {
     let without = |menu: Vec<MenuEntry>, entry: &MenuEntry| menu.into_iter().filter(|e| e != entry).collect::<Vec<_>>();
     assert_eq!(f.s.context_menu(), without(with_chat, &editor), "only the chat's entry goes, and no separator is left over");
     assert_eq!(f.s.tree_menu(), without(tree_with_chat, &explorer));
+
+    // With code selected the chat's entry leads the menu, once; with AI Features off nothing of it is left.
+    let off = f.s.context_menu();
+    f.s.dispatch(Command::Select(Selection { anchor: 0, head: 20 }));
+    assert_eq!(f.s.context_menu(), off, "no entry and no separator of its own while AI is off");
+    f.s.dispatch(Command::SetAiFeatures(true));
+    let menu = f.s.context_menu();
+    assert_eq!(menu[..2], [editor.clone(), MenuEntry::Separator]);
+    assert_eq!(menu.iter().filter(|e| **e == editor).count(), 1);
 }
 
 #[test]

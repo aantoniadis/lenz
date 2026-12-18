@@ -5450,6 +5450,12 @@ impl Session {
             }
         }
         entries.extend([Separator, C(CommandId::OpenInEditor), C(CommandId::OpenWithDefaultApp), C(CommandId::ResolveExternalChange), C(CommandId::CompareWith), C(CommandId::CompareSaved), C(CommandId::CloseSavedComparison)]);
+        // Selected code leads with the chat: the entry is near the end otherwise. Hidden with AI off, its separator too.
+        let chat = C(CommandId::ChatAddSelection);
+        if text && !self.state.hidden(CommandId::ChatAddSelection) && self.state.selection().is_some_and(|s| !s.range().is_empty()) {
+            entries.retain(|e| *e != chat);
+            entries.splice(0..0, [chat, Separator]);
+        }
         entries.extend([Separator, C(CommandId::SplitRight), C(CommandId::SplitDown)]);
         if matches!(self.state.rendering(), Some(Rendering::Source)) {
             entries.push(C(CommandId::PreviewBeside));
