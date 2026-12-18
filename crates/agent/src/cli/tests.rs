@@ -1,4 +1,4 @@
-use std::io::{self, BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 
@@ -11,18 +11,84 @@ use crate::tools::{Submitted, Task};
 
 const SCENARIO: &str = "LENZ_FAKE_CLI";
 const BRIDGE: &str = "LENZ_FAKE_BRIDGE";
+const QUESTION: &str = "Sketch cost.\nFinish with submit_sketch.";
 
 /// Not a test of its own: the fake command-line agent. [`fake`] starts this test binary with a scenario in
 /// `LENZ_FAKE_CLI`; run normally, it does nothing.
 #[test]
 fn fake_cli() {
     let Ok(scenario) = std::env::var(SCENARIO) else { return };
-    // Lenz gives the agent no input: reading stdin ends at once (it would hang otherwise, and the run time out).
-    let mut input = Vec::new();
-    let _ = io::stdin().read_to_end(&mut input);
     let bridge = PathBuf::from(std::env::var(BRIDGE).unwrap_or_default());
-    let code = play(&scenario, &bridge, input.is_empty());
+    if scenario == "conversation" { std::process::exit(converse()); }
+    // Codex has no input: reading it ends at once (it would hang otherwise, and the run time out).
+    let mut question = String::new();
+    let _ = io::stdin().read_line(&mut question);
+    let code = play(&scenario, &bridge, &question);
     std::process::exit(code);
+}
+
+/// The next line of its input that is a question, answering the interrupts before it as Claude Code does when idle;
+/// none once its input closes.
+fn next_question() -> Option<String> {
+    for line in io::stdin().lines() {
+        let message: Value = serde_json::from_str(&line.ok()?).unwrap();
+        if message["type"] == "user" { return Some(message["message"]["content"].as_str().unwrap().to_owned()); }
+        interrupted(&message);
+    }
+    None
+}
+
+fn interrupted(message: &Value) {
+    assert_eq!(message["request"]["subtype"], "interrupt", "{message}");
+    say(json!({ "type": "control_response", "response": { "subtype": "success", "request_id": message["request_id"] } }));
+}
+
+/// Ends the run as Claude Code does when Lenz interrupts its question: the result counts no tokens.
+fn end_on_interrupt() {
+    thread::spawn(|| {
+        let Some(Ok(line)) = io::stdin().lines().next() else { return };
+        interrupted(&serde_json::from_str(&line).unwrap());
+        say(json!({ "type": "result", "subtype": "error_during_execution", "is_error": true, "total_cost_usd": 0.02, "usage": { "input_tokens": 0, "output_tokens": 0 } }));
+        std::process::exit(0);
+    });
+}
+
+/// A conversation, started as Claude Code is (its arguments in `LENZ_FAKE_ARGS`): it writes each question it is asked
+/// to the file `LENZ_FAKE_LOG` names, and does what the question's last lines say. The cost it reports adds up.
+fn converse() -> i32 {
+    let log = std::env::var("LENZ_FAKE_LOG").unwrap();
+    let note = |line: String| writeln!(std::fs::OpenOptions::new().append(true).create(true).open(&log).unwrap(), "{line}").unwrap();
+    let args = std::env::var("LENZ_FAKE_ARGS").unwrap();
+    let bridge = PathBuf::from(args.split("\"args\":[\"mcp\",\"").nth(1).unwrap().split('"').next().unwrap());
+    let mut client = Client::connect(&bridge);
+    let listed = client.request("tools/list", json!({}))["result"]["tools"].as_array().unwrap().len();
+    note(json!({ "start": listed }).to_string());
+    let mut cost = 0.0;
+    while let Some(question) = next_question() {
+        note(json!({ "asked": question }).to_string());
+        say(init(&["mcp__lenz__read"], if question.contains("LOST") { "failed" } else { "connected" }));
+        cost += 0.01;
+        // Wait for Lenz to have read the init: it answers no call before.
+        while client.call("search", "{}")["content"][0]["text"].as_str().unwrap().contains("not taking calls") { thread::sleep(Duration::from_millis(5)); }
+        say(assistant("msg", "Looking.", 1000, 10));
+        let end = |subtype: &str| say(json!({ "type": "result", "subtype": subtype, "is_error": subtype != "success", "total_cost_usd": cost,
+            "usage": { "input_tokens": if subtype == "success" { 1000 } else { 0 }, "output_tokens": if subtype == "success" { 50 } else { 0 } } }));
+        if question.contains("DIE") { return 9; }
+        if question.contains("DEAF") { thread::sleep(Duration::from_secs(60)); }
+        if question.contains("LONG") { say(assistant("long", "", 150_000, 10)); }
+        if question.contains("WAIT") {
+            // The first interrupt overtakes the question and is ignored, as Claude Code does.
+            for _ in 0..2 { let mut line = String::new(); io::stdin().read_line(&mut line).unwrap(); interrupted(&serde_json::from_str(&line).unwrap()); }
+            end("error_during_execution");
+            continue;
+        }
+        let wrong = client.call("submit_sketch", GOOD);
+        note(json!({ "wrong": wrong["content"][0]["text"] }).to_string());
+        client.call("submit_answer", r#"{"answer": "Pickup is free.", "cites": []}"#);
+        end("success");
+    }
+    note(json!({ "end": true }).to_string());
+    0
 }
 
 /// The MCP client side, as the CLI's `lenz-code mcp` relay would carry it.
@@ -74,13 +140,16 @@ fn assistant(id: &str, text: &str, input: u64, output: u64) -> Value {
         "usage": { "input_tokens": input, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 0, "output_tokens": output } } })
 }
 
-fn play(scenario: &str, bridge: &Path, stdin_closed: bool) -> i32 {
-    if !stdin_closed { return 3; }
+fn play(scenario: &str, bridge: &Path, question: &str) -> i32 {
+    if scenario.starts_with("codex") { assert_eq!(question, ""); } else {
+        let message: Value = serde_json::from_str(question).unwrap();
+        assert_eq!(message, json!({ "type": "user", "message": { "role": "user", "content": QUESTION } }));
+    }
     let lenz = ["mcp__lenz__read", "mcp__lenz__submit_sketch"];
     match scenario {
         "claude-submits" => {
             let mut client = Client::connect(bridge);
-            assert_eq!(client.request("tools/list", json!({}))["result"]["tools"].as_array().unwrap().len(), 20);
+            assert_eq!(client.request("tools/list", json!({}))["result"]["tools"].as_array().unwrap().len(), 23);
             say(json!({ "type": "system", "subtype": "hook_started" }));
             say(init(&lenz, "connected"));
             say(assistant("msg_1", "Reading cost.", 1000, 40));
@@ -117,6 +186,7 @@ fn play(scenario: &str, bridge: &Path, stdin_closed: bool) -> i32 {
             0
         }
         "claude-limit" => {
+            end_on_interrupt();
             say(init(&lenz, "connected"));
             for n in 0..100 {
                 say(assistant(&format!("msg_{n}"), "thinking aloud", 3000, 100));
@@ -191,7 +261,8 @@ fn fake_task(task: Task, cli: Cli, scenario: &str, limits: Limits, timeout: Dura
     let mut toolbox = Toolbox::new(task, &Reader, &files, &lineage::NoEvidence);
     let mut seen = vec![];
     let started = Instant::now();
-    let outcome = drive(Drive { cli, limits, timeout }, command, &bridge, &mut toolbox, cancel, &mut |p| seen.push(p));
+    let mut process = Process::spawn(cli, command, bridge).unwrap();
+    let outcome = process.ask(QUESTION, limits, timeout, &mut toolbox, cancel, &mut |p| seen.push(p));
     (outcome, seen, started.elapsed())
 }
 
@@ -253,6 +324,7 @@ fn claude_code_stops_at_the_question_token_limit_and_turn_limit() {
     let (outcome, _, took) = fake(Cli::Claude, "claude-limit", Limits::new(10_000), Duration::from_secs(30), &Cancel::default());
     assert_eq!(outcome.ending, Ending::Limit);
     assert!(outcome.usage.total() >= 10_000 && outcome.usage.total() < 20_000, "{:?}", outcome.usage);
+    assert_eq!(outcome.usage.cost, Some(0.02), "the interrupted result still says what it cost");
     assert!(took < Duration::from_secs(5), "{took:?}");
     let limits = Limits { tokens: 1_000_000, turns: 5 };
     let (outcome, _, _) = fake(Cli::Claude, "claude-limit", limits, Duration::from_secs(30), &Cancel::default());
@@ -280,12 +352,12 @@ fn cancelling_or_the_time_limit_stops_the_agent() {
     let (outcome, _, took) = fake(Cli::Claude, "hang", Limits::new(200_000), Duration::from_secs(30), &cancel);
     canceller.join().unwrap();
     assert_eq!(outcome.ending, Ending::Cancelled);
-    assert!(took < Duration::from_secs(4), "an interrupt ends it: {took:?}");
+    assert!(took < Duration::from_secs(7), "a signal ends what ignores the interrupts: {took:?}");
 
     let (outcome, _, took) = fake(Cli::Claude, "hang", Limits::new(200_000), Duration::from_secs(1), &Cancel::default());
     assert!(matches!(&outcome.ending, Ending::Failed(e) if e.failure == Failure::Timeout
         && e.message == "Claude Code did not finish within 1 second; it was still retrying the model's API"), "{outcome:?}");
-    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(took < Duration::from_secs(8), "{took:?}");
 }
 
 #[test]
@@ -311,7 +383,8 @@ fn the_commands_are_read_only_isolated_and_carry_lenz_server_and_key() {
 
     let claude = launch(Cli::Claude, None).command(&bridge, ask).unwrap();
     let a = args(&claude);
-    assert_eq!(&a[..2], ["-p", "Question: -- what is speed?"]);
+    assert_eq!(&a[..5], ["-p", "--input-format", "stream-json", "--output-format", "stream-json"]);
+    assert!(!a.iter().any(|x| x.contains("what is speed")), "its questions come through its input");
     for flag in ["--restricted", "--strict-mcp-config", "--no-session-persistence"] { assert!(a.iter().any(|x| x == flag), "{flag}"); }
     let after = |flag: &str| a[a.iter().position(|x| x == flag).unwrap() + 1].clone();
     assert_eq!(after("--tools"), "");

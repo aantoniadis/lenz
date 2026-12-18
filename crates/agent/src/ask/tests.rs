@@ -52,7 +52,7 @@ fn an_endpoint_without_a_url_fails_before_sending_anything() {
     let mut toolbox = Toolbox::new(crate::tools::Task::Lineage(question(Direction::CameFrom)), &Nothing, &Nothing, &crate::result::lineage::NoEvidence);
     let ask = Ask { system: LINEAGE_SYSTEM, question: "q", limits: limits(&agent) };
     let place = Place { root: Path::new("/nowhere"), relay: Path::new("/nowhere/lenz") };
-    let outcome = Agents.run(&agent, None, &mut toolbox, ask, "pack", place, &Cancel::default(), &mut |_| {});
+    let outcome = Agents::default().run(&agent, None, &mut toolbox, ask, &Given::default(), place, &Cancel::default(), &mut |_| {});
     let Ending::Failed(e) = outcome.ending else { panic!("{outcome:?}") };
     assert!(e.message.starts_with("local: give the endpoint's base URL"), "{}", e.message);
     assert_eq!(outcome.turns, 0);
@@ -68,39 +68,55 @@ fn a_recording_question_names_the_command_the_recipe_and_each_step() {
     assert!(RECORDING_SYSTEM.contains("LENZ_PROBE_FILE") && RECORDING_SYSTEM.contains("submit_recording"));
 }
 
+/// What an Agent that keeps no conversation is sent, and how many turns were left out.
+fn replayed(earlier: &[Said<'_>], attached: &[String], message: &str, budget: usize) -> (String, usize) {
+    let given = chat_given(9, earlier, budget);
+    (given.replayed(&chat_question(attached, message)), given.left_out)
+}
+
 #[test]
 fn a_chat_question_replays_the_newest_turns_that_fit_and_says_what_is_attached() {
     let earlier = [
-        Said::Turn { question: "What is a cart?", answer: Some("A list of items.") },
-        Said::Turn { question: "Who adds to it?", answer: None },
-        Said::Turn { question: "  And who empties it? ", answer: Some("Checkout does.\n") },
+        Said::Turn { number: 1, question: "What is a cart?", answer: Some("A list of items.") },
+        Said::Turn { number: 2, question: "Who adds to it?", answer: None },
+        Said::Turn { number: 3, question: "  And who empties it? ", answer: Some("Checkout does.\n") },
     ];
-    let (text, dropped) = chat_question(&earlier, &["cart.rb lines 2–5".into(), "the folder app/ (3 files): a.rb, b.rb, c.rb".into()], " Why twice? ", 1_000);
+    let (text, dropped) = replayed(&earlier, &["cart.rb lines 2–5".into(), "the folder app/ (3 files): a.rb, b.rb, c.rb".into()], " Why twice? ", 1_000);
     assert_eq!(dropped, 0);
     assert_eq!(text, "The conversation so far, oldest first:\n\nUser: What is a cart?\nYou: A list of items.\n\nUser: Who adds to it?\nYou: (no answer)\n\n\
 User: And who empties it?\nYou: Checkout does.\n\nThe user attached:\n- cart.rb lines 2–5\n- the folder app/ (3 files): a.rb, b.rb, c.rb\n\nThe user asks:\nWhy twice?");
 
     // A small budget keeps the newest turn only; none at all still asks the question.
-    let (text, dropped) = chat_question(&earlier, &[], "Why twice?", 20);
+    let (text, dropped) = replayed(&earlier, &[], "Why twice?", 20);
     assert_eq!(dropped, 2);
     assert!(text.starts_with("The latest turns of the conversation so far, oldest first:\n\nUser: And who empties it?") && !text.contains("What is a cart?"), "{text}");
-    assert_eq!(chat_question(&earlier, &[], "Why twice?", 0), ("The user asks:\nWhy twice?".into(), 3));
-    assert_eq!(chat_question(&[], &[], "Why twice?", 1_000), ("The user asks:\nWhy twice?".into(), 0));
+    assert_eq!(replayed(&earlier, &[], "Why twice?", 0), ("The user asks:\nWhy twice?".into(), 3));
+    assert_eq!(replayed(&[], &[], "Why twice?", 1_000), ("The user asks:\nWhy twice?".into(), 0));
 }
 
 #[test]
 fn a_chat_question_replays_what_lenz_showed_whole_or_with_its_first_rows() {
     let steps: String = (1..=30).map(|n| format!("\n{n}. cart.rb:{n} `count` = {n} (transform, verified): Counted once more.")).collect();
-    let earlier = [Said::Turn { question: "What is a cart?", answer: Some("A list.") }, Said::Shown(format!("Lineage: Where did count come from?{steps}"))];
-    let (text, dropped) = chat_question(&earlier, &[], "Why 3?", 5_000);
+    let earlier = [Said::Turn { number: 1, question: "What is a cart?", answer: Some("A list.") }, Said::Shown(format!("Lineage: Where did count come from?{steps}"))];
+    let (text, dropped) = replayed(&earlier, &[], "Why 3?", 5_000);
     assert_eq!(dropped, 0);
     assert!(text.contains("You: A list.\n\nLenz showed the user a Lineage: Where did count come from?\n1. cart.rb:1 `count` = 1") && text.contains("\n30. cart.rb:30"), "{text}");
     // Too long for its share: the first steps go, with how many did not, and nothing older.
-    let (text, dropped) = chat_question(&earlier, &[], "Why 3?", 200);
+    let (text, dropped) = replayed(&earlier, &[], "Why 3?", 200);
     assert_eq!(dropped, 1);
     assert!(text.contains("\n3. cart.rb:3 ") && !text.contains("\n30. ") && text.contains(" more rows did not fit)\n\nThe user asks:\nWhy 3?"), "{text}");
-    let replayed = text.split("The user asks:").next().unwrap();
-    assert!(crate::context::tokens(replayed) <= 200 + 20, "its share, with the heading: {}", crate::context::tokens(replayed));
+    let told = text.split("The user asks:").next().unwrap();
+    assert!(crate::context::tokens(told) <= 200 + 20, "its share, with the heading: {}", crate::context::tokens(told));
     // Not even one step: it counts as left out.
-    assert_eq!(chat_question(&earlier, &[], "Why 3?", 20), ("The user asks:\nWhy 3?".into(), 2));
+    assert_eq!(replayed(&earlier, &[], "Why 3?", 20), ("The user asks:\nWhy 3?".into(), 2));
+}
+
+#[test]
+fn a_turn_keeps_its_key_and_what_lenz_showed_gets_a_new_one_once_it_says_something_else() {
+    let keys = |answer: &str, shown: &str| -> Vec<u64> {
+        chat_given(3, &[Said::Turn { number: 1, question: "Why?", answer: Some(answer) }, Said::Shown(shown.into())], 1_000).earlier.iter().map(|e| e.key).collect()
+    };
+    let (first, same, moved) = (keys("Because.", "Lineage, step 1"), keys("Because.", "Lineage, step 1"), keys("Because!", "Lineage, step 2"));
+    assert_eq!(first, same);
+    assert!(first[0] == moved[0] && first[1] != moved[1], "{first:?} {moved:?}");
 }

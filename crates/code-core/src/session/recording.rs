@@ -12,10 +12,10 @@ use crate::agent::context::{Ask as PackAsk, Wanted};
 use crate::agent::recording::{self as rec, Plan, Reader, Recipe};
 use std::collections::HashMap;
 use std::ffi::OsString;
-use lenz_agent::ask::{self, Place, RecordingStep};
-#[cfg(any(test, feature = "test-support"))]
-use lenz_agent::ask::Runner;
+use lenz_agent::ask::{self, Place, RecordingStep, Runner};
 use lenz_agent::config::{Agent, Feature};
+use lenz_agent::context::Part;
+use lenz_agent::live::Given;
 use lenz_agent::result::Lines;
 use lenz_agent::result::recording::PROBE_ENV;
 use lenz_agent::run::{Ending, Outcome, Progress};
@@ -55,7 +55,7 @@ pub enum RecordingCommand {
 /// What a Recording's workers report.
 pub enum RecordingEvent {
     /// The Context Pack, rendered, and what it holds in a sentence for the confirmation.
-    Packed { pack: String, summary: String },
+    Packed { pack: Vec<Part>, summary: String },
     Progress(String),
     Finished { outcome: Box<Outcome>, agent: String, limit: u64 },
     /// The worktree is made and the plan's files written: the run can start.
@@ -140,9 +140,9 @@ struct Review {
 
 /// How Recording asks and runs: the Agents in `agents.toml` and this build's recipes unless a test gives its own.
 pub(super) struct RecordingEnv {
-    runner: Arc<dyn ask::Runner>,
+    runner: Arc<dyn Runner>,
     recipes: Vec<Recipe>,
-    cancel: Cancel,
+    pub(super) cancel: Cancel,
     next: u64,
     phase: Phase,
     review: Option<Review>,
@@ -154,8 +154,8 @@ pub(super) struct RecordingEnv {
 }
 
 impl RecordingEnv {
-    pub(super) fn user() -> RecordingEnv {
-        RecordingEnv { runner: Arc::new(ask::Agents), recipes: rec::recipes().to_vec(), cancel: Cancel::default(), next: 0, phase: Phase::Idle,
+    pub(super) fn user(runner: Arc<dyn Runner>) -> RecordingEnv {
+        RecordingEnv { runner, recipes: rec::recipes().to_vec(), cancel: Cancel::default(), next: 0, phase: Phase::Idle,
             review: None, dir: None, cleaning: 0, builds: HashMap::new() }
     }
 
@@ -315,7 +315,7 @@ impl Session {
             let related = places.into_iter().map(|(file, line)| Wanted { lines: around(&file, line), file, why: "a step to observe".into(), focus: Some(line) }).collect();
             let ask = PackAsk { text, target: Some(target), related };
             send(match workspace.pack(&ask, budget, explores, &cancel) {
-                Ok(pack) => RecordingEvent::Packed { pack: pack.render(), summary: pack.summary() },
+                Ok(pack) => RecordingEvent::Packed { summary: pack.summary(), pack: pack.parts },
                 Err(why) => RecordingEvent::Failed(why),
             });
         });
@@ -512,7 +512,7 @@ impl Session {
     }
 
     /// Runs the Agent once the question may be sent.
-    fn recording_ask(&mut self, request: u64, agent: Agent, pack: String) -> Effect {
+    fn recording_ask(&mut self, request: u64, agent: Agent, pack: Vec<Part>) -> Effect {
         let Phase::Asking { lineage, ref recipe } = self.recording_env.phase else { return Effect::default() };
         let recipe = **recipe;
         if request != self.recording_env.next { return Effect::default(); }
@@ -532,15 +532,12 @@ impl Session {
             let mut toolbox = Toolbox::new(Task::Recording(recipe.rules()), &workspace, &workspace, &workspace);
             let asked = lenz_agent::run::Ask { system: ask::RECORDING_SYSTEM, question: &text, limits: ask::limits(&agent) };
             let place = Place { root: workspace.root(), relay: &relay };
+            let given = Given { pack, ..Given::default() };
             let mut progress = |p: Progress| {
-                let line = match p {
-                    Progress::Tool { name, summary, is_error } => format!("{name} {summary}{}", if is_error { " (refused)" } else { "" }),
-                    Progress::Usage(usage) => format!("{} tokens so far", lenz_agent::trial::thousands(usage.total())),
-                    Progress::Text(_) => return,
-                };
+                let Some(line) = p.line() else { return };
                 let _ = progress_tx.send_blocking(Completion::Recording { request, event: RecordingEvent::Progress(line) });
             };
-            let outcome = runner.run(&agent, key, &mut toolbox, asked, &pack, place, &cancel, &mut progress);
+            let outcome = runner.run(&agent, key, &mut toolbox, asked, &given, place, &cancel, &mut progress);
             send(RecordingEvent::Finished { outcome: Box::new(outcome), agent: agent.id.clone(), limit: agent.max_question_tokens });
         });
         if started.is_err() { return self.recording_failed("Lenz could not start a worker thread".into()); }

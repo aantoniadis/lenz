@@ -1,8 +1,8 @@
 //! Lenz's tools for a command-line agent, over MCP. The agent's CLI starts `lenz-code mcp <file>` as a stdio MCP
 //! server; that process ([`relay`]) connects back to the Lenz that started the run over loopback and presents the
-//! run's token, read from `<file>`: a file only this user can read, removed when the run ends ([`Bridge`]). Lenz
-//! answers MCP itself ([`handle`]) on the run's own thread, against the run's [`Toolbox`], so the relay only copies
-//! lines and no other process can call the tools.
+//! run's token, read from `<file>`: a file only this user can read, removed once the agent is connected or the run
+//! ends ([`Bridge`]). Lenz answers MCP itself ([`handle`]), against the [`Toolbox`] of the question being asked, so the
+//! relay only copies lines and no other process can call the tools.
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -36,7 +36,8 @@ pub enum Inbound {
 
 /// One run's listener on loopback, its token, and the private file the relay reads them from.
 pub struct Bridge {
-    listener: TcpListener,
+    /// None once it takes no more connections.
+    listener: Option<TcpListener>,
     token: Arc<str>,
     folder: PathBuf,
     file: PathBuf,
@@ -57,16 +58,17 @@ impl Bridge {
             let _ = std::fs::remove_dir_all(&folder);
             return Err(e);
         }
-        Ok(Bridge { listener, token: token.into(), folder, file, stop: Arc::new(AtomicBool::new(false)) })
+        Ok(Bridge { listener: Some(listener), token: token.into(), folder, file, stop: Arc::new(AtomicBool::new(false)) })
     }
 
     /// The file `lenz-code mcp` is given.
     pub fn file(&self) -> &Path { &self.file }
 
-    /// Accepts connections on a thread until the bridge is dropped; each one that presents the token gets a reader
+    /// Accepts connections on a thread until [`Bridge::shut`]; each one that presents the token gets a reader
     /// thread sending its messages to `events`, wrapped by `wrap`.
     pub fn serve<E: Send + 'static>(&self, events: mpsc::Sender<E>, wrap: fn(Inbound) -> E) -> io::Result<()> {
-        let listener = self.listener.try_clone()?;
+        let Some(listener) = &self.listener else { return Ok(()) };
+        let listener = listener.try_clone()?;
         listener.set_nonblocking(true)?;
         let (token, stop) = (self.token.clone(), self.stop.clone());
         let ids = Arc::new(AtomicU64::new(0));
@@ -84,13 +86,17 @@ impl Bridge {
         })?;
         Ok(())
     }
-}
 
-impl Drop for Bridge {
-    fn drop(&mut self) {
+    /// Takes no more connections and removes the token's file. The open ones go on.
+    pub fn shut(&mut self) {
+        if self.listener.take().is_none() { return; }
         self.stop.store(true, Ordering::Relaxed);
         let _ = std::fs::remove_dir_all(&self.folder);
     }
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) { self.shut(); }
 }
 
 fn read_connection<E>(stream: TcpStream, token: &str, id: u64, events: &mpsc::Sender<E>, wrap: fn(Inbound) -> E) {
@@ -158,9 +164,9 @@ pub struct Handled {
     pub call: Option<Call>,
 }
 
-/// Answers one JSON-RPC message from the agent. `ready` false refuses tool calls (the run has not checked the agent
-/// yet); listing tools and the handshake still work.
-pub fn handle(line: &str, toolbox: &mut Toolbox<'_>, ready: bool, cancel: &Cancel) -> Handled {
+/// Answers one JSON-RPC message from the agent. Without a `question` (none is being asked, or Lenz has not checked the
+/// agent yet) its tool calls are refused; listing tools and the handshake still work.
+pub fn handle(line: &str, question: Option<(&mut Toolbox<'_>, &Cancel)>) -> Handled {
     let message: Value = match serde_json::from_str(line) {
         Ok(message) => message,
         Err(_) => return respond(&Value::Null, Err((-32700, "Parse error".into()))),
@@ -177,12 +183,12 @@ pub fn handle(line: &str, toolbox: &mut Toolbox<'_>, ready: bool, cancel: &Cance
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "lenz", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Lenz's read-only view of the user's project. Finish by calling the submit tool.",
+                "instructions": "Lenz's read-only view of the user's project. Finish each question by calling the submit tool it names.",
             })))
         }
         "ping" => respond(id, Ok(json!({}))),
         "tools/list" => {
-            let tools: Vec<Value> = tools::definitions(&toolbox.task).into_iter().map(|d| json!({
+            let tools: Vec<Value> = tools::every_definition().into_iter().map(|d| json!({
                 "name": d.name,
                 "description": d.description,
                 "inputSchema": d.input_schema,
@@ -196,8 +202,9 @@ pub fn handle(line: &str, toolbox: &mut Toolbox<'_>, ready: bool, cancel: &Cance
                 Value::Null => "{}".to_owned(),
                 arguments => arguments.to_string(),
             };
-            let reply = if ready { toolbox.call(name, &arguments, cancel) } else {
-                tools::Reply { text: "Lenz has not finished checking this run; try again.".into(), is_error: true, submitted: None }
+            let reply = match question {
+                Some((toolbox, cancel)) => toolbox.call(name, &arguments, cancel),
+                None => tools::Reply { text: "Lenz is not taking calls now; try again.".into(), is_error: true, submitted: None },
             };
             let mut handled = respond(id, Ok(json!({ "content": [{ "type": "text", "text": reply.text }], "isError": reply.is_error })));
             handled.call = Some(Call { name: name.to_owned(), arguments, reply });

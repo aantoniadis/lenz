@@ -4169,6 +4169,9 @@ impl Session {
         // Recovered drafts live in the reader's own cache, outside every checkout.
         let recovery_dir = config.cache.join("recovery");
         let recovery = crate::recovery::Recovery::open(recovery_dir.clone());
+        // One for every feature: they ask in the same conversation.
+        #[cfg(feature = "ai")]
+        let agents: Arc<dyn lenz_agent::ask::Runner> = Arc::new(lenz_agent::ask::Agents::default());
         let mut session = Self {
             shown_position: Default::default(),
             hierarchy_tip: Default::default(),
@@ -4185,13 +4188,13 @@ impl Session {
             #[cfg(feature = "ai")]
             agents_env: agents_work::Env::user(),
             #[cfg(feature = "ai")]
-            lineage_env: lineage_work::LineageEnv::user(),
+            lineage_env: lineage_work::LineageEnv::user(agents.clone()),
             #[cfg(feature = "ai")]
-            sketch_env: sketch_work::SketchEnv::user(),
+            sketch_env: sketch_work::SketchEnv::user(agents.clone()),
             #[cfg(feature = "ai")]
-            chat_env: chat_work::ChatEnv::user(),
+            chat_env: chat_work::ChatEnv::user(agents.clone()),
             #[cfg(feature = "ai")]
-            recording_env: recording_work::RecordingEnv::user(),
+            recording_env: recording_work::RecordingEnv::user(agents),
             state: State {
                 host: None,
                 host_sql: Default::default(),
@@ -12748,6 +12751,8 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.terminal_release_all();
+        #[cfg(feature = "ai")]
+        self.stop_agents();
         self.cancel_explorer_copy();
         self.file_clipboard.cancel();
         self.state.server_install = None;

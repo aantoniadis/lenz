@@ -17,6 +17,8 @@ use crate::text::SnapshotKey;
 use lenz_agent::ask::{self, Place, Runner};
 use lenz_agent::cache::{self, Cache, Cached, Model};
 use lenz_agent::config::{Agent, Feature};
+use lenz_agent::context::Part;
+use lenz_agent::live::Given;
 use lenz_agent::result::{Anchor, Fresh, Lines};
 use lenz_agent::result::sketch::Sketch;
 use lenz_agent::run::{Ending, Outcome, Progress};
@@ -79,7 +81,7 @@ pub enum SketchEvent {
     /// A cached Sketch that still matches the code, and the lines Lenz proved cannot run.
     Cached { hit: Box<cache::Hit>, proven: Vec<Lines> },
     /// The Context Pack, rendered, what it holds in a sentence for the confirmation, and the proven lines.
-    Packed { pack: String, summary: String, proven: Vec<Lines> },
+    Packed { pack: Vec<Part>, summary: String, proven: Vec<Lines> },
     Progress(String),
     /// The run ended; `kept` is the last refused attempt, checked again with its unresolved lines Claimed.
     Finished { outcome: Box<Outcome>, model: Model, limit: u64, kept: Option<Sketch> },
@@ -92,7 +94,7 @@ pub(super) struct SketchEnv {
     /// None: nothing is cached (tests that give no folder of their own).
     cache_root: Option<PathBuf>,
     /// Stops the runs' work.
-    cancel: Cancel,
+    pub(super) cancel: Cancel,
     /// Stops the picker's work.
     picker_cancel: Cancel,
     next: u64,
@@ -105,9 +107,9 @@ pub(super) struct SketchEnv {
 }
 
 impl SketchEnv {
-    pub(super) fn user() -> SketchEnv {
+    pub(super) fn user(runner: Arc<dyn Runner>) -> SketchEnv {
         let cache_root = if cfg!(any(test, feature = "test-support")) { None } else { cache::root() };
-        SketchEnv { runner: Arc::new(ask::Agents), cache_root, cancel: Cancel::default(), picker_cancel: Cancel::default(), next: 0, asked: HashMap::new(), seen: None,
+        SketchEnv { runner, cache_root, cancel: Cancel::default(), picker_cancel: Cancel::default(), next: 0, asked: HashMap::new(), seen: None,
             #[cfg(any(test, feature = "test-support"))]
             packs: Vec::new() }
     }
@@ -623,7 +625,7 @@ impl Session {
             let wanted = Wanted { file: unit.file.clone(), lines: Lines { start: unit.start, end: unit.end }, why: why.into(), focus: None };
             let ask = PackAsk { text, target: Some(wanted), related: Vec::new() };
             send(match workspace.pack(&ask, budget, explores, &cancel) {
-                Ok(pack) => SketchEvent::Packed { pack: pack.render(), summary: pack.summary(), proven },
+                Ok(pack) => SketchEvent::Packed { summary: pack.summary(), pack: pack.parts, proven },
                 Err(why) => SketchEvent::Failed(why),
             });
         });
@@ -784,7 +786,7 @@ impl Session {
     }
 
     /// Runs the Agent once the question may be sent.
-    fn sketch_run(&mut self, request: u64, agent: Agent, pack: String) -> Effect {
+    fn sketch_run(&mut self, request: u64, agent: Agent, pack: Vec<Part>) -> Effect {
         let Some(view) = self.state.sketch.as_mut() else { return Effect::default() };
         let (unit, label, scope) = (view.unit.clone(), view.label.clone(), view.scope);
         let Some(run) = view.run_of(request).filter(|r| r.status.running()) else { return Effect::default() };
@@ -792,7 +794,7 @@ impl Session {
         run.note(format!("Asking {}", agent.id));
         let case = run.case.clone();
         #[cfg(any(test, feature = "test-support"))]
-        self.sketch_env.packs.push(pack.clone());
+        self.sketch_env.packs.push(lenz_agent::context::render(&pack));
         let Some(workspace) = self.agent_workspace() else { return Effect::default() };
         let host = self.agents_host();
         let (tx, cancel, cache_root, runner) = (self.tx.clone(), self.sketch_env.cancel.clone(), self.sketch_env.cache_root.clone(), self.sketch_env.runner.clone());
@@ -809,15 +811,12 @@ impl Session {
             let text = question(scope, &unit, &label, &case);
             let asked = lenz_agent::run::Ask { system: ask::SKETCH_SYSTEM, question: &text, limits: ask::limits(&agent) };
             let place = Place { root: workspace.root(), relay: &relay };
+            let given = Given { pack, ..Given::default() };
             let mut progress = |p: Progress| {
-                let line = match p {
-                    Progress::Tool { name, summary, is_error } => format!("{name} {summary}{}", if is_error { " (refused)" } else { "" }),
-                    Progress::Usage(usage) => format!("{} tokens so far", lenz_agent::trial::thousands(usage.total())),
-                    Progress::Text(_) => return,
-                };
+                let Some(line) = p.line() else { return };
                 let _ = progress_tx.send_blocking(Completion::Sketch { request, event: SketchEvent::Progress(line) });
             };
-            let outcome = runner.run(&agent, key, &mut toolbox, asked, &pack, place, &cancel, &mut progress);
+            let outcome = runner.run(&agent, key, &mut toolbox, asked, &given, place, &cancel, &mut progress);
             drop(toolbox);
             let kept = match (&outcome.ending, &outcome.partial) {
                 (Ending::Limit | Ending::NoResult(_), Some(json)) => lenz_agent::result::sketch::submit(json, &unit, Some(&case), &workspace, true).ok(),

@@ -123,9 +123,9 @@ fn cancelling_stops_between_and_during_turns_and_failures_are_reported() {
     let failed = Script::new(vec![Err(Error { failure: Failure::Refused(401), message: "The endpoint refused the key (401)".into() })]);
     let (outcome, _) = explore_with(&failed, Limits::new(100_000), &Cancel::default());
     assert_eq!(outcome.report(1), "The endpoint refused the key (401)", "nothing was used, so the report is the reason alone");
-    let spent = Outcome { ending: Ending::NoResult("the answer was cut short.".into()), usage: usage(10, 10), turns: 1, partial: None };
+    let spent = Outcome { ending: Ending::NoResult("the answer was cut short.".into()), usage: usage(10, 10), turns: 1, partial: None, continued: false };
     assert_eq!(spent.report(1), "No result: the answer was cut short; 20 tokens (10 in, 10 out)");
-    let cached = Outcome { ending: Ending::Cancelled, usage: Usage { input: 44_003, cached: 205_001, output: 9_038, cost: Some(0.5737362) }, turns: 6, partial: None };
+    let cached = Outcome { ending: Ending::Cancelled, usage: Usage { input: 44_003, cached: 205_001, output: 9_038, cost: Some(0.5737362) }, turns: 6, partial: None, continued: false };
     assert_eq!(cached.report(200_000), "Cancelled; 53,041 tokens, 0.5737 reported cost (44,003 in, 9,038 out, 205,001 re-read from cache)");
     let refusal = Script::new(vec![Ok(Turn { text: String::new(), calls: vec![], usage: usage(1, 1), stop: Stop::Refusal(String::new()), raw: None })]);
     assert!(matches!(explore_with(&refusal, Limits::new(100_000), &Cancel::default()).0.ending, Ending::NoResult(why) if why.contains("declined")));
@@ -151,7 +151,7 @@ fn a_chat_run_reads_then_submits_an_answer_whose_citations_lenz_checks() {
     assert_eq!(answer.text, "Pickup is free: shop/shipping.py:3.");
     assert_eq!(answer.cites.iter().map(|c| (c.anchor.start, c.anchor.end)).collect::<Vec<_>>(), [(2, 3)]);
     let sent = script.sent.lock().unwrap();
-    assert!(matches!(&sent[1].0.last(), Some(Message::Tool { content, is_error: true, .. }) if content.contains("no tool named submit_sketch")), "another feature's submit tool is not offered");
+    assert!(matches!(&sent[1].0.last(), Some(Message::Tool { content, is_error: true, .. }) if content.contains("finish this one with submit_answer")), "another feature's submit tool is not offered");
     assert!(matches!(&sent[2].0.last(), Some(Message::Tool { content, is_error: true, .. }) if content.contains("cites[0]: line 9 does not exist")), "{:?}", sent[2].0.last());
     drop(sent);
 

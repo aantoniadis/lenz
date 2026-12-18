@@ -21,6 +21,20 @@ pub enum Progress {
     Tool { name: String, summary: String, is_error: bool },
     /// Tokens used so far.
     Usage(Usage),
+    /// Another question is being asked in the same conversation; this one is next.
+    Waiting,
+}
+
+impl Progress {
+    /// The line a feature's status shows for it; none for the model's own words, which are not the result.
+    pub fn line(&self) -> Option<String> {
+        match self {
+            Progress::Tool { name, summary, is_error } => Some(format!("{name} {summary}{}", if *is_error { " (refused)" } else { "" })),
+            Progress::Usage(usage) => Some(format!("{} tokens so far", thousands(usage.total()))),
+            Progress::Waiting => Some("Waiting for the question before this one".into()),
+            Progress::Text(_) => None,
+        }
+    }
 }
 
 /// How a run ended.
@@ -44,9 +58,14 @@ pub struct Outcome {
     /// The last submission Lenz refused, as sent: the partial result when the run stopped early. None once Lenz
     /// accepted one.
     pub partial: Option<String>,
+    /// It was asked in a conversation that had questions before it, which the Agent still knew.
+    pub continued: bool,
 }
 
 impl Outcome {
+    /// A question that ended before the Agent did anything.
+    pub fn ended(ending: Ending) -> Outcome { Outcome { ending, usage: Usage::default(), turns: 0, partial: None, continued: false } }
+
     /// A sentence for the run's status line: how it ended and what it used.
     pub fn report(&self, limit: u64) -> String {
         let Usage { input, cached, output, cost } = self.usage;
@@ -99,7 +118,7 @@ struct Run<'a> {
 impl Run<'_> {
     fn outcome(self, ending: Ending) -> Outcome {
         let partial = if matches!(ending, Ending::Submitted(_)) { None } else { self.partial };
-        Outcome { ending, usage: self.usage, turns: self.turns, partial }
+        Outcome { ending, usage: self.usage, turns: self.turns, partial, continued: false }
     }
 
     /// Tokens a reply may use: what the question has left, at most [`MAX_REPLY_TOKENS`]. `None` once too few remain.

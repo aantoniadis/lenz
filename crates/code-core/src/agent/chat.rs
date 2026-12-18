@@ -308,7 +308,7 @@ impl ChatView {
         let before = self.turns.iter().rposition(|t| t.card.is_none()).unwrap_or(0);
         self.turns.iter().take(before).filter_map(|t| match &t.card {
             Some(card) => shown(card.kind, card.view).map(Said::Shown),
-            None => t.sent.then(|| Said::Turn { question: &t.question, answer: t.answer.as_deref() }),
+            None => t.sent.then(|| Said::Turn { number: t.request, question: &t.question, answer: t.answer.as_deref() }),
         }).collect()
     }
 
@@ -375,13 +375,13 @@ mod tests {
         assert_eq!((view.turns.len(), view.turns[0].question.as_str()), (MAX_TURNS, "q1"));
         let earlier = view.earlier(|_, _| None);
         assert_eq!(earlier.len(), MAX_TURNS - 1);
-        assert_eq!(earlier[0], Said::Turn { question: "q1", answer: Some("a1") });
+        assert_eq!(earlier[0], Said::Turn { number: 1, question: "q1", answer: Some("a1") });
         view.push(Turn::new(99, "now".into(), Vec::new()));
         assert_eq!(view.running().map(|t| t.request), Some(99));
         assert_eq!(view.turns.last().unwrap().status_text(), "Gathering the code…");
         // A question that never went (99) is not replayed by the one after it.
         view.push(Turn::new(100, "then".into(), Vec::new()));
-        assert_eq!(view.earlier(|_, _| None).last(), Some(&Said::Turn { question: "q60", answer: Some("a60") }));
+        assert_eq!(view.earlier(|_, _| None).last(), Some(&Said::Turn { number: 60, question: "q60", answer: Some("a60") }));
         let turn = view.turns.last_mut().unwrap();
         assert_eq!(turn.sent_in_part(), None);
         turn.trimmed = vec!["big.rb lines 4–9 (shortened)".into(), "not a.rb lines 1–3 (no room)".into()];

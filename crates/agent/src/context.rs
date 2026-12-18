@@ -408,9 +408,7 @@ impl Pack {
     }
 
     /// The text sent to the Agent: the parts in order, blank lines between them.
-    pub fn render(&self) -> String {
-        self.parts.iter().filter(|p| !p.text.is_empty()).map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n\n")
-    }
+    pub fn render(&self) -> String { render(&self.parts) }
 
     /// The tokens [`Pack::render`] costs.
     pub fn used(&self) -> usize { tokens(&self.render()) }
@@ -443,6 +441,11 @@ impl Pack {
             [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
         }
     }
+}
+
+/// `parts` as the Agent reads them.
+pub fn render(parts: &[Part]) -> String {
+    parts.iter().filter(|p| !p.text.is_empty()).map(|p| p.text.as_str()).collect::<Vec<_>>().join("\n\n")
 }
 
 /// The two newlines [`Pack::render`] puts between parts, counted generously.

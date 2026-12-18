@@ -1,7 +1,8 @@
-//! Command-line agents (Claude Code, Codex) answering one question headless, read-only, with Lenz's tools as their
-//! only tools: the commands ticket 02 verified, the CLI's event stream read into the shared [`Progress`], usage
-//! counted as it arrives, and cancellation that interrupts the agent's whole process group. Blocking: call it on
-//! background work.
+//! Command-line agents (Claude Code, Codex) answering headless, read-only, with Lenz's tools as their only tools: the
+//! commands ticket 02 verified, the CLI's event stream read into the shared [`Progress`], usage counted as it arrives,
+//! and cancellation. A [`Process`] of Claude Code takes question after question on its input, keeping what it read,
+//! and rests between them ([`Process::rest`]); Codex takes one, on its command line. Blocking: call it on background
+//! work.
 //!
 //! The per-question token limit is enforced while Claude Code runs (it reports usage per message; a message's output
 //! is complete only in the final total, so a run can pass the limit by what it wrote). Codex reports
@@ -13,7 +14,7 @@ use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -30,8 +31,12 @@ pub const TIMEOUT: Duration = Duration::from_secs(15 * 60);
 const VERSION_WAIT: Duration = Duration::from_secs(10);
 /// After Lenz accepts a result, the time the agent has to finish its turn before Lenz stops it.
 const AFTER_SUBMIT: Duration = Duration::from_secs(30);
-/// Between stopping steps: an interrupt, then a terminate, then a kill.
+/// Between stopping signals: an interrupt, then a terminate, then a kill; also the time the last of the CLI's own
+/// interrupts has to be answered.
 const STOP_GRACE: Duration = Duration::from_secs(3);
+/// How often Lenz sends the CLI's own interrupt before the signals, and the time between.
+const INTERRUPTS: u8 = 4;
+const INTERRUPT_AGAIN: Duration = Duration::from_millis(500);
 /// After the agent exits, the time its last output has to arrive.
 const DRAIN: Duration = Duration::from_secs(2);
 const POLL: Duration = Duration::from_millis(50);
@@ -39,7 +44,7 @@ const POLL: Duration = Duration::from_millis(50);
 const STDERR_CHARS: usize = 2_000;
 /// The longest error message an outcome quotes.
 const ERROR_CHARS: usize = 300;
-/// The longest question Lenz passes on a command line.
+/// The longest question Lenz passes on a command line (Codex).
 const MAX_PROMPT_BYTES: usize = 100_000;
 
 /// A program's version, as `--version` prints it.
@@ -110,7 +115,7 @@ pub fn check_version(cli: Cli, program: &str) -> Result<Version, Error> {
     Ok(version)
 }
 
-/// How one question runs.
+/// How an agent starts and how long a question may take.
 pub struct Launch<'a> {
     pub cli: Cli,
     /// The CLI's program, a name on `PATH` or a path.
@@ -126,28 +131,26 @@ pub struct Launch<'a> {
 }
 
 impl Launch<'_> {
-    /// The command for one question: read-only, isolated from the project's own settings, hooks and servers, with
-    /// Lenz's MCP server (through `bridge`) as its only tools.
+    /// The command: read-only, isolated from the project's own settings, hooks and servers, with Lenz's MCP server
+    /// (through `bridge`) as its only tools. Claude Code reads its questions from its input; Codex has `ask` on the
+    /// command line.
     pub fn command(&self, bridge: &Bridge, ask: Ask<'_>) -> Result<Command, Error> {
         let relay = self.relay.to_string_lossy().into_owned();
         let file = bridge.file().to_string_lossy().into_owned();
         let mut command = Command::new(self.program);
         command.current_dir(self.root);
-        let prompt = match self.cli {
-            Cli::Claude => prompt_argument(ask.question),
-            Cli::Codex => prompt_argument(&format!("{}\n\n{}", ask.system, ask.question)),
-        };
-        if prompt.len() > MAX_PROMPT_BYTES { return Err(self.cli.failed("the question is too long to pass on a command line".into())); }
         match self.cli {
             Cli::Claude => {
                 let servers = serde_json::json!({ "mcpServers": { "lenz": { "type": "stdio", "command": relay, "args": ["mcp", file] } } });
-                command.args(["-p", &prompt, "--output-format", "stream-json", "--verbose", "--restricted", "--setting-sources", "user",
+                command.args(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--restricted", "--setting-sources", "user",
                     "--strict-mcp-config", "--mcp-config", &servers.to_string(), "--tools", "", "--allowedTools", "mcp__lenz__*",
                     "--permission-mode", "dontAsk", "--permission-prompts", "none", "--no-session-persistence"]);
                 if let Some(model) = self.model { command.args(["--model", model]); }
                 if !ask.system.is_empty() { command.args(["--append-system-prompt", ask.system]); }
             }
             Cli::Codex => {
+                let prompt = prompt_argument(&format!("{}\n\n{}", ask.system, ask.question));
+                if prompt.len() > MAX_PROMPT_BYTES { return Err(self.cli.failed("the question is too long to pass on a command line".into())); }
                 let quoted = |text: &str| toml::Value::String(text.to_owned()).to_string();
                 command.args(["exec", "--json", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--sandbox", "read-only", "--skip-git-repo-check"]);
                 for setting in [
@@ -175,28 +178,12 @@ fn prompt_argument(text: &str) -> String {
     if text.starts_with('-') { format!("Question: {text}") } else { text.to_owned() }
 }
 
-/// One question to a command-line agent: checks its version, starts it with [`Launch::command`] and drives it to a
-/// submitted result, a limit, cancellation or failure.
+/// One question to a command-line agent: starts it, asks, and ends it.
 pub fn ask(launch: &Launch<'_>, toolbox: &mut Toolbox<'_>, ask: Ask<'_>, cancel: &Cancel, progress: &mut dyn FnMut(Progress)) -> Outcome {
-    let failed = |e: Error| Outcome { ending: Ending::Failed(e), usage: Usage::default(), turns: 0, partial: None };
-    if let Err(e) = check_version(launch.cli, launch.program) { return failed(e); }
-    let bridge = match Bridge::open() {
-        Ok(bridge) => bridge,
-        Err(e) => return failed(launch.cli.failed(format!("Lenz could not open its tools for the agent ({e})"))),
-    };
-    let command = match launch.command(&bridge, ask) {
-        Ok(command) => command,
-        Err(e) => return failed(e),
-    };
-    drive(Drive { cli: launch.cli, limits: ask.limits, timeout: launch.timeout }, command, &bridge, toolbox, cancel, progress)
-}
-
-/// A run's fixed settings.
-#[derive(Clone, Copy, Debug)]
-pub struct Drive {
-    pub cli: Cli,
-    pub limits: Limits,
-    pub timeout: Duration,
+    match Process::start(launch, ask) {
+        Ok(mut process) => process.ask(ask.question, ask.limits, launch.timeout, toolbox, cancel, progress),
+        Err(e) => Outcome::ended(Ending::Failed(e)),
+    }
 }
 
 enum Event {
@@ -204,6 +191,10 @@ enum Event {
     /// stdout or stderr closed; the run ends after both, so the last stderr lines are kept for its error.
     OutEnd,
     Mcp(Inbound),
+    /// Another question wants the resting process.
+    Wake,
+    /// Nobody wants the resting process any more.
+    Close,
 }
 
 /// Why Lenz stopped the agent.
@@ -219,7 +210,7 @@ enum Stopped {
     Unsafe(String),
 }
 
-/// What the event stream said, as it arrives.
+/// What the event stream said about a question, as it arrives.
 #[derive(Default)]
 struct Seen {
     /// Claude Code: usage by message id; a message's usage repeats on each of its blocks.
@@ -228,6 +219,12 @@ struct Seen {
     total: Option<Usage>,
     /// Claude Code checked its tools and servers.
     ready: bool,
+    /// Claude Code's result came: the question is over.
+    done: bool,
+    /// What the questions before this one cost: the CLI reports the whole process's cost.
+    cost_before: f64,
+    /// The tokens the last message read and wrote: the conversation's length.
+    context: u64,
     /// The run's own error message, from a failed result or an error event.
     error: Option<String>,
     /// Claude Code's result subtype.
@@ -242,87 +239,118 @@ impl Seen {
     }
 }
 
-/// Drives a started-to-be `command` (built for `bridge`) until it ends, answering its MCP calls with `toolbox`.
-pub fn drive(drive: Drive, mut command: Command, bridge: &Bridge, toolbox: &mut Toolbox<'_>, cancel: &Cancel, progress: &mut dyn FnMut(Progress)) -> Outcome {
-    let Drive { cli, limits, timeout } = drive;
-    let submit = toolbox.task.submit().name();
-    let mut outcome = Outcome { ending: Ending::Cancelled, usage: Usage::default(), turns: 0, partial: None };
-    let (events, inbox) = mpsc::channel::<Event>();
-    if let Err(e) = bridge.serve(events.clone(), Event::Mcp) {
-        outcome.ending = Ending::Failed(cli.failed(format!("Lenz could not open its tools for the agent ({e})")));
-        return outcome;
-    }
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    #[cfg(unix)]
-    std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(e) => {
-            outcome.ending = Ending::Failed(cli.failed(format!("Lenz could not start it ({e}); install it or set its command in AI Agents")));
-            return outcome;
-        }
-    };
-    let stderr = Arc::new(Mutex::new(String::new()));
-    read_output(&mut child, events, stderr.clone());
+/// A running agent process: Claude Code, asked question after question, or Codex, which ends with its one question.
+/// Dropped, it is told to end and waited for: drop it on background work.
+pub struct Process {
+    cli: Cli,
+    child: Child,
+    /// Lines for its input, written on a thread so that a full pipe holds up nothing; Codex has none.
+    input: Option<mpsc::Sender<String>>,
+    bridge: Bridge,
+    events: mpsc::Sender<Event>,
+    inbox: mpsc::Receiver<Event>,
+    writers: HashMap<u64, TcpStream>,
+    stderr: Arc<Mutex<String>>,
+    /// stdout's and stderr's ends still to come.
+    open_outputs: u8,
+    exited: Option<(ExitStatus, Instant)>,
+    /// When Lenz last told it to stop, and how often: the first [`INTERRUPTS`] are the CLI's own interrupt, which a
+    /// conversation survives.
+    stopping: Option<(Instant, u8)>,
+    /// Its tools are Lenz's and nothing else, so its calls are answered.
+    ready: bool,
+    questions: u64,
+    cost: f64,
+    context: u64,
+}
 
-    let mut seen = Seen { ready: cli == Cli::Codex, ..Seen::default() };
-    // What the agent last said: a chat's answer when it finishes without submitting one.
-    let mut said: Option<String> = None;
-    let mut progress = |p: Progress| {
-        if let Progress::Text(text) = &p { said = Some(text.clone()); }
-        progress(p)
-    };
-    let mut reported = Usage::default();
-    let mut writers: HashMap<u64, TcpStream> = HashMap::new();
-    let mut submitted = None;
-    let mut submitted_at: Option<Instant> = None;
-    let mut stopped: Option<Stopped> = None;
-    let mut stopping: Option<(Instant, u8)> = None;
-    let mut exited: Option<(ExitStatus, Instant)> = None;
-    // stdout's and stderr's ends still to come.
-    let mut open_outputs = 2u8;
-    let started = Instant::now();
-    loop {
-        if exited.is_none() {
-            let reason = if cancel.is_cancelled() { Some(Stopped::Cancelled) }
-                else if started.elapsed() > timeout { Some(Stopped::Timeout) }
-                else if submitted_at.is_some_and(|at| at.elapsed() > AFTER_SUBMIT) { Some(Stopped::Submitted) }
-                else { None };
-            if let Some(reason) = reason && stopped.is_none() { stopped = Some(reason); }
-            if stopped.is_some() { escalate(&mut child, &mut stopping); }
-            if let Ok(Some(status)) = child.try_wait() { exited = Some((status, Instant::now())); }
-        }
-        if let Some((_, at)) = exited && (open_outputs == 0 || at.elapsed() > DRAIN) { break; }
-        let event = match inbox.recv_timeout(POLL) {
-            Ok(event) => event,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => { open_outputs = 0; continue; }
+impl Process {
+    /// Checks the agent's version and starts it. `ask` gives its instructions, and Codex its question.
+    pub fn start(launch: &Launch<'_>, ask: Ask<'_>) -> Result<Process, Error> {
+        check_version(launch.cli, launch.program)?;
+        let bridge = Bridge::open().map_err(|e| no_tools(launch.cli, e))?;
+        let command = launch.command(&bridge, ask)?;
+        Process::spawn(launch.cli, command, bridge)
+    }
+
+    /// Starts `command`, built for `bridge`.
+    fn spawn(cli: Cli, mut command: Command, bridge: Bridge) -> Result<Process, Error> {
+        let (events, inbox) = mpsc::channel::<Event>();
+        bridge.serve(events.clone(), Event::Mcp).map_err(|e| no_tools(cli, e))?;
+        command.stdin(if cli == Cli::Claude { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = command.spawn()
+            .map_err(|e| cli.failed(format!("Lenz could not start it ({e}); install it or set its command in AI Agents")))?;
+        let stderr = Arc::new(Mutex::new(String::new()));
+        let input = child.stdin.take().map(write_input);
+        read_output(&mut child, events.clone(), stderr.clone());
+        Ok(Process { cli, child, input, bridge, events, inbox, writers: HashMap::new(), stderr, open_outputs: 2, exited: None, stopping: None,
+            ready: cli == Cli::Codex, questions: 0, cost: 0.0, context: 0 })
+    }
+
+    /// Whether it can take another question: it ended the last one itself and still runs.
+    pub fn reusable(&mut self) -> bool {
+        self.cli == Cli::Claude && self.exited.is_none() && self.stopping.is_none_or(|(_, step)| step < INTERRUPTS) && matches!(self.child.try_wait(), Ok(None))
+    }
+
+    /// The tokens its conversation holds.
+    pub fn context(&self) -> u64 { self.context }
+
+    /// Asks `question` (Codex already has it) and answers the agent's calls with `toolbox` until it submits a result,
+    /// reaches a limit, fails or is cancelled. Cancelling or a limit stops the question, not the conversation.
+    pub fn ask(&mut self, question: &str, limits: Limits, timeout: Duration, toolbox: &mut Toolbox<'_>, cancel: &Cancel, progress: &mut dyn FnMut(Progress)) -> Outcome {
+        let cli = self.cli;
+        let submit = toolbox.task.submit().name();
+        let mut outcome = Outcome::ended(Ending::Cancelled);
+        self.questions += 1;
+        self.stopping = None;
+        self.say(&serde_json::json!({ "type": "user", "message": { "role": "user", "content": question } }));
+
+        let mut seen = Seen { ready: self.ready, cost_before: self.cost, ..Seen::default() };
+        // What the agent last said: a chat's answer when it finishes without submitting one.
+        let mut said: Option<String> = None;
+        let mut progress = |p: Progress| {
+            if let Progress::Text(text) = &p { said = Some(text.clone()); }
+            progress(p)
         };
-        match event {
-            Event::OutEnd => open_outputs = open_outputs.saturating_sub(1),
-            Event::Out(line) => {
-                let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
-                let unsafe_run = match cli {
-                    Cli::Claude => claude_event(&event, &mut seen, &mut progress),
-                    Cli::Codex => codex_event(&event, &mut seen, &mut progress),
-                };
-                if seen.usage() != reported { reported = seen.usage(); progress(Progress::Usage(reported)); }
-                if stopped.is_none() {
-                    if let Some(why) = unsafe_run { stopped = Some(Stopped::Unsafe(why)); }
-                    else if seen.usage().total() >= limits.tokens && submitted.is_none() { stopped = Some(Stopped::Limit); }
-                    else if cli == Cli::Claude && seen.messages.len() > limits.turns && submitted.is_none() { stopped = Some(Stopped::Turns); }
-                }
+        let mut reported = Usage::default();
+        let mut submitted = None;
+        let mut submitted_at: Option<Instant> = None;
+        let mut stopped: Option<Stopped> = None;
+        let started = Instant::now();
+        while !seen.done {
+            if self.exited.is_none() {
+                let reason = if cancel.is_cancelled() { Some(Stopped::Cancelled) }
+                    else if started.elapsed() > timeout { Some(Stopped::Timeout) }
+                    else if submitted_at.is_some_and(|at| at.elapsed() > AFTER_SUBMIT) { Some(Stopped::Submitted) }
+                    else { None };
+                if let Some(reason) = reason && stopped.is_none() { stopped = Some(reason); }
+                if let Some(why) = &stopped { self.stop(!matches!(why, Stopped::Unsafe(_))); }
+                if let Ok(Some(status)) = self.child.try_wait() { self.exited = Some((status, Instant::now())); }
             }
-            Event::Mcp(Inbound::Connected(id, writer)) => { writers.insert(id, writer); }
-            Event::Mcp(Inbound::Gone(id)) => {
-                if let Some(writer) = writers.remove(&id) { let _ = writer.shutdown(std::net::Shutdown::Both); }
-            }
-            Event::Mcp(Inbound::Line(id, line)) => {
-                let handled = mcp::handle(&line, toolbox, seen.ready && stopped.is_none(), cancel);
-                if let (Some(response), Some(writer)) = (handled.response, writers.get_mut(&id)) {
-                    let _ = writer.write_all(response.as_bytes()).and_then(|()| writer.write_all(b"\n"));
+            if let Some((_, at)) = self.exited && (self.open_outputs == 0 || at.elapsed() > DRAIN) { break; }
+            let Ok(event) = self.inbox.recv_timeout(POLL) else { continue };
+            match event {
+                Event::Wake | Event::Close => {}
+                Event::OutEnd => self.open_outputs = self.open_outputs.saturating_sub(1),
+                Event::Out(line) => {
+                    let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
+                    let unsafe_run = match cli {
+                        Cli::Claude => claude_event(&event, &mut seen, &mut progress),
+                        Cli::Codex => codex_event(&event, &mut seen, &mut progress),
+                    };
+                    if seen.ready && !self.ready { self.ready = true; self.bridge.shut(); }
+                    if seen.usage() != reported { reported = seen.usage(); progress(Progress::Usage(reported)); }
+                    if stopped.is_none() {
+                        if let Some(why) = unsafe_run { stopped = Some(Stopped::Unsafe(why)); }
+                        else if seen.usage().total() >= limits.tokens && submitted.is_none() { stopped = Some(Stopped::Limit); }
+                        else if cli == Cli::Claude && seen.messages.len() > limits.turns && submitted.is_none() { stopped = Some(Stopped::Turns); }
+                    }
                 }
-                if let Some(call) = handled.call {
+                Event::Mcp(inbound) => {
+                    let run = (self.ready && stopped.is_none()).then_some((&mut *toolbox, cancel));
+                    let Some(call) = self.answer(inbound, run) else { continue };
                     let summary = toolbox.log().0.last().map(|e| e.summary.clone()).unwrap_or_default();
                     progress(Progress::Tool { name: call.name.clone(), summary, is_error: call.reply.is_error });
                     if let Some(result) = call.reply.submitted {
@@ -334,60 +362,154 @@ pub fn drive(drive: Drive, mut command: Command, bridge: &Bridge, toolbox: &mut 
                 }
             }
         }
-    }
-    for writer in writers.values() { let _ = writer.shutdown(std::net::Shutdown::Both); }
 
-    outcome.usage = seen.usage();
-    outcome.turns = seen.messages.len().max(usize::from(outcome.usage.total() > 0));
-    let tail = || stderr.lock().map(|s| s.trim().to_owned()).unwrap_or_default();
-    outcome.ending = if let Some(result) = submitted { outcome.partial = None; Ending::Submitted(result) } else {
-        match stopped {
-            Some(Stopped::Cancelled) => Ending::Cancelled,
-            Some(Stopped::Limit) => Ending::Limit,
-            Some(Stopped::Turns) => Ending::NoResult(format!("no result after {} turns", limits.turns)),
-            Some(Stopped::Timeout) => {
-                let retrying = if seen.retries > 0 { "; it was still retrying the model's API" } else { "" };
-                Ending::Failed(Error { failure: Failure::Timeout, message: format!("{} did not finish within {}{retrying}", cli.name(), words(timeout)) })
-            }
-            Some(Stopped::Unsafe(why)) => Ending::Failed(cli.failed(why)),
-            Some(Stopped::Submitted) => Ending::NoResult("the agent did not finish".into()),
-            None if seen.subtype.as_deref() == Some("error_max_turns") => Ending::NoResult("the agent reached its turn limit".into()),
-            None => match (seen.error.take(), exited.map(|(status, _)| status)) {
-                (Some(error), _) => Ending::Failed(cli.failed(error)),
-                (None, Some(status)) if !status.success() => {
-                    let tail = tail();
-                    Ending::Failed(cli.failed(if tail.is_empty() { format!("it stopped ({status})") } else { format!("it stopped ({status}): {tail}") }))
+        outcome.usage = seen.usage();
+        self.cost += outcome.usage.cost.unwrap_or_default();
+        if seen.context > 0 { self.context = seen.context; }
+        outcome.turns = seen.messages.len().max(usize::from(outcome.usage.total() > 0));
+        outcome.ending = if let Some(result) = submitted { outcome.partial = None; Ending::Submitted(result) } else {
+            match stopped {
+                Some(Stopped::Cancelled) => Ending::Cancelled,
+                Some(Stopped::Limit) => Ending::Limit,
+                Some(Stopped::Turns) => Ending::NoResult(format!("no result after {} turns", limits.turns)),
+                Some(Stopped::Timeout) => {
+                    let retrying = if seen.retries > 0 { "; it was still retrying the model's API" } else { "" };
+                    Ending::Failed(Error { failure: Failure::Timeout, message: format!("{} did not finish within {}{retrying}", cli.name(), words(timeout)) })
                 }
-                _ => match said.and_then(|text| toolbox.prose(&text, cancel)) {
-                    Some(result) => Ending::Submitted(result),
-                    None => Ending::NoResult(format!("the agent finished without calling {submit}")),
+                Some(Stopped::Unsafe(why)) => Ending::Failed(cli.failed(why)),
+                Some(Stopped::Submitted) => Ending::NoResult("the agent did not finish".into()),
+                None if seen.subtype.as_deref() == Some("error_max_turns") => Ending::NoResult("the agent reached its turn limit".into()),
+                None => match (seen.error.take(), self.exited.map(|(status, _)| status)) {
+                    (Some(error), _) => Ending::Failed(cli.failed(error)),
+                    (None, Some(status)) if !status.success() || cli == Cli::Claude && !seen.done => {
+                        let tail = self.stderr.lock().map(|s| s.trim().to_owned()).unwrap_or_default();
+                        Ending::Failed(cli.failed(if tail.is_empty() { format!("it stopped ({status})") } else { format!("it stopped ({status}): {tail}") }))
+                    }
+                    _ => match said.and_then(|text| toolbox.prose(&text, cancel)) {
+                        Some(result) => Ending::Submitted(result),
+                        None => Ending::NoResult(format!("the agent finished without calling {submit}")),
+                    },
                 },
-            },
+            }
+        };
+        outcome
+    }
+
+    /// Keeps it on a thread until [`Resting::wake`], answering what its MCP client asks between questions. It ends
+    /// once `idle` passes, and when the [`Resting`] is dropped.
+    pub fn rest(self, idle: Duration) -> Option<Resting> {
+        let wake = self.events.clone();
+        let thread = thread::Builder::new().name("lenz-agent-rest".into()).spawn(move || self.attend(idle)).ok()?;
+        Some(Resting { wake, thread: Some(thread) })
+    }
+
+    fn attend(mut self, idle: Duration) -> Option<Process> {
+        let until = Instant::now() + idle;
+        while self.open_outputs > 0 {
+            match self.inbox.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                Ok(Event::Wake) => return Some(self),
+                Ok(Event::Close) | Err(_) => return None,
+                Ok(Event::OutEnd) => self.open_outputs -= 1,
+                Ok(Event::Out(_)) => {}
+                Ok(Event::Mcp(inbound)) => { self.answer(inbound, None); }
+            }
         }
-    };
-    outcome
+        None
+    }
+
+    /// Handles what came from its MCP client; `run` answers its tool calls, refused without one.
+    fn answer(&mut self, inbound: Inbound, run: Option<(&mut Toolbox<'_>, &Cancel)>) -> Option<mcp::Call> {
+        match inbound {
+            Inbound::Connected(id, writer) => { self.writers.insert(id, writer); None }
+            Inbound::Gone(id) => {
+                if let Some(writer) = self.writers.remove(&id) { let _ = writer.shutdown(std::net::Shutdown::Both); }
+                None
+            }
+            Inbound::Line(id, line) => {
+                let handled = mcp::handle(&line, run);
+                if let (Some(response), Some(writer)) = (handled.response, self.writers.get_mut(&id)) {
+                    let _ = writer.write_all(response.as_bytes()).and_then(|()| writer.write_all(b"\n"));
+                }
+                handled.call
+            }
+        }
+    }
+
+    /// Sends it a line of `stream-json` input.
+    fn say(&self, message: &Value) {
+        if let Some(input) = &self.input { let _ = input.send(format!("{message}\n")); }
+    }
+
+    /// Stops the running question, or the process when that is not answered: the CLI's own interrupt (skipped unless
+    /// `gently`), repeated because Claude Code accepts and ignores one that overtakes its question; then an interrupt
+    /// signal to its process group, then a terminate, then a kill.
+    fn stop(&mut self, gently: bool) {
+        let step = match self.stopping {
+            None => if gently && self.input.is_some() { 0 } else { INTERRUPTS },
+            Some((at, step)) if step < INTERRUPTS + 2 && at.elapsed() > if step + 1 < INTERRUPTS { INTERRUPT_AGAIN } else { STOP_GRACE } => step + 1,
+            Some(_) => return,
+        };
+        self.stopping = Some((Instant::now(), step));
+        if step < INTERRUPTS {
+            let id = format!("stop-{}-{step}", self.questions);
+            self.say(&serde_json::json!({ "type": "control_request", "request_id": id, "request": { "subtype": "interrupt" } }));
+            return;
+        }
+        #[cfg(unix)]
+        if step < INTERRUPTS + 2 {
+            signal(&self.child, if step == INTERRUPTS { libc::SIGINT } else { libc::SIGTERM });
+            return;
+        }
+        let _ = self.child.kill();
+    }
+}
+
+impl Drop for Process {
+    /// Closing its input ends Claude Code by itself; signals end one that stays.
+    fn drop(&mut self) {
+        self.input = None;
+        for writer in self.writers.values() { let _ = writer.shutdown(std::net::Shutdown::Both); }
+        let asked = Instant::now();
+        while self.exited.is_none() && matches!(self.child.try_wait(), Ok(None)) {
+            if self.stopping.is_some_and(|(_, step)| step >= INTERRUPTS) || asked.elapsed() > STOP_GRACE { self.stop(false); }
+            let _ = self.inbox.recv_timeout(POLL);
+        }
+    }
+}
+
+/// A process between questions, kept by a thread of its own; dropped, the process ends without being waited for.
+pub struct Resting {
+    wake: mpsc::Sender<Event>,
+    thread: Option<JoinHandle<Option<Process>>>,
+}
+
+impl Resting {
+    /// The process for another question; none when it ended meanwhile.
+    pub fn wake(mut self) -> Option<Process> {
+        let _ = self.wake.send(Event::Wake);
+        self.thread.take()?.join().ok().flatten()
+    }
+}
+
+impl Drop for Resting {
+    fn drop(&mut self) { if self.thread.is_some() { let _ = self.wake.send(Event::Close); } }
+}
+
+fn no_tools(cli: Cli, e: std::io::Error) -> Error { cli.failed(format!("Lenz could not open its tools for the agent ({e})")) }
+
+/// Writes lines to the agent's input until the sender is dropped, which closes it.
+fn write_input(mut stdin: std::process::ChildStdin) -> mpsc::Sender<String> {
+    let (lines, queued) = mpsc::channel::<String>();
+    let _ = thread::Builder::new().name("lenz-cli-in".into()).spawn(move || {
+        for line in queued { if stdin.write_all(line.as_bytes()).and_then(|()| stdin.flush()).is_err() { return; } }
+    });
+    lines
 }
 
 /// `90 seconds`, `1 minute`, `15 minutes`.
 fn words(time: Duration) -> String {
     let (count, unit) = if time.as_secs() < 120 { (time.as_secs(), "second") } else { (time.as_secs().div_ceil(60), "minute") };
     if count == 1 { format!("1 {unit}") } else { format!("{count} {unit}s") }
-}
-
-/// Interrupts the agent's process group, then terminates it, then kills it, [`STOP_GRACE`] apart.
-fn escalate(child: &mut Child, stopping: &mut Option<(Instant, u8)>) {
-    let step = match stopping {
-        None => 0,
-        Some((at, step)) if at.elapsed() > STOP_GRACE && *step < 2 => *step + 1,
-        Some(_) => return,
-    };
-    *stopping = Some((Instant::now(), step));
-    #[cfg(unix)]
-    if step < 2 {
-        signal(child, if step == 0 { libc::SIGINT } else { libc::SIGTERM });
-        return;
-    }
-    let _ = child.kill();
 }
 
 #[cfg(unix)]
@@ -451,7 +573,9 @@ fn claude_event(event: &Value, seen: &mut Seen, progress: &mut dyn FnMut(Progres
         "assistant" => {
             let message = &event["message"];
             if let Some(id) = message["id"].as_str() && message["usage"].is_object() {
-                seen.messages.insert(id.to_owned(), anthropic_usage(&message["usage"]));
+                let usage = anthropic_usage(&message["usage"]);
+                seen.context = usage.total() + usage.cached;
+                seen.messages.insert(id.to_owned(), usage);
             }
             for block in message["content"].as_array().into_iter().flatten() {
                 if block["type"] == "text" && let Some(text) = block["text"].as_str() && !text.trim().is_empty() {
@@ -460,10 +584,13 @@ fn claude_event(event: &Value, seen: &mut Seen, progress: &mut dyn FnMut(Progres
             }
         }
         "result" => {
+            seen.done = true;
             seen.subtype = event["subtype"].as_str().map(str::to_owned);
             if event["usage"].is_object() {
                 let mut usage = anthropic_usage(&event["usage"]);
-                usage.cost = event["total_cost_usd"].as_f64();
+                usage.cost = event["total_cost_usd"].as_f64().map(|total| (total - seen.cost_before).max(0.0));
+                // An interrupted question's result counts no tokens, only the cost: its messages did.
+                if usage.total() + usage.cached == 0 { usage = Usage { cost: usage.cost, ..seen.usage() }; }
                 seen.total = Some(usage);
             }
             if event["is_error"] == true && seen.subtype.as_deref() != Some("error_max_turns") {

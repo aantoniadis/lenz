@@ -1,19 +1,20 @@
-//! One question to the Agent the project's rules chose, whatever its kind: a command-line agent headless with Lenz's
-//! tools ([`crate::cli`]), or an endpoint in Lenz's own loop, exploring with the tools or guided by the Context Pack
+//! One question to the Agent the project's rules chose, whatever its kind: Claude Code in its running conversation
+//! ([`crate::live`]), Codex headless with Lenz's tools ([`crate::cli`]), or an endpoint in Lenz's own loop, exploring with the tools or guided by the Context Pack
 //! ([`crate::run`]). The Lineage and Sketch questions' instructions and text are here too, so both adapters ask alike.
 //! Blocking: call it on background work.
 use std::path::Path;
 
 use crate::cli::{self, Cli};
 use crate::config::{Agent, Mode};
-use crate::endpoint::{Endpoint, Error, Failure, Usage};
+use crate::endpoint::{Endpoint, Error, Failure};
+use crate::live::{self, Conversations, Earlier, Given};
 use crate::result::Anchor;
 use crate::result::lineage::{Direction, Question};
 use crate::result::sketch::Case;
 use crate::run::{self, Ask, Ending, Limits, Outcome, Progress};
 use crate::tools::{Cancel, Toolbox};
 
-/// The most Context Pack a command-line agent is given: its question goes on a command line.
+/// The most Context Pack a command-line agent is given: Codex's question goes on a command line.
 pub const CLI_BUDGET: usize = 24_000;
 
 /// What a Lineage question narrows to.
@@ -44,34 +45,45 @@ pub struct Place<'a> {
 
 /// Asks an Agent. [`Agents`] asks the real ones; tests give a script.
 pub trait Runner: Send + Sync {
-    /// Runs `ask` with `agent` (and its stored `key`, if any) through `toolbox`. `pack` is the Context Pack Lenz
-    /// gathered: a guided run answers from it alone, the others start from it.
+    /// Runs `ask` with `agent` (and its stored `key`, if any) through `toolbox`. `given` is what Lenz gathered: a
+    /// guided run answers from it alone, the others start from it.
     #[allow(clippy::too_many_arguments, reason = "one run's parts, each needed by some kind of Agent")]
-    fn run(&self, agent: &Agent, key: Option<String>, toolbox: &mut Toolbox<'_>, ask: Ask<'_>, pack: &str, place: Place<'_>,
+    fn run(&self, agent: &Agent, key: Option<String>, toolbox: &mut Toolbox<'_>, ask: Ask<'_>, given: &Given, place: Place<'_>,
         cancel: &Cancel, progress: &mut dyn FnMut(Progress)) -> Outcome;
+
+    /// Ends the conversations the Agents hold, without waiting: the next question starts new ones.
+    fn close(&self);
 }
 
-/// The Agents in `agents.toml`.
-pub struct Agents;
+/// The Agents in `agents.toml`, and the conversations with them. The features of one session share it.
+#[derive(Default)]
+pub struct Agents(Conversations);
 
 impl Runner for Agents {
-    fn run(&self, agent: &Agent, key: Option<String>, toolbox: &mut Toolbox<'_>, ask: Ask<'_>, pack: &str, place: Place<'_>,
+    fn close(&self) { self.0.close(); }
+
+    fn run(&self, agent: &Agent, key: Option<String>, toolbox: &mut Toolbox<'_>, ask: Ask<'_>, given: &Given, place: Place<'_>,
         cancel: &Cancel, progress: &mut dyn FnMut(Progress)) -> Outcome {
-        let with_pack = format!("{pack}\n\n{}", ask.question);
+        let pack = crate::context::render(&given.pack);
+        let question = given.replayed(ask.question);
+        let with_pack = format!("{pack}\n\n{question}");
         let started = Ask { question: &with_pack, ..ask };
         match Cli::of(agent.kind) {
             Some(cli) => {
                 let launch = cli::Launch { cli, program: agent.program().unwrap_or_default(), relay: place.relay, root: place.root,
                     model: agent.model.as_deref(), key: key.as_deref(), timeout: cli::TIMEOUT };
-                cli::ask(&launch, toolbox, started, cancel, progress)
+                match cli {
+                    Cli::Claude => self.0.ask(&agent.id, &launch, toolbox, ask, given, cancel, progress),
+                    Cli::Codex => cli::ask(&launch, toolbox, started, cancel, progress),
+                }
             }
             None => {
                 let Some(endpoint) = Endpoint::new(agent, key) else {
                     let e = Error { failure: Failure::Program, message: format!("{}: give the endpoint's base URL and model in AI Agents…", agent.id) };
-                    return Outcome { ending: Ending::Failed(e), usage: Usage::default(), turns: 0, partial: None };
+                    return Outcome::ended(Ending::Failed(e));
                 };
                 if explores(agent) { run::explore(&endpoint, toolbox, started, cancel, progress) }
-                else { run::guided(&endpoint, toolbox, ask, pack, cancel, progress) }
+                else { run::guided(&endpoint, toolbox, Ask { question: &question, ..ask }, &pack, cancel, progress) }
             }
         }
     }
@@ -152,33 +164,34 @@ submit, so write nothing outside the call. If Lenz refuses it, fix what it lists
 /// An earlier part of the conversation, as the next question replays it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said<'a> {
-    /// A question; without an answer when it failed or was cancelled.
-    Turn { question: &'a str, answer: Option<&'a str> },
+    /// A question and its number in the chat; without an answer when it failed or was cancelled.
+    Turn { number: u64, question: &'a str, answer: Option<&'a str> },
     /// A Lineage or a Sketch shown there, in words: a row saying which, then a row for each step or line.
     Shown(String),
 }
 
-/// The chat question's text: the earlier turns that fit `budget` tokens (the newest kept, the oldest dropped), what
-/// the user attached, and the message. Also how many earlier turns were left out. A Lineage or Sketch too long for what
-/// is left goes with its first rows.
-pub fn chat_question(earlier: &[Said<'_>], attached: &[String], message: &str, budget: usize) -> (String, usize) {
-    let mut kept: Vec<String> = Vec::new();
+/// The earlier turns that fit `budget` tokens (the newest kept, the oldest dropped), for the chat's turn `number`. A
+/// Lineage or Sketch too long for what is left goes with its first rows.
+pub fn chat_given(number: u64, earlier: &[Said<'_>], budget: usize) -> Given {
+    let mut kept: Vec<Earlier> = Vec::new();
     let mut used = 0;
     for said in earlier.iter().rev() {
-        let text = match said {
-            Said::Turn { question, answer } => format!("User: {}\nYou: {}", question.trim(), answer.map_or("(no answer)", str::trim)),
-            Said::Shown(text) => match shortened(text, budget.saturating_sub(used + 2)) { Some(text) => format!("Lenz showed the user a {text}"), None => break },
+        let (key, text) = match said {
+            Said::Turn { number, question, answer } => (Some(live::turn_key(*number)), format!("User: {}\nYou: {}", question.trim(), answer.map_or("(no answer)", str::trim))),
+            // Told again once it says something else: another step selected, recorded values.
+            Said::Shown(text) => match shortened(text, budget.saturating_sub(used + 2)) { Some(text) => (None, format!("Lenz showed the user a {text}")), None => break },
         };
         used += crate::context::tokens(&text) + 2;
         if used > budget { break; }
-        kept.push(text);
+        kept.push(Earlier { key: key.unwrap_or_else(|| live::key(&text)), text });
     }
-    let dropped = earlier.len() - kept.len();
+    kept.reverse();
+    Given { left_out: earlier.len() - kept.len(), earlier: kept, turn: Some(number), pack: Vec::new() }
+}
+
+/// The chat question's text: what the user attached, and the message.
+pub fn chat_question(attached: &[String], message: &str) -> String {
     let mut text = String::new();
-    if !kept.is_empty() {
-        text.push_str(if dropped == 0 { "The conversation so far, oldest first:\n\n" } else { "The latest turns of the conversation so far, oldest first:\n\n" });
-        for said in kept.iter().rev() { text.push_str(said); text.push_str("\n\n"); }
-    }
     if !attached.is_empty() {
         text.push_str("The user attached:\n");
         for line in attached { text.push_str("- "); text.push_str(line); text.push('\n'); }
@@ -186,7 +199,7 @@ pub fn chat_question(earlier: &[Said<'_>], attached: &[String], message: &str, b
     }
     text.push_str("The user asks:\n");
     text.push_str(message.trim());
-    (text, dropped)
+    text
 }
 
 /// The first rows of `text` that fit `budget` tokens with what introduces them, saying so when some do not; None when

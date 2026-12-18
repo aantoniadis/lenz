@@ -10,6 +10,8 @@ use crate::agent::lineage::{LineageView, Origin, Status, Step, View};
 use lenz_agent::ask::{self, Filter, Place, Runner};
 use lenz_agent::cache::{self, Cache, Cached, Model};
 use lenz_agent::config::{Agent, Feature};
+use lenz_agent::context::Part;
+use lenz_agent::live::Given;
 use lenz_agent::result::Lines;
 use lenz_agent::result::lineage::{Direction, Question};
 use lenz_agent::run::{Ending, Outcome, Progress};
@@ -48,8 +50,8 @@ pub enum LineageCommand {
 pub enum LineageEvent {
     /// A cached answer that still matches the code.
     Cached(Box<cache::Hit>),
-    /// The Context Pack, rendered, and what it holds in a sentence for the confirmation.
-    Packed { pack: String, summary: String },
+    /// The Context Pack, and what it holds in a sentence for the confirmation.
+    Packed { pack: Vec<Part>, summary: String },
     /// A line of progress.
     Progress(String),
     Finished { outcome: Box<Outcome>, model: Model, limit: u64 },
@@ -71,7 +73,7 @@ pub(super) struct LineageEnv {
     runner: Arc<dyn Runner>,
     /// None: nothing is cached (tests that give no folder of their own).
     cache_root: Option<PathBuf>,
-    cancel: Cancel,
+    pub(super) cancel: Cancel,
     next: u64,
     /// The asked line's text, to refuse a result once it changed.
     asked: Option<String>,
@@ -83,9 +85,9 @@ pub(super) struct LineageEnv {
 }
 
 impl LineageEnv {
-    pub(super) fn user() -> LineageEnv {
+    pub(super) fn user(runner: Arc<dyn Runner>) -> LineageEnv {
         let cache_root = if cfg!(any(test, feature = "test-support")) { None } else { cache::root() };
-        LineageEnv { runner: Arc::new(ask::Agents), cache_root, cancel: Cancel::default(), next: 0, asked: None, seen: None,
+        LineageEnv { runner, cache_root, cancel: Cancel::default(), next: 0, asked: None, seen: None,
             #[cfg(any(test, feature = "test-support"))]
             packs: Vec::new() }
     }
@@ -348,7 +350,7 @@ impl Session {
             let wanted = Wanted { file: question.at.file.clone(), lines, why: "the asked code".into(), focus: Some(line) };
             let ask = PackAsk { text, target: Some(wanted), related: Vec::new() };
             send(match workspace.pack(&ask, budget, explores, &cancel) {
-                Ok(pack) => LineageEvent::Packed { pack: pack.render(), summary: pack.summary() },
+                Ok(pack) => LineageEvent::Packed { summary: pack.summary(), pack: pack.parts },
                 Err(why) => LineageEvent::Failed(why),
             });
         });
@@ -420,13 +422,13 @@ impl Session {
     }
 
     /// Runs the Agent once the question may be sent.
-    fn lineage_run(&mut self, request: u64, agent: Agent, pack: String) -> Effect {
+    fn lineage_run(&mut self, request: u64, agent: Agent, pack: Vec<Part>) -> Effect {
         let Some(view) = self.state.lineage.as_mut().filter(|v| v.request == request && v.status.running()) else { return Effect::default() };
         view.status = Status::Asking { agent: agent.id.clone() };
         view.note(format!("Asking {}", agent.id));
         let (question, label, filter) = (view.question.clone(), view.label.clone(), view.filter);
         #[cfg(any(test, feature = "test-support"))]
-        self.lineage_env.packs.push(pack.clone());
+        self.lineage_env.packs.push(lenz_agent::context::render(&pack));
         let Some(workspace) = self.agent_workspace() else { return Effect::default() };
         let host = self.agents_host();
         let (tx, cancel, cache_root, runner) = (self.tx.clone(), self.lineage_env.cancel.clone(), self.lineage_env.cache_root.clone(), self.lineage_env.runner.clone());
@@ -443,15 +445,12 @@ impl Session {
             let text = ask::lineage_question(&question, &label, filter);
             let asked = lenz_agent::run::Ask { system: ask::LINEAGE_SYSTEM, question: &text, limits: ask::limits(&agent) };
             let place = Place { root: workspace.root(), relay: &relay };
+            let given = Given { pack, ..Given::default() };
             let mut progress = |p: Progress| {
-                let line = match p {
-                    Progress::Tool { name, summary, is_error } => format!("{name} {summary}{}", if is_error { " (refused)" } else { "" }),
-                    Progress::Usage(usage) => format!("{} tokens so far", lenz_agent::trial::thousands(usage.total())),
-                    Progress::Text(_) => return,
-                };
+                let Some(line) = p.line() else { return };
                 let _ = progress_tx.send_blocking(Completion::Lineage { request, event: LineageEvent::Progress(line) });
             };
-            let outcome = runner.run(&agent, key, &mut toolbox, asked, &pack, place, &cancel, &mut progress);
+            let outcome = runner.run(&agent, key, &mut toolbox, asked, &given, place, &cancel, &mut progress);
             if let (Ending::Submitted(Submitted::Lineage(graph)), None, Some(root)) = (&outcome.ending, filter, cache_root) {
                 let _ = Cache::open(&root, workspace.root()).put(&cache::Ask::Lineage(question), &model, Cached::Lineage(graph.clone()), &workspace);
             }
@@ -471,15 +470,21 @@ pub struct ScriptedAgent {
     pub answers: Vec<String>,
     pub hold: std::sync::atomic::AtomicBool,
     pub asked: std::sync::Mutex<Vec<String>>,
+    /// How often its conversations were ended.
+    pub closed: std::sync::atomic::AtomicUsize,
+    /// It keeps its conversation: each question is asked in the one before it.
+    pub continues: bool,
 }
 
 #[cfg(any(test, feature = "test-support"))]
 impl Runner for ScriptedAgent {
-    fn run(&self, _: &Agent, _: Option<String>, toolbox: &mut Toolbox<'_>, ask: lenz_agent::run::Ask<'_>, _: &str, _: Place<'_>,
+    fn close(&self) { self.closed.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+
+    fn run(&self, _: &Agent, _: Option<String>, toolbox: &mut Toolbox<'_>, ask: lenz_agent::run::Ask<'_>, given: &Given, _: Place<'_>,
         cancel: &Cancel, progress: &mut dyn FnMut(Progress)) -> Outcome {
         use std::sync::atomic::Ordering;
-        self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(ask.question.to_owned());
-        let outcome = |ending, turns| Outcome { ending, usage: lenz_agent::endpoint::Usage::default(), turns, partial: None };
+        self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(given.replayed(ask.question));
+        let outcome = |ending, turns| Outcome { turns, continued: self.continues, ..Outcome::ended(ending) };
         while self.hold.load(Ordering::Relaxed) {
             if cancel.is_cancelled() { return outcome(Ending::Cancelled, 0); }
             std::thread::sleep(std::time::Duration::from_millis(2));

@@ -10,6 +10,7 @@ pub mod cli;
 pub mod config;
 pub mod context;
 pub mod endpoint;
+pub mod live;
 pub mod markers;
 pub mod mcp;
 pub mod policy;

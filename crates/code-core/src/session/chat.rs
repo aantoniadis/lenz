@@ -11,6 +11,7 @@ use crate::agent::chat::{rows, Attached, Card, CardKind, ChatView, Kept, Referen
 use crate::agent::lineage::Status;
 use lenz_agent::ask::{self, Place, Runner, Said};
 use lenz_agent::config::{Agent, Feature};
+use lenz_agent::live::Given;
 use lenz_agent::result::answer::{self, Answer};
 use lenz_agent::run::{Ending, Outcome, Progress};
 use lenz_agent::tools::{Cancel, Submitted, Task, Toolbox};
@@ -201,9 +202,9 @@ impl ChatKey {
 
 /// What a chat worker reports.
 pub enum ChatEvent {
-    /// The Context Pack, rendered, what it holds in a phrase for the confirmation, what of the attached code did not
-    /// go whole, and the question's text.
-    Packed { pack: String, summary: String, trimmed: Vec<String>, question: String },
+    /// The Context Pack with the earlier turns, what the pack holds in a phrase for the confirmation, what of the
+    /// attached code did not go whole, and the question's text.
+    Packed { given: Given, summary: String, trimmed: Vec<String>, question: String },
     Progress(String),
     /// The run ended; `kept` is the last refused answer, without the citations Lenz could not check.
     Finished { outcome: Box<Outcome>, limit: u64, kept: Option<Answer> },
@@ -222,8 +223,8 @@ pub(super) struct ChatEnv {
 }
 
 impl ChatEnv {
-    pub(super) fn user() -> ChatEnv {
-        ChatEnv { runner: Arc::new(ask::Agents), cancel: Cancel::default(), next: 0,
+    pub(super) fn user(runner: Arc<dyn Runner>) -> ChatEnv {
+        ChatEnv { runner, cancel: Cancel::default(), next: 0,
             #[cfg(any(test, feature = "test-support"))]
             sent: Vec::new() }
     }
@@ -555,9 +556,18 @@ impl Session {
         repaint
     }
 
+    /// Stops what the Agents do for this session and ends their conversations: it is closing.
+    pub(super) fn stop_agents(&self) {
+        for cancel in [&self.chat_env.cancel, &self.lineage_env.cancel, &self.sketch_env.cancel, &self.recording_env.cancel] { cancel.cancel(); }
+        self.chat_env.runner.close();
+    }
+
     /// Starts the conversation over, stopping its running answer: for New Chat, and for another project folder, whose
     /// files the references and the turns would not be about. The composer's text stays.
     pub(super) fn chat_reset(&mut self) -> Effect {
+        // The Agents' conversation ends with it. Lineage, Sketch and Recording ask in the same one, whether or not the
+        // chat was opened; a question of theirs that runs keeps it until it is done.
+        self.chat_env.runner.close();
         let Some(view) = self.state.chat.as_mut() else { return Effect::default() };
         let confirming = view.running().is_some_and(|t| t.status == Status::Confirming);
         view.turns.clear();
@@ -571,6 +581,7 @@ impl Session {
 
     /// Closes the chat and forgets its conversation, stopping its running answer: AI Features were turned off.
     pub(super) fn close_chat(&mut self) -> Effect {
+        self.chat_env.runner.close();
         let Some(view) = self.state.chat.take() else { return Effect::default() };
         self.chat_env.restart();
         if view.running().is_some_and(|t| t.status == Status::Confirming) { self.drop_consent(); }
@@ -631,10 +642,12 @@ impl Session {
         let Some(view) = self.state.chat.as_ref() else { return Effect::default() };
         // The earlier turns get a quarter of what the Agent takes; the code gets what the question leaves.
         let earlier = view.earlier(|kind, view| self.state.chat_shown(kind, view, &workspace, agent.is_local()));
-        let (question, left_out) = ask::chat_question(&earlier, &named, &message, budget / 4);
+        let mut given = ask::chat_given(request, &earlier, budget / 4);
+        let question = ask::chat_question(&named, &message);
+        let left_out = given.left_out;
         let shown = earlier.iter().skip(left_out).filter(|said| matches!(said, Said::Shown(_))).count();
         let replayed = (earlier.len() - left_out - shown, shown);
-        let room = budget.saturating_sub(lenz_agent::context::tokens(&question)).max(lenz_agent::context::MIN_BUDGET);
+        let room = budget.saturating_sub(lenz_agent::context::tokens(&given.replayed(&question))).max(lenz_agent::context::MIN_BUDGET);
         if let Some(turn) = self.state.chat.as_mut().and_then(|v| v.turn_mut(request)) {
             (turn.left_out, turn.replayed) = (left_out, replayed);
             turn.note(format!("Gathering the code for {}", agent.id));
@@ -642,7 +655,11 @@ impl Session {
         let (tx, cancel, explores) = (self.tx.clone(), self.chat_env.cancel.clone(), ask::explores(&agent));
         let started = std::thread::Builder::new().name("chat-pack".into()).spawn(move || {
             let event = match workspace.pack_attached(&message, &wanted, room, explores, &cancel) {
-                Ok(pack) => ChatEvent::Packed { pack: pack.render(), summary: pack.summary(), trimmed: pack.trimmed(), question },
+                Ok(pack) => {
+                    let (summary, trimmed) = (pack.summary(), pack.trimmed());
+                    given.pack = pack.parts;
+                    ChatEvent::Packed { given, summary, trimmed, question }
+                }
                 Err(why) => ChatEvent::Failed(why),
             };
             let _ = tx.send_blocking(Completion::Chat { request, event });
@@ -674,11 +691,11 @@ impl Session {
         match event {
             ChatEvent::Progress(line) => { turn.note(line); repaint }
             ChatEvent::Failed(why) => { self.chat_stopped(request, Status::Failed(why)); repaint }
-            ChatEvent::Packed { pack, summary, trimmed, question } => {
+            ChatEvent::Packed { given, summary, trimmed, question } => {
                 turn.trimmed = trimmed;
                 if self.state.consent.is_some() { return self.chat_done(request, ChatEvent::Failed(WAITING.into())); }
                 let what = self.chat_sends(request, &summary);
-                match self.ask_agent(Feature::Chat, &what, move |s, agent| s.chat_run(request, agent, pack, question)) {
+                match self.ask_agent(Feature::Chat, &what, move |s, agent| s.chat_run(request, agent, given, question)) {
                     Ok(effect) => {
                         // Still gathering: the question waits for the first-send confirmation.
                         if let Some(turn) = self.state.chat.as_mut().and_then(|v| v.turn_mut(request)).filter(|t| t.status == Status::Preparing) { turn.status = Status::Confirming; }
@@ -688,7 +705,7 @@ impl Session {
                 }
             }
             ChatEvent::Finished { outcome, limit, kept } => {
-                let mut report = outcome.report(limit);
+                let (mut report, continued) = (outcome.report(limit), outcome.continued);
                 let answer = match outcome.ending {
                     Ending::Submitted(Submitted::Answer(answer)) => answer,
                     Ending::Limit | Ending::NoResult(_) if kept.is_some() => {
@@ -703,7 +720,8 @@ impl Session {
                     }
                     Ending::Limit | Ending::NoResult(_) | Ending::Failed(_) => { self.chat_stopped(request, Status::Failed(report)); return repaint }
                 };
-                if turn.left_out > 0 { report.push_str(&format!(". The {} oldest turn{} did not fit and went unsent", turn.left_out, if turn.left_out == 1 { "" } else { "s" })); }
+                // A conversation that went on still holds the turns that did not fit.
+                if turn.left_out > 0 && !continued { report.push_str(&format!(". The {} oldest turn{} did not fit and went unsent", turn.left_out, if turn.left_out == 1 { "" } else { "s" })); }
                 turn.report = Some(report.clone());
                 turn.show(answer);
                 self.state.messages.push(format!("Chat: {report}"));
@@ -713,7 +731,7 @@ impl Session {
     }
 
     /// Runs the Agent once the question may be sent.
-    fn chat_run(&mut self, request: u64, agent: Agent, pack: String, question: String) -> Effect {
+    fn chat_run(&mut self, request: u64, agent: Agent, given: Given, question: String) -> Effect {
         let Some(turn) = self.state.chat.as_mut().and_then(|v| v.turn_mut(request)).filter(|t| t.status.running()) else { return Effect::default() };
         turn.status = Status::Asking { agent: agent.id.clone() };
         turn.agent = Some(format!("{} · {}", agent.id, agent.model.as_deref().unwrap_or("default")));
@@ -721,7 +739,7 @@ impl Session {
         // From here the log is what the Agent does, which the status line shows.
         turn.log.clear();
         #[cfg(any(test, feature = "test-support"))]
-        self.chat_env.sent.push((pack.clone(), question.clone()));
+        self.chat_env.sent.push((lenz_agent::context::render(&given.pack), given.replayed(&question)));
         let Some(workspace) = self.agent_workspace() else { return self.chat_done(request, ChatEvent::Failed(NO_PROJECT.into())) };
         let host = self.agents_host();
         let (tx, cancel, runner) = (self.tx.clone(), self.chat_env.cancel.clone(), self.chat_env.runner.clone());
@@ -737,14 +755,10 @@ impl Session {
             let asked = lenz_agent::run::Ask { system: ask::CHAT_SYSTEM, question: &question, limits: ask::limits(&agent) };
             let place = Place { root: workspace.root(), relay: &relay };
             let mut progress = |p: Progress| {
-                let line = match p {
-                    Progress::Tool { name, summary, is_error } => format!("{name} {summary}{}", if is_error { " (refused)" } else { "" }),
-                    Progress::Usage(usage) => format!("{} tokens so far", lenz_agent::trial::thousands(usage.total())),
-                    Progress::Text(_) => return,
-                };
+                let Some(line) = p.line() else { return };
                 let _ = progress_tx.send_blocking(Completion::Chat { request, event: ChatEvent::Progress(line) });
             };
-            let outcome = runner.run(&agent, key, &mut toolbox, asked, &pack, place, &cancel, &mut progress);
+            let outcome = runner.run(&agent, key, &mut toolbox, asked, &given, place, &cancel, &mut progress);
             drop(toolbox);
             let kept = match (&outcome.ending, &outcome.partial) {
                 (Ending::Limit | Ending::NoResult(_), Some(json)) => answer::submit(json, &workspace, true).ok(),

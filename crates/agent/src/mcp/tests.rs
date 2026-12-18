@@ -16,7 +16,7 @@ fn lenz_answers_the_handshake_lists_its_tools_and_runs_calls_through_the_toolbox
     let files = files();
     let mut toolbox = Toolbox::new(task(), &Reader, &files, &lineage::NoEvidence);
     let cancel = Cancel::default();
-    let mut send = |line: &str, ready: bool| handle(line, &mut toolbox, ready, &cancel);
+    let mut send = |line: &str, asked: bool| handle(line, asked.then_some((&mut toolbox, &cancel)));
 
     let init = result(&send(&message(1, "initialize", json!({ "protocolVersion": "2025-06-18", "capabilities": {} })), true));
     assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
@@ -29,12 +29,13 @@ fn lenz_answers_the_handshake_lists_its_tools_and_runs_calls_through_the_toolbox
 
     let listed = result(&send(&message(3, "tools/list", json!({})), true));
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 20);
+    assert_eq!(tools.len(), 23, "every reading tool and every submit tool, whatever is asked");
     let submit = tools.iter().find(|t| t["name"] == "submit_sketch").expect("the task's submit tool");
     assert_eq!(submit["annotations"]["readOnlyHint"], true);
     assert_eq!(submit["inputSchema"]["type"], "object");
 
-    // Lenz refuses calls until the run has checked the agent.
+    // Lenz refuses calls while no question is asked, and answers the rest.
+    assert_eq!(result(&send(&message(30, "ping", json!({})), false))["result"], json!({}));
     let early = send(&message(4, "tools/call", json!({ "name": "read", "arguments": { "file": "shop/shipping.py", "start": 1, "end": 1 } })), false);
     assert_eq!(result(&early)["result"]["isError"], true);
     let read = send(&message(5, "tools/call", json!({ "name": "read", "arguments": { "file": "shop/shipping.py", "start": 1, "end": 1 } })), true);
@@ -63,7 +64,7 @@ impl Write for Shared {
 
 #[test]
 fn the_relay_reaches_lenz_with_the_token_and_strangers_do_not() {
-    let bridge = Bridge::open().unwrap();
+    let mut bridge = Bridge::open().unwrap();
     let file = bridge.file().to_owned();
     let text = std::fs::read_to_string(&file).unwrap();
     #[cfg(unix)]
@@ -87,6 +88,9 @@ fn the_relay_reaches_lenz_with_the_token_and_strangers_do_not() {
 
     let wait = Duration::from_secs(5);
     let Ok(Inbound::Connected(id, mut writer)) = inbox.recv_timeout(wait) else { panic!("the relay did not connect") };
+    // Once the agent is connected nothing else may be, and its token goes; the open connection still works.
+    bridge.shut();
+    assert!(!file.exists() && !file.parent().unwrap().exists());
     let Ok(Inbound::Line(from, line)) = inbox.recv_timeout(wait) else { panic!("no message") };
     assert_eq!((from, line), (id, message(2, "ping", json!({}))));
     // The relay's input ended: Lenz sees the connection close only after it can still reply.

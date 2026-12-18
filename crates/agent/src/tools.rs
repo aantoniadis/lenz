@@ -60,6 +60,8 @@ impl Tool {
     /// Every reading tool; a run adds the one submit tool its task takes ([`Task::submit`]).
     pub const READING: [Tool; 19] = [Tool::Symbols, Tool::Definition, Tool::References, Tool::IncomingCalls, Tool::OutgoingCalls, Tool::Supertypes,
         Tool::Subtypes, Tool::Hover, Tool::CallSites, Tool::WriteSites, Tool::Sources, Tool::Links, Tool::Diagnostics, Tool::Read, Tool::Search, Tool::Tests, Tool::GoToTest, Tool::Blame, Tool::Log];
+    /// Every submit tool: a question takes its task's ([`Task::submit`]).
+    pub const SUBMIT: [Tool; 4] = [Tool::SubmitLineage, Tool::SubmitSketch, Tool::SubmitRecording, Tool::SubmitAnswer];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -90,7 +92,7 @@ impl Tool {
     }
 
     pub fn from_name(name: &str) -> Option<Tool> {
-        Tool::READING.into_iter().chain([Tool::SubmitLineage, Tool::SubmitSketch, Tool::SubmitRecording, Tool::SubmitAnswer]).find(|t| t.name() == name)
+        Tool::READING.into_iter().chain(Tool::SUBMIT).find(|t| t.name() == name)
     }
 
     /// What the agent reads to choose it.
@@ -160,8 +162,14 @@ pub struct Definition {
 }
 
 /// The tools a run offers: every reading tool and its task's submit tool.
-pub fn definitions(task: &Task) -> Vec<Definition> {
-    Tool::READING.into_iter().chain([task.submit()]).map(|t| Definition { name: t.name(), description: t.description(), input_schema: t.schema() }).collect()
+pub fn definitions(task: &Task) -> Vec<Definition> { define(&[task.submit()]) }
+
+/// The tools a conversation offers, whose questions have different tasks: the list stays the same, so the model's cache
+/// of it keeps, and [`Toolbox::call`] refuses another task's submit tool.
+pub fn every_definition() -> Vec<Definition> { define(&Tool::SUBMIT) }
+
+fn define(submit: &[Tool]) -> Vec<Definition> {
+    Tool::READING.iter().chain(submit).map(|t| Definition { name: t.name(), description: t.description(), input_schema: t.schema() }).collect()
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -507,7 +515,11 @@ impl<'a> Toolbox<'a> {
             (Reply { text, is_error: true, submitted: None }, summary, outcome)
         };
         if cancel.is_cancelled() { return (Reply { text: CANCELLED.into(), is_error: true, submitted: None }, String::new(), Outcome::Cancelled); }
-        let Some(tool) = Tool::from_name(name).filter(|t| Tool::READING.contains(t) || *t == self.task.submit()) else {
+        let tool = Tool::from_name(name);
+        if tool.is_some_and(|t| Tool::SUBMIT.contains(&t) && t != self.task.submit()) {
+            return error(format!("{name} is for another kind of question; finish this one with {}.", self.task.submit().name()), String::new());
+        }
+        let Some(tool) = tool else {
             let offered: Vec<&str> = Tool::READING.iter().map(|t| t.name()).chain([self.task.submit().name()]).collect();
             return error(format!("Lenz has no tool named {name} in this run; the tools are {}.", offered.join(", ")), String::new());
         };
@@ -923,7 +935,7 @@ mod tests {
         assert!(refused(&mut tools, "definition", r#"{"file": "a.rb"}"#).starts_with("The arguments do not match the tool's schema: missing field `line`"));
         assert!(refused(&mut tools, "symbols", "").contains("missing field `query`"));
         assert!(refused(&mut tools, "run_shell", "{}").starts_with("Lenz has no tool named run_shell in this run; the tools are symbols, definition"));
-        assert!(refused(&mut tools, "submit_lineage", "{}").starts_with("Lenz has no tool named submit_lineage"), "a Sketch run takes only submit_sketch");
+        assert!(refused(&mut tools, "submit_lineage", "{}") == "submit_lineage is for another kind of question; finish this one with submit_sketch.", "a Sketch run takes only submit_sketch");
         assert!(backend.asked.borrow().is_empty(), "nothing reached the backend");
         assert!(tools.log().0.iter().all(|e| matches!(e.outcome, Outcome::Refused(_))));
     }

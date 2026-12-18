@@ -480,6 +480,62 @@ fn the_oldest_turns_are_left_out_when_they_do_not_fit_and_the_answer_says_so() {
 }
 
 #[test]
+fn a_conversation_that_goes_on_still_holds_the_turns_that_did_not_fit() {
+    let d = tempfile::tempdir().unwrap();
+    let long = format!("It is cast. {}", "The cast keeps the count whole. ".repeat(20));
+    let mut f = fixture(d.path(), &format!("{LOCAL}max_question_tokens = 1024\n"), Vec::new());
+    f.s.set_chat_env(Arc::new(ScriptedAgent { answers: vec![answer(&long, &[])], continues: true, ..Default::default() }));
+    for question in ["Why to_i?", "And then?"] {
+        ask(&mut f.s, question);
+        settle(&mut f.s, |s| last(s).status == Status::Done);
+    }
+    assert_eq!(last(&f.s).left_out, 1);
+    assert!(last(&f.s).report.as_deref().is_some_and(|r| !r.contains("did not fit")), "{:?}", last(&f.s).report);
+}
+
+#[test]
+fn the_agents_conversation_ends_with_a_new_chat_another_folder_ai_off_and_the_session() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, Vec::new());
+    let closed = |agent: &Arc<ScriptedAgent>| agent.closed.load(std::sync::atomic::Ordering::Relaxed);
+    chat(&mut f.s, ChatCommand::Open);
+    chat(&mut f.s, ChatCommand::Close);
+    assert_eq!(closed(&f.agent), 0, "hiding the pane keeps the conversation");
+    chat(&mut f.s, ChatCommand::New);
+    assert_eq!(closed(&f.agent), 1);
+    let other = d.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    f.s.dispatch(Command::OpenRoot(other.clone()));
+    assert_eq!(closed(&f.agent), 2);
+    f.s.dispatch(Command::SetAiFeatures(false));
+    assert_eq!(closed(&f.agent), 3);
+    // A Lineage asks in the same conversation though nobody opened the chat.
+    f.s.dispatch(Command::SetAiFeatures(true));
+    assert!(f.s.state().chat().is_none());
+    f.s.dispatch(Command::OpenRoot(f.root.clone()));
+    assert_eq!(closed(&f.agent), 4);
+    f.s.dispatch(Command::SetAiFeatures(false));
+    assert_eq!(closed(&f.agent), 5);
+    let agent = f.agent.clone();
+    drop(f);
+    assert_eq!(closed(&agent), 6);
+}
+
+#[test]
+fn closing_the_session_stops_its_running_question() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, Vec::new());
+    f.agent.hold.store(true, std::sync::atomic::Ordering::Relaxed);
+    ask(&mut f.s, "Why to_i?");
+    sent(&mut f, 1);
+    let agent = f.agent.clone();
+    drop(f);
+    // The run holds the Agent until it ends; without Cancel it would wait for ever.
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while Arc::strong_count(&agent) > 1 { assert!(std::time::Instant::now() < until, "still running"); std::thread::sleep(Duration::from_millis(5)); }
+}
+
+#[test]
 fn the_composer_is_one_line_within_its_limit() {
     let d = tempfile::tempdir().unwrap();
     let mut f = fixture(d.path(), LOCAL, Vec::new());
