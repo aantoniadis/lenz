@@ -17,7 +17,10 @@ fn hierarchy_markers_stay_on_sticky_lines_and_go_before_the_text_is_too_narrow()
     let mut a = app(dir.path());
     a.dispatch(Command::OpenRetained(dir.path().join("dog.rb")));
     a.focus = crate::app::Focus::Text;
-    settle(&mut a, |a| a.session.state().active().is_some_and(|t| a.session.state().has_hierarchy_marks(t.id())));
+    // The markers come from the symbol index and the sticky lines from the parse's declarations: two results that
+    // arrive in either order, so wait for both.
+    settle(&mut a, |a| a.session.state().active().is_some_and(|t| a.session.state().has_hierarchy_marks(t.id())
+        && a.session.state().view(t.id()).is_some_and(|v| v.declarations().is_some())));
     // Scrolled into the class: its first line is pinned over the text, with its ↑.
     a.dispatch(Command::Scroll(30));
     let buf = draw(&mut a, 100, 24);
