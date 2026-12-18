@@ -7,7 +7,7 @@ use serde_json::json;
 use super::*;
 use crate::result::lineage;
 use crate::run::tests::{BAD, GOOD, Reader, files, task};
-use crate::tools::Submitted;
+use crate::tools::{Submitted, Task};
 
 const SCENARIO: &str = "LENZ_FAKE_CLI";
 const BRIDGE: &str = "LENZ_FAKE_BRIDGE";
@@ -131,6 +131,17 @@ fn play(scenario: &str, bridge: &Path, stdin_closed: bool) -> i32 {
                 "usage": { "input_tokens": 500, "output_tokens": 20 } }));
             0
         }
+        "claude-chat" => {
+            let mut client = Client::connect(bridge);
+            say(init(&["mcp__lenz__read", "mcp__lenz__submit_answer"], "connected"));
+            say(assistant("msg_1", "Reading cost.", 1000, 40));
+            assert_eq!(client.call("submit_sketch", GOOD)["isError"], true, "a chat run takes only submit_answer");
+            assert_eq!(client.call("submit_answer", r#"{"answer": "Pickup is free.", "cites": [{"file": "shop/shipping.py", "start": 9, "end": 9}]}"#)["isError"], true);
+            assert_eq!(client.call("submit_answer", r#"{"answer": "Pickup is free: shop/shipping.py:3.", "cites": [{"file": "shop/shipping.py", "start": 2, "end": 3}]}"#)["isError"], false);
+            say(assistant("msg_2", "Answered.", 1500, 20));
+            say(json!({ "type": "result", "subtype": "success", "is_error": false, "result": "Answered.", "usage": { "input_tokens": 2500, "output_tokens": 60 } }));
+            0
+        }
         "claude-error" => {
             say(init(&lenz, "connected"));
             say(json!({ "type": "result", "subtype": "success", "is_error": true, "result": "Invalid API key · Please run /login" }));
@@ -169,11 +180,15 @@ fn play(scenario: &str, bridge: &Path, stdin_closed: bool) -> i32 {
 
 /// Runs `scenario` as a `cli` agent against the sketch task.
 fn fake(cli: Cli, scenario: &str, limits: Limits, timeout: Duration, cancel: &Cancel) -> (Outcome, Vec<Progress>, Duration) {
+    fake_task(task(), cli, scenario, limits, timeout, cancel)
+}
+
+fn fake_task(task: Task, cli: Cli, scenario: &str, limits: Limits, timeout: Duration, cancel: &Cancel) -> (Outcome, Vec<Progress>, Duration) {
     let bridge = Bridge::open().unwrap();
     let mut command = Command::new(std::env::current_exe().unwrap());
     command.args(["--exact", "cli::tests::fake_cli", "--nocapture", "--test-threads=1", "--quiet"]).env(SCENARIO, scenario).env(BRIDGE, bridge.file());
     let files = files();
-    let mut toolbox = Toolbox::new(task(), &Reader, &files, &lineage::NoEvidence);
+    let mut toolbox = Toolbox::new(task, &Reader, &files, &lineage::NoEvidence);
     let mut seen = vec![];
     let started = Instant::now();
     let outcome = drive(Drive { cli, limits, timeout }, command, &bridge, &mut toolbox, cancel, &mut |p| seen.push(p));
@@ -198,6 +213,21 @@ fn claude_code_answers_through_lenz_tools_and_its_usage_is_counted_once_per_mess
     assert!(seen.iter().any(|p| matches!(p, Progress::Tool { name, is_error: true, .. } if name == "submit_sketch")));
     // Before the result: msg_1 once (1100 + 60), msg_2 and msg_3.
     assert!(seen.contains(&Progress::Usage(Usage { input: 1100 + 1600 + 1900, output: 60 + 80 + 10, cost: None })), "{seen:?}");
+}
+
+#[test]
+fn a_chat_answer_comes_through_submit_answer_or_as_what_the_agent_last_said() {
+    let chat = |scenario: &str| fake_task(Task::Chat { last_attempt: false }, Cli::Claude, scenario, Limits::new(200_000), Duration::from_secs(30), &Cancel::default());
+    let (outcome, seen, _) = chat("claude-chat");
+    let Ending::Submitted(Submitted::Answer(answer)) = &outcome.ending else { panic!("{outcome:?}") };
+    assert_eq!((answer.text.as_str(), answer.cites.len()), ("Pickup is free: shop/shipping.py:3.", 1));
+    assert_eq!(outcome.partial, None);
+    assert!(seen.iter().any(|p| matches!(p, Progress::Tool { name, is_error: true, .. } if name == "submit_answer")), "{seen:?}");
+    // It finished without submitting: what it said is the answer, citing nothing. A Sketch run still has no result.
+    let (outcome, ..) = chat("claude-no-submit");
+    assert!(matches!(&outcome.ending, Ending::Submitted(Submitted::Answer(a)) if a.text == "I think it returns 0." && a.cites.is_empty()), "{outcome:?}");
+    let (outcome, _) = run(Cli::Claude, "claude-no-submit");
+    assert!(matches!(&outcome.ending, Ending::NoResult(why) if why.contains("without calling submit_sketch")), "{outcome:?}");
 }
 
 #[test]

@@ -265,6 +265,12 @@ pub fn drive(drive: Drive, mut command: Command, bridge: &Bridge, toolbox: &mut 
     read_output(&mut child, events, stderr.clone());
 
     let mut seen = Seen { ready: cli == Cli::Codex, ..Seen::default() };
+    // What the agent last said: a chat's answer when it finishes without submitting one.
+    let mut said: Option<String> = None;
+    let mut progress = |p: Progress| {
+        if let Progress::Text(text) = &p { said = Some(text.clone()); }
+        progress(p)
+    };
     let mut writers: HashMap<u64, TcpStream> = HashMap::new();
     let mut submitted = None;
     let mut submitted_at: Option<Instant> = None;
@@ -295,8 +301,8 @@ pub fn drive(drive: Drive, mut command: Command, bridge: &Bridge, toolbox: &mut 
             Event::Out(line) => {
                 let Ok(event) = serde_json::from_str::<Value>(&line) else { continue };
                 let unsafe_run = match cli {
-                    Cli::Claude => claude_event(&event, &mut seen, progress),
-                    Cli::Codex => codex_event(&event, &mut seen, progress),
+                    Cli::Claude => claude_event(&event, &mut seen, &mut progress),
+                    Cli::Codex => codex_event(&event, &mut seen, &mut progress),
                 };
                 progress(Progress::Usage(seen.usage()));
                 if stopped.is_none() {
@@ -350,7 +356,10 @@ pub fn drive(drive: Drive, mut command: Command, bridge: &Bridge, toolbox: &mut 
                     let tail = tail();
                     Ending::Failed(cli.failed(if tail.is_empty() { format!("it stopped ({status})") } else { format!("it stopped ({status}): {tail}") }))
                 }
-                _ => Ending::NoResult(format!("the agent finished without calling {submit}")),
+                _ => match said.and_then(|text| toolbox.prose(&text, cancel)) {
+                    Some(result) => Ending::Submitted(result),
+                    None => Ending::NoResult(format!("the agent finished without calling {submit}")),
+                },
             },
         }
     };

@@ -51,8 +51,9 @@ pub enum ChatCommand {
 
 /// What a chat worker reports.
 pub enum ChatEvent {
-    /// The Context Pack, rendered, what it holds in a phrase for the confirmation, and the question's text.
-    Packed { pack: String, summary: String, question: String },
+    /// The Context Pack, rendered, what it holds in a phrase for the confirmation, what of the attached code did not
+    /// go whole, and the question's text.
+    Packed { pack: String, summary: String, trimmed: Vec<String>, question: String },
     Progress(String),
     /// The run ended; `kept` is the last refused answer, without the citations Lenz could not check.
     Finished { outcome: Box<Outcome>, limit: u64, kept: Option<Answer> },
@@ -284,9 +285,13 @@ impl Session {
             return repaint;
         }
         let attached = self.state.chat_attached();
-        // A whole file that does not fit is shortened around the caret, when it is the editor's.
-        let caret = attached.first().filter(|a| a.follows && matches!(a.reference, Reference::File(_))).and_then(|_| self.state.chat_follow()).map(|(_, line)| line);
+        let editors_file = attached.first().is_some_and(|a| a.follows && matches!(a.reference, Reference::File(_)));
         let references: Vec<Reference> = attached.into_iter().map(|a| a.reference).collect();
+        // The Context Pack fills in order and stops at what does not fit. What the user chose goes first; the
+        // editor's whole file, attached unasked, goes last and is shortened around the caret.
+        let mut ordered = references.clone();
+        if editors_file { ordered.rotate_left(1); }
+        let caret = editors_file.then(|| self.state.chat_follow()).flatten().map(|(_, line)| line);
         let request = self.chat_env.restart();
         let Some(view) = self.state.chat.as_mut() else { return Effect::default() };
         view.push(Turn::new(request, message.clone(), references.clone()));
@@ -298,7 +303,7 @@ impl Session {
         };
         let Some(workspace) = self.agent_workspace() else { return self.chat_done(request, ChatEvent::Failed(NO_PROJECT.into())) };
         let budget = ask::budget(&agent);
-        let (wanted, named) = workspace.attach(&references, caret);
+        let (wanted, named) = workspace.attach(&ordered, caret);
         let Some(view) = self.state.chat.as_mut() else { return Effect::default() };
         // The earlier turns get a quarter of what the Agent takes; the code gets what the question leaves.
         let (question, left_out) = ask::chat_question(&view.earlier(), &named, &message, budget / 4);
@@ -310,7 +315,7 @@ impl Session {
         let (tx, cancel) = (self.tx.clone(), self.chat_env.cancel.clone());
         let started = std::thread::Builder::new().name("chat-pack".into()).spawn(move || {
             let event = match workspace.pack_attached(&message, &wanted, room, &cancel) {
-                Ok(pack) => ChatEvent::Packed { pack: pack.render(), summary: pack.summary(), question },
+                Ok(pack) => ChatEvent::Packed { pack: pack.render(), summary: pack.summary(), trimmed: pack.trimmed(), question },
                 Err(why) => ChatEvent::Failed(why),
             };
             let _ = tx.send_blocking(Completion::Chat { request, event });
@@ -325,7 +330,7 @@ impl Session {
         let Some(view) = self.state.chat.as_ref() else { return summary.to_owned() };
         let Some(turn) = view.turns.iter().find(|t| t.request == request) else { return summary.to_owned() };
         let mut what = String::from("your message");
-        let earlier = view.turns.len().saturating_sub(1).saturating_sub(turn.left_out);
+        let earlier = view.earlier().len().saturating_sub(turn.left_out);
         if earlier > 0 { what.push_str(&format!(", {earlier} earlier turn{} of this chat", if earlier == 1 { "" } else { "s" })); }
         for folder in turn.references.iter().filter(|r| matches!(r, Reference::Folder(_))) { what.push_str(&format!(", {}", folder.described())); }
         // A pack that fit nothing but the message calls itself "the question".
@@ -341,7 +346,8 @@ impl Session {
         match event {
             ChatEvent::Progress(line) => { turn.note(line); repaint }
             ChatEvent::Failed(why) => { self.chat_stopped(request, Status::Failed(why)); repaint }
-            ChatEvent::Packed { pack, summary, question } => {
+            ChatEvent::Packed { pack, summary, trimmed, question } => {
+                turn.trimmed = trimmed;
                 if self.state.consent.is_some() { return self.chat_done(request, ChatEvent::Failed(WAITING.into())); }
                 let what = self.chat_sends(request, &summary);
                 match self.ask_agent(Feature::Chat, &what, move |s, agent| s.chat_run(request, agent, pack, question)) {
@@ -383,7 +389,9 @@ impl Session {
         let Some(turn) = self.state.chat.as_mut().and_then(|v| v.turn_mut(request)).filter(|t| t.status.running()) else { return Effect::default() };
         turn.status = Status::Asking { agent: agent.id.clone() };
         turn.agent = Some(format!("{} · {}", agent.id, agent.model.as_deref().unwrap_or("default")));
-        turn.note(format!("Asking {}", agent.id));
+        turn.sent = true;
+        // From here the log is what the Agent does, which the status line shows.
+        turn.log.clear();
         #[cfg(any(test, feature = "test-support"))]
         self.chat_env.sent.push((pack.clone(), question.clone()));
         let Some(workspace) = self.agent_workspace() else { return self.chat_done(request, ChatEvent::Failed(NO_PROJECT.into())) };

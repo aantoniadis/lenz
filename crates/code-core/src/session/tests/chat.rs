@@ -259,7 +259,7 @@ fn cancel_returns_the_question_and_a_late_answer_is_dropped() {
     f.agent.hold.store(true, std::sync::atomic::Ordering::Relaxed);
     ask(&mut f.s, "Why to_i?");
     settle(&mut f.s, |s| matches!(last(s).status, Status::Asking { .. }));
-    assert_eq!(last(&f.s).status_text(), "Asking local… Asking local");
+    assert_eq!(last(&f.s).status_text(), "Asking local…");
     assert_eq!(f.s.disabled(CommandId::CancelChat), None);
 
     // One answer at a time: a second question waits in the composer.
@@ -324,6 +324,56 @@ fn a_remote_agent_waits_for_the_confirmation_which_names_what_goes() {
     settle(&mut f.s, |s| last(s).status == Status::Done);
     assert!(std::fs::read_to_string(&f.paths.agents).unwrap().contains("openrouter.ai"), "the answer is remembered for the project");
     assert_eq!(asked(&f).len(), 1);
+}
+
+#[test]
+fn a_question_that_was_never_sent_is_not_replayed_with_the_next() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), REMOTE, vec![answer("It is cast.", &[])]);
+    ask(&mut f.s, "Is the secret plan safe?");
+    settle(&mut f.s, |s| last(s).status == Status::Confirming);
+    f.s.dispatch(Command::ConsentChoice(ConsentChoice::Cancel));
+    assert!(!last(&f.s).sent && asked(&f).is_empty());
+    // The declined question stays in the transcript and goes nowhere: not in the next confirmation, pack or question.
+    chat(&mut f.s, ChatCommand::Edit(field_edit::Command::Clear));
+    ask(&mut f.s, "Why to_i?");
+    settle(&mut f.s, |s| last(s).status == Status::Confirming);
+    let text = f.s.consent_text().expect("the confirmation names what is sent");
+    assert!(text.starts_with("Chat sends your message, with cart.rb lines 1–6"), "{text}");
+    f.s.dispatch(Command::ConsentChoice(ConsentChoice::Send));
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    assert_eq!(view(&f.s).turns.iter().map(|t| t.sent).collect::<Vec<_>>(), [false, true]);
+    assert_eq!(asked(&f), ["The user attached:\n- cart.rb\n\nThe user asks:\nWhy to_i?"]);
+    assert!(f.s.chat_sent_for_test().iter().all(|(pack, question)| !pack.contains("secret plan") && !question.contains("secret plan")));
+    // The answered one is replayed; the declined one still is not.
+    ask(&mut f.s, "And then?");
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    assert!(asked(&f)[1].starts_with("The conversation so far, oldest first:\n\nUser: Why to_i?\nYou: It is cast.\n\n") && !asked(&f)[1].contains("secret plan"), "{}", asked(&f)[1]);
+}
+
+#[test]
+fn what_the_user_added_goes_before_the_editors_long_file_which_is_shortened_around_the_caret() {
+    let d = tempfile::tempdir().unwrap();
+    let small = format!("{LOCAL}max_question_tokens = 1024\n");
+    let mut f = fixture(d.path(), &small, vec![answer("0.24.", &[])]);
+    let big: String = (1..=400).map(|n| format!("  total += item_{n:03}.price.to_i\n")).collect();
+    std::fs::write(f.root.join("big.rb"), big).unwrap();
+    chat(&mut f.s, ChatCommand::Open);
+    highlight(&mut f.s, Some("lib/tax.rb"));
+    chat(&mut f.s, ChatCommand::AddExplorerEntry);
+    open(&mut f.s, Command::Open(f.root.join("big.rb")), "big.rb");
+    f.s.dispatch(Command::GoToLine(LineColumn { line: 200, column: Some(1) }));
+    assert_eq!(attached(&f.s), [follows(Reference::File("big.rb".into())), pinned(Reference::File("lib/tax.rb".into()))]);
+    ask(&mut f.s, "What rate?");
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    // The file the user chose went whole; the editor's file, which does not fit, kept the lines around the caret.
+    let (pack, question) = &f.s.chat_sent_for_test()[0];
+    assert!(pack.contains("only-in-tax") && pack.contains("item_200") && !pack.contains("item_001") && !pack.contains("item_400"), "{pack}");
+    assert_eq!(question, "The user attached:\n- lib/tax.rb\n- big.rb\n\nThe user asks:\nWhat rate?");
+    let turn = last(&f.s);
+    assert_eq!(turn.references, [Reference::File("big.rb".into()), Reference::File("lib/tax.rb".into())], "the turn lists them as the pane showed them");
+    assert!(matches!(turn.trimmed.as_slice(), [one] if one.starts_with("big.rb lines ") && one.ends_with(" (shortened)")), "{:?}", turn.trimmed);
+    assert!(turn.sent_in_part().is_some_and(|line| line.starts_with("Sent in part: big.rb lines ")));
 }
 
 #[test]

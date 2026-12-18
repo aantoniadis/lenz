@@ -142,6 +142,8 @@ pub fn explore(chat: &dyn Chat, toolbox: &mut Toolbox<'_>, ask: Ask<'_>, cancel:
         }
         messages.push(turn.message());
         if turn.calls.is_empty() {
+            // A reply cut at its token limit is not a finished answer.
+            if turn.stop != Stop::MaxTokens && let Some(result) = toolbox.prose(&turn.text, cancel) { return run.outcome(Ending::Submitted(result)); }
             nudges += 1;
             if nudges > MAX_NUDGES { return run.outcome(Ending::NoResult(format!("the model answered without calling {submit}"))); }
             messages.push(Message::User(format!("Lenz shows only what you submit. Call {submit} now with your result, or call a tool to read more.")));
@@ -189,6 +191,7 @@ pub fn guided(chat: &dyn Chat, toolbox: &mut Toolbox<'_>, ask: Ask<'_>, pack: &s
         if let Stop::Refusal(_) = turn.stop { return run.outcome(Ending::NoResult("the model declined to answer".into())); }
         messages.push(turn.message());
         let Some(value) = json_in(&turn.text) else {
+            if turn.stop != Stop::MaxTokens && let Some(result) = toolbox.prose(&turn.text, cancel) { return run.outcome(Ending::Submitted(result)); }
             if attempt == 0 { messages.push(Message::User("That was not one JSON object. Send only the JSON object.".into())); continue; }
             return run.outcome(Ending::NoResult("the model did not answer with JSON".into()));
         };

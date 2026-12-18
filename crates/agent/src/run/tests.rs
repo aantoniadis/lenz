@@ -148,6 +148,39 @@ fn a_chat_run_reads_then_submits_an_answer_whose_citations_lenz_checks() {
     assert!(matches!(&script.sent.lock().unwrap()[0].0[1], Message::User(text) if text.contains("\"answer\"") && text.contains("\"cites\"")), "the schema is in the question");
 }
 
+#[test]
+fn a_chat_answer_given_as_prose_is_taken_as_the_answer_and_cites_nothing() {
+    use crate::tools::Submitted;
+    let files = files();
+    let ask = || Ask { system: "system", question: "Is pickup free?", limits: Limits::new(100_000) };
+    // With tools offered, a model that only writes is not asked again: what it wrote is the answer.
+    let script = Script::new(vec![says("  Pickup is free.\n", usage(500, 20))]);
+    let mut toolbox = Toolbox::new(Task::Chat { last_attempt: false }, &Reader, &files, &lineage::NoEvidence);
+    let outcome = explore(&script, &mut toolbox, ask(), &Cancel::default(), &mut |_| {});
+    assert!(matches!(&outcome.ending, Ending::Submitted(Submitted::Answer(a)) if a.text == "Pickup is free." && a.cites.is_empty()), "{outcome:?}");
+    assert_eq!(script.sent.lock().unwrap().len(), 1);
+    // Saying nothing is no answer: the model is asked to submit, as in any run.
+    let script = Script::new(vec![says("", usage(500, 0)), says(" ", usage(500, 0)), says("", usage(500, 0))]);
+    let mut toolbox = Toolbox::new(Task::Chat { last_attempt: false }, &Reader, &files, &lineage::NoEvidence);
+    let outcome = explore(&script, &mut toolbox, ask(), &Cancel::default(), &mut |_| {});
+    assert_eq!(outcome.ending, Ending::NoResult("the model answered without calling submit_answer".into()));
+    // Without tools, prose where JSON was asked for is the answer too.
+    let script = Script::new(vec![says("Pickup is free.", usage(500, 20))]);
+    let mut toolbox = Toolbox::new(Task::Chat { last_attempt: false }, &Reader, &files, &lineage::NoEvidence);
+    let outcome = guided(&script, &mut toolbox, ask(), "PACK", &Cancel::default(), &mut |_| {});
+    assert!(matches!(&outcome.ending, Ending::Submitted(Submitted::Answer(a)) if a.text == "Pickup is free."), "{outcome:?}");
+    // A reply cut at its token limit is not an answer: the model is asked again.
+    let cut = Ok(Turn { text: "Pickup is".into(), calls: vec![], usage: usage(500, 20), stop: Stop::MaxTokens, raw: None });
+    let script = Script::new(vec![cut, says("Pickup is free.", usage(500, 20))]);
+    let mut toolbox = Toolbox::new(Task::Chat { last_attempt: false }, &Reader, &files, &lineage::NoEvidence);
+    let outcome = explore(&script, &mut toolbox, ask(), &Cancel::default(), &mut |_| {});
+    assert!(matches!(&outcome.ending, Ending::Submitted(Submitted::Answer(a)) if a.text == "Pickup is free."), "{outcome:?}");
+    assert_eq!(script.sent.lock().unwrap().len(), 2);
+    // A Sketch needs its structure: prose is never one.
+    let mut toolbox = Toolbox::new(task(), &Reader, &files, &lineage::NoEvidence);
+    assert!(toolbox.prose("return 0", &Cancel::default()).is_none());
+}
+
 fn guided_with(script: &Script) -> Outcome {
     let files = files();
     let mut toolbox = Toolbox::new(task(), &Reader, &files, &lineage::NoEvidence);

@@ -67,14 +67,15 @@ impl Reference {
 }
 
 impl super::Workspace {
-    /// What `references` send, in their order: an excerpt for each file or lines (a whole file is shortened by the
-    /// Context Pack to what fits, around line `caret` for the first), and a line naming each for the question. A
-    /// folder sends the names of its files, never their text. Nothing is read here.
+    /// What `references` send, in their order: an excerpt for each file or lines, and a line naming each for the
+    /// question. The Context Pack shortens a whole file that does not fit; `caret` is the line it keeps around in the
+    /// last reference, the editor's file. A folder sends the names of its files, never their text. Nothing is read
+    /// here.
     pub fn attach(&self, references: &[Reference], caret: Option<u32>) -> (Vec<Wanted>, Vec<String>) {
         let mut wanted = Vec::new();
         let mut named = Vec::new();
-        for reference in references {
-            let focus = caret.filter(|_| wanted.is_empty());
+        for (n, reference) in references.iter().enumerate() {
+            let focus = caret.filter(|_| n + 1 == references.len());
             match reference {
                 Reference::File(file) => wanted.push(Wanted { file: file.clone(), lines: Lines { start: 1, end: u32::MAX }, why: "attached".into(), focus }),
                 Reference::Lines { file, start, end } => wanted.push(Wanted { file: file.clone(), lines: Lines { start: *start, end: *end }, why: "attached".into(), focus: None }),
@@ -132,11 +133,16 @@ pub struct Turn {
     pub agent: Option<String>,
     /// Earlier turns the question could not replay within the Agent's budget, the oldest.
     pub left_out: usize,
+    /// The question went to the Agent. One that failed before, or whose confirmation was declined, never did, and no
+    /// later question replays it.
+    pub sent: bool,
+    /// What of the attached code did not go whole: `big.rb lines 140–160 (shortened)`, `not a.rb lines 1–9 (no room)`.
+    pub trimmed: Vec<String>,
 }
 
 impl Turn {
     pub fn new(request: u64, question: String, references: Vec<Reference>) -> Turn {
-        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), answer: None, cites: Vec::new(), report: None, agent: None, left_out: 0 }
+        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), answer: None, cites: Vec::new(), report: None, agent: None, left_out: 0, sent: false, trimmed: Vec::new() }
     }
 
     pub fn note(&mut self, line: String) {
@@ -148,6 +154,11 @@ impl Turn {
         self.cites = answer.cites.into_iter().map(|c| Cite { file: c.anchor.file, start: c.anchor.start, end: c.anchor.end }).collect();
         self.answer = Some(answer.text);
         self.status = Status::Done;
+    }
+
+    /// What of the attached code the Agent was not given whole, in a line; None when all of it went.
+    pub fn sent_in_part(&self) -> Option<String> {
+        (!self.trimmed.is_empty()).then(|| format!("Sent in part: {}", self.trimmed.join(", ")))
     }
 
     /// The line under the question while there is no answer: `Gathering the code…`, `Asking local…`, the failure.
@@ -189,10 +200,10 @@ impl ChatView {
 
     pub fn turn_mut(&mut self, request: u64) -> Option<&mut Turn> { self.turns.iter_mut().find(|t| t.request == request) }
 
-    /// The turns before the last, as the next question replays them.
+    /// The turns before the last that went to the Agent, as the next question replays them.
     pub fn earlier(&self) -> Vec<Said<'_>> {
         let before = self.turns.len().saturating_sub(1);
-        self.turns.iter().take(before).map(|t| Said { question: &t.question, answer: t.answer.as_deref() }).collect()
+        self.turns.iter().take(before).filter(|t| t.sent).map(|t| Said { question: &t.question, answer: t.answer.as_deref() }).collect()
     }
 
     pub fn push(&mut self, turn: Turn) {
@@ -231,17 +242,18 @@ mod tests {
     fn attached_references_become_excerpts_and_a_folder_only_its_file_names() {
         let files: Vec<std::sync::Arc<str>> = (0..MAX_FOLDER_FILES + 2).map(|n| format!("app/f{n:02}.rb").into()).chain(["cart.rb".into()]).collect();
         let workspace = crate::agent::Workspace::new("/nowhere".into(), files.into(), Vec::new());
-        let references = [Reference::File("cart.rb".into()), Reference::Folder("app".into()), Reference::Lines { file: "app/f00.rb".into(), start: 2, end: 3 }];
+        let references = [Reference::Lines { file: "app/f00.rb".into(), start: 2, end: 3 }, Reference::Folder("app".into()), Reference::File("cart.rb".into())];
         let (wanted, named) = workspace.attach(&references, Some(7));
         assert_eq!(wanted, [
-            Wanted { file: "cart.rb".into(), lines: Lines { start: 1, end: u32::MAX }, why: "attached".into(), focus: Some(7) },
             Wanted { file: "app/f00.rb".into(), lines: Lines { start: 2, end: 3 }, why: "attached".into(), focus: None },
+            Wanted { file: "cart.rb".into(), lines: Lines { start: 1, end: u32::MAX }, why: "attached".into(), focus: Some(7) },
         ]);
-        assert_eq!(named[0], "cart.rb");
+        assert_eq!(named[0], "lines 2–3 of app/f00.rb");
         assert!(named[1].starts_with("the file names in app/ (42): app/f00.rb, app/f01.rb, ") && named[1].ends_with("app/f39.rb and 2 more"), "{}", named[1]);
-        assert_eq!(named[2], "lines 2–3 of app/f00.rb");
-        // The caret belongs to the first excerpt only when that is a whole file.
-        assert_eq!(workspace.attach(&references[1..], Some(7)).0[0].focus, None);
+        assert_eq!(named[2], "cart.rb");
+        // The caret belongs to the last reference only, and only to a whole file.
+        assert!(workspace.attach(&references[..2], Some(7)).0.iter().all(|w| w.focus.is_none()));
+        assert!(workspace.attach(&references, None).0.iter().all(|w| w.focus.is_none()));
     }
 
     #[test]
@@ -250,6 +262,7 @@ mod tests {
         assert!(view.follow && view.shown && view.running().is_none());
         for n in 0..=MAX_TURNS as u64 {
             let mut turn = Turn::new(n, format!("q{n}"), Vec::new());
+            turn.sent = true;
             turn.show(Answer { text: format!("a{n}"), cites: Vec::new() });
             view.push(turn);
         }
@@ -260,5 +273,12 @@ mod tests {
         view.push(Turn::new(99, "now".into(), Vec::new()));
         assert_eq!(view.running().map(|t| t.request), Some(99));
         assert_eq!(view.turns.last().unwrap().status_text(), "Gathering the code…");
+        // A question that never went (99) is not replayed by the one after it.
+        view.push(Turn::new(100, "then".into(), Vec::new()));
+        assert_eq!(view.earlier().last(), Some(&Said { question: "q60", answer: Some("a60") }));
+        let turn = view.turns.last_mut().unwrap();
+        assert_eq!(turn.sent_in_part(), None);
+        turn.trimmed = vec!["big.rb lines 4–9 (shortened)".into(), "not a.rb lines 1–3 (no room)".into()];
+        assert_eq!(turn.sent_in_part().as_deref(), Some("Sent in part: big.rb lines 4–9 (shortened), not a.rb lines 1–3 (no room)"));
     }
 }

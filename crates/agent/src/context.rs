@@ -422,6 +422,16 @@ impl Pack {
         }).collect()
     }
 
+    /// The code excerpts that did not go whole, as [`Pack::contents`] words them: what of the attached code the Agent
+    /// was not given.
+    pub fn trimmed(&self) -> Vec<String> {
+        self.parts.iter().filter(|p| matches!(p.kind, PartKind::Target | PartKind::Related)).filter_map(|p| match &p.fit {
+            Fit::Whole => None,
+            Fit::Cut(_) => Some(format!("{} (shortened)", p.label)),
+            Fit::Omitted => Some(format!("not {} (no room)", p.label)),
+        }).collect()
+    }
+
     /// What is sent, in one phrase for the first-send confirmation: the parts that went, joined.
     pub fn summary(&self) -> String {
         let sent: Vec<String> = self.parts.iter().filter(|p| p.kind != PartKind::Question && p.fit != Fit::Omitted).map(|p| p.label.clone()).collect();

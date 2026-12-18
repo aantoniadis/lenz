@@ -485,6 +485,14 @@ impl<'a> Toolbox<'a> {
     pub fn log(&self) -> (&[Entry], usize) { (&self.log, self.dropped) }
 
     /// Runs tool `name` with `arguments` (the JSON the agent sent) and logs it.
+    /// A chat answer the model gave as prose instead of calling `submit_answer`: taken as the answer, citing nothing,
+    /// so a model that does not call tools still answers. None for another task (its result needs its structure), and
+    /// when Lenz refuses the text (empty, or too long).
+    pub fn prose(&mut self, text: &str, cancel: &Cancel) -> Option<Submitted> {
+        if !matches!(self.task, Task::Chat { .. }) || text.trim().is_empty() { return None; }
+        self.call(Tool::SubmitAnswer.name(), &serde_json::json!({ "answer": text }).to_string(), cancel).submitted
+    }
+
     pub fn call(&mut self, name: &str, arguments: &str, cancel: &Cancel) -> Reply {
         let started = Instant::now();
         let (reply, summary, outcome) = self.run(name, arguments, cancel);
