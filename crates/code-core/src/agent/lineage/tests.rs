@@ -330,5 +330,13 @@ fn a_lineage_in_words_holds_recorded_values_only_for_an_agent_on_this_machine() 
     assert!(v.told(true).unwrap().contains("`qty` = secret-7 (") && v.told(true).unwrap().contains("recorded in a real run"), "{:?}", v.told(true));
     let told = v.told(false).unwrap();
     assert!(!told.contains("secret-7") && told.contains("`qty` = 3 (an example; the user also has a recording of a real run, which you are not given)"), "{told}");
+    // Nor a number worked out from recorded ones, as the arithmetic is then checked on those.
+    let probe = |file: &str, line: u32, name: &str, value: &str| crate::agent::recording::Probe { file: file.into(), line, name: name.into(), value: value.into(), hit: 1 };
+    let mut v = view();
+    let probes = [probe("cart.rb", 2, "price", "12"), probe("orders.rb", 4, "qty", "7001"), probe("cart.rb", 5, "total", "50")];
+    v.record(crate::agent::recording::observe(v.graph.as_ref().unwrap(), &probes, &v.examples()));
+    assert!(v.told(true).unwrap().contains("50 (gives 84012)"), "{:?}", v.told(true));
+    let told = v.told(false).unwrap();
+    assert!(!told.contains("7001") && !told.contains("84012") && !told.contains("= 50"), "{told}");
     assert!(LineageView::new(2, v.question.clone(), "x".into(), None).told(true).is_none());
 }

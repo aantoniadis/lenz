@@ -944,6 +944,40 @@ fn a_question_knows_closed_results_as_the_code_is_now_and_says_so_before_the_fir
 }
 
 #[test]
+fn a_card_without_a_result_adds_nothing_to_a_question() {
+    use crate::session::LineageCommand;
+    use lenz_agent::result::lineage::Direction;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("Yes.", &[])]);
+    let agent = Arc::new(ScriptedAgent { hold: AtomicBool::new(true), ..Default::default() });
+    f.s.set_lineage_env(agent.clone(), None);
+    chat(&mut f.s, ChatCommand::Open);
+    let trace = |s: &mut Session| {
+        s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+        s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None }));
+    };
+    let nothing = |f: &mut Fixture, question: &str| {
+        ask(&mut f.s, question);
+        settle(&mut f.s, |s| last(s).question == question && last(s).answer.is_some());
+        let (sent, replayed) = (asked(f).pop().unwrap(), last(&f.s).replayed.1);
+        assert!(sent.ends_with(question) && !sent.contains("Lenz showed") && replayed == 0, "{sent}");
+    };
+    let status = |s: &Session| s.state().lineage().map(|v| v.status.clone());
+    trace(&mut f.s);
+    settle(&mut f.s, |s| matches!(status(s), Some(Status::Asking { .. })));
+    nothing(&mut f, "While it runs?");
+    f.s.dispatch(Command::Lineage(LineageCommand::Cancel));
+    settle(&mut f.s, |s| status(s) == Some(Status::Cancelled));
+    nothing(&mut f, "Once cancelled?");
+    // The Agent gives no result.
+    agent.hold.store(false, Ordering::Relaxed);
+    trace(&mut f.s);
+    settle(&mut f.s, |s| matches!(status(s), Some(Status::Failed(_))));
+    nothing(&mut f, "Once failed?");
+}
+
+#[test]
 fn a_view_is_kept_no_longer_than_its_card() {
     use crate::agent::lineage::LineageView;
     use lenz_agent::result::lineage::{Direction, Question};

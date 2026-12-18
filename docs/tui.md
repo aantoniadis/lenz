@@ -534,7 +534,8 @@ with their lines, values and what happens there, a Sketch's lines for each answe
 since, and which step or line of an open one is selected. One without an answer adds nothing. They share the quarter
 of the Agent's budget that earlier turns get; a long one goes with its first rows and says so. The first-send
 confirmation counts them. A value from **Record Values…** comes from a run on this machine, so only an Agent on this
-machine is given it: any other gets the example it replaced.
+machine is given it: any other gets the example it replaced. What that Agent then writes about it is part of the
+conversation, which goes to the Agent you ask next: start a New Chat before asking a remote one if it must not.
 
 The GUI draws the chat as a pane at the window's right, beside the files and above the panels: a title row with **New
 Chat** and **×**, the conversation, the references as chips, the composer and under it **Came from**, **Goes to**

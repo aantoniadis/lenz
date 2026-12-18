@@ -40,7 +40,11 @@ A keystroke in a 20,000-line file that a 60-step Lineage goes through took 124 m
 every step looked for its lines in the whole file. Splitting and hashing each file once brought it to 1.8 ms, and
 0.23 ms while no line has moved (`lineage_refresh_perf`).
 
-Not measured: frames on a physical display, GPU memory, real Agents over the network, macOS and Windows.
+With the setting on and an Agent configured, the idle apps open no `agents.toml`, key or secret, connect nowhere and
+start no program for an Agent; with it off the same (`strace` of both apps, 12 s and 8 s, private folders).
+
+Not measured: launch and memory with the setting on, frames on a physical display, GPU memory, real Agents over the
+network, macOS and Windows.
 
 ## AI code understanding — 2026-12-18
 
