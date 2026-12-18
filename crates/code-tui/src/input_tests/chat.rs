@@ -789,12 +789,24 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
     // The asks sit under the composer in the core's order and words, each a control; the empty chat says what
     // they ask about.
     let screen = draw_screen(&mut a, 120, 30);
-    assert!(screen.contains("Came from  Goes to  Sketch") && screen.contains("Came from, Goes to and Sketch ask"), "{screen}");
+    assert!(screen.contains("← Trace back  Trace forward →  Sketch") && screen.contains("Trace back finds where"), "{screen}");
     let asks: Vec<_> = ChatHit::ASKS.iter().map(|hit| control(&a, *hit)).collect();
-    assert!(asks.windows(2).all(|w| w[0].1 == w[1].1 && w[0].0 < w[1].0) && asks[0].1 == a.layout.chat.field.bottom(), "{asks:?}");
+    assert!(asks.windows(2).all(|w| w[0].1 == w[1].1 && w[0].0 < w[1].0) && asks[0].1 == a.layout.chat.field.bottom() + 1, "{asks:?}");
+
+    // Over them is the name they would ask about; the pointer on one says what it finds in the pane's last row.
+    a.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+    assert!(draw_screen(&mut a, 120, 30).contains("count, line 4"));
+    let point = |a: &mut App, (column, row)| a.handle(Event::Mouse(MouseEvent { kind: MouseEventKind::Moved, column, row, modifiers: KeyModifiers::NONE }));
+    for (hit, at) in ChatHit::ASKS.into_iter().zip(&asks) {
+        assert!(point(&mut a, *at) && !point(&mut a, *at), "it repaints as the pointer comes, not as it rests");
+        let screen = draw_screen(&mut a, 120, 30);
+        assert!(screen.contains(hit.tip().unwrap()) && !screen.contains(HINT), "{screen}");
+    }
+    assert!(point(&mut a, (0, 0)) && draw_screen(&mut a, 120, 30).contains(HINT));
 
     // With the caret on no name the ask says why, nothing opens and the composer keeps the keys.
     a.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(12) }));
+    assert!(draw_screen(&mut a, 120, 30).contains("Put the caret on a name"));
     press_control(&mut a, came_from);
     let screen = draw_screen(&mut a, 120, 30);
     assert!(a.session.state().lineage().is_none() && a.chat_has_keys(), "nothing opened");
@@ -888,7 +900,7 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
     a.dispatch(Command::SetLayout(code_core::session::Layout { chat_columns: Some(24), ..a.session.state().layout() }));
     draw(&mut a, 120, 30);
     let asks: Vec<_> = ChatHit::ASKS.iter().map(|hit| control(&a, *hit)).collect();
-    assert!(asks[0].1 == asks[1].1 && asks[2].1 == asks[0].1 + 1, "{asks:?}");
+    assert!(asks.windows(2).all(|w| w[1].1 == w[0].1 + 1), "{asks:?}");
     let mut dropped = false;
     for height in (3..=14).rev() {
         draw(&mut a, 120, height);

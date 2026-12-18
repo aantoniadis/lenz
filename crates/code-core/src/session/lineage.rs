@@ -141,8 +141,8 @@ impl Session {
     /// The command a Lineage menu item runs.
     pub(crate) fn lineage_command_of(id: CommandId) -> Option<LineageCommand> { command_of(id) }
 
-    /// The name at the caret of the active project file, as a Lineage question asks it.
-    fn lineage_target(&self, direction: Direction) -> Result<Target, &'static str> {
+    /// The name at the caret of the active project file: the file, its zero-based line and the name.
+    fn name_at_caret(&self) -> Result<(String, usize, String), &'static str> {
         let project = self.state.project.as_ref().ok_or(NO_PROJECT)?;
         let tab = self.state.active().ok_or(NO_PROJECT_FILE)?;
         let view = self.state.view(tab.id).ok_or(NO_PROJECT_FILE)?;
@@ -154,6 +154,25 @@ impl Session {
         // A caret right after a name, where a double-click leaves it, is on that name too.
         let before = snapshot.previous_char_boundary(caret.head);
         let word = name_at(caret.head).or_else(|| (snapshot.line_of(before) == line).then(|| name_at(before)).flatten()).ok_or(NO_NAME)?;
+        Ok((file, line, word))
+    }
+
+    /// What the chat's asks would follow, in at most `cols` columns: `count, line 4`, else why there is nothing. A long
+    /// name is cut, never its line.
+    pub fn chat_target(&self, cols: usize) -> String {
+        match self.name_at_caret() {
+            Ok((_, line, name)) => {
+                let line = format!(", line {}", line + 1);
+                crate::chrome::ellipsize(&crate::agent::chat::rows::visible(&name), cols.saturating_sub(line.len())) + &line
+            }
+            Err(why) => crate::chrome::ellipsize(if why == NO_NAME { crate::agent::chat::rows::NO_TARGET } else { why }, cols),
+        }
+    }
+
+    /// That name as a Lineage question asks it.
+    fn lineage_target(&self, direction: Direction) -> Result<Target, &'static str> {
+        let (file, line, word) = self.name_at_caret()?;
+        let snapshot = self.state.active().and_then(|tab| self.state.view(tab.id)).ok_or(NO_PROJECT_FILE)?.snapshot();
         let text = snapshot.line_range(line).and_then(|r| snapshot.copy_range(r)).unwrap_or_default();
         let line = line as u32 + 1;
         let at = lenz_agent::result::Anchor { file, start: line, end: line, symbol: Some(word.clone()) };

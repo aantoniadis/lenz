@@ -13,7 +13,9 @@ use super::{Card, CardKind, ChatView, Status, Turn};
 /// What a chat says before its first question.
 pub const EMPTY: &str = "Ask about this project. The Agent is told what is attached below, reads the code it needs, and changes no file.";
 /// And what the controls under the composer ask.
-pub const EMPTY_ASKS: &str = "Came from, Goes to and Sketch ask about the name or the method at the caret in the file.";
+pub const EMPTY_ASKS: &str = "Trace back finds where the value at the caret came from, Trace forward where it ends up. Sketch shows what the method there does in a case you pick.";
+/// The line over those controls while the caret is on no name they could follow.
+pub const NO_TARGET: &str = "Put the caret on a name";
 /// The composer's text while it is empty.
 pub const PLACEHOLDER: &str = "Ask about this code, @ for files";
 /// The pane's title.
@@ -389,7 +391,7 @@ mod tests {
     #[test]
     fn a_turn_shows_its_question_what_it_attached_the_answer_its_cites_and_how_it_went() {
         let mut view = ChatView::new();
-        assert_eq!(transcript(&view, None, 200).iter().map(|r| r.kind).collect::<Vec<_>>(), [RowKind::Note, RowKind::Note, RowKind::Blank, RowKind::Note], "the empty chat explains itself, within the measure");
+        assert_eq!(transcript(&view, None, 200).iter().map(|r| r.kind).collect::<Vec<_>>(), [RowKind::Note, RowKind::Note, RowKind::Blank, RowKind::Note, RowKind::Note], "the empty chat explains itself, within the measure");
         let before = view.stamp();
         let mut turn = Turn::new(1, "Why to_i?".into(), vec![Reference::File("app/cart.rb".into()), Reference::Folder("lib".into())]);
         turn.agent = Some("local · qwen".into());

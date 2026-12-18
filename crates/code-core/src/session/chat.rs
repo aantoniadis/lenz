@@ -115,12 +115,22 @@ impl ChatHit {
             ChatHit::Close => "×",
             ChatHit::Cancel => "Cancel",
             ChatHit::Copy(_) => "Copy",
-            ChatHit::Ask(CommandId::LineageCameFrom) => "Came from",
-            ChatHit::Ask(CommandId::LineageGoesTo) => "Goes to",
+            ChatHit::Ask(CommandId::LineageCameFrom) => "← Trace back",
+            ChatHit::Ask(CommandId::LineageGoesTo) => "Trace forward →",
             ChatHit::Ask(CommandId::SketchCase) => "Sketch",
             ChatHit::Ask(id) => id.label(),
             ChatHit::Open { kind, .. } => kind.open_label(),
             ChatHit::Cite { .. } | ChatHit::Remove(_) | ChatHit::Pin | ChatHit::Mention(_) => "",
+        }
+    }
+
+    /// What an ask finds, shown while the pointer is on it.
+    pub fn tip(self) -> Option<&'static str> {
+        match self {
+            ChatHit::Ask(CommandId::LineageCameFrom) => Some("Finds where this value came from"),
+            ChatHit::Ask(CommandId::LineageGoesTo) => Some("Finds where this value ends up"),
+            ChatHit::Ask(CommandId::SketchCase) => Some("Shows what this method does in a case"),
+            _ => None,
         }
     }
 

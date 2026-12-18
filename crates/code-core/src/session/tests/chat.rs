@@ -766,8 +766,11 @@ fn the_panes_keys_chips_and_controls_mean_the_same_to_both_adapters() {
     ];
     for (hit, command, label, leaves) in hits { assert_eq!((hit.act(), hit.label(), hit.leaves()), (ChatAct::Do(command), label, leaves), "{hit:?}"); }
     // The asks run the menu's commands, which take the keys only when their view opens; a card's control goes to its view.
-    let asks = [(CommandId::LineageCameFrom, "Came from"), (CommandId::LineageGoesTo, "Goes to"), (CommandId::SketchCase, "Sketch")];
+    let asks = [(CommandId::LineageCameFrom, "← Trace back"), (CommandId::LineageGoesTo, "Trace forward →"), (CommandId::SketchCase, "Sketch")];
     assert_eq!(ChatHit::ASKS.map(|hit| (hit.act(), hit.label(), hit.leaves())).to_vec(), asks.map(|(id, label)| (ChatAct::Run(id), label, false)).to_vec());
+    // Each says what it finds, short enough for the terminal pane's default width.
+    assert_eq!(ChatHit::ASKS.map(ChatHit::tip), [Some("Finds where this value came from"), Some("Finds where this value ends up"), Some("Shows what this method does in a case")]);
+    assert!(ChatHit::ASKS.iter().all(|hit| lenz_content::wrap::width(hit.tip().unwrap()) <= 37) && ChatHit::New.tip().is_none());
     for (kind, label) in [(CardKind::Lineage, "Open Lineage"), (CardKind::Sketch, "Open Sketch")] {
         let open = ChatHit::Open { kind, view: 7 };
         assert_eq!((open.act(), open.label(), open.leaves()), (ChatAct::Go { kind, view: 7 }, label, false));
@@ -781,6 +784,25 @@ fn the_panes_keys_chips_and_controls_mean_the_same_to_both_adapters() {
     chat(&mut f.s, ChatCommand::Cancel);
     f.agent.hold.store(false, std::sync::atomic::Ordering::Relaxed);
     wait_quiet(&mut f.s);
+}
+
+/// The line over the pane's asks follows the caret, in the width it is given, and says what to do when they have nothing
+/// to ask about.
+#[test]
+fn the_line_over_the_asks_names_the_value_at_the_caret() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![]);
+    std::fs::write(f.root.join("long.rb"), "a_name_longer_than_the_pane = 1\n").unwrap();
+    std::fs::write(d.path().join("outside.rb"), "count = 1\n").unwrap();
+    let mut at = |line, column| { f.s.dispatch(Command::GoToLine(LineColumn { line, column: Some(column) })); f.s.chat_target(40) };
+    assert_eq!(at(4, 14), "count, line 4");
+    assert_eq!(at(4, 12), crate::agent::chat::rows::NO_TARGET);
+    open(&mut f.s, Command::Open(d.path().join("outside.rb")), "outside.rb");
+    assert_eq!(f.s.chat_target(40), super::lineage_work::NO_PROJECT_FILE);
+    open(&mut f.s, Command::Open(f.root.join("long.rb")), "long.rb");
+    f.s.dispatch(Command::GoToLine(LineColumn { line: 1, column: Some(1) }));
+    // The name is cut, never its line.
+    assert_eq!(f.s.chat_target(20), "a_name_long…, line 1");
 }
 
 #[test]

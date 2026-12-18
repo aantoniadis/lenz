@@ -567,13 +567,15 @@ machine is given it: any other gets the example it replaced. What that Agent the
 conversation, which goes to the Agent you ask next: start a New Chat before asking a remote one if it must not.
 
 The GUI draws the chat as a pane at the window's right, beside the files and above the panels: a title row with **New
-Chat** and **×**, the conversation, the references as chips, the composer and under it **Came from**, **Goes to**
-and **Sketch**. Those three run Where Did This Come From?, Where Does This Go? and Sketch for Case… on the name or
-the method at the caret in the file; the view that opens takes the keys, and one that cannot run says why in the
-status line and leaves the keys in the composer. A pane too short for everything drops that row first, then
-references. Enter sends; Up, Down, Page Up and Page
-Down scroll; Backspace in an empty composer takes the last reference off; Escape returns the keys to the text and
-leaves the pane open; AI Chat from the pane closes it. A chip's **×** takes the reference off, a click on the
+Chat** and **×**, the conversation, the references as chips, the composer and under it **← Trace back**,
+**Trace forward →** and **Sketch**. Those three run Where Did This Come From?, Where Does This Go? and Sketch for
+Case… on the name or the method at the caret in the file; the view that opens takes the keys, and one that cannot run
+says why in the status line and leaves the keys in the composer. The line over them names what the two traces would
+follow (`count, line 4`), or says to put the caret on a name. The pointer on one of the three says what it finds: in a
+tooltip in the GUI, in the pane's last row in the TUI, where the terminal must report pointer movement; the empty
+chat says the same in words. A pane too short for everything drops those rows first, then references. Enter sends;
+Up, Down, Page Up and Page Down scroll; Backspace in an empty composer takes the last reference off; Escape returns
+the keys to the text and leaves the pane open; AI Chat from the pane closes it. A chip's **×** takes the reference off, a click on the
 followed chip keeps it, and once the chat stopped following the editor a `+` chip offers its file again. A cited line
 opens with a click, and each answer has **Copy**. The pane's left edge drags, and **Widen Chat** and **Narrow Chat**
 step it; the width is saved (`chat_width` in the layout). In a window too narrow for the files and the chat, the
@@ -627,7 +629,7 @@ The AI features are replayed through both adapters with the same keys and comman
   menu the composer opened, press Copy, a cited line, the chips and their ×, Add Selection to Chat, Cancel a running
   answer and drop the late one, New Chat, then hide the pane from the menu and with ×. Each adapter's own drawn
   controls are pressed, and who has the keys is compared after each step.
-- Asking from the chat: press Came from with the caret on no name and then on one, compare the card while the Agent
+- Asking from the chat: press ← Trace back with the caret on no name and then on one, compare the card while the Agent
   works and when it has answered, take the keys back with AI Chat, press the card's Open Lineage, close the Lineage
   with its Escape, open it again from its card and with Focus Lineage or Sketch, and ask about it in the chat. A Sketch asked from the pane is covered by each adapter's own tests.
 

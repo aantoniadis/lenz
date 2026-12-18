@@ -40,6 +40,10 @@ pub(super) struct ChatLayout {
     pub first: usize,
     pub visible: usize,
     pub chips: Vec<Chip>,
+    /// The line over what the pane asks: the name at the caret it would ask about.
+    pub target: Option<(Bounds<Pixels>, String)>,
+    /// What the ask under the pointer finds, over the hint and as wide as its text.
+    pub tip: Option<(Bounds<Pixels>, &'static str)>,
     /// What the `@word` at the caret offers, over the transcript's last rows: the list's box and its rows.
     pub mention: Option<(Bounds<Pixels>, Vec<MentionRow>)>,
     /// The composer's box.
@@ -212,11 +216,14 @@ impl ReaderView {
         let line_first = caret_line.saturating_sub(shown - 1).min(lines.len().saturating_sub(shown));
         let field_h = shown as f32 * line_h() + 2.0 * GAP;
         let chip_rows = places.last().map_or(0, |(row, _)| row + 1).min(((room - hint_h - field_h - GAP - line_h()) / chip_h).floor().max(0.0) as usize);
-        // What the pane asks about the caret, half a cell around each label: the first rows to go in a short pane.
+        // What the pane asks about the caret, half a cell around each label, under the name it asks about: the first
+        // rows to go in a short pane, that name with the last of them.
         let asks = rows::chips(&ChatHit::ASKS.map(|hit| lenz_content::wrap::width(hit.label()) + 1), cols, 1);
         let ask_h = line_h() + GAP;
-        let ask_rows = asks.last().map_or(0, |(row, _)| row + 1).min(((room - hint_h - field_h - GAP - line_h() - chip_rows as f32 * chip_h) / ask_h).floor().max(0.0) as usize);
-        let field_top = bottom - hint_h - ask_rows as f32 * ask_h - field_h;
+        let ask_rows = asks.last().map_or(0, |(row, _)| row + 1).min((((room - hint_h - field_h - GAP - line_h() - chip_rows as f32 * chip_h) / ask_h).floor().max(0.0) as usize).saturating_sub(1));
+        let asks_h = if ask_rows > 0 { (ask_rows + 1) as f32 * ask_h } else { 0.0 };
+        let field_top = bottom - hint_h - asks_h - field_h;
+        let target = (ask_rows > 0).then(|| (rect(x + PAD, field_top + field_h + GAP, width - 2.0 * PAD, line_h()), self.session.chat_target(cols)));
         let chips_top = field_top - chip_rows as f32 * chip_h;
         let chips = named.into_iter().zip(places).filter(|(_, (row, _))| *row < chip_rows).map(|(chip, (row, columns))| {
             let bounds = rect(x + PAD + columns.start as f32 * self.char_w, chips_top + row as f32 * chip_h, columns.len() as f32 * self.char_w, line_h());
@@ -241,13 +248,17 @@ impl ReaderView {
             buttons.push((rect(x + width - close_w - 4.0 - new_w, top, new_w, line_h()), ChatHit::New, self.session.disabled(CommandId::ChatNew).is_none()));
         }
         buttons.extend(ChatHit::ASKS.into_iter().zip(asks).filter(|(_, (row, _))| *row < ask_rows).map(|(hit, (row, columns))| {
-            (rect(x + PAD + columns.start as f32 * self.char_w, field_top + field_h + GAP + row as f32 * ask_h, columns.len() as f32 * self.char_w, line_h()), hit, true)
+            (rect(x + PAD + columns.start as f32 * self.char_w, field_top + field_h + GAP + (row + 1) as f32 * ask_h, columns.len() as f32 * self.char_w, line_h()), hit, true)
         }));
         let hint = rect(x + PAD, bottom - hint_h, width - 2.0 * PAD, line_h());
         let cancel_w = 8.0 * self.char_w;
         if running && width >= cancel_w + 2.0 * PAD {
             buttons.push((rect(x + width - PAD - cancel_w, bottom - hint_h, cancel_w, line_h()), ChatHit::Cancel, true));
         }
+        let tip = self.chat_hover.filter(|_| self.modal.is_none()).and_then(|hot| buttons.iter().find_map(|(b, hit, _)| (*b == hot).then_some((*b, hit.tip()?)))).map(|(b, tip)| {
+            let w = lenz_content::wrap::width(tip) as f32 * self.char_w + 16.0;
+            (rect(f32::from(b.left()).min(self.width - w - 4.0).max(0.0), bottom - hint_h, w, hint_h), tip)
+        });
         // Over the transcript's last rows, as wide as the composer: as many rows as it has room for, and one in the
         // shortest pane, so the keys never act on a list that is not drawn.
         let room = ((f32::from(body.size.height) - 2.0 * GAP) / line_h()).floor().max(1.0) as usize;
@@ -259,7 +270,7 @@ impl ReaderView {
         let dropping = self.chat_drop;
         let hint_text = if dropping { "Drop to attach" } else { view.hint(self.chat_focus) };
         Some(ChatLayout {
-            bounds: rect(x, top, width, bottom - top), buttons, body, rows, first, visible, chips, mention,
+            bounds: rect(x, top, width, bottom - top), buttons, body, rows, first, visible, chips, target, tip, mention,
             field: rect(x + PAD, field_top, width - 2.0 * PAD, field_h), draft, cursor, lines, line_first,
             hint, hint_text, focused: self.chat_focus, dropping,
         })
@@ -542,6 +553,15 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
         }
         if l.draft.is_empty() { lenz_gpui::text(window, cx, m, fx + GAP + 2.0 + if l.focused { 4.0 } else { 0.0 }, fy + GAP, rows::PLACEHOLDER, quiet(p, p.bg)); }
     });
+    if let Some((bounds, text)) = &l.target {
+        let (tx, ty, ..) = at(bounds);
+        lenz_gpui::text(window, cx, m, tx, ty, text, dim);
+    }
     let (hx, hy, hw, _) = at(&l.hint);
     lenz_gpui::text(window, cx, m, hx, hy, &code_core::chrome::ellipsize(l.hint_text, (hw / char_w).max(0.0) as usize), dim);
+    if let Some((bounds, tip)) = &l.tip {
+        let (tx, ty, tw, th) = at(bounds);
+        lenz_gpui::popup::surface(window, tx, ty, tw, th, p);
+        lenz_gpui::text(window, cx, m, tx + 8.0, ty + (th - m.line_h) / 2.0, tip, p.fg);
+    }
 }

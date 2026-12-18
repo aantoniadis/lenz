@@ -189,6 +189,12 @@ impl App {
         (self.lineage_focus, self.sketch_focus) = match kind { CardKind::Lineage => (true, false), CardKind::Sketch => (false, true) };
     }
 
+    /// The chat's ask at a cell, for the row that says what it finds.
+    pub(crate) fn chat_under(&self, x: u16, y: u16) -> Option<ChatHit> {
+        if self.modal.is_some() { return None; }
+        self.layout.chat.controls.iter().find(|(rect, hit)| hit.tip().is_some() && rect.contains(ratatui::layout::Position::new(x, y))).map(|(_, hit)| *hit)
+    }
+
     /// A pointer event over the pane: a control runs, the composer takes the caret, the wheel scrolls.
     pub(crate) fn chat_mouse(&mut self, event: MouseEvent) {
         let point = ratatui::layout::Position::new(event.column, event.row);
@@ -268,10 +274,12 @@ impl App {
         let shown = lines.len().clamp(1, rows::COMPOSER_ROWS).min(room.saturating_sub(2).max(1));
         let line_first = caret_line.saturating_sub(shown - 1).min(lines.len().saturating_sub(shown));
         let chip_rows = places.last().map_or(0, |(row, _)| row + 1).min(room.saturating_sub(shown + 2));
-        // What the pane asks about the caret, two columns apart: the first rows to go in a short pane.
+        // What the pane asks about the caret, two columns apart, under the name it asks about: the first rows to go in a
+        // short pane, that name with the last of them.
         let asks = rows::chips(&ChatHit::ASKS.map(|hit| wrap::width(hit.label())), cols, 2);
-        let ask_rows = asks.last().map_or(0, |(row, _)| row + 1).min(room.saturating_sub(shown + 2 + chip_rows));
-        let visible = room.saturating_sub(1 + shown + chip_rows + ask_rows);
+        let ask_rows = asks.last().map_or(0, |(row, _)| row + 1).min(room.saturating_sub(shown + 3 + chip_rows));
+        let target_rows = usize::from(ask_rows > 0);
+        let visible = room.saturating_sub(1 + shown + chip_rows + target_rows + ask_rows);
         let body_top = inner.y + 1;
         let chips_top = body_top + visible as u16;
         let field = Rect::new(text_x, chips_top + chip_rows as u16, cols as u16, shown as u16);
@@ -394,9 +402,10 @@ impl App {
         if view.draft.is_empty() {
             line(buf, Rect::new(field.x + 1, field.y, field.width.saturating_sub(2), 1), rows::PLACEHOLDER, style(quiet(p, p.bg), p.bg));
         }
-        // Under it: what it asks about the caret in the file.
+        // Under it: the name at the caret in the file, and what it asks about it.
+        if target_rows > 0 { line(buf, Rect::new(text_x, field.bottom(), cols as u16, 1), &self.session.chat_target(cols), style(dim, p.sidebar_bg)); }
         for (hit, (row, columns)) in ChatHit::ASKS.into_iter().zip(asks).filter(|(_, (row, _))| *row < ask_rows) {
-            let rect = Rect::new(text_x + columns.start as u16, field.bottom() + row as u16, columns.len() as u16, 1);
+            let rect = Rect::new(text_x + columns.start as u16, field.bottom() + 1 + row as u16, columns.len() as u16, 1);
             line(buf, rect, hit.label(), style(accent, p.sidebar_bg));
             controls.push((rect, hit));
         }
@@ -410,7 +419,7 @@ impl App {
             controls.push((rect, ChatHit::Cancel));
             hint.width -= wide;
         }
-        line(buf, hint, &code_core::chrome::ellipsize(view.hint(has_keys), usize::from(hint.width)), style(dim, p.sidebar_bg));
+        line(buf, hint, &code_core::chrome::ellipsize(self.chat_hover.and_then(ChatHit::tip).unwrap_or_else(|| view.hint(has_keys)), usize::from(hint.width)), style(dim, p.sidebar_bg));
         if has_keys && self.modal.is_none() && let Some(at) = cursor { frame.set_cursor_position(at); }
         geometry.chat = ChatGeometry { area, body: Rect::new(inner.x, body_top, inner.width, visible as u16), most, field, line_first, controls };
     }

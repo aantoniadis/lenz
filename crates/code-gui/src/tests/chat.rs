@@ -698,10 +698,26 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     let asks: Vec<_> = ChatHit::ASKS.iter().map(|hit| control(&mut v, &f, *hit)).collect();
     let (field, hint) = f.view.update(&mut v, |r, _| { let l = r.chat_layout().unwrap(); (l.field, l.hint) });
     assert!(asks.windows(2).all(|w| w[0].y == w[1].y && w[0].x < w[1].x) && asks[0].y > field.bottom() && asks[0].y < hint.top(), "{asks:?} {field:?} {hint:?}");
-    assert!(rows(&mut v, &f).iter().any(|(kind, text)| *kind == RowKind::Note && text.starts_with("Came from, Goes to and Sketch ask")));
+    assert!(rows(&mut v, &f).iter().any(|(kind, text)| *kind == RowKind::Note && text.starts_with("Trace back finds where")));
+
+    // Over them is the name they would ask about; the pointer on one says what it finds, and off it nothing.
+    let target = |v: &mut VisualTestContext, column| {
+        f.view.update(v, |r, cx| r.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(column) }), cx));
+        draw(v);
+        f.view.update(v, |r, _| r.chat_layout().unwrap().target.unwrap())
+    };
+    let (bounds, text) = target(&mut v, 14);
+    assert!(text == "count, line 4" && bounds.top() >= field.bottom() && bounds.bottom() <= asks[0].y, "{text} {bounds:?} {asks:?}");
+    let tip = |v: &mut VisualTestContext, at| {
+        v.simulate_mouse_move(at, None, Modifiers::default());
+        draw(v);
+        f.view.update(v, |r, _| r.chat_layout().unwrap().tip.map(|(b, tip)| { assert!(b.left() >= px(0.0) && b.right() <= px(r.width)); tip }))
+    };
+    for (hit, at) in ChatHit::ASKS.into_iter().zip(&asks) { assert_eq!(tip(&mut v, *at), hit.tip(), "{hit:?}"); }
+    assert_eq!(tip(&mut v, field.center()), None);
 
     // With the caret on no name the ask says why, nothing opens and the composer keeps the keys.
-    f.view.update(&mut v, |r, cx| r.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(12) }), cx));
+    assert_eq!(target(&mut v, 12).1, "Put the caret on a name");
     v.simulate_click(asks[0], Modifiers::default());
     draw(&mut v);
     f.view.read_with(&v, |r, _| {

@@ -298,6 +298,9 @@ pub(crate) struct App {
     pub(crate) chat_seen: usize,
     #[cfg(feature = "ai")]
     pub(crate) chat_rows: Option<(u64, usize, std::rc::Rc<Vec<code_core::agent::chat::rows::Row>>)>,
+    /// The chat's ask under the pointer: the pane's last row says what it finds.
+    #[cfg(feature = "ai")]
+    pub(crate) chat_hover: Option<code_core::session::ChatHit>,
     /// The chat pane's width while its left edge is dragged.
     #[cfg(feature = "ai")]
     pub(crate) chat_drag: Option<u16>,
@@ -412,6 +415,8 @@ impl App {
             chat_seen: 0,
             #[cfg(feature = "ai")]
             chat_rows: None,
+            #[cfg(feature = "ai")]
+            chat_hover: None,
             #[cfg(feature = "ai")]
             chat_drag: None,
             #[cfg(feature = "ai")]
@@ -1912,9 +1917,13 @@ impl App {
             Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved => {
                 self.double_shift.key(mouse.modifiers.contains(KeyModifiers::SHIFT));
                 let before = (self.modal.as_ref().map(|m| m.at), self.find_hover);
+                #[cfg(feature = "ai")]
+                let chat = { let under = self.chat_under(mouse.column, mouse.row); std::mem::replace(&mut self.chat_hover, under) != under };
+                #[cfg(not(feature = "ai"))]
+                let chat = false;
                 self.mouse(mouse);
-                // A find mark's tooltip shows or goes as the pointer moves.
-                return before != (self.modal.as_ref().map(|m| m.at), self.find_hover);
+                // A find mark's tooltip, and what an ask of the chat finds, show or go as the pointer moves.
+                return chat || before != (self.modal.as_ref().map(|m| m.at), self.find_hover);
             }
             Event::Mouse(mouse) => {
                 self.double_shift.key(mouse.modifiers.contains(KeyModifiers::SHIFT));
