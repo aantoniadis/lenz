@@ -52,7 +52,7 @@ impl Progress {
             other => other,
         };
         // A call Lenz could not read has its arguments as its summary.
-        if *is_error && summary.starts_with('{') { return Some(format!("{} refused, trying again", did.trim_end_matches(','))); }
+        if *is_error && summary.starts_with('{') { return Some(format!("{} refused", did.trim_end_matches(','))); }
         Some(format!("{did} {summary}{}", if *is_error { " (refused)" } else { "" }).trim_end().to_owned())
     }
 }

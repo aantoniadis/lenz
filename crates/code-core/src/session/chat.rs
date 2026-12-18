@@ -362,9 +362,9 @@ impl State {
         chat.into_iter().chain(lineage).chain(sketch)
     }
 
-    /// The selected text of the transcript, while its rows still say it.
+    /// The selected text of the transcript, while the pane shows it and its rows still say it.
     pub fn chat_selected_text(&self) -> Option<String> {
-        let selection = self.chat.as_ref()?.selection?;
+        let selection = self.chat.as_ref().filter(|v| v.shown)?.selection?;
         selection.text(&self.chat_rows(selection.cols()))
     }
 
@@ -428,6 +428,12 @@ impl State {
 }
 
 impl Session {
+    /// The pane lays its transcript out in `cols` columns: a selection made in others is no longer shown, so it goes,
+    /// and Copy cannot take text that does not look selected.
+    pub fn chat_laid_out(&mut self, cols: usize) {
+        if let Some(view) = self.state.chat.as_mut() { view.selection = view.selection.filter(|s| s.cols() == cols); }
+    }
+
     /// Ask the chat's questions through this runner instead of the Agents in `agents.toml`.
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_chat_env(&mut self, runner: Arc<dyn Runner>) { self.chat_env.runner = runner; }

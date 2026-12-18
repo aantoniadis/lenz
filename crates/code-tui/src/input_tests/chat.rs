@@ -491,6 +491,7 @@ fn tui_chat_cancels_a_running_answer_shows_a_failed_one_and_closes_by_clicks() {
     let asked = agent.clone();
     settle(&mut a, move |_| asked.asked.lock().unwrap().len() == 1);
     shot(&mut a, 120, 30, "chat-running");
+    assert!(a.next_deadline().is_some_and(|at| at <= std::time::Instant::now() + code_core::agent::wait::TICK), "a light moves over what it does now");
     let screen = draw_screen(&mut a, 120, 30);
     assert!(has(&a, ChatHit::Cancel) && screen.contains(" Cancel ") && !screen.contains(HINT) && !screen.contains(" Copy "), "running: Cancel shows, no answer yet:\n{screen}");
     // Enter while it runs sends nothing more and keeps what is typed.
@@ -507,6 +508,7 @@ fn tui_chat_cancels_a_running_answer_shows_a_failed_one_and_closes_by_clicks() {
     draw(&mut a, 120, 30);
     assert!(status(&a) == Some(Status::Cancelled) && !has(&a, ChatHit::Cancel), "nothing runs, nothing to cancel");
     shot(&mut a, 120, 30, "chat-cancelled");
+    assert!(a.agent_light.is_none(), "nothing runs: nothing is drawn again and again");
     // Sent again and not held, it fails: the pane says why and offers no Copy for it.
     press(&mut a, KeyCode::Enter);
     settle(&mut a, |a| a.session.state().chat().is_some_and(|c| c.turns.len() == 2 && c.running().is_none()));
@@ -1009,6 +1011,10 @@ fn tui_chat_text_is_selected_by_drags_and_double_presses_and_copied() {
     for _ in 0..2 { mouse(&mut a, MouseEventKind::Down(MouseButton::Left), x, y); mouse(&mut a, MouseEventKind::Up(MouseButton::Left), x, y); }
     palette(&mut a, "copy chat selection");
     assert_eq!(a.copy.take().as_deref(), Some("count"));
+    // A pane of another width lays the rows out anew: what no longer looks selected is not copied.
+    palette(&mut a, "narrow chat");
+    draw(&mut a, 120, 40);
+    assert_eq!(a.session.disabled(CommandId::ChatCopySelection), Some("Select text of the chat with the mouse first"));
     // A drag past the top scrolls on, and the selection goes with it.
     draw(&mut a, 120, 14);
     let (body, most) = (a.layout.chat.body, a.layout.chat.most);

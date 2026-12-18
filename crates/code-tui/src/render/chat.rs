@@ -294,6 +294,7 @@ impl App {
             }
             return;
         }
+        self.session.chat_laid_out(usize::from(width.saturating_sub(3)).max(1));
         let Some(view) = self.session.state().chat() else { return };
         let has_keys = self.chat_has_keys();
         let area = Rect::new(reading.right() - width, reading.y, width, reading.height);

@@ -204,6 +204,7 @@ impl ReaderView {
         }
         let x = self.width - width;
         let cols = (((width - 2.0 * PAD) / self.char_w).floor() as usize).max(1);
+        self.session.chat_laid_out(cols);
         let view = self.session.state().chat()?;
         let stamp = self.session.state().chat_stamp();
         let rows = match &self.chat_rows {

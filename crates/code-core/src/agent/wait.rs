@@ -133,7 +133,7 @@ mod tests {
         assert_eq!(step("search", "files in src", false).as_deref(), Some("Listed files in src"));
         assert_eq!(step("read", "../x:1–2", true).as_deref(), Some("Read ../x:1–2 (refused)"));
         assert_eq!(step("submit_answer", "", true).as_deref(), Some("Lenz sent the result back to be corrected"));
-        assert_eq!(step("read", "{\"end\":400,\"file\":\"a.rb\"}", true).as_deref(), Some("Read refused, trying again"));
+        assert_eq!(step("read", "{\"end\":400,\"file\":\"a.rb\"}", true).as_deref(), Some("Read refused"));
         assert_eq!(step("web_search", "rust", false).as_deref(), Some("web_search rust"));
         assert_eq!((Progress::Text("x".into()).step(), Progress::Waiting.step()), (None, None));
         // Every tool an Agent has is put in words, never by its name.

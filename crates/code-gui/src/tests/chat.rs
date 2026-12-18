@@ -468,6 +468,7 @@ fn gui_chat_cancels_a_running_answer_shows_a_failed_one_and_closes_by_clicks(cx:
     settle(cx, &f, move |_| asked.asked.lock().unwrap().len() == 1);
     draw(&mut v);
     assert!(f.view.update(&mut v, |r, _| { let l = r.chat_layout().unwrap(); l.hint_text.is_empty() && l.rows.iter().any(|row| row.kind == RowKind::Note && !row.text.is_empty()) && !l.rows.iter().any(|row| row.kind == RowKind::Agent) }), "running: how it is going, no answer yet and no send hint");
+    assert!(f.view.read_with(&v, |r, _| r.agent_light.is_some()) && f.view.update(&mut v, |r, _| r.chat_layout().unwrap().waits.len() == 1), "a light moves over what it does now, with its clock");
     // Enter while it runs sends nothing more and keeps what is typed.
     v.simulate_input("And then?");
     v.simulate_keystrokes("enter");
@@ -483,6 +484,8 @@ fn gui_chat_cancels_a_running_answer_shows_a_failed_one_and_closes_by_clicks(cx:
     agent.hold.store(false, Ordering::Relaxed);
     settle(cx, &f, |r| r.session().state().loading().is_none());
     assert_eq!(status(&v, &f), Some(Status::Cancelled));
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.agent_light.is_none()), "nothing runs: nothing is drawn again and again");
     assert!(f.view.update(&mut v, |r, _| { let (l, w) = (r.chat_layout().unwrap(), r.char_w); l.point_of(ChatHit::Cancel, w).is_none() }), "nothing runs, nothing to cancel");
     // Sent again and not held, it fails: the pane says why in its own row and offers no Copy for it.
     v.simulate_keystrokes("enter");
@@ -1007,6 +1010,10 @@ fn gui_chat_text_is_selected_by_drags_and_double_presses_and_copied(cx: &mut Tes
     assert_eq!(f.view.read_with(&v, |r, _| r.session().disabled(CommandId::ChatCopySelection)), None);
     v.update(|window, cx| f.view.update(cx, |r, cx| r.run(CommandId::ChatCopySelection, window, cx)));
     assert_eq!(copied(&mut v).as_deref(), Some("count"));
+    // A pane of another width lays the rows out anew: what no longer looks selected is not copied.
+    v.update(|window, cx| f.view.update(cx, |r, cx| r.run(CommandId::NarrowChat, window, cx)));
+    draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().disabled(CommandId::ChatCopySelection)), Some("Select text of the chat with the mouse first"));
     // A drag held past the top scrolls on, and the selection goes with it.
     v.simulate_resize(gpui::size(px(900.0), px(330.0)));
     draw(&mut v);

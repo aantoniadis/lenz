@@ -307,6 +307,7 @@ pub(crate) struct App {
     /// When to draw the light over what an Agent does now again.
     pub(crate) agent_light: Option<Instant>,
     /// Whether a press in the conversation is held.
+    #[cfg(feature = "ai")]
     pub(crate) chat_pick: bool,
     /// Keys go to the Sketch panel's list.
     #[cfg(feature = "ai")]
@@ -424,6 +425,7 @@ impl App {
             #[cfg(feature = "ai")]
             chat_drag: None,
             agent_light: None,
+            #[cfg(feature = "ai")]
             chat_pick: false,
             #[cfg(feature = "ai")]
             sketch_focus: false,
