@@ -164,6 +164,7 @@ fn a_class_sketch_compares_two_states_and_its_controls_ask_states() {
 fn outside_a_class_sketch_class_is_disabled_with_a_reason() {
     let d = tempfile::tempdir().unwrap();
     let mut s = session(&d.path().join("session"));
+    s.dispatch(Command::SetAiFeatures(true));
     let root = d.path().join("project");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("tool.py"), "def run(mode):\n    if mode == 'a':\n        return 1\n    return 2\n").unwrap();

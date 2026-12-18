@@ -5198,9 +5198,10 @@ fn ctrl_h_opens_the_type_hierarchy_and_tab_enter_and_menus_work(cx: &mut TestApp
     assert_eq!(std::fs::read_to_string(pkg.join("src/lib.rs")).unwrap(), lib);
 }
 
-/// `id`'s row in the full command menu: the catalog's order, less the commands this build hides.
+/// `id`'s row in the full command menu: the catalog's order, less the AI commands (AI Features is off in these
+/// fixtures, and the setting itself is absent from a build without the ai feature).
 fn menu_index(id: CommandId) -> usize {
-    CommandId::grouped().into_iter().filter(|c| cfg!(feature = "ai") || !c.is_ai()).position(|c| c == id).expect("the command is in the menu")
+    CommandId::grouped().into_iter().filter(|c| !c.is_ai() && (cfg!(feature = "ai") || *c != CommandId::AiFeatures)).position(|c| c == id).expect("the command is in the menu")
 }
 
 /// Click modal row `row` (of `modal_rows`) at the middle of its first drawn line, from the layout paint and clicks
@@ -6041,7 +6042,8 @@ fn menu_groups_support_pointer_back_disabled_actions_and_tiny_appearances(cx: &m
         v.simulate_click(button, Modifiers::default());
         click_row(&mut v, "Language Servers");
         // Up from the end passes over the line between the application's commands and All commands.
-        v.simulate_keystrokes(if cfg!(feature = "ai") { "escape end up up up up up up up" } else { "escape end up up up up up" });
+        // AI Features is the application's one AI row while the setting is off.
+        v.simulate_keystrokes(if cfg!(feature = "ai") { "escape end up up up up up up" } else { "escape end up up up up up" });
         assert_eq!(f.view.read_with(&v, |r, _| r.modal_rows()[r.modal.as_ref().unwrap().at()].0.clone()), "All commands…");
         v.simulate_keystrokes("enter");
         assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::Navigation { .. }))));

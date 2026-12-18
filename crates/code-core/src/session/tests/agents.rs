@@ -88,6 +88,84 @@ fn nothing_is_read_before_an_ai_command_and_then_the_status_bar_names_the_agent(
 }
 
 #[test]
+fn ai_features_off_hides_and_refuses_every_ai_command_and_reads_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, paths) = agents_session(d.path(), TestAgentsHost::default());
+    std::fs::create_dir_all(paths.agents.parent().unwrap()).unwrap();
+    std::fs::write(&paths.agents, LOCAL).unwrap();
+    let root = d.path().join("project");
+    tree(&root, &["main.rs"]);
+    s.dispatch(Command::OpenRoot(root.clone()));
+    settle(&mut s, |s| s.state().project.is_some());
+    open(&mut s, Command::Open(root.join("main.rs")), "main.rs");
+    assert!(s.state().ai_on(), "this fixture's Agents turn the setting on");
+    s.dispatch(Command::SetAiFeatures(false));
+    assert!(!s.state().ai_on());
+    assert_eq!(s.action(CommandId::AiFeatures), CatalogAction::Command(Command::SetAiFeatures(true)));
+    assert!(!CommandId::AiFeatures.is_ai(), "the setting itself shows while AI is off");
+    assert_eq!((s.state().hidden(CommandId::AiFeatures), s.disabled(CommandId::AiFeatures), s.state().setting(CommandId::AiFeatures)), (false, None, Some(false)));
+
+    let listed: Vec<CommandId> = s.actions().iter().chain(&s.command_menu()).map(|a| a.id).collect();
+    for id in CommandId::ALL.into_iter().filter(|id| id.is_ai()) {
+        assert!(s.state().hidden(id) && !listed.contains(&id), "{id:?} is in no menu");
+        assert_eq!(s.disabled(id), Some(crate::session::AI_OFF), "{id:?}");
+    }
+    for group in [crate::actions::CommandGroup::Lineage, crate::actions::CommandGroup::Sketch] {
+        assert!(!s.group_shown(group), "{group:?} leaves no empty submenu");
+    }
+    // However a command is reached, nothing opens and agents.toml is not read.
+    let before = s.state().messages.len();
+    for command in [Command::OpenAgents, Command::ReloadAgents,
+        Command::Lineage(crate::session::LineageCommand::Ask { direction: lenz_agent::result::lineage::Direction::CameFrom, filter: None }),
+        Command::Sketch(crate::session::SketchCommand::Open { compare: false }), Command::Sketch(crate::session::SketchCommand::OpenClass),
+        Command::Recording(crate::session::RecordingCommand::Start)] {
+        s.dispatch(command);
+    }
+    assert!(s.state().agents().is_none() && s.state().active_agent().is_none() && s.agent_status().is_none());
+    assert!(s.state().lineage().is_none() && s.state().sketch().is_none() && s.state().case_picker().is_none());
+    assert_eq!(s.state().messages.len(), before, "a refused command says nothing");
+    assert_eq!(files(paths.agents.parent().unwrap()), ["agents.toml"], "nothing was written");
+
+    // On again, the same commands are back.
+    s.dispatch(Command::SetAiFeatures(true));
+    assert_eq!(s.disabled(CommandId::AiAgents), None);
+    assert!(s.command_menu().iter().any(|a| a.id == CommandId::AiAgents));
+    s.dispatch(Command::ReloadAgents);
+    assert_eq!(s.agent_status(), Some(("AI: local · local".to_string(), false)));
+}
+
+#[test]
+fn ai_features_are_off_in_a_new_session_and_the_setting_is_remembered() {
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path().join("session");
+    let mut s = session(&dir);
+    assert!(!s.state().ai_on(), "off until the user turns it on");
+    assert!(s.state().agents().is_none() && s.agent_status().is_none());
+    assert!(s.command_menu().iter().all(|a| !a.id.is_ai()));
+    s.dispatch(Command::SetAiFeatures(true));
+    assert!(s.state().ai_on());
+    assert!(saved(&dir, |s| s.state().ai_on()), "the next session starts with AI Features on");
+    s.dispatch(Command::SetAiFeatures(false));
+    assert!(saved(&dir, |s| !s.state().ai_on()), "and off again once turned off");
+}
+
+#[test]
+fn turning_ai_features_off_closes_the_dialog_and_forgets_the_status_bars_agent() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, paths) = agents_session(d.path(), TestAgentsHost::default());
+    std::fs::create_dir_all(paths.agents.parent().unwrap()).unwrap();
+    std::fs::write(&paths.agents, LOCAL).unwrap();
+    s.dispatch(Command::OpenAgents);
+    assert!(s.state().agents().is_some() && s.agent_status().is_some());
+    s.dispatch(Command::SetAiFeatures(false));
+    assert!(s.state().agents().is_none(), "AI Agents… closes");
+    assert!(s.state().active_agent().is_none() && s.agent_status().is_none(), "the status bar's Agent goes");
+    s.dispatch(Command::Agents(setup::Command::Back));
+    s.dispatch(Command::SetAiFeatures(true));
+    assert!(s.state().agents().is_none() && s.agent_status().is_none(), "turning it on again reads nothing by itself");
+}
+
+#[test]
 fn reload_agents_reports_the_problems_it_skipped_in_the_dialog_and_outside_it() {
     let d = tempfile::tempdir().unwrap();
     let (mut s, paths) = agents_session(d.path(), TestAgentsHost::default());

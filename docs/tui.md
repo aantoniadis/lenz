@@ -384,7 +384,18 @@ Language Servers menu, F10 and Find Action open it again; **Trust Project Tools 
 Project Tools in This Folder** stay in the same menus ([folder
 trust](code/providers.md#project-tools-and-folder-trust)).
 
-**AI Agents…** (the application menu, F10 and Find Action; built only with the default `ai` feature) opens the same
+**AI Features** (the application menu, F10 and Find Action) is the setting every AI feature below waits for. It is
+off until you turn it on, and both adapters read the one saved setting (`ai_features` in `settings.json`; Lenz SQL
+keeps its own). While it is off the setting is the only AI entry: AI Agents…, Reload Agents, Lineage, Sketch and
+Record Values are in no menu, Find Action list or shortcut list, the status bar names no Agent, no AI pane, dialog,
+value chip or fade shows, and Lenz reads no Agent file and starts nothing for an Agent. Turning it off stops a
+running question or Recording as Cancel does and closes the Lineage, the Sketch and its Case picker, AI Agents… and
+a first-send confirmation; turning it on again reopens none of them. While files a Recording added wait for Keep or
+Remove the setting stays on and its row says so: it neither deletes nor keeps a file for you. Another window that
+is already open keeps its own state until it restarts. A build without the `ai` Cargo feature has neither the
+setting nor the commands.
+
+**AI Agents…** (the application menu, F10 and Find Action, with AI Features on) opens the same
 shared dialog in both adapters: the Agents in `agents.toml`, with their kind, model, local or remote and status; Add,
 Edit, Test, Set Default, Delete and Reload; first use offers the Agents found on this machine (Claude Code, Codex,
 local servers) or another kind. The form's fields, validation, focus and keys are the core's: Tab and Shift+Tab or
@@ -406,7 +417,7 @@ and where it sends it; Enter or S sends and remembers the destination for that p
 sends nothing. Outside a project folder it asks each time. **Forget Consent** (F) makes the project ask again. The
 confirmation takes every key before the editor and keeps its buttons in tiny terminals.
 
-**Navigate › Lineage** (AI builds only) asks the project's Agent about the name at the caret: **Where Did This Come
+**Navigate › Lineage** (with AI Features on) asks the project's Agent about the name at the caret: **Where Did This Come
 From?**, **Where Does This Go?**, and the narrowed **Why Can This Be Nil?** and **Writes Before Here**. The core runs the
 question for both adapters: a cached answer that still matches the code, else the Context Pack for that Agent, the
 confirmation above for a remote Agent, the Agent with Lenz's read-only tools, Lenz's checks and the cache. **Cancel
@@ -424,7 +435,7 @@ for an edge the language server confirms, `└┄` for one only the Agent claims
 draws a diagram of boxes in columns from origin to target with solid and dashed wires; the GUI falls back to the
 same list in windows too narrow for the diagram.
 
-**Navigate › Sketch** (AI builds only) retells the method at the caret for one Case. **Sketch for Case…** opens the
+**Navigate › Sketch** (with AI Features on) retells the method at the caret for one Case. **Sketch for Case…** opens the
 same Case picker in both adapters: Cases proposed from the parameters' types, the branches on them and the call sites
 Lenz read (`speed = :express · 2 callers`, under a heading saying what they rest on), then **Other Case:** for a typed
 `subject = value`. Up/Down choose, typing and pastes go to the typed Case, Enter or a click on the selected row asks
@@ -441,7 +452,7 @@ or F10 leaves and Escape closes; typing and pastes never reach the document. Par
 by side from 72 columns (the TUI) or 72 characters' width (the GUI), and narrower ones unified, a line only the first
 Case has marked `-` and one only the second has marked `+`, with a shared line's two values as `= 8 → 4`.
 
-**Sketch Class for State…** (AI builds only) does the same for the class, module or object at the caret, for one value
+**Sketch Class for State…** (with AI Features on) does the same for the class, module or object at the caret, for one value
 of one of its fields. A Rust type is its struct with every impl of it in the file, and a Bash file is its own module.
 The same picker, titled `Sketch Order for State…`, proposes states from the fields' declared types and values, the
 branches on them in every method, and the constants the class's code assigns them (`status = :paid · 1 write`), then
@@ -450,7 +461,7 @@ editor fades the lines Lenz proves cannot run (×) or the Agent says do not (~),
 second state, and the panel's State… (N) asks another. Parity gap: none in behaviour. Not read: fields set through
 setters or reflection, and a Rust struct declared in another file.
 
-**Navigate › Record Values…** (AI builds only; the Lineage panel's Record) replaces a shown Lineage's example values
+**Navigate › Record Values…** (with AI Features on; the Lineage panel's Record) replaces a shown Lineage's example values
 with values from one real run, in a trusted folder whose asked file's language has a recipe. The core runs it for both
 adapters: the Lineage's Agent writes a driver to the recipe (Lenz checks it), and the plan's dialog names what runs,
 where, the files it adds and changes, the stand-ins and the whole driver. R runs it; Escape, C, Cancel or a dismissal
@@ -466,6 +477,8 @@ TUI's hit controls read `‹hit`/`hit›` and its Stop is shorter than the GUI's
 
 The AI features are replayed through both adapters with the same keys and command-menu choices (`parity_tests` with
 `gui-test`), comparing the core state after each input and both projects' files at the end:
+- AI Features: Sketch a Case, turn the setting off from each command menu, wait for late work to change nothing,
+  then turn it on again.
 - AI Agents…: set an Agent up and confirm the first send.
 - Lineage: ask from the menu, open another file while the Agent works, Cancel, drop the late answer, ask again from
   the origin, step Replay with R, arrows, Home and End, ask the narrowed Why Can This Be Nil?, then close.

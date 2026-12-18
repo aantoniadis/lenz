@@ -285,6 +285,57 @@ fn sketch(s: &Session) -> SketchShown {
     }
 }
 
+/// What of AI each adapter's session offers and shows.
+#[derive(Debug, PartialEq)]
+struct AiShown { on: bool, setting: Option<&'static str>, commands: Vec<CommandId>, status: Option<String>, sketch: SketchShown, lineage: bool, dialog: bool }
+
+fn ai(s: &Session) -> AiShown {
+    let menu = s.command_menu();
+    AiShown {
+        on: s.state().ai_on(),
+        setting: menu.iter().find(|a| a.id == CommandId::AiFeatures).map(|a| a.label),
+        commands: menu.iter().map(|a| a.id).filter(|id| id.is_ai()).collect(),
+        status: s.agent_status().map(|(label, _)| label),
+        sketch: sketch(s), lineage: s.state().lineage().is_some(), dialog: s.state().agents().is_some(),
+    }
+}
+
+#[gpui::test]
+fn ai_features_turned_off_and_on_from_the_menu_alike_in_both_adapters(cx: &mut TestAppContext) {
+    use code_core::session::sketch_demo::{express, ORDERS, SHIPPING};
+    let (mut p, _agents) = pair(cx, &[("shipping.rb", SHIPPING), ("orders.rb", ORDERS)], &[], &[express()], None, "shipping.rb");
+    let before = p.files();
+    p.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
+    p.settle("Sketch for Case… enabled", |s| s.disabled(CommandId::SketchCase).is_none());
+    p.command(CommandId::SketchCase);
+    p.settle("the proposals", |s| s.state().case_picker().is_some_and(|x| !x.loading));
+    p.key("up", KeyCode::Up, KeyModifiers::NONE);
+    p.key("ctrl-a", KeyCode::Char('a'), KeyModifiers::CONTROL);
+    p.visual.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("speed = :express".into())));
+    p.visual.simulate_keystrokes("ctrl-v");
+    p.tui.handle(Event::Paste("speed = :express".into()));
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the Sketch", |s| s.state().sketch().and_then(|v| v.runs.first()).is_some_and(|r| r.status == code_core::agent::sketch::Status::Done));
+    let on = p.both(ai);
+    assert!(on.on && on.commands.contains(&CommandId::SketchCase) && on.status.is_some() && !on.sketch.fades.is_empty(), "{on:?}");
+
+    // Off from each command menu: the Sketch, its fades, the status bar's Agent and every AI command go in both.
+    p.key("f10", KeyCode::F(10), KeyModifiers::NONE);
+    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+    p.command(CommandId::AiFeatures);
+    let off = p.both(ai);
+    assert_eq!((off.on, off.commands.len(), &off.status, off.sketch.title.as_deref(), off.sketch.fades.len(), off.lineage, off.dialog), (false, 0, &None, None, 0, false, false), "{off:?}");
+    assert_eq!(off.setting, Some("AI Features"));
+    p.drain(200);
+    assert_eq!(p.both(ai), off, "nothing late brings AI back");
+
+    // On again: the commands return and nothing reopens by itself.
+    p.command(CommandId::AiFeatures);
+    let again = p.both(ai);
+    assert!(again.on && again.commands == on.commands && again.sketch.title.is_none() && again.status.is_none(), "{again:?}");
+    assert_eq!(p.files(), before);
+}
+
 #[gpui::test]
 fn sketch_two_cases_and_compare_alike_in_both_adapters(cx: &mut TestAppContext) {
     use code_core::session::sketch_demo::{express, pickup, ORDERS, SHIPPING};

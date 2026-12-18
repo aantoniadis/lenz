@@ -68,6 +68,30 @@ fn shipping_tab(s: &Session) -> TabId {
 }
 
 #[test]
+fn turning_ai_features_off_closes_the_sketch_its_picker_and_the_editors_marks() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), vec![express()]);
+    let s = &mut f.s;
+    let tab = shipping_tab(s);
+    sketch(s, SketchCommand::Ask { case: case("speed", ":express"), compare: false });
+    settle(s, |s| view(s).runs[0].status == Status::Done);
+    assert!(!s.state().sketch_fades(tab).is_empty(), "the editor fades the lines that do not run");
+    proposals(s, true);
+    assert!(s.state().case_picker().is_some());
+
+    s.dispatch(Command::SetAiFeatures(false));
+    assert!(s.state().sketch().is_none() && s.state().case_picker().is_none(), "the Sketch and its picker close");
+    assert!(s.state().sketch_fades(tab).is_empty() && s.state().sketch_origins(tab).is_empty(), "and the editor shows no mark");
+    assert_eq!(s.disabled(CommandId::SketchCase), Some(crate::session::AI_OFF));
+    wait_quiet(s);
+    assert!(s.state().sketch().is_none(), "a late answer shows nothing");
+
+    s.dispatch(Command::SetAiFeatures(true));
+    assert!(s.state().sketch().is_none(), "on again, nothing comes back by itself");
+    assert_eq!(s.disabled(CommandId::SketchCase), None);
+}
+
+#[test]
 fn cases_are_proposed_from_branches_and_callers_and_a_chosen_case_is_sketched_with_proven_fades() {
     let d = tempfile::tempdir().unwrap();
     let mut f = fixture(d.path(), vec![express()]);

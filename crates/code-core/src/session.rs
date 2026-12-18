@@ -195,6 +195,8 @@ pub const TICK: std::time::Duration = std::time::Duration::from_secs(5);
 pub const HOST_HIDDEN: &str = "Not available in this app";
 /// Why AI commands cannot run in a build without the `ai` feature; they are hidden from the menus as well.
 pub const NO_AI: &str = "This build of Lenz Code has no AI features";
+/// Why an AI command does not run while the AI Features setting is off.
+pub const AI_OFF: &str = "AI Features are off: turn them on in the application menu";
 
 /// The first-send confirmation's title: an AI command would send this project's code to a remote Agent for the
 /// first time.
@@ -726,6 +728,8 @@ pub enum Command {
     CloseServerInstall,
     OpenServerRuntime,
     CloseServerRuntime,
+    /// Turn the AI Features setting on or off. Off stops every Agent's work and closes what it showed.
+    SetAiFeatures(bool),
     /// Open the AI Agents dialog: reads `agents.toml` ([`State::agents`]).
     #[cfg(feature = "ai")]
     OpenAgents,
@@ -1022,6 +1026,8 @@ pub enum CommandId {
     ChooseTheme,
     /// The application's name, version, platform, licence and project page (the adapter shows it).
     About,
+    /// The AI Features setting: off (the default), nothing about AI shows or runs. The one AI entry shown while off.
+    AiFeatures,
     /// The AI Agents dialog: the Agents in `agents.toml`, their status, Add, Edit, Test, Set Default and Delete.
     AiAgents,
     /// Read `agents.toml` again and report its problems.
@@ -1301,7 +1307,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 327] = [
+    pub const ALL: [CommandId; 328] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1451,6 +1457,7 @@ impl CommandId {
         Self::DeleteLine,
         Self::ChooseTheme,
         Self::About,
+        Self::AiFeatures,
         Self::AiAgents,
         Self::ReloadAgents,
         Self::LineageCameFrom,
@@ -1764,6 +1771,7 @@ impl CommandId {
             Self::DeleteLine => "Delete Line",
             Self::ChooseTheme => "Change theme",
             Self::About => crate::chrome::ABOUT_TITLE,
+            Self::AiFeatures => "AI Features",
             Self::AiAgents => "AI Agents…",
             Self::ReloadAgents => "Reload Agents",
             Self::LineageCameFrom => "Where Did This Come From?",
@@ -3050,7 +3058,12 @@ impl State {
     /// The host app's view of the session (`None`: Lenz Code's own).
     pub fn host(&self) -> Option<&crate::host::Host> { self.host.as_ref() }
     /// Whether the host hides command `id` from menus and keys.
-    pub fn hidden(&self, id: CommandId) -> bool { (!cfg!(feature = "ai") && id.is_ai()) || self.host.as_ref().is_some_and(|h| h.hides(id)) }
+    pub fn hidden(&self, id: CommandId) -> bool {
+        (id.is_ai() && !self.ai_on()) || (id == CommandId::AiFeatures && !cfg!(feature = "ai")) || self.host.as_ref().is_some_and(|h| h.hides(id))
+    }
+    /// Whether AI shows and runs at all: a build with the `ai` feature whose AI Features setting is on. Off, every AI
+    /// command is hidden and refused, and no pane, mark, dialog or status item about an Agent shows.
+    pub fn ai_on(&self) -> bool { cfg!(feature = "ai") && self.settings.ai_features }
     /// Whether Lenz Code's own status items and start text stay hidden for the host's.
     pub fn plain(&self) -> bool { self.host.as_ref().is_some_and(|h| h.plain) }
     /// The `duckdb_executable` setting: the DuckDB CLI to run instead of the one on `PATH`.
@@ -3506,6 +3519,7 @@ impl State {
             CommandId::FileIcons => Some(self.settings.file_icons),
             CommandId::AnnotateBlame => Some(self.active().is_some_and(|t| t.annotating())),
             CommandId::InlineBlame => Some(self.settings.inline_blame),
+            CommandId::AiFeatures => Some(self.settings.ai_features),
             CommandId::AlwaysSelectOpenedFile => Some(self.settings.always_select_opened_file),
             CommandId::MacWordMotion => Some(self.settings.mac_word_motion),
             CommandId::SaveOnLeave => Some(self.settings.save_on_leave),
@@ -4451,6 +4465,10 @@ impl Session {
     #[cfg(not(feature = "ai"))]
     fn agents_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
 
+    /// A build without AI has no AI Features to turn on.
+    #[cfg(not(feature = "ai"))]
+    fn set_ai_features(&mut self, _: bool) -> Effect { Effect::default() }
+
     #[cfg(not(feature = "ai"))]
     fn lineage_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
 
@@ -4462,6 +4480,8 @@ impl Session {
 
     #[cfg(not(feature = "ai"))]
     fn recording_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
+    #[cfg(not(feature = "ai"))]
+    fn ai_features_disabled(&self) -> Option<&'static str> { Some(NO_AI) }
 
     /// A Recording's open question; a build without AI never records.
     #[cfg(not(feature = "ai"))]
@@ -4505,7 +4525,8 @@ impl Session {
 
     pub fn disabled(&self, id: CommandId) -> Option<&'static str> {
         if self.closed {return Some("This reader view is closed");}
-        if !cfg!(feature = "ai") && id.is_ai() { return Some(NO_AI); }
+        if !cfg!(feature = "ai") && (id.is_ai() || id == CommandId::AiFeatures) { return Some(NO_AI); }
+        if id.is_ai() && !self.state.ai_on() { return Some(AI_OFF); }
         if self.state.hidden(id) { return Some(HOST_HIDDEN); }
         if self.state.explorer.selected.as_deref().is_some_and(|path| self.state.archive_tree.is_virtual(path)) && matches!(id,
             CommandId::NewExplorerFile | CommandId::NewExplorerFolder | CommandId::RenameExplorerEntry | CommandId::MoveExplorerEntry
@@ -4534,6 +4555,7 @@ impl Session {
 
             CommandId::CsvTable | CommandId::CsvHeader | CommandId::CsvFilter | CommandId::CsvSort | CommandId::CsvClearFilter | CommandId::CsvMoveLeft | CommandId::CsvMoveRight | CommandId::CsvDropColumn | CommandId::CsvEditCell => self.csv_disabled(id),
             CommandId::RelativeLineNumbers | CommandId::InlineBlame | CommandId::AlwaysSelectOpenedFile | CommandId::MacWordMotion | CommandId::SaveOnLeave | CommandId::NameLetterSearch | CommandId::RankNearbyFiles | CommandId::VimMode | CommandId::StatusDetails | CommandId::FindFile | CommandId::SearchEverywhere | CommandId::FindSymbol | CommandId::FindAction | CommandId::Open | CommandId::OpenFolder | CommandId::ChooseTheme | CommandId::About | CommandId::NewWindow | CommandId::CloseWindow | CommandId::QuitAll => None,
+            CommandId::AiFeatures => self.ai_features_disabled(),
             CommandId::AiAgents | CommandId::ReloadAgents => self.agents_disabled(id),
             CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore | CommandId::LineageFirst
             | CommandId::LineageBack | CommandId::LineageNext | CommandId::LineageLast | CommandId::LineageReplay | CommandId::CancelLineage
@@ -5954,6 +5976,11 @@ impl Session {
                 || matches!(&command, Command::ActivateTab(id) if self.state.tabs.iter().any(|t| t.id == *id && t.comparison_side.is_none())))
         { self.close_saved_comparison(); }
 
+        // AI Features off: an Agent's command does nothing, however it was reached.
+        #[cfg(feature = "ai")]
+        if !self.state.ai_on() && matches!(&command, Command::OpenAgents | Command::Agents(_) | Command::AgentsEdit(_) | Command::ReloadAgents
+            | Command::Lineage(_) | Command::Sketch(_) | Command::Recording(_)) { return Effect::default(); }
+
         let repaint = Effect { repaint: true, copy: None, ..Effect::default() };
         match command {
             Command::PreviewProjectReplace(text) => self.preview_project_replace(text),
@@ -7338,6 +7365,7 @@ impl Session {
                 repaint
             }
             Command::CloseServerRuntime => { self.state.server_runtime = None; repaint }
+            Command::SetAiFeatures(on) => self.set_ai_features(on),
             #[cfg(feature = "ai")]
             Command::OpenAgents => self.open_agents(),
             #[cfg(feature = "ai")]
@@ -12774,11 +12802,13 @@ struct Settings {
     /// Per-command chords that override the preset, by command slug (`none` leaves a command without one).
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     keybindings: std::collections::BTreeMap<String, String>,
+    /// AI Features: off, no AI command, pane, mark or status item shows and nothing about an Agent is read or run.
+    ai_features: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, keymap: KeymapPreset::IntelliJ, keybindings: Default::default() }
+        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, keymap: KeymapPreset::IntelliJ, keybindings: Default::default(), ai_features: false }
     }
 }
 

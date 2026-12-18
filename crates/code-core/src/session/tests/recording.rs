@@ -340,6 +340,36 @@ fn files_a_run_adds_are_kept_or_removed_one_at_a_time() {
 }
 
 #[test]
+fn ai_features_stay_on_while_added_files_wait_and_turning_them_off_stops_a_run() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), Recipe { create: true, ..PROJECT }, recording(DRIVER, &[], &[]));
+    let s = &mut f.s;
+    trust(s);
+    record(s);
+    let _ = planned(s);
+    s.dispatch(Command::RecordingChoice(RecordingChoice::Run));
+    finished(s);
+    assert!(s.recording_prompt().is_some_and(|(title, _)| title == crate::session::RECORDING_REVIEW_TITLE));
+    // The added file is the user's to keep or remove: the setting does not decide for them.
+    assert_eq!(s.disabled(CommandId::AiFeatures), Some("Keep or remove the last Recording's files first"));
+    s.dispatch(Command::SetAiFeatures(false));
+    assert!(s.state().ai_on() && s.recording_prompt().is_some() && s.state().lineage().is_some());
+    assert!(f.root.join("spec/lenz/lenz_recording_spec.sh").exists());
+    s.dispatch(Command::RecordingChoice(RecordingChoice::Remove));
+    assert_eq!((s.recording_prompt(), s.disabled(CommandId::AiFeatures)), (None, None));
+
+    // Off while the plan waits: the confirmation goes with the Lineage and nothing runs.
+    record(s);
+    let _ = planned(s);
+    s.dispatch(Command::SetAiFeatures(false));
+    assert!(!s.state().ai_on() && s.recording_prompt().is_none() && !s.recording() && s.state().lineage().is_none());
+    s.dispatch(Command::RecordingChoice(RecordingChoice::Run));
+    finished(s);
+    assert_eq!(files(&f.root), ["cart.rb", "orders.rb"], "nothing ran and nothing was added");
+    assert_eq!(worktrees(&f.root), 1);
+}
+
+#[test]
 fn files_added_in_a_worktree_reach_the_project_only_when_kept() {
     let d = tempfile::tempdir().unwrap();
     let edited = format!("# edited\n{CART}");

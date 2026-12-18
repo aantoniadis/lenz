@@ -212,6 +212,12 @@ impl Session {
         self.recording_env.recipes.iter().copied().find(|r| r.records(&view.question.at.file))
     }
 
+    /// Why AI Features cannot be turned off now: the files a Recording added wait for Keep or Remove, and the
+    /// setting neither deletes nor keeps a file for the user.
+    pub(super) fn ai_features_disabled(&self) -> Option<&'static str> {
+        (self.state.ai_on() && self.recording_env.review.is_some()).then_some(REVIEWING)
+    }
+
     pub(super) fn recording_disabled(&self, id: CommandId) -> Option<&'static str> {
         let view = self.state.lineage.as_ref();
         match command_of(id)? {

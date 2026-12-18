@@ -3400,7 +3400,8 @@ fn chrome_menu_button_opens_the_application_menu_like_the_gui_without_moving_car
     assert_eq!(labels(&a)[0], "File ›");
     // The task menus and every command, a line, then the application's own commands; the keys pass over the line.
     let all = labels(&a).iter().position(|l| l == "All commands…").unwrap();
-    let ai: &[&str] = if cfg!(feature = "ai") { &["AI Agents…", "Reload Agents"] } else { &[] };
+    // AI Features is off until turned on: the setting is the application's one AI row.
+    let ai: &[&str] = if cfg!(feature = "ai") { &["AI Features (off)"] } else { &[] };
     let line = "─".repeat(24);
     let expected: Vec<&str> = [line.as_str(), "Change theme", "About Lenz Code"].into_iter().chain(ai.iter().copied()).chain(["Keyboard Shortcuts ›", "Close Window", "Quit All Windows"]).collect();
     assert_eq!(labels(&a)[all + 1..], expected);

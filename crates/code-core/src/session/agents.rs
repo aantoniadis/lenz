@@ -70,10 +70,35 @@ impl Env {
 impl Session {
     /// Use these files and this host for the AI Agents dialog instead of the user's (tests: a temporary folder and a
     /// fake keyring, so no test reads or writes the real ones).
+    /// A test that gives its own Agents is about AI: the AI Features setting is on for it (in memory; the default,
+    /// and a session that never calls this, stay off).
     #[cfg(any(test, feature = "test-support"))]
     pub fn set_agents_env(&mut self, paths: AgentsPaths, host: Arc<dyn AgentsHost + Send + Sync>) {
         self.agents_env.paths = Some(paths);
         self.agents_env.host = Some(host);
+        self.state.settings.ai_features = true;
+    }
+
+    /// Turns the AI Features setting on or off and saves it. Off stops what the Agents were doing and takes away what
+    /// they showed: a Lineage (and its Recording, whose worktree is removed as on Cancel), a Sketch and its Case
+    /// picker, AI Agents…, the first-send confirmation and the status bar's Agent. While a file a Recording added waits
+    /// for Keep or Remove the setting stays on: turning it off neither deletes nor keeps a file for the user.
+    pub(super) fn set_ai_features(&mut self, on: bool) -> Effect {
+        if self.state.settings.ai_features == on || self.ai_features_disabled().is_some() { return Effect::default(); }
+        if !on {
+            // Closing the Lineage stops its Recording; the Sketch closes its picker.
+            self.close_lineage();
+            self.close_sketch();
+            self.close_agents();
+            if self.state.consent.is_some() { self.drop_consent(); }
+            self.state.active_agent = None;
+            self.agents_env.config = None;
+        }
+        self.state.settings.ai_features = on;
+        self.save_settings();
+        // The status bar's last message may be an Agent's: this one takes its place.
+        self.state.messages.push(if on { "AI Features are on" } else { "AI Features are off: nothing goes to an Agent" }.into());
+        Effect { repaint: true, ..Effect::default() }
     }
 
     /// The real project folder the dialog and the status bar's Agent are for.

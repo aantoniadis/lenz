@@ -143,6 +143,41 @@ fn cancel_stops_the_agent_and_its_late_result_is_dropped() {
 }
 
 #[test]
+fn turning_ai_features_off_stops_the_agent_closes_the_lineage_and_dismisses_a_confirmation() {
+    let d = tempfile::tempdir().unwrap();
+    let agent = answered(vec![answer()]);
+    agent.hold.store(true, Ordering::Relaxed);
+    let mut f = fixture(d.path(), LOCAL, agent, None);
+    ask(&mut f.s);
+    settle(&mut f.s, |s| matches!(view(s).status, Status::Asking { .. }));
+    f.s.dispatch(Command::SetAiFeatures(false));
+    assert!(f.s.state().lineage().is_none(), "the Lineage closes while the Agent works");
+    assert_eq!(f.s.disabled(CommandId::LineageCameFrom), Some(crate::session::AI_OFF));
+    f.agent.hold.store(false, Ordering::Relaxed);
+    // The worker ends (cancelled); nothing it reports opens a view or names an Agent.
+    let rx = f.s.completions();
+    let until = std::time::Instant::now() + Duration::from_millis(500);
+    while std::time::Instant::now() < until {
+        if let Ok(c) = rx.recv_blocking_timeout() { f.s.dispatch(c); }
+    }
+    assert!(f.s.state().lineage().is_none() && f.s.agent_status().is_none());
+    assert_eq!(f.agent.asked.lock().unwrap().len(), 1, "the one question asked before; none after");
+    ask(&mut f.s);
+    assert!(f.s.state().lineage().is_none(), "asking does nothing while AI Features are off");
+
+    // A remote Agent's confirmation is dismissed with the Lineage, and nothing is sent.
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), REMOTE, answered(vec![answer()]), None);
+    ask(&mut f.s);
+    settle(&mut f.s, |s| view(s).status == Status::Confirming);
+    f.s.dispatch(Command::SetAiFeatures(false));
+    assert!(f.s.state().lineage().is_none() && f.s.consent_text().is_none());
+    f.s.dispatch(Command::ConsentChoice(crate::session::ConsentChoice::Send));
+    assert!(f.agent.asked.lock().unwrap().is_empty(), "nothing was sent");
+    assert!(!std::fs::read_to_string(&f.paths.agents).unwrap().contains("consent"), "and no consent was remembered");
+}
+
+#[test]
 fn a_new_question_replaces_the_old_one_and_a_changed_line_refuses_the_result() {
     let d = tempfile::tempdir().unwrap();
     let agent = answered(vec![answer()]);
@@ -190,6 +225,8 @@ fn a_new_question_resets_replay_and_selection() {
 fn questions_need_a_project_file_and_a_name_and_an_agent() {
     let d = tempfile::tempdir().unwrap();
     let mut s = session(&d.path().join("session"));
+    assert_eq!(s.disabled(CommandId::LineageCameFrom), Some(crate::session::AI_OFF), "AI Features are off until turned on");
+    s.dispatch(Command::SetAiFeatures(true));
     assert_eq!(s.disabled(CommandId::LineageCameFrom), Some(crate::session::LINEAGE_NO_PROJECT));
     let mut f = fixture(d.path(), "", answered(vec![]), None);
     f.s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(1) }));

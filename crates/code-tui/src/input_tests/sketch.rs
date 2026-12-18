@@ -63,6 +63,47 @@ fn unchanged(a: &mut App, root: &Path) {
 }
 
 #[test]
+fn tui_ai_features_off_takes_the_sketch_panel_its_marks_and_the_status_item_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root) = sketch_app(dir.path());
+    open_picker(&mut a, "Sketch for Case");
+    key(&mut a, KeyCode::Up, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Down, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Down, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    settle(&mut a, |a| run_done(a, 0));
+    let tab = a.session.state().active().unwrap().id();
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("AI: local") && screen.contains(FADE_LEGEND), "{screen}");
+    assert!(!a.session.state().sketch_fades(tab).is_empty());
+
+    // The panel has the keys: F10 leaves it for the palette, where the setting reads on.
+    key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
+    palette(&mut a, "AI Features");
+    assert!(!a.session.state().ai_on());
+    assert!(a.modal.is_none() && a.session.state().sketch().is_none() && a.session.state().sketch_fades(tab).is_empty());
+    let screen = draw_screen(&mut a, 120, 30);
+    for gone in ["AI:", FADE_LEGEND, "Sketch", "cost for speed"] { assert!(!screen.contains(gone), "{gone} still shows: {screen}"); }
+    key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
+    let labels: Vec<String> = a.choices().into_iter().map(|c| c.label).collect();
+    assert!(labels.iter().any(|l| l.ends_with("○ AI Features")), "{labels:?}");
+    for id in CommandId::ALL.into_iter().filter(|id| id.is_ai()) {
+        assert!(!labels.iter().any(|l| l.ends_with(id.label())), "{} is offered while AI is off", id.label());
+    }
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    // A typed AI command finds nothing to run.
+    palette(&mut a, "Sketch for Case");
+    assert!(a.session.state().case_picker().is_none() && a.session.state().sketch().is_none());
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+
+    palette(&mut a, "AI Features");
+    assert!(a.session.state().ai_on() && a.session.state().sketch().is_none(), "on again, nothing comes back by itself");
+    open_picker(&mut a, "Sketch for Case");
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    unchanged(&mut a, &root);
+}
+
+#[test]
 fn tui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks() {
     let dir = tempfile::tempdir().unwrap();
     let (mut a, root) = sketch_app(dir.path());

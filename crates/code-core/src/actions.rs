@@ -245,6 +245,7 @@ impl Session {
             CommandId::RecentLocations => return CatalogAction::Interface(InterfaceAction::RecentLocations),
             CommandId::ChooseTheme => return CatalogAction::Interface(InterfaceAction::ChooseTheme),
             CommandId::About => return CatalogAction::Interface(InterfaceAction::About),
+            CommandId::AiFeatures => Command::SetAiFeatures(!state.ai_on()),
             CommandId::AiAgents => return CatalogAction::Interface(InterfaceAction::AiAgents),
             #[cfg(feature = "ai")]
             CommandId::ReloadAgents => Command::ReloadAgents,
@@ -796,7 +797,7 @@ impl CommandId {
             | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
             | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => G::Navigate,
-            Self::ChooseTheme | Self::About | Self::AiAgents | Self::ReloadAgents | Self::CloseWindow | Self::QuitAll
+            Self::ChooseTheme | Self::About | Self::AiFeatures | Self::AiAgents | Self::ReloadAgents | Self::CloseWindow | Self::QuitAll
             | Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => G::Application,
         }
     }
@@ -804,7 +805,8 @@ impl CommandId {
 
 
 impl CommandId {
-    /// AI commands: hidden from both command menus, and refused, in a build without the `ai` feature.
+    /// AI commands: hidden from both command menus, and refused, while the AI Features setting is off and in a build
+    /// without the `ai` feature. The setting's own command is not one: it is how they are turned on.
     pub fn is_ai(self) -> bool {
         matches!(self, Self::AiAgents | Self::ReloadAgents | Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore
             | Self::LineageFirst | Self::LineageBack | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage

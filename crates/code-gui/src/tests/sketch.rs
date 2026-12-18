@@ -63,6 +63,53 @@ fn unchanged(cx: &mut TestAppContext, f: &Fixture, root: &Path) {
     assert_eq!(text, SHIPPING, "the open document is unedited");
 }
 
+/// Runs the command menu's row whose label starts with `label` (a setting's row ends in its state).
+fn choose_menu_row(v: &mut VisualTestContext, f: &Fixture, label: &str) {
+    v.simulate_keystrokes("f10");
+    let at = f.view.read_with(v, |r, _| r.modal_rows().iter().position(|row| row.0.starts_with(label)).unwrap_or_else(|| panic!("no {label} row")));
+    for _ in 0..at { v.simulate_keystrokes("down"); }
+    v.simulate_keystrokes("enter");
+}
+
+#[gpui::test]
+fn gui_ai_features_off_takes_the_sketch_pane_its_marks_and_the_status_item_away(cx: &mut TestAppContext) {
+    let (f, root) = sketch_fixture(cx);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    draw(&mut v);
+    open_picker(cx, &mut v, &f, CommandId::SketchCase);
+    draw(&mut v);
+    v.simulate_keystrokes("up down down enter");
+    settle(cx, &f, |r| run_done(r, 0));
+    draw(&mut v);
+    let tab = f.view.read_with(&v, |r, _| r.session().state().active().unwrap().id());
+    assert!(f.view.update(&mut v, |r, _| r.sketch_layout().is_some() && r.agent_button().is_some()));
+    assert!(f.view.read_with(&v, |r, _| !r.session().state().sketch_fades(tab).is_empty()));
+
+    // The pane has the keys: F10 leaves it for the command menu, where the setting reads on.
+    v.simulate_keystrokes("f10 escape");
+    assert_eq!(f.view.read_with(&v, |r, _| r.modal_rows().len()), 0);
+    choose_menu_row(&mut v, &f, "AI Features (on)");
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| !r.session().state().ai_on() && r.modal.is_none()));
+    assert!(f.view.update(&mut v, |r, _| r.sketch_layout().is_none() && r.agent_button().is_none() && !r.sketch_focus), "the pane and the status item are gone");
+    assert!(f.view.read_with(&v, |r, _| r.session().state().sketch_fades(tab).is_empty() && r.session().state().sketch_origins(tab).is_empty()));
+    v.simulate_keystrokes("f10");
+    let rows: Vec<String> = f.view.read_with(&v, |r, _| r.modal_rows().into_iter().map(|row| row.0).collect());
+    assert!(rows.iter().any(|l| l == "AI Features (off)"), "{rows:?}");
+    for id in CommandId::ALL.into_iter().filter(|id| id.is_ai()) {
+        assert!(!rows.iter().any(|l| l.starts_with(id.label())), "{} is offered while AI is off", id.label());
+    }
+    v.simulate_keystrokes("escape");
+
+    choose_menu_row(&mut v, &f, "AI Features (off)");
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| r.session().state().ai_on() && r.sketch_layout().is_none()), "on again, nothing comes back by itself");
+    open_picker(cx, &mut v, &f, CommandId::SketchCase);
+    v.simulate_keystrokes("escape");
+    unchanged(cx, &f, &root);
+}
+
 #[gpui::test]
 fn gui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks(cx: &mut TestAppContext) {
     let (f, root) = sketch_fixture(cx);
