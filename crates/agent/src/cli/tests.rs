@@ -82,6 +82,7 @@ fn converse() -> i32 {
             end("error_during_execution");
             continue;
         }
+        if question.contains("READ") { client.call("read", r#"{"file": "shop/shipping.py", "start": 1, "end": 2}"#); }
         let wrong = client.call("submit_sketch", GOOD);
         note(json!({ "wrong": wrong["content"][0]["text"] }).to_string());
         client.call("submit_answer", r#"{"answer": "Pickup is free.", "cites": []}"#);

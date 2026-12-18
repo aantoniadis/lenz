@@ -7,6 +7,7 @@
 //!
 //! Answers come from a [`Backend`] that code-core implements over its language servers, symbol index, search,
 //! tests and git.
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -482,17 +483,21 @@ pub struct Toolbox<'a> {
     log: Vec<Entry>,
     /// Calls the log no longer holds.
     dropped: usize,
+    /// The files whose lines it read to the agent, with their whole text then.
+    read: BTreeMap<String, Option<Arc<str>>>,
 }
 
 impl<'a> Toolbox<'a> {
     pub fn new(task: Task, backend: &'a dyn Backend, snapshot: &'a dyn Snapshot, evidence: &'a dyn lineage::Evidence) -> Toolbox<'a> {
-        Toolbox { task, backend, snapshot, evidence, log: vec![], dropped: 0 }
+        Toolbox { task, backend, snapshot, evidence, log: vec![], dropped: 0, read: BTreeMap::new() }
     }
 
     /// The calls so far, oldest first, and how many older ones were dropped.
     pub fn log(&self) -> (&[Entry], usize) { (&self.log, self.dropped) }
 
-    /// Runs tool `name` with `arguments` (the JSON the agent sent) and logs it.
+    /// The files the agent read, as they were then.
+    pub fn read(&self) -> &BTreeMap<String, Option<Arc<str>>> { &self.read }
+
     /// A chat answer the model gave as prose instead of calling `submit_answer`: taken as the answer, citing nothing,
     /// so a model that does not call tools still answers. None for another task (its result needs its structure), and
     /// when Lenz refuses the text (empty, or too long).
@@ -501,6 +506,7 @@ impl<'a> Toolbox<'a> {
         self.call(Tool::SubmitAnswer.name(), &serde_json::json!({ "answer": text }).to_string(), cancel).submitted
     }
 
+    /// Runs tool `name` with `arguments` (the JSON the agent sent) and logs it.
     pub fn call(&mut self, name: &str, arguments: &str, cancel: &Cancel) -> Reply {
         let started = Instant::now();
         let (reply, summary, outcome) = self.run(name, arguments, cancel);
@@ -509,7 +515,7 @@ impl<'a> Toolbox<'a> {
         reply
     }
 
-    fn run(&self, name: &str, arguments: &str, cancel: &Cancel) -> (Reply, String, Outcome) {
+    fn run(&mut self, name: &str, arguments: &str, cancel: &Cancel) -> (Reply, String, Outcome) {
         let error = |text: String, summary: String| {
             let outcome = Outcome::Refused(text.clone());
             (Reply { text, is_error: true, submitted: None }, summary, outcome)
@@ -532,6 +538,7 @@ impl<'a> Toolbox<'a> {
         match self.backend.answer(&request, cancel) {
             _ if cancel.is_cancelled() => (Reply { text: CANCELLED.into(), is_error: true, submitted: None }, summary, Outcome::Cancelled),
             Ok(answer) => {
+                if let Answer::Text { file, .. } = &answer { self.read.insert(file.clone(), self.snapshot.text(file)); }
                 let text = render(&answer);
                 let outcome = Outcome::Answered { chars: text.chars().count() };
                 (Reply { text, is_error: false, submitted: None }, summary, outcome)

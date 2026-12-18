@@ -3,7 +3,7 @@
 //! Recording, chat) asks the same one; a second question waits for the first. A conversation starts at its first
 //! question and ends with [`Conversations::close`], after [`IDLE`] without a question, or once it holds
 //! [`MAX_CONTEXT`] tokens: the next question then starts a new one, with the earlier turns as text.
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 use crate::cli::{Launch, Process, Resting};
 use crate::context::{Part, PartKind};
 use crate::endpoint::Failure;
+use crate::result::Snapshot;
 use crate::run::{Ask, Ending, Outcome, Progress};
 use crate::tools::{Cancel, Toolbox};
 
@@ -89,24 +90,46 @@ impl Who {
     }
 }
 
-/// What a conversation holds already, by key.
+/// What a conversation holds already.
 #[derive(Default)]
-struct Memory(HashSet<u64>);
+struct Memory {
+    /// What it was given, by key.
+    given: HashSet<u64>,
+    /// The key of each file it was given or read lines of, as that file was then; none once it left the project.
+    files: BTreeMap<String, Option<u64>>,
+}
 
 impl Memory {
     /// The message that asks `ask`: what this conversation was not given yet, then the question.
-    fn message(&mut self, ask: Ask<'_>, given: &Given, submit: &str) -> String {
+    fn message(&mut self, ask: Ask<'_>, given: &Given, submit: &str, snapshot: &dyn Snapshot) -> String {
         let (mut parts, mut had) = (Vec::new(), Vec::new());
+        parts.extend(self.changes(snapshot));
         let how = format!("how to answer with {submit}");
         let pack = given.pack.iter().filter(|p| p.kind != PartKind::Question && !p.text.is_empty()).map(|p| (p.label.as_str(), p.text.as_str()));
         for (label, text) in [(how.as_str(), ask.system)].into_iter().chain(pack) {
-            if self.0.insert(key(&text)) { parts.push(text.to_owned()); } else { had.push(label); }
+            if self.given.insert(key(&text)) { parts.push(text.to_owned()); } else { had.push(label); }
         }
         if !had.is_empty() { parts.push(format!("You were given these earlier in this conversation, and they have not changed: {}.", had.join(", "))); }
-        let earlier: Vec<&Earlier> = given.earlier.iter().filter(|e| self.0.insert(e.key)).collect();
-        if let Some(turn) = given.turn { self.0.insert(turn_key(turn)); }
+        let earlier: Vec<&Earlier> = given.earlier.iter().filter(|e| self.given.insert(e.key)).collect();
+        if let Some(turn) = given.turn { self.given.insert(turn_key(turn)); }
+        for file in given.pack.iter().filter_map(|p| p.file.as_ref()) { self.files.insert(file.clone(), snapshot.text(file).map(|text| key(&text))); }
         parts.push(format!("{}{}\n\nFinish with {submit}.", given.told(earlier.into_iter()), ask.question));
         parts.join("\n\n")
+    }
+
+    /// What happened since to the files it knows, said once.
+    fn changes(&mut self, snapshot: &dyn Snapshot) -> Option<String> {
+        let (mut changed, mut gone) = (Vec::new(), Vec::new());
+        for (file, known) in &mut self.files {
+            let now = snapshot.text(file).map(|text| key(&text));
+            if now == *known { continue; }
+            *known = now;
+            if now.is_some() { changed.push(file.as_str()); } else { gone.push(file.as_str()); }
+        }
+        let mut said = Vec::new();
+        if !changed.is_empty() { said.push(format!("Changed since you read them: {}. Read them again before you rely on them.", changed.join(", "))); }
+        if !gone.is_empty() { said.push(format!("No longer in the project: {}.", gone.join(", "))); }
+        (!said.is_empty()).then(|| said.join("\n"))
     }
 }
 
@@ -159,8 +182,9 @@ impl Conversations {
                     Err(e) => return Outcome::ended(Ending::Failed(e)),
                 },
             };
-            let message = memory.message(ask, given, submit);
+            let message = memory.message(ask, given, submit, toolbox.snapshot);
             let mut outcome = process.ask(&message, ask.limits, launch.timeout, toolbox, cancel, progress);
+            memory.files.extend(toolbox.read().iter().map(|(file, text)| (file.clone(), text.as_ref().map(key))));
             // The process went away between questions, or lost Lenz's tools: ask in a new one.
             let lost = matches!(&outcome.ending, Ending::Failed(e) if e.failure == Failure::Program) && outcome.usage.total() == 0 && !process.reusable();
             if continued && lost { turn.live = None; continue; }

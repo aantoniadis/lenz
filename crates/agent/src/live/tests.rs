@@ -11,6 +11,7 @@ use super::*;
 use crate::cli::Cli;
 use crate::context::Fit;
 use crate::result::lineage::NoEvidence;
+use crate::result::tests::Files;
 use crate::run::Limits;
 use crate::run::tests::{Reader, files};
 use crate::tools::Task;
@@ -34,12 +35,12 @@ impl Fake {
     }
 
     fn ask(&self, conversations: &Conversations, question: &str, given: &Given, cancel: &Cancel, progress: &mut dyn FnMut(Progress)) -> Outcome {
-        self.ask_as(None, conversations, question, given, cancel, progress)
+        self.ask_as(None, &files(), conversations, question, given, cancel, progress)
     }
 
-    fn ask_as(&self, model: Option<&str>, conversations: &Conversations, question: &str, given: &Given, cancel: &Cancel, progress: &mut dyn FnMut(Progress)) -> Outcome {
-        let files = files();
-        let mut toolbox = Toolbox::new(Task::Chat { last_attempt: false }, &Reader, &files, &NoEvidence);
+    #[allow(clippy::too_many_arguments, reason = "a test's question, all of it")]
+    fn ask_as(&self, model: Option<&str>, files: &Files, conversations: &Conversations, question: &str, given: &Given, cancel: &Cancel, progress: &mut dyn FnMut(Progress)) -> Outcome {
+        let mut toolbox = Toolbox::new(Task::Chat { last_attempt: false }, &Reader, files, &NoEvidence);
         let launch = Launch { cli: Cli::Claude, program: &self.program, relay: Path::new("/nowhere/lenz-code"), root: self.folder.path(), model, key: None,
             timeout: Duration::from_secs(20) };
         let ask = Ask { system: "RULES", question, limits: Limits::new(1_000_000) };
@@ -65,7 +66,7 @@ impl Fake {
     }
 }
 
-fn part(label: &str, text: &str) -> Part { Part { kind: PartKind::Target, label: label.into(), text: text.into(), fit: Fit::Whole } }
+fn part(label: &str, text: &str) -> Part { Part { kind: PartKind::Target, label: label.into(), text: text.into(), fit: Fit::Whole, file: label.split(' ').next().map(str::to_owned) } }
 
 fn answered(outcome: &Outcome) -> bool { matches!(outcome.ending, Ending::Submitted(_)) }
 
@@ -91,6 +92,25 @@ fn a_follow_up_goes_to_the_same_process_with_only_what_it_was_not_given() {
     assert_eq!(fake.asked(), ["RULES\n\ndef add\n\nThe conversation so far, oldest first:\n\nUser: hello\n\nWhat is a cart?\n\nFinish with submit_answer.",
         "def total\n\nYou were given these earlier in this conversation, and they have not changed: how to answer with submit_answer, cart.rb lines 1–9.\n\n\
 The conversation so far, oldest first:\n\na Lineage\n\nAnd an order?\n\nFinish with submit_answer."]);
+}
+
+#[test]
+fn a_file_that_changed_since_it_was_read_is_named_with_the_next_question() {
+    let (fake, conversations) = (Fake::new(), Conversations::default());
+    let ask = |files: &[(&str, &str)], question: &str, given: &Given| {
+        assert!(answered(&fake.ask_as(None, &Files::new(files), &conversations, question, given, &Cancel::default(), &mut |_| {})));
+        let asked = fake.asked().pop().unwrap();
+        asked.lines().find(|l| l.contains("shipping.py") || l.contains("cart.rb")).unwrap_or_default().to_owned()
+    };
+    let (shipping, cart) = (("shop/shipping.py", "def cost(speed):\n    return 0\n"), ("cart.rb", "class Cart\nend\n"));
+    // One file goes with the question, the agent reads the other.
+    ask(&[shipping, cart], "READ", &Given { pack: vec![part("cart.rb lines 1–1", "class Cart")], ..Given::default() });
+    assert_eq!(ask(&[shipping, cart], "Nothing changed?", &Given::default()), "");
+    let edited = ("shop/shipping.py", "def cost(speed):\n    return 1\n");
+    assert_eq!(ask(&[edited, cart], "And now?", &Given::default()), "Changed since you read them: shop/shipping.py. Read them again before you rely on them.");
+    assert_eq!(ask(&[edited, cart], "And now?", &Given::default()), "", "it was told once");
+    assert_eq!(ask(&[edited], "And now?", &Given::default()), "No longer in the project: cart.rb.");
+    assert_eq!(ask(&[shipping, cart], "And now?", &Given::default()), "Changed since you read them: cart.rb, shop/shipping.py. Read them again before you rely on them.");
 }
 
 #[test]
@@ -181,7 +201,7 @@ fn a_second_question_waits_for_the_first_and_can_be_cancelled_while_it_waits() {
 fn another_model_starts_another_conversation_and_ends_the_one_before() {
     let (fake, conversations) = (Fake::new(), Conversations::default());
     assert!(answered(&fake.plain(&conversations, "One")));
-    let other = fake.ask_as(Some("opus"), &conversations, "Two", &Given::default(), &Cancel::default(), &mut |_| {});
+    let other = fake.ask_as(Some("opus"), &files(), &conversations, "Two", &Given::default(), &Cancel::default(), &mut |_| {});
     assert!(answered(&other) && !other.continued, "{other:?}");
     fake.ended(1);
     assert_eq!(fake.count("start"), 2);

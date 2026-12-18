@@ -265,6 +265,8 @@ pub struct Part {
     /// The text sent; empty when omitted.
     pub text: String,
     pub fit: Fit,
+    /// The project file it quotes.
+    pub file: Option<String>,
 }
 
 /// A code excerpt for a pack: a file's lines, the first counted from `lines.start`.
@@ -314,7 +316,7 @@ impl Pack {
         let target = question.target.as_ref().map_or(0, |t| tokens(&t.text.join("\n")) + t.text.len() * 3 + 16);
         let asked = cut_text(question.text, left.saturating_sub(target.min(budget / 2)));
         left = left.saturating_sub(tokens(&asked) + SEPARATOR);
-        pack.parts.push(Part { kind: PartKind::Question, label: "the question".into(), fit: if asked.len() < question.text.len() { Fit::Cut(None) } else { Fit::Whole }, text: asked });
+        pack.parts.push(Part { kind: PartKind::Question, label: "the question".into(), fit: if asked.len() < question.text.len() { Fit::Cut(None) } else { Fit::Whole }, text: asked, file: None });
         // The asked code, as much as fits: at least its focus line.
         if let Some(target) = &question.target { pack.push_excerpt(PartKind::Target, target, &mut left, 1); }
         if let Some(profile) = question.profile {
@@ -332,7 +334,7 @@ impl Pack {
                 else { (format!("{head}{kept}"), Fit::Whole) };
             left = left.saturating_sub(if text.is_empty() { 0 } else { tokens(&text) + SEPARATOR });
             pack.full |= fit != Fit::Whole;
-            pack.parts.push(Part { kind: PartKind::Convention, label: convention.file.clone(), text, fit });
+            pack.parts.push(Part { kind: PartKind::Convention, label: convention.file.clone(), text, fit, file: None });
         }
         if let Some(map) = question.map.filter(|m| !m.files.is_empty()) {
             let head = "## Repository map (most used first)";
@@ -347,10 +349,10 @@ impl Pack {
             let total = map.files.len();
             let label = format!("a map of {total} files");
             if shown == 0 {
-                pack.parts.push(Part { kind: PartKind::Map, label, text: String::new(), fit: Fit::Omitted });
+                pack.parts.push(Part { kind: PartKind::Map, label, text: String::new(), fit: Fit::Omitted, file: None });
             } else {
                 let fit = if shown == total { Fit::Whole } else { Fit::Cut(None) };
-                pack.parts.push(Part { kind: PartKind::Map, label: if shown == total { label } else { format!("a map of {shown} of {total} files") }, text, fit });
+                pack.parts.push(Part { kind: PartKind::Map, label: if shown == total { label } else { format!("a map of {shown} of {total} files") }, text, fit, file: None });
             }
         }
         pack
@@ -360,7 +362,7 @@ impl Pack {
         let cost = tokens(&text) + SEPARATOR;
         if !self.full && cost <= *left {
             *left -= cost;
-            self.parts.push(Part { kind, label, text, fit: Fit::Whole });
+            self.parts.push(Part { kind, label, text, fit: Fit::Whole, file: None });
         } else {
             self.omit(kind, label);
         }
@@ -368,7 +370,7 @@ impl Pack {
 
     fn omit(&mut self, kind: PartKind, label: String) {
         self.full = true;
-        self.parts.push(Part { kind, label, text: String::new(), fit: Fit::Omitted });
+        self.parts.push(Part { kind, label, text: String::new(), fit: Fit::Omitted, file: None });
     }
 
     /// An excerpt whole, or the lines around its focus that fit (at least `min` of them), or left out.
@@ -386,7 +388,7 @@ impl Pack {
         let whole = render(0, n);
         if tokens(&whole) + SEPARATOR <= *left {
             *left -= tokens(&whole) + SEPARATOR;
-            self.parts.push(Part { kind, label: label(Lines { start: excerpt.lines.start, end: excerpt.lines.start + n as u32 - 1 }), text: whole, fit: Fit::Whole });
+            self.parts.push(Part { kind, label: label(Lines { start: excerpt.lines.start, end: excerpt.lines.start + n as u32 - 1 }), text: whole, fit: Fit::Whole, file: Some(excerpt.file.clone()) });
             return;
         }
         // Grow a window around the focus, a line on each side in turn, while it fits.
@@ -404,7 +406,7 @@ impl Pack {
         *left -= tokens(&text) + SEPARATOR;
         self.full = true;
         let kept = Lines { start: excerpt.lines.start + from as u32, end: excerpt.lines.start + to as u32 - 1 };
-        self.parts.push(Part { kind, label: label(kept), text, fit: Fit::Cut(Some(kept)) });
+        self.parts.push(Part { kind, label: label(kept), text, fit: Fit::Cut(Some(kept)), file: Some(excerpt.file.clone()) });
     }
 
     /// The text sent to the Agent: the parts in order, blank lines between them.
