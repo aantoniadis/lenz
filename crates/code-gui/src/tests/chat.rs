@@ -771,8 +771,8 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     v.simulate_resize(size(px(1100.0), px(640.0)));
     draw(&mut v);
 
-    // Sketch asks for a Case over the pane: dismissed, the composer has the keys again; a Case chosen, the Sketch
-    // takes them, and the Lineage's card keeps what it said without the way to it.
+    // Sketch opens its panel in the Lineage's place and gives its chips the keys; a Case picked there is sketched, and
+    // the Lineage's card keeps what it said without the way to it.
     let shipping = root.join("shipping.rb");
     f.view.update(&mut v, |r, cx| r.dispatch(Command::Open(shipping), cx));
     settle(cx, &f, active_is("shipping.rb"));
@@ -780,16 +780,13 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     settle(cx, &f, |r| r.session.disabled(CommandId::SketchCase).is_none());
     let at = control(&mut v, &f, sketch);
     v.simulate_click(at, Modifiers::default());
-    assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::CasePicker))), "the picker opens");
-    v.simulate_keystrokes("escape");
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.sketch_focus && !r.chat_focus && r.session().state().lineage().is_none()));
+    settle(cx, &f, |r| r.session().state().sketch().is_some_and(|s| !s.cases.loading));
     draw(&mut v);
-    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.chat_focus && r.session().state().lineage().is_some()));
-    v.simulate_click(at, Modifiers::default());
-    settle(cx, &f, |r| r.session().state().case_picker().is_some_and(|p| !p.loading));
-    // The row of the Case the scripted Agent answers, by the picker's own keys.
-    let picked = |v: &VisualTestContext| f.view.read_with(v, |r, _| { let p = r.session().state().case_picker().unwrap(); (p.selected, p.proposals.iter().position(|c| c.case.value == ":express").expect("express is proposed")) });
-    while picked(&v).0 < picked(&v).1 { v.simulate_keystrokes("down"); }
-    while picked(&v).0 > picked(&v).1 { v.simulate_keystrokes("up"); }
+    assert!(!rows(&mut v, &f).iter().any(|r| r.1.starts_with("Sketch")), "no card before a Case is picked");
+    // The chip of the Case the scripted Agent answers, by the panel's own keys.
+    let express = f.view.read_with(&v, |r, _| r.session().state().sketch().unwrap().cases.proposals.iter().position(|c| c.case.value == ":express").expect("express is proposed"));
+    for _ in 0..express { v.simulate_keystrokes("right"); }
     v.simulate_keystrokes("enter");
     settle(cx, &f, |r| r.session().state().sketch().is_some_and(|s| s.runs[0].status == Status::Done));
     let shown = rows(&mut v, &f);

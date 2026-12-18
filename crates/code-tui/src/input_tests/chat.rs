@@ -86,10 +86,12 @@ fn ask(a: &mut App, question: &str) {
     settle(a, |a| a.session.state().chat().is_some_and(|c| !c.turns.is_empty() && c.running().is_none()));
 }
 
-/// The pane as drawn in a dark and a light theme: every text cell is at least 4.5:1 on its ground (the border, the
+fn shot(a: &mut App, width: u16, height: u16, name: &str) { shot_of(a, width, height, name, |a| a.layout.chat.area); }
+
+/// `area` as drawn in a dark and a light theme: every text cell is at least 4.5:1 on its ground (the borders, the
 /// rules and the scrollbar's thumb are not text). With `LENZ_SHOT_DIR` set, each screen is also written there as
 /// `name`-theme.html (cells, colours, weights), to look at.
-fn shot(a: &mut App, width: u16, height: u16, name: &str) {
+pub(super) fn shot_of(a: &mut App, width: u16, height: u16, name: &str, area: impl Fn(&App) -> ratatui::layout::Rect) {
     use lenz_content::theme::{contrast, ThemeCommand, ThemeSelection};
     use ratatui::style::{Color, Modifier};
     let rgb = |c: Color| if let Color::Rgb(r, g, b) = c { Some(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)) } else { None };
@@ -97,19 +99,19 @@ fn shot(a: &mut App, width: u16, height: u16, name: &str) {
         a.dispatch(Command::Theme(ThemeCommand::Select(ThemeSelection::from_id(theme).unwrap())));
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
         terminal.draw(|f| a.draw(f)).unwrap();
-        let (buffer, area) = (terminal.backend().buffer(), a.layout.chat.area);
-        assert!(!area.is_empty(), "{name}: the pane is drawn");
+        let (buffer, area) = (terminal.backend().buffer(), area(a));
+        assert!(!area.is_empty(), "{name}: it is drawn");
         let mut text = 0;
         for y in area.y..area.bottom() {
-            for x in area.x + 1..area.right() {
+            for x in area.x..area.right() {
                 let cell = &buffer[(x, y)];
-                if cell.symbol().trim().is_empty() || ["─", "┃"].contains(&cell.symbol()) { continue; }
+                if cell.symbol().trim().is_empty() || ["─", "┃", "│"].contains(&cell.symbol()) { continue; }
                 let (Some(fg), Some(bg)) = (rgb(cell.fg), rgb(cell.bg)) else { panic!("{name} in {theme}: {:?} at {x},{y} has no theme colour", cell.symbol()) };
                 assert!(contrast(fg, bg) >= 4.5, "{name} in {theme}: {:?} at {x},{y} is {:.2}:1 (#{fg:06x} on #{bg:06x})", cell.symbol(), contrast(fg, bg));
                 text += 1;
             }
         }
-        assert!(text > 20, "{name} in {theme}: the pane's text was looked at");
+        assert!(text > 20, "{name} in {theme}: its text was looked at");
         let Some(dir) = std::env::var_os("LENZ_SHOT_DIR") else { continue };
         let mut html = String::from("<meta charset=utf-8><pre style=\"font:16px/1.25 'JetBrains Mono',monospace;margin:0;display:inline-block\">");
         for (n, cell) in buffer.content.iter().enumerate() {
@@ -834,23 +836,20 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
     a.dispatch(Command::Terminal(code_core::terminal::Command::Hide));
     draw(&mut a, 120, 30);
 
-    // Sketch asks for a Case over the pane: dismissed, the composer has the keys again; a Case chosen, the Sketch
-    // takes them, and the Lineage's card keeps what it said without the way to it.
+    // Sketch opens its panel in the Lineage's place and gives its chips the keys; a Case picked there is sketched, and
+    // the Lineage's card keeps what it said without the way to it.
     a.dispatch(Command::OpenRetained(root.join("shipping.rb")));
     opened(&mut a, "shipping.rb");
     a.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
     settle(&mut a, |a| a.session.disabled(CommandId::SketchCase).is_none());
     press_control(&mut a, sketch);
-    assert!(a.modal.as_ref().is_some_and(|m| m.kind == Prompt::CasePicker), "the picker opens");
-    press(&mut a, KeyCode::Esc);
-    draw(&mut a, 120, 30);
-    assert!(a.modal.is_none() && a.chat_has_keys() && a.session.state().lineage().is_some());
-    press_control(&mut a, sketch);
-    settle(&mut a, |a| a.session.state().case_picker().is_some_and(|p| !p.loading));
-    // The row of the Case the scripted Agent answers, by the picker's own keys.
-    let express = a.session.state().case_picker().unwrap().proposals.iter().position(|p| p.case.value == ":express").expect("express is proposed");
-    while a.session.state().case_picker().unwrap().selected < express { press(&mut a, KeyCode::Down); }
-    while a.session.state().case_picker().unwrap().selected > express { press(&mut a, KeyCode::Up); }
+    assert!(a.modal.is_none() && a.sketch_focus && !a.chat_has_keys() && a.session.state().lineage().is_none());
+    settle(&mut a, |a| a.session.state().sketch().is_some_and(|v| !v.cases.loading));
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(!pane(&a, &screen).contains("Open Sketch"), "no card before a Case is picked");
+    // The chip of the Case the scripted Agent answers, by the panel's own keys.
+    let express = a.session.state().sketch().unwrap().cases.proposals.iter().position(|p| p.case.value == ":express").expect("express is proposed");
+    for _ in 0..express { press(&mut a, KeyCode::Right); }
     press(&mut a, KeyCode::Enter);
     settle(&mut a, |a| a.session.state().sketch().is_some_and(|v| v.runs[0].status == Status::Done));
     let screen = draw_screen(&mut a, 120, 30);
@@ -869,8 +868,15 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
         draw(&mut a, 120, height);
         let (any, all) = (ChatHit::ASKS.iter().any(|hit| has(&a, *hit)), ChatHit::ASKS.iter().all(|hit| has(&a, *hit)));
         if a.layout.chat.area.width == 0 { continue; }
-        // A card's control shows only beside its panel: no press sends the keys to a Sketch that is not on screen.
-        assert!(!has(&a, ChatHit::Open(CardKind::Sketch)) || !a.layout.sketch.is_empty(), "{height} rows");
+        // A card's control sends the keys to its panel only while that is on screen.
+        if has(&a, ChatHit::Open(CardKind::Sketch)) {
+            let drawn = !a.layout.sketch.is_empty();
+            let (x, y) = control(&a, ChatHit::Open(CardKind::Sketch));
+            click(&mut a, x, y);
+            assert_eq!((a.sketch_focus, a.chat_has_keys()), (drawn, !drawn), "{height} rows");
+            a.focus_chat();
+            draw(&mut a, 120, height);
+        }
         assert!(a.layout.chat.field.height >= 1 && a.layout.chat.body.height >= 1, "the composer and a row of the conversation stay at {height} rows");
         if !all { dropped = true; assert!(!any || a.layout.chat.controls.iter().any(|(_, hit)| matches!(hit, ChatHit::Remove(_) | ChatHit::Pin)), "asks go before the references at {height} rows"); }
     }

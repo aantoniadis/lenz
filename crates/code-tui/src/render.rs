@@ -50,10 +50,14 @@ pub(crate) struct Geometry {
     pub lineage: Rect,
     #[cfg(feature = "ai")]
     pub lineage_list: Rect,
-    /// The Sketch panel, its list below the header and status lines, and the column between Compare's two Cases
-    /// (`None`: one column).
+    /// The Sketch panel, its chips, its Original column, its list below the heads, and the column between the two
+    /// (or a Compare's two Cases; `None`: one column).
     #[cfg(feature = "ai")]
     pub sketch: Rect,
+    #[cfg(feature = "ai")]
+    pub sketch_chips: Vec<(Rect, code_core::agent::sketch::Pick)>,
+    #[cfg(feature = "ai")]
+    pub sketch_original: Rect,
     #[cfg(feature = "ai")]
     pub sketch_list: Rect,
     #[cfg(feature = "ai")]

@@ -15,6 +15,8 @@ use lenz_content::highlight::cases::{Branch, Test, Typed, Unit, Value};
 
 pub use super::lineage::{Origin, Status, MAX_LOG};
 
+pub mod panel;
+
 /// Values a parameter is proposed with, at most.
 const PER_PARAMETER: usize = 8;
 /// Proposals the picker lists, at most.
@@ -58,27 +60,28 @@ pub struct Proposal {
 
 impl Proposal {
     /// As the picker lists it: `speed = Speed.EXPRESS · 5 callers`, `debug = true · no caller passes it`.
-    pub fn label(&self) -> String {
-        let callers = match (self.callers, self.declared) {
-            (0, true) => " · no caller passes it".to_owned(),
-            (0, false) => String::new(),
-            (1, _) => " · 1 caller".to_owned(),
-            (n, _) => format!(" · {n} callers"),
-        };
-        format!("{} = {}{callers}", self.case.subject, self.case.value)
+    pub fn label(&self) -> String { self.label_in(Scope::Method) }
+
+    /// Who passes the value: `5 callers`, `no caller passes it`; for a class the places that assign it (`2 writes`,
+    /// `never written`). Empty for a value nothing declares and nothing passes.
+    pub fn note(&self, scope: Scope) -> String {
+        match (scope, self.callers, self.declared) {
+            (_, 0, false) => String::new(),
+            (Scope::Method, 0, true) => "no caller passes it".to_owned(),
+            (Scope::Method, 1, _) => "1 caller".to_owned(),
+            (Scope::Method, n, _) => format!("{n} callers"),
+            (Scope::Class, 0, true) => "never written".to_owned(),
+            (Scope::Class, 1, _) => "1 write".to_owned(),
+            (Scope::Class, n, _) => format!("{n} writes"),
+        }
     }
 
     /// As the picker lists it for `scope`: a class's Cases count the places that assign the value
     /// (`status = :paid · 2 writes`, `status = :lost · never written`).
     pub fn label_in(&self, scope: Scope) -> String {
-        if scope == Scope::Method { return self.label(); }
-        let writes = match (self.callers, self.declared) {
-            (0, true) => " · never written".to_owned(),
-            (0, false) => String::new(),
-            (1, _) => " · 1 write".to_owned(),
-            (n, _) => format!(" · {n} writes"),
-        };
-        format!("{} = {}{writes}", self.case.subject, self.case.value)
+        let note = self.note(scope);
+        let note = if note.is_empty() { note } else { format!(" · {note}") };
+        format!("{} = {}{note}", self.case.subject, self.case.value)
     }
 }
 
@@ -289,13 +292,100 @@ pub fn compare(left: &Sketch, right: &Sketch) -> Comparison {
     Comparison { blocks, differing }
 }
 
+/// The Cases Lenz proposes for a view's unit, read while the view is open.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Cases {
+    pub proposals: Vec<Proposal>,
+    /// The unit's parameters (a class's fields), for a typed Case without a subject.
+    pub subjects: Vec<String>,
+    /// Lenz is still reading the parameters and call sites.
+    pub loading: bool,
+    /// What the proposals rest on, or why there are none.
+    pub note: Option<String>,
+    /// The read's identity: a report for an older one is dropped.
+    pub request: u64,
+}
+
+/// What a press on a chip of the panel's strip asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Pick {
+    /// Proposal `i`: the Case to show or, while comparing, the second Case.
+    Case(usize),
+    /// Type a Case that is not proposed.
+    Other,
+    /// Compare with another Case, or go back to one.
+    Compare,
+}
+
+/// How a chip reads; adapters pick the colors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChipState {
+    Plain,
+    /// The Case the Sketch retells, or the one it is compared with.
+    Shown,
+    /// A press would do nothing yet: Compare before a Sketch is shown.
+    Off,
+}
+
+/// A chip of the strip: a proposed Case with who passes it, `Other…`, `Compare`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chip {
+    pub label: String,
+    /// `3 callers`, `never written`; empty for the controls.
+    pub note: String,
+    pub state: ChipState,
+    pub pick: Pick,
+}
+
+impl Chip {
+    /// The chip's text in one line: `:express · 3 callers`.
+    pub fn text(&self) -> String { if self.note.is_empty() { self.label.clone() } else { format!("{} · {}", self.label, self.note) } }
+}
+
+/// The strip under the panel's title: what the chips choose, then the chips.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Strip {
+    /// `speed =`, `Case`, `speed = :express compared with`, or what Lenz is reading.
+    pub lead: String,
+    pub chips: Vec<Chip>,
+}
+
+/// A line of the unit as the panel's Original column shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OriginalLine {
+    /// Its line in the file, from 1.
+    pub number: u32,
+    /// Its text, tabs as spaces.
+    pub text: String,
+    /// It cannot run for the Case, and who says so.
+    pub fade: Option<FadeBy>,
+    /// The selected Sketch line came from it.
+    pub lit: bool,
+}
+
+/// A Compare's tints: a line only the first Case has, one only the second has, a shared line whose values differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tint {
+    First,
+    Second,
+    Changed,
+}
+
 /// One Sketch for Case… and its Compare, while open.
 #[derive(Clone, Debug)]
 pub struct SketchView {
+    /// The view's identity while it is open, whichever Case it shows: the chat keeps one card for it.
+    pub id: u64,
     /// The method: its file, lines and name.
     pub unit: Anchor,
     pub label: String,
-    /// The first Case's run, then the compared Case's.
+    /// The Cases proposed for the unit, as the strip's chips.
+    pub cases: Cases,
+    /// The chips pick the Case to compare with.
+    pub comparing: bool,
+    /// The chip the keys are on; `None`: they are in the list.
+    pub chip: Option<usize>,
+    /// The first Case's run, then the compared Case's. None until a Case is picked.
     pub runs: Vec<Run>,
     /// A method for a Case, or a class for a state.
     pub scope: Scope,
@@ -306,7 +396,12 @@ pub struct SketchView {
 }
 
 impl SketchView {
-    pub fn new(unit: Anchor, label: String, run: Run) -> SketchView { SketchView { unit, label, runs: vec![run], scope: Scope::Method, selected: None, comparison: None } }
+    pub fn new(unit: Anchor, label: String, run: Run) -> SketchView { SketchView { runs: vec![run], ..SketchView::chooser(unit, label, Scope::Method) } }
+
+    /// A view that shows the unit and its Cases, before one is picked.
+    pub fn chooser(unit: Anchor, label: String, scope: Scope) -> SketchView {
+        SketchView { id: 0, unit, label, cases: Cases::default(), comparing: false, chip: None, runs: Vec::new(), scope, selected: None, comparison: None }
+    }
 
     /// The panel's title: `cost for speed = Speed.EXPRESS`, `cost: speed = A vs speed = B`.
     pub fn title(&self) -> String {
@@ -314,8 +409,81 @@ impl SketchView {
         match self.runs.as_slice() {
             [one] => format!("{} for {}", self.label, case(one)),
             [one, two, ..] => format!("{}: {} vs {}", self.label, case(one), case(two)),
-            [] => self.label.clone(),
+            [] => format!("Sketch of {}", self.label),
         }
+    }
+
+    /// What the panel is: said beside its title.
+    pub const BADGE: &'static str = "rewritten for reading · read-only";
+
+    /// What the Sketch column says before a Case is picked.
+    pub fn pick_hint(&self) -> String {
+        let (word, what) = match self.scope { Scope::Method => ("Case", "method"), Scope::Class => ("State", "class") };
+        format!("Pick a {word} above: the {what} is retold for that {word} only.")
+    }
+
+    /// The unit's lines.
+    pub fn original_len(&self) -> usize { (self.unit.end.saturating_sub(self.unit.start) as usize).saturating_add(1) }
+
+    /// The Original column's head: what its faded lines mean for the shown Case.
+    pub fn original_head(&self) -> String {
+        match self.runs.first().filter(|r| r.sketch.is_some()) {
+            Some(run) => format!("faded lines do not run for {}", run.case.value),
+            None => format!("{} lines", self.original_len()),
+        }
+    }
+
+    /// The strip's chips: each proposed Case, `Other…` to type one, and `Compare` (`One Case` while comparing). While
+    /// comparing the first Case leads and the chips pick the second.
+    pub fn strip(&self) -> Strip {
+        let word = self.scope.case_word();
+        let case = |c: &Case| format!("{} = {}", c.subject, c.value);
+        let first = self.runs.first().map(|r| &r.case);
+        let second = self.runs.get(1).map(|r| &r.case);
+        let shown = if self.comparing { second } else { first };
+        let proposals: Vec<(usize, &Proposal)> = self.cases.proposals.iter().enumerate().filter(|(_, p)| !(self.comparing && Some(&p.case) == first)).collect();
+        // One subject: it leads and the chips are its values.
+        let subject = proposals.first().map(|(_, p)| p.case.subject.as_str()).filter(|s| proposals.iter().all(|(_, p)| p.case.subject == *s));
+        let lead = match (self.comparing, first) {
+            (true, Some(first)) => format!("{} compared with", case(first)),
+            _ if proposals.is_empty() && self.cases.loading => match self.scope {
+                Scope::Method => "Reading the parameters and the callers…".to_owned(),
+                Scope::Class => "Reading the fields and where they are set…".to_owned(),
+            },
+            _ if proposals.is_empty() => match &self.cases.note {
+                Some(note) => format!("No {word} proposed ({note})"),
+                None => format!("No {word} proposed"),
+            },
+            _ => subject.map_or_else(|| word.to_owned(), |s| format!("{s} =")),
+        };
+        let within = subject.filter(|_| !self.comparing || first.is_some_and(|f| Some(f.subject.as_str()) == subject));
+        let mut chips: Vec<Chip> = proposals.iter().map(|(i, p)| Chip {
+            label: if within.is_some() { p.case.value.clone() } else { case(&p.case) },
+            note: p.note(self.scope),
+            state: if Some(&p.case) == shown { ChipState::Shown } else { ChipState::Plain },
+            pick: Pick::Case(*i),
+        }).collect();
+        // A typed Case is shown too, though nothing proposed it.
+        if let Some(typed) = shown.filter(|c| !self.cases.proposals.iter().any(|p| p.case == **c)) {
+            chips.push(Chip { label: if within == Some(typed.subject.as_str()) { typed.value.clone() } else { case(typed) }, note: "typed".into(), state: ChipState::Shown, pick: Pick::Other });
+        }
+        chips.push(Chip { label: "Other…".into(), note: String::new(), state: ChipState::Plain, pick: Pick::Other });
+        let can_compare = self.comparing || self.runs.len() > 1 || (self.runs.first().is_some_and(|r| r.sketch.is_some()) && !self.running());
+        let label = if self.comparing || self.runs.len() > 1 { if self.scope == Scope::Class { "One State" } else { "One Case" } } else { "Compare" };
+        chips.push(Chip { label: label.into(), note: String::new(), state: if can_compare { ChipState::Plain } else { ChipState::Off }, pick: Pick::Compare });
+        Strip { lead, chips }
+    }
+
+    /// A Compare's footer: how many lines both Cases share, then what each tint means.
+    pub fn legend(&self) -> Option<(String, [(Tint, String); 3])> {
+        let comparison = self.comparison.as_ref()?;
+        let (first, second) = (self.runs.first()?, self.runs.get(1)?);
+        let lines = |r: &Run| r.sketch.as_ref().map_or(0, |s| s.lines.len());
+        let rows = comparison.rows(lines(first), lines(second));
+        let shared = rows.iter().filter(|r| matches!(r, Row::Shared { .. })).count();
+        let summary = format!("{shared} shared · {} differ", rows.len() - shared);
+        let case = |r: &Run| format!("only {}", r.case.value);
+        Some((summary, [(Tint::First, case(first)), (Tint::Second, case(second)), (Tint::Changed, "same line, another value".into())]))
     }
 
     /// The run a request belongs to.
@@ -373,8 +541,10 @@ pub enum Part {
     Value,
     /// A value that differs from the other Case's on a line both share.
     Changed,
-    /// Origins, the Claimed mark and Compare's `-` `+` marks.
+    /// The Claimed mark, Compare's `-` `+` marks and the space between parts.
     Dim,
+    /// Where the line came from: `← L4–5`.
+    Origins,
 }
 
 /// A Sketch line as the panel shows it.
@@ -384,7 +554,7 @@ pub struct Cell {
     pub line: usize,
     pub text: String,
     pub value: Option<String>,
-    /// The Origins as line numbers: `4–5, 7`.
+    /// The Origins as lines of the file: `L4–5, L7`.
     pub origins: String,
     /// Kept from a last attempt without checked Origins.
     pub claimed: bool,
@@ -393,11 +563,11 @@ pub struct Cell {
 }
 
 impl Cell {
-    /// The cell's parts in order: `┄ ` when Claimed, the code, `  = value`, `  ← 4–5`.
+    /// The cell's parts in order: `┄ ` when Claimed, the code, `  = value`, `  ← L4–5`.
     pub fn parts(&self, changed: bool) -> Vec<(String, Part)> {
         let mut out = vec![(if self.claimed { "┄ " } else { "  " }.to_owned(), Part::Dim), (self.text.clone(), Part::Text)];
-        if let Some(value) = &self.value { out.push((format!("  = {value}"), if changed { Part::Changed } else { Part::Value })); }
-        if !self.origins.is_empty() { out.push((format!("  ← {}", self.origins), Part::Dim)); }
+        if let Some(value) = &self.value { out.extend([("  ".to_owned(), Part::Dim), (format!("= {value}"), if changed { Part::Changed } else { Part::Value })]); }
+        if !self.origins.is_empty() { out.push((format!("  ← {}", self.origins), Part::Origins)); }
         out
     }
 }
@@ -453,7 +623,7 @@ impl SketchView {
         let cell = |run: usize, line: usize| -> Option<Cell> {
             let r = self.runs.get(run)?;
             let l = r.sketch.as_ref()?.lines.get(line)?;
-            let origins = l.origins.iter().map(|o| if o.anchor.start == o.anchor.end { o.anchor.start.to_string() } else { format!("{}–{}", o.anchor.start, o.anchor.end) });
+            let origins = l.origins.iter().map(|o| if o.anchor.start == o.anchor.end { format!("L{}", o.anchor.start) } else { format!("L{}–{}", o.anchor.start, o.anchor.end) });
             Some(Cell { run, line, text: l.text.clone(), value: l.value.as_ref().map(|v| v.text.clone()), origins: origins.collect::<Vec<_>>().join(", "),
                 claimed: l.support == Support::Claimed, stale: r.fresh.as_ref().and_then(|f| f.lines.get(line)) == Some(&Fresh::Stale) })
         };
@@ -466,6 +636,13 @@ impl SketchView {
             }).collect(),
             None => (0..lines(0)).map(|line| ListRow { left: cell(0, line), right: None, differs: false, compare: false }).collect(),
         }
+    }
+
+    /// The command that selects row `at` of the list: its `right` cell where it has one, else the other.
+    pub fn select_row(&self, rows: &[ListRow], at: usize, right: bool) -> Option<crate::session::SketchCommand> {
+        let row = rows.get(at)?;
+        let cell = if right { row.right.as_ref().or(row.left.as_ref()) } else { row.first() }?;
+        Some(crate::session::SketchCommand::Select { run: cell.run, line: cell.line })
     }
 
     /// The list's row holding the selected line.
@@ -487,15 +664,12 @@ impl SketchView {
         run.log.iter().chain(run.report.as_ref()).cloned().collect()
     }
 
-    /// The panel's controls, from the right: Close, Cancel while a Case runs, Stop Comparing or Compare…, and Case…
-    /// (State… for a class) to sketch another Case.
+    /// The header's controls, from the right: Close, and Cancel while a Case runs or its Cases are read. The Cases and
+    /// Compare are the strip's chips ([`Self::strip`]).
     pub fn controls(&self) -> Vec<(crate::session::CommandId, &'static str)> {
         use crate::session::CommandId;
         let mut out = vec![(CommandId::CloseSketch, "Close")];
-        if self.running() { out.push((CommandId::CancelSketch, "Cancel")); }
-        let one = if self.scope == Scope::Class { "One State" } else { "One Case" };
-        if self.runs.len() > 1 { out.push((CommandId::SketchEndCompare, one)); } else { out.push((CommandId::SketchCompare, "Compare…")); }
-        out.push((self.scope.command(), if self.scope == Scope::Class { "State…" } else { "Case…" }));
+        if self.running() || self.cases.loading { out.push((CommandId::CancelSketch, "Cancel")); }
         out
     }
 }

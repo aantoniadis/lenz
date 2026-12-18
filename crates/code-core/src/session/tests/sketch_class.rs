@@ -3,7 +3,7 @@
 //! question, proven fades across its methods, and Compare of two states. Every test uses temporary folders and an
 //! in-memory keyring.
 use super::*;
-use crate::agent::sketch::{Scope, SketchView, Status, Picker};
+use crate::agent::sketch::{Pick, Scope, SketchView, Status, Picker};
 use crate::session::sketch_demo::{order_new, order_paid, LOCAL, ORDER};
 use crate::session::{AgentsPaths, PickerCommand, ScriptedAgent, SketchCommand, TestAgentsHost};
 
@@ -65,11 +65,13 @@ const STATES: [&str; 8] = [":paid", "Status.SHIPPED", "Status.PAID", "Status.PAI
 /// A class's expectation: the lines read, the proposals, the lines proven not to run.
 type Expected = ((u32, u32), &'static [&'static str], (u32, u32));
 
-/// Picks the proposal whose value is `value` and asks it.
+/// The panel's proposed states, as the picker writes them.
+fn rows_of(s: &Session) -> Vec<String> { view(s).cases.proposals.iter().map(|p| p.label_in(Scope::Class)).collect() }
+
+/// Presses the chip of the state `value`.
 fn choose(s: &mut Session, value: &str) {
-    let row = picker(s).proposals.iter().position(|p| p.case.value == value).unwrap_or_else(|| panic!("{value} is proposed: {:?}", picker(s).rows()));
-    sketch(s, SketchCommand::Picker(PickerCommand::Row(row)));
-    sketch(s, SketchCommand::Picker(PickerCommand::Choose));
+    let at = view(s).cases.proposals.iter().position(|p| p.case.value == value).unwrap_or_else(|| panic!("{value} is proposed: {:?}", rows_of(s)));
+    sketch(s, SketchCommand::Pick(Pick::Case(at)));
 }
 
 #[test]
@@ -92,12 +94,16 @@ fn every_language_proposes_states_from_writes_and_sketches_its_class_with_proven
         let mut f = fixture(d.path(), file, *line, vec![answer(subject, state, lines.0)]);
         let s = &mut f.s;
         sketch(s, SketchCommand::OpenClass);
-        assert_eq!(picker(s).scope, Scope::Class, "{file}");
-        assert_eq!(picker(s).heading(), "Reading the fields and where they are set…", "{file}");
-        settle(s, |s| !picker(s).loading);
-        assert_eq!((picker(s).unit.start, picker(s).unit.end), lines, "{file}");
-        assert_eq!(picker(s).title(), format!("Sketch {name} for State…"), "{file}");
-        assert_eq!(picker(s).rows(), rows, "{file}");
+        assert_eq!(view(s).scope, Scope::Class, "{file}");
+        assert_eq!(view(s).strip().lead, "Reading the fields and where they are set…", "{file}");
+        settle(s, |s| !view(s).cases.loading);
+        assert_eq!((view(s).unit.start, view(s).unit.end), lines, "{file}");
+        assert_eq!(view(s).title(), format!("Sketch of {name}"), "{file}");
+        assert_eq!(rows_of(s), rows, "{file}");
+        // The command again keeps the panel, though the read placed its class more exactly than the caret does.
+        let id = view(s).id;
+        sketch(s, SketchCommand::OpenClass);
+        assert_eq!(view(s).id, id, "{file}");
         choose(s, state);
         settle(s, |s| !view(s).running());
         let v = view(s);
@@ -123,8 +129,10 @@ fn a_class_sketch_compares_two_states_and_its_controls_ask_states() {
     assert_eq!(s.disabled(CommandId::SketchCase), None, "the caret is in `pay` as well");
 
     sketch(s, SketchCommand::OpenClass);
-    settle(s, |s| !picker(s).loading);
-    assert_eq!(picker(s).typed_label(), "Other State: ");
+    settle(s, |s| !view(s).cases.loading);
+    sketch(s, SketchCommand::Pick(Pick::Other));
+    assert_eq!((picker(s).typed_label(), picker(s).title().as_str()), ("Other State: ", "Sketch Order for State…"));
+    sketch(s, SketchCommand::Picker(PickerCommand::Dismiss));
     choose(s, ":paid");
     settle(s, |s| !view(s).running());
     assert_eq!(view(s).title(), "Order for status = :paid");
@@ -132,18 +140,17 @@ fn a_class_sketch_compares_two_states_and_its_controls_ask_states() {
     let tab = s.state().tabs.iter().find(|t| t.source.ends_with("order.rb")).map(|t| t.id).unwrap();
     assert_eq!(s.state().sketch_fades(tab).len(), 4, "initialize faded by the model, the raise proven");
     let controls: Vec<_> = view(s).controls().into_iter().map(|(_, label)| label).collect();
-    assert_eq!(controls, ["Close", "Compare…", "State…"]);
-    assert_eq!(view(s).scope.command(), CommandId::SketchClass, "the panel's `n` asks another state");
+    assert_eq!(controls, ["Close"]);
 
-    // Compare asks a second state of the same class, prefilled with its field.
+    // Compare asks a second state of the same class; a typed one is prefilled with its field.
     let second = Arc::new(ScriptedAgent { answers: vec![order_new()], ..Default::default() });
     s.set_sketch_env(second.clone(), None);
     sketch(s, SketchCommand::Open { compare: true });
-    assert_eq!(picker(s).scope, Scope::Class);
-    assert_eq!(picker(s).title(), "Compare Order with State…");
-    assert_eq!(picker(s).typed, "status = ");
-    settle(s, |s| !picker(s).loading);
-    assert!(!picker(s).rows().iter().any(|r| r.starts_with("status = :paid ")), "the first state is not proposed again");
+    let chips = |s: &Session| view(s).strip().chips.iter().map(|c| c.label.clone()).collect::<Vec<_>>();
+    assert_eq!(chips(s), [":new", ":shipped", "Other…", "One State"], "the first state is not proposed again");
+    sketch(s, SketchCommand::Pick(Pick::Other));
+    assert_eq!((picker(s).scope, picker(s).title().as_str(), picker(s).typed.as_str()), (Scope::Class, "Compare Order with State…", "status = "));
+    sketch(s, SketchCommand::Picker(PickerCommand::Dismiss));
     choose(s, ":new");
     settle(s, |s| !view(s).running());
     assert_eq!(view(s).title(), "Order: status = :paid vs status = :new");
@@ -154,8 +161,6 @@ fn a_class_sketch_compares_two_states_and_its_controls_ask_states() {
     let shared: Vec<_> = rows.iter().filter(|r| r.left.is_some() && r.right.is_some()).filter_map(|r| r.left.as_ref().map(|c| c.text.clone())).collect();
     assert_eq!(shared, ["def pay", "def ship"], "the methods both states run line up; their bodies differ");
     assert_eq!(rows.len(), 6, "each state's two other lines are its own");
-    let controls: Vec<_> = view(s).controls().into_iter().map(|(_, label)| label).collect();
-    assert_eq!(controls, ["Close", "One State", "State…"]);
     sketch(s, SketchCommand::Close);
     assert!(s.state().sketch().is_none());
 }
@@ -175,5 +180,5 @@ fn outside_a_class_sketch_class_is_disabled_with_a_reason() {
     settle(&mut s, |s| s.disabled(CommandId::SketchCase).is_none());
     assert_eq!(s.disabled(CommandId::SketchClass), Some(crate::session::SKETCH_NO_CLASS));
     sketch(&mut s, SketchCommand::OpenClass);
-    assert!(s.state().case_picker().is_none(), "a disabled command opens nothing");
+    assert!(s.state().sketch().is_none(), "a disabled command opens nothing");
 }

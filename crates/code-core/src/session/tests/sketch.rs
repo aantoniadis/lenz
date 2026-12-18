@@ -3,7 +3,7 @@
 //! the selection's reset on a new Case or an edit, Cancel and Close. Every test uses temporary folders and an
 //! in-memory keyring.
 use super::*;
-use crate::agent::sketch::{Comparison, FadeBy, Picker, Row, SketchView, Status, Support};
+use crate::agent::sketch::{Comparison, FadeBy, Pick, Picker, Row, SketchView, Status, Support};
 use crate::session::sketch_demo::{express, pickup, LOCAL, ORDERS, SHIPPING};
 use crate::session::{AgentsPaths, PickerCommand, ScriptedAgent, SketchCommand, TestAgentsHost};
 use lenz_agent::result::sketch::Case;
@@ -47,11 +47,28 @@ fn pick(s: &mut Session, command: PickerCommand) { sketch(s, SketchCommand::Pick
 
 fn case(subject: &str, value: &str) -> Case { Case { subject: subject.into(), value: value.into() } }
 
-/// Opens the picker and waits for its proposals.
+/// The strip's Cases as chips, without its controls.
+fn chips(s: &Session) -> Vec<String> {
+    view(s).strip().chips.iter().filter(|c| matches!(c.pick, Pick::Case(_))).map(|c| c.text()).collect()
+}
+
+/// Opens the panel (or, with `compare`, its Compare) and waits for its Cases.
 fn proposals(s: &mut Session, compare: bool) -> Vec<String> {
     sketch(s, SketchCommand::Open { compare });
-    settle(s, |s| !picker(s).loading);
-    picker(s).proposals.iter().map(|p| p.label()).collect()
+    settle(s, |s| !view(s).cases.loading);
+    chips(s)
+}
+
+/// Presses the chip of the Case whose value is `value`.
+fn choose(s: &mut Session, value: &str) {
+    let at = view(s).cases.proposals.iter().position(|p| p.case.value == value).expect("the Case is proposed");
+    sketch(s, SketchCommand::Pick(Pick::Case(at)));
+}
+
+/// A key pressed in the panel, as both adapters send it.
+fn key(s: &mut Session, name: &str) {
+    let command = s.sketch_key(&lenz_content::field_edit::Key { name, ..Default::default() }, 4).unwrap_or_else(|| panic!("the panel takes {name}"));
+    s.dispatch(command);
 }
 
 /// Dispatches whatever workers report for half a second, so late results get their chance to arrive.
@@ -77,6 +94,7 @@ fn turning_ai_features_off_closes_the_sketch_its_picker_and_the_editors_marks() 
     settle(s, |s| view(s).runs[0].status == Status::Done);
     assert!(!s.state().sketch_fades(tab).is_empty(), "the editor fades the lines that do not run");
     proposals(s, true);
+    sketch(s, SketchCommand::Pick(Pick::Other));
     assert!(s.state().case_picker().is_some());
 
     s.dispatch(Command::SetAiFeatures(false));
@@ -103,18 +121,31 @@ fn cases_are_proposed_from_branches_and_callers_and_a_chosen_case_is_sketched_wi
     assert_eq!(CommandId::SketchCase.label(), "Sketch for Case…");
     assert_eq!(s.action(CommandId::SketchCase), crate::actions::CatalogAction::Command(Command::Sketch(SketchCommand::Open { compare: false })));
 
-    assert_eq!(proposals(s, false), ["speed = :pickup · 1 caller", "speed = :express · 2 callers"]);
-    assert_eq!(picker(s).title(), "Sketch cost for Case…");
-    assert_eq!(picker(s).note.as_deref(), Some("3 calls read"));
-    assert_eq!(picker(s).subjects, ["order", "speed"]);
-    assert_eq!(picker(s).unit.start..=picker(s).unit.end, 2..=13);
-    // Up from the first row wraps to the typed row; Down wraps back.
+    // The panel opens on the method with its Cases as chips, no dialog first, and the keys on the first chip.
+    assert_eq!(proposals(s, false), [":pickup · 1 caller", ":express · 2 callers"]);
+    assert!(s.state().case_picker().is_none() && f.agent.asked.lock().unwrap().is_empty(), "nothing is asked until a Case is picked");
+    assert_eq!((view(s).title(), view(s).strip().lead, view(s).chip), ("Sketch of cost".to_owned(), "speed =".to_owned(), Some(0)));
+    assert_eq!(view(s).cases.note.as_deref(), Some("3 calls read"));
+    assert_eq!(view(s).cases.subjects, ["order", "speed"]);
+    assert_eq!(view(s).unit.start..=view(s).unit.end, 2..=13);
+    // The Original column reads the method's open lines; nothing fades before a Case is picked.
+    let original = s.state().sketch_original(0, 3).expect("the method's file is open");
+    assert_eq!(original.iter().map(|l| (l.number, l.fade, l.lit)).collect::<Vec<_>>(), [(2, None, false), (3, None, false), (4, None, false)]);
+    assert!(original[0].text.contains("def cost"), "{}", original[0].text);
+    assert_eq!(s.state().sketch_original(11, 9).map(|l| l.len()), Some(1), "and no line past its end");
+    // Other… lists the same Cases for typing. Up from the first row wraps to the typed row; Down wraps back.
+    sketch(s, SketchCommand::Pick(Pick::Other));
+    assert_eq!((picker(s).title().as_str(), picker(s).selected), ("Sketch cost for Case…", picker(s).typed_row()));
+    assert_eq!(picker(s).rows(), ["speed = :pickup · 1 caller", "speed = :express · 2 callers"]);
+    pick(s, PickerCommand::Down);
+    assert_eq!(picker(s).selected, 0);
     pick(s, PickerCommand::Up);
     assert_eq!(picker(s).selected, 2);
-    pick(s, PickerCommand::Down);
-    pick(s, PickerCommand::Down);
-    assert_eq!(picker(s).selected, 1);
-    pick(s, PickerCommand::Choose);
+    pick(s, PickerCommand::Dismiss);
+    // Right and Enter pick the second chip.
+    sketch(s, SketchCommand::Chip(Some(0)));
+    key(s, "right");
+    key(s, "enter");
     assert!(s.state().case_picker().is_none());
     assert_eq!(view(s).title(), "cost for speed = :express");
     assert!(view(s).running());
@@ -138,6 +169,22 @@ fn cases_are_proposed_from_branches_and_callers_and_a_chosen_case_is_sketched_wi
     assert_eq!(s.state().sketch_origins(tab), std::iter::once(6..=7).collect::<Vec<_>>());
     sketch(s, SketchCommand::Select { run: 0, line: 9 });
     assert_eq!(view(s).selected, Some((0, 1)));
+    let marked = |s: &Session| s.state().sketch_original(3, 4).unwrap_or_default().iter().map(|l| (l.number, l.fade, l.lit)).collect::<Vec<_>>();
+    assert_eq!(marked(s), [(5, Some(FadeBy::Proven), false), (6, None, false), (7, None, true), (8, None, true)], "the Original fades and lights the same lines");
+    // The keys: in the list since the line was selected; Up past its first row goes to the shown Case's chip.
+    assert_eq!(view(s).chip, None);
+    key(s, "up");
+    assert_eq!(view(s).selected, Some((0, 0)));
+    key(s, "up");
+    assert_eq!(view(s).chip, Some(1));
+    key(s, "down");
+    assert_eq!((view(s).chip, view(s).selected), (None, Some((0, 0))));
+    key(s, "end");
+    assert_eq!(view(s).selected, Some((0, 2)));
+    key(s, "home");
+    key(s, "down");
+    assert_eq!(view(s).selected, Some((0, 1)));
+    assert!(s.sketch_key(&lenz_content::field_edit::Key { name: "x", ..Default::default() }, 4).is_none(), "other keys are not the panel's");
 
     // Editing the method's file clears the selection and marks the line whose Origins changed.
     s.dispatch(Command::GoToLine(LineColumn { line: 8, column: Some(21) }));
@@ -162,14 +209,17 @@ fn compare_asks_a_second_case_and_lines_the_sketches_up() {
     sketch(s, SketchCommand::Select { run: 0, line: 0 });
     assert_eq!(s.disabled(CommandId::SketchCompare), None);
 
-    // The picker for the second Case leaves out the first and starts from its subject.
-    let listed = proposals(s, true);
-    assert_eq!(listed, ["speed = :pickup · 1 caller"]);
+    // The chips for the second Case leave out the first; Other… does too, and starts from its subject.
+    settle(s, |s| !view(s).cases.loading);
+    key(s, "c");
+    assert!(view(s).comparing);
+    assert_eq!((view(s).strip().lead, chips(s)), ("speed = :express compared with".to_owned(), vec![":pickup · 1 caller".to_owned()]));
+    sketch(s, SketchCommand::Pick(Pick::Other));
     assert_eq!(picker(s).title(), "Compare cost with Case…");
-    assert_eq!(picker(s).typed, "speed = ");
+    assert_eq!((picker(s).typed.as_str(), picker(s).rows()), ("speed = ", vec!["speed = :pickup · 1 caller".to_owned()]));
+    pick(s, PickerCommand::Dismiss);
     s.set_sketch_env(scripted(vec![pickup()]), None);
-    pick(s, PickerCommand::Row(0));
-    pick(s, PickerCommand::Choose);
+    choose(s, ":pickup");
     assert_eq!(view(s).selected, None, "a new Case clears the selection");
     assert_eq!(view(s).title(), "cost: speed = :express vs speed = :pickup");
     settle(s, |s| view(s).runs.get(1).is_some_and(|r| r.status == Status::Done));
@@ -188,8 +238,15 @@ fn compare_asks_a_second_case_and_lines_the_sketches_up() {
     assert_eq!(s.state().sketch_origins(tab), std::iter::once(3..=4).collect::<Vec<_>>());
     assert!(s.state().sketch_fades(tab).contains(&(7, FadeBy::Proven)));
 
-    sketch(s, SketchCommand::EndCompare);
-    assert_eq!((view(s).runs.len(), view(s).comparison.is_none(), view(s).selected), (1, true, None));
+    // Left and Right pick the side of a shared line.
+    key(s, "home");
+    key(s, "left");
+    assert_eq!(view(s).selected, Some((0, 0)));
+    key(s, "right");
+    assert_eq!(view(s).selected, Some((1, 0)));
+
+    key(s, "c");
+    assert_eq!((view(s).runs.len(), view(s).comparison.is_none(), view(s).selected, view(s).comparing), (1, true, None, false));
     assert!(s.disabled(CommandId::SketchEndCompare).is_some());
 }
 
@@ -202,6 +259,8 @@ fn a_typed_case_is_asked_and_a_refused_last_attempt_is_kept_as_claimed() {
     let mut f = fixture(d.path(), vec![wrong.to_string()]);
     let s = &mut f.s;
     sketch(s, SketchCommand::Open { compare: false });
+    // Other… opens at once, while the Cases are still read; what is typed stays when they arrive.
+    sketch(s, SketchCommand::Pick(Pick::Other));
     // Keys reach the picker through the core's mapping: typing selects the typed row.
     for text in ["f", "r", "t"] {
         let key = lenz_content::field_edit::Key { name: text, text: Some(text), ..Default::default() };
@@ -212,6 +271,8 @@ fn a_typed_case_is_asked_and_a_refused_last_attempt_is_kept_as_claimed() {
     let command = s.case_picker_key(&backspace).expect("backspace edits");
     s.dispatch(command);
     assert_eq!((picker(s).typed.as_str(), picker(s).selected), ("fr", picker(s).typed_row()));
+    settle(s, |s| !picker(s).loading);
+    assert_eq!((picker(s).typed.as_str(), picker(s).selected, picker(s).rows().len()), ("fr", picker(s).typed_row(), 2));
     pick(s, PickerCommand::Edit(lenz_content::field_edit::Command::Clear));
     pick(s, PickerCommand::Edit(lenz_content::field_edit::Command::Insert("speed = :freight".into())));
     let enter = lenz_content::field_edit::Key { name: "enter", ..Default::default() };
@@ -234,8 +295,8 @@ fn a_sketch_of_another_case_is_refused_so_the_pane_never_shows_it_as_the_asked_o
     let d = tempfile::tempdir().unwrap();
     let mut f = fixture(d.path(), vec![express(), pickup()]);
     let s = &mut f.s;
-    assert_eq!(proposals(s, false)[0], "speed = :pickup · 1 caller");
-    pick(s, PickerCommand::Choose);
+    assert_eq!(proposals(s, false)[0], ":pickup · 1 caller");
+    choose(s, ":pickup");
     settle(s, |s| !view(s).running());
     let run = &view(s).runs[0];
     assert_eq!(run.status, Status::Done, "{:?}", run.report);
@@ -247,7 +308,7 @@ fn a_sketch_of_another_case_is_refused_so_the_pane_never_shows_it_as_the_asked_o
     let mut f = fixture(d.path(), vec![express()]);
     let s = &mut f.s;
     proposals(s, false);
-    pick(s, PickerCommand::Choose);
+    choose(s, ":pickup");
     settle(s, |s| !view(s).running());
     let run = &view(s).runs[0];
     assert!(matches!(run.status, Status::Failed(_)), "{:?}", run.status);
@@ -262,16 +323,27 @@ fn cancel_close_and_dismiss_drop_late_work_and_the_picker_needs_a_method() {
     s.dispatch(Command::GoToLine(LineColumn { line: 1, column: Some(1) }));
     assert_eq!(s.disabled(CommandId::SketchCase), Some(crate::session::SKETCH_NO_METHOD), "the class line is in no method");
     sketch(s, SketchCommand::Open { compare: false });
-    assert!(s.state().case_picker().is_none());
+    assert!(s.state().sketch().is_none());
 
     s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(1) }));
     sketch(s, SketchCommand::Open { compare: false });
+    sketch(s, SketchCommand::Pick(Pick::Other));
     let escape = lenz_content::field_edit::Key { name: "escape", ..Default::default() };
     let command = s.case_picker_key(&escape).expect("escape dismisses");
     s.dispatch(command);
-    assert!(s.state().case_picker().is_none());
+    assert!(s.state().case_picker().is_none() && s.state().sketch().is_some(), "Escape closes the picker, not the panel behind it");
+    // A pick that cannot go says why; the next Escape closes the panel, and its late Cases are dropped.
+    sketch(s, SketchCommand::Pick(Pick::Compare));
+    assert!(!view(s).comparing && s.state().notices().iter().any(|n| n == "Compare Cases needs a Sketch shown"), "{:?}", s.state().notices());
+    key(s, "escape");
     wait_quiet(s);
-    assert!(s.state().case_picker().is_none(), "the dismissed picker's proposals are dropped");
+    assert!(s.state().sketch().is_none() && s.state().case_picker().is_none());
+    // Cancel stops the read and keeps the panel, where a Case can still be typed.
+    sketch(s, SketchCommand::Open { compare: false });
+    assert_eq!(s.disabled(CommandId::CancelSketch), None);
+    sketch(s, SketchCommand::Cancel);
+    wait_quiet(s);
+    assert_eq!(view(s).strip().lead, "No Case proposed (Cancelled)");
 
     f.agent.hold.store(true, std::sync::atomic::Ordering::Relaxed);
     sketch(s, SketchCommand::Ask { case: case("speed", ":pickup"), compare: false });
@@ -305,13 +377,37 @@ fn one_agent_panel_at_a_time_a_sketch_and_a_lineage_replace_each_other() {
     s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None }));
     assert!(s.state().lineage().is_some(), "the Lineage asks");
     assert!(s.state().sketch().is_none(), "the Sketch closed");
-    // Sketch for Case… opens its picker over the Lineage; asking a Case closes the Lineage.
+    assert_eq!(s.disabled(CommandId::FocusAgentPanel), None);
+    // Sketch for Case… opens its panel in the Lineage's place.
     sketch(s, SketchCommand::Open { compare: false });
-    assert!(s.state().case_picker().is_some() && s.state().lineage().is_some());
+    assert!(s.state().sketch().is_some() && s.state().lineage().is_none());
     sketch(s, SketchCommand::Ask { case: case("speed", ":pickup"), compare: false });
     assert!(s.state().lineage().is_none(), "the Lineage closed");
     assert!(s.state().sketch().is_some());
     f.agent.hold.store(false, std::sync::atomic::Ordering::Relaxed);
     wait_quiet(s);
     assert!(s.state().lineage().is_none(), "the closed Lineage's late work is dropped");
+}
+
+#[test]
+fn another_case_keeps_the_open_panel_and_the_command_again_gives_its_chips_the_keys() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), vec![express()]);
+    let s = &mut f.s;
+    assert_eq!(s.disabled(CommandId::FocusAgentPanel), Some("No Lineage or Sketch is open"));
+    proposals(s, false);
+    let id = view(s).id;
+    choose(s, ":express");
+    settle(s, |s| view(s).runs[0].status == Status::Done);
+    sketch(s, SketchCommand::Select { run: 0, line: 2 });
+    // Selecting a line moved the caret: the Case still goes to the panel's method.
+    s.set_sketch_env(scripted(vec![pickup()]), None);
+    choose(s, ":pickup");
+    assert_eq!((view(s).id, view(s).runs.len(), view(s).selected, view(s).cases.proposals.len()), (id, 1, None, 2), "the same panel with the same chips");
+    settle(s, |s| view(s).runs[0].status == Status::Done);
+    assert_eq!(view(s).title(), "cost for speed = :pickup");
+    // Sketch for Case… on the same method keeps the Sketch; on another one it starts over.
+    sketch(s, SketchCommand::Select { run: 0, line: 0 });
+    sketch(s, SketchCommand::Open { compare: false });
+    assert_eq!((view(s).id, view(s).runs.len(), view(s).chip), (id, 1, Some(0)));
 }

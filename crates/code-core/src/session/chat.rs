@@ -254,8 +254,9 @@ impl State {
             let notes = vec![(v.status_text(), matches!(v.status, Status::Failed(_)))];
             return Some((Card { kind: CardKind::Lineage, view: v.request, title: v.title(), notes }, v.status.running()));
         }
-        let v = self.sketch.as_ref()?;
-        let card = Card { kind: CardKind::Sketch, view: v.runs.first()?.request, title: v.title(), notes: v.status_lines() };
+        // One card for a Sketch panel, whichever Case it shows; none before a Case is picked.
+        let v = self.sketch.as_ref().filter(|v| !v.runs.is_empty())?;
+        let card = Card { kind: CardKind::Sketch, view: v.id, title: v.title(), notes: v.status_lines() };
         Some((card, v.runs.iter().any(|r| r.status.running())))
     }
 

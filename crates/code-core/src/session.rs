@@ -1062,6 +1062,8 @@ pub enum CommandId {
     CancelLineage,
     /// Close the Lineage.
     CloseLineage,
+    /// Gives the open Lineage or Sketch panel the keys.
+    FocusAgentPanel,
     /// Sketch the method at the caret for a Case: Lenz proposes Cases, the user picks or types one.
     SketchCase,
     /// Sketch the class (module, Bash file) at the caret for one state of its fields.
@@ -1334,7 +1336,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 336] = [
+    pub const ALL: [CommandId; 337] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1498,6 +1500,7 @@ impl CommandId {
         Self::LineageReplay,
         Self::CancelLineage,
         Self::CloseLineage,
+        Self::FocusAgentPanel,
         Self::SketchCase,
         Self::SketchClass,
         Self::SketchCompare,
@@ -1820,6 +1823,7 @@ impl CommandId {
             Self::LineageReplay => "Replay Lineage",
             Self::CancelLineage => "Cancel Lineage",
             Self::CloseLineage => "Close Lineage",
+            Self::FocusAgentPanel => "Focus Lineage or Sketch",
             Self::SketchCase => "Sketch for Case…",
             Self::SketchClass => "Sketch Class for State…",
             Self::SketchCompare => "Compare Cases…",
@@ -4626,7 +4630,7 @@ impl Session {
             CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore | CommandId::LineageFirst
             | CommandId::LineageBack | CommandId::LineageNext | CommandId::LineageLast | CommandId::LineageReplay | CommandId::CancelLineage
             | CommandId::CloseLineage => self.lineage_disabled(id),
-            CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
+            CommandId::FocusAgentPanel | CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
             CommandId::RecordValues | CommandId::CancelRecording | CommandId::RecordingPreviousHit | CommandId::RecordingNextHit => self.recording_disabled(id),
             CommandId::AiChat | CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::CancelChat | CommandId::ChatCopyAnswer
             | CommandId::WidenChat | CommandId::NarrowChat => self.chat_disabled(id),

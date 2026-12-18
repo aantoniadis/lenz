@@ -74,6 +74,8 @@ pub enum InterfaceAction {
     /// Show the chat pane ([`crate::session::ChatCommand::Open`]) and give its composer the keys; from the composer,
     /// hide it ([`crate::session::ChatCommand::Close`]) and give them back to the editor.
     AiChat,
+    /// The open Lineage or Sketch panel takes the keys.
+    FocusAgentPanel,
     OpenInEditor,
     OpenWithDefaultApp,
     CompareWith,
@@ -253,6 +255,7 @@ impl Session {
             CommandId::AiFeatures => Command::SetAiFeatures(!state.ai_on()),
             CommandId::AiAgents => return CatalogAction::Interface(InterfaceAction::AiAgents),
             CommandId::AiChat => return CatalogAction::Interface(InterfaceAction::AiChat),
+            CommandId::FocusAgentPanel => return CatalogAction::Interface(InterfaceAction::FocusAgentPanel),
             CommandId::WidenChat | CommandId::NarrowChat => return CatalogAction::Interface(InterfaceAction::Resize { panel: Panel::Chat, grow: id == CommandId::WidenChat }),
             CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::CancelChat | CommandId::ChatCopyAnswer => {
                 #[cfg(feature = "ai")]
@@ -767,7 +770,7 @@ impl CommandId {
             Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::LineageFirst | Self::LineageBack
             | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => return G::Lineage,
-            Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch => return G::Sketch,
+            Self::FocusAgentPanel | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch => return G::Sketch,
             Self::AiChat | Self::ChatAddSelection | Self::ChatNew | Self::CancelChat | Self::ChatCopyAnswer | Self::WidenChat | Self::NarrowChat => return G::Chat,
             Self::ChatAddExplorerEntry => return G::Explorer,
             _ => {}
@@ -817,7 +820,7 @@ impl CommandId {
             | Self::OpenDiffOnMismatch => G::Run,
             Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::LineageFirst | Self::LineageBack
             | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
-            | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
+            | Self::FocusAgentPanel | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => G::Navigate,
             Self::AiChat | Self::ChatAddSelection | Self::ChatNew | Self::CancelChat | Self::ChatCopyAnswer | Self::WidenChat | Self::NarrowChat => G::View,
             Self::ChatAddExplorerEntry => G::File,
@@ -834,7 +837,7 @@ impl CommandId {
     pub fn is_ai(self) -> bool {
         matches!(self, Self::AiAgents | Self::ReloadAgents | Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore
             | Self::LineageFirst | Self::LineageBack | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
-            | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
+            | Self::FocusAgentPanel | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit
             | Self::AiChat | Self::ChatAddSelection | Self::ChatAddExplorerEntry | Self::ChatNew | Self::CancelChat | Self::ChatCopyAnswer | Self::WidenChat | Self::NarrowChat)
     }

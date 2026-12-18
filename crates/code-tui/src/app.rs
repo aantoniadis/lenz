@@ -307,9 +307,11 @@ pub(crate) struct App {
     /// The Sketch list's first shown row.
     #[cfg(feature = "ai")]
     pub sketch_scroll: usize,
-    /// The selection and Case count last drawn, so the list follows a changed selection only.
     #[cfg(feature = "ai")]
-    pub(crate) sketch_seen: Option<(Option<(usize, usize)>, usize)>,
+    pub(crate) sketch_seen: Option<code_core::agent::sketch::panel::Seen>,
+    /// The Sketch panel's Original column, scrolled by so many lines.
+    #[cfg(feature = "ai")]
+    pub(crate) sketch_lines: usize,
     pub independent_view: Option<(usize, usize)>,
     pub quit: bool,
     pub quit_all: bool,
@@ -418,6 +420,8 @@ impl App {
             sketch_scroll: 0,
             #[cfg(feature = "ai")]
             sketch_seen: None,
+            #[cfg(feature = "ai")]
+            sketch_lines: 0,
             independent_view: None,
             quit: false, quit_all: false,
             new_view: false,
@@ -880,6 +884,9 @@ impl App {
                     return;
                 }
                 self.dispatch(command);
+                // The Sketch panel takes the keys, its chips first; it gives them back when it has no room to show.
+                #[cfg(feature = "ai")]
+                if matches!(id, CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare) && self.session.state().sketch().is_some() { self.focus_sketch(); }
                 if id == CommandId::LocateFile {
                     self.tree_shown = true;
                     self.focus = Focus::Tree;
@@ -1056,6 +1063,11 @@ impl App {
             InterfaceAction::AiChat => {
                 #[cfg(feature = "ai")]
                 self.toggle_chat();
+                return
+            }
+            InterfaceAction::FocusAgentPanel => {
+                #[cfg(feature = "ai")]
+                self.focus_agent_panel();
                 return
             }
             InterfaceAction::PasteTerminalPath => Prompt::TerminalPath,
@@ -4657,7 +4669,7 @@ impl App {
                 reveal_selection: true, error: None, capture: None, selected: false, caret: None, editors: [None; 2] }),
             (false, Some(Modal { kind: Prompt::CasePicker, .. })) => {
                 self.modal = None;
-                if self.session.state().sketch().is_some() { self.sketch_focus = true; self.lineage_focus = false; self.log_focus = false; }
+                if self.session.state().sketch().is_some() { self.focus_sketch(); }
             }
             _ => {}
         }

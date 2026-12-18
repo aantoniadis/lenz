@@ -435,31 +435,39 @@ for an edge the language server confirms, `└┄` for one only the Agent claims
 draws a diagram of boxes in columns from origin to target with solid and dashed wires; the GUI falls back to the
 same list in windows too narrow for the diagram.
 
-**Navigate › Sketch** (with AI Features on) retells the method at the caret for one Case. **Sketch for Case…** opens the
-same Case picker in both adapters: Cases proposed from the parameters' types, the branches on them and the call sites
-Lenz read (`speed = :express · 2 callers`, under a heading saying what they rest on), then **Other Case:** for a typed
-`subject = value`. Up/Down choose, typing and pastes go to the typed Case, Enter or a click on the selected row asks
-it, and Escape, Cancel or a dismissal asks nothing. The core runs the Case as it runs Lineage (cache, Context Pack,
-remote confirmation, Agent, checks), and only one Agent panel shows: a Sketch and a Lineage replace each other. The
-Sketch panel above the Activity Log shows the Case, the run's status (`3 lines · 4 of 12 faded`), the fade legend,
-then each line with its illustrative value and its Origins (`base = base * 2 + 5  = 21  ← 7–8`); lines the method's
-code changed since are dimmed. The editor dims the lines that do not run for the Case and marks them in the gutter:
-**×** where Lenz proved it from the branches, **~** where only the Agent says so. Selecting a line opens its Origins
-and highlights them in the editor. **Compare Cases…** (C in the panel) asks a second Case and shows both, line by line,
-with a value that differs in the modified colour; **Stop Comparing Cases** (the panel's One Case) drops the second.
-While the panel has focus, Up/Down/Home/End/Page keys select lines, Left/Right switch Cases, N asks another Case, Tab
-or F10 leaves and Escape closes; typing and pastes never reach the document. Parity gap: a Compare shows the Cases side
-by side from 72 columns (the TUI) or 72 characters' width (the GUI), and narrower ones unified, a line only the first
-Case has marked `-` and one only the second has marked `+`, with a shared line's two values as `= 8 → 4`.
+**Navigate › Sketch** (with AI Features on) retells the method at the caret for one Case. **Sketch for Case…** opens
+the Sketch panel above the Activity Log in both adapters, with the keys on its Cases: one chip for each Case proposed
+from the parameters' types, the branches on them and the call sites Lenz read (`:express · 2 callers`), then
+**Other…**, which opens the Case picker to type any `subject = value`, and **Compare**. A click or Enter on a chip asks
+that Case, and another chip shows it in the same panel. The core runs the Case as it runs Lineage (cache, Context
+Pack, remote confirmation, Agent, checks), and only one Agent panel shows: a Sketch and a Lineage replace each other.
+
+The method as written is on the left and its Sketch on the right, each line with its illustrative value and, at the
+right edge, its Origins (`base = base * 2 + 5  = 21 … ← L7–8`). Lines that do not run for the Case are dimmed and marked
+in the left column and in the editor's gutter: **×** where Lenz proved it from the branches, **~** where only the Agent
+says so; the panel's last row says which is which. Selecting a line highlights its Origins in both and opens them in
+the editor. Lines the method's code changed since are dimmed. **Compare** (C in the panel) lets a chip pick a second
+Case and shows the two Sketches side by side: a line only the first Case has in the diff's deleted tint, one only the
+second has in its inserted tint, and a value that differs in the modified colour, with the count of shared and
+differing lines below. **One Case** drops the second.
+
+Keys in the panel: Left/Right/Home/End choose a chip and Enter asks it; Down goes to the lines, where
+Up/Down/Home/End/Page keys select, Left/Right switch a Compare's sides, and Up on the first line goes back to the
+chips. N goes to the chips from any line, C turns Compare on or off, Tab or F10 leaves and Escape closes; typing and
+pastes never reach the document. **Focus Lineage or Sketch** gives an open panel the keys back. The panel takes
+half the height it shares with the editor, at most 24 rows, and a short one gives up its last row first, then its column
+heads. Below 72 columns (the TUI) or 72 characters' width (the GUI) the Sketch shows without the method, and a Compare
+unified: a line only the first Case has marked `-`, one only the second has marked `+`, and a shared line's two values
+as `= 8 → 4`. Parity gaps: the GUI also shows the pointer over a chip; the TUI marks the shown Case with `[ ]` besides
+its colour. The method's column has no syntax colours in either.
 
 **Sketch Class for State…** (with AI Features on) does the same for the class, module or object at the caret, for one value
 of one of its fields. A Rust type is its struct with every impl of it in the file, and a Bash file is its own module.
-The same picker, titled `Sketch Order for State…`, proposes states from the fields' declared types and values, the
-branches on them in every method, and the constants the class's code assigns them (`status = :paid · 1 write`), then
-**Other State:** for a typed one. The Agent retells each method that runs in that state, grouped by method, and the
-editor fades the lines Lenz proves cannot run (×) or the Agent says do not (~), across all the methods. Compare asks a
-second state, and the panel's State… (N) asks another. Parity gap: none in behaviour. Not read: fields set through
-setters or reflection, and a Rust struct declared in another file.
+Its chips are states proposed from the fields' declared types and values, the branches on them in every method, and the
+constants the class's code assigns them (`:paid · 1 write`); **Other…** takes a typed one. The Agent retells each method
+that runs in that state, grouped by method, and the fades run across all the methods. Compare picks a second state.
+Parity gap: none in behaviour. Not read: fields set through setters or reflection, and a Rust struct declared in
+another file.
 
 **Navigate › Record Values…** (with AI Features on; the Lineage panel's Record) replaces a shown Lineage's example values
 with values from one real run, in a trusted folder whose asked file's language has a recipe. The core runs it for both
@@ -551,9 +559,9 @@ The AI features are replayed through both adapters with the same keys and comman
 - AI Agents…: set an Agent up and confirm the first send.
 - Lineage: ask from the menu, open another file while the Agent works, Cancel, drop the late answer, ask again from
   the origin, step Replay with R, arrows, Home and End, ask the narrowed Why Can This Be Nil?, then close.
-- Sketch: pick a typed Case and a proposed second Case with Compare Cases…, select lines across both, dismiss N's
-  picker, then close.
-- Sketch Class for State…: pick a proposed state, compare it with a second, dismiss N's picker of states, then close.
+- Sketch: open the panel, type a Case through Other…, pick a second from the chips with Compare, select lines across
+  both, go back to the chips, dismiss the picker, leave with Tab and return with Focus Lineage or Sketch, then close.
+- Sketch Class for State…: pick a proposed state, compare it with a second, go back to one, then close.
 - Record Values…: cancel the plan, run it and check the recorded chips, cancel a running driver through the
   terminal's Stop question, and Keep and Remove the files a run adds.
 - AI Chat: open it from the menu, type a question and send it, choose a chat command and another command from a

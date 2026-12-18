@@ -1,209 +1,232 @@
 //! The Sketch panel at the bottom and the Case picker: the core's Sketch ([`code_core::agent::sketch`]) drawn in
-//! cells. The panel shows the Case, how each run went, the fade legend, then the Sketch's lines with their values
-//! and Origins; a Compare shows both Cases side by side, or unified (`-` and `+`) where the panel is narrow. The
-//! picker lists the proposed Cases and a typed one. Keys, clicks and the wheel go through the core's Sketch commands;
-//! the adapter keeps only scroll and focus.
+//! cells. The panel shows the unit's Cases as chips, the original beside the Sketch (its lines that cannot run marked
+//! and dim, those the picked line came from lit), or a Compare's two Cases; narrow ones show the Sketch alone and a
+//! Compare unified (`-` and `+`). `Other…` opens the picker, which lists the proposed Cases and a typed one. Which
+//! rows and columns things take ([`code_core::agent::sketch::panel`]) and what the keys do come from the core; the
+//! adapter keeps only scroll and focus.
 use super::*;
-use code_core::agent::sketch::{Cell, Part, Picker, SketchView, FADE_LEGEND};
+use code_core::agent::chat::rows::{legible, lift, quiet};
+use code_core::agent::sketch::panel;
+use code_core::agent::sketch::{fade_mark, Cell, ChipState, Part, Pick, Picker, SketchView, Tint};
 use code_core::session::{PickerCommand, SketchCommand};
 use crate::app::{core_key, key_press};
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 
-/// The narrowest list that shows a Compare side by side; narrower ones show it unified.
-const SIDE_BY_SIDE: u16 = 72;
-
-/// The rows above the list: the header, one status line per Case and, once a Sketch is shown, the fade legend.
-fn head(view: &SketchView) -> u16 {
-    let legend = view.runs.first().is_some_and(|r| r.sketch.is_some());
-    1 + view.runs.len() as u16 + u16::from(legend)
-}
-
-/// A part's foreground: the code, its value (accent; a value that differs from the other Case's in the modified
-/// color), and dim Origins and marks. A stale line is dim throughout.
-fn part_fg(part: Part, stale: bool, p: &Palette) -> u32 {
-    match part {
-        _ if stale => p.dim,
-        Part::Text => p.fg,
-        Part::Value => p.accent,
-        Part::Changed => p.edge[2],
-        Part::Dim => p.dim,
-    }
-}
-
-/// Draws `parts` from `x` on row `y` within `right`.
-fn parts_at(buf: &mut Buffer, (x, y, right): (u16, u16, u16), parts: &[(String, Part)], stale: bool, bg: u32, p: &Palette) {
-    let mut x = x;
-    for (text, part) in parts {
-        if x >= right { break; }
-        let width = (text.width() as u16).min(right - x);
-        line(buf, Rect::new(x, y, width, 1), text, style(part_fg(*part, stale, p), bg));
+/// Draws a line's parts in `area` on `bg`: the code, its value (accent; one that differs from the other Case's in
+/// the modified color) on a ground of its own, dim Origins and marks. A stale line is dim throughout.
+fn parts_at(buf: &mut Buffer, area: Rect, parts: Vec<(String, Part)>, stale: bool, bg: u32, p: &Palette) {
+    let mut x = area.x;
+    for (text, part) in panel::fit(parts, usize::from(area.width)) {
+        let on = if matches!(part, Part::Value | Part::Changed) && bg == p.sidebar_bg { lift(p) } else { bg };
+        let fg = match part {
+            _ if stale => quiet(p, on),
+            Part::Text => p.fg,
+            Part::Value => legible(p, p.accent, on),
+            Part::Changed => legible(p, p.edge[2], on),
+            Part::Dim | Part::Origins => quiet(p, on),
+        };
+        let width = (text.width() as u16).min(area.right().saturating_sub(x));
+        line(buf, Rect::new(x, area.y, width, 1), &text, style(fg, on));
         x = x.saturating_add(width);
     }
 }
 
 impl App {
-    /// Rows the list shows at once, as last drawn.
-    fn sketch_page(&self) -> usize { (self.layout.sketch_list.height as usize).max(1) }
-
-    /// Selects the cell of list row `index` (clamped): its left cell, or the right one when `right` and it has one.
-    fn sketch_select(&mut self, index: impl FnOnce(usize, usize) -> usize, right: Option<bool>) {
-        let Some(view) = self.session.state().sketch() else { return };
-        let rows = view.list();
-        if rows.is_empty() { return; }
-        let at = view.selected_row(&rows).unwrap_or(0);
-        let to = index(at, rows.len()).min(rows.len() - 1);
-        let Some(row) = rows.get(to) else { return };
-        // Left/Right pick a side; Up/Down keep the side the selection is on where the row has it.
-        let side = right.unwrap_or_else(|| view.selected.is_some_and(|(run, _)| run == 1));
-        let cell = if side { row.right.as_ref().or(row.left.as_ref()) } else { row.left.as_ref().or(row.right.as_ref()) };
-        if let Some(Cell { run, line, .. }) = cell { self.dispatch(Command::Sketch(SketchCommand::Select { run: *run, line: *line })); }
+    /// Gives the Sketch panel the keys, taking them from every other panel and from the terminal.
+    pub(crate) fn focus_sketch(&mut self) {
+        if self.session.state().terminal().focused() { self.terminal_command(code_core::terminal::Command::Focus(false)); }
+        (self.sketch_focus, self.lineage_focus, self.log_focus) = (true, false, false);
     }
 
-    /// A key while the Sketch list has focus. `false` passes it on: it leaves the panel.
+    /// Gives the open Lineage or Sketch panel the keys. Only one that is on screen: a key must not reach (and Escape
+    /// close) one that is not.
+    pub(crate) fn focus_agent_panel(&mut self) {
+        if !self.layout.sketch.is_empty() { self.focus_sketch(); }
+        else if !self.layout.lineage.is_empty() {
+            self.focus_sketch();
+            (self.sketch_focus, self.lineage_focus) = (false, true);
+        }
+    }
+
+    /// A key while the Sketch panel has focus. `false` passes it on: it leaves the panel.
     pub(crate) fn sketch_key(&mut self, key: KeyEvent) -> bool {
-        if key_press(key).and_then(|press| self.session.key_command(&press)) == Some(CommandId::FindAction) {
+        if key_press(key).and_then(|press| self.session.key_command(&press)) == Some(CommandId::FindAction)
+            || matches!(key.code, KeyCode::Tab | KeyCode::BackTab | KeyCode::F(10))
+        {
             self.sketch_focus = false;
             return false;
         }
-        let page = self.sketch_page();
-        let plain = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
-        let comparing = self.session.state().sketch().is_some_and(|v| v.runs.len() > 1);
-        let another = self.session.state().sketch().map_or(CommandId::SketchCase, |v| v.scope.command());
-        match key.code {
-            KeyCode::Esc => self.run(CommandId::CloseSketch),
-            KeyCode::Up => self.sketch_select(|at, _| at.saturating_sub(1), None),
-            KeyCode::Down => self.sketch_select(|at, _| at + 1, None),
-            KeyCode::PageUp => self.sketch_select(|at, _| at.saturating_sub(page), None),
-            KeyCode::PageDown => self.sketch_select(|at, _| at + page, None),
-            KeyCode::Home => self.sketch_select(|_, _| 0, None),
-            KeyCode::End => self.sketch_select(|_, len| len - 1, None),
-            KeyCode::Enter => self.sketch_select(|at, _| at, None),
-            KeyCode::Left => self.sketch_select(|at, _| at, Some(false)),
-            KeyCode::Right => self.sketch_select(|at, _| at, Some(true)),
-            KeyCode::Char('c') if plain => self.run(if comparing { CommandId::SketchEndCompare } else { CommandId::SketchCompare }),
-            KeyCode::Char('n') if plain => self.run(another),
-            KeyCode::Tab | KeyCode::BackTab | KeyCode::F(10) => {
-                self.sketch_focus = false;
-                return false;
-            }
-            _ => {}
-        }
+        let page = usize::from(self.layout.sketch_list.height).max(1);
+        if let Some(Some(command)) = core_key(key, |press| self.session.sketch_key(press, page)) { self.dispatch(command); }
         true
     }
 
-    /// A pointer event over the Sketch panel: a control runs, a line is selected (in a Compare, on the side
-    /// clicked), the wheel scrolls.
+    /// A pointer event over the Sketch panel: a control or a chip runs, a line is selected (in a Compare, on the side
+    /// clicked), the wheel scrolls the column under it.
     pub(crate) fn sketch_mouse(&mut self, event: MouseEvent) {
         let point = ratatui::layout::Position::new(event.column, event.row);
-        let list = self.layout.sketch_list;
-        let rows = self.session.state().sketch().map_or(0, |v| v.list().len());
+        let (list, original) = (self.layout.sketch_list, self.layout.sketch_original);
+        let Some(view) = self.session.state().sketch() else { return };
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                self.sketch_focus = true;
-                self.lineage_focus = false;
-                self.log_focus = false;
-                if self.session.state().terminal().focused() { self.terminal_command(code_core::terminal::Command::Focus(false)); }
+                let index = self.sketch_scroll + usize::from(event.row.saturating_sub(list.y));
+                let right = original.is_empty() && self.layout.sketch_divider.is_some_and(|x| event.column > x);
+                let line = if list.contains(point) { view.select_row(&view.list(), index, right) } else { None };
+                self.focus_sketch();
                 if let Some((id, _)) = self.layout.controls.iter().find(|(_, rect)| rect.contains(point)) { return self.run(*id); }
-                if list.contains(point) {
-                    let index = self.sketch_scroll + usize::from(event.row - list.y);
-                    let right = self.layout.sketch_divider.map(|x| event.column > x);
-                    if index < rows { self.sketch_select(|_, _| index, Some(right.unwrap_or(false))); }
-                }
+                let chip = self.layout.sketch_chips.iter().find(|(rect, _)| rect.contains(point)).map(|(_, pick)| SketchCommand::Pick(*pick));
+                if let Some(command) = chip.or(line) { self.dispatch(Command::Sketch(command)); }
             }
-            MouseEventKind::ScrollUp => self.sketch_scroll = self.sketch_scroll.saturating_sub(3),
-            MouseEventKind::ScrollDown => self.sketch_scroll = (self.sketch_scroll + 3).min(rows.saturating_sub(list.height as usize)),
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                let (scroll, count) = if original.contains(point) { (&mut self.sketch_lines, view.original_len()) } else { (&mut self.sketch_scroll, view.list().len()) };
+                let most = count.saturating_sub(usize::from(list.height));
+                *scroll = if event.kind == MouseEventKind::ScrollUp { scroll.saturating_sub(3) } else { (*scroll + 3).min(most) };
+            }
             _ => {}
         }
     }
 
     pub(super) fn draw_sketch(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, body: &mut Rect, p: &Palette) {
-        geometry.sketch_divider = None;
-        let Some(view) = self.session.state().sketch() else {
+        let state = self.session.state();
+        let height = panel::height(usize::from(body.height)) as u16;
+        // Not on screen: the keys go back to the text, never to a panel nobody sees.
+        let Some(view) = state.sketch().filter(|_| height > 0 && body.width > 2) else {
             self.sketch_focus = false;
-            self.sketch_seen = None;
+            if state.sketch().is_none() { self.sketch_seen = None; }
             return;
         };
-        let height = (body.height * 2 / 5).min(16);
         let area = Rect::new(body.x, body.bottom().saturating_sub(height), body.width, height);
         body.height = body.height.saturating_sub(height);
         geometry.sketch = area;
-        if area.is_empty() { return; }
         let buf = frame.buffer_mut();
+        let (ground, dim, failed) = (lift(p), quiet(p, p.sidebar_bg), legible(p, p.error, p.sidebar_bg));
         fill(buf, area, style(p.fg, p.sidebar_bg));
-        // The header: the Case, then the controls from the right, as many as fit.
+        fill(buf, Rect::new(area.x, area.y, area.width, 1), style(p.fg, p.header_bg));
+        // The header: the controls from the right, as many as fit, then the title and what the panel is.
         let mut x = area.right();
         for (id, label) in view.controls() {
             let width = label.width() as u16 + 2;
             if x.saturating_sub(area.x) < width + 8 { break; }
             x -= width;
             let rect = Rect::new(x, area.y, width, 1);
-            let fg = if self.session.disabled(id).is_some() { p.dim } else { p.accent };
+            let fg = if self.session.disabled(id).is_some() { quiet(p, p.header_bg) } else { legible(p, p.accent, p.header_bg) };
             line(buf, rect, &format!(" {label} "), style(fg, p.header_bg));
             geometry.controls.push((id, rect));
         }
-        let focus = if self.sketch_focus { p.accent } else { p.fg };
-        line(buf, Rect::new(area.x, area.y, x - area.x, 1), &format!(" {}", view.title()), style(focus, p.header_bg));
-        // One status line per Case, then the fade legend once a Sketch is shown.
-        let mut y = area.y + 1;
-        for (text, failed) in view.status_lines() {
-            if y >= area.bottom() { break; }
-            line(buf, Rect::new(area.x + 1, y, area.width.saturating_sub(2), 1), &text, style(if failed { p.error } else { p.dim }, p.sidebar_bg));
-            y += 1;
+        let inner = Rect::new(area.x + 1, area.y + 1, area.width - 2, area.height - 1);
+        let cols = usize::from(inner.width);
+        let room = usize::from(x.saturating_sub(inner.x));
+        let title = code_core::chrome::ellipsize(&view.title(), room);
+        let wide = title.width() + 2;
+        line(buf, Rect::new(inner.x, area.y, room as u16, 1), &title, style(if self.sketch_focus { legible(p, p.accent, p.header_bg) } else { p.fg }, p.header_bg));
+        if wide + SketchView::BADGE.width() < room { line(buf, Rect::new(inner.x + wide as u16, area.y, (room - wide) as u16, 1), SketchView::BADGE, style(quiet(p, p.header_bg), p.header_bg)); }
+
+        let strip = view.strip();
+        let readable = state.sketch_original(0, 1).is_some();
+        let plan = view.plan(&strip, cols, usize::from(height), readable);
+        if let Some(wide) = plan.lead { line(buf, Rect::new(inner.x, inner.y, wide as u16, 1), &code_core::chrome::ellipsize(&strip.lead, wide), style(dim, p.sidebar_bg)); }
+        // A Case is on a ground of its own, the shown one in brackets, the one the keys are on selected.
+        for placed in &plan.chips {
+            let Some(chip) = strip.chips.get(placed.chip) else { continue };
+            let rect = Rect::new(inner.x + placed.columns.start as u16, inner.y + placed.row as u16, placed.columns.len() as u16, 1);
+            let keys = self.sketch_focus && view.chip == Some(placed.chip);
+            let (shown, case) = (chip.state == ChipState::Shown, matches!(chip.pick, Pick::Case(_)));
+            let bg = if keys { p.selected_bg } else if shown || case { ground } else { p.sidebar_bg };
+            let fg = if chip.state == ChipState::Off { quiet(p, bg) } else if shown || !case { legible(p, p.accent, bg) } else { p.fg };
+            let text = code_core::chrome::ellipsize(&chip.text(), placed.columns.len().saturating_sub(2));
+            let text = if shown { format!("[{text}]") } else { format!(" {text} ") };
+            line(buf, rect, &text, if keys { style(fg, bg).add_modifier(Modifier::BOLD) } else { style(fg, bg) });
+            geometry.sketch_chips.push((rect, chip.pick));
         }
-        if view.runs.first().is_some_and(|r| r.sketch.is_some()) && y < area.bottom() {
-            line(buf, Rect::new(area.x + 1, y, area.width.saturating_sub(2), 1), FADE_LEGEND, style(p.dim, p.sidebar_bg));
+        // The columns: `split` cells for the left one, the last of them the divider.
+        let divider = plan.split.map(|wide| inner.x + wide as u16 - 1);
+        let left = divider.map_or(inner, |d| Rect { width: d.saturating_sub(inner.x + 1), ..inner });
+        let right = divider.map_or(inner, |d| Rect { x: d + 2, width: inner.right().saturating_sub(d + 2), ..inner });
+        geometry.sketch_divider = divider;
+        let heads = inner.y + plan.strip as u16;
+        for (n, pair) in plan.heads.iter().enumerate() {
+            for (column, head) in [left, right].into_iter().zip(pair) {
+                let Some((text, bad)) = head else { continue };
+                line(buf, Rect::new(column.x, heads + n as u16, column.width, 1), &code_core::chrome::ellipsize(text, usize::from(column.width)), style(if *bad { failed } else { dim }, p.sidebar_bg));
+            }
         }
-        let top = area.y.saturating_add(head(view)).min(area.bottom());
-        let list = Rect::new(area.x, top, area.width, area.bottom() - top);
+        let bottom = area.bottom() - u16::from(plan.footer.is_some());
+        let top = (heads + plan.heads.len() as u16).min(bottom);
+        for y in heads..bottom { if let Some(x) = divider { line(buf, Rect::new(x, y, 1, 1), "│", style(p.border, p.sidebar_bg)); } }
+        let compare = view.comparison.is_some();
+        let beside = divider.filter(|_| !compare);
+        let list = beside.map_or(Rect::new(area.x, top, area.width, bottom - top), |d| Rect::new(d + 1, top, area.right() - d - 1, bottom - top));
         geometry.sketch_list = list;
-        let visible = list.height as usize;
-        let log = view.log();
-        if !log.is_empty() {
-            // No Sketch yet: the run's latest progress lines and how it ended.
-            for (i, text) in log.iter().skip(log.len().saturating_sub(visible)).enumerate() {
-                line(buf, Rect::new(list.x + 1, list.y + i as u16, list.width.saturating_sub(2), 1), text, style(p.dim, p.sidebar_bg));
-            }
-            self.sketch_scroll = 0;
-            return;
-        }
+        let visible = usize::from(list.height);
+
         let rows = view.list();
-        // Follow the selection when it changed (a click, a key, a new Case), else keep the user's scroll.
+        // Follow the selection when it changed (a click, a key, a new Case), else keep the user's scrolls.
         let selected = view.selected_row(&rows);
-        let seen = (view.selected, view.runs.len());
+        let seen = (view.id, view.selected, view.runs.len());
         if self.sketch_seen != Some(seen) {
+            if self.sketch_seen.is_none_or(|(id, ..)| id != view.id) { (self.sketch_scroll, self.sketch_lines) = (0, 0); }
             self.sketch_seen = Some(seen);
-            if let Some(at) = selected {
-                if at < self.sketch_scroll { self.sketch_scroll = at; }
-                if visible > 0 && at >= self.sketch_scroll + visible { self.sketch_scroll = at + 1 - visible; }
-            }
+            if let Some(at) = selected { self.sketch_scroll = panel::reveal(self.sketch_scroll, at..at + 1, visible); }
+            if let Some(lit) = view.lit_rows() { self.sketch_lines = panel::reveal(self.sketch_lines, lit, visible); }
         }
         self.sketch_scroll = self.sketch_scroll.min(rows.len().saturating_sub(visible));
-        let side_by_side = rows.iter().any(|r| r.compare) && list.width >= SIDE_BY_SIDE;
-        let half = list.width / 2;
-        if side_by_side { geometry.sketch_divider = Some(list.x + half); }
-        for (i, row) in rows.iter().enumerate().skip(self.sketch_scroll).take(visible) {
-            let y = list.y + (i - self.sketch_scroll) as u16;
-            let chosen = selected == Some(i);
-            let selected_bg = if self.sketch_focus { p.selected_bg } else { p.fold_bg };
+        self.sketch_lines = self.sketch_lines.min(view.original_len().saturating_sub(visible));
+        if let Some(d) = beside {
+            let column = Rect::new(area.x, top, d - area.x, bottom - top);
+            geometry.sketch_original = column;
+            let lines = state.sketch_original(self.sketch_lines, visible).unwrap_or_default();
+            let digits = lines.last().map_or(1, |l| l.number.to_string().len());
+            for (n, original) in lines.iter().enumerate() {
+                let row = Rect::new(column.x, column.y + n as u16, column.width, 1);
+                let on = if original.lit { ground } else { p.sidebar_bg };
+                fill(buf, row, style(p.fg, on));
+                let number = format!("{:>digits$} {} ", original.number, original.fade.map_or(" ", fade_mark));
+                let gutter = (number.width() as u16).min(left.width);
+                line(buf, Rect::new(left.x, row.y, gutter, 1), &number, style(if original.lit { legible(p, p.accent, on) } else { quiet(p, on) }, on));
+                line(buf, Rect::new(left.x + gutter, row.y, left.width - gutter, 1), &original.text, style(if original.fade.is_some() { quiet(p, on) } else { p.fg }, on));
+            }
+        }
+        if rows.is_empty() {
+            for (n, (text, bad)) in plan.notes.iter().skip(plan.notes.len().saturating_sub(visible)).enumerate() {
+                line(buf, Rect::new(right.x, list.y + n as u16, right.width, 1), text, style(if *bad { failed } else { dim }, p.sidebar_bg));
+            }
+        }
+        let keys_on_list = self.sketch_focus && view.chip.is_none();
+        for (n, row) in rows.iter().skip(self.sketch_scroll).take(visible).enumerate() {
+            let y = list.y + n as u16;
+            let holds = |cell: Option<&Cell>| cell.is_some_and(|c| Some((c.run, c.line)) == view.selected);
             // A line only the first Case has reads as deleted, one only the second has as inserted, as in a diff.
             let bg = |cell: Option<&Cell>| match (row.compare, row.left.is_some(), row.right.is_some()) {
-                _ if chosen && cell.is_some_and(|c| Some((c.run, c.line)) == view.selected) => selected_bg,
-                (true, true, false) => p.block[1],
-                (true, false, true) => p.block[0],
-                _ if chosen && !side_by_side => selected_bg,
+                _ if cell.is_none() => p.sidebar_bg,
+                _ if holds(cell) => if keys_on_list { p.selected_bg } else { p.fold_bg },
+                (true, true, false) => Tint::First.colors(p).0,
+                (true, false, true) => Tint::Second.colors(p).0,
                 _ => p.sidebar_bg,
             };
-            if side_by_side {
-                draw_side(buf, Rect::new(list.x, y, half, 1), row.left.as_ref(), row.differs, bg(row.left.as_ref()), p);
-                let divider = Rect::new(list.x + half, y, 1, 1);
-                line(buf, divider, "│", style(p.border, p.sidebar_bg));
-                draw_side(buf, Rect::new(list.x + half + 1, y, list.width.saturating_sub(half + 1), 1), row.right.as_ref(), row.differs, bg(row.right.as_ref()), p);
-            } else {
-                let rect = Rect::new(list.x, y, list.width, 1);
-                let bg = bg(row.first());
-                fill(buf, rect, style(p.fg, bg));
-                let stale = row.first().is_some_and(|c| c.stale);
-                parts_at(buf, (list.x, y, list.right()), &row.unified(), stale, bg, p);
+            let mut side = |cell: Option<&Cell>, parts: Vec<(String, Part)>, ground: Rect, column: Rect| {
+                let bg = bg(cell);
+                fill(buf, Rect { y, height: 1, ..ground }, style(p.fg, bg));
+                parts_at(buf, Rect { y, height: 1, ..column }, parts, cell.is_some_and(|c| c.stale), bg, p);
+            };
+            match divider.filter(|_| compare) {
+                Some(d) => {
+                    for (cell, ground, column) in [(row.left.as_ref(), Rect { width: d - list.x, ..list }, left), (row.right.as_ref(), Rect { x: d + 1, width: list.right() - d - 1, ..list }, right)] {
+                        side(cell, cell.map(|c| c.parts(row.differs)).unwrap_or_default(), ground, column);
+                    }
+                }
+                None => side(if holds(row.right.as_ref()) { row.right.as_ref() } else { row.first() }, row.unified(), list, right),
+            }
+        }
+        if let Some(footer) = &plan.footer {
+            let text = code_core::chrome::ellipsize(&footer.text, cols);
+            line(buf, Rect::new(inner.x, bottom, inner.width, 1), &text, style(dim, p.sidebar_bg));
+            let mut x = inner.x + text.width() as u16 + 2;
+            for (which, text) in &footer.tints {
+                let width = text.width() as u16 + 2;
+                if x + width > inner.right() { break; }
+                let (bg, fg) = which.colors(p);
+                line(buf, Rect::new(x, bottom, width, 1), &format!(" {text} "), style(fg, bg));
+                x += width + 1;
             }
         }
     }
@@ -227,11 +250,7 @@ impl App {
     fn sync_picker(&mut self) {
         if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::CasePicker) && self.session.state().case_picker().is_none() {
             self.modal = None;
-            if self.session.state().sketch().is_some() {
-                self.sketch_focus = true;
-                self.lineage_focus = false;
-                self.log_focus = false;
-            }
+            if self.session.state().sketch().is_some() { self.focus_sketch(); }
         }
     }
 
@@ -349,11 +368,4 @@ impl App {
             }
         }
     }
-}
-
-/// One side of a Compare row: its parts in its column, or nothing on the side that lacks the line.
-fn draw_side(buf: &mut Buffer, rect: Rect, cell: Option<&Cell>, differs: bool, bg: u32, p: &Palette) {
-    fill(buf, rect, style(p.fg, bg));
-    let Some(cell) = cell else { return };
-    parts_at(buf, (rect.x, rect.y, rect.right()), &cell.parts(differs), cell.stale, bg, p);
 }

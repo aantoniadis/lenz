@@ -1,8 +1,9 @@
-//! Sketch through the terminal's real keys, pastes, clicks and the wheel: the Case picker from the command palette,
-//! the panel's lines with values and Origins, the editor's fades and Origin highlight, Compare side by side and
-//! unified, tiny terminals, scroll clamping, Cancel and dismissal. A scripted Agent answers; no file changes.
+//! Sketch through the terminal's real keys, pastes, clicks and the wheel: the panel from the command palette with its
+//! Cases as chips, `Other…` and its picker, the original beside the Sketch's lines with values and Origins, the
+//! editor's fades and Origin highlight, Compare side by side and unified, tiny terminals, scroll clamping, Cancel and
+//! dismissal. A scripted Agent answers; no file changes.
 use super::*;
-use code_core::agent::sketch::{Status, FADE_LEGEND};
+use code_core::agent::sketch::{Pick, SketchView, Status, FADE_LEGEND};
 use code_core::session::sketch_demo::{express, pickup, LOCAL, ORDERS, SHIPPING};
 use code_core::session::{AgentsPaths, CommandId, ScriptedAgent, TestAgentsHost};
 use lenz_content::goto::LineColumn;
@@ -37,12 +38,30 @@ fn palette(a: &mut App, label: &str) {
     key(a, KeyCode::Enter, KeyModifiers::NONE);
 }
 
-/// Opens the picker from the palette and waits for its proposals.
-fn open_picker(a: &mut App, label: &str) {
+/// Opens the panel from the palette and waits for its Cases: no dialog, and the keys are on its chips.
+fn open_panel(a: &mut App, label: &str) {
     palette(a, label);
-    assert!(a.modal.as_ref().is_some_and(|m| m.kind == Prompt::CasePicker), "the picker opens");
-    settle(a, |a| a.session.state().case_picker().is_some_and(|p| !p.loading));
+    assert!(a.modal.is_none() && a.sketch_focus, "the panel opens and takes the keys");
+    settle(a, |a| a.session.state().sketch().is_some_and(|v| !v.cases.loading));
+    draw(a, 120, 30);
 }
+
+/// Clicks the chip that picks `pick`.
+fn press_chip(a: &mut App, pick: Pick) {
+    let (rect, _) = a.layout.sketch_chips.iter().find(|(_, p)| *p == pick).copied().unwrap_or_else(|| panic!("no {pick:?} chip"));
+    click(a, rect.x + 1, rect.y);
+}
+
+/// The picker that `Other…` opens over the panel.
+fn open_picker(a: &mut App) {
+    press_chip(a, Pick::Other);
+    assert!(a.modal.as_ref().is_some_and(|m| m.kind == Prompt::CasePicker), "Other… opens the picker");
+}
+
+fn keys(a: &mut App, codes: &[KeyCode]) { for code in codes { key(a, *code, KeyModifiers::NONE); } }
+
+/// The panel's text is readable in a dark and a light theme.
+fn shot(a: &mut App, width: u16, height: u16, name: &str) { super::chat::shot_of(a, width, height, name, |a| a.layout.sketch); }
 
 fn run_done(a: &App, run: usize) -> bool { a.session.state().sketch().and_then(|v| v.runs.get(run)).is_some_and(|r| r.status == Status::Done) }
 
@@ -66,11 +85,8 @@ fn unchanged(a: &mut App, root: &Path) {
 fn tui_ai_features_off_takes_the_sketch_panel_its_marks_and_the_status_item_away() {
     let dir = tempfile::tempdir().unwrap();
     let (mut a, root) = sketch_app(dir.path());
-    open_picker(&mut a, "Sketch for Case");
-    key(&mut a, KeyCode::Up, KeyModifiers::NONE);
-    key(&mut a, KeyCode::Down, KeyModifiers::NONE);
-    key(&mut a, KeyCode::Down, KeyModifiers::NONE);
-    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    open_panel(&mut a, "Sketch for Case");
+    keys(&mut a, &[KeyCode::Right, KeyCode::Enter]);
     settle(&mut a, |a| run_done(a, 0));
     let tab = a.session.state().active().unwrap().id();
     let screen = draw_screen(&mut a, 120, 30);
@@ -98,8 +114,9 @@ fn tui_ai_features_off_takes_the_sketch_panel_its_marks_and_the_status_item_away
 
     palette(&mut a, "AI Features");
     assert!(a.session.state().ai_on() && a.session.state().sketch().is_none(), "on again, nothing comes back by itself");
-    open_picker(&mut a, "Sketch for Case");
+    open_panel(&mut a, "Sketch for Case");
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(a.session.state().sketch().is_none());
     unchanged(&mut a, &root);
 }
 
@@ -107,13 +124,21 @@ fn tui_ai_features_off_takes_the_sketch_panel_its_marks_and_the_status_item_away
 fn tui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks() {
     let dir = tempfile::tempdir().unwrap();
     let (mut a, root) = sketch_app(dir.path());
-    open_picker(&mut a, "Sketch for Case");
+    open_panel(&mut a, "Sketch for Case");
+    // The method beside an empty Sketch, its Cases as chips and the keys on the first.
+    let screen = draw_screen(&mut a, 120, 30);
+    for said in ["Sketch of cost", SketchView::BADGE, "speed =", " :pickup · 1 caller ", " :express · 2 callers ", "Other…", "Compare", "Original · 12 lines", "Pick a Case above", "def cost"] {
+        assert!(screen.contains(said), "{said} is missing:\n{screen}");
+    }
+    assert_eq!(a.session.state().sketch().and_then(|v| v.chip), Some(0));
+    shot(&mut a, 120, 30, "sketch-chooser");
+    // Other… opens the picker for a Case that is not proposed.
+    open_picker(&mut a);
     let screen = draw_screen(&mut a, 120, 30);
     assert!(screen.contains("Sketch cost for Case…") && screen.contains("Proposed from 3 calls read"), "{screen}");
     assert!(screen.contains("speed = :pickup · 1 caller") && screen.contains("speed = :express · 2 callers"), "{screen}");
     assert!(screen.contains("Other Case:") && screen.contains("[Sketch]") && screen.contains("[Cancel]"), "{screen}");
-    // Typing goes to the picker's field, never the document; Down picks :express and Enter asks it.
-    key(&mut a, KeyCode::Up, KeyModifiers::NONE);
+    // Typing goes to the picker's field, never the document; Down wraps to :pickup, then :express, and Enter asks it.
     a.handle(Event::Paste("speed".into()));
     assert_eq!(a.session.state().case_picker().map(|p| p.typed.as_str()), Some("speed"));
     key(&mut a, KeyCode::Down, KeyModifiers::NONE);
@@ -124,8 +149,13 @@ fn tui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks() {
     let screen = draw_screen(&mut a, 120, 30);
     if std::env::var_os("LENZ_SHOW").is_some() { for r in rows(&screen, 120) { eprintln!("{r}"); } }
     assert!(screen.contains("cost for speed = :express") && screen.contains("3 lines · 4 of 12 faded"), "{screen}");
-    assert!(screen.contains(FADE_LEGEND), "{screen}");
-    assert!(screen.contains("base = base * 2 + 5  = 21  ← 7–8"), "a line with its value and Origins:\n{screen}");
+    assert!(screen.contains(FADE_LEGEND) && screen.contains("[:express · 2 callers]"), "the shown Case is marked without color:\n{screen}");
+    let line = rows(&screen, 120).into_iter().find(|r| r.contains("base = base * 2 + 5  = 21")).unwrap_or_else(|| panic!("a line with its value:\n{screen}"));
+    assert!(line.trim_end().ends_with("← L7–8"), "its Origins end at the right edge: {line}");
+    // The Original column fades the same lines as the editor, with the same marks.
+    let original = a.layout.sketch_original;
+    let beside: Vec<String> = rows(&screen, 120)[original.y as usize..original.bottom() as usize].iter().map(|r| r.chars().take(original.width as usize).collect()).collect();
+    assert!(beside.iter().any(|r| r.contains(" 5 × ") && r.contains("return 0")) && beside.iter().any(|r| r.contains(" 9 ~ ") && r.contains("else")), "{beside:#?}");
     // The editor dims and marks faded lines: `return 0` cannot run, the Agent says the else does not.
     let pane = a.layout.panes.first().map(|g| g.text).unwrap();
     let shown = rows(&screen, 120);
@@ -137,10 +167,15 @@ fn tui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks() {
     a.handle(Event::Paste("must not reach the document".into()));
     unchanged(&mut a, &root);
 
-    // Down selects the second line: its Origins are highlighted in the editor; End then Up; a click on a row.
+    // Down leaves the chips for the list, then selects the second line: its Origins are highlighted in the editor and
+    // lit in the Original column; End then Up; a click on a row.
     let tab = a.session.state().active().unwrap().id();
     key(&mut a, KeyCode::Down, KeyModifiers::NONE);
+    assert_eq!(selected(&a), Some((0, 0)));
+    key(&mut a, KeyCode::Down, KeyModifiers::NONE);
     assert_eq!(selected(&a), Some((0, 1)));
+    shot(&mut a, 120, 30, "sketch-line");
+    assert!(a.session.state().sketch_original(0, 12).unwrap().iter().filter(|l| l.lit).map(|l| l.number).eq([7, 8]));
     assert_eq!(a.session.state().sketch_origins(tab), std::iter::once(6..=7).collect::<Vec<_>>());
     key(&mut a, KeyCode::End, KeyModifiers::NONE);
     assert_eq!(selected(&a), Some((0, 2)));
@@ -157,6 +192,11 @@ fn tui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks() {
     assert!(!a.sketch_focus);
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
     assert!(a.session.state().sketch().is_some());
+    // The command gives the panel the keys back, and so does a click on it.
+    palette(&mut a, "Focus Lineage or Sketch");
+    assert!(a.sketch_focus);
+    key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
+    assert!(!a.sketch_focus);
     draw(&mut a, 120, 30);
     let list = a.layout.sketch_list;
     click(&mut a, list.x + 2, list.y + 1);
@@ -172,17 +212,19 @@ fn tui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks() {
 fn tui_sketch_compare_side_by_side_and_unified_in_narrow_terminals() {
     let dir = tempfile::tempdir().unwrap();
     let (mut a, root) = sketch_app(dir.path());
-    // A typed Case: the typed row, pasted, then Enter.
-    open_picker(&mut a, "Sketch for Case");
-    key(&mut a, KeyCode::Up, KeyModifiers::NONE);
+    // A typed Case: Other…, pasted, then Enter.
+    open_panel(&mut a, "Sketch for Case");
+    open_picker(&mut a);
     a.handle(Event::Paste("speed = :express".into()));
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     settle(&mut a, |a| run_done(a, 0));
-    // c: Compare Cases…, whose typed row starts from the subject; a click picks :pickup and a second click asks it.
+    // c: the chips pick the second Case, without the first. Other… lists it too, its typed row started from the
+    // subject: a click picks :pickup and a second click asks it.
     a.session.set_sketch_env(scripted(vec![pickup()]), None);
     key(&mut a, KeyCode::Char('c'), KeyModifiers::NONE);
-    assert!(a.modal.as_ref().is_some_and(|m| m.kind == Prompt::CasePicker));
-    settle(&mut a, |a| a.session.state().case_picker().is_some_and(|p| !p.loading));
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("speed = :express compared with") && screen.contains("One Case") && a.layout.sketch_chips.len() == 3, "{screen}");
+    open_picker(&mut a);
     let screen = draw_screen(&mut a, 120, 30);
     assert!(screen.contains("Compare cost with Case…") && screen.contains("[Compare]") && screen.contains("speed = "), "{screen}");
     let (row, _) = a.layout.picker_rows.first().copied().expect("a proposal row");
@@ -198,6 +240,11 @@ fn tui_sketch_compare_side_by_side_and_unified_in_narrow_terminals() {
     let screen = draw_screen(&mut a, 120, 30);
     if std::env::var_os("LENZ_SHOW").is_some() { for r in rows(&screen, 120) { eprintln!("{r}"); } }
     assert!(screen.contains("cost: speed = :express vs speed = :pickup"), "{screen}");
+    for said in ["speed = :express: 3 lines", "speed = :pickup: 2 lines", "1 shared · 3 differ", " only :express ", " only :pickup ", "same line, another value"] {
+        assert!(screen.contains(said), "{said} is missing:\n{screen}");
+    }
+    shot(&mut a, 120, 30, "sketch-compare");
+    draw(&mut a, 120, 30);
     let divider = a.layout.sketch_divider.expect("side by side");
     let list = a.layout.sketch_list;
     let first = &rows(&screen, 120)[list.y as usize];
@@ -212,16 +259,22 @@ fn tui_sketch_compare_side_by_side_and_unified_in_narrow_terminals() {
     key(&mut a, KeyCode::End, KeyModifiers::NONE);
     assert_eq!(selected(&a), Some((1, 1)), "the last row holds only the second Case's line");
 
+    shot(&mut a, 120, 30, "sketch-compare-line");
+    shot(&mut a, 60, 24, "sketch-compare-narrow");
     // Narrow: unified, `-` only the first Case, `+` only the second, both values on a shared line.
     let screen = draw_screen(&mut a, 60, 24);
     assert!(a.layout.sketch_divider.is_none(), "unified");
     assert!(screen.contains("- base = base * 2 + 5") && screen.contains("+ return 0") && screen.contains("= 8 → 4"), "{screen}");
 
-    // One Case: the header's control ends the Compare.
+    // One Case: the strip's last chip ends the Compare; a click on a Case then shows it instead.
     draw(&mut a, 120, 30);
-    let one = control(&a, CommandId::SketchEndCompare);
-    click(&mut a, one.x + 1, one.y);
+    press_chip(&mut a, Pick::Compare);
     assert_eq!(a.session.state().sketch().map(|v| v.runs.len()), Some(1));
+    a.session.set_sketch_env(scripted(vec![pickup()]), None);
+    draw(&mut a, 120, 30);
+    press_chip(&mut a, Pick::Case(0));
+    settle(&mut a, |a| run_done(a, 0));
+    assert!(draw_screen(&mut a, 120, 30).contains("cost for speed = :pickup"));
     unchanged(&mut a, &root);
 }
 
@@ -229,24 +282,26 @@ fn tui_sketch_compare_side_by_side_and_unified_in_narrow_terminals() {
 fn tui_sketch_panel_and_picker_clamp_and_survive_tiny_terminals() {
     let dir = tempfile::tempdir().unwrap();
     let (mut a, root) = sketch_app(dir.path());
-    // The picker at tiny sizes: drawn without panics, dismissed by Escape.
-    open_picker(&mut a, "Sketch for Case");
+    // The picker at tiny sizes: drawn without panics, dismissed by Escape, which leaves the panel behind it.
+    open_panel(&mut a, "Sketch for Case");
+    open_picker(&mut a);
     for (w, h) in [(20, 6), (1, 1), (8, 3), (0, 0), (40, 8)] {
         draw(&mut a, w, h);
         assert!(a.layout.modal.bottom() <= h && a.layout.modal.right() <= w);
     }
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
     draw(&mut a, 120, 30);
-    assert!(a.modal.is_none() && a.session.state().case_picker().is_none());
+    assert!(a.modal.is_none() && a.session.state().case_picker().is_none() && a.session.state().sketch().is_some());
     // The panel: End then Up at every size keeps the scroll within the rows.
-    open_picker(&mut a, "Sketch for Case");
-    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    open_panel(&mut a, "Sketch for Case");
+    keys(&mut a, &[KeyCode::Right, KeyCode::Enter]);
     settle(&mut a, |a| run_done(a, 0));
     for (w, h) in [(20, 6), (1, 1), (40, 10), (8, 3), (0, 0), (120, 30)] {
         draw(&mut a, w, h);
         assert!(a.layout.sketch.bottom() <= h && a.layout.sketch.right() <= w);
-        key(&mut a, KeyCode::End, KeyModifiers::NONE);
-        key(&mut a, KeyCode::Up, KeyModifiers::NONE);
+        let inside = a.layout.sketch;
+        assert!(a.layout.sketch_chips.iter().map(|(r, _)| *r).chain([a.layout.sketch_list, a.layout.sketch_original]).filter(|r| !r.is_empty()).all(|r| r.intersection(inside) == r), "{w}x{h}: inside the panel");
+        keys(&mut a, &[KeyCode::Down, KeyCode::End, KeyCode::Up]);
         draw(&mut a, w, h);
         let count = a.session.state().sketch().map_or(0, |v| v.list().len());
         assert!(a.sketch_scroll <= count.saturating_sub(a.layout.sketch_list.height as usize), "{w}x{h}: scroll {}", a.sketch_scroll);
@@ -255,7 +310,9 @@ fn tui_sketch_panel_and_picker_clamp_and_survive_tiny_terminals() {
     draw(&mut a, 60, 14);
     let list = a.layout.sketch_list;
     assert!(list.height >= 1 && list.height < 3, "{list:?}");
-    key(&mut a, KeyCode::End, KeyModifiers::NONE);
+    assert!(!a.sketch_focus, "a terminal with no room for the panel took the keys back");
+    palette(&mut a, "Focus Lineage or Sketch");
+    keys(&mut a, &[KeyCode::Down, KeyCode::End]);
     draw(&mut a, 60, 14);
     let shown = a.session.state().sketch().and_then(|v| v.selected_row(&v.list())).unwrap();
     assert!((a.sketch_scroll..a.sketch_scroll + list.height as usize).contains(&shown), "the selected row is shown");
@@ -280,15 +337,16 @@ fn tui_sketch_cancel_from_the_header_while_the_agent_works() {
     let agent = scripted(vec![express()]);
     agent.hold.store(true, std::sync::atomic::Ordering::Relaxed);
     a.session.set_sketch_env(agent, None);
-    open_picker(&mut a, "Sketch for Case");
+    open_panel(&mut a, "Sketch for Case");
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
-    settle(&mut a, |a| a.session.state().sketch().is_some_and(|v| matches!(v.runs[0].status, Status::Asking { .. })));
+    settle(&mut a, |a| a.session.state().sketch().is_some_and(|v| matches!(v.runs.first().map(|r| &r.status), Some(Status::Asking { .. }))));
     let screen = draw_screen(&mut a, 100, 24);
     assert!(screen.contains("Asking local…"), "{screen}");
     let cancel = control(&a, CommandId::CancelSketch);
     click(&mut a, cancel.x + 1, cancel.y);
     let screen = draw_screen(&mut a, 100, 24);
     assert!(screen.contains("Cancelled"), "{screen}");
+    shot(&mut a, 100, 24, "sketch-cancelled");
     assert!(!a.layout.controls.iter().any(|(id, _)| *id == CommandId::CancelSketch), "Cancel goes once nothing runs");
     unchanged(&mut a, &root);
 }
@@ -304,32 +362,30 @@ fn tui_sketch_class_proposes_states_and_its_panel_asks_another_state_or_compares
     settle(&mut a, |a| a.session.state().loading().is_none() && a.session.state().current_source().is_some_and(|d| d.source().ends_with("order.rb")));
     a.dispatch(Command::GoToLine(LineColumn { line: 7, column: Some(5) }));
     settle(&mut a, |a| a.session.disabled(CommandId::SketchClass).is_none());
-    open_picker(&mut a, "Sketch Class for State");
+    open_panel(&mut a, "Sketch Class for State");
+    open_picker(&mut a);
     let screen = draw_screen(&mut a, 120, 30);
     assert!(screen.contains("Sketch Order for State…") && screen.contains("Proposed from 3 writes read"), "{screen}");
     assert!(screen.contains("status = :paid · 1 write") && screen.contains("status = :shipped · 1 write"), "{screen}");
     assert!(screen.contains("Other State:"), "{screen}");
-    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    draw(&mut a, 120, 30);
+    press_chip(&mut a, Pick::Case(0));
     settle(&mut a, |a| run_done(a, 0));
     let screen = draw_screen(&mut a, 120, 30);
-    assert!(screen.contains("Order for status = :paid") && screen.contains("@status = :shipped  = :shipped  ← 11–12"), "{screen}");
-    assert!(screen.contains("State…"), "the header asks another state:\n{screen}");
+    assert!(screen.contains("Order for status = :paid") && rows(&screen, 120).iter().any(|r| r.contains("@status = :shipped  = :shipped") && r.trim_end().ends_with("← L11–12")), "{screen}");
     let pane = a.layout.panes.first().map(|g| g.text).unwrap();
     assert!(rows(&screen, 120).iter().skip(pane.y as usize).any(|r| r.contains('×') && r.contains("raise 'not paid'")), "{screen}");
-    a.layout.controls.iter().find(|(c, _)| *c == CommandId::SketchClass).expect("a State… control");
 
-    // `n` in the panel asks another state of the class; `c` compares with a second state.
-    key(&mut a, KeyCode::Char('n'), KeyModifiers::NONE);
-    settle(&mut a, |a| a.session.state().case_picker().is_some_and(|p| !p.loading));
-    assert!(draw_screen(&mut a, 120, 30).contains("Sketch Order for State…"));
-    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
-    assert!(a.modal.is_none() && a.session.state().sketch().is_some());
-    a.sketch_focus = true;
+    // `n` in the panel goes to the shown state's chip; `c` compares with a second state, and again goes back to one.
+    keys(&mut a, &[KeyCode::Down, KeyCode::Char('n')]);
+    assert_eq!(a.session.state().sketch().and_then(|v| v.chip), Some(0));
     key(&mut a, KeyCode::Char('c'), KeyModifiers::NONE);
-    settle(&mut a, |a| a.session.state().case_picker().is_some_and(|p| !p.loading));
-    assert!(draw_screen(&mut a, 120, 30).contains("Compare Order with State…"));
-    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
-    a.sketch_focus = true;
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("status = :paid compared with") && screen.contains("One State") && a.layout.sketch_chips.len() == 4, "{screen}");
+    key(&mut a, KeyCode::Char('c'), KeyModifiers::NONE);
+    draw(&mut a, 120, 30);
+    assert_eq!(a.layout.sketch_chips.len(), 5);
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
     assert!(a.session.state().sketch().is_none());
     settle(&mut a, |a| a.session.state().loading().is_none());

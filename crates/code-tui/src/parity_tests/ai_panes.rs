@@ -265,11 +265,14 @@ fn lineage_asks_steps_cancels_and_resets_alike_in_both_adapters(cx: &mut TestApp
     assert_eq!(agents.lineage[0].asked.lock().unwrap().len(), agents.lineage[1].asked.lock().unwrap().len());
 }
 
-/// What the Case picker and a Sketch show, in the terms both adapters present.
+/// What the Case picker and a Sketch show, in the terms both adapters present: the panel's chips and the one the keys
+/// are on, and the original's lines with their fades and lights.
 #[derive(Debug, PartialEq)]
 struct SketchShown {
     picker: Option<(String, Vec<String>, usize, String, bool)>,
     title: Option<String>,
+    strip: Option<(code_core::agent::sketch::Strip, Option<usize>)>,
+    original: Option<Vec<code_core::agent::sketch::OriginalLine>>,
     runs: Vec<(String, String)>,
     selected: Option<(usize, usize)>,
     compared: bool,
@@ -283,6 +286,8 @@ fn sketch(s: &Session) -> SketchShown {
     SketchShown {
         picker: state.case_picker().map(|p| (p.title(), p.rows(), p.selected, p.typed.clone(), p.loading)),
         title: state.sketch().map(|v| v.title()),
+        strip: state.sketch().map(|v| (v.strip(), v.chip)),
+        original: state.sketch_original(0, 99),
         runs: state.sketch().map(|v| v.runs.iter().map(|r| (format!("{} = {}", r.case.subject, r.case.value), format!("{:?}", r.status))).collect()).unwrap_or_default(),
         selected: state.sketch().and_then(|v| v.selected),
         compared: state.sketch().is_some_and(|v| v.comparison.is_some()),
@@ -314,12 +319,8 @@ fn ai_features_turned_off_and_on_from_the_menu_alike_in_both_adapters(cx: &mut T
     p.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
     p.settle("Sketch for Case… enabled", |s| s.disabled(CommandId::SketchCase).is_none());
     p.command(CommandId::SketchCase);
-    p.settle("the proposals", |s| s.state().case_picker().is_some_and(|x| !x.loading));
-    p.key("up", KeyCode::Up, KeyModifiers::NONE);
-    p.key("ctrl-a", KeyCode::Char('a'), KeyModifiers::CONTROL);
-    p.visual.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("speed = :express".into())));
-    p.visual.simulate_keystrokes("ctrl-v");
-    p.tui.handle(Event::Paste("speed = :express".into()));
+    p.settle("the Cases", cases_read);
+    p.key("right", KeyCode::Right, KeyModifiers::NONE);
     p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
     p.settle("the Sketch", |s| s.state().sketch().and_then(|v| v.runs.first()).is_some_and(|r| r.status == code_core::agent::sketch::Status::Done));
     let on = p.both(ai);
@@ -342,6 +343,11 @@ fn ai_features_turned_off_and_on_from_the_menu_alike_in_both_adapters(cx: &mut T
     assert_eq!(p.files(), before);
 }
 
+fn cases_read(s: &Session) -> bool { s.state().sketch().is_some_and(|v| !v.cases.loading) }
+
+/// The strip's chips as they read.
+fn chips(shown: &SketchShown) -> Vec<String> { shown.strip.iter().flat_map(|(strip, _)| &strip.chips).map(|c| c.text()).collect() }
+
 #[gpui::test]
 fn sketch_two_cases_and_compare_alike_in_both_adapters(cx: &mut TestAppContext) {
     use code_core::session::sketch_demo::{express, pickup, ORDERS, SHIPPING};
@@ -351,12 +357,16 @@ fn sketch_two_cases_and_compare_alike_in_both_adapters(cx: &mut TestAppContext) 
     p.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
     p.settle("Sketch for Case… enabled", |s| s.disabled(CommandId::SketchCase).is_none());
 
-    // Sketch for Case… from the menu; the typed row, a pasted Case, Enter.
+    // Sketch for Case… from the menu opens the panel; its Other… chip by keys, a pasted Case, Enter.
     p.command(CommandId::SketchCase);
-    p.settle("the proposals", |s| s.state().case_picker().is_some_and(|x| !x.loading));
+    p.settle("the Cases", cases_read);
     let opened = p.both(sketch);
-    assert!(opened.picker.as_ref().is_some_and(|x| !x.1.is_empty()), "{opened:?}");
-    p.key("up", KeyCode::Up, KeyModifiers::NONE);
+    assert_eq!(chips(&opened), [":pickup · 1 caller", ":express · 2 callers", "Other…", "Compare"]);
+    assert!(opened.picker.is_none() && opened.original.as_ref().is_some_and(|lines| lines.len() == 12), "{opened:?}");
+    p.key("end", KeyCode::End, KeyModifiers::NONE);
+    p.key("left", KeyCode::Left, KeyModifiers::NONE);
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    assert!(p.both(sketch).picker.is_some_and(|x| x.0 == "Sketch cost for Case…" && x.1.len() == 2));
     p.key("ctrl-a", KeyCode::Char('a'), KeyModifiers::CONTROL);
     p.visual.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("speed = :express".into())));
     p.visual.simulate_keystrokes("ctrl-v");
@@ -367,11 +377,10 @@ fn sketch_two_cases_and_compare_alike_in_both_adapters(cx: &mut TestAppContext) 
     let first = p.both(sketch);
     assert_eq!(first.title.as_deref(), Some("cost for speed = :express"));
 
-    // c: Compare Cases…; Enter asks the proposed second Case; both Sketches line up.
+    // c: the chips pick the second Case; Enter asks the first of them; both Sketches line up.
     p.key("c", KeyCode::Char('c'), KeyModifiers::NONE);
-    p.settle("the second proposals", |s| s.state().case_picker().is_some_and(|x| !x.loading));
     let compare = p.both(sketch);
-    assert_eq!(compare.picker.as_ref().map(|x| (x.0.as_str(), x.1.clone())), Some(("Compare cost with Case…", vec!["speed = :pickup · 1 caller".to_string()])));
+    assert_eq!(chips(&compare), [":pickup · 1 caller", "Other…", "One Case"]);
     p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
     p.settle("the second Sketch", done(1));
     let both = p.both(sketch);
@@ -382,13 +391,18 @@ fn sketch_two_cases_and_compare_alike_in_both_adapters(cx: &mut TestAppContext) 
         p.key(gui, code, KeyModifiers::NONE);
         assert!(p.both(sketch).selected.is_some(), "{gui}");
     }
-    // N offers another Case; Escape there asks nothing and keeps both Sketches.
+    // N goes back to the chips, on the compared Case; Other… there and Escape ask nothing and keep both Sketches.
     p.key("n", KeyCode::Char('n'), KeyModifiers::NONE);
-    p.settle("another Case's proposals", |s| s.state().case_picker().is_some_and(|x| !x.loading));
-    assert!(p.both(sketch).picker.is_some_and(|x| x.0 == "Sketch cost for Case…"));
+    assert_eq!(p.both(sketch).strip.and_then(|(_, chip)| chip), Some(0));
+    p.key("right", KeyCode::Right, KeyModifiers::NONE);
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    assert!(p.both(sketch).picker.is_some_and(|x| x.0 == "Compare cost with Case…"));
     p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
     let kept = p.both(sketch);
     assert_eq!((kept.picker, kept.runs.len()), (None, 2));
+    // Focus Lineage or Sketch from the menu gives the panel the keys it gave up.
+    p.key("tab", KeyCode::Tab, KeyModifiers::NONE);
+    p.command(CommandId::FocusAgentPanel);
     // Escape closes the Sketch and its fades in both; no file changed.
     p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
     let closed = p.both(sketch);
@@ -535,31 +549,26 @@ fn sketch_class_states_and_compare_alike_in_both_adapters(cx: &mut TestAppContex
 
     // Sketch Class for State… from the menu proposes the states the class writes; Enter asks the first.
     p.command(CommandId::SketchClass);
-    p.settle("the states", |s| s.state().case_picker().is_some_and(|x| !x.loading));
-    let opened = p.both(sketch);
-    assert_eq!(opened.picker.as_ref().map(|x| (x.0.as_str(), x.1.clone())), Some(("Sketch Order for State…",
-        vec!["status = :paid · 1 write".to_string(), "status = :new · 1 write".into(), "status = :shipped · 1 write".into()])));
+    p.settle("the states", cases_read);
+    assert_eq!(chips(&p.both(sketch)), [":paid · 1 write", ":new · 1 write", ":shipped · 1 write", "Other…", "Compare"]);
     p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
     p.settle("the class Sketch", done(0));
     let first = p.both(sketch);
     assert_eq!(first.title.as_deref(), Some("Order for status = :paid"));
     assert!(!first.fades.is_empty(), "{first:?}");
 
-    // c: Compare with a second state; Enter asks the first proposal left.
+    // c: Compare with a second state; Enter asks the first one left.
     p.key("c", KeyCode::Char('c'), KeyModifiers::NONE);
-    p.settle("the second states", |s| s.state().case_picker().is_some_and(|x| !x.loading));
-    assert!(p.both(sketch).picker.is_some_and(|x| x.0 == "Compare Order with State…"));
+    assert_eq!(chips(&p.both(sketch)), [":new · 1 write", ":shipped · 1 write", "Other…", "One State"]);
     p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
     p.settle("the second Sketch", done(1));
     let both = p.both(sketch);
     assert_eq!((both.title.as_deref(), both.compared), (Some("Order: status = :paid vs status = :new"), true));
 
-    // n asks another state of the class; Escape keeps both Sketches; Escape closes.
-    p.key("n", KeyCode::Char('n'), KeyModifiers::NONE);
-    p.settle("another state's proposals", |s| s.state().case_picker().is_some_and(|x| !x.loading));
-    assert!(p.both(sketch).picker.is_some_and(|x| x.0 == "Sketch Order for State…"));
-    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
-    assert_eq!(p.both(sketch).runs.len(), 2);
+    // c again goes back to the first state; Escape closes.
+    p.key("c", KeyCode::Char('c'), KeyModifiers::NONE);
+    let one = p.both(sketch);
+    assert_eq!((one.title.as_deref(), one.runs.len(), one.compared), (Some("Order for status = :paid"), 1, false));
     p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
     assert_eq!(p.both(sketch).title, None);
     assert_eq!(p.files(), before);
