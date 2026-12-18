@@ -4,6 +4,38 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## One running Claude Code conversation — 2026-12-18
+
+A first real "Where Did This Come From?" (a TypeScript project, Claude Opus 5.5) was reported as 258,042 tokens. Most of
+it was one conversation's own text re-read from the cache at each of its turns; the rest was a Context Pack sent to an
+Agent that reads the project itself. Each question is one run of the release app on a private Xvfb, n = 1, and the
+Agent's own path differs from run to run, so small differences between rows mean nothing.
+
+| Question | Turns | Time | Added tokens | Re-read | Reported cost |
+|---|---|---|---|---|---|
+| As first written: new process, whole pack | 6 | 63 s | 258,042 with the re-read | | $0.57 |
+| New process, the asked code only, re-read counted apart | 7 | 68 s | 47,108 | 168,503 | $0.52 |
+| Running conversation: the same question, first | 8 | 63 s | 48,199 | 182,790 | $0.53 |
+| then a chat question with the file attached | 2 | 10 s | 12,722 | 88,775 | $0.13 |
+| then "Where Does This Go?" | 5 | 30 s | 12,834 | 266,745 | $0.21 |
+
+- The first question costs the same; the saving is in the follow-ups, which were sent 28,417 and 422 characters. A
+  follow-up's "Where Does This Go?" was not measured in a process of its own, so the saving for it is not known.
+- Both Lineages were refused once for a label Lenz could correct (a source with something before it, a merge of one
+  value), each refusal costing the whole submission again. Lenz now corrects them.
+- The re-read grows with the conversation and is not under the token limit; a new one starts at 100,000 tokens.
+- An interrupt sent right behind a question is acknowledged and ignored, so Lenz repeats it every 500 ms, four times,
+  before it signals the process. A real Cancel took 4.7 s from the question to the end, and the next question was
+  answered in 2.6 s in the same process (Claude Haiku 5.5).
+- A resting process holds about 156 MiB RSS (one reading) and runs no timer of Lenz's. Closing the window ended it
+  within 0.1 s and left no `lenz-mcp-*` folder.
+- The tradeoff: questions share one conversation, so Sketch Cases asked together run one after another instead of side
+  by side. The time of several was not measured.
+
+Not measured: a conversation that reaches its 100,000 tokens, an hour's rest, or a lost process with the real program
+(tests cover all three with a stand-in), launch and editing again (the app starts nothing until a question), macOS
+and Windows.
+
 ## AI chat pane and reworked views — 2026-12-18
 
 Lenz Code with AI Features as a setting (off by default), the chat pane, the reworked Lineage and Sketch views and the

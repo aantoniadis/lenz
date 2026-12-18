@@ -419,6 +419,20 @@ and where it sends it; Enter or S sends and remembers the destination for that p
 sends nothing. Outside a project folder it asks each time. **Forget Consent** (F) makes the project ask again. The
 confirmation takes every key before the editor and keeps its buttons in tiny terminals.
 
+**Claude Code runs as one conversation.** Lineage, Sketch, Recording and the chat ask the same running `claude`, so a
+later question is sent only what that conversation was not given yet, and is told which of the files it knows changed
+since. Claude Code starts at the first question, never with the app, and holds about 150 MiB while it rests. One
+question runs at a time: another waits (`Waiting for the question before this one`), so several Sketch Cases asked at
+once answer one after another. Cancel stops the question and keeps the conversation. It ends with **New Chat**,
+opening another folder, turning AI Features off, closing the window, or an hour without a question, and once it holds
+100,000 tokens; a changed Agent or model starts its own. The next question then starts a new conversation, with the
+chat's earlier turns as text. Codex, OpenRouter and local servers start afresh with each question.
+
+An Agent's **Token limit per question** (200,000 unless set) counts what a question adds: the text sent, what the
+Agent reads for it and what it writes. What Claude Code re-reads of the conversation from its cache is shown beside it
+(`re-read from cache`) and not counted: it costs a small part of the price, but grows with the conversation. A question
+also ends after 40 turns or 15 minutes.
+
 **Navigate › Lineage** (with AI Features on) asks the project's Agent about the name at the caret: **Where Did This Come
 From?**, **Where Does This Go?**, and the narrowed **Why Can This Be Nil?** and **Writes Before Here**. The core runs the
 question for both adapters: a cached answer that still matches the code, else the Context Pack for that Agent, the
@@ -513,7 +527,8 @@ file is not followed: the Agent could not read it); **Add Selection to Chat** ke
 lines, and **Add to Chat** (the explorer's menu) keeps the highlighted
 file or folder. A folder sends the names of its files, not their text, and an attached file that cannot be read fails
 the question. What the user attached is packed first; the editor's file, attached unasked, goes last and is shortened
-around the caret. The earlier turns of the conversation go with each question while they fit. The answer is Markdown
+around the caret. The earlier turns of the conversation go with each question while they fit, or stay in Claude Code's
+running conversation. The answer is Markdown
 with the lines it cites; a cited line opens at the line it had when the answer came. **Cancel Chat Answer** stops a
 running question, **New Chat** starts over and keeps the typed text, and **Copy Chat Answer** copies the newest
 answer as the Agent wrote it. A conversation keeps its newest sixty turns, runs beside a Lineage or a Sketch, and is
