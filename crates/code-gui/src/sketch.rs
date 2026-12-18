@@ -426,7 +426,7 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
             };
             if l.divider.is_some() && l.original.is_none() {
                 for (cell, right) in [(row.left.as_ref(), false), (row.right.as_ref(), true)] {
-                    side(cell, cell.map(|c| c.parts(row.differs)).unwrap_or_default(), columns(right));
+                    side(cell, row.side(right), columns(right));
                 }
             } else {
                 let cell = if holds(row.right.as_ref()) { row.right.as_ref() } else { row.first() };

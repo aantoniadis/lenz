@@ -210,8 +210,8 @@ impl App {
             };
             match divider.filter(|_| compare) {
                 Some(d) => {
-                    for (cell, ground, column) in [(row.left.as_ref(), Rect { width: d - list.x, ..list }, left), (row.right.as_ref(), Rect { x: d + 1, width: list.right() - d - 1, ..list }, right)] {
-                        side(cell, cell.map(|c| c.parts(row.differs)).unwrap_or_default(), ground, column);
+                    for (on_right, cell, ground, column) in [(false, row.left.as_ref(), Rect { width: d - list.x, ..list }, left), (true, row.right.as_ref(), Rect { x: d + 1, width: list.right() - d - 1, ..list }, right)] {
+                        side(cell, row.side(on_right), ground, column);
                     }
                 }
                 None => side(if holds(row.right.as_ref()) { row.right.as_ref() } else { row.first() }, row.unified(), list, right),

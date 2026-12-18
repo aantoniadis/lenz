@@ -614,6 +614,16 @@ impl ListRow {
             (None, None) => Vec::new(),
         }
     }
+
+    /// One side of the row where the Cases stand side by side: a line only that Case has keeps its `- ` or `+ `, so
+    /// its tint is never the only sign.
+    pub fn side(&self, right: bool) -> Vec<(String, Part)> {
+        match if right { &self.right } else { &self.left } {
+            Some(cell) if self.left.is_some() && self.right.is_some() => cell.parts(self.differs),
+            Some(_) => self.unified(),
+            None => Vec::new(),
+        }
+    }
 }
 
 impl SketchView {

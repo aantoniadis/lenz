@@ -243,6 +243,7 @@ fn tui_sketch_compare_side_by_side_and_unified_in_narrow_terminals() {
     for said in ["speed = :express: 3 lines", "speed = :pickup: 2 lines", "1 shared · 3 differ", " only :express ", " only :pickup ", "same line, another value"] {
         assert!(screen.contains(said), "{said} is missing:\n{screen}");
     }
+    assert!(screen.contains("- base = base * 2 + 5") && screen.contains("+ return 0"), "a line only one Case has is marked, not only tinted:\n{screen}");
     shot(&mut a, 120, 30, "sketch-compare");
     draw(&mut a, 120, 30);
     let divider = a.layout.sketch_divider.expect("side by side");

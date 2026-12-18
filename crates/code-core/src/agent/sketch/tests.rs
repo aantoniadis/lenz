@@ -192,6 +192,8 @@ fn the_list_shows_one_case_or_the_compare_and_unified_rows_mark_each_side() {
     assert!(rows[0].differs && rows[0].left.is_some() && rows[0].right.is_some());
     assert_eq!(text(rows[0].unified()), "  base = weight  = 8 → 4  ← L3");
     assert_eq!(text(rows[1].unified()), "- base = base * 2  = 16  ← L5–6");
+    assert_eq!(text(rows[1].side(false)), "- base = base * 2  = 16  ← L5–6", "marked side by side too");
+    assert_eq!((text(rows[0].side(false)), text(rows[0].side(true)), rows[1].side(true).len()), ("  base = weight  = 8  ← L3".into(), "  base = weight  = 4  ← L3".into(), 0));
     assert!(rows[2].right.as_ref().is_some_and(|c| c.claimed));
     assert_eq!(text(rows[2].right.as_ref().unwrap().parts(true)), "┄ return base  = 4  ← L9");
     assert_eq!(rows[2].right.as_ref().unwrap().parts(true)[3].1, Part::Changed);

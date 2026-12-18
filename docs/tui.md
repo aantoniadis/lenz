@@ -447,8 +447,8 @@ right edge, its Origins (`base = base * 2 + 5  = 21 … ← L7–8`). Lines that
 in the left column and in the editor's gutter: **×** where Lenz proved it from the branches, **~** where only the Agent
 says so; the panel's last row says which is which. Selecting a line highlights its Origins in both and opens them in
 the editor. Lines the method's code changed since are dimmed. **Compare** (C in the panel) lets a chip pick a second
-Case and shows the two Sketches side by side: a line only the first Case has in the diff's deleted tint, one only the
-second has in its inserted tint, and a value that differs in the modified colour, with the count of shared and
+Case and shows the two Sketches side by side: a line only the first Case has marked `-` in the diff's deleted tint, one only
+the second has marked `+` in its inserted tint, and a value that differs in the modified colour, with the count of shared and
 differing lines below. **One Case** drops the second.
 
 Keys in the panel: Left/Right/Home/End choose a chip and Enter asks it; Down goes to the lines, where
@@ -457,8 +457,7 @@ chips. N goes to the chips from any line, C turns Compare on or off, Tab or F10 
 pastes never reach the document. **Focus Lineage or Sketch** gives an open panel the keys back. The panel takes
 half the height it shares with the editor, at most 24 rows, and a short one gives up its last row first, then its column
 heads. Below 72 columns (the TUI) or 72 characters' width (the GUI) the Sketch shows without the method, and a Compare
-unified: a line only the first Case has marked `-`, one only the second has marked `+`, and a shared line's two values
-as `= 8 → 4`. Parity gaps: the GUI also shows the pointer over a chip; the TUI marks the shown Case with `[ ]` besides
+in one column, with a shared line's two values as `= 8 → 4`. Parity gaps: the GUI also shows the pointer over a chip; the TUI marks the shown Case with `[ ]` besides
 its colour. The method's column has no syntax colours in either.
 
 **Sketch Class for State…** (with AI Features on) does the same for the class, module or object at the caret, for one value

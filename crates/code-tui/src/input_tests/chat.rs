@@ -744,6 +744,12 @@ fn tui_chat_pane_perf() {
     settle(&mut a, |a| a.session.state().lineage().is_some_and(|v| v.status == Status::Done));
     let carded = stamp(&a);
     let lineage = timed(&mut a, &mut |_| {});
+    a.run(CommandId::LineageReplay);
+    a.run(CommandId::LineageLast);
+    settle(&mut a, |a| a.session.state().loading().is_none());
+    let replay = timed(&mut a, &mut |_| {});
+    a.run(CommandId::LineageReplay);
+    eprintln!("a frame with the Lineage in Replay at its last step (median, p95 ms): {replay:.3?}");
     a.dispatch(Command::Chat(code_core::session::ChatCommand::New));
     let bare = timed(&mut a, &mut |_| {});
     eprintln!("the stamp: {plain:.0} ns with no card, {carded:.0} ns reading an open Lineage; a frame with the Lineage open (median, p95 ms): its card in the long chat {lineage:.3?}, an empty chat {bare:.3?}");
