@@ -72,6 +72,9 @@ pub enum Runtime {
     /// The project's Python: its configured environment, else its `.venv` or `venv`, else `python3` on `PATH`. The
     /// command's `python` is that interpreter.
     Python,
+    /// The Node.js the TypeScript language server's settings select (its `node`, else its `PATH`), else `node` on
+    /// Lenz's own `PATH`.
+    Node,
 }
 
 pub use lenz_agent::result::recording::{HELPER_ENV, STEPS_ENV};
@@ -168,11 +171,12 @@ pub fn stand_in_script(name: &str) -> String {
 }
 
 mod bash;
+mod javascript;
 mod python;
 mod ruby;
 
 /// The recipes this build has, by language.
-pub fn recipes() -> &'static [Recipe] { &[ruby::RECIPE, python::RECIPE, bash::RECIPE] }
+pub fn recipes() -> &'static [Recipe] { &[ruby::RECIPE, python::RECIPE, bash::RECIPE, javascript::JAVASCRIPT, javascript::TYPESCRIPT_RECIPE] }
 
 /// What one Recording runs, shown for confirmation before anything runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -207,7 +211,8 @@ impl Plan {
     /// Builds the plan for `recording`, numbered `request`: a scratch driver goes in `private` (the session's own
     /// folder), a project driver at its recipe's place, refused when that file exists.
     pub fn new(request: u64, recipe: Recipe, agent: &str, label: &str, recording: Recording, root: &Path, private: &Path) -> Result<Plan, String> {
-        let Recording { summary, driver: driver_text, mut created, edited, stand_ins } = recording;
+        let Recording { summary, driver: driver_text, mut created, edited, stand_ins, not_recordable } = recording;
+        if let Some(why) = not_recordable { return Err(format!("not recordable: {why}")); }
         let (driver, shown) = match recipe.driver {
             Driver::Scratch { extension } => {
                 let path = private.join(format!("recording-{request}.{extension}"));

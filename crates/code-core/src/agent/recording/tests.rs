@@ -100,7 +100,7 @@ fn a_plan_names_what_runs_where_and_which_files_it_adds_and_changes() {
     let (root, private) = (dir.path().join("project"), dir.path().join("private"));
     std::fs::create_dir_all(root.join("test")).unwrap();
     let recording = |created: Vec<File>, edited: Vec<File>| Recording { summary: "Adds 3 to a new cart".into(), driver: "echo > \"$LENZ_PROBE_FILE\"".into(),
-        created, edited, stand_ins: vec!["rm".into()] };
+        created, edited, stand_ins: vec!["rm".into()], not_recordable: None };
     let plan = Plan::new(7, RECIPE, "local", "count", recording(vec![], vec![]), &root, &private).unwrap();
     assert_eq!(plan.driver, private.join("recording-7.sh"));
     assert_eq!(plan.command, ["sh".to_owned(), private.join("recording-7.sh").to_string_lossy().into_owned()]);
@@ -185,4 +185,45 @@ fn the_ruby_helper_records_parameters_loops_and_instance_variables() {
     assert!(reader.records.iter().all(|p| p.file == "shop.rb"), "{:?}", reader.records);
     assert_eq!(seen, [(3, "items", "[1, 2]", 1), (5, "price", "1", 1), (6, "sum", "2", 1), (6, "RATE", "2", 1), (5, "price", "2", 2), (6, "sum", "6", 2), (6, "RATE", "2", 2), (8, "@last", "6", 1)],
         "only inside record, each pass once, missing and unreadable names skipped");
+}
+
+#[test]
+fn each_extension_has_one_recipe_and_typescript_runs_with_its_types_stripped() {
+    for (i, recipe) in recipes().iter().enumerate() {
+        for ext in recipe.extensions {
+            let file = format!("x.{ext}");
+            assert_eq!(recipes().iter().position(|r| r.records(&file)), Some(i), "{file}");
+        }
+    }
+    let by = |language: &str| *recipes().iter().find(|r| r.language == language).expect("a recipe");
+    let (js, ts) = (by("JavaScript"), by("TypeScript"));
+    assert!(js.records("src/a.mjs") && js.records("a.cjs") && !js.records("a.ts") && ts.records("a.mts") && !ts.records("a.tsx"));
+    assert_eq!(js.rules(), Rules { create: false, edit: false, stand_ins: vec![], helper: true });
+    assert_eq!((js.command_text(), ts.command_text()), ("node <driver>".to_owned(), "node --experimental-strip-types --disable-warning=ExperimentalWarning <driver>".to_owned()));
+    assert!(ts.instructions_text().contains("type stripping") && js.instructions_text().contains("not_recordable"));
+}
+
+/// Lenz's JavaScript helper alone, on the Node on `PATH`: a value across an `await`, a nested call's, one left as it
+/// was by an exception, a property or a method on
+/// a return line but never a getter, and nothing after `record` returns. Skipped without `node`.
+#[test]
+fn the_javascript_helper_reads_steps_across_await_calls_and_exceptions() {
+    if crate::semantics::provider::find_executable(Path::new("node"), None).is_none() { eprintln!("skipped: no node"); return; }
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("flow.js"), "const sleep = (ms) => new Promise((r) => setTimeout(r, ms));\nfunction double(n) {\n  const twice = n * 2;\n  return twice;\n}\nasync function run(x) {\n  const a = double(x) + 1;\n  const b = await sleep(5).then(() => a * 10);\n  let c = 0;\n  try {\n    c = boom(b);\n  } catch (e) {\n    c = -1;\n  }\n  return [a, b, c];\n}\nfunction boom(v) { throw new Error('no ' + v); }\nfunction peek(o) {\n  return o.v;\n}\nmodule.exports = { run, peek };\n").unwrap();
+    let watch = |line, name: &str| Watch { file: "flow.js".into(), line, name: name.into() };
+    let steps = [watch(3, "twice"), watch(7, "a"), watch(8, "b"), watch(11, "c"), watch(13, "c"), watch(13, "nope"), watch(19, "o.v"), watch(19, "o.g"), watch(19, "o.v.toFixed")];
+    let helper = dir.path().join(javascript::HELPER.file);
+    std::fs::write(&helper, javascript::HELPER.source).unwrap();
+    std::fs::write(dir.path().join("steps.json"), steps_text(Steps::Json, &steps, dir.path())).unwrap();
+    std::fs::write(dir.path().join("driver.mjs"), "import { createRequire } from 'node:module';\nconst require = createRequire(process.cwd() + '/');\nconst probe = require(process.env.LENZ_PROBE_HELPER);\nconst { run, peek } = require('./flow.js');\nconst box = { v: 2, get g() { globalThis.ran = true; return 1; } };\nconsole.log(JSON.stringify(await probe.record(async () => { const r = await run(3); peek(box); return r; })), globalThis.ran);\nawait run(4);\n").unwrap();
+    let probes = dir.path().join("probes.jsonl");
+    let out = std::process::Command::new("node").arg(dir.path().join("driver.mjs")).current_dir(dir.path())
+        .env(HELPER_ENV, &helper).env(STEPS_ENV, dir.path().join("steps.json")).env(lenz_agent::result::recording::PROBE_ENV, &probes).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "[7,70,-1] undefined\n", "record resolves to the call's value, and no getter ran");
+    let mut reader = Reader::new(probes, vec![dir.path().to_path_buf(), std::fs::canonicalize(dir.path()).unwrap()], Vec::new());
+    reader.poll();
+    let seen: Vec<(u32, &str, &str)> = reader.records.iter().map(|p| (p.line, p.name.as_str(), p.value.as_str())).collect();
+    assert_eq!(seen, [(3, "twice", "6"), (7, "a", "7"), (8, "b", "70"), (11, "c", "0"), (13, "c", "-1"), (19, "o.v", "2"), (19, "o.v.toFixed", "[Function: toFixed]")], "{:?}", reader.records);
 }

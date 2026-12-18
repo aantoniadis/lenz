@@ -473,8 +473,9 @@ mod ruby {
     }
 }
 
-/// Python's and Bash's recipes, run for real with Lenz's helpers. Skipped where `python3` or `bash` is missing.
-mod python_and_bash {
+/// Python's, Bash's, JavaScript's and TypeScript's recipes, run for real with Lenz's helpers. Skipped where the
+/// interpreter is missing.
+mod languages {
     use super::*;
     use crate::agent::recording::recipes;
 
@@ -505,8 +506,7 @@ mod python_and_bash {
         finished(&mut f.s);
         assert_eq!(snapshot(&f.root), before, "no project file touched");
         assert_eq!(git(&f.root, &["status", "--porcelain", "--ignored"]), "", "nothing new in the project (no __pycache__)");
-        let helper = format!("lenz_probe.{}", if language == "Python" { "py" } else { "sh" });
-        assert!(private(&f.s).iter().all(|n| *n == helper), "the driver, steps, stand-ins and probes are removed: {:?}", private(&f.s));
+        assert!(private(&f.s).iter().all(|n| n.starts_with("lenz_probe.")), "the driver, steps, stand-ins and probes are removed: {:?}", private(&f.s));
         (d, f, text)
     }
 
@@ -602,5 +602,84 @@ mod python_and_bash {
         settle(&mut f.s, |s| !s.recording());
         assert!(f.s.recording_prompt().is_none(), "refused before any plan");
         assert!(view(&f.s).log.iter().any(|l| l.contains("refused")), "{:?}", view(&f.s).log);
+    }
+
+    /// Node with type stripping: 22.6 or later.
+    fn node_strips_types() -> bool {
+        let Ok(out) = std::process::Command::new("node").arg("--version").output() else { return false };
+        let version = String::from_utf8_lossy(&out.stdout);
+        let parts: Vec<u32> = version.trim().trim_start_matches('v').split('.').filter_map(|p| p.parse().ok()).collect();
+        matches!(parts.as_slice(), [major, minor, ..] if *major > 22 || (*major == 22 && *minor >= 6))
+    }
+
+    fn node_demo(cart: (&'static str, &'static str), orders: (&'static str, &'static str), lines: [u32; 4]) -> Demo<'static> {
+        let [order, param, count, total] = lines;
+        let at = |file: &str, line: u32, symbol: &str| serde_json::json!({"file": file, "start": line, "end": line, "symbol": symbol});
+        let lineage = serde_json::json!({
+            "focus": "used",
+            "nodes": [
+                {"id": "param", "kind": "source", "source": "request", "anchor": at(orders.0, order, "qty"), "label": "params.qty", "explanation": "The quantity arrives.", "value": "'3'"},
+                {"id": "qty", "kind": "transform", "anchor": at(cart.0, param, "qty"), "label": "qty", "explanation": "add receives it.", "value": "'3'"},
+                {"id": "count", "kind": "transform", "anchor": at(cart.0, count, "count"), "label": "count", "explanation": "Converted.", "value": "3"},
+                {"id": "used", "kind": "target", "anchor": at(cart.0, total, "this.total"), "label": "this.total", "explanation": "Doubled.", "value": "6"}
+            ],
+            "edges": [
+                {"from": "param", "to": "qty", "kind": "passed", "explanation": "Passed to add.", "at": at(orders.0, order + 1, "add")},
+                {"from": "qty", "to": "count", "kind": "assigned", "explanation": "Number(qty)"},
+                {"from": "count", "to": "used", "kind": "assigned", "explanation": "count * 2"}
+            ]
+        }).to_string();
+        let files: &'static [(&'static str, &'static str)] = Box::leak(vec![cart, orders].into_boxed_slice());
+        Demo { files, lineage, file: cart.0, at: LineColumn { line: total, column: Some(18) } }
+    }
+
+    const CART_JS: &str = "class Cart {\n  add(item, qty) {\n    const count = Number(qty);\n    this.total = count * 2;\n    return count;\n  }\n}\nmodule.exports = { Cart };\n";
+    const ORDERS_JS: &str = "const { Cart } = require('./cart');\n\nfunction create(params) {\n  const qty = params.qty;\n  return new Cart().add(null, qty);\n}\nmodule.exports = { create };\n";
+    const JS_DRIVER: &str = "import { createRequire } from 'node:module';\nconst require = createRequire(process.cwd() + '/');\nconst probe = require(process.env.LENZ_PROBE_HELPER);\nconst { create } = require('./orders.js');\nawait probe.record(() => create({ qty: '5' }));\n";
+
+    fn assert_node_recorded(f: &Fixture) {
+        assert_eq!(view(&f.s).status_text(), "4 steps · Recorded 4 of 4 steps · 4 differ from the Agent's examples", "{:?} {:?}", view(&f.s).log, f.s.state().messages);
+        assert_eq!([hits(f, 0), hits(f, 1), hits(f, 2), hits(f, 3)], [vec!["'5'".to_owned()], vec!["'5'".to_owned()], vec!["5".to_owned()], vec!["10".to_owned()]]);
+    }
+
+    #[test]
+    fn javascript_records_through_the_inspector_from_a_worker_thread() {
+        if !installed("node") { eprintln!("skipped: no node"); return; }
+        let demo = node_demo(("cart.js", CART_JS), ("orders.js", ORDERS_JS), [4, 2, 3, 4]);
+        let (_d, f, text) = recorded(demo, "JavaScript", recording(JS_DRIVER, &[], &[]), &[]);
+        assert!(text.contains("(JavaScript, driver by local)") && text.contains("node") && text.contains("recording-1.mjs"), "{text}");
+        assert!(f.agent.asked.lock().unwrap()[1].contains("await probe.record(() => ...)"));
+        assert_node_recorded(&f);
+    }
+
+    const CART_TS: &str = "export class Cart {\n  total: number = 0;\n  add(item: string | null, qty: string): number {\n    const count: number = Number(qty);\n    this.total = count * 2;\n    return count;\n  }\n}\n";
+    const ORDERS_TS: &str = "import { Cart } from './cart.ts';\n\ninterface Params { qty: string }\nexport function create(params: Params): number {\n  const qty: string = params.qty;\n  return new Cart().add(null, qty);\n}\n";
+    const TS_DRIVER: &str = "import { createRequire } from 'node:module';\nconst require = createRequire(process.cwd() + '/');\nconst probe = require(process.env.LENZ_PROBE_HELPER);\nconst { create } = await import(new URL('./orders.ts', 'file://' + process.cwd() + '/').href);\nawait probe.record(() => create({ qty: '5' }));\n";
+
+    #[test]
+    fn typescript_records_with_types_stripped_on_its_own_lines() {
+        if !installed("node") || !node_strips_types() { eprintln!("skipped: no node 22.6 or later"); return; }
+        let demo = node_demo(("cart.ts", CART_TS), ("orders.ts", ORDERS_TS), [5, 3, 4, 5]);
+        let (_d, f, text) = recorded(demo, "TypeScript", recording(TS_DRIVER, &[], &[]), &[("package.json", "{\"type\": \"module\"}\n", false)]);
+        assert!(text.contains(" --experimental-strip-types --disable-warning=ExperimentalWarning ") && text.contains("recording-1.mjs"), "{text}");
+        assert!(f.agent.asked.lock().unwrap()[1].contains("run by Node's type stripping"));
+        assert_node_recorded(&f);
+    }
+
+    /// Code that only runs in a browser: the Agent answers why, and nothing is planned or run.
+    #[test]
+    fn browser_only_code_is_reported_as_not_recordable() {
+        let d = tempfile::tempdir().unwrap();
+        let answer = serde_json::json!({"summary": "", "not_recordable": "The steps need a browser: they read window.location."}).to_string();
+        let demo = node_demo(("cart.js", CART_JS), ("orders.js", ORDERS_JS), [4, 2, 3, 4]);
+        let mut f = fixture_of(d.path(), demo, recipe("JavaScript"), answer, &[]);
+        trust(&mut f.s);
+        record(&mut f.s);
+        settle(&mut f.s, |s| !s.recording());
+        assert!(f.s.recording_prompt().is_none() && f.s.state().terminal().tabs.is_empty(), "nothing planned or run");
+        let said = "Recording: not recordable: The steps need a browser: they read window.location.";
+        assert!(f.s.state().messages.iter().any(|m| m == said), "{:?}", f.s.state().messages);
+        assert_eq!(view(&f.s).log.last().map(String::as_str), Some(said));
+        assert!(private(&f.s).is_empty(), "{:?}", private(&f.s));
     }
 }

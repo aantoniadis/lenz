@@ -334,6 +334,8 @@ impl Session {
         let mut env = match plan.recipe.runtime {
             rec::Runtime::Plain | rec::Runtime::Python => Vec::new(),
             rec::Runtime::Ruby => crate::semantics::provider::ruby_provider_env(settings),
+            rec::Runtime::Node => crate::semantics::provider::PROVIDERS.iter().find(|p| p.id == "typescript-language-server")
+                .map(|p| settings.launch(p).env).unwrap_or_default(),
         };
         if let Some(program) = plan.command.first_mut() {
             if plan.recipe.runtime == rec::Runtime::Python && program == "python" {

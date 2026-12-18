@@ -475,6 +475,17 @@ under `set -euo pipefail` and counts loop passes as hits. A Recording's stand-in
 A command named by its full path (`/bin/rm`) is not replaced; the plan shows the whole driver before anything runs.
 Platform gap: on Windows, Lenz writes no stand-in programs.
 
+JavaScript and TypeScript files record with a scratch ES module driver run by `node`, found on the `PATH`
+that `providers.typescript-language-server`'s environment gives (else the inherited one). Its helper (`lenz_probe.cjs`, Node 18 or later) runs the call in
+`await probe.record(() => ...)` while a worker thread debugs the main thread through Node's inspector: a breakpoint at
+each step, stepped over and read in the same frame, so values survive an `await`, and a function line reads its
+parameters. A dotted name is read through data properties only, so no getter runs. TypeScript runs with Node's type
+stripping (`--experimental-strip-types`, Node 22.6 or later), which keeps every line in place, so no source maps or
+build step are involved; checked with Node 22 and 24. TypeScript that needs more than removing types (enums,
+namespaces, decorators, path aliases), code that needs a bundler or JSX, and code that only runs in a browser are not
+recordable: the Agent says why, and the Activity Log shows "Recording: not recordable: ..." with nothing planned or run.
+A step on a line that throws out of its function is left unread.
+
 The editor's gutter marks the draft's changes against a named baseline in both adapters: **M** (blue) for a modified
 line, **A** (green) for an added one and **D** where lines were deleted above, each a letter and not only a colour.
 Tracked files compare with HEAD (unsaved edits included, so Save keeps the marks), new files say they are new, and

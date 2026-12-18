@@ -163,7 +163,9 @@ recipe's helper, when the recipe gives one) appends one line of JSON to the file
 probe file or change data; the user reads your summary and the plan before anything runs.
 
 Follow the recipe: it says how the driver runs and how it observes values. Then call submit_recording once with the \
-driver. If Lenz refuses it, fix what it lists and submit again.";
+driver. If Lenz refuses it, fix what it lists and submit again. If the steps cannot run under the recipe's command at \
+all (they need a browser, a device or a service only production has), call submit_recording with not_recordable \
+saying why in one sentence, and no driver.";
 
 /// One step a Recording should observe: where it is, its name and the example value the Lineage gave it.
 #[derive(Clone, Debug, PartialEq, Eq)]

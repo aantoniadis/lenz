@@ -21,6 +21,7 @@ const MAX_FILE: usize = 64 * 1024;
 const MAX_FILES: usize = 8;
 const MAX_STAND_INS: usize = 20;
 const SUMMARY: usize = 160;
+const REASON: usize = 300;
 
 /// A Recording's driver and the files it needs.
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -29,7 +30,8 @@ pub struct Submission {
     pub summary: String,
     /// The driver: a program in the recipe's language that sets up one example, calls the code and, at each step,
     /// appends one JSON line {"anchor": "file:line", "name": ..., "value": ..., "hit": n} to the file named by the
-    /// LENZ_PROBE_FILE environment variable.
+    /// LENZ_PROBE_FILE environment variable. Empty with `not_recordable`.
+    #[serde(default)]
     pub driver: String,
     /// Files the Recording adds to the project, such as a test the recipe needs; each new, its path relative to
     /// the project folder. Empty for a driver Lenz keeps outside the project.
@@ -42,6 +44,10 @@ pub struct Submission {
     /// Commands the driver replaces with stand-ins that only log their arguments, by name: `rm`, `curl`.
     #[serde(default)]
     pub stand_ins: Vec<String>,
+    /// Instead of a driver: why the steps cannot run under the recipe's command, in one sentence for the user
+    /// (`The steps need a browser: they read window.location`). Lenz then runs nothing.
+    #[serde(default)]
+    pub not_recordable: Option<String>,
 }
 
 /// A file and its whole text.
@@ -73,6 +79,8 @@ pub struct Recording {
     pub created: Vec<File>,
     pub edited: Vec<File>,
     pub stand_ins: Vec<String>,
+    /// The Agent's reason the steps cannot be recorded; the rest is then empty.
+    pub not_recordable: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -94,6 +102,12 @@ pub fn submit(json: &str, rules: &Rules, snapshot: &dyn Snapshot) -> Result<Reco
 /// every command the recipe names.
 pub fn check(submission: &Submission, rules: &Rules, snapshot: &dyn Snapshot) -> Result<Recording, Refusal> {
     let mut problems = Problems::default();
+    if let Some(why) = submission.not_recordable.as_deref().map(str::trim).filter(|w| !w.is_empty()) {
+        problems.text("not_recordable", why, REASON, false);
+        if !submission.driver.trim().is_empty() { problems.add("driver", "leave it empty with not_recordable"); }
+        let recording = Recording { summary: String::new(), driver: String::new(), created: Vec::new(), edited: Vec::new(), stand_ins: Vec::new(), not_recordable: Some(why.to_owned()) };
+        return problems.finish(WHAT, recording);
+    }
     problems.text("summary", &submission.summary, SUMMARY, false);
     if submission.driver.trim().is_empty() { problems.add("driver", "must not be empty"); }
     if submission.driver.len() > MAX_DRIVER { problems.add("driver", format!("{} KiB; keep it under {} KiB", submission.driver.len() / 1024, MAX_DRIVER / 1024)); }
@@ -130,7 +144,7 @@ pub fn check(submission: &Submission, rules: &Rules, snapshot: &dyn Snapshot) ->
     }
     let copy = |list: &[FileIn]| list.iter().map(|f| File { path: f.path.clone(), content: f.content.clone() }).collect();
     let recording = Recording { summary: submission.summary.trim().to_owned(), driver: submission.driver.clone(), created: copy(&submission.created),
-        edited: copy(&submission.edited), stand_ins: submission.stand_ins.clone() };
+        edited: copy(&submission.edited), stand_ins: submission.stand_ins.clone(), not_recordable: None };
     problems.finish(WHAT, recording)
 }
 
@@ -183,6 +197,15 @@ mod tests {
         let text = refused.to_string();
         assert!(text.contains("stand_ins[1]: \"rm -rf\" is not a command name") && text.contains("stand_ins: replace curl with a stand-in"), "{text}");
         assert!(submitted(serde_json::json!({ "summary": "x", "driver": driver, "stand_ins": ["rm", "curl", "git"] }), &rules).is_ok());
+    }
+
+    #[test]
+    fn steps_that_cannot_run_are_answered_with_a_reason_and_no_driver() {
+        let ok = submitted(serde_json::json!({ "summary": "", "not_recordable": " The steps need a browser: they read window.location. " }), &Rules::default()).unwrap();
+        assert_eq!((ok.not_recordable.as_deref(), ok.driver.as_str()), (Some("The steps need a browser: they read window.location."), ""));
+        let refused = submitted(serde_json::json!({ "summary": "", "driver": "x", "not_recordable": "No." }), &Rules::default()).unwrap_err();
+        assert!(refused.to_string().contains("driver: leave it empty with not_recordable"), "{refused}");
+        assert!(submitted(serde_json::json!({ "summary": "x", "driver": "", "not_recordable": "  " }), &Rules::default()).is_err(), "a blank reason is no reason");
     }
 
     #[test]
