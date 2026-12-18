@@ -251,3 +251,46 @@ fn tui_sketch_cancel_from_the_header_while_the_agent_works() {
     assert!(!a.layout.controls.iter().any(|(id, _)| *id == CommandId::CancelSketch), "Cancel goes once nothing runs");
     unchanged(&mut a, &root);
 }
+
+#[test]
+fn tui_sketch_class_proposes_states_and_its_panel_asks_another_state_or_compares() {
+    use code_core::session::sketch_demo::{order_paid, ORDER};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root) = sketch_app(dir.path());
+    std::fs::write(root.join("order.rb"), ORDER).unwrap();
+    a.session.set_sketch_env(scripted(vec![order_paid()]), None);
+    a.dispatch(Command::OpenRetained(root.join("order.rb")));
+    settle(&mut a, |a| a.session.state().loading().is_none() && a.session.state().current_source().is_some_and(|d| d.source().ends_with("order.rb")));
+    a.dispatch(Command::GoToLine(LineColumn { line: 7, column: Some(5) }));
+    settle(&mut a, |a| a.session.disabled(CommandId::SketchClass).is_none());
+    open_picker(&mut a, "Sketch Class for State");
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("Sketch Order for State…") && screen.contains("Proposed from 3 writes read"), "{screen}");
+    assert!(screen.contains("status = :paid · 1 write") && screen.contains("status = :shipped · 1 write"), "{screen}");
+    assert!(screen.contains("Other State:"), "{screen}");
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    settle(&mut a, |a| run_done(a, 0));
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("Order for status = :paid") && screen.contains("@status = :shipped  = :shipped  ← 11–12"), "{screen}");
+    assert!(screen.contains("State…"), "the header asks another state:\n{screen}");
+    let pane = a.layout.panes.first().map(|g| g.text).unwrap();
+    assert!(rows(&screen, 120).iter().skip(pane.y as usize).any(|r| r.contains('×') && r.contains("raise 'not paid'")), "{screen}");
+    a.layout.controls.iter().find(|(c, _)| *c == CommandId::SketchClass).expect("a State… control");
+
+    // `n` in the panel asks another state of the class; `c` compares with a second state.
+    key(&mut a, KeyCode::Char('n'), KeyModifiers::NONE);
+    settle(&mut a, |a| a.session.state().case_picker().is_some_and(|p| !p.loading));
+    assert!(draw_screen(&mut a, 120, 30).contains("Sketch Order for State…"));
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(a.modal.is_none() && a.session.state().sketch().is_some());
+    a.sketch_focus = true;
+    key(&mut a, KeyCode::Char('c'), KeyModifiers::NONE);
+    settle(&mut a, |a| a.session.state().case_picker().is_some_and(|p| !p.loading));
+    assert!(draw_screen(&mut a, 120, 30).contains("Compare Order with State…"));
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    a.sketch_focus = true;
+    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(a.session.state().sketch().is_none());
+    settle(&mut a, |a| a.session.state().loading().is_none());
+    assert_eq!(std::fs::read_to_string(root.join("order.rb")).unwrap(), ORDER, "the class file is unchanged");
+}

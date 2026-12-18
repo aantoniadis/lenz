@@ -129,9 +129,9 @@ pub fn lineage_question(question: &Question, label: &str, filter: Option<Filter>
 
 /// What every Sketch question tells the Agent.
 pub const SKETCH_SYSTEM: &str = "\
-You retell code for Lenz, a code editor. Lenz shows your Sketch beside the original method: a few plain lines that \
-say what the method does for one Case, a chosen value of one of its parameters or of the object's state. Each line \
-names its origins, the method's lines it retells, so every origin must name real lines inside the method.
+You retell code for Lenz, a code editor. Lenz shows your Sketch beside the original method (or class): a few plain \
+lines that say what it does for one Case, a chosen value of one of its parameters or of the object's state. Each line \
+names its origins, the lines it retells, so every origin must name real lines inside the method or class asked about.
 
 Read the method, and what it calls when that matters for the Case, with Lenz's tools: they are read-only and see \
 the project as the editor has it. Keep only what runs for the Case: drop branches that cannot be taken, inline small \
@@ -147,6 +147,17 @@ pub fn sketch_question(unit: &Anchor, label: &str, case: &Case) -> String {
     let name = unit.symbol.as_deref().unwrap_or(label);
     format!("Sketch `{name}`, lines {}–{} of {}, for the Case `{} = {}`: retell what it does when `{}` is `{}`. \
         Origins are line numbers of {} within lines {}–{}.",
+        unit.start, unit.end, unit.file, case.subject, case.value, case.subject, case.value, unit.file, unit.start, unit.end)
+}
+
+/// The question for a Sketch of a whole class (a module, a Bash file) in one state: the class, its lines and the state.
+pub fn class_sketch_question(unit: &Anchor, label: &str, case: &Case) -> String {
+    let name = unit.symbol.as_deref().unwrap_or(label);
+    format!("Sketch the class `{name}`, lines {}–{} of {}, for the state `{} = {}`: retell what each of its methods does \
+        when the object's `{}` is `{}`. Group the lines by method, in the class's order: start each method with one line \
+        naming it (its signature, shortened), whose origin is its first line, then its retold lines. Leave out the methods \
+        that cannot run or change nothing in this state, and list their lines in faded. Origins are line numbers of {} \
+        within lines {}–{}.",
         unit.start, unit.end, unit.file, case.subject, case.value, case.subject, case.value, unit.file, unit.start, unit.end)
 }
 

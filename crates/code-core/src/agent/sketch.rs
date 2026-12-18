@@ -1,7 +1,9 @@
 //! What a Sketch shows, the same in both adapters: the Case picker (Cases Lenz proposes from the parameters' types,
 //! the branches on them and what callers pass, plus one the user types), each Case's run and checked Sketch, the
 //! selected line and its Origins, the unit's faded lines (proven by Lenz or proposed by the model, kept apart), and
-//! Compare, two Cases' Sketches diffed by the Lenz engine. Adapters draw it; only the session changes it.
+//! Compare, two Cases' Sketches diffed by the Lenz engine. Adapters draw it; only the session changes it. A class (or
+//! module, or Bash file) is Sketched the same way for one state: its fields stand for the parameters and the
+//! constants its code assigns them for the callers ([`Scope::Class`]).
 use std::collections::HashMap;
 
 use lenz_agent::result::sketch::{Freshness, Sketch};
@@ -17,6 +19,32 @@ pub use super::lineage::{Origin, Status, MAX_LOG};
 const PER_PARAMETER: usize = 8;
 /// Proposals the picker lists, at most.
 const MAX_PROPOSALS: usize = 24;
+
+/// What a Sketch retells: one method for a Case, or a whole class (a module, a Bash file) for one state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scope {
+    #[default]
+    Method,
+    Class,
+}
+
+impl Scope {
+    /// What a Case is called: `Case`, or `State` for a class.
+    pub fn case_word(self) -> &'static str {
+        match self {
+            Scope::Method => "Case",
+            Scope::Class => "State",
+        }
+    }
+
+    /// The command that sketches another Case of the same kind.
+    pub fn command(self) -> crate::session::CommandId {
+        match self {
+            Scope::Method => crate::session::CommandId::SketchCase,
+            Scope::Class => crate::session::CommandId::SketchClass,
+        }
+    }
+}
 
 /// A Case Lenz proposes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +66,19 @@ impl Proposal {
             (n, _) => format!(" · {n} callers"),
         };
         format!("{} = {}{callers}", self.case.subject, self.case.value)
+    }
+
+    /// As the picker lists it for `scope`: a class's Cases count the places that assign the value
+    /// (`status = :paid · 2 writes`, `status = :lost · never written`).
+    pub fn label_in(&self, scope: Scope) -> String {
+        if scope == Scope::Method { return self.label(); }
+        let writes = match (self.callers, self.declared) {
+            (0, true) => " · never written".to_owned(),
+            (0, false) => String::new(),
+            (1, _) => " · 1 write".to_owned(),
+            (n, _) => format!(" · {n} writes"),
+        };
+        format!("{} = {}{writes}", self.case.subject, self.case.value)
     }
 }
 
@@ -71,6 +112,8 @@ pub struct Picker {
     pub cursor: field_edit::Cursor,
     /// Picks the second Case of a Compare.
     pub compare: bool,
+    /// A method's Cases, or a class's states.
+    pub scope: Scope,
 }
 
 /// Why a typed Case cannot be asked.
@@ -79,15 +122,16 @@ pub const NO_CASE: &str = "Type a Case: a value, or subject = value";
 impl Picker {
     pub fn new(request: u64, unit: Anchor, label: String, compare: bool) -> Picker {
         Picker { request, unit, label, subjects: Vec::new(), proposals: Vec::new(), loading: true, note: None, selected: 0, typed: String::new(),
-            cursor: field_edit::Cursor::default(), compare }
+            cursor: field_edit::Cursor::default(), compare, scope: Scope::Method }
     }
 
     /// The typed Case's row, after the proposals.
     pub fn typed_row(&self) -> usize { self.proposals.len() }
 
-    /// The picker's title: `Sketch cost for Case…`, `Compare cost with Case…`.
+    /// The picker's title: `Sketch cost for Case…`, `Compare cost with Case…`, `Sketch Order for State…`.
     pub fn title(&self) -> String {
-        if self.compare { format!("Compare {} with Case…", self.label) } else { format!("Sketch {} for Case…", self.label) }
+        let word = self.scope.case_word();
+        if self.compare { format!("Compare {} with {word}…", self.label) } else { format!("Sketch {} for {word}…", self.label) }
     }
 
     /// The typed Case: `subject = value`, or a value for the first parameter.
@@ -253,6 +297,8 @@ pub struct SketchView {
     pub label: String,
     /// The first Case's run, then the compared Case's.
     pub runs: Vec<Run>,
+    /// A method for a Case, or a class for a state.
+    pub scope: Scope,
     /// The selected Sketch line: which run and which line. Its Origins are highlighted in the code.
     pub selected: Option<(usize, usize)>,
     /// Both runs' Sketches lined up, once both are shown.
@@ -260,7 +306,7 @@ pub struct SketchView {
 }
 
 impl SketchView {
-    pub fn new(unit: Anchor, label: String, run: Run) -> SketchView { SketchView { unit, label, runs: vec![run], selected: None, comparison: None } }
+    pub fn new(unit: Anchor, label: String, run: Run) -> SketchView { SketchView { unit, label, runs: vec![run], scope: Scope::Method, selected: None, comparison: None } }
 
     /// The panel's title: `cost for speed = Speed.EXPRESS`, `cost: speed = A vs speed = B`.
     pub fn title(&self) -> String {
@@ -442,34 +488,42 @@ impl SketchView {
     }
 
     /// The panel's controls, from the right: Close, Cancel while a Case runs, Stop Comparing or Compare…, and Case…
-    /// to sketch another Case.
+    /// (State… for a class) to sketch another Case.
     pub fn controls(&self) -> Vec<(crate::session::CommandId, &'static str)> {
         use crate::session::CommandId;
         let mut out = vec![(CommandId::CloseSketch, "Close")];
         if self.running() { out.push((CommandId::CancelSketch, "Cancel")); }
-        if self.runs.len() > 1 { out.push((CommandId::SketchEndCompare, "One Case")); } else { out.push((CommandId::SketchCompare, "Compare…")); }
-        out.push((CommandId::SketchCase, "Case…"));
+        let one = if self.scope == Scope::Class { "One State" } else { "One Case" };
+        if self.runs.len() > 1 { out.push((CommandId::SketchEndCompare, one)); } else { out.push((CommandId::SketchCompare, "Compare…")); }
+        out.push((self.scope.command(), if self.scope == Scope::Class { "State…" } else { "Case…" }));
         out
     }
 }
 
 impl Picker {
     /// The picker's lines below its title: why there are no proposals or what they rest on, then each proposal.
-    pub fn rows(&self) -> Vec<String> { self.proposals.iter().map(Proposal::label).collect() }
+    pub fn rows(&self) -> Vec<String> { self.proposals.iter().map(|p| p.label_in(self.scope)).collect() }
 
     /// The line above the proposals: reading, the note, or that nothing was proposed.
     pub fn heading(&self) -> String {
-        if self.loading { return "Reading the parameters and the callers…".into(); }
+        if self.loading {
+            return if self.scope == Scope::Class { "Reading the fields and where they are set…" } else { "Reading the parameters and the callers…" }.into();
+        }
         match (&self.note, self.proposals.is_empty()) {
-            (Some(note), true) => format!("No Case proposed ({note}): type one below"),
-            (None, true) => "No Case proposed: type one below".into(),
+            (Some(note), true) => format!("No {} proposed ({note}): type one below", self.scope.case_word()),
+            (None, true) => format!("No {} proposed: type one below", self.scope.case_word()),
             (Some(note), false) => format!("Proposed from {note}"),
-            (None, false) => "Proposed Cases".into(),
+            (None, false) => format!("Proposed {}s", self.scope.case_word()),
         }
     }
 
-    /// The typed row's label.
-    pub const TYPED: &'static str = "Other Case: ";
+    /// The typed row's label: `Other Case: `, `Other State: `.
+    pub fn typed_label(&self) -> &'static str {
+        match self.scope {
+            Scope::Method => "Other Case: ",
+            Scope::Class => "Other State: ",
+        }
+    }
 
     /// The keys, as a hint line.
     pub const KEYS: &'static str = "↑↓ choose · Enter sketches · type subject = value · Esc cancels";
@@ -575,13 +629,21 @@ pub fn propose(unit: &Unit, variants: &HashMap<String, Vec<String>>, calls: &Cal
         }
         let count = |value: &str| passed.iter().filter(|(v, _)| norm(v) == norm(value)).map(|(_, n)| *n).sum::<usize>();
         let mut mine: Vec<Proposal> = Vec::new();
+        // One value written two ways (`PAID` in a `case`, `Status.PAID` elsewhere) is listed once, qualified.
+        let same = |mine: &mut Vec<Proposal>, value: &str| match mine.iter_mut().find(|p| norm(&p.case.value) == norm(value)) {
+            Some(p) => {
+                if value.len() > p.case.value.len() && value.ends_with(p.case.value.as_str()) { p.case.value = value.to_owned(); }
+                true
+            }
+            None => false,
+        };
         for value in declared {
-            if mine.iter().any(|p| norm(&p.case.value) == norm(&value)) { continue; }
+            if same(&mut mine, &value) { continue; }
             mine.push(Proposal { callers: count(&value), case: Case { subject: parameter.name.clone(), value }, declared: true });
         }
         passed.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
         for (value, n) in passed {
-            if !constant(&value, words) || mine.iter().any(|p| norm(&p.case.value) == norm(&value)) { continue; }
+            if !constant(&value, words) || same(&mut mine, &value) { continue; }
             mine.push(Proposal { callers: n, case: Case { subject: parameter.name.clone(), value }, declared: false });
         }
         mine.truncate(PER_PARAMETER);

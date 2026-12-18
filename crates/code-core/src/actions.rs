@@ -261,7 +261,7 @@ impl Session {
                 #[cfg(not(feature = "ai"))]
                 return CatalogAction::Disabled(crate::session::NO_AI);
             }
-            CommandId::SketchCase | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => {
+            CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => {
                 #[cfg(feature = "ai")]
                 match crate::session::Session::sketch_command_of(id) {
                     Some(command) => Command::Sketch(command),
@@ -746,7 +746,7 @@ impl CommandId {
             Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::LineageFirst | Self::LineageBack
             | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => return G::Lineage,
-            Self::SketchCase | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch => return G::Sketch,
+            Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch => return G::Sketch,
             _ => {}
         }
         match self {
@@ -794,7 +794,7 @@ impl CommandId {
             | Self::OpenDiffOnMismatch => G::Run,
             Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::LineageFirst | Self::LineageBack
             | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
-            | Self::SketchCase | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
+            | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => G::Navigate,
             Self::ChooseTheme | Self::About | Self::AiAgents | Self::ReloadAgents | Self::CloseWindow | Self::QuitAll
             | Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => G::Application,
@@ -808,7 +808,7 @@ impl CommandId {
     pub fn is_ai(self) -> bool {
         matches!(self, Self::AiAgents | Self::ReloadAgents | Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore
             | Self::LineageFirst | Self::LineageBack | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
-            | Self::SketchCase | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
+            | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit)
     }
 

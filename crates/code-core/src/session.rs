@@ -122,7 +122,7 @@ pub use lineage_work::{lineage_demo, ScriptedAgent};
 #[path = "session/sketch.rs"]
 mod sketch_work;
 #[cfg(feature = "ai")]
-pub use sketch_work::{PickerCommand, SketchCommand, SketchEvent, NO_METHOD as SKETCH_NO_METHOD};
+pub use sketch_work::{PickerCommand, SketchCommand, SketchEvent, NO_CLASS as SKETCH_NO_CLASS, NO_METHOD as SKETCH_NO_METHOD};
 #[cfg(all(feature = "ai", any(test, feature = "test-support")))]
 pub use sketch_work::sketch_demo;
 #[cfg(feature = "ai")]
@@ -1050,6 +1050,8 @@ pub enum CommandId {
     CloseLineage,
     /// Sketch the method at the caret for a Case: Lenz proposes Cases, the user picks or types one.
     SketchCase,
+    /// Sketch the class (module, Bash file) at the caret for one state of its fields.
+    SketchClass,
     /// Sketch the shown method for a second Case and line the two Sketches up.
     SketchCompare,
     /// Drop the compared Case.
@@ -1299,7 +1301,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 326] = [
+    pub const ALL: [CommandId; 327] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1463,6 +1465,7 @@ impl CommandId {
         Self::CancelLineage,
         Self::CloseLineage,
         Self::SketchCase,
+        Self::SketchClass,
         Self::SketchCompare,
         Self::SketchEndCompare,
         Self::CancelSketch,
@@ -1775,6 +1778,7 @@ impl CommandId {
             Self::CancelLineage => "Cancel Lineage",
             Self::CloseLineage => "Close Lineage",
             Self::SketchCase => "Sketch for Case…",
+            Self::SketchClass => "Sketch Class for State…",
             Self::SketchCompare => "Compare Cases…",
             Self::SketchEndCompare => "Stop Comparing Cases",
             Self::CancelSketch => "Cancel Sketch",
@@ -4534,7 +4538,7 @@ impl Session {
             CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore | CommandId::LineageFirst
             | CommandId::LineageBack | CommandId::LineageNext | CommandId::LineageLast | CommandId::LineageReplay | CommandId::CancelLineage
             | CommandId::CloseLineage => self.lineage_disabled(id),
-            CommandId::SketchCase | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
+            CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
             CommandId::RecordValues | CommandId::CancelRecording | CommandId::RecordingPreviousHit | CommandId::RecordingNextHit => self.recording_disabled(id),
             CommandId::SplitRight => (self.state.settings.split == Some(Split::Columns)).then_some("Already split side by side"),
             CommandId::SplitDown => (self.state.settings.split == Some(Split::Rows)).then_some("Already split one above the other"),

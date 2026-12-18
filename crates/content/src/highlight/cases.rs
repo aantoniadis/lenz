@@ -128,10 +128,12 @@ pub struct Class {
     pub writes: Vec<(String, Value)>,
     /// The methods: name and lines (0-based, inclusive).
     pub methods: Vec<(String, (u32, u32))>,
+    /// The lines (0-based, inclusive) the class covers: a Rust type's struct and every impl of it in the file.
+    pub lines: (u32, u32),
 }
 
-/// The class, module, object, Rust impl or (Bash) the whole file named `name` declared on lines `lines` (0-based,
-/// inclusive) of `text`; `None` when it is not found, `lang` is not read ([`has_cases`]), or once `current` says the
+/// The class, module, object, Rust type (its struct and every impl of it in the file) or (Bash) the whole file named
+/// `name` declared on lines `lines` (0-based, inclusive) of `text`; `None` when it is not found, `lang` is not read ([`has_cases`]), or once `current` says the
 /// work is obsolete.
 pub fn class_while(lang: Language, text: Arc<str>, lines: (u32, u32), name: String, current: impl Fn() -> bool + Send + 'static) -> Option<Class> {
     if !has_cases(lang) { return None; }
@@ -142,8 +144,34 @@ pub fn class_while(lang: Language, text: Arc<str>, lines: (u32, u32), name: Stri
         let _arena = crate::syntax_arena::Scope::begin(text.len());
         let tree = parse(language, &text, &current)?;
         let read = Reader { lang, text: &text };
-        let class = if lang == Language::Bash { tree.root_node() } else { read.class(tree.root_node(), lines, &name)? };
-        let found = read.class_state(tree.root_node(), class, &name);
+        let root = tree.root_node();
+        let found = match lang {
+            Language::Bash => Class { lines: (0, last_line(root)), ..read.class_state(root) },
+            // A Rust type's state: its struct's fields and every impl of it within the lines.
+            Language::Rust => {
+                let wanted = name.rsplit([':', ' ']).next().unwrap_or(&name);
+                let declared = read.struct_item(root, wanted);
+                let impls = read.classes(root, (0, u32::MAX), &name);
+                if declared.is_none() && impls.is_empty() { return None; }
+                let fields = declared.and_then(|s| s.child_by_field_name("body")).map(named_children).unwrap_or_default();
+                let mut class = Class { fields: fields.into_iter().filter_map(|f| read.field(f)).collect(), lines, ..Class::default() };
+                for one in declared.iter().chain(&impls) {
+                    class.lines = (class.lines.0.min(one.start_position().row as u32), class.lines.1.max(last_line(*one)));
+                }
+                for one in impls {
+                    let more = read.class_state(one);
+                    class.branches.extend(more.branches);
+                    class.writes.extend(more.writes);
+                    class.methods.extend(more.methods);
+                }
+                class.branches.truncate(MAX_BRANCHES);
+                class
+            }
+            _ => {
+                let class = read.classes(root, lines, &name).into_iter().next()?;
+                Class { lines: (class.start_position().row as u32, last_line(class)), ..read.class_state(class) }
+            }
+        };
         current().then_some(found)
     })
 }
@@ -500,26 +528,42 @@ impl Reader<'_> {
         }
     }
 
-    /// The class named `name` (its last segment: `Shop::Order` is `Order`) whose name is on lines `lines`.
-    fn class<'t>(&self, root: Node<'t>, lines: (u32, u32), name: &str) -> Option<Node<'t>> {
+    /// The classes named `name` (its last segment: `Shop::Order` is `Order`) whose names are on lines `lines`,
+    /// outermost first, in order.
+    fn classes<'t>(&self, root: Node<'t>, lines: (u32, u32), name: &str) -> Vec<Node<'t>> {
         let wanted = name.rsplit([':', '.', ' ']).next().unwrap_or(name);
+        let mut out = Vec::new();
         let mut stack = vec![root];
         while let Some(node) = stack.pop() {
             if (node.end_position().row as u32) < lines.0 || node.start_position().row as u32 > lines.1 { continue; }
             if let Some(found) = self.class_name(node) {
                 let raw = self.raw(found);
                 let last = raw.rsplit([':', '.']).next().unwrap_or(raw);
-                if last == wanted && (lines.0..=lines.1).contains(&(found.start_position().row as u32)) { return Some(node); }
+                if last == wanted && (lines.0..=lines.1).contains(&(found.start_position().row as u32)) {
+                    out.push(node);
+                    continue;
+                }
             }
             let mut kids = children(node);
             kids.reverse();
             stack.extend(kids);
         }
+        out
+    }
+
+    /// The Rust struct named `name`, when the file declares it.
+    fn struct_item<'t>(&self, root: Node<'t>, name: &str) -> Option<Node<'t>> {
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            if node.kind() == "struct_item" && node.child_by_field_name("name").is_some_and(|n| self.raw(n) == name) { return Some(node); }
+            stack.extend(named_children(node));
+        }
         None
     }
 
-    /// What [`Class`] holds for `class`, a node of the tree under `root`.
-    fn class_state(&self, root: Node, class: Node, name: &str) -> Class {
+    /// What [`Class`] holds for `class`: its fields, its methods' branches, what it assigns its fields (a nested
+    /// class is its own).
+    fn class_state(&self, class: Node) -> Class {
         let mut out = Class::default();
         let mut stack = vec![class];
         while let Some(node) = stack.pop() {
@@ -533,19 +577,6 @@ impl Reader<'_> {
             let mut kids = named_children(node);
             kids.reverse();
             stack.extend(kids);
-        }
-        // A Rust impl's state is its struct's, declared beside it.
-        if self.lang == Language::Rust {
-            let wanted = name.rsplit([':', ' ']).next().unwrap_or(name);
-            let mut stack = vec![root];
-            while let Some(node) = stack.pop() {
-                if node.kind() == "struct_item" && node.child_by_field_name("name").is_some_and(|n| self.raw(n) == wanted) {
-                    let list = node.child_by_field_name("body").map(named_children).unwrap_or_default();
-                    out.fields.extend(list.into_iter().filter_map(|f| self.field(f)));
-                    break;
-                }
-                stack.extend(named_children(node));
-            }
         }
         out.branches.truncate(MAX_BRANCHES);
         out

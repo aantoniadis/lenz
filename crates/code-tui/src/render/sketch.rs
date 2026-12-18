@@ -68,6 +68,7 @@ impl App {
         let page = self.sketch_page();
         let plain = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
         let comparing = self.session.state().sketch().is_some_and(|v| v.runs.len() > 1);
+        let another = self.session.state().sketch().map_or(CommandId::SketchCase, |v| v.scope.command());
         match key.code {
             KeyCode::Esc => self.run(CommandId::CloseSketch),
             KeyCode::Up => self.sketch_select(|at, _| at.saturating_sub(1), None),
@@ -80,7 +81,7 @@ impl App {
             KeyCode::Left => self.sketch_select(|at, _| at, Some(false)),
             KeyCode::Right => self.sketch_select(|at, _| at, Some(true)),
             KeyCode::Char('c') if plain => self.run(if comparing { CommandId::SketchEndCompare } else { CommandId::SketchCompare }),
-            KeyCode::Char('n') if plain => self.run(CommandId::SketchCase),
+            KeyCode::Char('n') if plain => self.run(another),
             KeyCode::Tab | KeyCode::BackTab | KeyCode::F(10) => {
                 self.sketch_focus = false;
                 return false;
@@ -314,7 +315,7 @@ impl App {
             let typed = picker.selected == picker.typed_row();
             let bg = if typed { p.selected_bg } else { p.status_bg };
             fill(buf, rect, style(p.fg, bg));
-            let label = format!(" {}", Picker::TYPED);
+            let label = format!(" {}", picker.typed_label());
             let lw = (label.width() as u16).min(rect.width / 2);
             line(buf, Rect::new(rect.x, y, lw, 1), &label, style(p.dim, bg));
             let field = Rect::new(rect.x + lw, y, rect.width.saturating_sub(lw + 1), 1);

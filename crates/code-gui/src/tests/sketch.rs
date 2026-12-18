@@ -290,3 +290,61 @@ fn gui_sketch_cancels_from_the_header_while_the_agent_works(cx: &mut TestAppCont
     assert!(!controls.contains(&CommandId::CancelSketch), "Cancel goes once nothing runs");
     unchanged(cx, &f, &root);
 }
+
+#[gpui::test]
+fn gui_sketch_class_proposes_states_and_its_pane_asks_another_state_or_compares(cx: &mut TestAppContext) {
+    use code_core::session::sketch_demo::{order_paid, ORDER};
+    let (f, root) = sketch_fixture(cx);
+    std::fs::write(root.join("order.rb"), ORDER).unwrap();
+    f.view.update(cx, |v, cx| {
+        v.session.set_sketch_env(scripted(vec![order_paid()]), None);
+        v.dispatch(Command::Open(root.join("order.rb")), cx);
+    });
+    settle(cx, &f, |v| v.session().state().loading().is_none() && v.session().state().current_source().is_some_and(|d| d.source().ends_with("order.rb")));
+    f.view.update(cx, |v, cx| v.dispatch(Command::GoToLine(lenz_content::goto::LineColumn { line: 7, column: Some(5) }), cx));
+    settle(cx, &f, |v| v.session.disabled(CommandId::SketchClass).is_none());
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    open_picker(cx, &mut v, &f, CommandId::SketchClass);
+    draw(&mut v);
+    let (title, heading, labels, typed_label) = f.view.update(&mut v, |r, _| {
+        let l = r.picker_layout().unwrap();
+        (l.title.clone(), l.heading.clone(), l.labels.clone(), l.typed_label)
+    });
+    assert_eq!(title, "Sketch Order for State…");
+    assert_eq!(heading, "Proposed from 3 writes read");
+    assert_eq!(labels, ["status = :paid · 1 write", "status = :new · 1 write", "status = :shipped · 1 write"]);
+    assert_eq!(typed_label, "Other State: ");
+    v.simulate_keystrokes("enter");
+    settle(cx, &f, |r| run_done(r, 0));
+    draw(&mut v);
+    let (title, buttons) = f.view.update(&mut v, |r, _| {
+        let l = r.sketch_layout().unwrap();
+        (l.title.clone(), l.buttons.iter().map(|(_, id, ..)| *id).collect::<Vec<_>>())
+    });
+    assert!(title.contains("Order for status = :paid"), "{title}");
+    assert!(buttons.contains(&CommandId::SketchClass), "the header asks another state: {buttons:?}");
+    let rows = shown(&mut v, &f);
+    assert!(rows.iter().any(|r| r.contains("@status = :shipped  = :shipped  ← 11–12")), "{rows:?}");
+    let painted = f.view.read_with(&v, |r, _| r.sketch_painted());
+    assert!(painted.contains(&(13, Some('×'), false)), "the raise cannot run when paid: {painted:?}");
+
+    // `n` in the pane asks another state of the class; `c` compares with a second state.
+    v.simulate_keystrokes("n");
+    settle(cx, &f, |r| r.session().state().case_picker().is_some_and(|p| !p.loading));
+    draw(&mut v);
+    assert_eq!(f.view.update(&mut v, |r, _| r.picker_layout().unwrap().title.clone()), "Sketch Order for State…");
+    v.simulate_keystrokes("escape");
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.session().state().sketch().is_some()));
+    f.view.update(&mut v, |r, _| r.sketch_focus = true);
+    v.simulate_keystrokes("c");
+    settle(cx, &f, |r| r.session().state().case_picker().is_some_and(|p| !p.loading));
+    draw(&mut v);
+    assert_eq!(f.view.update(&mut v, |r, _| r.picker_layout().unwrap().title.clone()), "Compare Order with State…");
+    v.simulate_keystrokes("escape");
+    f.view.update(&mut v, |r, _| r.sketch_focus = true);
+    v.simulate_keystrokes("escape");
+    assert!(f.view.read_with(&v, |r, _| r.session().state().sketch().is_none()));
+    settle(cx, &f, |v| v.session().state().loading().is_none());
+    assert_eq!(std::fs::read_to_string(root.join("order.rb")).unwrap(), ORDER, "the class file is unchanged");
+}

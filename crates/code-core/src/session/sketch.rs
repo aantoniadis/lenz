@@ -5,12 +5,14 @@
 //! tools). Lenz proves from branches on the Case's subject which lines cannot run, apart from the model's fades. A
 //! last refused attempt is kept with its unresolved lines Claimed. **Compare Cases…** asks a second Case and lines
 //! the two Sketches up. Work for an older request, a dismissed picker, Cancel or Close is dropped by its request
-//! number; editing the method's file clears the selected line and marks lines whose Origins changed.
+//! number; editing the method's file clears the selected line and marks lines whose Origins changed. **Sketch Class
+//! for State…** does the same for the class (module, Bash file) at the caret: its states come from its fields and
+//! what its code assigns them, and the Sketch retells each method that runs in that state.
 use super::*;
 use std::collections::HashMap;
 use crate::agent::context::{Ask as PackAsk, Wanted};
 use crate::agent::lineage::{Origin, Status};
-use crate::agent::sketch::{Case, Picker, Run, SketchView};
+use crate::agent::sketch::{Case, Picker, Run, Scope, SketchView};
 use crate::text::SnapshotKey;
 use lenz_agent::ask::{self, Place, Runner};
 use lenz_agent::cache::{self, Cache, Cached, Model};
@@ -23,6 +25,8 @@ use lenz_content::field_edit;
 
 /// Why Sketch for Case… cannot start: the caret is not inside a function or method.
 pub const NO_METHOD: &str = "Put the caret inside a method or function";
+/// Why Sketch Class for State… cannot start: the caret is not inside a class or module (outside Bash).
+pub const NO_CLASS: &str = "Put the caret inside a class or module";
 const NO_SKETCH: &str = "Sketch a method for a Case first";
 const NOT_SHOWN: &str = "Compare Cases needs a Sketch shown";
 const BUSY: &str = "Wait for the Sketch to finish";
@@ -32,8 +36,10 @@ const NOT_RUNNING: &str = "No Sketch is running";
 /// A Sketch command, the same from both adapters' menus, keys and clicks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SketchCommand {
-    /// Open the Case picker: for the method at the caret, or (`compare`) for the shown Sketch's method.
+    /// Open the Case picker: for the method at the caret, or (`compare`) for the shown Sketch's method or class.
     Open { compare: bool },
+    /// Open the picker of states for the class (module, Bash file) at the caret.
+    OpenClass,
     Picker(PickerCommand),
     /// Ask a Case: of the picker's method, else the method at the caret, or (`compare`) as the second Case.
     Ask { case: Case, compare: bool },
@@ -127,12 +133,21 @@ fn model_of(agent: &Agent) -> Model {
 fn command_of(id: CommandId) -> Option<SketchCommand> {
     Some(match id {
         CommandId::SketchCase => SketchCommand::Open { compare: false },
+        CommandId::SketchClass => SketchCommand::OpenClass,
         CommandId::SketchCompare => SketchCommand::Open { compare: true },
         CommandId::SketchEndCompare => SketchCommand::EndCompare,
         CommandId::CancelSketch => SketchCommand::Cancel,
         CommandId::CloseSketch => SketchCommand::Close,
         _ => return None,
     })
+}
+
+/// The question asked of the Agent: a method for a Case, or a class for a state.
+fn question(scope: Scope, unit: &Anchor, label: &str, case: &Case) -> String {
+    match scope {
+        Scope::Method => ask::sketch_question(unit, label, case),
+        Scope::Class => ask::class_sketch_question(unit, label, case),
+    }
 }
 
 /// The lines `start..=end` (counted from 1) of `snapshot`, joined by `\n`.
@@ -175,25 +190,43 @@ impl Session {
         }
     }
 
-    /// The method at the caret of the active project file.
-    fn sketch_target(&self) -> Result<(Anchor, String), &'static str> {
+    /// The method (or, for [`Scope::Class`], the class) at the caret of the active project file.
+    fn sketch_target(&self, scope: Scope) -> Result<(Anchor, String), &'static str> {
         use super::lineage_work::{NO_PROJECT, NO_PROJECT_FILE};
         let project = self.state.project.as_ref().ok_or(NO_PROJECT)?;
         let tab = self.state.active().ok_or(NO_PROJECT_FILE)?;
         let view = self.state.view(tab.id).ok_or(NO_PROJECT_FILE)?;
         let file = crate::agent::lineage::project_file(project.root(), &tab.source).ok_or(NO_PROJECT_FILE)?;
-        let caret = view.tab().selection().ok_or(NO_METHOD)?;
+        let missing = if scope == Scope::Class { NO_CLASS } else { NO_METHOD };
+        let caret = view.tab().selection().ok_or(missing)?;
         let line = view.snapshot().line_of(caret.head) as u32;
+        if scope == Scope::Class { return self.class_target(file, line, view.snapshot()); }
         let found = self.state.index.function_at(&file, line).ok_or(NO_METHOD)?;
         let name = found.decl.name.to_string();
         let unit = Anchor { file, start: found.decl.first_line + 1, end: found.decl.last_line + 1, symbol: Some(name.clone()) };
         Ok((unit, name))
     }
 
+    /// The class, module or object holding `line` (0-based) of `file` (a Rust struct with its methods), or a whole Bash
+    /// file.
+    fn class_target(&self, file: String, line: u32, snapshot: &crate::text::TextSnapshot) -> Result<(Anchor, String), &'static str> {
+        if let Some((found, (first, last))) = self.state.index.class_at(&file, line) {
+            let name = crate::index::relation_name(&found.decl).into_owned();
+            return Ok((Anchor { file, start: first + 1, end: last + 1, symbol: Some(name.clone()) }, name));
+        }
+        let first = snapshot.line_range(0).and_then(|r| snapshot.copy_range(r)).unwrap_or_default();
+        let bash = lenz_content::highlight::detect(std::path::Path::new(&file), &first) == Some(lenz_content::highlight::Language::Bash);
+        if !bash { return Err(NO_CLASS); }
+        let lines = snapshot.line_count().max(1) as u32;
+        let name = file.rsplit('/').next().unwrap_or(&file).to_owned();
+        Ok((Anchor { file, start: 1, end: lines, symbol: None }, name))
+    }
+
     pub(super) fn sketch_disabled(&self, id: CommandId) -> Option<&'static str> {
         let view = self.state.sketch.as_ref();
         match command_of(id)? {
-            SketchCommand::Open { compare: false } => self.sketch_target().err(),
+            SketchCommand::Open { compare: false } => self.sketch_target(Scope::Method).err(),
+            SketchCommand::OpenClass => self.sketch_target(Scope::Class).err(),
             SketchCommand::Open { compare: true } => {
                 let view = view.ok_or(NO_SKETCH).ok();
                 let Some(view) = view else { return Some(NO_SKETCH) };
@@ -216,18 +249,23 @@ impl Session {
             SketchCommand::Open { compare } => {
                 if let Some(id) = [CommandId::SketchCase, CommandId::SketchCompare].get(usize::from(compare))
                     && self.sketch_disabled(*id).is_some() { return Effect::default(); }
-                self.sketch_open(compare)
+                self.sketch_open(compare, Scope::Method)
+            }
+            SketchCommand::OpenClass => {
+                if self.sketch_disabled(CommandId::SketchClass).is_some() { return Effect::default(); }
+                self.sketch_open(false, Scope::Class)
             }
             SketchCommand::Picker(command) => self.sketch_picker(command),
             SketchCommand::Ask { case, compare } => {
                 let target = if compare {
                     if self.sketch_disabled(CommandId::SketchCompare).is_some() { return Effect::default(); }
-                    self.state.sketch.as_ref().map(|v| (v.unit.clone(), v.label.clone()))
+                    self.state.sketch.as_ref().map(|v| (v.unit.clone(), v.label.clone(), v.scope))
                 } else {
-                    self.state.case_picker.as_ref().map(|p| (p.unit.clone(), p.label.clone())).or_else(|| self.sketch_target().ok())
+                    self.state.case_picker.as_ref().map(|p| (p.unit.clone(), p.label.clone(), p.scope))
+                        .or_else(|| self.sketch_target(Scope::Method).ok().map(|(unit, label)| (unit, label, Scope::Method)))
                 };
-                let Some((unit, label)) = target else { return Effect::default() };
-                self.sketch_ask(unit, label, case, compare)
+                let Some((unit, label, scope)) = target else { return Effect::default() };
+                self.sketch_ask(unit, label, scope, case, compare)
             }
             SketchCommand::Select { run, line } => {
                 let Some(view) = self.state.sketch.as_mut() else { return Effect::default() };
@@ -295,12 +333,14 @@ impl Session {
         if cancelled { self.sketch_env.restart(); }
     }
 
-    /// Opens the Case picker and starts reading its proposals.
-    fn sketch_open(&mut self, compare: bool) -> Effect {
-        let target = if compare { self.state.sketch.as_ref().map(|v| (v.unit.clone(), v.label.clone())) } else { self.sketch_target().ok() };
-        let Some((unit, label)) = target else { return Effect::default() };
+    /// Opens the Case picker and starts reading its proposals: a method's Cases, or a class's states.
+    fn sketch_open(&mut self, compare: bool, scope: Scope) -> Effect {
+        let target = if compare { self.state.sketch.as_ref().map(|v| (v.unit.clone(), v.label.clone(), v.scope)) }
+            else { self.sketch_target(scope).ok().map(|(unit, label)| (unit, label, scope)) };
+        let Some((unit, label, scope)) = target else { return Effect::default() };
         let request = self.sketch_env.restart_picker();
         let mut picker = Picker::new(request, unit.clone(), label, compare);
+        picker.scope = scope;
         let Some(workspace) = self.agent_workspace() else { return Effect::default() };
         if compare && let Some(first) = self.state.sketch.as_ref().and_then(|v| v.runs.first()) {
             picker.typed = format!("{} = ", first.case.subject);
@@ -308,7 +348,10 @@ impl Session {
         self.state.case_picker = Some(picker);
         let (tx, cancel) = (self.tx.clone(), self.sketch_env.picker_cancel.clone());
         let started = std::thread::Builder::new().name("sketch-cases".into()).spawn(move || {
-            let event = SketchEvent::Proposed(workspace.propose_cases(&unit, &cancel));
+            let event = SketchEvent::Proposed(match scope {
+                Scope::Method => workspace.propose_cases(&unit, &cancel),
+                Scope::Class => workspace.propose_states(&unit, &cancel),
+            });
             let _ = tx.send_blocking(Completion::Sketch { request, event });
         });
         if started.is_err() { return self.sketch_done(request, SketchEvent::Proposed(Err("Lenz could not start a worker thread".into()))); }
@@ -340,13 +383,14 @@ impl Session {
                 let Some(picker) = self.state.case_picker.take() else { return Effect::default() };
                 self.sketch_env.restart_picker();
                 if picker.compare && self.sketch_disabled(CommandId::SketchCompare).is_some() { return repaint; }
-                self.sketch_ask(picker.unit, picker.label, case, picker.compare)
+                self.sketch_ask(picker.unit, picker.label, picker.scope, case, picker.compare)
             }
         }
     }
 
-    /// Asks `case` of `unit`: a new Sketch, or (`compare`) the second Case of the shown one.
-    fn sketch_ask(&mut self, unit: Anchor, label: String, case: Case, compare: bool) -> Effect {
+    /// Asks `case` of `unit` (a method, or a class for [`Scope::Class`]): a new Sketch, or (`compare`) the second Case
+    /// of the shown one.
+    fn sketch_ask(&mut self, unit: Anchor, label: String, scope: Scope, case: Case, compare: bool) -> Effect {
         let request = if compare { self.sketch_env.number() } else {
             if self.state.sketch.as_ref().is_some_and(|v| v.runs.iter().any(|r| r.status == Status::Confirming)) { self.drop_consent(); }
             // One Agent panel at a time: a new Sketch replaces an open Lineage.
@@ -361,7 +405,11 @@ impl Session {
             view.comparison = None;
             view.selected = None;
             view
-        } else { SketchView::new(unit.clone(), label, run) };
+        } else {
+            let mut view = SketchView::new(unit.clone(), label, run);
+            view.scope = scope;
+            view
+        };
         self.state.sketch = Some(view);
         self.sketch_env.seen = self.sketch_file_key();
         let agent = match self.choose_agent(Feature::Sketch) {
@@ -373,10 +421,11 @@ impl Session {
         if let Some(text) = self.sketch_unit_text(&unit) { self.sketch_env.asked.insert(request, text); }
         let (tx, cancel, cache_root) = (self.tx.clone(), self.sketch_env.cancel.clone(), self.sketch_env.cache_root.clone());
         let (model, budget) = (model_of(&agent), ask::budget(&agent));
-        let text = ask::sketch_question(&unit, unit.symbol.as_deref().unwrap_or_default(), &case);
+        let label = self.state.sketch.as_ref().map(|v| v.label.clone()).unwrap_or_default();
+        let text = question(scope, &unit, &label, &case);
         let send = move |event| { let _ = tx.send_blocking(Completion::Sketch { request, event }); };
         let started = std::thread::Builder::new().name("sketch-pack".into()).spawn(move || {
-            let proven = workspace.proven_lines(&unit, &case, &cancel);
+            let proven = workspace.proven_lines(&unit, scope, &case, &cancel);
             if let Some(root) = cache_root {
                 let mut cache = Cache::open(&root, workspace.root());
                 let asked = cache::Ask::Sketch { unit: unit.clone(), subject: case.subject.clone(), value: case.value.clone() };
@@ -384,7 +433,8 @@ impl Session {
                     return send(SketchEvent::Cached { hit: Box::new(hit), proven });
                 }
             }
-            let wanted = Wanted { file: unit.file.clone(), lines: Lines { start: unit.start, end: unit.end }, why: "the method to Sketch".into(), focus: None };
+            let why = if scope == Scope::Class { "the class to Sketch" } else { "the method to Sketch" };
+            let wanted = Wanted { file: unit.file.clone(), lines: Lines { start: unit.start, end: unit.end }, why: why.into(), focus: None };
             let ask = PackAsk { text, target: wanted, related: Vec::new() };
             send(match workspace.pack(&ask, budget, &cancel) {
                 Ok(pack) => SketchEvent::Packed { pack: pack.render(), summary: pack.summary(), proven },
@@ -403,6 +453,7 @@ impl Session {
             picker.loading = false;
             match found {
                 Ok(found) => {
+                    if let Some(unit) = found.unit { picker.unit = unit; }
                     picker.subjects = found.subjects;
                     picker.proposals = found.proposals;
                     picker.note = Some(found.note);
@@ -457,8 +508,9 @@ impl Session {
                 };
                 let Some((sketch, report)) = shown else { return repaint };
                 if self.sketch_unit_changed(request) {
+                    let what = if self.state.sketch.as_ref().is_some_and(|v| v.scope == Scope::Class) { "class" } else { "method" };
                     if let Some(run) = self.state.sketch.as_mut().and_then(|v| v.run_of(request)) {
-                        run.status = Status::Failed("The method changed while the Agent worked: ask again".into());
+                        run.status = Status::Failed(format!("The {what} changed while the Agent worked: ask again"));
                     }
                     return repaint;
                 }
@@ -526,7 +578,7 @@ impl Session {
     /// Runs the Agent once the question may be sent.
     fn sketch_run(&mut self, request: u64, agent: Agent, pack: String) -> Effect {
         let Some(view) = self.state.sketch.as_mut() else { return Effect::default() };
-        let (unit, label) = (view.unit.clone(), view.label.clone());
+        let (unit, label, scope) = (view.unit.clone(), view.label.clone(), view.scope);
         let Some(run) = view.run_of(request).filter(|r| r.status.running()) else { return Effect::default() };
         run.status = Status::Asking { agent: agent.id.clone() };
         run.note(format!("Asking {}", agent.id));
@@ -546,7 +598,7 @@ impl Session {
             };
             let model = model_of(&agent);
             let mut toolbox = Toolbox::new(Task::Sketch { unit: unit.clone(), last_attempt: false }, &workspace, &workspace, &workspace);
-            let text = ask::sketch_question(&unit, &label, &case);
+            let text = question(scope, &unit, &label, &case);
             let asked = lenz_agent::run::Ask { system: ask::SKETCH_SYSTEM, question: &text, limits: ask::limits(&agent) };
             let place = Place { root: workspace.root(), relay: &relay };
             let mut progress = |p: Progress| {
@@ -574,8 +626,9 @@ impl Session {
     }
 }
 
-/// The scripted Sketch scenario the core's, the GUI's and the TUI's tests replay: a Ruby `Shipping#cost` whose
-/// `speed` callers pass `:express` twice and `:pickup` once, and a Sketch for each of those Cases.
+/// The scripted Sketch scenarios the core's, the GUI's and the TUI's tests replay: a Ruby `Shipping#cost` whose
+/// `speed` callers pass `:express` twice and `:pickup` once, and a Sketch for each of those Cases; a Ruby `Order`
+/// class and a Sketch of it for `status = :paid` and for `:new`.
 #[cfg(any(test, feature = "test-support"))]
 pub mod sketch_demo {
     pub use super::super::lineage_work::lineage_demo::LOCAL;
@@ -611,6 +664,55 @@ class Orders
   end
 end
 ";
+
+    /// A Ruby `Order` whose `status` its methods test and set: the class Sketch scenario.
+    pub const ORDER: &str = "\
+class Order
+  def initialize
+    @status = :new
+  end
+
+  def pay
+    @status = :paid if @status == :new
+  end
+
+  def ship
+    if @status == :paid
+      @status = :shipped
+    else
+      raise 'not paid'
+    end
+  end
+end
+";
+
+    /// `Order` in Ruby for `status = :paid`: pay changes nothing, ship ships; initialize does not run.
+    pub fn order_paid() -> String {
+        serde_json::json!({
+            "case": {"subject": "status", "value": ":paid"},
+            "lines": [
+                {"text": "def pay", "origins": [{"start": 6, "end": 6}]},
+                {"text": "status stays :paid", "origins": [{"start": 7, "end": 7}], "value": ":paid"},
+                {"text": "def ship", "origins": [{"start": 10, "end": 10}]},
+                {"text": "@status = :shipped", "origins": [{"start": 11, "end": 12}], "value": ":shipped"}
+            ],
+            "faded": [{"start": 2, "end": 4}]
+        }).to_string()
+    }
+
+    /// `Order` in Ruby for `status = :new`: pay pays, ship raises.
+    pub fn order_new() -> String {
+        serde_json::json!({
+            "case": {"subject": "status", "value": ":new"},
+            "lines": [
+                {"text": "def pay", "origins": [{"start": 6, "end": 6}]},
+                {"text": "@status = :paid", "origins": [{"start": 7, "end": 7}], "value": ":paid"},
+                {"text": "def ship", "origins": [{"start": 10, "end": 10}]},
+                {"text": "raise 'not paid'", "origins": [{"start": 13, "end": 14}]}
+            ],
+            "faded": []
+        }).to_string()
+    }
 
     /// `cost` for `speed = :express`: doubled plus a fee; the model fades the `else`.
     pub fn express() -> String {

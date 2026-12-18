@@ -275,7 +275,7 @@ fn sketch(s: &Session) -> SketchShown {
     let state = s.state();
     let tab = state.active().map(|t| t.id());
     SketchShown {
-        picker: state.case_picker().map(|p| (p.title(), p.proposals.iter().map(|x| x.label()).collect(), p.selected, p.typed.clone(), p.loading)),
+        picker: state.case_picker().map(|p| (p.title(), p.rows(), p.selected, p.typed.clone(), p.loading)),
         title: state.sketch().map(|v| v.title()),
         runs: state.sketch().map(|v| v.runs.iter().map(|r| (format!("{} = {}", r.case.subject, r.case.value), format!("{:?}", r.status))).collect()).unwrap_or_default(),
         selected: state.sketch().and_then(|v| v.selected),
@@ -465,4 +465,46 @@ fn a_recording_cancelled_while_it_runs_records_nothing_alike_in_both_adapters(cx
     assert_eq!((cancelled.dialog, cancelled.busy), (None, false));
     assert_eq!(cancelled.chips, examples, "the examples stay: nothing was recorded");
     assert_eq!(p.files(), before);
+}
+
+#[gpui::test]
+fn sketch_class_states_and_compare_alike_in_both_adapters(cx: &mut TestAppContext) {
+    use code_core::session::sketch_demo::{order_paid, ORDER};
+    let done = |run: usize| move |s: &Session| s.state().sketch().and_then(|v| v.runs.get(run)).is_some_and(|r| r.status == code_core::agent::sketch::Status::Done);
+    let (mut p, agents) = pair(cx, &[("order.rb", ORDER)], &[], &[order_paid()], None, "order.rb");
+    let before = p.files();
+    p.dispatch(Command::GoToLine(LineColumn { line: 7, column: Some(5) }));
+    p.settle("Sketch Class for State… enabled", |s| s.disabled(CommandId::SketchClass).is_none());
+
+    // Sketch Class for State… from the menu proposes the states the class writes; Enter asks the first.
+    p.command(CommandId::SketchClass);
+    p.settle("the states", |s| s.state().case_picker().is_some_and(|x| !x.loading));
+    let opened = p.both(sketch);
+    assert_eq!(opened.picker.as_ref().map(|x| (x.0.as_str(), x.1.clone())), Some(("Sketch Order for State…",
+        vec!["status = :paid · 1 write".to_string(), "status = :new · 1 write".into(), "status = :shipped · 1 write".into()])));
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the class Sketch", done(0));
+    let first = p.both(sketch);
+    assert_eq!(first.title.as_deref(), Some("Order for status = :paid"));
+    assert!(!first.fades.is_empty(), "{first:?}");
+
+    // c: Compare with a second state; Enter asks the first proposal left.
+    p.key("c", KeyCode::Char('c'), KeyModifiers::NONE);
+    p.settle("the second states", |s| s.state().case_picker().is_some_and(|x| !x.loading));
+    assert!(p.both(sketch).picker.is_some_and(|x| x.0 == "Compare Order with State…"));
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the second Sketch", done(1));
+    let both = p.both(sketch);
+    assert_eq!((both.title.as_deref(), both.compared), (Some("Order: status = :paid vs status = :new"), true));
+
+    // n asks another state of the class; Escape keeps both Sketches; Escape closes.
+    p.key("n", KeyCode::Char('n'), KeyModifiers::NONE);
+    p.settle("another state's proposals", |s| s.state().case_picker().is_some_and(|x| !x.loading));
+    assert!(p.both(sketch).picker.is_some_and(|x| x.0 == "Sketch Order for State…"));
+    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(p.both(sketch).runs.len(), 2);
+    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+    assert_eq!(p.both(sketch).title, None);
+    assert_eq!(p.files(), before);
+    assert_eq!(agents.sketch[0].asked.lock().unwrap().len(), agents.sketch[1].asked.lock().unwrap().len());
 }

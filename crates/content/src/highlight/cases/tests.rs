@@ -308,6 +308,7 @@ fn state(class: &Class) -> Vec<String> {
     out.extend(class.writes.iter().map(|(f, v)| format!("write {f}={}", v.text)));
     out.extend(class.methods.iter().map(|(m, (a, b))| format!("method {m}@{a}-{b}")));
     out.extend(class.branches.iter().map(shown));
+    out.push(format!("lines {}-{}", class.lines.0, class.lines.1));
     out
 }
 
@@ -317,20 +318,20 @@ fn ruby_python_and_bash_classes_read_fields_writes_and_branches_per_method() {
     assert_eq!(state(&class(Language::Ruby, ruby, (0, 16), "Shop::Order")), [
         "write status=:new", "write status=:paid", "write status=:shipped",
         "method initialize@1-4", "method pay@6-8", "method ship@10-15",
-        "status@11: Is[:paid] - | Otherwise -",
+        "status@11: Is[:paid] - | Otherwise -", "lines 0-16",
     ], "`total = 1` is a local; a module path names the class by its last part");
     let python = "class Order:\n    status: Status = Status.NEW\n    count: int\n\n    def pay(self):\n        local = 1\n        if self.status == Status.NEW:\n            self.status = Status.PAID\n\n    def ship(self):\n        if self.status != Status.PAID:\n            raise ValueError()\n        self.status = Status.SHIPPED\n";
     assert_eq!(state(&class(Language::Python, python, (0, 12), "Order")), [
         "field status:Status[]", "field count:int[]",
         "write status=Status.NEW", "write status=Status.PAID", "write status=Status.SHIPPED",
         "method pay@4-7", "method ship@9-12",
-        "status@6: Is[Status.NEW] 7-7", "status@10: IsNot[Status.PAID] 11-11 jumps",
+        "status@6: Is[Status.NEW] 7-7", "status@10: IsNot[Status.PAID] 11-11 jumps", "lines 0-12",
     ]);
     let bash = "STATE=new\n\npay() {\n  if [ \"$STATE\" = new ]; then\n    STATE=paid\n  fi\n}\n\nship() {\n  case \"$STATE\" in\n    paid) STATE=shipped ;;\n    *) exit 1 ;;\n  esac\n}\n";
     assert_eq!(state(&class(Language::Bash, bash, (0, 13), "orders.sh")), [
         "write STATE=new", "write STATE=paid", "write STATE=shipped",
         "method pay@2-6", "method ship@8-13",
-        "STATE@3: Is[new] 4-4", "STATE@9 falls: Is[paid] - jumps | Otherwise - jumps",
+        "STATE@3: Is[new] 4-4", "STATE@9 falls: Is[paid] - jumps | Otherwise - jumps", "lines 0-13",
     ], "a Bash file is its own module; `$STATE` is a variable though capitalised");
 }
 
@@ -341,14 +342,14 @@ fn java_and_kotlin_classes_read_typed_fields_initialisers_and_constructor_defaul
         "field status:Status[]", "field paid:boolean[true,false]",
         "write status=Status.NEW", "write status=Status.PAID", "write paid=true", "write status=Status.SHIPPED",
         "method pay@4-9", "method ship@11-16",
-        "status@5: Is[Status.NEW] 6-7", "status@12 falls: Is[PAID] - jumps | Otherwise - jumps",
+        "status@5: Is[Status.NEW] 6-7", "status@12 falls: Is[PAID] - jumps | Otherwise - jumps", "lines 0-17",
     ]);
     let kotlin = "class Order(var status: Status = Status.NEW, val id: Int) {\n    var paid: Boolean = false\n\n    fun pay() {\n        if (status == Status.NEW) {\n            status = Status.PAID\n            this.paid = true\n        }\n    }\n\n    fun ship() {\n        when (status) {\n            Status.PAID -> status = Status.SHIPPED\n            else -> throw IllegalStateException()\n        }\n    }\n}\n";
     assert_eq!(state(&class(Language::Kotlin, kotlin, (0, 16), "Order")), [
         "field status:Status[]", "field id:Int[]", "field paid:Boolean[true,false]",
         "write status=Status.NEW", "write paid=false", "write status=Status.PAID", "write paid=true", "write status=Status.SHIPPED",
         "method pay@3-8", "method ship@10-15",
-        "status@4: Is[Status.NEW] 5-6", "status@11: Is[Status.PAID] - | Otherwise - jumps",
+        "status@4: Is[Status.NEW] 5-6", "status@11: Is[Status.PAID] - | Otherwise - jumps", "lines 0-16",
     ]);
 }
 
@@ -359,29 +360,33 @@ fn typescript_javascript_and_rust_classes_read_fields_and_writes() {
         "field status:Status[]", "field paid:boolean[true,false]",
         "write status=Status.New", "write status=Status.Paid", "write paid=true", "write status='shipped'",
         "method pay@4-9", "method ship@11-16",
-        "status@5: Is[Status.New] 6-7", "status@12 falls: Is[Status.Paid] - jumps | Otherwise - jumps",
+        "status@5: Is[Status.New] 6-7", "status@12 falls: Is[Status.Paid] - jumps | Otherwise - jumps", "lines 0-17",
     ]);
     let javascript = "class Order {\n  status = 'new';\n\n  pay() {\n    let local = 1;\n    if (this.status === 'new') {\n      this.status = 'paid';\n    }\n  }\n}\n";
     assert_eq!(state(&class(Language::JavaScript, javascript, (0, 9), "Order")), [
-        "write status='new'", "write status='paid'", "method pay@3-8", "status@5: Is['new'] 6-6",
+        "write status='new'", "write status='paid'", "method pay@3-8", "status@5: Is['new'] 6-6", "lines 0-9",
     ]);
     let rust = "struct Order {\n    status: Status,\n    paid: bool,\n}\n\nimpl Order {\n    fn new() -> Self {\n        Order { status: Status::New, paid: false }\n    }\n\n    fn pay(&mut self) {\n        if self.status == Status::New {\n            self.status = Status::Paid;\n        }\n    }\n\n    fn ship(&mut self) {\n        match self.status {\n            Status::Paid => self.status = Status::Shipped,\n            _ => panic!(),\n        }\n    }\n}\n";
     assert_eq!(state(&class(Language::Rust, rust, (5, 22), "Order")), [
         "field status:Status[]", "field paid:bool[true,false]",
         "write status=Status::New", "write paid=false", "write status=Status::Paid", "write status=Status::Shipped",
         "method new@6-8", "method pay@10-14", "method ship@16-21",
-        "status@11: Is[Status::New] 12-12", "status@17: Is[Status::Paid] - | Otherwise -",
+        "status@11: Is[Status::New] 12-12", "status@17: Is[Status::Paid] - | Otherwise -", "lines 0-22",
     ], "an impl's fields are its struct's, beside it");
+    let two = "struct Order {\n    status: Status,\n}\n\nimpl Order {\n    fn pay(&mut self) {\n        self.status = Status::Paid;\n    }\n}\n\nfn helper() {}\n\nimpl Default for Order {\n    fn default() -> Self {\n        Order { status: Status::New }\n    }\n}\n";
+    assert_eq!(state(&class(Language::Rust, two, (0, 2), "Order")), [
+        "field status:Status[]", "write status=Status::Paid", "write status=Status::New", "method pay@5-7", "method default@13-15", "lines 0-16",
+    ], "a Rust type is its struct and every impl of it in the file, found from the struct's lines");
 }
 
 #[test]
 fn a_nested_class_is_its_own_and_a_missing_class_is_none() {
     let text = "class Outer:\n    mode: str = 'a'\n\n    class Inner:\n        kind: str = 'b'\n\n        def go(self):\n            if self.kind == 'b':\n                pass\n\n    def run(self):\n        self.mode = 'c'\n";
     assert_eq!(state(&class(Language::Python, text, (0, 11), "Outer")), [
-        "field mode:str[]", "write mode='a'", "write mode='c'", "method run@10-11",
+        "field mode:str[]", "write mode='a'", "write mode='c'", "method run@10-11", "lines 0-11",
     ]);
     assert_eq!(state(&class(Language::Python, text, (3, 3), "Inner")), [
-        "field kind:str[]", "write kind='b'", "method go@6-8", "kind@7: Is['b'] 8-8",
+        "field kind:str[]", "write kind='b'", "method go@6-8", "kind@7: Is['b'] 8-8", "lines 3-8",
     ]);
     assert_eq!(class_while(Language::Python, Arc::from(text), (0, 11), "Missing".to_owned(), || true), None);
     assert_eq!(class_while(Language::Python, Arc::from(text), (0, 11), "Outer".to_owned(), || false), None, "obsolete work stops");

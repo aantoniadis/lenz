@@ -49,6 +49,8 @@ pub(super) struct PickerLayout {
     pub labels: Vec<String>,
     pub selected: usize,
     pub typed: String,
+    /// The typed row's label: `Other Case: `, `Other State: `.
+    pub typed_label: &'static str,
     pub cursor: lenz_content::field_edit::Cursor,
     /// Where the typed Case's field starts on its row.
     pub field_x: f32,
@@ -144,6 +146,7 @@ impl ReaderView {
         if self.key_command(ev) == Some(CommandId::FindAction) { self.sketch_focus = false; return false; }
         let page = self.sketch_layout().map_or(1, |l| l.visible.max(1));
         let comparing = self.session.state().sketch().is_some_and(|v| v.runs.len() > 1);
+        let another = self.session.state().sketch().map_or(CommandId::SketchCase, |v| v.scope.command());
         let m = &ev.keystroke.modifiers;
         let plain = !m.control && !m.alt && !m.platform;
         match ev.keystroke.key.as_str() {
@@ -158,7 +161,7 @@ impl ReaderView {
             "left" => self.sketch_select(|at, _| at, Some(false), cx),
             "right" => self.sketch_select(|at, _| at, Some(true), cx),
             "c" if plain => self.run(if comparing { CommandId::SketchEndCompare } else { CommandId::SketchCompare }, window, cx),
-            "n" if plain => self.run(CommandId::SketchCase, window, cx),
+            "n" if plain => self.run(another, window, cx),
             "tab" | "f10" => { self.sketch_focus = false; return false; }
             _ => {}
         }
@@ -256,7 +259,8 @@ impl ReaderView {
             bx += bw + 8.0;
         }
         Some(PickerLayout { bounds: rect(x, y, w, h), title: picker.title(), heading: picker.heading(), rows, labels: picker.rows(), selected: picker.selected,
-            typed: picker.typed.clone(), cursor: picker.cursor, field_x: x + pad + lenz_content::wrap::width(Picker::TYPED) as f32 * self.char_w,
+            typed: picker.typed.clone(), typed_label: picker.typed_label(), cursor: picker.cursor,
+            field_x: x + pad + lenz_content::wrap::width(picker.typed_label()) as f32 * self.char_w,
             keys: (!compact).then_some(keys_y), buttons, first, visible, max_scroll: picker.proposals.len().saturating_sub(visible), pad, char_w: self.char_w })
     }
 
@@ -395,7 +399,7 @@ impl PickerLayout {
                         lenz_gpui::text(window, cx, m, x + pad, ry, &code_core::chrome::ellipsize(label, cols), p.fg);
                     }
                     None => {
-                        lenz_gpui::text(window, cx, m, x + pad, ry, Picker::TYPED, p.dim);
+                        lenz_gpui::text(window, cx, m, x + pad, ry, self.typed_label, p.dim);
                         let fw = (x + w - pad - self.field_x).max(0.0);
                         if selected {
                             lenz_gpui::popup::field(window, self.field_x - 4.0, ry, fw + 4.0, lh, p.accent, p.bg);

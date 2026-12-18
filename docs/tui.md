@@ -441,6 +441,15 @@ or F10 leaves and Escape closes; typing and pastes never reach the document. Par
 by side from 72 columns (the TUI) or 72 characters' width (the GUI), and narrower ones unified, a line only the first
 Case has marked `-` and one only the second has marked `+`, with a shared line's two values as `= 8 → 4`.
 
+**Sketch Class for State…** (AI builds only) does the same for the class, module or object at the caret, for one value
+of one of its fields. A Rust type is its struct with every impl of it in the file, and a Bash file is its own module.
+The same picker, titled `Sketch Order for State…`, proposes states from the fields' declared types and values, the
+branches on them in every method, and the constants the class's code assigns them (`status = :paid · 1 write`), then
+**Other State:** for a typed one. The Agent retells each method that runs in that state, grouped by method, and the
+editor fades the lines Lenz proves cannot run (×) or the Agent says do not (~), across all the methods. Compare asks a
+second state, and the panel's State… (N) asks another. Parity gap: none in behaviour. Not read: fields set through
+setters or reflection, and a Rust struct declared in another file.
+
 **Navigate › Record Values…** (AI builds only; the Lineage panel's Record) replaces a shown Lineage's example values
 with values from one real run, in a trusted folder whose asked file's language has a recipe. The core runs it for both
 adapters: the Lineage's Agent writes a driver to the recipe (Lenz checks it), and the plan's dialog names what runs,
@@ -462,6 +471,7 @@ The AI features are replayed through both adapters with the same keys and comman
   the origin, step Replay with R, arrows, Home and End, ask the narrowed Why Can This Be Nil?, then close.
 - Sketch: pick a typed Case and a proposed second Case with Compare Cases…, select lines across both, dismiss N's
   picker, then close.
+- Sketch Class for State…: pick a proposed state, compare it with a second, dismiss N's picker of states, then close.
 - Record Values…: cancel the plan, run it and check the recorded chips, cancel a running driver through the
   terminal's Stop question, and Keep and Remove the files a run adds.
 
