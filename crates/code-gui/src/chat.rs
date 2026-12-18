@@ -4,6 +4,7 @@
 //! the keys.
 use super::*;
 use code_core::agent::chat::CardKind;
+use code_core::agent::chat::mention::MentionRow;
 use code_core::agent::chat::rows::{self, legible, lift, quiet, Mark, Row, RowKind};
 use code_core::session::{ChatAct, ChatChip, ChatCommand, ChatKey};
 pub(super) use code_core::session::{ChatHit, ChipKind};
@@ -39,6 +40,8 @@ pub(super) struct ChatLayout {
     pub first: usize,
     pub visible: usize,
     pub chips: Vec<Chip>,
+    /// What the `@word` at the caret offers, over the transcript's last rows: the list's box and its rows.
+    pub mention: Option<(Bounds<Pixels>, Vec<MentionRow>)>,
     /// The composer's box.
     pub field: Bounds<Pixels>,
     pub draft: String,
@@ -49,6 +52,8 @@ pub(super) struct ChatLayout {
     pub hint: Bounds<Pixels>,
     pub hint_text: &'static str,
     pub focused: bool,
+    /// Files are dragged over the pane: a release attaches them.
+    pub dropping: bool,
 }
 
 impl ChatLayout {
@@ -78,9 +83,16 @@ impl ChatLayout {
         rect(f32::from(chip.bounds.right()) - w, f32::from(chip.bounds.top()), w, f32::from(chip.bounds.size.height))
     }
 
-    /// Every control in view with what a press on it does, the first that holds a point winning.
+    /// The row `n` of the list an `@word` offers.
+    fn mention_bounds(list: &Bounds<Pixels>, n: usize) -> Bounds<Pixels> {
+        rect(f32::from(list.left()) + 2.0, f32::from(list.top()) + GAP + n as f32 * line_h(), f32::from(list.size.width) - 4.0, line_h())
+    }
+
+    /// Every control in view with what a press on it does, the first that holds a point winning: the list an `@word`
+    /// offers covers the rows under it.
     fn controls(&self, char_w: f32) -> Vec<(Bounds<Pixels>, ChatHit)> {
-        let mut out: Vec<_> = self.buttons.iter().filter(|(.., enabled)| *enabled).map(|(b, hit, _)| (*b, *hit)).collect();
+        let mut out: Vec<_> = self.mention.iter().flat_map(|(list, rows)| rows.iter().enumerate().filter_map(|(n, row)| Some((Self::mention_bounds(list, n), ChatHit::Mention(row.hit?))))).collect();
+        out.extend(self.buttons.iter().filter(|(.., enabled)| *enabled).map(|(b, hit, _)| (*b, *hit)));
         for chip in &self.chips {
             out.extend(chip.chip.remove().map(|hit| (Self::remove_bounds(chip, char_w), hit)));
             out.extend(chip.chip.press().map(|hit| (chip.bounds, hit)));
@@ -236,11 +248,19 @@ impl ReaderView {
         if running && width >= cancel_w + 2.0 * PAD {
             buttons.push((rect(x + width - PAD - cancel_w, bottom - hint_h, cancel_w, line_h()), ChatHit::Cancel, true));
         }
-        let hint_text = view.hint(self.chat_focus);
+        // Over the transcript's last rows, as wide as the composer: as many rows as it has room for.
+        let room = ((f32::from(body.size.height) - 2.0 * GAP) / line_h()).floor().max(0.0) as usize;
+        let offered = view.mention_rows(self.chat_focus, (((width - 2.0 * PAD) / self.char_w).floor() as usize).saturating_sub(2), room);
+        let mention = (!offered.is_empty()).then(|| {
+            let h = offered.len() as f32 * line_h() + 2.0 * GAP;
+            (rect(x + PAD, f32::from(body.bottom()) - h, width - 2.0 * PAD, h), offered)
+        });
+        let dropping = self.chat_drop;
+        let hint_text = if dropping { "Drop to attach" } else { view.hint(self.chat_focus) };
         Some(ChatLayout {
-            bounds: rect(x, top, width, bottom - top), buttons, body, rows, first, visible, chips,
+            bounds: rect(x, top, width, bottom - top), buttons, body, rows, first, visible, chips, mention,
             field: rect(x + PAD, field_top, width - 2.0 * PAD, field_h), draft, cursor, lines, line_first,
-            hint, hint_text, focused: self.chat_focus,
+            hint, hint_text, focused: self.chat_focus, dropping,
         })
     }
 
@@ -295,6 +315,21 @@ impl ReaderView {
         let hover = if over { self.chat_layout().and_then(|l| l.control_at(at, self.char_w)).map(|(b, _)| b) } else { None };
         if hover != self.chat_hover { self.chat_hover = hover; cx.notify(); }
         over
+    }
+
+    /// Files released at `at` are attached when that is in the pane, which then has the keys. `false` elsewhere.
+    pub(super) fn chat_drop_paths(&mut self, paths: &[PathBuf], at: gpui::Point<Pixels>, cx: &mut Context<Self>) -> bool {
+        self.chat_drop = false;
+        if self.modal.is_some() || paths.is_empty() || !self.over_chat(at) { return false; }
+        self.focus_chat(cx);
+        self.dispatch(Command::Chat(ChatCommand::AddPaths(paths.to_vec())), cx);
+        true
+    }
+
+    /// Files are dragged with the pointer at `at` (`None`: no longer): over the pane, it shows that it takes them.
+    pub(super) fn chat_drag_over(&mut self, at: Option<gpui::Point<Pixels>>, cx: &mut Context<Self>) {
+        let over = self.modal.is_none() && at.is_some_and(|at| self.over_chat(at));
+        if over != self.chat_drop { self.chat_drop = over; cx.notify(); }
     }
 
     /// The wheel over the pane scrolls its transcript, within its rows. `false` outside the pane.
@@ -456,6 +491,17 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
         }
     });
     lenz_gpui::popup::scrollbar(window, bx, by, bw, bh, lenz_gpui::popup::Scrolled { total: l.rows.len(), first: l.first, visible: l.visible }, p);
+    if let Some((list, rows)) = &l.mention {
+        let (lx, ly, lw, lh) = at(list);
+        lenz_gpui::popup::surface(window, lx, ly, lw, lh, p);
+        let ground = lenz_gpui::popup::colors(p).0;
+        for (n, row) in rows.iter().enumerate() {
+            let b = ChatLayout::mention_bounds(list, n);
+            let (rx, ry, rw, rh) = at(&b);
+            if row.selected || row.hit.is_some() && hot == Some(b) { lenz_gpui::popup::row(window, rx, ry, rw, rh, lenz_gpui::popup::selected(p)); }
+            lenz_gpui::text(window, cx, m, rx + char_w - 2.0, ry, &row.text, if row.hit.is_some() { p.fg } else { quiet(p, ground) });
+        }
+    }
     // The references.
     for chip in &l.chips {
         let (cx0, cy, cw, ch) = at(&chip.bounds);
@@ -473,7 +519,7 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
     }
     // The composer.
     let (fx, fy, fw, fh) = at(&l.field);
-    lenz_gpui::popup::field(window, fx, fy, fw, fh, if l.focused { p.accent } else { p.border }, p.bg);
+    lenz_gpui::popup::field(window, fx, fy, fw, fh, if l.focused || l.dropping { p.accent } else { p.border }, p.bg);
     let caret = l.cursor.caret(&l.draft);
     let selection = l.cursor.selection(&l.draft);
     let last = l.lines.len().saturating_sub(1);

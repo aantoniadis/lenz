@@ -7,7 +7,7 @@
 //! number. A question that ends without an answer returns to an empty composer.
 use super::*;
 use super::lineage_work::{NO_PROJECT, NO_PROJECT_FILE};
-use crate::agent::chat::{rows, Attached, Card, CardKind, ChatView, Kept, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
+use crate::agent::chat::{mention::{self, Mention}, rows, Attached, Card, CardKind, ChatView, Kept, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
 use crate::agent::lineage::Status;
 use lenz_agent::ask::{self, Place, Runner, Said};
 use lenz_agent::config::{Agent, Feature};
@@ -24,6 +24,8 @@ const HIDDEN: &str = "The chat is not shown";
 const EMPTY: &str = "The chat has no conversation yet";
 const NO_MESSAGE: &str = "Type a question first";
 const NO_ENTRY: &str = "Highlight a file or folder in the explorer";
+/// What an adapter says of dropped paths that are not the project's.
+const NOT_PROJECT: &str = "the chat attaches files and folders of the open project";
 /// What the card of a view closed (or replaced) while its Agent still worked says.
 const CLOSED_EARLY: &str = "Closed before it answered";
 /// Why a card does not open its closed view yet.
@@ -48,6 +50,14 @@ pub enum ChatCommand {
     AddSelection,
     /// Attach the file or folder highlighted in the explorer.
     AddExplorerEntry,
+    /// Attach files and folders of the project by their absolute paths: what was dragged onto the pane.
+    AddPaths(Vec<PathBuf>),
+    /// Highlight the next or the previous of what the `@word` at the caret offers ([`ChatView::mention`]).
+    MoveMention { down: bool },
+    /// Attach one of them, the highlighted one unless given, and put its name in the word's place.
+    PickMention(Option<usize>),
+    /// Close that list until another `@word` is typed.
+    CloseMention,
     /// Detach reference `0` of [`State::chat_attached`]; detaching the one that follows the editor stops following.
     Remove(usize),
     /// Start over: no turns, nothing attached, following the editor again. The composer's text stays.
@@ -74,6 +84,8 @@ pub enum ChatHit {
     Remove(usize),
     /// Keep what the editor shows attached: the chip that follows it, or the one that offers it.
     Pin,
+    /// One of what the `@word` at the caret offers.
+    Mention(usize),
     /// One of [`ChatHit::ASKS`]: a Lineage or a Sketch about the caret in the file, as the menu's command asks it.
     Ask(CommandId),
     /// Go to a card's Lineage or Sketch, opening it again when it was closed or replaced.
@@ -108,7 +120,7 @@ impl ChatHit {
             ChatHit::Ask(CommandId::SketchCase) => "Sketch",
             ChatHit::Ask(id) => id.label(),
             ChatHit::Open { kind, .. } => kind.open_label(),
-            ChatHit::Cite { .. } | ChatHit::Remove(_) | ChatHit::Pin => "",
+            ChatHit::Cite { .. } | ChatHit::Remove(_) | ChatHit::Pin | ChatHit::Mention(_) => "",
         }
     }
 
@@ -122,6 +134,7 @@ impl ChatHit {
             ChatHit::Cite { turn, cite } => ChatCommand::OpenCite { turn, cite },
             ChatHit::Remove(index) => ChatCommand::Remove(index),
             ChatHit::Pin => ChatCommand::AddSelection,
+            ChatHit::Mention(index) => ChatCommand::PickMention(Some(index)),
             ChatHit::Ask(id) => return ChatAct::Run(id),
             ChatHit::Open { kind, view } => return ChatAct::Go { kind, view },
         })
@@ -217,6 +230,8 @@ pub(super) struct ChatEnv {
     /// Stops the running answer's work.
     cancel: Cancel,
     next: u64,
+    /// The newest ranking for the composer's `@word`: an older one stops and its answer is dropped.
+    mention: Arc<AtomicU64>,
     /// Each question as sent: its Context Pack and its text.
     #[cfg(any(test, feature = "test-support"))]
     sent: Vec<(String, String)>,
@@ -224,7 +239,7 @@ pub(super) struct ChatEnv {
 
 impl ChatEnv {
     pub(super) fn user(runner: Arc<dyn Runner>) -> ChatEnv {
-        ChatEnv { runner, cancel: Cancel::default(), next: 0,
+        ChatEnv { runner, cancel: Cancel::default(), next: 0, mention: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             sent: Vec::new() }
     }
@@ -397,6 +412,18 @@ impl Session {
             Some(id) if ChatKey::own(id) => return ChatKey::Run(id),
             _ => {}
         }
+        // While the composer's `@word` offers files, these keys are the list's. Enter waits for a list still being
+        // ranked: it neither sends the half-typed name nor attaches what another name offered.
+        if let Some(mention) = self.state.chat.as_ref().filter(|v| v.shown).and_then(|v| v.mention()) {
+            let offers = !mention.hits.is_empty();
+            match key.name {
+                "escape" => return ChatKey::Do(Command::Chat(ChatCommand::CloseMention)),
+                "enter" | "tab" if !mention.ready => return ChatKey::Ignored,
+                "enter" | "tab" if offers => return ChatKey::Do(Command::Chat(ChatCommand::PickMention(None))),
+                "up" | "down" if offers => return ChatKey::Do(Command::Chat(ChatCommand::MoveMention { down: key.name == "down" })),
+                _ => {}
+            }
+        }
         match key.name {
             "escape" => ChatKey::Leave,
             "f10" => ChatKey::Menu,
@@ -446,6 +473,7 @@ impl Session {
                 let mut text = std::mem::take(&mut view.draft);
                 let outcome = view.cursor.execute_limited(&mut text, edit, MAX_MESSAGE_BYTES);
                 view.draft = text;
+                self.chat_mention(false);
                 Effect { repaint: true, copy: outcome.copy, ..Effect::default() }
             }
             ChatCommand::Send => self.chat_send(),
@@ -467,6 +495,21 @@ impl Session {
                 let selected = self.state.explorer.selected.clone().unwrap_or_default();
                 let folder = selected.is_empty() || project.has_dir(&selected);
                 self.chat_add(if folder { Reference::Folder(selected) } else { Reference::File(selected) })
+            }
+            ChatCommand::AddPaths(paths) => self.chat_add_paths(paths),
+            ChatCommand::MoveMention { down } => {
+                let Some(view) = self.state.chat.as_mut().filter(|v| v.mention().is_some_and(|m| !m.hits.is_empty())) else { return Effect::default() };
+                let Some(mention) = view.mention.as_mut() else { return Effect::default() };
+                let count = mention.hits.len();
+                mention.at = (mention.at + if down { 1 } else { count - 1 }) % count;
+                mention.moved = true;
+                repaint
+            }
+            ChatCommand::PickMention(index) => self.chat_pick(index),
+            ChatCommand::CloseMention => {
+                let Some(mention) = self.state.chat.as_mut().and_then(|v| v.mention.as_mut()) else { return Effect::default() };
+                mention.closed = true;
+                repaint
             }
             ChatCommand::Remove(index) => {
                 let Some(entry) = self.state.chat_attached().into_iter().nth(index) else { return Effect::default() };
@@ -509,6 +552,101 @@ impl Session {
             view.pinned.push(reference);
         }
         Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// Attaches what `paths` name in the project, and says what it left out.
+    fn chat_add_paths(&mut self, paths: Vec<PathBuf>) -> Effect {
+        let mut missing = Vec::new();
+        for path in paths {
+            let reference = self.state.project.as_ref().and_then(|project| {
+                if path == project.root() { return Some(Reference::Folder(String::new())); }
+                // A file manager gives the path with its links resolved, the explorer the one under the folder as opened.
+                let file = crate::agent::lineage::project_file(project.root(), &path)
+                    .or_else(|| crate::agent::lineage::project_file(&std::fs::canonicalize(project.root()).ok()?, &path))?;
+                if project.has_dir(&file) { Some(Reference::Folder(file)) } else { project.has_file(&file).then_some(Reference::File(file)) }
+            });
+            match reference { Some(reference) => { self.chat_add(reference); } None => missing.push(path) }
+        }
+        match &missing[..] {
+            [] => {}
+            [path] => self.state.messages.push(format!("{} was not attached: {NOT_PROJECT}", lenz_content::display::field_text(&path.file_name().unwrap_or(path.as_os_str()).to_string_lossy()))),
+            more => self.state.messages.push(format!("{} files were not attached: {NOT_PROJECT}", more.len())),
+        }
+        Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// Asks a worker what the `@word` at the composer's caret offers; `again`: the project's files changed.
+    pub(super) fn chat_mention(&mut self, again: bool) {
+        let Some(view) = self.state.chat.as_mut() else { return };
+        let Some((start, word)) = mention::word_at(&view.draft, &view.cursor).map(|(start, word)| (start, word.to_owned())) else {
+            view.mention = None;
+            return;
+        };
+        let old = view.mention.take().filter(|m| m.start == start).unwrap_or_default();
+        if old.closed || old.word == word && !again {
+            view.mention = Some(Mention { start, word, ..old });
+            return;
+        }
+        let (name, lines) = mention::split_lines(word.strip_prefix('@').unwrap_or_default());
+        let name = name.to_owned();
+        // What is listed stays until the new ranking comes, so the list does not flicker as a name is typed.
+        view.mention = Some(Mention { start, word, hits: old.hits, at: if again { old.at } else { 0 }, moved: again && old.moved, ready: false, closed: false });
+        let (entries, generation) = self.state.project.as_ref().map(|p| (p.entries(), p.generation())).unwrap_or_default();
+        // No name yet: the open files, the active one first.
+        let open = if name.is_empty() { self.chat_open_files() } else { Vec::new() };
+        let workspace = lines.and_then(|_| self.agent_workspace());
+        let (latest, tx) = (self.chat_env.mention.clone(), self.tx.clone());
+        let seq = latest.fetch_add(1, Ordering::Relaxed) + 1;
+        self.jobs.submit(Priority::Visible, move || {
+            let current = || latest.load(Ordering::Relaxed) == seq;
+            let found = if name.is_empty() { Some(open.into_iter().map(|file| (file.into(), false)).take(mention::MAX_HITS).collect()) } else { project::rank_with_folders(&entries, &name, lines.is_none(), mention::MAX_HITS, current) };
+            let Some(found) = found else { return };
+            let hits = found.into_iter().filter_map(|(path, folder): (Arc<str>, bool)| {
+                let file = path.to_string();
+                let Some((start, end)) = lines else { return Some(if folder { Reference::Folder(file) } else { Reference::File(file) }) };
+                // Only files that have the line, and no line past their end: the question would fail on it.
+                let total = if current() { workspace.as_ref()?.text_of(&file).ok()?.lines().count() as u32 } else { 0 };
+                (start <= total).then(|| Reference::Lines { file, start, end: end.min(total) })
+            }).collect();
+            let _ = tx.send_blocking(Completion::ChatMention { generation, seq, hits });
+        });
+    }
+
+    /// The open tabs' files in the project, the active one first.
+    fn chat_open_files(&self) -> Vec<String> {
+        let Some(project) = self.state.project.as_ref() else { return Vec::new() };
+        let mut files: Vec<String> = Vec::new();
+        for tab in self.state.active().into_iter().chain(self.state.tabs()) {
+            let Some(file) = crate::agent::lineage::project_file(project.root(), tab.source()).filter(|file| project.has_file(file)) else { continue };
+            if !files.contains(&file) { files.push(file); }
+        }
+        files
+    }
+
+    /// A worker ranked `seq`: dropped when the word or the project changed since.
+    pub(super) fn chat_mentioned(&mut self, generation: u64, seq: u64, hits: Vec<Reference>) -> Effect {
+        if seq != self.chat_env.mention.load(Ordering::Relaxed) || self.state.project.as_ref().map(|p| p.generation()).unwrap_or_default() != generation { return Effect::default(); }
+        let Some(mention) = self.state.chat.as_mut().and_then(|v| v.mention.as_mut()) else { return Effect::default() };
+        // A row the user moved to stays highlighted when the project's files changed under the list.
+        mention.at = mention.hits.get(mention.at).filter(|_| mention.moved).and_then(|at| hits.iter().position(|h| h == at)).unwrap_or(0);
+        (mention.hits, mention.ready) = (hits, true);
+        Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// Attaches a hit of the `@word` at the caret. Its name takes the word's place, so the question still reads.
+    fn chat_pick(&mut self, index: Option<usize>) -> Effect {
+        let Some((range, reference)) = self.state.chat.as_ref().and_then(|v| v.mention()).and_then(|m| Some((m.range(), m.hits.get(index.unwrap_or(m.at))?.clone()))) else { return Effect::default() };
+        let effect = self.chat_add(reference.clone());
+        let Some(view) = self.state.chat.as_mut().filter(|v| v.pinned.contains(&reference)) else { return effect };
+        // Two attached files of one name are told apart by their paths.
+        let twin = view.pinned.iter().any(|r| *r != reference && r.label() == reference.label());
+        let mut name = if twin { reference.full() } else { reference.label() };
+        if !view.draft.get(range.end..).is_some_and(|rest| rest.starts_with(char::is_whitespace)) { name.push(' '); }
+        let mut text = std::mem::take(&mut view.draft);
+        view.cursor.execute_limited(&mut text, field_edit::Command::Replace { range, text: name, selection: None }, MAX_MESSAGE_BYTES);
+        view.draft = text;
+        view.mention = None;
+        effect
     }
 
     /// Keeps the card of the Lineage or Sketch just asked, in a session that has a chat.

@@ -1063,3 +1063,136 @@ fn a_view_is_kept_no_longer_than_its_card() {
     chat.keep(Card::lineage(&v), Some(crate::agent::chat::Kept::Lineage(Box::new(v))));
     assert!(chat.kept.is_empty());
 }
+
+/// Types `text` in the composer, then waits for what its `@word` offers.
+fn mention(s: &mut Session, text: &str) -> Vec<String> {
+    chat(s, ChatCommand::Edit(field_edit::Command::Insert(text.into())));
+    offered(s)
+}
+
+fn offered(s: &mut Session) -> Vec<String> {
+    settle(s, |s| view(s).mention().is_none_or(|m| m.ready));
+    view(s).mention().map(|m| m.hits.iter().map(Reference::full).collect()).unwrap_or_default()
+}
+
+#[test]
+fn an_at_sign_offers_the_projects_files_and_folders_and_picking_one_attaches_it_and_names_it_in_the_question() {
+    let d = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(d.path().join("project/lib/cart")).unwrap();
+    std::fs::write(d.path().join("project/lib/cart/cart.rb"), "one\ntwo\n").unwrap();
+    let mut f = fixture(d.path(), LOCAL, Vec::new());
+    chat(&mut f.s, ChatCommand::Open);
+    let s = &mut f.s;
+    let key = |s: &Session, name: &'static str| s.chat_pane_key(&field_edit::Key { name, ..Default::default() }, None);
+    let run = |s: &mut Session, name: &'static str| match key(s, name) { ChatKey::Do(command) => { s.dispatch(command); } other => panic!("{name}: {other:?}") };
+
+    // A bare @ offers the open files; letters rank files and folders as Go to File does.
+    assert_eq!(mention(s, "compare @"), ["cart.rb"]);
+    assert_eq!(mention(s, "lib"), ["lib/", "lib/cart/", "lib/tax.rb", "lib/cart/cart.rb"]);
+    assert_eq!(view(s).hint(true), crate::agent::chat::mention::HINT);
+    let rows = view(s).mention_rows(true, 8, 2);
+    assert_eq!(rows.iter().map(|r| (r.text.as_str(), r.selected, r.hit)).collect::<Vec<_>>(), [("lib/", true, Some(0)), ("…b/cart/", false, Some(1))], "cut at the start, which tells files of one name apart");
+    assert!(view(s).mention_rows(false, 8, 2).is_empty(), "hidden while another panel has the keys");
+
+    // Up and Down choose, in a circle, and a short list follows; Enter attaches the folder in place of the word.
+    run(s, "down");
+    run(s, "up");
+    run(s, "up");
+    assert_eq!(view(s).mention_rows(true, 40, 2).iter().map(|r| (r.text.clone(), r.selected)).collect::<Vec<_>>(), [("lib/tax.rb".to_owned(), false), ("lib/cart/cart.rb".into(), true)]);
+    run(s, "down");
+    run(s, "enter");
+    assert_eq!((view(s).draft.as_str(), view(s).pinned.as_slice()), ("compare lib/ ", &[Reference::Folder("lib".into())][..]));
+    assert!(view(s).mention().is_none() && view(s).turns.is_empty(), "nothing was sent");
+
+    // A second file of one name is told apart by its path, Tab picks too, and a click picks the row it is on.
+    assert_eq!(mention(s, "with @cart")[..2], ["cart.rb", "lib/cart/"]);
+    run(s, "tab");
+    let at = mention(s, "and @cart.rb").iter().position(|h| h == "lib/cart/cart.rb").unwrap();
+    assert_eq!(ChatHit::Mention(at).act(), ChatAct::Do(ChatCommand::PickMention(Some(at))));
+    chat(s, ChatCommand::PickMention(Some(99)));
+    assert_eq!(view(s).draft, "compare lib/ with cart.rb and @cart.rb", "a row that is gone picks nothing");
+    chat(s, ChatCommand::PickMention(Some(at)));
+    assert_eq!(view(s).draft, "compare lib/ with cart.rb and lib/cart/cart.rb ");
+    assert_eq!(view(s).pinned.len(), 3);
+
+    // Lines: in order, within the file, and only files that have them.
+    chat(s, ChatCommand::Edit(field_edit::Command::Clear));
+    let cart_lines = CART.lines().count();
+    assert_eq!(mention(s, "@cart.rb:9999-2"), [format!("cart.rb:2–{cart_lines}"), "lib/cart/cart.rb:2".into()]);
+    chat(s, ChatCommand::Edit(field_edit::Command::Clear));
+    assert_eq!(mention(s, "@cart.rb:3-4"), ["cart.rb:3–4"]);
+    run(s, "enter");
+    assert_eq!((view(s).draft.as_str(), view(s).pinned.last()), ("cart.rb:3–4 ", Some(&lines("cart.rb", 3, 4))));
+
+    // A word in the middle keeps the space after it; an address or a selection is no name.
+    chat(s, ChatCommand::Edit(field_edit::Command::Clear));
+    mention(s, "see @tax now");
+    chat(s, ChatCommand::Edit(field_edit::Command::Select { anchor: 6, caret: 6 }));
+    assert_eq!(offered(s), ["lib/tax.rb"]);
+    run(s, "enter");
+    assert_eq!(view(s).draft, "see tax.rb now");
+    chat(s, ChatCommand::Edit(field_edit::Command::Clear));
+    assert!(mention(s, "me@cart").is_empty() && view(s).mention().is_none());
+}
+
+#[test]
+fn enter_waits_for_the_names_ranking_escape_closes_the_list_and_a_late_ranking_is_dropped() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("ok", &[])]);
+    chat(&mut f.s, ChatCommand::Open);
+    let s = &mut f.s;
+    let key = |s: &Session, name: &'static str| s.chat_pane_key(&field_edit::Key { name, ..Default::default() }, None);
+
+    // Typed faster than it is ranked: Enter neither sends `@orders` nor attaches what `@` offered.
+    mention(s, "@");
+    chat(s, ChatCommand::Edit(field_edit::Command::Insert("orders".into())));
+    assert!(view(s).mention().is_some_and(|m| !m.ready && !m.hits.is_empty()), "the old rows stay until the new ones come");
+    assert_eq!((key(s, "enter"), key(s, "tab")), (ChatKey::Ignored, ChatKey::Ignored));
+    let late = Completion::ChatMention { generation: s.state().project().unwrap().generation(), seq: 1, hits: vec![Reference::File("late.rb".into())] };
+    s.dispatch(late);
+    assert!(view(s).mention().is_some_and(|m| !m.ready), "an older ranking is not this name's");
+    assert_eq!(offered(s), ["orders.rb"]);
+
+    // Escape closes the list and keeps the keys and the text; the word then sends as it is.
+    assert_eq!(key(s, "escape"), ChatKey::Do(Command::Chat(ChatCommand::CloseMention)));
+    chat(s, ChatCommand::CloseMention);
+    chat(s, ChatCommand::Edit(field_edit::Command::Insert(".rb".into())));
+    assert!(view(s).mention().is_none(), "closed until the word is gone");
+    assert_eq!((key(s, "escape"), key(s, "enter")), (ChatKey::Leave, ChatKey::Do(Command::Chat(ChatCommand::Send))));
+    chat(s, ChatCommand::Edit(field_edit::Command::Clear));
+    assert_eq!(mention(s, "@tax"), ["lib/tax.rb"]);
+
+    // Nothing matches: the list says so, and Enter sends.
+    assert!(mention(s, "zzz").is_empty());
+    assert_eq!(view(s).mention_rows(true, 40, 8).iter().map(|r| (r.text.as_str(), r.hit)).collect::<Vec<_>>(), [("No file or folder matches", None)]);
+    assert_eq!(key(s, "enter"), ChatKey::Do(Command::Chat(ChatCommand::Send)));
+
+    // A full chat attaches nothing more and leaves the word.
+    chat(s, ChatCommand::Edit(field_edit::Command::Clear));
+    for n in 1..=MAX_REFERENCES as u32 { s.state.chat.as_mut().unwrap().pinned.push(lines("cart.rb", n, n)); }
+    mention(s, "@tax");
+    chat(s, ChatCommand::PickMention(None));
+    assert_eq!((view(s).draft.as_str(), view(s).pinned.len()), ("@tax", MAX_REFERENCES));
+
+    // Another folder: its own files, not the ones listed before.
+    let other = d.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("taxes.py"), "x = 1\n").unwrap();
+    s.dispatch(Command::OpenRoot(other));
+    settle(s, scanned);
+    assert_eq!(offered(s), ["taxes.py"]);
+}
+
+#[test]
+fn dragged_paths_are_attached_when_they_are_the_projects() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, Vec::new());
+    let outside = d.path().join("outside.rb");
+    std::fs::write(&outside, "x = 1\n").unwrap();
+    chat(&mut f.s, ChatCommand::AddPaths(vec![f.root.join("orders.rb"), f.root.join("lib"), f.root.clone(), outside.clone()]));
+    assert!(view(&f.s).shown);
+    assert_eq!(view(&f.s).pinned, [Reference::File("orders.rb".into()), Reference::Folder("lib".into()), Reference::Folder(String::new())]);
+    assert_eq!(f.s.state().messages.last().map(String::as_str), Some("outside.rb was not attached: the chat attaches files and folders of the open project"));
+    chat(&mut f.s, ChatCommand::AddPaths(vec![outside, f.root.join("gone.rb")]));
+    assert_eq!(f.s.state().messages.last().map(String::as_str), Some("2 files were not attached: the chat attaches files and folders of the open project"));
+}

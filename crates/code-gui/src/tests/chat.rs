@@ -837,3 +837,94 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     assert!(dropped, "a short pane drops the asks");
     assert_eq!(std::fs::read_to_string(root.join("cart.rb")).unwrap(), CART);
 }
+
+/// What the composer's `@word` offers, as it is drawn, once it is ranked.
+fn offered(cx: &mut TestAppContext, v: &mut VisualTestContext, f: &Fixture) -> Vec<(String, bool)> {
+    settle(cx, f, |r| r.session().state().chat().is_some_and(|c| c.mention().is_none_or(|m| m.ready)));
+    draw(v);
+    f.view.update(v, |r, _| r.chat_layout().and_then(|l| l.mention).map(|(_, rows)| rows.into_iter().map(|r| (r.text, r.selected)).collect()).unwrap_or_default())
+}
+
+#[gpui::test]
+fn gui_chat_an_at_sign_lists_the_projects_files_for_keys_and_clicks(cx: &mut TestAppContext) {
+    let (f, root) = chat_fixture(cx, vec![answer("ok", &[])]);
+    let mut v = visual(cx, &f);
+    open_chat(&mut v, &f);
+    v.simulate_input("compare @");
+    assert_eq!(offered(cx, &mut v, &f), [("cart.rb".to_owned(), true)], "the open files first");
+    v.simulate_input("r");
+    let rows = offered(cx, &mut v, &f);
+    assert_eq!(rows.iter().map(|r| r.0.as_str()).collect::<Vec<_>>(), ["cart.rb", "orders.rb"]);
+    v.simulate_keystrokes("down enter");
+    assert_eq!(draft(&mut v, &f), "compare orders.rb ");
+    assert_eq!(chips(&mut v, &f), [("cart.rb ×".to_owned(), ChipKind::Follows), ("orders.rb ×".into(), ChipKind::Pinned)]);
+    // A click picks the row it is on, over whatever the list covers, and the composer keeps the keys.
+    v.simulate_input("with @cart");
+    offered(cx, &mut v, &f);
+    let at = control(&mut v, &f, ChatHit::Mention(0));
+    v.simulate_click(at, gpui::Modifiers::default());
+    assert_eq!(draft(&mut v, &f), "compare orders.rb with cart.rb ");
+    assert!(f.view.read_with(&v, |r, _| r.chat_has_keys_for_test()));
+    // Escape closes the list only; the second one leaves the pane.
+    v.simulate_input("@ord");
+    assert!(!offered(cx, &mut v, &f).is_empty());
+    v.simulate_keystrokes("escape");
+    assert!(offered(cx, &mut v, &f).is_empty() && f.view.read_with(&v, |r, _| r.chat_has_keys_for_test()));
+    v.simulate_keystrokes("escape");
+    assert!(!f.view.read_with(&v, |r, _| r.chat_has_keys_for_test()));
+    unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_chat_takes_files_dragged_from_the_explorer_a_tab_and_outside_right_after_typing(cx: &mut TestAppContext) {
+    use gpui::InputEvent;
+    let (f, root) = chat_fixture(cx, Vec::new());
+    let mut v = visual(cx, &f);
+    open_chat(&mut v, &f);
+    settle(cx, &f, |r| r.session().state().tree_rows().any(|row| &*row.path == "orders.rb"));
+    draw(&mut v);
+    let pane = f.view.update(&mut v, |r, _| r.chat_layout().unwrap().body.center());
+    let drag = |v: &mut VisualTestContext, from: gpui::Point<Pixels>, to: gpui::Point<Pixels>| {
+        v.simulate_mouse_down(from, MouseButton::Left, gpui::Modifiers::default());
+        v.simulate_mouse_move(from + gpui::point(px(20.0), px(0.0)), MouseButton::Left, gpui::Modifiers::default());
+        v.simulate_mouse_move(to, MouseButton::Left, gpui::Modifiers::default());
+        draw(v);
+        assert!(f.view.update(v, |r, _| r.chat_layout().unwrap().dropping), "the pane shows that it takes them");
+        v.simulate_mouse_up(to, MouseButton::Left, gpui::Modifiers::default());
+    };
+    let pinned = |v: &mut VisualTestContext| chips(v, &f).into_iter().filter(|c| c.1 == ChipKind::Pinned).map(|c| c.0).collect::<Vec<_>>();
+    let row = f.view.read_with(&v, |r, _| {
+        let n = r.session().state().tree_rows().position(|row| &*row.path == "orders.rb").unwrap();
+        gpui::point(px(r.sidebar_w / 2.0), px(toolbar_h() + line_h() * (n as f32 + 1.5)))
+    });
+    drag(&mut v, row, pane);
+    settle(cx, &f, active_is("orders.rb"));
+    assert_eq!(pinned(&mut v), ["orders.rb ×"]);
+    assert!(f.view.read_with(&v, |r, _| r.chat_has_keys_for_test() && !r.chat_drop));
+    // A tab.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Open(root.join("cart.rb")), cx));
+    settle(cx, &f, active_is("cart.rb"));
+    draw(&mut v);
+    let tab = f.view.read_with(&v, |r, _| {
+        let id = r.session().state().active().unwrap().id();
+        let hit = r.tab_hits.iter().find(|t| t.2 == id).unwrap();
+        gpui::point(px((hit.0 + hit.1) / 2.0), px(r.panes[0].bar.2 + line_h() / 2.0))
+    });
+    drag(&mut v, tab, pane);
+    assert_eq!(pinned(&mut v), ["orders.rb ×", "cart.rb ×"]);
+    // From a file manager, right after typing in the composer: GPUI's own drop does not fire then.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Chat(code_core::session::ChatCommand::New), cx));
+    for typed in [false, true] {
+        f.view.update(&mut v, |r, cx| r.dispatch(Command::Chat(code_core::session::ChatCommand::New), cx));
+        if typed { v.simulate_keystrokes("a"); }
+        draw(&mut v);
+        let path = root.join("orders.rb");
+        v.update(|w, cx| {
+            w.dispatch_event(gpui::FileDropEvent::Entered { position: pane, paths: gpui::ExternalPaths([path].into_iter().collect()) }.to_platform_input(), cx);
+            w.dispatch_event(gpui::FileDropEvent::Pending { position: pane }.to_platform_input(), cx);
+            w.dispatch_event(gpui::FileDropEvent::Submit { position: pane }.to_platform_input(), cx);
+        });
+        assert_eq!(pinned(&mut v), ["orders.rb ×"], "typed: {typed}");
+    }
+    unchanged(cx, &f, &root);
+}

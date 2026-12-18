@@ -10,6 +10,7 @@ use super::context::Wanted;
 use super::lineage::LineageView;
 use super::sketch::SketchView;
 
+pub mod mention;
 pub mod rows;
 
 pub use super::lineage::{Status, MAX_LOG};
@@ -50,6 +51,15 @@ impl Reference {
             Reference::Folder(path) if path.is_empty() => "the project".into(),
             Reference::Folder(path) => format!("{}/", name(path)),
             Reference::Lines { file, start, end } => format!("{}:{}", name(file), span(*start, *end)),
+        }
+    }
+
+    /// With its whole path: `app/cart.rb`, `app/cart.rb:3–9`, `app/models/`.
+    pub fn full(&self) -> String {
+        match self {
+            Reference::File(path) => path.clone(),
+            Reference::Folder(path) => format!("{path}/"),
+            Reference::Lines { file, start, end } => format!("{file}:{}", span(*start, *end)),
         }
     }
 
@@ -275,6 +285,8 @@ pub struct ChatView {
     /// The composer's text and caret.
     pub draft: String,
     pub cursor: field_edit::Cursor,
+    /// The files an `@word` of it offers, as last asked for: see [`ChatView::mention`].
+    pub(crate) mention: Option<mention::Mention>,
     /// Whether the pane shows; hidden, the conversation is kept.
     pub shown: bool,
 }

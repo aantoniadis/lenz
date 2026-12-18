@@ -680,6 +680,33 @@ pub fn rank_near(batches: &[Arc<[Entry]>], query: &str, nearby: &Nearby, current
     Some((hits.into_iter().map(|(_, p)| p.clone()).collect(), matched))
 }
 
+/// The best `limit` files of `batches` for `query`, and with `folders` the folders that hold them (`true`), ranked as
+/// [`rank`] ranks. `None` once `current` says the query or project was superseded.
+#[cfg(feature = "ai")]
+pub(crate) fn rank_with_folders(batches: &[Arc<[Entry]>], query: &str, folders: bool, limit: usize, current: impl Fn() -> bool) -> Option<Vec<(Arc<str>, bool)>> {
+    let q = query.to_lowercase();
+    let parent = |path: &str| path.rfind('/').unwrap_or(0);
+    let mut hits: Vec<(i64, &str, bool)> = Vec::new();
+    let best = |hits: &mut Vec<(i64, &str, bool)>| { hits.sort_by_key(|h| std::cmp::Reverse(h.0)); hits.truncate(limit); };
+    let (mut seen, mut last) = (std::collections::HashSet::new(), "");
+    for (i, e) in batches.iter().flat_map(|b| b.iter()).enumerate() {
+        if i % 4096 == 0 && !current() { return None; }
+        if let Some(score) = lenz_content::fuzzy::score_lowered(&q, &e.lower, e.path.len()) { hits.push((score, &e.path, false)); }
+        // A folder's files come together, so most paths stop at the first comparison.
+        let mut folder = &e.path[..parent(&e.path)];
+        if folders && folder != last {
+            last = folder;
+            while !folder.is_empty() && seen.insert(folder) {
+                if let Some(score) = lenz_content::fuzzy::score_lowered(q.trim_end_matches('/'), &folder.to_lowercase(), folder.len()) { hits.push((score, folder, true)); }
+                folder = &folder[..parent(folder)];
+            }
+        }
+        if hits.len() >= FINDER_LIMIT * 8 { best(&mut hits); }
+    }
+    best(&mut hits);
+    Some(hits.into_iter().map(|(_, path, folder)| (path.into(), folder)).collect())
+}
+
 /// The best [`FINDER_LIMIT`] of `hits`, best first; a stable sort keeps discovery order among equal scores.
 fn keep_best(hits: &mut Vec<(i64, &Arc<str>)>) {
     hits.sort_by_key(|h| std::cmp::Reverse(h.0));

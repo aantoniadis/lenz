@@ -15,7 +15,7 @@ pub const EMPTY: &str = "Ask about this project. The question goes with what is 
 /// And what the controls under the composer ask.
 pub const EMPTY_ASKS: &str = "Came from, Goes to and Sketch ask about the name or the method at the caret in the file.";
 /// The composer's text while it is empty.
-pub const PLACEHOLDER: &str = "Ask about this code";
+pub const PLACEHOLDER: &str = "Ask about this code, @ for files";
 /// The pane's title.
 pub const TITLE: &str = "Chat";
 /// What the pane's keys do, under the composer while it has them.
@@ -333,7 +333,10 @@ pub fn composer(draft: &str, caret: usize, cols: usize) -> (Vec<Range<usize>>, u
 
 impl ChatView {
     /// What shows under the composer: the pane's keys while it has them and no answer runs (Cancel shows then).
-    pub fn hint(&self, has_keys: bool) -> &'static str { if has_keys && self.running().is_none() { HINT } else { "" } }
+    pub fn hint(&self, has_keys: bool) -> &'static str {
+        if !has_keys || self.running().is_some() { return ""; }
+        if self.mention().is_some_and(|m| !m.hits.is_empty()) { super::mention::HINT } else { HINT }
+    }
 
     /// A value that changes whenever [`transcript`]'s rows might for the same `live` card.
     pub fn stamp(&self) -> u64 {

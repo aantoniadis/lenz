@@ -347,6 +347,17 @@ impl App {
             }
         }
         lenz_terminal_ui::scroll_thumb(buf, inner.right() - 1, body_top, visible as u16, (rows.len(), first, visible), style(dim, p.sidebar_bg));
+        // What the `@word` at the caret offers, over the transcript's last rows: its rows come before what they cover.
+        let offered = view.mention_rows(has_keys && self.modal.is_none(), cols.saturating_sub(2), visible);
+        let ground = p.raised().0;
+        for (n, row) in offered.iter().enumerate() {
+            let rect = Rect::new(text_x, chips_top - (offered.len() - n) as u16, cols as u16, 1);
+            let on = if row.selected { p.menu_selected(ground) } else { ground };
+            let st = style(if row.hit.is_some() { p.fg } else { quiet(p, ground) }, on);
+            fill(buf, rect, st);
+            line(buf, Rect::new(rect.x + 1, rect.y, rect.width.saturating_sub(2), 1), &row.text, st);
+            if let Some(hit) = row.hit { controls.insert(0, (rect, ChatHit::Mention(hit))); }
+        }
         // The references: one the user added on a ground, the one that follows the editor slanted, the offered one dim.
         for (chip, (row, columns)) in chips.iter().zip(places).filter(|(_, (row, _))| *row < chip_rows) {
             let rect = Rect::new(text_x + columns.start as u16, chips_top + row as u16, columns.len() as u16, 1);

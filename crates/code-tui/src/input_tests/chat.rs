@@ -909,3 +909,51 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
     assert!(dropped, "a short pane drops the asks");
     assert_eq!(std::fs::read_to_string(root.join("cart.rb")).unwrap(), CART);
 }
+
+/// What the composer's `@word` offers, once it is ranked, from the drawn controls: each row's hit and its text.
+fn offered(a: &mut App, width: u16, height: u16) -> Vec<(usize, String)> {
+    settle(a, |a| a.session.state().chat().is_some_and(|c| c.mention().is_none_or(|m| m.ready)));
+    let screen = lines(&draw_screen(a, width, height), usize::from(width));
+    let mut rows: Vec<_> = a.layout.chat.controls.iter().filter_map(|(rect, hit)| {
+        let ChatHit::Mention(n) = hit else { return None };
+        Some((*n, screen[usize::from(rect.y)].chars().skip(usize::from(rect.x)).take(usize::from(rect.width)).collect::<String>().trim().to_owned()))
+    }).collect();
+    rows.sort_unstable();
+    rows
+}
+
+#[test]
+fn tui_chat_an_at_sign_lists_the_projects_files_for_keys_and_clicks_in_any_size() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut a, root) = chat_app(d.path(), LOCAL, scripted(Vec::new()));
+    palette(&mut a, "AI Chat");
+    typed(&mut a, "compare @r");
+    assert_eq!(offered(&mut a, 100, 30), [(0, "cart.rb".to_owned()), (1, "orders.rb".into())]);
+    press(&mut a, KeyCode::Down);
+    press(&mut a, KeyCode::Enter);
+    assert_eq!(draft(&a), "compare orders.rb ");
+    assert_eq!(chips(&a), [("cart.rb ×".to_owned(), ChipKind::Follows), ("orders.rb ×".into(), ChipKind::Pinned)]);
+    // A click picks the row it is on, and Escape closes the list before it leaves the pane.
+    typed(&mut a, "with @cart");
+    assert_eq!(offered(&mut a, 100, 30).len(), 1);
+    press_control(&mut a, ChatHit::Mention(0));
+    assert_eq!(draft(&a), "compare orders.rb with cart.rb ");
+    typed(&mut a, "@r");
+    // A short pane shows as many rows as it has room for, the highlighted one among them; a tiny one draws none.
+    assert_eq!(offered(&mut a, 100, 30).len(), 2);
+    press(&mut a, KeyCode::Down);
+    for height in (1..14).rev() {
+        for width in [1, 12, 30, 100] {
+            a.focus = Focus::Chat;
+            let rows = offered(&mut a, width, height);
+            assert!(rows.is_empty() || rows.iter().any(|(n, _)| *n == 1), "{width}x{height}: {rows:?}");
+        }
+    }
+    a.focus = Focus::Chat;
+    assert_eq!(offered(&mut a, 100, 30).len(), 2, "still there once it has room");
+    press(&mut a, KeyCode::Esc);
+    assert!(offered(&mut a, 100, 30).is_empty() && a.chat_has_keys());
+    press(&mut a, KeyCode::Esc);
+    assert!(!a.chat_has_keys());
+    unchanged(&mut a, &root);
+}

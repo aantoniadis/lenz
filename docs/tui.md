@@ -524,8 +524,14 @@ Context Pack, the first-send confirmation for a remote Agent (one at a time: a q
 refused), Lenz's read-only tools and the same token limit. A question goes with its references, at most twelve: the
 editor's file, or the lines of its selection, follows the editor until it is removed or kept (an image or a binary
 file is not followed: the Agent could not read it); **Add Selection to Chat** keeps the editor's file or selected
-lines, and **Add to Chat** (the explorer's menu) keeps the highlighted
-file or folder. A folder sends the names of its files, not their text, and an attached file that cannot be read fails
+lines (first in the editor's right-click menu while code is selected), and **Add to Chat** (the explorer's menu) keeps
+the highlighted file or folder. An `@` in the composer lists the open files, and letters after it the project's files
+and folders, at most eight, ranked as Go to File ranks them; `@cart.rb:10-20`, or `:10`, lists the files that have
+those lines. Up and Down choose, Enter, Tab or a click attaches the choice and puts its name where the `@` word was, and
+Escape closes the list. Enter sends nothing while a name is still being looked up. In the GUI a file or a folder
+dragged from the explorer, a tab, or files from a file manager attach when released over the pane, which says **Drop to
+attach**; what is not in the project is left out, with a message. Parity gap: the terminal app has no dragging onto the
+chat; `@` and **Add to Chat** attach the same. A folder sends the names of its files, not their text, and an attached file that cannot be read fails
 the question. What the user attached is packed first; the editor's file, attached unasked, goes last and is shortened
 around the caret. The earlier turns of the conversation go with each question while they fit, or stay in Claude Code's
 running conversation. The answer is Markdown

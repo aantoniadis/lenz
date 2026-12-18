@@ -2087,6 +2087,9 @@ pub enum Completion {
     /// A chat question's work reported, for request `request`.
     #[cfg(feature = "ai")]
     Chat { request: u64, event: ChatEvent },
+    /// What the `@word` in the chat's composer offers, for ranking `seq` over project `generation`.
+    #[cfg(feature = "ai")]
+    ChatMention { generation: u64, seq: u64, hits: Vec<crate::agent::chat::Reference> },
     /// A Recording's work reported, for request `request`.
     #[cfg(feature = "ai")]
     Recording { request: u64, event: RecordingEvent },
@@ -2274,6 +2277,8 @@ impl Input {
                 Completion::Sketch { .. } => "sketch",
                 #[cfg(feature = "ai")]
                 Completion::Chat { .. } => "chat",
+                #[cfg(feature = "ai")]
+                Completion::ChatMention { .. } => "chat mention",
                 #[cfg(feature = "ai")]
                 Completion::Recording { .. } => "recording",
                 Completion::ExplorerCopied { .. } => "explorer copy",
@@ -8593,6 +8598,8 @@ impl Session {
             #[cfg(feature = "ai")]
             Completion::Chat { request, event } => self.chat_done(request, event),
             #[cfg(feature = "ai")]
+            Completion::ChatMention { generation, seq, hits } => self.chat_mentioned(generation, seq, hits),
+            #[cfg(feature = "ai")]
             Completion::Recording { request, event } => self.recording_done(request, event),
             Completion::ArchiveListed(listed) => self.archive_listed(listed),
             Completion::ArchiveLoaded(loaded) => self.archive_loaded(*loaded),
@@ -9228,6 +9235,8 @@ impl Session {
                 if p.ranking.is_none() && p.finder.as_ref().is_some_and(|f| !f.ready) {
                     self.rank();
                 }
+                #[cfg(feature = "ai")]
+                if done { self.chat_mention(true); }
                 if let Some(n) = &mut self.state.navigation
                     && (matches!(n.scope, crate::navigation::Scope::All | crate::navigation::Scope::Files)
                         || rescan && done && n.scope == crate::navigation::Scope::Symbols)
