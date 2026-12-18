@@ -689,7 +689,8 @@ fn the_panes_keys_chips_and_controls_mean_the_same_to_both_adapters() {
     let asks = [(CommandId::LineageCameFrom, "Came from"), (CommandId::LineageGoesTo, "Goes to"), (CommandId::SketchCase, "Sketch")];
     assert_eq!(ChatHit::ASKS.map(|hit| (hit.act(), hit.label(), hit.leaves())).to_vec(), asks.map(|(id, label)| (ChatAct::Run(id), label, false)).to_vec());
     for (kind, label) in [(CardKind::Lineage, "Open Lineage"), (CardKind::Sketch, "Open Sketch")] {
-        assert_eq!((ChatHit::Open(kind).act(), ChatHit::Open(kind).label(), ChatHit::Open(kind).leaves()), (ChatAct::Go(kind), label, false));
+        let open = ChatHit::Open { kind, view: 7 };
+        assert_eq!((open.act(), open.label(), open.leaves()), (ChatAct::Go { kind, view: 7 }, label, false));
     }
     // The hint shows only while the pane has the keys and no answer runs.
     assert_eq!((view(&f.s).hint(true), view(&f.s).hint(false)), (crate::agent::chat::rows::HINT, ""));
@@ -753,14 +754,14 @@ fn a_lineage_or_sketch_asked_beside_a_chat_keeps_a_card_that_reads_its_view_unti
     came_from(&mut f.s);
     settle(&mut f.s, |s| matches!(traced(s), Some(Status::Asking { .. })));
     let request = f.s.state().lineage().unwrap().request;
-    assert_eq!(cards(&f.s), [Card { kind: CardKind::Lineage, view: request, title: "Where did count come from?".into(), notes: vec![("Gathering the code…".into(), false)] }]);
+    assert_eq!(cards(&f.s), [Card { kind: CardKind::Lineage, view: request, title: "Where did count come from?".into(), notes: vec![("Gathering the code…".into(), false)], reopens: false }]);
     assert!(view(&f.s).turns[1].card.is_some() && view(&f.s).running().is_some_and(|t| t.question == "Why to_i?"));
     assert_eq!((f.s.disabled(CommandId::CancelChat), view(&f.s).hint(true)), (None, ""));
     let laid = f.s.state().chat_rows(60);
     let title = laid.iter().position(|r| r.text == "Lineage  Where did count come from?").expect("the card's title row");
     assert_eq!(rows(&f.s)[title - 1..], [row(RowKind::Blank, ""), row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Sent, "Asking local…"), row(RowKind::Blank, ""), row(RowKind::Cites, "Open Lineage")]);
     assert_eq!(laid[title].marks, [(0..7, Mark::Strong)]);
-    assert_eq!((laid[title + 3].marks.clone(), laid[title + 3].turn), (vec![(0..12, Mark::Open(CardKind::Lineage))], 1));
+    assert_eq!((laid[title + 3].marks.clone(), laid[title + 3].turn), (vec![(0..12, Mark::Open { kind: CardKind::Lineage, view: request })], 1));
     let asking = f.s.state().chat_stamp();
     f.agent.hold.store(false, Relaxed);
     settle(&mut f.s, |s| view(s).turns[0].answer.is_some());
@@ -781,8 +782,8 @@ fn a_lineage_or_sketch_asked_beside_a_chat_keeps_a_card_that_reads_its_view_unti
     assert!(sent.contains("Why to_i?") && sent.contains("It is cast.") && !sent.contains("Where did count") && !sent.contains("4 steps"), "{sent}");
     assert_eq!(view(&f.s).turns.iter().map(|t| t.card.is_some()).collect::<Vec<_>>(), [false, true, false]);
 
-    // A Sketch replaces the Lineage: the Lineage's card keeps what it showed and loses the way to it; the Sketch's
-    // reads its view.
+    // A Sketch replaces the Lineage: the Lineage's card keeps what it showed and the way to it; the Sketch's reads
+    // its view.
     std::fs::write(f.root.join("shipping.rb"), SHIPPING).unwrap();
     open(&mut f.s, Command::Open(f.root.join("shipping.rb")), "shipping.rb");
     f.s.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
@@ -794,13 +795,18 @@ fn a_lineage_or_sketch_asked_beside_a_chat_keeps_a_card_that_reads_its_view_unti
     let kept = cards(&f.s);
     assert_eq!((kept.len(), kept[0].notes.clone(), kept[1].kind, kept[1].title.as_str()), (2, vec![("4 steps".to_owned(), false)], CardKind::Sketch, "cost for speed = :express"));
     let shown = rows(&f.s);
-    assert!(shown.contains(&row(RowKind::Sent, "4 steps")) && !shown.contains(&row(RowKind::Cites, "Open Lineage")), "{shown:?}");
+    assert!(shown.contains(&row(RowKind::Sent, "4 steps")) && shown.contains(&row(RowKind::Cites, "Open Lineage")), "{shown:?}");
+    assert_eq!((kept[0].reopens, kept[1].reopens, f.s.state().chat_closed()), (true, false, Some((CardKind::Lineage, request))));
+    // While that Sketch's Agent works the Lineage stays closed: opening it would stop the question.
+    chat(&mut f.s, ChatCommand::Reopen { kind: CardKind::Lineage, view: request });
+    assert!(f.s.state().lineage().is_none() && f.s.state().sketch().is_some_and(|v| v.runs[0].status.running()));
+    assert_eq!(f.s.state().messages.last().map(String::as_str), Some("Cancel the running Lineage or Sketch first, or let it finish"));
     assert!(shown.ends_with(&[row(RowKind::Question, "Sketch  cost for speed = :express"), row(RowKind::Sent, "Asking local…"), row(RowKind::Blank, ""), row(RowKind::Cites, "Open Sketch")]), "{shown:?}");
 
-    // Closed while its Agent works, the card says so; no card opens a view that is gone.
+    // Closed while its Agent works, the card says so and has nothing to open.
     f.s.dispatch(Command::Sketch(SketchCommand::Close));
     assert_eq!(cards(&f.s)[1].notes, [("Closed before it answered".to_owned(), false)]);
-    assert!(rows(&f.s).iter().all(|(kind, _)| *kind != RowKind::Cites), "{:?}", rows(&f.s));
+    assert!(!rows(&f.s).contains(&row(RowKind::Cites, "Open Sketch")), "{:?}", rows(&f.s));
 
     // A Lineage that cannot start still shows why in its card; a new chat forgets the cards.
     std::fs::write(&f.paths.agents, "").unwrap();
@@ -811,6 +817,99 @@ fn a_lineage_or_sketch_asked_beside_a_chat_keeps_a_card_that_reads_its_view_unti
     let failed = rows(&f.s);
     assert!(matches!(traced(&f.s), Some(Status::Failed(_))) && failed[failed.len() - 3].0 == RowKind::Failed && failed.ends_with(&[row(RowKind::Blank, ""), row(RowKind::Cites, "Open Lineage")]), "{failed:?}");
     chat(&mut f.s, ChatCommand::New);
-    assert!(view(&f.s).turns.is_empty() && f.s.state().lineage().is_some());
+    assert!(view(&f.s).turns.is_empty() && f.s.state().lineage().is_some() && f.s.state().chat_closed().is_none());
     assert!(rows(&f.s).iter().all(|(kind, _)| *kind == RowKind::Note || *kind == RowKind::Blank));
+}
+
+#[test]
+fn a_card_opens_its_closed_view_again_without_the_agent_and_checked_against_the_code_now() {
+    use crate::agent::lineage::panel::Badge;
+    use crate::session::sketch_demo::{express, SHIPPING};
+    use crate::session::{lineage_demo, LineageCommand, SketchCommand};
+    use lenz_agent::result::lineage::Direction;
+    use lenz_agent::result::sketch::Case;
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![]);
+    let tracer = Arc::new(ScriptedAgent { answers: vec![lineage_demo::answer()], ..Default::default() });
+    f.s.set_lineage_env(tracer.clone(), None);
+    let sketcher = Arc::new(ScriptedAgent { answers: vec![express()], ..Default::default() });
+    f.s.set_sketch_env(sketcher.clone(), None);
+    std::fs::write(f.root.join("shipping.rb"), SHIPPING).unwrap();
+    chat(&mut f.s, ChatCommand::Open);
+    let cards = |s: &Session| view(s).turns.iter().filter_map(|t| t.card.as_ref()).map(|c| (c.kind, c.reopens)).collect::<Vec<_>>();
+    let go = |s: &mut Session, kind: CardKind| {
+        let crate::session::ChatAct::Go { kind, view } = s.state().card_control_for_test(kind).act() else { panic!("a card's control") };
+        chat(s, ChatCommand::Reopen { kind, view });
+        assert!(s.state().chat_card_open(kind, view), "{kind:?} is open");
+    };
+    assert_eq!(f.s.disabled(CommandId::FocusAgentPanel), Some("No Lineage or Sketch is open"));
+
+    // Asked, stepped and closed: the card has the way back, and so has Focus Lineage or Sketch.
+    f.s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+    f.s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None }));
+    settle(&mut f.s, |s| s.state().lineage().is_some_and(|v| v.graph.is_some()));
+    f.s.dispatch(Command::Lineage(LineageCommand::Select(2)));
+    settle(&mut f.s, |s| s.state().loading().is_none());
+    let request = f.s.state().lineage().unwrap().request;
+    f.s.dispatch(Command::Lineage(LineageCommand::Close));
+    let closed = f.s.state().chat_stamp();
+    assert_eq!((cards(&f.s), f.s.state().chat_closed(), f.s.disabled(CommandId::FocusAgentPanel)), (vec![(CardKind::Lineage, true)], Some((CardKind::Lineage, request)), None));
+
+    // A Sketch, whose card is the second; then back to the Lineage, at the step it was on, its steps checked against
+    // a line typed above them. The Sketch it replaces has its own way back.
+    open(&mut f.s, Command::Open(f.root.join("shipping.rb")), "shipping.rb");
+    f.s.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
+    settle(&mut f.s, |s| s.disabled(CommandId::SketchCase).is_none());
+    f.s.dispatch(Command::Sketch(SketchCommand::Ask { case: Case { subject: "speed".into(), value: ":express".into() }, compare: false }));
+    settle(&mut f.s, |s| s.state().sketch().is_some_and(|v| v.runs[0].sketch.is_some()));
+    std::fs::write(f.root.join("orders.rb"), format!("# later\n{}", lineage_demo::ORDERS.replace("params[:qty]", "params[:count]"))).unwrap();
+    go(&mut f.s, CardKind::Lineage);
+    assert!(f.s.state().sketch().is_none() && f.s.state().chat_closed().is_some_and(|(kind, _)| kind == CardKind::Sketch));
+    let v = f.s.state().lineage().unwrap();
+    assert_eq!((v.request, v.status.clone(), v.selected, v.badge(0)), (request, Status::Done, Some(2), Badge::Changed), "the first step's line reads differently now");
+    assert!(v.badge(2) != Badge::Changed);
+    assert_eq!(cards(&f.s).len(), 2, "no card is added");
+    assert_ne!(f.s.state().chat_stamp(), closed);
+
+    // And back to the Sketch, the keys on the chip of its Case.
+    go(&mut f.s, CardKind::Sketch);
+    let v = f.s.state().sketch().unwrap();
+    assert_eq!((f.s.state().lineage().is_none(), v.title(), v.chip.is_some(), v.selected, v.runs[0].stale_lines()), (true, "cost for speed = :express".into(), true, None, 0));
+    assert_eq!((tracer.asked.lock().unwrap().len(), sketcher.asked.lock().unwrap().len()), (1, 1), "no Agent ran again");
+    // A Compare closed before its second Case answered opens with the first.
+    sketcher.hold.store(true, std::sync::atomic::Ordering::Relaxed);
+    f.s.dispatch(Command::Sketch(SketchCommand::Ask { case: Case { subject: "speed".into(), value: ":standard".into() }, compare: true }));
+    f.s.dispatch(Command::Sketch(SketchCommand::Close));
+    let last = view(&f.s).turns[1].card.clone().unwrap();
+    assert_eq!((last.title.as_str(), last.notes.last()), ("cost for speed = :express", Some(&("Closed before it answered".to_owned(), false))));
+    go(&mut f.s, CardKind::Sketch);
+    assert!(f.s.state().sketch().is_some_and(|v| v.runs.len() == 1 && !v.comparing && v.comparison.is_none()));
+
+    // New Chat forgets the closed views with their cards; so does another folder.
+    chat(&mut f.s, ChatCommand::New);
+    assert!(f.s.state().chat_closed().is_none());
+    f.s.dispatch(Command::Sketch(SketchCommand::Close));
+    assert_eq!((f.s.state().chat_closed(), f.s.disabled(CommandId::FocusAgentPanel)), (None, Some("No Lineage or Sketch is open")), "a view without a card is gone");
+}
+
+#[test]
+fn a_view_is_kept_no_longer_than_its_card() {
+    use crate::agent::lineage::LineageView;
+    use lenz_agent::result::lineage::{Direction, Question};
+    use lenz_agent::result::Anchor;
+    let mut chat = ChatView::new();
+    let question = Question { direction: Direction::CameFrom, at: Anchor { file: "cart.rb".into(), start: 4, end: 4, symbol: None } };
+    for request in [1, 2] {
+        let v = LineageView::new(request, question.clone(), "count".into(), None);
+        assert!(crate::agent::chat::Kept::lineage(&v).is_none(), "nothing to open before an answer");
+        chat.push(Turn::card(Card::lineage(&v)));
+        chat.keep(Card { reopens: true, ..Card::lineage(&v) }, Some(crate::agent::chat::Kept::Lineage(Box::new(v))));
+    }
+    for n in 0..59 { chat.push(Turn::new(n, "q".into(), Vec::new())); }
+    assert_eq!(chat.kept.iter().map(|k| k.key()).collect::<Vec<_>>(), [(CardKind::Lineage, 2)], "the sixty-first turn drops the first card and its view");
+    // A view whose card went while it was open is not kept.
+    chat.push(Turn::new(60, "q".into(), Vec::new()));
+    let v = LineageView::new(2, question, "count".into(), None);
+    chat.keep(Card::lineage(&v), Some(crate::agent::chat::Kept::Lineage(Box::new(v))));
+    assert!(chat.kept.is_empty());
 }

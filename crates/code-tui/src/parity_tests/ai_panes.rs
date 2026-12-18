@@ -762,13 +762,23 @@ fn chat_asks_a_lineage_from_the_pane_and_keeps_its_card_alike_in_both_adapters(c
     assert_eq!(p.both(rows)[1..], [row(RowKind::Sent, "4 steps"), row(RowKind::Blank, ""), row(RowKind::Cites, "Open Lineage")]);
 
     // AI Chat gives the composer the keys beside the open Lineage; the card's control gives them to the Lineage,
-    // whose Escape then closes it in both. The card keeps what it said, without the way to a view that is gone.
+    // whose Escape then closes it in both. The card keeps what it said and opens the Lineage again, as it was, with no
+    // Agent run; so does Focus Lineage or Sketch.
     p.command(CommandId::AiChat);
     assert!(p.chat_keys() && p.both(lineage).is_some());
-    p.press(ChatHit::Open(CardKind::Lineage));
-    assert!(!p.chat_keys() && p.both(lineage).is_some());
-    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
-    assert!(p.both(lineage).is_none(), "the Lineage had the keys in both");
-    assert_eq!(p.both(rows), [row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Sent, "4 steps")]);
+    let card = p.both(|s| s.state().card_control_for_test(CardKind::Lineage));
+    p.press(card);
+    assert!(!p.chat_keys());
+    let shown = p.both(lineage).expect("the Lineage");
+    let laid = p.both(rows);
+    for reopen in [true, false] {
+        p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+        assert!(p.both(lineage).is_none(), "the Lineage had the keys in both");
+        assert_eq!(p.both(rows), laid, "the closed Lineage's card reads as the open one's");
+        if reopen { p.press(card); } else { p.command(CommandId::FocusAgentPanel); }
+        assert!(!p.chat_keys());
+        assert_eq!(p.both(lineage).as_ref(), Some(&shown));
+    }
+    assert_eq!(agents.lineage.iter().map(|a| a.asked.lock().unwrap().len()).collect::<Vec<_>>(), [1, 1]);
     assert_eq!(p.files(), before, "asking changed no file");
 }

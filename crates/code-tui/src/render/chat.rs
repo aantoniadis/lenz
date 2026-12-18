@@ -42,7 +42,7 @@ fn marked(buf: &mut Buffer, at: Rect, row: &Row, base: Style, ground: u32, p: &P
             Mark::Emphasis => base.add_modifier(Modifier::ITALIC),
             Mark::Code => style(p.fg, lift(p)),
             Mark::Link => style(legible(p, p.accent, ground), ground).add_modifier(Modifier::UNDERLINED),
-            Mark::Cite(_) | Mark::Open(_) => style(legible(p, p.accent, lift(p)), lift(p)),
+            Mark::Cite(_) | Mark::Open { .. } => style(legible(p, p.accent, lift(p)), lift(p)),
         };
         buf.set_style(Rect::new(at.x + from, at.y, to - from, 1), over);
     }
@@ -179,6 +179,16 @@ impl App {
         false
     }
 
+    /// Gives a card's Lineage or Sketch the keys, opening one that was closed or replaced again. Not in a terminal with
+    /// no room for its panel: a key must not reach (and Escape close) one that is not on screen.
+    pub(crate) fn open_card(&mut self, kind: CardKind, view: u64) {
+        if !self.layout.agent_room { return; }
+        if !self.session.state().chat_card_open(kind, view) { self.dispatch(Command::Chat(ChatCommand::Reopen { kind, view })); }
+        if !self.session.state().chat_card_open(kind, view) { return; }
+        self.focus_sketch();
+        (self.lineage_focus, self.sketch_focus) = match kind { CardKind::Lineage => (true, false), CardKind::Sketch => (false, true) };
+    }
+
     /// A pointer event over the pane: a control runs, the composer takes the caret, the wheel scrolls.
     pub(crate) fn chat_mouse(&mut self, event: MouseEvent) {
         let point = ratatui::layout::Position::new(event.column, event.row);
@@ -191,14 +201,7 @@ impl App {
                         ChatAct::Do(command) => self.dispatch(Command::Chat(command)),
                         // As the menu runs it: the view it opens takes the keys, and one that cannot run says why.
                         ChatAct::Run(id) => self.run(id),
-                        // Only to a panel that is on screen: a key must not reach (and Escape close) one that is not.
-                        ChatAct::Go(kind) => {
-                            let shown = match kind { CardKind::Lineage => !self.layout.lineage.is_empty(), CardKind::Sketch => !self.layout.sketch.is_empty() };
-                            if shown {
-                                (self.lineage_focus, self.sketch_focus) = match kind { CardKind::Lineage => (true, false), CardKind::Sketch => (false, true) };
-                                self.log_focus = false;
-                            }
-                        }
+                        ChatAct::Go { kind, view } => self.open_card(kind, view),
                     };
                 }
                 let field = self.layout.chat.field;
@@ -329,7 +332,7 @@ impl App {
                     for (range, mark) in &row.marks {
                         let hit = match mark {
                             Mark::Cite(cite) => ChatHit::Cite { turn: row.turn, cite: *cite },
-                            Mark::Open(kind) => ChatHit::Open(*kind),
+                            Mark::Open { kind, view } => ChatHit::Open { kind: *kind, view: *view },
                             Mark::Strong | Mark::Emphasis | Mark::Code | Mark::Link => continue,
                         };
                         let cell = |to: usize| wrap::width(row.text.get(..to).unwrap_or_default()).min(cols) as u16;

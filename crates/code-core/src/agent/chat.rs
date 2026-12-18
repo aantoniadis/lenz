@@ -7,6 +7,8 @@ use lenz_agent::result::answer::Answer;
 use lenz_content::field_edit;
 
 use super::context::Wanted;
+use super::lineage::LineageView;
+use super::sketch::SketchView;
 
 pub mod rows;
 
@@ -125,7 +127,7 @@ impl CardKind {
         match self { CardKind::Lineage => "Lineage", CardKind::Sketch => "Sketch" }
     }
 
-    /// What the control that goes to the open view shows.
+    /// What the control that goes to the view shows.
     pub fn open_label(self) -> &'static str {
         match self { CardKind::Lineage => "Open Lineage", CardKind::Sketch => "Open Sketch" }
     }
@@ -142,6 +144,49 @@ pub struct Card {
     pub title: String,
     /// How it went, a line each; `true` marks a failure.
     pub notes: Vec<(String, bool)>,
+    /// Its view is gone and the chat keeps it ([`ChatView::kept`]): the card opens it again.
+    pub reopens: bool,
+}
+
+impl Card {
+    pub(crate) fn lineage(v: &LineageView) -> Card {
+        Card { kind: CardKind::Lineage, view: v.request, title: v.title(), notes: vec![(v.status_text(), matches!(v.status, Status::Failed(_)))], reopens: false }
+    }
+
+    pub(crate) fn sketch(v: &SketchView) -> Card {
+        Card { kind: CardKind::Sketch, view: v.id, title: v.title(), notes: v.status_lines(), reopens: false }
+    }
+}
+
+/// A Lineage or a Sketch as it was when it closed or another took its place: its card opens it again without asking
+/// the Agent.
+#[derive(Clone, Debug)]
+pub(crate) enum Kept { Lineage(Box<LineageView>), Sketch(Box<SketchView>) }
+
+impl Kept {
+    /// None before the Lineage has an answer.
+    pub(crate) fn lineage(v: &LineageView) -> Option<Kept> {
+        v.graph.as_ref()?;
+        Some(Kept::Lineage(Box::new(LineageView { recording_note: None, ..v.clone() })))
+    }
+
+    /// Its answered Cases; None before there is one.
+    pub(crate) fn sketch(v: &SketchView) -> Option<Kept> {
+        let mut v = v.clone();
+        v.runs.retain(|r| r.sketch.is_some());
+        if v.runs.is_empty() { return None; }
+        if v.runs.len() < 2 { (v.comparing, v.comparison) = (false, None); }
+        Some(Kept::Sketch(Box::new(v)))
+    }
+
+    pub(crate) fn card(&self) -> Card {
+        Card { reopens: true, ..match self { Kept::Lineage(v) => Card::lineage(v), Kept::Sketch(v) => Card::sketch(v) } }
+    }
+
+    /// The card it belongs to: its kind and view.
+    pub(crate) fn key(&self) -> (CardKind, u64) {
+        match self { Kept::Lineage(v) => (CardKind::Lineage, v.request), Kept::Sketch(v) => (CardKind::Sketch, v.id) }
+    }
 }
 
 /// One question and what came of it, or the card of a Lineage or Sketch.
@@ -215,9 +260,11 @@ impl Turn {
 }
 
 /// The conversation and the composer.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default)]
 pub struct ChatView {
     pub turns: Vec<Turn>,
+    /// The closed views the turns' cards open again, the last closed last: no longer than their cards.
+    pub(crate) kept: Vec<Kept>,
     /// References the user attached; they stay for the next question until removed.
     pub pinned: Vec<Reference>,
     /// Whether the active editor's file or selection is attached too.
@@ -243,6 +290,13 @@ impl ChatView {
         self.turns.iter_mut().rev().filter_map(|t| t.card.as_mut()).find(|c| c.kind == kind && c.view == view)
     }
 
+    /// Before its view goes: the card says what it showed last, and opens what is `kept` of it.
+    pub(crate) fn keep(&mut self, card: Card, kept: Option<Kept>) {
+        let Some(of) = self.card_mut(card.kind, card.view) else { return };
+        *of = card;
+        self.kept.extend(kept);
+    }
+
     pub fn has_cards(&self) -> bool { self.turns.iter().any(|t| t.card.is_some()) }
 
     /// The turns before the newest question that went to the Agent, as that question replays them.
@@ -252,7 +306,7 @@ impl ChatView {
     }
 
     pub fn push(&mut self, turn: Turn) {
-        if self.turns.len() == MAX_TURNS { self.turns.remove(0); }
+        if self.turns.len() == MAX_TURNS && let Some(card) = self.turns.remove(0).card { self.kept.retain(|k| k.key() != (card.kind, card.view)); }
         self.turns.push(turn);
     }
 }

@@ -440,6 +440,22 @@ impl Snapshot for Workspace {
     fn text(&self, file: &str) -> Option<Arc<str>> { self.text_of(file).ok() }
 }
 
+/// The [`Workspace`] with each file read once, for a check of many anchors at one moment.
+pub(crate) struct ReadOnce<'a> { workspace: &'a Workspace, read: std::cell::RefCell<std::collections::HashMap<String, Option<Arc<str>>>> }
+
+impl<'a> ReadOnce<'a> {
+    pub(crate) fn new(workspace: &'a Workspace) -> ReadOnce<'a> { ReadOnce { workspace, read: Default::default() } }
+}
+
+impl Snapshot for ReadOnce<'_> {
+    fn text(&self, file: &str) -> Option<Arc<str>> {
+        if let Some(text) = self.read.borrow().get(file) { return text.clone(); }
+        let text = self.workspace.text(file);
+        self.read.borrow_mut().insert(file.to_owned(), text.clone());
+        text
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

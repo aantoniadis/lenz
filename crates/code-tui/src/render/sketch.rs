@@ -38,13 +38,16 @@ impl App {
         (self.sketch_focus, self.lineage_focus, self.log_focus) = (true, false, false);
     }
 
-    /// Gives the open Lineage or Sketch panel the keys. Only one that is on screen: a key must not reach (and Escape
+    /// Gives the open Lineage or Sketch panel the keys, or opens the one closed last again. Only one that is on screen: a key must not reach (and Escape
     /// close) one that is not.
     pub(crate) fn focus_agent_panel(&mut self) {
         if !self.layout.sketch.is_empty() { self.focus_sketch(); }
         else if !self.layout.lineage.is_empty() {
             self.focus_sketch();
             (self.sketch_focus, self.lineage_focus) = (false, true);
+        } else {
+            let state = self.session.state();
+            if state.lineage().is_none() && state.sketch().is_none() && let Some((kind, view)) = state.chat_closed() { self.open_card(kind, view); }
         }
     }
 

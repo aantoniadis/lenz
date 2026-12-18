@@ -57,7 +57,7 @@ pub enum Mark {
     /// One of the turn's cited lines, by its index: a click opens it.
     Cite(usize),
     /// A card's way to its open view: a click gives that view the keys.
-    Open(CardKind),
+    Open { kind: CardKind, view: u64 },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -216,7 +216,7 @@ fn cite_rows(n: usize, turn: &Turn, cols: usize, out: &mut Vec<Row>) {
 
 /// A card: what was asked and how it went on one ground, as a question and what it attached are, then the way to
 /// its view while that is open. A failure is said below the card, as a question's is.
-fn card_rows(n: usize, card: &Card, open: bool, cols: usize, out: &mut Vec<Row>) {
+fn card_rows(n: usize, card: &Card, opens: bool, cols: usize, out: &mut Vec<Row>) {
     let (label, first) = (card.kind.label(), out.len());
     wrap_plain(n, RowKind::Question, &format!("{label}  {}", card.title), cols, out);
     if let Some(row) = out.get_mut(first).filter(|r| r.text.starts_with(label)) { row.marks.push((0..label.len(), Mark::Strong)); }
@@ -225,15 +225,16 @@ fn card_rows(n: usize, card: &Card, open: bool, cols: usize, out: &mut Vec<Row>)
     for (note, bad) in &card.notes {
         wrap_plain(n, if *bad { RowKind::Failed } else if failed { RowKind::Note } else { RowKind::Sent }, note, cols, out);
     }
-    if open {
+    if opens {
         out.push(Row::plain(n, RowKind::Blank, String::new()));
         let text = crate::chrome::ellipsize(card.kind.open_label(), cols);
-        out.push(Row { turn: n, kind: RowKind::Cites, marks: vec![(0..text.len(), Mark::Open(card.kind))], text });
+        out.push(Row { turn: n, kind: RowKind::Cites, marks: vec![(0..text.len(), Mark::Open { kind: card.kind, view: card.view })], text });
     }
 }
 
 /// The conversation as rows at most `cols` columns wide (and at most [`MEASURE`]), oldest turn first. `live` is the
-/// open Lineage or Sketch as its card: the card kept for that view shows it, with the way to the view.
+/// open Lineage or Sketch as its card: the card kept for that view shows it, with the way to the view. So does a card
+/// that opens its closed view again.
 pub fn transcript(view: &ChatView, live: Option<&Card>, cols: usize) -> Vec<Row> {
     let cols = cols.clamp(1, MEASURE);
     let mut rows = Vec::new();
@@ -246,7 +247,7 @@ pub fn transcript(view: &ChatView, live: Option<&Card>, cols: usize) -> Vec<Row>
         if n > 0 { rows.push(Row::plain(n, RowKind::Blank, String::new())); }
         if let Some(kept) = &turn.card {
             let open = live.filter(|l| l.kind == kept.kind && l.view == kept.view);
-            card_rows(n, open.unwrap_or(kept), open.is_some(), cols, &mut rows);
+            card_rows(n, open.unwrap_or(kept), open.is_some() || kept.reopens, cols, &mut rows);
             continue;
         }
         wrap_plain(n, RowKind::Question, &turn.question, cols, &mut rows);

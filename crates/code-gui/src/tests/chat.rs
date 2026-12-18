@@ -678,11 +678,13 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     use std::sync::atomic::Ordering::Relaxed;
     let (f, root) = chat_fixture(cx, vec![answer("It is cast.", &[])]);
     std::fs::write(root.join("shipping.rb"), SHIPPING).unwrap();
+    let sketcher = std::sync::Arc::new(ScriptedAgent { answers: vec![express()], ..Default::default() });
+    let sketch_env = sketcher.clone();
     let tracer = std::sync::Arc::new(ScriptedAgent { answers: vec![lineage_demo::answer()], ..Default::default() });
     let held = tracer.clone();
     f.view.update(cx, |r, _| {
         r.session.set_lineage_env(held, None);
-        r.session.set_sketch_env(std::sync::Arc::new(ScriptedAgent { answers: vec![express()], ..Default::default() }), None);
+        r.session.set_sketch_env(sketch_env, None);
     });
     let (came_from, sketch) = (ChatHit::Ask(CommandId::LineageCameFrom), ChatHit::Ask(CommandId::SketchCase));
     let row = |kind: RowKind, text: &str| (kind, text.to_owned());
@@ -729,7 +731,8 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
         f.view.update(&mut v, |r, cx| r.dispatch(Command::Theme(ThemeCommand::Select(ThemeSelection::from_id(theme).unwrap())), cx));
         draw(&mut v);
     }
-    let open = control(&mut v, &f, ChatHit::Open(CardKind::Lineage));
+    let lineage_card = f.view.read_with(&v, |r, _| r.session().state().card_control_for_test(CardKind::Lineage));
+    let open = control(&mut v, &f, lineage_card);
     v.simulate_click(open, Modifiers::default());
     draw(&mut v);
     assert!(f.view.read_with(&v, |r, _| r.lineage_focus && !r.chat_focus && !r.sketch_focus));
@@ -738,7 +741,7 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     v.simulate_click(logs, Modifiers::default());
     draw(&mut v);
     assert!(f.view.read_with(&v, |r, _| r.log_focus && !r.lineage_focus));
-    let open = control(&mut v, &f, ChatHit::Open(CardKind::Lineage));
+    let open = control(&mut v, &f, lineage_card);
     v.simulate_click(open, Modifiers::default());
     draw(&mut v);
     assert!(f.view.update(&mut v, |r, _| r.lineage_focus && !r.log_focus && !r.chat_focus && r.lineage_layout().is_some()));
@@ -746,7 +749,7 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     choose_menu_command(&mut v, &f, CommandId::FocusTerminal);
     draw(&mut v);
     assert!(f.view.read_with(&v, |r, _| r.session().state().terminal().focused() && !r.lineage_focus));
-    let open = control(&mut v, &f, ChatHit::Open(CardKind::Lineage));
+    let open = control(&mut v, &f, lineage_card);
     v.simulate_click(open, Modifiers::default());
     draw(&mut v);
     assert!(f.view.update(&mut v, |r, _| r.lineage_focus && !r.session().state().terminal().focused() && !r.chat_focus && r.lineage_layout().is_some()));
@@ -757,7 +760,7 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     for h in (120..=320).rev().step_by(4) {
         v.simulate_resize(size(px(1100.0), px(h as f32)));
         draw(&mut v);
-        let at = f.view.update(&mut v, |r, _| { let w = r.char_w; r.lineage_layout().is_none().then(|| r.chat_layout().and_then(|l| l.point_of(ChatHit::Open(CardKind::Lineage), w))).flatten() });
+        let at = f.view.update(&mut v, |r, _| { let w = r.char_w; r.lineage_layout().is_none().then(|| r.chat_layout().and_then(|l| l.point_of(lineage_card, w))).flatten() });
         let Some(at) = at else { continue };
         hidden = true;
         v.simulate_click(at, Modifiers::default());
@@ -772,7 +775,7 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     draw(&mut v);
 
     // Sketch opens its panel in the Lineage's place and gives its chips the keys; a Case picked there is sketched, and
-    // the Lineage's card keeps what it said without the way to it.
+    // the Lineage's card keeps what it said and the way back to it.
     let shipping = root.join("shipping.rb");
     f.view.update(&mut v, |r, cx| r.dispatch(Command::Open(shipping), cx));
     settle(cx, &f, active_is("shipping.rb"));
@@ -791,10 +794,31 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     settle(cx, &f, |r| r.session().state().sketch().is_some_and(|s| s.runs[0].status == Status::Done));
     let shown = rows(&mut v, &f);
     assert!(f.view.read_with(&v, |r, _| r.sketch_focus && !r.chat_focus && r.session().state().lineage().is_none()));
-    assert_eq!(shown[..2], [row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Sent, "4 steps")]);
-    assert!(shown[2..].starts_with(&[row(RowKind::Blank, ""), row(RowKind::Question, "Sketch  cost for speed = :express")]) && shown.ends_with(&[row(RowKind::Cites, "Open Sketch")]), "{shown:?}");
-    let controls = |v: &mut VisualTestContext| f.view.update(v, |r, _| { let w = r.char_w; r.chat_layout().map(|l| (l.point_of(ChatHit::Open(CardKind::Sketch), w).is_some(), l.point_of(ChatHit::Open(CardKind::Lineage), w).is_some())) });
-    assert_eq!(controls(&mut v), Some((true, false)));
+    assert_eq!(shown[..4], [row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Sent, "4 steps"), row(RowKind::Blank, ""), row(RowKind::Cites, "Open Lineage")]);
+    assert!(shown[4..].starts_with(&[row(RowKind::Blank, ""), row(RowKind::Question, "Sketch  cost for speed = :express")]) && shown.ends_with(&[row(RowKind::Cites, "Open Sketch")]), "{shown:?}");
+
+    // The Lineage's card opens it again in the Sketch's place with the keys, and the Sketch's card the Sketch; no Agent
+    // runs. Closed by Escape, Focus Lineage or Sketch brings the last one back.
+    let sketch_card = f.view.read_with(&v, |r, _| r.session().state().card_control_for_test(CardKind::Sketch));
+    let panels = |v: &mut VisualTestContext| { draw(v); f.view.update(v, |r, _| (r.lineage_layout().is_some(), r.lineage_focus, r.sketch_layout().is_some(), r.sketch_focus, r.chat_focus)) };
+    let asked = (tracer.asked.lock().unwrap().len(), sketcher.asked.lock().unwrap().len());
+    let at = control(&mut v, &f, lineage_card);
+    v.simulate_click(at, Modifiers::default());
+    assert_eq!(panels(&mut v), (true, true, false, false, false));
+    let at = control(&mut v, &f, sketch_card);
+    v.simulate_click(at, Modifiers::default());
+    assert_eq!(panels(&mut v), (false, false, true, true, false));
+    v.simulate_keystrokes("escape");
+    assert_eq!(panels(&mut v), (false, false, false, false, false));
+    // Not in a window without room for it: nothing opens unseen.
+    v.simulate_resize(size(px(1100.0), px(120.0)));
+    draw(&mut v);
+    f.view.update(&mut v, |r, cx| { assert!(r.agent_panel_height() <= 0.0); r.focus_agent_panel(cx); assert!(r.session().state().sketch().is_none()); });
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    draw(&mut v);
+    choose_menu_command(&mut v, &f, CommandId::FocusAgentPanel);
+    assert_eq!(panels(&mut v), (false, false, true, true, false));
+    assert_eq!((tracer.asked.lock().unwrap().len(), sketcher.asked.lock().unwrap().len()), asked);
 
     // A short window drops the asks before the references and keeps the composer and a row of the conversation.
     let mut dropped = false;

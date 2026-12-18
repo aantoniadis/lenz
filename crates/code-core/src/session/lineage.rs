@@ -7,6 +7,7 @@
 use super::*;
 use crate::agent::context::{Ask as PackAsk, Wanted};
 use crate::agent::lineage::{LineageView, Origin, Status, Step, View};
+use crate::agent::ReadOnce;
 use lenz_agent::ask::{self, Filter, Place, Runner};
 use lenz_agent::cache::{self, Cache, Cached, Model};
 use lenz_agent::config::{Agent, Feature};
@@ -248,6 +249,12 @@ impl Session {
         self.lineage_env.restart();
         if view.status == Status::Confirming { self.drop_consent(); }
         Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// Shows a Lineage that was closed or replaced again, its steps checked against the code as it is now.
+    pub(super) fn lineage_reopen(&mut self, mut view: LineageView) {
+        if let (Some(graph), Some(workspace)) = (&view.graph, self.agent_workspace()) { view.fresh = Some(graph.freshness(&ReadOnce::new(&workspace))); }
+        self.state.lineage = Some(view);
     }
 
     /// A Lineage first-send confirmation the user answered Cancel: nothing was sent.

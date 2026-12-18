@@ -12,6 +12,7 @@ use super::*;
 use std::collections::HashMap;
 use crate::agent::context::{Ask as PackAsk, Wanted};
 use crate::agent::lineage::{Origin, Status};
+use crate::agent::ReadOnce;
 use crate::agent::sketch::{Case, Cases, OriginalLine, Pick, Picker, Run, Scope, SketchView};
 use crate::text::SnapshotKey;
 use lenz_agent::ask::{self, Place, Runner};
@@ -308,7 +309,7 @@ impl Session {
 
     pub(super) fn sketch_disabled(&self, id: CommandId) -> Option<&'static str> {
         let view = self.state.sketch.as_ref();
-        if id == CommandId::FocusAgentPanel { return (view.is_none() && self.state.lineage.is_none()).then_some(NO_PANEL); }
+        if id == CommandId::FocusAgentPanel { return (view.is_none() && self.state.lineage.is_none() && self.state.chat_closed().is_none()).then_some(NO_PANEL); }
         match command_of(id)? {
             SketchCommand::Open { compare: false } => self.sketch_target(Scope::Method).err(),
             SketchCommand::OpenClass => self.sketch_target(Scope::Class).err(),
@@ -760,13 +761,28 @@ impl Session {
         let first = self.sketch_env.seen.is_none();
         self.sketch_env.seen = key;
         if first { return false; }
-        let Some(workspace) = self.agent_workspace() else { return false };
-        let Some(view) = self.state.sketch.as_mut() else { return false };
+        self.sketch_check();
+        true
+    }
+
+    /// Checks each Sketch's lines against the code as it is now, with no line selected.
+    fn sketch_check(&mut self) {
+        let Some(workspace) = self.agent_workspace() else { return };
+        let Some(view) = self.state.sketch.as_mut() else { return };
+        let code = ReadOnce::new(&workspace);
         view.selected = None;
         for run in &mut view.runs {
-            if let Some(sketch) = &run.sketch { run.fresh = Some(sketch.freshness(&workspace)); }
+            if let Some(sketch) = &run.sketch { run.fresh = Some(sketch.freshness(&code)); }
         }
-        true
+    }
+
+    /// Shows a Sketch that was closed or replaced again, checked against the code as it is now, with the keys on the
+    /// chip of the Case it shows.
+    pub(super) fn sketch_reopen(&mut self, mut view: SketchView) {
+        view.chip = Some(shown_chip(&view));
+        self.state.sketch = Some(view);
+        self.sketch_check();
+        self.sketch_env.seen = self.sketch_file_key();
     }
 
     /// Runs the Agent once the question may be sent.

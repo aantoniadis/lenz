@@ -47,6 +47,7 @@ impl App {
     pub(super) fn draw_lineage(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, body: &mut Rect, p: &Palette) {
         let state = self.session.state();
         let height = panel::height(usize::from(body.height)) as u16;
+        geometry.agent_room = height > 0 && body.width > 2;
         // Not on screen: the keys go back to the text, never to a panel nobody sees.
         let Some(view) = state.lineage().filter(|_| height > 0 && body.width > 2) else {
             self.lineage_focus = false;

@@ -7,7 +7,7 @@
 //! number. A question that ends without an answer returns to an empty composer.
 use super::*;
 use super::lineage_work::{NO_PROJECT, NO_PROJECT_FILE};
-use crate::agent::chat::{rows, Attached, Card, CardKind, ChatView, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
+use crate::agent::chat::{rows, Attached, Card, CardKind, ChatView, Kept, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
 use crate::agent::lineage::Status;
 use lenz_agent::ask::{self, Place, Runner};
 use lenz_agent::config::{Agent, Feature};
@@ -25,6 +25,8 @@ const NO_MESSAGE: &str = "Type a question first";
 const NO_ENTRY: &str = "Highlight a file or folder in the explorer";
 /// What the card of a view closed (or replaced) while its Agent still worked says.
 const CLOSED_EARLY: &str = "Closed before it answered";
+/// Why a card does not open its closed view yet.
+const PANEL_BUSY: &str = "Cancel the running Lineage or Sketch first, or let it finish";
 /// One first-send confirmation waits at a time; the chat does not replace another feature's.
 const WAITING: &str = "Another question waits for your answer: answer it, then ask again";
 
@@ -49,6 +51,8 @@ pub enum ChatCommand {
     Remove(usize),
     /// Start over: no turns, nothing attached, following the editor again. The composer's text stays.
     New,
+    /// Show the closed Lineage or Sketch of a card again.
+    Reopen { kind: CardKind, view: u64 },
     /// Open the lines an answer cites.
     OpenCite { turn: usize, cite: usize },
     /// Copy a turn's answer as the Agent wrote it; `None` copies the newest answer.
@@ -71,8 +75,8 @@ pub enum ChatHit {
     Pin,
     /// One of [`ChatHit::ASKS`]: a Lineage or a Sketch about the caret in the file, as the menu's command asks it.
     Ask(CommandId),
-    /// Go to the open Lineage or Sketch from its card.
-    Open(CardKind),
+    /// Go to a card's Lineage or Sketch, opening it again when it was closed or replaced.
+    Open { kind: CardKind, view: u64 },
 }
 
 /// What a press on a control of the pane does.
@@ -82,9 +86,9 @@ pub enum ChatAct {
     /// The adapter runs the command as its key or the menu would: the view it opens takes the keys, and a command
     /// that cannot run says why.
     Run(CommandId),
-    /// The adapter gives that view's panel the keys where it draws the panel; in a window with no room for it the
-    /// press does nothing, so no key reaches a panel that is not on screen.
-    Go(CardKind),
+    /// The adapter opens that view again ([`ChatCommand::Reopen`]) unless it is open, and gives its panel the keys. In
+    /// a window with no room for the panel it does nothing, so no key reaches a panel that is not on screen.
+    Go { kind: CardKind, view: u64 },
 }
 
 impl ChatHit {
@@ -102,7 +106,7 @@ impl ChatHit {
             ChatHit::Ask(CommandId::LineageGoesTo) => "Goes to",
             ChatHit::Ask(CommandId::SketchCase) => "Sketch",
             ChatHit::Ask(id) => id.label(),
-            ChatHit::Open(kind) => kind.open_label(),
+            ChatHit::Open { kind, .. } => kind.open_label(),
             ChatHit::Cite { .. } | ChatHit::Remove(_) | ChatHit::Pin => "",
         }
     }
@@ -118,7 +122,7 @@ impl ChatHit {
             ChatHit::Remove(index) => ChatCommand::Remove(index),
             ChatHit::Pin => ChatCommand::AddSelection,
             ChatHit::Ask(id) => return ChatAct::Run(id),
-            ChatHit::Open(kind) => return ChatAct::Go(kind),
+            ChatHit::Open { kind, view } => return ChatAct::Go { kind, view },
         })
     }
 
@@ -250,14 +254,30 @@ impl State {
 
     /// The open Lineage or Sketch as its card says it now, and whether it still runs.
     fn chat_live(&self) -> Option<(Card, bool)> {
-        if let Some(v) = &self.lineage {
-            let notes = vec![(v.status_text(), matches!(v.status, Status::Failed(_)))];
-            return Some((Card { kind: CardKind::Lineage, view: v.request, title: v.title(), notes }, v.status.running()));
-        }
+        if let Some(v) = &self.lineage { return Some((Card::lineage(v), v.status.running())); }
         // One card for a Sketch panel, whichever Case it shows; none before a Case is picked.
         let v = self.sketch.as_ref().filter(|v| !v.runs.is_empty())?;
-        let card = Card { kind: CardKind::Sketch, view: v.id, title: v.title(), notes: v.status_lines() };
-        Some((card, v.runs.iter().any(|r| r.status.running())))
+        Some((Card::sketch(v), v.runs.iter().any(|r| r.status.running())))
+    }
+
+    /// Whether the Lineage or Sketch of that card is the open one.
+    pub fn chat_card_open(&self, kind: CardKind, view: u64) -> bool {
+        match kind {
+            CardKind::Lineage => self.lineage.as_ref().is_some_and(|v| v.request == view),
+            CardKind::Sketch => self.sketch.as_ref().is_some_and(|v| v.id == view),
+        }
+    }
+
+    /// The Lineage or Sketch closed last that a card opens again.
+    pub fn chat_closed(&self) -> Option<(CardKind, u64)> {
+        self.chat.as_ref()?.kept.last().map(Kept::key)
+    }
+
+    /// The control on the newest card of `kind`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn card_control_for_test(&self, kind: CardKind) -> ChatHit {
+        let card = self.chat.as_ref().and_then(|v| v.turns.iter().rev().filter_map(|t| t.card.as_ref()).find(|c| c.kind == kind));
+        ChatHit::Open { kind, view: card.map_or(u64::MAX, |c| c.view) }
     }
 
     /// The conversation as rows at most `cols` columns wide ([`rows::transcript`]); the card of the open Lineage or
@@ -433,6 +453,7 @@ impl Session {
                 repaint
             }
             ChatCommand::New => self.chat_reset(),
+            ChatCommand::Reopen { kind, view } => self.chat_reopen(kind, view),
             ChatCommand::Copy(turn) => {
                 let Some(view) = self.state.chat.as_ref() else { return Effect::default() };
                 let answered = match turn {
@@ -468,8 +489,6 @@ impl Session {
         Effect { repaint: true, ..Effect::default() }
     }
 
-    /// Starts the conversation over, stopping its running answer: for New Chat, and for another project folder, whose
-    /// files the references and the turns would not be about. The composer's text stays.
     /// Keeps the card of the Lineage or Sketch just asked, in a session that has a chat.
     pub(super) fn chat_card(&mut self) {
         let Some((card, _)) = self.state.chat_live() else { return };
@@ -477,17 +496,51 @@ impl Session {
         if view.card_mut(card.kind, card.view).is_none() { view.push(Turn::card(card)); }
     }
 
-    /// Before the open Lineage or Sketch goes (closed, or replaced by another): its card keeps what it showed last.
+    /// Before the open Lineage or Sketch goes (closed, or replaced by another): its card keeps what it showed last,
+    /// and the chat what the card opens again.
     pub(super) fn chat_keep_card(&mut self) {
-        let Some((mut live, running)) = self.state.chat_live() else { return };
-        if running { live.notes = vec![(CLOSED_EARLY.into(), false)]; }
-        if let Some(card) = self.state.chat.as_mut().and_then(|v| v.card_mut(live.kind, live.view)) { *card = live; }
+        let Some((live, running)) = self.state.chat_live() else { return };
+        if self.state.chat.as_mut().is_none_or(|v| v.card_mut(live.kind, live.view).is_none()) { return; }
+        let kept = match (&self.state.lineage, &self.state.sketch) {
+            (Some(v), _) => Kept::lineage(v),
+            (None, v) => v.as_ref().and_then(Kept::sketch),
+        };
+        let mut card = kept.as_ref().map_or(live, Kept::card);
+        if running {
+            if kept.is_none() { card.notes.clear(); }
+            card.notes.push((CLOSED_EARLY.into(), false));
+        }
+        if let Some(view) = self.state.chat.as_mut() { view.keep(card, kept); }
     }
 
+    /// Opens the closed Lineage or Sketch of a card again, without asking the Agent. It takes the open one's place,
+    /// whose own card keeps it, but not while that one's question or Recording runs: a look back would stop it.
+    fn chat_reopen(&mut self, kind: CardKind, view: u64) -> Effect {
+        let running = self.recording() || self.state.chat_live().is_some_and(|(_, running)| running);
+        let Some(chat) = self.state.chat.as_mut() else { return Effect::default() };
+        let Some(at) = chat.kept.iter().position(|k| k.key() == (kind, view)) else { return Effect::default() };
+        let repaint = Effect { repaint: true, ..Effect::default() };
+        if running {
+            self.state.messages.push(PANEL_BUSY.into());
+            return repaint;
+        }
+        let kept = chat.kept.remove(at);
+        self.close_lineage();
+        self.close_sketch();
+        match kept {
+            Kept::Lineage(view) => self.lineage_reopen(*view),
+            Kept::Sketch(view) => self.sketch_reopen(*view),
+        }
+        repaint
+    }
+
+    /// Starts the conversation over, stopping its running answer: for New Chat, and for another project folder, whose
+    /// files the references and the turns would not be about. The composer's text stays.
     pub(super) fn chat_reset(&mut self) -> Effect {
         let Some(view) = self.state.chat.as_mut() else { return Effect::default() };
         let confirming = view.running().is_some_and(|t| t.status == Status::Confirming);
         view.turns.clear();
+        view.kept.clear();
         view.pinned.clear();
         view.follow = true;
         self.chat_env.restart();

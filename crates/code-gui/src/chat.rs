@@ -91,7 +91,7 @@ impl ChatLayout {
                 RowKind::Cites => out.extend(row.marks.iter().filter_map(|(range, mark)| {
                     let hit = match mark {
                         Mark::Cite(cite) => ChatHit::Cite { turn: row.turn, cite: *cite },
-                        Mark::Open(kind) => ChatHit::Open(*kind),
+                        Mark::Open { kind, view } => ChatHit::Open { kind: *kind, view: *view },
                         Mark::Strong | Mark::Emphasis | Mark::Code | Mark::Link => return None,
                     };
                     Some((self.cite_bounds(shown, row, range, char_w), hit))
@@ -255,16 +255,16 @@ impl ReaderView {
                 Some(why) => self.dispatch(Command::Notice(why.into()), cx),
                 None => self.run(id, window, cx),
             },
-            // Only to a panel that is on screen: a key must not reach (and Escape close) one that is not.
-            ChatAct::Go(kind) => {
-                let shown = match kind { CardKind::Lineage => self.lineage_layout().is_some(), CardKind::Sketch => self.sketch_layout().is_some() };
-                if shown {
-                    (self.lineage_focus, self.sketch_focus) = match kind { CardKind::Lineage => (true, false), CardKind::Sketch => (false, true) };
-                    self.log_focus = false;
-                    self.chat_focus = false;
-                }
-            }
+            ChatAct::Go { kind, view } => self.open_card(kind, view, cx),
         }
+    }
+
+    /// Gives a card's Lineage or Sketch the keys, opening one that was closed or replaced again. Not in a window with
+    /// no room for its panel: a key must not reach (and Escape close) one that is not on screen.
+    pub(super) fn open_card(&mut self, kind: CardKind, view: u64, cx: &mut Context<Self>) {
+        if self.agent_panel_height() <= 0.0 { return; }
+        if !self.session.state().chat_card_open(kind, view) { self.dispatch(Command::Chat(ChatCommand::Reopen { kind, view }), cx); }
+        if self.session.state().chat_card_open(kind, view) { self.focus_agent_panel(cx); }
     }
 
     /// A press in the pane: a control runs, the composer takes the caret. `false` outside the pane and on its edge,
@@ -362,7 +362,7 @@ fn paint_row(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content
         if heading || mark == Some(Mark::Strong) { font.weight = gpui::FontWeight::BOLD; }
         if mark == Some(Mark::Emphasis) { font.style = gpui::FontStyle::Italic; }
         // A cited line and the way to a card's view sit on a chip, a link on the pane.
-        let fg = match mark { Some(Mark::Cite(_) | Mark::Open(_)) => legible(p, p.accent, lift(p)), Some(Mark::Link) => legible(p, p.accent, p.sidebar_bg), _ => color };
+        let fg = match mark { Some(Mark::Cite(_) | Mark::Open { .. }) => legible(p, p.accent, lift(p)), Some(Mark::Link) => legible(p, p.accent, p.sidebar_bg), _ => color };
         gpui::TextRun { len: w[1] - w[0], font, color: lenz_gpui::color(fg), background_color: (mark == Some(Mark::Code)).then(|| lenz_gpui::color(lift(p))), underline: None, strikethrough: None }
     }).collect();
     if runs.iter().map(|r| r.len).sum::<usize>() != row.text.len() { return lenz_gpui::text(window, cx, m, x, y, &row.text, color); }

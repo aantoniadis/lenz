@@ -468,7 +468,8 @@ differing lines below. **One Case** drops the second.
 Keys in the panel: Left/Right/Home/End choose a chip and Enter asks it; Down goes to the lines, where
 Up/Down/Home/End/Page keys select, Left/Right switch a Compare's sides, and Up on the first line goes back to the
 chips. N goes to the chips from any line, C turns Compare on or off, Tab or F10 leaves and Escape closes; typing and
-pastes never reach the document. **Focus Lineage or Sketch** gives an open panel the keys back. The panel takes
+pastes never reach the document. **Focus Lineage or Sketch** gives an open panel the keys back, and with
+none open brings back the one closed last, while its card is in the chat. The panel takes
 half the height it shares with the editor, at most 24 rows, and a short one gives up its last row first, then its column
 heads. Below 72 columns (the TUI) or 72 characters' width (the GUI) the Sketch shows without the method, and a Compare
 in one column, with a shared line's two values as `= 8 → 4`. Parity gaps: the GUI also shows the pointer over a chip; the TUI marks the shown Case with `[ ]` besides
@@ -514,10 +515,13 @@ not kept across restarts. The answer arrives whole, not as it is written.
 A Lineage or a Sketch asked while there is a chat (from the pane, the menu or a key) leaves a card in the
 conversation: what was asked, and how it went (`Asking local…`, `4 steps`, the failure). The card of the open
 Lineage or Sketch reads that from the view each time it is drawn, and its **Open Lineage** or **Open Sketch** gives
-the panel the keys, in a window with room to show the panel. When the view is closed
-or replaced by another, its card keeps what it said last and has no way to a view that is gone; one closed while
-its Agent still worked says so. A card is no question: it is never sent to an Agent, a later question does not
-replay it, it does not hold up a question, and it counts among the sixty turns.
+the panel the keys, in a window with room to show the panel. When the view is closed or replaced by another, the same
+control opens it again as it was, without asking the Agent, and marks the steps or lines whose code changed since; it
+takes the open view's place, whose own card keeps it, but not while that one's question or Recording runs. A view
+closed while its Agent still worked says so and has nothing to open; of a Compare, the answered Case opens. The chat
+keeps a closed view as long as its card: New Chat, another folder, or turning AI Features off forgets both. A card is
+no question: it is never sent to an Agent, a later question does not replay it, it does not hold up a question, and it
+counts among the sixty turns.
 
 The GUI draws the chat as a pane at the window's right, beside the files and above the panels: a title row with **New
 Chat** and **×**, the conversation, the references as chips, the composer and under it **Came from**, **Goes to**
@@ -581,8 +585,8 @@ The AI features are replayed through both adapters with the same keys and comman
   answer and drop the late one, New Chat, then hide the pane from the menu and with ×. Each adapter's own drawn
   controls are pressed, and who has the keys is compared after each step.
 - Asking from the chat: press Came from with the caret on no name and then on one, compare the card while the Agent
-  works and when it has answered, take the keys back with AI Chat, press the card's Open Lineage, and close the
-  Lineage with its Escape. A Sketch asked from the pane is covered by each adapter's own tests.
+  works and when it has answered, take the keys back with AI Chat, press the card's Open Lineage, close the Lineage
+  with its Escape, and open it again from its card and with Focus Lineage or Sketch. A Sketch asked from the pane is covered by each adapter's own tests.
 
 Clicks elsewhere, the wheel, tiny windows, the hit controls and One Case are covered by each adapter's own tests
 rather than this replay. No behaviour gap was found beyond the presentation differences named above.

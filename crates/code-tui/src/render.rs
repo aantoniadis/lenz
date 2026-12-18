@@ -45,6 +45,9 @@ pub(crate) struct Geometry {
     pub results_panel: Rect,
     pub results_divider: Option<u16>,
     pub activity: Rect,
+    /// Whether a Lineage or a Sketch panel has room, open or not.
+    #[cfg(feature = "ai")]
+    pub agent_room: bool,
     /// The Lineage panel, and its list below the header, status and breadcrumb lines.
     #[cfg(feature = "ai")]
     pub lineage: Rect,

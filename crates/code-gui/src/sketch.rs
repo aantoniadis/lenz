@@ -171,7 +171,11 @@ impl ReaderView {
     /// that is on screen: a key must not reach (and Escape close) one that is not.
     pub(super) fn focus_agent_panel(&mut self, cx: &mut Context<Self>) {
         let (lineage, sketch) = (self.lineage_layout().is_some(), self.sketch_layout().is_some());
-        if !lineage && !sketch { return; }
+        if !lineage && !sketch {
+            let state = self.session.state();
+            if state.lineage().is_none() && state.sketch().is_none() && let Some((kind, view)) = state.chat_closed() { self.open_card(kind, view, cx); }
+            return;
+        }
         self.blur_terminal(cx);
         (self.lineage_focus, self.sketch_focus) = (lineage, sketch);
         self.tree_focus = false; self.results_focus = false; self.log_focus = false; self.chat_focus = false;
