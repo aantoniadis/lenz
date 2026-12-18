@@ -2798,6 +2798,7 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
     if rows.is_empty() && layout.pending.is_some() {
         line(buf, geometry.text, "Preparing text…", style(p.dim, p.bg));
     }
+    let agent = state.agent_marks(tab.id());
     let mut extent = Some(0usize);
     for (n, r) in rows.iter().enumerate() {
         let y = geometry.text.y + n as u16;
@@ -2819,6 +2820,7 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
             false,
             (run, control),
             (hier, mark),
+            &agent,
             &mut geometry.hits,
             p,
         );
@@ -2863,6 +2865,7 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
             true,
             (run, control.as_ref()),
             (hier, mark),
+            &agent,
             &mut geometry.hits,
             p,
         );
@@ -2959,6 +2962,7 @@ fn draw_source_row(
     sticky: bool,
     (run, control): (u16, Option<&code_core::test_results::Control>),
     (hier, mark): (u16, Option<code_core::index::Mark>),
+    agent: &code_core::agent_marks::AgentMarks,
     hits: &mut Vec<TextHit>,
     p: &Palette,
 ) {
@@ -2968,9 +2972,9 @@ fn draw_source_row(
     let tab = view.tab();
     let Some(source_line) = view.snapshot().line_range(r.line) else { return };
     let changed = state.comparison_changed_line(tab.id(), r.line);
-    // A Sketch's marks: the selected Sketch line's Origins are highlighted, faded lines are dimmed and marked.
-    let (fade, origin) = if sticky { (None, false) } else { sketch_marks(state, tab.id(), r.line) };
-    let base = if sticky { p.header_bg } else if origin { p.banner_bg } else if changed { p.block[2] } else { p.bg };
+    // An open Lineage's or Sketch's marks: what its panel has selected is lit, faded lines are quiet and marked.
+    let (fade, lit) = if sticky { (None, false) } else { (agent.fade(r.line), agent.lit(r.line)) };
+    let base = if sticky { p.header_bg } else if lit { agent.ground } else if changed { p.block[2] } else { p.bg };
     fill(
         buf,
         Rect::new(gutter_x, y, area.right().saturating_sub(gutter_x), 1),
@@ -2982,8 +2986,8 @@ fn draw_source_row(
     } else {
         None
     };
-    let pointer = r.index == 0 && !sticky && lineage_pointer(state, tab.id()) == Some(r.line);
-    let mark_glyph = if pointer { "▶" } else if changed { "▌" } else if bookmark.is_some() { "●" } else if r.index == 0 && let Some(fade) = fade { fade } else { " " };
+    let pointer = r.index == 0 && !sticky && agent.step == Some(r.line);
+    let mark_glyph = if pointer { '▶' } else if changed { '▌' } else if bookmark.is_some() { '●' } else if r.index == 0 && let Some((mark, _)) = fade { mark } else { ' ' };
     let fold_mark = fold.map_or(" ", |(_, shut)| if shut { "▸" } else { "▾" });
     // The blame column first: the line's date and author on its commit's age shade (none on wrapped and sticky rows).
     let digits = number_cells(view.line_count()) as usize + 3;
@@ -3044,13 +3048,15 @@ fn draw_source_row(
         style(
             if bookmark.is_some() {
                 p.accent
+            } else if lit {
+                p.fg
             } else {
                 p.num_fg
             },
-            p.gutter_bg,
+            if lit { agent.ground } else { p.gutter_bg },
         ),
     );
-    // Replay's execution pointer: the step's line, in the gutter.
+    // The Lineage step's pointer, in the gutter.
     if pointer && let Some(cell) = buf.cell_mut((gutter_x.saturating_add(MARKER_CELLS), y)).filter(|_| gutter_x.saturating_add(MARKER_CELLS) < area.x) {
         cell.set_fg(color(p.accent));
     }
@@ -3094,7 +3100,7 @@ fn draw_source_row(
         let mut st = style(p.fg, base);
         let (capture, mods) = view.style_at(r.line, byte);
         if let Some(capture) = capture { st = st.fg(color(p.syntax_color(capture))); }
-        if fade.is_some() { st = st.fg(color(p.dim)); }
+        if let Some((_, fg)) = fade { st = st.fg(color(fg)); }
         if mods & code_core::decor::MUTABLE != 0 { st = st.add_modifier(Modifier::UNDERLINED); }
         if mods & code_core::decor::DEPRECATED != 0 { st = st.add_modifier(Modifier::CROSSED_OUT); }
         let hint = cell.hint;
@@ -3187,13 +3193,14 @@ fn draw_source_row(
             let message = format!("{}: {}{extra}", problem.severity.label(), problem.message);
             line(buf, Rect::new(x, y, area.right() - x, 1), &message, style(fg, base));
         }
-    } else if r.last && !sticky && native.end.is_some() && !native.pending && let Some((text, current, mismatch)) = lineage_chip(state, tab.id(), r.line) {
+    } else if r.last && native.end.is_some() && !native.pending && let Some(chip) = agent.chip(r.line) {
         // A Lineage value: the step's name and example value, where no problem is labelled on that line.
         let x = end_x.saturating_add(if fold.is_some_and(|(_, shut)| shut) { 2 } else { 0 }).saturating_add(2);
         if x < area.right() {
-            let fg = if mismatch { p.error } else { p.accent };
-            let bg = if current { p.selected_bg } else { p.fold_bg };
-            line(buf, Rect::new(x, y, area.right() - x, 1), &format!(" {text} "), style(fg, bg));
+            let room = area.right() - x;
+            line(buf, Rect::new(x, y, room, 1), &format!(" {}{} ", chip.lead, chip.text), style(chip.fg, chip.fill));
+            let lead = 1 + chip.lead.len() as u16;
+            if lead < room { buf.set_style(Rect::new(x, y, lead, 1), style(chip.quiet, chip.fill)); }
         }
     } else if r.last && !sticky && native.end.is_some() && !native.pending
         && let Some((_, commit)) = state.caret_blame(tab.id()).filter(|(line, _)| *line == r.line) {
@@ -3205,33 +3212,6 @@ fn draw_source_row(
     }
 
 }
-
-/// Replay's execution pointer in tab `tab`: its line.
-#[cfg(feature = "ai")]
-fn lineage_pointer(state: &State, tab: code_core::tabs::TabId) -> Option<usize> { state.lineage_pointer(tab) }
-#[cfg(not(feature = "ai"))]
-fn lineage_pointer(_: &State, _: code_core::tabs::TabId) -> Option<usize> { None }
-
-/// Line `line`'s Sketch marks in tab `tab`: its fade's gutter mark, and whether it is an Origin of the selected Sketch
-/// line.
-#[cfg(feature = "ai")]
-fn sketch_marks(state: &State, tab: code_core::tabs::TabId, line: usize) -> (Option<&'static str>, bool) {
-    if state.sketch().is_none() { return (None, false); }
-    let fade = state.sketch_fades(tab).into_iter().find(|(n, _)| *n == line).map(|(_, by)| code_core::agent::sketch::fade_mark(by));
-    (fade, state.sketch_origins(tab).iter().any(|lines| lines.contains(&line)))
-}
-#[cfg(not(feature = "ai"))]
-fn sketch_marks(_: &State, _: code_core::tabs::TabId, _: usize) -> (Option<&'static str>, bool) { (None, false) }
-
-/// The Lineage value chip of `line`: its text, whether it is Replay's current step and whether its arithmetic fails.
-#[cfg(feature = "ai")]
-fn lineage_chip(state: &State, tab: code_core::tabs::TabId, line: usize) -> Option<(String, bool, bool)> {
-    state.lineage()?;
-    let chip = state.lineage_chips(tab).into_iter().find(|c| c.line as usize == line + 1)?;
-    Some((chip.display(), chip.current, chip.mismatch.is_some()))
-}
-#[cfg(not(feature = "ai"))]
-fn lineage_chip(_: &State, _: code_core::tabs::TabId, _: usize) -> Option<(String, bool, bool)> { None }
 
 fn draw_image(buf: &mut Buffer, area: Rect, pixels: &lenz_content::image::Pixels, p: &Palette) {
     if area.is_empty() || pixels.width() == 0 || pixels.height() == 0 {

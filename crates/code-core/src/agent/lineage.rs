@@ -75,10 +75,10 @@ pub struct Chip {
     pub text: String,
     /// Observed in a Recording rather than an illustration.
     pub recorded: bool,
+    /// The step changes the value: a mutation's before and after.
+    pub changed: bool,
     /// The arithmetic re-check disagrees: what the expression gives.
     pub mismatch: Option<String>,
-    /// Replay's current step.
-    pub current: bool,
     /// What a Recording adds: the hit of a loop, the example the run disagrees with.
     pub note: Option<String>,
 }
@@ -96,15 +96,15 @@ pub struct Row {
 }
 
 impl Chip {
-    /// As drawn at the line's end: `e.g. qty = 12` for an illustration, `qty = 12` when recorded, and what the
-    /// expression gives when the arithmetic re-check disagrees: `price * qty = 37 (gives 36)`.
-    pub fn display(&self) -> String {
+    /// As drawn at the line's end, in two parts: `e.g. ` before an illustration, nothing before a recorded value; then
+    /// `qty = 12`, with what the expression gives when the arithmetic re-check disagrees: `price * qty = 37 (gives 36)`.
+    pub fn display(&self) -> (&'static str, String) {
         let lead = if self.recorded { "" } else { "e.g. " };
-        match (&self.mismatch, &self.note) {
-            (Some(expected), _) => format!("{lead}{} (gives {expected})", self.text),
-            (None, Some(note)) => format!("{lead}{} ({note})", self.text),
-            (None, None) => format!("{lead}{}", self.text),
-        }
+        (lead, match (&self.mismatch, &self.note) {
+            (Some(expected), _) => format!("{} (gives {expected})", self.text),
+            (None, Some(note)) => format!("{} ({note})", self.text),
+            (None, None) => self.text.clone(),
+        })
     }
 }
 
@@ -282,7 +282,7 @@ impl LineageView {
         Some((n.anchor.anchor.file.as_str(), start, end))
     }
 
-    /// Replay's execution pointer: the current step's file and first line.
+    /// The current step's file and first line: the pointer is there.
     pub fn pointer(&self) -> Option<(&str, u32)> {
         let (index, _) = self.current()?;
         self.lines(index).map(|(file, start, _)| (file, start))
@@ -316,7 +316,6 @@ impl LineageView {
     pub fn chips(&self, file: &str) -> Vec<Chip> {
         let Some(graph) = &self.graph else { return Vec::new() };
         let shown = if self.view == View::Replay { self.step + 1 } else { graph.steps.len() };
-        let current = self.current().map(|(i, _)| i);
         let mut chips: Vec<Chip> = Vec::new();
         for &n in graph.steps.iter().take(shown) {
             let Some(node) = graph.nodes.get(n) else { continue };
@@ -324,12 +323,12 @@ impl LineageView {
             if at != file || self.stale(n) { continue; }
             let record = self.recorded(n);
             let chip = if record.is_some_and(|r| r.observed == crate::agent::recording::Observed::NotReached) {
-                Chip { line, node: n, text: format!("{}: not reached in this run", node.label), recorded: true, mismatch: None, current: current == Some(n), note: None }
+                Chip { line, node: n, text: format!("{}: not reached in this run", node.label), recorded: true, changed: false, mismatch: None, note: None }
             } else {
                 let Some(value) = value_text(node) else { continue };
                 let recorded = [&node.value, &node.after].into_iter().flatten().any(|v| v.kind == ValueKind::Recorded);
                 let mismatch = match self.arithmetic.get(n) { Some(Some(Arith::Mismatch { expected })) => Some(expected.clone()), _ => None };
-                Chip { line, node: n, text: format!("{} = {value}", node.label), recorded, mismatch, current: current == Some(n), note: record.and_then(|r| r.note()) }
+                Chip { line, node: n, text: format!("{} = {value}", node.label), recorded, changed: node.before.is_some() && node.after.is_some(), mismatch, note: record.and_then(|r| r.note()) }
             };
             chips.retain(|c| c.line != line);
             chips.push(chip);

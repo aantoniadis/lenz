@@ -74,8 +74,22 @@ impl Tint {
         match self {
             Tint::First => (ground(p.block[1]), p.fg),
             Tint::Second => (ground(p.block[0]), p.fg),
-            Tint::Changed => (p.sidebar_bg, rows::legible(p, p.edge[2], p.sidebar_bg)),
+            Tint::Changed => rows::Value::Changed.chip(p, p.sidebar_bg),
         }
+    }
+}
+
+impl Part {
+    /// The part's ground on a row of `on`, and its text there; a `stale` row is quiet throughout. A value's ground is
+    /// its chip.
+    pub fn colors(self, p: &Palette, on: u32, stale: bool) -> (u32, u32) {
+        let (fill, fg) = match self {
+            Part::Text => (on, p.fg),
+            Part::Value => rows::Value::Plain.chip(p, on),
+            Part::Changed => rows::Value::Changed.chip(p, on),
+            Part::Dim | Part::Note | Part::Origins => (on, rows::quiet(p, on)),
+        };
+        if stale { (on, rows::quiet(p, on)) } else { (fill, fg) }
     }
 }
 

@@ -5,7 +5,7 @@ use lenz_agent::result::lineage::{Edge, EdgeKind, SourceKind};
 use lenz_agent::result::{Anchor, Pinned, Support, Value};
 
 fn node(id: &str, kind: NodeKind, file: &str, line: u32, label: &str, value: Option<&str>) -> Node {
-    Node { id: id.into(), kind, source: None, anchor: Pinned { anchor: Anchor { file: file.into(), start: line, end: line, symbol: Some(label.into()) }, hash: String::new() },
+    Node { id: id.into(), kind, source: None, anchor: Pinned { anchor: Anchor { file: file.into(), start: line, end: line, symbol: Some(label.into()) }, hash: String::new(), first: None },
         label: label.into(), explanation: String::new(), value: value.map(Value::illustrative), before: None, after: None, support: Support::Claimed }
 }
 
@@ -84,7 +84,7 @@ fn values_breadcrumb_and_chips_follow_replay_and_flag_bad_arithmetic() {
     assert_eq!(chips.iter().map(|c| (c.line, c.text.as_str())).collect::<Vec<_>>(),
         vec![(2, "price = 12"), (5, "price * qty = 37"), (9, "@total = 0 → 36")]);
     assert_eq!(chips.get(1).and_then(|c| c.mismatch.as_deref()), Some("36"));
-    assert!(chips.get(2).is_some_and(|c| c.current));
+    assert!(chips.get(2).is_some_and(|c| c.changed));
     // Replay shows only the steps so far.
     v.view = View::Replay;
     v.go(Step::First);
@@ -300,16 +300,16 @@ fn a_recording_replaces_examples_with_hits_and_marks_steps_not_reached() {
     let probes = [probe("cart.rb", 2, "price", "12", 1), probe("cart.rb", 5, "total", "36", 1), probe("cart.rb", 5, "total", "48", 2), probe("cart.rb", 9, "@total", "36", 1)];
     let recorded = observe(v.graph.as_ref().unwrap(), &probes, &v.examples());
     v.record(recorded);
-    let chips: Vec<String> = v.chips("cart.rb").iter().map(Chip::display).collect();
-    assert_eq!(chips, ["price = 12", "price * qty = 36 (hit 1 of 2; the Agent said 37)", "@total = 0 → 36"], "recorded values drop the e.g.");
-    assert_eq!(v.chips("orders.rb").iter().map(Chip::display).collect::<Vec<_>>(), ["qty: not reached in this run"]);
+    let shown = |v: &LineageView, file: &str| v.chips(file).iter().map(|c| { let (lead, text) = c.display(); format!("{lead}{text}") }).collect::<Vec<_>>();
+    assert_eq!(shown(&v, "cart.rb"), ["price = 12", "price * qty = 36 (hit 1 of 2; the Agent said 37)", "@total = 0 → 36"], "recorded values drop the e.g.");
+    assert_eq!(shown(&v, "orders.rb"), ["qty: not reached in this run"]);
     assert!(v.arithmetic.iter().all(|a| !matches!(a, Some(Arith::Mismatch { .. }))), "the arithmetic is checked on the recorded values");
     assert!(v.status_text().ends_with("· Recorded 3 of 4 steps · 1 not reached in this run · 1 differs from the Agent's example"), "{}", v.status_text());
     // The hit scrubber moves the selected step through its hits, within them.
     assert!(v.select(2));
     assert!(!v.step_hit(false), "no hit before the first");
     assert!(v.step_hit(true));
-    assert_eq!(v.chips("cart.rb")[1].display(), "price * qty = 48 (gives 36)", "Lenz's arithmetic check outranks the note");
+    assert_eq!(v.chips("cart.rb")[1].display(), ("", "price * qty = 48 (gives 36)".to_owned()), "Lenz's arithmetic check outranks the note");
     assert_eq!(v.recorded(2).and_then(|r| r.note()).as_deref(), Some("hit 2 of 2; the Agent said 37"));
     assert!(!v.step_hit(true), "none after the last");
     assert!(v.select(1));

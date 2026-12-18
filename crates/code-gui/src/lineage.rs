@@ -327,7 +327,7 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
             lenz_gpui::text(window, cx, Metrics { font: &bold, ..m }, tx, y, &card.name, if card.badge == Badge::Changed { quiet(p, ground) } else { p.fg });
             if let Some((value, odd)) = &card.value {
                 let part = if *odd { Part::Changed } else { Part::Value };
-                paint_parts(window, cx, m, p, char_w, (tx, tx + cw - 2.0 * PAD), y + line_h(), vec![(value.clone(), part)], card.badge == Badge::Changed, ground);
+                paint_parts(window, cx, m, p, char_w, (tx + 3.0, tx + cw - 2.0 * PAD), y + line_h(), vec![(value.clone(), part)], card.badge == Badge::Changed, ground);
             }
         }
     });

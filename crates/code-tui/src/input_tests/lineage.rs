@@ -210,6 +210,39 @@ fn tui_lineage_cancel_from_the_header_while_the_agent_works() {
 }
 
 #[test]
+fn tui_lineage_lights_every_row_of_its_steps_line_and_follows_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = lineage_app(dir.path());
+    a.dispatch(Command::SetSoftWrap(true));
+    ask(&mut a);
+    let tab = a.session.state().active().unwrap().id();
+    // Each row of the text: its line, whether its gutter and its text are lit, and the colours of its chip.
+    let rows = |a: &mut App, width: u16| {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 30)).unwrap();
+        // The first frame tells the core the width it wraps at.
+        for _ in 0..2 { terminal.draw(|f| a.draw(f)).unwrap(); }
+        let marks = a.session.state().agent_marks(tab);
+        let ground = crate::render::color(marks.ground);
+        let (buffer, pane) = (terminal.backend().buffer().clone(), &a.layout.panes[0]);
+        pane.rows.iter().map(|&(y, line, _)| {
+            let chip = marks.chip(line).is_some_and(|c| (pane.text.x..pane.text.right()).any(|x| buffer[(x, y)].bg == crate::render::color(c.fill) && buffer[(x, y)].fg == crate::render::color(c.fg)));
+            (line, buffer[(pane.text.x - 2, y)].bg == ground && buffer[(pane.text.x, y)].bg == ground, chip)
+        }).collect::<Vec<_>>()
+    };
+    assert_eq!(rows(&mut a, 120)[..5], [(0, false, false), (1, false, true), (2, false, true), (3, true, true), (4, false, false)]);
+    // Wrapped, each row of the line is lit; its chip is on the last one where that has room.
+    let wrapped = rows(&mut a, 24);
+    assert!(wrapped.iter().filter(|(line, ..)| *line == 3).count() > 1, "{wrapped:?}");
+    assert!(wrapped.iter().all(|(line, lit, _)| *lit == (*line == 3)), "{wrapped:?}");
+    // A line typed above moves them; closed, nothing is left.
+    let source = a.session.state().current_source().unwrap().key();
+    a.dispatch(Command::Edit { tab, expected: source, edits: vec![code_core::text::TextEdit { range: 0..0, text: "# a cart\n".into() }], kind: code_core::text::EditKind::Typing });
+    assert_eq!(rows(&mut a, 120)[..5], [(1, false, false), (2, false, true), (3, false, true), (4, true, true), (5, false, false)], "the text on screen stays where it was");
+    a.dispatch(Command::Lineage(code_core::session::LineageCommand::Close));
+    assert!(rows(&mut a, 120).iter().all(|(_, lit, chip)| !lit && !chip));
+}
+
+#[test]
 fn tui_lineage_is_readable_in_a_dark_and_a_light_theme() {
     let dir = tempfile::tempdir().unwrap();
     let (mut a, _) = lineage_app(dir.path());

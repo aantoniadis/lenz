@@ -112,7 +112,7 @@ fn a_typed_case_names_its_subject_or_takes_the_first_parameter() {
 }
 
 fn sketch(texts: &[(&str, &str, (u32, u32))], faded: &[(u32, u32, FadeBy)]) -> Sketch {
-    let pin = |start: u32, end: u32| Pinned { anchor: Anchor { file: "a.rb".into(), start, end, symbol: None }, hash: String::new() };
+    let pin = |start: u32, end: u32| Pinned { anchor: Anchor { file: "a.rb".into(), start, end, symbol: None }, hash: String::new(), first: None };
     Sketch {
         format: lenz_agent::result::FORMAT,
         unit: pin(1, 20),
@@ -342,4 +342,23 @@ fn the_panel_keeps_its_strip_and_a_row_of_body_and_gives_up_the_footer_then_the_
     assert_eq!(text(20), "  base = weight  = 8");
     assert_eq!(text(14), "  base =…  = 8");
     for cols in 8..40 { assert!(lenz_content::wrap::width(&text(cols)) <= cols, "{cols}: {}", text(cols)); }
+}
+
+#[test]
+fn values_and_lit_rows_read_in_every_bundled_theme() {
+    use crate::agent::chat::rows::{lit, Value};
+    use lenz_content::theme::{builtin_entries, contrast};
+    for entry in builtin_entries() {
+        let p = &entry.palette;
+        let grounds = [p.bg, lit(p, p.bg), p.sidebar_bg, lit(p, p.sidebar_bg), p.selected_bg, p.fold_bg];
+        assert!(grounds[..4].chunks(2).all(|g| contrast(g[0], g[1]) >= 1.1), "{}: a lit line shows", entry.id);
+        for on in grounds {
+            for value in [Value::Plain, Value::Changed, Value::Wrong] {
+                let (fill, fg) = value.chip(p, on);
+                assert!(contrast(fg, fill) >= 4.5, "{}: {value:?} at {:.2}", entry.id, contrast(fg, fill));
+                assert!(contrast(fill, on) >= 1.1, "{}: {value:?}'s chip shows at {:.2}", entry.id, contrast(fill, on));
+            }
+            assert_ne!(Value::Plain.chip(p, on), Value::Changed.chip(p, on), "{}", entry.id);
+        }
+    }
 }

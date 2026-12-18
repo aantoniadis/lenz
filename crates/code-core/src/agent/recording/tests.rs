@@ -6,7 +6,7 @@ const RECIPE: Recipe = Recipe { language: "Shell", extensions: &["sh"], driver: 
     variants: &[], env: &[], runtime: Runtime::Plain, helper: None, instructions: "Write a POSIX shell script.", note: "", create: false, edit: false, stand_ins: &[], build: "" };
 
 fn node(file: &str, line: u32, label: &str, value: Option<&str>) -> Node {
-    Node { id: label.into(), kind: NodeKind::Transform, source: None, anchor: Pinned { anchor: Anchor { file: file.into(), start: line, end: line, symbol: None }, hash: String::new() },
+    Node { id: label.into(), kind: NodeKind::Transform, source: None, anchor: Pinned { anchor: Anchor { file: file.into(), start: line, end: line, symbol: None }, hash: String::new(), first: None },
         label: label.into(), explanation: String::new(), value: value.map(Value::illustrative), before: None, after: None, support: Support::Claimed }
 }
 

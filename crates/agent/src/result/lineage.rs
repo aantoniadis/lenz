@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Anchor, FORMAT, Fresh, Pinned, Problems, Refusal, Snapshot, Support, Value, pin};
+use super::{Anchor, Check, FORMAT, Fresh, Pinned, Problems, Refusal, Snapshot, Support, Value, pin};
 
 mod arith;
 pub use arith::Arith;
@@ -351,12 +351,34 @@ fn graph_rules(direction: Direction, focus: usize, nodes: &[NodeIn], edges: &[(u
 impl Lineage {
     /// Which parts an edit has moved or made stale.
     pub fn freshness(&self, snapshot: &dyn Snapshot) -> Freshness {
-        let nodes: Vec<Fresh> = self.nodes.iter().map(|n| n.anchor.freshness(snapshot)).collect();
+        let mut check = Check::new(snapshot);
+        let nodes: Vec<Fresh> = self.nodes.iter().map(|n| check.of(&n.anchor)).collect();
         let edges = self.edges.iter().map(|e| match &e.at {
-            Some(at) => at.freshness(snapshot),
+            Some(at) => check.of(at),
             None => nodes.get(e.from).copied().max(nodes.get(e.to).copied()).unwrap_or(Fresh::Stale),
         }).collect();
         Freshness { nodes, edges }
+    }
+
+    /// Brings `fresh` up to date with edits to `files`: only what points into them is checked again.
+    pub fn refresh(&self, fresh: &mut Freshness, files: &dyn Fn(&str) -> bool, snapshot: &dyn Snapshot) {
+        let mut check = Check::new(snapshot);
+        for (node, fresh) in self.nodes.iter().zip(&mut fresh.nodes) {
+            if files(&node.anchor.anchor.file) { *fresh = check.of(&node.anchor); }
+        }
+        let nodes = &fresh.nodes;
+        for (edge, fresh) in self.edges.iter().zip(&mut fresh.edges) {
+            match &edge.at {
+                Some(at) if files(&at.anchor.file) => *fresh = check.of(at),
+                Some(_) => {}
+                None => *fresh = nodes.get(edge.from).copied().max(nodes.get(edge.to).copied()).unwrap_or(Fresh::Stale),
+            }
+        }
+    }
+
+    /// Whether a node or a hand-off points into `file`.
+    pub fn touches(&self, file: &str) -> bool {
+        self.nodes.iter().any(|n| n.anchor.anchor.file == file) || self.edges.iter().any(|e| e.at.as_ref().is_some_and(|at| at.anchor.file == file))
     }
 
     /// The node `steps[step]` names.
@@ -528,6 +550,36 @@ export class Cart {
         assert_eq!(fresh.edges, [Fresh::Current, Fresh::Current, Fresh::Stale, Fresh::Stale], "edges without their own anchor follow their ends");
         files.edit("src/handler.ts", "export function", "// Checkout.\nexport function");
         assert_eq!(lineage.freshness(&files).nodes[0], Fresh::Moved { start: 3, end: 3 });
+        // Brought up to date a file at a time: the other file's parts stay as they were checked.
+        let mut kept = fresh;
+        lineage.refresh(&mut kept, &|file| file == "src/cart.ts", &files);
+        assert_eq!((kept.nodes[0], kept.edges[1]), (Fresh::Current, Fresh::Current));
+        lineage.refresh(&mut kept, &|file| file == "src/handler.ts", &files);
+        assert_eq!(kept, lineage.freshness(&files));
+        assert!(lineage.touches("src/handler.ts") && !lineage.touches("src/other.ts"));
+    }
+
+    /// `cargo test --release -p lenz-agent --lib lineage_refresh_perf -- --ignored --nocapture`: what one keystroke
+    /// costs while a Lineage of 60 steps (one of 300 lines) goes through a file of 20,000 lines, unmoved and with a line typed above it.
+    #[test]
+    #[ignore = "release-mode performance probe"]
+    fn lineage_refresh_perf() {
+        let text: String = (0..20_000).map(|n| format!("    const value{n} = compute(value{}, {n});\n", n / 2)).collect();
+        let files = Files::new(&[("big.ts", &text)]);
+        let node = |n: usize| { let line = 300 * (n + 1); serde_json::json!({"id": format!("n{n}"), "kind": if n == 0 { "source" } else { "transform" }, "source": (n == 0).then_some("literal"),
+            "anchor": {"file": "big.ts", "start": line, "end": line + if n == 30 { 299 } else { n % 3 }}, "label": "v", "explanation": "e", "value": "1"}) };
+        let edges: Vec<_> = (1..60).map(|n| serde_json::json!({"from": format!("n{}", n - 1), "to": format!("n{n}"), "kind": "assigned", "explanation": "e"})).collect();
+        let json = serde_json::json!({"focus": "n59", "nodes": (0..60).map(node).collect::<Vec<_>>(), "edges": edges});
+        let question = Question { direction: Direction::CameFrom, at: at("big.ts", 18_000, 18_000, None) };
+        let lineage = submit(&json.to_string(), &question, &files, &Index).unwrap();
+        let moved = Files::new(&[("big.ts", &format!("// new\n{text}"))]);
+        let mut fresh = lineage.freshness(&files);
+        for (name, files, is_moved) in [("unmoved", &files, false), ("moved", &moved, true)] {
+            let mut took: Vec<_> = (0..9).map(|_| { let t = std::time::Instant::now(); lineage.refresh(&mut fresh, &|_| true, files); t.elapsed() }).collect();
+            took.sort();
+            assert!(fresh.nodes.iter().all(|f| matches!(f, Fresh::Moved { .. }) == is_moved));
+            eprintln!("lineage_refresh {name}: median {:.3} ms, worst {:.3} ms", took[4].as_secs_f64() * 1e3, took[8].as_secs_f64() * 1e3);
+        }
     }
 
     #[test]

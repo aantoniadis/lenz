@@ -532,7 +532,7 @@ pub fn fade_mark(by: FadeBy) -> &'static str {
 /// What the gutter marks of faded lines mean, for the panel's hint line.
 pub const FADE_LEGEND: &str = "× cannot run for this Case · ~ the Agent says it does not run";
 
-/// How a part of a shown line reads; adapters pick the colors.
+/// How a part of a shown line reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     /// The retold code.

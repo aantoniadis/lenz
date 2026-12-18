@@ -6,6 +6,7 @@
 pub mod actions;
 #[cfg(feature = "ai")]
 pub mod agent;
+pub mod agent_marks;
 
 /// `lenz-code mcp <file>` and `lenz-code-tui mcp <file>`: a command-line agent's connection to Lenz's tools for
 /// the run that wrote `file` (see `lenz_agent::mcp`). `None` for any other arguments, or without the `ai` feature.

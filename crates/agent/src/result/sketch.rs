@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Anchor, FORMAT, Fresh, Lines, Pinned, Problems, Refusal, Snapshot, Support, Value, pin};
+use super::{Anchor, Check, FORMAT, Fresh, Lines, Pinned, Problems, Refusal, Snapshot, Support, Value, pin};
 
 const MAX_LINES: usize = 80;
 const MAX_ORIGINS: usize = 10;
@@ -187,8 +187,9 @@ fn covered(unit: &Anchor, ranges: &[Lines]) -> u32 {
 impl Sketch {
     /// Which parts an edit has moved or made stale.
     pub fn freshness(&self, snapshot: &dyn Snapshot) -> Freshness {
-        let lines = self.lines.iter().map(|l| l.origins.iter().map(|o| o.freshness(snapshot)).max().unwrap_or(Fresh::Current)).collect();
-        Freshness { unit: self.unit.freshness(snapshot), lines }
+        let mut check = Check::new(snapshot);
+        let lines = self.lines.iter().map(|l| l.origins.iter().map(|o| check.of(o)).max().unwrap_or(Fresh::Current)).collect();
+        Freshness { unit: check.of(&self.unit), lines }
     }
 
     /// A saved Sketch, refused unless its format is this one.

@@ -3464,15 +3464,14 @@ impl State {
         let root = self.project.as_ref()?.root();
         crate::agent::lineage::project_file(root, &self.tabs.iter().find(|t| t.id == tab)?.source)
     }
-    /// Replay's execution pointer in tab `tab`: its line, counted from 0, while Replay is shown.
+    /// The line of the step the Lineage is on in tab `tab`, counted from 0.
     #[cfg(feature = "ai")]
     pub fn lineage_pointer(&self, tab: TabId) -> Option<usize> {
-        let view = self.lineage.as_ref().filter(|v| v.view == crate::agent::lineage::View::Replay)?;
         let file = self.lineage_file(tab)?;
-        let (at, line) = view.pointer()?;
+        let (at, line) = self.lineage.as_ref()?.pointer()?;
         (at == file).then(|| line.saturating_sub(1) as usize)
     }
-    /// The Lineage value chips of tab `tab`, by line; adapters draw them after the line's text.
+    /// The Lineage value chips of tab `tab`, by line.
     #[cfg(feature = "ai")]
     pub fn lineage_chips(&self, tab: TabId) -> Vec<crate::agent::lineage::Chip> {
         match (self.lineage.as_ref(), self.lineage_file(tab)) {
@@ -3503,6 +3502,30 @@ impl State {
     pub fn sketch_origins(&self, tab: TabId) -> Vec<std::ops::RangeInclusive<usize>> {
         self.sketch_tab(tab).map(|v| v.origins().into_iter().map(|l| l.start.saturating_sub(1) as usize..=l.end.saturating_sub(1) as usize).collect()).unwrap_or_default()
     }
+    /// What an open Lineage or Sketch shows in tab `tab`'s lines. Adapters ask once a frame for each pane.
+    #[cfg(feature = "ai")]
+    pub fn agent_marks(&self, tab: TabId) -> crate::agent_marks::AgentMarks {
+        use crate::agent::chat::rows::{lit, quiet, Value};
+        let mut marks = crate::agent_marks::AgentMarks::default();
+        if self.lineage.is_none() && self.sketch.is_none() { return marks; }
+        let p = self.palette();
+        marks.ground = lit(p, p.bg);
+        marks.step = self.lineage_pointer(tab);
+        marks.origins = self.sketch_origins(tab);
+        let ground = |line: usize| if marks.lit(line) { marks.ground } else { p.bg };
+        let fades = self.sketch_fades(tab).into_iter().filter_map(|(line, by)| Some((line, crate::agent::sketch::fade_mark(by).chars().next()?, quiet(p, ground(line))))).collect();
+        let chips = self.lineage_chips(tab).into_iter().map(|chip| {
+            let line = (chip.line as usize).saturating_sub(1);
+            let value = if chip.mismatch.is_some() { Value::Wrong } else if chip.changed { Value::Changed } else { Value::Plain };
+            let (fill, fg) = value.chip(p, ground(line));
+            let (lead, text) = chip.display();
+            crate::agent_marks::ValueChip { line, lead, text, fill, fg, quiet: quiet(p, fill) }
+        }).collect();
+        (marks.fades, marks.chips) = (fades, chips);
+        marks
+    }
+    #[cfg(not(feature = "ai"))]
+    pub fn agent_marks(&self, _: TabId) -> crate::agent_marks::AgentMarks { crate::agent_marks::AgentMarks::default() }
     /// The open AI Agents dialog as lines and buttons, the same in both adapters.
     #[cfg(feature = "ai")]
     pub fn agents_sheet(&self) -> Option<crate::chrome::agents::Sheet> { self.agents.as_ref().map(crate::chrome::agents::sheet) }
@@ -5781,7 +5804,7 @@ impl Session {
         self.vim_group_edit = false;
         effect.repaint |= retire_messages;
         #[cfg(feature = "ai")]
-        { effect.repaint |= self.sketch_watch(); }
+        { effect.repaint |= self.sketch_watch() | self.lineage_watch(); }
         self.prepare_clipboard_text(&mut effect);
         if self.closed {
             self.file_clipboard.cancel();

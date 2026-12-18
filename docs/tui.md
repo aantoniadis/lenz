@@ -438,9 +438,14 @@ recorded.
 
 **Replay** lists the steps from where the value starts, the current one marked and later ones dimmed, beside the
 **Values so far**: one row for each name, its value, where it came from, and `5.00 → 7.00` where the step changed it.
-It starts over from the last step, else where the selection is. It puts **▶** in the gutter at the step's line and
-draws each step's example value at the end of its line (`e.g. qty = 3`, error-coloured when Lenz's arithmetic check
-disagrees; a problem on that line takes precedence, and the chip takes precedence over inline blame).
+It starts over from the last step, else where the selection is.
+
+In the code, the selected step's line is lit across its width, on every row when it wraps, with **▶** in the gutter, in
+Replay and in the whole Lineage alike. Each step's value is a chip at the end of its line (`e.g. qty = 3`): blue, yellow
+where the step changed it, error-coloured when Lenz's arithmetic check disagrees; the panels colour the same values the
+same way. A problem on that line takes precedence, and the chip takes precedence over inline blame. The marks follow
+edits: a line typed above moves them, a step whose own line was edited loses its chip and reads **Changed since**, and
+undo brings it back.
 
 While the panel has focus, Left/Right step and Up/Down/Home/End/Page keys select, in Replay and in the whole Lineage
 alike; R toggles Replay, Enter reopens the step, Tab or F10 leaves and Escape closes; typing and pastes never reach the
@@ -459,10 +464,10 @@ Pack, remote confirmation, Agent, checks), and only one Agent panel shows: a Ske
 The method as written is on the left and its Sketch on the right, each line with its illustrative value and, at the
 right edge, its Origins (`base = base * 2 + 5  = 21 … ← L7–8`). Lines that do not run for the Case are dimmed and marked
 in the left column and in the editor's gutter: **×** where Lenz proved it from the branches, **~** where only the Agent
-says so; the panel's last row says which is which. Selecting a line highlights its Origins in both and opens them in
-the editor. Lines the method's code changed since are dimmed. **Compare** (C in the panel) lets a chip pick a second
+says so; the panel's last row says which is which. Selecting a line lights its Origins in both, as a Lineage
+lights its step's line, and opens them in the editor. Lines the method's code changed since are dimmed. **Compare** (C in the panel) lets a chip pick a second
 Case and shows the two Sketches side by side: a line only the first Case has marked `-` in the diff's deleted tint, one only
-the second has marked `+` in its inserted tint, and a value that differs in the modified colour, with the count of shared and
+the second has marked `+` in its inserted tint, and a value that differs as a yellow chip, with the count of shared and
 differing lines below. **One Case** drops the second.
 
 Keys in the panel: Left/Right/Home/End choose a chip and Enter asks it; Down goes to the lines, where

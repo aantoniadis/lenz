@@ -53,6 +53,34 @@ fn unchanged(cx: &mut TestAppContext, f: &Fixture, root: &Path) {
 }
 
 #[gpui::test]
+fn gui_lineage_lights_every_row_of_its_steps_line_and_follows_edits(cx: &mut TestAppContext) {
+    let (f, _) = lineage_fixture(cx);
+    let mut v = visual(cx, &f);
+    choose_menu_command(&mut v, &f, CommandId::LineageCameFrom);
+    settle(cx, &f, |r| r.session().state().lineage().is_some_and(|l| l.graph.is_some()));
+    // The lit rows' lines and the chips' lines, as painted.
+    let painted = |v: &mut VisualTestContext| {
+        for _ in 0..2 { draw(v); }
+        f.view.read_with(v, |r, _| (r.sketch_painted().iter().map(|(line, ..)| *line).collect::<Vec<_>>(), r.lineage_painted().0.iter().map(|(line, ..)| *line).collect::<Vec<_>>()))
+    };
+    assert_eq!(painted(&mut v), (vec![3], vec![1, 2, 3]));
+    // A line typed above moves them.
+    f.view.update(&mut v, |r, cx| {
+        let (tab, expected) = { let s = r.session().state(); (s.active().unwrap().id(), s.current_source().unwrap().key()) };
+        r.dispatch(Command::Edit { tab, expected, edits: vec![code_core::text::TextEdit { range: 0..0, text: "# a cart\n".into() }], kind: code_core::text::EditKind::Typing }, cx);
+    });
+    assert_eq!(painted(&mut v), (vec![4], vec![2, 3, 4]));
+    // Wrapped, every row of the line is lit.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::SetSoftWrap(true), cx));
+    v.simulate_resize(size(px(230.0), px(700.0)));
+    let (lit, _) = painted(&mut v);
+    assert!(lit.len() > 1 && lit.iter().all(|line| *line == 4), "{lit:?}");
+    // Off, nothing is left in the code.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::SetAiFeatures(false), cx));
+    assert_eq!(painted(&mut v), (vec![], vec![]));
+}
+
+#[gpui::test]
 fn gui_lineage_asks_from_the_menu_draws_the_diagram_and_replays_by_keys_and_clicks(cx: &mut TestAppContext) {
     let (f, root) = lineage_fixture(cx);
     let mut v = visual(cx, &f);
@@ -78,7 +106,10 @@ fn gui_lineage_asks_from_the_menu_draws_the_diagram_and_replays_by_keys_and_clic
     let (chips, pointer) = f.view.read_with(&v, |r, _| r.lineage_painted());
     assert_eq!(chips.iter().map(|(line, text, _)| (*line, text.as_str())).collect::<Vec<_>>(),
         vec![(1, "e.g. qty = \"3\""), (2, "e.g. count = 3"), (3, "e.g. count = 3")]);
-    assert_eq!(pointer, None, "no pointer outside Replay");
+    // The asked step's line is lit, with the pointer, in the diagram too; its chip is told from the lit row.
+    assert_eq!(pointer, Some((0, 3)));
+    assert_eq!(f.view.read_with(&v, |r, _| r.sketch_painted()), [(3, None, true)]);
+    assert!(chips[0].2 == chips[1].2 && chips[1].2 != chips[2].2, "{chips:?}");
 
     // Typing goes to the pane, never into the document.
     v.simulate_keystrokes("x y");

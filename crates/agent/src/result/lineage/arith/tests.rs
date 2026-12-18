@@ -5,7 +5,7 @@ use crate::result::{Anchor, Pinned, Support, Value, ValueKind};
 fn node(id: &str, kind: NodeKind, label: &str, symbol: Option<&str>, value: Option<&str>) -> Node {
     Node {
         id: id.into(), kind, source: None,
-        anchor: Pinned { anchor: Anchor { file: "a.rb".into(), start: 1, end: 1, symbol: symbol.map(Into::into) }, hash: String::new() },
+        anchor: Pinned { anchor: Anchor { file: "a.rb".into(), start: 1, end: 1, symbol: symbol.map(Into::into) }, hash: String::new(), first: None },
         label: label.into(), explanation: String::new(),
         value: value.map(|v| Value { text: v.into(), kind: ValueKind::Illustrative }), before: None, after: None, support: Support::Claimed,
     }

@@ -5,7 +5,7 @@
 //! ([`code_core::agent::sketch::panel`]) and what the keys do come from the core; the panel keeps only its scrolls,
 //! its focus and the control under the pointer.
 use super::*;
-use code_core::agent::chat::rows::{legible, lift, quiet};
+use code_core::agent::chat::rows::{self, legible, lift, quiet};
 use code_core::agent::sketch::panel::{self, Footer, Head};
 use code_core::agent::sketch::{fade_mark, Cell, Chip, ChipState, ListRow, OriginalLine, Part, Pick, Picker, SketchView, Tint};
 use code_core::session::{PickerCommand, SketchCommand};
@@ -357,16 +357,8 @@ pub(super) fn paint_parts(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: 
     let mut x = from;
     for (text, part) in panel::fit(parts, ((to - from) / char_w).max(0.0) as usize) {
         let width = lenz_content::wrap::width(&text) as f32 * char_w;
-        let value = matches!(part, Part::Value | Part::Changed);
-        let on = if value && bg != p.selected_bg { lift(p) } else { bg };
+        let (on, color) = part.colors(p, bg, stale);
         if on != bg { rounded(window, rect(x - 3.0, y + 1.0, width + 6.0, line_h() - 2.0), on); }
-        let color = match part {
-            _ if stale => quiet(p, on),
-            Part::Text => p.fg,
-            Part::Value => legible(p, p.accent, on),
-            Part::Changed => legible(p, p.edge[2], on),
-            Part::Dim | Part::Note | Part::Origins => quiet(p, on),
-        };
         lenz_gpui::text(window, cx, m, x, y, &text, color);
         x += width;
     }
@@ -418,11 +410,12 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
     if let Some(b) = &l.original {
         let (ox, oy, ow, oh) = at(b);
         let digits = l.lines.last().map_or(1, |line| line.number.to_string().len());
+        let lit = rows::lit(p, p.sidebar_bg);
         window.with_content_mask(Some(gpui::ContentMask { bounds: rect(ox, oy, ow, oh) }), |window| {
             for (n, line) in l.lines.iter().enumerate() {
                 let y = oy + n as f32 * line_h();
-                if line.lit { lenz_gpui::fill(window, ox, y, ow, line_h(), ground); }
-                let on = if line.lit { ground } else { p.sidebar_bg };
+                if line.lit { lenz_gpui::fill(window, ox, y, ow, line_h(), lit); }
+                let on = if line.lit { lit } else { p.sidebar_bg };
                 let number = format!("{:>digits$} {}", line.number, line.fade.map_or(" ", fade_mark));
                 lenz_gpui::text(window, cx, m, ox + PAD, y, &number, if line.lit { legible(p, p.accent, on) } else { quiet(p, on) });
                 lenz_gpui::text(window, cx, m, ox + PAD + (digits + 3) as f32 * char_w, y, &line.text, if line.fade.is_some() { quiet(p, on) } else { p.fg });

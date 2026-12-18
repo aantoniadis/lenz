@@ -7,7 +7,6 @@
 use super::*;
 use crate::agent::context::{Ask as PackAsk, Wanted};
 use crate::agent::lineage::{LineageView, Origin, Status, Step, View};
-use crate::agent::ReadOnce;
 use lenz_agent::ask::{self, Filter, Place, Runner};
 use lenz_agent::cache::{self, Cache, Cached, Model};
 use lenz_agent::config::{Agent, Feature};
@@ -15,6 +14,7 @@ use lenz_agent::result::Lines;
 use lenz_agent::result::lineage::{Direction, Question};
 use lenz_agent::run::{Ending, Outcome, Progress};
 use lenz_agent::tools::{Cancel, Submitted, Task, Toolbox};
+use crate::text::SnapshotKey;
 
 /// Why a Lineage question cannot be asked: no project folder.
 pub const NO_PROJECT: &str = "Open a project folder first";
@@ -63,6 +63,9 @@ struct Target {
     text: String,
 }
 
+/// A tab, the text it shows and its project file.
+type Document = (TabId, SnapshotKey, Option<String>);
+
 /// How Lineage asks: the Agents in `agents.toml` unless a test gives a script, and where answers are cached.
 pub(super) struct LineageEnv {
     runner: Arc<dyn Runner>,
@@ -72,6 +75,8 @@ pub(super) struct LineageEnv {
     next: u64,
     /// The asked line's text, to refuse a result once it changed.
     asked: Option<String>,
+    /// Each tab's document and project file when a shown Lineage's steps were last checked; `None` with none shown.
+    seen: Option<Vec<Document>>,
     /// The asked Context Pack, waiting for the first-send confirmation.
     #[cfg(any(test, feature = "test-support"))]
     packs: Vec<String>,
@@ -80,7 +85,7 @@ pub(super) struct LineageEnv {
 impl LineageEnv {
     pub(super) fn user() -> LineageEnv {
         let cache_root = if cfg!(any(test, feature = "test-support")) { None } else { cache::root() };
-        LineageEnv { runner: Arc::new(ask::Agents), cache_root, cancel: Cancel::default(), next: 0, asked: None,
+        LineageEnv { runner: Arc::new(ask::Agents), cache_root, cancel: Cancel::default(), next: 0, asked: None, seen: None,
             #[cfg(any(test, feature = "test-support"))]
             packs: Vec::new() }
     }
@@ -253,8 +258,31 @@ impl Session {
 
     /// Shows a Lineage that was closed or replaced again, its steps checked against the code as it is now.
     pub(super) fn lineage_reopen(&mut self, mut view: LineageView) {
-        if let (Some(graph), Some(workspace)) = (&view.graph, self.agent_workspace()) { view.fresh = Some(graph.freshness(&ReadOnce::new(&workspace))); }
+        if let (Some(graph), Some(workspace)) = (&view.graph, self.agent_workspace()) { view.fresh = Some(graph.freshness(&workspace)); }
         self.state.lineage = Some(view);
+    }
+
+    /// After each input: the steps in a file whose document changed, opened or closed are checked against its text.
+    /// Nothing to do without a shown Lineage.
+    pub(super) fn lineage_watch(&mut self) -> bool {
+        let Some(root) = self.state.project.as_ref().map(|p| p.root()).filter(|_| self.state.lineage.as_ref().is_some_and(|v| v.graph.is_some())) else {
+            self.lineage_env.seen = None;
+            return false;
+        };
+        let state = &self.state;
+        let documents = || state.tabs.iter().filter_map(|t| Some((t, state.source(t.id)?.key())));
+        if self.lineage_env.seen.as_ref().is_some_and(|seen| documents().map(|(t, key)| (t.id, key)).eq(seen.iter().map(|(id, key, _)| (*id, *key)))) { return false; }
+        let now: Vec<_> = documents().map(|(t, key)| (t.id, key, crate::agent::lineage::project_file(root, &t.source))).collect();
+        let Some(before) = self.lineage_env.seen.replace(now.clone()) else { return false };
+        let differ = |a: &[Document], b: &[Document]| a.iter().filter(|d| !b.contains(d)).filter_map(|d| d.2.clone()).collect::<Vec<_>>();
+        let mut files = differ(&now, &before);
+        files.extend(differ(&before, &now));
+        files.retain(|file| self.state.lineage.as_ref().and_then(|v| v.graph.as_ref()).is_some_and(|g| g.touches(file)));
+        if files.is_empty() { return false; }
+        let Some(workspace) = self.agent_workspace() else { return false };
+        let Some(LineageView { graph: Some(graph), fresh: Some(fresh), .. }) = self.state.lineage.as_mut() else { return false };
+        graph.refresh(fresh, &|file| files.iter().any(|f| f == file), &workspace);
+        true
     }
 
     /// A Lineage first-send confirmation the user answered Cancel: nothing was sent.
@@ -359,12 +387,13 @@ impl Session {
                 match outcome.ending {
                     Ending::Submitted(Submitted::Lineage(graph)) => {
                         let moved = self.lineage_asked_changed();
+                        // Its other lines may have been edited while the Agent worked.
+                        let Some(fresh) = self.agent_workspace().map(|w| graph.freshness(&w)) else { return repaint };
                         let Some(view) = self.state.lineage.as_mut() else { return repaint };
                         if moved {
                             view.status = Status::Failed("The asked line changed while the Agent worked: ask again".into());
                             return repaint;
                         }
-                        let fresh = lenz_agent::result::lineage::Freshness { nodes: vec![lenz_agent::result::Fresh::Current; graph.nodes.len()], edges: vec![lenz_agent::result::Fresh::Current; graph.edges.len()] };
                         view.show(graph, Origin { model, cached: false, partial: false }, fresh);
                         self.state.messages.push(format!("Lineage: {report}"));
                     }

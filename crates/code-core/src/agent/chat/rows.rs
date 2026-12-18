@@ -44,6 +44,33 @@ pub fn legible(p: &Palette, color: u32, fill: u32) -> u32 {
     [0.0, 0.25, 0.5, 0.75].into_iter().map(|t| theme::mix(color, p.fg, t)).find(|c| theme::contrast(*c, fill) >= 4.5).unwrap_or(p.fg)
 }
 
+/// The ground of a code line that what a panel has selected is about, on `on`: the selected row's own, or a blue tint
+/// where that would not show (several dark themes' is as dark as the editor).
+pub fn lit(p: &Palette, on: u32) -> u32 {
+    if theme::contrast(p.selected_bg, on) >= 1.1 { p.selected_bg } else { theme::mix(on, p.terminal[4], 0.25) }
+}
+
+/// How a value reads wherever it shows, beside the code and in the panels: the theme's blue, its yellow for one that
+/// changed or differs, its red for one the arithmetic does not give.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Value {
+    Plain,
+    Changed,
+    Wrong,
+}
+
+impl Value {
+    /// The value's chip on the ground `on`: its fill, and its text in the same hue, moved away from the fill (not
+    /// toward the theme's grey, which would lose the hue) until it reads there.
+    pub fn chip(self, p: &Palette, on: u32) -> (u32, u32) {
+        let hue = match self { Value::Plain => p.terminal[4], Value::Changed => p.terminal[3], Value::Wrong => p.error };
+        let fill = theme::mix(on, hue, 0.2);
+        let far = if theme::contrast(p.fg, 0x000000) > theme::contrast(p.fg, 0xFFFFFF) { 0xFFFFFF } else { 0x000000 };
+        let fg = (0..10).map(|t| theme::mix(hue, far, t as f32 * 0.1)).find(|c| theme::contrast(*c, fill) >= 4.5).unwrap_or(far);
+        (fill, fg)
+    }
+}
+
 /// The dim colour on `fill`.
 pub fn quiet(p: &Palette, fill: u32) -> u32 { legible(p, p.dim, fill) }
 

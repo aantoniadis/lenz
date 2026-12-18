@@ -5,26 +5,18 @@
 //! rows and columns things take ([`code_core::agent::sketch::panel`]) and what the keys do come from the core; the
 //! adapter keeps only scroll and focus.
 use super::*;
-use code_core::agent::chat::rows::{legible, lift, quiet};
+use code_core::agent::chat::rows::{self, legible, lift, quiet};
 use code_core::agent::sketch::panel;
 use code_core::agent::sketch::{fade_mark, Cell, ChipState, Part, Pick, Picker, SketchView, Tint};
 use code_core::session::{PickerCommand, SketchCommand};
 use crate::app::{core_key, key_press};
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 
-/// Draws a row's parts in `area` on `bg`: the code or the step, its value (accent; one that differs or changes in the
-/// modified color) on a ground of its own, dim places and marks. A stale row is dim throughout.
+/// Draws a row's parts in `area` on `bg`: the code or the step, its value as a chip, dim places and marks.
 pub(super) fn parts_at(buf: &mut Buffer, area: Rect, parts: Vec<(String, Part)>, stale: bool, bg: u32, p: &Palette) {
     let mut x = area.x;
     for (text, part) in panel::fit(parts, usize::from(area.width)) {
-        let on = if matches!(part, Part::Value | Part::Changed) && bg != p.selected_bg { lift(p) } else { bg };
-        let fg = match part {
-            _ if stale => quiet(p, on),
-            Part::Text => p.fg,
-            Part::Value => legible(p, p.accent, on),
-            Part::Changed => legible(p, p.edge[2], on),
-            Part::Dim | Part::Note | Part::Origins => quiet(p, on),
-        };
+        let (on, fg) = part.colors(p, bg, stale);
         let width = (text.width() as u16).min(area.right().saturating_sub(x));
         line(buf, Rect::new(x, area.y, width, 1), &text, style(fg, on));
         x = x.saturating_add(width);
@@ -190,7 +182,7 @@ impl App {
             let digits = lines.last().map_or(1, |l| l.number.to_string().len());
             for (n, original) in lines.iter().enumerate() {
                 let row = Rect::new(column.x, column.y + n as u16, column.width, 1);
-                let on = if original.lit { ground } else { p.sidebar_bg };
+                let on = if original.lit { rows::lit(p, p.sidebar_bg) } else { p.sidebar_bg };
                 fill(buf, row, style(p.fg, on));
                 let number = format!("{:>digits$} {} ", original.number, original.fade.map_or(" ", fade_mark));
                 let gutter = (number.width() as u16).min(left.width);

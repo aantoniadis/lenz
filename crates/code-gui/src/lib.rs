@@ -373,7 +373,7 @@ pub struct ReaderView {
     painted_sketch: Vec<(usize, Option<char>, bool)>,
     #[cfg(feature = "test-support")]
     painted_inline: Vec<(u8, inline_diagnostics::Annotation)>,
-    /// Replay's execution pointer as last painted: the pane and line.
+    /// The Lineage step's pointer as last painted: the pane and line.
     #[cfg(feature = "test-support")]
     painted_pointer: Option<(u8, usize)>,
     /// The file-type icons of the open list dialog's rows as last painted (New Scratch File's kinds).
@@ -6251,12 +6251,6 @@ impl ReaderView {
         if let Some(mark) = state.host_mark(tab).filter(|_| !transient).map(|m| projected.range(m)).filter(|m| !m.is_empty()) { bg.insert(0, (mark, palette.banner_bg)); }
         if !sticky { bg.extend(tab.find().map_or(&[][..], |f| f.in_line(r.line)).iter().filter_map(|(_, r)| { let r = projected.range(range.start + r.start..range.start + r.end); (!r.is_empty()).then_some((r, palette.found_bg)) })); }
         if !transient && self.session.state().comparison_changed_line(tab.id(), r.line) { bg.insert(0, (0..projected.text.len(), palette.block[2])); }
-        // The Sketch: a faded line dims, the selected line's Origins are marked under everything else.
-        if !sticky && !transient {
-            let (fades, origins) = sketch_lines(state, tab.id());
-            if fades.iter().any(|(n, _)| *n == r.line) { fg = vec![(0..projected.text.len(), palette.dim)]; }
-            if origins.iter().any(|o| o.contains(&r.line)) { bg.insert(0, (0..projected.text.len(), palette.banner_bg)); }
-        }
         let mut row = TextRow { y, number: if r.index == 0 { r.line as u32 + 1 } else { 0 }, text: projected.text.clone(), fg, bg, selected, caret, extra };
         if row.selected.as_ref().is_some_and(|r| r.end > row.text.len()) || row.extra.iter().any(|(r, _)| r.end > row.text.len()) {
             row.text.push(' '); // A selected line ending occupies one display cell without changing source bytes.
@@ -6408,8 +6402,8 @@ impl ReaderView {
     /// For tests: the hierarchy markers painted in the gutters: pane and the line's arrows.
     #[cfg(feature = "test-support")]
     pub fn hierarchy_marks_painted(&self) -> Vec<(u8, code_core::index::Mark)> { self.painted_marks.clone() }
-    /// For adapter checks: the Sketch's shown editor lines (line from 0, fade mark, whether an Origin), and its pane
-    /// and picker as laid out.
+    /// For adapter checks: the editor rows an open Lineage or Sketch marks: the line from 0, its fade mark, whether it
+    /// is lit (a step's line, an Origin).
     #[cfg(feature = "test-support")]
     pub fn sketch_painted(&self) -> Vec<(usize, Option<char>, bool)> { self.painted_sketch.clone() }
     /// For tests: the test run control's tooltip as last painted.
@@ -6427,10 +6421,10 @@ impl ReaderView {
         decor.into_iter().filter(|d| d.3 & code_core::decor::PROBLEM != 0)
             .filter_map(|(y, r, color, _)| Some((rows.iter().find(|row| row.y == y)?.text.get(r)?.to_owned(), color))).collect()
     }
-    /// For adapter checks: the visible Lineage value chips (line, text, fill) and Replay's pointer (pane, line).
+    /// For adapter checks: the visible Lineage value chips (line, text, fill) and its step's pointer (pane, line).
     #[cfg(feature = "test-support")]
     pub fn lineage_painted(&self) -> PaintedLineage {
-        let chips = self.painted_inline.iter().filter_map(|(_, a)| Some((a.line, a.text.clone(), a.chip?))).collect();
+        let chips = self.painted_inline.iter().filter_map(|(_, a)| Some((a.line, a.text.clone(), a.chip?.0))).collect();
         (chips, self.painted_pointer)
     }
     /// For adapter checks: the visible inline diagnostic labels, logical source lines and colours.
@@ -7054,18 +7048,26 @@ impl ReaderView {
             _ => Vec::new(),
         };
         let comparison_marks = tab.map_or_else(Vec::new, |t| rows.iter().filter(|row| row.number > 0 && state.comparison_changed_line(t.id(), row.number as usize - 1)).map(|row| (row.y, Some('▌'))).collect());
-        // The Sketch's fades: `×` where Lenz proved the line cannot run for the Case, `~` where the Agent says so.
-        let (fades, origins) = tab.map_or_else(Default::default, |t| sketch_lines(state, t.id()));
-        let sketch_marks: Vec<(f32, Option<char>)> = rows.iter().filter(|row| row.number > 0)
-            .filter_map(|row| fades.iter().find(|(n, _)| *n + 1 == row.number as usize).map(|&(_, c)| (row.y, Some(c)))).collect();
-        #[cfg(feature = "test-support")]
-        drawn.sketch.extend(rows.iter().filter(|row| row.number > 0).map(|row| row.number as usize - 1).filter_map(|line| {
-            let fade = fades.iter().find(|(n, _)| *n == line).map(|&(_, c)| c);
-            let origin = origins.iter().any(|o| o.contains(&line));
-            (fade.is_some() || origin).then_some((line, fade, origin))
-        }));
-        #[cfg(not(feature = "test-support"))]
-        let _ = origins;
+        let transient = tab.and_then(|tab| state.view(tab.id()).zip(state.presentation_view(tab.id())))
+            .is_some_and(|(base, shown)| base.snapshot().key() != shown.snapshot().key());
+        // An open Lineage's or Sketch's marks: the lit rows' ground, the faded rows' colour and marks, the step's pointer.
+        let agent = tab.filter(|_| csv.is_none() && !transient).map_or_else(Default::default, |t| state.agent_marks(t.id()));
+        let (mut lit, mut fades, mut pointer) = (Vec::new(), Vec::new(), None);
+        if let Some(t) = tab.filter(|_| !agent.is_empty()) && let Some(view) = state.presentation_view(t.id()) {
+            let logical = view.layout_rows(g.rows, state.wrap_cols(t)).rows;
+            for row in &mut rows {
+                let Some(line) = logical.get(row.y as usize).map(|r| r.line) else { continue };
+                if agent.lit(line) { lit.push(row.y); }
+                let fade = agent.fade(line);
+                if let Some((mark, fg)) = fade {
+                    row.fg = vec![(0..row.text.len(), fg)];
+                    if row.number > 0 { fades.push((row.y, Some(mark))); }
+                }
+                if row.number > 0 && agent.step == Some(line) { pointer = Some((row.y, line)); }
+                #[cfg(feature = "test-support")]
+                if fade.is_some() || agent.lit(line) { drawn.sketch.push((line, fade.map(|(mark, _)| mark), agent.lit(line))); }
+            }
+        }
         // The draft's change against its baseline: the change's letter, then a deletion above the line.
         let change_marks = tab.map_or_else(Vec::new, |t| state.markers(t.id()).map_or_else(Vec::new, |markers| {
             rows.iter().filter(|row| row.number > 0).flat_map(|row| {
@@ -7094,9 +7096,6 @@ impl ReaderView {
         }
         // Rows under the sticky band are hidden by it; its own marks are painted over it.
         let band = sticky.iter().map(|(_, r)| r.y + 1.0).reduce(f32::max).unwrap_or(0.0);
-        // Annotations of the rows below the band (a line's first row): row, label, age shade, of the hovered commit.
-        let transient = tab.and_then(|tab| state.view(tab.id()).zip(state.presentation_view(tab.id())))
-            .is_some_and(|(base, shown)| base.snapshot().key() != shown.snapshot().key());
         // Test run controls (viewport only): beside each test's first line below the band, and beside the sticky
         // lines over it. Row, 0-based line, mark and colour.
         let runs: Vec<(f32, usize, code_core::test_results::Mark, u32)> = match tab {
@@ -7153,9 +7152,8 @@ impl ReaderView {
         self.painted_annotations.extend(ann.iter().map(|(_, label, _, _)| label.clone()));
         bookmarks.retain(|(y, _)| *y >= band);
         marks.retain(|&(i, ..)| i as f32 >= band);
-        // Replay's execution pointer takes the bookmark's place on its line.
-        let pointer = tab.and_then(|t| lineage_pointer(state, t.id()))
-            .and_then(|line| rows.iter().find(|row| row.number as usize == line + 1 && row.y >= band).map(|row| (row.y, line)));
+        // The step's pointer takes the bookmark's place on its line.
+        let pointer = pointer.filter(|(y, _)| *y >= band);
         if let Some((y, _)) = pointer { bookmarks.retain(|(b, _)| *b != y); }
         let sticky_parts = tab.map_or_else(Vec::new, |tab| sticky.iter().map(|(line, row)| {
             state.presentation_view(tab.id()).and_then(|view| match view.layout_row(*line, 0, state.wrap_cols(tab)) {
@@ -7174,7 +7172,7 @@ impl ReaderView {
         });
         #[cfg(feature = "test-support")]
         drawn.markers.extend(change_marks.iter().map(|&(_, glyph, color)| (glyph, color)));
-        let mut frame = PaneFrame { relative_caret: tab.and_then(|t| state.relative_number_origin(t.id())), pointer, inline: Vec::new(), csv, row_parts, sticky_parts, preview_button: self.preview_button(*g), find: self.find_box(g), geom: *g, focused: g.pane == focused && split.is_some(), tabs, rows, marks, bookmarks, sticky_bookmarks, comparison_marks, sketch_marks, change_marks, sticky_change, runs, hier, link, decor, hscroll, picture, markdown, pending, unshowable, hint, start, sticky, sticky_decor, ann, scrollbar };
+        let mut frame = PaneFrame { relative_caret: tab.and_then(|t| state.relative_number_origin(t.id())), pointer, inline: Vec::new(), csv, row_parts, sticky_parts, preview_button: self.preview_button(*g), find: self.find_box(g), geom: *g, focused: g.pane == focused && split.is_some(), tabs, rows, marks, bookmarks, sticky_bookmarks, comparison_marks, agent, lit, fades, change_marks, sticky_change, runs, hier, link, decor, hscroll, picture, markdown, pending, unshowable, hint, start, sticky, sticky_decor, ann, scrollbar };
         frame.inline = self.inline_annotations(&frame, window);
         frame
     }
@@ -8323,8 +8321,10 @@ struct PaneFrame {
     bookmarks: Vec<(f32, Option<char>)>,
     sticky_bookmarks: Vec<(f32, Option<char>)>,
     comparison_marks: Vec<(f32, Option<char>)>,
-    /// The Sketch's fade marks (row, `×` or `~`), dim.
-    sketch_marks: Vec<(f32, Option<char>)>,
+    /// An open Lineage's or Sketch's marks in the pane's tab, the rows of its lit lines, and its fades' gutter marks.
+    agent: code_core::agent_marks::AgentMarks,
+    lit: Vec<f32>,
+    fades: Vec<(f32, Option<char>)>,
     /// The draft's change markers on text rows: row, its letter, and the letter's colour.
     change_marks: Vec<(f32, char, u32)>,
     /// The same on the sticky lines pinned over them.
@@ -8424,6 +8424,7 @@ fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_
             lenz_gpui::text(window, cx, m, tx + 24.0, ty + 24.0, hint, palette.dim);
         }
         paint_start(window, cx, m, palette, tx, ty, char_w, &f.start);
+        for y in &f.lit { lenz_gpui::fill(window, tx, ty + y * m.line_h, tw, m.line_h, f.agent.ground); }
         for (i, row) in f.rows.iter().enumerate() {
             paint_source_row(window, cx, m, palette, text, tx, tw, f.hscroll, row, f.relative_caret, f.row_parts.get(i).map_or(&[], Vec::as_slice));
         }
@@ -8433,7 +8434,7 @@ fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_
         }
         paint_bookmarks(window, cx, m, tx + 2.0, ty, &f.bookmarks, palette.accent);
         paint_bookmarks(window, cx, m, tx, ty, &f.comparison_marks, palette.edge[2]);
-        paint_bookmarks(window, cx, m, tx + 2.0, ty, &f.sketch_marks, palette.dim);
+        paint_bookmarks(window, cx, m, tx + 2.0, ty, &f.fades, palette.dim);
         if let Some((row, _)) = f.pointer { lenz_gpui::text(window, cx, m, tx + 2.0, ty + row * m.line_h, "▶", palette.accent); }
         paint_change_marks(window, cx, m, tx, ty, &f.change_marks);
         if let Some((ry, shown)) = &f.link
@@ -8629,26 +8630,9 @@ fn paint_source_row(window: &mut Window, cx: &mut App, metrics: Metrics<'_>, pal
 }
 
 /// Bookmark marks at the gutter's left edge (line numbers are right-aligned): the key, or a dot when it has none.
-/// The Lineage value chips as last painted (line, text, fill) and Replay's pointer (pane, line), for adapter checks.
+/// The Lineage value chips as last painted (line, text, fill) and its step's pointer (pane, line), for adapter checks.
 #[cfg(feature = "test-support")]
 pub type PaintedLineage = (Vec<(usize, String, u32)>, Option<(u8, usize)>);
-
-/// Replay's execution pointer in tab `tab`: its line.
-#[cfg(feature = "ai")]
-fn lineage_pointer(state: &code_core::session::State, tab: code_core::tabs::TabId) -> Option<usize> { state.lineage_pointer(tab) }
-#[cfg(not(feature = "ai"))]
-fn lineage_pointer(_: &code_core::session::State, _: code_core::tabs::TabId) -> Option<usize> { None }
-
-/// The shown Sketch's lines of tab `tab` (counted from 0): the faded ones with their mark (`×` proven, `~` the
-/// Agent's), and the selected Sketch line's Origins.
-#[cfg(feature = "ai")]
-fn sketch_lines(state: &code_core::session::State, tab: code_core::tabs::TabId) -> (Vec<(usize, char)>, Vec<std::ops::RangeInclusive<usize>>) {
-    if state.sketch().is_none() { return Default::default(); }
-    let fades = state.sketch_fades(tab).into_iter().filter_map(|(n, by)| Some((n, code_core::agent::sketch::fade_mark(by).chars().next()?))).collect();
-    (fades, state.sketch_origins(tab))
-}
-#[cfg(not(feature = "ai"))]
-fn sketch_lines(_: &code_core::session::State, _: code_core::tabs::TabId) -> (Vec<(usize, char)>, Vec<std::ops::RangeInclusive<usize>>) { Default::default() }
 
 fn paint_bookmarks(window: &mut Window, cx: &mut App, m: Metrics, x: f32, ty: f32, marks: &[(f32, Option<char>)], color: u32) {
     for &(row, key) in marks {

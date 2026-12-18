@@ -199,15 +199,15 @@ fn a_recording_confirms_its_plan_runs_once_and_replaces_the_examples_with_hits()
     // The chips show the recorded hit; the scrubber walks count's two hits.
     let tab = s.state().active().map(|t| t.id).expect("cart.rb");
     let chips = s.state().lineage_chips(tab);
-    let count = chips.iter().find(|c| c.line == 3).map(|c| c.display()).unwrap_or_default();
+    let count = chips.iter().find(|c| c.line == 3).map(|c| c.display().1).unwrap_or_default();
     assert!(count.contains("count = 5"), "{count}");
-    assert!(chips.iter().any(|c| c.display().contains("not reached in this run")), "{:?}", chips.iter().map(|c| c.display()).collect::<Vec<_>>());
+    assert!(chips.iter().any(|c| c.display().1.contains("not reached in this run")), "{:?}", chips.iter().map(|c| c.display()).collect::<Vec<_>>());
     s.dispatch(Command::Lineage(LineageCommand::Select(2)));
     assert_eq!(s.disabled(CommandId::RecordingPreviousHit), Some("The selected step has no other recorded hit"));
     assert_eq!(s.disabled(CommandId::RecordingNextHit), None);
     s.dispatch(Command::Recording(RecordingCommand::Hit { forward: true }));
     assert_eq!(view(s).recorded(2).map(|r| r.hit), Some(1));
-    assert!(s.state().lineage_chips(tab).iter().any(|c| c.display().contains("count = 7")));
+    assert!(s.state().lineage_chips(tab).iter().any(|c| c.display().1.contains("count = 7")));
     assert_eq!(s.disabled(CommandId::RecordingNextHit), Some("The selected step has no other recorded hit"));
 
     // A second Recording compares with the Lineage's own examples, not the first run's values.

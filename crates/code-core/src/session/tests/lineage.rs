@@ -100,10 +100,10 @@ fn a_question_runs_the_agent_and_replay_steps_from_origin_to_target_opening_each
     // The pointer and chips of the open tab: Replay's step line, and the steps so far at their lines.
     let tab = s.state().active().map(|t| t.id).expect("cart.rb");
     assert_eq!(s.state().lineage_pointer(tab), Some(2), "line 3, counted from 0");
-    assert_eq!(s.state().lineage_chips(tab).iter().map(|c| (c.line, c.display(), c.current)).collect::<Vec<_>>(),
-        vec![(2, "e.g. qty = \"3\"".to_owned(), false), (3, "e.g. count = 3".to_owned(), true)]);
+    assert_eq!(s.state().lineage_chips(tab).iter().map(|c| (c.line, c.display())).collect::<Vec<_>>(),
+        vec![(2, ("e.g. ", "qty = \"3\"".to_owned())), (3, ("e.g. ", "count = 3".to_owned()))]);
     s.dispatch(Command::Lineage(LineageCommand::ToggleReplay));
-    assert_eq!(s.state().lineage_pointer(tab), None, "no pointer outside Replay");
+    assert_eq!(s.state().lineage_pointer(tab), Some(2), "the diagram's selected step keeps it");
     assert_eq!(s.state().lineage_chips(tab).len(), 3, "the tree's chips: every step of the file");
     s.dispatch(Command::Lineage(LineageCommand::ToggleReplay));
     opened(s, "cart.rb");
@@ -111,7 +111,7 @@ fn a_question_runs_the_agent_and_replay_steps_from_origin_to_target_opening_each
     opened(s, "orders.rb");
     assert_eq!(view(s).step, 0);
     let tab = s.state().active().map(|t| t.id).expect("orders.rb");
-    assert_eq!(s.state().lineage_chips(tab).iter().map(|c| (c.line, c.current)).collect::<Vec<_>>(), vec![(3, true)], "Replay's origin only");
+    assert_eq!(s.state().lineage_chips(tab).iter().map(|c| c.line).collect::<Vec<_>>(), vec![3], "Replay's origin only");
     assert_eq!(s.state().lineage_pointer(tab), Some(2));
     s.dispatch(Command::Lineage(LineageCommand::Select(99)));
     assert_eq!(view(s).step, 0, "a node the graph does not have changes nothing");
@@ -119,6 +119,57 @@ fn a_question_runs_the_agent_and_replay_steps_from_origin_to_target_opening_each
     s.dispatch(Command::Lineage(LineageCommand::Close));
     assert!(s.state().lineage().is_none());
     assert!(s.disabled(CommandId::LineageReplay).is_some());
+}
+
+#[test]
+fn an_open_lineage_follows_edits_of_the_code_it_goes_through() {
+    use crate::agent::lineage::panel::Badge;
+    let d = tempfile::tempdir().unwrap();
+    let agent = answered(vec![answer()]);
+    agent.hold.store(true, Ordering::Relaxed);
+    let mut f = fixture(d.path(), LOCAL, agent, None);
+    let cart = f.s.state().active().map(|t| t.id).unwrap();
+    f.s.dispatch(Command::Pin(cart));
+    let edit = |s: &mut Session, tab: TabId, from: &str, to: &str| {
+        let source = s.state().source(tab).unwrap();
+        let (text, expected) = (source.copy_range(0..source.len_bytes()).unwrap(), source.key());
+        let at = text.find(from).unwrap();
+        s.dispatch(Command::Edit { tab, expected, edits: vec![crate::text::TextEdit { range: at..at + from.len(), text: to.into() }], kind: crate::text::EditKind::Replace });
+    };
+    // Edited while the Agent worked, in a file it was not asked in: that step says so as soon as it shows.
+    ask(&mut f.s);
+    settle(&mut f.s, |s| matches!(view(s).status, Status::Asking { .. }));
+    open(&mut f.s, Command::Open(f.root.join("orders.rb")), "orders.rb");
+    let orders = f.s.state().active().map(|t| t.id).unwrap();
+    edit(&mut f.s, orders, "params[:qty]", "params[:count]");
+    f.agent.hold.store(false, Ordering::Relaxed);
+    settle(&mut f.s, |s| view(s).status == Status::Done);
+    assert_eq!([0, 1, 2, 3].map(|n| view(&f.s).stale(n)), [true, false, false, false]);
+    f.s.dispatch(Command::Undo { tab: orders });
+    assert!(!view(&f.s).stale(0), "undone: the step reads as it did");
+
+    open(&mut f.s, Command::ActivateTab(cart), "cart.rb");
+
+    // The asked line is lit with the pointer, and each line has its value.
+    let shown = |s: &Session| { let m = s.state().agent_marks(cart); (m.step, m.chips.iter().map(|c| c.line).collect::<Vec<_>>()) };
+    assert_eq!(shown(&f.s), (Some(3), vec![1, 2, 3]));
+    let marks = f.s.state().agent_marks(cart);
+    assert!(marks.lit(3) && !marks.lit(2) && marks.fades.is_empty() && marks.chip(0).is_none());
+    assert_eq!(marks.chip(1).map(|c| (c.lead, c.text.as_str())), Some(("e.g. ", "qty = \"3\"")));
+
+    // Typed above, the marks move with their lines; in a step's line, its chip goes and the step says so; undone, all
+    // is back.
+    edit(&mut f.s, cart, "class Cart", "# a cart\nclass Cart");
+    assert_eq!(shown(&f.s), (Some(4), vec![2, 3, 4]));
+    edit(&mut f.s, cart, "qty.to_i", "qty.to_f");
+    assert_eq!((shown(&f.s), view(&f.s).badge(2)), ((Some(4), vec![2, 4]), Badge::Changed));
+    f.s.dispatch(Command::Undo { tab: cart });
+    f.s.dispatch(Command::Undo { tab: cart });
+    assert_eq!(shown(&f.s), (Some(3), vec![1, 2, 3]));
+
+    // Closed, nothing is left in the code.
+    f.s.dispatch(Command::Lineage(LineageCommand::Close));
+    assert!(f.s.state().agent_marks(cart).is_empty());
 }
 
 #[test]

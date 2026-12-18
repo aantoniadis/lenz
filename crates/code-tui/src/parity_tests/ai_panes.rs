@@ -259,7 +259,7 @@ fn lineage_asks_steps_cancels_and_resets_alike_in_both_adapters(cx: &mut TestApp
     p.key("x", KeyCode::Char('x'), KeyModifiers::NONE);
     p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
     assert_eq!(p.both(lineage), None);
-    assert!(p.both(|s| s.state().active().map(|t| s.state().lineage_chips(t.id()).is_empty())) == Some(true));
+    assert!(p.both(|s| s.state().active().map(|t| s.state().agent_marks(t.id()).is_empty())) == Some(true));
     p.both(file);
 
     // A narrowed question from the menu, back on the asked line.

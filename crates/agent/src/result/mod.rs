@@ -5,13 +5,15 @@
 //! - Lenz resolves every anchor against the project's current text ([`Snapshot`]) and refuses the submission with
 //!   problems the agent can fix ([`Refusal`]).
 //! - Lenz decides Verified or Claimed from its own evidence ([`lineage::Evidence`]), never from the agent.
-//! - A checked result keeps a hash of the text under each anchor, so [`Pinned::freshness`] later says which parts
+//! - A checked result keeps a hash of the text under each anchor, so [`Check`] later says which parts
 //!   an edit has moved or made stale. Results serialize in a versioned format ([`FORMAT`]) for a later Save As.
 pub mod answer;
 pub mod lineage;
 pub mod recording;
 pub mod sketch;
 
+use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -61,6 +63,9 @@ pub struct Pinned {
     pub anchor: Anchor,
     /// FNV-1a of the anchored lines joined by `\n`, as 16 hex digits.
     pub hash: String,
+    /// FNV-1a of the first of them: finds where they moved to without hashing them at every line of the file.
+    #[serde(default)]
+    pub first: Option<u64>,
 }
 
 /// Whether a pinned anchor still points at the text it was checked against.
@@ -73,18 +78,58 @@ pub enum Fresh {
     Stale,
 }
 
-impl Pinned {
-    /// Whether the anchored text is unchanged in `snapshot`, moved, or stale.
-    pub fn freshness(&self, snapshot: &dyn Snapshot) -> Fresh {
-        let Some(text) = snapshot.text(&self.anchor.file) else { return Fresh::Stale };
-        let lines: Vec<&str> = text.lines().collect();
-        if span(&lines, self.anchor.start, self.anchor.end).is_some_and(|s| hash(s) == self.hash) { return Fresh::Current; }
-        let len = self.anchor.end.saturating_sub(self.anchor.start) as usize + 1;
-        let mut found = (0..lines.len().saturating_sub(len - 1)).filter(|&i| lines.get(i..i + len).is_some_and(|s| hash(s) == self.hash));
+/// Checks pinned anchors against a snapshot, reading and splitting each file once however many point into it: a shown
+/// result is checked again on every edit.
+pub(crate) struct Check<'s> {
+    snapshot: &'s dyn Snapshot,
+    files: HashMap<String, Option<Split>>,
+}
+
+/// A file's text with where its lines are and, once an anchor moved, each line's hash.
+struct Split {
+    text: Arc<str>,
+    lines: Vec<Range<usize>>,
+    hashes: Option<Vec<u64>>,
+}
+
+impl Split {
+    /// Split as [`str::lines`] does.
+    fn new(text: Arc<str>) -> Split {
+        let mut at = 0;
+        let lines = text.split_inclusive('\n').map(|raw| {
+            let start = at;
+            at += raw.len();
+            let line = raw.strip_suffix('\n').map_or(raw, |l| l.strip_suffix('\r').unwrap_or(l));
+            start..start + line.len()
+        }).collect();
+        Split { text, lines, hashes: None }
+    }
+
+    /// The hash of the `len` lines from `start` (from 0).
+    fn hash(&self, start: usize, len: usize) -> Option<u64> {
+        let lines = self.lines.get(start..start.checked_add(len)?)?;
+        Some(fnv1a(lines.iter().map(|l| self.text.get(l.clone()).unwrap_or_default())))
+    }
+}
+
+impl Check<'_> {
+    pub fn new(snapshot: &dyn Snapshot) -> Check<'_> { Check { snapshot, files: HashMap::new() } }
+
+    /// Whether the anchored text is unchanged, moved, or stale.
+    pub fn of(&mut self, pinned: &Pinned) -> Fresh {
+        let at = &pinned.anchor;
+        if !self.files.contains_key(&at.file) { self.files.insert(at.file.clone(), self.snapshot.text(&at.file).map(Split::new)); }
+        let Some(Some(split)) = self.files.get_mut(&at.file) else { return Fresh::Stale };
+        let (Ok(hash), Some(start), Some(more)) = (u64::from_str_radix(&pinned.hash, 16), (at.start as usize).checked_sub(1), at.end.checked_sub(at.start)) else { return Fresh::Stale };
+        let len = more as usize + 1;
+        if split.hash(start, len) == Some(hash) { return Fresh::Current; }
+        if split.hashes.is_none() { split.hashes = Some((0..split.lines.len()).filter_map(|i| split.hash(i, 1)).collect()); }
+        let mut found = split.hashes.iter().flatten().enumerate()
+            .filter(|&(i, line)| pinned.first.is_none_or(|first| first == *line) && split.hash(i, len) == Some(hash)).map(|(i, _)| i);
         match (found.next(), found.next()) {
             (Some(i), None) => {
                 let start = u32::try_from(i + 1).unwrap_or(u32::MAX);
-                Fresh::Moved { start, end: start.saturating_add(self.anchor.end.saturating_sub(self.anchor.start)) }
+                Fresh::Moved { start, end: start.saturating_add(more) }
             }
             _ => Fresh::Stale,
         }
@@ -206,7 +251,7 @@ fn pin(anchor: &Anchor, place: &str, snapshot: &dyn Snapshot, problems: &mut Pro
             return None;
         }
     }
-    Some(Pinned { anchor: anchor.clone(), hash: hash(span) })
+    Some(Pinned { anchor: anchor.clone(), hash: hash(span), first: span.first().map(|line| fnv1a([*line])) })
 }
 
 /// `file` is a path inside the project as agents give it: relative, `/`-separated, never leaving the folder.
@@ -243,22 +288,22 @@ fn mentions(line: &str, name: &str) -> bool {
 pub(crate) fn fnv(text: &str) -> String { hash(&[text]) }
 
 /// FNV-1a over `lines` joined by `\n`: stable across Lenz versions, unlike `std`'s hasher, since results are saved.
-fn hash(lines: &[&str]) -> String {
+fn fnv1a<'a>(lines: impl IntoIterator<Item = &'a str>) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for (i, line) in lines.iter().enumerate() {
-        let bytes = line.as_bytes().iter().chain(if i + 1 < lines.len() { b"\n".as_slice() } else { b"".as_slice() });
-        for b in bytes {
+    for (i, line) in lines.into_iter().enumerate() {
+        for b in if i > 0 { b"\n".as_slice() } else { b"" }.iter().chain(line.as_bytes()) {
             h ^= u64::from(*b);
             h = h.wrapping_mul(0x0100_0000_01b3);
         }
     }
-    format!("{h:016x}")
+    h
 }
+
+/// [`fnv1a`] as 16 hex digits.
+fn hash(lines: &[&str]) -> String { format!("{:016x}", fnv1a(lines.iter().copied())) }
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use std::collections::HashMap;
-
     use super::*;
 
     /// An in-memory project.
@@ -314,15 +359,24 @@ pub(crate) mod tests {
     fn a_pinned_anchor_is_current_moved_by_edits_above_it_or_stale() {
         let mut files = Files::new(&[("app/cart.rb", RUBY)]);
         let pinned = check(&at("app/cart.rb", 6, 7, None), &files).unwrap();
-        assert_eq!(pinned.freshness(&files), Fresh::Current);
+        // One saved before Lenz kept the first line's hash is followed all the same.
+        let older = Pinned { first: None, ..pinned.clone() };
+        let fresh = |files: &Files| {
+            let fresh = Check::new(files).of(&pinned);
+            assert_eq!(Check::new(files).of(&older), fresh);
+            fresh
+        };
+        assert_eq!(fresh(&files), Fresh::Current);
+        let windows = Files::new(&[("app/cart.rb", &RUBY.replace('\n', "\r\n"))]);
+        assert_eq!(fresh(&windows), Fresh::Current, "line ends are not the lines' text");
         files.edit("app/cart.rb", "class Cart\n", "# A cart.\nclass Cart\n");
-        assert_eq!(pinned.freshness(&files), Fresh::Moved { start: 7, end: 8 });
+        assert_eq!(fresh(&files), Fresh::Moved { start: 7, end: 8 });
         files.edit("app/cart.rb", "@items.empty?", "@items.none?");
-        assert_eq!(pinned.freshness(&files), Fresh::Stale);
-        assert_eq!(pinned.freshness(&Files::default()), Fresh::Stale, "the file is gone");
+        assert_eq!(fresh(&files), Fresh::Stale);
+        assert_eq!(fresh(&Files::default()), Fresh::Stale, "the file is gone");
         // the same text twice is not a move Lenz can follow
         let twice = Files::new(&[("app/cart.rb", "x\n  def empty?\n    @items.empty?\n  end\n  def empty?\n    @items.empty?\n")]);
-        assert_eq!(pinned.freshness(&twice), Fresh::Stale);
+        assert_eq!(fresh(&twice), Fresh::Stale);
         assert_eq!(hash(&["a", "b"]), hash(&["a", "b"]));
         assert_ne!(hash(&["a", "b"]), hash(&["ab"]));
         assert_eq!(hash(&["Lenz"]), "a5a87fb4bb5f35a2", "FNV-1a, stable across versions: saved results keep it");

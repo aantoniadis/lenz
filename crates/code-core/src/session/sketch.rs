@@ -12,7 +12,6 @@ use super::*;
 use std::collections::HashMap;
 use crate::agent::context::{Ask as PackAsk, Wanted};
 use crate::agent::lineage::{Origin, Status};
-use crate::agent::ReadOnce;
 use crate::agent::sketch::{Case, Cases, OriginalLine, Pick, Picker, Run, Scope, SketchView};
 use crate::text::SnapshotKey;
 use lenz_agent::ask::{self, Place, Runner};
@@ -769,10 +768,9 @@ impl Session {
     fn sketch_check(&mut self) {
         let Some(workspace) = self.agent_workspace() else { return };
         let Some(view) = self.state.sketch.as_mut() else { return };
-        let code = ReadOnce::new(&workspace);
         view.selected = None;
         for run in &mut view.runs {
-            if let Some(sketch) = &run.sketch { run.fresh = Some(sketch.freshness(&code)); }
+            if let Some(sketch) = &run.sketch { run.fresh = Some(sketch.freshness(&workspace)); }
         }
     }
 
