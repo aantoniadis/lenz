@@ -30,7 +30,7 @@ pub const NO_METHOD: &str = "Put the caret inside a method or function";
 /// Why Sketch Class for State… cannot start: the caret is not inside a class or module (outside Bash).
 pub const NO_CLASS: &str = "Put the caret inside a class or module";
 const NO_SKETCH: &str = "Sketch a method for a Case first";
-const NO_PANEL: &str = "No Lineage or Sketch is open";
+pub(super) const NO_PANEL: &str = "No Lineage or Sketch is open";
 const NOT_SHOWN: &str = "Compare Cases needs a Sketch shown";
 const BUSY: &str = "Wait for the Sketch to finish";
 const NOT_COMPARING: &str = "Not comparing Cases";
@@ -52,7 +52,7 @@ pub enum SketchCommand {
     /// Ask a Case: of the picker's method, else the open panel's, else the method at the caret; or (`compare`) as the
     /// second Case.
     Ask { case: Case, compare: bool },
-    /// Select a line of a run's Sketch and open its Origins.
+    /// Select a line of a run's Sketch: its Origins light up in the original.
     Select { run: usize, line: usize },
     /// Drop the second Case.
     EndCompare,
@@ -170,27 +170,17 @@ fn question(scope: Scope, unit: &Anchor, label: &str, case: &Case) -> String {
     }
 }
 
-/// The lines `start..=end` (counted from 1) of `snapshot`, joined by `\n`.
-fn lines_text(snapshot: &crate::text::TextSnapshot, start: u32, end: u32) -> Option<String> {
-    let first = snapshot.line_range(start.saturating_sub(1) as usize)?;
-    let last = snapshot.line_range(end.saturating_sub(1) as usize)?;
-    snapshot.copy_range(first.start..last.end)
-}
-
 impl State {
-    /// Lines `from..from + count` of the Sketch's unit as its open document reads now, for the panel's Original
-    /// column: each with its fade for the shown Case and whether the selected Sketch line came from it. `None` when
-    /// no tab holds the unit's file. Only the asked lines are read.
+    /// Lines `from..from + count` of the Sketch's unit as it was last read, for the Original column: each with its fade
+    /// for the shown Case and whether the selected Sketch line came from it. `None` when its file cannot be read.
     pub fn sketch_original(&self, from: usize, count: usize) -> Option<Vec<OriginalLine>> {
         let view = self.sketch.as_ref()?;
-        let path = lenz_agent::tools::project_path(self.project.as_ref()?.root(), &view.unit.file).ok()?;
-        let source = self.source(self.tabs.iter().find(|t| t.source == path)?.id)?;
+        let lines = view.original.as_ref()?;
         let (faded, origins) = (view.faded_lines(), view.origins());
         let first = view.unit.start.saturating_add(from.min(u32::MAX as usize) as u32);
         let last = view.unit.end.min(first.saturating_add(count.min(u32::MAX as usize) as u32).saturating_sub(1));
         Some((first..=last).filter_map(|number| {
-            let text = source.line_range(number.saturating_sub(1) as usize).and_then(|r| source.copy_range(r))?;
-            let text = text.trim_end_matches(['\n', '\r']).replace('\t', "    ");
+            let text = lines.get(number.checked_sub(view.unit.start)? as usize)?.clone();
             let fade = faded.binary_search_by_key(&number, |(n, _)| *n).ok().and_then(|i| faded.get(i)).map(|(_, by)| *by);
             Some(OriginalLine { number, text, fade, lit: origins.iter().any(|l| l.start <= number && number <= l.end) })
         }).collect())
@@ -235,12 +225,11 @@ impl Session {
     /// on its first row goes back.
     pub fn sketch_key(&self, key: &field_edit::Key, page: usize) -> Option<Command> {
         let view = self.state.sketch.as_ref()?;
-        let plain = !(key.control || key.command || key.alt);
+        if key.control || key.command || key.alt { return None; }
         let sketch = |c: SketchCommand| Some(Command::Sketch(c));
         match key.name {
-            "escape" => return sketch(SketchCommand::Close),
-            "c" if plain => return sketch(SketchCommand::Pick(Pick::Compare)),
-            "n" if plain => return sketch(SketchCommand::Chip(Some(shown_chip(view)))),
+            "c" => return sketch(SketchCommand::Pick(Pick::Compare)),
+            "n" => return sketch(SketchCommand::Chip(Some(shown_chip(view)))),
             _ => {}
         }
         let rows = view.list();
@@ -268,7 +257,8 @@ impl Session {
             "pagedown" => (at.map_or(0, |at| at.saturating_add(page)), right),
             "home" => (0, right),
             "end" => (last, right),
-            "enter" => (at.unwrap_or(0), right),
+            "enter" if at.is_some() => return Some(Command::OpenResultCode),
+            "enter" => (0, right),
             "left" => (at.unwrap_or(0), false),
             "right" => (at.unwrap_or(0), true),
             _ => return None,
@@ -278,8 +268,9 @@ impl Session {
 
     /// The method (or, for [`Scope::Class`], the class) at the caret of the active project file.
     fn sketch_target(&self, scope: Scope) -> Result<(Anchor, String), &'static str> {
-        use super::lineage_work::{NO_PROJECT, NO_PROJECT_FILE};
+        use super::lineage_work::{IN_RESULT, NO_PROJECT, NO_PROJECT_FILE};
         let project = self.state.project.as_ref().ok_or(NO_PROJECT)?;
+        if self.state.result_active() { return Err(IN_RESULT); }
         let tab = self.state.active().ok_or(NO_PROJECT_FILE)?;
         let view = self.state.view(tab.id).ok_or(NO_PROJECT_FILE)?;
         let file = crate::agent::lineage::project_file(project.root(), &tab.source).ok_or(NO_PROJECT_FILE)?;
@@ -333,8 +324,11 @@ impl Session {
 
     pub(super) fn sketch_disabled(&self, id: CommandId) -> Option<&'static str> {
         let view = self.state.sketch.as_ref();
+        if id == CommandId::OpenResultCode { return self.result_code_disabled(); }
         if id == CommandId::FocusAgentPanel { return (view.is_none() && self.state.lineage.is_none() && self.state.chat_closed().is_none()).then_some(NO_PANEL); }
         match command_of(id)? {
+            // In its own tab the command gives the open Sketch's chips the keys.
+            SketchCommand::Open { compare: false } | SketchCommand::OpenClass if view.is_some() && self.state.result_active() => None,
             SketchCommand::Open { compare: false } => self.sketch_target(Scope::Method).err().filter(|_| self.nameless_line().is_none()),
             SketchCommand::OpenClass => self.sketch_target(Scope::Class).err(),
             SketchCommand::Open { compare: true } => {
@@ -391,12 +385,7 @@ impl Session {
                 let Some(view) = self.state.sketch.as_mut() else { return Effect::default() };
                 if !view.select(run, line) { return Effect::default(); }
                 view.chip = None;
-                let (file, at) = (view.unit.file.clone(), view.origins().first().map(|l| l.start));
-                let (Some(at), Some(root)) = (at, self.state.project.as_ref().map(|p| p.root().to_path_buf())) else { return repaint };
-                let Ok(path) = lenz_agent::tools::project_path(&root, &file) else { return repaint };
-                let effect = self.command(Command::OpenAt { path, at: lenz_content::goto::LineColumn { line: at, column: None } });
-                self.sketch_env.seen = self.sketch_file_key();
-                Effect { repaint: true, ..effect }
+                repaint
             }
             SketchCommand::EndCompare => {
                 let Some(view) = self.state.sketch.as_mut().filter(|v| v.comparing || v.runs.len() > 1) else { return Effect::default() };
@@ -469,18 +458,21 @@ impl Session {
     /// and gives its chips the keys; or (`compare`) makes the shown Sketch's chips pick the Case to compare with. The
     /// panel already open on that unit stays as it is.
     fn sketch_open(&mut self, compare: bool, scope: Scope) -> Effect {
-        let repaint = Effect { repaint: true, ..Effect::default() };
         if compare {
             let Some(view) = self.state.sketch.as_mut() else { return Effect::default() };
             view.comparing = true;
             view.chip = Some(shown_chip(view));
-            return repaint;
+            return self.show_result();
+        }
+        if self.state.result_active() && let Some(view) = self.state.sketch.as_mut() {
+            view.chip = Some(shown_chip(view));
+            return Effect { repaint: true, ..Effect::default() };
         }
         let found = self.sketch_target(scope).or_else(|why| (scope == Scope::Method).then(|| self.nameless_target()).flatten().ok_or(why));
         let (unit, label) = match found { Ok(found) => found, Err(why) => return self.command(Command::Notice(why.into())) };
         if let Some(view) = self.state.sketch.as_mut().filter(|v| v.scope == scope && holds(&v.unit, &unit)) {
             view.chip = Some(shown_chip(view));
-            return repaint;
+            return self.show_result();
         }
         // One Agent panel at a time: the panel replaces an open Lineage, and the Sketch before it.
         self.close_lineage();
@@ -489,6 +481,8 @@ impl Session {
         view.id = self.sketch_env.number();
         view.chip = Some(0);
         self.state.sketch = Some(view);
+        self.sketch_read();
+        self.show_result();
         self.sketch_cases()
     }
 
@@ -621,8 +615,10 @@ impl Session {
         view.selected = None;
         view.chip = view.chip.map(|_| shown_chip(&view));
         self.state.sketch = Some(view);
+        self.sketch_read();
         if read_cases { self.sketch_cases(); }
         self.chat_card();
+        self.show_result();
         self.sketch_env.seen = self.sketch_file_key();
         let agent = match self.choose_agent(Feature::Sketch) {
             Ok(agent) => agent,
@@ -754,12 +750,14 @@ impl Session {
         view.compare();
     }
 
-    /// The method's text in its open document, lines `start..=end`.
-    fn sketch_unit_text(&self, unit: &Anchor) -> Option<String> {
-        let root = self.state.project.as_ref()?.root();
-        let path = lenz_agent::tools::project_path(root, &unit.file).ok()?;
-        let tab = self.state.tabs.iter().find(|t| t.source == path)?;
-        lines_text(self.state.source(tab.id)?, unit.start, unit.end)
+    /// The method's text, lines `start..=end`.
+    fn sketch_unit_text(&self, unit: &Anchor) -> Option<String> { Some(self.code_lines(&unit.file, unit.start, unit.end)?.join("\n")) }
+
+    /// Reads the unit's lines again for the Original column.
+    fn sketch_read(&mut self) {
+        let Some(unit) = self.state.sketch.as_ref().map(|v| v.unit.clone()) else { return };
+        let lines = self.code_lines(&unit.file, unit.start, unit.end);
+        if let Some(view) = self.state.sketch.as_mut() { view.original = lines; }
     }
 
     /// Whether the method reads differently now than when run `request` was asked.
@@ -780,24 +778,29 @@ impl Session {
     /// After each input: once the method's file changed, the selected line is cleared and each Sketch's lines are
     /// checked against the new text. Nothing to do without a shown Sketch.
     pub(super) fn sketch_watch(&mut self) -> bool {
-        if !self.state.sketch.as_ref().is_some_and(|v| v.runs.iter().any(|r| r.sketch.is_some())) { return false; }
+        if self.state.sketch.is_none() { return false; }
+        // Behind another tab the file keeps no text: it is compared again once it shows.
         let key = self.sketch_file_key();
-        if key == self.sketch_env.seen { return false; }
-        let first = self.sketch_env.seen.is_none();
+        if key.is_none() || key == self.sketch_env.seen { return false; }
         self.sketch_env.seen = key;
-        if first { return false; }
-        self.sketch_check();
-        true
+        self.sketch_check()
     }
 
-    /// Checks each Sketch's lines against the code as it is now, with no line selected.
-    fn sketch_check(&mut self) {
-        let Some(workspace) = self.agent_workspace() else { return };
-        let Some(view) = self.state.sketch.as_mut() else { return };
-        view.selected = None;
+    /// Checks each Sketch's lines against the code as it is now. When it reads differently no line stays selected.
+    fn sketch_check(&mut self) -> bool {
+        let before = self.state.sketch.as_ref().and_then(|v| v.original.clone());
+        self.sketch_read();
+        let Some(workspace) = self.agent_workspace() else { return false };
+        let Some(view) = self.state.sketch.as_mut() else { return false };
+        let mut changed = view.original != before;
         for run in &mut view.runs {
-            if let Some(sketch) = &run.sketch { run.fresh = Some(sketch.freshness(&workspace)); }
+            let Some(sketch) = &run.sketch else { continue };
+            let fresh = Some(sketch.freshness(&workspace));
+            changed |= run.fresh != fresh;
+            run.fresh = fresh;
         }
+        if changed { view.selected = None; }
+        changed
     }
 
     /// Shows a Sketch that was closed or replaced again, checked against the code as it is now, with the keys on the

@@ -396,6 +396,8 @@ pub struct SketchView {
     pub runs: Vec<Run>,
     /// A method for a Case, or a class for a state.
     pub scope: Scope,
+    /// The unit's lines as last read; none when its file cannot be read.
+    pub original: Option<Vec<String>>,
     /// The selected Sketch line: which run and which line. Its Origins are highlighted in the code.
     pub selected: Option<(usize, usize)>,
     /// Both runs' Sketches lined up, once both are shown.
@@ -407,8 +409,11 @@ impl SketchView {
 
     /// A view that shows the unit and its Cases, before one is picked.
     pub fn chooser(unit: Anchor, label: String, scope: Scope) -> SketchView {
-        SketchView { id: 0, unit, label, cases: Cases::default(), comparing: false, chip: None, runs: Vec::new(), scope, selected: None, comparison: None }
+        SketchView { id: 0, unit, label, cases: Cases::default(), comparing: false, chip: None, runs: Vec::new(), scope, original: None, selected: None, comparison: None }
     }
+
+    /// Its tab's title: `Sketch: cost`.
+    pub fn tab_title(&self) -> String { format!("Sketch: {}", super::chat::rows::visible(&self.label)) }
 
     /// The panel's title: `cost for speed = Speed.EXPRESS`, `cost: speed = A vs speed = B`.
     pub fn title(&self) -> String {
@@ -498,6 +503,9 @@ impl SketchView {
 
     /// The first run Lenz or an Agent works on.
     pub fn working(&self) -> Option<&Run> { self.runs.iter().find(|r| r.status.works()) }
+
+    /// The wait behind a head of the tab, whose run an Agent works on.
+    pub fn waits(&self, head: &str) -> Option<&super::wait::Wait> { self.runs.iter().find(|r| r.status.works() && head.ends_with(&r.status_text())).map(|r| &r.wait) }
 
     /// Whether any run is working.
     pub fn running(&self) -> bool { self.runs.iter().any(|r| r.status.running()) }
@@ -708,11 +716,11 @@ impl SketchView {
         run.log.iter().chain(run.report.as_ref()).cloned().collect()
     }
 
-    /// The header's controls, from the right: Close, and Cancel while a Case runs or its Cases are read. The Cases and
+    /// The header's controls, from the right: Open Code, and Cancel while a Case runs or its Cases are read. The Cases and
     /// Compare are the strip's chips ([`Self::strip`]).
     pub fn controls(&self) -> Vec<(crate::session::CommandId, &'static str)> {
         use crate::session::CommandId;
-        let mut out = vec![(CommandId::CloseSketch, "Close")];
+        let mut out = vec![(CommandId::OpenResultCode, "Open Code")];
         if self.running() || self.cases.loading { out.push((CommandId::CancelSketch, "Cancel")); }
         out
     }

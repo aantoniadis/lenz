@@ -215,7 +215,7 @@ impl Session {
 
     /// Cursor position (line and character column, as Go to Line takes them) or image dimensions.
     pub fn status_position(&self) -> String {
-        let Some(tab) = self.state().active() else {
+        let Some(tab) = self.state().active().filter(|tab| !tab.is_result()) else {
             return String::new();
         };
         if let Some(image) = self.state().view(tab.id()).map(|v| v.snapshot())

@@ -1,4 +1,4 @@
-//! Recording through real keys and clicks: Record from the Lineage pane, the plan's dialog (keys, held keys, Enter
+//! Recording through real keys and clicks: Record from the Lineage's tab, the plan's dialog (keys, held keys, Enter
 //! running nothing, tiny windows in both theme kinds, Escape and a click outside cancelling), the run in a terminal
 //! tab, recorded values in the chips, the hit buttons, and the files a run adds (kept by K, removed by Escape or the
 //! Remove button). A scripted Agent writes a shell driver; the project is a disposable Git repository.
@@ -52,18 +52,27 @@ fn dialog(v: &mut VisualTestContext, f: &Fixture) -> Option<(&'static str, Strin
     f.view.read_with(v, |r, _| match &r.modal { Some(Modal::StatusDetails { kind: Details::Recording, title, text, .. }) => Some((*title, text.clone())), _ => None })
 }
 
-/// Asks the Lineage, clicks the pane's Record button and waits for the plan.
+/// Asks the Lineage or goes to it, clicks its Record button and waits for the plan.
 fn record(cx: &mut TestAppContext, v: &mut VisualTestContext, f: &Fixture) {
     if f.view.read_with(v, |r, _| r.session().state().lineage().is_none()) {
         choose_menu_command(v, f, CommandId::LineageCameFrom);
         settle(cx, f, |r| r.session().state().lineage().is_some_and(|l| l.graph.is_some()));
+    } else {
+        choose_menu_command(v, f, CommandId::FocusAgentPanel);
     }
     draw(v);
-    let at = button(v, f, CommandId::RecordValues).expect("the pane offers Record");
+    let at = button(v, f, CommandId::RecordValues).expect("the tab offers Record");
     v.simulate_click(at, Modifiers::default());
     settle(cx, f, |r| r.session().recording_prompt().is_some() || !r.session().recording());
     draw(v);
     assert_eq!(dialog(v, f).map(|d| d.0), Some(code_core::session::RECORDING_PLAN_TITLE));
+}
+
+/// The value chips in cart.rb, with its tab in front.
+fn chips(cx: &mut TestAppContext, v: &mut VisualTestContext, f: &Fixture) -> Vec<(usize, String)> {
+    back(cx, f, "cart.rb");
+    for _ in 0..2 { draw(v); }
+    f.view.read_with(v, |r, _| r.lineage_painted().0.into_iter().map(|(line, text, _)| (line, text)).collect())
 }
 
 fn finished(cx: &mut TestAppContext, f: &Fixture) {
@@ -85,7 +94,7 @@ fn gui_recording_confirms_its_plan_by_key_runs_and_shows_the_recorded_values(cx:
     v.simulate_keystrokes("x enter tab ctrl-v");
     assert!(dialog(&mut v, &f).is_some());
     assert!(f.view.read_with(&v, |r, _| r.session().state().terminal().tabs().is_empty()), "nothing runs before R");
-    assert!(f.view.read_with(&v, |r, _| !r.session().state().tab_dirty(r.session().state().active().unwrap().id())), "nothing typed reached the document");
+    assert!(f.view.read_with(&v, |r, _| !r.session().state().tabs().iter().any(|t| r.session().state().tab_dirty(t.id()))), "nothing typed reached the document");
     // Tiny windows in both theme kinds still draw it.
     for theme in ["darcula", "github-light"] {
         f.view.update(&mut v, |r, cx| r.dispatch(Command::Theme(ThemeCommand::Select(ThemeSelection::from_id(theme).unwrap())), cx));
@@ -101,19 +110,20 @@ fn gui_recording_confirms_its_plan_by_key_runs_and_shows_the_recorded_values(cx:
     assert!(dialog(&mut v, &f).is_none());
     finished(cx, &f);
     draw(&mut v);
-    let chips = f.view.read_with(&v, |r, _| r.lineage_painted().0);
-    assert!(chips.iter().any(|(_, t, _)| t.contains("count = 5")), "{chips:?}");
-    assert!(chips.iter().any(|(_, t, _)| t.contains("not reached in this run")), "{chips:?}");
+    let shown = chips(cx, &mut v, &f);
+    assert!(shown.iter().any(|(_, t)| t.contains("count = 5")), "{shown:?}");
+    assert!(shown.iter().any(|(_, t)| t.contains("not reached in this run")), "{shown:?}");
     assert_eq!(std::fs::read_to_string(root.join("cart.rb")).unwrap(), CART);
 
     // The hit buttons walk count's two hits.
+    choose_menu_command(&mut v, &f, CommandId::FocusAgentPanel);
     f.view.update(&mut v, |r, cx| r.dispatch(Command::Lineage(code_core::session::LineageCommand::Select(2)), cx));
     draw(&mut v);
     let next = button(&mut v, &f, CommandId::RecordingNextHit).expect("the hit buttons");
     v.simulate_click(next, Modifiers::default());
     draw(&mut v);
-    let chips = f.view.read_with(&v, |r, _| r.lineage_painted().0);
-    assert!(chips.iter().any(|(_, t, _)| t.contains("count = 7")), "{chips:?}");
+    let shown = chips(cx, &mut v, &f);
+    assert!(shown.iter().any(|(_, t)| t.contains("count = 7")), "{shown:?}");
 
     // Escape, and a click outside, cancel the next plans: nothing runs again.
     for dismiss in [false, true] {

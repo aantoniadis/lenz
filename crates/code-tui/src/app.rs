@@ -281,9 +281,6 @@ pub(crate) struct App {
     /// The last left press in the terminal's cells (when, which cell, how many in a row), for word and line selection.
     pub(crate) terminal_clicks: Option<(Instant, (u16, u16), u8)>,
     pub log_scroll: usize,
-    /// Keys go to the Lineage panel's list.
-    #[cfg(feature = "ai")]
-    pub lineage_focus: bool,
     /// The Lineage list's first shown row.
     #[cfg(feature = "ai")]
     pub lineage_scroll: usize,
@@ -309,9 +306,6 @@ pub(crate) struct App {
     /// Whether a press in the conversation is held.
     #[cfg(feature = "ai")]
     pub(crate) chat_pick: bool,
-    /// Keys go to the Sketch panel's list.
-    #[cfg(feature = "ai")]
-    pub sketch_focus: bool,
     /// The Sketch list's first shown row.
     #[cfg(feature = "ai")]
     pub sketch_scroll: usize,
@@ -409,8 +403,6 @@ impl App {
             terminal_clicks: None,
             log_scroll: 0,
             #[cfg(feature = "ai")]
-            lineage_focus: false,
-            #[cfg(feature = "ai")]
             lineage_scroll: 0,
             #[cfg(feature = "ai")]
             lineage_seen: None,
@@ -427,8 +419,6 @@ impl App {
             agent_light: None,
             #[cfg(feature = "ai")]
             chat_pick: false,
-            #[cfg(feature = "ai")]
-            sketch_focus: false,
             #[cfg(feature = "ai")]
             sketch_scroll: 0,
             #[cfg(feature = "ai")]
@@ -872,19 +862,8 @@ impl App {
         }
         if matches!(id, CommandId::ShowTerminal | CommandId::FocusTerminal | CommandId::NewTerminal | CommandId::NextTerminal | CommandId::PreviousTerminal) { self.log_focus = false; }
         if id == CommandId::ToggleActivityLog {
-            #[cfg(feature = "ai")]
-            { self.lineage_focus = false; self.sketch_focus = false; }
             self.log_focus = !self.session.state().activity_log_shown();
             self.log_scroll = 0;
-        }
-        // A Lineage question's panel takes the keys, as the Activity Log's does when shown.
-        #[cfg(feature = "ai")]
-        if matches!(id, CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore)
-            && self.session.disabled(id).is_none()
-        {
-            self.lineage_focus = true;
-            self.lineage_scroll = 0;
-            self.log_focus = false;
         }
         // A command acts on the explorer's highlighted row, which only this adapter knows.
         if id.targets_explorer() {
@@ -903,9 +882,10 @@ impl App {
                     return;
                 }
                 self.dispatch(command);
-                // The Sketch panel takes the keys, its chips first; it gives them back when it has no room to show.
+                // The tab of a Lineage or a Sketch takes the keys, and so does the code it opens.
                 #[cfg(feature = "ai")]
-                if matches!(id, CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare) && self.session.state().sketch().is_some() { self.focus_sketch(); }
+                if matches!(id, CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore
+                    | CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare) && self.session.state().result_active() || id == CommandId::OpenResultCode { self.leave_panels(); }
                 if id == CommandId::LocateFile {
                     self.tree_shown = true;
                     self.focus = Focus::Tree;
@@ -1086,7 +1066,7 @@ impl App {
             }
             InterfaceAction::FocusAgentPanel => {
                 #[cfg(feature = "ai")]
-                self.focus_agent_panel();
+                self.show_result();
                 return
             }
             InterfaceAction::PasteTerminalPath => Prompt::TerminalPath,
@@ -1894,9 +1874,7 @@ impl App {
             Event::Paste(text) => {
                 if self.log_focus && self.modal.is_none() && !self.session.state().terminal().focused() { return false; }
                 #[cfg(feature = "ai")]
-                if self.lineage_focus && self.session.state().lineage().is_some() && self.modal.is_none() && !self.session.state().terminal().focused() { return false; }
-                #[cfg(feature = "ai")]
-                if self.sketch_focus && self.session.state().sketch().is_some() && self.modal.is_none() && !self.session.state().terminal().focused() { return false; }
+                if self.result_keys() { return false; }
                 #[cfg(feature = "ai")]
                 if self.chat_paste(&text) { return true; }
                 if self.modal.is_some() {
@@ -3101,9 +3079,7 @@ impl App {
             return;
         }
         #[cfg(feature = "ai")]
-        if self.lineage_focus && self.session.state().lineage().is_some() && self.lineage_key(key) { return; }
-        #[cfg(feature = "ai")]
-        if self.sketch_focus && self.session.state().sketch().is_some() && self.sketch_key(key) { return; }
+        if self.result_key(key) { return; }
         #[cfg(feature = "ai")]
         if self.chat_key(key) { return; }
         if self.modal.is_none() && self.focus == Focus::Text {
@@ -4089,17 +4065,13 @@ impl App {
             return;
         }
         #[cfg(feature = "ai")]
-        if self.layout.lineage.contains(point) && self.session.state().lineage().is_some() { return self.lineage_mouse(event); }
-        #[cfg(feature = "ai")]
-        if self.layout.sketch.contains(point) && self.session.state().sketch().is_some() { return self.sketch_mouse(event); }
+        if (self.layout.lineage.contains(point) || self.layout.sketch.contains(point)) && self.session.state().result_pane().is_some() { return self.result_mouse(event); }
         #[cfg(feature = "ai")]
         if self.layout.chat.area.contains(point) && self.session.state().chat().is_some_and(|v| v.shown) { return self.chat_mouse(event); }
         if self.layout.activity.contains(point) && self.session.state().activity_log_shown() {
             let maximum = self.session.state().activity_log_rows(self.layout.activity.width.saturating_sub(2) as usize).len().saturating_sub(self.layout.activity.height.saturating_sub(1) as usize);
             match event.kind {
                 MouseEventKind::Down(MouseButton::Left) => {
-                    #[cfg(feature = "ai")]
-                    { self.lineage_focus = false; self.sketch_focus = false; }
                     self.log_focus = true;
                     self.terminal_command(code_core::terminal::Command::Focus(false));
                     if let Some((id, _)) = self.layout.controls.iter().find(|(_, rect)| rect.contains(point)) { self.run(*id); }
@@ -4112,8 +4084,6 @@ impl App {
         }
         if event.kind == MouseEventKind::Down(MouseButton::Left) {
             self.log_focus = false;
-            #[cfg(feature = "ai")]
-            { self.lineage_focus = false; self.sketch_focus = false; }
             if self.session.state().terminal().focused() { self.terminal_command(code_core::terminal::Command::Focus(false)); }
         }
         if self.session.state().completion().is_some() && self.layout.completion_doc.contains(point) {
@@ -4684,7 +4654,7 @@ impl App {
             (None,Some(Modal {kind:Prompt::Details {kind:Details::Reconcile,..},..})) => self.modal=None,
             _=>{}
         }
-        // The Case picker shows while the core keeps it; once a Case is asked, the Sketch panel takes the keys.
+        // The Case picker shows while the core keeps it; once a Case is asked, the Sketch's tab takes the keys.
         #[cfg(feature = "ai")]
         match (self.session.state().case_picker().is_some(), &self.modal) {
             // Set directly: `prompt` dispatches, and a dispatch syncs the prompts again.
@@ -4692,7 +4662,7 @@ impl App {
                 reveal_selection: true, error: None, capture: None, selected: false, caret: None, editors: [None; 2] }),
             (false, Some(Modal { kind: Prompt::CasePicker, .. })) => {
                 self.modal = None;
-                if self.session.state().sketch().is_some() { self.focus_sketch(); }
+                if self.session.state().sketch().is_some() { self.leave_panels(); }
             }
             _ => {}
         }

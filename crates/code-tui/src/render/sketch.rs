@@ -1,16 +1,17 @@
-//! The Sketch panel at the bottom and the Case picker: the core's Sketch ([`code_core::agent::sketch`]) drawn in
-//! cells. The panel shows the unit's Cases as chips, the original beside the Sketch (its lines that cannot run marked
+//! The Sketch in its tab and the Case picker: the core's Sketch ([`code_core::agent::sketch`]) drawn in cells. The tab
+//! shows the unit's Cases as chips, the original beside the Sketch (its lines that cannot run marked
 //! and dim, those the picked line came from lit), or a Compare's two Cases; narrow ones show the Sketch alone and a
 //! Compare unified (`-` and `+`). `Other…` opens the picker, which lists the proposed Cases and a typed one. Which
 //! rows and columns things take ([`code_core::agent::sketch::panel`]) and what the keys do come from the core; the
-//! adapter keeps only scroll and focus.
+//! adapter keeps only scroll.
 use super::*;
+use super::result::light;
 use code_core::agent::chat::rows::{self, legible, lift, quiet};
 use code_core::agent::sketch::panel;
 use code_core::agent::sketch::{fade_mark, Cell, ChipState, Part, Pick, Picker, SketchView, Tint};
 use code_core::session::{PickerCommand, SketchCommand};
-use crate::app::{core_key, key_press};
-use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
+use crate::app::core_key;
+use crossterm::event::{KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 
 /// Draws a row's parts in `area` on `bg`: the code or the step, its value as a chip, dim places and marks.
 pub(super) fn parts_at(buf: &mut Buffer, area: Rect, parts: Vec<(String, Part)>, stale: bool, bg: u32, p: &Palette) {
@@ -24,116 +25,32 @@ pub(super) fn parts_at(buf: &mut Buffer, area: Rect, parts: Vec<(String, Part)>,
 }
 
 impl App {
-    /// Gives the Sketch panel the keys, taking them from every other panel and from the terminal.
-    pub(crate) fn focus_sketch(&mut self) {
-        if self.session.state().terminal().focused() { self.terminal_command(code_core::terminal::Command::Focus(false)); }
-        (self.sketch_focus, self.lineage_focus, self.log_focus) = (true, false, false);
-    }
-
-    /// Gives the open Lineage or Sketch panel the keys, or opens the one closed last again. Only one that is on screen: a key must not reach (and Escape
-    /// close) one that is not.
-    pub(crate) fn focus_agent_panel(&mut self) {
-        if !self.layout.sketch.is_empty() { self.focus_sketch(); }
-        else if !self.layout.lineage.is_empty() {
-            self.focus_sketch();
-            (self.sketch_focus, self.lineage_focus) = (false, true);
-        } else {
-            let state = self.session.state();
-            if state.lineage().is_none() && state.sketch().is_none() && let Some((kind, view)) = state.chat_closed() { self.open_card(kind, view); }
-        }
-    }
-
-    /// An Agent panel's title row in `area`: its controls from the right, as many as fit, then its title. The columns
-    /// left for the title.
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn panel_header(&self, buf: &mut Buffer, geometry: &mut Geometry, area: Rect, title: &str, controls: Vec<(CommandId, &'static str)>, focused: bool, p: &Palette) -> usize {
-        fill(buf, Rect::new(area.x, area.y, area.width, 1), style(p.fg, p.header_bg));
-        let mut x = area.right();
-        for (id, label) in controls {
-            let width = label.width() as u16 + 2;
-            if x.saturating_sub(area.x) < width + 8 { break; }
-            x -= width;
-            let rect = Rect::new(x, area.y, width, 1);
-            let fg = if self.session.disabled(id).is_some() { quiet(p, p.header_bg) } else { legible(p, p.accent, p.header_bg) };
-            line(buf, rect, &format!(" {label} "), style(fg, p.header_bg));
-            geometry.controls.push((id, rect));
-        }
-        let room = x.saturating_sub(area.x + 1);
-        let fg = if focused { legible(p, p.accent, p.header_bg) } else { p.fg };
-        line(buf, Rect::new(area.x + 1, area.y, room, 1), &code_core::chrome::ellipsize(title, usize::from(room)), style(fg, p.header_bg));
-        usize::from(room)
-    }
-
-    /// A key while the Sketch panel has focus. `false` passes it on: it leaves the panel.
-    pub(crate) fn sketch_key(&mut self, key: KeyEvent) -> bool {
-        if key_press(key).and_then(|press| self.session.key_command(&press)) == Some(CommandId::FindAction)
-            || matches!(key.code, KeyCode::Tab | KeyCode::BackTab | KeyCode::F(10))
-        {
-            self.sketch_focus = false;
-            return false;
-        }
-        let page = usize::from(self.layout.sketch_list.height).max(1);
-        if let Some(Some(command)) = core_key(key, |press| self.session.sketch_key(press, page)) { self.dispatch(command); }
-        true
-    }
-
-    /// A pointer event over the Sketch panel: a control or a chip runs, a line is selected (in a Compare, on the side
-    /// clicked), the wheel scrolls the column under it.
-    pub(crate) fn sketch_mouse(&mut self, event: MouseEvent) {
-        let point = ratatui::layout::Position::new(event.column, event.row);
-        let (list, original) = (self.layout.sketch_list, self.layout.sketch_original);
-        let Some(view) = self.session.state().sketch() else { return };
-        match event.kind {
-            MouseEventKind::Down(MouseButton::Left) => {
-                let index = self.sketch_scroll + usize::from(event.row.saturating_sub(list.y));
-                let right = original.is_empty() && self.layout.sketch_divider.is_some_and(|x| event.column > x);
-                let line = if list.contains(point) { view.select_row(&view.list(), index, right) } else { None };
-                self.focus_sketch();
-                if let Some((id, _)) = self.layout.controls.iter().find(|(_, rect)| rect.contains(point)) { return self.run(*id); }
-                let chip = self.layout.sketch_chips.iter().find(|(rect, _)| rect.contains(point)).map(|(_, pick)| SketchCommand::Pick(*pick));
-                if let Some(command) = chip.or(line) { self.dispatch(Command::Sketch(command)); }
-            }
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let (scroll, count) = if original.contains(point) { (&mut self.sketch_lines, view.original_len()) } else { (&mut self.sketch_scroll, view.list().len()) };
-                let most = count.saturating_sub(usize::from(list.height));
-                *scroll = if event.kind == MouseEventKind::ScrollUp { scroll.saturating_sub(3) } else { (*scroll + 3).min(most) };
-            }
-            _ => {}
-        }
-    }
-
-    pub(super) fn draw_sketch(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, body: &mut Rect, p: &Palette) {
+    pub(super) fn draw_sketch(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
         let state = self.session.state();
-        let height = panel::height(usize::from(body.height)) as u16;
-        // Not on screen: the keys go back to the text, never to a panel nobody sees.
-        let Some(view) = state.sketch().filter(|_| height > 0 && body.width > 2) else {
-            self.sketch_focus = false;
-            if state.sketch().is_none() { self.sketch_seen = None; }
-            return;
-        };
-        let area = Rect::new(body.x, body.bottom().saturating_sub(height), body.width, height);
-        body.height = body.height.saturating_sub(height);
+        if state.sketch().is_none() { self.sketch_seen = None; }
+        let Some((view, area)) = state.sketch().zip(self.result_area(geometry)) else { return };
+        let focused = self.result_keys();
         geometry.sketch = area;
         let buf = frame.buffer_mut();
         let (ground, dim, failed) = (lift(p), quiet(p, p.sidebar_bg), legible(p, p.error, p.sidebar_bg));
         fill(buf, area, style(p.fg, p.sidebar_bg));
         let inner = Rect::new(area.x + 1, area.y + 1, area.width - 2, area.height - 1);
         let cols = usize::from(inner.width);
-        // The header, then what the panel is beside its title.
+        // The header, then what the tab is beside its title.
         let title = view.title();
-        let room = self.panel_header(buf, geometry, area, &title, view.controls(), self.sketch_focus, p);
+        let room = self.result_header(buf, geometry, area, &title, view.controls(), focused, p);
         let wide = title.width() + 2;
         if wide + SketchView::BADGE.width() < room { line(buf, Rect::new(inner.x + wide as u16, area.y, (room - wide) as u16, 1), SketchView::BADGE, style(quiet(p, p.header_bg), p.header_bg)); }
 
         let strip = view.strip();
         let readable = state.sketch_original(0, 1).is_some();
-        let plan = view.plan(&strip, cols, usize::from(height), readable);
+        let plan = view.plan(&strip, cols, usize::from(area.height), readable);
         if let Some(wide) = plan.lead { line(buf, Rect::new(inner.x, inner.y, wide as u16, 1), &code_core::chrome::ellipsize(&strip.lead, wide), style(dim, p.sidebar_bg)); }
         // A Case is on a ground of its own, the shown one in brackets, the one the keys are on selected.
         for placed in &plan.chips {
             let Some(chip) = strip.chips.get(placed.chip) else { continue };
             let rect = Rect::new(inner.x + placed.columns.start as u16, inner.y + placed.row as u16, placed.columns.len() as u16, 1);
-            let keys = self.sketch_focus && view.chip == Some(placed.chip);
+            let keys = focused && view.chip == Some(placed.chip);
             let (shown, case) = (chip.state == ChipState::Shown, matches!(chip.pick, Pick::Case(_)));
             let bg = if keys { p.selected_bg } else if shown || case { ground } else { p.sidebar_bg };
             let fg = if chip.state == ChipState::Off { quiet(p, bg) } else if shown || !case { legible(p, p.accent, bg) } else { p.fg };
@@ -151,7 +68,11 @@ impl App {
         for (n, pair) in plan.heads.iter().enumerate() {
             for (column, head) in [left, right].into_iter().zip(pair) {
                 let Some((text, bad)) = head else { continue };
-                line(buf, Rect::new(column.x, heads + n as u16, column.width, 1), &code_core::chrome::ellipsize(text, usize::from(column.width)), style(if *bad { failed } else { dim }, p.sidebar_bg));
+                let (at, shown) = (Rect::new(column.x, heads + n as u16, column.width, 1), code_core::chrome::ellipsize(text, usize::from(column.width)));
+                match view.waits(text) {
+                    Some(wait) => light(buf, at, &shown, p.sidebar_bg, wait.since().elapsed(), p),
+                    None => line(buf, at, &shown, style(if *bad { failed } else { dim }, p.sidebar_bg)),
+                }
             }
         }
         let bottom = area.bottom() - u16::from(plan.footer.is_some());
@@ -195,7 +116,7 @@ impl App {
                 line(buf, Rect::new(right.x, list.y + n as u16, right.width, 1), text, style(if *bad { failed } else { dim }, p.sidebar_bg));
             }
         }
-        let keys_on_list = self.sketch_focus && view.chip.is_none();
+        let keys_on_list = focused && view.chip.is_none();
         for (n, row) in rows.iter().skip(self.sketch_scroll).take(visible).enumerate() {
             let y = list.y + n as u16;
             let holds = |cell: Option<&Cell>| cell.is_some_and(|c| Some((c.run, c.line)) == view.selected);
@@ -250,11 +171,11 @@ impl App {
         self.sync_picker();
     }
 
-    /// The core closed the picker (a Case asked, Escape): so does the modal, and the Sketch panel takes the keys.
+    /// The core closed the picker (a Case asked, Escape): so does the modal, and the Sketch's tab takes the keys.
     fn sync_picker(&mut self) {
         if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::CasePicker) && self.session.state().case_picker().is_none() {
             self.modal = None;
-            if self.session.state().sketch().is_some() { self.focus_sketch(); }
+            if self.session.state().sketch().is_some() { self.leave_panels(); }
         }
     }
 

@@ -44,14 +44,15 @@ fn ask(s: &mut Session) { s.dispatch(Command::Lineage(LineageCommand::Ask { dire
 
 fn answered(agent: Vec<String>) -> ScriptedAgent { ScriptedAgent { answers: agent, ..Default::default() } }
 
-/// Waits for the file Replay opened.
-fn opened(s: &mut Session, name: &str) {
-    settle(s, |s| s.state().loading().is_none() && s.state().current_source().is_some_and(|d| d.source().ends_with(name)));
+/// The code shown above the steps: its file, and the step's lines without their indentation.
+fn code(s: &Session) -> (String, Vec<(u32, String)>) {
+    let code = view(s).code.clone().expect("the step's code");
+    (code.file.clone(), code.rows(5).into_iter().filter(|r| r.2).map(|r| (r.0, r.1.trim().to_owned())).collect())
 }
 
 
 #[test]
-fn a_question_runs_the_agent_and_replay_steps_from_origin_to_target_opening_each_step() {
+fn a_question_runs_the_agent_in_its_own_tab_and_replay_steps_from_origin_to_target() {
     let d = tempfile::tempdir().unwrap();
     let mut f = fixture(d.path(), LOCAL, answered(vec![answer()]), None);
     let s = &mut f.s;
@@ -68,6 +69,14 @@ fn a_question_runs_the_agent_and_replay_steps_from_origin_to_target_opening_each
     ask(s);
     assert_eq!(view(s).title(), "Where did count come from?");
     assert!(view(s).status.running());
+    // It has a tab of its own from the start, with the asked line; nothing that needs a text works in it.
+    assert_eq!((s.state().result_tab().map(Tab::title), s.state().result_pane(), s.state().result_active()), (Some("Trace back: count".into()), Some(0), true));
+    assert_eq!(code(s), ("cart.rb".into(), vec![(4, "@total = count * 2".into())]));
+    assert!(s.state().current().is_none() && s.state().loading().is_none() && !s.state().tab_dirty(s.state().result_tab().unwrap().id()));
+    for id in [CommandId::Save, CommandId::FindInFile, CommandId::Reload, CommandId::Undo, CommandId::Copy, CommandId::SelectAll, CommandId::ToggleBookmark, CommandId::AnnotateBlame, CommandId::Definition] {
+        assert!(s.disabled(id).is_some(), "{id:?} needs a text");
+    }
+    assert_eq!(s.disabled(CommandId::LineageCameFrom), Some(crate::session::LINEAGE_IN_RESULT));
     assert_eq!(s.disabled(CommandId::CancelLineage), None);
     settle(s, |s| view(s).status == Status::Done);
     let v = view(s);
@@ -81,15 +90,14 @@ fn a_question_runs_the_agent_and_replay_steps_from_origin_to_target_opening_each
     let pack = s.lineage_packs_for_test().first().cloned().unwrap_or_default();
     assert!(pack.contains("line 4 of cart.rb") && !pack.contains("@total = count * 2"), "the Agent reads the asked code itself: {pack}");
 
-    // Replay's moves open each step's file at its line; End then Up steps back once from the last.
+    // Replay's moves stay in the tab and show each step's code; End then Up steps back once from the last.
     s.dispatch(Command::Lineage(LineageCommand::ToggleReplay));
     assert_eq!(view(s).view, View::Replay);
     assert_eq!(s.command_menu().iter().find(|a| a.id == CommandId::LineageReplay).and_then(|a| a.on), Some(true));
-    opened(s, "orders.rb");
+    assert_eq!(code(s), ("orders.rb".into(), vec![(3, "qty = params[:qty]".into())]));
     assert_eq!(s.disabled(CommandId::LineageBack), Some("Replay is at the first step"));
     s.dispatch(Command::Lineage(LineageCommand::Step(Step::Next)));
-    opened(s, "cart.rb");
-    assert_eq!(view(s).step, 1);
+    assert_eq!((view(s).step, code(s).0.as_str(), s.state().result_active()), (1, "cart.rb", true));
     s.dispatch(Command::Lineage(LineageCommand::Step(Step::Last)));
     assert_eq!(s.disabled(CommandId::LineageNext), Some("Replay is at the last step"));
     assert_eq!(view(s).pointer(), Some(("cart.rb", 4)));
@@ -97,6 +105,10 @@ fn a_question_runs_the_agent_and_replay_steps_from_origin_to_target_opening_each
     assert_eq!((view(s).step, view(s).pointer()), (2, Some(("cart.rb", 3))));
     assert_eq!(view(s).ledger().iter().map(|e| (e.name.as_str(), e.value.as_str(), e.note.as_str())).collect::<Vec<_>>(),
         [("params[:qty]", "\"3\"", "source · request"), ("qty", "\"3\"", "passed from params[:qty]"), ("count", "3", "assigned from qty")]);
+    // Enter opens the step's code at its line; the result stays in its tab.
+    assert_eq!(s.action(CommandId::OpenResultCode), crate::actions::CatalogAction::Command(Command::OpenResultCode));
+    open(s, Command::OpenResultCode, "cart.rb");
+    assert_eq!((s.state().selection().map(|c| s.state().current().unwrap().line_of(c.head)), s.state().result_pane()), (Some(2), None));
     // The pointer and chips of the open tab: Replay's step line, and the steps so far at their lines.
     let tab = s.state().active().map(|t| t.id).expect("cart.rb");
     assert_eq!(s.state().lineage_pointer(tab), Some(2), "line 3, counted from 0");
@@ -106,9 +118,10 @@ fn a_question_runs_the_agent_and_replay_steps_from_origin_to_target_opening_each
     assert_eq!(s.state().lineage_pointer(tab), Some(2), "the diagram's selected step keeps it");
     assert_eq!(s.state().lineage_chips(tab).len(), 3, "the tree's chips: every step of the file");
     s.dispatch(Command::Lineage(LineageCommand::ToggleReplay));
-    opened(s, "cart.rb");
+    s.dispatch(Command::ShowResult);
+    assert!(s.state().result_active());
     s.dispatch(Command::Lineage(LineageCommand::Select(0)));
-    opened(s, "orders.rb");
+    open(s, Command::OpenResultCode, "orders.rb");
     assert_eq!(view(s).step, 0);
     let tab = s.state().active().map(|t| t.id).expect("orders.rb");
     assert_eq!(s.state().lineage_chips(tab).iter().map(|c| c.line).collect::<Vec<_>>(), vec![3], "Replay's origin only");
@@ -117,8 +130,45 @@ fn a_question_runs_the_agent_and_replay_steps_from_origin_to_target_opening_each
     assert_eq!(view(s).step, 0, "a node the graph does not have changes nothing");
 
     s.dispatch(Command::Lineage(LineageCommand::Close));
-    assert!(s.state().lineage().is_none());
+    assert!(s.state().lineage().is_none() && s.state().result_tab().is_none(), "the tab goes with it");
     assert!(s.disabled(CommandId::LineageReplay).is_some());
+    assert!(s.state().current_source().is_some_and(|d| d.source().ends_with("orders.rb")), "the file in front stays");
+}
+
+/// The tab closes, moves and splits as any other; closing it stops the work, and no session restores it.
+#[test]
+fn the_results_tab_closes_splits_and_is_never_restored() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, answered(vec![answer()]), None);
+    let s = &mut f.s;
+    f.agent.hold.store(true, Ordering::Relaxed);
+    ask(s);
+    settle(s, |s| matches!(view(s).status, Status::Asking { .. }));
+    s.dispatch(Command::Close);
+    assert!(s.state().lineage().is_none() && s.state().result_tab().is_none());
+    settle(s, |s| s.state().current_source().is_some_and(|d| d.source().ends_with("cart.rb")));
+    f.agent.hold.store(false, Ordering::Relaxed);
+    ask(s);
+    settle(s, |s| view(s).status == Status::Done);
+    // Split, the result goes to the new pane and its code stays; a step's code opens beside it.
+    s.dispatch(Command::Split(Split::Columns));
+    settle(s, |s| s.state().loading().is_none() && s.state().shown(0).is_some_and(|t| s.state().view(t.id()).is_some()));
+    assert_eq!((s.state().result_pane(), s.state().focused_pane(), s.state().tabs.len()), (Some(1), 1, 2));
+    s.dispatch(Command::Lineage(LineageCommand::Select(0)));
+    open(s, Command::OpenResultCode, "orders.rb");
+    assert_eq!((s.state().result_pane(), s.state().focused_pane()), (Some(1), 0));
+    // A new question takes the same tab, where it is.
+    back(s, "orders.rb");
+    s.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(12) }));
+    let before = s.state().result_tab().map(Tab::id);
+    ask(s);
+    assert_eq!((s.state().result_tab().map(Tab::id), s.state().result_active(), s.state().result_tab().map(Tab::title)), (before, true, Some("Trace back: params".into())));
+    s.capture_workspace();
+    let kept = s.state().places.workspace.clone().expect("a workspace");
+    assert!(kept.tabs.iter().all(|t| !t.path.to_string_lossy().contains("lenz:")), "{kept:?}");
+    s.dispatch(Command::OpenRoot(d.path().join("session")));
+    settle(s, |s| s.state().project.as_ref().is_some_and(|p| p.root().ends_with("session")));
+    assert!(s.state().lineage().is_none() && s.state().result_tab().is_none(), "another folder's result goes");
 }
 
 /// An Agent with Lenz's tools reads what it needs, so no code goes; a guided one answers from the pack alone.
@@ -257,9 +307,11 @@ fn a_new_question_replaces_the_old_one_and_a_changed_line_refuses_the_result() {
     ask(&mut f.s);
     settle(&mut f.s, |s| matches!(view(s).status, Status::Asking { .. }));
     let first = view(&f.s).request;
+    back(&mut f.s, "cart.rb");
     // Asked again (narrowed): the first question's work stops and its result would be dropped.
     f.s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: Some(Filter::WhyNil) }));
     assert!(view(&f.s).request > first);
+    back(&mut f.s, "cart.rb");
     assert_eq!(view(&f.s).title(), "Where did count come from? (why can this be nil?)");
     settle(&mut f.s, |s| matches!(view(s).status, Status::Asking { .. }));
     // The asked line is edited while the Agent works: its answer is about code that is no longer there.
@@ -279,11 +331,10 @@ fn a_new_question_resets_replay_and_selection() {
     ask(&mut f.s);
     settle(&mut f.s, |s| view(s).status == Status::Done);
     f.s.dispatch(Command::Lineage(LineageCommand::ToggleReplay));
-    opened(&mut f.s, "orders.rb");
     f.s.dispatch(Command::Lineage(LineageCommand::Step(Step::Last)));
-    opened(&mut f.s, "cart.rb");
     assert_eq!(view(&f.s).step, 3);
-    // From the last step's line (cart.rb:4, the caret now at its start), ask again.
+    // From the last step's line, ask again.
+    open(&mut f.s, Command::OpenResultCode, "cart.rb");
     f.s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
     ask(&mut f.s);
     let v = view(&f.s);
@@ -306,8 +357,8 @@ fn a_name_is_asked_about_with_the_caret_right_after_it_too() {
     assert_eq!(f.s.disabled(CommandId::LineageCameFrom), None, "double-clicked");
     f.s.dispatch(Command::ClickSelect { at: word.head, clicks: 1 });
     assert_eq!(f.s.disabled(CommandId::LineageGoesTo), None, "a caret right after the name");
-    ask(&mut f.s);
     let name = f.s.state().current().unwrap().copy_range(word.range());
+    ask(&mut f.s);
     assert_eq!(Some(view(&f.s).label.clone()), name);
 }
 
@@ -343,10 +394,12 @@ fn a_remote_agent_waits_for_the_first_send_confirmation_and_cancel_sends_nothing
     assert!(f.s.lineage_packs_for_test().is_empty());
 
     // Asked again and sent: the answer is shown; Close while confirming would also have dismissed the dialog.
+    back(&mut f.s, "cart.rb");
     ask(&mut f.s);
     settle(&mut f.s, |s| view(s).status == Status::Confirming);
     f.s.dispatch(Command::Lineage(LineageCommand::Close));
     assert_eq!(f.s.consent_text(), None, "closing the Lineage dismisses its confirmation");
+    back(&mut f.s, "cart.rb");
     ask(&mut f.s);
     settle(&mut f.s, |s| view(s).status == Status::Confirming);
     f.s.dispatch(Command::ConsentChoice(crate::session::ConsentChoice::Send));
@@ -371,6 +424,7 @@ fn an_answer_is_cached_and_a_second_question_reads_it_without_asking() {
     assert_eq!(view(&f.s).report.as_deref(), Some("From the cache: local · qwen"));
     assert_eq!(f.agent.asked.lock().unwrap().len(), 1, "the Agent was asked once");
     // A narrowed question is not the cached one.
+    back(&mut f.s, "cart.rb");
     f.s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: Some(Filter::WritesBefore) }));
     settle(&mut f.s, |s| view(s).status == Status::Done);
     assert_eq!(f.agent.asked.lock().unwrap().len(), 2);

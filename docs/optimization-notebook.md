@@ -91,6 +91,10 @@ start no program for an Agent; with it off the same (`strace` of both apps, 12 s
 Not measured: launch and memory with the setting on, frames on a physical display, GPU memory, real Agents over the
 network, macOS and Windows.
 
+On 2026-12-19 the Lineage and the Sketch moved from a bottom panel into an editor tab. `ai_panes_perf` follows them
+there (`gui_ai_panes` schema 3): its frames hold the tab alone, without the file's text beside it, so they do not
+compare with the numbers above. Not measured yet: those frames, and the repaint every 80 ms while an Agent works.
+
 ## AI code understanding — 2026-12-18
 
 Lenz Code with the `ai` feature (Lineage, Sketch, Recording, the AI Agents dialog) against `main`'s merge base

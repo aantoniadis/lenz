@@ -1,4 +1,4 @@
-//! Sketch through the terminal's real keys, pastes, clicks and the wheel: the panel from the command palette with its
+//! Sketch through the terminal's real keys, pastes, clicks and the wheel: its tab from the command palette with its
 //! Cases as chips, `Other…` and its picker, the original beside the Sketch's lines with values and Origins, the
 //! editor's fades and Origin highlight, Compare side by side and unified, tiny terminals, scroll clamping, Cancel and
 //! dismissal. A scripted Agent answers; no file changes.
@@ -41,7 +41,7 @@ fn palette(a: &mut App, label: &str) {
 /// Opens the panel from the palette and waits for its Cases: no dialog, and the keys are on its chips.
 fn open_panel(a: &mut App, label: &str) {
     palette(a, label);
-    assert!(a.modal.is_none() && a.sketch_focus, "the panel opens and takes the keys");
+    assert!(a.modal.is_none() && a.result_keys(), "its tab opens and takes the keys");
     settle(a, |a| a.session.state().sketch().is_some_and(|v| !v.cases.loading));
     draw(a, 120, 30);
 }
@@ -73,8 +73,18 @@ fn control(a: &App, id: CommandId) -> ratatui::layout::Rect {
 
 fn rows(screen: &str, width: usize) -> Vec<String> { screen.chars().collect::<Vec<_>>().chunks(width).map(|r| r.iter().collect()).collect() }
 
+/// The screen with the code of `name` in front; the Sketch's tab comes back with the keys.
+fn code(a: &mut App, name: &str) -> String {
+    back(a, name);
+    let screen = draw_screen(a, 120, 30);
+    palette(a, "Go to Lineage or Sketch");
+    draw(a, 120, 30);
+    assert!(a.result_keys());
+    screen
+}
+
 fn unchanged(a: &mut App, root: &Path) {
-    settle(a, |a| a.session.state().loading().is_none());
+    back(a, "shipping.rb");
     assert_eq!(std::fs::read_to_string(root.join("shipping.rb")).unwrap(), SHIPPING);
     assert_eq!(std::fs::read_to_string(root.join("orders.rb")).unwrap(), ORDERS);
     let d = a.session.state().current_source().expect("a document is open");
@@ -88,12 +98,12 @@ fn tui_ai_features_off_takes_the_sketch_panel_its_marks_and_the_status_item_away
     open_panel(&mut a, "Sketch for Case");
     keys(&mut a, &[KeyCode::Right, KeyCode::Enter]);
     settle(&mut a, |a| run_done(a, 0));
-    let tab = a.session.state().active().unwrap().id();
+    let tab = a.session.state().tabs().iter().find(|t| t.title() == "shipping.rb").unwrap().id();
     let screen = draw_screen(&mut a, 120, 30);
     assert!(screen.contains("AI: local") && screen.contains(FADE_LEGEND), "{screen}");
     assert!(!a.session.state().sketch_fades(tab).is_empty());
 
-    // The panel has the keys: F10 leaves it for the palette, where the setting reads on.
+    // The tab has the keys: F10 leaves it for the palette, where the setting reads on.
     key(&mut a, KeyCode::F(10), KeyModifiers::NONE);
     palette(&mut a, "AI Features");
     assert!(!a.session.state().ai_on());
@@ -114,8 +124,9 @@ fn tui_ai_features_off_takes_the_sketch_panel_its_marks_and_the_status_item_away
 
     palette(&mut a, "AI Features");
     assert!(a.session.state().ai_on() && a.session.state().sketch().is_none(), "on again, nothing comes back by itself");
+    settle(&mut a, |a| a.session.disabled(CommandId::SketchCase).is_none());
     open_panel(&mut a, "Sketch for Case");
-    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    a.run(CommandId::Close);
     assert!(a.session.state().sketch().is_none());
     unchanged(&mut a, &root);
 }
@@ -144,7 +155,7 @@ fn tui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks() {
     key(&mut a, KeyCode::Down, KeyModifiers::NONE);
     key(&mut a, KeyCode::Down, KeyModifiers::NONE);
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
-    assert!(a.modal.is_none() && a.sketch_focus, "the panel takes the keys");
+    assert!(a.modal.is_none() && a.result_keys(), "the tab takes the keys");
     settle(&mut a, |a| run_done(a, 0));
     let screen = draw_screen(&mut a, 120, 30);
     if std::env::var_os("LENZ_SHOW").is_some() { for r in rows(&screen, 120) { eprintln!("{r}"); } }
@@ -154,22 +165,23 @@ fn tui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks() {
     assert!(line.trim_end().ends_with("← L7–8"), "its Origins end at the right edge: {line}");
     // The Original column fades the same lines as the editor, with the same marks.
     let original = a.layout.sketch_original;
-    let beside: Vec<String> = rows(&screen, 120)[original.y as usize..original.bottom() as usize].iter().map(|r| r.chars().take(original.width as usize).collect()).collect();
+    let beside: Vec<String> = rows(&screen, 120)[original.y as usize..original.bottom() as usize].iter().map(|r| r.chars().skip(original.x as usize).take(original.width as usize).collect()).collect();
     assert!(beside.iter().any(|r| r.contains(" 5 × ") && r.contains("return 0")) && beside.iter().any(|r| r.contains(" 9 ~ ") && r.contains("else")), "{beside:#?}");
     // The editor dims and marks faded lines: `return 0` cannot run, the Agent says the else does not.
-    let pane = a.layout.panes.first().map(|g| g.text).unwrap();
+    let screen = code(&mut a, "shipping.rb");
     let shown = rows(&screen, 120);
-    assert!(shown.iter().skip(pane.y as usize).any(|r| r.contains('×') && r.contains("return 0")), "{screen}");
-    assert!(shown.iter().skip(pane.y as usize).any(|r| r.contains('~') && r.contains("else")), "{screen}");
+    assert!(shown.iter().any(|r| r.contains('×') && r.contains("return 0")), "{screen}");
+    assert!(shown.iter().any(|r| r.contains('~') && r.contains("else")), "{screen}");
 
-    // Typing and pasting go to the panel, never into the document.
+    // Typing and pasting go nowhere, least of all into the document.
     for c in ['x', 'y'] { key(&mut a, KeyCode::Char(c), KeyModifiers::NONE); }
     a.handle(Event::Paste("must not reach the document".into()));
     unchanged(&mut a, &root);
+    let tab = a.session.state().active().unwrap().id();
+    palette(&mut a, "Go to Lineage or Sketch");
 
     // Down leaves the chips for the list, then selects the second line: its Origins are highlighted in the editor and
     // lit in the Original column; End then Up; a click on a row.
-    let tab = a.session.state().active().unwrap().id();
     key(&mut a, KeyCode::Down, KeyModifiers::NONE);
     assert_eq!(selected(&a), Some((0, 0)));
     key(&mut a, KeyCode::Down, KeyModifiers::NONE);
@@ -186,25 +198,29 @@ fn tui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks() {
     click(&mut a, list.x + 4, list.y);
     assert_eq!(selected(&a), Some((0, 0)));
 
-    // A click in the editor leaves the panel; Escape there does not close it; Escape in the panel does.
-    let pane = a.layout.panes.first().map(|g| g.text).unwrap();
-    click(&mut a, pane.x + 2, pane.y);
-    assert!(!a.sketch_focus);
-    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
-    assert!(a.session.state().sketch().is_some());
-    // The command gives the panel the keys back, and so does a click on it.
-    palette(&mut a, "Focus Lineage or Sketch");
-    assert!(a.sketch_focus);
+    // A click on the selected line opens its code, and Enter too; the command gives the Sketch the keys back.
+    draw(&mut a, 120, 30);
+    click(&mut a, list.x + 4, list.y);
+    settle(&mut a, |a| a.session.state().loading().is_none() && a.session.state().current_source().is_some());
+    assert!(!a.result_keys());
+    palette(&mut a, "Go to Lineage or Sketch");
+    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
+    assert!(!a.result_keys());
+    palette(&mut a, "Go to Lineage or Sketch");
+    // Tab goes on to the explorer, and a click comes back. Escape keeps the tab; closing it ends the Sketch.
     key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
-    assert!(!a.sketch_focus);
+    assert!(!a.result_keys());
     draw(&mut a, 120, 30);
     let list = a.layout.sketch_list;
     click(&mut a, list.x + 2, list.y + 1);
-    assert!(a.sketch_focus);
+    assert!(a.result_keys() && selected(&a) == Some((0, 1)));
     key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
-    assert!(a.session.state().sketch().is_none(), "Escape in the panel closes the Sketch");
+    assert!(a.session.state().sketch().is_some());
+    a.run(CommandId::Close);
+    assert!(a.session.state().sketch().is_none());
+    settle(&mut a, |a| a.session.state().loading().is_none());
     let screen = draw_screen(&mut a, 120, 30);
-    assert!(!a.sketch_focus && !screen.contains("cost for speed") && !screen.contains('×'), "{screen}");
+    assert!(!a.result_keys() && !screen.contains("cost for speed") && !screen.contains('×'), "{screen}");
     unchanged(&mut a, &root);
 }
 
@@ -280,7 +296,7 @@ fn tui_sketch_compare_side_by_side_and_unified_in_narrow_terminals() {
 }
 
 #[test]
-fn tui_sketch_panel_and_picker_clamp_and_survive_tiny_terminals() {
+fn tui_sketch_tab_and_picker_clamp_and_survive_tiny_terminals() {
     let dir = tempfile::tempdir().unwrap();
     let (mut a, root) = sketch_app(dir.path());
     // The picker at tiny sizes: drawn without panics, dismissed by Escape, which leaves the panel behind it.
@@ -307,14 +323,12 @@ fn tui_sketch_panel_and_picker_clamp_and_survive_tiny_terminals() {
         let count = a.session.state().sketch().map_or(0, |v| v.list().len());
         assert!(a.sketch_scroll <= count.saturating_sub(a.layout.sketch_list.height as usize), "{w}x{h}: scroll {}", a.sketch_scroll);
     }
-    // A short panel shows one row: the selection stays in view, the wheel stops at the last row.
-    draw(&mut a, 60, 14);
+    // A short terminal shows one or two rows: the selection stays in view, the wheel stops at the last row.
+    draw(&mut a, 60, 8);
     let list = a.layout.sketch_list;
     assert!(list.height >= 1 && list.height < 3, "{list:?}");
-    assert!(!a.sketch_focus, "a terminal with no room for the panel took the keys back");
-    palette(&mut a, "Focus Lineage or Sketch");
     keys(&mut a, &[KeyCode::Down, KeyCode::End]);
-    draw(&mut a, 60, 14);
+    draw(&mut a, 60, 8);
     let shown = a.session.state().sketch().and_then(|v| v.selected_row(&v.list())).unwrap();
     assert!((a.sketch_scroll..a.sketch_scroll + list.height as usize).contains(&shown), "the selected row is shown");
     let count = a.session.state().sketch().map_or(0, |v| v.list().len());
@@ -342,7 +356,7 @@ fn tui_sketch_cancel_from_the_header_while_the_agent_works() {
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     settle(&mut a, |a| a.session.state().sketch().is_some_and(|v| matches!(v.runs.first().map(|r| &r.status), Some(Status::Asking { .. }))));
     let screen = draw_screen(&mut a, 100, 24);
-    assert!(screen.contains("Asking local…"), "{screen}");
+    assert!(screen.contains("Asking local…") && a.agent_light.is_some(), "a light moves over it:\n{screen}");
     let cancel = control(&a, CommandId::CancelSketch);
     click(&mut a, cancel.x + 1, cancel.y);
     let screen = draw_screen(&mut a, 100, 24);
@@ -375,8 +389,8 @@ fn tui_sketch_class_proposes_states_and_its_panel_asks_another_state_or_compares
     settle(&mut a, |a| run_done(a, 0));
     let screen = draw_screen(&mut a, 120, 30);
     assert!(screen.contains("Order for status = :paid") && rows(&screen, 120).iter().any(|r| r.contains("@status = :shipped  = :shipped") && r.trim_end().ends_with("← L11–12")), "{screen}");
-    let pane = a.layout.panes.first().map(|g| g.text).unwrap();
-    assert!(rows(&screen, 120).iter().skip(pane.y as usize).any(|r| r.contains('×') && r.contains("raise 'not paid'")), "{screen}");
+    let screen = code(&mut a, "order.rb");
+    assert!(rows(&screen, 120).iter().any(|r| r.contains('×') && r.contains("raise 'not paid'")), "{screen}");
 
     // `n` in the panel goes to the shown state's chip; `c` compares with a second state, and again goes back to one.
     keys(&mut a, &[KeyCode::Down, KeyCode::Char('n')]);
@@ -387,7 +401,7 @@ fn tui_sketch_class_proposes_states_and_its_panel_asks_another_state_or_compares
     key(&mut a, KeyCode::Char('c'), KeyModifiers::NONE);
     draw(&mut a, 120, 30);
     assert_eq!(a.layout.sketch_chips.len(), 5);
-    key(&mut a, KeyCode::Esc, KeyModifiers::NONE);
+    a.run(CommandId::Close);
     assert!(a.session.state().sketch().is_none());
     settle(&mut a, |a| a.session.state().loading().is_none());
     assert_eq!(std::fs::read_to_string(root.join("order.rb")).unwrap(), ORDER, "the class file is unchanged");

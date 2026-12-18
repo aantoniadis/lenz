@@ -153,6 +153,15 @@ fn alt_home_and_end_jump_picker_rows_without_editing_query() {
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     settle(&mut a, |a| a.session.state().active().is_some_and(|t| t.loaded() && t.source() == dir.path().join("a_item.txt")));
 }
+/// Goes to the open tab of the file `name`, and waits for its text.
+#[cfg(feature = "ai")]
+fn back(a: &mut App, name: &str) {
+    let tab = a.session.state().tabs().iter().find(|t| t.title() == name).map(|t| t.id()).unwrap_or_else(|| panic!("no tab {name}"));
+    a.dispatch(Command::ActivateTab(tab));
+    a.leave_panels();
+    settle(a, |a| a.session.state().loading().is_none() && a.session.state().current_source().is_some_and(|d| d.source().ends_with(name)));
+}
+
 pub(crate) fn settle(app: &mut App, done: impl Fn(&App) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !done(app) {

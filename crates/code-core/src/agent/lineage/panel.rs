@@ -16,7 +16,7 @@ use crate::session::CommandId;
 /// The rows the body keeps while the narration and the last row may have the others.
 const BODY: usize = 3;
 /// The narration's rows, at most.
-const NARRATION: usize = 2;
+const NARRATION: usize = 4;
 /// The columns from which the stepping controls are words.
 const WORDS: usize = 120;
 /// The fewest columns the value's path is shown in.
@@ -85,8 +85,12 @@ pub struct Entry {
 pub struct Plan {
     /// How the run goes, or the step it is on; `true` for a failure.
     pub status: Option<Head>,
-    /// The path the value takes, and its column in the status row.
+    /// The Agent works: a light moves over the status ([`crate::agent::wait::color`]).
+    pub live: bool,
+    /// The path the value takes, or how long the Agent has worked, and its column in the status row.
     pub crumb: Option<(usize, String)>,
+    /// The rows of code around the step, under a row that says where it is; 0: neither.
+    pub strip: usize,
     /// The narration's rows: the same at every step, so the body stays in place.
     pub narration: usize,
     /// Replay's left column's columns, the steps', beside the values so far; none: the list alone.
@@ -161,14 +165,15 @@ impl LineageView {
         Some(out)
     }
 
-    /// The header's controls, from the right: Close, what stops or starts work, the other view (`whole` is what the
-    /// adapter calls the one that shows every step), the steps, and a loop's hits last, as only some steps have them.
+    /// The header's controls, from the right: the step's code, what stops or starts work, the other view (`whole` is
+    /// what the adapter calls the one that shows every step), the steps, and a loop's hits last, as only some steps
+    /// have them.
     pub fn controls(&self, recording: bool, cols: usize, whole: &'static str) -> Vec<(CommandId, &'static str)> {
-        let mut out = vec![(CommandId::CloseLineage, "Close")];
-        if self.status.running() { out.push((CommandId::CancelLineage, "Cancel")); }
+        if self.status.running() { return vec![(CommandId::CancelLineage, "Cancel")]; }
+        let mut out = vec![(CommandId::OpenResultCode, "Open Code")];
         if self.graph.is_none() { return out; }
         if recording { out.push((CommandId::CancelRecording, "Stop Recording")); }
-        else if !self.status.running() { out.push((CommandId::RecordValues, "Record")); }
+        else { out.push((CommandId::RecordValues, "Record")); }
         out.push((CommandId::LineageReplay, if self.view == View::Replay { whole } else { "Replay" }));
         let words = cols >= WORDS;
         out.extend([(CommandId::LineageLast, "Last", ">|"), (CommandId::LineageNext, "Next", ">"), (CommandId::LineageBack, "Back", "<"), (CommandId::LineageFirst, "First", "|<")]
@@ -183,25 +188,36 @@ impl LineageView {
     pub fn plan(&self, cols: usize, rows: usize) -> Plan {
         let below = rows.saturating_sub(1);
         let graph = self.graph.is_some();
-        let status = (below > 1).then(|| (one_line(&self.status_line()), matches!(self.status, Status::Failed(_))));
+        let waits = self.wait.line(&self.status);
+        let live = waits.is_some();
+        let status = (below > 1).then(|| (waits.unwrap_or_else(|| one_line(&self.status_line())), matches!(self.status, Status::Failed(_))));
         let left = below - usize::from(status.is_some());
         // A short panel keeps the row a second one would take for its list.
-        let narration = match left.saturating_sub(BODY) { _ if !graph => 0, spare @ 0..=1 => spare, 2..=3 => 1, _ => NARRATION };
+        let most = match left.saturating_sub(BODY) { _ if !graph => 0, spare @ 0..=1 => spare, 2..=3 => 1, _ => (left / 8).clamp(2, NARRATION) };
+        // No more than the step with the most to say takes, so every step leaves the body in its place.
+        let narration = self.graph.iter().flat_map(|g| &g.steps).filter_map(|&n| Some(self.tell(n, cols, most)?.rows.len())).max().unwrap_or(0);
         let left = left - narration;
-        let footer = if graph && left > BODY { self.footer() } else { Vec::new() };
+        let footer = if graph && left > BODY { self.footer(cols) } else { Vec::new() };
         let left = left - usize::from(!footer.is_empty());
+        // The chain is what the tab is for: the code around the step takes about a quarter of it.
+        let strip = if self.code.is_some() { match left { 0..=11 => 0, 12..=17 => 3, 18..=27 => 5, _ => 7 } } else { 0 };
+        let left = left - if strip > 0 { strip + 1 } else { 0 };
         let split = (graph && self.view == View::Replay && cols >= TWO_COLUMNS).then_some(cols / 2);
         let heads = (split.is_some() && left > BODY).then_some(["Steps, from where the value starts", "Values so far"]);
         let from = status.as_ref().map(|(text, _)| width(text) + 3).filter(|from| from + CRUMB <= cols);
-        let crumb = from.and_then(|from| Some((from, ellipsize(&one_line(&self.breadcrumb()?), cols - from))));
+        let beside = || if live { Some(self.wait.meter(std::time::Instant::now())) } else { self.breadcrumb().map(|b| one_line(&b)) };
+        let crumb = from.and_then(|from| Some((from, ellipsize(&beside()?, cols - from))));
         let notes = if graph { Vec::new() } else { self.notes(cols, status.as_ref().is_none_or(|(text, _)| width(text) > cols)) };
-        Plan { status, crumb, narration, split, heads, footer, notes }
+        Plan { status, live, crumb, strip, narration, split, heads, footer, notes }
     }
 
-    fn footer(&self) -> Vec<(String, Option<Badge>)> {
-        let values = if self.recording.is_some() { "values are from your run" } else { "values are the Agent's examples" };
-        let keys = if self.view == View::Replay { "←→ steps · r shows every step · Esc closes" } else { "←→ steps · r replays · Esc closes" };
-        vec![("── Verified by Lenz".into(), Some(Badge::Verified)), ("┄┄ Claimed by the Agent".into(), Some(Badge::Claimed)), (format!("{values} · {keys}"), None)]
+    /// What the marks mean, the keys, then whose the values are: as many as `cols` columns hold whole.
+    fn footer(&self, cols: usize) -> Vec<(String, Option<Badge>)> {
+        let values = if self.recording.is_some() { "Values are from your run" } else { "Values are the Agent's examples" };
+        let keys = if self.view == View::Replay { "Enter opens the code · r shows every step" } else { "Enter opens the code · r replays" };
+        let mut left = cols;
+        [("── Verified by Lenz", Some(Badge::Verified)), ("┄┄ Claimed by the Agent", Some(Badge::Claimed)), (keys, None), (values, None)].into_iter()
+            .take_while(|(text, _)| { let fits = width(text) <= left; left = left.saturating_sub(width(text) + 3); fits }).map(|(text, badge)| (text.to_owned(), badge)).collect()
     }
 
     /// What the run reported, and why it failed where the status row does not hold it.
@@ -216,7 +232,11 @@ impl LineageView {
 
     /// The step the panel is on in at most `most` rows of `cols` columns.
     pub fn narration(&self, cols: usize, most: usize) -> Option<Narration> {
-        let node = self.selected.filter(|_| most > 0)?;
+        self.tell(self.selected?, cols, most)
+    }
+
+    fn tell(&self, node: usize, cols: usize, most: usize) -> Option<Narration> {
+        if most == 0 { return None; }
         let graph = self.graph.as_ref()?;
         let step = graph.nodes.get(node)?;
         let badge = self.badge(node);
@@ -255,6 +275,12 @@ impl LineageView {
         out.push((format!("  {}", note.into_iter().flatten().collect::<Vec<_>>().join(" · ")), Part::Note));
         if let Some((file, line, _)) = self.lines(row.node) { out.push((format!("  {file}:{line}"), Part::Origins)); }
         out
+    }
+
+    /// The list in rows of at most `cols` columns: for each, its place in [`Self::rows`] and its parts. A value that does
+    /// not fit beside its name goes on rows of its own.
+    pub fn list(&self, rows: &[Row], cols: usize) -> Vec<(usize, Vec<(String, Part)>)> {
+        rows.iter().enumerate().flat_map(|(i, row)| spread(self.row_parts(row, i, cols), cols).into_iter().map(move |parts| (i, parts))).collect()
     }
 
     /// Whether a row of the list recedes: its lines changed, Replay has not come to it, or it is shown higher up.
@@ -296,6 +322,18 @@ impl Entry {
         let value = match &self.was { Some(was) => (format!("{was} → {}", self.value), Part::Changed), None => (self.value.clone(), Part::Value) };
         vec![(if self.current { "▸ " } else { "  " }.into(), Part::Dim), (self.name.clone(), Part::Text), ("  ".into(), Part::Dim), value, (format!("  {}", self.note), Part::Origins)]
     }
+}
+
+/// A row's parts on as many rows of `cols` columns as its value needs: [`fit`] drops and cuts the rest of it.
+pub fn spread(parts: Vec<(String, Part)>, cols: usize) -> Vec<Vec<(String, Part)>> {
+    let value = |p: &Part| matches!(p, Part::Value | Part::Changed);
+    // What it is and where give way to a value that fits beside the name.
+    let wide = |parts: &[(String, Part)]| parts.iter().filter(|(_, p)| !matches!(p, Part::Note | Part::Origins)).map(|(t, _)| width(t)).sum::<usize>();
+    let Some((text, part)) = parts.iter().find(|(_, p)| value(p)).filter(|_| wide(&parts) > cols).cloned() else { return vec![fit(parts, cols)] };
+    let indent = parts.first().map_or(0, |(lead, _)| width(lead)).min(cols / 3);
+    let rest = parts.into_iter().filter(|(_, p)| !value(p)).collect();
+    let rows = wrapped(&text, cols.saturating_sub(indent + 2).max(1));
+    std::iter::once(fit(rest, cols)).chain(rows.into_iter().map(|at| vec![(" ".repeat(indent + 1), Part::Dim), (text.get(at).unwrap_or_default().trim_end().to_owned(), part)])).collect()
 }
 
 fn source_label(kind: SourceKind) -> &'static str {

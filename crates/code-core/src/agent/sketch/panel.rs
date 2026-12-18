@@ -128,8 +128,8 @@ impl SketchView {
         let word = self.scope.case_word();
         let text = match self.runs.first() {
             Some(run) if run.sketch.is_some() && !self.faded_lines().is_empty() => FADE_LEGEND.to_owned(),
-            Some(run) if run.sketch.is_some() => format!("↑↓ choose a line · n another {word} · c compares · Esc closes"),
-            _ => format!("←→ choose a {word} · Enter sketches it · Esc closes"),
+            Some(run) if run.sketch.is_some() => format!("↑↓ choose a line · n another {word} · c compares · Enter opens the code"),
+            _ => format!("←→ choose a {word} · Enter sketches it"),
         };
         Footer { text, tints: Vec::new() }
     }

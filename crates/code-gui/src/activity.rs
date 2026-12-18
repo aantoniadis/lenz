@@ -9,15 +9,8 @@ pub(super) struct ActivityLayout {
     pub visible: usize,
 }
 impl ReaderView {
-    /// The panels above the status bar: the Lineage or Sketch pane and the Activity Log.
-    pub(super) fn activity_height(&self) -> f32 { self.log_height() + self.lineage_height() + self.sketch_height() }
-    /// No Lineage or Sketch pane without the `ai` feature.
-    #[cfg(not(feature = "ai"))]
-    pub(super) fn sketch_height(&self) -> f32 { 0.0 }
-    #[cfg(not(feature = "ai"))]
-    pub(super) fn lineage_height(&self) -> f32 { 0.0 }
-    /// The Activity Log's height alone.
-    pub(super) fn log_height(&self) -> f32 {
+    /// The Activity Log's height, above the status bar.
+    pub(super) fn activity_height(&self) -> f32 {
         if !self.session.state().activity_log_shown() { return 0.0; }
         let available = (self.height - self.status_h() - toolbar_h() - line_h()).max(0.0);
         ((available / 3.0 / line_h()).floor().min(9.0).max(if available >= 3.0 * line_h() { 2.0 } else { 0.0 })) * line_h()
@@ -66,7 +59,7 @@ impl ReaderView {
         (!label.is_empty()).then(|| (Bounds { origin: point(px(right - width), px(self.height - self.status_h())), size: size(px(width), px(self.status_h())) }, label, unavailable))
     }
     pub(super) fn activity_layout(&mut self) -> Option<ActivityLayout> {
-        let height = self.log_height();
+        let height = self.activity_height();
         if height == 0.0 { return None; }
         let top = self.height - self.status_h() - height;
         let bounds = Bounds { origin: point(px(0.0), px(top)), size: size(px(self.width), px(height)) };

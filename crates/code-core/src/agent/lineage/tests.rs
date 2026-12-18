@@ -182,6 +182,11 @@ fn the_ledger_keeps_one_value_for_each_name_and_shows_what_a_step_changes() {
 fn the_panel_gives_up_its_last_row_then_the_narration_and_never_the_body() {
     let mut v = view();
     let shape = |v: &LineageView, cols: usize, rows: usize| { let p = v.plan(cols, rows); (p.status.is_some(), p.narration, p.heads.is_some(), p.footer.len()) };
+    // With one row to say at every step one is kept; the longest step decides.
+    assert_eq!(shape(&v, 100, 40), (true, 1, false, 3));
+    v.graph.as_mut().unwrap().nodes[1].explanation = "It is read from the form as text. ".repeat(12);
+    assert_eq!((shape(&v, 100, 40), shape(&v, 60, 40).1), ((true, 4, false, 3), 4));
+    let shape = |v: &LineageView, cols: usize, rows: usize| { let p = v.plan(cols, rows); (p.status.is_some(), p.narration, p.heads.is_some(), p.footer.len()) };
     assert_eq!(shape(&v, 100, 12), (true, 2, false, 3));
     assert_eq!(shape(&v, 100, 9), (true, 2, false, 3));
     assert_eq!(shape(&v, 100, 8), (true, 1, false, 3), "a fourth list row before a second row of words");
@@ -221,13 +226,13 @@ fn the_panel_gives_up_its_last_row_then_the_narration_and_never_the_body() {
 fn the_controls_keep_their_places_while_stepping() {
     let mut v = view();
     let labels = |v: &LineageView, cols: usize| v.controls(false, cols, "Tree").into_iter().map(|(_, label)| label).collect::<Vec<_>>();
-    assert_eq!(labels(&v, 160), ["Close", "Record", "Replay", "Last", "Next", "Back", "First"]);
+    assert_eq!(labels(&v, 160), ["Open Code", "Record", "Replay", "Last", "Next", "Back", "First"]);
     v.replay();
-    assert_eq!(labels(&v, 80), ["Close", "Record", "Tree", ">|", ">", "<", "|<"]);
+    assert_eq!(labels(&v, 80), ["Open Code", "Record", "Tree", ">|", ">", "<", "|<"]);
     assert_eq!(v.controls(true, 160, "Tree")[1].1, "Stop Recording");
     v.status = Status::Asking { agent: "local".into() };
     v.graph = None;
-    assert_eq!(labels(&v, 160), ["Close", "Cancel"]);
+    assert_eq!(labels(&v, 160), ["Cancel"]);
 }
 
 #[test]
@@ -339,4 +344,76 @@ fn a_lineage_in_words_holds_recorded_values_only_for_an_agent_on_this_machine() 
     let told = v.told(false).unwrap();
     assert!(!told.contains("7001") && !told.contains("84012") && !told.contains("= 50"), "{told}");
     assert!(LineageView::new(2, v.question.clone(), "x".into(), None).told(true).is_none());
+}
+
+/// Nothing is cut in the cards, none is outside the columns or on another, and every hand-off is drawn, at every width
+/// that holds a card.
+#[test]
+fn the_cards_hold_every_name_and_value_whole_at_every_width() {
+    let mut v = view();
+    let long = "[{ challengeId: 12, rank: 3, points: 120, bestQuery: 'SELECT * FROM orders', difficulty: 'medium' }]";
+    {
+        let graph = v.graph.as_mut().unwrap();
+        graph.nodes[2].value = Some(Value::illustrative(long));
+        graph.nodes[0].label = "a_rather_long_name_for_a_price_before_tax_and_discount".into();
+        // price is used once more at the end: a hand-off past the sum.
+        graph.edges.push(edge(0, 3));
+    }
+    assert_eq!(v.chart(29), chart::Chart::default(), "no room for a card beside the two lanes");
+    for cols in 30..200 {
+        let c = v.chart(cols);
+        assert_eq!((c.cards.len(), c.wires.len()), (4, 4), "{cols}");
+        for card in &c.cards {
+            let text = card.cols - chart::PAD;
+            assert!(card.left + card.cols <= c.right && c.right <= cols && card.top + card.high <= c.high, "{cols}: {card:?}");
+            assert!(card.name.iter().chain(&card.value).all(|row| lenz_content::wrap::width(row) <= text), "{cols}: {card:?}");
+            assert!(lenz_content::wrap::width(&card.what) + 2 + lenz_content::wrap::width(&card.place) <= text + 2, "{cols}: {card:?}");
+            let squeeze = |rows: &[String]| rows.concat().replace(' ', "");
+            assert_eq!(squeeze(&card.name), v.name(card.node).replace(' ', ""), "{cols}");
+            assert_eq!(squeeze(&card.value), v.value(card.node).unwrap().0.replace(' ', ""), "{cols}");
+            for other in c.cards.iter().filter(|o| o.node != card.node) {
+                let apart = card.left + card.cols <= other.left || other.left + other.cols <= card.left || card.top + card.high <= other.top || other.top + other.high <= card.top;
+                assert!(apart, "{cols}: {card:?} on {other:?}");
+            }
+        }
+        for wire in &c.wires { assert!(c.cards[wire.from].top < c.cards[wire.to].top, "{cols}: the value goes down"); }
+    }
+    let wide = v.chart(160);
+    assert_eq!(wide.cards.iter().map(|c| c.node).collect::<Vec<_>>(), [0, 1, 2, 3]);
+    assert!(wide.cards[0].top == wide.cards[1].top && wide.cards[0].left < wide.cards[1].left, "two sources beside each other");
+    assert_eq!(wide.wires.iter().map(|w| w.lane).collect::<Vec<_>>(), [None, None, None, Some(0)], "the one past the sum has a lane");
+    assert_eq!((wide.cards[1].beside, wide.cards[1].value.clone(), wide.cards[1].place.as_str()), (true, vec!["3".to_owned()], "orders.rb:4"));
+    assert!(v.chart(40).cards[1].top > v.chart(40).cards[0].top, "narrow: one under the other");
+    // A whole file as a value ends somewhere.
+    v.graph.as_mut().unwrap().nodes[2].value = Some(Value::illustrative(long.repeat(40)));
+    let card = v.chart(80).cards[2].clone();
+    assert!(card.value.len() == 12 && card.value[11].ends_with('…'));
+}
+
+#[test]
+fn a_list_puts_a_value_that_does_not_fit_on_rows_of_its_own() {
+    let mut v = view();
+    let long = "[{ challengeId: 12, rank: 3, points: 120, bestQuery: 'SELECT * FROM orders' }]";
+    v.graph.as_mut().unwrap().nodes[0].value = Some(Value::illustrative(long));
+    v.replay();
+    let rows = v.rows();
+    let list = v.list(&rows, 44);
+    let said = |parts: &[(String, Part)]| parts.iter().map(|(t, _)| t.as_str()).collect::<String>();
+    assert_eq!(list.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 0, 0, 0, 1, 2, 3], "{list:?}");
+    assert!(said(&list[0].1).starts_with("▶  1. price") && said(&list[1].1).trim_start().starts_with("[{ challengeId: 12,"));
+    assert_eq!(list[1..4].iter().map(|(_, parts)| said(parts)).collect::<String>().replace(' ', ""), long.replace(' ', ""));
+    assert!(said(&list[4].1).starts_with("   2. qty  3"), "a short value stays beside its name, without where it is: {:?}", list[4]);
+    assert!(list.iter().all(|(_, parts)| lenz_content::wrap::width(&said(parts)) <= 44));
+}
+
+#[test]
+fn the_code_of_a_step_shows_around_its_lines_without_their_indentation() {
+    let lines = ["    def add(qty)", "      count = qty.to_i", "", "      @total = count * 2", "    end", "  end"].map(String::from).to_vec();
+    let code = Code { file: "cart.rb".into(), start: 4, end: 4, first: 1, lines };
+    assert_eq!(code.place(), "cart.rb:4");
+    assert_eq!(code.rows(3), [(3, "", false), (4, "  @total = count * 2", true), (5, "end", false)]);
+    assert_eq!(code.rows(9).len(), 6);
+    assert_eq!(code.rows(9)[0], (1, "  def add(qty)", false));
+    assert_eq!(Code::wanted(1, 1), (1, 5));
+    assert_eq!(Code::wanted(40, 900), (36, 56), "a step on a whole file reads a screen of it");
 }

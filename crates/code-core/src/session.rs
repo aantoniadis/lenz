@@ -115,12 +115,15 @@ pub use agents_work::TestAgentsHost;
 #[path = "session/lineage.rs"]
 mod lineage_work;
 #[cfg(feature = "ai")]
-pub use lineage_work::{LineageCommand, LineageEvent, NO_NAME as LINEAGE_NO_NAME, NO_PROJECT as LINEAGE_NO_PROJECT, NO_PROJECT_FILE as LINEAGE_NO_PROJECT_FILE};
+pub use lineage_work::{LineageCommand, LineageEvent, IN_RESULT as LINEAGE_IN_RESULT, NO_NAME as LINEAGE_NO_NAME, NO_PROJECT as LINEAGE_NO_PROJECT, NO_PROJECT_FILE as LINEAGE_NO_PROJECT_FILE};
 #[cfg(all(feature = "ai", any(test, feature = "test-support")))]
 pub use lineage_work::{lineage_demo, ScriptedAgent};
 #[cfg(feature = "ai")]
 #[path = "session/sketch.rs"]
 mod sketch_work;
+#[cfg(feature = "ai")]
+#[path = "session/result_tab.rs"]
+mod result_tab;
 #[cfg(feature = "ai")]
 pub use sketch_work::{PickerCommand, SketchCommand, SketchEvent, NO_CLASS as SKETCH_NO_CLASS, NO_METHOD as SKETCH_NO_METHOD};
 #[cfg(all(feature = "ai", any(test, feature = "test-support")))]
@@ -753,6 +756,12 @@ pub enum Command {
     /// A Lineage question, a Replay move or a Lineage panel action ([`State::lineage`]).
     #[cfg(feature = "ai")]
     Lineage(LineageCommand),
+    /// The tab of the open Lineage or Sketch comes to the front.
+    #[cfg(feature = "ai")]
+    ShowResult,
+    /// Opens the code of the result's selected step or line.
+    #[cfg(feature = "ai")]
+    OpenResultCode,
     /// Sketch for Case…: the Case picker, a Case's run, Compare and the panel's actions ([`State::sketch`]).
     #[cfg(feature = "ai")]
     Sketch(SketchCommand),
@@ -1064,6 +1073,8 @@ pub enum CommandId {
     CloseLineage,
     /// Gives the open Lineage or Sketch panel the keys.
     FocusAgentPanel,
+    /// Open the code of the Lineage's selected step, or of what the Sketch's selected line came from.
+    OpenResultCode,
     /// Sketch the method at the caret for a Case: Lenz proposes Cases, the user picks or types one.
     SketchCase,
     /// Sketch the class (module, Bash file) at the caret for one state of its fields.
@@ -1337,7 +1348,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 338] = [
+    pub const ALL: [CommandId; 339] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1502,6 +1513,7 @@ impl CommandId {
         Self::CancelLineage,
         Self::CloseLineage,
         Self::FocusAgentPanel,
+        Self::OpenResultCode,
         Self::SketchCase,
         Self::SketchClass,
         Self::SketchCompare,
@@ -1825,7 +1837,8 @@ impl CommandId {
             Self::LineageReplay => "Replay Lineage",
             Self::CancelLineage => "Cancel Lineage",
             Self::CloseLineage => "Close Lineage",
-            Self::FocusAgentPanel => "Focus Lineage or Sketch",
+            Self::FocusAgentPanel => "Go to Lineage or Sketch",
+            Self::OpenResultCode => "Open the Step's Code",
             Self::SketchCase => "Sketch for Case…",
             Self::SketchClass => "Sketch Class for State…",
             Self::SketchCompare => "Compare Cases…",
@@ -4665,7 +4678,7 @@ impl Session {
             CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore | CommandId::LineageFirst
             | CommandId::LineageBack | CommandId::LineageNext | CommandId::LineageLast | CommandId::LineageReplay | CommandId::CancelLineage
             | CommandId::CloseLineage => self.lineage_disabled(id),
-            CommandId::FocusAgentPanel | CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
+            CommandId::FocusAgentPanel | CommandId::OpenResultCode | CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
             CommandId::RecordValues | CommandId::CancelRecording | CommandId::RecordingPreviousHit | CommandId::RecordingNextHit => self.recording_disabled(id),
             CommandId::AiChat | CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::ChatCopySelection
             | CommandId::WidenChat | CommandId::NarrowChat => self.chat_disabled(id),
@@ -5822,7 +5835,7 @@ impl Session {
         self.vim_group_edit = false;
         effect.repaint |= retire_messages;
         #[cfg(feature = "ai")]
-        { effect.repaint |= self.sketch_watch() | self.lineage_watch(); }
+        { effect.repaint |= self.sketch_watch() | self.lineage_watch() | self.result_watch(); }
         self.prepare_clipboard_text(&mut effect);
         if self.closed {
             self.file_clipboard.cancel();
@@ -6766,6 +6779,8 @@ impl Session {
             Command::Split(split) => {
                 let was = self.state.settings.split.replace(split);
                 self.save_settings();
+                // A result has one tab: it goes to the new pane, and the code it is about stays.
+                if was.is_none() && let Some(id) = self.state.active().filter(|t| t.is_result()).map(Tab::id) { return self.move_tab(id, 1 - self.state.focused, 0); }
                 if was.is_none() && let Some(t) = self.state.active() {
                     // The new pane shows the active source too, at the same place, sharing its snapshot.
                     let pane = 1 - self.state.focused;
@@ -7491,6 +7506,10 @@ impl Session {
             Command::ReloadAgents => self.reload_agents(),
             #[cfg(feature = "ai")]
             Command::Lineage(command) => self.lineage(command),
+            #[cfg(feature = "ai")]
+            Command::ShowResult => self.show_result(),
+            #[cfg(feature = "ai")]
+            Command::OpenResultCode => self.open_result_code(),
             #[cfg(feature = "ai")]
             Command::Sketch(command) => self.sketch(command),
             #[cfg(feature = "ai")]
@@ -10925,7 +10944,7 @@ impl Session {
         self.places_file = None;
         // A Lineage is about the folder it was asked in, and so are a chat's turns and references.
         #[cfg(feature = "ai")]
-        { self.close_lineage(); self.chat_reset(); self.chat_forget_mention(); }
+        { self.close_lineage(); self.close_sketch(); self.chat_reset(); self.chat_forget_mention(); }
         self.state.project = Some(Project::new(root.clone(), generation, self.state.settings.folders_first));
         // Trust is decided on the folder with its links resolved (one lookup as it opens); a dialog about the folder
         // before it does not apply.
@@ -11553,7 +11572,7 @@ impl Session {
 
     /// Where the reader is now, for history.
     fn here(&self) -> Option<Location> {
-        self.state.active().filter(|t| t.comparison_side.is_none()).map(|t| self.state.location(t))
+        self.state.active().filter(|t| t.comparison_side.is_none() && !t.is_result()).map(|t| self.state.location(t))
     }
 
     /// A committed navigation to `path`: the tab already showing it, else the preview tab (or a new retained tab
@@ -11834,6 +11853,7 @@ impl Session {
                 self.decorate(id);
             }
             None => {
+                if t.is_result() { return; }
                 let path = t.source.clone();
                 if self.cache.contains(&path) {
                     // Check the kept snapshot is current off the UI thread before reusing it.
@@ -11864,7 +11884,7 @@ impl Session {
         let tabs: Vec<_> = self.state.tabs.iter().filter(|t| t.is_file()).take(crate::workspace::MAX_TABS).collect();
         let index = |id| tabs.iter().position(|t| Some(t.id) == id);
         let workspace = crate::workspace::Workspace {
-            active: index(self.state.active), other: index(self.state.other), focused: self.state.focused,
+            active: index(self.state.active.map(|id| self.code_tab(id))), other: index(self.state.other.map(|id| self.code_tab(id))), focused: self.state.focused,
             split: self.state.settings.split, layout: self.state.settings.layout, soft_wrap: self.state.settings.soft_wrap,
             expanded: project.expanded(), explorer: self.state.explorer.clone(),
             archives: self.state.archive_tree.roots().to_vec(),
@@ -11873,6 +11893,13 @@ impl Session {
         };
         if self.state.places.workspace.as_deref() != Some(&workspace) { Arc::make_mut(&mut self.state.places).workspace = Some(Box::new(workspace)); }
         true
+    }
+
+    /// Tab `id`, or for a result, which is not restored, the tab it was asked in.
+    fn code_tab(&self, id: TabId) -> TabId {
+        let Some(at) = self.state.tabs.iter().position(|t| t.id == id && t.is_result()) else { return id };
+        let pane = self.state.tabs.get(at).map(|t| t.pane);
+        self.state.tabs.iter().take(at).rev().chain(self.state.tabs.iter().skip(at + 1)).find(|t| Some(t.pane) == pane).map_or(id, |t| t.id)
     }
 
     fn apply_workspace(&mut self, mut saved: crate::workspace::Workspace) {
@@ -12044,6 +12071,8 @@ impl Session {
         let Some(pane) = self.state.tabs.iter().find(|t| t.id == id).map(|t| t.pane) else {
             return Effect::default();
         };
+        #[cfg(feature = "ai")]
+        if self.state.tabs.iter().any(|t| t.id == id && t.is_result()) { self.close_lineage(); self.close_sketch(); }
         self.release(id);
         self.remove_tab(id, false);
         self.left_pane(pane)
@@ -12062,13 +12091,15 @@ impl Session {
     /// keeps the reason it went.
     fn remove_tab(&mut self, id: TabId, keep_messages: bool) {
         let Some(i) = self.state.tabs.iter().position(|t| t.id == id) else { return };
+        // A result gives its place back to the tab it was asked in.
+        let asked = Some(self.code_tab(id)).filter(|asked| *asked != id);
         let pane = self.state.tabs.remove(i).pane;
         self.state.syntax_problems.retain(|buffer, _| self.state.tabs.iter().any(|t| t.buffer == Some(*buffer)));
         self.state.merged_problems.get_mut().unwrap_or_else(|e| e.into_inner()).retain(|buffer, _| self.state.tabs.iter().any(|t| t.buffer == Some(*buffer)));
         if self.state.active == Some(id) {
             self.state.active = None;
             let messages = std::mem::take(&mut self.state.messages.current);
-            if let Some(next) = self.nearest(pane, i) {
+            if let Some(next) = asked.or_else(|| self.nearest(pane, i)) {
                 self.activate(next);
             }
             if keep_messages {
@@ -12076,7 +12107,7 @@ impl Session {
             }
         }
         if self.state.other == Some(id) {
-            self.state.other = self.nearest(pane, i);
+            self.state.other = asked.or_else(|| self.nearest(pane, i));
             self.show_other();
         }
         self.release_current();
@@ -12484,7 +12515,7 @@ impl Session {
 
     /// Read and decode tab `id`'s source off the UI thread; a load superseded before it starts reads nothing.
     fn load(&mut self, id: TabId, reload: bool) {
-        let Some(path) = self.state.tabs.iter().find(|t| t.id == id).map(|t| t.source.clone()) else { return };
+        let Some(path) = self.state.tabs.iter().find(|t| t.id == id && !t.is_result()).map(|t| t.source.clone()) else { return };
         if let Some(location) = crate::archive::Location::from_uri(&path) { self.load_archive_entry(id, reload, location); return; }
         let request = self.next_request();
         self.pending = Some((id, reload));

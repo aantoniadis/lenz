@@ -1,5 +1,5 @@
 //! Frame cost of the Agent's panes: the window drawn with none of them, with the chat pane and a long conversation,
-//! and then with a Lineage (its diagram, its Replay), a Sketch and a Compare open below in turn.
+//! and then with a Lineage (its cards, its Replay), a Sketch and a Compare in the text's place in turn.
 //! Run with `LENZ_PERF_JSON=1 cargo test --release -p code-gui --features test-support ai_panes_perf -- --ignored --nocapture`.
 use super::*;
 use code_core::agent::sketch::{Case, Status};
@@ -80,7 +80,7 @@ fn ai_panes_perf(cx: &mut TestAppContext) {
     draw(&mut v);
     let chat = frames(&mut v);
 
-    // A Lineage below: its diagram, then Replay at its last step.
+    // A Lineage in its tab: the cards, then Replay at its last step.
     open_at(cx, &f, &mut v, "cart.rb", 4, 14);
     choose_menu_command(&mut v, &f, CommandId::LineageCameFrom);
     settle(cx, &f, |r| r.session().state().lineage().is_some_and(|l| l.steps() == 4));
@@ -94,7 +94,7 @@ fn ai_panes_perf(cx: &mut TestAppContext) {
     let replay = frames(&mut v);
     open_at(cx, &f, &mut v, "shipping.rb", 3, 5);
 
-    // A Sketch below, then a Compare.
+    // A Sketch in its tab, then a Compare.
     let case = |value: &str| Case { subject: "speed".into(), value: value.into() };
     f.view.update(&mut v, |r, cx| r.dispatch(Command::Sketch(SketchCommand::Ask { case: case(":express"), compare: false }), cx));
     settle(cx, &f, |r| r.session().state().sketch().is_some_and(|s| s.runs.first().is_some_and(|r| r.status == Status::Done)));
@@ -107,7 +107,7 @@ fn ai_panes_perf(cx: &mut TestAppContext) {
     let compare = frames(&mut v);
     if std::env::var_os("LENZ_PERF_JSON").is_some() {
         println!("{}", serde_json::json!({
-            "schema": 2, "probe": "gui_ai_panes", "window": "1440x900", "draws": 300,
+            "schema": 3, "probe": "gui_ai_panes", "window": "1440x900", "draws": 300,
             "bare_frame_ms": [bare.0, bare.1], "chat_frame_ms": [chat.0, chat.1],
             "diagram_frame_ms": [diagram.0, diagram.1], "replay_frame_ms": [replay.0, replay.1], "lineage_layout_us": lineage_layout,
             "sketch_frame_ms": [sketch.0, sketch.1], "compare_frame_ms": [compare.0, compare.1], "sketch_layout_us": layout,

@@ -815,7 +815,7 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
     assert!(a.session.state().lineage().is_none() && a.chat_has_keys(), "nothing opened");
     assert!(screen.contains("Put the caret on a variable"), "{screen}");
 
-    // On a name the Lineage opens below with the keys, and its card says what the panel says. The press ends the
+    // On a name the Lineage opens in its tab with the keys, and its card says what the tab says. The press ends the
     // pointer's explanation: the asks move under it.
     a.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
     tracer.hold.store(true, Ordering::Relaxed);
@@ -826,7 +826,7 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
     assert!(!draw_screen(&mut a, 120, 30).contains(came_from.tip().unwrap()));
     settle(&mut a, |a| matches!(tracing(a), Some(Status::Asking { .. })));
     let screen = draw_screen(&mut a, 120, 30);
-    assert!(a.lineage_focus && !a.chat_has_keys() && a.focus == Focus::Text, "the Lineage has the keys");
+    assert!(a.result_keys() && !a.chat_has_keys(), "the Lineage has the keys");
     let pane = |a: &App, screen: &str| lines(screen, 120).iter().map(|l| l.chars().skip(usize::from(a.layout.chat.area.x)).collect::<String>()).collect::<Vec<_>>().join("\n");
     let shown = pane(&a, &screen);
     assert!(shown.contains("Lineage  Where did count come from?") && shown.contains("Asking local…") && shown.contains("Open Lineage"), "{shown}");
@@ -839,72 +839,67 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
     assert!(pane(&a, &screen).contains("4 steps") && !pane(&a, &screen).contains("Asking local…"), "{}", pane(&a, &screen));
     shot(&mut a, 120, 30, "card-done");
 
-    // The text takes the keys by a press; the card's control gives them to the Lineage again.
+    // Its file takes the keys by its tab; the card's control gives them to the Lineage again.
+    let reopen = |a: &mut App| {
+        press_control(a, lineage_card);
+        draw(a, 120, 30);
+        assert!(a.result_keys() && !a.log_focus && !a.chat_has_keys() && !a.session.state().terminal().focused() && !a.layout.lineage.is_empty());
+    };
+    back(&mut a, "cart.rb");
     draw(&mut a, 120, 30);
-    let text = a.layout.panes[0].text;
-    click(&mut a, text.x + 2, text.y);
-    assert!(!a.lineage_focus && a.session.state().lineage().is_some());
-    press_control(&mut a, lineage_card);
-    draw(&mut a, 120, 30);
-    assert!(a.lineage_focus && !a.chat_has_keys() && a.focus == Focus::Text);
+    assert!(!a.result_keys() && a.session.state().lineage().is_some());
+    reopen(&mut a);
     // With Logs in front, and then the terminal: the control takes the keys from each, to a Lineage on screen.
     a.run(CommandId::ToggleActivityLog);
     draw(&mut a, 120, 30);
-    assert!(a.log_focus && !a.lineage_focus);
-    press_control(&mut a, lineage_card);
-    draw(&mut a, 120, 30);
-    assert!(a.lineage_focus && !a.log_focus && !a.chat_has_keys() && !a.layout.lineage.is_empty());
+    assert!(a.log_focus && !a.result_keys());
+    reopen(&mut a);
     a.run(CommandId::ToggleActivityLog);
     a.dispatch(Command::Terminal(code_core::terminal::Command::Show));
     draw(&mut a, 120, 30);
-    assert!(a.session.state().terminal().focused() && !a.lineage_focus);
-    press_control(&mut a, lineage_card);
-    draw(&mut a, 120, 30);
-    assert!(a.lineage_focus && !a.session.state().terminal().focused() && !a.chat_has_keys() && !a.layout.lineage.is_empty());
+    assert!(a.session.state().terminal().focused() && !a.result_keys());
+    reopen(&mut a);
     a.dispatch(Command::Terminal(code_core::terminal::Command::Hide));
     draw(&mut a, 120, 30);
 
-    // Sketch opens its panel in the Lineage's place and gives its chips the keys; a Case picked there is sketched, and
+    // Sketch takes the Lineage's tab and gives its chips the keys; a Case picked there is sketched, and
     // the Lineage's card keeps what it said and the way back to it.
     a.dispatch(Command::OpenRetained(root.join("shipping.rb")));
     opened(&mut a, "shipping.rb");
     a.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
     settle(&mut a, |a| a.session.disabled(CommandId::SketchCase).is_none());
     press_control(&mut a, sketch);
-    assert!(a.modal.is_none() && a.sketch_focus && !a.chat_has_keys() && a.session.state().lineage().is_none());
+    assert!(a.modal.is_none() && a.result_keys() && !a.chat_has_keys() && a.session.state().lineage().is_none());
     settle(&mut a, |a| a.session.state().sketch().is_some_and(|v| !v.cases.loading));
     let screen = draw_screen(&mut a, 120, 30);
     assert!(!pane(&a, &screen).contains("Open Sketch"), "no card before a Case is picked");
-    // The chip of the Case the scripted Agent answers, by the panel's own keys.
+    // The chip of the Case the scripted Agent answers, by the Sketch's own keys.
     let express = a.session.state().sketch().unwrap().cases.proposals.iter().position(|p| p.case.value == ":express").expect("express is proposed");
     for _ in 0..express { press(&mut a, KeyCode::Right); }
     press(&mut a, KeyCode::Enter);
     settle(&mut a, |a| a.session.state().sketch().is_some_and(|v| v.runs[0].status == Status::Done));
     let screen = draw_screen(&mut a, 120, 30);
-    assert!(a.sketch_focus && !a.chat_has_keys() && a.session.state().lineage().is_none());
+    assert!(a.result_keys() && !a.chat_has_keys() && a.session.state().lineage().is_none());
     let shown = pane(&a, &screen);
     assert!(shown.contains("4 steps") && shown.contains("Sketch  cost for") && shown.contains("Open Sketch") && shown.contains("Open Lineage"), "{shown}");
 
     // The Lineage's card opens it again in the Sketch's place with the keys, and the Sketch's card the Sketch; no Agent
-    // runs. Closed by Escape, Focus Lineage or Sketch brings the last one back.
+    // runs. With its tab closed, Go to Lineage or Sketch brings the last one back.
     let sketch_card = a.session.state().card_control_for_test(CardKind::Sketch);
-    let panels = |a: &mut App, height: u16| { draw(a, 120, height); (!a.layout.lineage.is_empty(), a.lineage_focus, !a.layout.sketch.is_empty(), a.sketch_focus, a.chat_has_keys()) };
+    let panels = |a: &mut App, height: u16| { draw(a, 120, height); (!a.layout.lineage.is_empty(), !a.layout.sketch.is_empty(), a.result_keys(), a.chat_has_keys()) };
     let asked = (tracer.asked.lock().unwrap().len(), sketcher.asked.lock().unwrap().len());
     press_control(&mut a, lineage_card);
-    assert_eq!(panels(&mut a, 30), (true, true, false, false, false));
+    assert_eq!(panels(&mut a, 30), (true, false, true, false));
     press_control(&mut a, sketch_card);
-    assert_eq!(panels(&mut a, 30), (false, false, true, true, false));
-    press(&mut a, KeyCode::Esc);
-    assert_eq!(panels(&mut a, 5), (false, false, false, false, false));
-    // Not in a terminal without room for it: nothing opens unseen.
+    assert_eq!(panels(&mut a, 30), (false, true, true, false));
+    a.run(CommandId::Close);
+    assert_eq!(panels(&mut a, 30), (false, false, false, false));
     a.run(CommandId::FocusAgentPanel);
-    assert!(!a.layout.agent_room && a.session.state().sketch().is_none());
-    draw(&mut a, 120, 30);
-    a.run(CommandId::FocusAgentPanel);
-    assert_eq!(panels(&mut a, 30), (false, false, true, true, false));
+    assert_eq!(panels(&mut a, 30), (false, true, true, false));
     assert_eq!((tracer.asked.lock().unwrap().len(), sketcher.asked.lock().unwrap().len()), asked);
 
-    // A pane at its narrowest wraps the asks; a short one drops them before the references and keeps the composer.
+    // Behind a file, which the chat follows: a pane at its narrowest wraps the asks; a short one drops them before the references and keeps the composer.
+    back(&mut a, "cart.rb");
     a.dispatch(Command::SetLayout(code_core::session::Layout { chat_columns: Some(24), ..a.session.state().layout() }));
     draw(&mut a, 120, 30);
     let asks: Vec<_> = ChatHit::ASKS.iter().map(|hit| control(&a, *hit)).collect();
@@ -914,15 +909,6 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
         draw(&mut a, 120, height);
         let (any, all) = (ChatHit::ASKS.iter().any(|hit| has(&a, *hit)), ChatHit::ASKS.iter().all(|hit| has(&a, *hit)));
         if a.layout.chat.area.width == 0 { continue; }
-        // A card's control sends the keys to its panel only while that is on screen.
-        if has(&a, sketch_card) {
-            let drawn = !a.layout.sketch.is_empty();
-            let (x, y) = control(&a, sketch_card);
-            click(&mut a, x, y);
-            assert_eq!((a.sketch_focus, a.chat_has_keys()), (drawn, !drawn), "{height} rows");
-            a.focus_chat();
-            draw(&mut a, 120, height);
-        }
         assert!(a.layout.chat.field.height >= 1 && a.layout.chat.body.height >= 1, "the composer and a row of the conversation stay at {height} rows");
         if !all { dropped = true; assert!(!any || a.layout.chat.controls.iter().any(|(_, hit)| matches!(hit, ChatHit::Remove(_) | ChatHit::Pin)), "asks go before the references at {height} rows"); }
     }

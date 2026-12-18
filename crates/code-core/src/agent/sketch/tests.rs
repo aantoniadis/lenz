@@ -170,7 +170,7 @@ fn the_list_shows_one_case_or_the_compare_and_unified_rows_mark_each_side() {
     let text = |parts: Vec<(String, Part)>| parts.into_iter().map(|(t, _)| t).collect::<String>();
     assert_eq!(text(rows[0].unified()), "  base = weight  = 8  ← L3");
     assert_eq!(view.status_lines(), [("3 lines · 0 of 20 faded".to_owned(), false)]);
-    assert_eq!(view.controls().iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Close"]);
+    assert_eq!(view.controls().iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Open Code"]);
     assert!(view.log().is_empty(), "a shown Sketch replaces the run's log");
 
     // The second Case asks: the list keeps the first Case until both are shown.
@@ -179,7 +179,7 @@ fn the_list_shows_one_case_or_the_compare_and_unified_rows_mark_each_side() {
     second.status = Status::Asking { agent: "local".into() };
     view.runs.push(second);
     assert_eq!(view.list().len(), 3);
-    assert_eq!(view.controls().iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Close", "Cancel"]);
+    assert_eq!(view.controls().iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Open Code", "Cancel"]);
     assert_eq!(view.status_lines()[1], ("speed = :pickup: Asking local…".to_owned(), false));
 
     let second = &mut view.runs[1];
@@ -233,7 +233,7 @@ fn the_strip_lists_the_cases_marks_the_shown_one_and_while_comparing_picks_the_s
     view.cases.loading = true;
     assert_eq!(view.strip().lead, "Reading the parameters and the callers…");
     assert_eq!(chips(&view), [("Other…".to_owned(), Plain), ("Compare".to_owned(), Off)]);
-    assert_eq!(view.controls().iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Close", "Cancel"], "the read can be cancelled");
+    assert_eq!(view.controls().iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Open Code", "Cancel"], "the read can be cancelled");
     view.cases.loading = false;
     view.cases.note = Some("3 calls read".into());
     assert_eq!(view.strip().lead, "No Case proposed (3 calls read)");
@@ -314,7 +314,7 @@ fn the_panel_keeps_its_strip_and_a_row_of_body_and_gives_up_the_footer_then_the_
     let wide = view.plan(&strip, 100, 16, true);
     assert_eq!((wide.split, wide.heads), (Some(50), vec![[Some(("Original · 20 lines".into(), false)), Some(("Sketch".into(), false))]]));
     assert_eq!(wide.notes, [("Pick a Case above: the method is retold for that".to_owned(), false), ("Case only.".to_owned(), false)]);
-    assert_eq!(wide.footer.map(|f| f.text).as_deref(), Some("←→ choose a Case · Enter sketches it · Esc closes"));
+    assert_eq!(wide.footer.map(|f| f.text).as_deref(), Some("←→ choose a Case · Enter sketches it"));
     assert_eq!((view.plan(&strip, 71, 16, true).split, view.plan(&strip, 100, 16, false).split), (None, None));
 
     // A failure too long for its head is said in full below it.

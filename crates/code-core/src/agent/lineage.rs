@@ -9,6 +9,7 @@ pub use lenz_agent::result::Support;
 use lenz_agent::result::{Fresh, ValueKind};
 use std::path::Path;
 
+pub mod chart;
 pub mod panel;
 
 /// Progress lines a run keeps; older ones are dropped.
@@ -111,6 +112,45 @@ impl Chip {
     }
 }
 
+/// Lines of a file around a step's own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Code {
+    pub file: String,
+    /// The step's lines, from 1.
+    pub start: u32,
+    pub end: u32,
+    /// The number of `lines`' first.
+    pub first: u32,
+    pub lines: Vec<String>,
+}
+
+impl Code {
+    /// Lines read before and after the step's, and the most of its own.
+    pub const AROUND: u32 = 4;
+    const OWN: u32 = 12;
+
+    /// The lines to read for a step on `start..=end`.
+    pub fn wanted(start: u32, end: u32) -> (u32, u32) {
+        (start.saturating_sub(Code::AROUND).max(1), end.min(start.saturating_add(Code::OWN)).saturating_add(Code::AROUND))
+    }
+
+    /// Where the step is: `cart.rb:4`, `cart.rb:4–9`.
+    pub fn place(&self) -> String { if self.end > self.start { format!("{}:{}–{}", self.file, self.start, self.end) } else { format!("{}:{}", self.file, self.start) } }
+
+    /// At most `rows` of them with the step's first line a little above the middle: each one's number, its text
+    /// without the indentation they share, and whether it is the step's.
+    pub fn rows(&self, rows: usize) -> Vec<(u32, &str, bool)> {
+        let own = self.start.saturating_sub(self.first) as usize;
+        let from = own.saturating_sub(rows.saturating_sub(1) / 2).min(self.lines.len().saturating_sub(rows));
+        let shown = || self.lines.iter().enumerate().skip(from).take(rows);
+        let indent = shown().filter(|(_, l)| !l.trim().is_empty()).map(|(_, l)| l.len() - l.trim_start_matches(' ').len()).min().unwrap_or(0);
+        shown().map(|(i, l)| {
+            let number = self.first + i as u32;
+            (number, l.get(indent..).unwrap_or_default().trim_end(), (self.start..=self.end).contains(&number))
+        }).collect()
+    }
+}
+
 /// One Lineage question and what it has shown so far.
 #[derive(Clone, Debug)]
 pub struct LineageView {
@@ -137,6 +177,8 @@ pub struct LineageView {
     pub step: usize,
     /// The selected node, by index.
     pub selected: Option<usize>,
+    /// The code around the selected step, or around the asked name while there is no answer.
+    pub code: Option<Code>,
     pub view: View,
     /// A finished Recording's values, which replace the examples it observed.
     pub recording: Option<crate::agent::recording::Recorded>,
@@ -147,7 +189,18 @@ pub struct LineageView {
 impl LineageView {
     pub fn new(request: u64, question: Question, label: String, filter: Option<Filter>) -> LineageView {
         LineageView { request, question, label, filter, status: Status::Preparing, log: Vec::new(), wait: Default::default(), report: None, graph: None, origin: None,
-            arithmetic: Vec::new(), fresh: None, step: 0, selected: None, view: View::default(), recording: None, recording_note: None }
+            arithmetic: Vec::new(), fresh: None, step: 0, selected: None, code: None, view: View::default(), recording: None, recording_note: None }
+    }
+
+    /// Its tab's title: `Trace back: qty`.
+    pub fn tab_title(&self) -> String {
+        format!("{}: {}", match self.question.direction { Direction::CameFrom => "Trace back", Direction::GoesTo => "Trace forward" }, super::chat::rows::visible(&self.label))
+    }
+
+    /// Where the code to show is: the selected step's lines, else the asked name's.
+    pub fn place(&self) -> (&str, u32, u32) {
+        let at = &self.question.at;
+        self.selected.and_then(|n| self.lines(n)).unwrap_or((at.file.as_str(), at.start, at.end))
     }
 
     /// The panel's title: `Where did qty come from?`, with the filter.

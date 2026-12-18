@@ -197,7 +197,7 @@ fn a_recording_confirms_its_plan_runs_once_and_replaces_the_examples_with_hits()
     assert_eq!(files(&f.root), ["cart.rb", "orders.rb"], "nothing written into the project");
 
     // The chips show the recorded hit; the scrubber walks count's two hits.
-    let tab = s.state().active().map(|t| t.id).expect("cart.rb");
+    let tab = s.state().tabs.iter().find(|t| t.source.ends_with("cart.rb")).map(|t| t.id).expect("cart.rb");
     let chips = s.state().lineage_chips(tab);
     let count = chips.iter().find(|c| c.line == 3).map(|c| c.display().1).unwrap_or_default();
     assert!(count.contains("count = 5"), "{count}");
@@ -371,6 +371,7 @@ fn ai_features_stay_on_while_added_files_wait_and_turning_them_off_stops_a_run()
     // Off while the driver runs in the project: the run is stopped as Cancel stops it (the terminal asks first), the
     // file it added is removed and no Keep or Remove question is left behind.
     s.dispatch(Command::SetAiFeatures(true));
+    back(s, "cart.rb");
     s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
     answer_next(s, Recipe { create: true, ..PROJECT }, recording("echo \"$LENZ_PROBE_FILE\"\nexec sleep 1000\n", &[], &[]));
     s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None }));

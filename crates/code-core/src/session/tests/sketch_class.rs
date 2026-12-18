@@ -138,7 +138,7 @@ fn a_class_sketch_compares_two_states_and_its_controls_ask_states() {
     let tab = s.state().tabs.iter().find(|t| t.source.ends_with("order.rb")).map(|t| t.id).unwrap();
     assert_eq!(s.state().sketch_fades(tab).len(), 4, "initialize faded by the model, the raise proven");
     let controls: Vec<_> = view(s).controls().into_iter().map(|(_, label)| label).collect();
-    assert_eq!(controls, ["Close"]);
+    assert_eq!(controls, ["Open Code"]);
 
     // Compare asks a second state of the same class; a typed one is prefilled with its field.
     let second = Arc::new(ScriptedAgent { answers: vec![order_new()], ..Default::default() });

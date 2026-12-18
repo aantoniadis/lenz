@@ -1,4 +1,4 @@
-//! Sketch through real keys, clicks, pastes and the wheel: the panel from the command menu with its Cases as chips,
+//! Sketch through real keys, clicks, pastes and the wheel: its tab from the command menu with its Cases as chips,
 //! `Other…` and its picker, the original beside the Sketch's lines with values and Origins, the editor's fades and
 //! Origin lines, Compare side by side and unified in narrow windows, tiny windows in both theme kinds, scroll
 //! clamping, Cancel and dismissal. A scripted Agent answers; no file changes.
@@ -36,7 +36,7 @@ fn sketch_fixture(cx: &mut TestAppContext) -> (Fixture, std::path::PathBuf) {
 /// Opens the panel from the command menu and waits for its Cases: no dialog, and the keys are on its chips.
 fn open_panel(cx: &mut TestAppContext, v: &mut VisualTestContext, f: &Fixture, id: CommandId) {
     choose_menu_command(v, f, id);
-    assert!(f.view.read_with(v, |r, _| r.modal.is_none() && r.sketch_focus), "the panel opens and takes the keys");
+    assert!(f.view.read_with(v, |r, _| r.modal.is_none() && r.result_keys()), "its tab opens and takes the keys");
     settle(cx, f, |r| r.session().state().sketch().is_some_and(|s| !s.cases.loading));
     draw(v);
 }
@@ -81,8 +81,19 @@ fn paste(v: &mut VisualTestContext, text: &str) {
     v.simulate_keystrokes("ctrl-v");
 }
 
+/// What the code of `name` shows of the Sketch, with its tab in front; the Sketch's comes back with the keys.
+fn painted(cx: &mut TestAppContext, v: &mut VisualTestContext, f: &Fixture, name: &'static str) -> Vec<(usize, Option<char>, bool)> {
+    back(cx, f, name);
+    for _ in 0..2 { draw(v); }
+    let painted = f.view.read_with(v, |r, _| r.sketch_painted());
+    choose_menu_command(v, f, CommandId::FocusAgentPanel);
+    draw(v);
+    assert!(f.view.read_with(v, |r, _| r.result_keys()));
+    painted
+}
+
 fn unchanged(cx: &mut TestAppContext, f: &Fixture, root: &Path) {
-    settle(cx, f, |v| v.session().state().loading().is_none());
+    back(cx, f, "shipping.rb");
     assert_eq!(std::fs::read_to_string(root.join("shipping.rb")).unwrap(), SHIPPING);
     assert_eq!(std::fs::read_to_string(root.join("orders.rb")).unwrap(), ORDERS);
     let text = f.view.read_with(cx, |r, _| { let s = r.session().state().current_source().unwrap(); s.copy_range(0..s.len_bytes()).unwrap() });
@@ -107,7 +118,7 @@ fn gui_ai_features_off_takes_the_sketch_pane_its_marks_and_the_status_item_away(
     v.simulate_keystrokes("right enter");
     settle(cx, &f, |r| run_done(r, 0));
     draw(&mut v);
-    let tab = f.view.read_with(&v, |r, _| r.session().state().active().unwrap().id());
+    let tab = f.view.read_with(&v, |r, _| r.session().state().tabs().iter().find(|t| t.title() == "shipping.rb").unwrap().id());
     assert!(f.view.update(&mut v, |r, _| r.sketch_layout().is_some() && r.agent_button().is_some()));
     assert!(f.view.read_with(&v, |r, _| !r.session().state().sketch_fades(tab).is_empty()));
 
@@ -117,7 +128,7 @@ fn gui_ai_features_off_takes_the_sketch_pane_its_marks_and_the_status_item_away(
     choose_menu_row(&mut v, &f, "AI Features (on)");
     draw(&mut v);
     assert!(f.view.read_with(&v, |r, _| !r.session().state().ai_on() && r.modal.is_none()));
-    assert!(f.view.update(&mut v, |r, _| r.sketch_layout().is_none() && r.agent_button().is_none() && !r.sketch_focus), "the pane and the status item are gone");
+    assert!(f.view.update(&mut v, |r, _| r.sketch_layout().is_none() && r.agent_button().is_none() && !r.result_keys() && r.session().state().tabs().len() == 1), "its tab and the status item are gone");
     assert!(f.view.read_with(&v, |r, _| r.session().state().sketch_fades(tab).is_empty() && r.session().state().sketch_origins(tab).is_empty()));
     v.simulate_keystrokes("f10");
     let rows: Vec<String> = f.view.read_with(&v, |r, _| r.modal_rows().into_iter().map(|row| row.0).collect());
@@ -130,8 +141,9 @@ fn gui_ai_features_off_takes_the_sketch_pane_its_marks_and_the_status_item_away(
     choose_menu_row(&mut v, &f, "AI Features (off)");
     draw(&mut v);
     assert!(f.view.update(&mut v, |r, _| r.session().state().ai_on() && r.sketch_layout().is_none()), "on again, nothing comes back by itself");
+    settle(cx, &f, |r| r.session.disabled(CommandId::SketchCase).is_none());
     open_panel(cx, &mut v, &f, CommandId::SketchCase);
-    v.simulate_keystrokes("escape");
+    choose_menu_command(&mut v, &f, CommandId::Close);
     assert!(f.view.read_with(&v, |r, _| r.session().state().sketch().is_none()));
     unchanged(cx, &f, &root);
 }
@@ -167,7 +179,7 @@ fn gui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks(cx: &mut TestApp
     type_text(&mut v, "speed");
     assert_eq!(f.view.read_with(&v, |r, _| r.session().state().case_picker().map(|p| p.typed.clone())), Some("speed".into()));
     v.simulate_keystrokes("down down enter");
-    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.sketch_focus), "the pane takes the keys");
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.result_keys()), "the tab takes the keys");
     settle(cx, &f, |r| run_done(r, 0));
     draw(&mut v);
     let (title, footer, badge) = f.view.update(&mut v, |r, _| { let l = r.sketch_layout().unwrap(); (l.title.clone(), l.footer.clone().map(|(_, f)| f.text), l.badge.is_some()) });
@@ -181,14 +193,15 @@ fn gui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks(cx: &mut TestApp
     let faded: Vec<_> = f.view.update(&mut v, |r, _| r.sketch_layout().unwrap().lines.into_iter().filter_map(|l| Some((l.number, l.fade?))).collect());
     assert!(faded.contains(&(5, FadeBy::Proven)) && faded.contains(&(9, FadeBy::Model)), "{faded:?}");
     // The editor dims and marks faded lines: `return 0` cannot run, the Agent says the else does not.
-    let painted = f.view.read_with(&v, |r, _| r.sketch_painted());
-    assert!(painted.contains(&(4, Some('×'), false)), "{painted:?}");
-    assert!(painted.contains(&(8, Some('~'), false)), "{painted:?}");
+    let marks = painted(cx, &mut v, &f, "shipping.rb");
+    assert!(marks.contains(&(4, Some('×'), false)), "{marks:?}");
+    assert!(marks.contains(&(8, Some('~'), false)), "{marks:?}");
 
     // Typing and pasting go to the pane, never into the document.
     v.simulate_keystrokes("x y");
     paste(&mut v, "must not reach the document");
     unchanged(cx, &f, &root);
+    choose_menu_command(&mut v, &f, CommandId::FocusAgentPanel);
 
     // Down leaves the chips for the list, then selects the second line: its Origins are marked in the editor and lit
     // in the Original column; End then Up; a click on a row.
@@ -199,7 +212,7 @@ fn gui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks(cx: &mut TestApp
     draw(&mut v);
     let lit: Vec<u32> = f.view.update(&mut v, |r, _| r.sketch_layout().unwrap().lines.into_iter().filter(|l| l.lit).map(|l| l.number).collect());
     assert_eq!(lit, [7, 8]);
-    let origins: Vec<usize> = f.view.read_with(&v, |r, _| r.sketch_painted().into_iter().filter(|(_, _, o)| *o).map(|(l, ..)| l).collect());
+    let origins: Vec<usize> = painted(cx, &mut v, &f, "shipping.rb").into_iter().filter(|(_, _, o)| *o).map(|(l, ..)| l).collect();
     assert_eq!(origins, [6, 7]);
     v.simulate_keystrokes("end");
     assert_eq!(selected(&mut v, &f), Some((0, 2)));
@@ -217,22 +230,21 @@ fn gui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks(cx: &mut TestApp
     v.simulate_mouse_move(first, None, Modifiers::default());
     assert_eq!(f.view.read_with(&v, |r, _| r.agent_hover), None);
 
-    // Tab leaves the pane; Escape in the editor keeps the Sketch, and the command gives the panel the keys back; a
-    // click on the pane and Escape close it.
-    v.simulate_keystrokes("tab");
-    assert!(!f.view.read_with(&v, |r, _| r.sketch_focus));
+    // Enter opens the selected line's code, and the command gives the Sketch the keys back. Escape keeps its tab, as
+    // any other; closing the tab closes the Sketch.
+    v.simulate_keystrokes("enter");
+    settle(cx, &f, |v| v.session().state().loading().is_none() && v.session().state().current_source().is_some_and(|d| d.source().ends_with("shipping.rb")));
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| !r.result_keys() && r.sketch_layout().is_none() && r.session().state().sketch().is_some()));
+    choose_menu_command(&mut v, &f, CommandId::FocusAgentPanel);
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| r.result_keys() && r.sketch_layout().is_some()));
     v.simulate_keystrokes("escape");
     assert!(f.view.read_with(&v, |r, _| r.session().state().sketch().is_some()));
-    choose_menu_command(&mut v, &f, CommandId::FocusAgentPanel);
-    assert!(f.view.read_with(&v, |r, _| r.sketch_focus));
-    v.simulate_keystrokes("tab");
+    choose_menu_command(&mut v, &f, CommandId::Close);
+    settle(cx, &f, |v| v.session().state().loading().is_none());
     draw(&mut v);
-    let row = f.view.update(&mut v, |r, _| { let l = r.sketch_layout().unwrap(); gpui::point(l.body.left() + px(30.0), l.body.top() + px(line_h() * 1.5)) });
-    v.simulate_click(row, Modifiers::default());
-    assert!(f.view.read_with(&v, |r, _| r.sketch_focus));
-    v.simulate_keystrokes("escape");
-    draw(&mut v);
-    assert!(f.view.update(&mut v, |r, _| r.session().state().sketch().is_none() && r.sketch_layout().is_none() && !r.sketch_focus));
+    assert!(f.view.update(&mut v, |r, _| r.session().state().sketch().is_none() && r.sketch_layout().is_none() && !r.result_keys()));
     assert_eq!(f.view.read_with(&v, |r, _| r.sketch_painted()), [], "the fades go with the Sketch");
     unchanged(cx, &f, &root);
 }
@@ -353,10 +365,8 @@ fn gui_sketch_pane_and_picker_fit_tiny_windows_in_both_themes_and_clamp_their_sc
         }
     }
     // A short pane: the selection stays in view, the wheel stops at the last row and the first.
-    v.simulate_resize(size(px(500.0), px(260.0)));
+    v.simulate_resize(size(px(500.0), px(200.0)));
     draw(&mut v);
-    assert!(!f.view.read_with(&v, |r, _| r.sketch_focus), "a window with no room for the panel took the keys back");
-    choose_menu_command(&mut v, &f, CommandId::FocusAgentPanel);
     v.simulate_keystrokes("down end");
     draw(&mut v);
     let (at, count, visible, start) = f.view.update(&mut v, |r, _| { let l = r.sketch_layout().unwrap(); (l.body.center(), l.count, l.visible, l.start) });
@@ -438,8 +448,8 @@ fn gui_sketch_class_proposes_states_and_its_pane_asks_another_state_or_compares(
     assert_eq!(f.view.update(&mut v, |r, _| r.sketch_layout().unwrap().title), "Order for status = :paid");
     let rows = shown(&mut v, &f);
     assert!(rows.iter().any(|r| r.contains("@status = :shipped  = :shipped  ← L11–12")), "{rows:?}");
-    let painted = f.view.read_with(&v, |r, _| r.sketch_painted());
-    assert!(painted.contains(&(13, Some('×'), false)), "the raise cannot run when paid: {painted:?}");
+    let marks = painted(cx, &mut v, &f, "order.rb");
+    assert!(marks.contains(&(13, Some('×'), false)), "the raise cannot run when paid: {marks:?}");
 
     // `n` in the panel goes to the shown state's chip; `c` compares with a second state, and again goes back to one.
     v.simulate_keystrokes("down n");
@@ -452,7 +462,7 @@ fn gui_sketch_class_proposes_states_and_its_pane_asks_another_state_or_compares(
     assert_eq!(chips(&mut v, &f).into_iter().map(|(text, _)| text).collect::<Vec<_>>(), [":new · 1 write", ":shipped · 1 write", "Other…", "One State"]);
     v.simulate_keystrokes("c");
     assert_eq!(chips(&mut v, &f).len(), 5);
-    v.simulate_keystrokes("escape");
+    choose_menu_command(&mut v, &f, CommandId::Close);
     assert!(f.view.read_with(&v, |r, _| r.session().state().sketch().is_none()));
     settle(cx, &f, |v| v.session().state().loading().is_none());
     assert_eq!(std::fs::read_to_string(root.join("order.rb")).unwrap(), ORDER, "the class file is unchanged");

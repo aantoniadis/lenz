@@ -10,6 +10,8 @@ pub(crate) mod lineage;
 #[cfg(feature = "ai")]
 pub(crate) mod sketch;
 #[cfg(feature = "ai")]
+mod result;
+#[cfg(feature = "ai")]
 pub(crate) mod chat;
 use crate::app::{App, Focus, Prompt};
 use lenz_content::find::FindOption;
@@ -45,18 +47,22 @@ pub(crate) struct Geometry {
     pub results_panel: Rect,
     pub results_divider: Option<u16>,
     pub activity: Rect,
-    /// Whether a Lineage or a Sketch panel has room, open or not.
-    #[cfg(feature = "ai")]
-    pub agent_room: bool,
-    /// The Lineage panel, and its list below the header, status and breadcrumb lines.
+    /// The Lineage in its tab, the code around its step, and its list below them: its rows as drawn, each with its
+    /// step, and how many there are with those scrolled out.
     #[cfg(feature = "ai")]
     pub lineage: Rect,
     #[cfg(feature = "ai")]
+    pub lineage_code: Rect,
+    #[cfg(feature = "ai")]
     pub lineage_list: Rect,
+    #[cfg(feature = "ai")]
+    pub lineage_rows: Vec<(Rect, usize)>,
+    #[cfg(feature = "ai")]
+    pub lineage_count: usize,
     /// Replay's values so far as drawn, each with the step that gave it.
     #[cfg(feature = "ai")]
     pub lineage_values: Vec<(Rect, usize)>,
-    /// The Sketch panel, its chips, its Original column, its list below the heads, and the column between the two
+    /// The Sketch in its tab, its chips, its Original column, its list below the heads, and the column between the two
     /// (or a Compare's two Cases; `None`: one column).
     #[cfg(feature = "ai")]
     pub sketch: Rect,
@@ -580,10 +586,6 @@ impl App {
         );
         self.draw_activity(frame, &mut geometry, &mut body, p);
         self.draw_terminal(frame, &mut geometry, &mut body, p);
-        #[cfg(feature = "ai")]
-        self.draw_lineage(frame, &mut geometry, &mut body, p);
-        #[cfg(feature = "ai")]
-        self.draw_sketch(frame, &mut geometry, &mut body, p);
         // A browser with no document uses the available cells; a focused virtual tree also remains
         // usable below the usual split threshold. Opening a member returns narrow windows to text.
         let archive_browser = !self.session.state().archive_tree().rows().is_empty()
@@ -735,6 +737,12 @@ impl App {
             {
                 self.preview_scroll.insert(tab.id(), (crate::app::PreviewSource::new(&view), pane.preview_top));
             }
+        }
+        #[cfg(feature = "ai")]
+        {
+            self.draw_lineage(frame, &mut geometry, p);
+            self.draw_sketch(frame, &mut geometry, p);
+            self.agent_light = self.session.state().agent_works(!geometry.chat.area.is_empty()).then(|| std::time::Instant::now() + code_core::agent::wait::TICK);
         }
         for y in geometry.divider.top()..geometry.divider.bottom() {
             frame.buffer_mut()[(geometry.divider.x, y)].set_symbol("│").set_style(style(p.border, p.bg));
@@ -2240,6 +2248,8 @@ fn mark_cells(state: &State, pane: u8, width: u16) -> u16 {
 /// Pane `pane`'s text within `area`: right of the gutter and left of the scrollbar column, which a pane showing text, a
 /// preview or a table has unless its text would be narrower than 12 columns (the strip goes before the text does).
 fn text_area(state: &State, pane: u8, area: Rect) -> Rect {
+    // A Lineage or a Sketch takes everything under the tabs.
+    if state.shown(pane).is_some_and(Tab::is_result) { return Rect { y: area.y + 1.min(area.height), height: area.height.saturating_sub(1), ..area }; }
     text_below(state, pane, area, 1 + u16::from(state.breadcrumbs()))
 }
 
@@ -2528,7 +2538,7 @@ fn draw_pane(
         }
         x += width;
     }
-    if state.breadcrumbs() && area.height > 1 {
+    if state.breadcrumbs() && area.height > 1 && !state.shown(pane).is_some_and(Tab::is_result) {
         let bar_row = Rect::new(area.x, area.y + 1, area.width, 1);
         fill(frame.buffer_mut(), bar_row, style(p.fg, p.bg));
         if let Some(bar) = state.breadcrumbs_for(pane) {
@@ -2648,6 +2658,7 @@ fn draw_pane(
         draw_start(frame, app, &items, &mut geometry, p);
         return geometry;
     };
+    if tab.is_result() { return geometry; }
     let Some(view) = state.view(tab.id()) else {
         line(
             frame.buffer_mut(),

@@ -186,6 +186,12 @@ fn cases_are_proposed_from_branches_and_callers_and_a_chosen_case_is_sketched_wi
     assert_eq!(view(s).selected, Some((0, 1)));
     assert!(s.sketch_key(&lenz_content::field_edit::Key { name: "x", ..Default::default() }, 4).is_none(), "other keys are not the panel's");
 
+    // Enter opens what the line came from.
+    let command = s.sketch_key(&lenz_content::field_edit::Key { name: "enter", ..Default::default() }, 4);
+    assert_eq!(command, Some(Command::OpenResultCode));
+    open(s, Command::OpenResultCode, "shipping.rb");
+    assert_eq!(view(s).selected, Some((0, 1)), "going to the code changes nothing");
+
     // Editing the method's file clears the selection and marks the line whose Origins changed.
     s.dispatch(Command::GoToLine(LineColumn { line: 8, column: Some(21) }));
     s.enable_text_input_for_test();
@@ -332,13 +338,14 @@ fn cancel_close_and_dismiss_drop_late_work_and_the_picker_needs_a_method() {
     let command = s.case_picker_key(&escape).expect("escape dismisses");
     s.dispatch(command);
     assert!(s.state().case_picker().is_none() && s.state().sketch().is_some(), "Escape closes the picker, not the panel behind it");
-    // A pick that cannot go says why; the next Escape closes the panel, and its late Cases are dropped.
+    // A pick that cannot go says why; closed, its late Cases are dropped.
     sketch(s, SketchCommand::Pick(Pick::Compare));
     assert!(!view(s).comparing && s.state().notices().iter().any(|n| n == "Compare Cases needs a Sketch shown"), "{:?}", s.state().notices());
-    key(s, "escape");
+    sketch(s, SketchCommand::Close);
     wait_quiet(s);
     assert!(s.state().sketch().is_none() && s.state().case_picker().is_none());
     // Cancel stops the read and keeps the panel, where a Case can still be typed.
+    back(s, "shipping.rb");
     sketch(s, SketchCommand::Open { compare: false });
     assert_eq!(s.disabled(CommandId::CancelSketch), None);
     sketch(s, SketchCommand::Cancel);
@@ -372,13 +379,17 @@ fn one_agent_panel_at_a_time_a_sketch_and_a_lineage_replace_each_other() {
     f.agent.hold.store(true, std::sync::atomic::Ordering::Relaxed);
     sketch(s, SketchCommand::Ask { case: case("speed", ":express"), compare: false });
     assert!(s.state().sketch().is_some());
-    // The caret on `base`: a Lineage question closes the Sketch.
+    // The caret on `base`: a Lineage question takes the Sketch's tab.
+    let tab = s.state().result_tab().map(Tab::id);
+    back(s, "shipping.rb");
     s.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
     s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None }));
     assert!(s.state().lineage().is_some(), "the Lineage asks");
     assert!(s.state().sketch().is_none(), "the Sketch closed");
+    assert_eq!((s.state().result_tab().map(Tab::id), s.state().result_tab().map(Tab::title)), (tab, Some("Trace back: base".into())));
     assert_eq!(s.disabled(CommandId::FocusAgentPanel), None);
     // Sketch for Case… opens its panel in the Lineage's place.
+    back(s, "shipping.rb");
     sketch(s, SketchCommand::Open { compare: false });
     assert!(s.state().sketch().is_some() && s.state().lineage().is_none());
     sketch(s, SketchCommand::Ask { case: case("speed", ":pickup"), compare: false });
@@ -442,6 +453,7 @@ fn a_routes_handler_without_a_name_is_sketched_by_its_lines() {
     // Inside the callback of `map` too, the route's handler is what a Sketch retells.
     for (line, label, lines, case) in [(4, "router.get('/fast')", (3, 11), "'express'"), (7, "router.get('/fast')", (3, 11), "'express'"),
         (14, "router.post('/slow')", (12, 16), "'pickup'")] {
+        back(s, "routes.ts");
         s.dispatch(Command::GoToLine(LineColumn { line, column: Some(3) }));
         assert_eq!(s.disabled(CommandId::SketchCase), None, "line {line}");
         proposals(s, false);
@@ -450,6 +462,7 @@ fn a_routes_handler_without_a_name_is_sketched_by_its_lines() {
         assert!(v.cases.proposals.iter().any(|p| p.case.value == case), "line {line}: {:?} {:?}", v.cases.proposals, v.cases.note);
     }
     // In no function at all the panel stays as it is, and Lenz says why.
+    back(s, "routes.ts");
     s.dispatch(Command::GoToLine(LineColumn { line: 1, column: Some(3) }));
     sketch(s, SketchCommand::Open { compare: false });
     assert_eq!(view(s).label, "router.post('/slow')");

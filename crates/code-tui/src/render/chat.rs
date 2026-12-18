@@ -53,7 +53,7 @@ fn marked(buf: &mut Buffer, at: Rect, row: &Row, base: Style, ground: u32, p: &P
 impl App {
     /// Whether the pane's composer takes the keys: no panel that took them since has them.
     pub(crate) fn chat_has_keys(&self) -> bool {
-        self.focus == Focus::Chat && !self.log_focus && !self.lineage_focus && !self.sketch_focus && !self.session.state().terminal().focused()
+        self.focus == Focus::Chat && !self.log_focus && !self.session.state().terminal().focused()
     }
 
     /// Another panel that took the keys since has them, and the text has them after it: the pane never takes them
@@ -67,8 +67,6 @@ impl App {
         if self.session.state().terminal().focused() { self.terminal_command(code_core::terminal::Command::Focus(false)); }
         self.focus = Focus::Chat;
         self.log_focus = false;
-        self.lineage_focus = false;
-        self.sketch_focus = false;
     }
 
     /// AI Chat: shows the pane and gives it the keys, or from the pane hides it and gives them back to the text.
@@ -181,14 +179,10 @@ impl App {
         false
     }
 
-    /// Gives a card's Lineage or Sketch the keys, opening one that was closed or replaced again. Not in a terminal with
-    /// no room for its panel: a key must not reach (and Escape close) one that is not on screen.
+    /// Brings a card's Lineage or Sketch to the front with the keys, opening one that was closed or replaced again.
     pub(crate) fn open_card(&mut self, kind: CardKind, view: u64) {
-        if !self.layout.agent_room { return; }
         if !self.session.state().chat_card_open(kind, view) { self.dispatch(Command::Chat(ChatCommand::Reopen { kind, view })); }
-        if !self.session.state().chat_card_open(kind, view) { return; }
-        self.focus_sketch();
-        (self.lineage_focus, self.sketch_focus) = match kind { CardKind::Lineage => (true, false), CardKind::Sketch => (false, true) };
+        if self.session.state().chat_card_open(kind, view) { self.show_result(); }
     }
 
     /// The chat's ask at a cell, for the row that says what it finds.
@@ -280,7 +274,6 @@ impl App {
     /// Draws the pane in the right columns of `reading`, which keeps the rest for the files.
     pub(super) fn draw_chat(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, reading: &mut Rect, p: &Palette) {
         self.chat_yield();
-        self.agent_light = None;
         let width = self.chat_width(reading.width);
         // Hidden, or too small for a row of text above the composer: nothing shows and the keys go back to the text.
         if width < 12 || reading.height < 4 {
@@ -340,7 +333,6 @@ impl App {
         let picked = view.selection.and_then(|s| s.span(&rows));
         let mut controls: Vec<(Rect, ChatHit)> = Vec::new();
         let now = std::time::Instant::now();
-        self.agent_light = self.session.state().agent_works().then(|| now + code_core::agent::wait::TICK);
         let (lifted, dim, accent) = (lift(p), quiet(p, p.sidebar_bg), legible(p, p.accent, p.sidebar_bg));
         let buf = frame.buffer_mut();
         fill(buf, area, style(p.fg, p.sidebar_bg));
@@ -368,13 +360,10 @@ impl App {
                 _ if row.marks.iter().any(|(_, mark)| *mark == Mark::Live) => {
                     let ground = if row.kind == RowKind::Sent { lifted } else { p.sidebar_bg };
                     if row.kind == RowKind::Sent { fill(buf, Rect::new(inner.x, y, inner.width, 1), style(p.fg, ground)); }
-                    line(buf, at, &row.text, style(quiet(p, ground), ground));
-                    let Some(wait) = self.session.state().chat_wait(row.turn) else { continue };
+                    let wait = self.session.state().chat_wait(row.turn);
+                    super::result::light(buf, at, &row.text, ground, wait.map_or(Default::default(), |w| now.saturating_duration_since(w.since())), p);
+                    let Some(wait) = wait else { continue };
                     let wide = wrap::width(&row.text).min(cols);
-                    for col in 0..wide {
-                        let light = code_core::agent::wait::color(p, ground, col, wide, now.saturating_duration_since(wait.since()));
-                        buf.set_style(Rect::new(at.x + col as u16, y, 1, 1), style(light, ground));
-                    }
                     let meter = wait.meter(now);
                     let end = wrap::width(&meter);
                     if wide + 2 + end <= cols { line(buf, Rect::new(at.right() - end as u16, y, end as u16, 1), &meter, style(quiet(p, ground), ground)); }

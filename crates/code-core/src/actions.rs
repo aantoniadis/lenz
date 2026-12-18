@@ -268,8 +268,10 @@ impl Session {
             }
             #[cfg(feature = "ai")]
             CommandId::ReloadAgents => Command::ReloadAgents,
+            #[cfg(feature = "ai")]
+            CommandId::OpenResultCode => Command::OpenResultCode,
             #[cfg(not(feature = "ai"))]
-            CommandId::ReloadAgents => return CatalogAction::Disabled(crate::session::NO_AI),
+            CommandId::ReloadAgents | CommandId::OpenResultCode => return CatalogAction::Disabled(crate::session::NO_AI),
             CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore | CommandId::LineageFirst
             | CommandId::LineageBack | CommandId::LineageNext | CommandId::LineageLast | CommandId::LineageReplay | CommandId::CancelLineage
             | CommandId::CloseLineage => {
@@ -770,7 +772,7 @@ impl CommandId {
             Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::LineageFirst | Self::LineageBack
             | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => return G::Lineage,
-            Self::FocusAgentPanel | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch => return G::Sketch,
+            Self::FocusAgentPanel | Self::OpenResultCode | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch => return G::Sketch,
             Self::AiChat | Self::ChatAddSelection | Self::ChatNew | Self::CancelChat | Self::ChatCopyAnswer | Self::ChatCopySelection | Self::WidenChat | Self::NarrowChat => return G::Chat,
             Self::ChatAddExplorerEntry => return G::Explorer,
             _ => {}
@@ -820,7 +822,7 @@ impl CommandId {
             | Self::OpenDiffOnMismatch => G::Run,
             Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::LineageFirst | Self::LineageBack
             | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
-            | Self::FocusAgentPanel | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
+            | Self::FocusAgentPanel | Self::OpenResultCode | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => G::Navigate,
             Self::AiChat | Self::ChatAddSelection | Self::ChatNew | Self::CancelChat | Self::ChatCopyAnswer | Self::ChatCopySelection | Self::WidenChat | Self::NarrowChat => G::View,
             Self::ChatAddExplorerEntry => G::File,
@@ -837,7 +839,7 @@ impl CommandId {
     pub fn is_ai(self) -> bool {
         matches!(self, Self::AiAgents | Self::ReloadAgents | Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore
             | Self::LineageFirst | Self::LineageBack | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
-            | Self::FocusAgentPanel | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
+            | Self::FocusAgentPanel | Self::OpenResultCode | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit
             | Self::AiChat | Self::ChatAddSelection | Self::ChatAddExplorerEntry | Self::ChatNew | Self::CancelChat | Self::ChatCopyAnswer | Self::ChatCopySelection | Self::WidenChat | Self::NarrowChat)
     }

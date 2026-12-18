@@ -1,9 +1,9 @@
-//! The Sketch panel above the Activity Log and the Case picker. The panel shows the unit's Cases as chips, the
-//! original beside the Sketch (its lines that cannot run faded, those the picked line came from lit), or a Compare's
-//! two Cases; narrow windows show the Sketch alone and a Compare unified (`-` and `+`), as the TUI does. `Other…`
-//! opens the picker, which lists the proposed Cases and a typed one. What is shown, which rows and columns it takes
-//! ([`code_core::agent::sketch::panel`]) and what the keys do come from the core; the panel keeps only its scrolls,
-//! its focus and the control under the pointer.
+//! The Sketch in its tab and the Case picker. The tab shows the unit's Cases as chips, the original beside the Sketch
+//! (its lines that cannot run faded, those the picked line came from lit), or a Compare's two Cases; narrow panes show
+//! the Sketch alone and a Compare unified (`-` and `+`), as the TUI does. `Other…` opens the picker, which lists the
+//! proposed Cases and a typed one. What is shown, which rows and columns it takes
+//! ([`code_core::agent::sketch::panel`]) and what the keys do come from the core; the tab keeps only its scrolls and
+//! the control under the pointer.
 use super::*;
 use code_core::agent::chat::rows::{self, legible, lift, quiet};
 use code_core::agent::sketch::panel::{self, Footer, Head};
@@ -22,7 +22,7 @@ pub(super) fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
 /// What the panel shows and where, computed before painting and for hit-testing.
 pub(super) struct SketchLayout {
     pub bounds: Bounds<Pixels>,
-    pub buttons: Vec<(Bounds<Pixels>, CommandId, &'static str, bool)>,
+    pub buttons: super::result::Buttons,
     pub title: String,
     /// What the panel is, beside its title: where it starts, when there is room.
     pub badge: Option<f32>,
@@ -32,6 +32,8 @@ pub(super) struct SketchLayout {
     pub chips: Vec<(Bounds<Pixels>, Chip, bool)>,
     /// What stands over the left column (or the only one) and over the right one, from this y.
     pub heads: (f32, Vec<[Option<Head>; 2]>),
+    /// The heads an Agent works behind and for how long: a light moves over them.
+    pub waits: Vec<(String, std::time::Duration)>,
     /// The Original column while it shows, its shown lines, the first one's index and how many there are.
     pub original: Option<Bounds<Pixels>>,
     pub lines: Vec<OriginalLine>,
@@ -55,9 +57,11 @@ pub(super) struct SketchLayout {
 }
 
 impl SketchLayout {
-    /// The control at `at`, for a press and for the pointer's hover.
-    fn control_at(&self, at: gpui::Point<Pixels>) -> Option<Bounds<Pixels>> {
-        self.buttons.iter().filter(|b| b.3).map(|b| b.0).chain(self.chips.iter().filter(|c| c.1.state != ChipState::Off).map(|c| c.0)).find(|b| b.contains(&at))
+    /// The row a press at `at` selects, by its index in the list, and whether it is in a Compare's second column.
+    pub fn row_at(&self, at: gpui::Point<Pixels>) -> Option<(usize, bool)> {
+        if !self.body.contains(&at) { return None; }
+        let (index, _) = self.rows.get(((f32::from(at.y) - f32::from(self.body.top())) / line_h()) as usize)?;
+        Some((*index, self.original.is_none() && self.divider.is_some_and(|x| f32::from(at.x) > x)))
     }
 }
 
@@ -85,64 +89,36 @@ pub(super) struct PickerLayout {
 }
 
 impl ReaderView {
-    /// The panel's height: none without a Sketch or in a window too short for it.
-    pub(super) fn sketch_height(&self) -> f32 { if self.session.state().sketch().is_some() { self.agent_panel_height() } else { 0.0 } }
-
-    /// A Lineage's or a Sketch's height: none in a window too short for it.
-    pub(super) fn agent_panel_height(&self) -> f32 {
-        let available = (self.height - self.status_h() - toolbar_h() - line_h() - self.log_height()).max(0.0);
-        match panel::height((available / line_h()) as usize) { 0 => 0.0, rows => rows as f32 * line_h() + 4.0 * GAP }
-    }
-
-    /// An Agent panel's header at `top`: its controls from the right, as many as fit beside some of the title, and the
-    /// columns left for the title.
-    #[allow(clippy::type_complexity)]
-    pub(super) fn panel_controls(&self, top: f32, controls: Vec<(CommandId, &'static str)>) -> (Vec<(Bounds<Pixels>, CommandId, &'static str, bool)>, usize) {
-        let char_w = self.char_w;
-        let mut right = self.width - PAD + char_w;
-        let mut buttons = Vec::new();
-        for (id, label) in controls {
-            let width = (lenz_content::wrap::width(label) + 2) as f32 * char_w;
-            if right - width < 12.0 * char_w { break; }
-            right -= width;
-            buttons.push((rect(right, top, width, line_h()), id, label, self.session.disabled(id).is_none()));
-        }
-        (buttons, ((right - PAD) / char_w).max(0.0) as usize)
-    }
-
     pub(super) fn sketch_layout(&mut self) -> Option<SketchLayout> {
-        let height = self.sketch_height();
         let state = self.session.state();
         let view = state.sketch();
-        // Not on screen: the keys go back to the text, never to a panel nobody sees.
-        let Some(view) = view.filter(|_| height > 0.0) else {
-            self.sketch_focus = false;
-            if view.is_none() { self.sketch_seen = None; }
-            return None;
-        };
+        if view.is_none() { self.sketch_seen = None; }
+        let (view, bounds) = (view?, self.result_bounds()?);
+        let focused = self.result_keys();
         let char_w = self.char_w;
-        let top = self.height - self.status_h() - self.log_height() - height;
-        let bounds = rect(0.0, top, self.width, height);
-        let cols = ((self.width - 2.0 * PAD) / char_w).max(1.0) as usize;
-        let (buttons, room) = self.panel_controls(top, view.controls());
+        let (edge, top, width, height) = (f32::from(bounds.left()), f32::from(bounds.top()), f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let left = edge + PAD;
+        let cols = ((width - 2.0 * PAD) / char_w).max(1.0) as usize;
+        let (buttons, room) = self.result_controls(bounds, view.controls());
         let title = code_core::chrome::ellipsize(&view.title(), room);
         let wide = lenz_content::wrap::width(&title) + 2;
-        let badge = (wide + lenz_content::wrap::width(SketchView::BADGE) < room).then_some(PAD + wide as f32 * char_w);
+        let badge = (wide + lenz_content::wrap::width(SketchView::BADGE) < room).then_some(left + wide as f32 * char_w);
 
         let strip = view.strip();
         let lines = state.sketch_original(0, 1).is_some();
         let plan = view.plan(&strip, cols, ((height - 4.0 * GAP) / line_h()) as usize, lines);
         let strip_top = top + line_h() + GAP;
-        let at = |row: usize, columns: &std::ops::Range<usize>| rect(PAD + columns.start as f32 * char_w, strip_top + row as f32 * (line_h() + GAP), columns.len() as f32 * char_w, line_h());
+        let at = |row: usize, columns: &std::ops::Range<usize>| rect(left + columns.start as f32 * char_w, strip_top + row as f32 * (line_h() + GAP), columns.len() as f32 * char_w, line_h());
         let lead = plan.lead.map(|wide| (at(0, &(0..wide)), code_core::chrome::ellipsize(&strip.lead, wide)));
-        let keys_on = view.chip.filter(|_| self.sketch_focus);
+        let keys_on = view.chip.filter(|_| focused);
         let chips = plan.chips.iter().filter_map(|p| Some((at(p.row, &p.columns), strip.chips.get(p.chip)?.clone(), keys_on == Some(p.chip)))).collect();
         let heads_top = strip_top + plan.strip as f32 * (line_h() + GAP);
         let bottom = top + height - if plan.footer.is_some() { line_h() } else { 0.0 };
         let body_top = heads_top + plan.heads.len() as f32 * line_h() + if plan.heads.is_empty() { 0.0 } else { GAP };
-        let divider = plan.split.map(|wide| (PAD + wide as f32 * char_w).floor());
+        let divider = plan.split.map(|wide| (left + wide as f32 * char_w).floor());
         let compare = view.comparison.is_some();
-        let body = rect(divider.filter(|_| !compare).unwrap_or(0.0), body_top, self.width - divider.filter(|_| !compare).unwrap_or(0.0), bottom - body_top);
+        let from = divider.filter(|_| !compare).unwrap_or(edge);
+        let body = rect(from, body_top, edge + width - from, bottom - body_top);
         let visible = ((f32::from(body.size.height) / line_h()) as usize).max(1);
 
         let rows = view.list();
@@ -156,85 +132,19 @@ impl ReaderView {
         }
         self.sketch_scroll = self.sketch_scroll.min(rows.len().saturating_sub(visible));
         self.sketch_lines = self.sketch_lines.min(view.original_len().saturating_sub(visible));
-        let original = divider.filter(|_| !compare).map(|x| rect(0.0, body_top, x, bottom - body_top));
+        let original = divider.filter(|_| !compare).map(|x| rect(edge, body_top, x - edge, bottom - body_top));
         let lines = original.and_then(|_| state.sketch_original(self.sketch_lines, visible)).unwrap_or_default();
         let notes = if rows.is_empty() { plan.notes.iter().skip(plan.notes.len().saturating_sub(visible)).cloned().collect() } else { Vec::new() };
+        let waits = plan.heads.iter().flatten().flatten().filter_map(|(head, _)| Some((head.clone(), view.waits(head)?.since().elapsed()))).collect();
         Some(SketchLayout {
-            bounds, buttons, title, badge, lead, chips, heads: (heads_top, plan.heads), original, lines, lines_first: self.sketch_lines, lines_count: view.original_len(), body,
+            bounds, buttons, title, badge, lead, chips, waits, heads: (heads_top, plan.heads), original, lines, lines_first: self.sketch_lines, lines_count: view.original_len(), body,
             selected: view.selected, divider, start: self.sketch_scroll, count: rows.len(), visible,
             rows: rows.into_iter().enumerate().skip(self.sketch_scroll).take(visible).collect(),
-            notes, footer: plan.footer.map(|f| (bottom, f)), focused: self.sketch_focus,
+            notes, footer: plan.footer.map(|f| (bottom, f)), focused,
         })
     }
 
-    /// Gives the open Lineage or Sketch panel the keys, taking them from every other panel and the terminal. Only one
-    /// that is on screen: a key must not reach (and Escape close) one that is not.
-    pub(super) fn focus_agent_panel(&mut self, cx: &mut Context<Self>) {
-        let (lineage, sketch) = (self.lineage_layout().is_some(), self.sketch_layout().is_some());
-        if !lineage && !sketch {
-            let state = self.session.state();
-            if state.lineage().is_none() && state.sketch().is_none() && let Some((kind, view)) = state.chat_closed() { self.open_card(kind, view, cx); }
-            return;
-        }
-        self.blur_terminal(cx);
-        (self.lineage_focus, self.sketch_focus) = (lineage, sketch);
-        self.tree_focus = false; self.results_focus = false; self.log_focus = false; self.chat_focus = false;
-        self.find_focus = None; self.crumb_focus = None;
-        cx.notify();
-    }
-
-    /// A key while the panel has focus; `false` passes it on and the panel lets go.
-    pub(super) fn sketch_key(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.sketch_focus { return false; }
-        let Some(l) = self.sketch_layout() else { return false };
-        let k = &ev.keystroke;
-        let name = k.key.to_ascii_lowercase();
-        if self.key_command(ev) == Some(CommandId::FindAction) || matches!(name.as_str(), "tab" | "f10") { self.sketch_focus = false; return false; }
-        let key = lenz_content::field_edit::Key { name: &name, text: k.key_char.as_deref(), control: k.modifiers.control, command: k.modifiers.platform, alt: k.modifiers.alt, shift: k.modifiers.shift };
-        if let Some(command) = self.session.sketch_key(&key, l.visible) { self.dispatch(command, cx); }
-        cx.notify();
-        true
-    }
-
-    /// A press in the panel: a control or a chip runs, a line is selected (in a Compare, on the side pressed).
-    /// `false` outside the panel.
-    pub(super) fn sketch_down(&mut self, at: gpui::Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(l) = self.sketch_layout().filter(|l| l.bounds.contains(&at)) else { return false };
-        self.focus_agent_panel(cx);
-        let row = |b: &Bounds<Pixels>| ((f32::from(at.y) - f32::from(b.origin.y)) / line_h()) as usize;
-        if let Some((_, id, ..)) = l.buttons.iter().find(|(b, ..)| b.contains(&at)) {
-            self.run(*id, window, cx);
-        } else if let Some((_, chip, _)) = l.chips.iter().find(|(b, ..)| b.contains(&at)) {
-            self.dispatch(Command::Sketch(SketchCommand::Pick(chip.pick)), cx);
-        } else if l.body.contains(&at) && let Some((index, _)) = l.rows.get(row(&l.body)) {
-            let right = l.original.is_none() && l.divider.is_some_and(|x| f32::from(at.x) > x);
-            let command = self.session.state().sketch().and_then(|v| v.select_row(&v.list(), *index, right));
-            if let Some(command) = command { self.dispatch(Command::Sketch(command), cx); }
-        }
-        cx.notify();
-        true
-    }
-
-    /// The pointer over the open Lineage or Sketch: the control under it is raised.
-    pub(super) fn agent_panel_move(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
-        let hover = if self.modal.is_some() { None } else {
-            self.sketch_layout().and_then(|l| l.control_at(at)).or_else(|| self.lineage_layout().and_then(|l| l.control_at(at)))
-        };
-        if hover != self.agent_hover { self.agent_hover = hover; cx.notify(); }
-    }
-
-    /// The wheel over the panel scrolls the column under it, within its rows. `false` outside the panel.
-    pub(super) fn sketch_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) -> bool {
-        let Some(l) = self.sketch_layout().filter(|l| l.bounds.contains(&ev.position)) else { return false };
-        let delta = match ev.delta { ScrollDelta::Pixels(p) => -f32::from(p.y) / line_h(), ScrollDelta::Lines(p) => -p.y * 3.0 };
-        let length = self.session.state().sketch().map_or(0, SketchView::original_len);
-        let (scroll, count) = if l.original.is_some_and(|b| b.contains(&ev.position)) { (&mut self.sketch_lines, length) } else { (&mut self.sketch_scroll, l.count) };
-        *scroll = (*scroll as f32 + delta).clamp(0.0, count.saturating_sub(l.visible) as f32) as usize;
-        cx.notify();
-        true
-    }
-
-    /// The core opened or closed the Case picker: so does the modal. Once a Case is asked, the pane takes the keys.
+    /// The core opened or closed the Case picker: so does the modal.
     pub(super) fn sync_case_picker(&mut self) {
         match (self.session.state().case_picker().is_some(), &self.modal) {
             (true, None) => {
@@ -244,11 +154,6 @@ impl ReaderView {
             (false, Some(Modal::CasePicker)) => {
                 self.modal = None;
                 self.modal_seen.set(None);
-                if self.session.state().sketch().is_some() {
-                    self.sketch_focus = true;
-                    self.lineage_focus = false;
-                    self.log_focus = false;
-                }
             }
             _ => {}
         }
@@ -399,7 +304,11 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
         for (right, head) in pair.iter().enumerate() {
             let Some((text, bad)) = head else { continue };
             let (from, to) = columns(right == 1);
-            lenz_gpui::text(window, cx, m, from, y0 + l.heads.0 + n as f32 * line_h(), &cut(text, to - from), if *bad { failed } else { dim });
+            let (y, shown) = (y0 + l.heads.0 + n as f32 * line_h(), cut(text, to - from));
+            match l.waits.iter().find(|(head, _)| head == text) {
+                Some((_, elapsed)) => chat::paint_light(window, cx, m, p, (from, y), &shown, p.sidebar_bg, *elapsed),
+                None => lenz_gpui::text(window, cx, m, from, y, &shown, if *bad { failed } else { dim }),
+            }
         }
     }
     let (body_x, body_y, body_w, body_h) = at(&l.body);

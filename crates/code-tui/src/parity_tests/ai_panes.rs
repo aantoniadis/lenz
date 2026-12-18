@@ -191,8 +191,11 @@ struct LineageShown {
     step: usize,
     selected: Option<usize>,
     view: code_core::agent::lineage::View,
-    file: Option<String>,
+    /// Where the code around the step is, and the value chips in the open files.
+    code: Option<String>,
     chips: Vec<(u32, String)>,
+    /// Whether its tab is the active one.
+    active: bool,
     /// The status row, what happens at the step, and the values so far.
     status_row: Option<(String, bool)>,
     narration: Option<(&'static str, String, Vec<String>)>,
@@ -201,11 +204,10 @@ struct LineageShown {
 
 fn lineage(s: &Session) -> Option<LineageShown> {
     let v = s.state().lineage()?;
-    let tab = s.state().active()?.id();
     Some(LineageShown {
         title: v.title(), status: v.status.clone(), graph: v.graph.is_some(), step: v.step, selected: v.selected, view: v.view,
-        file: s.state().current_source().and_then(|d| d.source().file_name().map(|n| n.to_string_lossy().into_owned())),
-        chips: s.state().lineage_chips(tab).into_iter().map(|c| (c.line, c.text)).collect(),
+        code: v.code.as_ref().map(|c| c.place()), active: s.state().result_active(),
+        chips: s.state().tabs().iter().flat_map(|t| s.state().lineage_chips(t.id())).map(|c| (c.line, c.text)).collect(),
         status_row: v.plan(120, 12).status,
         narration: v.narration(120, 2).map(|n| (n.badge.label(), n.name, n.rows)),
         ledger: v.ledger().iter().map(|e| e.parts().into_iter().map(|(text, _)| text).collect()).collect(),
@@ -246,7 +248,7 @@ fn lineage_asks_steps_cancels_and_resets_alike_in_both_adapters(cx: &mut TestApp
     assert_eq!((shown.status_row, shown.narration), (Some(("Step 4 of 4".into(), false)), Some(("Claimed", "count".into(), vec!["Doubled into the total.".into()]))));
     assert_eq!(shown.chips.len(), 3, "{:?}", shown.chips);
 
-    // Replay by the same keys: each step opens its file in both.
+    // Replay by the same keys: each step shows its code in both.
     for (gui, code, step) in [("r", KeyCode::Char('r'), 0), ("down", KeyCode::Down, 1), ("end", KeyCode::End, 3), ("up", KeyCode::Up, 2),
         ("left", KeyCode::Left, 1), ("right", KeyCode::Right, 2), ("home", KeyCode::Home, 0)] {
         p.key(gui, code, KeyModifiers::NONE);
@@ -254,10 +256,20 @@ fn lineage_asks_steps_cancels_and_resets_alike_in_both_adapters(cx: &mut TestApp
         let now = p.both(lineage).expect("a Lineage");
         assert_eq!(now.step, step, "{gui}");
         assert_eq!(now.view, code_core::agent::lineage::View::Replay, "{gui}");
+        assert_eq!((now.active, now.code.as_deref()), (true, Some(["orders.rb:3", "cart.rb:2", "cart.rb:3", "cart.rb:4"][step])), "{gui}");
     }
-    // Typing goes to the pane in both, never into a document; Escape closes the Lineage and its chips.
+    // Enter opens the step's code in both, and the command goes back to the Lineage.
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the step's file", |s| s.state().loading().is_none() && s.state().current_source().is_some());
+    assert_eq!(p.both(file).as_deref(), Some("orders.rb"));
+    p.command(CommandId::FocusAgentPanel);
+    assert!(p.both(lineage).is_some_and(|l| l.active));
+    // Typing goes into no document in either, and Escape keeps the tab; closing it ends the Lineage and its chips.
     p.key("x", KeyCode::Char('x'), KeyModifiers::NONE);
     p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+    assert!(p.both(lineage).is_some_and(|l| l.active));
+    p.command(CommandId::Close);
+    p.settle("the file behind it", |s| s.state().loading().is_none());
     assert_eq!(p.both(lineage), None);
     assert!(p.both(|s| s.state().active().map(|t| s.state().agent_marks(t.id()).is_empty())) == Some(true));
     p.both(file);
@@ -269,7 +281,7 @@ fn lineage_asks_steps_cancels_and_resets_alike_in_both_adapters(cx: &mut TestApp
     p.settle("the narrowed answer", |s| s.state().lineage().is_some_and(|v| !v.status.running()));
     let narrowed = p.both(lineage).expect("a Lineage");
     assert_eq!((narrowed.title.as_str(), narrowed.status), ("Where did count come from? (why can this be nil?)", Status::Done));
-    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+    p.command(CommandId::Close);
     assert_eq!(p.both(lineage), None);
     assert_eq!(p.files(), before, "no file changed");
     assert_eq!(agents.lineage[0].asked.lock().unwrap().len(), agents.lineage[1].asked.lock().unwrap().len());
@@ -292,7 +304,6 @@ struct SketchShown {
 
 fn sketch(s: &Session) -> SketchShown {
     let state = s.state();
-    let tab = state.active().map(|t| t.id());
     SketchShown {
         picker: state.case_picker().map(|p| (p.title(), p.rows(), p.selected, p.typed.clone(), p.loading)),
         title: state.sketch().map(|v| v.title()),
@@ -301,7 +312,7 @@ fn sketch(s: &Session) -> SketchShown {
         runs: state.sketch().map(|v| v.runs.iter().map(|r| (format!("{} = {}", r.case.subject, r.case.value), format!("{:?}", r.status))).collect()).unwrap_or_default(),
         selected: state.sketch().and_then(|v| v.selected),
         compared: state.sketch().is_some_and(|v| v.comparison.is_some()),
-        fades: tab.map(|t| state.sketch_fades(t).into_iter().map(|(line, _)| line).collect()).unwrap_or_default(),
+        fades: state.tabs().iter().flat_map(|t| state.sketch_fades(t.id())).map(|(line, _)| line).collect(),
         file: file(s),
     }
 }
@@ -340,6 +351,7 @@ fn ai_features_turned_off_and_on_from_the_menu_alike_in_both_adapters(cx: &mut T
     p.key("f10", KeyCode::F(10), KeyModifiers::NONE);
     p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
     p.command(CommandId::AiFeatures);
+    p.settle("the file behind the Sketch", |s| s.state().loading().is_none() && s.state().current_source().is_some());
     let off = p.both(ai);
     assert_eq!((off.on, off.commands.len(), &off.status, off.sketch.title.as_deref(), off.sketch.fades.len(), off.lineage, off.dialog), (false, 0, &None, None, 0, false, false), "{off:?}");
     assert_eq!(off.setting, Some("AI Features"));
@@ -410,11 +422,14 @@ fn sketch_two_cases_and_compare_alike_in_both_adapters(cx: &mut TestAppContext) 
     p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
     let kept = p.both(sketch);
     assert_eq!((kept.picker, kept.runs.len()), (None, 2));
-    // Focus Lineage or Sketch from the menu gives the panel the keys it gave up.
-    p.key("tab", KeyCode::Tab, KeyModifiers::NONE);
+    // Go to Lineage or Sketch from the menu comes back to it from the code its line opened.
+    p.key("down", KeyCode::Down, KeyModifiers::NONE);
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the line's file", |s| s.state().loading().is_none() && s.state().current_source().is_some());
     p.command(CommandId::FocusAgentPanel);
-    // Escape closes the Sketch and its fades in both; no file changed.
-    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+    assert!(p.both(|s| s.state().result_active()));
+    // Closing its tab closes the Sketch and its fades in both; no file changed.
+    p.command(CommandId::Close);
     let closed = p.both(sketch);
     assert_eq!((closed.title, closed.fades.len(), closed.picker), (None, 0, None));
     assert_eq!(p.files(), before);
@@ -575,11 +590,11 @@ fn sketch_class_states_and_compare_alike_in_both_adapters(cx: &mut TestAppContex
     let both = p.both(sketch);
     assert_eq!((both.title.as_deref(), both.compared), (Some("Order: status = :paid vs status = :new"), true));
 
-    // c again goes back to the first state; Escape closes.
+    // c again goes back to the first state; closing the tab closes it.
     p.key("c", KeyCode::Char('c'), KeyModifiers::NONE);
     let one = p.both(sketch);
     assert_eq!((one.title.as_deref(), one.runs.len(), one.compared), (Some("Order for status = :paid"), 1, false));
-    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+    p.command(CommandId::Close);
     assert_eq!(p.both(sketch).title, None);
     assert_eq!(p.files(), before);
     assert_eq!(agents.sketch[0].asked.lock().unwrap().len(), agents.sketch[1].asked.lock().unwrap().len());
@@ -762,8 +777,8 @@ fn chat_asks_a_lineage_from_the_pane_and_keeps_its_card_alike_in_both_adapters(c
     assert_eq!(p.both(rows)[1..], [row(RowKind::Sent, "4 steps"), row(RowKind::Blank, ""), row(RowKind::Cites, "Open Lineage")]);
 
     // AI Chat gives the composer the keys beside the open Lineage; the card's control gives them to the Lineage,
-    // whose Escape then closes it in both. The card keeps what it said and opens the Lineage again, as it was, with no
-    // Agent run; so does Focus Lineage or Sketch.
+    // whose tab is then closed in both. The card keeps what it said and opens the Lineage again, as it was, with no
+    // Agent run; so does Go to Lineage or Sketch.
     p.command(CommandId::AiChat);
     assert!(p.chat_keys() && p.both(lineage).is_some());
     let card = p.both(|s| s.state().card_control_for_test(CardKind::Lineage));
@@ -772,8 +787,8 @@ fn chat_asks_a_lineage_from_the_pane_and_keeps_its_card_alike_in_both_adapters(c
     let shown = p.both(lineage).expect("the Lineage");
     let laid = p.both(rows);
     for reopen in [true, false] {
-        p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
-        assert!(p.both(lineage).is_none(), "the Lineage had the keys in both");
+        p.command(CommandId::Close);
+        assert!(p.both(lineage).is_none(), "the Lineage's was the active tab in both");
         assert_eq!(p.both(rows), laid, "the closed Lineage's card reads as the open one's");
         if reopen { p.press(card); } else { p.command(CommandId::FocusAgentPanel); }
         assert!(!p.chat_keys());

@@ -145,6 +145,14 @@ fn fixture_trusting(cx: &mut TestAppContext, file: Option<(&str, &[u8])>, server
     Fixture { dir, view, window, make }
 }
 
+/// Goes to the open tab of the file `name`, and waits for its text.
+#[cfg(feature = "ai")]
+fn back(cx: &mut TestAppContext, f: &Fixture, name: &'static str) {
+    let tab = f.view.read_with(cx, |r, _| r.session().state().tabs().iter().find(|t| t.title() == name).map(|t| t.id())).unwrap();
+    f.view.update(cx, |r, cx| r.dispatch(Command::ActivateTab(tab), cx));
+    settle(cx, f, move |v| v.session().state().loading().is_none() && v.session().state().current_source().is_some_and(|d| d.source().ends_with(name)));
+}
+
 /// Run the executor until `done` for up to `seconds` (real language servers), letting worker threads finish.
 #[track_caller]
 fn settle_for(cx: &mut TestAppContext, f: &Fixture, seconds: u64, done: &dyn Fn(&ReaderView) -> bool) {

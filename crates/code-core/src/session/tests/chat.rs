@@ -273,7 +273,7 @@ fn cancel_returns_the_question_and_a_late_answer_is_dropped() {
     // What it does now is one row that the panes light, with the clock of its own question.
     let live: Vec<_> = f.s.state().chat_rows(40).into_iter().filter(|r| r.marks.iter().any(|(_, m)| *m == crate::agent::chat::rows::Mark::Live)).collect();
     assert!(live.len() == 1 && live[0].text == "Asking local…" && live[0].marks[0].0 == (0..live[0].text.len()), "{live:?}");
-    assert!(f.s.state().agent_works() && f.s.state().chat_wait(live[0].turn).is_some());
+    assert!(f.s.state().agent_works(true) && f.s.state().chat_wait(live[0].turn).is_some());
 
     // One answer at a time: a second question waits in the composer.
     chat(&mut f.s, ChatCommand::Edit(field_edit::Command::Insert("And then?".into())));
@@ -848,6 +848,7 @@ fn a_lineage_or_sketch_asked_beside_a_chat_keeps_a_card_that_reads_its_view_unti
     settle(&mut f.s, |s| traced(s) == Some(Status::Done));
     assert!(f.s.state().chat().is_none() && f.s.state().chat_rows(60).is_empty() && f.s.state().chat_stamp() == 0);
     chat(&mut f.s, ChatCommand::Open);
+    back(&mut f.s, "cart.rb");
     assert!(cards(&f.s).is_empty());
     assert_eq!(f.s.state().chat_stamp(), view(&f.s).stamp(), "a chat with no card reads no view");
 
@@ -952,7 +953,7 @@ fn a_card_opens_its_closed_view_again_without_the_agent_and_checked_against_the_
     };
     assert_eq!(f.s.disabled(CommandId::FocusAgentPanel), Some("No Lineage or Sketch is open"));
 
-    // Asked, stepped and closed: the card has the way back, and so has Focus Lineage or Sketch.
+    // Asked, stepped and closed: the card has the way back, and so has Go to Lineage or Sketch.
     f.s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
     f.s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None }));
     settle(&mut f.s, |s| s.state().lineage().is_some_and(|v| v.graph.is_some()));
@@ -1025,6 +1026,7 @@ fn a_question_knows_closed_results_as_the_code_is_now_and_says_so_before_the_fir
     f.s.dispatch(Command::Sketch(SketchCommand::Ask { case: Case { subject: "speed".into(), value: ":express".into() }, compare: false }));
     settle(&mut f.s, |s| s.state().sketch().is_some_and(|v| v.runs[0].sketch.is_some()));
     f.s.dispatch(Command::Sketch(SketchCommand::Close));
+    back(&mut f.s, "shipping.rb");
     // Both are closed, and a step's line changed since. A remote Agent is asked first, so what goes is said first.
     std::fs::write(f.root.join("orders.rb"), format!("# later\n{}", lineage_demo::ORDERS.replace("params[:qty]", "params[:count]"))).unwrap();
     std::fs::write(&f.paths.agents, REMOTE).unwrap();
@@ -1060,6 +1062,7 @@ fn a_card_without_a_result_adds_nothing_to_a_question() {
     f.s.set_lineage_env(agent.clone(), None);
     chat(&mut f.s, ChatCommand::Open);
     let trace = |s: &mut Session| {
+        back(s, "cart.rb");
         s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
         s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None }));
     };

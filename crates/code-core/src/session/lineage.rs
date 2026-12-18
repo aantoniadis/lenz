@@ -6,7 +6,7 @@
 //! changed while the Agent worked is refused. Replay's moves open each step's code.
 use super::*;
 use crate::agent::context::{Ask as PackAsk, Wanted};
-use crate::agent::lineage::{LineageView, Origin, Status, Step, View};
+use crate::agent::lineage::{Code, LineageView, Origin, Status, Step, View};
 use lenz_agent::ask::{self, Filter, Place, Runner};
 use lenz_agent::cache::{self, Cache, Cached, Model};
 use lenz_agent::config::{Agent, Feature};
@@ -22,6 +22,8 @@ use crate::text::SnapshotKey;
 pub const NO_PROJECT: &str = "Open a project folder first";
 /// Why a Lineage question cannot be asked: the active tab is not a file of the project.
 pub const NO_PROJECT_FILE: &str = "Open a file of the project";
+/// Why a question cannot be asked: the Lineage or Sketch is in front, and a question is about the code at the caret.
+pub const IN_RESULT: &str = "Go to the code to ask about it";
 /// Why a Lineage question cannot be asked: the caret is not on a name.
 pub const NO_NAME: &str = "Put the caret on a variable, parameter or field";
 const NO_LINEAGE: &str = "Ask Where Did This Come From? or Where Does This Go? first";
@@ -38,7 +40,7 @@ pub enum LineageCommand {
     /// Ask about the name at the caret.
     Ask { direction: Direction, filter: Option<Filter> },
     Step(Step),
-    /// Select a node (by index) and open its code.
+    /// Select a node (by index).
     Select(usize),
     /// Switch between the diagram (tree) and Replay.
     ToggleReplay,
@@ -144,6 +146,7 @@ impl Session {
     /// The name at the caret of the active project file: the file, its zero-based line and the name.
     fn name_at_caret(&self) -> Result<(String, usize, String), &'static str> {
         let project = self.state.project.as_ref().ok_or(NO_PROJECT)?;
+        if self.state.result_active() { return Err(IN_RESULT); }
         let tab = self.state.active().ok_or(NO_PROJECT_FILE)?;
         let view = self.state.view(tab.id).ok_or(NO_PROJECT_FILE)?;
         let file = crate::agent::lineage::project_file(project.root(), &tab.source).ok_or(NO_PROJECT_FILE)?;
@@ -214,13 +217,15 @@ impl Session {
             LineageCommand::Ask { direction, filter } => self.lineage_ask(direction, filter),
             LineageCommand::Step(step) => {
                 let Some(view) = self.state.lineage.as_mut() else { return Effect::default() };
-                if !view.go(step) { return repaint; }
-                self.lineage_open()
+                view.go(step);
+                self.lineage_code();
+                repaint
             }
             LineageCommand::Select(node) => {
                 let Some(view) = self.state.lineage.as_mut() else { return Effect::default() };
                 if !view.select(node) { return Effect::default(); }
-                self.lineage_open()
+                self.lineage_code();
+                repaint
             }
             LineageCommand::ToggleReplay => {
                 let Some(view) = self.state.lineage.as_mut().filter(|v| v.graph.is_some()) else { return Effect::default() };
@@ -229,7 +234,8 @@ impl Session {
                     return repaint;
                 }
                 view.replay();
-                self.lineage_open()
+                self.lineage_code();
+                repaint
             }
             LineageCommand::Cancel => {
                 let Some(view) = self.state.lineage.as_mut().filter(|v| v.status.running()) else { return Effect::default() };
@@ -244,24 +250,30 @@ impl Session {
         }
     }
 
-    /// What a key does in the Lineage panel, the same in both adapters; `None` when the panel has no use for it. Its
-    /// list shows `page` rows; Left and Right step in both views.
-    pub fn lineage_key(&self, key: &lenz_content::field_edit::Key, page: usize) -> Option<Command> {
+    /// The command a key in the Lineage's tab gives. `cards`: the adapter draws the steps as cards, one after the other,
+    /// so Up and Down step as Left and Right do; without them they move through the list. A key with Ctrl, Cmd or Alt is
+    /// the editor's.
+    pub fn lineage_key(&self, key: &lenz_content::field_edit::Key, page: usize, cards: bool) -> Option<Command> {
         let view = self.state.lineage.as_ref()?;
+        if key.control || key.command || key.alt { return None; }
+        let step = |step: Step| Some(Command::Lineage(LineageCommand::Step(step)));
         let rows = view.rows();
         let at = view.selected_row(&rows).unwrap_or(0);
         let to = match key.name {
-            "escape" => return Some(Command::Lineage(LineageCommand::Close)),
-            "r" if !(key.control || key.command || key.alt) => return Some(Command::Lineage(LineageCommand::ToggleReplay)),
-            "left" => return Some(Command::Lineage(LineageCommand::Step(Step::Back))),
-            "right" => return Some(Command::Lineage(LineageCommand::Step(Step::Next))),
+            "enter" => return Some(Command::OpenResultCode),
+            "r" => return Some(Command::Lineage(LineageCommand::ToggleReplay)),
+            "left" => return step(Step::Back),
+            "right" => return step(Step::Next),
+            "up" if cards => return step(Step::Back),
+            "down" if cards => return step(Step::Next),
+            "home" if cards => return step(Step::First),
+            "end" if cards => return step(Step::Last),
             "up" => at.saturating_sub(1),
             "down" => at + 1,
             "pageup" => at.saturating_sub(page),
             "pagedown" => at.saturating_add(page),
             "home" => 0,
             "end" => usize::MAX,
-            "enter" => at,
             _ => return None,
         };
         Some(Command::Lineage(LineageCommand::Select(rows.get(to.min(rows.len().saturating_sub(1)))?.node)))
@@ -282,6 +294,7 @@ impl Session {
     pub(super) fn lineage_reopen(&mut self, mut view: LineageView) {
         if let (Some(graph), Some(workspace)) = (&view.graph, self.agent_workspace()) { view.fresh = Some(graph.freshness(&workspace)); }
         self.state.lineage = Some(view);
+        self.lineage_code();
     }
 
     /// After each input: the steps in a file whose document changed, opened or closed are checked against its text.
@@ -304,6 +317,7 @@ impl Session {
         let Some(workspace) = self.agent_workspace() else { return false };
         let Some(LineageView { graph: Some(graph), fresh: Some(fresh), .. }) = self.state.lineage.as_mut() else { return false };
         graph.refresh(fresh, &|file| files.iter().any(|f| f == file), &workspace);
+        self.lineage_code();
         true
     }
 
@@ -316,17 +330,12 @@ impl Session {
         }
     }
 
-    /// Opens the current step's code at its line.
-    fn lineage_open(&mut self) -> Effect {
-        let repaint = Effect { repaint: true, ..Effect::default() };
-        let Some(view) = self.state.lineage.as_ref() else { return repaint };
-        let Some(node) = view.selected else { return repaint };
-        let Some((file, line, _)) = view.lines(node) else { return repaint };
-        let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return repaint };
-        let Ok(path) = lenz_agent::tools::project_path(&root, file) else { return repaint };
-        let at = lenz_content::goto::LineColumn { line, column: None };
-        let effect = self.command(Command::OpenAt { path, at });
-        Effect { repaint: true, ..effect }
+    /// Reads the code around the selected step.
+    fn lineage_code(&mut self) {
+        let Some((file, start, end)) = self.state.lineage.as_ref().map(|v| { let (file, start, end) = v.place(); (file.to_owned(), start, end) }) else { return };
+        let (first, last) = Code::wanted(start, end);
+        let lines = self.code_lines(&file, first, last);
+        if let Some(view) = self.state.lineage.as_mut() { view.code = lines.map(|lines| Code { file, start, end, first, lines }); }
     }
 
     fn lineage_ask(&mut self, direction: Direction, filter: Option<Filter>) -> Effect {
@@ -345,13 +354,16 @@ impl Session {
                 view.status = Status::Failed(why);
                 self.state.lineage = Some(view);
                 self.chat_card();
+                self.show_result();
                 return Effect { repaint: true, ..Effect::default() };
             }
         };
         let Some(workspace) = self.agent_workspace() else { return Effect::default() };
         view.note(format!("Gathering the code for {}", agent.id));
         self.state.lineage = Some(view);
+        self.lineage_code();
         self.chat_card();
+        self.show_result();
         self.lineage_env.asked = Some(target.text.clone());
         let (tx, cancel, cache_root) = (self.tx.clone(), self.lineage_env.cancel.clone(), self.lineage_env.cache_root.clone());
         let (model, budget, explores) = (model_of(&agent), ask::budget(&agent), ask::explores(&agent));
@@ -394,6 +406,7 @@ impl Session {
                 let (Cached::Lineage(graph), cache::Freshness::Lineage(fresh)) = (result, fresh) else { return Effect::default() };
                 view.report = Some(format!("From the cache: {} · {}{}", model.agent, model.model, if partial { ", part of a larger Lineage" } else { "" }));
                 view.show(graph, Origin { model, cached: true, partial }, fresh);
+                self.lineage_code();
                 repaint
             }
             LineageEvent::Packed { pack, summary } => {
@@ -417,6 +430,7 @@ impl Session {
                             return repaint;
                         }
                         view.show(graph, Origin { model, cached: false, partial: false }, fresh);
+                        self.lineage_code();
                         self.state.messages.push(format!("Lineage: {report}"));
                     }
                     Ending::Cancelled => view.status = Status::Cancelled,
@@ -430,15 +444,11 @@ impl Session {
         }
     }
 
-    /// Whether the asked line reads differently now in its open document.
+    /// Whether the asked line reads differently now.
     fn lineage_asked_changed(&self) -> bool {
-        let (Some(view), Some(asked), Some(project)) = (self.state.lineage.as_ref(), self.lineage_env.asked.as_deref(), self.state.project.as_ref()) else { return false };
+        let (Some(view), Some(asked)) = (self.state.lineage.as_ref(), self.lineage_env.asked.as_deref()) else { return false };
         let at = &view.question.at;
-        let path = project.root().join(&at.file);
-        let Some(tab) = self.state.tabs.iter().find(|t| t.source == path) else { return false };
-        let Some(snapshot) = self.state.source(tab.id) else { return false };
-        let line = at.start.saturating_sub(1) as usize;
-        snapshot.line_range(line).and_then(|r| snapshot.copy_range(r)).as_deref() != Some(asked)
+        self.code_lines(&at.file, at.start, at.start).is_some_and(|now| now.first().map(String::as_str) != Some(asked.trim_end_matches(['\r', '\n']).replace('\t', "    ").as_str()))
     }
 
     /// Runs the Agent once the question may be sent.

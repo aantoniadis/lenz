@@ -448,19 +448,25 @@ question for both adapters: a cached answer that still matches the code, else a 
 holds no code (Lineage, Sketch and Recording alike; only an Agent without tools, an endpoint in **Guided** mode, is sent
 the code around it), the confirmation above for a remote Agent, the Agent with Lenz's read-only tools, Lenz's checks and the cache. **Cancel
 Lineage** stops it; asking again or opening another folder drops the old answer, and an answer whose asked line was
-edited meanwhile is refused. **First / Previous / Next / Last Step** and **Replay Lineage** move through the steps and
-open each step's line in both adapters. Both adapters show the answer in a Lineage panel above the Activity Log.
+edited meanwhile is refused. **First / Previous / Next / Last Step** and **Replay Lineage** move through the steps.
+
+The answer opens in an editor tab of its own (`Trace back: count`, `Trace forward: qty`), with the whole height of the
+pane. There is one such tab: a later Lineage or Sketch takes its place, and the chat's cards bring an earlier one back.
+It moves, splits and closes as any tab does, Back returns to it, and closing it closes the Lineage. **Split Right** puts
+it beside the code.
 
 From the top it holds the question with its controls (First, Back, Next and Last, as `|<` `<` `>` `>|` below 120
-columns; Replay, or Diagram in the GUI and Tree in the TUI; Record; Close, with Cancel while the Agent works), then
-the run's status or the step it is on beside the value's path (`Step 3 of 4   came from: params[:qty] → qty → count`),
-then what happens at that step: **Verified** when Lenz confirms it, **Claimed** when only the Agent says so, with what
-suggests the link, or **Changed since** when its code was edited, the step's name and the Agent's words. The whole
-Lineage comes next: in the GUI a diagram of cards in columns from origin to target, each with what the step is, its
-name and its value, a Verified hand-off solid, a Claimed one dashed in a colour of its own, and the move named on the
-line where there is room (`passed`, `renamed`); in the TUI an indented tree from the asked value (`└─` Verified, `└┄`
-Claimed, a meeting step once). The last row says which is which and whether values are the Agent's examples or
-recorded.
+columns; Replay, or Diagram in the GUI and Tree in the TUI; Record; Open Code; Cancel while the Agent works), then the
+run's status, with a light moving over it while the Agent works, or the step it is on beside the value's path
+(`Step 3 of 4   came from: params[:qty] → qty → count`), then what happens at that step: **Verified** when Lenz confirms
+it, **Claimed** when only the Agent says so, with what suggests the link, or **Changed since** when its code was edited,
+the step's name and the Agent's words. Under them are the lines around the step with its own lit, so that stepping needs
+no change of tab. The whole Lineage comes next: in the GUI a diagram of cards from top to bottom, origin first, each as
+tall as its name and value need, with steps that go on beside each other in lanes, a Verified hand-off solid, a Claimed
+one dashed in a colour of its own, and the move named beside the line where there is room (`passed`, `renamed`); in the
+TUI an indented tree from the asked value (`└─` Verified, `└┄` Claimed, a meeting step once), where a value that does
+not fit beside its name goes on over rows of its own. The last row says which is which and whether values are the
+Agent's examples or recorded.
 
 **Replay** lists the steps from where the value starts, the current one marked and later ones dimmed, beside the
 **Values so far**: one row for each name, its value, where it came from, and `5.00 → 7.00` where the step changed it.
@@ -468,40 +474,41 @@ It starts over from the last step, else where the selection is.
 
 In the code, the selected step's line is lit across its width, on every row when it wraps, with **▶** in the gutter, in
 Replay and in the whole Lineage alike. Each step's value is a chip at the end of its line (`e.g. qty = 3`): blue, yellow
-where the step changed it, error-coloured when Lenz's arithmetic check disagrees; the panels colour the same values the
+where the step changed it, error-coloured when Lenz's arithmetic check disagrees; the tab colours the same values the
 same way. A problem on that line takes precedence, and the chip takes precedence over inline blame. The marks follow
 edits: a line typed above moves them, a step whose own line was edited loses its chip and reads **Changed since**, and
 undo brings it back.
 
-While the panel has focus, Left/Right step and Up/Down/Home/End/Page keys select, in Replay and in the whole Lineage
-alike; R toggles Replay, Enter reopens the step, Tab or F10 leaves and Escape closes; typing and pastes never reach the
-document. A click selects a card, a row or the step that gave a value. The panel's height follows the Sketch's rule
-below; a short one gives up its last row first, then what happens at the step, and below 72 columns Replay shows the
-steps alone. Parity gaps: the TUI has no diagram, where the GUI falls back to the same tree in windows too narrow for
-one; the GUI also shows the pointer over a control or a card.
+In the tab, Left/Right step and Up/Down/Home/End/Page keys select, in Replay and in the whole Lineage alike; R toggles
+Replay and Enter opens the step's code, as Open Code and a press on the lit lines do. Plain typing and pastes go
+nowhere, and every other shortcut works as in any tab: Escape does not close it, Close Tab does. A press selects a card,
+a row or the step that gave a value, and a press on the selected one opens its code. The step's file opens as Go to
+Definition opens one, and **Go to Lineage or Sketch** or Back returns. A short pane gives up its last row first, then
+the lines around the step, then what happens at it, and below 72 columns Replay shows the steps alone. Parity gaps: the
+TUI has no diagram, where the GUI falls back to the same tree in panes too narrow for one; the GUI also shows the
+pointer over a control or a card.
 
 **Navigate › Sketch** (with AI Features on) retells the method at the caret for one Case. **Sketch for Case…** opens
-the Sketch panel above the Activity Log in both adapters, with the keys on its Cases: one chip for each Case proposed
+the Sketch in that same editor tab (`Sketch: cost`) in both adapters, with the keys on its Cases: one chip for each Case proposed
 from the parameters' types, the branches on them and the call sites Lenz read (`:express · 2 callers`), then
 **Other…**, which opens the Case picker to type any `subject = value`, and **Compare**. A click or Enter on a chip asks
-that Case, and another chip shows it in the same panel. The core runs the Case as it runs Lineage (cache, Context
-Pack, remote confirmation, Agent, checks), and only one Agent panel shows: a Sketch and a Lineage replace each other.
+that Case, and another chip shows it in the same tab. The core runs the Case as it runs Lineage (cache, Context
+Pack, remote confirmation, Agent, checks), and a Sketch and a Lineage replace each other.
 
 The method as written is on the left and its Sketch on the right, each line with its illustrative value and, at the
 right edge, its Origins (`base = base * 2 + 5  = 21 … ← L7–8`). Lines that do not run for the Case are dimmed and marked
 in the left column and in the editor's gutter: **×** where Lenz proved it from the branches, **~** where only the Agent
-says so; the panel's last row says which is which. Selecting a line lights its Origins in both, as a Lineage
-lights its step's line, and opens them in the editor. Lines the method's code changed since are dimmed. **Compare** (C in the panel) lets a chip pick a second
+says so; the tab's last row says which is which. Selecting a line lights its Origins in both, as a Lineage
+lights its step's line; Enter or a press on the selected line opens them in the editor. Lines the method's code changed since are dimmed. **Compare** (C in the tab) lets a chip pick a second
 Case and shows the two Sketches side by side: a line only the first Case has marked `-` in the diff's deleted tint, one only
 the second has marked `+` in its inserted tint, and a value that differs as a yellow chip, with the count of shared and
 differing lines below. **One Case** drops the second.
 
-Keys in the panel: Left/Right/Home/End choose a chip and Enter asks it; Down goes to the lines, where
+Keys in the tab: Left/Right/Home/End choose a chip and Enter asks it; Down goes to the lines, where
 Up/Down/Home/End/Page keys select, Left/Right switch a Compare's sides, and Up on the first line goes back to the
-chips. N goes to the chips from any line, C turns Compare on or off, Tab or F10 leaves and Escape closes; typing and
-pastes never reach the document. **Focus Lineage or Sketch** gives an open panel the keys back, and with
-none open brings back the one closed last, while its card is in the chat. The panel takes
-half the height it shares with the editor, at most 24 rows, and a short one gives up its last row first, then its column
+chips. N goes to the chips from any line, C turns Compare on or off and Enter on a line opens its code; plain
+typing and pastes go nowhere. **Go to Lineage or Sketch** brings the open one to the front with the keys, and with
+none open the one closed last, while its card is in the chat. A short pane gives up its last row first, then its column
 heads. Below 72 columns (the TUI) or 72 characters' width (the GUI) the Sketch shows without the method, and a Compare
 in one column, with a shared line's two values as `= 8 → 4`. Parity gaps: the GUI also shows the pointer over a chip; the TUI marks the shown Case with `[ ]` besides
 its colour. The method's column has no syntax colours in either.
@@ -514,15 +521,15 @@ that runs in that state, grouped by method, and the fades run across all the met
 Parity gap: none in behaviour. Not read: fields set through setters or reflection, and a Rust struct declared in
 another file.
 
-**Navigate › Record Values…** (with AI Features on; the Lineage panel's Record) replaces a shown Lineage's example values
+**Navigate › Record Values…** (with AI Features on; the Lineage's Record) replaces a shown Lineage's example values
 with values from one real run, in a trusted folder whose asked file's language has a recipe. The core runs it for both
 adapters: the Lineage's Agent writes a driver to the recipe (Lenz checks it), and the plan's dialog names what runs,
 where, the files it adds and changes, the stand-ins and the whole driver. R runs it; Escape, C, Cancel or a dismissal
 runs nothing, and Enter answers nothing in either adapter. A driver that changes project files runs in a throwaway Git
 worktree, removed after success, failure or Cancel. The driver runs in a terminal tab with its output visible;
-**Cancel Recording** (the panel's Stop) stops it and records nothing. Values come only from the probes' file named by
+**Cancel Recording** (the tab's Stop) stops it and records nothing. Values come only from the probes' file named by
 `LENZ_PROBE_FILE`, bounded, cut when long and with secrets redacted. The steps' chips then show the recorded hit (`count
-= 5 (hit 1 of 2; the Agent said 3)`) or `not reached in this run`, and **Previous / Next Hit** (the panel's hit
+= 5 (hit 1 of 2; the Agent said 3)`) or `not reached in this run`, and **Previous / Next Hit** (the tab's hit
 controls) walk a step's hits in a loop. Each file the run added is offered in turn: K keeps it, and R, Escape, a dismissal or
 Remove removes it unless it changed since. A file from a worktree reaches the project only when kept. Lenz has no commit
 panel: kept files are named in the Activity Log and show in Git's local changes. Parity gap: none.
@@ -559,8 +566,8 @@ not kept across restarts. The answer arrives whole, not as it is written.
 
 A Lineage or a Sketch asked while there is a chat (from the pane, the menu or a key) leaves a card in the
 conversation: what was asked, and how it went (`Asking local…`, `4 steps`, the failure). The card of the open
-Lineage or Sketch reads that from the view each time it is drawn, and its **Open Lineage** or **Open Sketch** gives
-the panel the keys, in a window with room to show the panel. When the view is closed or replaced by another, the same
+Lineage or Sketch reads that from the view each time it is drawn, and its **Open Lineage** or **Open Sketch** brings
+its tab to the front with the keys. When the view is closed or replaced by another, the same
 control opens it again as it was, without asking the Agent, and marks the steps or lines whose code changed since; it
 takes the open view's place, whose own card keeps it, but not while that one's question or Recording runs. A view
 closed while its Agent still worked says so and has nothing to open; of a Compare, the answered Case opens. The chat
@@ -631,9 +638,9 @@ The AI features are replayed through both adapters with the same keys and comman
   then turn it on again.
 - AI Agents…: set an Agent up and confirm the first send.
 - Lineage: ask from the menu, open another file while the Agent works, Cancel, drop the late answer, ask again from
-  the origin, step Replay with R, arrows, Home and End, ask the narrowed Why Can This Be Nil?, then close.
-- Sketch: open the panel, type a Case through Other…, pick a second from the chips with Compare, select lines across
-  both, go back to the chips, dismiss the picker, leave with Tab and return with Focus Lineage or Sketch, then close.
+  the origin, step Replay with R, arrows, Home and End, open a step's code with Enter and go back, ask the narrowed Why Can This Be Nil?, then close.
+- Sketch: open it, type a Case through Other…, pick a second from the chips with Compare, select lines across
+  both, go back to the chips, dismiss the picker, open a line's code with Enter and return with Go to Lineage or Sketch, then close.
 - Sketch Class for State…: pick a proposed state, compare it with a second, go back to one, then close.
 - Record Values…: cancel the plan, run it and check the recorded chips, cancel a running driver through the
   terminal's Stop question, and Keep and Remove the files a run adds.
@@ -642,8 +649,8 @@ The AI features are replayed through both adapters with the same keys and comman
   answer and drop the late one, New Chat, then hide the pane from the menu and with ×. Each adapter's own drawn
   controls are pressed, and who has the keys is compared after each step.
 - Asking from the chat: press ← Trace back with the caret on no name and then on one, compare the card while the Agent
-  works and when it has answered, take the keys back with AI Chat, press the card's Open Lineage, close the Lineage
-  with its Escape, open it again from its card and with Focus Lineage or Sketch, and ask about it in the chat. A Sketch asked from the pane is covered by each adapter's own tests.
+  works and when it has answered, take the keys back with AI Chat, press the card's Open Lineage, close the Lineage's
+  tab, open it again from its card and with Go to Lineage or Sketch, and ask about it in the chat. A Sketch asked from the pane is covered by each adapter's own tests.
 
 Clicks elsewhere, the wheel, tiny windows, the hit controls and One Case are covered by each adapter's own tests
 rather than this replay. No behaviour gap was found beyond the presentation differences named above.
@@ -922,7 +929,7 @@ Both adapters build their menus, labels, availability and disabled reasons from 
   arrows); Terminal.app's default Esc b / Esc f arrive as Alt+B / Alt+F instead. Option+Shift+Left/Right keep moving the
   tab, so select by word with Ctrl+Shift+Left/Right, and Back/Forward stay in the menus there. Cmd+arrows do not reach a
   terminal, so Search Everywhere's query has no to-the-ends key (Ctrl+A clears it).
-- Lenz Code's AI features: a Lineage has no diagram here but the indented tree, and nothing shows the pointer over a
+- Lenz Code's AI features: a Lineage has no diagram of cards here but the indented tree, and nothing shows the pointer over a
   control ([AI features](#ai-features)).
 - The Version Picker's **Take ‹version›** buttons and the Conflict List's **File actions ▾** are toolbar items.
 - Terminal text selection and Linux primary selection belong to the emulator. Clipboard copy uses OSC 52 and needs terminal support; it transports exact text, and source control characters are drawn visibly.

@@ -368,8 +368,12 @@ impl State {
         selection.text(&self.chat_rows(selection.cols()))
     }
 
-    /// Whether the panes have a line that moves: an adapter then draws again every [`crate::agent::wait::TICK`].
-    pub fn agent_works(&self) -> bool { self.agent_waits().next().is_some() }
+    /// Whether a line on screen has a light that moves: an adapter then draws again every [`crate::agent::wait::TICK`].
+    /// `chat`: the adapter shows the chat, whose cards have the result's light too.
+    pub fn agent_works(&self, chat: bool) -> bool {
+        let result = || self.lineage.as_ref().is_some_and(|v| v.status.works()) || self.sketch.as_ref().is_some_and(|v| v.working().is_some());
+        chat && self.agent_waits().next().is_some() || self.result_pane().is_some() && result()
+    }
 
     /// The wait a transcript row marked [`rows::Mark::Live`] shows: its question's, or its card's view's.
     pub fn chat_wait(&self, turn: usize) -> Option<&Wait> {
@@ -746,6 +750,7 @@ impl Session {
     /// Opens the closed Lineage or Sketch of a card again, without asking the Agent. It takes the open one's place,
     /// whose own card keeps it, but not while that one's question or Recording runs: a look back would stop it.
     fn chat_reopen(&mut self, kind: CardKind, view: u64) -> Effect {
+        if self.state.chat_card_open(kind, view) { return self.show_result(); }
         let running = self.recording() || self.state.chat_live().is_some_and(|(_, running)| running);
         let Some(chat) = self.state.chat.as_mut() else { return Effect::default() };
         let Some(at) = chat.kept.iter().position(|k| k.key() == (kind, view)) else { return Effect::default() };
@@ -761,7 +766,7 @@ impl Session {
             Kept::Lineage(view) => self.lineage_reopen(*view),
             Kept::Sketch(view) => self.sketch_reopen(*view),
         }
-        repaint
+        self.show_result()
     }
 
     /// Stops what the Agents do for this session and ends their conversations: it is closing.

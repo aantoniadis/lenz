@@ -163,11 +163,8 @@ impl ReaderView {
 
     /// Gives the pane the keys, taking them from every other panel and from the terminal.
     pub(super) fn focus_chat(&mut self, cx: &mut Context<Self>) {
-        self.blur_terminal(cx);
+        self.leave_panels(cx);
         self.chat_focus = true;
-        self.tree_focus = false; self.results_focus = false; self.log_focus = false; self.lineage_focus = false; self.sketch_focus = false;
-        self.find_focus = None; self.crumb_focus = None;
-        cx.notify();
     }
 
     /// AI Chat: shows the pane and gives it the keys, or from the pane hides it and gives them back to the text.
@@ -180,7 +177,7 @@ impl ReaderView {
 
     pub(super) fn chat_layout(&mut self) -> Option<ChatLayout> {
         // Another panel that took the keys since has them: the pane never types beside it.
-        if self.chat_focus && (self.tree_focus || self.results_focus || self.log_focus || self.lineage_focus || self.sketch_focus || self.find_focus.is_some()
+        if self.chat_focus && (self.tree_focus || self.results_focus || self.log_focus || self.find_focus.is_some()
             || self.crumb_focus.is_some() || self.session.state().terminal().focused())
         {
             self.chat_focus = false;
@@ -357,12 +354,10 @@ impl ReaderView {
         }
     }
 
-    /// Gives a card's Lineage or Sketch the keys, opening one that was closed or replaced again. Not in a window with
-    /// no room for its panel: a key must not reach (and Escape close) one that is not on screen.
+    /// Shows a card's Lineage or Sketch with the keys, opening one that was closed or replaced again.
     pub(super) fn open_card(&mut self, kind: CardKind, view: u64, cx: &mut Context<Self>) {
-        if self.agent_panel_height() <= 0.0 { return; }
         if !self.session.state().chat_card_open(kind, view) { self.dispatch(Command::Chat(ChatCommand::Reopen { kind, view }), cx); }
-        if self.session.state().chat_card_open(kind, view) { self.focus_agent_panel(cx); }
+        if self.session.state().chat_card_open(kind, view) { self.show_result(cx); }
     }
 
     /// A press in the pane: a control runs, the composer takes the caret, the conversation starts a selection (two
@@ -498,20 +493,26 @@ fn paint_row(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content
     let _ = line.paint(at, px(m.line_h), gpui::TextAlign::Left, None, window, cx);
 }
 
-/// What an Agent does now, with a light moving over it, and at the row's end how long it has taken where that fits.
+/// A line that says an Agent works, at `(x, y)` on `ground`, with a light moving over it.
 #[allow(clippy::too_many_arguments)]
-fn paint_live(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content::theme::Palette, (x, y, w): (f32, f32, f32), text: &str, ground: u32, wait: Option<&(usize, std::time::Duration, String)>, char_w: f32) {
-    let Some((_, elapsed, meter)) = wait else { return lenz_gpui::text(window, cx, m, x, y, text, quiet(p, ground)) };
+pub(super) fn paint_light(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content::theme::Palette, (x, y): (f32, f32), text: &str, ground: u32, elapsed: std::time::Duration) {
     let cols = lenz_content::wrap::width(text);
     let mut at = 0;
     let runs: Vec<gpui::TextRun> = text.chars().map(|c| {
-        let color = code_core::agent::wait::color(p, ground, at, cols, *elapsed);
+        let color = code_core::agent::wait::color(p, ground, at, cols, elapsed);
         at += lenz_content::wrap::width(c.encode_utf8(&mut [0; 4]));
         gpui::TextRun { len: c.len_utf8(), font: m.font.clone(), color: lenz_gpui::color(color), background_color: None, underline: None, strikethrough: None }
     }).collect();
     let line = window.text_system().shape_line(gpui::SharedString::from(text.to_owned()), px(m.font_size), &runs, None);
     let _ = line.paint(gpui::point(px(x), px(y)), px(m.line_h), gpui::TextAlign::Left, None, window, cx);
-    let end = lenz_content::wrap::width(meter) as f32 * char_w;
+}
+
+/// What an Agent does now, with a light moving over it, and at the row's end how long it has taken where that fits.
+#[allow(clippy::too_many_arguments)]
+fn paint_live(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content::theme::Palette, (x, y, w): (f32, f32, f32), text: &str, ground: u32, wait: Option<&(usize, std::time::Duration, String)>, char_w: f32) {
+    let Some((_, elapsed, meter)) = wait else { return lenz_gpui::text(window, cx, m, x, y, text, quiet(p, ground)) };
+    paint_light(window, cx, m, p, (x, y), text, ground, *elapsed);
+    let (cols, end) = (lenz_content::wrap::width(text), lenz_content::wrap::width(meter) as f32 * char_w);
     if (cols + 2) as f32 * char_w + end <= w { lenz_gpui::text(window, cx, m, x + w - end, y, meter, quiet(p, ground)); }
 }
 
