@@ -87,16 +87,20 @@ impl Bridge {
         Ok(())
     }
 
-    /// Takes no more connections and removes the token's file. The open ones go on.
+    /// Takes no more connections and removes the token's file. The open ones go on, and the folder stays until the
+    /// bridge is dropped: pi runs in it.
     pub fn shut(&mut self) {
         if self.listener.take().is_none() { return; }
         self.stop.store(true, Ordering::Relaxed);
-        let _ = std::fs::remove_dir_all(&self.folder);
+        let _ = std::fs::remove_file(&self.file);
     }
 }
 
 impl Drop for Bridge {
-    fn drop(&mut self) { self.shut(); }
+    fn drop(&mut self) {
+        self.shut();
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
 }
 
 fn read_connection<E>(stream: TcpStream, token: &str, id: u64, events: &mpsc::Sender<E>, wrap: fn(Inbound) -> E) {

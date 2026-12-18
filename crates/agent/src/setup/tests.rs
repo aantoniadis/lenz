@@ -260,6 +260,12 @@ fn a_pi_agent_takes_one_of_the_models_pi_lists() {
     let mut setup = Setup::open(paths(&dir), Place::default(), &host);
     run(&mut setup, &host, [Command::Pick]);
     assert_eq!((form(&setup).kind(), form(&setup).value(FieldId::Name)), (Kind::Pi, "pi"));
+    let Effect::Job(job) = setup.command(Command::ListModels, &host) else { panic!() };
+    setup.finished(Done::Models(job.work, Ok(vec!["cloud/big".into()])));
+    assert_eq!(form(&setup).value(FieldId::Model), "", "Lenz picks none: the first may run anywhere");
+    focus(&mut setup, &host, FieldId::Model);
+    run(&mut setup, &host, [Command::Cycle(1)]);
+    assert_eq!(form(&setup).value(FieldId::Model), "cloud/big", "the first step takes the first one");
     for wrong in ["", "qwen"] {
         type_in(&mut setup, &host, FieldId::Model, wrong);
         run(&mut setup, &host, [Command::Save]);

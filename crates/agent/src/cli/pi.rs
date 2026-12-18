@@ -44,6 +44,12 @@ pub(super) fn message(question: &str) -> String {
     if question.trim_start().starts_with('/') { format!("Question: {}", question.trim_start()) } else { question.to_owned() }
 }
 
+/// The answer to a dialog one of the user's extensions opened: nobody sees it, and pi waits for it.
+pub(super) fn dismissed(event: &Value) -> Option<Value> {
+    let dialog = event["type"] == "extension_ui_request" && matches!(event["method"].as_str(), Some("select" | "confirm" | "input" | "editor"));
+    dialog.then(|| serde_json::json!({ "type": "extension_ui_response", "id": event["id"], "cancelled": true }))
+}
+
 /// One event of pi's RPC stream. Returns why the run is unsafe, when `lenz.mjs` reports a tool other than Lenz's or
 /// another model than `chosen`.
 pub(super) fn event(event: &Value, chosen: &str, seen: &mut Seen, progress: &mut dyn FnMut(Progress)) -> Option<String> {

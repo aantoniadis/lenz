@@ -422,9 +422,9 @@ confirmation takes every key before the editor and keeps its buttons in tiny ter
 **Pi** (`pi` 1.10 or later) brings any model it is set up with, one on this computer too. Its Agent names one
 (`provider/model`, from List Models; a thinking level such as `:low` may follow): Lenz never falls back to pi's own
 default, asks nothing before pi reports that it runs the named model with Lenz's tools only, and stops it otherwise.
-Lenz starts pi without its built-in tools, its MCP support, its saved sessions and anything from the project
-(settings, extensions, `AGENTS.md`); your own pi extensions still load, since pi's models may come from them, but a
-tool they add cannot run. Lenz cannot tell where pi's model runs, so Pi counts as a remote Agent: it asks before
+Lenz starts pi in an empty folder of its own, without its built-in tools, its MCP support, its saved sessions and
+anything from the project (settings, extensions, `.mcp.json`, `AGENTS.md`); your own pi extensions still load, since
+pi's models may come from them, but a tool they add cannot run and a dialog they open is dismissed. Lenz cannot tell where pi's model runs, so Pi counts as a remote Agent: it asks before
 sending a project's code, once for each model, Local Agents Only refuses it, and values a Recording saw are not sent to
 it. A local server set up as an OpenAI-compatible endpoint has none of these limits.
 

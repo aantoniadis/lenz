@@ -296,6 +296,12 @@ fn play_pi(scenario: &str, bridge: &Path) -> i32 {
             }
             "pi-hang" => { say(pi_message("Looking.", 900, 0.0)); continue; }
             "pi-switches" => continue,
+            "pi-dialog" => {
+                say(json!({ "type": "extension_ui_request", "id": "n", "method": "notify", "message": "Hello" }));
+                say(json!({ "type": "extension_ui_request", "id": "d", "method": "confirm", "title": "Allow?" }));
+                assert_eq!(input.recv_timeout(Duration::from_secs(10)).unwrap(), json!({ "type": "extension_ui_response", "id": "d", "cancelled": true }));
+                assert_eq!(client.call("submit_sketch", GOOD)["isError"], false);
+            }
             _ => {
                 say(pi_message(question, 900, if scenario == "pi-priced" { 0.01 } else { 0.0 }));
                 if scenario == "pi-compacts" { say(json!({ "type": "compaction_end", "reason": "threshold", "aborted": false })); }
@@ -361,6 +367,8 @@ fn pi_says_why_it_failed_and_survives_a_cancelled_question() {
         let (outcomes, ..) = ask_pi(scenario, &[QUESTION], &Cancel::default());
         assert!(matches!(&outcomes[0].ending, Ending::Failed(e) if e.message == why), "{scenario}: {:?}", outcomes[0].ending);
     }
+    let (outcomes, ..) = ask_pi("pi-dialog", &[QUESTION], &Cancel::default());
+    assert!(matches!(outcomes[0].ending, Ending::Submitted(_)), "nobody sees an extension's dialog, so Lenz dismisses it: {:?}", outcomes[0].ending);
     let (outcomes, _, mut pi) = ask_pi("pi-hang", &[QUESTION], &Cancel::default());
     assert_eq!(outcomes[0].ending, Ending::Cancelled);
     assert!(pi.reusable(), "abort stops the question, not the conversation");
@@ -575,6 +583,7 @@ fn the_commands_are_read_only_isolated_and_carry_lenz_server_and_key() {
     let pi = launch(Cli::Pi, None).command(&bridge, ask).unwrap();
     let a = args(&pi);
     assert_eq!(&a[..3], ["--mode", "rpc", "--no-session"]);
+    assert!(pi.get_current_dir().is_some_and(|folder| folder != Path::new("/work/shop")), "the user's pi extensions read the folder pi starts in, trusted or not");
     assert!(!a.iter().any(|x| x.contains("what is speed")), "its questions come through its input");
     for flag in ["--offline", "--no-approve", "--no-context-files", "--no-skills", "--no-prompt-templates", "--no-mcp"] { assert!(a.iter().any(|x| x == flag), "{flag}"); }
     for pair in [["--tools", "lenz_*"], ["--model", "m1"], ["--system-prompt", "You explain code."]] { assert!(a.windows(2).any(|w| w == pair), "{pair:?}"); }

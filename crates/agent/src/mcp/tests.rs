@@ -99,7 +99,8 @@ fn the_relay_reaches_lenz_with_the_token_and_strangers_do_not() {
     let Ok(Inbound::Connected(id, mut writer)) = inbox.recv_timeout(wait) else { panic!("the relay did not connect") };
     // Once the agent is connected nothing else may be, and its token goes; the open connection still works.
     bridge.shut();
-    assert!(!file.exists() && !file.parent().unwrap().exists());
+    let folder = file.parent().unwrap().to_owned();
+    assert!(!file.exists() && folder.exists(), "the token goes, the folder pi runs in stays");
     let Ok(Inbound::Line(from, line)) = inbox.recv_timeout(wait) else { panic!("no message") };
     assert_eq!((from, line), (id, message(2, "ping", json!({}))));
     // The relay's input ended: Lenz sees the connection close only after it can still reply.

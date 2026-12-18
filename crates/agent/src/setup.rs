@@ -490,7 +490,8 @@ impl Setup {
                 match result {
                     Ok(models) if models.is_empty() => form.error = Some(if form.kind() == Kind::Pi { "pi lists no models: set one up in pi first".into() } else { "The endpoint lists no models: type the model's name".into() }),
                     Ok(models) => {
-                        if form.value(FieldId::Model).trim().is_empty() && let Some(first) = models.first() { form.set(FieldId::Model, first.clone()); }
+                        // Pi's first model may run anywhere: the user picks.
+                        if form.kind() != Kind::Pi && form.value(FieldId::Model).trim().is_empty() && let Some(first) = models.first() { form.set(FieldId::Model, first.clone()); }
                         let shown: Vec<&str> = models.iter().take(5).map(String::as_str).collect();
                         let more = if models.len() > 5 { format!(" and {} more", models.len() - 5) } else { String::new() };
                         form.hint(FieldId::Model, Some(format!("Listed: {}{more}; Page Up and Page Down change it", shown.join(", "))));
@@ -837,7 +838,7 @@ impl Form {
             _ => return,
         };
         if options.is_empty() { return; }
-        let at = options.iter().position(|o| *o == field.value).map_or(0, |i| i as i64);
+        let at = options.iter().position(|o| *o == field.value).map_or(if step > 0 { -1 } else { 0 }, |i| i as i64);
         let n = options.len() as i64;
         let next = options.get(usize::try_from((at + i64::from(step)).rem_euclid(n)).unwrap_or(0)).cloned().unwrap_or_default();
         let id = field.id;

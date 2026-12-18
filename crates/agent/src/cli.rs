@@ -132,7 +132,7 @@ pub struct Launch<'a> {
     pub program: &'a str,
     /// Lenz's own executable, which the CLI starts as `<relay> mcp <file>`.
     pub relay: &'a Path,
-    /// The project: the agent's working folder.
+    /// The project: the agent's working folder, except Pi's.
     pub root: &'a Path,
     pub model: Option<&'a str>,
     /// A key stored for this Agent; without one the CLI uses its own login.
@@ -180,6 +180,8 @@ impl Launch<'_> {
                 let Some(model) = self.model else { return Err(self.cli.failed("choose its model in AI Agents; its own default may run anywhere".into())) };
                 let extension = bridge.file().with_file_name("lenz.mjs");
                 std::fs::write(&extension, pi::EXTENSION).map_err(|e| no_tools(self.cli, e))?;
+                // The user's extensions load, and may read or run what the folder pi starts in sets up: not the project.
+                if let Some(folder) = extension.parent() { command.current_dir(folder); }
                 command.args(pi::ARGS).arg("--extension").arg(extension).args(["--model", model]);
                 if !ask.system.is_empty() { command.args(["--system-prompt", ask.system]); }
             }
@@ -370,6 +372,7 @@ impl Process {
                         Cli::Codex => codex_event(&event, &mut seen, &mut progress),
                         Cli::Pi => pi::event(&event, self.model.as_deref().unwrap_or_default(), &mut seen, &mut progress),
                     };
+                    if cli == Cli::Pi && let Some(reply) = pi::dismissed(&event) { self.say(&reply); }
                     if seen.ready && !self.ready { self.ready = true; self.bridge.shut(); }
                     if self.ready && stopped.is_none() && let Some(question) = held.take() { self.say(question); }
                     if seen.usage() != reported { reported = seen.usage(); progress(Progress::Usage(reported)); }
