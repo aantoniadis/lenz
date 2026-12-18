@@ -386,11 +386,11 @@ trust](code/providers.md#project-tools-and-folder-trust)).
 
 **AI Features** (the application menu, F10 and Find Action) is the setting every AI feature below waits for. It is
 off until you turn it on, and both adapters read the one saved setting (`ai_features` in `settings.json`). Lenz SQL
-has neither the setting nor the AI commands: they ask about a project folder, and it opens none. While it is off the setting is the only AI entry: AI Agents…, Reload Agents, Lineage, Sketch and
+has neither the setting nor the AI commands: they ask about a project folder, and it opens none. While it is off the setting is the only AI entry: AI Agents…, Reload Agents, AI Chat, Lineage, Sketch and
 Record Values are in no menu, Find Action list or shortcut list, the status bar names no Agent, no AI pane, dialog,
 value chip or fade shows, and Lenz reads no Agent file and starts nothing for an Agent. Turning it off stops a
-running question or Recording as Cancel does and closes the Lineage, the Sketch and its Case picker, AI Agents… and
-a first-send confirmation; turning it on again reopens none of them. While files a Recording added wait for Keep or
+running question or Recording as Cancel does and closes the chat, the Lineage, the Sketch and its Case picker, AI
+Agents… and a first-send confirmation; turning it on again reopens none of them. While files a Recording added wait for Keep or
 Remove the setting stays on and its row says so: it neither deletes nor keeps a file for you. Another window that
 is already open keeps its own state until it restarts. A build without the `ai` Cargo feature has neither the
 setting nor the commands.
@@ -474,6 +474,38 @@ controls) walk a step's hits in a loop. Each file the run added is offered in tu
 Remove removes it unless it changed since. A file from a worktree reaches the project only when kept. Lenz has no commit
 panel: kept files are named in the Activity Log and show in Git's local changes. Parity gap: none in behaviour; the
 TUI's hit controls read `‹hit`/`hit›` and its Stop is shorter than the GUI's Stop Recording.
+
+**View › AI Chat** (with AI Features on) is a conversation with the project's Agent about its code. It is read-only:
+an answer never changes a file. The core keeps the conversation, its references and the composer's text, and runs
+each question as it runs a Lineage: the Agent chosen for `chat` under `[routing]` in `agents.toml` or the default, a
+Context Pack, the first-send confirmation for a remote Agent (one at a time: a question asked while another waits is
+refused), Lenz's read-only tools and the same token limit. A question goes with its references, at most twelve: the
+editor's file, or the lines of its selection, follows the editor until it is removed or kept; **Add Selection to
+Chat** keeps the editor's file or selected lines, and **Add to Chat** (the explorer's menu) keeps the highlighted
+file or folder. A folder sends the names of its files, not their text, and an attached file that cannot be read fails
+the question. What the user attached is packed first; the editor's file, attached unasked, goes last and is shortened
+around the caret. The earlier turns of the conversation go with each question while they fit. The answer is Markdown
+with the lines it cites; a cited line opens at the line it had when the answer came. **Cancel Chat Answer** stops a
+running question, **New Chat** starts over and keeps the typed text, and **Copy Chat Answer** copies the newest
+answer as the Agent wrote it. A conversation keeps its newest sixty turns, runs beside a Lineage or a Sketch, and is
+not kept across restarts. The answer arrives whole, not as it is written.
+
+The GUI draws the chat as a pane at the window's right, beside the files and above the panels: a title row with **New
+Chat** and **×**, the conversation, the references as chips and the composer. Enter sends; Up, Down, Page Up and Page
+Down scroll; Backspace in an empty composer takes the last reference off; Escape returns the keys to the text and
+leaves the pane open; AI Chat from the pane closes it. A chip's **×** takes the reference off, a click on the
+followed chip keeps it, and once the chat stopped following the editor a `+` chip offers its file again. A cited line
+opens with a click, and each answer has **Copy**. The pane's left edge drags, and **Widen Chat** and **Narrow Chat**
+step it; the width is saved (`chat_width` in the layout). In a window too narrow for the files and the chat, the
+pane shows only while it has the keys and takes the files' place. The composer is one soft-wrapped line and takes
+typed and pasted text, not an input method's composition. While the pane has the keys, Find Action, F10 and the
+chat's own commands run; other global shortcuts wait until Escape.
+
+Parity gap: the TUI does not draw the chat yet. Its menus list the same commands and the core runs them, but AI Chat
+shows nothing there, a question cannot be typed, and Widen Chat and Narrow Chat only change a saved width
+(`chat_columns`). The chat's GUI tests cover its keys, clicks, wheel, edge drag, focus hand-offs, a dialog over it,
+narrow and tiny windows in a dark and a light theme, and AI Features off; no parity replay covers it until the TUI
+draws it.
 
 The AI features are replayed through both adapters with the same keys and command-menu choices (`parity_tests` with
 `gui-test`), comparing the core state after each input and both projects' files at the end:

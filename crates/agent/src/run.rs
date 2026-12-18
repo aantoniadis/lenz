@@ -53,7 +53,7 @@ impl Outcome {
             None => format!("{} tokens ({} in, {} out)", self.usage.total(), self.usage.input, self.usage.output),
         };
         match &self.ending {
-            Ending::Submitted(_) => format!("Done in {} turns; {used}", self.turns),
+            Ending::Submitted(_) => format!("Done in {} turn{}; {used}", self.turns, if self.turns == 1 { "" } else { "s" }),
             Ending::Limit => format!("Stopped at this Agent's limit of {limit} tokens per question; {used}. Raise the limit in AI Agents to go further"),
             Ending::Cancelled => format!("Cancelled; {used}"),
             Ending::NoResult(why) => format!("No result: {why}; {used}"),

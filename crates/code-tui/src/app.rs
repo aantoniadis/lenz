@@ -1007,6 +1007,8 @@ impl App {
             Panel::Terminal => {
                 layout.terminal_permille = Some(step(self.terminal_share(), 50, 50, 950));
             }
+            // Two columns a step, kept within what leaves the text 24 columns.
+            Panel::Chat => layout.chat_columns = Some(step(layout.chat_columns.unwrap_or(40), 2, 24, u32::from(self.layout.reading.width).saturating_sub(24).max(24))),
         }
         self.dispatch(Command::SetLayout(layout));
     }

@@ -1,0 +1,426 @@
+//! The chat pane through real keys, clicks, drags and the wheel: opened from the command menu beside the files, a
+//! question typed and sent, the answer's rows, its cited lines and Copy, the references' chips, the pane's edge and
+//! its width, who has the keys, a dialog over it, narrow and tiny windows in both theme kinds, and AI Features off.
+//! A scripted Agent answers; no file changes.
+use super::*;
+use crate::chat::{ChatHit, ChipKind};
+use code_core::agent::chat::rows::RowKind;
+use code_core::session::lineage_demo::{CART, LOCAL, ORDERS};
+use code_core::session::{AgentsPaths, ScriptedAgent, TestAgentsHost};
+
+const ANSWER: &str = "## Why\n\n`qty` is **cast** with `to_i` in the cart.\n\n- one\n- two\n\n```ruby\ncount = qty.to_i\n```";
+
+fn answer(text: &str, cites: &[(&str, u32, u32)]) -> String {
+    let cites: Vec<_> = cites.iter().map(|(file, start, end)| serde_json::json!({"file": file, "start": start, "end": end})).collect();
+    serde_json::json!({"answer": text, "cites": cites}).to_string()
+}
+
+/// A project with cart.rb open and an Agent that answers `answers` in turn.
+fn chat_fixture(cx: &mut TestAppContext, answers: Vec<String>) -> (Fixture, std::path::PathBuf) {
+    let f = fixture(cx, None);
+    let root = f.dir.path().join("project");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("cart.rb"), CART).unwrap();
+    std::fs::write(root.join("orders.rb"), ORDERS).unwrap();
+    let paths = AgentsPaths { agents: f.dir.path().join("config/lenz/agents.toml"), secrets: f.dir.path().join("config/lenz/secrets.toml") };
+    std::fs::create_dir_all(paths.agents.parent().unwrap()).unwrap();
+    std::fs::write(&paths.agents, LOCAL).unwrap();
+    let r = root.clone();
+    cx.update(|cx| f.view.update(cx, |v, cx| {
+        v.session.set_agents_env(paths, std::sync::Arc::new(TestAgentsHost::default()));
+        v.session.set_chat_env(std::sync::Arc::new(ScriptedAgent { answers, ..Default::default() }));
+        v.dispatch(Command::OpenRoot(r.clone()), cx);
+    }));
+    settle(cx, &f, |v| v.session().state().project().is_some());
+    let cart = root.join("cart.rb");
+    f.view.update(cx, |v, cx| v.dispatch(Command::Open(cart), cx));
+    settle(cx, &f, active_is("cart.rb"));
+    (f, root)
+}
+
+fn unchanged(cx: &mut TestAppContext, f: &Fixture, root: &Path) {
+    settle(cx, f, |v| v.session().state().loading().is_none());
+    assert_eq!(std::fs::read_to_string(root.join("cart.rb")).unwrap(), CART);
+    assert_eq!(std::fs::read_to_string(root.join("orders.rb")).unwrap(), ORDERS);
+    let text = f.view.read_with(cx, |r, _| { let s = r.session().state().current_source().unwrap(); s.copy_range(0..s.len_bytes()).unwrap() });
+    assert!(text == CART || text == ORDERS, "the open document is unedited: {text:?}");
+}
+
+fn draft(v: &mut VisualTestContext, f: &Fixture) -> String { f.view.read_with(v, |r, _| r.session().state().chat().map(|c| c.draft.clone()).unwrap_or_default()) }
+
+fn chips(v: &mut VisualTestContext, f: &Fixture) -> Vec<(String, ChipKind)> {
+    draw(v);
+    f.view.update(v, |r, _| r.chat_layout().map(|l| l.chips.iter().map(|c| (c.label.clone(), c.kind)).collect()).unwrap_or_default())
+}
+
+/// The middle of the control that does `hit`.
+fn control(v: &mut VisualTestContext, f: &Fixture, hit: ChatHit) -> gpui::Point<Pixels> {
+    draw(v);
+    f.view.update(v, |r, _| { let w = r.char_w; r.chat_layout().and_then(|l| l.point_of(hit, w)) }).unwrap_or_else(|| panic!("no {hit:?} control"))
+}
+
+fn rows(v: &mut VisualTestContext, f: &Fixture) -> Vec<(RowKind, String)> {
+    draw(v);
+    f.view.update(v, |r, _| r.chat_layout().map(|l| l.rows.iter().map(|row| (row.kind, row.text.clone())).collect()).unwrap_or_default())
+}
+
+/// Types `text` in the focused composer, sends it and waits for the turn's answer.
+fn ask(cx: &mut TestAppContext, v: &mut VisualTestContext, f: &Fixture, text: &str) {
+    let turns = f.view.read_with(v, |r, _| r.session().state().chat().map_or(0, |c| c.turns.len()));
+    v.simulate_input(text);
+    assert_eq!(draft(v, f), text);
+    v.simulate_keystrokes("enter");
+    settle(cx, f, move |r| r.session().state().chat().is_some_and(|c| c.turns.len() > turns && c.running().is_none()));
+    draw(v);
+}
+
+fn open_chat(v: &mut VisualTestContext, f: &Fixture) {
+    choose_menu_command(v, f, CommandId::AiChat);
+    draw(v);
+    assert!(f.view.read_with(v, |r, _| r.chat_focus && r.modal.is_none()), "AI Chat shows the pane and gives it the keys");
+}
+
+/// A pane's tab bar, text and scrollbar strip.
+type PaneEdges = ((f32, f32, f32), Bounds<Pixels>, Bounds<Pixels>);
+
+fn panes(v: &mut VisualTestContext, f: &Fixture) -> Vec<PaneEdges> {
+    draw(v);
+    f.view.read_with(v, |r, _| r.panes.iter().map(|g| (g.bar, g.text, g.bar_strip)).collect())
+}
+
+#[gpui::test]
+fn gui_chat_opens_beside_the_files_asks_by_keys_and_shows_the_answer_its_cites_and_copy(cx: &mut TestAppContext) {
+    let (f, root) = chat_fixture(cx, vec![answer(ANSWER, &[("cart.rb", 3, 3), ("orders.rb", 3, 4)])]);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    let before = panes(&mut v, &f);
+    assert!(f.view.update(&mut v, |r, _| r.chat_layout().is_none() && r.chat_w == 0.0), "nothing shows before AI Chat");
+    assert!(before.iter().all(|(bar, _, strip)| bar.1 == 1100.0 && strip.right() == px(1100.0)), "{before:?}");
+
+    open_chat(&mut v, &f);
+    let (bounds, field, focused) = f.view.update(&mut v, |r, _| { let l = r.chat_layout().unwrap(); (l.bounds, l.field, l.focused) });
+    assert!(focused);
+    assert_eq!((bounds.right(), bounds.top()), (px(1100.0), px(toolbar_h())), "the pane is the window's right column, beside the tabs");
+    assert!(bounds.left() >= px(1100.0 - 440.0) && bounds.size.width >= px(280.0), "{bounds:?}");
+    assert!(bounds.contains(&field.origin) && field.bottom() < bounds.bottom(), "the composer sits at the pane's foot: {field:?} in {bounds:?}");
+    // The files panel ends where the pane starts: its tabs, its text and its scrollbar.
+    for (bar, text, strip) in panes(&mut v, &f) {
+        assert!(px(bar.1) <= bounds.left() && text.right() <= bounds.left() && strip.right() <= bounds.left(), "{bar:?} {text:?} {strip:?} against {bounds:?}");
+    }
+    assert_eq!(chips(&mut v, &f), [("cart.rb ×".to_owned(), ChipKind::Follows)], "the editor's file goes with the question");
+    assert_eq!(rows(&mut v, &f).first().map(|(kind, _)| *kind), Some(RowKind::Note), "an empty chat says what it is for");
+
+    // A question typed and sent with Enter; the answer is laid out from its Markdown.
+    ask(cx, &mut v, &f, "Why to_i?");
+    assert_eq!(draft(&mut v, &f), "");
+    let shown = rows(&mut v, &f);
+    let texts: Vec<(RowKind, &str)> = shown.iter().map(|(kind, text)| (*kind, text.as_str())).collect();
+    assert_eq!(&texts[..3], [(RowKind::Question, "Why to_i?"), (RowKind::Sent, "with cart.rb"), (RowKind::Blank, "")], "{texts:#?}");
+    assert_eq!(texts[3].0, RowKind::Agent, "{texts:#?}");
+    assert!(texts.contains(&(RowKind::Heading, "Why")) && texts.contains(&(RowKind::Code, "count = qty.to_i")) && texts.contains(&(RowKind::Text, "  • one")), "{texts:#?}");
+    assert!(texts.contains(&(RowKind::Cites, "cart.rb:3  orders.rb:3–4")), "{texts:#?}");
+    assert!(f.view.update(&mut v, |r, _| { let l = r.chat_layout().unwrap(); l.first + l.visible >= l.rows.len() }), "the newest rows show");
+
+    // Copy puts the answer on the clipboard as the Agent wrote it.
+    let copy = control(&mut v, &f, ChatHit::Copy(0));
+    v.simulate_click(copy, Modifiers::default());
+    assert_eq!(v.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some(ANSWER));
+    assert!(f.view.read_with(&v, |r, _| r.chat_focus));
+
+    // A cited line opens in the text, which takes the keys; the chat then follows that file.
+    let cite = control(&mut v, &f, ChatHit::Cite { turn: 0, cite: 1 });
+    v.simulate_mouse_move(cite, None, Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| r.chat_hover.is_some() && r.pointer() == Some(gpui::CursorStyle::PointingHand)), "a control under the pointer is raised");
+    v.simulate_click(cite, Modifiers::default());
+    settle(cx, &f, active_is("orders.rb"));
+    assert!(f.view.read_with(&v, |r, _| !r.chat_focus));
+    assert_eq!(chips(&mut v, &f), [("orders.rb ×".to_owned(), ChipKind::Follows)]);
+
+    // Escape gives the keys back; the pane stays. AI Chat from the pane hides it, and the files take the width back.
+    let composer = f.view.update(&mut v, |r, _| r.chat_layout().unwrap().field.center());
+    v.simulate_click(composer, Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| r.chat_focus));
+    v.simulate_keystrokes("escape");
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| !r.chat_focus && r.chat_layout().is_some()));
+    v.simulate_click(composer, Modifiers::default());
+    choose_menu_command(&mut v, &f, CommandId::AiChat);
+    assert!(f.view.read_with(&v, |r, _| r.chat_focus), "the menu returns the keys to the pane it left");
+    f.view.update_in(&mut v, |r, window, cx| r.run(CommandId::AiChat, window, cx));
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| r.chat_layout().is_none() && !r.chat_focus && r.chat_w == 0.0));
+    let after = panes(&mut v, &f);
+    assert_eq!(after.iter().map(|(bar, text, strip)| (bar.1, text.right(), strip.right())).collect::<Vec<_>>(), before.iter().map(|(bar, text, strip)| (bar.1, text.right(), strip.right())).collect::<Vec<_>>(), "hidden, the files panel is as wide as before");
+    unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_chat_references_are_pinned_removed_and_offered_by_clicks_and_backspace(cx: &mut TestAppContext) {
+    let (f, root) = chat_fixture(cx, vec![]);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    draw(&mut v);
+    open_chat(&mut v, &f);
+    assert_eq!(chips(&mut v, &f), [("cart.rb ×".to_owned(), ChipKind::Follows)]);
+    // A click on the followed chip keeps it; its × takes it off, and the editor's file is followed again.
+    let pin = control(&mut v, &f, ChatHit::Pin);
+    v.simulate_click(pin, Modifiers::default());
+    assert_eq!(chips(&mut v, &f), [("cart.rb ×".to_owned(), ChipKind::Pinned)]);
+    let remove = control(&mut v, &f, ChatHit::Remove(0));
+    v.simulate_click(remove, Modifiers::default());
+    assert_eq!(chips(&mut v, &f), [("cart.rb ×".to_owned(), ChipKind::Follows)]);
+    // The followed chip's × stops following: the file is offered, and a click attaches it.
+    let remove = control(&mut v, &f, ChatHit::Remove(0));
+    v.simulate_click(remove, Modifiers::default());
+    assert_eq!(chips(&mut v, &f), [("+ cart.rb".to_owned(), ChipKind::Offered)]);
+    let offered = control(&mut v, &f, ChatHit::Pin);
+    v.simulate_click(offered, Modifiers::default());
+    assert_eq!(chips(&mut v, &f), [("cart.rb ×".to_owned(), ChipKind::Pinned)]);
+    // Backspace in the empty composer takes the last reference off; with text it edits the text.
+    v.simulate_input("ab");
+    v.simulate_keystrokes("backspace");
+    assert_eq!((draft(&mut v, &f), chips(&mut v, &f).len()), ("a".to_owned(), 1));
+    v.simulate_keystrokes("backspace backspace");
+    assert_eq!(chips(&mut v, &f), [("+ cart.rb".to_owned(), ChipKind::Offered)]);
+    v.simulate_keystrokes("backspace");
+    assert_eq!(chips(&mut v, &f), [("+ cart.rb".to_owned(), ChipKind::Offered)], "nothing left to take off");
+    // A name longer than the pane is cut short and keeps its ×, inside the pane.
+    let long = root.join("a_file_with_a_name_much_longer_than_the_chat_pane_is_wide_by_a_good_margin_indeed.rb");
+    std::fs::write(&long, "x = 1\n").unwrap();
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Open(long.clone()), cx));
+    settle(cx, &f, active_is("a_file_with_a_name_much_longer_than_the_chat_pane_is_wide_by_a_good_margin_indeed.rb"));
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Chat(code_core::session::ChatCommand::AddSelection), cx));
+    draw(&mut v);
+    f.view.update(&mut v, |r, _| {
+        let l = r.chat_layout().unwrap();
+        let chip = l.chips.iter().find(|c| c.label.starts_with("a_file")).expect("the long file's chip");
+        assert!(chip.kind == ChipKind::Pinned && chip.label.ends_with("… ×") && chip.bounds.right() <= l.bounds.right() && chip.bounds.left() >= l.bounds.left(), "{:?} at {:?} in {:?}", chip.label, chip.bounds, l.bounds);
+    });
+    let cart = root.join("cart.rb");
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Open(cart), cx));
+    settle(cx, &f, active_is("cart.rb"));
+    // The composer takes a paste, and a click puts the caret where it was pressed.
+    v.update(|_, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("pasted words".into())));
+    v.simulate_keystrokes("ctrl-v");
+    assert_eq!(draft(&mut v, &f), "pasted words");
+    draw(&mut v);
+    let start = f.view.update(&mut v, |r, _| { let l = r.chat_layout().unwrap(); l.composer_rows().next().unwrap().0.origin + gpui::point(px(1.0), px(line_h() / 2.0)) });
+    v.simulate_click(start, Modifiers::default());
+    v.simulate_input("X");
+    assert_eq!(draft(&mut v, &f), "Xpasted words");
+    unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_chat_edge_drags_and_steps_within_its_limits_and_leaves_the_text_under_it_alone(cx: &mut TestAppContext) {
+    let (f, root) = chat_fixture(cx, vec![]);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    draw(&mut v);
+    let old_strip = f.view.read_with(&v, |r, _| r.panes[0].bar_strip);
+    open_chat(&mut v, &f);
+    let (left, mid) = f.view.update(&mut v, |r, _| { let b = r.chat_layout().unwrap().bounds; (f32::from(b.left()), f32::from(b.center().y)) });
+    v.simulate_mouse_move(point(px(left), px(mid)), None, Modifiers::default());
+    assert_eq!(f.view.read_with(&v, |r, _| (r.hover_divider, r.pointer())), (Some(Drag::Chat), Some(gpui::CursorStyle::ResizeLeftRight)));
+    drag(&mut v, (left, mid), (left - 100.0, mid));
+    let (width, kept, saved, dragging) = f.view.read_with(&v, |r, _| (r.chat_w, r.layout.chat_width, r.session().state().layout().chat_width, r.drag.is_some()));
+    assert!(!dragging && (width - (1100.0 - left + 100.0)).abs() <= 1.0, "{width}");
+    assert!(kept.is_some() && kept == saved, "remembered in the shared layout: {kept:?} {saved:?}");
+    assert!(f.view.read_with(&v, |r, _| r.chat_focus), "a drag of the edge leaves the keys where they were");
+    // Far left keeps the files their width; far right keeps the pane its least.
+    drag(&mut v, (1100.0 - width, mid), (0.0, mid));
+    let (width, sidebar) = f.view.read_with(&v, |r, _| (r.chat_w, r.sidebar_w));
+    assert!((1100.0 - sidebar - width - CHAT_FILES_MIN).abs() <= 1.0, "{width} beside {sidebar}");
+    drag(&mut v, (1100.0 - width, mid), (1099.0, mid));
+    assert_eq!(f.view.read_with(&v, |r, _| r.chat_w), CHAT_MIN);
+    // The menu steps: two wider, one narrower, 20 px each.
+    for id in [CommandId::WidenChat, CommandId::WidenChat, CommandId::NarrowChat] { choose_menu_command(&mut v, &f, id); draw(&mut v); }
+    assert_eq!(f.view.read_with(&v, |r, _| (r.chat_w, r.session().state().layout().chat_width)), (CHAT_MIN + 20.0, Some(CHAT_MIN as u32 + 20)));
+    // Where the text's scrollbar was is the pane's now: a press and a drag there scroll and select nothing.
+    let (scroll, selection) = f.view.read_with(&v, |r, _| (r.session().state().active().unwrap().top_line(), r.session().state().selection()));
+    let at = (f32::from(old_strip.center().x), f32::from(old_strip.center().y));
+    drag(&mut v, at, (at.0, at.1 + 80.0));
+    assert_eq!(f.view.read_with(&v, |r, _| (r.session().state().active().unwrap().top_line(), r.session().state().selection())), (scroll, selection));
+    assert!(f.view.read_with(&v, |r, _| r.panes[0].bar_strip.right() <= px(1100.0 - r.chat_w)));
+    // Hidden, the steps say why they cannot run.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Chat(code_core::session::ChatCommand::Close), cx));
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().disabled(CommandId::WidenChat)), Some("The chat is not shown"));
+    unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_chat_has_the_keys_alone_and_hands_them_to_the_tree_the_terminal_and_the_text(cx: &mut TestAppContext) {
+    let (f, root) = chat_fixture(cx, vec![]);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    draw(&mut v);
+    open_chat(&mut v, &f);
+    v.simulate_input("a");
+    assert_eq!(draft(&mut v, &f), "a");
+    // The explorer takes them with a click; AI Chat takes them back.
+    let body = f.view.read_with(&v, |r, _| r.text_bounds.unwrap());
+    v.simulate_click(point(px(20.0), body.origin.y + px(line_h() / 2.0)), Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.tree_focus && !r.chat_focus));
+    v.simulate_input("b");
+    assert_eq!(draft(&mut v, &f), "a", "keys in the explorer do not type in the chat");
+    f.view.update_in(&mut v, |r, window, cx| r.run(CommandId::AiChat, window, cx));
+    assert!(f.view.read_with(&v, |r, _| r.chat_focus && !r.tree_focus && r.session().state().chat().is_some_and(|c| c.shown)), "shown but without the keys, AI Chat gives them");
+    // The terminal takes them; a click in the pane takes them from it.
+    choose_menu_command(&mut v, &f, CommandId::FocusTerminal);
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| r.session().state().terminal().focused() && r.chat_layout().is_some_and(|l| !l.focused) && !r.chat_focus));
+    v.simulate_input("c");
+    assert_eq!(draft(&mut v, &f), "a", "keys in the terminal do not type in the chat");
+    let composer = f.view.update(&mut v, |r, _| r.chat_layout().unwrap().field.center());
+    v.simulate_click(composer, Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.chat_focus && !r.session().state().terminal().focused()));
+    v.simulate_input("d");
+    assert_eq!(draft(&mut v, &f), "ad");
+    // A click in the text gives them to the text; the document's keys never reach the composer, nor its the document.
+    let text = f.view.read_with(&v, |r, _| r.panes[0].text.center());
+    v.simulate_click(text, Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| !r.chat_focus));
+    v.simulate_keystrokes("down");
+    assert_eq!(draft(&mut v, &f), "ad");
+    v.simulate_click(composer, Modifiers::default());
+    v.simulate_keystrokes("ctrl-a ctrl-x delete ctrl-z ctrl-s ctrl-d");
+    assert_eq!(draft(&mut v, &f), "", "Select All and Cut are the composer's");
+    // Find Action leaves the pane for the menu; the terminal's own focus key is the pane's while it has the keys.
+    v.simulate_input("e");
+    v.simulate_keystrokes("ctrl-alt-t");
+    assert!(f.view.read_with(&v, |r, _| r.chat_focus && !r.session().state().terminal().focused()));
+    v.simulate_keystrokes("f10");
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_some() && !r.chat_focus));
+    v.simulate_keystrokes("escape");
+    assert_eq!(draft(&mut v, &f), "e");
+    unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_chat_under_a_dialog_keeps_its_text_references_and_scroll(cx: &mut TestAppContext) {
+    let long = format!("Steps:\n\n{}", (1..=60).map(|n| format!("- step {n}\n")).collect::<String>());
+    let (f, root) = chat_fixture(cx, vec![answer(&long, &[("cart.rb", 3, 3)])]);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    draw(&mut v);
+    open_chat(&mut v, &f);
+    ask(cx, &mut v, &f, "How?");
+    v.simulate_input("kept");
+    v.simulate_keystrokes("pageup");
+    draw(&mut v);
+    let state = |v: &mut VisualTestContext| (draft(v, &f), chips(v, &f), f.view.read_with(v, |r, _| (r.chat_scroll, r.session().state().chat().map(|c| c.turns.len()))));
+    let before = state(&mut v);
+    assert!(before.2.0 > 0, "Page Up scrolled the transcript: {before:?}");
+    let (composer, body, remove, new) = f.view.update(&mut v, |r, _| {
+        let (l, w) = (r.chat_layout().unwrap(), r.char_w);
+        (l.field.center(), l.body.center(), l.point_of(ChatHit::Remove(0), w).unwrap(), l.point_of(ChatHit::New, w).unwrap())
+    });
+    // Go to Line is open over the pane: its keys, the wheel and clicks are the dialog's.
+    f.view.update_in(&mut v, |r, window, cx| r.run(CommandId::GoToLine, window, cx));
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_some()));
+    v.simulate_input("2");
+    v.simulate_keystrokes("backspace");
+    v.simulate_event(gpui::ScrollEvent { position: body, delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 3.0)), ..Default::default() });
+    assert_eq!(state(&mut v), before);
+    for at in [remove, new, composer] {
+        f.view.update_in(&mut v, |r, window, cx| if r.modal.is_none() { r.run(CommandId::GoToLine, window, cx) });
+        v.simulate_click(at, Modifiers::default());
+        assert_eq!(state(&mut v), before, "a click at {at:?} only dismisses the dialog");
+    }
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none()));
+    // Dismissed, the wheel is the pane's again: it stops at the oldest row and at the newest.
+    let most = f.view.update(&mut v, |r, _| { let l = r.chat_layout().unwrap(); l.rows.len() - l.visible });
+    for _ in 0..40 { v.simulate_event(gpui::ScrollEvent { position: body, delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 3.0)), ..Default::default() }); }
+    assert_eq!(f.view.read_with(&v, |r, _| r.chat_scroll), most);
+    draw(&mut v);
+    assert_eq!(f.view.update(&mut v, |r, _| r.chat_layout().unwrap().first), 0);
+    for _ in 0..40 { v.simulate_event(gpui::ScrollEvent { position: body, delta: gpui::ScrollDelta::Lines(gpui::point(0.0, -3.0)), ..Default::default() }); }
+    assert_eq!(f.view.read_with(&v, |r, _| r.chat_scroll), 0);
+    // New Chat starts over and keeps what is typed.
+    let new = control(&mut v, &f, ChatHit::New);
+    v.simulate_click(new, Modifiers::default());
+    assert_eq!((draft(&mut v, &f), f.view.read_with(&v, |r, _| r.session().state().chat().map(|c| c.turns.len()))), ("kept".to_owned(), Some(0)));
+    unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_chat_fits_narrow_and_tiny_windows_in_both_themes_and_clamps_its_scroll(cx: &mut TestAppContext) {
+    let long = format!("Steps:\n\n{}", (1..=60).map(|n| format!("- step {n} with words enough to wrap in a narrow pane\n")).collect::<String>());
+    let (f, root) = chat_fixture(cx, vec![answer(&long, &[("cart.rb", 3, 3)])]);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    draw(&mut v);
+    open_chat(&mut v, &f);
+    ask(cx, &mut v, &f, "How?");
+    v.simulate_input("a question long enough to wrap in the composer of a narrow pane, twice over if it must");
+    for theme in ["darcula", "github-light"] {
+        f.view.update(&mut v, |r, cx| r.dispatch(Command::Theme(ThemeCommand::Select(ThemeSelection::from_id(theme).unwrap())), cx));
+        for (w, h) in [(1100.0, 640.0), (420.0, 420.0), (300.0, 200.0), (180.0, 140.0), (1.0, 1.0), (900.0, 500.0)] {
+            v.simulate_resize(size(px(w), px(h)));
+            draw(&mut v);
+            f.view.update_in(&mut v, |r, window, cx| if !r.chat_focus { r.run(CommandId::AiChat, window, cx) });
+            draw(&mut v);
+            v.simulate_keystrokes("pageup pageup up down");
+            draw(&mut v);
+            f.view.update(&mut v, |r, _| {
+                let (files, chat_w) = (r.panes.iter().map(|g| g.text.right()).max(), r.chat_w);
+                let Some(l) = r.chat_layout() else { return assert!(chat_w == 0.0 && !r.chat_focus, "{w}x{h}: no room, no pane and no keys") };
+                assert!(l.bounds.bottom() <= px(h) && l.bounds.right() <= px(w) && l.bounds.left() >= px(0.0), "{w}x{h}: {:?}", l.bounds);
+                assert!(l.first + l.visible <= l.rows.len().max(l.visible) && r.chat_scroll <= l.rows.len().saturating_sub(l.visible), "{w}x{h}: scroll {} of {}", r.chat_scroll, l.rows.len());
+                assert!(l.field.top() >= l.body.bottom() && l.field.bottom() <= l.bounds.bottom() && l.visible >= 1, "{w}x{h}: {:?} under {:?}", l.field, l.body);
+                assert!(l.composer_rows().count() >= 1 && l.composer_rows().all(|(b, _)| l.field.contains(&b.origin)), "{w}x{h}");
+                assert!(l.chips.iter().all(|c| c.bounds.right() <= l.bounds.right() && c.bounds.top() >= l.body.bottom()), "{w}x{h}");
+                assert!(l.buttons.iter().all(|(b, ..)| b.left() >= l.bounds.left() && b.right() <= l.bounds.right()), "{w}x{h}");
+                assert!(files.is_none_or(|right| right <= l.bounds.left()), "{w}x{h}: the text ends at the pane");
+                // Too narrow for both, the pane has the files' place while it has the keys.
+                if w < 380.0 { assert!(l.focused && l.bounds.left() == px(r.sidebar_w)); }
+            });
+        }
+    }
+    // Without the keys a narrow window shows the files, not the pane; the keys bring it back.
+    v.simulate_resize(size(px(420.0), px(420.0)));
+    draw(&mut v);
+    f.view.update_in(&mut v, |r, window, cx| if !r.chat_focus { r.run(CommandId::AiChat, window, cx) });
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| r.chat_layout().is_some()));
+    v.simulate_keystrokes("escape");
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| r.chat_layout().is_none() && r.chat_w == 0.0 && r.session().state().chat().is_some_and(|c| c.shown)));
+    // Closed at a tiny size by its command.
+    v.simulate_resize(size(px(1.0), px(1.0)));
+    draw(&mut v);
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Chat(code_core::session::ChatCommand::Close), cx));
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.session().state().chat().is_some_and(|c| !c.shown)));
+    unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_ai_features_off_takes_the_chat_pane_away_and_gives_the_files_its_width(cx: &mut TestAppContext) {
+    let (f, root) = chat_fixture(cx, vec![answer("It is cast.", &[])]);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    let before = panes(&mut v, &f);
+    open_chat(&mut v, &f);
+    ask(cx, &mut v, &f, "Why?");
+    assert!(f.view.update(&mut v, |r, _| r.chat_layout().is_some() && r.chat_w > 0.0));
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::SetAiFeatures(false), cx));
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| r.chat_layout().is_none() && r.chat_w == 0.0 && !r.chat_focus && r.chat_rows.is_none() && r.session().state().chat().is_none()));
+    assert_eq!(panes(&mut v, &f).iter().map(|(bar, text, _)| (bar.1, text.right())).collect::<Vec<_>>(), before.iter().map(|(bar, text, _)| (bar.1, text.right())).collect::<Vec<_>>());
+    v.simulate_keystrokes("f10");
+    let rows: Vec<String> = f.view.read_with(&v, |r, _| r.modal_rows().into_iter().map(|row| row.0).collect());
+    for id in [CommandId::AiChat, CommandId::ChatNew, CommandId::ChatCopyAnswer, CommandId::WidenChat, CommandId::NarrowChat] {
+        assert!(!rows.iter().any(|l| l.starts_with(id.label())), "{} is offered while AI is off", id.label());
+    }
+    v.simulate_keystrokes("escape");
+    // On again, nothing comes back by itself; AI Chat opens an empty conversation.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::SetAiFeatures(true), cx));
+    draw(&mut v);
+    assert!(f.view.update(&mut v, |r, _| r.chat_layout().is_none()));
+    open_chat(&mut v, &f);
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().chat().map(|c| c.turns.len())), Some(0));
+    unchanged(cx, &f, &root);
+}

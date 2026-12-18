@@ -18,6 +18,8 @@ use lenz_content::field_edit;
 
 const BUSY: &str = "Wait for the answer, or cancel it";
 const NOT_RUNNING: &str = "No chat answer is running";
+const NO_ANSWER: &str = "The chat has no answer yet";
+const HIDDEN: &str = "The chat is not shown";
 const EMPTY: &str = "The chat has no conversation yet";
 const NO_MESSAGE: &str = "Type a question first";
 const NO_ENTRY: &str = "Highlight a file or folder in the explorer";
@@ -47,6 +49,8 @@ pub enum ChatCommand {
     New,
     /// Open the lines an answer cites.
     OpenCite { turn: usize, cite: usize },
+    /// Copy a turn's answer as the Agent wrote it; `None` copies the newest answer.
+    Copy(Option<usize>),
 }
 
 /// What a chat worker reports.
@@ -93,6 +97,7 @@ fn command_of(id: CommandId) -> Option<ChatCommand> {
         CommandId::ChatAddExplorerEntry => ChatCommand::AddExplorerEntry,
         CommandId::ChatNew => ChatCommand::New,
         CommandId::CancelChat => ChatCommand::Cancel,
+        CommandId::ChatCopyAnswer => ChatCommand::Copy(None),
         _ => return None,
     })
 }
@@ -101,14 +106,15 @@ impl State {
     /// The chat, once it was opened: its turns, the composer and whether the pane shows.
     pub fn chat(&self) -> Option<&ChatView> { self.chat.as_ref() }
 
-    /// The active editor's file in the project, or the lines its selection holds, and the caret's line (from 1).
-    /// None for a tab without text or outside the project.
+    /// The active editor's file in the project, or the lines its selection holds, and the caret's line (from 1): the
+    /// first line shown while the file has no caret yet. None for a tab without text or outside the project.
     fn chat_follow(&self) -> Option<(Reference, u32)> {
         let project = self.project.as_ref()?;
         let tab = self.active()?;
         let file = crate::agent::lineage::project_file(project.root(), &tab.source)?;
         let view = self.view(tab.id)?;
-        let (snapshot, selection) = (view.snapshot(), tab.selection()?);
+        let snapshot = view.snapshot();
+        let Some(selection) = tab.selection() else { return Some((Reference::File(file), tab.top_line() as u32 + 1)) };
         let caret = snapshot.line_of(selection.head) as u32 + 1;
         let range = selection.range();
         if range.is_empty() { return Some((Reference::File(file), caret)); }
@@ -116,6 +122,13 @@ impl State {
         // A selection that ends at a line's start does not hold that line.
         if last > first && snapshot.line_range(last).is_some_and(|r| r.start == range.end) { last -= 1; }
         Some((Reference::Lines { file, start: first as u32 + 1, end: last as u32 + 1 }, caret))
+    }
+
+    /// The editor's file or selected lines once the chat stopped following it, unless it is attached already: what
+    /// the pane offers to attach again.
+    pub fn chat_offered(&self) -> Option<Reference> {
+        let view = self.chat.as_ref().filter(|v| !v.follow)?;
+        self.chat_follow().map(|(reference, _)| reference).filter(|r| !view.pinned.contains(r))
     }
 
     /// What the next question attaches, in the composer's order: the active editor's file or selected lines while the
@@ -142,9 +155,11 @@ impl Session {
 
     /// What a key does in the composer, the same in both adapters; `None` when the composer ignores it.
     pub fn chat_key(&self, key: &field_edit::Key) -> Option<Command> {
-        self.state.chat.as_ref().filter(|v| v.shown)?;
+        let view = self.state.chat.as_ref().filter(|v| v.shown)?;
         match key.name {
             "enter" => Some(Command::Chat(ChatCommand::Send)),
+            // With nothing typed, Backspace takes the last reference off.
+            "backspace" if view.draft.is_empty() => self.state.chat_attached().len().checked_sub(1).map(|last| Command::Chat(ChatCommand::Remove(last))),
             _ => key.command().map(|c| Command::Chat(ChatCommand::Edit(c))),
         }
     }
@@ -156,6 +171,8 @@ impl Session {
             CommandId::ChatAddExplorerEntry => self.explorer_path().is_none().then_some(NO_ENTRY),
             CommandId::ChatNew => view.is_none_or(|v| v.turns.is_empty() && v.pinned.is_empty()).then_some(EMPTY),
             CommandId::CancelChat => view.is_none_or(|v| v.running().is_none()).then_some(NOT_RUNNING),
+            CommandId::ChatCopyAnswer => view.is_none_or(|v| v.turns.iter().all(|t| t.answer.is_none())).then_some(NO_ANSWER),
+            CommandId::WidenChat | CommandId::NarrowChat => view.is_none_or(|v| !v.shown).then_some(HIDDEN),
             _ => None,
         }
     }
@@ -207,6 +224,16 @@ impl Session {
                 repaint
             }
             ChatCommand::New => self.chat_reset(),
+            ChatCommand::Copy(turn) => {
+                let Some(view) = self.state.chat.as_ref() else { return Effect::default() };
+                let answered = match turn {
+                    Some(turn) => view.turns.get(turn),
+                    None => view.turns.iter().rev().find(|t| t.answer.is_some()),
+                };
+                let Some(answer) = answered.and_then(|t| t.answer.clone()) else { return Effect::default() };
+                self.state.messages.push("Copied the answer".into());
+                Effect { repaint: true, copy: Some(answer), ..Effect::default() }
+            }
             ChatCommand::OpenCite { turn, cite } => {
                 let Some(cite) = self.state.chat.as_ref().and_then(|v| v.turns.get(turn)).and_then(|t| t.cites.get(cite)) else { return Effect::default() };
                 let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return Effect::default() };

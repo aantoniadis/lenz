@@ -8,6 +8,8 @@ use lenz_content::field_edit;
 
 use super::context::Wanted;
 
+pub mod rows;
+
 pub use super::lineage::{Status, MAX_LOG};
 
 /// Turns a conversation keeps; the oldest goes when another is asked.
@@ -124,8 +126,9 @@ pub struct Turn {
     pub status: Status,
     /// What Lenz and the Agent did, newest last.
     pub log: Vec<String>,
-    /// The checked answer, in Markdown.
+    /// The checked answer, in Markdown, and its pieces as the panes lay them out.
     pub answer: Option<String>,
+    pub blocks: Vec<rows::Block>,
     pub cites: Vec<Cite>,
     /// How the run ended and what it used.
     pub report: Option<String>,
@@ -142,7 +145,7 @@ pub struct Turn {
 
 impl Turn {
     pub fn new(request: u64, question: String, references: Vec<Reference>) -> Turn {
-        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), answer: None, cites: Vec::new(), report: None, agent: None, left_out: 0, sent: false, trimmed: Vec::new() }
+        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), answer: None, blocks: Vec::new(), cites: Vec::new(), report: None, agent: None, left_out: 0, sent: false, trimmed: Vec::new() }
     }
 
     pub fn note(&mut self, line: String) {
@@ -152,6 +155,7 @@ impl Turn {
 
     pub fn show(&mut self, answer: Answer) {
         self.cites = answer.cites.into_iter().map(|c| Cite { file: c.anchor.file, start: c.anchor.start, end: c.anchor.end }).collect();
+        self.blocks = rows::blocks(&answer.text);
         self.answer = Some(answer.text);
         self.status = Status::Done;
     }

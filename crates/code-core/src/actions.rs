@@ -23,6 +23,8 @@ pub enum Panel {
     FirstPane,
     /// The terminal panel below the files.
     Terminal,
+    /// The chat pane right of the files.
+    Chat,
 }
 
 /// Interface requests whose inputs and layout belong to the frontend.
@@ -251,7 +253,8 @@ impl Session {
             CommandId::AiFeatures => Command::SetAiFeatures(!state.ai_on()),
             CommandId::AiAgents => return CatalogAction::Interface(InterfaceAction::AiAgents),
             CommandId::AiChat => return CatalogAction::Interface(InterfaceAction::AiChat),
-            CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::CancelChat => {
+            CommandId::WidenChat | CommandId::NarrowChat => return CatalogAction::Interface(InterfaceAction::Resize { panel: Panel::Chat, grow: id == CommandId::WidenChat }),
+            CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::CancelChat | CommandId::ChatCopyAnswer => {
                 #[cfg(feature = "ai")]
                 match crate::session::Session::chat_command_of(id) {
                     Some(command) => Command::Chat(command),
@@ -765,7 +768,7 @@ impl CommandId {
             | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => return G::Lineage,
             Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch => return G::Sketch,
-            Self::AiChat | Self::ChatAddSelection | Self::ChatNew | Self::CancelChat => return G::Chat,
+            Self::AiChat | Self::ChatAddSelection | Self::ChatNew | Self::CancelChat | Self::ChatCopyAnswer | Self::WidenChat | Self::NarrowChat => return G::Chat,
             Self::ChatAddExplorerEntry => return G::Explorer,
             _ => {}
         }
@@ -816,7 +819,7 @@ impl CommandId {
             | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
             | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => G::Navigate,
-            Self::AiChat | Self::ChatAddSelection | Self::ChatNew | Self::CancelChat => G::View,
+            Self::AiChat | Self::ChatAddSelection | Self::ChatNew | Self::CancelChat | Self::ChatCopyAnswer | Self::WidenChat | Self::NarrowChat => G::View,
             Self::ChatAddExplorerEntry => G::File,
             Self::ChooseTheme | Self::About | Self::AiFeatures | Self::AiAgents | Self::ReloadAgents | Self::CloseWindow | Self::QuitAll
             | Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => G::Application,
@@ -833,7 +836,7 @@ impl CommandId {
             | Self::LineageFirst | Self::LineageBack | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
             | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit
-            | Self::AiChat | Self::ChatAddSelection | Self::ChatAddExplorerEntry | Self::ChatNew | Self::CancelChat)
+            | Self::AiChat | Self::ChatAddSelection | Self::ChatAddExplorerEntry | Self::ChatNew | Self::CancelChat | Self::ChatCopyAnswer | Self::WidenChat | Self::NarrowChat)
     }
 
     /// Lenz commands whose chords still run while the terminal has the keys; every other key goes to its program.

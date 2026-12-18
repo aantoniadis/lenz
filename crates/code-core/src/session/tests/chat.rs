@@ -546,3 +546,62 @@ fn another_project_folder_starts_the_chat_over_and_keeps_what_is_typed() {
     assert!(view.turns.is_empty() && view.pinned.is_empty() && view.follow && view.shown, "the turns and references were about the other folder");
     assert_eq!(view.draft, "next");
 }
+
+#[test]
+fn an_answer_is_copied_a_reference_taken_off_is_offered_and_backspace_takes_the_last_one_off() {
+    let d = tempfile::tempdir().unwrap();
+    let said = "It is **cast** in `cart.rb`.";
+    let mut f = fixture(d.path(), LOCAL, vec![answer(said, &[])]);
+    for id in [CommandId::ChatCopyAnswer, CommandId::WidenChat, CommandId::NarrowChat] { assert!(id.is_ai(), "{id:?}"); }
+    assert_eq!(f.s.disabled(CommandId::ChatCopyAnswer), Some("The chat has no answer yet"));
+    assert_eq!(f.s.disabled(CommandId::WidenChat), Some("The chat is not shown"));
+    assert!(chat(&mut f.s, ChatCommand::Copy(None)).copy.is_none(), "no chat, nothing to copy");
+    chat(&mut f.s, ChatCommand::Open);
+    assert_eq!((f.s.disabled(CommandId::WidenChat), f.s.disabled(CommandId::NarrowChat)), (None, None));
+    assert!(chat(&mut f.s, ChatCommand::Copy(None)).copy.is_none() && f.s.state().chat_offered().is_none());
+    assert!(view(&f.s).turns.is_empty(), "a conversation without turns lays out as its note alone");
+
+    // The followed file taken off is offered, attached again by Add Selection, and Backspace takes it off.
+    let backspace = field_edit::Key { name: "backspace", ..Default::default() };
+    assert_eq!(f.s.chat_key(&backspace), Some(Command::Chat(ChatCommand::Remove(0))), "an empty composer gives Backspace to the references");
+    chat(&mut f.s, ChatCommand::Remove(0));
+    assert_eq!((attached(&f.s), f.s.state().chat_offered()), (vec![], Some(Reference::File("cart.rb".into()))));
+    assert_eq!(f.s.chat_key(&backspace), None, "nothing is attached and nothing is typed");
+    chat(&mut f.s, ChatCommand::AddSelection);
+    assert_eq!((attached(&f.s), f.s.state().chat_offered()), (vec![pinned(Reference::File("cart.rb".into()))], None), "attached, it is not offered");
+    chat(&mut f.s, ChatCommand::Edit(field_edit::Command::Insert("a".into())));
+    let edit = f.s.chat_key(&backspace).expect("Backspace with text");
+    assert!(matches!(edit, Command::Chat(ChatCommand::Edit(_))), "with text, Backspace edits the text: {edit:?}");
+    f.s.dispatch(edit);
+    assert_eq!((view(&f.s).draft.as_str(), attached(&f.s).len()), ("", 1));
+    let remove = f.s.chat_key(&backspace).expect("the last reference");
+    f.s.dispatch(remove);
+    assert!(attached(&f.s).is_empty());
+
+    // The answer is copied as the Agent wrote it, by its turn or as the newest; its Markdown is laid out once.
+    ask(&mut f.s, "Why?");
+    sent(&mut f, 1);
+    wait_quiet(&mut f.s);
+    assert_eq!(last(&f.s).answer.as_deref(), Some(said));
+    assert!(!last(&f.s).blocks.is_empty(), "the rows have the answer's blocks ready");
+    assert_eq!(f.s.disabled(CommandId::ChatCopyAnswer), None);
+    for turn in [None, Some(0)] {
+        let effect = chat(&mut f.s, ChatCommand::Copy(turn));
+        assert_eq!((effect.copy.as_deref(), f.s.state().messages.last().map(String::as_str)), (Some(said), Some("Copied the answer")));
+    }
+    assert!(chat(&mut f.s, ChatCommand::Copy(Some(7))).copy.is_none(), "no such turn");
+    // Hidden, the pane's width commands say why they cannot run.
+    chat(&mut f.s, ChatCommand::Close);
+    assert_eq!(f.s.disabled(CommandId::NarrowChat), Some("The chat is not shown"));
+}
+
+#[test]
+fn a_file_without_a_caret_yet_is_followed_by_its_first_shown_line() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, Vec::new());
+    let orders = f.root.join("orders.rb");
+    f.s.dispatch(Command::Open(orders));
+    wait_quiet(&mut f.s);
+    chat(&mut f.s, ChatCommand::Open);
+    assert_eq!(attached(&f.s), [follows(Reference::File("orders.rb".into()))], "a file just opened goes with the question");
+}

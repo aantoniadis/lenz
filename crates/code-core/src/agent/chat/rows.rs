@@ -1,0 +1,320 @@
+//! The chat's transcript as rows of text that fit a width in columns, the same in both adapters: each turn's question
+//! and what it attached, then the Agent's answer laid out from its Markdown (paragraphs, headings, lists, quotes,
+//! code and tables as text), the lines it cites and how the run went. Adapters draw the rows and map a click to a
+//! row's marks; each keeps its own scroll. The references' chips are placed by [`chips`].
+use std::ops::Range;
+
+use lenz_content::markdown::{self, BlockKind, Limits};
+use lenz_content::wrap;
+
+use super::{ChatView, Status, Turn};
+
+/// What a chat says before its first question.
+pub const EMPTY: &str = "Ask about this project. The question goes with what is attached below; the Agent can read more of the project, and changes no file.";
+/// The composer's text while it is empty.
+pub const PLACEHOLDER: &str = "Ask about this code";
+/// The widest a row of text gets, in columns: a pane dragged wider keeps its lines readable.
+pub const MEASURE: usize = 96;
+
+/// How a span of a row is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    Strong,
+    Emphasis,
+    Code,
+    Link,
+    /// One of the turn's cited lines, by its index: a click opens it.
+    Cite(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RowKind {
+    Blank,
+    /// The user's question.
+    Question,
+    /// What the question attached: `with cart.rb, models/`.
+    Sent,
+    /// Who answered: `local · qwen`.
+    Agent,
+    Text,
+    Heading,
+    Code,
+    Rule,
+    /// The answer's cited lines, each a [`Mark::Cite`].
+    Cites,
+    /// How the run is going or went, and what was left out.
+    Note,
+    /// Why there is no answer.
+    Failed,
+}
+
+/// One row of the transcript: `text` is at most the asked columns wide, `marks` are byte ranges of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    /// The turn it belongs to, by its index in [`ChatView::turns`].
+    pub turn: usize,
+    pub kind: RowKind,
+    pub text: String,
+    pub marks: Vec<(Range<usize>, Mark)>,
+}
+
+impl Row {
+    fn plain(turn: usize, kind: RowKind, text: String) -> Row { Row { turn, kind, text, marks: Vec::new() } }
+}
+
+/// A piece of an answer before it is wrapped: a paragraph, a heading, a list item, a table row or one line of code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    /// [`RowKind::Text`], [`RowKind::Heading`], [`RowKind::Code`] or [`RowKind::Rule`].
+    pub kind: RowKind,
+    /// A blank row goes before it.
+    pub gap: bool,
+    /// What its first row starts with (a quote's bar, a list item's marker); later rows are indented by its width.
+    pub lead: String,
+    pub text: String,
+    pub marks: Vec<(Range<usize>, Mark)>,
+}
+
+fn mark_of(style: &markdown::InlineStyle) -> Option<Mark> {
+    if style.code { Some(Mark::Code) }
+    else if style.link || style.external || style.wikilink { Some(Mark::Link) }
+    else if style.strong { Some(Mark::Strong) }
+    else if style.emphasis { Some(Mark::Emphasis) }
+    else { None }
+}
+
+/// An answer's Markdown as blocks. Text the parser refuses (past its limits) is shown as its lines.
+pub fn blocks(answer: &str) -> Vec<Block> {
+    let literal = |text: &str| Block { kind: RowKind::Text, gap: false, lead: String::new(), text: text.to_owned(), marks: Vec::new() };
+    let mut remaining = Limits::DEFAULT.segments_per_pair;
+    let Ok(doc) = markdown::parse(answer.into(), Limits::DEFAULT, &mut remaining, &|| true) else { return answer.lines().map(literal).collect() };
+    let mut out: Vec<Block> = Vec::new();
+    // Items of one list, and rows of one table, follow each other without a blank row.
+    let mut together = false;
+    for (index, block) in doc.blocks.iter().enumerate() {
+        let gap = index > 0 && !together;
+        let next = doc.blocks.get(index + 1).map(|b| &b.kind);
+        together = matches!((&block.kind, next), (BlockKind::ListItem { .. }, Some(BlockKind::ListItem { .. })) | (BlockKind::TableRow { .. }, Some(BlockKind::TableRow { header: false, .. })));
+        let bars = "│ ".repeat(block.quote_depth.min(6) as usize);
+        let mut body = block.text.clone();
+        let (kind, lead) = match &block.kind {
+            BlockKind::Heading(_) => (RowKind::Heading, bars),
+            BlockKind::Rule => (RowKind::Rule, bars),
+            BlockKind::Code { .. } | BlockKind::Literal | BlockKind::Properties => (RowKind::Code, bars),
+            BlockKind::ListItem { marker, checked } => {
+                // The item's text starts with its marker (and a task's `[ ] `), which the lead shows instead.
+                body.start = (body.start + marker.len() + 1 + if checked.is_some() { 4 } else { 0 }).min(body.end);
+                let mark = match checked { Some(true) => "▣", Some(false) => "□", None => marker.as_str() };
+                (RowKind::Text, format!("{bars}{}{mark} ", "  ".repeat(block.list_depth.min(12) as usize)))
+            }
+            _ => (RowKind::Text, bars),
+        };
+        let text = doc.text.get(body.clone()).unwrap_or_default();
+        match &block.kind {
+            BlockKind::Code { .. } | BlockKind::Literal | BlockKind::Properties => {
+                for (n, line) in text.trim_end_matches('\n').split('\n').enumerate() {
+                    out.push(Block { kind, gap: gap && n == 0, lead: lead.clone(), text: line.replace('\t', "    "), marks: Vec::new() });
+                }
+            }
+            BlockKind::TableRow { header, cells, .. } => {
+                let row = cells.iter().map(|cell| doc.text.get(cell.clone()).unwrap_or_default().trim()).collect::<Vec<_>>().join(" │ ");
+                let marks = if *header { vec![(0..row.len(), Mark::Strong)] } else { Vec::new() };
+                out.push(Block { kind, gap, lead, text: row, marks });
+            }
+            BlockKind::Image { alt, .. } => out.push(Block { kind, gap, lead, text: format!("[image: {alt}]"), marks: Vec::new() }),
+            _ => {
+                let marks = block.runs.iter().filter_map(|run| {
+                    let (start, end) = (run.text.start.max(body.start), run.text.end.min(body.end));
+                    (start < end).then_some(())?;
+                    Some((start - body.start..end - body.start, mark_of(&run.style)?))
+                }).collect();
+                out.push(Block { kind, gap, lead, text: text.replace('\n', " "), marks });
+            }
+        }
+    }
+    out
+}
+
+/// `block` as rows of at most `cols` columns.
+fn wrap_block(turn: usize, block: &Block, cols: usize, out: &mut Vec<Row>) {
+    if block.gap { out.push(Row::plain(turn, RowKind::Blank, String::new())); }
+    if block.kind == RowKind::Rule { return out.push(Row::plain(turn, RowKind::Rule, "─".repeat(cols))); }
+    // A lead that would leave the text under eight columns is dropped: a deep list still reads in a narrow pane.
+    let lead = if wrap::width(&block.lead) + 8 <= cols { block.lead.as_str() } else { "" };
+    let lead_w = wrap::width(lead);
+    let room = cols.saturating_sub(lead_w).max(1);
+    let hang = wrap::continuation_indent(&block.text, room);
+    let mut from = 0;
+    for (n, to) in wrap::wrap_starts(&block.text, room).into_iter().chain([block.text.len()]).enumerate() {
+        // Spaces at a row's edge hang past it: they are not drawn.
+        let shown = block.text.get(from..to).unwrap_or_default().trim_end();
+        let prefix = if n == 0 { lead.to_owned() } else { " ".repeat(lead_w + hang) };
+        let marks = block.marks.iter().filter_map(|(range, mark)| {
+            let (start, end) = (range.start.max(from), range.end.min(from + shown.len()));
+            (start < end).then(|| (prefix.len() + start - from..prefix.len() + end - from, *mark))
+        }).collect();
+        out.push(Row { turn, kind: block.kind, text: format!("{prefix}{shown}"), marks });
+        from = to;
+    }
+}
+
+fn wrap_plain(turn: usize, kind: RowKind, text: &str, cols: usize, out: &mut Vec<Row>) {
+    for line in text.lines() {
+        wrap_block(turn, &Block { kind, gap: false, lead: String::new(), text: line.to_owned(), marks: Vec::new() }, cols, out);
+    }
+}
+
+/// The turn's cited lines as chips, two columns apart, a chip never split between rows.
+fn cite_rows(n: usize, turn: &Turn, cols: usize, out: &mut Vec<Row>) {
+    let mut row = Row::plain(n, RowKind::Cites, String::new());
+    for (index, cite) in turn.cites.iter().enumerate() {
+        let label = crate::chrome::ellipsize(&cite.label(), cols);
+        if !row.text.is_empty() && wrap::width(&row.text) + 2 + wrap::width(&label) > cols {
+            out.push(std::mem::replace(&mut row, Row::plain(n, RowKind::Cites, String::new())));
+        }
+        if !row.text.is_empty() { row.text.push_str("  "); }
+        let start = row.text.len();
+        row.text.push_str(&label);
+        row.marks.push((start..row.text.len(), Mark::Cite(index)));
+    }
+    if !row.text.is_empty() { out.push(row); }
+}
+
+/// The conversation as rows at most `cols` columns wide (and at most [`MEASURE`]), oldest turn first.
+pub fn transcript(view: &ChatView, cols: usize) -> Vec<Row> {
+    let cols = cols.clamp(1, MEASURE);
+    let mut rows = Vec::new();
+    if view.turns.is_empty() { wrap_plain(0, RowKind::Note, EMPTY, cols, &mut rows); }
+    for (n, turn) in view.turns.iter().enumerate() {
+        if n > 0 { rows.push(Row::plain(n, RowKind::Blank, String::new())); }
+        wrap_plain(n, RowKind::Question, &turn.question, cols, &mut rows);
+        if !turn.references.is_empty() {
+            let with = format!("with {}", turn.references.iter().map(super::Reference::label).collect::<Vec<_>>().join(", "));
+            wrap_plain(n, RowKind::Sent, &with, cols, &mut rows);
+        }
+        rows.push(Row::plain(n, RowKind::Blank, String::new()));
+        if turn.answer.is_some() {
+            if let Some(agent) = &turn.agent { wrap_plain(n, RowKind::Agent, agent, cols, &mut rows); }
+            for block in &turn.blocks { wrap_block(n, block, cols, &mut rows); }
+            if !turn.cites.is_empty() {
+                rows.push(Row::plain(n, RowKind::Blank, String::new()));
+                cite_rows(n, turn, cols, &mut rows);
+            }
+            if let Some(report) = &turn.report { wrap_plain(n, RowKind::Note, report, cols, &mut rows); }
+        } else {
+            let kind = if matches!(turn.status, Status::Failed(_)) { RowKind::Failed } else { RowKind::Note };
+            wrap_plain(n, kind, &turn.status_text(), cols, &mut rows);
+        }
+        if let Some(part) = turn.sent_in_part() { wrap_plain(n, RowKind::Note, &part, cols, &mut rows); }
+    }
+    rows
+}
+
+/// Where chips of `widths` columns go in rows of `cols` columns, `gap` columns apart: each chip's row and its
+/// columns, in order. A chip wider than a row has the row to itself and is cut to it.
+pub fn chips(widths: &[usize], cols: usize, gap: usize) -> Vec<(usize, Range<usize>)> {
+    let cols = cols.max(1);
+    let (mut row, mut x) = (0, 0);
+    widths.iter().map(|&width| {
+        let width = width.min(cols);
+        if x > 0 && x + width > cols { row += 1; x = 0; }
+        let at = (row, x..x + width);
+        x += width + gap;
+        at
+    }).collect()
+}
+
+impl ChatView {
+    /// A value that changes whenever [`transcript`]'s rows might: an adapter keeps its rows until it does.
+    pub fn stamp(&self) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        self.turns.len().hash(&mut hash);
+        for turn in &self.turns {
+            (turn.request, std::mem::discriminant(&turn.status), turn.log.len(), turn.log.last(), turn.answer.as_ref().map(String::len), &turn.report, turn.trimmed.len()).hash(&mut hash);
+            if let Status::Failed(why) = &turn.status { why.hash(&mut hash); }
+        }
+        hash.finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::chat::{Cite, Reference};
+    use lenz_agent::result::answer::Answer;
+
+    fn texts(rows: &[Row]) -> Vec<(RowKind, &str)> { rows.iter().map(|r| (r.kind, r.text.as_str())).collect() }
+
+    fn marked(row: &Row) -> Vec<(&str, Mark)> { row.marks.iter().map(|(range, mark)| (&row.text[range.clone()], *mark)).collect() }
+
+    #[test]
+    fn an_answer_is_laid_out_from_its_markdown_within_the_columns() {
+        let answer = "## Why\n\n`qty` is **cast** with *to_i* in [cart.rb](cart.rb).\n\n- first point that is long enough to wrap around\n- second\n  1. nested\n\n> quoted words\n\n```ruby\ndef add\n\tqty.to_i\nend\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n---\n";
+        let blocks = blocks(answer);
+        let mut rows = Vec::new();
+        for block in &blocks { wrap_block(0, block, 24, &mut rows); }
+        assert!(rows.iter().all(|r| wrap::width(&r.text) <= 24), "{:#?}", texts(&rows));
+        let shown = texts(&rows);
+        assert_eq!(shown[0], (RowKind::Heading, "Why"));
+        assert_eq!(shown[1], (RowKind::Blank, ""));
+        assert_eq!(shown[2].0, RowKind::Text);
+        let para: Vec<_> = rows.iter().filter(|r| r.kind == RowKind::Text).flat_map(marked).collect();
+        assert!(para.contains(&("qty", Mark::Code)) && para.contains(&("cast", Mark::Strong)) && para.contains(&("to_i", Mark::Emphasis)) && para.contains(&("cart.rb", Mark::Link)), "{para:?}");
+        // A list's items follow each other; a wrapped item hangs under its text, not under its marker.
+        let first = shown.iter().position(|(_, t)| *t == "  • first point that is").expect("the first item");
+        assert_eq!([shown[first + 1].1, shown[first + 2].1, shown[first + 3].1, shown[first + 4].1], ["    long enough to wrap", "    around", "  • second", "    1. nested"], "{shown:#?}");
+        assert!(shown.contains(&(RowKind::Text, "│ quoted words")), "{shown:#?}");
+        // Code keeps its lines and its indentation, tabs as spaces.
+        let code: Vec<&str> = shown.iter().filter(|(k, _)| *k == RowKind::Code).map(|(_, t)| *t).collect();
+        assert_eq!(code, ["def add", "    qty.to_i", "end"]);
+        assert!(shown.contains(&(RowKind::Text, "a │ b")) && shown.contains(&(RowKind::Text, "1 │ 2")), "{shown:#?}");
+        assert_eq!(shown.last(), Some(&(RowKind::Rule, "────────────────────────")));
+    }
+
+    #[test]
+    fn a_turn_shows_its_question_what_it_attached_the_answer_its_cites_and_how_it_went() {
+        let mut view = ChatView::new();
+        assert_eq!(transcript(&view, 200).iter().map(|r| r.kind).collect::<Vec<_>>(), [RowKind::Note, RowKind::Note], "the empty chat explains itself, within the measure");
+        let before = view.stamp();
+        let mut turn = Turn::new(1, "Why to_i?".into(), vec![Reference::File("app/cart.rb".into()), Reference::Folder("lib".into())]);
+        turn.agent = Some("local · qwen".into());
+        view.push(turn);
+        let asking = view.stamp();
+        assert_ne!(before, asking);
+        assert_eq!(texts(&transcript(&view, 40)), [(RowKind::Question, "Why to_i?"), (RowKind::Sent, "with cart.rb, lib/"), (RowKind::Blank, ""), (RowKind::Note, "Gathering the code…")]);
+        view.turns[0].status = Status::Failed("No Agent is set up: open AI Agents…".into());
+        assert_ne!(view.stamp(), asking);
+        assert_eq!(transcript(&view, 40).last().map(|r| (r.kind, r.text.as_str())), Some((RowKind::Failed, "No Agent is set up: open AI Agents…")));
+
+        let turn = &mut view.turns[0];
+        turn.report = Some("1 turn · 120 tokens".into());
+        turn.trimmed = vec!["big.rb lines 4–9 (shortened)".into()];
+        turn.show(Answer { text: "It is cast.".into(), cites: Vec::new() });
+        turn.cites = vec![Cite { file: "app/cart.rb".into(), start: 3, end: 3 }, Cite { file: "app/models/orders.rb".into(), start: 12, end: 14 }, Cite { file: "lib/tax.rb".into(), start: 2, end: 2 }];
+        let rows = transcript(&view, 26);
+        assert_eq!(texts(&rows), [
+            (RowKind::Question, "Why to_i?"), (RowKind::Sent, "with cart.rb, lib/"), (RowKind::Blank, ""),
+            (RowKind::Agent, "local · qwen"), (RowKind::Text, "It is cast."), (RowKind::Blank, ""),
+            (RowKind::Cites, "cart.rb:3  orders.rb:12–14"), (RowKind::Cites, "tax.rb:2"),
+            (RowKind::Note, "1 turn · 120 tokens"), (RowKind::Note, "Sent in part: big.rb lines"), (RowKind::Note, "4–9 (shortened)"),
+        ]);
+        assert_eq!(marked(&rows[6]), [("cart.rb:3", Mark::Cite(0)), ("orders.rb:12–14", Mark::Cite(1))]);
+        assert_eq!(marked(&rows[7]), [("tax.rb:2", Mark::Cite(2))]);
+        assert!(rows.iter().all(|r| r.turn == 0));
+        // A second turn starts after a blank row and carries its own index.
+        view.push(Turn::new(2, "And then?".into(), Vec::new()));
+        let rows = transcript(&view, 26);
+        assert_eq!(texts(&rows[11..]), [(RowKind::Blank, ""), (RowKind::Question, "And then?"), (RowKind::Blank, ""), (RowKind::Note, "Gathering the code…")]);
+        assert!(rows[11..].iter().all(|r| r.turn == 1));
+        // One column still gives rows, none wider than it.
+        assert!(transcript(&view, 1).iter().all(|r| wrap::width(&r.text) <= 1));
+    }
+
+    #[test]
+    fn chips_fill_rows_in_order_and_a_wide_one_is_cut_to_the_row() {
+        assert_eq!(chips(&[4, 5, 3, 30, 2], 10, 1), [(0, 0..4), (0, 5..10), (1, 0..3), (2, 0..10), (3, 0..2)]);
+        assert!(chips(&[], 10, 1).is_empty());
+        assert_eq!(chips(&[3, 3], 0, 1), [(0, 0..1), (1, 0..1)]);
+    }
+}

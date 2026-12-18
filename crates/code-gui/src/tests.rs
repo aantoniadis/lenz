@@ -36,6 +36,8 @@ mod lineage;
 #[cfg(feature = "ai")]
 mod sketch;
 #[cfg(feature = "ai")]
+mod chat;
+#[cfg(feature = "ai")]
 mod recording;
 #[cfg(target_os = "linux")]
 mod composition_probe;

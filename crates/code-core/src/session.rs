@@ -1092,6 +1092,11 @@ pub enum CommandId {
     ChatNew,
     /// Stop the chat's running answer.
     CancelChat,
+    /// Copy the chat's newest answer, as the Agent wrote it.
+    ChatCopyAnswer,
+    /// Grow or shrink the chat pane.
+    WidenChat,
+    NarrowChat,
     /// A separate window with its own session (the adapter creates it).
     NewWindow,
     Definition,
@@ -1318,6 +1323,10 @@ pub struct Layout {
     pub results_list_permille: Option<u32>,
     /// The terminal panel's share of the height below the toolbar, in thousandths.
     pub terminal_permille: Option<u32>,
+    /// The chat pane's width, in pixels.
+    pub chat_width: Option<u32>,
+    /// The terminal editor's chat pane width, in cells.
+    pub chat_columns: Option<u32>,
 }
 
 impl Layout {
@@ -1325,7 +1334,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 333] = [
+    pub const ALL: [CommandId; 336] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1504,6 +1513,9 @@ impl CommandId {
         Self::ChatAddExplorerEntry,
         Self::ChatNew,
         Self::CancelChat,
+        Self::ChatCopyAnswer,
+        Self::WidenChat,
+        Self::NarrowChat,
         Self::NewWindow,
         Self::Definition,
         Self::PeekDefinition,
@@ -1823,6 +1835,9 @@ impl CommandId {
             Self::ChatAddExplorerEntry => "Add to Chat",
             Self::ChatNew => "New Chat",
             Self::CancelChat => "Cancel Chat Answer",
+            Self::ChatCopyAnswer => "Copy Chat Answer",
+            Self::WidenChat => "Widen Chat",
+            Self::NarrowChat => "Narrow Chat",
             Self::NewWindow => "New Window",
             Self::Definition => "Go to Definition",
             Self::PeekDefinition => "Peek Definition",
@@ -4613,7 +4628,8 @@ impl Session {
             | CommandId::CloseLineage => self.lineage_disabled(id),
             CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
             CommandId::RecordValues | CommandId::CancelRecording | CommandId::RecordingPreviousHit | CommandId::RecordingNextHit => self.recording_disabled(id),
-            CommandId::AiChat | CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::CancelChat => self.chat_disabled(id),
+            CommandId::AiChat | CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::CancelChat | CommandId::ChatCopyAnswer
+            | CommandId::WidenChat | CommandId::NarrowChat => self.chat_disabled(id),
             CommandId::SplitRight => (self.state.settings.split == Some(Split::Columns)).then_some("Already split side by side"),
             CommandId::SplitDown => (self.state.settings.split == Some(Split::Rows)).then_some("Already split one above the other"),
             CommandId::Unsplit | CommandId::FocusOtherPane | CommandId::EnlargeFirstPane | CommandId::EnlargeSecondPane => self.state.settings.split.is_none().then_some("The file panel is not split"),

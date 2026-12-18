@@ -74,7 +74,7 @@ fn a_question_runs_the_agent_and_replay_steps_from_origin_to_target_opening_each
     assert_eq!(v.steps(), 4);
     assert_eq!((v.step, v.selected), (0, Some(3)), "Replay starts at the origin; the asked value is selected");
     assert_eq!(v.breadcrumb().as_deref(), Some("came from: params[:qty] → qty → count → count"));
-    assert!(v.report.as_deref().is_some_and(|r| r.starts_with("Done in 1 turns")), "{:?}", v.report);
+    assert!(v.report.as_deref().is_some_and(|r| r.starts_with("Done in 1 turn;")), "{:?}", v.report);
     let asked = f.agent.asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 1);
     assert!(asked[0].starts_with("Where did the value of `count` at line 4 of cart.rb come from?"), "{}", asked[0]);
