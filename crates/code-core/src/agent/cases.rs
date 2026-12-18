@@ -41,12 +41,14 @@ impl Workspace {
         let first = text.lines().next().unwrap_or_default();
         let language = highlight::detect(Path::new(&unit.file), first).filter(|l| cases::has_cases(*l))
             .ok_or_else(|| format!("Lenz does not read Cases in {}", unit.file))?;
-        let name = unit.symbol.clone().unwrap_or_default();
         let current = cancel.clone();
         let lines = (unit.start.saturating_sub(1), unit.end.saturating_sub(1));
-        let found = cases::unit_while(language, text, lines, name.clone(), move || !current.is_cancelled());
+        let found = cases::unit_while(language, text, lines, unit.symbol.clone(), move || !current.is_cancelled());
         if cancel.is_cancelled() { return Err(cancelled()); }
-        found.map(|u| (language, u)).ok_or_else(|| format!("Lenz cannot read `{name}` in {}", unit.file))
+        found.map(|u| (language, u)).ok_or_else(|| match &unit.symbol {
+            Some(name) => format!("Lenz cannot read `{name}` in {}", unit.file),
+            None => format!("Lenz cannot read the function at {}:{}", unit.file, unit.start),
+        })
     }
 
     /// The class's language and state: its fields, its methods' branches and what its code assigns to its fields.
@@ -87,9 +89,9 @@ impl Workspace {
         out
     }
 
-    /// What each call of the unit passes.
+    /// What each call of the unit passes; a function without a name has no calls to find.
     fn calls(&self, unit: &Anchor, cancel: &Cancel) -> Result<Calls, String> {
-        let name = unit.symbol.clone().unwrap_or_default();
+        let Some(name) = unit.symbol.clone() else { return Ok(Calls::default()) };
         let text = self.text_of(&unit.file)?;
         let line = text.lines().enumerate().skip(unit.start.saturating_sub(1) as usize).take((unit.end + 1).saturating_sub(unit.start) as usize)
             .find(|(_, l)| word_in(l, &name).is_some()).map_or(unit.start, |(n, _)| n as u32 + 1);
@@ -100,12 +102,18 @@ impl Workspace {
 
     /// The Cases to propose for `unit`.
     pub(crate) fn propose_cases(&self, unit: &Anchor, cancel: &Cancel) -> Result<Proposed, String> {
-        let (language, syntax) = self.unit_syntax(unit, cancel)?;
+        let (language, mut syntax) = self.unit_syntax(unit, cancel)?;
+        // A route's handler takes a request: what its branches test are the values it reads from it.
+        if unit.symbol.is_none() {
+            for branch in &syntax.branches {
+                if !syntax.parameters.iter().any(|p| p.name == branch.subject) { syntax.parameters.push(cases::Typed { name: branch.subject.clone(), ty: None, choices: Vec::new() }); }
+            }
+        }
         let variants = self.variants(language, unit, &syntax.parameters, cancel);
         let calls = self.calls(unit, cancel).unwrap_or_default();
         if cancel.is_cancelled() { return Err(cancelled()); }
         let proposals = sketch::propose(&syntax, &variants, &calls, language == Language::Bash);
-        let read = match calls.calls.len() { 1 => "1 call read".to_owned(), n => format!("{n} calls read") };
+        let read = match calls.calls.len() { _ if unit.symbol.is_none() => "it has no name to find calls by".to_owned(), 1 => "1 call read".to_owned(), n => format!("{n} calls read") };
         let note = if calls.unread > 0 { format!("{read} · {} references not read", calls.unread) } else { read };
         Ok(Proposed { subjects: syntax.parameters.into_iter().map(|p| p.name).collect(), proposals, note, unit: None })
     }

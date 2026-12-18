@@ -218,7 +218,18 @@ fn key(ask: &Ask, snapshot: &dyn Snapshot) -> Option<String> {
             let direction = match q.direction { lineage::Direction::CameFrom => "came_from", lineage::Direction::GoesTo => "goes_to" };
             Some(format!("lineage\u{0}{direction}\u{0}{}\u{0}{}\u{0}{}", q.at.file, q.at.symbol.as_deref().unwrap_or(""), asked.join("\n").trim()))
         }
-        Ask::Sketch { unit, subject, value } => Some(format!("sketch\u{0}{}\u{0}{}\u{0}{subject}\u{0}{value}", unit.file, unit.symbol.as_deref().unwrap_or(""))),
+        Ask::Sketch { unit, subject, value } => {
+            // A unit without a name (a route's handler) is known by its text.
+            let name = match &unit.symbol {
+                Some(name) => name.clone(),
+                None => {
+                    let text = snapshot.text(&unit.file)?;
+                    let lines: Vec<&str> = text.lines().collect();
+                    format!("#{}", result::fnv(&lines.get(unit.start.checked_sub(1)? as usize..unit.end as usize)?.join("\n")))
+                }
+            };
+            Some(format!("sketch\u{0}{}\u{0}{name}\u{0}{subject}\u{0}{value}", unit.file))
+        }
     }
 }
 
@@ -362,6 +373,20 @@ mod tests {
         let goes = Question { direction: Direction::GoesTo, at: at("app/h.rb", 3, 3, Some("total")) };
         assert_eq!(cache.overlapping(&goes, &model("opus"), &files), None, "another direction is another question");
         assert_eq!(cache.overlapping(&about_total, &model("qwen"), &files), None);
+    }
+
+    /// Two functions without a name in one file (a route's handlers), asked for the same Case.
+    #[test]
+    fn a_sketch_of_one_nameless_function_is_not_shown_for_another() {
+        let dir = tempfile::tempdir().unwrap();
+        let files = files();
+        let mut cache = Cache::open(dir.path(), Path::new("/p"));
+        let nameless = |start, end| Ask::Sketch { unit: at("app/h.rb", start, end, None), subject: "qty".into(), value: "1".into() };
+        let sketch = sketch::submit(r#"{"case": {"subject": "qty", "value": "1"}, "lines": [{"text": "qty", "origins": [{"start": 2, "end": 2}]}]}"#,
+            &at("app/h.rb", 1, 2, None), None, &files, false).unwrap();
+        cache.put(&nameless(1, 2), &model("opus"), Cached::Sketch(sketch), &files).unwrap();
+        assert!(cache.get(&nameless(1, 2), &model("opus"), &files).is_some());
+        assert_eq!(cache.get(&nameless(3, 4), &model("opus"), &files), None);
     }
 
     #[test]

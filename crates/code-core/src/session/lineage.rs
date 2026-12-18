@@ -149,10 +149,11 @@ impl Session {
         let file = crate::agent::lineage::project_file(project.root(), &tab.source).ok_or(NO_PROJECT_FILE)?;
         let caret = view.tab().selection().ok_or(NO_NAME)?;
         let snapshot = view.snapshot();
-        let word = snapshot.copy_range(snapshot.word_at(caret.head)).unwrap_or_default();
-        let name = word.chars().next().is_some_and(|c| c.is_alphabetic() || c == '_') && word.chars().all(|c| c.is_alphanumeric() || c == '_');
-        if !name { return Err(NO_NAME); }
         let line = snapshot.line_of(caret.head);
+        let name_at = |at: usize| snapshot.copy_range(snapshot.word_at(at)).filter(|w| w.starts_with(|c: char| c.is_alphabetic() || c == '_'));
+        // A caret right after a name, where a double-click leaves it, is on that name too.
+        let before = snapshot.previous_char_boundary(caret.head);
+        let word = name_at(caret.head).or_else(|| (snapshot.line_of(before) == line).then(|| name_at(before)).flatten()).ok_or(NO_NAME)?;
         let text = snapshot.line_range(line).and_then(|r| snapshot.copy_range(r)).unwrap_or_default();
         let line = line as u32 + 1;
         let at = lenz_agent::result::Anchor { file, start: line, end: line, symbol: Some(word.clone()) };

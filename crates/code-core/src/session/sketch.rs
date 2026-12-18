@@ -293,6 +293,29 @@ impl Session {
         Ok((unit, name))
     }
 
+    /// The caret's line (0-based) in a file whose functions often have no name, where the index knows none: a route's
+    /// handler may hold it, which [`Session::nameless_target`] finds.
+    fn nameless_line(&self) -> Option<(String, u32, lenz_content::highlight::Language)> {
+        if !matches!(self.sketch_target(Scope::Method), Err(NO_METHOD)) { return None; }
+        let tab = self.state.active()?;
+        let view = self.state.view(tab.id)?;
+        let snapshot = view.snapshot();
+        let language = snapshot.language().filter(|l| lenz_content::highlight::cases::has_nameless_functions(*l) && !snapshot.is_large())?;
+        let file = crate::agent::lineage::project_file(self.state.project.as_ref()?.root(), &tab.source)?;
+        Some((file, snapshot.line_of(view.tab().selection()?.head) as u32, language))
+    }
+
+    /// The function without a name at the caret. It parses the file, so only a command asks, and gives up after a fifth
+    /// of a second.
+    fn nameless_target(&self) -> Option<(Anchor, String)> {
+        let (file, line, language) = self.nameless_line()?;
+        let view = self.state.view(self.state.active()?.id)?;
+        let text = view.snapshot().copy_range(0..view.snapshot().len_bytes())?;
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(200);
+        let found = lenz_content::highlight::cases::function_at_while(language, text.into(), line, move || std::time::Instant::now() < until)?;
+        Some((Anchor { file, start: found.lines.0 + 1, end: found.lines.1 + 1, symbol: found.name }, found.label))
+    }
+
     /// The class, module or object holding `line` (0-based) of `file` (a Rust struct with its methods), or a whole Bash
     /// file.
     fn class_target(&self, file: String, line: u32, snapshot: &crate::text::TextSnapshot) -> Result<(Anchor, String), &'static str> {
@@ -312,7 +335,7 @@ impl Session {
         let view = self.state.sketch.as_ref();
         if id == CommandId::FocusAgentPanel { return (view.is_none() && self.state.lineage.is_none() && self.state.chat_closed().is_none()).then_some(NO_PANEL); }
         match command_of(id)? {
-            SketchCommand::Open { compare: false } => self.sketch_target(Scope::Method).err(),
+            SketchCommand::Open { compare: false } => self.sketch_target(Scope::Method).err().filter(|_| self.nameless_line().is_none()),
             SketchCommand::OpenClass => self.sketch_target(Scope::Class).err(),
             SketchCommand::Open { compare: true } => {
                 let view = view.ok_or(NO_SKETCH).ok();
@@ -453,7 +476,8 @@ impl Session {
             view.chip = Some(shown_chip(view));
             return repaint;
         }
-        let Ok((unit, label)) = self.sketch_target(scope) else { return Effect::default() };
+        let found = self.sketch_target(scope).or_else(|why| (scope == Scope::Method).then(|| self.nameless_target()).flatten().ok_or(why));
+        let (unit, label) = match found { Ok(found) => found, Err(why) => return self.command(Command::Notice(why.into())) };
         if let Some(view) = self.state.sketch.as_mut().filter(|v| v.scope == scope && holds(&v.unit, &unit)) {
             view.chip = Some(shown_chip(view));
             return repaint;

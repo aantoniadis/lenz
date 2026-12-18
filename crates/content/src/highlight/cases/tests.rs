@@ -2,7 +2,7 @@ use super::*;
 
 /// The unit named `name` on lines `lines` of `text`, read on this thread.
 fn unit(lang: Language, text: &str, lines: (u32, u32), name: &str) -> Unit {
-    unit_while(lang, Arc::from(text), lines, name.to_owned(), || true).expect("the unit is found")
+    unit_while(lang, Arc::from(text), lines, Some(name.to_owned()), || true).expect("the unit is found")
 }
 
 fn variants(lang: Language, text: &str, name: &str) -> Option<Vec<String>> { variants_while(lang, Arc::from(text), name.to_owned(), || true) }
@@ -292,9 +292,9 @@ ship() {
 fn nested_functions_and_missing_units_are_left_alone() {
     let text = "def outer(speed):\n    def inner(speed):\n        if speed == 1:\n            pass\n    return inner\n";
     assert!(unit(Language::Python, text, (0, 4), "outer").branches.is_empty(), "the inner function's branches test its own parameter");
-    assert!(unit_while(Language::Python, Arc::from(text), (0, 4), "missing".into(), || true).is_none());
-    assert!(unit_while(Language::Json, Arc::from("{}"), (0, 0), "x".into(), || true).is_none());
-    assert!(unit_while(Language::Python, Arc::from(text), (0, 4), "outer".into(), || false).is_none(), "obsolete work stops");
+    assert!(unit_while(Language::Python, Arc::from(text), (0, 4), Some("missing".into()), || true).is_none());
+    assert!(unit_while(Language::Json, Arc::from("{}"), (0, 0), Some("x".into()), || true).is_none());
+    assert!(unit_while(Language::Python, Arc::from(text), (0, 4), Some("outer".into()), || false).is_none(), "obsolete work stops");
 }
 
 /// The class named `name` on lines `lines` of `text`, read on this thread.
@@ -390,4 +390,48 @@ fn a_nested_class_is_its_own_and_a_missing_class_is_none() {
     ]);
     assert_eq!(class_while(Language::Python, Arc::from(text), (0, 11), "Missing".to_owned(), || true), None);
     assert_eq!(class_while(Language::Python, Arc::from(text), (0, 11), "Outer".to_owned(), || false), None, "obsolete work stops");
+}
+
+#[test]
+fn a_function_without_a_name_is_found_by_a_line_it_holds_and_called_by_what_takes_it() {
+    let text = "\
+const app = express();
+app.get('/users', (req, res, next) => next(), async (req, res) => {
+  if (kind === 'a') return rows.map((r) => {
+    return r.id;
+  });
+});
+app.use(async (req, res) => {
+  res.end();
+});
+export const Card = memo((props: Props) => {
+  return props.title;
+}) as unknown as Wide;
+const handlers = { save: () => {
+  go();
+} };
+class Cart {
+  constructor(total: number) {
+    this.total = total;
+  }
+}
+export default () => {
+  stop();
+};
+";
+    let at = |line| function_at_while(Language::TypeScript, Arc::from(text), line, || true).map(|f| (f.label, f.name, f.lines));
+    let nameless = |label: &str, lines| Some((label.to_owned(), None, lines));
+    assert_eq!(at(0), None);
+    for line in [1, 2, 3, 5] { assert_eq!(at(line), nameless("app.get('/users')", (1, 5)), "line {line}"); }
+    assert_eq!(at(7), nameless("app.use", (6, 8)));
+    assert_eq!(at(10), nameless("Card", (9, 11)));
+    assert_eq!(at(13), nameless("save", (12, 14)));
+    assert_eq!(at(17), Some(("constructor".into(), Some("constructor".into()), (16, 18))));
+    assert_eq!(at(21), nameless("function on line 21", (20, 22)));
+    assert_eq!(function_at_while(Language::Ruby, Arc::from("get '/x' do\n  1\nend\n"), 1, || true), None);
+
+    let found = unit_while(Language::TypeScript, Arc::from(text), (1, 5), None, || true).unwrap();
+    assert_eq!(found.parameters.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(), ["req", "res"], "the longer of the two on its line");
+    assert_eq!(found.branches.iter().map(|b| b.subject.as_str()).collect::<Vec<_>>(), ["kind"]);
+    assert!(unit_while(Language::Ruby, Arc::from("get '/x' do\n  1\nend\n"), (0, 2), None, || true).is_none());
 }

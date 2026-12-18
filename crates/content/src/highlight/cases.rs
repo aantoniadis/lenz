@@ -99,9 +99,41 @@ pub struct Unit {
 /// Whether [`unit_while`] and [`variants_while`] read `lang`.
 pub fn has_cases(lang: Language) -> bool { super::sites::has_sites(lang) }
 
-/// The function named `name` declared on lines `lines` (0-based, inclusive) of `text`; `None` when it is not found,
-/// `lang` is not read ([`has_cases`]), or once `current` says the work is obsolete.
-pub fn unit_while(lang: Language, text: Arc<str>, lines: (u32, u32), name: String, current: impl Fn() -> bool + Send + 'static) -> Option<Unit> {
+/// A function found by a line it holds ([`function_at_while`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Function {
+    /// `None` for a function expression: a route's handler, a callback.
+    pub name: Option<String>,
+    /// What to call it: its name, what it is assigned to, or the call it is passed to (`router.get('/users')`).
+    pub label: String,
+    /// Its lines (0-based, inclusive).
+    pub lines: (u32, u32),
+}
+
+/// Whether [`function_at_while`] reads `lang`: where functions are commonly passed without a name.
+pub fn has_nameless_functions(lang: Language) -> bool { matches!(lang, Language::JavaScript | Language::TypeScript | Language::Tsx) }
+
+/// The outermost function of `text` that holds `line` (0-based), named or not; `None` outside every function, when
+/// `lang` is not read ([`has_nameless_functions`]), or once `current` says the work is obsolete.
+pub fn function_at_while(lang: Language, text: Arc<str>, line: u32, current: impl Fn() -> bool + Send + 'static) -> Option<Function> {
+    if !has_nameless_functions(lang) { return None; }
+    on_worker(move || {
+        let current = within(PARSE_LIMIT, &current);
+        let language = &config(lang)?.language;
+        let _arena = crate::syntax_arena::Scope::begin(text.len());
+        let tree = parse(language, &text, &current)?;
+        let read = Reader { lang, text: &text };
+        let found = read.outermost_function(tree.root_node(), line)?;
+        let name = read.function_name(found).map(|n| read.raw(n).to_owned());
+        let lines = (found.start_position().row as u32, last_line(found));
+        Some(Function { label: name.clone().or_else(|| read.function_label(found)).unwrap_or_else(|| format!("function on line {}", lines.0 + 1)), name, lines })
+    })
+}
+
+/// The function named `name` declared on lines `lines` (0-based, inclusive) of `text`, or without a name the one
+/// [`function_at_while`] finds on the first of them; `None` when it is not found, `lang` is not read ([`has_cases`]),
+/// or once `current` says the work is obsolete.
+pub fn unit_while(lang: Language, text: Arc<str>, lines: (u32, u32), name: Option<String>, current: impl Fn() -> bool + Send + 'static) -> Option<Unit> {
     if !has_cases(lang) { return None; }
     on_worker(move || {
         let current = within(PARSE_LIMIT, &current);
@@ -110,7 +142,10 @@ pub fn unit_while(lang: Language, text: Arc<str>, lines: (u32, u32), name: Strin
         let _arena = crate::syntax_arena::Scope::begin(text.len());
         let tree = parse(language, &text, &current)?;
         let read = Reader { lang, text: &text };
-        let function = read.function(tree.root_node(), lines, &name)?;
+        let function = match &name {
+            Some(name) => read.function(tree.root_node(), lines, name)?,
+            None => read.outermost_function(tree.root_node(), lines.0).filter(|_| has_nameless_functions(lang))?,
+        };
         let parameters = read.parameter_list(function).map(|list| read.typed(list)).unwrap_or_default();
         let branches = read.body(function).map(|body| read.branches(body)).unwrap_or_default();
         current().then_some(Unit { parameters, branches })
@@ -285,6 +320,45 @@ impl Reader<'_> {
             stack.extend(kids);
         }
         None
+    }
+
+    /// The function on `line` that no other function holds; of two that share the line, the longer.
+    fn outermost_function<'t>(&self, root: Node<'t>, line: u32) -> Option<Node<'t>> {
+        let (mut stack, mut found) = (vec![root], None::<Node>);
+        while let Some(node) = stack.pop() {
+            if last_line(node) < line || node.start_position().row as u32 > line { continue; }
+            if node.is_named() && matches!(node.kind(), "arrow_function" | "function_expression" | "generator_function" | "function_declaration"
+                | "generator_function_declaration" | "method_definition") {
+                if found.is_none_or(|f| last_line(node) - node.start_position().row as u32 > last_line(f) - f.start_position().row as u32) { found = Some(node); }
+                continue;
+            }
+            let mut kids = children(node);
+            kids.reverse();
+            stack.extend(kids);
+        }
+        found
+    }
+
+    /// What a function without a name is known by: what it (or the call around it) is assigned to, else that call with
+    /// its first text argument.
+    fn function_label(&self, function: Node) -> Option<String> {
+        let (mut node, mut call) = (function.parent()?, None);
+        while matches!(node.kind(), "arguments" | "call_expression" | "as_expression" | "satisfies_expression" | "parenthesized_expression") {
+            if node.kind() == "call_expression" && call.is_none() { call = Some(node); }
+            node = node.parent()?;
+        }
+        let assigned = match node.kind() {
+            "variable_declarator" | "public_field_definition" => node.child_by_field_name("name"),
+            "field_definition" => node.child_by_field_name("property"),
+            "pair" => node.child_by_field_name("key"),
+            "assignment_expression" => node.child_by_field_name("left"),
+            _ => None,
+        };
+        if let Some(name) = assigned { return Some(self.snippet(name)); }
+        let call = call?;
+        let callee = self.snippet(call.child_by_field_name("function")?);
+        let first = call.child_by_field_name("arguments").and_then(|a| a.named_child(0)).filter(|a| matches!(a.kind(), "string" | "template_string"));
+        Some(first.map_or_else(|| callee.clone(), |a| format!("{callee}({})", self.snippet(a))))
     }
 
     /// The node an arrow function assigned to a variable keeps its parts in.

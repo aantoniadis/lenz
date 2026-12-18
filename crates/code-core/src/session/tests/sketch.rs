@@ -411,3 +411,47 @@ fn another_case_keeps_the_open_panel_and_the_command_again_gives_its_chips_the_k
     sketch(s, SketchCommand::Open { compare: false });
     assert_eq!((view(s).id, view(s).runs.len(), view(s).chip), (id, 1, Some(0)));
 }
+
+/// Two routes whose handlers have no name, and nothing around them that has one.
+const ROUTES: &str = "\
+import { router } from './router';
+
+router.get('/fast', auth, async (req, res) => {
+  const speed = req.query.speed;
+  if (speed === 'express') {
+    return res.send(rows.map((row) => {
+      return row.id;
+    }));
+  }
+  res.send(5);
+});
+router.post('/slow', (req, res) => {
+  const { speed } = req.body;
+  if (speed === 'pickup') return res.send(0);
+  res.send(1);
+});
+";
+
+#[test]
+fn a_routes_handler_without_a_name_is_sketched_by_its_lines() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), vec![]);
+    std::fs::write(f.root.join("routes.ts"), ROUTES).unwrap();
+    let s = &mut f.s;
+    open(s, Command::Open(f.root.join("routes.ts")), "routes.ts");
+    // Inside the callback of `map` too, the route's handler is what a Sketch retells.
+    for (line, label, lines, case) in [(4, "router.get('/fast')", (3, 11), "'express'"), (7, "router.get('/fast')", (3, 11), "'express'"),
+        (14, "router.post('/slow')", (12, 16), "'pickup'")] {
+        s.dispatch(Command::GoToLine(LineColumn { line, column: Some(3) }));
+        assert_eq!(s.disabled(CommandId::SketchCase), None, "line {line}");
+        proposals(s, false);
+        let v = view(s);
+        assert_eq!((v.label.as_str(), v.unit.symbol.as_deref(), (v.unit.start, v.unit.end)), (label, None, lines), "line {line}");
+        assert!(v.cases.proposals.iter().any(|p| p.case.value == case), "line {line}: {:?} {:?}", v.cases.proposals, v.cases.note);
+    }
+    // In no function at all the panel stays as it is, and Lenz says why.
+    s.dispatch(Command::GoToLine(LineColumn { line: 1, column: Some(3) }));
+    sketch(s, SketchCommand::Open { compare: false });
+    assert_eq!(view(s).label, "router.post('/slow')");
+    assert!(s.state().notices().iter().any(|n| n == crate::session::SKETCH_NO_METHOD), "{:?}", s.state().notices());
+}

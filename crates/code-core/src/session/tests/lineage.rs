@@ -292,6 +292,25 @@ fn a_new_question_resets_replay_and_selection() {
     assert_eq!((view(&f.s).step, view(&f.s).selected), (3, Some(3)));
 }
 
+/// A double-click leaves the caret after the name, as typing it does: the name is asked about all the same.
+#[test]
+fn a_name_is_asked_about_with_the_caret_right_after_it_too() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), "", answered(vec![]), None);
+    let caret = |s: &Session| s.state().active().and_then(|t| s.state().view(t.id())).and_then(|v| v.tab().selection()).unwrap();
+    f.s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+    let at = caret(&f.s).head;
+    f.s.dispatch(Command::ClickSelect { at, clicks: 2 });
+    let word = caret(&f.s);
+    assert!(word.head > at, "the caret is at the word's end");
+    assert_eq!(f.s.disabled(CommandId::LineageCameFrom), None, "double-clicked");
+    f.s.dispatch(Command::ClickSelect { at: word.head, clicks: 1 });
+    assert_eq!(f.s.disabled(CommandId::LineageGoesTo), None, "a caret right after the name");
+    ask(&mut f.s);
+    let name = f.s.state().current().unwrap().copy_range(word.range());
+    assert_eq!(Some(view(&f.s).label.clone()), name);
+}
+
 #[test]
 fn questions_need_a_project_file_and_a_name_and_an_agent() {
     let d = tempfile::tempdir().unwrap();
