@@ -107,10 +107,10 @@ fn a_file_that_changed_since_it_was_read_is_named_with_the_next_question() {
     ask(&[shipping, cart], "READ", &Given { pack: vec![part("cart.rb lines 1–1", "class Cart")], ..Given::default() });
     assert_eq!(ask(&[shipping, cart], "Nothing changed?", &Given::default()), "");
     let edited = ("shop/shipping.py", "def cost(speed):\n    return 1\n");
-    assert_eq!(ask(&[edited, cart], "And now?", &Given::default()), "Changed since you read them: shop/shipping.py. Read them again before you rely on them.");
+    assert_eq!(ask(&[edited, cart], "And now?", &Given::default()), "Changed since you read them: shop/shipping.py. Code below is current; read anything else of them again before you rely on it.");
     assert_eq!(ask(&[edited, cart], "And now?", &Given::default()), "", "it was told once");
     assert_eq!(ask(&[edited], "And now?", &Given::default()), "No longer in the project: cart.rb.");
-    assert_eq!(ask(&[shipping, cart], "And now?", &Given::default()), "Changed since you read them: cart.rb, shop/shipping.py. Read them again before you rely on them.");
+    assert_eq!(ask(&[shipping, cart], "And now?", &Given::default()), "Changed since you read them: cart.rb, shop/shipping.py. Code below is current; read anything else of them again before you rely on it.");
 }
 
 #[test]

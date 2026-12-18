@@ -127,7 +127,7 @@ impl Memory {
             if now.is_some() { changed.push(file.as_str()); } else { gone.push(file.as_str()); }
         }
         let mut said = Vec::new();
-        if !changed.is_empty() { said.push(format!("Changed since you read them: {}. Read them again before you rely on them.", changed.join(", "))); }
+        if !changed.is_empty() { said.push(format!("Changed since you read them: {}. Code below is current; read anything else of them again before you rely on it.", changed.join(", "))); }
         if !gone.is_empty() { said.push(format!("No longer in the project: {}.", gone.join(", "))); }
         (!said.is_empty()).then(|| said.join("\n"))
     }
