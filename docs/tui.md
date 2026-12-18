@@ -385,8 +385,8 @@ Project Tools in This Folder** stay in the same menus ([folder
 trust](code/providers.md#project-tools-and-folder-trust)).
 
 **AI Features** (the application menu, F10 and Find Action) is the setting every AI feature below waits for. It is
-off until you turn it on, and both adapters read the one saved setting (`ai_features` in `settings.json`; Lenz SQL
-keeps its own). While it is off the setting is the only AI entry: AI Agents…, Reload Agents, Lineage, Sketch and
+off until you turn it on, and both adapters read the one saved setting (`ai_features` in `settings.json`). Lenz SQL
+has neither the setting nor the AI commands: they ask about a project folder, and it opens none. While it is off the setting is the only AI entry: AI Agents…, Reload Agents, Lineage, Sketch and
 Record Values are in no menu, Find Action list or shortcut list, the status bar names no Agent, no AI pane, dialog,
 value chip or fade shows, and Lenz reads no Agent file and starts nothing for an Agent. Turning it off stops a
 running question or Recording as Cancel does and closes the Lineage, the Sketch and its Case picker, AI Agents… and

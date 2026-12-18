@@ -84,7 +84,7 @@ impl Session {
     /// picker, AI Agents…, the first-send confirmation and the status bar's Agent. While a file a Recording added waits
     /// for Keep or Remove the setting stays on: turning it off neither deletes nor keeps a file for the user.
     pub(super) fn set_ai_features(&mut self, on: bool) -> Effect {
-        if self.state.settings.ai_features == on || self.ai_features_disabled().is_some() { return Effect::default(); }
+        if self.state.settings.ai_features == on || self.disabled(CommandId::AiFeatures).is_some() { return Effect::default(); }
         if !on {
             // Closing the Lineage stops its Recording; the Sketch closes its picker.
             self.close_lineage();

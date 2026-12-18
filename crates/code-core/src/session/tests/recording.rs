@@ -367,6 +367,28 @@ fn ai_features_stay_on_while_added_files_wait_and_turning_them_off_stops_a_run()
     finished(s);
     assert_eq!(files(&f.root), ["cart.rb", "orders.rb"], "nothing ran and nothing was added");
     assert_eq!(worktrees(&f.root), 1);
+
+    // Off while the driver runs in the project: the run is stopped as Cancel stops it (the terminal asks first), the
+    // file it added is removed and no Keep or Remove question is left behind.
+    s.dispatch(Command::SetAiFeatures(true));
+    s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+    answer_next(s, Recipe { create: true, ..PROJECT }, recording("echo \"$LENZ_PROBE_FILE\"\nexec sleep 1000\n", &[], &[]));
+    s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None }));
+    settle(s, |s| s.state().lineage().is_some_and(|v| v.graph.is_some()));
+    record(s);
+    let _ = planned(s);
+    s.dispatch(Command::RecordingChoice(RecordingChoice::Run));
+    settle_long(s, |s| s.state().terminal().active().is_some_and(|t| t.running()));
+    assert!(f.root.join("spec/lenz/lenz_recording_spec.sh").exists(), "the driver is in the project while it runs");
+    s.dispatch(Command::SetAiFeatures(false));
+    assert!(!s.state().ai_on() && s.state().lineage().is_none());
+    if let Some(ticket) = s.state().terminal().prompt().map(|p| p.ticket) {
+        s.dispatch(Command::Terminal(crate::terminal::Command::Confirm { ticket, accept: true }));
+    }
+    finished(s);
+    assert_eq!(s.recording_prompt(), None, "a stopped run leaves no file to keep or remove");
+    assert_eq!(files(&f.root), ["cart.rb", "orders.rb"]);
+    assert_eq!(s.disabled(CommandId::AiFeatures), None);
 }
 
 #[test]

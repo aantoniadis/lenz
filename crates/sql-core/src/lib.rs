@@ -74,10 +74,11 @@ impl Editor for Session {
 
 /// What Lenz SQL keeps of Lenz Code's view: editing, find, files, tabs, splits, themes, keymaps, Vim and completion.
 /// Version control, language servers, Lenz Code's own SQL dialect and metadata, its terminal, tests, project tabs,
-/// CSV and Markdown tools and its About are hidden from both menus and keys, as are its status items.
+/// CSV and Markdown tools and its About are hidden from both menus and keys, as are its status items. So are the AI
+/// features and their setting: they ask about a project folder, and Lenz SQL opens none.
 pub fn host() -> code_core::host::Host {
     use code_core::actions::CommandGroup as G;
-    code_core::host::Host {
+    let mut host = code_core::host::Host {
         hidden_groups: vec![G::Terminal, G::Git, G::Run, G::LanguageServers, G::ServerSetup, G::Sql, G::Metadata, G::Dialect, G::Csv,
             G::Annotations, G::Branches, G::GitCompare, G::Changes, G::Projects, G::CodeNavigation],
         hidden: vec![CommandId::About, CommandId::OpenFolder, CommandId::OpenRecent, CommandId::OpenFolderInProjectTab, CommandId::CloseProjectTab,
@@ -91,7 +92,9 @@ pub fn host() -> code_core::host::Host {
             CommandId::CompareSelected, CommandId::FoldersFirst, CommandId::AlwaysSelectOpenedFile, CommandId::AllByName, CommandId::RunExplorerTests],
         plain: true,
         panel: true,
-    }
+    };
+    host.hidden.extend(CommandId::ALL.into_iter().filter(|id| id.is_ai() || *id == CommandId::AiFeatures));
+    host
 }
 
 /// The time, for run timers (tests drive it).
