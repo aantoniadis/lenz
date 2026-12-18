@@ -381,7 +381,7 @@ impl ChatView {
     pub fn stamp(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
-        self.turns.len().hash(&mut hash);
+        (self.id, self.turns.len()).hash(&mut hash);
         for turn in &self.turns {
             (turn.request, std::mem::discriminant(&turn.status), turn.log.len(), turn.log.last(), turn.answer.as_ref().map(String::len), &turn.report, turn.trimmed.len()).hash(&mut hash);
             if let Status::Failed(why) = &turn.status { why.hash(&mut hash); }

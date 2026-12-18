@@ -383,6 +383,8 @@ pub enum Tint {
 pub struct SketchView {
     /// The view's identity while it is open, whichever Case it shows: the chat keeps one card for it.
     pub id: u64,
+    /// The chat's conversation it was opened in: see [`super::lineage::LineageView::conversation`].
+    pub conversation: u64,
     /// The method: its file, lines and name.
     pub unit: Anchor,
     pub label: String,
@@ -409,7 +411,7 @@ impl SketchView {
 
     /// A view that shows the unit and its Cases, before one is picked.
     pub fn chooser(unit: Anchor, label: String, scope: Scope) -> SketchView {
-        SketchView { id: 0, unit, label, cases: Cases::default(), comparing: false, chip: None, runs: Vec::new(), scope, original: None, selected: None, comparison: None }
+        SketchView { id: 0, conversation: 0, unit, label, cases: Cases::default(), comparing: false, chip: None, runs: Vec::new(), scope, original: None, selected: None, comparison: None }
     }
 
     /// Its tab's title: `Sketch: cost`.

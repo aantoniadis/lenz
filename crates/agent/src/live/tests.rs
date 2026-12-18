@@ -74,10 +74,10 @@ fn answered(outcome: &Outcome) -> bool { matches!(outcome.ending, Ending::Submit
 fn a_follow_up_goes_to_the_same_process_with_only_what_it_was_not_given() {
     let (fake, conversations) = (Fake::new(), Conversations::default());
     let turn = |number: u64, text: &str| Earlier { key: turn_key(number), text: text.into() };
-    let first = Given { pack: vec![part("cart.rb lines 1–9", "def add")], earlier: vec![turn(1, "User: hello")], turn: Some(2), left_out: vec![] };
+    let first = Given { pack: vec![part("cart.rb lines 1–9", "def add")], earlier: vec![turn(1, "User: hello")], turn: Some(2), left_out: vec![], ..Given::default() };
     let outcome = fake.ask(&conversations, "What is a cart?", &first, &Cancel::default(), &mut |_| {});
     assert!(answered(&outcome), "{outcome:?}");
-    let second = Given { pack: vec![part("cart.rb lines 1–9", "def add"), part("order.rb lines 2–3", "def total")], turn: Some(4), left_out: vec![],
+    let second = Given { pack: vec![part("cart.rb lines 1–9", "def add"), part("order.rb lines 2–3", "def total")], turn: Some(4), left_out: vec![], conversation: 0,
         earlier: vec![turn(1, "User: hello"), turn(2, "User: What is a cart?"), Earlier { key: key(&"a Lineage"), text: "a Lineage".into() }] };
     let again = fake.ask(&conversations, "And an order?", &second, &Cancel::default(), &mut |_| {});
     assert!(answered(&again) && fake.count("start") == 1, "{again:?}");
@@ -223,4 +223,68 @@ fn another_model_starts_another_conversation_and_ends_the_one_before() {
     assert!(answered(&other), "{other:?}");
     fake.ended(1);
     assert_eq!(fake.count("start"), 2);
+}
+
+/// What goes with a question of the chat's conversation `n`.
+fn of(n: u64) -> Given { Given { conversation: n, ..Given::default() } }
+
+#[test]
+fn each_conversation_has_its_own_process_and_rests_beside_the_others() {
+    let (fake, conversations) = (Fake::new(), Conversations::default());
+    let ask = |n: u64, question: &str| assert!(answered(&fake.ask(&conversations, question, &of(n), &Cancel::default(), &mut |_| {})));
+    for (n, question) in [(1, "One"), (2, "Two"), (1, "One more"), (2, "Two more")] { ask(n, question); }
+    assert_eq!((fake.count("start"), fake.count("end")), (2, 0), "both go on, whichever was asked last");
+    assert!(fake.asked()[2].starts_with("You were given these earlier"), "{:?}", fake.asked());
+    // One ends alone, at once while it rests and after its question while it is asked.
+    conversations.end(1);
+    fake.ended(1);
+    ask(2, "Still there?");
+    assert_eq!(fake.count("start"), 2);
+    let outcome = fake.ask(&conversations, "Last", &of(2), &Cancel::default(), &mut |p| if matches!(p, Progress::Text(_)) { conversations.end(2) });
+    assert!(answered(&outcome), "{outcome:?}");
+    fake.ended(2);
+    // Another model is another process for every conversation with that Agent.
+    ask(3, "Three");
+    assert!(answered(&fake.ask_as(Some("opus"), &files(), &conversations, "Four", &of(4), &Cancel::default(), &mut |_| {})));
+    fake.ended(3);
+}
+
+#[test]
+fn two_conversations_are_asked_at_the_same_time() {
+    let (fake, conversations) = (Fake::new(), Conversations::default());
+    let first = Cancel::default();
+    let (asking, started) = mpsc::channel();
+    thread::scope(|scope| {
+        let running = scope.spawn(|| fake.ask(&conversations, "WAIT", &of(1), &first, &mut |p| if matches!(p, Progress::Text(_)) { asking.send(()).unwrap() }));
+        started.recv_timeout(Duration::from_secs(10)).unwrap();
+        let outcome = fake.ask(&conversations, "Meanwhile", &of(2), &Cancel::default(), &mut |p| assert_ne!(p, Progress::Waiting));
+        assert!(answered(&outcome), "{outcome:?}");
+        first.cancel();
+        assert_eq!(running.join().unwrap().ending, Ending::Cancelled);
+    });
+}
+
+#[test]
+fn a_process_too_many_ends_the_one_that_rested_longest_or_waits_for_one_to_rest() {
+    let fake = Fake::new();
+    let conversations = Conversations { most: 2, ..Conversations::default() };
+    let ask = |n: u64| assert!(answered(&fake.ask(&conversations, "And?", &of(n), &Cancel::default(), &mut |_| {})));
+    for n in [1, 2, 1, 3] { ask(n); }
+    fake.ended(1);
+    ask(1);
+    assert_eq!(fake.count("start"), 3, "the second, which rested longer than the first, made room for the third");
+    // Both are asked: a third waits for one of them.
+    let (first, second) = (Cancel::default(), Cancel::default());
+    let (asking, started) = mpsc::channel();
+    thread::scope(|scope| {
+        let (conversations, fake, asking) = (&conversations, &fake, &asking);
+        for (n, cancel) in [(1, &first), (3, &second)] {
+            let asking = asking.clone();
+            scope.spawn(move || fake.ask(conversations, "WAIT", &of(n), cancel, &mut |p| if matches!(p, Progress::Text(_)) { asking.send(()).unwrap() }));
+        }
+        for _ in 0..2 { started.recv_timeout(Duration::from_secs(10)).unwrap(); }
+        let outcome = fake.ask(conversations, "Room?", &of(4), &Cancel::default(), &mut |p| if p == Progress::Waiting { first.cancel() });
+        assert!(answered(&outcome), "{outcome:?}");
+        second.cancel();
+    });
 }

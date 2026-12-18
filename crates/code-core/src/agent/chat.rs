@@ -288,9 +288,16 @@ impl Turn {
     }
 }
 
-/// The conversation and the composer.
+/// A conversation and its composer.
 #[derive(Clone, Debug, Default)]
 pub struct ChatView {
+    /// Its number in this session: what it asks goes to an Agent process of its own. The first conversation is 0, also
+    /// before the chat was opened.
+    pub id: u64,
+    /// Stops its running question's work.
+    pub(crate) cancel: lenz_agent::tools::Cancel,
+    /// Its question ended while another conversation was shown.
+    pub news: bool,
     pub turns: Vec<Turn>,
     /// The closed views the turns' cards open again, the last closed last: no longer than their cards.
     pub(crate) kept: Vec<Kept>,
@@ -312,11 +319,27 @@ pub struct ChatView {
 impl ChatView {
     pub fn new() -> ChatView { ChatView { follow: true, shown: true, ..ChatView::default() } }
 
+    /// What the conversation is called: its first question's first line, else what it first looked at, else what is typed.
+    pub fn title(&self) -> String {
+        let of = |t: &Turn| t.card.as_ref().map_or_else(|| t.question.clone(), |c| format!("{}: {}", c.kind.label(), c.title));
+        let text = self.turns.iter().find(|t| t.card.is_none()).or(self.turns.first()).map_or_else(|| self.draft.clone(), of);
+        let line = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("New chat");
+        rows::visible(line.trim()).into_owned()
+    }
+
+    /// Nothing was asked in it and nothing is typed: there is nothing to go back to.
+    pub fn blank(&self) -> bool { self.turns.is_empty() && self.draft.trim().is_empty() }
+
     /// The turn the Agent is answering: the newest question, whatever cards came after it.
     pub fn running(&self) -> Option<&Turn> { self.turns.iter().rev().find(|t| t.card.is_none()).filter(|t| t.status.running()) }
 
     /// The question asked as `request`. A card is no question: its view numbers its own requests.
+    pub fn turn(&self, request: u64) -> Option<&Turn> { self.turns.iter().find(|t| t.card.is_none() && t.request == request) }
+
     pub fn turn_mut(&mut self, request: u64) -> Option<&mut Turn> { self.turns.iter_mut().find(|t| t.card.is_none() && t.request == request) }
+
+    /// Whether the card of the view `view` of `kind` is here.
+    pub fn has_card(&self, kind: CardKind, view: u64) -> bool { self.turns.iter().filter_map(|t| t.card.as_ref()).any(|c| c.kind == kind && c.view == view) }
 
     /// The card of the view `view` of `kind`.
     pub fn card_mut(&mut self, kind: CardKind, view: u64) -> Option<&mut Card> {

@@ -156,6 +156,9 @@ impl Code {
 pub struct LineageView {
     /// The run's identity: work for an older request is dropped.
     pub request: u64,
+    /// The chat's conversation it was asked in, whichever is shown since: its card is there, and what it asks next goes
+    /// to the same Agent process.
+    pub conversation: u64,
     pub question: Question,
     /// The asked value's name, for titles: `qty`.
     pub label: String,
@@ -188,7 +191,7 @@ pub struct LineageView {
 
 impl LineageView {
     pub fn new(request: u64, question: Question, label: String, filter: Option<Filter>) -> LineageView {
-        LineageView { request, question, label, filter, status: Status::Preparing, log: Vec::new(), wait: Default::default(), report: None, graph: None, origin: None,
+        LineageView { request, conversation: 0, question, label, filter, status: Status::Preparing, log: Vec::new(), wait: Default::default(), report: None, graph: None, origin: None,
             arithmetic: Vec::new(), fresh: None, step: 0, selected: None, code: None, view: View::default(), recording: None, recording_note: None }
     }
 

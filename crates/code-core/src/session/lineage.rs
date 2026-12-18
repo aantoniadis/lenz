@@ -347,7 +347,7 @@ impl Session {
         self.chat_keep_card();
         let request = self.lineage_env.restart();
         if self.state.lineage.as_ref().is_some_and(|v| v.status == Status::Confirming) { self.drop_consent(); }
-        let mut view = LineageView::new(request, target.question.clone(), target.label.clone(), filter);
+        let mut view = LineageView { conversation: self.state.conversation(), ..LineageView::new(request, target.question.clone(), target.label.clone(), filter) };
         let agent = match self.choose_agent(Feature::Lineage) {
             Ok(agent) => agent,
             Err(why) => {
@@ -457,7 +457,7 @@ impl Session {
         view.status = Status::Asking { agent: agent.id.clone() };
         view.wait = Default::default();
         view.note(format!("Asking {}", agent.id));
-        let (question, label, filter) = (view.question.clone(), view.label.clone(), view.filter);
+        let (question, label, filter, conversation) = (view.question.clone(), view.label.clone(), view.filter, view.conversation);
         #[cfg(any(test, feature = "test-support"))]
         self.lineage_env.packs.push(lenz_agent::context::render(&pack));
         let Some(workspace) = self.agent_workspace() else { return Effect::default() };
@@ -476,7 +476,7 @@ impl Session {
             let text = ask::lineage_question(&question, &label, filter);
             let asked = lenz_agent::run::Ask { system: ask::LINEAGE_SYSTEM, question: &text, limits: ask::limits(&agent) };
             let place = Place { root: workspace.root(), relay: &relay };
-            let given = Given { pack, ..Given::default() };
+            let given = Given { pack, conversation, ..Given::default() };
             let mut news = crate::agent::wait::News::default();
             let mut progress = |p: Progress| {
                 if !news.is(&p) { return; }
@@ -502,8 +502,13 @@ pub struct ScriptedAgent {
     pub answers: Vec<String>,
     pub hold: std::sync::atomic::AtomicBool,
     pub asked: std::sync::Mutex<Vec<String>>,
-    /// How often its conversations were ended.
+    /// The chat conversation each question was asked in.
+    pub conversations: std::sync::Mutex<Vec<u64>>,
+    /// How often all its conversations were ended, and which were ended alone.
     pub closed: std::sync::atomic::AtomicUsize,
+    pub ended: std::sync::Mutex<Vec<u64>>,
+    /// How many questions were cancelled while `hold` was set.
+    pub cancelled: std::sync::atomic::AtomicUsize,
     /// It keeps its conversation: each question is asked in the one before it.
     pub continues: bool,
 }
@@ -512,13 +517,16 @@ pub struct ScriptedAgent {
 impl Runner for ScriptedAgent {
     fn close(&self) { self.closed.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
 
+    fn end(&self, conversation: u64) { self.ended.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(conversation); }
+
     fn run(&self, _: &Agent, _: Option<String>, toolbox: &mut Toolbox<'_>, ask: lenz_agent::run::Ask<'_>, given: &Given, _: Place<'_>,
         cancel: &Cancel, progress: &mut dyn FnMut(Progress)) -> Outcome {
         use std::sync::atomic::Ordering;
+        self.conversations.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(given.conversation);
         self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(given.replayed(ask.question));
         let outcome = |ending, turns| Outcome { turns, unsent: if self.continues { 0 } else { given.left_out.len() }, ..Outcome::ended(ending) };
         while self.hold.load(Ordering::Relaxed) {
-            if cancel.is_cancelled() { return outcome(Ending::Cancelled, 0); }
+            if cancel.is_cancelled() { self.cancelled.fetch_add(1, Ordering::Relaxed); return outcome(Ending::Cancelled, 0); }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
         let tool = toolbox.task.submit().name();

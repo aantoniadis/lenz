@@ -2500,6 +2500,9 @@ pub struct State {
     /// The chat's conversation, references and composer, once opened.
     #[cfg(feature = "ai")]
     chat: Option<crate::agent::chat::ChatView>,
+    /// The chat's other conversations, the one shown last at the end: they work, or were open in this run.
+    #[cfg(feature = "ai")]
+    chats: Vec<crate::agent::chat::ChatView>,
     runtime_saving: Option<u64>,
     provider_saves: usize,
     /// The semantic request being answered.
@@ -4272,6 +4275,8 @@ impl Session {
                 case_picker: None,
                 #[cfg(feature = "ai")]
                 chat: None,
+                #[cfg(feature = "ai")]
+                chats: Vec::new(),
                 results: None,
                 navigation: None,
                 index: DeclIndex::new(index::INDEX_BYTES),
@@ -10944,7 +10949,7 @@ impl Session {
         self.places_file = None;
         // A Lineage is about the folder it was asked in, and so are a chat's turns and references.
         #[cfg(feature = "ai")]
-        { self.close_lineage(); self.close_sketch(); self.chat_reset(); self.chat_forget_mention(); }
+        { self.close_lineage(); self.close_sketch(); self.forget_chats(); }
         self.state.project = Some(Project::new(root.clone(), generation, self.state.settings.folders_first));
         // Trust is decided on the folder with its links resolved (one lookup as it opens); a dialog about the folder
         // before it does not apply.

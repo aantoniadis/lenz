@@ -518,6 +518,7 @@ impl Session {
         if request != self.recording_env.next { return Effect::default(); }
         self.recording_note(lineage, format!("Recording: asking {} for a driver", agent.id));
         let Some(text) = self.recording_question(recipe) else { return self.recording_failed("the Lineage closed".into()) };
+        let conversation = self.recording_view(lineage).map(|v| v.conversation).unwrap_or_default();
         let Some(workspace) = self.agent_workspace() else { return Effect::default() };
         let host = self.agents_host();
         let (tx, cancel, runner) = (self.tx.clone(), self.recording_env.cancel.clone(), self.recording_env.runner.clone());
@@ -532,7 +533,7 @@ impl Session {
             let mut toolbox = Toolbox::new(Task::Recording(recipe.rules()), &workspace, &workspace, &workspace);
             let asked = lenz_agent::run::Ask { system: ask::RECORDING_SYSTEM, question: &text, limits: ask::limits(&agent) };
             let place = Place { root: workspace.root(), relay: &relay };
-            let given = Given { pack, ..Given::default() };
+            let given = Given { pack, conversation, ..Given::default() };
             let mut progress = |p: Progress| {
                 let Some(line) = p.step() else { return };
                 let _ = progress_tx.send_blocking(Completion::Recording { request, event: RecordingEvent::Progress(line) });

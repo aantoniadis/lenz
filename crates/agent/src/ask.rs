@@ -53,6 +53,9 @@ pub trait Runner: Send + Sync {
 
     /// Ends the conversations the Agents hold, without waiting: the next question starts new ones.
     fn close(&self);
+
+    /// Ends one of them ([`Given::conversation`]) the same way.
+    fn end(&self, _conversation: u64) {}
 }
 
 /// The Agents in `agents.toml`, and the conversations with them. The features of one session share it.
@@ -61,6 +64,8 @@ pub struct Agents(Conversations);
 
 impl Runner for Agents {
     fn close(&self) { self.0.close(); }
+
+    fn end(&self, conversation: u64) { self.0.end(conversation); }
 
     fn run(&self, agent: &Agent, key: Option<String>, toolbox: &mut Toolbox<'_>, ask: Ask<'_>, given: &Given, place: Place<'_>,
         cancel: &Cancel, progress: &mut dyn FnMut(Progress)) -> Outcome {
@@ -174,7 +179,7 @@ pub enum Said<'a> {
 
 /// The earlier turns that fit `budget` tokens (the newest kept, the oldest dropped), for the chat's turn `number`. A
 /// Lineage or Sketch too long for what is left goes with its first rows.
-pub fn chat_given(number: u64, earlier: &[Said<'_>], budget: usize) -> Given {
+pub fn chat_given(conversation: u64, number: u64, earlier: &[Said<'_>], budget: usize) -> Given {
     let mut kept: Vec<Earlier> = Vec::new();
     let mut used = 0;
     let shown = |text: &str| format!("Lenz showed the user a {text}");
@@ -193,7 +198,7 @@ pub fn chat_given(number: u64, earlier: &[Said<'_>], budget: usize) -> Given {
         Said::Turn { number, .. } => live::turn_key(*number),
         Said::Shown(text) => live::key(&shown(text)),
     }).collect();
-    Given { left_out, earlier: kept, turn: Some(number), pack: Vec::new() }
+    Given { conversation, left_out, earlier: kept, turn: Some(number), pack: Vec::new() }
 }
 
 /// The chat question's text: what the user attached, and the message.

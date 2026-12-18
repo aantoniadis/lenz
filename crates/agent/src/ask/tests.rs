@@ -70,7 +70,7 @@ fn a_recording_question_names_the_command_the_recipe_and_each_step() {
 
 /// What an Agent that keeps no conversation is sent, and how many turns were left out.
 fn replayed(earlier: &[Said<'_>], attached: &[String], message: &str, budget: usize) -> (String, usize) {
-    let given = chat_given(9, earlier, budget);
+    let given = chat_given(0, 9, earlier, budget);
     (given.replayed(&chat_question(attached, message)), given.left_out.len())
 }
 
@@ -114,7 +114,7 @@ fn a_chat_question_replays_what_lenz_showed_whole_or_with_its_first_rows() {
 #[test]
 fn a_turn_keeps_its_key_and_what_lenz_showed_gets_a_new_one_once_it_says_something_else() {
     let keys = |answer: &str, shown: &str| -> Vec<u64> {
-        chat_given(3, &[Said::Turn { number: 1, question: "Why?", answer: Some(answer) }, Said::Shown(shown.into())], 1_000).earlier.iter().map(|e| e.key).collect()
+        chat_given(0, 3, &[Said::Turn { number: 1, question: "Why?", answer: Some(answer) }, Said::Shown(shown.into())], 1_000).earlier.iter().map(|e| e.key).collect()
     };
     let (first, same, moved) = (keys("Because.", "Lineage, step 1"), keys("Because.", "Lineage, step 1"), keys("Because!", "Lineage, step 2"));
     assert_eq!(first, same);

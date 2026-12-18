@@ -2,9 +2,10 @@
 //! project's rules choose for Chat, with what is attached (the active editor's file or selected lines while the chat
 //! follows it, and the files, folders and lines the user added), the conversation's earlier turns and a Context Pack
 //! gathered on a worker. The first send to a destination is confirmed; the Agent reads more with Lenz's read-only
-//! tools and submits an answer whose citations Lenz checks. The chat only reads: no answer changes a file. One answer
-//! runs at a time, beside a Lineage or a Sketch; work for a cancelled or older question is dropped by its request
-//! number. A question that ends without an answer returns to an empty composer.
+//! tools and submits an answer whose citations Lenz checks. The chat only reads: no answer changes a file. The pane
+//! shows one conversation; the others go on beside it, each with its own Agent process and at most one running
+//! question. A worker's report finds its conversation by the request's number, which no two questions share; one for a
+//! cancelled or older question is dropped. A question that ends without an answer returns to an empty composer.
 use super::*;
 use super::lineage_work::{NO_PROJECT, NO_PROJECT_FILE};
 use crate::agent::chat::{mention::{self, Mention}, rows, Attached, Card, CardKind, ChatView, Kept, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
@@ -63,8 +64,11 @@ pub enum ChatCommand {
     CloseMention,
     /// Detach reference `0` of [`State::chat_attached`]; detaching the one that follows the editor stops following.
     Remove(usize),
-    /// Start over: no turns, nothing attached, following the editor again. The composer's text stays.
+    /// Show a new conversation: no turns, nothing attached, following the editor again. The composer's text goes along;
+    /// the conversation before it goes on.
     New,
+    /// Show the conversation of that number ([`ChatView::id`]).
+    Show(u64),
     /// Show the closed Lineage or Sketch of a card again.
     Reopen { kind: CardKind, view: u64 },
     /// Open the lines an answer cites.
@@ -244,9 +248,8 @@ pub enum ChatEvent {
 /// How the chat asks: the Agents in `agents.toml` unless a test gives a script.
 pub(super) struct ChatEnv {
     runner: Arc<dyn Runner>,
-    /// Stops the running answer's work.
-    cancel: Cancel,
-    next: u64,
+    /// The last number given to a question or a conversation.
+    last: u64,
     /// The newest ranking for the composer's `@word`: an older one stops and its answer is dropped.
     mention: Arc<AtomicU64>,
     /// Each question as sent: its Context Pack and its text.
@@ -256,18 +259,13 @@ pub(super) struct ChatEnv {
 
 impl ChatEnv {
     pub(super) fn user(runner: Arc<dyn Runner>) -> ChatEnv {
-        ChatEnv { runner, cancel: Cancel::default(), next: 0, mention: Arc::default(),
+        ChatEnv { runner, last: 0, mention: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             sent: Vec::new() }
     }
 
-    /// Stops the running answer's work and numbers the next question.
-    fn restart(&mut self) -> u64 {
-        self.cancel.cancel();
-        self.cancel = Cancel::default();
-        self.next += 1;
-        self.next
-    }
+    /// The number of the next question or conversation.
+    fn number(&mut self) -> u64 { self.last += 1; self.last }
 }
 
 fn command_of(id: CommandId) -> Option<ChatCommand> {
@@ -285,6 +283,20 @@ fn command_of(id: CommandId) -> Option<ChatCommand> {
 impl State {
     /// The chat, once it was opened: its turns, the composer and whether the pane shows.
     pub fn chat(&self) -> Option<&ChatView> { self.chat.as_ref() }
+
+    /// The number of the shown conversation, which a Lineage or a Sketch asked now belongs to.
+    pub(super) fn conversation(&self) -> u64 { self.chat.as_ref().map_or(0, |v| v.id) }
+
+    /// Every conversation open in this run, the shown one first, then the one shown before it.
+    pub fn chat_conversations(&self) -> impl Iterator<Item = &ChatView> { self.chat.iter().chain(self.chats.iter().rev()) }
+
+    fn chats_mut(&mut self) -> impl Iterator<Item = &mut ChatView> { self.chat.iter_mut().chain(&mut self.chats) }
+
+    /// The question `request`, in whichever conversation asked it.
+    fn chat_turn(&mut self, request: u64) -> Option<&mut Turn> { self.chats_mut().find_map(|v| v.turn_mut(request)) }
+
+    /// How many other conversations have an answer (or a failure) nobody has seen.
+    pub fn chats_news(&self) -> usize { self.chats.iter().filter(|v| v.news).count() }
 
     /// The open Lineage or Sketch as its card says it now, and whether it still runs.
     fn chat_live(&self) -> Option<(Card, bool)> {
@@ -536,9 +548,9 @@ impl Session {
             }
             ChatCommand::Send => self.chat_send(),
             ChatCommand::Cancel => {
-                let Some(turn) = self.state.chat.as_ref().and_then(|v| v.running()) else { return Effect::default() };
+                let Some((turn, view)) = self.state.chat.as_ref().and_then(|v| Some((v.running()?, v))) else { return Effect::default() };
                 let (request, confirming) = (turn.request, turn.status == Status::Confirming);
-                self.chat_env.restart();
+                view.cancel.cancel();
                 if confirming { self.drop_consent(); }
                 self.chat_stopped(request, Status::Cancelled);
                 repaint
@@ -575,7 +587,12 @@ impl Session {
                 if entry.follows { view.follow = false; } else { view.pinned.retain(|r| *r != entry.reference); }
                 repaint
             }
-            ChatCommand::New => self.chat_reset(),
+            ChatCommand::New => self.chat_new(),
+            ChatCommand::Show(id) => {
+                let Some(at) = self.state.chats.iter().position(|v| v.id == id) else { return Effect::default() };
+                let view = self.state.chats.remove(at);
+                self.chat_show(view)
+            }
             ChatCommand::Reopen { kind, view } => self.chat_reopen(kind, view),
             ChatCommand::Copy(turn) => {
                 let Some(view) = self.state.chat.as_ref() else { return Effect::default() };
@@ -723,18 +740,19 @@ impl Session {
         effect
     }
 
-    /// Keeps the card of the Lineage or Sketch just asked, in a session that has a chat.
+    /// Keeps the card of the Lineage or Sketch just asked, in the conversation it belongs to.
     pub(super) fn chat_card(&mut self) {
         let Some((card, _)) = self.state.chat_live() else { return };
-        let Some(view) = self.state.chat.as_mut() else { return };
-        if view.card_mut(card.kind, card.view).is_none() { view.push(Turn::card(card)); }
+        let Some(of) = self.state.lineage.as_ref().map(|v| v.conversation).or(self.state.sketch.as_ref().map(|v| v.conversation)) else { return };
+        let Some(view) = self.state.chats_mut().find(|v| v.id == of) else { return };
+        if !view.has_card(card.kind, card.view) { view.push(Turn::card(card)); }
     }
 
     /// Before the open Lineage or Sketch goes (closed, or replaced by another): its card keeps what it showed last,
     /// and the chat what the card opens again.
     pub(super) fn chat_keep_card(&mut self) {
         let Some((live, running)) = self.state.chat_live() else { return };
-        if self.state.chat.as_mut().is_none_or(|v| v.card_mut(live.kind, live.view).is_none()) { return; }
+        if !self.state.chat_conversations().any(|v| v.has_card(live.kind, live.view)) { return; }
         let kept = match (&self.state.lineage, &self.state.sketch) {
             (Some(v), _) => Kept::lineage(v),
             (None, v) => v.as_ref().and_then(Kept::sketch),
@@ -744,7 +762,7 @@ impl Session {
             if kept.is_none() { card.notes.clear(); }
             card.notes.push((CLOSED_EARLY.into(), false));
         }
-        if let Some(view) = self.state.chat.as_mut() { view.keep(card, kept); }
+        if let Some(view) = self.state.chats_mut().find(|v| v.has_card(card.kind, card.view)) { view.keep(card, kept); }
     }
 
     /// Opens the closed Lineage or Sketch of a card again, without asking the Agent. It takes the open one's place,
@@ -771,56 +789,83 @@ impl Session {
 
     /// Stops what the Agents do for this session and ends their conversations: it is closing.
     pub(super) fn stop_agents(&self) {
-        for cancel in [&self.chat_env.cancel, &self.lineage_env.cancel, &self.sketch_env.cancel, &self.recording_env.cancel] { cancel.cancel(); }
+        for view in self.state.chat_conversations() { view.cancel.cancel(); }
+        for cancel in [&self.lineage_env.cancel, &self.sketch_env.cancel, &self.recording_env.cancel] { cancel.cancel(); }
         self.chat_env.runner.close();
     }
 
-    /// Starts the conversation over, stopping its running answer: for New Chat, and for another project folder, whose
-    /// files the references and the turns would not be about. The composer's text stays.
-    pub(super) fn chat_reset(&mut self) -> Effect {
-        // The Agents' conversation ends with it. Lineage, Sketch and Recording ask in the same one, whether or not the
-        // chat was opened; a question of theirs that runs keeps it until it is done.
+    /// New Chat: another conversation, with what is typed. The one before it goes on.
+    fn chat_new(&mut self) -> Effect {
+        let mut view = ChatView { id: self.chat_env.number(), ..ChatView::new() };
+        if let Some(old) = self.state.chat.as_mut() { (view.draft, view.cursor) = (std::mem::take(&mut old.draft), std::mem::take(&mut old.cursor)); }
+        self.chat_show(view)
+    }
+
+    /// Shows `view` in the pane. The conversation it showed goes on beside it, unless it holds nothing.
+    fn chat_show(&mut self, mut view: ChatView) -> Effect {
+        (view.shown, view.news) = (true, false);
+        if let Some(mut old) = self.state.chat.replace(view) {
+            if old.blank() { self.chat_env.runner.end(old.id); } else {
+                (old.shown, old.selection, old.mention) = (false, None, None);
+                self.state.chats.push(old);
+            }
+        }
+        self.chat_forget_mention();
+        Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// Forgets every conversation, stopping what runs: another project folder opens, whose files neither the turns nor
+    /// the references would be about. The pane stays as it is, and so does the composer's text.
+    pub(super) fn forget_chats(&mut self) {
+        // Lineage, Sketch and Recording ask in a conversation too, whether or not the chat was opened; a question of
+        // theirs that runs keeps it until it is done.
         self.chat_env.runner.close();
-        let Some(view) = self.state.chat.as_mut() else { return Effect::default() };
-        let confirming = view.running().is_some_and(|t| t.status == Status::Confirming);
-        view.turns.clear();
-        view.kept.clear();
-        view.pinned.clear();
-        view.follow = true;
-        self.chat_env.restart();
+        let confirming = self.state.chat_conversations().filter_map(ChatView::running).any(|t| t.status == Status::Confirming);
+        for view in self.state.chat_conversations() { view.cancel.cancel(); }
+        self.state.chats.clear();
+        let id = self.chat_env.number();
+        if let Some(old) = self.state.chat.take() { self.state.chat = Some(ChatView { id, shown: old.shown, draft: old.draft, cursor: old.cursor, mention: old.mention, ..ChatView::new() }); }
+        self.chat_forget_mention();
         if confirming { self.drop_consent(); }
-        Effect { repaint: true, ..Effect::default() }
     }
 
-    /// Closes the chat and forgets its conversation, stopping its running answer: AI Features were turned off.
-    pub(super) fn close_chat(&mut self) -> Effect {
-        self.chat_env.runner.close();
-        let Some(view) = self.state.chat.take() else { return Effect::default() };
-        self.chat_env.restart();
-        if view.running().is_some_and(|t| t.status == Status::Confirming) { self.drop_consent(); }
-        Effect { repaint: true, ..Effect::default() }
+    /// Closes the chat and forgets its conversations: AI Features were turned off.
+    pub(super) fn close_chat(&mut self) {
+        self.forget_chats();
+        self.state.chat = None;
     }
 
     /// The chat's first-send confirmation was answered Cancel, or another question's took its place: nothing was sent.
     pub(super) fn chat_consent_cancelled(&mut self) {
-        let Some(request) = self.state.chat.as_ref().and_then(|v| v.running()).filter(|t| t.status == Status::Confirming).map(|t| t.request) else { return };
-        self.chat_env.restart();
-        if let Some(turn) = self.state.chat.as_mut().and_then(|v| v.turn_mut(request)) { turn.note("Nothing was sent".into()); }
+        let Some((view, request)) = self.state.chat_conversations().find_map(|v| Some((v, v.running().filter(|t| t.status == Status::Confirming)?.request))) else { return };
+        view.cancel.cancel();
+        if let Some(turn) = self.state.chat_turn(request) { turn.note("Nothing was sent".into()); }
         self.chat_stopped(request, Status::Cancelled);
     }
 
-    /// Ends turn `request` without an answer and gives its question back to an empty composer, so it is not typed
-    /// again.
+    /// Ends turn `request` without an answer and gives its question back to its conversation's empty composer, so it is
+    /// not typed again.
     fn chat_stopped(&mut self, request: u64, status: Status) {
-        let Some(view) = self.state.chat.as_mut() else { return };
+        let Some(view) = self.state.chats_mut().find(|v| v.turn(request).is_some()) else { return };
         let Some(turn) = view.turn_mut(request) else { return };
-        if let Status::Failed(why) = &status { turn.note(why.clone()); }
+        let why = if let Status::Failed(why) = &status { turn.note(why.clone()); Some(why.clone()) } else { None };
         turn.status = status;
         let question = turn.question.clone();
         if view.draft.is_empty() {
             view.draft = question;
             view.cursor = field_edit::Cursor::default();
         }
+        if let Some(why) = why { self.chat_news(request, &format!("has no answer: {why}")); }
+    }
+
+    /// Says what came of question `request` when its conversation is not the shown one, and marks that nobody saw it.
+    /// Whether it did.
+    fn chat_news(&mut self, request: u64, what: &str) -> bool {
+        let Some(view) = self.state.chats.iter_mut().find(|v| v.turn(request).is_some()) else { return false };
+        view.news = true;
+        let title = crate::chrome::ellipsize(&view.title(), 40);
+        self.state.messages.push(format!("“{title}” {what}"));
+        true
     }
 
     fn chat_send(&mut self) -> Effect {
@@ -840,8 +885,10 @@ impl Session {
         let mut ordered = references.clone();
         if editors_file { ordered.rotate_left(1); }
         let caret = editors_file.then(|| self.state.chat_follow()).flatten().map(|(_, line)| line);
-        let request = self.chat_env.restart();
+        let request = self.chat_env.number();
         let Some(view) = self.state.chat.as_mut() else { return Effect::default() };
+        (view.cancel, view.news) = (Cancel::default(), false);
+        let (conversation, cancel) = (view.id, view.cancel.clone());
         view.push(Turn::new(request, message.clone(), references.clone()));
         view.draft.clear();
         view.cursor = field_edit::Cursor::default();
@@ -855,17 +902,17 @@ impl Session {
         let Some(view) = self.state.chat.as_ref() else { return Effect::default() };
         // The earlier turns get a quarter of what the Agent takes; the code gets what the question leaves.
         let earlier = view.earlier(|kind, view| self.state.chat_shown(kind, view, &workspace, agent.is_local()));
-        let mut given = ask::chat_given(request, &earlier, budget / 4);
+        let mut given = ask::chat_given(conversation, request, &earlier, budget / 4);
         let question = ask::chat_question(&named, &message);
         let left_out = given.left_out.len();
         let shown = earlier.iter().skip(left_out).filter(|said| matches!(said, Said::Shown(_))).count();
         let replayed = (earlier.len() - left_out - shown, shown);
         let room = budget.saturating_sub(lenz_agent::context::tokens(&given.replayed(&question))).max(lenz_agent::context::MIN_BUDGET);
-        if let Some(turn) = self.state.chat.as_mut().and_then(|v| v.turn_mut(request)) {
+        if let Some(turn) = self.state.chat_turn(request) {
             (turn.left_out, turn.replayed) = (left_out, replayed);
             turn.note(format!("Gathering the code for {}", agent.id));
         }
-        let (tx, cancel) = (self.tx.clone(), self.chat_env.cancel.clone());
+        let tx = self.tx.clone();
         let started = std::thread::Builder::new().name("chat-pack".into()).spawn(move || {
             let event = match workspace.pack_attached(&message, &wanted, room, explores, &cancel) {
                 Ok(pack) => {
@@ -885,8 +932,7 @@ impl Session {
     /// Sketches it replays, what is attached (to an Agent that `explores` by name, to another the folders' file names)
     /// and what the Context Pack holds.
     fn chat_sends(&self, request: u64, summary: &str, explores: bool) -> String {
-        let Some(view) = self.state.chat.as_ref() else { return summary.to_owned() };
-        let Some(turn) = view.turns.iter().find(|t| t.request == request) else { return summary.to_owned() };
+        let Some(turn) = self.state.chat_conversations().find_map(|v| v.turn(request)) else { return summary.to_owned() };
         let mut what = String::from("your message");
         let names: Vec<String> = turn.references.iter().map(Reference::described).collect();
         if explores && !names.is_empty() { what.push_str(&format!(" (it names {})", names.join(", "))); }
@@ -903,7 +949,7 @@ impl Session {
     /// A worker's report; one for a cancelled or older question is dropped.
     pub(super) fn chat_done(&mut self, request: u64, event: ChatEvent) -> Effect {
         let repaint = Effect { repaint: true, ..Effect::default() };
-        let Some(turn) = self.state.chat.as_mut().and_then(|v| v.turn_mut(request)).filter(|t| t.status.running()) else { return Effect::default() };
+        let Some(turn) = self.state.chat_turn(request).filter(|t| t.status.running()) else { return Effect::default() };
         match event {
             ChatEvent::Progress(p) => { turn.progress(&p); repaint }
             ChatEvent::Failed(why) => { self.chat_stopped(request, Status::Failed(why)); repaint }
@@ -914,7 +960,7 @@ impl Session {
                 match self.ask_agent(Feature::Chat, &what, move |s, agent| s.chat_run(request, agent, given, question)) {
                     Ok(effect) => {
                         // Still gathering: the question waits for the first-send confirmation.
-                        if let Some(turn) = self.state.chat.as_mut().and_then(|v| v.turn_mut(request)).filter(|t| t.status == Status::Preparing) { turn.status = Status::Confirming; }
+                        if let Some(turn) = self.state.chat_turn(request).filter(|t| t.status == Status::Preparing) { turn.status = Status::Confirming; }
                         Effect { repaint: true, ..effect }
                     }
                     Err(why) => self.chat_done(request, ChatEvent::Failed(why)),
@@ -939,7 +985,7 @@ impl Session {
                 if unsent > 0 { report.push_str(&format!(". The {} oldest turn{} did not fit and went unsent", unsent, if unsent == 1 { "" } else { "s" })); }
                 turn.report = Some(report.clone());
                 turn.show(answer);
-                self.state.messages.push(format!("Chat: {report}"));
+                if !self.chat_news(request, &format!("is answered: {report}")) { self.state.messages.push(format!("Chat: {report}")); }
                 repaint
             }
         }
@@ -947,7 +993,8 @@ impl Session {
 
     /// Runs the Agent once the question may be sent.
     fn chat_run(&mut self, request: u64, agent: Agent, given: Given, question: String) -> Effect {
-        let Some(turn) = self.state.chat.as_mut().and_then(|v| v.turn_mut(request)).filter(|t| t.status.running()) else { return Effect::default() };
+        let Some(cancel) = self.state.chat_conversations().find(|v| v.turn(request).is_some()).map(|v| v.cancel.clone()) else { return Effect::default() };
+        let Some(turn) = self.state.chat_turn(request).filter(|t| t.status.running()) else { return Effect::default() };
         turn.status = Status::Asking { agent: agent.id.clone() };
         turn.wait = Wait::default();
         turn.agent = Some(format!("{} · {}", agent.id, agent.model.as_deref().unwrap_or("default")));
@@ -958,7 +1005,7 @@ impl Session {
         self.chat_env.sent.push((lenz_agent::context::render(&given.pack), given.replayed(&question)));
         let Some(workspace) = self.agent_workspace() else { return self.chat_done(request, ChatEvent::Failed(NO_PROJECT.into())) };
         let host = self.agents_host();
-        let (tx, cancel, runner) = (self.tx.clone(), self.chat_env.cancel.clone(), self.chat_env.runner.clone());
+        let (tx, runner) = (self.tx.clone(), self.chat_env.runner.clone());
         let relay = std::env::current_exe().unwrap_or_default();
         let progress_tx = tx.clone();
         let started = std::thread::Builder::new().name("chat-run".into()).spawn(move || {

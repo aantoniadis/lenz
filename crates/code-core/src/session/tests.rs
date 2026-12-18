@@ -51,6 +51,8 @@ mod sketch_class;
 #[cfg(feature = "ai")]
 mod chat;
 #[cfg(feature = "ai")]
+mod chats;
+#[cfg(feature = "ai")]
 mod recording;
 #[cfg(feature = "ai")]
 mod ai_perf;

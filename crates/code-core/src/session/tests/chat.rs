@@ -9,19 +9,19 @@ use crate::session::{AgentsPaths, ChatAct, ChatChip, ChatCommand, ChatHit, ChatK
 use crate::workspace::Explorer;
 use lenz_content::field_edit;
 
-const REMOTE: &str = "default = \"router\"\n[agents.router]\nkind = \"openai-compatible\"\nbase_url = \"https://openrouter.ai/api/v1\"\nmodel = \"m\"\napi_key_env = \"OPENROUTER_API_KEY\"\n";
+pub(super) const REMOTE: &str = "default = \"router\"\n[agents.router]\nkind = \"openai-compatible\"\nbase_url = \"https://openrouter.ai/api/v1\"\nmodel = \"m\"\napi_key_env = \"OPENROUTER_API_KEY\"\n";
 /// Only this file says it, so a pack or a question that holds it sent the file's text.
 const TAX: &str = "module Tax\n  RATE = 0.24 # only-in-tax\nend\n";
 
-struct Fixture {
-    s: Session,
-    root: PathBuf,
-    agent: Arc<ScriptedAgent>,
-    paths: AgentsPaths,
+pub(super) struct Fixture {
+    pub s: Session,
+    pub root: PathBuf,
+    pub agent: Arc<ScriptedAgent>,
+    pub paths: AgentsPaths,
 }
 
 /// A project with cart.rb open and the caret on line 4; `config` as `agents.toml` and an Agent that answers `answers`.
-fn fixture(d: &Path, config: &str, answers: Vec<String>) -> Fixture {
+pub(super) fn fixture(d: &Path, config: &str, answers: Vec<String>) -> Fixture {
     let mut s = session(&d.join("session"));
     let paths = AgentsPaths { agents: d.join("config/lenz/agents.toml"), secrets: d.join("config/lenz/secrets.toml") };
     s.set_agents_env(paths.clone(), Arc::new(TestAgentsHost::default()));
@@ -41,17 +41,17 @@ fn fixture(d: &Path, config: &str, answers: Vec<String>) -> Fixture {
     Fixture { s, root, agent, paths }
 }
 
-fn answer(text: &str, cites: &[(&str, u32, u32)]) -> String {
+pub(super) fn answer(text: &str, cites: &[(&str, u32, u32)]) -> String {
     let cites: Vec<_> = cites.iter().map(|(file, start, end)| serde_json::json!({"file": file, "start": start, "end": end})).collect();
     serde_json::json!({"answer": text, "cites": cites}).to_string()
 }
 
-fn chat(s: &mut Session, command: ChatCommand) -> Effect { s.dispatch(Command::Chat(command)) }
+pub(super) fn chat(s: &mut Session, command: ChatCommand) -> Effect { s.dispatch(Command::Chat(command)) }
 
-fn view(s: &Session) -> &ChatView { s.state().chat().expect("the chat was opened") }
+pub(super) fn view(s: &Session) -> &ChatView { s.state().chat().expect("the chat was opened") }
 
 /// The newest question: a card after it is no turn of the conversation.
-fn last(s: &Session) -> &Turn { view(s).turns.iter().rev().find(|t| t.card.is_none()).expect("a question was asked") }
+pub(super) fn last(s: &Session) -> &Turn { view(s).turns.iter().rev().find(|t| t.card.is_none()).expect("a question was asked") }
 
 fn attached(s: &Session) -> Vec<Attached> { s.state().chat_attached() }
 
@@ -62,7 +62,7 @@ fn pinned(reference: Reference) -> Attached { Attached { reference, follows: fal
 fn lines(file: &str, start: u32, end: u32) -> Reference { Reference::Lines { file: file.into(), start, end } }
 
 /// Types `text` in the composer as its keys would, then presses Enter.
-fn ask(s: &mut Session, text: &str) {
+pub(super) fn ask(s: &mut Session, text: &str) {
     chat(s, ChatCommand::Open);
     let typed = s.chat_key(&field_edit::Key { name: "x", text: Some(text), ..Default::default() }).expect("the composer takes text");
     s.dispatch(typed);
@@ -72,10 +72,10 @@ fn ask(s: &mut Session, text: &str) {
     s.dispatch(enter);
 }
 
-fn asked(f: &Fixture) -> Vec<String> { f.agent.asked.lock().unwrap().clone() }
+pub(super) fn asked(f: &Fixture) -> Vec<String> { f.agent.asked.lock().unwrap().clone() }
 
 /// Waits until the Agent was asked `count` questions: a run's thread starts after its turn says Asking.
-fn sent(f: &mut Fixture, count: usize) {
+pub(super) fn sent(f: &mut Fixture, count: usize) {
     let until = std::time::Instant::now() + Duration::from_secs(10);
     while f.agent.asked.lock().unwrap().len() < count {
         assert!(std::time::Instant::now() < until, "timed out");
@@ -319,7 +319,7 @@ fn a_remote_agent_waits_for_the_confirmation_which_names_what_goes() {
     assert!(last(&f.s).log.iter().any(|l| l == "Nothing was sent") && view(&f.s).draft == "Why to_i?");
     assert!(asked(&f).is_empty() && f.s.chat_sent_for_test().is_empty(), "nothing was sent");
 
-    // Cancel Chat Answer and New Chat while it waits dismiss the confirmation too.
+    // Cancel Chat Answer while it waits dismisses the confirmation too; New Chat leaves it to be answered.
     chat(&mut f.s, ChatCommand::Send);
     settle(&mut f.s, |s| last(s).status == Status::Confirming);
     chat(&mut f.s, ChatCommand::Cancel);
@@ -327,7 +327,9 @@ fn a_remote_agent_waits_for_the_confirmation_which_names_what_goes() {
     chat(&mut f.s, ChatCommand::Send);
     settle(&mut f.s, |s| last(s).status == Status::Confirming);
     chat(&mut f.s, ChatCommand::New);
-    assert!(f.s.consent_text().is_none() && view(&f.s).turns.is_empty());
+    assert!(f.s.consent_text().is_some() && view(&f.s).turns.is_empty());
+    f.s.dispatch(Command::ConsentChoice(ConsentChoice::Cancel));
+    assert!(f.s.consent_text().is_none() && f.s.chat_sent_for_test().is_empty());
 
     // Sent: the answer is shown, the destination is remembered and the second turn is named in no confirmation.
     chat(&mut f.s, ChatCommand::Edit(field_edit::Command::Clear));
@@ -522,31 +524,29 @@ fn a_conversation_that_goes_on_still_holds_the_turns_that_did_not_fit() {
 }
 
 #[test]
-fn the_agents_conversation_ends_with_a_new_chat_another_folder_ai_off_and_the_session() {
+fn the_agents_conversations_end_with_another_folder_ai_off_and_the_session() {
     let d = tempfile::tempdir().unwrap();
     let mut f = fixture(d.path(), LOCAL, Vec::new());
     let closed = |agent: &Arc<ScriptedAgent>| agent.closed.load(std::sync::atomic::Ordering::Relaxed);
     chat(&mut f.s, ChatCommand::Open);
     chat(&mut f.s, ChatCommand::Close);
     assert_eq!(closed(&f.agent), 0, "hiding the pane keeps the conversation");
-    chat(&mut f.s, ChatCommand::New);
-    assert_eq!(closed(&f.agent), 1);
     let other = d.path().join("other");
     std::fs::create_dir_all(&other).unwrap();
     f.s.dispatch(Command::OpenRoot(other.clone()));
-    assert_eq!(closed(&f.agent), 2);
+    assert_eq!(closed(&f.agent), 1);
     f.s.dispatch(Command::SetAiFeatures(false));
-    assert_eq!(closed(&f.agent), 3);
-    // A Lineage asks in the same conversation though nobody opened the chat.
+    assert_eq!(closed(&f.agent), 2);
+    // A Lineage asks in a conversation though nobody opened the chat.
     f.s.dispatch(Command::SetAiFeatures(true));
     assert!(f.s.state().chat().is_none());
     f.s.dispatch(Command::OpenRoot(f.root.clone()));
-    assert_eq!(closed(&f.agent), 4);
+    assert_eq!(closed(&f.agent), 3);
     f.s.dispatch(Command::SetAiFeatures(false));
-    assert_eq!(closed(&f.agent), 5);
+    assert_eq!(closed(&f.agent), 4);
     let agent = f.agent.clone();
     drop(f);
-    assert_eq!(closed(&agent), 6);
+    assert_eq!(closed(&agent), 5);
 }
 
 #[test]

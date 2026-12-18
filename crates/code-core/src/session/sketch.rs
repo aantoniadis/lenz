@@ -477,7 +477,7 @@ impl Session {
         // One Agent panel at a time: the panel replaces an open Lineage, and the Sketch before it.
         self.close_lineage();
         self.close_sketch();
-        let mut view = SketchView::chooser(unit, label, scope);
+        let mut view = SketchView { conversation: self.state.conversation(), ..SketchView::chooser(unit, label, scope) };
         view.id = self.sketch_env.number();
         view.chip = Some(0);
         self.state.sketch = Some(view);
@@ -604,7 +604,7 @@ impl Session {
             }
             None if compare => return Effect::default(),
             None => {
-                let mut view = SketchView::chooser(unit.clone(), label, scope);
+                let mut view = SketchView { conversation: self.state.conversation(), ..SketchView::chooser(unit.clone(), label, scope) };
                 view.id = self.sketch_env.number();
                 read_cases = true;
                 view
@@ -815,7 +815,7 @@ impl Session {
     /// Runs the Agent once the question may be sent.
     fn sketch_run(&mut self, request: u64, agent: Agent, pack: Vec<Part>) -> Effect {
         let Some(view) = self.state.sketch.as_mut() else { return Effect::default() };
-        let (unit, label, scope) = (view.unit.clone(), view.label.clone(), view.scope);
+        let (unit, label, scope, conversation) = (view.unit.clone(), view.label.clone(), view.scope, view.conversation);
         let Some(run) = view.run_of(request).filter(|r| r.status.running()) else { return Effect::default() };
         run.status = Status::Asking { agent: agent.id.clone() };
         run.wait = Default::default();
@@ -839,7 +839,7 @@ impl Session {
             let text = question(scope, &unit, &label, &case);
             let asked = lenz_agent::run::Ask { system: ask::SKETCH_SYSTEM, question: &text, limits: ask::limits(&agent) };
             let place = Place { root: workspace.root(), relay: &relay };
-            let given = Given { pack, ..Given::default() };
+            let given = Given { pack, conversation, ..Given::default() };
             let mut news = crate::agent::wait::News::default();
             let mut progress = |p: Progress| {
                 if !news.is(&p) { return; }

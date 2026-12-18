@@ -54,7 +54,7 @@ impl Wait {
                 Doing::Asked => format!("Asking {agent}…"),
                 Doing::Thinking => format!("{agent} is thinking…"),
                 Doing::Writing => format!("{agent} is writing…"),
-                Doing::Queued => "Waiting for the question before this one…".into(),
+                Doing::Queued => "Waiting for another question to finish…".into(),
             }),
             Status::Confirming | Status::Done | Status::Failed(_) | Status::Cancelled => None,
         }
@@ -114,7 +114,7 @@ mod tests {
         assert_eq!(wait.line(&asking).as_deref(), Some("Asking local…"));
         assert_eq!((wait.meter(soon), wait.meter(late)), ("7 s".into(), "2 m 04 s".into()));
         wait.saw(&Progress::Waiting);
-        assert_eq!(wait.line(&asking).as_deref(), Some("Waiting for the question before this one…"));
+        assert_eq!(wait.line(&asking).as_deref(), Some("Waiting for another question to finish…"));
         wait.saw(&Progress::Usage(Usage { input: 4000, cached: 0, output: 210, cost: None }));
         assert_eq!(wait.line(&asking).as_deref(), Some("Asking local…"));
         assert_eq!(wait.meter(soon), "7 s · 4,210 tokens");

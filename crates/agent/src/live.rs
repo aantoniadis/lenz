@@ -1,8 +1,10 @@
-//! The live conversations with command-line agents: one running process per Agent, asked question after question, so
-//! what it has read stays in its context and a follow-up sends only what is new. Every feature (Lineage, Sketch,
-//! Recording, chat) asks the same one; a second question waits for the first. A conversation starts at its first
-//! question and ends with [`Conversations::close`], after [`IDLE`] without a question, or once it holds
-//! [`MAX_CONTEXT`] tokens: the next question then starts a new one, with the earlier turns as text.
+//! The live conversations with command-line agents: one running process per conversation of the chat and Agent, asked
+//! question after question, so what it has read stays in its context and a follow-up sends only what is new. Every
+//! feature (Lineage, Sketch, Recording, chat) asks in the conversation it was started from; a second question there
+//! waits for the first, and other conversations go on beside it. A process starts at its first question and ends with
+//! [`Conversations::end`] or [`Conversations::close`], after [`IDLE`] without a question, once it holds
+//! [`MAX_CONTEXT`] tokens, or when it rested longest and [`MOST`] others run: the next question then starts a new one,
+//! with the earlier turns as text.
 use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
@@ -21,6 +23,8 @@ use crate::tools::{Cancel, Toolbox};
 const IDLE: Duration = Duration::from_secs(60 * 60);
 /// A conversation this long is not continued: every turn reads all of it again.
 const MAX_CONTEXT: u64 = 100_000;
+/// The processes that run at once, resting ones included: each takes 150 MB or more.
+const MOST: usize = 4;
 /// How often a waiting question looks whether it was cancelled.
 const POLL: Duration = Duration::from_millis(50);
 
@@ -36,6 +40,8 @@ with the one it names.";
 /// What goes with a question. A conversation is sent only what it was not given before.
 #[derive(Clone, Debug, Default)]
 pub struct Given {
+    /// Which of the chat's conversations the question belongs to.
+    pub conversation: u64,
     /// The Context Pack.
     pub pack: Vec<Part>,
     /// What was said and shown before this question, oldest first.
@@ -76,17 +82,18 @@ pub(crate) fn key(value: &impl Hash) -> u64 {
     hasher.finish()
 }
 
-/// Whose conversation it is: the Agent and every setting its process started with.
+/// Whose process it is: the conversation, the Agent and every setting it started with.
 #[derive(Clone, PartialEq, Eq)]
 struct Who {
+    conversation: u64,
     agent: String,
     settings: (String, Option<String>, Option<String>, PathBuf, PathBuf),
 }
 
 impl Who {
-    fn of(agent: &str, launch: &Launch<'_>) -> Who {
+    fn of(conversation: u64, agent: &str, launch: &Launch<'_>) -> Who {
         let owned = |text: Option<&str>| text.map(str::to_owned);
-        Who { agent: agent.to_owned(), settings: (launch.program.to_owned(), owned(launch.model), owned(launch.key), launch.root.into(), launch.relay.into()) }
+        Who { conversation, agent: agent.to_owned(), settings: (launch.program.to_owned(), owned(launch.model), owned(launch.key), launch.root.into(), launch.relay.into()) }
     }
 }
 
@@ -134,44 +141,47 @@ impl Memory {
 }
 
 enum Slot {
-    /// A question is being asked in it.
-    Asking,
+    /// A question is being asked in it; `over`: its conversation ended meanwhile, and it ends with the question.
+    Asking { over: bool },
     Resting { process: Resting, memory: Memory, since: SystemTime },
 }
 
-#[derive(Default)]
-struct Slots {
-    /// Counts [`Conversations::close`]: a conversation asked across one ends with its question.
-    closed: u64,
-    list: Vec<(Who, Slot)>,
-}
-
-/// The running conversations, at most one for each Agent.
+/// The running processes, at most one for each conversation and Agent.
 pub struct Conversations {
-    slots: Mutex<Slots>,
+    /// Those that rest are in the order they went to rest.
+    slots: Mutex<Vec<(Who, Slot)>>,
     freed: Condvar,
     idle: Duration,
     context: u64,
+    most: usize,
 }
 
 impl Default for Conversations {
-    fn default() -> Self { Conversations { slots: Mutex::default(), freed: Condvar::new(), idle: IDLE, context: MAX_CONTEXT } }
+    fn default() -> Self { Conversations { slots: Mutex::default(), freed: Condvar::new(), idle: IDLE, context: MAX_CONTEXT, most: MOST } }
 }
 
 impl Conversations {
-    fn lock(&self) -> MutexGuard<'_, Slots> { self.slots.lock().unwrap_or_else(PoisonError::into_inner) }
+    fn lock(&self) -> MutexGuard<'_, Vec<(Who, Slot)>> { self.slots.lock().unwrap_or_else(PoisonError::into_inner) }
 
     /// Ends every conversation without waiting for it; one with a question running ends after that question.
-    pub fn close(&self) {
-        let mut slots = self.lock();
-        slots.closed += 1;
-        slots.list.retain(|(_, slot)| matches!(slot, Slot::Asking));
+    pub fn close(&self) { self.finish(|_| true); }
+
+    /// Ends one conversation the same way.
+    pub fn end(&self, conversation: u64) { self.finish(|who| who.conversation == conversation); }
+
+    fn finish(&self, which: impl Fn(&Who) -> bool) {
+        self.lock().retain_mut(|(who, slot)| match slot {
+            Slot::Asking { over } => { *over |= which(who); true }
+            Slot::Resting { .. } => !which(who),
+        });
+        // A question may wait for room.
+        self.freed.notify_all();
     }
 
-    /// Asks in `agent`'s conversation, starting one when none runs.
+    /// Asks `agent` in the conversation `given` names, starting a process when none runs for it.
     #[allow(clippy::too_many_arguments, reason = "one question's parts")]
     pub fn ask(&self, agent: &str, launch: &Launch<'_>, toolbox: &mut Toolbox<'_>, ask: Ask<'_>, given: &Given, cancel: &Cancel, progress: &mut dyn FnMut(Progress)) -> Outcome {
-        let Some(mut turn) = self.turn(Who::of(agent, launch), cancel, progress) else { return Outcome::ended(Ending::Cancelled) };
+        let Some(mut turn) = self.turn(Who::of(given.conversation, agent, launch), cancel, progress) else { return Outcome::ended(Ending::Cancelled) };
         let submit = toolbox.task.submit().name();
         loop {
             let continued = turn.live.is_some();
@@ -193,31 +203,34 @@ impl Conversations {
         }
     }
 
-    /// This question's turn in `who`'s conversation, once the question before it is done. None when cancelled first.
+    /// This question's turn in `who`'s conversation, once the question before it is done and there is room for its
+    /// process. None when cancelled first.
     fn turn(&self, who: Who, cancel: &Cancel, progress: &mut dyn FnMut(Progress)) -> Option<Turn<'_>> {
         let mut told = false;
         let mut slots = self.lock();
         let found = loop {
             if cancel.is_cancelled() { return None; }
-            // Its Agent's settings changed: that conversation is over.
-            slots.list.retain(|(other, slot)| matches!(slot, Slot::Asking) || other.agent != who.agent || *other == who);
-            match slots.list.iter_mut().find(|(other, _)| *other == who) {
-                Some((_, slot @ Slot::Resting { .. })) => break std::mem::replace(slot, Slot::Asking),
-                None => { slots.list.push((who.clone(), Slot::Asking)); break Slot::Asking; }
-                Some((_, Slot::Asking)) if told => slots = self.freed.wait_timeout(slots, POLL).unwrap_or_else(PoisonError::into_inner).0,
-                Some((_, Slot::Asking)) => {
-                    // Not under the lock: the receiver may be closing the conversations.
-                    drop(slots);
-                    progress(Progress::Waiting);
-                    told = true;
-                    slots = self.lock();
+            // Its Agent's settings changed: the processes that started with the old ones are over, whatever conversation
+            // they are in.
+            slots.retain(|(other, slot)| matches!(slot, Slot::Asking { .. }) || other.agent != who.agent || other.settings == who.settings);
+            match slots.iter_mut().find(|(other, _)| *other == who) {
+                Some((_, slot @ Slot::Resting { .. })) => break Some(std::mem::replace(slot, Slot::Asking { over: false })),
+                Some((_, Slot::Asking { .. })) => {}
+                None => {
+                    if slots.len() >= self.most && let Some(longest) = slots.iter().position(|(_, slot)| matches!(slot, Slot::Resting { .. })) { slots.remove(longest); }
+                    if slots.len() < self.most { slots.push((who.clone(), Slot::Asking { over: false })); break None; }
                 }
             }
+            if told { slots = self.freed.wait_timeout(slots, POLL).unwrap_or_else(PoisonError::into_inner).0; continue; }
+            // Not under the lock: the receiver may be closing the conversations.
+            drop(slots);
+            progress(Progress::Waiting);
+            told = true;
+            slots = self.lock();
         };
-        let closed = slots.closed;
         drop(slots);
-        let mut turn = Turn { of: self, who, closed, live: None };
-        if let Slot::Resting { process, memory, since } = found {
+        let mut turn = Turn { of: self, who, live: None };
+        if let Some(Slot::Resting { process, memory, since }) = found {
             // The clock that ends an idle process stops while the computer sleeps; this one does not.
             let expired = since.elapsed().is_ok_and(|idle| idle > self.idle);
             turn.live = (!expired).then(|| process.wake()).flatten().filter(|p| p.context() < self.context).map(|p| (p, memory));
@@ -230,7 +243,6 @@ impl Conversations {
 struct Turn<'a> {
     of: &'a Conversations,
     who: Who,
-    closed: u64,
     live: Option<(Process, Memory)>,
 }
 
@@ -241,8 +253,8 @@ impl Drop for Turn<'_> {
             Some(Slot::Resting { process: process.rest(self.of.idle)?, memory, since: SystemTime::now() })
         });
         let mut slots = self.of.lock();
-        slots.list.retain(|(who, _)| *who != self.who);
-        if let Some(resting) = resting && slots.closed == self.closed { slots.list.push((self.who.clone(), resting)); }
+        let over = slots.iter().position(|(who, _)| *who == self.who).is_none_or(|at| matches!(slots.remove(at).1, Slot::Asking { over: true }));
+        if let Some(resting) = resting && !over { slots.push((self.who.clone(), resting)); }
         drop(slots);
         self.of.freed.notify_all();
     }
