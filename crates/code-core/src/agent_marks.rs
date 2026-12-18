@@ -21,8 +21,9 @@ pub struct ValueChip {
 pub struct AgentMarks {
     /// At most one a line, in line order.
     pub chips: Vec<ValueChip>,
-    /// The line of the step the Lineage is on: the pointer is in its gutter.
+    /// The line of the step the Lineage is on: the pointer is in its gutter, in [`Self::pointer`]'s colour.
     pub step: Option<usize>,
+    pub pointer: u32,
     /// The lines that do not run for the Sketch's Case, with their gutter marks and the colour their text takes.
     pub fades: Vec<(usize, char, u32)>,
     /// The lines the selected Sketch line came from.

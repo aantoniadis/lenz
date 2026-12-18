@@ -3,8 +3,12 @@
 use super::*;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// The room between a value chip's edges and its text.
-const CHIP_PAD: f32 = 6.0;
+/// The room between a value chip's edges and its text, and from the line's text to the chip.
+const CHIP_PAD: f32 = 8.0;
+const CHIP_GAP: f32 = 16.0;
+
+/// A chip's text is a size smaller than the code it stands beside.
+fn chip_metrics(m: Metrics<'_>) -> Metrics<'_> { Metrics { font_size: m.font_size * 12.0 / 13.0, ..m } }
 
 #[derive(Clone)]
 pub(super) struct Annotation {
@@ -47,12 +51,12 @@ impl ReaderView {
             };
             if !self.source_row(tab, logical)?.complete() { return None; }
             let x = (lenz_gpui::text_x(self.metrics(), 0.0, frame.hscroll)
-                + native_x(window, self.metrics(), row, parts, row.text.len()) + 2.0 * self.char_w + if chip.is_some() { CHIP_PAD } else { 0.0 })
+                + native_x(window, self.metrics(), row, parts, row.text.len()) + if chip.is_some() { CHIP_GAP + CHIP_PAD } else { 2.0 * self.char_w })
                 .max(num_w() + 8.0);
             let width = (f32::from(frame.geom.text.size.width) - x - if chip.is_some() { 4.0 + CHIP_PAD } else { 4.0 }).max(0.0);
             let label = display::cap_marks(&label);
             let label = display::show_bidi(&label);
-            let text = fit(window, self.metrics(), &label, width);
+            let text = fit(window, if chip.is_some() { chip_metrics(self.metrics()) } else { self.metrics() }, &label, width);
             if text.is_empty() { return None; }
             // A chip cut inside its lead has no value left to tell from it.
             let chip = chip.map(|c| (c.fill, if text.starts_with(c.lead) { c.lead.len() } else { 0 }, c.quiet));
@@ -97,12 +101,12 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, metrics: Metrics<'_>, are
     for annotation in annotations.iter().filter(|annotation| annotation.sticky == sticky) {
         let x = f32::from(area.origin.x) + annotation.x;
         let y = f32::from(area.origin.y) + annotation.row * metrics.line_h;
-        let pad = if annotation.chip.is_some() { CHIP_PAD } else { 0.0 };
+        let (pad, metrics) = if annotation.chip.is_some() { (CHIP_PAD, chip_metrics(metrics)) } else { (0.0, metrics) };
         let mask = Bounds { origin: gpui::point(px(x - pad), px(y)), size: gpui::size(px(annotation.width + 2.0 * pad), px(metrics.line_h)) };
         window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
             let lead = annotation.chip.map(|(fill, lead, quiet)| {
                 let width = f32::from(shape(window, metrics, &annotation.text).width) + 2.0 * CHIP_PAD;
-                let chip = Bounds { origin: gpui::point(px(x - CHIP_PAD), px(y + 1.0)), size: gpui::size(px(width), px(metrics.line_h - 2.0)) };
+                let chip = Bounds { origin: gpui::point(px(x - CHIP_PAD), px(y + 1.5)), size: gpui::size(px(width), px(metrics.line_h - 3.0)) };
                 window.paint_quad(gpui::fill(chip, rgb(fill)).corner_radii(px(4.0)));
                 (0..lead, quiet)
             });

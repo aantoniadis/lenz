@@ -346,7 +346,7 @@ fn the_panel_keeps_its_strip_and_a_row_of_body_and_gives_up_the_footer_then_the_
 
 #[test]
 fn values_and_lit_rows_read_in_every_bundled_theme() {
-    use crate::agent::chat::rows::{lit, Value};
+    use crate::agent::chat::rows::{lit, pointer, Value};
     use lenz_content::theme::{builtin_entries, contrast};
     for entry in builtin_entries() {
         let p = &entry.palette;
@@ -359,6 +359,7 @@ fn values_and_lit_rows_read_in_every_bundled_theme() {
                 assert!(contrast(fill, on) >= 1.1, "{}: {value:?}'s chip shows at {:.2}", entry.id, contrast(fill, on));
             }
             assert_ne!(Value::Plain.chip(p, on), Value::Changed.chip(p, on), "{}", entry.id);
+            assert!(contrast(pointer(p, on), on) >= 3.0, "{}: the step's arrow shows", entry.id);
         }
     }
 }

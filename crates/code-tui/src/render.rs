@@ -3058,7 +3058,7 @@ fn draw_source_row(
     );
     // The Lineage step's pointer, in the gutter.
     if pointer && let Some(cell) = buf.cell_mut((gutter_x.saturating_add(MARKER_CELLS), y)).filter(|_| gutter_x.saturating_add(MARKER_CELLS) < area.x) {
-        cell.set_fg(color(p.accent));
+        cell.set_fg(color(agent.pointer));
     }
     if r.index == 0 && gutter_x.saturating_add(MARKER_CELLS) <= area.x {
         if let Some(change) = change {

@@ -8460,7 +8460,9 @@ fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_
         paint_start(window, cx, m, palette, tx, ty, char_w, &f.start);
         for y in &f.lit { lenz_gpui::fill(window, tx, ty + y * m.line_h, tw, m.line_h, f.agent.ground); }
         for (i, row) in f.rows.iter().enumerate() {
-            paint_source_row(window, cx, m, palette, text, tx, tw, f.hscroll, row, f.relative_caret, f.row_parts.get(i).map_or(&[], Vec::as_slice));
+            // The line a panel has selected has its number in the text's colour.
+            let lit = f.lit.contains(&row.y).then(|| lenz_content::theme::Palette { num_fg: palette.fg, ..palette.clone() });
+            paint_source_row(window, cx, m, lit.as_ref().unwrap_or(palette), text, tx, tw, f.hscroll, row, f.relative_caret, f.row_parts.get(i).map_or(&[], Vec::as_slice));
         }
         for &(row, collapsed, bright) in &f.marks {
             let color = if bright { palette.fg } else { palette.num_fg };
@@ -8469,7 +8471,7 @@ fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_
         paint_bookmarks(window, cx, m, tx + 2.0, ty, &f.bookmarks, palette.accent);
         paint_bookmarks(window, cx, m, tx, ty, &f.comparison_marks, palette.edge[2]);
         paint_bookmarks(window, cx, m, tx + 2.0, ty, &f.fades, palette.dim);
-        if let Some((row, _)) = f.pointer { lenz_gpui::text(window, cx, m, tx + 2.0, ty + row * m.line_h, "▶", palette.accent); }
+        if let Some((row, _)) = f.pointer { paint_pointer(window, tx + 1.0, ty + (row + 0.5) * m.line_h, m.font_size / 13.0, f.agent.pointer); }
         paint_change_marks(window, cx, m, tx, ty, &f.change_marks);
         if let Some((ry, shown)) = &f.link
             && let Some(row) = f.rows.iter().find(|r| r.y == *ry)
@@ -8661,6 +8663,16 @@ fn paint_source_row(window: &mut Window, cx: &mut App, metrics: Metrics<'_>, pal
         debug_assert!(fragment.text.len() <= 6144);
         lenz_gpui::paint_row(window, cx, metrics, palette, bounds, x, width, scroll - origin, &fragment);
     }
+}
+
+/// The Lineage step's pointer, an arrow with its left end at `x` and its middle at `y`.
+fn paint_pointer(window: &mut Window, x: f32, y: f32, scale: f32, color: u32) {
+    let at = |dx: f32, dy: f32| gpui::point(px(x + dx * scale), px(y + dy * scale));
+    let mut path = gpui::PathBuilder::fill();
+    path.move_to(at(0.0, -3.5));
+    for (dx, dy) in [(6.0, -3.5), (6.0, -5.5), (12.5, 0.0), (6.0, 5.5), (6.0, 3.5), (0.0, 3.5)] { path.line_to(at(dx, dy)); }
+    path.close();
+    if let Ok(path) = path.build() { window.paint_path(path, lenz_gpui::color(color)); }
 }
 
 /// Bookmark marks at the gutter's left edge (line numbers are right-aligned): the key, or a dot when it has none.

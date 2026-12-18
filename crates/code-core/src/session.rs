@@ -3519,6 +3519,7 @@ impl State {
         let p = self.palette();
         marks.ground = lit(p, p.bg);
         marks.step = self.lineage_pointer(tab);
+        marks.pointer = crate::agent::chat::rows::pointer(p, marks.ground);
         marks.origins = self.sketch_origins(tab);
         let ground = |line: usize| if marks.lit(line) { marks.ground } else { p.bg };
         let fades = self.sketch_fades(tab).into_iter().filter_map(|(line, by)| Some((line, crate::agent::sketch::fade_mark(by).chars().next()?, quiet(p, ground(line))))).collect();

@@ -68,11 +68,18 @@ impl Value {
     pub fn chip(self, p: &Palette, on: u32) -> (u32, u32) {
         let hue = match self { Value::Plain => p.terminal[4], Value::Changed => p.terminal[3], Value::Wrong => p.error };
         let fill = theme::mix(on, hue, 0.2);
-        let far = if theme::contrast(p.fg, 0x000000) > theme::contrast(p.fg, 0xFFFFFF) { 0xFFFFFF } else { 0x000000 };
-        let fg = (0..10).map(|t| theme::mix(hue, far, t as f32 * 0.1)).find(|c| theme::contrast(*c, fill) >= 4.5).unwrap_or(far);
-        (fill, fg)
+        (fill, away(p, hue, fill, 4.5))
     }
 }
+
+/// `hue` moved away from the ground `on`, in the direction of the theme's text, until it stands out by `ratio`.
+fn away(p: &Palette, hue: u32, on: u32, ratio: f32) -> u32 {
+    let far = if theme::contrast(p.fg, 0x000000) > theme::contrast(p.fg, 0xFFFFFF) { 0xFFFFFF } else { 0x000000 };
+    (0..10).map(|t| theme::mix(hue, far, t as f32 * 0.1)).find(|c| theme::contrast(*c, on) >= ratio).unwrap_or(far)
+}
+
+/// The arrow beside the line of the step a Lineage is on, on the ground `on`: the theme's yellow.
+pub fn pointer(p: &Palette, on: u32) -> u32 { away(p, p.terminal[3], on, 3.0) }
 
 /// The dim colour on `fill`.
 pub fn quiet(p: &Palette, fill: u32) -> u32 { legible(p, p.dim, fill) }
