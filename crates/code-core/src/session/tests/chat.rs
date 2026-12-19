@@ -764,7 +764,7 @@ fn the_panes_keys_chips_and_controls_mean_the_same_to_both_adapters() {
 
     // Each control runs one command; closing the pane and opening cited lines give the keys back to the text.
     let hits = [
-        (ChatHit::New, ChatCommand::New, "New Chat", false), (ChatHit::Close, ChatCommand::Close, "×", true), (ChatHit::Cancel, ChatCommand::Cancel, "Cancel", false),
+        (ChatHit::New, ChatCommand::New, "New", false), (ChatHit::Chats, ChatCommand::List, "Chats", false), (ChatHit::Close, ChatCommand::Close, "×", true), (ChatHit::Cancel, ChatCommand::Cancel, "Cancel", false),
         (ChatHit::Copy(2), ChatCommand::Copy(Some(2)), "Copy", false), (ChatHit::Cite { turn: 1, cite: 0 }, ChatCommand::OpenCite { turn: 1, cite: 0 }, "", true),
         (ChatHit::Remove(3), ChatCommand::Remove(3), "", false), (ChatHit::Pin, ChatCommand::AddSelection, "", false),
     ];

@@ -33,6 +33,11 @@ pub(super) struct Chip {
 pub(super) struct ChatLayout {
     /// The whole column, its title row included.
     pub bounds: Bounds<Pixels>,
+    /// What the conversation is called, cut to the title row, and what its Chats button shows.
+    pub title: String,
+    pub chats: std::borrow::Cow<'static, str>,
+    /// The list of conversations shows in the transcript's place.
+    pub listed: bool,
     /// The title row's buttons, what the pane asks about the caret, and Cancel, each with whether it can be pressed.
     pub buttons: Vec<(Bounds<Pixels>, ChatHit, bool)>,
     /// The transcript's rows and the part of them that shows.
@@ -52,10 +57,11 @@ pub(super) struct ChatLayout {
     pub tip: Option<(Bounds<Pixels>, &'static str)>,
     /// What the `@word` at the caret offers, over the transcript's last rows: the list's box and its rows.
     pub mention: Option<(Bounds<Pixels>, Vec<MentionRow>)>,
-    /// The composer's box.
+    /// The composer's box, and the text edited there: the list's filter while that shows.
     pub field: Bounds<Pixels>,
     pub draft: String,
     pub cursor: field_edit::Cursor,
+    pub placeholder: &'static str,
     /// The draft's wrapped rows as byte ranges, and the first one shown.
     pub lines: Vec<std::ops::Range<usize>>,
     pub line_first: usize,
@@ -87,6 +93,17 @@ impl ChatLayout {
         rect(x, f32::from(self.body.top()) + shown as f32 * line_h() + 1.0, cells(row.text.get(range.clone())) + char_w, line_h() - 2.0)
     }
 
+    /// What a mark of the `shown`th row in view covers: a chip, or in the list the row's whole height, a chat's whole row.
+    fn mark_bounds(&self, shown: usize, row: &Row, range: &std::ops::Range<usize>, mark: Mark, char_w: f32) -> Bounds<Pixels> {
+        let chip = self.cite_bounds(shown, row, range, char_w);
+        let y = f32::from(self.body.top()) + shown as f32 * line_h();
+        match mark {
+            Mark::Chat(_) => rect(f32::from(self.body.left()) + PAD - 6.0, y, f32::from(self.body.size.width) - 2.0 * PAD + 12.0, line_h()),
+            Mark::Forget(_) => rect(f32::from(chip.left()), y, f32::from(chip.size.width), line_h()),
+            _ => chip,
+        }
+    }
+
     /// A chip's `×`: its last cells.
     fn remove_bounds(chip: &Chip, char_w: f32) -> Bounds<Pixels> {
         let w = (2.5 * char_w).min(f32::from(chip.bounds.size.width));
@@ -108,18 +125,8 @@ impl ChatLayout {
             out.extend(chip.chip.press().map(|hit| (chip.bounds, hit)));
         }
         for (shown, row) in self.rows.iter().skip(self.first).take(self.visible).enumerate() {
-            match row.kind {
-                RowKind::Agent => out.push((self.copy_bounds(shown, char_w), ChatHit::Copy(row.turn))),
-                RowKind::Cites => out.extend(row.marks.iter().filter_map(|(range, mark)| {
-                    let hit = match mark {
-                        Mark::Cite(cite) => ChatHit::Cite { turn: row.turn, cite: *cite },
-                        Mark::Open { kind, view } => ChatHit::Open { kind: *kind, view: *view },
-                        Mark::Strong | Mark::Emphasis | Mark::Code | Mark::Link | Mark::Live => return None,
-                    };
-                    Some((self.cite_bounds(shown, row, range, char_w), hit))
-                })),
-                _ => {}
-            }
+            if row.kind == RowKind::Agent { out.push((self.copy_bounds(shown, char_w), ChatHit::Copy(row.turn))); }
+            out.extend(row.marks.iter().filter_map(|(range, mark)| Some((self.mark_bounds(shown, row, range, *mark, char_w), ChatHit::of(*mark, row.turn)?))));
         }
         out
     }
@@ -175,6 +182,12 @@ impl ReaderView {
         if self.session.state().chat().is_some_and(|v| v.shown) { self.focus_chat(cx); }
     }
 
+    /// Chats… and the commands that delete: shows the pane with its list and gives it the keys.
+    pub(super) fn open_chats(&mut self, id: CommandId, cx: &mut Context<Self>) {
+        if let Some(command) = self.session.chat_list_command(id, self.chat_focus) { self.dispatch(Command::Chat(command), cx); }
+        if self.session.state().chat().is_some_and(|v| v.shown) { self.focus_chat(cx); }
+    }
+
     pub(super) fn chat_layout(&mut self) -> Option<ChatLayout> {
         // Another panel that took the keys since has them: the pane never types beside it.
         if self.chat_focus && (self.tree_focus || self.results_focus || self.log_focus || self.find_focus.is_some()
@@ -202,7 +215,10 @@ impl ReaderView {
         let x = self.width - width;
         let cols = (((width - 2.0 * PAD) / self.char_w).floor() as usize).max(1);
         self.session.chat_laid_out(cols);
-        let view = self.session.state().chat()?;
+        let state = self.session.state();
+        let (view, edited, listed) = (state.chat()?, state.chat_field()?, state.chat_listed());
+        // Another conversation shows from its newest row.
+        if view.id != self.chat_of { (self.chat_of, self.chat_scroll, self.chat_seen) = (view.id, 0, 0); }
         let stamp = self.session.state().chat_stamp();
         let rows = match &self.chat_rows {
             Some((seen, at, rows)) if *seen == stamp && *at == cols => rows.clone(),
@@ -218,10 +234,10 @@ impl ReaderView {
         let widths: Vec<usize> = named.iter().map(ChatChip::width).collect();
         let places = rows::chips(&widths, cols, 1);
         let chip_h = line_h() + GAP;
-        // The composer: the draft wrapped to its box (a cell kept for the caret at a row's end), up to COMPOSER_ROWS
+        // The composer (the list's filter in its place): the text wrapped to its box (a cell kept for the caret at a row's end), up to COMPOSER_ROWS
         // rows, scrolled to keep the caret's row.
         let field_cols = (((width - 2.0 * PAD - 2.0 * GAP - 4.0) / self.char_w).floor() as usize).saturating_sub(1).max(1);
-        let (lines, caret_line) = rows::composer(&view.draft, view.cursor.caret(&view.draft), field_cols);
+        let (lines, caret_line) = rows::composer(edited.text, edited.cursor.caret(edited.text), field_cols);
         // What the transcript must keep (one row) decides how tall the composer and the chips may be.
         let room = bottom - head;
         let hint_h = line_h() + GAP;
@@ -231,7 +247,8 @@ impl ReaderView {
         let chip_rows = places.last().map_or(0, |(row, _)| row + 1).min(((room - hint_h - field_h - GAP - line_h()) / chip_h).floor().max(0.0) as usize);
         // What the pane asks about the caret, half a cell around each label, under the name it asks about: the first
         // rows to go in a short pane, that name with the last of them.
-        let asks = rows::chips(&ChatHit::ASKS.map(|hit| lenz_content::wrap::width(hit.label()) + 1), cols, 1);
+        let asked = state.chat_asks();
+        let asks = rows::chips(&asked.iter().map(|hit| lenz_content::wrap::width(hit.label()) + 1).collect::<Vec<_>>(), cols, 1);
         let ask_h = line_h() + GAP;
         let ask_rows = asks.last().map_or(0, |(row, _)| row + 1).min((((room - hint_h - field_h - GAP - line_h() - chip_rows as f32 * chip_h) / ask_h).floor().max(0.0) as usize).saturating_sub(1));
         let asks_h = if ask_rows > 0 { (ask_rows + 1) as f32 * ask_h } else { 0.0 };
@@ -247,20 +264,27 @@ impl ReaderView {
         let visible = (f32::from(body.size.height) / line_h()).floor() as usize;
         // The scroll counts rows up from the newest; rows added below a scrolled view leave what it shows in place.
         let most = rows.len().saturating_sub(visible);
-        if self.chat_scroll > 0 && rows.len() > self.chat_seen { self.chat_scroll += rows.len() - self.chat_seen; }
-        self.chat_seen = rows.len();
-        self.chat_scroll = self.chat_scroll.min(most);
-        let first = most - self.chat_scroll;
-        let running = view.running().is_some();
-        let (draft, cursor) = (view.draft.clone(), view.cursor);
-        // The title row's buttons, right to left; New Chat only where the title keeps its place.
-        let close_w = 3.0 * self.char_w;
-        let mut buttons = vec![(rect(x + width - close_w - 4.0, top, close_w, line_h()), ChatHit::Close, true)];
-        let new_w = 10.0 * self.char_w;
-        if width >= new_w + close_w + 6.0 * self.char_w + PAD {
-            buttons.push((rect(x + width - close_w - 4.0 - new_w, top, new_w, line_h()), ChatHit::New, self.session.disabled(CommandId::ChatNew).is_none()));
+        // The list shows its highlighted row instead, and leaves that scroll as it was.
+        let first = state.chat_list_first(&rows, visible).unwrap_or_else(|| {
+            if self.chat_scroll > 0 && rows.len() > self.chat_seen { self.chat_scroll += rows.len() - self.chat_seen; }
+            self.chat_seen = rows.len();
+            self.chat_scroll = self.chat_scroll.min(most);
+            most - self.chat_scroll
+        });
+        let running = !listed && view.running().is_some();
+        let (draft, cursor) = (edited.text.to_owned(), edited.cursor);
+        // The title row's buttons, right to left, each only where the title keeps its place.
+        let chats = state.chat_label(ChatHit::Chats);
+        let mut buttons = Vec::new();
+        let mut end = x + width - 4.0;
+        for (hit, label, enabled) in [(ChatHit::Close, ChatHit::Close.label(), true), (ChatHit::New, ChatHit::New.label(), self.session.disabled(CommandId::ChatNew).is_none()), (ChatHit::Chats, &*chats, true)] {
+            let wide = (lenz_content::wrap::width(label) + 2) as f32 * self.char_w;
+            if end - wide < x + PAD + 6.0 * self.char_w { break; }
+            end -= wide;
+            buttons.push((rect(end, top, wide, line_h()), hit, enabled));
         }
-        buttons.extend(ChatHit::ASKS.into_iter().zip(asks).filter(|(_, (row, _))| *row < ask_rows).map(|(hit, (row, columns))| {
+        let title = code_core::chrome::ellipsize(&state.chat_title(), ((end - x - PAD) / self.char_w - 1.0).max(0.0) as usize);
+        buttons.extend(asked.iter().copied().zip(asks).filter(|(_, (row, _))| *row < ask_rows).map(|(hit, (row, columns))| {
             (rect(x + PAD + columns.start as f32 * self.char_w, field_top + field_h + GAP + (row + 1) as f32 * ask_h, columns.len() as f32 * self.char_w, line_h()), hit, true)
         }));
         let hint = rect(x + PAD, bottom - hint_h, width - 2.0 * PAD, line_h());
@@ -275,7 +299,7 @@ impl ReaderView {
         // Over the transcript's last rows, as wide as the composer: as many rows as it has room for, and one in the
         // shortest pane, so the keys never act on a list that is not drawn.
         let room = ((f32::from(body.size.height) - 2.0 * GAP) / line_h()).floor().max(1.0) as usize;
-        let offered = view.mention_rows(self.chat_focus, (((width - 2.0 * PAD) / self.char_w).floor() as usize).saturating_sub(2), room);
+        let offered = view.mention_rows(self.chat_focus && !listed, (((width - 2.0 * PAD) / self.char_w).floor() as usize).saturating_sub(2), room);
         let mention = (!offered.is_empty()).then(|| {
             let h = offered.len() as f32 * line_h() + 2.0 * GAP;
             (rect(x + PAD, f32::from(body.bottom()) - h, width - 2.0 * PAD, h), offered)
@@ -285,10 +309,10 @@ impl ReaderView {
             .filter_map(|r| self.session.state().chat_wait(r.turn).map(|w| (r.turn, now.saturating_duration_since(w.since()), w.meter(now)))).collect();
         let picked = view.selection.and_then(|s| s.span(&rows));
         let dropping = self.chat_drop;
-        let hint_text = if dropping { "Drop to attach" } else { view.hint(self.chat_focus) };
+        let hint_text = if dropping { "Drop to attach" } else { state.chat_hint(self.chat_focus) };
         Some(ChatLayout {
-            bounds: rect(x, top, width, bottom - top), buttons, body, cols, picked, rows, waits, first, visible, chips, target, tip, mention,
-            field: rect(x + PAD, field_top, width - 2.0 * PAD, field_h), draft, cursor, lines, line_first,
+            bounds: rect(x, top, width, bottom - top), title, chats, listed, buttons, body, cols, picked, rows, waits, first, visible, chips, target, tip, mention,
+            field: rect(x + PAD, field_top, width - 2.0 * PAD, field_h), draft, cursor, placeholder: edited.placeholder, lines, line_first,
             hint, hint_text, focused: self.chat_focus, dropping,
         })
     }
@@ -380,7 +404,7 @@ impl ReaderView {
                 self.dispatch(Command::Chat(ChatCommand::Edit(field_edit::Command::Select { anchor: caret, caret })), cx);
                 self.dispatch(Command::Chat(ChatCommand::Select(None)), cx);
             }
-        } else if l.body.contains(&at) && let Some(spot) = l.spot(at, self.char_w) {
+        } else if !l.listed && l.body.contains(&at) && let Some(spot) = l.spot(at, self.char_w) {
             let before = self.session.state().chat().and_then(|v| v.selection).filter(|_| ev.modifiers.shift);
             self.chat_select(&l, Selection::press(&l.rows, l.cols, spot, ev.click_count, before), cx);
             self.chat_drag_at = (ev.click_count <= 1).then_some(at);
@@ -395,7 +419,7 @@ impl ReaderView {
         let l = if over { self.chat_layout() } else { None };
         let hover = l.as_ref().and_then(|l| l.control_at(at, self.char_w)).map(|(b, _)| b);
         if hover != self.chat_hover { self.chat_hover = hover; cx.notify(); }
-        hover.is_none() && l.is_some_and(|l| l.field.contains(&at) || l.body.contains(&at) && !l.rows.is_empty())
+        hover.is_none() && l.is_some_and(|l| l.field.contains(&at) || !l.listed && l.body.contains(&at) && !l.rows.is_empty())
     }
 
     /// Files released at `at` are attached when that is in the pane, which then has the keys. `false` elsewhere.
@@ -418,7 +442,9 @@ impl ReaderView {
         if !self.over_chat(ev.position) { return false; }
         let Some(l) = self.chat_layout() else { return false };
         let delta = match ev.delta { ScrollDelta::Pixels(p) => f32::from(p.y) / line_h(), ScrollDelta::Lines(p) => p.y * 3.0 };
-        self.chat_scroll_by(delta.round() as isize, &l);
+        let rows = delta.round() as isize;
+        // The list keeps its highlighted row in view, so the wheel moves that; a move of one row would go round its ends.
+        if l.listed { if rows != 0 { self.dispatch(Command::Chat(ChatCommand::ListMove(-rows.signum() * rows.abs().max(2))), cx); } } else { self.chat_scroll_by(rows, &l); }
         cx.notify();
         true
     }
@@ -463,9 +489,9 @@ impl ReaderView {
 }
 
 /// A row's text with its marks: strong and headings bold, emphasis slanted, code on its own ground, links and cited
-/// lines in the accent; `picked` bytes of it on the selection's ground.
+/// lines in the accent, all legible on the ground `under`; `picked` bytes of it on the selection's ground.
 #[allow(clippy::too_many_arguments)]
-fn paint_row(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content::theme::Palette, x: f32, y: f32, row: &Row, color: u32, picked: Option<&std::ops::Range<usize>>) {
+fn paint_row(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content::theme::Palette, (x, y): (f32, f32), row: &Row, color: u32, under: u32, picked: Option<&std::ops::Range<usize>>) {
     if row.text.is_empty() { return; }
     let heading = row.kind == RowKind::Heading;
     let mut cuts = vec![0, row.text.len()];
@@ -479,7 +505,13 @@ fn paint_row(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content
         if heading || mark == Some(Mark::Strong) { font.weight = gpui::FontWeight::BOLD; }
         if mark == Some(Mark::Emphasis) { font.style = gpui::FontStyle::Italic; }
         // A cited line and the way to a card's view sit on a chip, a link on the pane.
-        let fg = match mark { Some(Mark::Cite(_) | Mark::Open { .. }) => legible(p, p.accent, lift(p)), Some(Mark::Link) => legible(p, p.accent, p.sidebar_bg), _ => color };
+        let fg = match mark {
+            Some(Mark::Cite(_) | Mark::Open { .. } | Mark::Keep) => legible(p, p.accent, lift(p)),
+            Some(Mark::DeleteNow) => legible(p, p.error, lift(p)),
+            Some(Mark::Link) => legible(p, p.accent, under),
+            Some(Mark::Dim | Mark::Forget(_)) => quiet(p, under),
+            _ => color,
+        };
         let on = picked.is_some_and(|range| range.start <= w[0] && w[1] <= range.end);
         let (fg, ground) = if on { (legible(p, fg, p.sel_bg), Some(p.sel_bg)) } else { (fg, (mark == Some(Mark::Code)).then(|| lift(p))) };
         gpui::TextRun { len: w[1] - w[0], font, color: lenz_gpui::color(fg), background_color: ground.map(lenz_gpui::color), underline: None, strikethrough: None }
@@ -527,9 +559,9 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
     lenz_gpui::fill(window, x, top, w, line_h(), p.header_bg);
     lenz_gpui::fill(window, x, top + line_h(), w, h - line_h(), p.sidebar_bg);
     lenz_gpui::fill(window, x, top, 1.0, h, p.border);
-    lenz_gpui::text(window, cx, m, x + PAD, top, rows::TITLE, if l.focused { p.fg } else { quiet(p, p.header_bg) });
+    lenz_gpui::text(window, cx, m, x + PAD, top, &l.title, if l.focused { p.fg } else { quiet(p, p.header_bg) });
     for (b, hit, enabled) in &l.buttons {
-        let label = hit.label();
+        let label = if *hit == ChatHit::Chats { &*l.chats } else { hit.label() };
         let (bx, by, bw, bh) = at(b);
         let hover = *enabled && hot == Some(*b);
         match hit {
@@ -566,40 +598,64 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
                 (false, None) => {}
             }
         }
+        // The list's highlighted chat and what it says below its name share one, and the row under the pointer has its own.
+        let held = l.rows.iter().find(|r| r.kind == RowKind::Chat { at: true }).map(|r| r.turn);
+        let entry = |row: &Row| l.listed && held == Some(row.turn);
+        let chosen = if l.focused { raised } else { lift };
+        if let Some((from, _)) = shown().find(|(_, row)| entry(row)) {
+            let rows = shown().filter(|(_, row)| entry(row)).count();
+            round(window, (tx - 6.0, by + from as f32 * line_h(), bw - 2.0 * PAD + 12.0, rows as f32 * line_h()), 4.0, chosen);
+        }
         for (n, row) in shown() {
             let y = by + n as f32 * line_h();
+            let mut ground = if entry(row) { chosen } else if asked(row) { lift } else { p.sidebar_bg };
+            if l.listed && !entry(row) && row.marks.iter().any(|(range, mark)| ChatHit::of(*mark, row.turn).is_some() && hot == Some(l.mark_bounds(n, row, range, *mark, char_w))) {
+                ground = lift;
+                round(window, (tx - 6.0, y, bw - 2.0 * PAD + 12.0, line_h()), 4.0, lift);
+            }
+            let dim = quiet(p, ground);
             let picked = l.picked.and_then(|span| Selection::within(span, l.first + n, row)).filter(|range| !range.is_empty());
             let picked = picked.as_ref();
             match row.kind {
                 _ if row.marks.iter().any(|(_, mark)| *mark == Mark::Live) => {
-                    let ground = if asked(row) { lift } else { p.sidebar_bg };
                     paint_live(window, cx, m, p, (tx, y, bw - 2.0 * PAD), &row.text, ground, l.waits.iter().find(|(turn, ..)| *turn == row.turn), char_w);
                 }
                 RowKind::Blank => {}
                 RowKind::Rule => lenz_gpui::fill(window, tx, y + line_h() / 2.0, bw - 2.0 * PAD, 1.0, p.border),
                 RowKind::Code => {
                     lenz_gpui::fill(window, tx - 6.0, y, bw - 2.0 * PAD + 12.0, line_h(), p.bg);
-                    paint_row(window, cx, m, p, tx, y, row, p.fg, picked);
+                    paint_row(window, cx, m, p, (tx, y), row, p.fg, ground, picked);
                 }
                 RowKind::Cites => {
                     for (range, _) in &row.marks {
                         let chip = l.cite_bounds(n, row, range, char_w);
                         round(window, at(&chip), 4.0, if hot == Some(chip) { raised } else { lift });
                     }
-                    paint_row(window, cx, m, p, tx, y, row, p.fg, picked);
+                    paint_row(window, cx, m, p, (tx, y), row, p.fg, ground, picked);
+                }
+                RowKind::Chat { .. } => {
+                    // Under the pointer, the `×` stands out from its row.
+                    let cross = row.marks.iter().find(|(range, mark)| matches!(mark, Mark::Forget(_)) && hot == Some(l.mark_bounds(n, row, range, *mark, char_w)));
+                    paint_row(window, cx, m, p, (tx, y), row, p.fg, ground, picked);
+                    if let Some((range, _)) = cross {
+                        let chip = l.cite_bounds(n, row, range, char_w);
+                        let (cx0, cy, cw, ch) = at(&chip);
+                        round(window, (cx0, cy, cw, ch), 4.0, p.menu_selected(ground));
+                        lenz_gpui::text(window, cx, m, cx0 + 0.5 * char_w, y, row.text.get(range.clone()).unwrap_or_default(), p.fg);
+                    }
                 }
                 RowKind::Agent => {
-                    paint_row(window, cx, m, p, tx, y, row, dim, picked);
+                    paint_row(window, cx, m, p, (tx, y), row, dim, ground, picked);
                     let copy = l.copy_bounds(n, char_w);
                     let (cx0, cy, cw, ch) = at(&copy);
                     lenz_gpui::fill(window, cx0, cy, cw + PAD, ch, p.sidebar_bg);
                     if hot == Some(copy) { round(window, (cx0, cy + 2.0, cw, ch - 4.0), 4.0, raised); }
                     lenz_gpui::text(window, cx, m, cx0 + char_w, cy, ChatHit::Copy(row.turn).label(), if hot == Some(copy) { p.fg } else { dim });
                 }
-                RowKind::Sent => paint_row(window, cx, m, p, tx, y, row, quiet(p, lift), picked),
-                RowKind::Note => paint_row(window, cx, m, p, tx, y, row, dim, picked),
-                RowKind::Failed => paint_row(window, cx, m, p, tx, y, row, legible(p, p.error, p.sidebar_bg), picked),
-                RowKind::Question | RowKind::Text | RowKind::Heading => paint_row(window, cx, m, p, tx, y, row, p.fg, picked),
+                RowKind::Sent => paint_row(window, cx, m, p, (tx, y), row, dim, ground, picked),
+                RowKind::Note => paint_row(window, cx, m, p, (tx, y), row, dim, ground, picked),
+                RowKind::Failed => paint_row(window, cx, m, p, (tx, y), row, legible(p, p.error, ground), ground, picked),
+                RowKind::Question | RowKind::Text | RowKind::Heading => paint_row(window, cx, m, p, (tx, y), row, p.fg, ground, picked),
             }
         }
     });
@@ -652,7 +708,7 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
             let (rx, ry, rw, rh) = at(&bounds);
             lenz_gpui::field::paint(lenz_gpui::field::View { text, cursor, bounds: rect(rx, ry, rw, rh), char_w, active: l.focused && holds }, window, cx, m, p);
         }
-        if l.draft.is_empty() { lenz_gpui::text(window, cx, m, fx + GAP + 2.0 + if l.focused { 4.0 } else { 0.0 }, fy + GAP, rows::PLACEHOLDER, quiet(p, p.bg)); }
+        if l.draft.is_empty() { lenz_gpui::text(window, cx, m, fx + GAP + 2.0 + if l.focused { 4.0 } else { 0.0 }, fy + GAP, l.placeholder, quiet(p, p.bg)); }
     });
     if let Some((bounds, text)) = &l.target {
         let (tx, ty, ..) = at(bounds);

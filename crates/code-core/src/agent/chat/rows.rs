@@ -8,6 +8,7 @@ use lenz_content::markdown::{self, BlockKind, Limits};
 use lenz_content::theme::{self, Palette};
 use lenz_content::wrap;
 
+use super::list::Target;
 use super::{Card, CardKind, ChatView, Status, Turn};
 use crate::agent::wait::STEPS;
 
@@ -19,7 +20,7 @@ pub const EMPTY_ASKS: &str = "Trace back finds where the value at the caret came
 pub const NO_TARGET: &str = "Put the caret on a name";
 /// The composer's text while it is empty.
 pub const PLACEHOLDER: &str = "Ask about this code, @ for files";
-/// The pane's title.
+/// The pane's title before a conversation has one.
 pub const TITLE: &str = "Chat";
 /// What the pane's keys do, under the composer while it has them.
 pub const HINT: &str = "Enter send · ↑↓ scroll · Esc done";
@@ -98,6 +99,15 @@ pub enum Mark {
     /// What an Agent does now: a light moves over it, and how long it has taken shows at the row's end
     /// ([`crate::session::State::chat_wait`]).
     Live,
+    /// Quieter than the row: how long ago a listed conversation was used.
+    Dim,
+    /// A listed conversation's row: a click opens it.
+    Chat(u64),
+    /// What asks to delete a conversation, or all of them.
+    Forget(Target),
+    /// The answers to that question.
+    DeleteNow,
+    Keep,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -119,6 +129,8 @@ pub enum RowKind {
     Note,
     /// Why there is no answer.
     Failed,
+    /// A conversation in the list, `at` the highlighted one. Its text fills the row.
+    Chat { at: bool },
 }
 
 /// One row of the transcript: `text` is at most the asked columns wide, `marks` are byte ranges of it.
@@ -246,7 +258,7 @@ fn wrap_block(turn: usize, block: &Block, cols: usize, out: &mut Vec<Row>) {
     }
 }
 
-fn wrap_plain(turn: usize, kind: RowKind, text: &str, cols: usize, out: &mut Vec<Row>) {
+pub(super) fn wrap_plain(turn: usize, kind: RowKind, text: &str, cols: usize, out: &mut Vec<Row>) {
     for line in visible(text).lines() {
         wrap_block(turn, &Block { kind, gap: false, lead: String::new(), text: line.replace('\t', " "), marks: Vec::new() }, cols, out);
     }
@@ -269,7 +281,7 @@ fn cite_rows(n: usize, turn: &Turn, cols: usize, out: &mut Vec<Row>) {
 }
 
 /// What an Agent does now, on one row.
-fn live_row(n: usize, kind: RowKind, text: &str, cols: usize) -> Row {
+pub(super) fn live_row(n: usize, kind: RowKind, text: &str, cols: usize) -> Row {
     let text = crate::chrome::ellipsize(&visible(text), cols);
     Row { turn: n, kind, marks: vec![(0..text.len(), Mark::Live)], text, joins: None }
 }

@@ -1006,3 +1006,72 @@ fn gui_chat_text_is_selected_by_drags_and_double_presses_and_copied(cx: &mut Tes
     assert_eq!(f.view.read_with(&v, |r, _| r.session().disabled(CommandId::ChatCopySelection)), Some("Select text of the chat with the mouse first"));
     unchanged(cx, &f, &root);
 }
+
+#[gpui::test]
+fn gui_chats_are_listed_in_the_pane_filtered_scrolled_opened_and_deleted(cx: &mut TestAppContext) {
+    use code_core::agent::chat::list::Target;
+    use code_core::session::ChatCommand;
+    let (f, root) = chat_fixture(cx, vec![answer("It is cast.", &[])]);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    draw(&mut v);
+    open_chat(&mut v, &f);
+    let mut ids = Vec::new();
+    for n in 0..40 {
+        ask(cx, &mut v, &f, &format!("Question {n}?"));
+        ids.push(f.view.read_with(&v, |r, _| r.session().state().chat().unwrap().id));
+        if n < 39 { f.view.update(&mut v, |r, cx| r.dispatch(Command::Chat(ChatCommand::New), cx)); }
+    }
+    let layout = |v: &mut VisualTestContext| { draw(v); f.view.update(v, |r, _| r.chat_layout().unwrap()) };
+    let l = layout(&mut v);
+    assert_eq!((l.title.as_str(), &*l.chats, l.listed), ("Question 39?", "Chats", false));
+    let chats = control(&mut v, &f, ChatHit::Chats);
+    v.simulate_click(chats, Modifiers::default());
+    let l = layout(&mut v);
+    assert_eq!((l.title.as_str(), &*l.chats, l.listed, l.placeholder, l.chips.len(), l.first), ("Chats", "Back", true, "Filter chats", 0, 0));
+    assert!(l.focused && l.target.is_none() && l.rows[0].kind == RowKind::Chat { at: true } && l.rows[0].text.starts_with("Question 39?") && l.rows[0].text.ends_with("now  ×"), "{:?}", l.rows[0]);
+
+    // A press on the list's own text selects nothing, and the wheel moves the highlight, which stays in view.
+    for _ in 0..40 { v.simulate_event(gpui::ScrollEvent { position: l.body.center(), delta: gpui::ScrollDelta::Lines(gpui::point(0.0, -3.0)), ..Default::default() }); }
+    let l = layout(&mut v);
+    assert!(l.first + l.visible >= l.rows.len() && l.rows.last().unwrap().kind == RowKind::Chat { at: true }, "the last row deletes them all");
+    // Typing filters; Enter opens the one left.
+    v.simulate_input("question 12");
+    assert_eq!(rows(&mut v, &f).len(), 1);
+    v.simulate_keystrokes("enter");
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.chat_has_keys_for_test() && r.session().state().chat().unwrap().id == ids[12] && !r.session().state().chat_listed()));
+
+    // A press anywhere on a row opens it; its × raises under the pointer and asks first.
+    choose_menu_command(&mut v, &f, CommandId::ChatList);
+    // The list opens on the conversation that shows, wherever that is in it; the wheel goes back to the newest.
+    let l = layout(&mut v);
+    assert!(l.rows[l.first..].iter().take(l.visible).any(|r| r.kind == RowKind::Chat { at: true } && r.text.starts_with("Question 12?")), "{} of {:?}", l.first, l.rows.len());
+    for _ in 0..40 { v.simulate_event(gpui::ScrollEvent { position: l.body.center(), delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 3.0)), ..Default::default() }); }
+    let cross = control(&mut v, &f, ChatHit::Delete(Target::Chat(ids[38])));
+    v.simulate_mouse_move(cross, None, Modifiers::default());
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.chat_hover.is_some_and(|b| b.contains(&cross) && b.size.width < px(60.0))));
+    v.simulate_click(cross, Modifiers::default());
+    assert!(rows(&mut v, &f).iter().any(|(kind, text)| *kind == RowKind::Failed && text.starts_with("Delete this chat?")));
+    let now = control(&mut v, &f, ChatHit::DeleteNow);
+    v.simulate_click(now, Modifiers::default());
+    assert!(!rows(&mut v, &f).iter().any(|(_, text)| text.starts_with("Question 38?")));
+    let l = layout(&mut v);
+    let at = l.rows.iter().position(|r| r.text.starts_with("Question 37?")).unwrap() - l.first;
+    let between = gpui::point(l.body.center().x, l.body.top() + px((at as f32 + 0.5) * line_h()));
+    v.simulate_click(between, Modifiers::default());
+    draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().chat().unwrap().id), ids[37]);
+    // Narrow and tiny windows.
+    choose_menu_command(&mut v, &f, CommandId::ChatDeleteAll);
+    for (w, h) in [(1100.0, 640.0), (640.0, 300.0), (420.0, 200.0), (300.0, 160.0), (200.0, 90.0)] {
+        v.simulate_resize(size(px(w), px(h)));
+        draw(&mut v);
+        f.view.update(&mut v, |r, _| {
+            let Some(l) = r.chat_layout() else { return };
+            assert!(l.buttons.iter().all(|(b, ..)| b.left() >= l.bounds.left() && b.right() <= l.bounds.right()), "{w}x{h}");
+        });
+    }
+    unchanged(cx, &f, &root);
+}

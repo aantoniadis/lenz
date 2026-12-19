@@ -805,3 +805,56 @@ fn chat_asks_a_lineage_from_the_pane_and_keeps_its_card_alike_in_both_adapters(c
     assert_eq!(agents.lineage.iter().map(|a| a.asked.lock().unwrap().len()).collect::<Vec<_>>(), [1, 1]);
     assert_eq!(p.files(), before, "asking changed no file");
 }
+
+#[gpui::test]
+fn chats_are_listed_filtered_opened_and_deleted_alike_in_both_adapters(cx: &mut TestAppContext) {
+    use code_core::agent::chat::list::Target;
+    use code_core::agent::chat::rows::RowKind;
+    use code_core::session::ChatHit;
+    let reply = serde_json::json!({"answer": "It is cast.", "cites": []}).to_string();
+    let (mut p, _agents) = pair_with(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], &[], &[], &[reply], None, "cart.rb");
+    let before = p.files();
+    p.command(CommandId::AiChat);
+    let mut ids = Vec::new();
+    for question in ["Why to_i?", "What is RATE?"] {
+        if !ids.is_empty() { p.press(ChatHit::New); }
+        p.typed(question);
+        p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+        p.settle("the answer", |s| s.state().chat().is_some_and(|c| c.turns.len() == 1 && c.running().is_none()));
+        ids.push(p.both(|s| s.state().chat().map(|c| c.id)).unwrap());
+    }
+    let listed = |s: &Session| -> Vec<(bool, String)> {
+        s.state().chat_rows(60).into_iter().filter_map(|r| match r.kind { RowKind::Chat { at } => Some((at, r.text.split("  ").next().unwrap_or_default().trim().to_owned())), _ => None }).collect()
+    };
+    let row = |at: bool, text: &str| (at, text.to_owned());
+    let all = "Delete all chats of this project…";
+
+    // Newest first, the shown one highlighted; a filter narrows it and Enter opens what is left.
+    p.press(ChatHit::Chats);
+    assert_eq!(p.both(listed), [row(true, "What is RATE?"), row(false, "Why to_i?"), row(false, all)]);
+    p.typed("TO_I");
+    assert_eq!(p.both(listed), [row(true, "Why to_i?")]);
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(p.both(|s| (s.state().chat_listed(), s.state().chat_title(), s.state().chat().map(|c| (c.id, c.draft.clone())))), (false, "Why to_i?".into(), Some((ids[0], String::new()))));
+    assert!(p.chat_keys());
+
+    // From the menu, Delete All shows the list and asks there; Keep, then a press on a row.
+    let asks = |s: &Session| s.state().chat_rows(60).iter().any(|r| r.text == "Delete 2 chats? They cannot be brought back.");
+    p.command(CommandId::ChatDeleteAll);
+    assert!(p.both(asks) && p.chat_keys());
+    p.press(ChatHit::Keep);
+    assert!(!p.both(asks));
+    p.press(ChatHit::Show(ids[1]));
+    assert_eq!(p.both(|s| s.state().chat().map(|c| c.id)), Some(ids[1]));
+    // Delete from the keys, answered with Enter: the list stays with the other one.
+    p.command(CommandId::ChatList);
+    p.key("delete", KeyCode::Delete, KeyModifiers::NONE);
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(p.both(listed), [row(true, "Why to_i?"), row(false, all)]);
+    p.press(ChatHit::Delete(Target::Chat(ids[0])));
+    p.press(ChatHit::DeleteNow);
+    assert_eq!(p.both(|s| (listed(s), s.state().chat_rows(60)[0].text.clone())), (Vec::new(), "No chats in this project yet.".into()));
+    p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+    assert!(!p.both(|s| s.state().chat_listed()) && p.chat_keys());
+    assert_eq!(p.files(), before, "the chats changed no file");
+}

@@ -1101,8 +1101,13 @@ pub enum CommandId {
     ChatAddSelection,
     /// Attach the explorer's highlighted file or folder to the chat's next questions.
     ChatAddExplorerEntry,
-    /// Start the chat's conversation over.
+    /// Start another conversation of the chat.
     ChatNew,
+    /// Show the list of the chat's conversations, or go back from it.
+    ChatList,
+    /// Delete a conversation, or all of the project's, after asking in the list.
+    ChatDelete,
+    ChatDeleteAll,
     /// Stop the chat's running answer.
     CancelChat,
     /// Copy the chat's newest answer, as the Agent wrote it.
@@ -1348,7 +1353,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 339] = [
+    pub const ALL: [CommandId; 342] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1528,6 +1533,9 @@ impl CommandId {
         Self::ChatAddSelection,
         Self::ChatAddExplorerEntry,
         Self::ChatNew,
+        Self::ChatList,
+        Self::ChatDelete,
+        Self::ChatDeleteAll,
         Self::CancelChat,
         Self::ChatCopyAnswer,
         Self::ChatCopySelection,
@@ -1853,6 +1861,9 @@ impl CommandId {
             Self::ChatAddSelection => "Add Selection to Chat",
             Self::ChatAddExplorerEntry => "Add to Chat",
             Self::ChatNew => "New Chat",
+            Self::ChatList => "Chats…",
+            Self::ChatDelete => "Delete Chat…",
+            Self::ChatDeleteAll => "Delete All Chats of This Project…",
             Self::CancelChat => "Cancel Chat Answer",
             Self::ChatCopyAnswer => "Copy Chat Answer",
             Self::ChatCopySelection => "Copy Chat Selection",
@@ -2503,6 +2514,9 @@ pub struct State {
     /// The chat's other conversations, the one shown last at the end: they work, or were open in this run.
     #[cfg(feature = "ai")]
     chats: Vec<crate::agent::chat::ChatView>,
+    /// The list of them, while it takes the transcript's place in the pane.
+    #[cfg(feature = "ai")]
+    chat_list: Option<crate::agent::chat::list::ChatList>,
     runtime_saving: Option<u64>,
     provider_saves: usize,
     /// The semantic request being answered.
@@ -4277,6 +4291,8 @@ impl Session {
                 chat: None,
                 #[cfg(feature = "ai")]
                 chats: Vec::new(),
+                #[cfg(feature = "ai")]
+                chat_list: None,
                 results: None,
                 navigation: None,
                 index: DeclIndex::new(index::INDEX_BYTES),
@@ -4685,7 +4701,7 @@ impl Session {
             | CommandId::CloseLineage => self.lineage_disabled(id),
             CommandId::FocusAgentPanel | CommandId::OpenResultCode | CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
             CommandId::RecordValues | CommandId::CancelRecording | CommandId::RecordingPreviousHit | CommandId::RecordingNextHit => self.recording_disabled(id),
-            CommandId::AiChat | CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::ChatCopySelection
+            CommandId::AiChat | CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::ChatList | CommandId::ChatDelete | CommandId::ChatDeleteAll | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::ChatCopySelection
             | CommandId::WidenChat | CommandId::NarrowChat => self.chat_disabled(id),
             CommandId::SplitRight => (self.state.settings.split == Some(Split::Columns)).then_some("Already split side by side"),
             CommandId::SplitDown => (self.state.settings.split == Some(Split::Rows)).then_some("Already split one above the other"),

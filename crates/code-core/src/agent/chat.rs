@@ -10,6 +10,7 @@ use super::context::Wanted;
 use super::lineage::LineageView;
 use super::sketch::SketchView;
 
+pub mod list;
 pub mod mention;
 pub mod rows;
 pub mod select;
@@ -298,6 +299,8 @@ pub struct ChatView {
     pub(crate) cancel: lenz_agent::tools::Cancel,
     /// Its question ended while another conversation was shown.
     pub news: bool,
+    /// When something was last asked or answered in it, in seconds since the epoch.
+    pub used: u64,
     pub turns: Vec<Turn>,
     /// The closed views the turns' cards open again, the last closed last: no longer than their cards.
     pub(crate) kept: Vec<Kept>,
@@ -368,6 +371,17 @@ impl ChatView {
     pub fn push(&mut self, turn: Turn) {
         if self.turns.len() == MAX_TURNS && let Some(card) = self.turns.remove(0).card { self.kept.retain(|k| k.key() != (card.kind, card.view)); }
         self.turns.push(turn);
+        self.used = crate::recovery::now();
+    }
+
+    /// How the conversation goes, for the list.
+    pub(crate) fn going(&self) -> list::Going {
+        match self.running() {
+            Some(turn) if turn.status == Status::Confirming => list::Going::Asks,
+            Some(turn) => list::Going::Works(turn.status_text()),
+            None if self.news => list::Going::News { answered: self.turns.iter().rev().find(|t| t.card.is_none()).is_some_and(|t| t.answer.is_some()) },
+            None => list::Going::Rests,
+        }
     }
 }
 

@@ -291,6 +291,9 @@ pub(crate) struct App {
     /// scrolled view leave it in place), and its rows for the conversation and width last drawn.
     #[cfg(feature = "ai")]
     pub chat_scroll: usize,
+    /// The conversation that scroll is of.
+    #[cfg(feature = "ai")]
+    pub(crate) chat_of: u64,
     #[cfg(feature = "ai")]
     pub(crate) chat_seen: usize,
     #[cfg(feature = "ai")]
@@ -408,6 +411,8 @@ impl App {
             lineage_seen: None,
             #[cfg(feature = "ai")]
             chat_scroll: 0,
+            #[cfg(feature = "ai")]
+            chat_of: 0,
             #[cfg(feature = "ai")]
             chat_seen: 0,
             #[cfg(feature = "ai")]
@@ -1062,6 +1067,13 @@ impl App {
             InterfaceAction::AiChat => {
                 #[cfg(feature = "ai")]
                 self.toggle_chat();
+                return
+            }
+            InterfaceAction::ChatList(id) => {
+                #[cfg(feature = "ai")]
+                self.open_chats(id);
+                #[cfg(not(feature = "ai"))]
+                let _ = id;
                 return
             }
             InterfaceAction::FocusAgentPanel => {

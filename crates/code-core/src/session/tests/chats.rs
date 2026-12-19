@@ -2,9 +2,11 @@
 //! question, references and Agent process, and an answer goes to the conversation that asked.
 use super::chat::{answer, ask, asked, chat, fixture, last, sent, view, Fixture, REMOTE};
 use super::*;
+use crate::agent::chat::list::Target;
+use crate::agent::chat::rows::{Mark, RowKind};
 use crate::agent::chat::{CardKind, Status};
 use crate::session::lineage_demo::{self, LOCAL};
-use crate::session::{ChatCommand, ConsentChoice, LineageCommand, ScriptedAgent};
+use crate::session::{ChatCommand, ChatHit, ChatKey, ConsentChoice, LineageCommand, ScriptedAgent};
 use lenz_agent::result::lineage::Direction;
 use lenz_content::field_edit;
 use std::sync::atomic::Ordering::Relaxed;
@@ -154,4 +156,142 @@ fn an_empty_conversation_is_not_kept_beside_the_others() {
     chat(&mut f.s, ChatCommand::Edit(field_edit::Command::Insert("What is RATE?".into())));
     chat(&mut f.s, ChatCommand::Show(first));
     assert_eq!(all(&f.s), [("Why to_i?".into(), false), ("What is RATE?".into(), false)]);
+}
+
+fn press(s: &mut Session, name: &str, text: Option<&str>) -> ChatKey {
+    let key = s.chat_pane_key(&field_edit::Key { name, text, ..Default::default() }, None);
+    if let ChatKey::Do(command) = &key { s.dispatch(command.clone()); }
+    key
+}
+
+/// The list's rows that stand for a conversation: the title, and whether it is highlighted.
+fn listed(s: &Session) -> Vec<(String, bool)> {
+    s.state().chat_rows(60).iter().filter_map(|r| match r.kind { RowKind::Chat { at } => Some((r.text.split("  ").next().unwrap().trim().to_owned(), at)), _ => None }).collect()
+}
+
+#[test]
+fn the_list_shows_every_conversation_filters_them_and_opens_one() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("It is cast.", &[])]);
+    for question in ["Why to_i?", "What is RATE?"] {
+        ask(&mut f.s, question);
+        settle(&mut f.s, |s| last(s).status == Status::Done);
+        chat(&mut f.s, ChatCommand::New);
+    }
+    hold(&f, true);
+    ask(&mut f.s, "Where is add called?");
+    sent(&mut f, 3);
+    let third = view(&f.s).id;
+    chat(&mut f.s, ChatCommand::Edit(field_edit::Command::Insert("typed".into())));
+    let before = f.s.state().chat_stamp();
+    assert_eq!((f.s.state().chat_title(), f.s.state().chat_label(ChatHit::Chats).into_owned()), ("Where is add called?".into(), "Chats".into()));
+
+    // It takes the transcript's and the composer's place; what it works on has the moving line.
+    chat(&mut f.s, ChatCommand::List);
+    assert_ne!(f.s.state().chat_stamp(), before);
+    let delete_all = ("Delete all chats of this project…".to_owned(), false);
+    assert_eq!(listed(&f.s), [("Where is add called?".into(), true), ("What is RATE?".into(), false), ("Why to_i?".into(), false), delete_all.clone()]);
+    assert_eq!((f.s.state().chat_title(), f.s.state().chat_chips().len(), f.s.state().chat_asks().len()), ("Chats".into(), 0, 0));
+    let live = f.s.state().chat_rows(60).iter().find(|r| r.marks.iter().any(|(_, m)| *m == Mark::Live)).expect("the running one says what it does").turn;
+    assert!(f.s.state().chat_wait(live).is_some() && f.s.state().agent_works(true));
+    let field = f.s.state().chat_field().unwrap();
+    assert_eq!((field.text, field.placeholder), ("", "Filter chats"));
+
+    // Typing filters and touches neither the question typed before nor the references; nor do Backspace and a paste.
+    let references = f.s.state().chat().unwrap().pinned.len();
+    press(&mut f.s, "backspace", None);
+    for c in ["r", "a", "t", "e"] { press(&mut f.s, c, Some(c)); }
+    assert_eq!(listed(&f.s), [("What is RATE?".into(), true)]);
+    assert_eq!((view(&f.s).draft.as_str(), view(&f.s).follow, view(&f.s).pinned.len()), ("typed", true, references));
+    press(&mut f.s, "escape", None);
+    assert_eq!((listed(&f.s).len(), f.s.state().chat_field().unwrap().text), (4, ""), "Escape clears the filter first");
+    let pressed = crate::agent::chat::select::Selection::press(&f.s.state().chat_rows(60), 60, crate::agent::chat::select::Spot { row: 0, at: 0 }, 2, None);
+    chat(&mut f.s, ChatCommand::Select(Some(pressed)));
+    assert_eq!(view(&f.s).selection, None, "the list's text is not the conversation's");
+
+    // The arrows go round; Enter opens the highlighted one and the running one goes on.
+    press(&mut f.s, "up", None);
+    assert!(listed(&f.s)[3].1);
+    for _ in 0..2 { press(&mut f.s, "down", None); }
+    assert_eq!(listed(&f.s)[1], ("What is RATE?".into(), true));
+    press(&mut f.s, "enter", None);
+    assert!(!f.s.state().chat_listed() && last(&f.s).question == "What is RATE?" && asked(&f).len() == 3);
+    hold(&f, false);
+    settle(&mut f.s, |s| s.state().chats_news() == 1);
+    assert_eq!(f.s.state().chat_label(ChatHit::Chats), "Chats (1)");
+    chat(&mut f.s, ChatCommand::List);
+    let rows = f.s.state().chat_rows(60);
+    assert!(rows[0].text.starts_with("Where is add called?") && rows[0].text.contains("answered") && !f.s.state().agent_works(true), "{rows:?}");
+    // A press on a row does the same; a press on Chats, or Escape, goes back.
+    let (_, mark) = rows[0].marks.iter().find(|(_, m)| matches!(m, Mark::Chat(_))).unwrap();
+    assert_eq!(ChatHit::of(*mark, 0), Some(ChatHit::Show(third)));
+    press(&mut f.s, "escape", None);
+    assert!(!f.s.state().chat_listed() && last(&f.s).question == "What is RATE?");
+    chat(&mut f.s, ChatCommand::Show(third));
+    assert_eq!((f.s.state().chats_news(), view(&f.s).draft.as_str()), (0, "typed"));
+    assert_eq!(press(&mut f.s, "escape", None), ChatKey::Leave, "from the conversation Escape leaves the pane");
+}
+
+#[test]
+fn deleting_a_conversation_asks_first_stops_it_and_ends_its_process() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("It is cast.", &[])]);
+    assert_eq!((f.s.disabled(CommandId::ChatDelete), f.s.disabled(CommandId::ChatDeleteAll)), (Some("The chat has no conversation yet"), Some("This project has no chats")));
+    ask(&mut f.s, "Why to_i?");
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    let first = view(&f.s).id;
+    chat(&mut f.s, ChatCommand::New);
+    hold(&f, true);
+    ask(&mut f.s, "What is RATE?");
+    sent(&mut f, 2);
+    let second = view(&f.s).id;
+    // Kept: Escape, and any other move, answers no.
+    chat(&mut f.s, ChatCommand::List);
+    press(&mut f.s, "delete", None);
+    let text = |s: &Session| s.state().chat_rows(60).iter().map(|r| r.text.trim().to_owned()).collect::<Vec<_>>().join("\n");
+    assert!(text(&f.s).contains("Delete this chat? It cannot be brought back.\nDelete  Keep"), "{}", text(&f.s));
+    press(&mut f.s, "escape", None);
+    assert!(f.s.state().chat_listed() && !text(&f.s).contains("cannot be brought back"));
+    press(&mut f.s, "delete", None);
+    press(&mut f.s, "down", None);
+    assert!(!text(&f.s).contains("cannot be brought back") && listed(&f.s)[1].1);
+
+    // The shown one, while it runs: an empty one takes its place, and the list stays open.
+    chat(&mut f.s, ChatCommand::Delete(Some(Target::Chat(second))));
+    press(&mut f.s, "enter", None);
+    assert_eq!(listed(&f.s).iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>(), ["Why to_i?", "Delete all chats of this project…"]);
+    assert_eq!((f.agent.ended.lock().unwrap().clone(), f.s.state().messages.last().map(String::as_str)), (vec![second], Some("Deleted the chat “What is RATE?”")));
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    while f.agent.cancelled.load(Relaxed) < 1 { assert!(std::time::Instant::now() < until, "its question stops"); std::thread::sleep(Duration::from_millis(5)); }
+    hold(&f, false);
+    press(&mut f.s, "escape", None);
+    assert!(view(&f.s).turns.is_empty());
+
+    // Every one, from the menu: it opens the list and asks there.
+    let crate::actions::CatalogAction::Interface(crate::actions::InterfaceAction::ChatList(id)) = f.s.action(CommandId::ChatDeleteAll) else { panic!("it gives the pane the keys") };
+    f.s.dispatch(Command::Chat(Session::chat_command_of(id).unwrap()));
+    assert!(text(&f.s).contains("Delete 1 chat? It cannot be brought back."), "{}", text(&f.s));
+    chat(&mut f.s, ChatCommand::DeleteNow);
+    assert_eq!((listed(&f.s).len(), text(&f.s).as_str()), (0, "No chats in this project yet."));
+    assert!(!f.agent.ended.lock().unwrap().contains(&first) || f.s.state().chat_conversations().count() == 1);
+    // DeleteNow does nothing unless something asks.
+    assert!(!chat(&mut f.s, ChatCommand::DeleteNow).repaint);
+}
+
+#[test]
+fn an_open_view_whose_conversation_is_deleted_belongs_to_the_shown_one() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("It is cast.", &[])]);
+    f.s.set_lineage_env(Arc::new(ScriptedAgent { answers: vec![lineage_demo::answer()], ..Default::default() }), None);
+    chat(&mut f.s, ChatCommand::Open);
+    f.s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+    f.s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None }));
+    settle(&mut f.s, |s| s.state().lineage().is_some_and(|v| v.graph.is_some()));
+    let first = view(&f.s).id;
+    assert_eq!(view(&f.s).title(), "Lineage: Where did count come from?");
+    chat(&mut f.s, ChatCommand::New);
+    chat(&mut f.s, ChatCommand::Delete(Some(Target::Chat(first))));
+    chat(&mut f.s, ChatCommand::DeleteNow);
+    assert_eq!(f.s.state().lineage().unwrap().conversation, view(&f.s).id);
+    f.s.dispatch(Command::Lineage(LineageCommand::Close));
 }

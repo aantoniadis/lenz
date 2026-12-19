@@ -42,9 +42,11 @@ fn marked(buf: &mut Buffer, at: Rect, row: &Row, base: Style, ground: u32, p: &P
             Mark::Strong => base.add_modifier(Modifier::BOLD),
             Mark::Emphasis => base.add_modifier(Modifier::ITALIC),
             Mark::Code => style(p.fg, lift(p)),
-            Mark::Live => continue,
+            Mark::Live | Mark::Chat(_) => continue,
+            Mark::Dim | Mark::Forget(_) => style(quiet(p, ground), ground),
+            Mark::DeleteNow => style(legible(p, p.error, lift(p)), lift(p)),
             Mark::Link => style(legible(p, p.accent, ground), ground).add_modifier(Modifier::UNDERLINED),
-            Mark::Cite(_) | Mark::Open { .. } => style(legible(p, p.accent, lift(p)), lift(p)),
+            Mark::Cite(_) | Mark::Open { .. } | Mark::Keep => style(legible(p, p.accent, lift(p)), lift(p)),
         };
         buf.set_style(Rect::new(at.x + from, at.y, to - from, 1), over);
     }
@@ -74,6 +76,12 @@ impl App {
         let command = self.session.chat_toggle(self.chat_has_keys());
         if command == ChatCommand::Close && self.focus == Focus::Chat { self.focus = Focus::Text; }
         self.dispatch(Command::Chat(command));
+        if self.session.state().chat().is_some_and(|v| v.shown) { self.focus_chat(); }
+    }
+
+    /// Chats… and the commands that delete: shows the pane with its list and gives it the keys.
+    pub(crate) fn open_chats(&mut self, id: CommandId) {
+        if let Some(command) = self.session.chat_list_command(id, self.chat_has_keys()) { self.dispatch(Command::Chat(command)); }
         if self.session.state().chat().is_some_and(|v| v.shown) { self.focus_chat(); }
     }
 
@@ -241,7 +249,8 @@ impl App {
                         ChatAct::Go { kind, view } => self.open_card(kind, view),
                     };
                 }
-                if self.layout.chat.body.contains(point) && let Some((rows, cols, spot)) = self.chat_spot(event.column, event.row) {
+                let listed = self.session.state().chat_listed();
+                if !listed && self.layout.chat.body.contains(point) && let Some((rows, cols, spot)) = self.chat_spot(event.column, event.row) {
                     let clicks = crate::app::count_click(&mut self.terminal_clicks, (event.column, event.row));
                     let before = self.session.state().chat().and_then(|v| v.selection).filter(|_| event.modifiers.contains(KeyModifiers::SHIFT));
                     self.chat_pick = clicks == 1;
@@ -249,12 +258,12 @@ impl App {
                 }
                 let field = self.layout.chat.field;
                 if !field.contains(point) { return; }
-                let Some(view) = self.session.state().chat() else { return };
-                // The row of the draft under the pointer, and the place before the character there.
-                let (lines, _) = rows::composer(&view.draft, 0, usize::from(field.width.saturating_sub(3)).max(1));
+                let Some(text) = self.session.state().chat_field().map(|f| f.text) else { return };
+                // The row of the text under the pointer, and the place before the character there.
+                let (lines, _) = rows::composer(text, 0, usize::from(field.width.saturating_sub(3)).max(1));
                 let row = self.layout.chat.line_first + usize::from(event.row - field.y);
                 let Some(range) = lines.get(row.min(lines.len().saturating_sub(1))).cloned() else { return };
-                let text = view.draft.get(range.clone()).unwrap_or_default();
+                let text = text.get(range.clone()).unwrap_or_default();
                 let want = usize::from(event.column.saturating_sub(field.x + 1));
                 let (mut caret, mut used) = (range.start, 0);
                 for (at, grapheme) in text.grapheme_indices(true) {
@@ -264,6 +273,10 @@ impl App {
                 }
                 self.dispatch(Command::Chat(ChatCommand::Edit(field_edit::Command::Select { anchor: caret, caret })));
                 self.dispatch(Command::Chat(ChatCommand::Select(None)));
+            }
+            // The list keeps its highlighted row in view, so the wheel moves that.
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if self.session.state().chat_listed() => {
+                self.dispatch(Command::Chat(ChatCommand::ListMove(if event.kind == MouseEventKind::ScrollUp { -3 } else { 3 })));
             }
             MouseEventKind::ScrollUp => self.chat_scroll = self.chat_scroll.saturating_add(3).min(self.layout.chat.most),
             MouseEventKind::ScrollDown => self.chat_scroll = self.chat_scroll.saturating_sub(3),
@@ -289,6 +302,10 @@ impl App {
         }
         self.session.chat_laid_out(usize::from(width.saturating_sub(3)).max(1));
         let Some(view) = self.session.state().chat() else { return };
+        // Another conversation shows from its newest row.
+        if view.id != self.chat_of { (self.chat_of, self.chat_scroll, self.chat_seen) = (view.id, 0, 0); }
+        let Some(edited) = self.session.state().chat_field() else { return };
+        let listed = self.session.state().chat_listed();
         let has_keys = self.chat_has_keys();
         let area = Rect::new(reading.right() - width, reading.y, width, reading.height);
         reading.width -= width;
@@ -306,17 +323,18 @@ impl App {
         };
         let chips = self.session.state().chat_chips();
         let places = rows::chips(&chips.iter().map(code_core::session::ChatChip::width).collect::<Vec<_>>(), cols, 1);
-        // The composer: the draft wrapped to its rows (a cell kept for the caret at a row's end), up to
+        // The composer (the list's filter in its place): the text wrapped to its rows (a cell kept for the caret at a row's end), up to
         // COMPOSER_ROWS of them, scrolled to keep the caret's row. The transcript keeps a row whatever they take.
-        let caret = view.cursor.caret(&view.draft);
-        let (lines, caret_line) = rows::composer(&view.draft, caret, cols.saturating_sub(3).max(1));
+        let caret = edited.cursor.caret(edited.text);
+        let (lines, caret_line) = rows::composer(edited.text, caret, cols.saturating_sub(3).max(1));
         let room = usize::from(inner.height) - 1;
         let shown = lines.len().clamp(1, rows::COMPOSER_ROWS).min(room.saturating_sub(2).max(1));
         let line_first = caret_line.saturating_sub(shown - 1).min(lines.len().saturating_sub(shown));
         let chip_rows = places.last().map_or(0, |(row, _)| row + 1).min(room.saturating_sub(shown + 2));
         // What the pane asks about the caret, two columns apart, under the name it asks about: the first rows to go in a
         // short pane, that name with the last of them.
-        let asks = rows::chips(&ChatHit::ASKS.map(|hit| wrap::width(hit.label())), cols, 2);
+        let asked = self.session.state().chat_asks();
+        let asks = rows::chips(&asked.iter().map(|hit| wrap::width(hit.label())).collect::<Vec<_>>(), cols, 2);
         let ask_rows = asks.last().map_or(0, |(row, _)| row + 1).min(room.saturating_sub(shown + 3 + chip_rows));
         let target_rows = usize::from(ask_rows > 0);
         let visible = room.saturating_sub(1 + shown + chip_rows + target_rows + ask_rows);
@@ -326,10 +344,15 @@ impl App {
         let hint_y = inner.bottom() - 1;
         // The scroll counts rows up from the newest; rows added below a scrolled view leave what it shows in place.
         let most = rows.len().saturating_sub(visible);
-        if self.chat_scroll > 0 && rows.len() > self.chat_seen { self.chat_scroll += rows.len() - self.chat_seen; }
-        self.chat_seen = rows.len();
-        self.chat_scroll = self.chat_scroll.min(most);
-        let first = most - self.chat_scroll;
+        // The list shows its highlighted row instead, and leaves that scroll as it was.
+        let first = self.session.state().chat_list_first(&rows, visible).unwrap_or_else(|| {
+            if self.chat_scroll > 0 && rows.len() > self.chat_seen { self.chat_scroll += rows.len() - self.chat_seen; }
+            self.chat_seen = rows.len();
+            self.chat_scroll = self.chat_scroll.min(most);
+            most - self.chat_scroll
+        });
+        // The list's highlighted entry, whose rows share a ground.
+        let held = rows.iter().find(|r| r.kind == RowKind::Chat { at: true }).map(|r| r.turn);
         let picked = view.selection.and_then(|s| s.span(&rows));
         let mut controls: Vec<(Rect, ChatHit)> = Vec::new();
         let now = std::time::Instant::now();
@@ -337,12 +360,12 @@ impl App {
         let buf = frame.buffer_mut();
         fill(buf, area, style(p.fg, p.sidebar_bg));
         for y in area.y..area.bottom() { line(buf, Rect::new(area.x, y, 1, 1), "│", style(p.border, p.sidebar_bg)); }
-        // The title row: the buttons from the right, New Chat only where the title keeps its place.
+        // The title row: the buttons from the right, each only where the title keeps its place.
         fill(buf, Rect::new(inner.x, inner.y, inner.width, 1), style(p.fg, p.header_bg));
         let mut x = inner.right();
-        for (hit, enabled) in [(ChatHit::Close, true), (ChatHit::New, self.session.disabled(CommandId::ChatNew).is_none())] {
-            let label = hit.label();
-            let wide = wrap::width(label) as u16 + 2;
+        for (hit, enabled) in [(ChatHit::Close, true), (ChatHit::New, self.session.disabled(CommandId::ChatNew).is_none()), (ChatHit::Chats, true)] {
+            let label = self.session.state().chat_label(hit);
+            let wide = wrap::width(&label) as u16 + 2;
             if x.saturating_sub(inner.x) < wide + 6 { break; }
             x -= wide;
             let rect = Rect::new(x, inner.y, wide, 1);
@@ -350,23 +373,36 @@ impl App {
             if enabled { controls.push((rect, hit)); }
         }
         let title = if has_keys { legible(p, p.accent, p.header_bg) } else { p.fg };
-        line(buf, Rect::new(inner.x, inner.y, x - inner.x, 1), &format!(" {}", rows::TITLE), style(title, p.header_bg));
+        let named = code_core::chrome::ellipsize(&self.session.state().chat_title(), usize::from(x - inner.x).saturating_sub(2));
+        line(buf, Rect::new(inner.x, inner.y, x - inner.x, 1), &format!(" {named}"), style(title, p.header_bg));
         // The transcript: a question and what it attached on a raised ground, the answer below it.
         for (n, row) in rows.iter().skip(first).take(visible).enumerate() {
             let y = body_top + n as u16;
             let at = Rect::new(text_x, y, cols as u16, 1);
+            let ground = match row.kind {
+                RowKind::Question | RowKind::Sent => lifted,
+                _ if listed && held == Some(row.turn) => if has_keys { p.menu_selected(p.sidebar_bg) } else { lifted },
+                _ => p.sidebar_bg,
+            };
+            if ground != p.sidebar_bg { fill(buf, Rect::new(inner.x, y, inner.width, 1), style(p.fg, ground)); }
+            let dim = quiet(p, ground);
+            // What its marks do when they are pressed: a cited line, a card's view, a chat of the list.
+            for (range, mark) in &row.marks {
+                let Some(hit) = ChatHit::of(*mark, row.turn) else { continue };
+                let cell = |to: usize| wrap::width(row.text.get(..to).unwrap_or_default()).min(cols) as u16;
+                let (from, to) = (cell(range.start), cell(range.end));
+                if from < to { controls.push((Rect::new(at.x + from, y, to - from, 1), hit)); }
+            }
             match row.kind {
                 // What an Agent does now, with a light moving over it, and how long it has taken where that fits.
                 _ if row.marks.iter().any(|(_, mark)| *mark == Mark::Live) => {
-                    let ground = if row.kind == RowKind::Sent { lifted } else { p.sidebar_bg };
-                    if row.kind == RowKind::Sent { fill(buf, Rect::new(inner.x, y, inner.width, 1), style(p.fg, ground)); }
                     let wait = self.session.state().chat_wait(row.turn);
                     super::result::light(buf, at, &row.text, ground, wait.map_or(Default::default(), |w| now.saturating_duration_since(w.since())), p);
                     let Some(wait) = wait else { continue };
                     let wide = wrap::width(&row.text).min(cols);
                     let meter = wait.meter(now);
                     let end = wrap::width(&meter);
-                    if wide + 2 + end <= cols { line(buf, Rect::new(at.right() - end as u16, y, end as u16, 1), &meter, style(quiet(p, ground), ground)); }
+                    if wide + 2 + end <= cols { line(buf, Rect::new(at.right() - end as u16, y, end as u16, 1), &meter, style(dim, ground)); }
                 }
                 RowKind::Blank => {}
                 RowKind::Rule => line(buf, at, &row.text, style(p.border, p.sidebar_bg)),
@@ -375,9 +411,8 @@ impl App {
                     line(buf, at, &row.text, style(p.fg, p.bg));
                 }
                 RowKind::Question | RowKind::Sent => {
-                    let fg = if row.kind == RowKind::Sent { quiet(p, lifted) } else { p.fg };
-                    fill(buf, Rect::new(inner.x, y, inner.width, 1), style(fg, lifted));
-                    marked(buf, at, row, style(fg, lifted), lifted, p);
+                    let fg = if row.kind == RowKind::Sent { dim } else { p.fg };
+                    marked(buf, at, row, style(fg, ground), ground, p);
                 }
                 RowKind::Agent => {
                     line(buf, at, &row.text, style(dim, p.sidebar_bg));
@@ -389,21 +424,9 @@ impl App {
                         controls.push((rect, ChatHit::Copy(row.turn)));
                     }
                 }
-                RowKind::Cites => {
-                    marked(buf, at, row, style(p.fg, p.sidebar_bg), p.sidebar_bg, p);
-                    for (range, mark) in &row.marks {
-                        let hit = match mark {
-                            Mark::Cite(cite) => ChatHit::Cite { turn: row.turn, cite: *cite },
-                            Mark::Open { kind, view } => ChatHit::Open { kind: *kind, view: *view },
-                            Mark::Strong | Mark::Emphasis | Mark::Code | Mark::Link | Mark::Live => continue,
-                        };
-                        let cell = |to: usize| wrap::width(row.text.get(..to).unwrap_or_default()).min(cols) as u16;
-                        let (from, to) = (cell(range.start), cell(range.end));
-                        if from < to { controls.push((Rect::new(at.x + from, y, to - from, 1), hit)); }
-                    }
-                }
-                RowKind::Note => marked(buf, at, row, style(dim, p.sidebar_bg), p.sidebar_bg, p),
-                RowKind::Failed => marked(buf, at, row, style(legible(p, p.error, p.sidebar_bg), p.sidebar_bg), p.sidebar_bg, p),
+                RowKind::Cites | RowKind::Chat { .. } => marked(buf, at, row, style(p.fg, ground), ground, p),
+                RowKind::Note => marked(buf, at, row, style(dim, ground), ground, p),
+                RowKind::Failed => marked(buf, at, row, style(legible(p, p.error, ground), ground), ground, p),
                 RowKind::Text => marked(buf, at, row, style(p.fg, p.sidebar_bg), p.sidebar_bg, p),
                 RowKind::Heading => marked(buf, at, row, style(p.fg, p.sidebar_bg).add_modifier(Modifier::BOLD), p.sidebar_bg, p),
             }
@@ -415,7 +438,7 @@ impl App {
         }
         lenz_terminal_ui::scroll_thumb(buf, inner.right() - 1, body_top, visible as u16, (rows.len(), first, visible), style(dim, p.sidebar_bg));
         // What the `@word` at the caret offers, over the transcript's last rows: its rows come before what they cover.
-        let offered = view.mention_rows(has_keys && self.modal.is_none(), cols.saturating_sub(2), visible);
+        let offered = view.mention_rows(has_keys && !listed && self.modal.is_none(), cols.saturating_sub(2), visible);
         let ground = p.raised().0;
         for (n, row) in offered.iter().enumerate() {
             let rect = Rect::new(text_x, chips_top - (offered.len() - n) as u16, cols as u16, 1);
@@ -444,11 +467,11 @@ impl App {
         }
         // The composer, on the text's ground.
         fill(buf, field, style(p.fg, p.bg));
-        let selection = view.cursor.selection(&view.draft);
+        let selection = edited.cursor.selection(edited.text);
         let mut cursor = None;
         for (n, range) in lines.iter().skip(line_first).take(shown).enumerate() {
             let at = Rect::new(field.x + 1, field.y + n as u16, field.width.saturating_sub(2), 1);
-            let text = view.draft.get(range.clone()).unwrap_or_default();
+            let text = edited.text.get(range.clone()).unwrap_or_default();
             line(buf, at, &display::field_text(text), style(p.fg, p.bg));
             let cell = |byte: usize| display::field_width(text.get(..byte.clamp(range.start, range.end) - range.start).unwrap_or_default()).min(usize::from(at.width.saturating_sub(1))) as u16;
             if let Some(selected) = selection.as_ref().filter(|s| s.start < range.end && range.start < s.end) {
@@ -458,12 +481,12 @@ impl App {
             // The caret belongs to one row: at a wrap it starts the next.
             if range.start <= caret && (caret < range.end || line_first + n + 1 == lines.len()) { cursor = Some((at.x + cell(caret), at.y)); }
         }
-        if view.draft.is_empty() {
-            line(buf, Rect::new(field.x + 1, field.y, field.width.saturating_sub(2), 1), rows::PLACEHOLDER, style(quiet(p, p.bg), p.bg));
+        if edited.text.is_empty() {
+            line(buf, Rect::new(field.x + 1, field.y, field.width.saturating_sub(2), 1), edited.placeholder, style(quiet(p, p.bg), p.bg));
         }
         // Under it: the name at the caret in the file, and what it asks about it.
         if target_rows > 0 { line(buf, Rect::new(text_x, field.bottom(), cols as u16, 1), &self.session.chat_target(cols), style(dim, p.sidebar_bg)); }
-        for (hit, (row, columns)) in ChatHit::ASKS.into_iter().zip(asks).filter(|(_, (row, _))| *row < ask_rows) {
+        for (hit, (row, columns)) in asked.iter().copied().zip(asks).filter(|(_, (row, _))| *row < ask_rows) {
             let rect = Rect::new(text_x + columns.start as u16, field.bottom() + 1 + row as u16, columns.len() as u16, 1);
             line(buf, rect, hit.label(), style(accent, p.sidebar_bg));
             controls.push((rect, hit));
@@ -472,13 +495,13 @@ impl App {
         let mut hint = Rect::new(text_x, hint_y, cols as u16, 1);
         let cancel = format!(" {} ", ChatHit::Cancel.label());
         let wide = wrap::width(&cancel) as u16;
-        if view.running().is_some() && hint.width >= wide {
+        if !listed && view.running().is_some() && hint.width >= wide {
             let rect = Rect::new(hint.right() - wide, hint_y, wide, 1);
             line(buf, rect, &cancel, style(legible(p, p.accent, p.header_bg), p.header_bg));
             controls.push((rect, ChatHit::Cancel));
             hint.width -= wide;
         }
-        line(buf, hint, &code_core::chrome::ellipsize(self.chat_hover.and_then(ChatHit::tip).unwrap_or_else(|| view.hint(has_keys)), usize::from(hint.width)), style(dim, p.sidebar_bg));
+        line(buf, hint, &code_core::chrome::ellipsize(self.chat_hover.and_then(ChatHit::tip).unwrap_or_else(|| self.session.state().chat_hint(has_keys)), usize::from(hint.width)), style(dim, p.sidebar_bg));
         if has_keys && self.modal.is_none() && let Some(at) = cursor { frame.set_cursor_position(at); }
         geometry.chat = ChatGeometry { area, body: Rect::new(inner.x, body_top, inner.width, visible as u16), most, field, line_first, controls };
     }

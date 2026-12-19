@@ -153,7 +153,7 @@ fn tui_chat_opens_beside_the_files_asks_and_shows_the_answer_its_cited_lines_and
     assert!(a.layout.panes.iter().all(|pane_geometry| pane_geometry.text.right() <= pane.x), "no file pane draws under it");
     let field = a.layout.chat.field;
     assert!(pane.contains(ratatui::layout::Position::new(field.x, field.y)) && field.bottom() < pane.bottom(), "the composer sits at the pane's foot: {field:?} in {pane:?}");
-    for shown in [" Chat", "New Chat", "×", PLACEHOLDER, HINT, "cart.rb ×", "Ask about this project."] { assert!(screen.contains(shown), "{shown} is missing:\n{screen}"); }
+    for shown in [" Chat", "Chats", "×", PLACEHOLDER, HINT, "cart.rb ×", "Ask about this project."] { assert!(screen.contains(shown), "{shown} is missing:\n{screen}"); }
     assert_eq!(chips(&a), [("cart.rb ×".to_owned(), ChipKind::Follows)], "the editor's file goes with the question");
 
     // A question typed and sent with Enter; the answer is laid out from its Markdown.
@@ -465,14 +465,14 @@ fn tui_chat_scrolls_by_keys_and_the_wheel_within_its_rows_and_a_sent_question_sh
     for _ in 0..5 { press(&mut a, KeyCode::Up); }
     press(&mut a, KeyCode::Esc);
     let screen = draw_screen(&mut a, 120, 30);
-    assert!(a.focus == Focus::Text && a.chat_scroll == 5 && screen.contains("New Chat"), "{screen}");
+    assert!(a.focus == Focus::Text && a.chat_scroll == 5 && screen.contains("Chats"), "{screen}");
     // × closes a scrolled pane; shown again it draws within its rows.
     press_control(&mut a, ChatHit::Close);
     draw(&mut a, 120, 30);
     assert!(a.layout.chat.area.is_empty() && a.session.state().chat().is_some_and(|c| !c.shown));
     palette(&mut a, "AI Chat");
     let screen = draw_screen(&mut a, 120, 30);
-    assert!(a.focus == Focus::Chat && a.chat_scroll <= a.layout.chat.most && screen.contains("New Chat"), "{screen}");
+    assert!(a.focus == Focus::Chat && a.chat_scroll <= a.layout.chat.most && screen.contains("Chats"), "{screen}");
     unchanged(&mut a, &root);
 }
 
@@ -572,7 +572,7 @@ fn tui_chat_survives_tiny_terminals_and_shows_alone_where_the_files_have_no_room
             let (pane, files, field, body) = (a.layout.chat.area, a.layout.reading, a.layout.chat.field, a.layout.chat.body);
             assert!(pane.right() <= w && pane.bottom() <= h, "{w}x{h}: {pane:?}");
             if pane.is_empty() {
-                assert!(a.focus == Focus::Text && !screen.contains(PLACEHOLDER) && !screen.contains("New Chat"), "{w}x{h}: a pane that is not drawn has no keys");
+                assert!(a.focus == Focus::Text && !screen.contains(PLACEHOLDER) && !screen.contains("Chats"), "{w}x{h}: a pane that is not drawn has no keys");
                 continue;
             }
             assert!(pane.width >= 12 && pane.height >= 4 && body.height >= 1 && field.height >= 1, "{w}x{h}: {pane:?} {body:?} {field:?}");
@@ -690,7 +690,7 @@ fn tui_ai_features_off_takes_the_chat_pane_and_its_commands_away() {
     assert!(!a.session.state().ai_on() && a.session.state().chat().is_none());
     let screen = draw_screen(&mut a, 120, 30);
     assert!(a.focus == Focus::Text && a.layout.chat.area.is_empty() && a.layout.reading.right() == 120, "the files have the pane's columns back");
-    for gone in ["Why to_i?", "New Chat", PLACEHOLDER, HINT] { assert!(!screen.contains(gone), "{gone} still shows:\n{screen}"); }
+    for gone in ["Why to_i?", "Chats", PLACEHOLDER, HINT] { assert!(!screen.contains(gone), "{gone} still shows:\n{screen}"); }
     press(&mut a, KeyCode::F(10));
     let labels: Vec<String> = a.choices().into_iter().map(|c| c.label).collect();
     for id in [CommandId::AiChat, CommandId::ChatNew, CommandId::ChatAddSelection, CommandId::ChatCopyAnswer, CommandId::ChatCopySelection, CommandId::WidenChat, CommandId::NarrowChat] {
@@ -1014,5 +1014,80 @@ fn tui_chat_text_is_selected_by_drags_and_double_presses_and_copied() {
     let field = a.layout.chat.field;
     click(&mut a, field.x + 1, field.y);
     assert_eq!(a.session.disabled(CommandId::ChatCopySelection), Some("Select text of the chat with the mouse first"));
+    unchanged(&mut a, &root);
+}
+
+#[test]
+fn tui_chats_are_listed_in_the_pane_filtered_scrolled_opened_and_deleted() {
+    use code_core::agent::chat::list::Target;
+    use code_core::session::ChatCommand;
+    let dir = tempfile::tempdir().unwrap();
+    let agent = scripted(vec![answer("It is cast.", &[])]);
+    let (mut a, root) = chat_app(dir.path(), LOCAL, agent.clone());
+    palette(&mut a, "AI Chat");
+    let mut ids = Vec::new();
+    for n in 0..30 {
+        ask(&mut a, &format!("Question {n}?"));
+        ids.push(a.session.state().chat().unwrap().id);
+        a.dispatch(Command::Chat(ChatCommand::New));
+    }
+    // One more goes on while the list shows.
+    agent.hold.store(true, Ordering::Relaxed);
+    typed(&mut a, "And this?");
+    press(&mut a, KeyCode::Enter);
+    settle(&mut a, |a| a.session.state().agent_works(true));
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains(" And this?") && screen.contains(" Chats  New  × "), "the conversation's name is the title:\n{screen}");
+    press_control(&mut a, ChatHit::Chats);
+    let screen = draw_screen(&mut a, 120, 30);
+    for shown in [" Back  New  × ", "And this?", "Question 29?", "now  ×", "Filter chats", "Enter open"] { assert!(screen.contains(shown), "{shown} is missing:\n{screen}"); }
+    for gone in [PLACEHOLDER, HINT, "cart.rb ×", ChatHit::ASKS[0].label()] { assert!(!screen.contains(gone), "{gone} belongs to the conversation:\n{screen}"); }
+    shot(&mut a, 120, 30, "chats");
+
+    // The wheel moves the highlight and stops at the last row, which is in view.
+    let body = a.layout.chat.body;
+    for _ in 0..40 { mouse(&mut a, MouseEventKind::ScrollDown, body.x + 2, body.y + 2); }
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("Delete all chats of this") && screen.contains("Question 0?") && !screen.contains("Question 29?"), "{screen}");
+    // Typing filters; the arrows and Enter open one, with the keys still the pane's.
+    typed(&mut a, "question 12");
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("Question 12?") && !screen.contains("Question 11?") && draft(&a).is_empty(), "{screen}");
+    press(&mut a, KeyCode::Enter);
+    draw(&mut a, 120, 30);
+    assert!(a.session.state().chat().unwrap().id == ids[12] && a.focus == Focus::Chat && status(&a) == Some(Status::Done));
+
+    // A press on a row opens it; its × asks first, and Keep keeps it.
+    palette(&mut a, "Chats…");
+    press_control(&mut a, ChatHit::Delete(Target::Chat(ids[28])));
+    assert!(draw_screen(&mut a, 120, 30).contains("Delete this chat?"));
+    shot(&mut a, 120, 30, "chats-delete");
+    press_control(&mut a, ChatHit::Keep);
+    assert!(!draw_screen(&mut a, 120, 30).contains("Delete this chat?") && has(&a, ChatHit::Show(ids[28])));
+    press_control(&mut a, ChatHit::Delete(Target::Chat(ids[28])));
+    press_control(&mut a, ChatHit::DeleteNow);
+    draw(&mut a, 120, 30);
+    assert!(!has(&a, ChatHit::Show(ids[28])) && has(&a, ChatHit::Show(ids[27])));
+    // Any size: nothing is drawn outside the pane, and a pane that is too small has no keys.
+    for (w, h) in [(120u16, 30u16), (80, 10), (72, 8), (60, 6), (48, 5), (40, 12), (30, 8), (20, 6), (16, 4), (8, 3), (1, 1)] {
+        a.focus = Focus::Chat;
+        a.dispatch(Command::Chat(ChatCommand::Delete(Some(Target::All))));
+        draw(&mut a, w, h);
+        let pane = a.layout.chat.area;
+        assert!(a.layout.chat.controls.iter().all(|(rect, _)| pane.contains(ratatui::layout::Position::new(rect.x, rect.y)) && rect.right() <= pane.right()), "{w}x{h}: {:?}", a.layout.chat.controls);
+    }
+    draw(&mut a, 120, 30);
+    // The smallest pane gave its keys away; with them back, Esc keeps the chats.
+    a.focus = Focus::Chat;
+    press(&mut a, KeyCode::Esc);
+    // The highlight stays on the last row, which deletes them all: PageUp goes back to the newest.
+    assert!(!has(&a, ChatHit::Show(ids[27])));
+    for _ in 0..3 { press(&mut a, KeyCode::PageUp); }
+    press_control(&mut a, ChatHit::Show(ids[27]));
+    draw(&mut a, 120, 30);
+    assert!(a.session.state().chat().unwrap().id == ids[27] && !a.session.state().chat_listed() && a.focus == Focus::Chat);
+    agent.hold.store(false, Ordering::Relaxed);
+    settle(&mut a, |a| a.session.state().chats_news() == 1);
+    assert!(draw_screen(&mut a, 120, 30).contains("Chats (1)"));
     unchanged(&mut a, &root);
 }

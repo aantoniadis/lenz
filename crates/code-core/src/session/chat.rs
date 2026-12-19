@@ -8,7 +8,7 @@
 //! cancelled or older question is dropped. A question that ends without an answer returns to an empty composer.
 use super::*;
 use super::lineage_work::{NO_PROJECT, NO_PROJECT_FILE};
-use crate::agent::chat::{mention::{self, Mention}, rows, Attached, Card, CardKind, ChatView, Kept, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
+use crate::agent::chat::{list::{self, ChatList, Entry, Target}, mention::{self, Mention}, rows, Attached, Card, CardKind, ChatView, Kept, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
 use crate::agent::lineage::Status;
 use crate::agent::chat::select::Selection;
 use crate::agent::wait::Wait;
@@ -26,6 +26,7 @@ const NO_ANSWER: &str = "The chat has no answer yet";
 const NO_SELECTION: &str = "Select text of the chat with the mouse first";
 const HIDDEN: &str = "The chat is not shown";
 const EMPTY: &str = "The chat has no conversation yet";
+const NO_CHATS: &str = "This project has no chats";
 const NO_MESSAGE: &str = "Type a question first";
 const NO_ENTRY: &str = "Highlight a file or folder in the explorer";
 /// What an adapter says of dropped paths that are not the project's.
@@ -69,6 +70,17 @@ pub enum ChatCommand {
     New,
     /// Show the conversation of that number ([`ChatView::id`]).
     Show(u64),
+    /// Show the list of the conversations in the transcript's place, or go back from it.
+    List,
+    /// Move the list's highlight by rows: one past an end goes round, a longer move stops there.
+    ListMove(isize),
+    /// Go back a step: keep what the list asks to delete, else clear its filter, else show the conversation.
+    ListBack,
+    /// Ask in the list whether to delete a conversation, or all of them; None: the highlighted one, or the shown one
+    /// while the list is closed.
+    Delete(Option<Target>),
+    /// Delete what the list asks about.
+    DeleteNow,
     /// Show the closed Lineage or Sketch of a card again.
     Reopen { kind: CardKind, view: u64 },
     /// Open the lines an answer cites.
@@ -86,6 +98,14 @@ pub enum ChatCommand {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChatHit {
     New,
+    /// The list of conversations, and back.
+    Chats,
+    /// A conversation in the list.
+    Show(u64),
+    /// What asks to delete one, or all of them; then the answers.
+    Delete(Target),
+    DeleteNow,
+    Keep,
     Close,
     Cancel,
     /// Copy a turn's answer.
@@ -119,10 +139,25 @@ impl ChatHit {
     /// The row under the composer, in order: what the pane asks about the name or the method at the caret.
     pub const ASKS: [ChatHit; 3] = [ChatHit::Ask(CommandId::LineageCameFrom), ChatHit::Ask(CommandId::LineageGoesTo), ChatHit::Ask(CommandId::SketchCase)];
 
+    /// What a press on a marked part of the transcript's (or the list's) row of turn `turn` does, if anything.
+    pub fn of(mark: rows::Mark, turn: usize) -> Option<ChatHit> {
+        use rows::Mark;
+        Some(match mark {
+            Mark::Cite(cite) => ChatHit::Cite { turn, cite },
+            Mark::Open { kind, view } => ChatHit::Open { kind, view },
+            Mark::Chat(id) => ChatHit::Show(id),
+            Mark::Forget(target) => ChatHit::Delete(target),
+            Mark::DeleteNow => ChatHit::DeleteNow,
+            Mark::Keep => ChatHit::Keep,
+            Mark::Strong | Mark::Emphasis | Mark::Code | Mark::Link | Mark::Live | Mark::Dim => return None,
+        })
+    }
+
     /// What the control shows. A chip's parts and a cited line show their own text.
     pub fn label(self) -> &'static str {
         match self {
-            ChatHit::New => "New Chat",
+            ChatHit::New => "New",
+            ChatHit::Chats => list::TITLE,
             ChatHit::Close => "×",
             ChatHit::Cancel => "Cancel",
             ChatHit::Copy(_) => "Copy",
@@ -131,7 +166,7 @@ impl ChatHit {
             ChatHit::Ask(CommandId::SketchCase) => "Sketch",
             ChatHit::Ask(id) => id.label(),
             ChatHit::Open { kind, .. } => kind.open_label(),
-            ChatHit::Cite { .. } | ChatHit::Remove(_) | ChatHit::Pin | ChatHit::Mention(_) => "",
+            ChatHit::Cite { .. } | ChatHit::Remove(_) | ChatHit::Pin | ChatHit::Mention(_) | ChatHit::Show(_) | ChatHit::Delete(_) | ChatHit::DeleteNow | ChatHit::Keep => "",
         }
     }
 
@@ -149,6 +184,11 @@ impl ChatHit {
     pub fn act(self) -> ChatAct {
         ChatAct::Do(match self {
             ChatHit::New => ChatCommand::New,
+            ChatHit::Chats => ChatCommand::List,
+            ChatHit::Show(id) => ChatCommand::Show(id),
+            ChatHit::Delete(target) => ChatCommand::Delete(Some(target)),
+            ChatHit::DeleteNow => ChatCommand::DeleteNow,
+            ChatHit::Keep => ChatCommand::ListBack,
             ChatHit::Close => ChatCommand::Close,
             ChatHit::Cancel => ChatCommand::Cancel,
             ChatHit::Copy(turn) => ChatCommand::Copy(Some(turn)),
@@ -230,8 +270,17 @@ impl ChatKey {
     /// Whether `id` is one of the pane's own commands: its binding runs it from the composer, and chosen from a menu
     /// the composer opened it leaves the keys in the composer (AI Chat hides the pane instead).
     pub fn own(id: CommandId) -> bool {
-        matches!(id, CommandId::AiChat | CommandId::ChatNew | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::ChatCopySelection | CommandId::WidenChat | CommandId::NarrowChat)
+        matches!(id, CommandId::AiChat | CommandId::ChatNew | CommandId::ChatList | CommandId::ChatDelete | CommandId::ChatDeleteAll | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::ChatCopySelection | CommandId::WidenChat | CommandId::NarrowChat)
     }
+}
+
+/// The text the pane edits: the composer's, or the list's filter.
+#[derive(Clone, Copy, Debug)]
+pub struct ChatField<'a> {
+    pub text: &'a str,
+    pub cursor: field_edit::Cursor,
+    /// What it shows while it is empty.
+    pub placeholder: &'static str,
 }
 
 /// What a chat worker reports.
@@ -273,6 +322,9 @@ fn command_of(id: CommandId) -> Option<ChatCommand> {
         CommandId::ChatAddSelection => ChatCommand::AddSelection,
         CommandId::ChatAddExplorerEntry => ChatCommand::AddExplorerEntry,
         CommandId::ChatNew => ChatCommand::New,
+        CommandId::ChatList => ChatCommand::List,
+        CommandId::ChatDelete => ChatCommand::Delete(None),
+        CommandId::ChatDeleteAll => ChatCommand::Delete(Some(Target::All)),
         CommandId::CancelChat => ChatCommand::Cancel,
         CommandId::ChatCopyAnswer => ChatCommand::Copy(None),
         CommandId::ChatCopySelection => ChatCommand::CopySelection,
@@ -294,6 +346,53 @@ impl State {
 
     /// The question `request`, in whichever conversation asked it.
     fn chat_turn(&mut self, request: u64) -> Option<&mut Turn> { self.chats_mut().find_map(|v| v.turn_mut(request)) }
+
+    /// Whether the pane shows the list of conversations in the transcript's place.
+    pub fn chat_listed(&self) -> bool { self.chat_list.is_some() }
+
+    /// What the list shows: the conversations that hold something and match its filter, the one used last first, then
+    /// the row that deletes them all.
+    fn chat_entries(&self) -> Vec<Entry> {
+        let Some(list) = &self.chat_list else { return Vec::new() };
+        let mut entries: Vec<Entry> = self.chat_conversations().filter(|v| !v.blank())
+            .map(|v| Entry { target: Target::Chat(v.id), title: v.title(), used: v.used, going: v.going() }).filter(|e| list.shows(&e.title)).collect();
+        entries.sort_by_key(|e| std::cmp::Reverse((e.used, match e.target { Target::Chat(id) => id, Target::All => 0 })));
+        if !entries.is_empty() && list.filter.trim().is_empty() { entries.push(Entry { target: Target::All, title: "Delete all chats of this project…".into(), used: 0, going: list::Going::Rests }); }
+        entries
+    }
+
+    /// The pane's title: what the conversation is called.
+    pub fn chat_title(&self) -> String {
+        if self.chat_listed() { return list::TITLE.into(); }
+        self.chat.as_ref().filter(|v| !v.turns.is_empty()).map_or_else(|| rows::TITLE.into(), |v| rows::visible(&v.title()).into_owned())
+    }
+
+    /// What a control of the pane's title row shows: Chats with how many answers nobody has seen, Back in the list.
+    pub fn chat_label(&self, hit: ChatHit) -> std::borrow::Cow<'static, str> {
+        if hit == ChatHit::Chats && self.chat_listed() { return "Back".into(); }
+        match self.chats_news() { news if news > 0 && hit == ChatHit::Chats => format!("{} ({news})", hit.label()).into(), _ => hit.label().into() }
+    }
+
+    /// The text the pane edits, its caret and what it shows while empty.
+    pub fn chat_field(&self) -> Option<ChatField<'_>> {
+        let view = self.chat.as_ref()?;
+        Some(match &self.chat_list {
+            Some(list) => ChatField { text: &list.filter, cursor: list.cursor, placeholder: list::PLACEHOLDER },
+            None => ChatField { text: &view.draft, cursor: view.cursor, placeholder: rows::PLACEHOLDER },
+        })
+    }
+
+    /// What the pane asks about the caret, under the composer: nothing under the list.
+    pub fn chat_asks(&self) -> &'static [ChatHit] { if self.chat_listed() { &[] } else { &ChatHit::ASKS } }
+
+    /// What the pane's keys do, under the composer while it has them.
+    pub fn chat_hint(&self, has_keys: bool) -> &'static str {
+        match &self.chat_list { Some(list) if has_keys => list.hint(), Some(_) => "", None => self.chat.as_ref().map_or("", |v| v.hint(has_keys)) }
+    }
+
+    /// The first of the list's rows that a pane with `visible` of them shows; None while the transcript shows, whose
+    /// scroll is the adapter's.
+    pub fn chat_list_first(&self, rows: &[rows::Row], visible: usize) -> Option<usize> { self.chat_listed().then(|| list::first(rows, visible)) }
 
     /// How many other conversations have an answer (or a failure) nobody has seen.
     pub fn chats_news(&self) -> usize { self.chats.iter().filter(|v| v.news).count() }
@@ -351,6 +450,7 @@ impl State {
     /// Sketch says what that view says now.
     pub fn chat_rows(&self, cols: usize) -> Vec<rows::Row> {
         let Some(view) = &self.chat else { return Vec::new() };
+        if let Some(list) = &self.chat_list { return list::rows(&self.chat_entries(), list, crate::recovery::now(), cols); }
         let live = view.has_cards().then(|| self.chat_live()).flatten();
         rows::transcript(view, live.as_ref().map(|(card, _)| card), cols)
     }
@@ -359,6 +459,11 @@ impl State {
     pub fn chat_stamp(&self) -> u64 {
         use std::hash::{Hash, Hasher};
         let Some(view) = &self.chat else { return 0 };
+        if let Some(list) = &self.chat_list {
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            (self.chat_entries(), &list.filter, list.at, list.asks, crate::recovery::now() / 60).hash(&mut hash);
+            return hash.finish();
+        }
         // Only a chat that keeps a card reads a view.
         if !view.has_cards() { return view.stamp(); }
         let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -366,17 +471,19 @@ impl State {
         hash.finish()
     }
 
-    /// The waits of the questions an Agent or Lenz works on now: the chat's, the Lineage's, the Sketch's Cases.
+    /// The waits of the questions the pane shows at work: the conversation's (in the list, every one's), the Lineage's,
+    /// the Sketch's Cases.
     fn agent_waits(&self) -> impl Iterator<Item = &Wait> {
-        let chat = self.chat.as_ref().and_then(ChatView::running).filter(|t| t.status.works()).map(|t| &t.wait);
+        let shown = if self.chat_listed() { usize::MAX } else { 1 };
+        let chat = self.chat_conversations().take(shown).filter_map(ChatView::running).filter(|t| t.status.works()).map(|t| &t.wait);
         let lineage = self.lineage.as_ref().filter(|v| v.status.works()).map(|v| &v.wait);
         let sketch = self.sketch.iter().flat_map(|v| &v.runs).filter(|r| r.status.works()).map(|r| &r.wait);
-        chat.into_iter().chain(lineage).chain(sketch)
+        chat.chain(lineage).chain(sketch)
     }
 
     /// The selected text of the transcript, while the pane shows it and its rows still say it.
     pub fn chat_selected_text(&self) -> Option<String> {
-        let selection = self.chat.as_ref().filter(|v| v.shown)?.selection?;
+        let selection = self.chat.as_ref().filter(|v| v.shown && !self.chat_listed())?.selection?;
         selection.text(&self.chat_rows(selection.cols()))
     }
 
@@ -389,6 +496,10 @@ impl State {
 
     /// The wait a transcript row marked [`rows::Mark::Live`] shows: its question's, or its card's view's.
     pub fn chat_wait(&self, turn: usize) -> Option<&Wait> {
+        if self.chat_listed() {
+            let Target::Chat(id) = self.chat_entries().get(turn)?.target else { return None };
+            return self.chat_conversations().find(|v| v.id == id)?.running().map(|t| &t.wait);
+        }
         let turn = self.chat.as_ref()?.turns.get(turn)?;
         match turn.card.as_ref().map(|c| c.kind) {
             None => Some(&turn.wait),
@@ -426,6 +537,7 @@ impl State {
 
     /// The pane's chips, in order: what is attached, then the editor's file once the chat stopped following it.
     pub fn chat_chips(&self) -> Vec<ChatChip> {
+        if self.chat_listed() { return Vec::new(); }
         let name = |reference: &Reference| lenz_content::display::field_text(&reference.label()).into_owned();
         let mut chips: Vec<ChatChip> = self.chat_attached().iter().enumerate()
             .map(|(index, a)| ChatChip { name: name(&a.reference), kind: if a.follows { ChipKind::Follows } else { ChipKind::Pinned }, index: Some(index) }).collect();
@@ -459,7 +571,7 @@ impl Session {
     pub fn chat_sent_for_test(&self) -> &[(String, String)] { &self.chat_env.sent }
 
     /// The command a chat menu item runs.
-    pub(crate) fn chat_command_of(id: CommandId) -> Option<ChatCommand> { command_of(id) }
+    pub fn chat_command_of(id: CommandId) -> Option<ChatCommand> { command_of(id) }
 
     /// What a key does in the composer, the same in both adapters; `None` when the composer ignores it.
     pub fn chat_key(&self, key: &field_edit::Key) -> Option<Command> {
@@ -481,6 +593,7 @@ impl Session {
             Some(id) if ChatKey::own(id) => return ChatKey::Run(id),
             _ => {}
         }
+        if let Some(list) = self.state.chat_list.as_ref().filter(|_| self.state.chat.as_ref().is_some_and(|v| v.shown)) { return Self::chat_list_key(list, key); }
         // While the composer's `@word` offers files, these keys are the list's. Enter waits for a list still being
         // ranked: it neither sends the half-typed name nor attaches what another name offered.
         if let Some(mention) = self.state.chat.as_ref().filter(|v| v.shown).and_then(|v| v.mention()) {
@@ -506,9 +619,33 @@ impl Session {
         }
     }
 
+    /// What a key does while the list is open: it moves in it, opens or deletes a conversation, or filters.
+    fn chat_list_key(list: &ChatList, key: &field_edit::Key) -> ChatKey {
+        let run = |command| ChatKey::Do(Command::Chat(command));
+        match key.name {
+            "escape" => run(ChatCommand::ListBack),
+            "f10" => ChatKey::Menu,
+            "tab" => ChatKey::Ignored,
+            "up" => run(ChatCommand::ListMove(-1)),
+            "down" => run(ChatCommand::ListMove(1)),
+            "pageup" => run(ChatCommand::ListMove(-list::PAGE)),
+            "pagedown" => run(ChatCommand::ListMove(list::PAGE)),
+            "enter" => run(ChatCommand::Send),
+            // With nothing after the caret to take, Delete is the list's.
+            "delete" if list.cursor.selection(&list.filter).is_none() && list.cursor.caret(&list.filter) == list.filter.len() => run(ChatCommand::Delete(None)),
+            _ => key.command().map_or(ChatKey::Ignored, |c| run(ChatCommand::Edit(c))),
+        }
+    }
+
     /// What AI Chat does: it shows the pane, which then takes the keys, or from the pane it hides it.
     pub fn chat_toggle(&self, has_keys: bool) -> ChatCommand {
         if has_keys && self.state.chat.as_ref().is_some_and(|v| v.shown) { ChatCommand::Close } else { ChatCommand::Open }
+    }
+
+    /// What Chats… and the commands that delete dispatch before the pane takes the keys. Chats… goes back from an open
+    /// list only where the pane has them already.
+    pub fn chat_list_command(&self, id: CommandId, has_keys: bool) -> Option<ChatCommand> {
+        command_of(id).filter(|command| *command != ChatCommand::List || has_keys || !self.state.chat_listed())
     }
 
     pub(super) fn chat_disabled(&self, id: CommandId) -> Option<&'static str> {
@@ -516,7 +653,9 @@ impl Session {
         match id {
             CommandId::ChatAddSelection => self.state.chat_follow().is_none().then_some(NO_PROJECT_FILE),
             CommandId::ChatAddExplorerEntry => self.explorer_path().is_none().then_some(NO_ENTRY),
-            CommandId::ChatNew => view.is_none_or(|v| v.turns.is_empty() && v.pinned.is_empty()).then_some(EMPTY),
+            CommandId::ChatNew => (!self.state.chat_listed() && view.is_none_or(|v| v.turns.is_empty() && v.pinned.is_empty())).then_some(EMPTY),
+            CommandId::ChatDelete => self.chat_doomed().is_none().then_some(EMPTY),
+            CommandId::ChatDeleteAll => self.state.chat_conversations().all(ChatView::blank).then_some(NO_CHATS),
             CommandId::CancelChat => view.is_none_or(|v| v.running().is_none()).then_some(NOT_RUNNING),
             CommandId::ChatCopyAnswer => view.is_none_or(|v| v.turns.iter().all(|t| t.answer.is_none())).then_some(NO_ANSWER),
             CommandId::ChatCopySelection => self.state.chat_selected_text().is_none().then_some(NO_SELECTION),
@@ -535,9 +674,15 @@ impl Session {
             ChatCommand::Close => {
                 let Some(view) = self.state.chat.as_mut().filter(|v| v.shown) else { return Effect::default() };
                 view.shown = false;
+                self.state.chat_list = None;
                 repaint
             }
             ChatCommand::Edit(edit) => {
+                if let Some(list) = self.state.chat_list.as_mut() {
+                    let outcome = list.cursor.execute_limited(&mut list.filter, edit, MAX_MESSAGE_BYTES);
+                    (list.at, list.asks) = (None, false);
+                    return Effect { repaint: true, copy: outcome.copy, ..Effect::default() };
+                }
                 let Some(view) = self.state.chat.as_mut() else { return Effect::default() };
                 // A paste keeps its line breaks as spaces: the composer is one line, wrapped.
                 let mut text = std::mem::take(&mut view.draft);
@@ -546,6 +691,7 @@ impl Session {
                 self.chat_mention(false);
                 Effect { repaint: true, copy: outcome.copy, ..Effect::default() }
             }
+            ChatCommand::Send if self.state.chat_listed() => self.chat_list_enter(),
             ChatCommand::Send => self.chat_send(),
             ChatCommand::Cancel => {
                 let Some((turn, view)) = self.state.chat.as_ref().and_then(|v| Some((v.running()?, v))) else { return Effect::default() };
@@ -589,9 +735,42 @@ impl Session {
             }
             ChatCommand::New => self.chat_new(),
             ChatCommand::Show(id) => {
+                if self.state.chat.as_ref().is_some_and(|v| v.id == id) { self.state.chat_list = None; return repaint; }
                 let Some(at) = self.state.chats.iter().position(|v| v.id == id) else { return Effect::default() };
                 let view = self.state.chats.remove(at);
                 self.chat_show(view)
+            }
+            ChatCommand::List => {
+                let open = self.state.chat_list.take().is_none();
+                let view = self.state.chat.get_or_insert_with(ChatView::new);
+                view.shown = true;
+                if open { self.chat_list_open(Some(Target::Chat(self.state.conversation()))); }
+                repaint
+            }
+            ChatCommand::ListMove(by) => {
+                let entries = self.state.chat_entries();
+                let (Some(list), Some(last)) = (self.state.chat_list.as_mut(), entries.len().checked_sub(1)) else { return Effect::default() };
+                let to = list.index(&entries).checked_add_signed(by).filter(|to| *to <= last);
+                list.at = Some(entries[to.unwrap_or(if (by > 0) == (by.abs() > 1) { last } else { 0 })].target);
+                list.asks = false;
+                repaint
+            }
+            ChatCommand::ListBack => {
+                let Some(list) = self.state.chat_list.as_mut() else { return Effect::default() };
+                if list.asks { list.asks = false; } else if !list.filter.is_empty() { *list = ChatList::default(); } else { self.state.chat_list = None; }
+                repaint
+            }
+            ChatCommand::Delete(target) => {
+                let Some(target) = target.or_else(|| self.chat_doomed()).filter(|t| match t { Target::Chat(id) => self.state.chat_conversations().any(|v| v.id == *id && !v.blank()), Target::All => !self.state.chat_conversations().all(ChatView::blank) }) else { return Effect::default() };
+                let view = self.state.chat.get_or_insert_with(ChatView::new);
+                view.shown = true;
+                if !self.state.chat_entries().iter().any(|e| e.target == target) { self.chat_list_open(None); }
+                if let Some(list) = self.state.chat_list.as_mut() { (list.at, list.asks) = (Some(target), true); }
+                repaint
+            }
+            ChatCommand::DeleteNow => {
+                let Some(target) = self.chat_doomed().filter(|_| self.state.chat_list.as_ref().is_some_and(|l| l.asks)) else { return Effect::default() };
+                self.chat_delete(target)
             }
             ChatCommand::Reopen { kind, view } => self.chat_reopen(kind, view),
             ChatCommand::Copy(turn) => {
@@ -605,7 +784,8 @@ impl Session {
                 Effect { repaint: true, copy: Some(answer), ..Effect::default() }
             }
             ChatCommand::Select(selection) => {
-                // One selection at a time: what Copy takes is what the pane shows.
+                // Only the conversation's text is selected, and one selection at a time: what Copy takes is what shows.
+                if self.state.chat_listed() { return Effect::default(); }
                 if let Some(view) = self.state.chat.as_mut() { view.selection = selection; view.cursor.anchor = None; }
                 Effect { repaint: true, ..Effect::default() }
             }
@@ -627,6 +807,8 @@ impl Session {
 
     /// Attaches `reference` for the next questions, showing the pane.
     fn chat_add(&mut self, reference: Reference) -> Effect {
+        // The composer shows what was attached.
+        self.state.chat_list = None;
         let view = self.state.chat.get_or_insert_with(ChatView::new);
         view.shown = true;
         if view.pinned.contains(&reference) {
@@ -796,6 +978,8 @@ impl Session {
 
     /// New Chat: another conversation, with what is typed. The one before it goes on.
     fn chat_new(&mut self) -> Effect {
+        // From the list, an empty conversation already there is the new one.
+        if self.state.chat.as_ref().is_some_and(|v| v.turns.is_empty() && v.pinned.is_empty()) && self.state.chat_list.take().is_some() { return Effect { repaint: true, ..Effect::default() }; }
         let mut view = ChatView { id: self.chat_env.number(), ..ChatView::new() };
         if let Some(old) = self.state.chat.as_mut() { (view.draft, view.cursor) = (std::mem::take(&mut old.draft), std::mem::take(&mut old.cursor)); }
         self.chat_show(view)
@@ -804,6 +988,7 @@ impl Session {
     /// Shows `view` in the pane. The conversation it showed goes on beside it, unless it holds nothing.
     fn chat_show(&mut self, mut view: ChatView) -> Effect {
         (view.shown, view.news) = (true, false);
+        self.state.chat_list = None;
         if let Some(mut old) = self.state.chat.replace(view) {
             if old.blank() { self.chat_env.runner.end(old.id); } else {
                 (old.shown, old.selection, old.mention) = (false, None, None);
@@ -811,6 +996,56 @@ impl Session {
             }
         }
         self.chat_forget_mention();
+        Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// Opens the list at `at`, in the transcript's and the composer's place.
+    fn chat_list_open(&mut self, at: Option<Target>) {
+        self.state.chat_list = Some(ChatList { at, ..ChatList::default() });
+        if let Some(view) = self.state.chat.as_mut() { view.selection = None; }
+    }
+
+    /// What Delete Chat… asks about: the list's highlighted row, else the shown conversation.
+    fn chat_doomed(&self) -> Option<Target> {
+        let Some(list) = &self.state.chat_list else { return self.state.chat.as_ref().filter(|v| !v.blank()).map(|v| Target::Chat(v.id)) };
+        let entries = self.state.chat_entries();
+        entries.get(list.index(&entries)).map(|e| e.target)
+    }
+
+    /// Enter in the list: it deletes what the list asks about, else opens the highlighted conversation.
+    fn chat_list_enter(&mut self) -> Effect {
+        if self.state.chat_list.as_ref().is_some_and(|l| l.asks) { return self.chat(ChatCommand::DeleteNow); }
+        match self.chat_doomed() {
+            Some(Target::Chat(id)) => self.chat(ChatCommand::Show(id)),
+            Some(Target::All) => self.chat(ChatCommand::Delete(Some(Target::All))),
+            None => Effect::default(),
+        }
+    }
+
+    /// Deletes a conversation, or every one that holds something: its question stops and its Agent process ends. An
+    /// empty one takes the shown one's place, and the list stays open.
+    fn chat_delete(&mut self, target: Target) -> Effect {
+        let doomed: Vec<(u64, String)> = self.state.chat_conversations().filter(|v| !v.blank() && (target == Target::All || target == Target::Chat(v.id))).map(|v| (v.id, v.title())).collect();
+        for (id, _) in &doomed {
+            let gone = if self.state.conversation() == *id {
+                let next = ChatView { id: self.chat_env.number(), ..ChatView::new() };
+                self.state.chat.replace(next)
+            } else { self.state.chats.iter().position(|v| v.id == *id).map(|at| self.state.chats.remove(at)) };
+            let Some(gone) = gone else { continue };
+            gone.cancel.cancel();
+            self.chat_env.runner.end(*id);
+            if gone.running().is_some_and(|t| t.status == Status::Confirming) { self.drop_consent(); }
+        }
+        // An open Lineage or Sketch of one that is gone goes on in the shown one.
+        let now = self.state.conversation();
+        for of in self.state.lineage.as_mut().map(|v| &mut v.conversation).into_iter().chain(self.state.sketch.as_mut().map(|v| &mut v.conversation)) {
+            if doomed.iter().any(|(id, _)| id == of) { *of = now; }
+        }
+        self.state.chat_list = Some(ChatList::default());
+        self.state.messages.push(match &doomed[..] {
+            [(_, title)] => format!("Deleted the chat “{}”", crate::chrome::ellipsize(title, 40)),
+            more => format!("Deleted {} chats of this project", more.len()),
+        });
         Effect { repaint: true, ..Effect::default() }
     }
 
@@ -823,6 +1058,7 @@ impl Session {
         let confirming = self.state.chat_conversations().filter_map(ChatView::running).any(|t| t.status == Status::Confirming);
         for view in self.state.chat_conversations() { view.cancel.cancel(); }
         self.state.chats.clear();
+        self.state.chat_list = None;
         let id = self.chat_env.number();
         if let Some(old) = self.state.chat.take() { self.state.chat = Some(ChatView { id, shown: old.shown, draft: old.draft, cursor: old.cursor, mention: old.mention, ..ChatView::new() }); }
         self.chat_forget_mention();
