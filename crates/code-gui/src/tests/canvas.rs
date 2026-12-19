@@ -4,9 +4,10 @@
 use super::*;
 use super::chat::{chat_fixture_with, draft, open_chat};
 use super::lineage::{lineage_fixture, opened};
-use crate::canvas::{CanvasLayout, Hit};
+use crate::canvas::CanvasLayout;
 use code_core::agent::canvas::chart::{Face, Plate, StopBox};
 use code_core::agent::canvas::CanvasId;
+use code_core::agent::canvas::page::Hit;
 use code_core::session::lineage_demo::LOCAL;
 use code_core::session::{CanvasCommand, ChatCommand, ScriptedAgent};
 
@@ -221,7 +222,7 @@ fn gui_two_panes_show_two_canvases(cx: &mut TestAppContext) {
     // The wheel scrolls the one under it, which keeps its place while the other is worked with.
     let over = both[1].body.center();
     v.simulate_event(gpui::ScrollEvent { position: over, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-90.0))), ..Default::default() });
-    assert_eq!(canvases(&mut v, &f).iter().map(|l| l.scroll).collect::<Vec<_>>(), [0.0, 90.0]);
+    assert_eq!(canvases(&mut v, &f).iter().map(|l| l.placed.scroll).collect::<Vec<_>>(), [0.0, 90.0]);
     v.simulate_keystrokes("down");
     assert_eq!(canvases(&mut v, &f).iter().map(|l| l.said()[0].clone()).collect::<Vec<_>>(), ["Stop 2 of 5", "Stop 1 of 13"]);
     // A press in the other one gives it the keys and does what it says there.
@@ -243,26 +244,26 @@ fn gui_the_wheel_stops_at_the_ends_of_a_canvas_after_a_resize(cx: &mut TestAppCo
     for (w, h) in [(1400.0, 800.0), (560.0, 500.0), (900.0, 300.0)] {
         v.simulate_resize(size(px(w), px(h)));
         let l = canvas(&mut v, &f);
-        assert!(l.most > 0.0 && l.scroll <= l.most, "{w}x{h}: {} of {}", l.scroll, l.most);
+        assert!(l.placed.most > 0.0 && l.placed.scroll <= l.placed.most, "{w}x{h}: {} of {}", l.placed.scroll, l.placed.most);
         wheel(&mut v, &f, lines(-3.0));
         let l = canvas(&mut v, &f);
-        assert_eq!(l.scroll, l.most, "{w}x{h}");
+        assert_eq!(l.placed.scroll, l.placed.most, "{w}x{h}");
         let last = l.chart.stops.last().unwrap();
         assert!(l.place(last.mark.area).bottom() < l.body.bottom(), "{w}x{h}: the last stop is in sight");
         // Smaller, and back: the end stays the end.
         v.simulate_resize(size(px(w), px(h + 4000.0)));
-        assert_eq!(canvas(&mut v, &f).scroll, 0.0, "{w}: all of it shows");
+        assert_eq!(canvas(&mut v, &f).placed.scroll, 0.0, "{w}: all of it shows");
         v.simulate_resize(size(px(w), px(h)));
         wheel(&mut v, &f, lines(3.0));
-        assert_eq!(canvas(&mut v, &f).scroll, 0.0, "{w}x{h}");
+        assert_eq!(canvas(&mut v, &f).placed.scroll, 0.0, "{w}x{h}");
     }
     // A touchpad's small steps move it as they come; a page by key keeps the stop the user is on.
     let at = canvas(&mut v, &f).body.center();
     v.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-3.0))), ..Default::default() });
-    assert_eq!(canvas(&mut v, &f).scroll, 3.0);
+    assert_eq!(canvas(&mut v, &f).placed.scroll, 3.0);
     v.simulate_keystrokes("pagedown");
     let l = canvas(&mut v, &f);
-    assert!(l.scroll > 100.0 && state(&v, &f).0 == 0, "{}", l.scroll);
+    assert!(l.placed.scroll > 100.0 && state(&v, &f).0 == 0, "{}", l.placed.scroll);
     // The stop a key goes to comes into sight, whole where the pane holds it.
     v.simulate_keystrokes("end");
     let l = canvas(&mut v, &f);
@@ -280,7 +281,7 @@ fn gui_a_modal_over_a_canvas_keeps_its_keys(cx: &mut TestAppContext) {
     assert!(f.view.read_with(&v, |r, _| r.modal.is_some()));
     v.simulate_keystrokes("down h space end");
     v.simulate_event(gpui::ScrollEvent { position: l.body.center(), delta: gpui::ScrollDelta::Lines(gpui::point(0.0, -3.0)), ..Default::default() });
-    assert_eq!((state(&v, &f), canvas(&mut v, &f).scroll, f.view.read_with(&v, |r, _| r.modal.is_some())), (before.clone(), 0.0, true));
+    assert_eq!((state(&v, &f), canvas(&mut v, &f).placed.scroll, f.view.read_with(&v, |r, _| r.modal.is_some())), (before.clone(), 0.0, true));
     v.simulate_mouse_move(mark(&l, 1), None, Modifiers::default());
     assert_eq!(f.view.read_with(&v, |r, _| r.agent_hover), None);
     // A press beside the menu ends it and does nothing else.
@@ -344,7 +345,7 @@ fn gui_a_canvas_fits_narrow_and_tiny_windows_in_both_themes(cx: &mut TestAppCont
             for l in canvases(&mut v, &f) {
                 assert!(l.bounds.bottom() <= px(h) && l.bounds.right() <= px(w) && l.body.bottom() <= l.bounds.bottom(), "{w}x{h}: {:?} {:?}", l.bounds, l.body);
                 assert!(l.body.size.height >= l.bounds.size.height / 3.0, "{w}x{h}: the stops keep a part of the pane");
-                assert!((0.0..=l.most).contains(&l.scroll), "{w}x{h}");
+                assert!((0.0..=l.placed.most).contains(&l.placed.scroll), "{w}x{h}");
                 for b in &l.buttons { assert!(b.0.left() >= l.bounds.left() && b.0.right() <= l.bounds.right() && b.0.bottom() <= l.body.top(), "{w}x{h}: {b:?}"); }
             }
         }

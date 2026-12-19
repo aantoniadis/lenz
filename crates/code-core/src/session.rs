@@ -128,7 +128,7 @@ mod result_tab;
 #[path = "session/canvas.rs"]
 mod canvas_work;
 #[cfg(feature = "ai")]
-pub use canvas_work::CanvasCommand;
+pub use canvas_work::{CanvasCommand, CanvasPane};
 #[cfg(feature = "ai")]
 pub use sketch_work::{PickerCommand, SketchCommand, SketchEvent, NO_CLASS as SKETCH_NO_CLASS, NO_METHOD as SKETCH_NO_METHOD};
 #[cfg(all(feature = "ai", any(test, feature = "test-support")))]

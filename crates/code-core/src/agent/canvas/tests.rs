@@ -7,6 +7,7 @@ use serde_json::Value;
 use super::lines::{Layout, layout};
 
 mod chart;
+mod page;
 mod view;
 
 /// The layouts of the approved pictures, as their script worked them out: real traces and drawings of Lenz's own code, and

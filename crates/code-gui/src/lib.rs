@@ -453,12 +453,12 @@ pub struct ReaderView {
     log_focus: bool,
     /// By tab, what the window keeps of the canvas it shows.
     #[cfg(feature = "ai")]
-    canvases: std::collections::HashMap<TabId, canvas::CanvasTab>,
+    canvases: std::collections::HashMap<TabId, code_core::agent::canvas::page::Page>,
     /// What letters take in the canvases' fonts, and the canvases' colours in the theme.
     #[cfg(feature = "ai")]
     canvas_widths: canvas::Widths,
     #[cfg(feature = "ai")]
-    canvas_inks: Option<std::rc::Rc<canvas::Inks>>,
+    canvas_inks: Option<std::rc::Rc<code_core::agent::canvas::hues::Inks>>,
     /// The part of a row the wheel moved over the Sketch so far.
     #[cfg_attr(not(feature = "ai"), allow(dead_code))]
     agent_wheel: f32,

@@ -85,6 +85,8 @@ pub struct Sheet {
     step: f32,
     step_least: f32,
     text: f32,
+    /// How far a stop's ground reaches to the left of the first lane.
+    edge: f32,
     /// The text's room before the lanes move together for it, the least there ever is, and the free space at the right.
     room: f32,
     room_least: f32,
@@ -133,14 +135,14 @@ pub struct Sheet {
 impl Sheet {
     /// The window, where the editor's font is `zoom` times its default size.
     pub fn window(zoom: f32) -> Sheet {
-        Sheet { zoom, cells: false, lane: 60., step: 32., step_least: 12., text: 40., room: 240., room_least: 24., right: 32., most: 1180., two: 840., side: 320., side_gap: 40.,
+        Sheet { zoom, cells: false, lane: 60., step: 32., step_least: 12., text: 40., edge: 30., room: 240., room_least: 24., right: 32., most: 1180., two: 840., side: 320., side_gap: 40.,
             mark: 18., start: 22., asked: 24., bar: [18., 8.], centre: 13., above: 2., below: 10., below_open: 16., least: 44., least_end: 30., gap: [10., 2.], part: 8., chip: [7., 1.], tag: 8.,
             card: [14., 5., 12., 3.], code: 6., number: 38., number_gap: 14., code_end: 10., sign: 22., sign_gap: 8., button: 11., icon: 21., known: [16., 13.], known_row: 21. }
     }
 
     /// The terminal: one row for a row of text, one free row between stops.
     pub fn cells() -> Sheet {
-        Sheet { zoom: 1., cells: true, lane: 1., step: 2., step_least: 1., text: 2., room: 24., room_least: 2., right: 1., most: 150., two: 100., side: 34., side_gap: 3.,
+        Sheet { zoom: 1., cells: true, lane: 1., step: 2., step_least: 1., text: 2., edge: 1., room: 24., room_least: 2., right: 1., most: 150., two: 100., side: 34., side_gap: 3.,
             mark: 1., start: 1., asked: 1., bar: [1., 1.], centre: 0.5, above: 0., below: 1., below_open: 1., least: 2., least_end: 2., gap: [2., 0.], part: 0., chip: [0., 0.], tag: 1.,
             card: [1., 0., 1., 0.], code: 0., number: 4., number_gap: 1., code_end: 0., sign: 1., sign_gap: 1., button: 0., icon: 0., known: [0., 0.], known_row: 1. }
     }
@@ -210,8 +212,11 @@ pub struct Track {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Chart {
-    /// From where to where the stops' texts may reach.
+    /// From where to where the stops' texts may reach, and the whole stops with their marks.
     pub text: [f32; 2],
+    pub ground: [f32; 2],
+    /// How far an open stop's card reaches above its row.
+    pub lead: f32,
     pub stops: Vec<StopBox>,
     pub tracks: Vec<Track>,
     /// The column at the right: what is known so far, and the text of the stop the user is on. It starts at the page's top,
@@ -257,7 +262,7 @@ impl Chart {
         for t in &mut self.tracks { for v in [&mut t.x, &mut t.top, &mut t.end] { *v *= zoom; } }
         self.side.iter_mut().map(|p| &mut p.area).chain(&mut self.side_card).for_each(|a| a.grow(zoom));
         for (sign, _, text) in &mut self.key { sign.grow(zoom); text.area.grow(zoom); }
-        for v in self.text.iter_mut().chain([&mut self.side_high, &mut self.high]) { *v *= zoom; }
+        for v in self.text.iter_mut().chain(&mut self.ground).chain([&mut self.lead, &mut self.side_high, &mut self.high]) { *v *= zoom; }
     }
 }
 
@@ -482,7 +487,7 @@ impl<'a> Page<'a> {
             }
         }
         for stop in &mut stops { stop.mark = self.mark(stop, meets.get(&stop.row).map_or(&[], Vec::as_slice)); }
-        let mut chart = Chart { text: [self.left, self.left + self.room], stops, tracks, high: y, ..Chart::default() };
+        let mut chart = Chart { text: [self.left, self.left + self.room], ground: [s.lane - s.edge, self.left + self.room + s.card[2]], lead: s.card[1], stops, tracks, high: y, ..Chart::default() };
         self.key(&mut chart);
         if let Some(x) = self.side { self.side(x, &mut chart); }
         chart

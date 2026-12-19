@@ -1,7 +1,12 @@
 //! A canvas's colours, worked out of the theme's own by one rule for every theme: a ground of its own, so that the canvas
 //! does not blend with the code beside it, and five colours for lines that anyone can tell apart there.
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use lenz_content::highlight::Capture;
 use lenz_content::theme::{Palette, contrast, mix};
 
+use super::chart::Tone;
 use super::lines::HUES;
 
 /// How far apart two colours of lines are, at the least, in hundredths of OKLab's lightness.
@@ -24,6 +29,26 @@ pub struct Hues {
     pub red: u32,
     /// The ground of the stop's own line in a snippet, on the editor's.
     pub lit: u32,
+}
+
+/// The colours of a canvas in one theme, worked out once for it.
+pub struct Inks { pub p: Palette, pub h: Hues, spans: RefCell<HashMap<(Capture, u32), u32>> }
+
+impl Inks {
+    pub fn new(p: &Palette) -> Inks { Inks { p: *p, h: hues(p), spans: RefCell::default() } }
+
+    pub fn tone(&self, tone: Tone) -> u32 {
+        let h = &self.h;
+        match tone { Tone::Ink => h.ink, Tone::Soft => h.soft, Tone::Ground => h.ground, Tone::Yellow => h.yellow, Tone::Red => h.red, Tone::Code => self.p.fg, Tone::Number => legible(self.p.num_fg, self.p.bg, self.p.fg, 3.2) }
+    }
+
+    /// The theme's colour for code, so that it reads on `ground`: a comment may stand back.
+    pub fn span(&self, capture: Capture, ground: u32) -> u32 {
+        *self.spans.borrow_mut().entry((capture, ground)).or_insert_with(|| {
+            let toward = if contrast(ground, 0xffffff) > contrast(ground, 0) { 0xffffff } else { 0 };
+            legible(self.p.syntax_color(capture), ground, toward, if matches!(capture, Capture::Comment | Capture::DocComment) { 3.2 } else { 4.5 })
+        })
+    }
 }
 
 pub fn hues(p: &Palette) -> Hues {

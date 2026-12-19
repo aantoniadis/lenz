@@ -3,7 +3,7 @@
 //! with a tab true to the project. The trace's canvas is one of them, in the tab it shares with the Sketch.
 use super::*;
 use crate::agent::canvas::chart::is_code;
-use crate::agent::canvas::{mark_of, marks, CanvasId, CanvasView, Here, LineSpans, Painted, Snippet, Text};
+use crate::agent::canvas::{mark_of, marks, one_row, CanvasId, CanvasView, Here, LineSpans, Painted, Snippet, Text};
 use crate::agent::chat::{CardKind, Reference};
 use crate::agent::lineage::{project_file, LineageView, Step};
 use crate::tabs::ResultOf;
@@ -30,6 +30,18 @@ pub enum CanvasCommand {
     ShowAll,
     /// Attaches the stop's lines to the chat.
     Attach,
+}
+
+/// What a pane shows of canvases: the tab of one, or of a trace that is to become one.
+#[derive(Clone, Copy)]
+pub struct CanvasPane<'a> { pub tab: TabId, pub view: Option<&'a CanvasView>, pub trace: Option<&'a LineageView> }
+
+impl CanvasPane<'_> {
+    /// Its title, on one row.
+    pub fn title(&self) -> String { one_row(&self.trace.map_or_else(|| self.view.map_or_else(String::new, |v| v.canvas().title.clone()), LineageView::title)) }
+
+    /// Tells one trace from the next in the tab they share.
+    pub fn request(&self) -> u64 { self.trace.map_or(0, |t| t.request) }
 }
 
 /// A tab's document as a watch last saw it: what it says, whether its file is gone, whether it has its colours.
@@ -89,6 +101,14 @@ impl State {
 
     /// The canvas tab `tab` shows.
     pub fn canvas_of(&self, tab: TabId) -> Option<&CanvasView> { self.canvas_view(self.tabs.iter().find(|t| t.id == tab)?.result_of()?) }
+
+    /// The canvas in front in pane `pane`, or the trace there that has no answer yet.
+    pub fn canvas_in(&self, pane: u8) -> Option<CanvasPane<'_>> {
+        let tab = self.shown(pane)?;
+        let trace = self.lineage().filter(|_| tab.result_of() == Some(&ResultOf::Shared));
+        let shown = CanvasPane { tab: tab.id(), view: self.canvas_of(tab.id()), trace };
+        (shown.view.is_some() || trace.is_some()).then_some(shown)
+    }
 
     /// Which result a command means.
     pub(super) fn result_meant(&self) -> Option<&ResultOf> {

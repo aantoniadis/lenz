@@ -10,7 +10,7 @@ use super::super::{CanvasView, Here, Shown, Snippet, lines, marks};
 use crate::agent::lineage::Step;
 
 /// An order on its way: rows cart, check, price, rate, total, charge; an early end and a way back.
-fn shop() -> Canvas {
+pub(super) fn shop() -> Canvas {
     serde_json::from_value(json!({ "title": "How an order is paid", "asked": "charge", "nodes": [
         { "id": "cart", "title": "cart", "at": { "file": "shop/cart.py", "lines": [4, 4] }, "value": "tea, mug", "text": "What the customer put in." },
         { "id": "check", "title": "check(cart)", "at": { "file": "shop/cart.py", "lines": [8, 12] }, "text": "Refuses what cannot be sold." },
@@ -23,7 +23,7 @@ fn shop() -> Canvas {
             { "from": "price", "to": "total", "kind": "passed" }, { "from": "rate", "to": "total", "kind": "merged" }, { "from": "total", "to": "charge", "label": "paid" }, { "from": "charge", "to": "check", "label": "declined" }] })).unwrap()
 }
 
-fn view(canvas: Canvas) -> CanvasView { checked(canvas, &Checked::default()) }
+pub(super) fn view(canvas: Canvas) -> CanvasView { checked(canvas, &Checked::default()) }
 
 fn checked(canvas: Canvas, checked: &Checked) -> CanvasView {
     let (layout, marks) = (lines::layout(&canvas), marks(&canvas, checked));

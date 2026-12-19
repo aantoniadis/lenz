@@ -16,6 +16,7 @@ use super::lineage::{Chip, Step};
 pub mod chart;
 pub mod hues;
 pub mod lines;
+pub mod page;
 #[cfg(test)]
 mod tests;
 
