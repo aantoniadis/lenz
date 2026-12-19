@@ -511,8 +511,9 @@ Lineage and Sketch panes settle in a stable memory range. Claude Code answers in
 related questions took **41 s** against 59 s with a new process for each, at about **29% less** cost (medians of five real runs
 a side with Claude Haiku 5.5), and the resting `claude` process holds about 150 MiB of its own until the chat ends or an hour passes. A leaner repository map is **pending agreement**: it saves
 about 9 MiB and is 5–10% slower. A desktop frame with a canvas or Sketch open takes **0.11–0.13 ms** against 0.08 ms
-without (0.23 ms while the largest canvas scrolls), and a terminal frame with the chat open **0.26 ms** against 0.22 ms,
+without (0.24 ms while the largest canvas scrolls, 0.15 ms with a Sketch of 180 lines and 0.38 ms for a step in it), and a terminal frame with the chat open **0.26 ms** against 0.22 ms,
 or **0.28–0.32 ms** with a canvas beside it. See the notebook entries for
+[Sketches](docs/optimization-notebook.md#the-sketch-as-a-canvas--2026-12-19),
 [canvases](docs/optimization-notebook.md#canvases--2026-12-19),
 [the chat and views](docs/optimization-notebook.md#ai-chat-pane-and-reworked-views--2026-12-18),
 [the conversation](docs/optimization-notebook.md#one-running-claude-code-conversation--2026-12-18) and

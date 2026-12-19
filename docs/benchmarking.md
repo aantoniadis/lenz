@@ -331,13 +331,14 @@ Focused probes of Lenz Code's AI views (test binaries only, a scripted Agent, no
 ```sh
 cargo test --locked --release -p code-gui --features test-support --lib ai_panes_perf -- --ignored --nocapture
 cargo test --locked --release -p code-tui --features gui-test --lib tui_chat_pane_perf -- --ignored --nocapture
+cargo test --locked --release -p code-tui --features gui-test --lib tui_sketch_perf -- --ignored --nocapture
 cargo test --locked --release -p code-core --lib canvas_layout_perf -- --ignored --nocapture
 cargo test --locked --release -p code-core --lib lineage_refresh_perf -- --ignored --nocapture
 LENZ_AI_PANES_CYCLES=4000 cargo test --locked --release -p code-core --lib ai_panes_release_probe -- --ignored --nocapture
 LENZ_CANVAS_STRESS_SECONDS=600 cargo test --locked --release -p code-tui --features gui-test --lib canvases_stress -- --ignored --nocapture
 ```
 
-The first two time one frame (layout and paint, no display) with the chat, a trace's canvas, a canvas of 15 stops and the largest there can be (120 stops, 240 ways), still and scrolled; `gui_ai_panes` is at schema 4, whose canvas fields replace schema 3's `diagram` and `replay`. `canvas_layout_perf` times the layout and the chart alone. `ai_panes_release_probe` opens, steps and closes traces and Sketches and reports resident memory for each phase; its `workload_version` 3 rests between cycles and drops what its test Agent keeps, so its memory does not compare with version 2. `canvases_stress` draws, walks, resizes and closes 16 canvases over and over in both apps in one process, and reports its memory once nothing is open.
+The first two time one frame (layout and paint, no display) with the chat, a trace's canvas, a canvas of 15 stops and the largest there can be (120 stops, 240 ways), still and scrolled; `gui_ai_panes` is at schema 5: schema 4's canvas fields replaced schema 3's `diagram` and `replay`, and 5 adds a Sketch of a 180-line method, still and stepped, while its `sketch_layout_us` is what a kept layout costs to look up with its header. `tui_sketch_perf` times the same Sketch in the terminal app. `canvas_layout_perf` times the layout and the chart alone. `ai_panes_release_probe` opens, steps and closes traces and Sketches and reports resident memory for each phase; its `workload_version` 3 rests between cycles and drops what its test Agent keeps, so its memory does not compare with version 2. `canvases_stress` draws, walks, resizes and closes 16 canvases over and over in both apps in one process, and reports its memory once nothing is open.
 
 ## Maintain the suite
 

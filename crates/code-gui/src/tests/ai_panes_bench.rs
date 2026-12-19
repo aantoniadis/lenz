@@ -1,13 +1,13 @@
 //! Frame cost of the Agent's panes: the window drawn with none of them, with the chat pane and a long conversation,
-//! and then with a Lineage, a canvas of 15 stops, one at the limits (still, and scrolled), a Sketch and a Compare in the
-//! text's place in turn.
+//! and then with a Lineage, a canvas of 15 stops, one at the limits (still, and scrolled), a Sketch, a Compare and a Sketch
+//! of a method of 180 lines (still, and from line to line) in the text's place in turn.
 //! Run with `LENZ_PERF_JSON=1 cargo test --release -p code-gui --features test-support ai_panes_perf -- --ignored --nocapture`.
 use super::*;
 use code_core::agent::canvas::CanvasId;
 use code_core::agent::sketch::{Case, Status};
 use code_core::session::canvas_demo;
 use code_core::session::lineage_demo::{answer as lineage, CART};
-use code_core::session::sketch_demo::{express, pickup, LOCAL, ORDERS, SHIPPING};
+use code_core::session::sketch_demo::{express, pickup, priced, CHECKOUT, GOLD, LOCAL, ORDERS, PRICING, SHIPPING};
 use code_core::session::{AgentsPaths, ChatCommand, ScriptedAgent, SketchCommand, TestAgentsHost};
 
 fn scripted(answers: Vec<String>) -> std::sync::Arc<ScriptedAgent> { std::sync::Arc::new(ScriptedAgent { answers, ..Default::default() }) }
@@ -125,13 +125,27 @@ fn ai_panes_perf(cx: &mut TestAppContext) {
     settle(cx, &f, |r| r.session().state().sketch().is_some_and(|s| s.runs.len() == 2 && s.runs.iter().all(|r| r.status == Status::Done) && s.comparison.is_some()));
     draw(&mut v);
     let compare = frames(&mut v);
+
+    // A Sketch of a method as long as real ones, still and while the user goes through its lines: each is laid out anew.
+    std::fs::write(f.dir.path().join("project/pricing.ts"), PRICING).unwrap();
+    std::fs::write(f.dir.path().join("project/checkout.ts"), CHECKOUT).unwrap();
+    open_at(cx, &f, &mut v, "pricing.ts", 12, 5);
+    f.view.update(&mut v, |r, cx| {
+        r.session.set_sketch_env(scripted(vec![priced(GOLD)]), None);
+        r.dispatch(Command::Sketch(SketchCommand::Ask { case: Case { subject: "rule".into(), value: GOLD.into() }, compare: false }), cx);
+    });
+    settle(cx, &f, |r| r.session().state().sketch().is_some_and(|s| s.runs.len() == 1 && s.runs[0].status == Status::Done && s.list().len() == 25));
+    draw(&mut v);
+    let long = frames(&mut v);
+    let step = frames_after(&mut v, |v, n| f.view.update(v, |r, cx| r.dispatch(Command::Sketch(SketchCommand::Select { run: 0, line: n % 25 }), cx)));
     if std::env::var_os("LENZ_PERF_JSON").is_some() {
         println!("{}", serde_json::json!({
-            "schema": 4, "probe": "gui_ai_panes", "window": "1440x900", "draws": 300,
+            "schema": 5, "probe": "gui_ai_panes", "window": "1440x900", "draws": 300,
             "bare_frame_ms": [bare.0, bare.1], "chat_frame_ms": [chat.0, chat.1],
             "trace_frame_ms": [trace.0, trace.1], "canvas_layout_us": canvas_layout,
             "canvas_frame_ms": [canvas.0, canvas.1], "canvas_most_frame_ms": [most.0, most.1], "canvas_scroll_frame_ms": [scroll.0, scroll.1],
             "sketch_frame_ms": [sketch.0, sketch.1], "compare_frame_ms": [compare.0, compare.1], "sketch_layout_us": layout,
+            "long_sketch_frame_ms": [long.0, long.1], "long_sketch_step_frame_ms": [step.0, step.1],
         }));
     }
 }

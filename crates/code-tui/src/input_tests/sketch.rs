@@ -399,19 +399,48 @@ fn tui_sketch_cancel_from_the_header_while_the_agent_works() {
     unchanged(&mut a, &root);
 }
 
-#[test]
-fn tui_sketch_picker_shows_a_long_case_whole_and_a_press_on_any_of_its_rows_picks_it() {
-    use code_core::session::sketch_demo::{priced, CHECKOUT, PRICING, SILVER};
-    let dir = tempfile::tempdir().unwrap();
-    let (mut a, root) = sketch_app(dir.path());
+/// The Cases of a method of 180 lines on screen, two of them long; asked, they are answered as `rule`.
+fn long_app(dir: &Path, rule: &str) -> App {
+    use code_core::session::sketch_demo::{priced, CHECKOUT, PRICING};
+    let (mut a, root) = sketch_app(dir);
     std::fs::write(root.join("pricing.ts"), PRICING).unwrap();
     std::fs::write(root.join("checkout.ts"), CHECKOUT).unwrap();
-    a.session.set_sketch_env(scripted(vec![priced(SILVER)]), None);
+    a.session.set_sketch_env(scripted(vec![priced(rule)]), None);
     a.dispatch(Command::OpenRetained(root.join("pricing.ts")));
     settle(&mut a, |a| a.session.state().loading().is_none() && a.session.state().current_source().is_some_and(|d| d.source().ends_with("pricing.ts")));
     a.dispatch(Command::GoToLine(LineColumn { line: 12, column: Some(5) }));
     settle(&mut a, |a| a.session.disabled(CommandId::SketchCase).is_none());
     open_panel(&mut a, "Sketch for Case");
+    a
+}
+
+/// A frame of a long Sketch, still and from line to line, where each is laid out anew.
+/// Run with `cargo test --release -p code-tui --features gui-test tui_sketch_perf -- --ignored --nocapture`.
+#[test]
+#[ignore = "release-mode performance probe; prints its medians"]
+fn tui_sketch_perf() {
+    use code_core::session::sketch_demo::GOLD;
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = long_app(dir.path(), GOLD);
+    press_chip(&mut a, Pick::Case(0));
+    settle(&mut a, |a| run_done(a, 0));
+    let timed = |a: &mut App, each: &mut dyn FnMut(&mut App, usize)| {
+        let mut ms: Vec<f64> = (0..400).map(|n| { let at = std::time::Instant::now(); each(a, n); draw(a, 160, 48); at.elapsed().as_secs_f64() * 1e3 }).collect();
+        ms.sort_by(f64::total_cmp);
+        (ms[200], ms[380])
+    };
+    let still = timed(&mut a, &mut |_, _| {});
+    let step = timed(&mut a, &mut |a, n| a.dispatch(Command::Sketch(SketchCommand::Select { run: 0, line: n % 25 })));
+    back(&mut a, "pricing.ts");
+    let file = timed(&mut a, &mut |_, _| {});
+    eprintln!("a Sketch of 180 lines, 160x48 (median, p95 ms): frame {still:.3?}, a step and its frame {step:.3?}; its file's frame {file:.3?}");
+}
+
+#[test]
+fn tui_sketch_picker_shows_a_long_case_whole_and_a_press_on_any_of_its_rows_picks_it() {
+    use code_core::session::sketch_demo::SILVER;
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = long_app(dir.path(), SILVER);
     open_picker(&mut a);
     let screen = rows(&draw_screen(&mut a, 80, 24), 80);
     let of = |a: &App, i: usize| a.layout.picker_rows.iter().filter(|(_, at)| *at == Some(i)).map(|(r, _)| *r).collect::<Vec<_>>();
