@@ -2252,10 +2252,13 @@ pub enum Completion {
     ProjectRanked { id: u64, step: usize, best: index::Ranked, found: search::Found, cache: Option<(Arc<str>, FileIndex)> },
     /// Line colours for results of search `id`.
     ResultSpans { id: u64, spans: Vec<(usize, search::LineSpans)> },
-    /// Syntax colours of the previewed snapshot `version`.
     /// The colours of texts a canvas shows, for the result it is.
     #[cfg(feature = "ai")]
     Canvas { of: crate::tabs::ResultOf, painted: Vec<crate::agent::canvas::Painted> },
+    /// What the project confirms of a canvas that was kept with its chat; `known`: with all its functions known.
+    #[cfg(feature = "ai")]
+    CanvasChecked { id: crate::agent::canvas::CanvasId, canvas: Arc<crate::agent::canvas::Canvas>, checked: lenz_agent::result::canvas::Checked, known: bool },
+    /// Syntax colours of the previewed snapshot `version`.
     PreviewHighlighted { request: u64, version: u64, parsed: Option<Parsed> },
     /// The document for previewing result `index` of search `id`.
     CurrentPreview { id: u64, index: usize, doc: Arc<Document> },
@@ -2367,7 +2370,7 @@ impl Input {
                 #[cfg(feature = "ai")]
                 Completion::Recording { .. } => "recording",
                 #[cfg(feature = "ai")]
-                Completion::Canvas { .. } => "canvas",
+                Completion::Canvas { .. } | Completion::CanvasChecked { .. } => "canvas",
                 Completion::ExplorerCopied { .. } => "explorer copy",
                 Completion::FileClipboard { .. } => "file clipboard",
                 Completion::ClipboardTextReady { .. } => "text clipboard",
@@ -8762,6 +8765,8 @@ impl Session {
             Completion::Chat { request, event } => self.chat_done(request, event),
             #[cfg(feature = "ai")]
             Completion::Canvas { of, painted } => self.canvas_painted(&of, painted),
+            #[cfg(feature = "ai")]
+            Completion::CanvasChecked { id, canvas, checked, known } => self.canvas_checked(id, &canvas, checked, known),
             #[cfg(feature = "ai")]
             Completion::ChatMention { generation, seq, hits } => self.chat_mentioned(generation, seq, hits),
             #[cfg(feature = "ai")]

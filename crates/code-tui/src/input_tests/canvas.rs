@@ -2,7 +2,7 @@
 //! lanes cell by cell; the way through one with the arrows, the header and presses; one that lands while the user types; two
 //! beside each other; a dialog over it; tiny terminals and both theme kinds. A scripted Agent answers; no file changes.
 use super::*;
-use super::chat::{chat_app, draft, lines, mouse, opened, palette, scripted, shot_of, typed, unchanged};
+use super::chat::{chat_app, draft, lines, mouse, opened, palette, press_control, scripted, shot_of, typed, unchanged};
 use super::lineage::{lineage_app, with_answer};
 use crate::render::canvas::CanvasGeometry;
 use code_core::agent::canvas::chart::Face;
@@ -78,6 +78,33 @@ fn one(dir: &Path, notes: usize) -> (App, std::path::PathBuf) {
     draw(&mut a, 100, 40);
     assert!(a.result_keys());
     (a, root)
+}
+
+#[test]
+fn a_trace_from_before_a_restart_opens_from_its_card_and_takes_the_keys() {
+    use code_core::agent::chat::CardKind;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = lineage_app(dir.path());
+    a.dispatch(Command::Chat(ChatCommand::Open));
+    trace(&mut a);
+    drop(a);
+
+    let (mut a, root) = chat_app(dir.path(), LOCAL, scripted(vec![]));
+    palette(&mut a, "AI Chat");
+    a.dispatch(Command::Chat(ChatCommand::List));
+    settle(&mut a, |a| a.session.state().chats_read_for_test());
+    press(&mut a, KeyCode::Enter);
+    settle(&mut a, |a| !a.session.state().chat_listed());
+    assert!(a.chat_has_keys() && !a.result_keys());
+    let card = a.session.state().card_control_for_test(CardKind::Lineage);
+    press_control(&mut a, card);
+    let screen = shown(&mut a, 120, 30).join("\n");
+    assert!(a.result_keys() && !a.chat_has_keys(), "{screen}");
+    assert!(screen.contains("Where did count come from?") && screen.contains("Stop 4 of 4") && !screen.contains("Record"), "{screen}");
+    press(&mut a, KeyCode::Up);
+    assert_eq!(state(&a).0, 2);
+    super::back(&mut a, "cart.rb");
+    unchanged(&mut a, &root);
 }
 
 /// What `count` is made of: three values that meet at the asked one. Lenz can confirm one of the ways.

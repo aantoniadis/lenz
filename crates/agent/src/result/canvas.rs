@@ -1,7 +1,7 @@
 //! A canvas: what the Agent draws to show how code works, as a document of meaning only. Lenz lays it out, colours it
 //! and works out each time it opens one which parts the project confirms, so a canvas cannot claim that itself.
 //! The `steps` of a chat's drawing and those of a Trace are the same document ([`from_lineage`]).
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -351,22 +351,31 @@ impl Node {
 }
 
 impl Canvas {
-    fn node(&self, id: &str) -> Option<&Node> { self.nodes.iter().find(|n| n.id == id) }
+    /// Whether this Lenz can draw it: what [`check`] makes sure of but for its places, which may have changed since.
+    pub fn sound(&self) -> bool {
+        let ids: HashSet<&str> = self.nodes.iter().map(|n| n.id.as_str()).collect();
+        let place = |at: &Option<At>| at.as_ref().is_none_or(|at| 0 < at.lines[0] && at.lines[0] <= at.lines[1] && at.lines[1] < u32::MAX);
+        self.version == VERSION && self.shape == Shape::Steps && (1..=MAX_NODES).contains(&self.nodes.len()) && self.edges.len() <= MAX_EDGES && ids.len() == self.nodes.len()
+            && self.nodes.iter().all(|n| n.kind != Kind::Group && place(&n.at))
+            && self.edges.iter().all(|e| ids.contains(e.from.as_str()) && ids.contains(e.to.as_str()) && place(&e.at))
+    }
 
-    /// What the project confirms of this canvas now.
+    /// What the project confirms of this canvas now. Lines that moved since it was drawn are read where they are.
     pub fn checked(&self, snapshot: &dyn Snapshot, evidence: &dyn Evidence) -> Checked {
-        let solid = self.edges.iter().map(|edge| {
-            let (Some(from), Some(to)) = (self.node(&edge.from), self.node(&edge.to)) else { return false };
-            let (Some(a), Some(b)) = (&from.at, &to.at) else { return false };
-            let place = edge.at.as_ref().map(|at| at.anchor(at.symbol.as_deref()));
-            edge.kind.is_some_and(|kind| evidence.edge(&a.anchor(from.symbol()), &b.anchor(to.symbol()), place.as_ref(), kind))
-                || to.called().is_some_and(|name| evidence.calls(place.as_ref().unwrap_or(&a.anchor(None)), name))
-        }).collect();
         let mut check = Check::new(snapshot);
-        let (pins, fresh) = self.nodes.iter().map(|node| {
+        let (pins, fresh): (Vec<_>, Vec<_>) = self.nodes.iter().map(|node| {
             let Some(at) = &node.at else { return (None, None) };
             match check.adopt(&at.anchor(None), at.hash.as_deref()) { Some((pin, fresh)) => (Some(pin), Some(fresh)), None => (None, Some(Fresh::Stale)) }
         }).unzip();
+        let now = |anchor: Anchor, fresh: Option<Fresh>| match fresh { Some(Fresh::Moved { start, end }) => Anchor { start, end, ..anchor }, _ => anchor };
+        let stop = |id: &str| self.nodes.iter().zip(&fresh).find(|(n, _)| n.id == id);
+        let solid = self.edges.iter().map(|edge| {
+            let (Some((from, its)), Some((to, theirs))) = (stop(&edge.from), stop(&edge.to)) else { return false };
+            let (Some(a), Some(b)) = (&from.at, &to.at) else { return false };
+            let place = edge.at.as_ref().map(|at| now(at.anchor(at.symbol.as_deref()), check.adopt(&at.anchor(None), at.hash.as_deref()).map(|found| found.1)));
+            edge.kind.is_some_and(|kind| evidence.edge(&now(a.anchor(from.symbol()), *its), &now(b.anchor(to.symbol()), *theirs), place.as_ref(), kind))
+                || to.called().is_some_and(|name| evidence.calls(place.as_ref().unwrap_or(&now(a.anchor(None), *its)), name))
+        }).collect();
         Checked { solid, fresh, pins }
     }
 
@@ -597,6 +606,41 @@ def checkout(cart):
         assert_eq!(known.fresh[1], Some(Fresh::Stale), "its file is gone");
         assert!(canvas.touches("shop/cart.py") && !canvas.touches("shop/pay.py"));
         assert_eq!(canvas.checked(&project, &NoEvidence).fresh, known.fresh, "opened afresh, it says the same");
+    }
+
+    #[test]
+    fn a_kept_canvas_is_checked_where_its_lines_are_now() {
+        let canvas = checked(&good()).unwrap().canvas;
+        let with = |edits: &[(&str, &str, &str)]| { let mut project = files(); for (file, from, to) in edits { project.edit(file, from, to); } project };
+        let solid = |edits: &[(&str, &str, &str)]| canvas.checked(&with(edits), &Index(with(edits))).solid;
+        let moved = [("shop/checkout.py", "def checkout(cart):\n", "# Pays.\n\ndef checkout(cart):\n"), ("shop/cart.py", "LIMIT = 10\n", "# The most of one thing.\nLIMIT = 10\n")];
+        assert_eq!(solid(&moved), [true, false], "the call and the function stand further down");
+        assert_eq!(solid(&[("shop/checkout.py", "cart.total()", "cart.sum()")]), [false, false], "the call is gone");
+    }
+
+    #[test]
+    fn only_a_canvas_this_lenz_can_draw_is_sound() {
+        type Break = fn(&mut Canvas);
+        let good = checked(&good()).unwrap().canvas;
+        assert!(good.sound());
+        let broken: [(&str, Break); 11] = [
+            ("another version", |c| c.version = 2),
+            ("a shape that is not drawn", |c| c.shape = Shape::Map),
+            ("no stop", |c| { c.nodes.clear(); c.edges.clear(); }),
+            ("too many stops", |c| c.nodes = (0..=MAX_NODES).map(|i| Node { id: i.to_string(), ..Node::default() }).collect()),
+            ("too many ways", |c| c.edges = vec![c.edges[0].clone(); MAX_EDGES + 1]),
+            ("two stops of one name", |c| c.nodes[1].id = c.nodes[0].id.clone()),
+            ("a way to nowhere", |c| c.edges[0].to = "gone".into()),
+            ("a group", |c| c.nodes[0].kind = Kind::Group),
+            ("line 0", |c| c.nodes[0].at.as_mut().unwrap().lines = [0, 3]),
+            ("lines that end before they start", |c| c.nodes[0].at.as_mut().unwrap().lines = [4, 3]),
+            ("a line past the last there can be", |c| c.edges[0].at.as_mut().unwrap().lines = [4, u32::MAX]),
+        ];
+        for (what, change) in broken {
+            let mut canvas = good.clone();
+            change(&mut canvas);
+            assert!(!canvas.sound(), "{what}");
+        }
     }
 
     #[test]

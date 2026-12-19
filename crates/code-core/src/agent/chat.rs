@@ -7,7 +7,7 @@ use lenz_agent::result::Lines;
 use lenz_agent::result::answer::Answer;
 use lenz_content::field_edit;
 
-use super::canvas::Drawn;
+use super::canvas::{Canvas, Drawn};
 use super::context::Wanted;
 use super::lineage::LineageView;
 use super::sketch::SketchView;
@@ -215,6 +215,9 @@ impl Kept {
     /// What it shows in words, as it was when it closed and without the values of a Recording.
     pub(crate) fn told(&self) -> Option<String> { match self { Kept::Lineage(v) => v.told(false), Kept::Sketch(v) => v.told() } }
 
+    /// A trace as a canvas, with the Agent's examples for values.
+    pub(crate) fn canvas(&self) -> Option<std::sync::Arc<Canvas>> { match self { Kept::Lineage(v) => Some(v.canvas.as_ref()?.canvas().clone()), Kept::Sketch(_) => None } }
+
     /// The card it belongs to: its kind and view.
     pub(crate) fn key(&self) -> (CardKind, u64) {
         match self { Kept::Lineage(v) => (CardKind::Lineage, v.request), Kept::Sketch(v) => (CardKind::Sketch, v.id) }
@@ -239,7 +242,7 @@ pub struct Turn {
     pub cites: Vec<Cite>,
     /// What the Agent proposed to change, file by file.
     pub changes: Vec<changes::Change>,
-    /// The canvases it drew, by name, in [`ChatView::canvases`].
+    /// The canvases it drew, by name, in [`ChatView::canvases`]; a trace's card from before a restart has its one there.
     pub drawn: Vec<String>,
     /// How the run ended and what it used.
     pub report: Option<String>,
@@ -472,7 +475,7 @@ mod tests {
     #[test]
     fn a_canvas_goes_with_the_last_turn_that_drew_it() {
         let mut view = ChatView::new();
-        let of = |name: &str| Drawn { name: name.into(), checked: Default::default(), view: crate::agent::canvas::CanvasView::new(Default::default(), Default::default(), Default::default()) };
+        let of = |name: &str| Drawn { name: name.into(), checked: Default::default(), asks: crate::agent::canvas::Asks::Done, view: crate::agent::canvas::CanvasView::new(Default::default(), Default::default(), Default::default()) };
         for n in 0..MAX_TURNS as u64 { view.push(Turn::new(n, format!("q{n}"), Vec::new())); }
         for (turn, name) in [(0, "a"), (0, "b"), (1, "a")] { view.draw(turn, of(name)); }
         view.push(Turn::new(60, "more".into(), Vec::new()));

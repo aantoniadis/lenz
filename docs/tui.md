@@ -612,7 +612,9 @@ control opens it again as it was, without asking the Agent, and marks the steps 
 takes the open view's place, whose own card keeps it, but not while that one's question or Recording runs. A view
 closed while its Agent still worked says so and has nothing to open; of a Compare, the answered Case opens. A closed
 view is kept as long as its card while Lenz runs, until another folder opens or AI Features are turned off. After that
-the card keeps what it showed in words, without recorded values, and cannot open it: ask again to see it. A card is
+the card keeps what it showed in words, without recorded values. A Lineage's then opens as a canvas in a tab of its own:
+with the Agent's examples, checked against the code as it is now, to step through but not to record. A Sketch's has
+nothing to open: ask again to see it. The canvases an Agent drew come back with their chat, too. A card is
 no question: nothing is sent for it, it does not hold up a question, and it counts among the sixty turns.
 
 A later question knows what the card's view shows, open or closed, at its place in the conversation: a Lineage's steps

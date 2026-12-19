@@ -9,8 +9,8 @@
 //! cancelled or older question is dropped. A question that ends without an answer returns to an empty composer.
 use super::*;
 use super::lineage_work::{NO_PROJECT, NO_PROJECT_FILE};
-use crate::agent::canvas::{CanvasId, Drawn};
-use crate::agent::chat::{changes::{self, Change}, list::{self, ChatList, Entry, Target}, mention::{self, Mention}, rows, store::{Disk, DiskEvent, Job, Past, Saved, SavedTurn}, Attached, Card, CardKind, ChatView, Kept, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
+use crate::agent::canvas::{CanvasId, Drawn, TRACE};
+use crate::agent::chat::{changes::{self, Change}, list::{self, ChatList, Entry, Target}, mention::{self, Mention}, rows, store::{Disk, DiskEvent, Job, Loaded, Past, Saved, SavedTurn}, Attached, Card, CardKind, ChatView, Kept, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
 use crate::agent::lineage::Status;
 use crate::agent::chat::select::Selection;
 use crate::agent::wait::Wait;
@@ -491,6 +491,19 @@ impl State {
             CardKind::Lineage => self.lineage.as_ref().is_some_and(|v| v.request == view),
             CardKind::Sketch => self.sketch.as_ref().is_some_and(|v| v.id == view),
         }
+    }
+
+    /// The canvas of a trace's card from before a restart.
+    fn card_canvas(&self, kind: CardKind, view: u64) -> Option<CanvasId> {
+        let chat = self.chat.as_ref()?;
+        let turn = chat.turns.iter().find(|t| t.card.as_ref().is_some_and(|c| (c.kind, c.view) == (kind, view)))?;
+        Some(CanvasId { chat: chat.id, name: turn.drawn.first()?.clone() })
+    }
+
+    /// Whether what that card opens is in front.
+    pub fn chat_card_shown(&self, kind: CardKind, view: u64) -> bool {
+        let canvas = || self.card_canvas(kind, view).is_some_and(|id| self.active().and_then(Tab::result_of) == Some(&crate::tabs::ResultOf::Canvas(id)));
+        self.chat_card_open(kind, view) || canvas()
     }
 
     /// What the Lineage or Sketch of a card shows, in words and checked against `code`: the open view, else what the
@@ -1056,11 +1069,7 @@ impl Session {
         let Some(folder) = self.chat_folder() else { return };
         let Some(view) = self.state.chat_conversations().find(|v| v.id == id && !v.turns.is_empty()) else { return };
         let open = view.has_cards().then(|| self.state.chat_leaving()).flatten();
-        let turns = view.turns.iter().map(|t| match (&t.card, &open) {
-            (Some(card), Some((now, kept))) if (card.kind, card.view) == (now.kind, now.view) => SavedTurn::of(&Turn { words: kept.as_ref().and_then(Kept::told), ..Turn::card(now.clone()) }),
-            _ => SavedTurn::of(t),
-        }).collect();
-        let saved = Saved { title: view.title(), used: view.used, turns };
+        let saved = Saved { title: view.title(), used: view.used, turns: SavedTurn::all(view, open.as_ref()) };
         if !self.chat_disk(Job::Save { id, folder, saved }) { self.chat_unsaved("The chat could not be saved: Lenz could not start a worker thread".into()); }
     }
 
@@ -1099,10 +1108,16 @@ impl Session {
                 let Some(list) = self.state.chat_list.as_mut().filter(|l| l.opening == Some(id)) else { return Effect::default() };
                 list.opening = None;
                 match result {
-                    Ok((used, mut turns)) => {
-                        // The numbers of its questions are this session's, in their order; an Agent is told them.
-                        for turn in turns.iter_mut().filter(|t| t.card.is_none()) { turn.request = self.chat_env.number(); }
-                        return self.chat_show(ChatView { id, used, turns, ..ChatView::new() });
+                    Ok(Loaded { used, mut turns, canvases }) => {
+                        // The numbers of its questions are this session's, in their order; an Agent is told them. So is that of
+                        // a trace, whose card opens its canvas.
+                        for turn in &mut turns {
+                            match &mut turn.card {
+                                None => turn.request = self.chat_env.number(),
+                                Some(card) => if card.reopens { card.view = self.lineage_env.number(); }
+                            }
+                        }
+                        return self.chat_show(ChatView { id, used, turns, canvases, ..ChatView::new() });
                     }
                     Err(why) => self.state.messages.push(format!("The chat could not be opened: {why}")),
                 }
@@ -1133,6 +1148,8 @@ impl Session {
     /// whose own card keeps it, but not while that one's question or Recording runs: a look back would stop it.
     pub(super) fn chat_reopen(&mut self, kind: CardKind, view: u64) -> Effect {
         if self.state.chat_card_open(kind, view) { return self.show_result(); }
+        // One from before a restart is a canvas of its own, which takes no other's place.
+        if let Some(id) = self.state.card_canvas(kind, view) { return self.show_canvas(id); }
         let running = self.recording() || self.state.chat_live().is_some_and(|(_, running)| running);
         let Some(chat) = self.state.chat.as_mut() else { return Effect::default() };
         let Some(at) = chat.kept.iter().position(|k| k.key() == (kind, view)) else { return Effect::default() };
@@ -1385,6 +1402,8 @@ impl Session {
                 let Some(view) = self.state.chats_mut().find(|v| v.turn(request).is_some()) else { return repaint };
                 let id = CanvasId { chat: view.id, name: drawn.name.clone() };
                 view.draw(request, *drawn);
+                // Should Lenz end before the answer, the canvas is kept.
+                self.chat_save(id.chat);
                 let shown = self.state.chat.as_ref().is_some_and(|v| v.id == id.chat);
                 let of = crate::tabs::ResultOf::Canvas(id.clone());
                 // Behind what the user reads. Another chat's shows in its card, and in its tab where it has one.
@@ -1441,7 +1460,7 @@ impl Session {
     /// Runs the Agent once the question may be sent.
     fn chat_run(&mut self, request: u64, agent: Agent, given: Given, question: String) -> Effect {
         let Some((of, cancel, mut names)) = self.state.chat_conversations().find(|v| v.turn(request).is_some())
-            .map(|v| (v.id, v.cancel.clone(), v.canvases.iter().map(|c| c.name.clone()).collect::<Vec<_>>())) else { return Effect::default() };
+            .map(|v| (v.id, v.cancel.clone(), v.canvases.iter().map(|c| c.name.clone()).filter(|name| !name.starts_with(TRACE)).collect::<Vec<_>>())) else { return Effect::default() };
         let Some(turn) = self.state.chat_turn(request).filter(|t| t.status.running()) else { return Effect::default() };
         turn.status = Status::Asking { agent: agent.id.clone() };
         turn.wait = Wait::default();

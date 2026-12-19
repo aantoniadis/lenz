@@ -1,12 +1,14 @@
 //! The conversations kept on disk: each test ends a session and starts another over the same folders, as Lenz is.
-use super::chat::{answer, ask, asked, chat, fixture, last, sent, view, Fixture};
+use super::canvas::{draw, shop, trace, PRICED};
+use super::chat::{answer, ask, asked, chat, drawing, draws, fixture, last, replies, sent, view, Fixture};
 use super::*;
+use crate::agent::canvas::{CanvasView, Shown};
 use crate::agent::chat::list::Target;
 use crate::agent::chat::rows::RowKind;
 use crate::agent::chat::{CardKind, Cite, Status};
-use crate::session::lineage_demo::{self, LOCAL};
-use crate::session::{ChatCommand, LineageCommand, ScriptedAgent};
-use lenz_agent::result::lineage::Direction;
+use crate::agent::lineage::Step;
+use crate::session::lineage_demo::LOCAL;
+use crate::session::{CanvasCommand, ChatAct, ChatCommand, LineageCommand};
 use lenz_content::field_edit;
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -41,6 +43,37 @@ fn show(s: &mut Session, title: &str) {
     let id = id(s, title);
     chat(s, ChatCommand::Show(id));
     settle(s, |s| !s.state().chat_listed());
+}
+
+/// What a canvas says at its last stop, and which of its ways Lenz confirms.
+#[derive(Debug, PartialEq)]
+struct Looks { title: String, stops: Vec<(String, Option<Shown>)>, so_far: Vec<(String, Shown)>, solid: Vec<bool> }
+
+fn looks(v: &CanvasView) -> Looks {
+    let mut v = v.clone();
+    v.step(Step::Last);
+    Looks { title: v.canvas().title.clone(), stops: (0..v.rows()).map(|row| (v.title(row), v.value(row).cloned())).collect(), so_far: v.so_far(), solid: v.marks().solid.clone() }
+}
+
+/// The canvas in front.
+fn shown(s: &Session) -> &CanvasView { s.state().canvas_of(s.state().active().unwrap().id()).expect("a canvas is in front") }
+
+/// Waits until the project's functions are known: a way into one is confirmed by its name.
+fn indexed(s: &mut Session) { settle(s, |s| s.state().index.coverage().indexed == 3); }
+
+/// Presses Open on the newest trace's card.
+fn open_trace(s: &mut Session) {
+    let ChatAct::Go { kind, view } = s.state().card_control_for_test(CardKind::Lineage).act() else { panic!("a card's control") };
+    chat(s, ChatCommand::Reopen { kind, view });
+}
+
+/// Gives the open trace the values of a real run.
+fn record(f: &mut Fixture) {
+    let step = || crate::agent::recording::StepRecord { observed: crate::agent::recording::Observed::Recorded, hits: vec!["secret-42".into()], hit: 0, example: None };
+    let lineage = f.s.state.lineage.as_mut().unwrap();
+    let steps = lineage.graph.as_ref().unwrap().nodes.iter().map(|_| Some(step())).collect();
+    lineage.record(crate::agent::recording::Recorded { steps, summary: "Recorded 4 of 4 steps".into() });
+    assert!(lineage.told(true).unwrap().contains("secret-42"));
 }
 
 /// The conversations' files under the session's state folder.
@@ -110,19 +143,9 @@ fn a_question_lenz_ended_on_is_kept_as_cancelled() {
 fn a_card_keeps_its_words_without_recorded_values_and_a_later_view_is_another() {
     let d = tempfile::tempdir().unwrap();
     let mut f = again(d.path());
-    let trace = |f: &mut Fixture| {
-        f.s.set_lineage_env(Arc::new(ScriptedAgent { answers: vec![lineage_demo::answer()], ..Default::default() }), None);
-        f.s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
-        f.s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None }));
-        settle(&mut f.s, |s| s.state().lineage().is_some_and(|v| v.graph.is_some()));
-    };
     chat(&mut f.s, ChatCommand::Open);
     trace(&mut f);
-    let step = || crate::agent::recording::StepRecord { observed: crate::agent::recording::Observed::Recorded, hits: vec!["secret-42".into()], hit: 0, example: None };
-    let lineage = f.s.state.lineage.as_mut().unwrap();
-    let steps = lineage.graph.as_ref().unwrap().nodes.iter().map(|_| Some(step())).collect();
-    lineage.record(crate::agent::recording::Recorded { steps, summary: "Recorded 4 of 4 steps".into() });
-    assert!(lineage.told(true).unwrap().contains("secret-42"));
+    record(&mut f);
     // Open when Lenz ends.
     drop(f);
     let kept = std::fs::read_to_string(&files(d.path())[0]).unwrap();
@@ -134,8 +157,7 @@ fn a_card_keeps_its_words_without_recorded_values_and_a_later_view_is_another() 
     let title = f.s.state.chat_list.as_ref().unwrap().past[0].title.clone();
     show(&mut f.s, &title);
     let card = view(&f.s).turns[0].card.clone().unwrap();
-    assert_eq!((card.kind, card.reopens, card.notes), (CardKind::Lineage, false, vec![("4 steps · Recorded 4 of 4 steps".into(), false)]));
-    assert!(!text(&f.s).contains("Open Lineage"), "its view is gone: {}", text(&f.s));
+    assert_eq!((card.kind, card.reopens, card.notes), (CardKind::Lineage, true, vec![("4 steps · Recorded 4 of 4 steps".into(), false)]));
     answered(&mut f, "Is that right?");
     let told = asked(&f)[0].clone();
     assert!(told.contains("Lenz showed the user a Lineage: ") && told.contains("(as it was then: the code may have changed since)") && told.contains("cart.rb:4"), "{told}");
@@ -143,6 +165,110 @@ fn a_card_keeps_its_words_without_recorded_values_and_a_later_view_is_another() 
     trace(&mut f);
     let cards: Vec<_> = view(&f.s).turns.iter().filter_map(|t| t.card.as_ref()).map(|c| f.s.state().chat_card_open(c.kind, c.view)).collect();
     assert_eq!(cards, [false, true]);
+}
+
+#[test]
+fn a_chat_opens_again_with_its_canvases_and_traces() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = again(d.path());
+    indexed(&mut f.s);
+    draw(&mut f, vec![shop("price", PRICED)]);
+    trace(&mut f);
+    let price = looks(&view(&f.s).canvas("price").unwrap().view);
+    let traced = looks(f.s.state().lineage().unwrap().canvas.as_ref().unwrap());
+    assert!(traced.solid.contains(&true) && !traced.so_far.is_empty() && price.stops.len() == 5, "{traced:?}");
+    drop(f);
+
+    // Twice: what was opened again is kept again.
+    for run in 0..2 {
+        let mut f = again(d.path());
+        listed(&mut f.s);
+        show(&mut f.s, "Draw it");
+        assert!(text(&f.s).contains(&format!("{PRICED} · 5 stops")), "{}", text(&f.s));
+        chat(&mut f.s, ChatCommand::OpenCanvas { turn: 0, drawn: 0 });
+        assert_eq!(looks(shown(&f.s)), price);
+        open_trace(&mut f.s);
+        assert_eq!(f.s.state().tabs().iter().map(Tab::title).collect::<Vec<_>>(), ["cart.rb", PRICED, traced.title.as_str()], "in a tab of its own");
+        // The project is asked again what it confirms.
+        settle(&mut f.s, |s| looks(shown(s)).solid == traced.solid);
+        assert_eq!(looks(shown(&f.s)), traced);
+        // It can be stepped, not recorded.
+        f.s.dispatch(Command::Canvas(CanvasCommand::Step(Step::First)));
+        f.s.dispatch(Command::Canvas(CanvasCommand::Step(Step::Next)));
+        assert_eq!(shown(&f.s).at(), 1);
+        assert!(f.s.state().canvas_in(0).unwrap().trace.is_none() && f.s.disabled(CommandId::RecordValues).is_some());
+        answered(&mut f, "And then?");
+        let told = asked(&f)[0].clone();
+        assert!(told.matches("You drew the canvas").count() == 1 && told.contains("Lenz showed the user a Lineage: "), "run {run}: {told}");
+    }
+
+    // The Agent may draw as many as before: a trace is none of its canvases.
+    let mut f = again(d.path());
+    listed(&mut f.s);
+    show(&mut f.s, "Draw it");
+    draws(&f, (0..16).map(|n| drawing(&format!("more-{n}"), "More", 1)).collect());
+    answered(&mut f, "More");
+    let told = replies(&f);
+    assert_eq!(told.iter().map(|t| t.starts_with("Shown")).collect::<Vec<_>>(), [vec![true; 15], vec![false]].concat(), "{told:?}");
+    assert!(!told[15].contains("trace"), "{}", told[15]);
+}
+
+#[test]
+fn a_kept_trace_is_checked_again_once_the_projects_functions_are_known() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = again(d.path());
+    indexed(&mut f.s);
+    chat(&mut f.s, ChatCommand::Open);
+    trace(&mut f);
+    let traced = looks(f.s.state().lineage().unwrap().canvas.as_ref().unwrap()).solid;
+    assert_eq!(traced, [true, true, false], "the first is a call of a function the index names");
+    drop(f);
+    let mut f = again(d.path());
+    let title = listed(&mut f.s)[1].clone();
+    show(&mut f.s, &title);
+    f.s.state.index = crate::index::DeclIndex::new(usize::MAX);
+    f.s.state.index.enqueue(["cart.rb", "orders.rb"].map(Arc::from), false);
+    open_trace(&mut f.s);
+    settle(&mut f.s, |s| looks(shown(s)).solid == traced);
+}
+
+#[test]
+fn recorded_values_are_not_in_the_file() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = again(d.path());
+    chat(&mut f.s, ChatCommand::Open);
+    trace(&mut f);
+    record(&mut f);
+    assert!(format!("{:?}", looks(f.s.state().lineage().unwrap().canvas.as_ref().unwrap())).contains("secret-42"));
+    let kept = |d: &Path| { let kept = std::fs::read_to_string(&files(d)[0]).unwrap(); (kept.contains(r#""canvas":{"#) && kept.contains("params[:qty]"), kept.contains("secret-42")) };
+    // Closed, then open when Lenz ends.
+    f.s.dispatch(Command::Lineage(LineageCommand::Close));
+    f.s.chat_flush_for_test();
+    assert_eq!(kept(d.path()), (true, false));
+    open_trace(&mut f.s);
+    answered(&mut f, "Is that right?");
+    drop(f);
+    assert_eq!(kept(d.path()), (true, false));
+    let mut f = again(d.path());
+    listed(&mut f.s);
+    show(&mut f.s, "Is that right?");
+    open_trace(&mut f.s);
+    assert_eq!(looks(shown(&f.s)).so_far.first(), Some(&("params[:qty]".into(), Shown::Example("\"3\"".into()))));
+}
+
+#[test]
+fn a_canvas_drawn_before_lenz_ended_is_kept_without_its_answer() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = again(d.path());
+    draws(&f, vec![shop("price", PRICED)]);
+    f.agent.hold.store(true, Relaxed);
+    ask(&mut f.s, "Draw it");
+    settle(&mut f.s, |s| !view(s).canvases.is_empty());
+    f.s.interrupt_for_test();
+    let mut f = again(d.path());
+    listed(&mut f.s);
+    show(&mut f.s, "Draw it");
+    assert_eq!((last(&f.s).status.clone(), view(&f.s).canvases.len()), (Status::Cancelled, 1));
 }
 
 #[test]

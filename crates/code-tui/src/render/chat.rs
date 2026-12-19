@@ -193,7 +193,7 @@ impl App {
     /// Brings a card's Lineage or Sketch to the front with the keys, opening one that was closed or replaced again.
     pub(crate) fn open_card(&mut self, kind: CardKind, view: u64) {
         self.dispatch(Command::Chat(ChatCommand::Reopen { kind, view }));
-        if self.session.state().chat_card_open(kind, view) { self.leave_panels(); }
+        if self.session.state().chat_card_shown(kind, view) { self.leave_panels(); }
     }
 
     /// The chat's ask at a cell, for the row that says what it finds.

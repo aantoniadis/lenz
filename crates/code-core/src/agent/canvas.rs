@@ -24,6 +24,8 @@ use lines::{Layout, MAX_LANES, Way};
 
 /// Canvases a chat keeps.
 pub const MAX_CANVASES: usize = 16;
+/// What the name of a trace from before a restart starts with: an Agent's own names have no colon.
+pub const TRACE: &str = "trace:";
 /// A name of so many letters tells less than the stop itself.
 const LONG: usize = 40;
 
@@ -36,10 +38,31 @@ pub struct CanvasId { pub chat: u64, pub name: String }
 pub struct Drawn {
     pub name: String,
     pub checked: Checked,
+    pub asks: Asks,
     pub view: CanvasView,
 }
 
+/// When the project is asked what it confirms of a canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asks {
+    /// It was: with the drawing, or since.
+    Done,
+    /// It was kept with its chat, and nothing is known of it yet.
+    Soon,
+    /// It was, but the project's functions were not all known.
+    Again,
+}
+
 impl Drawn {
+    /// A canvas that was kept with its chat, or None for one that cannot be drawn. What the project confirms of it is
+    /// asked when it opens.
+    pub(super) fn kept(name: String, canvas: Arc<Canvas>) -> Option<Drawn> {
+        if !canvas.sound() { return None; }
+        let (layout, checked) = (lines::layout(&canvas), Checked::default());
+        let marks = marks(&canvas, &checked);
+        Some(Drawn { name, checked, asks: Asks::Soon, view: CanvasView::new(canvas, layout, marks) })
+    }
+
     /// Takes `drawing` into a chat that has the canvases `names`, or says why it cannot be shown.
     pub fn take(drawing: Drawing, names: &[String], snapshot: &dyn Snapshot, evidence: &dyn Evidence) -> Result<Drawn, String> {
         let Drawing { id: name, canvas } = drawing;
@@ -52,14 +75,14 @@ impl Drawn {
         }
         let checked = canvas.checked(snapshot, evidence);
         let marks = marks(&canvas, &checked);
-        Ok(Drawn { name, checked, view: CanvasView::new(Arc::new(canvas), layout, marks) })
+        Ok(Drawn { name, checked, asks: Asks::Done, view: CanvasView::new(Arc::new(canvas), layout, marks) })
     }
 
     /// Drawn again under its name: what the user did with it stays.
     pub fn again(&mut self, new: Drawn) {
         let CanvasView { canvas, layout, marks, .. } = new.view;
         self.view.redraw(canvas, layout, marks);
-        self.checked = new.checked;
+        (self.checked, self.asks) = (new.checked, new.asks);
     }
 
     /// What the Agent is told of it.

@@ -90,9 +90,11 @@ impl LineageEnv {
     fn restart(&mut self) -> u64 {
         self.cancel.cancel();
         self.cancel = Cancel::default();
-        self.next += 1;
-        self.next
+        self.number()
     }
+
+    /// A number no other Lineage of this session has.
+    pub(super) fn number(&mut self) -> u64 { self.next += 1; self.next }
 }
 
 fn model_of(agent: &Agent) -> Model {

@@ -70,7 +70,7 @@ fn control(a: &App, hit: ChatHit) -> (u16, u16) {
     (rect.x + u16::from(rect.width > 1), rect.y)
 }
 
-fn press_control(a: &mut App, hit: ChatHit) {
+pub(super) fn press_control(a: &mut App, hit: ChatHit) {
     draw(a, 120, 30);
     let (x, y) = control(a, hit);
     click(a, x, y);

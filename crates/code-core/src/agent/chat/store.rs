@@ -1,17 +1,19 @@
 //! The project's conversations on disk, so that they outlive Lenz: a file each, in a private folder of Lenz's own state,
 //! never in the project. A file is two lines of JSON: what the list shows, then the turns. One thread of its own reads
 //! and writes them in the order asked, so a deletion comes after the saves before it; it starts with the first request.
-//! A Lineage's or Sketch's card keeps what its view said in words, without the values of a Recording.
+//! A Lineage's or Sketch's card keeps what its view said in words, and a Lineage's its canvas, both without the values of a
+//! Recording. A canvas is written once, with the turn that drew it last.
 use std::collections::HashMap;
 use std::hash::{BuildHasher, Hasher};
 use std::io::{BufRead, Read};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 use serde::{Deserialize, Serialize};
 
 use super::changes::Change;
-use super::{Card, CardKind, Cite, MAX_MESSAGE_BYTES, MAX_TURNS, Reference, Status, Turn, rows};
+use super::{Card, CardKind, ChatView, Cite, Kept, MAX_MESSAGE_BYTES, MAX_TURNS, Reference, Status, Turn, rows};
+use crate::agent::canvas::{Canvas, Drawn, TRACE};
 
 /// Another version's file is neither listed nor written over.
 const VERSION: u32 = 1;
@@ -21,9 +23,11 @@ const HEADER_BYTES: u64 = 4 << 10;
 const TITLE: usize = 200;
 /// The most text of a turn's changes that is kept. An answer names at most 64 KB of it; the rest is the lines around.
 const CHANGES_BYTES: usize = 256 << 10;
+/// The canvases of a chat: 16 of 1 MB, and its traces.
+const CANVAS_BYTES: usize = 32 << 20;
 /// The longest file: every turn with the longest question and answer, at six bytes a character, and as much again for
-/// what else a turn says; then its changes.
-const FILE_BYTES: u64 = (MAX_TURNS * ((lenz_agent::result::answer::MAX_CHARS + MAX_MESSAGE_BYTES) * 2 + CHANGES_BYTES) * 6) as u64;
+/// what else a turn says; then its changes; then the canvases.
+const FILE_BYTES: u64 = (MAX_TURNS * ((lenz_agent::result::answer::MAX_CHARS + MAX_MESSAGE_BYTES) * 2 + CHANGES_BYTES) * 6 + CANVAS_BYTES) as u64;
 
 /// What the list shows of a file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +65,27 @@ struct SavedCard {
     notes: Vec<(String, bool)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     words: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "document")]
+    canvas: Option<Arc<Canvas>>,
+}
+
+/// A canvas a turn drew, whole with the last turn that did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct SavedCanvas {
+    name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "document")]
+    canvas: Option<Arc<Canvas>>,
+}
+
+/// A canvas document in a chat's file. One that this Lenz cannot read is none: it does not take the chat with it.
+mod document {
+    use super::*;
+
+    pub fn serialize<S: serde::Serializer>(canvas: &Option<Arc<Canvas>>, s: S) -> Result<S::Ok, S::Error> { canvas.as_deref().serialize(s) }
+
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Arc<Canvas>>, D::Error> {
+        Ok(Canvas::deserialize(serde_json::Value::deserialize(d)?).ok().map(Arc::new))
+    }
 }
 
 /// A turn as it is kept. What it was sent with and the log of its run are not.
@@ -83,13 +108,36 @@ pub(crate) struct SavedTurn {
     agent: Option<String>,
     #[serde(default)]
     sent: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    drawn: Vec<SavedCanvas>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     card: Option<SavedCard>,
 }
 
 impl SavedTurn {
-    /// A question still running is kept as cancelled: should Lenz end before its answer, that is what it was.
-    pub(crate) fn of(turn: &Turn) -> SavedTurn {
+    /// The turns of `view`. `open` is the open Lineage or Sketch as it would be kept if it closed now.
+    pub(crate) fn all(view: &ChatView, open: Option<&(Card, Option<Kept>)>) -> Vec<SavedTurn> {
+        view.turns.iter().enumerate().map(|(n, turn)| {
+            let canvas = |name: &str| {
+                let later = view.turns.iter().skip(n + 1).any(|t| t.drawn.iter().any(|d| d == name));
+                view.canvas(name).filter(|_| !later).map(|c| c.view.canvas().clone())
+            };
+            let Some(card) = &turn.card else {
+                return SavedTurn { drawn: turn.drawn.iter().map(|name| SavedCanvas { name: name.clone(), canvas: canvas(name) }).collect(), ..SavedTurn::of(turn) };
+            };
+            let key = (card.kind, card.view);
+            let (card, words, kept) = match open.filter(|(now, _)| (now.kind, now.view) == key) {
+                Some((now, kept)) => (now, kept.as_ref().and_then(Kept::told), kept.as_ref()),
+                None => (card, turn.words.clone(), view.kept.iter().find(|k| k.key() == key)),
+            };
+            let canvas = kept.and_then(Kept::canvas).or_else(|| canvas(turn.drawn.first()?));
+            SavedTurn { card: Some(SavedCard { kind: card.kind, title: card.title.clone(), notes: card.notes.clone(), words, canvas }), ..SavedTurn::of(turn) }
+        }).collect()
+    }
+
+    /// A turn but for its card and its canvases. A question still running is kept as cancelled: should Lenz end before
+    /// its answer, that is what it was.
+    fn of(turn: &Turn) -> SavedTurn {
         SavedTurn {
             question: turn.question.clone(),
             references: turn.references.clone(),
@@ -100,23 +148,36 @@ impl SavedTurn {
             report: turn.report.clone(),
             agent: turn.agent.clone(),
             sent: turn.sent,
-            card: turn.card.as_ref().map(|c| SavedCard { kind: c.kind, title: c.title.clone(), notes: c.notes.clone(), words: turn.words.clone() }),
+            drawn: Vec::new(),
+            card: None,
         }
     }
 
-    /// The turn to show again, without a number. A card has no view to open: those are numbered from 1.
-    fn turn(self) -> Turn {
+    /// The turn to show again, without a number, as the `n`th; its canvases go to `canvases`. A card has no view to open:
+    /// those are numbered from 1. One with a canvas opens that.
+    fn turn(self, n: usize, canvases: &mut Vec<Drawn>) -> Turn {
         let mut turn = Turn::new(0, self.question, self.references);
         turn.status = match self.ended { Ended::Done => Status::Done, Ended::Failed(why) => Status::Failed(why), Ended::Cancelled => Status::Cancelled };
         turn.blocks = self.answer.as_deref().map(rows::blocks).unwrap_or_default();
         (turn.answer, turn.cites, turn.changes, turn.report, turn.agent, turn.sent) = (self.answer, self.cites, self.changes, self.report, self.agent, self.sent);
         if let Some(c) = self.card {
-            turn.card = Some(Card { kind: c.kind, view: 0, title: c.title, notes: c.notes, live: Vec::new(), reopens: false });
+            let trace = c.canvas.and_then(|canvas| Drawn::kept(format!("{TRACE}{n}"), canvas));
+            turn.card = Some(Card { kind: c.kind, view: 0, title: c.title, notes: c.notes, live: Vec::new(), reopens: trace.is_some() });
             turn.words = c.words;
+            turn.drawn = trace.iter().map(|t| t.name.clone()).collect();
+            canvases.extend(trace);
+        }
+        for SavedCanvas { name, canvas } in self.drawn {
+            canvases.extend(canvas.and_then(|canvas| Drawn::kept(name.clone(), canvas)));
+            turn.drawn.push(name);
         }
         turn
     }
 }
+
+/// A conversation that was read.
+#[derive(Debug)]
+pub struct Loaded { pub used: u64, pub turns: Vec<Turn>, pub canvases: Vec<Drawn> }
 
 /// A conversation to write.
 pub(crate) struct Saved {
@@ -143,7 +204,7 @@ pub(crate) enum Job {
 pub enum DiskEvent {
     /// Each conversation's file, title and time, the one used last first.
     Listed { seq: u64, found: Vec<(PathBuf, String, u64)> },
-    Loaded { id: u64, result: Result<(u64, Vec<Turn>), String> },
+    Loaded { id: u64, result: Result<Loaded, String> },
     /// Something could not be written or deleted.
     Failed(String),
 }
@@ -166,9 +227,9 @@ impl Disk {
                         tell(DiskEvent::Listed { seq, found: list(&folder, &files) });
                     }
                     Job::Load { id, file } => {
-                        let result = load(&file).map(|(header, turns)| {
+                        let result = load(&file).map(|(header, loaded)| {
                             files.insert(id, File { path: file, stamp: header.stamp });
-                            (header.used, turns)
+                            loaded
                         });
                         tell(DiskEvent::Loaded { id, result });
                     }
@@ -235,15 +296,17 @@ fn list(folder: &Path, open: &Files) -> Vec<(PathBuf, String, u64)> {
     found
 }
 
-fn load(file: &Path) -> Result<(Header, Vec<Turn>), String> {
+fn load(file: &Path) -> Result<(Header, Loaded), String> {
     let Some(header) = header(file)? else { return Err("it is no longer there".into()) };
     let mut bytes = Vec::new();
     std::fs::File::open(file).and_then(|f| f.take(FILE_BYTES + 1).read_to_end(&mut bytes)).map_err(|e| e.to_string())?;
     if bytes.len() as u64 > FILE_BYTES { return Err(too_long()); }
     let turns = bytes.splitn(2, |b| *b == b'\n').nth(1).unwrap_or_default();
     let turns: Vec<SavedTurn> = serde_json::from_slice(turns).map_err(|_| "its turns cannot be read")?;
-    let older = turns.len().saturating_sub(MAX_TURNS);
-    Ok((header, turns.into_iter().skip(older).map(SavedTurn::turn).collect()))
+    let (older, mut canvases) = (turns.len().saturating_sub(MAX_TURNS), Vec::new());
+    let turns = turns.into_iter().enumerate().skip(older).map(|(n, turn)| turn.turn(n, &mut canvases)).collect();
+    let used = header.used;
+    Ok((header, Loaded { used, turns, canvases }))
 }
 
 fn too_long() -> String { format!("it is longer than {} MB", FILE_BYTES >> 20) }
@@ -271,6 +334,7 @@ fn save(files: &mut Files, id: u64, folder: &Path, saved: Saved) -> Result<(), S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::canvas::{Asks, MAX_CANVASES};
     use lenz_agent::result::answer::{Answer, MAX_CHARS};
 
     fn answered(question: &str, answer: &str) -> Turn {
@@ -281,7 +345,138 @@ mod tests {
         turn
     }
 
-    fn saved(title: &str, used: u64, turns: &[Turn]) -> Saved { Saved { title: title.into(), used, turns: turns.iter().map(SavedTurn::of).collect() } }
+    fn saved(title: &str, used: u64, turns: &[Turn]) -> Saved { of(title, used, &ChatView { turns: turns.to_vec(), ..ChatView::new() }) }
+
+    fn of(title: &str, used: u64, view: &ChatView) -> Saved { Saved { title: title.into(), used, turns: SavedTurn::all(view, None) } }
+
+    /// A drawing of one stop after the other, whose first says `text`.
+    fn drawn(name: &str, text: &str) -> Drawn {
+        let node = |id: &str| serde_json::json!({ "id": id, "title": id, "text": text, "at": { "file": "cart.rb", "lines": [3, 4] } });
+        let canvas: Canvas = serde_json::from_value(serde_json::json!({ "title": format!("How {name} works"), "nodes": [node("a"), node("b")], "edges": [{ "from": "a", "to": "b" }] })).unwrap();
+        Drawn::kept(name.into(), Arc::new(canvas)).unwrap()
+    }
+
+    /// A chat whose turns drew a and b, then a again, with a trace from before a restart.
+    fn chat() -> ChatView {
+        let mut view = ChatView { turns: vec![answered("Draw a and b", "Look."), answered("Draw a again", "Look."), answered("Why?", "So.")], ..ChatView::new() };
+        (view.turns[0].drawn, view.turns[1].drawn) = (vec!["a".into(), "b".into()], vec!["a".into()]);
+        view.turns.push(Turn { drawn: vec!["trace:7".into()], words: Some("Lineage: Where did qty come from?".into()), ..Turn::card(Card { kind: CardKind::Lineage, view: 4, title: "Where did qty come from?".into(), notes: vec![], live: vec![], reopens: true }) });
+        view.canvases = vec![drawn("a", "A."), drawn("b", "B."), drawn("trace:7", "T.")];
+        view
+    }
+
+    /// The file of [`chat`], its turns changed by `change`.
+    fn kept(folder: &Path, change: impl FnOnce(&mut serde_json::Value)) -> PathBuf {
+        let mut files = Files::new();
+        save(&mut files, 1, folder, of("Draw a and b", 5, &chat())).unwrap();
+        let path = files[&1].path.clone();
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (header, turns) = text.split_once('\n').unwrap();
+        let mut turns = serde_json::from_str(turns).unwrap();
+        change(&mut turns);
+        std::fs::write(&path, format!("{header}\n{turns}")).unwrap();
+        path
+    }
+
+    fn names(view: &Loaded) -> Vec<&str> { view.canvases.iter().map(|c| c.name.as_str()).collect() }
+
+    #[test]
+    fn a_canvas_is_written_once_with_the_turn_that_drew_it_last() {
+        let d = tempfile::tempdir().unwrap();
+        let path = kept(d.path(), |turns| {
+            let has = |turn: &serde_json::Value| turn["drawn"].as_array().map(|all| all.iter().map(|c| (c["name"].as_str().unwrap().to_owned(), c.get("canvas").is_some())).collect::<Vec<_>>());
+            assert_eq!(turns.as_array().unwrap().iter().map(has).collect::<Vec<_>>(), [Some(vec![("a".into(), false), ("b".into(), true)]), Some(vec![("a".into(), true)]), None, None]);
+            assert_eq!(turns[3]["card"]["canvas"]["title"], "How trace:7 works");
+        });
+        let back = load(&path).unwrap().1;
+        assert_eq!(names(&back), ["b", "a", "trace:3"], "a trace is named by its turn");
+        assert_eq!(back.turns.iter().map(|t| t.drawn.join(" ")).collect::<Vec<_>>(), ["a b", "a", "", "trace:3"]);
+        assert_eq!(back.canvases[1].view.canvas(), chat().canvases[0].view.canvas());
+        assert!(back.turns[3].card.as_ref().unwrap().reopens && back.canvases.iter().all(|c| c.asks == Asks::Soon));
+    }
+
+    /// What a file's turn was before there were canvases.
+    #[derive(Deserialize)]
+    #[allow(dead_code)]
+    struct OlderTurn {
+        #[serde(default)]
+        question: String,
+        #[serde(default)]
+        references: Vec<Reference>,
+        ended: Ended,
+        #[serde(default)]
+        answer: Option<String>,
+        #[serde(default)]
+        cites: Vec<Cite>,
+        #[serde(default)]
+        changes: Vec<Change>,
+        #[serde(default)]
+        report: Option<String>,
+        #[serde(default)]
+        agent: Option<String>,
+        #[serde(default)]
+        sent: bool,
+        #[serde(default)]
+        card: Option<OlderCard>,
+    }
+
+    #[derive(Deserialize)]
+    #[allow(dead_code)]
+    struct OlderCard {
+        kind: CardKind,
+        title: String,
+        notes: Vec<(String, bool)>,
+        #[serde(default)]
+        words: Option<String>,
+    }
+
+    #[test]
+    fn an_older_lenz_reads_a_chat_with_canvases() {
+        let d = tempfile::tempdir().unwrap();
+        let text = std::fs::read_to_string(kept(d.path(), |_| ())).unwrap();
+        let (header, turns) = text.split_once('\n').unwrap();
+        assert!(turns.contains("How a works") && turns.contains("How trace:7 works"));
+        assert_eq!(serde_json::from_str::<Header>(header).unwrap().v, 1);
+        let turns: Vec<OlderTurn> = serde_json::from_str(turns).unwrap();
+        assert_eq!(turns.iter().map(|t| (t.question.as_str(), t.answer.as_deref())).collect::<Vec<_>>(), [("Draw a and b", Some("Look.")), ("Draw a again", Some("Look.")), ("Why?", Some("So.")), ("", None)]);
+        assert_eq!(turns[3].card.as_ref().unwrap().words.as_deref(), Some("Lineage: Where did qty come from?"));
+    }
+
+    #[test]
+    fn a_chat_kept_before_canvases_opens() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("old.json");
+        std::fs::write(&file, r#"{"v":1,"title":"Why to_i?","used":50,"stamp":7}
+[{"question":"Why to_i?","ended":"done","answer":"It is cast.","sent":true},{"ended":"done","card":{"kind":"lineage","title":"Where did qty come from?","notes":[["4 steps",false]],"words":"Lineage: Where did qty come from?"}}]"#).unwrap();
+        let (_, back) = load(&file).unwrap();
+        assert_eq!((back.used, back.turns.len(), back.canvases.len()), (50, 2, 0));
+        let card = back.turns[1].card.as_ref().unwrap();
+        assert_eq!((card.reopens, card.notes.len(), back.turns[1].words.is_some()), (false, 1, true), "it has no view to open");
+    }
+
+    #[test]
+    fn a_broken_canvas_costs_only_itself() {
+        type Break = fn(&mut serde_json::Value);
+        let broken: [(&str, Break); 5] = [
+            ("no document", |c| *c = serde_json::json!(7)),
+            ("stops that are none", |c| c["nodes"] = serde_json::json!("a, b")),
+            ("a later version", |c| c["version"] = serde_json::json!(2)),
+            ("a way to nowhere", |c| c["edges"][0]["to"] = serde_json::json!("gone")),
+            ("a place at line 0", |c| c["nodes"][0]["at"]["lines"] = serde_json::json!([0, 2])),
+        ];
+        for (what, change) in broken {
+            let d = tempfile::tempdir().unwrap();
+            let back = load(&kept(d.path(), |turns| change(&mut turns[1]["drawn"][0]["canvas"]))).unwrap().1;
+            assert_eq!(names(&back), ["b", "trace:3"], "{what}");
+            let view = ChatView { turns: back.turns, canvases: back.canvases, ..ChatView::new() };
+            let rows: Vec<_> = rows::transcript(&view, None, 60).into_iter().filter(|r| r.text.contains("Open")).map(|r| r.text.trim().to_owned()).collect();
+            assert!(rows.len() == 2 && rows[0].contains("How b works"), "{what}: {rows:?}");
+
+            let back = load(&kept(d.path(), |turns| change(&mut turns[3]["card"]["canvas"]))).unwrap().1;
+            let card = back.turns[3].card.as_ref().unwrap();
+            assert_eq!((names(&back), card.reopens, back.turns[3].words.is_some()), (vec!["b", "a"], false, true), "{what}");
+        }
+    }
 
     fn titles(folder: &Path, open: &Files) -> Vec<String> { list(folder, open).into_iter().map(|f| f.1).collect() }
 
@@ -297,6 +492,7 @@ mod tests {
         save(&mut files, 1, &folder, saved("Why to_i?", 50, &turns)).unwrap();
         let (header, back) = load(&files[&1].path).unwrap();
         assert_eq!((header.title.as_str(), header.used), ("Why to_i?", 50));
+        let back = back.turns;
         assert_eq!(back[0], Turn { request: 0, wait: back[0].wait.clone(), ..turns[0].clone() }, "with its answer laid out");
         assert!(!back[0].blocks.is_empty());
         let c = back[1].card.clone().unwrap();
@@ -314,11 +510,15 @@ mod tests {
     fn the_longest_conversation_can_be_read_back() {
         let d = tempfile::tempdir().unwrap();
         // A control character takes the most bytes in JSON.
-        let turns: Vec<Turn> = (0..MAX_TURNS).map(|_| answered(&"\u{1}".repeat(MAX_MESSAGE_BYTES), &"\u{1}".repeat(MAX_CHARS))).collect();
+        let mut view = ChatView { turns: (0..MAX_TURNS).map(|_| answered(&"\u{1}".repeat(MAX_MESSAGE_BYTES), &"\u{1}".repeat(MAX_CHARS))).collect(), ..ChatView::new() };
+        // The most canvases, each as long as an Agent can draw it.
+        let longest = "x".repeat(lenz_agent::result::canvas::MAX_BYTES / 2);
+        view.canvases = (0..MAX_CANVASES).map(|n| drawn(&n.to_string(), &longest)).collect();
+        view.turns[0].drawn = view.canvases.iter().map(|c| c.name.clone()).collect();
         let mut files = Files::new();
-        save(&mut files, 1, d.path(), saved(&"\u{1}".repeat(5_000), 1, &turns)).unwrap();
+        save(&mut files, 1, d.path(), of(&"\u{1}".repeat(5_000), 1, &view)).unwrap();
         let (header, back) = load(&files[&1].path).unwrap();
-        assert_eq!((back.len(), back[59].answer.as_ref().map(String::len)), (MAX_TURNS, Some(MAX_CHARS)));
+        assert_eq!((back.turns.len(), back.canvases.len(), back.turns[59].answer.as_ref().map(String::len)), (MAX_TURNS, MAX_CANVASES, Some(MAX_CHARS)));
         assert_eq!(header.title.len(), TITLE);
     }
 

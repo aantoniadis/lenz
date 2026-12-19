@@ -15,10 +15,10 @@ use lenz_content::field_edit::Key;
 use lenz_content::highlight::Capture;
 use serde_json::json;
 
-const PRICED: &str = "How an item is priced";
+pub(super) const PRICED: &str = "How an item is priced";
 
 /// A value and a rate that meet in `Cart#add`, then a step that is not written yet and one without code.
-fn shop(id: &str, title: &str) -> serde_json::Value {
+pub(super) fn shop(id: &str, title: &str) -> serde_json::Value {
     json!({"id": id, "canvas": {"shape": "steps", "title": title, "asked": "add", "nodes": [
         {"id": "qty", "title": "params[:qty]", "value": "\"3\"", "at": {"file": "orders.rb", "lines": [3, 3]}},
         {"id": "rate", "title": "RATE", "value": "0.24", "at": {"file": "lib/tax.rb", "lines": [2, 2]}},
@@ -29,7 +29,7 @@ fn shop(id: &str, title: &str) -> serde_json::Value {
 }
 
 /// Asks the Agent, which draws `all` before it answers.
-fn draw(f: &mut Fixture, all: Vec<serde_json::Value>) {
+pub(super) fn draw(f: &mut Fixture, all: Vec<serde_json::Value>) {
     draws(f, all);
     ask(&mut f.s, "Draw it");
     settle(&mut f.s, |s| last(s).status == Status::Done);
@@ -43,7 +43,7 @@ fn drawn(d: &Path, all: Vec<serde_json::Value>) -> Fixture {
 }
 
 /// Asks where `count` in cart.rb came from and waits for the trace.
-fn trace(f: &mut Fixture) {
+pub(super) fn trace(f: &mut Fixture) {
     f.s.set_lineage_env(Arc::new(ScriptedAgent { answers: vec![lineage_demo::answer(); 2], ..Default::default() }), None);
     back(&mut f.s, "cart.rb");
     f.s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));

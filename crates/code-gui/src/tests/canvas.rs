@@ -2,7 +2,7 @@
 //! the arrows, the header and presses; one that lands while the user types; two beside each other; the ends of the scroll; a
 //! dialog over it; narrow and tiny windows in both theme kinds. A scripted Agent answers; no file changes.
 use super::*;
-use super::chat::{chat_fixture_with, draft, open_chat};
+use super::chat::{chat_fixture_with, chat_project, control, draft, open_chat};
 use super::lineage::{lineage_fixture, opened};
 use crate::canvas::CanvasLayout;
 use code_core::agent::canvas::chart::{Face, Plate, StopBox};
@@ -71,6 +71,39 @@ fn shown(cx: &mut TestAppContext, notes: usize) -> (Fixture, VisualTestContext, 
     draw(&mut v);
     assert!(f.view.read_with(&v, |r, _| r.result_keys()));
     (f, v, root)
+}
+
+#[gpui::test]
+fn gui_a_trace_from_before_a_restart_opens_from_its_card_and_takes_the_keys(cx: &mut TestAppContext) {
+    use code_core::agent::chat::CardKind;
+    let (f, _) = lineage_fixture(cx);
+    let mut v = visual(cx, &f);
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Chat(ChatCommand::Open), cx));
+    choose_menu_command(&mut v, &f, CommandId::LineageCameFrom);
+    settle(cx, &f, |r| r.session().state().lineage().is_some_and(|l| l.graph.is_some()));
+    f.view.update(&mut v, |r, _| r.session.chat_flush_for_test());
+
+    let view = cx.new(|cx| ReaderView::new(Session::new((f.make)(true)), None, cx));
+    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| view.clone())).unwrap();
+    let f = Fixture { view, window: window.into(), ..f };
+    let root = chat_project(cx, &f, LOCAL, std::sync::Arc::new(ScriptedAgent::default()));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1400.0), px(800.0)));
+    open_chat(&mut v, &f);
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Chat(ChatCommand::List), cx));
+    settle(cx, &f, |r| r.session().state().chats_read_for_test());
+    v.simulate_keystrokes("enter");
+    settle(cx, &f, |r| !r.session().state().chat_listed());
+    let card = f.view.read_with(&v, |r, _| r.session().state().card_control_for_test(CardKind::Lineage));
+    let at = control(&mut v, &f, card);
+    v.simulate_click(at, Modifiers::default());
+    let l = canvas(&mut v, &f);
+    assert!(l.focused && f.view.read_with(&v, |r, _| r.result_keys()));
+    assert_eq!((l.title(), l.said(), l.button(CommandId::RecordValues)), ("Where did count come from?".to_owned(), vec!["Stop 4 of 4".to_owned()], None));
+    v.simulate_keystrokes("up");
+    assert_eq!(state(&v, &f).0, 2);
+    back(cx, &f, "cart.rb");
+    super::chat::unchanged(cx, &f, &root);
 }
 
 #[gpui::test]

@@ -24,6 +24,12 @@ fn chat_fixture(cx: &mut TestAppContext, answers: Vec<String>) -> (Fixture, std:
 
 pub(super) fn chat_fixture_with(cx: &mut TestAppContext, config: &str, agent: std::sync::Arc<ScriptedAgent>) -> (Fixture, std::path::PathBuf) {
     let f = fixture(cx, None);
+    let root = chat_project(cx, &f, config, agent);
+    (f, root)
+}
+
+/// Opens the project in the window of `f`.
+pub(super) fn chat_project(cx: &mut TestAppContext, f: &Fixture, config: &str, agent: std::sync::Arc<ScriptedAgent>) -> std::path::PathBuf {
     let root = f.dir.path().join("project");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("cart.rb"), CART).unwrap();
@@ -38,11 +44,11 @@ pub(super) fn chat_fixture_with(cx: &mut TestAppContext, config: &str, agent: st
         v.dispatch(Command::OpenRoot(r.clone()), cx);
     }));
     // The whole scan, so what an `@word` lists is complete.
-    settle(cx, &f, |v| v.session().state().project().is_some_and(|p| !matches!(p.coverage(), code_core::project::Coverage::Scanning(_))));
+    settle(cx, f, |v| v.session().state().project().is_some_and(|p| !matches!(p.coverage(), code_core::project::Coverage::Scanning(_))));
     let cart = root.join("cart.rb");
     f.view.update(cx, |v, cx| v.dispatch(Command::Open(cart), cx));
-    settle(cx, &f, active_is("cart.rb"));
-    (f, root)
+    settle(cx, f, active_is("cart.rb"));
+    root
 }
 
 pub(super) fn unchanged(cx: &mut TestAppContext, f: &Fixture, root: &Path) {
@@ -61,7 +67,7 @@ fn chips(v: &mut VisualTestContext, f: &Fixture) -> Vec<(String, ChipKind)> {
 }
 
 /// The middle of the control that does `hit`.
-fn control(v: &mut VisualTestContext, f: &Fixture, hit: ChatHit) -> gpui::Point<Pixels> {
+pub(super) fn control(v: &mut VisualTestContext, f: &Fixture, hit: ChatHit) -> gpui::Point<Pixels> {
     draw(v);
     f.view.update(v, |r, _| { let w = r.char_w; r.chat_layout().and_then(|l| l.point_of(hit, w)) }).unwrap_or_else(|| panic!("no {hit:?} control"))
 }

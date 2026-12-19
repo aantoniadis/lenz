@@ -3,12 +3,12 @@
 //! with a tab true to the project. The trace's canvas is one of them, in the tab it shares with the Sketch.
 use super::*;
 use crate::agent::canvas::chart::is_code;
-use crate::agent::canvas::{mark_of, marks, one_row, CanvasId, CanvasView, Here, LineSpans, Painted, Snippet, Text};
+use crate::agent::canvas::{mark_of, marks, one_row, Asks, Canvas, CanvasId, CanvasView, Drawn, Here, LineSpans, Painted, Snippet, Text};
 use crate::agent::chat::{CardKind, Reference};
 use crate::agent::lineage::{project_file, LineageView, Step};
 use crate::tabs::ResultOf;
 use crate::text::SnapshotKey;
-use lenz_agent::result::canvas::Kind;
+use lenz_agent::result::canvas::{Checked, Kind};
 use lenz_agent::result::Snapshot;
 use lenz_content::highlight::{detect, parse_while};
 use std::collections::HashMap;
@@ -126,9 +126,11 @@ impl State {
     fn canvas_view_mut(&mut self, of: &ResultOf) -> Option<&mut CanvasView> {
         match of {
             ResultOf::Shared => self.lineage.as_mut()?.canvas.as_mut(),
-            ResultOf::Canvas(id) => self.chats_mut().find(|v| v.id == id.chat)?.canvases.iter_mut().find(|c| c.name == id.name).map(|c| &mut c.view),
+            ResultOf::Canvas(id) => self.drawn_mut(id).map(|c| &mut c.view),
         }
     }
+
+    fn drawn_mut(&mut self, id: &CanvasId) -> Option<&mut Drawn> { self.chats_mut().find(|v| v.id == id.chat)?.canvases.iter_mut().find(|c| c.name == id.name) }
 
     /// The shown chat's traces, Sketches and canvases that can be gone to, in the order of their cards.
     fn result_cards(&self) -> Vec<(Option<(CardKind, u64)>, ResultOf)> {
@@ -291,6 +293,7 @@ impl Session {
             return !gone.is_empty();
         }
         if let Some(of) = self.state.active().and_then(Tab::result_of).cloned() { self.used_result(of); }
+        self.canvas_asks();
         let (mut repaint, mut code) = (!gone.is_empty(), None);
         if let Some((files, all)) = self.canvas_news() {
             let touched = |file: &str| all || files.iter().any(|f| file.strip_prefix(f.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')));
@@ -298,6 +301,37 @@ impl Session {
             for of in &results { repaint |= self.canvas_check(of, &touched, &mut code); }
         }
         repaint | self.canvas_fill(code)
+    }
+
+    /// Asks the project, on a worker, what it confirms of the canvases with a tab that were kept with their chat: at once, and
+    /// again when all its functions are known, if they were not.
+    fn canvas_asks(&mut self) {
+        let due: Vec<(CanvasId, Arc<Canvas>, Asks)> = self.state.tabs.iter().filter_map(|t| {
+            let Some(ResultOf::Canvas(id)) = t.result_of() else { return None };
+            let drawn = self.state.chat_conversations().find(|v| v.id == id.chat)?.canvas(&id.name)?;
+            (drawn.asks != Asks::Done).then(|| (id.clone(), drawn.view.canvas().clone(), drawn.asks))
+        }).collect();
+        if due.is_empty() { return; }
+        let index = self.state.index.coverage();
+        let known = (index.pending == 0 || index.limited) && self.state.project.as_ref().is_some_and(|p| !matches!(p.coverage(), crate::project::Coverage::Scanning(_)));
+        for (id, canvas, asks) in due {
+            if asks == Asks::Again && !known { continue; }
+            let Some(workspace) = self.agent_workspace() else { return };
+            if let Some(drawn) = self.state.drawn_mut(&id) { drawn.asks = if known { Asks::Done } else { Asks::Again }; }
+            let tx = self.tx.clone();
+            self.jobs.submit(Priority::Visible, move || {
+                let checked = canvas.checked(&workspace, &workspace);
+                let _ = tx.send_blocking(Completion::CanvasChecked { id, canvas, checked, known });
+            });
+        }
+    }
+
+    /// What the project confirms of a canvas, unless it was drawn anew or asked about again since.
+    pub(super) fn canvas_checked(&mut self, id: CanvasId, canvas: &Arc<Canvas>, checked: Checked, known: bool) -> Effect {
+        let Some(drawn) = self.state.drawn_mut(&id).filter(|drawn| Arc::ptr_eq(drawn.view.canvas(), canvas) && (known || drawn.asks == Asks::Again)) else { return Effect::default() };
+        drawn.checked = checked;
+        // The code may have changed while it was read.
+        Effect { repaint: self.canvas_check(&ResultOf::Canvas(id), &|_| true, &mut None), ..Effect::default() }
     }
 
     /// The files that changed since the last input, in a document or on disk. None: nothing did.
@@ -338,7 +372,7 @@ impl Session {
                 graph.refresh(fresh, touched, code);
                 trace.marks()
             }
-            ResultOf::Canvas(id) => self.state.chats_mut().find(|v| v.id == id.chat).and_then(|v| v.canvases.iter_mut().find(|c| c.name == id.name)).map(|drawn| {
+            ResultOf::Canvas(id) => self.state.drawn_mut(id).map(|drawn| {
                 drawn.view.canvas().refresh(&mut drawn.checked, touched, code);
                 marks(drawn.view.canvas(), &drawn.checked)
             }),
