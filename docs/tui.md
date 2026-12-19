@@ -453,45 +453,55 @@ question for both adapters: a cached answer that still matches the code, else a 
 holds no code (Lineage, Sketch and Recording alike; only an Agent without tools, an endpoint in **Guided** mode, is sent
 the code around it), the confirmation above for a remote Agent, the Agent with Lenz's read-only tools, Lenz's checks and the cache. **Cancel
 Lineage** stops it; asking again or opening another folder drops the old answer, and an answer whose asked line was
-edited meanwhile is refused. **First / Previous / Next / Last Step** and **Replay Lineage** move through the steps.
+edited meanwhile is refused.
 
-The answer opens in an editor tab of its own (`Trace back: count`, `Trace forward: qty`), with the whole height of the
-pane. There is one such tab: a later Lineage or Sketch takes its place, and the chat's cards bring an earlier one back.
-It moves, splits and closes as any tab does, Back returns to it, and closing it closes the Lineage. **Split Right** puts
-it beside the code.
+The answer opens as a canvas (below) in an editor tab of its own (`Trace back: count`, `Trace forward: qty`), with the
+whole height of the pane. There is one such tab: a later Lineage or Sketch takes its place, and the chat's cards bring an
+earlier one back. It moves, splits and closes as any tab does, Back returns to it, and closing it closes the Lineage.
+**Split Right** puts it beside the code. While the Agent works the tab shows what it does now, with a light moving over
+that row, the time and tokens so far, its last reports and **Cancel**. A trace's canvas also has **Record** (**Stop
+Recording** while one runs) and, at a stop a Recording saw more than once, **‹ Hit** and **Hit ›**.
 
-From the top it holds the question with its controls (First, Back, Next and Last, as `|<` `<` `>` `>|` below 120
-columns; Replay, or Diagram in the GUI and Tree in the TUI; Record; Open Code; Cancel while the Agent works), then the
-run's status, with a light moving over it while the Agent works, or the step it is on beside the value's path
-(`Step 3 of 4   came from: params[:qty] → qty → count`), then what happens at that step: **Verified** when Lenz confirms
-it, **Claimed** when only the Agent says so, with what suggests the link, or **Changed since** when its code was edited,
-the step's name and the Agent's words. Under them are the lines around the step with its own lit, so that stepping needs
-no change of tab. The whole Lineage comes next: in the GUI a diagram of cards from top to bottom, origin first, each as
-tall as its name and value need, with steps that go on beside each other in lanes, a Verified hand-off solid, a Claimed
-one dashed in a colour of its own, and the move named beside the line where there is room (`passed`, `renamed`); in the
-TUI an indented tree from the asked value (`└─` Verified, `└┄` Claimed, a meeting step once), where a value that does
-not fit beside its name goes on over rows of its own. The last row says which is which and whether values are the
-Agent's examples or recorded.
+In the code, the line of the stop the user is on is lit across its width, on every row when it wraps, with **▶** in the
+gutter. Each stop's value is a chip at the end of its line (`e.g. qty = 3`): blue, yellow where the stop changed it,
+error-coloured when Lenz's arithmetic check disagrees. All of them show until the first step is taken, then those so
+far. A problem on that line takes precedence, and the chip takes precedence over inline blame. The marks follow edits: a
+line typed above moves them, a stop whose own line was edited loses its chip and reads **Changed since**, and undo
+brings it back.
 
-**Replay** lists the steps from where the value starts, the current one marked and later ones dimmed, beside the
-**Values so far**: one row for each name, its value, where it came from, and `5.00 → 7.00` where the step changed it.
-It starts over from the last step, else where the selection is.
+**A canvas** shows code as stops on a line, in the order they happen, in both adapters. A trace is one, and so is each
+drawing an Agent makes in a chat: ask for a diagram, or how something works, and it draws one with the `draw_canvas`
+tool. Lenz checks the drawing (its places, names and ways), tells the Agent what to fix, or shows it at once, before
+the answer: in a tab of its own, in front while the chat has the keys (which stay there) and behind the code otherwise,
+and as a row under the question that opens it again. A drawing under the same name replaces the one there and keeps what the user opened and hid. An Agent in
+Guided mode has no tools, so it cannot draw. A chat keeps up to 16 canvases.
 
-In the code, the selected step's line is lit across its width, on every row when it wraps, with **▶** in the gutter, in
-Replay and in the whole Lineage alike. Each step's value is a chip at the end of its line (`e.g. qty = 3`): blue, yellow
-where the step changed it, error-coloured when Lenz's arithmetic check disagrees; the tab colours the same values the
-same way. A problem on that line takes precedence, and the chip takes precedence over inline blame. The marks follow
-edits: a line typed above moves them, a step whose own line was edited loses its chip and reads **Changed since**, and
-undo brings it back.
+- **The lines.** The longest way is the trunk at the left, the others run beside it, at most 12. A way is solid where
+  Lenz finds the hand-off in the code and hollow (`┊` in the TUI) where only the Agent says so; a key under the last stop
+  says which is which. A check that can end early is closed into one row under its stop, and a loop says which stop it
+  goes back to.
+- **A stop** has its name, its value and its file and line. Opened, it shows the lines of code around it in their syntax
+  colours with its own lit, the Agent's words, **So far** (each name's value at this point, `5.00 → 7.00` where a stop
+  changed it) and **Go to Code**. In a pane from 840 pixels or 100 columns on, the words and So far of the stop the user
+  is on stand in a column at the right instead. `e.g.` marks the Agent's example; only a value Lenz recorded itself has a
+  ground of its own. **Changed since** marks a stop whose code was edited, **Not found** one whose code is gone.
+- **Keys**, in both: Up/Down or Left/Right step, Home/End go to the first and last stop, Page keys scroll, Space opens or
+  closes the stop, Enter goes to its code, H hides it, L shows only its line, A shows all again, C adds it to the chat. A
+  stop opened by a step closes with the next one; one opened by Space or a press stays open. Plain typing and pastes go
+  nowhere, and every other shortcut works as in any tab: Escape does not close it, Close Tab does. Each is also a
+  command in both menus.
+- **The mouse.** A press on a stop goes to it and opens it, a second one closes it, and a double press goes to its code.
+- **Go to Canvas or Sketch** brings the one used last to the front with the keys, and from there the chat's next one. The
+  stop's file opens as Go to Definition opens one, and Back returns.
 
-In the tab, Left/Right step and Up/Down/Home/End/Page keys select, in Replay and in the whole Lineage alike; R toggles
-Replay and Enter opens the step's code, as Open Code and a press on the lit lines do. Plain typing and pastes go
-nowhere, and every other shortcut works as in any tab: Escape does not close it, Close Tab does. A press selects a card,
-a row or the step that gave a value, and a press on the selected one opens its code. The step's file opens as Go to
-Definition opens one, and **Go to Lineage or Sketch** or Back returns. A short pane gives up its last row first, then
-the lines around the step, then what happens at it, and below 72 columns Replay shows the steps alone. Parity gaps: the
-TUI has no diagram, where the GUI falls back to the same tree in panes too narrow for one; the GUI also shows the
-pointer over a control or a card.
+Canvases are kept with their chat and open again after a restart, checked against the code as it is now. They are not
+files yet, and an Agent can draw only stops in an order: maps, states before and after a change, and one method's cases
+are refused for now.
+
+Parity gaps of the canvas, none of them in what it says or does: the TUI draws everything in the terminal's own font,
+where the GUI sets titles in IBM Plex Sans and an Agent's words in Literata; it has no rounded cards and no outline
+around an example value or a wrong one, which the words `e.g.` and `gives …` tell instead; a second line of the same
+hue is grey; and nothing shows the pointer over a stop or a control. Neither adapter has motion.
 
 **Navigate › Sketch** (with AI Features on) retells the method at the caret for one Case. **Sketch for Case…** opens
 the Sketch in that same editor tab (`Sketch: cost`) in both adapters, with the keys on its Cases: one chip for each Case proposed
@@ -512,7 +522,7 @@ differing lines below. **One Case** drops the second.
 Keys in the tab: Left/Right/Home/End choose a chip and Enter asks it; Down goes to the lines, where
 Up/Down/Home/End/Page keys select, Left/Right switch a Compare's sides, and Up on the first line goes back to the
 chips. N goes to the chips from any line, C turns Compare on or off and Enter on a line opens its code; plain
-typing and pastes go nowhere. **Go to Lineage or Sketch** brings the open one to the front with the keys, and with
+typing and pastes go nowhere. **Go to Canvas or Sketch** brings the one used last to the front with the keys, and with
 none open the one closed last, while its card is in the chat. A short pane gives up its last row first, then its column
 heads. Below 72 columns (the TUI) or 72 characters' width (the GUI) the Sketch shows without the method, and a Compare
 in one column, with a shared line's two values as `= 8 → 4`. Parity gaps: the GUI also shows the pointer over a chip; the TUI marks the shown Case with `[ ]` besides
@@ -682,9 +692,9 @@ The AI features are replayed through both adapters with the same keys and comman
   then turn it on again.
 - AI Agents…: set an Agent up and confirm the first send.
 - Lineage: ask from the menu, open another file while the Agent works, Cancel, drop the late answer, ask again from
-  the origin, step Replay with R, arrows, Home and End, open a step's code with Enter and go back, ask the narrowed Why Can This Be Nil?, then close.
+  the origin, step through its canvas with arrows, Home and End, open a stop's code with Enter and go back, ask the narrowed Why Can This Be Nil?, then close.
 - Sketch: open it, type a Case through Other…, pick a second from the chips with Compare, select lines across
-  both, go back to the chips, dismiss the picker, open a line's code with Enter and return with Go to Lineage or Sketch, then close.
+  both, go back to the chips, dismiss the picker, open a line's code with Enter and return with Go to Canvas or Sketch, then close.
 - Sketch Class for State…: pick a proposed state, compare it with a second, go back to one, then close.
 - Record Values…: cancel the plan, run it and check the recorded chips, cancel a running driver through the
   terminal's Stop question, and Keep and Remove the files a run adds.
@@ -699,7 +709,10 @@ The AI features are replayed through both adapters with the same keys and comman
   Delete from the keys and from a row's ×. A chat known only from disk: list it, open it, and delete it.
 - Asking from the chat: press ← Trace back with the caret on no name and then on one, compare the card while the Agent
   works and when it has answered, take the keys back with AI Chat, press the card's Open Lineage, close the Lineage's
-  tab, open it again from its card and with Go to Lineage or Sketch, and ask about it in the chat. A Sketch asked from the pane is covered by each adapter's own tests.
+  tab, open it again from its card and with Go to Canvas or Sketch, and ask about it in the chat. A Sketch asked from the pane is covered by each adapter's own tests.
+- Canvases: a drawing lands while a question is typed, then open it from its row, open, hide and step through its stops,
+  show one line and all again, add a stop to the chat, go to a stop's code and edit it, draw it again under the same
+  name, open another folder, and open it again from the chat on disk.
 
 Clicks elsewhere, the wheel, tiny windows, the hit controls and One Case are covered by each adapter's own tests
 rather than this replay. No behaviour gap was found beyond the presentation differences named above.
@@ -978,8 +991,8 @@ Both adapters build their menus, labels, availability and disabled reasons from 
   arrows); Terminal.app's default Esc b / Esc f arrive as Alt+B / Alt+F instead. Option+Shift+Left/Right keep moving the
   tab, so select by word with Ctrl+Shift+Left/Right, and Back/Forward stay in the menus there. Cmd+arrows do not reach a
   terminal, so Search Everywhere's query has no to-the-ends key (Ctrl+A clears it).
-- Lenz Code's AI features: a Lineage has no diagram of cards here but the indented tree, and nothing shows the pointer over a
-  control ([AI features](#ai-features)).
+- Lenz Code's AI features: a canvas has one font, no rounded cards and no outlines around values here, and nothing shows the
+  pointer over a stop or a control ([AI features](#ai-features)).
 - The Version Picker's **Take ‹version›** buttons and the Conflict List's **File actions ▾** are toolbar items.
 - Terminal text selection and Linux primary selection belong to the emulator. Clipboard copy uses OSC 52 and needs terminal support; it transports exact text, and source control characters are drawn visibly.
 - Images are limited to cell geometry and colors, except where kitty graphics or Sixel apply as described above.

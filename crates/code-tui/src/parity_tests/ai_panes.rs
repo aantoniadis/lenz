@@ -1116,6 +1116,8 @@ fn canvases_stress(cx: &mut TestAppContext) {
         p.draw();
         assert_eq!(p.both(|s| (s.state().canvas().is_some(), s.state().tabs().iter().filter(|t| t.is_result()).count())), (false, 0));
         for agent in &agents.chat { for kept in [&agent.asked, &agent.told, &agent.replies] { *kept.lock().unwrap() = Vec::new(); } for kept in [&agent.conversations, &agent.ended] { *kept.lock().unwrap() = Vec::new(); } }
+        // Ends the timers of the light over a working chat, which wait for the test's clock.
+        p.visual.executor().advance_clock(Duration::from_secs(1));
         cycles += 1;
         if started.elapsed().as_secs_f64() >= samples.len() as f64 * seconds as f64 / 60.0 { samples.push((cycles, started.elapsed().as_secs_f64(), rss_mib())); }
     }

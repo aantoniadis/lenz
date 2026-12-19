@@ -1,7 +1,7 @@
 //! Canvases through the session with a scripted Agent: their tabs beside a trace's, their commands and why one is off, the
 //! code and the marks of the one used last, and how their stops follow the project. Every test uses temporary folders and
 //! an in-memory keyring.
-use super::chat::{answer, ask, chat, draws, drawing, fixture, last, sent, view, Fixture};
+use super::chat::{answer, ask, chat, draws, drawing, fixture, last, replies, sent, view, Fixture};
 use super::*;
 use crate::agent::canvas::{mark_of, CanvasId, CanvasView, Here, Step, Text};
 use crate::agent::chat::list::Target;
@@ -81,6 +81,30 @@ fn edit(s: &mut Session, from: &str, to: &str) {
     let (text, expected) = (source.copy_range(0..source.len_bytes()).unwrap(), source.key());
     let at = text.find(from).unwrap();
     s.dispatch(Command::Edit { tab, expected, edits: vec![crate::text::TextEdit { range: at..at + from.len(), text: to.into() }], kind: crate::text::EditKind::Replace });
+}
+
+#[test]
+fn only_open_canvases_are_remembered_as_used() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("Look at the canvases.", &[])]);
+    draw(&mut f, (0..4).map(|n| shop(&format!("c{n}"), PRICED)).collect());
+    for n in 0..4 {
+        show(&mut f.s, &format!("c{n}"));
+        if n < 3 { let tab = f.s.state().active().unwrap().id(); f.s.dispatch(Command::CloseTab(tab)); }
+    }
+    assert_eq!(f.s.state.used_results, [crate::tabs::ResultOf::Canvas(id(&f.s, "c3"))]);
+}
+
+#[test]
+fn an_agent_hears_that_its_stops_lead_to_no_code() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("Look at the canvas.", &[])]);
+    let mut bare = shop("price", PRICED);
+    for node in bare["canvas"]["nodes"].as_array_mut().unwrap() { node.as_object_mut().unwrap().remove("at"); }
+    draw(&mut f, vec![shop("price", PRICED), bare]);
+    let told = replies(&f);
+    assert!(!told[0].contains("where their code is"), "{}", told[0]);
+    assert!(told[1].contains(" Only 1 of 5 stops say where their code is: give the others `at`, so that the user can go there."), "{}", told[1]);
 }
 
 #[test]

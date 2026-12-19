@@ -112,9 +112,10 @@ medians were **2.33/10.45 ms**; see [validation results and frontend measurement
 - **Understand code with an AI agent you choose**, off until you turn on **AI Features** in the application menu: Claude
   Code, Codex, Pi, OpenRouter or a local OpenAI-compatible server. **AI Chat** answers about the file, the selected lines
   and the files and folders you attach; asked for a change, it shows each one for you to apply or undo in unsaved drafts
-  (or, in a chat where you say so, applies them at once). A project's chats run side by side and are kept. **Lineage** shows where a value came from or goes, step by
-  step in the code, and tells a step Lenz confirmed (*Verified*) from one only the agent says (*Claimed*); **Sketch**
-  retells a method for one case beside the original. See the [guide](docs/tui.md#ai-features), which covers both apps.
+  (or, in a chat where you say so, applies them at once). A project's chats run side by side and are kept. Ask how something works and the
+  agent draws a **canvas**: the stops the code goes through, each opening to its lines, with a way solid where Lenz finds
+  it in the code and hollow where only the agent says so. **Lineage** shows on one where a value came from or goes;
+  **Sketch** retells a method for one case beside the original. See the [guide](docs/tui.md#ai-features), which covers both apps.
 - **Share appearance** with Diff: theme selection, custom themes and desktop font
   preferences. Each app keeps its own documents and navigation state.
 
@@ -508,8 +509,10 @@ Agent file and opens no connection. A Context Pack for a 10,000-file project tak
 Lineage and Sketch panes settle in a stable memory range. Claude Code answers in one running conversation: three
 related questions took **41 s** against 59 s with a new process for each, at about **29% less** cost (medians of five real runs
 a side with Claude Haiku 5.5), and the resting `claude` process holds about 150 MiB of its own until the chat ends or an hour passes. A leaner repository map is **pending agreement**: it saves
-about 9 MiB and is 5–10% slower. A desktop frame with a Lineage or Sketch open takes **0.13–0.17 ms** against 0.08 ms
-without, and a terminal frame with the chat open **0.25 ms** against 0.22 ms. See the notebook entries for
+about 9 MiB and is 5–10% slower. A desktop frame with a canvas or Sketch open takes **0.11–0.13 ms** against 0.08 ms
+without (0.23 ms while the largest canvas scrolls), and a terminal frame with the chat open **0.26 ms** against 0.22 ms,
+or **0.28–0.32 ms** with a canvas beside it. See the notebook entries for
+[canvases](docs/optimization-notebook.md#canvases--2026-12-19),
 [the chat and views](docs/optimization-notebook.md#ai-chat-pane-and-reworked-views--2026-12-18),
 [the conversation](docs/optimization-notebook.md#one-running-claude-code-conversation--2026-12-18) and
 [the Agent work](docs/optimization-notebook.md#ai-code-understanding--2026-12-18).

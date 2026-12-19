@@ -232,7 +232,8 @@ impl Session {
 
     fn used_result(&mut self, of: ResultOf) {
         if self.state.used_results.last() == Some(&of) { return; }
-        self.state.used_results.retain(|used| *used != of);
+        // One whose tab was closed is not meant any more.
+        self.state.used_results.retain(|used| *used != of && self.state.tabs.iter().any(|t| t.result_of() == Some(used)));
         self.state.used_results.push(of);
     }
 

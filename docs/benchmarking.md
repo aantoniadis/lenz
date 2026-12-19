@@ -326,6 +326,19 @@ cargo test --locked --release -p lenz --features gui-test gui_pr_reading_release
 
 The repository probe generates 5,001 branches and 25 worktrees, opens six shared sessions, and records the first branch batch, first comparison, full local inventory completion and process RSS. It asserts the history and worktree counts; it excludes frontend painting and network requests. The PR probe uses the native text system with a 35,255-byte description, separating render preparation, background native formatting completion and cached render preparation. It does not time the canvas paint callback or physical display. Retain its executable/source identity with the raw samples, and run equivalent before/after binaries on the same machine.
 
+Focused probes of Lenz Code's AI views (test binaries only, a scripted Agent, no network). Run each alone:
+
+```sh
+cargo test --locked --release -p code-gui --features test-support --lib ai_panes_perf -- --ignored --nocapture
+cargo test --locked --release -p code-tui --features gui-test --lib tui_chat_pane_perf -- --ignored --nocapture
+cargo test --locked --release -p code-core --lib canvas_layout_perf -- --ignored --nocapture
+cargo test --locked --release -p code-core --lib lineage_refresh_perf -- --ignored --nocapture
+LENZ_AI_PANES_CYCLES=4000 cargo test --locked --release -p code-core --lib ai_panes_release_probe -- --ignored --nocapture
+LENZ_CANVAS_STRESS_SECONDS=600 cargo test --locked --release -p code-tui --features gui-test --lib canvases_stress -- --ignored --nocapture
+```
+
+The first two time one frame (layout and paint, no display) with the chat, a trace's canvas, a canvas of 15 stops and the largest there can be (120 stops, 240 ways), still and scrolled; `gui_ai_panes` is at schema 4, whose canvas fields replace schema 3's `diagram` and `replay`. `canvas_layout_perf` times the layout and the chart alone. `ai_panes_release_probe` opens, steps and closes traces and Sketches and reports resident memory for each phase; its `workload_version` 3 rests between cycles and drops what its test Agent keeps, so its memory does not compare with version 2. `canvases_stress` draws, walks, resizes and closes 16 canvases over and over in both apps in one process, and reports its memory once nothing is open.
+
 ## Maintain the suite
 
 Add a deterministic workload with correctness assertions, a stable metric name/unit and raw `LENZ_PERF` samples. Keep instrumentation in benchmark/test targets. Record skips rather than passing zero tests. Change `workload_version` in the runner when fixture semantics or an existing metric's workload changes; do not silently compare incompatible definitions. Keep new large fixtures generated, and avoid optional network inputs in required coverage.

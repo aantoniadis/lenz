@@ -1471,7 +1471,11 @@ impl Session {
         // Asked: should Lenz end before the answer, the question is kept.
         self.chat_save(of);
         #[cfg(any(test, feature = "test-support"))]
-        self.chat_env.sent.push((lenz_agent::context::render(&given.pack), given.replayed(&question)));
+        {
+            // The latest only, so that the stress runs measure the app and not this.
+            if self.chat_env.sent.len() == 64 { self.chat_env.sent.remove(0); }
+            self.chat_env.sent.push((lenz_agent::context::render(&given.pack), given.replayed(&question)));
+        }
         let Some(workspace) = self.agent_workspace() else { return self.chat_done(request, ChatEvent::Failed(NO_PROJECT.into())) };
         let host = self.agents_host();
         let (tx, runner) = (self.tx.clone(), self.chat_env.runner.clone());

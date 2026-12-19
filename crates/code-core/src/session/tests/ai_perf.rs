@@ -158,8 +158,8 @@ fn forget_test_records(s: &mut Session, agent: &ScriptedAgent) {
     *agent.conversations.lock().unwrap() = Vec::new();
 }
 
-/// The rest between two cycles, with what the workers sent taken in: thousands of files opened in a second pile up their
-/// background work, and memory would show that queue.
+/// The rest between two cycles, with what the workers sent taken in. Without it thousands of files open in a second, and
+/// memory rises with every cycle; with it, it holds.
 fn rest(s: &mut Session) {
     std::thread::sleep(Duration::from_millis(5));
     let rx = s.completions();

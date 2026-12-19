@@ -4,6 +4,55 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## Canvases — 2026-12-19
+
+A trace's tab (cards, and Replay beside them) became a canvas, and an Agent can draw one from the chat. Candidate from
+`8fa4688c` against the last commit before the work, `98742516`: release probes in the test binaries (no display, a
+scripted Agent), three runs each on the same machine, which had other work on it (load average 4 to 6). Medians, baseline
+then candidate; the three runs' range where they differ:
+
+| | Before | Now |
+| --- | ---: | ---: |
+| Window frame, 1440 × 900, no AI view | 0.076 ms | 0.077–0.078 ms |
+| The chat open | 0.130 ms | 0.131 ms |
+| A trace: diagram, Replay; now its canvas | 0.123, 0.139 ms | 0.111 ms |
+| A drawn canvas of 15 stops; of 120 stops and 240 ways | — | 0.117; 0.119 ms |
+| The largest one while it scrolls | — | 0.233 ms |
+| Sketch; Compare | 0.125; 0.119 ms | 0.133; 0.128–0.129 ms |
+| Terminal frame, 160 × 48, the chat hidden; open | 0.222; 0.262 ms | 0.223; 0.260–0.264 ms |
+| A step in a trace and its frame | 0.300 ms | 0.293 ms |
+| A drawn canvas of 15 stops; of 120; scrolled | — | 0.278; 0.317–0.319; 0.301–0.304 ms |
+| A trace's card in a long chat | 0.294 ms | 0.277 ms |
+| A keystroke beside a 60-step trace, lines unmoved; moved | 0.223; 1.82 ms | 0.226–0.228; 1.85–1.86 ms |
+
+Sketch and Compare draw as before. The probe now has two canvases more in its tab strip and chat; without them it
+measured 0.126 and 0.119 ms, so the 0.009 ms are most likely theirs.
+
+- **Layout** (`canvas_layout_perf`), the slowest of each kind: 2.5–2.7 ms for 15 stops with 18 ways, 1.9–2.0 ms for 12
+  with 15, 0.54 ms for 120 with 240; placing the text, at most 0.14 ms. It is done once for each drawing in the worker that
+  checks it, and the text again when a stop opens or the width changes. A frame that changes nothing takes 1.6 µs for both,
+  against 5.3 µs for the old diagram. The smaller graphs are the slower ones: there every placing of the lines is tried.
+  Leaving out placings that cannot become the best one any more brought the search from 552 to 96 ms in the prototype,
+  with the same result.
+- **Text for the Agent**: all tools together are 25,250 bytes as MCP lists them, 4,133 more for `draw_canvas`. An Agent
+  that keeps its conversation sends them once and reads them from its cache after that.
+- **Memory** (`ai_panes_release_probe`, 4,000 cycles for each phase, three runs): moving between two files 31.8–32.4 MiB,
+  opening, stepping and closing a trace 64.1–64.5 MiB, a Sketch 70.5–72.0 MiB, each flat after its first 500 cycles. The
+  entry of 2026-12-18 below blamed the allocator for a rise while moving between files, which `98742516` shows too. But
+  the probe opened thousands of files a second, and with 5 ms between cycles there is no rise: it most likely measured the
+  queue of background work, which nobody who reads the files can build up.
+- **Stress** (`canvases_stress`, both apps in one process): 600 s, 6,894 cycles of 16 canvases drawn, drawn again, walked,
+  hidden, resized and closed, 220,608 drawings. Memory once nothing is open: 37.4 MiB at the start, then 54.9–56.5 MiB
+  from the first minute to the last. A first run rose from 55 to 89 MiB, 5.6 KiB a cycle. Nearly all of it was the test's
+  own: a record of every question, and timers waiting for the test's clock. Tracing the allocations named both. The app's
+  share was a list of the canvases used last, which kept closed ones; it now keeps only the open ones.
+
+Broken before and repaired: `ai_panes_release_probe` timed out at `98742516` too, since a trace and a Sketch have a tab of
+their own, so there is no memory figure from before.
+
+Not measured: launch and the size of the programs (the full performance suite was not run), frames on a physical display,
+GPU memory, macOS and Windows.
+
 ## Conversations, results in tabs, the Agent's changes — 2026-12-19
 
 The second batch of the AI work at `990de810` against its last gated commit, `7de94da6`. Normal release profiles, the
@@ -168,7 +217,8 @@ Agent work (release probes in `session/tests/ai_perf.rs`, `--ignored`):
   across 4,000). Lineage rises over its first 1,000 cycles to about 80 MiB and then holds 80–86 MiB. A first phase
   that only moves between the same two files with no Agent rises faster (35 → 62–66 MiB over 2,000 cycles), and a
   temporary copy of that loop in the baseline grew the same way (30–33 → 55–60 MiB) and levelled at 68–71 MiB by
-  3,000 cycles, so the rise belongs to navigation and the allocator, not to AI. `MALLOC_ARENA_MAX=2` did not
+  3,000 cycles, so the rise belongs to navigation and the allocator, not to AI (it was the probe's own pace: see
+  [Canvases](#canvases--2026-12-19)). `MALLOC_ARENA_MAX=2` did not
   change it. Workload 1 also kept every question and Pack that test builds record, and grew about 1 KiB a cycle
   more; workload 2 drops them each cycle.
 

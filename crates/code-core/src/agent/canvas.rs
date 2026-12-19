@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 pub use lenz_agent::result::canvas::Canvas;
-use lenz_agent::result::canvas::{Checked, Drawing, Node};
+use lenz_agent::result::canvas::{Checked, Drawing, Kind, Node};
 use lenz_agent::result::{Fresh, Snapshot, lineage::Evidence};
 use lenz_content::highlight::Capture;
 
@@ -102,7 +102,11 @@ impl Drawn {
             _ if solid == ways => " Lenz confirms every way.".into(),
             _ => format!(" Lenz confirms {solid} of {ways} ways; the others are drawn hollow."),
         };
-        format!("Shown to the user as \"{}\": {}.{confirms} Draw again under the same id to change it.", self.view.canvas.title, self.stops())
+        // An outcome has no code; of the other stops most should lead to theirs.
+        let stops = || self.view.canvas.nodes.iter().filter(|n| n.kind != Kind::Note);
+        let (all, linked) = (stops().count(), stops().filter(|n| n.at.is_some() || n.code.is_some()).count());
+        let links = if linked * 2 < all { format!(" Only {linked} of {all} stops say where their code is: give the others `at`, so that the user can go there.") } else { String::new() };
+        format!("Shown to the user as \"{}\": {}.{confirms}{links} Draw again under the same id to change it.", self.view.canvas.title, self.stops())
     }
 
     /// `15 stops`.

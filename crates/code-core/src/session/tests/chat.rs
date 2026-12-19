@@ -1282,7 +1282,7 @@ fn a_drawing_shows_before_the_answer_and_stays_after_cancel() {
     assert_eq!((canvases(&f.s), last(&f.s).drawn.clone()), (vec![canvas("how-add", "How an item is added", 3)], vec!["how-add".to_owned()]));
     assert!(view(&f.s).running().is_some() && last(&f.s).answer.is_none(), "it shows while the Agent still works");
     assert_ne!(f.s.state().chat_stamp(), before);
-    assert_eq!(replies(&f), ["Shown to the user as \"How an item is added\": 3 stops. Lenz confirms 0 of 2 ways; the others are drawn hollow. Draw again under the same id to change it."]);
+    assert_eq!(replies(&f), ["Shown to the user as \"How an item is added\": 3 stops. Lenz confirms 0 of 2 ways; the others are drawn hollow. Only 1 of 3 stops say where their code is: give the others `at`, so that the user can go there. Draw again under the same id to change it."]);
     let laid = f.s.state().chat_rows(60);
     let at = laid.iter().position(|r| r.kind == RowKind::Change).expect("the canvas's row");
     let row = &laid[at];
