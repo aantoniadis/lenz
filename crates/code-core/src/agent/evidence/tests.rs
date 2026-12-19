@@ -127,15 +127,46 @@ fn a_place_belongs_to_the_declaration_around_it() {
 
 #[test]
 fn a_call_is_written_where_the_name_is_used_and_not_where_it_is_declared() {
-    let (_d, ws) = project(&[("src/tools.rs", TOOLS), ("app/controllers/carts_controller.rb", CONTROLLER)]);
+    let (_d, ws) = project(&[("src/tools.rs", TOOLS), ("app/controllers/carts_controller.rb", CONTROLLER), ("app/models/cart.rb", CART), ("src/draw.rs", "pub fn render() {}\n"), ("app/notify.rb", "def notify(what)\nend\n")]);
     let lines = |file: &str, start, end| Anchor { file: file.into(), start, end, symbol: None };
     let tools = |start, end| lines("src/tools.rs", start, end);
-    assert!(ws.calls(&tools(9, 12), "run") && ws.calls(&tools(9, 12), "Toolbox::run"));
-    assert!(ws.calls(&tools(15, 15), "render"), "handed on as a value");
-    assert!(ws.calls(&lines("app/controllers/carts_controller.rb", 5, 5), "notify") && ws.calls(&lines("app/controllers/carts_controller.rb", 4, 4), "Cart::add"));
-    assert!(!ws.calls(&tools(13, 13), "run"), "its own declaration is no call");
-    assert!(!ws.calls(&tools(13, 16), "call"), "a comment is no call");
-    assert!(!ws.calls(&tools(9, 12), "list") && !ws.calls(&tools(9, 12), ""));
+    let calls = |from: &Anchor, to: &Anchor, name: &str| ws.calls(from, to, name);
+    assert!(calls(&tools(9, 12), &tools(13, 16), "run") && calls(&tools(9, 12), &tools(13, 16), "Toolbox::run"));
+    assert!(calls(&tools(15, 15), &lines("src/draw.rs", 1, 1), "render"), "handed on as a value");
+    assert!(calls(&lines("app/controllers/carts_controller.rb", 5, 5), &lines("app/notify.rb", 1, 2), "notify") && calls(&lines("app/controllers/carts_controller.rb", 4, 4), &lines("app/models/cart.rb", 2, 5), "Cart::add"));
+    assert!(!calls(&tools(13, 13), &tools(13, 16), "run"), "its own declaration is no call");
+    assert!(!calls(&tools(13, 16), &tools(9, 12), "call"), "a comment is no call");
+    assert!(!calls(&tools(9, 12), &tools(15, 15), "list") && !calls(&tools(9, 12), &tools(15, 15), ""));
+}
+
+#[test]
+fn a_call_of_another_function_with_that_name_confirms_nothing() {
+    let shop = "pub struct Report;\nimpl Report {\n    pub fn run(&self) {}\n    pub fn new() -> Report { Report }\n}\npub fn helper() {}\npub fn total() { helper(); }\n";
+    let uses = "fn a(report: Report) {\n    report.run();\n    let v = Vec::new();\n    let r = Report::new();\n    self.last_report.run();\n    shop::helper();\n    helper();\n    total();\n}\npub fn helper() {}\n";
+    let (_d, ws) = project(&[("src/tools.rs", TOOLS), ("src/shop.rs", shop), ("src/uses.rs", uses)]);
+    let lines = |file: &str, start, end| Anchor { file: file.into(), start, end, symbol: None };
+    let calls = |from: (&str, u32), to: (&str, u32), name: &str| ws.calls(&lines(from.0, from.1, from.1), &lines(to.0, to.1, to.1), name);
+    let run = ("src/shop.rs", 3);
+    assert!(!calls(("src/tools.rs", 11), run, "Report::run"), "Toolbox's own run");
+    assert!(calls(("src/tools.rs", 11), ("src/tools.rs", 13), "Toolbox::run") && calls(("src/tools.rs", 11), ("src/tools.rs", 13), "run"), "self, in the file that declares it");
+    assert!(calls(("src/uses.rs", 2), run, "Report::run") && calls(("src/uses.rs", 5), run, "Report::run"), "what it is called on is named after its type");
+    assert!(!calls(("src/uses.rs", 3), ("src/shop.rs", 4), "Report::new") && calls(("src/uses.rs", 4), ("src/shop.rs", 4), "Report::new"));
+    assert!(calls(("src/uses.rs", 6), ("src/shop.rs", 6), "helper"), "by its module");
+    assert!(!calls(("src/uses.rs", 7), ("src/shop.rs", 6), "helper") && calls(("src/uses.rs", 7), ("src/uses.rs", 10), "helper"), "two files have a helper: the one here is meant");
+    assert!(calls(("src/uses.rs", 8), ("src/shop.rs", 7), "total"), "there is no other");
+
+    let two = "class Cart:\n    def add(self):\n        self.check()\n    def check(self):\n        self.all[0].check()\n            .check()\nclass Order:\n    def add(self):\n        self.check()\n    def check(self):\n        pass\n";
+    let (_d, ws) = project(&[("two.py", two)]);
+    let calls = |from, to, name: &str| ws.calls(&lines("two.py", from, from), &lines("two.py", to, to), name);
+    assert!(calls(3, 4, "Cart.check") && calls(9, 10, "Order.check") && calls(3, 4, "check"), "its own check");
+    assert!(!calls(3, 10, "Order.check") && !calls(9, 4, "check"), "the other class's, whatever name the Agent gives it");
+    assert!(calls(3, 5, "two.check"), "a name with the module's in front");
+    assert!(!calls(5, 4, "Cart.check") && !calls(6, 4, "Cart.check"), "called on what Lenz cannot read here");
+
+    let uses = "def a(cart, item)\n  cart.add(item)\n  cart.items.add(item)\n  Cart.new(order, [1, 2]).add(item)\n  Cart.new.add(item)\n  set.add(cart)\nend\n";
+    let (_d, ws) = project(&[("app/models/cart.rb", CART), ("app/models/set.rb", "class Bag\n  def add(item)\n  end\nend\n"), ("app/uses.rb", uses)]);
+    let confirmed: Vec<u32> = (1..=7).filter(|line| ws.calls(&lines("app/uses.rb", *line, *line), &lines("app/models/cart.rb", 2, 6), "Cart::add")).collect();
+    assert_eq!(confirmed, [2, 4, 5], "what is in a cart is none, and neither is what one is handed to");
 }
 
 /// The documents a model wrote about a tree of Lenz, checked against that tree: `LENZ_CANVAS_TREE` is its folder and

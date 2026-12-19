@@ -31,6 +31,18 @@ impl Workspace {
             .min_by_key(|i| i.decl.last_line - i.decl.first_line)
             .map(|i| short_symbol(&i.decl.name).to_owned())
     }
+
+    /// Code at `from` that says `name` of nothing else means the one at `to`, in the same file: the only one there, or that of
+    /// the type or function around both.
+    fn nearest(&self, from: &Anchor, to: &Anchor, name: &str) -> bool {
+        if self.indexed(&to.file).is_none_or(|all| all.iter().filter(|i| short_symbol(&i.decl.name) == name).take(2).count() < 2) { return true; }
+        let all = self.declared(&to.file).unwrap_or_default();
+        let target = all.iter().filter(|d| short_symbol(&d.name) == name && d.lines.start <= to.end && to.start <= d.lines.end).min_by_key(|d| d.lines.end - d.lines.start);
+        target.is_some_and(|target| match target.name.strip_suffix(name).map(|owner| owner.trim_end_matches("::")) {
+            Some(owner) if !owner.is_empty() => all.iter().any(|d| d.name == owner && d.lines.start <= from.start && from.start <= d.lines.end),
+            _ => true,
+        })
+    }
 }
 
 /// The anchor's symbol as a plain name: `Cart::add` and `cart.total` give `add` and `total`.
@@ -74,6 +86,39 @@ fn calls_with(line: &str, function: &str, value: &str) -> bool {
     })
 }
 
+/// What the name after `before` is called on, and what that is called on: `new` and `Cart` for `x = Cart.new(1).`. It is empty
+/// where that is no name, as in `carts[0].`, or stands on the line before.
+fn called_on(before: &str) -> [Option<&str>; 2] {
+    let mut rest = before;
+    [(); 2].map(|()| {
+        // `?.` and `->` too, but not what a name is only written after, as `!` or `&`.
+        rest = [".", "::", "->", "#"].iter().find_map(|sign| rest.strip_suffix(sign))?.trim_end_matches(['?', '!']);
+        // Past what it is given.
+        if rest.ends_with(')') {
+            let mut depth = 0;
+            let open = rest.char_indices().rev().find(|(_, c)| { match c { ')' => depth += 1, '(' => depth -= 1, _ => {} } depth == 0 });
+            rest = open.and_then(|(open, _)| rest.get(..open)).unwrap_or_default();
+        }
+        let word = rest.char_indices().rev().take_while(|(_, c)| part(*c)).last().map_or(rest.len(), |(i, _)| i);
+        let (before, word) = rest.split_at_checked(word)?;
+        rest = before;
+        Some(word)
+    })
+}
+
+/// `value` is named after `owner`, as `last_report` and `report` are after `Report`.
+fn names(value: &str, owner: &str) -> bool { plain(value).ends_with(&plain(owner)) }
+
+/// `name` without what `last_report` and `LastReport` differ in.
+fn plain(name: &str) -> String { name.chars().filter(|c| *c != '_').flat_map(char::to_lowercase).collect() }
+
+/// The name code calls `file` by: its own, or its folder's where that says nothing.
+fn module(file: &str) -> &str {
+    let mut parts = file.rsplit('/');
+    let stem = parts.next().and_then(|name| name.split('.').next()).unwrap_or_default();
+    if ["mod", "lib", "main", "index", "__init__"].contains(&stem) { parts.next().unwrap_or(stem) } else { stem }
+}
+
 /// `line` is a comment as a whole, in the languages that mark one at its start.
 fn comment(line: &str) -> bool {
     let line = line.trim_start();
@@ -96,12 +141,24 @@ impl Evidence for Workspace {
         }).collect())
     }
 
-    fn calls(&self, from: &Anchor, name: &str) -> bool {
-        let name = short_symbol(name);
+    fn calls(&self, from: &Anchor, to: &Anchor, name: &str) -> bool {
+        let (full, name) = (name, short_symbol(name));
+        let owner = full.strip_suffix(name).map(|rest| short_symbol(rest.trim_end_matches(|c| !part(c)))).filter(|o| !o.is_empty());
+        // Many things can have that name: it is this one by what it is called on, or because there is no other.
+        let meant = |line: &str, at: usize| {
+            let before = line.get(..at).unwrap_or_default();
+            let [on, its] = called_on(before);
+            // `cart.add`, `Cart::open(id).add`, `carts.add` for a function of carts.rs.
+            if owner.is_some_and(|owner| on.is_some_and(|on| names(on, owner)) || its == Some(owner)) || on.is_some_and(|on| plain(on) == plain(module(&to.file))) { return true; }
+            if from.file == to.file && on.is_none_or(|on| ["self", "Self", "this", "cls", "super"].contains(&on)) { return self.nearest(from, to, name); }
+            // `Vec::new` is no `new` of ours, be it the only one.
+            (owner.is_none() || !before.ends_with("::"))
+                && self.index.iter().flat_map(|(_, entries)| entries.iter()).filter(|i| short_symbol(&i.decl.name) == name).take(2).count() == 1
+        };
         // Where `name` is declared it is written too, which is no call of it.
         let own = |line: u32, at: usize| self.indexed(&from.file).into_iter().flatten()
             .any(|i| i.line == line && i.decl.name_range.start.checked_sub(i.line_start) == u32::try_from(at).ok());
-        self.anchored(from).iter().zip(from.start.saturating_sub(1)..).any(|(text, line)| !comment(text) && words(text, name).any(|at| !own(line, at)))
+        self.anchored(from).iter().zip(from.start.saturating_sub(1)..).any(|(text, line)| !comment(text) && words(text, name).any(|at| !own(line, at) && meant(text, at)))
     }
 
     fn symbol(&self, anchor: &Anchor, symbol: &str) -> bool {

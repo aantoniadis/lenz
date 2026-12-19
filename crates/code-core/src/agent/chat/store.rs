@@ -65,26 +65,42 @@ struct SavedCard {
     notes: Vec<(String, bool)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     words: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "document")]
-    canvas: Option<Arc<Canvas>>,
+    #[serde(default, skip_serializing_if = "Document::is_none")]
+    canvas: Document,
 }
 
 /// A canvas a turn drew, whole with the last turn that did.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct SavedCanvas {
     name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none", with = "document")]
-    canvas: Option<Arc<Canvas>>,
+    #[serde(default, skip_serializing_if = "Document::is_none")]
+    canvas: Document,
 }
 
-/// A canvas document in a chat's file. One that this Lenz cannot read is none: it does not take the chat with it.
-mod document {
-    use super::*;
+/// A canvas document in a chat's file. One that this Lenz cannot draw has no `canvas`: it does not take the chat with it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Document {
+    canvas: Option<Arc<Canvas>>,
+    /// The document as it stood there, where a later Lenz wrote more in it than this one reads. It is written back so.
+    whole: Option<Arc<serde_json::Value>>,
+}
 
-    pub fn serialize<S: serde::Serializer>(canvas: &Option<Arc<Canvas>>, s: S) -> Result<S::Ok, S::Error> { canvas.as_deref().serialize(s) }
+impl Document {
+    fn is_none(&self) -> bool { self.canvas.is_none() && self.whole.is_none() }
+}
 
-    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Arc<Canvas>>, D::Error> {
-        Ok(Canvas::deserialize(serde_json::Value::deserialize(d)?).ok().map(Arc::new))
+impl Serialize for Document {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match &self.whole { Some(whole) => whole.serialize(s), None => self.canvas.as_deref().serialize(s) }
+    }
+}
+
+impl<'de> Deserialize<'de> for Document {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Document, D::Error> {
+        let whole = serde_json::Value::deserialize(d)?;
+        let canvas = Canvas::deserialize(&whole).ok().filter(Canvas::sound).map(Arc::new);
+        let all = canvas.as_deref().is_some_and(|canvas| serde_json::to_value(canvas).is_ok_and(|read| read == whole));
+        Ok(Document { canvas, whole: (!all).then(|| Arc::new(whole)) })
     }
 }
 
@@ -118,9 +134,10 @@ impl SavedTurn {
     /// The turns of `view`. `open` is the open Lineage or Sketch as it would be kept if it closed now.
     pub(crate) fn all(view: &ChatView, open: Option<&(Card, Option<Kept>)>) -> Vec<SavedTurn> {
         view.turns.iter().enumerate().map(|(n, turn)| {
+            let whole = |name: &str| turn.whole.iter().find(|w| w.0 == name).map(|w| w.1.clone());
             let canvas = |name: &str| {
-                let later = view.turns.iter().skip(n + 1).any(|t| t.drawn.iter().any(|d| d == name));
-                view.canvas(name).filter(|_| !later).map(|c| c.view.canvas().clone())
+                if view.turns.iter().skip(n + 1).any(|t| t.drawn.iter().any(|d| d == name)) { return Document::default(); }
+                Document { canvas: view.canvas(name).map(|c| c.view.canvas().clone()), whole: whole(name) }
             };
             let Some(card) = &turn.card else {
                 return SavedTurn { drawn: turn.drawn.iter().map(|name| SavedCanvas { name: name.clone(), canvas: canvas(name) }).collect(), ..SavedTurn::of(turn) };
@@ -130,7 +147,11 @@ impl SavedTurn {
                 Some((now, kept)) => (now, kept.as_ref().and_then(Kept::told), kept.as_ref()),
                 None => (card, turn.words.clone(), view.kept.iter().find(|k| k.key() == key)),
             };
-            let canvas = kept.and_then(Kept::canvas).or_else(|| canvas(turn.drawn.first()?));
+            let canvas = match kept.and_then(Kept::canvas) {
+                Some(canvas) => Document { canvas: Some(canvas), whole: None },
+                None => turn.drawn.first().map(|name| canvas(name)).unwrap_or_default(),
+            };
+            let canvas = Document { whole: turn.whole.first().map(|w| w.1.clone()), ..canvas };
             SavedTurn { card: Some(SavedCard { kind: card.kind, title: card.title.clone(), notes: card.notes.clone(), words, canvas }), ..SavedTurn::of(turn) }
         }).collect()
     }
@@ -161,14 +182,17 @@ impl SavedTurn {
         turn.blocks = self.answer.as_deref().map(rows::blocks).unwrap_or_default();
         (turn.answer, turn.cites, turn.changes, turn.report, turn.agent, turn.sent) = (self.answer, self.cites, self.changes, self.report, self.agent, self.sent);
         if let Some(c) = self.card {
-            let trace = c.canvas.and_then(|canvas| Drawn::kept(format!("{TRACE}{n}"), canvas));
+            let name = format!("{TRACE}{n}");
+            turn.whole.extend(c.canvas.whole.map(|whole| (name.clone(), whole)));
+            let trace = c.canvas.canvas.and_then(|canvas| Drawn::kept(name, canvas));
             turn.card = Some(Card { kind: c.kind, view: 0, title: c.title, notes: c.notes, live: Vec::new(), reopens: trace.is_some() });
             turn.words = c.words;
             turn.drawn = trace.iter().map(|t| t.name.clone()).collect();
             canvases.extend(trace);
         }
         for SavedCanvas { name, canvas } in self.drawn {
-            canvases.extend(canvas.and_then(|canvas| Drawn::kept(name.clone(), canvas)));
+            turn.whole.extend(canvas.whole.map(|whole| (name.clone(), whole)));
+            canvases.extend(canvas.canvas.and_then(|canvas| Drawn::kept(name.clone(), canvas)));
             turn.drawn.push(name);
         }
         turn
@@ -475,6 +499,29 @@ mod tests {
             let back = load(&kept(d.path(), |turns| change(&mut turns[3]["card"]["canvas"]))).unwrap().1;
             let card = back.turns[3].card.as_ref().unwrap();
             assert_eq!((names(&back), card.reopens, back.turns[3].words.is_some()), (vec!["b", "a"], false, true), "{what}");
+        }
+    }
+
+    /// A later Lenz wrote it: saved by this one, it must still be there for that.
+    #[test]
+    fn what_this_lenz_cannot_read_of_a_canvas_is_saved_again_as_it_stood() {
+        type Newer = fn(&mut serde_json::Value);
+        let newer: [(&str, Newer); 4] = [
+            ("a later version", |c| c["version"] = serde_json::json!(2)),
+            ("a shape of its own", |c| c["shape"] = serde_json::json!("wheel")),
+            ("a new field", |c| c["mood"] = serde_json::json!({"hue": 3})),
+            ("a new field of a stop", |c| c["nodes"][0]["pinned"] = serde_json::json!(true)),
+        ];
+        for (what, change) in newer {
+            let d = tempfile::tempdir().unwrap();
+            let file = kept(d.path(), |turns| { change(&mut turns[1]["drawn"][0]["canvas"]); change(&mut turns[3]["card"]["canvas"]); });
+            let turns = |file: &Path| -> serde_json::Value { serde_json::from_str(std::fs::read_to_string(file).unwrap().split_once('\n').unwrap().1).unwrap() };
+            let (was, (header, back)) = (turns(&file), load(&file).unwrap());
+            let mut files = Files::from([(1, File { path: file.clone(), stamp: header.stamp })]);
+            let view = ChatView { turns: back.turns, canvases: back.canvases, ..ChatView::new() };
+            save(&mut files, 1, d.path(), Saved { title: "t".into(), used: 1, turns: SavedTurn::all(&view, None) }).unwrap();
+            let now = turns(&files[&1].path);
+            assert_eq!((&now[1]["drawn"][0], &now[3]["card"]["canvas"]), (&was[1]["drawn"][0], &was[3]["card"]["canvas"]), "{what}");
         }
     }
 

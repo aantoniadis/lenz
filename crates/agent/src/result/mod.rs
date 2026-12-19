@@ -62,7 +62,7 @@ pub struct Lines {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pinned {
     pub anchor: Anchor,
-    /// FNV-1a of the anchored lines joined by `\n`, as 16 hex digits.
+    /// FNV-1a of the anchored lines joined by `\n`, as 16 hex digits, after a [`TWICE`] where the file had them twice.
     pub hash: String,
     /// FNV-1a of the first of them: finds where they moved to without hashing them at every line of the file.
     #[serde(default)]
@@ -125,7 +125,11 @@ impl Check<'_> {
     /// was kept of them. None when neither can be told.
     fn adopt(&mut self, anchor: &Anchor, hash: Option<&str>) -> Option<(Pinned, Fresh)> {
         let (start, len) = ((anchor.start as usize).checked_sub(1)?, anchor.end.checked_sub(anchor.start)? as usize + 1);
-        let hash = match hash { Some(hash) => hash.to_owned(), None => format!("{:016x}", self.split(&anchor.file)?.hash(start, len)?) };
+        let hash = match hash { Some(hash) => hash.to_owned(), None => {
+            let Split { text, lines, .. } = self.split(&anchor.file)?;
+            let lines: Vec<&str> = lines.iter().map(|l| text.get(l.clone()).unwrap_or_default()).collect();
+            kept_hash(&lines, lines.get(start..start.checked_add(len)?)?)
+        } };
         let mut pinned = Pinned { anchor: anchor.clone(), hash, first: None };
         let fresh = self.of(&pinned);
         let at = match fresh { Fresh::Current => Some(start), Fresh::Moved { start, .. } => (start as usize).checked_sub(1), Fresh::Stale => None };
@@ -137,9 +141,11 @@ impl Check<'_> {
     pub fn of(&mut self, pinned: &Pinned) -> Fresh {
         let at = &pinned.anchor;
         let Some(split) = self.split(&at.file) else { return Fresh::Stale };
-        let (Ok(hash), Some(start), Some(more)) = (u64::from_str_radix(&pinned.hash, 16), (at.start as usize).checked_sub(1), at.end.checked_sub(at.start)) else { return Fresh::Stale };
+        let (twice, hash) = pinned.hash.strip_prefix(TWICE).map_or((false, pinned.hash.as_str()), |hash| (true, hash));
+        let (Ok(hash), Some(start), Some(more)) = (u64::from_str_radix(hash, 16), (at.start as usize).checked_sub(1), at.end.checked_sub(at.start)) else { return Fresh::Stale };
         let len = more as usize + 1;
         if split.hash(start, len) == Some(hash) { return Fresh::Current; }
+        if twice { return Fresh::Stale; }
         if split.hashes.is_none() { split.hashes = Some((0..split.lines.len()).filter_map(|i| split.hash(i, 1)).collect()); }
         let mut found = split.hashes.iter().flatten().enumerate()
             .filter(|&(i, line)| pinned.first.is_none_or(|first| first == *line) && split.hash(i, len) == Some(hash)).map(|(i, _)| i);
@@ -269,7 +275,7 @@ fn pin(anchor: &Anchor, place: &str, snapshot: &dyn Snapshot, problems: &mut Pro
             return None;
         }
     }
-    Some(Pinned { anchor: anchor.clone(), hash: hash(span), first: span.first().map(|line| fnv1a([*line])) })
+    Some(Pinned { anchor: anchor.clone(), hash: kept_hash(&lines, span), first: span.first().map(|line| fnv1a([*line])) })
 }
 
 /// Where else `file` writes `name`, for a refusal.
@@ -329,6 +335,15 @@ fn fnv1a<'a>(lines: impl IntoIterator<Item = &'a str>) -> u64 {
 /// [`fnv1a`] as 16 hex digits.
 fn hash(lines: &[&str]) -> String { format!("{:016x}", fnv1a(lines.iter().copied())) }
 
+/// Stands before the hash of lines that their file had more than once: where one of them went cannot be told.
+const TWICE: char = '~';
+
+/// [`hash`] of `span`, at least one line of `lines`, marked if they have it twice.
+fn kept_hash(lines: &[&str], span: &[&str]) -> String {
+    let twice = lines.windows(span.len().max(1)).filter(|other| *other == span).nth(1).is_some();
+    format!("{}{}", if twice { TWICE.to_string() } else { String::new() }, hash(span))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -380,6 +395,21 @@ pub(crate) mod tests {
         for path in ["/etc/passwd", "../x.rb", "app//cart.rb", "app\\cart.rb", "C:/x.rb", ""] {
             assert!(check(&at(path, 1, 1, None), &files).unwrap_err()[0].contains("is not a path inside the project"), "{path}");
         }
+    }
+
+    /// The last one left of two alike is as likely the other.
+    #[test]
+    fn lines_that_stood_twice_are_not_followed_to_the_other_place() {
+        let text = "def pay\n  cart.save!\nend\ndef cancel\n  cart.save!\nend\n";
+        let before = Files::new(&[("app/orders.rb", text)]);
+        let first = at("app/orders.rb", 2, 2, None);
+        let pinned = check(&first, &before).unwrap();
+        let edited = Files::new(&[("app/orders.rb", &text.replacen("save!", "save", 1))]);
+        assert_eq!(Check::new(&before).of(&pinned), Fresh::Current);
+        assert_eq!(Check::new(&edited).of(&pinned), Fresh::Stale, "line 5 is another call");
+        let (adopted, fresh) = Check::new(&before).adopt(&first, None).unwrap();
+        assert_eq!((fresh, Check::new(&edited).of(&adopted)), (Fresh::Current, Fresh::Stale), "nor when Lenz reads the lines itself");
+        assert_eq!(Check::new(&edited).adopt(&first, Some(&pinned.hash)).unwrap().1, Fresh::Stale, "nor once it was kept");
     }
 
     #[test]

@@ -9,7 +9,7 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::lineage::{EdgeKind, Evidence, Lineage};
-use super::{Anchor, Check, Fresh, Lines, Pinned, Problems, Refusal, Snapshot, Value, hash, mentions, project_relative, short_name, written};
+use super::{Anchor, Check, Fresh, Lines, Pinned, Problems, Refusal, Snapshot, Value, mentions, project_relative, short_name, written};
 
 pub(super) const WHAT: &str = "canvas";
 const VERSION: u32 = 1;
@@ -293,7 +293,7 @@ impl Places<'_> {
         let Some(span) = super::span(&lines, start, end) else {
             return problems.add(place, if start == 0 { "lines count from 1".into() } else if end < start { "the last line comes before the first".into() } else { format!("{file} has {} lines", lines.len()) });
         };
-        at.hash = Some(hash(span));
+        at.hash = Some(super::kept_hash(&lines, span));
         if let (Some(name), Some(declared)) = (&at.name, declared) && let Some((field, problem)) = misplaced(name, at.lines, &lines, declared, file) { problems.add(&format!("{place}{field}"), problem); }
     }
 }
@@ -346,7 +346,7 @@ impl Node {
     /// What a call of this stop's code names. A Trace's stop is a value, which nobody calls.
     fn called(&self) -> Option<&str> {
         let at = self.at.as_ref()?;
-        at.name.as_deref().or_else(|| self.title.as_deref().filter(|_| at.symbol.is_none())).map(short_name)
+        at.name.as_deref().or_else(|| self.title.as_deref().filter(|_| at.symbol.is_none())).map(|name| name.trim().trim_end_matches("()"))
     }
 }
 
@@ -354,7 +354,8 @@ impl Canvas {
     /// Whether this Lenz can draw it: what [`check`] makes sure of but for its places, which may have changed since.
     pub fn sound(&self) -> bool {
         let ids: HashSet<&str> = self.nodes.iter().map(|n| n.id.as_str()).collect();
-        let place = |at: &Option<At>| at.as_ref().is_none_or(|at| 0 < at.lines[0] && at.lines[0] <= at.lines[1] && at.lines[1] < u32::MAX);
+        // No file is that long, and what is counted from a line stays a number.
+        let place = |at: &Option<At>| at.as_ref().is_none_or(|at| 0 < at.lines[0] && at.lines[0] <= at.lines[1] && at.lines[1] < u32::MAX / 2);
         self.version == VERSION && self.shape == Shape::Steps && (1..=MAX_NODES).contains(&self.nodes.len()) && self.edges.len() <= MAX_EDGES && ids.len() == self.nodes.len()
             && self.nodes.iter().all(|n| n.kind != Kind::Group && place(&n.at))
             && self.edges.iter().all(|e| ids.contains(e.from.as_str()) && ids.contains(e.to.as_str()) && place(&e.at))
@@ -374,7 +375,7 @@ impl Canvas {
             let (Some(a), Some(b)) = (&from.at, &to.at) else { return false };
             let place = edge.at.as_ref().map(|at| now(at.anchor(at.symbol.as_deref()), check.adopt(&at.anchor(None), at.hash.as_deref()).map(|found| found.1)));
             edge.kind.is_some_and(|kind| evidence.edge(&now(a.anchor(from.symbol()), *its), &now(b.anchor(to.symbol()), *theirs), place.as_ref(), kind))
-                || to.called().is_some_and(|name| evidence.calls(place.as_ref().unwrap_or(&now(a.anchor(None), *its)), name))
+                || to.called().is_some_and(|name| evidence.calls(place.as_ref().unwrap_or(&now(a.anchor(None), *its)), &now(b.anchor(None), *theirs), name))
         }).collect();
         Checked { solid, fresh, pins }
     }
@@ -450,7 +451,8 @@ def checkout(cart):
             let d = |name: &str, start, end, constant| Declared { name: name.into(), lines: Lines { start, end }, constant };
             (file == "shop/cart.py").then(|| vec![d("LIMIT", 1, 1, true), d("Cart", 3, 10, false), d("Cart::add", 4, 6, false), d("Cart::total", 9, 10, false), d("price", 12, 13, false)])
         }
-        fn calls(&self, from: &Anchor, name: &str) -> bool {
+        fn calls(&self, from: &Anchor, _: &Anchor, name: &str) -> bool {
+            let name = short_name(name);
             let text = self.0.text(&from.file).unwrap();
             text.lines().skip(from.start as usize - 1).take((from.end - from.start + 1) as usize).any(|l| l.contains(&format!("{name}(")))
         }
@@ -482,7 +484,7 @@ def checkout(cart):
         assert_eq!((drawing.id.as_str(), drawing.canvas.shape, drawing.canvas.nodes.len(), drawing.canvas.edges.len()), ("how-checkout", Shape::Steps, 3, 2));
         assert_eq!((drawing.canvas.nodes[0].kind, drawing.canvas.nodes[2].kind), (Kind::Code, Kind::Note), "a stop is code unless it says otherwise");
         let at = drawing.canvas.nodes[1].at.as_ref().unwrap();
-        assert_eq!(at.hash.as_deref(), Some(hash(&CART.lines().collect::<Vec<_>>()[7..10]).as_str()));
+        assert_eq!(at.hash.as_deref(), Some(super::super::hash(&CART.lines().collect::<Vec<_>>()[7..10]).as_str()));
         assert_eq!(at.hash.as_ref().unwrap().len(), 16);
         assert!(drawing.canvas.edges[0].at.as_ref().unwrap().hash.is_some());
         let again: Canvas = serde_json::from_str(&serde_json::to_string(&drawing.canvas).unwrap()).unwrap();
@@ -623,7 +625,7 @@ def checkout(cart):
         type Break = fn(&mut Canvas);
         let good = checked(&good()).unwrap().canvas;
         assert!(good.sound());
-        let broken: [(&str, Break); 11] = [
+        let broken: [(&str, Break); 12] = [
             ("another version", |c| c.version = 2),
             ("a shape that is not drawn", |c| c.shape = Shape::Map),
             ("no stop", |c| { c.nodes.clear(); c.edges.clear(); }),
@@ -633,6 +635,7 @@ def checkout(cart):
             ("a way to nowhere", |c| c.edges[0].to = "gone".into()),
             ("a group", |c| c.nodes[0].kind = Kind::Group),
             ("line 0", |c| c.nodes[0].at.as_mut().unwrap().lines = [0, 3]),
+            ("a line no file has", |c| c.nodes[0].at.as_mut().unwrap().lines = [u32::MAX - 1; 2]),
             ("lines that end before they start", |c| c.nodes[0].at.as_mut().unwrap().lines = [4, 3]),
             ("a line past the last there can be", |c| c.edges[0].at.as_mut().unwrap().lines = [4, u32::MAX]),
         ];

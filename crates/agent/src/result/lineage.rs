@@ -49,8 +49,8 @@ pub trait Evidence {
     fn link(&self, from: &Anchor, to: &Anchor) -> Option<String> { let _ = (from, to); None }
     /// What `file` declares, in its order; None when Lenz has no index of it.
     fn declared(&self, file: &str) -> Option<Vec<Declared>> { let _ = file; None }
-    /// The lines of `from` call `name`, or name it as a value.
-    fn calls(&self, from: &Anchor, name: &str) -> bool { let _ = (from, name); false }
+    /// The lines of `from` call `name`, or name it as a value, and mean the one at `to`.
+    fn calls(&self, from: &Anchor, to: &Anchor, name: &str) -> bool { let _ = (from, to, name); false }
 }
 
 /// No evidence: everything stays Claimed.

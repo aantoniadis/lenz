@@ -8,6 +8,7 @@ use lenz_agent::result::canvas::Kind;
 use lenz_content::highlight::Capture;
 use lenz_content::wrap;
 
+use super::lines::MAX_LANES;
 use super::{CanvasView, Here, Shown, Snippet, named, one_row};
 use crate::agent::chat::rows::{visible, wrapped};
 use crate::agent::lineage::edge_label;
@@ -391,12 +392,15 @@ impl<'a> Pen<'a> {
         // The numbers' column grows with the file.
         let last = snippet.first as usize + snippet.lines.len();
         let number = s.number.max(self.m.width(Face::Code, &last.to_string()));
+        // Beside many lanes in a narrow pane there is room for the code alone.
+        let numbers = number + s.number_gap + s.code_end + s.room_least <= self.w;
+        let indent = if numbers { number + s.number_gap } else { 0. };
         for (i, line) in snippet.lines.iter().enumerate() {
             let (n, from) = (snippet.first + i as u32, self.y);
             let text = n.to_string();
-            self.piece(self.x + number - self.m.width(Face::Code, &text), from, Face::Code, Tone::Number, &text, Vec::new());
+            if numbers { self.piece(self.x + number - self.m.width(Face::Code, &text), from, Face::Code, Tone::Number, &text, Vec::new()); }
             self.w -= s.code_end;
-            self.rows(Face::Code, number + s.number_gap, s.row(Face::Code), &[(Tone::Code, line)], snippet.spans.get(i).map_or(&[], Vec::as_slice));
+            self.rows(Face::Code, indent, s.row(Face::Code), &[(Tone::Code, line)], snippet.spans.get(i).map_or(&[], Vec::as_slice));
             self.w += s.code_end;
             if snippet.own.len() == 1 && snippet.own.contains(&n) { self.plates.push((Area { x: self.x, y: from, w: self.w, h: self.y - from }, Plate::Lit)); }
         }
@@ -447,7 +451,7 @@ impl<'a> Page<'a> {
     fn new(view: &'a CanvasView, width: f32, s: &'a Sheet, m: &'a dyn Measure) -> Page<'a> {
         let side = (width >= s.two).then_some(width - s.right - s.side);
         let right = side.map_or(width - s.right, |side| side - s.side_gap);
-        let lanes = view.layout.wide.saturating_sub(1) as f32;
+        let lanes = view.layout.wide.min(MAX_LANES).saturating_sub(1) as f32;
         let free = right - s.lane - s.text - s.room;
         let step = if lanes * s.step > free { let step = (free / lanes).clamp(s.step_least, s.step); if s.cells { step.floor() } else { step } } else { s.step };
         let left = s.lane + lanes * step + s.text;
@@ -462,7 +466,9 @@ impl<'a> Page<'a> {
         Page { view, s, m, step, left, room: (right - left).max(s.room_least), side, ways }
     }
 
-    fn x(&self, lane: usize) -> f32 { self.s.lane + lane as f32 * self.step }
+    /// shortcut: the lanes of a trace from the last one on share its place, as no Agent may draw more; give them their own once
+    /// real traces are that wide.
+    fn x(&self, lane: usize) -> f32 { self.s.lane + lane.min(MAX_LANES - 1) as f32 * self.step }
 
     fn draw(self) -> Chart {
         let (view, s) = (self.view, self.s);

@@ -476,15 +476,18 @@ the answer: in a tab of its own, in front while the chat has the keys (which sta
 and as a row under the question that opens it again. A drawing under the same name replaces the one there and keeps what the user opened and hid. An Agent in
 Guided mode has no tools, so it cannot draw. A chat keeps up to 16 canvases.
 
-- **The lines.** The longest way is the trunk at the left, the others run beside it, at most 12. A way is solid where
-  Lenz finds the hand-off in the code and hollow (`┊` in the TUI) where only the Agent says so; a key under the last stop
-  says which is which. A check that can end early is closed into one row under its stop, and a loop says which stop it
-  goes back to.
+- **The lines.** The longest way is the trunk at the left, the others run beside it, at most 12; in a trace that has more,
+  those share the last place. A way is solid where Lenz finds the hand-off in the code and hollow (`┊` in the TUI) where
+  only the Agent says so; a key under the last stop says which is which. A call counts when it is written on something
+  named after the type or file of the function it goes to, within them, or when no other function has that name. Steps
+  inside one function are not calls, so ways between them stay hollow. A check that can end early is closed into one row
+  under its stop, and a loop says which stop it goes back to.
 - **A stop** has its name, its value and its file and line. Opened, it shows the lines of code around it in their syntax
   colours with its own lit, the Agent's words, **So far** (each name's value at this point, `5.00 → 7.00` where a stop
   changed it) and **Go to Code**. In a pane from 840 pixels or 100 columns on, the words and So far of the stop the user
   is on stand in a column at the right instead. `e.g.` marks the Agent's example; only a value Lenz recorded itself has a
-  ground of its own. **Changed since** marks a stop whose code was edited, **Not found** one whose code is gone.
+  ground of its own. **Changed since** marks a stop whose code was edited, **Not found** one whose code is gone. Of lines
+  that stood twice in their file Lenz does not take the other for the edited one.
 - **Keys**, in both: Up/Down or Left/Right step, Home/End go to the first and last stop, Page keys scroll, Space opens or
   closes the stop, Enter goes to its code, H hides it, L shows only its line, A shows all again, C adds it to the chat. A
   stop opened by a step closes with the next one; one opened by Space or a press stays open. Plain typing and pastes go
@@ -494,8 +497,8 @@ Guided mode has no tools, so it cannot draw. A chat keeps up to 16 canvases.
 - **Go to Canvas or Sketch** brings the one used last to the front with the keys, and from there the chat's next one. The
   stop's file opens as Go to Definition opens one, and Back returns.
 
-Canvases are kept with their chat and open again after a restart, checked against the code as it is now. They are not
-files yet, and an Agent can draw only stops in an order: maps, states before and after a change, and one method's cases
+Canvases are kept with their chat and open again after a restart, checked against the code as it is now. What a later
+Lenz wrote into one, this one leaves as it is, whether or not it can draw it. They are not files yet, and an Agent can draw only stops in an order: maps, states before and after a change, and one method's cases
 are refused for now.
 
 Parity gaps of the canvas, none of them in what it says or does: the TUI draws everything in the terminal's own font,

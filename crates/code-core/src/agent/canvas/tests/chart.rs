@@ -138,6 +138,17 @@ fn what_is_known_so_far_stands_apart_from_its_head() {
     assert_eq!(pieces[head + 1].area.y - pieces[head].area.y - pieces[head].area.h, 6.);
 }
 
+/// The Agent may not draw that many lines side by side, but a trace can have them.
+#[test]
+fn a_trace_of_many_lines_stays_inside_its_pane() {
+    let nodes: Vec<Value> = (0..21).map(|n| serde_json::json!({"id": format!("n{n}"), "title": format!("value{n}")})).collect();
+    let edges: Vec<Value> = (0..20).map(|n| serde_json::json!({"from": format!("n{n}"), "to": "n20"})).collect();
+    let canvas: Canvas = serde_json::from_value(serde_json::json!({"shape": "steps", "title": "Where did it come from?", "nodes": nodes, "edges": edges})).unwrap();
+    assert!(lines::layout(&canvas).wide > 12);
+    for wide in [20., 24., 40., 100.] { sound(&view(&canvas, true), &canvas, wide, &Sheet::cells(), &Columns, &format!("{wide} columns")); }
+    for wide in [280., 560., 1180.] { sound(&view(&canvas, true), &canvas, wide, &Sheet::window(1.), &Pixels, &format!("{wide} pixels")); }
+}
+
 /// An Agent writes names in backticks, which are marks and not words.
 #[test]
 fn the_backticks_around_names_in_a_text_are_not_shown() {

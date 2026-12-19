@@ -244,6 +244,8 @@ pub struct Turn {
     pub changes: Vec<changes::Change>,
     /// The canvases it drew, by name, in [`ChatView::canvases`]; a trace's card from before a restart has its one there.
     pub drawn: Vec<String>,
+    /// Those documents of them that a later Lenz wrote more in than this one reads, by name, as they stood in the chat's file.
+    pub(crate) whole: Vec<(String, std::sync::Arc<serde_json::Value>)>,
     /// How the run ended and what it used.
     pub report: Option<String>,
     /// The Agent and model that answered: `local · qwen`.
@@ -266,7 +268,7 @@ pub struct Turn {
 
 impl Turn {
     pub fn new(request: u64, question: String, references: Vec<Reference>) -> Turn {
-        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), wait: Default::default(), answer: None, blocks: Vec::new(), cites: Vec::new(), changes: Vec::new(), drawn: Vec::new(), report: None, agent: None, left_out: 0, replayed: (0, 0), sent: false, trimmed: Vec::new(), card: None, words: None }
+        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), wait: Default::default(), answer: None, blocks: Vec::new(), cites: Vec::new(), changes: Vec::new(), drawn: Vec::new(), whole: Vec::new(), report: None, agent: None, left_out: 0, replayed: (0, 0), sent: false, trimmed: Vec::new(), card: None, words: None }
     }
 
     /// The turn that keeps `card` in the conversation.
