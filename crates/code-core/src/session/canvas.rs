@@ -474,3 +474,19 @@ impl Session {
         Effect::default()
     }
 }
+
+/// Canvases of any size for both apps' probes, over the files of [`super::lineage_demo`].
+#[cfg(any(test, feature = "test-support"))]
+pub mod canvas_demo {
+    /// `stops` stops and `ways` ways, as `draw_canvas` takes them: from each stop to the next, then past one, then past two.
+    /// Every third stop has its code in cart.rb, the others say what they do.
+    pub fn canvas(id: &str, title: &str, stops: usize, ways: usize) -> serde_json::Value {
+        let nodes: Vec<_> = (0..stops).map(|n| if n % 3 == 0 {
+            serde_json::json!({"id": format!("s{n}"), "title": format!("Cart#add {n}"), "value": format!("{n}"), "text": "It doubles the count and keeps it.", "at": {"file": "cart.rb", "lines": [2, 5]}})
+        } else {
+            serde_json::json!({"id": format!("s{n}"), "kind": "step", "title": format!("Step {n}"), "text": format!("What step {n} does, in a few words of its own.")})
+        }).collect();
+        let edges: Vec<_> = (1..=3).flat_map(|by| (by..stops).map(move |to| (to - by, to))).take(ways).map(|(from, to)| serde_json::json!({"from": format!("s{from}"), "to": format!("s{to}")})).collect();
+        serde_json::json!({"id": id, "canvas": {"shape": "steps", "title": title, "nodes": nodes, "edges": edges}})
+    }
+}

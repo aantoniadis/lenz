@@ -129,6 +129,8 @@ mod result_tab;
 mod canvas_work;
 #[cfg(feature = "ai")]
 pub use canvas_work::{CanvasCommand, CanvasPane};
+#[cfg(all(feature = "ai", any(test, feature = "test-support")))]
+pub use canvas_work::canvas_demo;
 #[cfg(feature = "ai")]
 pub use sketch_work::{PickerCommand, SketchCommand, SketchEvent, NO_CLASS as SKETCH_NO_CLASS, NO_METHOD as SKETCH_NO_METHOD};
 #[cfg(all(feature = "ai", any(test, feature = "test-support")))]

@@ -8,7 +8,8 @@
 use super::*;
 use crate::agent::canvas::Step;
 use crate::agent::context::{Ask, Wanted};
-use crate::session::{AgentsPaths, CanvasCommand, LineageCommand, PickerCommand, ScriptedAgent, SketchCommand, TestAgentsHost};
+use crate::agent::sketch::Pick;
+use crate::session::{AgentsPaths, CanvasCommand, LineageCommand, ScriptedAgent, SketchCommand, TestAgentsHost};
 use lenz_agent::result::lineage::Direction;
 use lenz_agent::result::Lines;
 use lenz_agent::tools::Cancel;
@@ -147,11 +148,22 @@ fn ai_session(d: &Path, files: &[(&str, &str)], answers: Vec<String>, file: &str
 }
 
 /// What only a test build keeps (each question and Pack, for assertions), dropped so memory shows what a release
-/// build keeps. Workload version 2: version 1 kept them and grew by about 1 KiB a cycle.
+/// build keeps. Workload version 2: version 1 kept them and grew by about 1 KiB a cycle. Version 3: results have tabs of
+/// their own, so the trace's first step is opened from its canvas and the Case is picked by its chip; and the
+/// cycles have a rest between them.
 fn forget_test_records(s: &mut Session, agent: &ScriptedAgent) {
     s.forget_lineage_packs_for_test();
     s.forget_sketch_packs_for_test();
-    *agent.asked.lock().unwrap() = Vec::new();
+    for kept in [&agent.asked, &agent.told] { *kept.lock().unwrap() = Vec::new(); }
+    *agent.conversations.lock().unwrap() = Vec::new();
+}
+
+/// The rest between two cycles, with what the workers sent taken in: thousands of files opened in a second pile up their
+/// background work, and memory would show that queue.
+fn rest(s: &mut Session) {
+    std::thread::sleep(Duration::from_millis(5));
+    let rx = s.completions();
+    while let Ok(c) = rx.try_recv() { s.dispatch(c); }
 }
 
 /// Lineage and Sketch opened, used and closed again and again (a scripted Agent; the first step's code opens beside it):
@@ -172,6 +184,7 @@ fn ai_panes_release_probe() {
             open(&mut s, Command::Open(root.join("cart.rb")), "cart.rb");
             s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
             open(&mut s, Command::Open(root.join("orders.rb")), "orders.rb");
+            rest(&mut s);
             if cycle % 25 == 0 { samples.push(serde_json::json!({"phase": "navigation", "cycle": cycle, "seconds": start.elapsed().as_secs_f64(), "rss_mib": memory_mib()})); }
         }
     }
@@ -194,6 +207,7 @@ fn ai_panes_release_probe() {
             let tab = s.state().active().map(|t| t.id).expect("a tab");
             assert!(s.state().lineage().is_none() && s.state().lineage_chips(tab).is_empty());
             forget_test_records(&mut s, &agent);
+            rest(&mut s);
             if cycle % 25 == 0 { samples.push(serde_json::json!({"phase": "lineage", "cycle": cycle, "seconds": start.elapsed().as_secs_f64(), "rss_mib": memory_mib()})); }
         }
     }
@@ -202,25 +216,26 @@ fn ai_panes_release_probe() {
         let d = tempfile::tempdir().unwrap();
         let (mut s, _root, agent) = ai_session(d.path(), &[("shipping.rb", sketch_demo::SHIPPING), ("orders.rb", sketch_demo::ORDERS)], vec![sketch_demo::express()], "shipping.rb");
         s.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
-        settle(&mut s, |s| s.disabled(CommandId::SketchCase).is_none());
         for cycle in 1..=cycles {
+            // The file behind the closed tab is read again first.
+            settle(&mut s, |s| s.disabled(CommandId::SketchCase).is_none());
             let now = std::time::Instant::now();
             s.dispatch(Command::Sketch(SketchCommand::Open { compare: false }));
-            settle(&mut s, |s| s.state().case_picker().is_some_and(|p| !p.loading));
-            s.dispatch(Command::Sketch(SketchCommand::Picker(PickerCommand::Row(1))));
-            s.dispatch(Command::Sketch(SketchCommand::Picker(PickerCommand::Choose)));
+            settle(&mut s, |s| s.state().sketch().is_some_and(|v| !v.cases.loading));
+            s.dispatch(Command::Sketch(SketchCommand::Pick(Pick::Case(1))));
             settle(&mut s, |s| s.state().sketch().is_some_and(|v| v.runs.first().is_some_and(|r| r.status == crate::agent::sketch::Status::Done)));
             sketch_ms.push(ms(now));
             s.dispatch(Command::Sketch(SketchCommand::Close));
             let tab = s.state().active().map(|t| t.id).expect("a tab");
             assert!(s.state().sketch().is_none() && s.state().sketch_fades(tab).is_empty());
             forget_test_records(&mut s, &agent);
+            rest(&mut s);
             if cycle % 25 == 0 { samples.push(serde_json::json!({"phase": "sketch", "cycle": cycle, "seconds": start.elapsed().as_secs_f64(), "rss_mib": memory_mib()})); }
         }
     }
     samples.push(serde_json::json!({"phase": "end", "cycle": cycles, "seconds": start.elapsed().as_secs_f64(), "rss_mib": memory_mib()}));
     eprintln!("AI_PANES_PROBE {}", serde_json::json!({
-        "workload_version": 2, "cycles_each": cycles, "seconds": start.elapsed().as_secs_f64(),
+        "workload_version": 3, "cycles_each": cycles, "seconds": start.elapsed().as_secs_f64(),
         "lineage_ms_median": median(lineage_ms), "sketch_ms_median": median(sketch_ms),
         "samples": samples, "memory_kind": memory_kind(),
         "correctness": "every Lineage has 4 steps and the first one opens orders.rb; every Sketch run is Done; every Close leaves no pane, chips or fades",

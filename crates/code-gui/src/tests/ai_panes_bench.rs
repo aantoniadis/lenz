@@ -1,18 +1,25 @@
 //! Frame cost of the Agent's panes: the window drawn with none of them, with the chat pane and a long conversation,
-//! and then with a Lineage, a Sketch and a Compare in the text's place in turn.
+//! and then with a Lineage, a canvas of 15 stops, one at the limits (still, and scrolled), a Sketch and a Compare in the
+//! text's place in turn.
 //! Run with `LENZ_PERF_JSON=1 cargo test --release -p code-gui --features test-support ai_panes_perf -- --ignored --nocapture`.
 use super::*;
+use code_core::agent::canvas::CanvasId;
 use code_core::agent::sketch::{Case, Status};
+use code_core::session::canvas_demo;
 use code_core::session::lineage_demo::{answer as lineage, CART};
 use code_core::session::sketch_demo::{express, pickup, LOCAL, ORDERS, SHIPPING};
-use code_core::session::{AgentsPaths, ScriptedAgent, SketchCommand, TestAgentsHost};
+use code_core::session::{AgentsPaths, ChatCommand, ScriptedAgent, SketchCommand, TestAgentsHost};
 
 fn scripted(answers: Vec<String>) -> std::sync::Arc<ScriptedAgent> { std::sync::Arc::new(ScriptedAgent { answers, ..Default::default() }) }
 
 /// Median and p95 of 300 draws of the window as it stands, in milliseconds.
-fn frames(v: &mut VisualTestContext) -> (f64, f64) {
-    let mut ms: Vec<f64> = (0..300).map(|_| {
+fn frames(v: &mut VisualTestContext) -> (f64, f64) { frames_after(v, |_, _| {}) }
+
+/// The same, each with what comes before it.
+fn frames_after(v: &mut VisualTestContext, mut before: impl FnMut(&mut VisualTestContext, usize)) -> (f64, f64) {
+    let mut ms: Vec<f64> = (0..300).map(|n| {
         let started = std::time::Instant::now();
+        before(v, n);
         draw(v);
         started.elapsed().as_secs_f64() * 1000.0
     }).collect();
@@ -50,10 +57,11 @@ fn ai_panes_perf(cx: &mut TestAppContext) {
     std::fs::create_dir_all(paths.agents.parent().unwrap()).unwrap();
     std::fs::write(&paths.agents, LOCAL).unwrap();
     let answer = serde_json::json!({"answer": "## Why\n\n`cost` adds a **fee** for express.\n\n- one\n- two\n\n```ruby\nfee = 9.0\n```", "cites": [{"file": "shipping.rb", "start": 3, "end": 5}]}).to_string();
+    let asked = scripted(vec![answer]);
     let r = root.clone();
     cx.update(|cx| f.view.update(cx, |v, cx| {
         v.session.set_agents_env(paths, std::sync::Arc::new(TestAgentsHost::default()));
-        v.session.set_chat_env(scripted(vec![answer]));
+        v.session.set_chat_env(asked.clone());
         v.session.set_lineage_env(scripted(vec![lineage()]), None);
         v.session.set_sketch_env(scripted(vec![express(), pickup()]), None);
         v.dispatch(Command::OpenRoot(r.clone()), cx);
@@ -85,7 +93,25 @@ fn ai_panes_perf(cx: &mut TestAppContext) {
     settle(cx, &f, |r| r.session().state().lineage().is_some_and(|l| l.steps() == 4));
     draw(&mut v);
     let canvas_layout = each_us(|| { f.view.update(&mut v, |r, cx| { std::hint::black_box(r.canvas_layouts(cx)); }); });
+    let trace = frames(&mut v);
+
+    // Canvases the Agent draws: one of a usual size, and the largest there can be, still and while the wheel turns.
+    *asked.draws.lock().unwrap() = vec![canvas_demo::canvas("usual", "How an item is added", 15, 18), canvas_demo::canvas("most", "All there can be", 120, 240)];
+    let turns = f.view.read_with(&v, |r, _| r.session().state().chat().unwrap().turns.len());
+    for command in [ChatCommand::Edit(lenz_content::field_edit::Command::Insert("Draw it".into())), ChatCommand::Send] { f.view.update(&mut v, |r, cx| r.dispatch(Command::Chat(command), cx)); }
+    settle(cx, &f, move |r| r.session().state().chat().is_some_and(|c| c.turns.len() > turns && c.running().is_none()));
+    let show = |v: &mut VisualTestContext, name: &str, stops: usize| {
+        let id = CanvasId { chat: f.view.read_with(v, |r, _| r.session().state().chat().unwrap().id), name: name.into() };
+        f.view.update(v, |r, cx| r.dispatch(Command::ShowCanvas(id), cx));
+        draw(v);
+        assert_eq!(f.view.read_with(v, |r, _| r.session().state().canvas().map(|c| c.rows())), Some(stops), "{:?}", asked.replies.lock().unwrap());
+        f.view.update(v, |r, cx| r.canvas_layouts(cx)).remove(0).body.center()
+    };
+    show(&mut v, "usual", 15);
     let canvas = frames(&mut v);
+    let at = show(&mut v, "most", 120);
+    let most = frames(&mut v);
+    let scroll = frames_after(&mut v, |v, n| v.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(if n / 100 % 2 == 0 { -40.0 } else { 40.0 }))), ..Default::default() }));
     open_at(cx, &f, &mut v, "shipping.rb", 3, 5);
 
     // A Sketch in its tab, then a Compare.
@@ -103,7 +129,8 @@ fn ai_panes_perf(cx: &mut TestAppContext) {
         println!("{}", serde_json::json!({
             "schema": 4, "probe": "gui_ai_panes", "window": "1440x900", "draws": 300,
             "bare_frame_ms": [bare.0, bare.1], "chat_frame_ms": [chat.0, chat.1],
-            "canvas_frame_ms": [canvas.0, canvas.1], "canvas_layout_us": canvas_layout,
+            "trace_frame_ms": [trace.0, trace.1], "canvas_layout_us": canvas_layout,
+            "canvas_frame_ms": [canvas.0, canvas.1], "canvas_most_frame_ms": [most.0, most.1], "canvas_scroll_frame_ms": [scroll.0, scroll.1],
             "sketch_frame_ms": [sketch.0, sketch.1], "compare_frame_ms": [compare.0, compare.1], "sketch_layout_us": layout,
         }));
     }

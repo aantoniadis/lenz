@@ -1070,3 +1070,56 @@ fn a_canvas_is_drawn_opened_hidden_stepped_followed_and_reopened_alike_in_both_a
     assert_eq!((reopened.front, reopened.at.0.as_str(), reopened.here, reopened.code, reopened.so_far), (again.front, "Stop 3 of 4", vec![Here::Same, Here::Same, Here::Same, Here::Nowhere], again.code, again.so_far));
     assert_eq!(p.files(), saved, "only the edit changed a file");
 }
+
+/// Sixteen canvases drawn, drawn again, walked, hidden, shown in windows of many sizes and closed with their chat, over and
+/// over in both apps at once. Memory is sampled after a cycle, when nothing is open, and must settle; both apps hold the same
+/// state throughout. Run it in release, alone:
+/// `cargo test --release -p code-tui --features gui-test --lib canvases_stress -- --ignored --nocapture`.
+#[gpui::test]
+#[ignore = "release-mode stress probe of ten minutes; LENZ_CANVAS_STRESS_SECONDS sets another length"]
+fn canvases_stress(cx: &mut TestAppContext) {
+    use code_core::agent::canvas::{CanvasId, Step};
+    use code_core::agent::chat::list::Target;
+    use code_core::session::{canvas_demo, CanvasCommand, ChatCommand};
+    let seconds = std::env::var("LENZ_CANVAS_STRESS_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(600);
+    let rss_mib = || std::fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("VmRSS:"))?.split_whitespace().next()?.parse::<f64>().ok()).map(|kib| kib / 1024.0);
+    let reply = serde_json::json!({"answer": "Look at the canvases.", "cites": []}).to_string();
+    let (mut p, agents) = pair_with(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], &[], &[], &[reply], None, "cart.rb");
+    let before = p.files();
+    p.settle("the index", |s| s.state().index_coverage().indexed == 2);
+    p.dispatch(Command::Chat(ChatCommand::Open));
+    let (started, mut cycles, mut samples) = (Instant::now(), 0usize, vec![(0, 0.0, rss_mib())]);
+    while started.elapsed() < Duration::from_secs(seconds) {
+        p.dispatch(Command::Chat(ChatCommand::New));
+        for (turn, title) in ["How it runs", "How it runs now"].into_iter().enumerate() {
+            for agent in &agents.chat { *agent.draws.lock().unwrap() = (0..16).map(|n| { let stops = 3 + (cycles * 7 + n * 5 + turn) % 40; canvas_demo::canvas(&format!("c{n}"), &format!("{title} {n}"), stops, stops * 2) }).collect(); }
+            p.dispatch(Command::Chat(ChatCommand::Edit(lenz_content::field_edit::Command::Insert("Draw it".into()))));
+            p.dispatch(Command::Chat(ChatCommand::Send));
+            p.settle("the canvases", |s| s.state().chat().is_some_and(|c| c.turns.len() > turn && c.canvases.len() == 16 && c.running().is_none()));
+        }
+        let chat = p.both(|s| s.state().chat().map(|c| c.id)).unwrap();
+        for n in 0..16 {
+            p.dispatch(Command::ShowCanvas(CanvasId { chat, name: format!("c{n}") }));
+            let (w, h) = [(1440, 900), (900, 500), (520, 380), (240, 200)][(cycles + n) % 4];
+            p.visual.simulate_resize(gpui::size(gpui::px(w as f32), gpui::px(h as f32)));
+            p.terminal.backend_mut().resize(w / 8, h / 16);
+            for command in [CanvasCommand::Step(Step::First), CanvasCommand::Step(Step::Next), CanvasCommand::Toggle, CanvasCommand::Hide, CanvasCommand::OnlyLine, CanvasCommand::ShowAll, CanvasCommand::Step(Step::Last)] {
+                p.dispatch(Command::Canvas(command));
+                p.draw();
+            }
+            assert!(p.both(canvas).is_some_and(|c| c.front == format!("How it runs now {n}")));
+            if n % 2 == 0 { let tab = p.both(|s| s.state().active().map(|t| t.id())).unwrap(); p.dispatch(Command::CloseTab(tab)); }
+        }
+        p.dispatch(Command::Chat(ChatCommand::Delete(Some(Target::Chat(chat)))));
+        p.settle("the chats on disk", |s| s.state().chats_read_for_test());
+        p.dispatch(Command::Chat(ChatCommand::DeleteNow));
+        p.draw();
+        assert_eq!(p.both(|s| (s.state().canvas().is_some(), s.state().tabs().iter().filter(|t| t.is_result()).count())), (false, 0));
+        for agent in &agents.chat { for kept in [&agent.asked, &agent.told, &agent.replies] { *kept.lock().unwrap() = Vec::new(); } for kept in [&agent.conversations, &agent.ended] { *kept.lock().unwrap() = Vec::new(); } }
+        cycles += 1;
+        if started.elapsed().as_secs_f64() >= samples.len() as f64 * seconds as f64 / 60.0 { samples.push((cycles, started.elapsed().as_secs_f64(), rss_mib())); }
+    }
+    assert_eq!(p.files(), before, "no file changed");
+    println!("{}", serde_json::json!({"schema": 1, "probe": "canvases_stress", "seconds": started.elapsed().as_secs_f64(), "cycles": cycles, "canvases_drawn": cycles * 32,
+        "samples": samples.iter().map(|(cycle, seconds, rss)| serde_json::json!({"cycle": cycle, "seconds": seconds, "rss_mib": rss})).collect::<Vec<_>>(), "memory_kind": "Linux VmRSS of one process with both apps"}));
+}

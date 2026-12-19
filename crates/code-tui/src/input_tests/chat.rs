@@ -718,7 +718,8 @@ fn tui_ai_features_off_takes_the_chat_pane_and_its_commands_away() {
 fn tui_chat_pane_perf() {
     let dir = tempfile::tempdir().unwrap();
     let long: String = (0..120).map(|n| format!("## Part {n}\n\n`qty` is **cast** with `to_i` in part {n} of the cart, and the total follows from it.\n\n- one\n- two\n\n```ruby\ncount = qty.to_i\n```\n\n")).collect();
-    let (mut a, _root) = chat_app(dir.path(), LOCAL, scripted(vec![answer(&long, &[("cart.rb", 3, 3)])]));
+    let agent = scripted(vec![answer(&long, &[("cart.rb", 3, 3)])]);
+    let (mut a, _root) = chat_app(dir.path(), LOCAL, agent.clone());
     let timed = |a: &mut App, each: &mut dyn FnMut(&mut App)| {
         let mut ms: Vec<f64> = (0..400).map(|_| { let at = Instant::now(); each(a); draw(a, 160, 48); at.elapsed().as_secs_f64() * 1e3 }).collect();
         ms.sort_by(f64::total_cmp);
@@ -750,6 +751,25 @@ fn tui_chat_pane_perf() {
     let lineage = timed(&mut a, &mut |_| {});
     let step = timed(&mut a, &mut |a| { let up = a.session.disabled(CommandId::CanvasNext).is_some(); a.run(if up { CommandId::CanvasFirst } else { CommandId::CanvasNext }); });
     eprintln!("a step of the trace's canvas and its frame (median, p95 ms): {step:.3?}");
+    // Canvases the Agent draws: one of a usual size, and the largest there can be, still and while the wheel turns.
+    use code_core::session::canvas_demo;
+    *agent.draws.lock().unwrap() = vec![canvas_demo::canvas("usual", "How an item is added", 15, 18), canvas_demo::canvas("most", "All there can be", 120, 240)];
+    for command in [code_core::session::ChatCommand::Edit(lenz_content::field_edit::Command::Insert("Draw it".into())), code_core::session::ChatCommand::Send] { a.dispatch(Command::Chat(command)); }
+    settle(&mut a, |a| a.session.state().chat().is_some_and(|c| c.canvases.len() == 2 && c.running().is_none()));
+    let show = |a: &mut App, name: &str, stops: usize| {
+        let id = code_core::agent::canvas::CanvasId { chat: a.session.state().chat().unwrap().id, name: name.into() };
+        a.dispatch(Command::ShowCanvas(id));
+        draw(a, 160, 48);
+        assert_eq!(a.session.state().canvas().map(|c| c.rows()), Some(stops), "{:?}", agent.replies.lock().unwrap());
+    };
+    show(&mut a, "usual", 15);
+    let usual = timed(&mut a, &mut |_| {});
+    show(&mut a, "most", 120);
+    let most = timed(&mut a, &mut |_| {});
+    let (x, y) = { let body = a.layout.canvases[0].body; (body.x + body.width / 2, body.y + body.height / 2) };
+    let mut n = 0;
+    let turned = timed(&mut a, &mut |a| { n += 1; mouse(a, if n / 60 % 2 == 0 { MouseEventKind::ScrollDown } else { MouseEventKind::ScrollUp }, x, y); });
+    eprintln!("a frame with a canvas in front (median, p95 ms): 15 stops {usual:.3?}, 120 stops and 240 ways {most:.3?}, and one turn of the wheel there {turned:.3?}");
     a.dispatch(Command::Chat(code_core::session::ChatCommand::New));
     let bare = timed(&mut a, &mut |_| {});
     eprintln!("the stamp: {plain:.0} ns with no card, {carded:.0} ns reading an open Lineage; a frame with the Lineage open (median, p95 ms): its card in the long chat {lineage:.3?}, an empty chat {bare:.3?}");
