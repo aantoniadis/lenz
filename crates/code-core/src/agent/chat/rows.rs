@@ -27,6 +27,8 @@ pub const HINT: &str = "Enter send · ↑↓ scroll · Esc done";
 /// And in fewer columns.
 pub const HINT_SHORT: &str = "Enter send · Esc done";
 pub const HINT_SEND: &str = "Enter send";
+/// The columns an answer's Copy takes, with one before it.
+const COPY: usize = 7;
 /// The widest a row of text gets, in columns: a pane dragged wider keeps its lines readable.
 pub const MEASURE: usize = 96;
 
@@ -427,7 +429,12 @@ pub fn transcript(view: &ChatView, live: Option<&Card>, cols: usize) -> Vec<Row>
         }
         rows.push(Row::plain(n, RowKind::Blank, String::new()));
         if turn.answer.is_some() {
-            if let Some(agent) = &turn.agent { wrap_plain(n, RowKind::Agent, agent, cols, &mut rows); }
+            if let Some(agent) = &turn.agent {
+                // The adapters draw Copy at the end of its first row, which keeps clear of it.
+                let first = rows.len();
+                wrap_plain(n, RowKind::Agent, agent, cols.saturating_sub(COPY).max(cols.min(12)), &mut rows);
+                for row in rows.iter_mut().skip(first + 1) { row.kind = RowKind::Note; }
+            }
             for block in &turn.blocks { wrap_block(n, block, cols, &mut rows); }
             if !turn.cites.is_empty() {
                 rows.push(Row::plain(n, RowKind::Blank, String::new()));
@@ -622,6 +629,12 @@ mod tests {
             (RowKind::Cites, "cart.rb:3  orders.rb:12–14"), (RowKind::Cites, "tax.rb:2"),
             (RowKind::Note, "1 turn · 120 tokens"), (RowKind::Note, "Sent in part: big.rb lines"), (RowKind::Note, "4–9 (shortened)"),
         ]);
+        // A long name makes room for Copy and has one, on its first row.
+        let mut long = view.clone();
+        long.turns[0].agent = Some("pi · omarchy-local/a-model-of-many-parts:low".into());
+        let rows_of = |kind| transcript(&long, None, 26).into_iter().filter(|r| r.kind == kind).map(|r| r.text).collect::<Vec<_>>();
+        let first = rows_of(RowKind::Agent);
+        assert!(first.len() == 1 && wrap::width(&first[0]) <= 19 && rows_of(RowKind::Note).iter().any(|text| text.ends_with(":low")), "{first:?}");
         assert_eq!(marked(&rows[6]), [("cart.rb:3", Mark::Cite(0)), ("orders.rb:12–14", Mark::Cite(1))]);
         assert_eq!(marked(&rows[7]), [("tax.rb:2", Mark::Cite(2))]);
         assert!(rows.iter().all(|r| r.turn == 0));

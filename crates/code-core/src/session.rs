@@ -2535,6 +2535,7 @@ pub struct State {
     #[cfg(feature = "ai")]
     chat: Option<crate::agent::chat::ChatView>,
     /// The chat's other conversations, the one shown last at the end: they work, or were open in this run.
+    /// shortcut: all opened in a run stay in memory, sixty turns each; once that shows, drop rested ones, which are on disk.
     #[cfg(feature = "ai")]
     chats: Vec<crate::agent::chat::ChatView>,
     /// The list of them, while it takes the transcript's place in the pane.
