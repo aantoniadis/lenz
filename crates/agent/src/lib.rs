@@ -1,11 +1,12 @@
 //! Lenz's AI agents, without any frontend: their settings in `agents.toml` ([`config`], written by [`store`]), where
 //! their keys live ([`secrets`]), which one a feature asks in a project ([`policy`]) and whether it is ready
-//! ([`status`]), and the anchored results agents answer with ([`result`]). A question runs through Lenz's read-only
-//! [`tools`]: an endpoint Agent in Lenz's own loop ([`endpoint`], [`run`]), a command-line agent headless with those
+//! ([`status`]), and the anchored results agents answer with ([`result`]). A question runs through Lenz's [`tools`],
+//! none of which writes a file: an endpoint Agent in Lenz's own loop ([`endpoint`], [`run`]), a command-line agent headless with those
 //! tools over MCP ([`cli`], [`mcp`]). Nothing here runs at startup: callers read the file when an AI command or the
 //! AI Agents dialog needs it, and **Reload Agents** reads it again.
 pub mod ask;
 pub mod cache;
+pub mod change;
 pub mod cli;
 pub mod config;
 pub mod context;

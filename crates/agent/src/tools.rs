@@ -1,4 +1,5 @@
-//! The read-only tools agents call, the same for the built-in endpoint loop (in process) and for command-line
+//! The tools agents call, none of which writes a file (a chat's `propose_change` only records a change for Lenz to
+//! show), the same for the built-in endpoint loop (in process) and for command-line
 //! agents (over `lenz mcp`). This module owns everything about a call that must not differ between them:
 //! - The tool list, with schemas generated from the argument types.
 //! - Argument checks, including paths scoped to the project.
@@ -16,6 +17,7 @@ use std::time::{Duration, Instant};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
+use crate::change::{ChangeArgs, Changes, WithChanges};
 use crate::result::{self, Lines, Snapshot, answer, lineage, recording, sketch};
 
 /// The most characters one tool answer carries; longer answers are cut with a note to narrow the request.
@@ -51,6 +53,7 @@ pub enum Tool {
     GoToTest,
     Blame,
     Log,
+    ProposeChange,
     SubmitLineage,
     SubmitSketch,
     SubmitRecording,
@@ -85,6 +88,7 @@ impl Tool {
             Tool::GoToTest => "go_to_test",
             Tool::Blame => "blame",
             Tool::Log => "log",
+            Tool::ProposeChange => "propose_change",
             Tool::SubmitLineage => "submit_lineage",
             Tool::SubmitSketch => "submit_sketch",
             Tool::SubmitRecording => "submit_recording",
@@ -93,7 +97,7 @@ impl Tool {
     }
 
     pub fn from_name(name: &str) -> Option<Tool> {
-        Tool::READING.into_iter().chain(Tool::SUBMIT).find(|t| t.name() == name)
+        Tool::READING.into_iter().chain([Tool::ProposeChange]).chain(Tool::SUBMIT).find(|t| t.name() == name)
     }
 
     /// What the agent reads to choose it.
@@ -126,6 +130,9 @@ impl Tool {
             Tool::GoToTest => "Find the test files for a source file, or the source files for a test file.",
             Tool::Blame => "Show who last changed each line of a range, when, and in which commit.",
             Tool::Log => "List the commits that changed a range of lines, newest first.",
+            Tool::ProposeChange => "Propose a change to a project file, when the user asked for one: exact text of the file, and the text to put in \
+                its place. Several calls may change the same file, each as the one before left it. Lenz shows the user each change, to \
+                apply or undo; the call itself writes nothing.",
             Tool::SubmitLineage => "Submit the finished Lineage. Lenz checks every anchor and answers with what to fix, if anything.",
             Tool::SubmitSketch => "Submit the finished Sketch. Lenz checks every origin and answers with what to fix, if anything.",
             Tool::SubmitRecording => "Submit the Recording's driver. Lenz checks it against the recipe and answers with what to fix, if \
@@ -147,6 +154,7 @@ impl Tool {
             Tool::Diagnostics | Tool::Tests | Tool::GoToTest => result::schema_of::<FileArgs>(),
             Tool::Read | Tool::Blame | Tool::Log => result::schema_of::<RangeArgs>(),
             Tool::Search => result::schema_of::<SearchArgs>(),
+            Tool::ProposeChange => result::schema_of::<ChangeArgs>(),
             Tool::SubmitLineage => lineage::schema(),
             Tool::SubmitSketch => sketch::schema(),
             Tool::SubmitRecording => recording::schema(),
@@ -163,15 +171,17 @@ pub struct Definition {
     pub input_schema: serde_json::Value,
 }
 
-/// The tools a run offers: every reading tool and its task's submit tool.
-pub fn definitions(task: &Task) -> Vec<Definition> { define(&[task.submit()]) }
+/// The tools a run offers: every reading tool, a chat question's proposing one, and its task's submit tool.
+pub fn definitions(task: &Task) -> Vec<Definition> {
+    if task.proposes() { define(&[Tool::ProposeChange, task.submit()]) } else { define(&[task.submit()]) }
+}
 
 /// The tools a conversation offers, whose questions have different tasks: the list stays the same, so the model's cache
-/// of it keeps, and [`Toolbox::call`] refuses another task's submit tool.
-pub fn every_definition() -> Vec<Definition> { define(&Tool::SUBMIT) }
+/// of it keeps, and [`Toolbox::call`] refuses another task's tools.
+pub fn every_definition() -> Vec<Definition> { define(&[&[Tool::ProposeChange][..], &Tool::SUBMIT].concat()) }
 
-fn define(submit: &[Tool]) -> Vec<Definition> {
-    Tool::READING.iter().chain(submit).map(|t| Definition { name: t.name(), description: t.description(), input_schema: t.schema() }).collect()
+fn define(more: &[Tool]) -> Vec<Definition> {
+    Tool::READING.iter().chain(more).map(|t| Definition { name: t.name(), description: t.description(), input_schema: t.schema() }).collect()
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -427,6 +437,9 @@ pub enum Task {
 }
 
 impl Task {
+    /// Whether its Agent may propose changes to the code: only the chat is asked for them.
+    pub fn proposes(&self) -> bool { matches!(self, Task::Chat { .. }) }
+
     pub fn submit(&self) -> Tool {
         match self {
             Task::Lineage(_) => Tool::SubmitLineage,
@@ -486,17 +499,21 @@ pub struct Toolbox<'a> {
     dropped: usize,
     /// The files whose lines it read to the agent, with their whole text then.
     read: BTreeMap<String, Option<Arc<str>>>,
+    changes: Changes,
 }
 
 impl<'a> Toolbox<'a> {
     pub fn new(task: Task, backend: &'a dyn Backend, snapshot: &'a dyn Snapshot, evidence: &'a dyn lineage::Evidence) -> Toolbox<'a> {
-        Toolbox { task, backend, snapshot, evidence, log: vec![], dropped: 0, read: BTreeMap::new() }
+        Toolbox { task, backend, snapshot, evidence, log: vec![], dropped: 0, read: BTreeMap::new(), changes: Changes::default() }
     }
 
     /// The calls so far, oldest first, and how many older ones were dropped.
     pub fn log(&self) -> (&[Entry], usize) { (&self.log, self.dropped) }
 
-    /// The files the agent read, as they were then.
+    /// The changes the agent proposed.
+    pub fn changes(&self) -> &Changes { &self.changes }
+
+    /// The files the agent read, as it saw them last: with its own changes.
     pub fn read(&self) -> &BTreeMap<String, Option<Arc<str>>> { &self.read }
 
     /// A chat answer the model gave as prose instead of calling `submit_answer`: taken as the answer, citing nothing,
@@ -531,15 +548,30 @@ impl<'a> Toolbox<'a> {
             return error(format!("Lenz has no tool named {name} in this run; the tools are {}.", offered.join(", ")), String::new());
         };
         if tool == self.task.submit() { return self.submit(arguments); }
+        if tool == Tool::ProposeChange {
+            if !self.task.proposes() { return error("propose_change is for a chat question that asks for a change; this one changes nothing.".into(), String::new()); }
+            let args: ChangeArgs = match read_args(arguments) { Ok(args) => args, Err(why) => return error(why, shorten(arguments, 80)) };
+            let lines = match self.changes.propose(&args, self.snapshot) { Ok(lines) => lines, Err(why) => return error(why, shorten(&args.file, 80)) };
+            let at = if lines.end > lines.start { format!("{}:{}–{}", args.file, lines.start, lines.end) } else { format!("{}:{}", args.file, lines.start) };
+            // What the next question is told when the user leaves the change out.
+            self.read.insert(args.file.clone(), self.changes.text(&args.file).map(Arc::from));
+            let text = format!("Noted at {at}. read shows {} with your changes; the other tools see the project without them.", args.file);
+            let outcome = Outcome::Answered { chars: text.chars().count() };
+            return (Reply { text, is_error: false, submitted: None }, shorten(&at, 80), outcome);
+        }
         let request = match parse(tool, arguments) {
             Ok(request) => request,
             Err(why) => return error(why, shorten(arguments, 80)),
         };
         let summary = summarize(&request);
-        match self.backend.answer(&request, cancel) {
+        let answered = match &request {
+            Request::Read { file, lines } if let Some(text) = self.changes.text(file) => read_lines(file, text, *lines),
+            _ => self.backend.answer(&request, cancel),
+        };
+        match answered {
             _ if cancel.is_cancelled() => (Reply { text: CANCELLED.into(), is_error: true, submitted: None }, summary, Outcome::Cancelled),
             Ok(answer) => {
-                if let Answer::Text { file, .. } = &answer { self.read.insert(file.clone(), self.snapshot.text(file)); }
+                if let Answer::Text { file, .. } = &answer { self.read.insert(file.clone(), self.with_changes().text(file)); }
                 let text = render(&answer);
                 let outcome = Outcome::Answered { chars: text.chars().count() };
                 (Reply { text, is_error: false, submitted: None }, summary, outcome)
@@ -551,12 +583,15 @@ impl<'a> Toolbox<'a> {
         }
     }
 
+    /// The project with the agent's changes, as its answer describes it.
+    pub fn with_changes(&self) -> WithChanges<'_> { WithChanges { changes: &self.changes, snapshot: self.snapshot } }
+
     fn submit(&self, arguments: &str) -> (Reply, String, Outcome) {
         let checked = match &self.task {
             Task::Lineage(question) => lineage::submit(arguments, question, self.snapshot, self.evidence).map(Submitted::Lineage),
             Task::Sketch { unit, case, last_attempt } => sketch::submit(arguments, unit, case.as_ref(), self.snapshot, *last_attempt).map(Submitted::Sketch),
             Task::Recording(rules) => recording::submit(arguments, rules, self.snapshot).map(Submitted::Recording),
-            Task::Chat { last_attempt } => answer::submit(arguments, self.snapshot, *last_attempt).map(Submitted::Answer),
+            Task::Chat { last_attempt } => answer::submit(arguments, &self.with_changes(), *last_attempt).map(Submitted::Answer),
         };
         match checked {
             Ok(submitted) => (Reply { text: "Accepted. Lenz shows it to the user; the run is complete.".into(), is_error: false, submitted: Some(submitted) },
@@ -572,12 +607,22 @@ impl<'a> Toolbox<'a> {
 
 const CANCELLED: &str = "The user cancelled this run.";
 
+fn read_args<T: serde::de::DeserializeOwned>(arguments: &str) -> Result<T, String> {
+    let arguments = if arguments.trim().is_empty() { "{}" } else { arguments };
+    serde_json::from_str(arguments).map_err(|e| format!("The arguments do not match the tool's schema: {e}"))
+}
+
+/// Lines of a file's `text`, as `read` answers them.
+pub fn read_lines(file: &str, text: &str, lines: Lines) -> Result<Answer, String> {
+    let total = text.lines().count().max(1) as u32;
+    if lines.start > total { return Err(format!("{file} has {total} lines; line {} is past its end", lines.start)); }
+    let shown = text.lines().skip(lines.start.saturating_sub(1) as usize).take((lines.end.min(total) + 1).saturating_sub(lines.start) as usize).map(str::to_owned).collect();
+    Ok(Answer::Text { file: file.to_owned(), start: lines.start.max(1), lines: shown })
+}
+
 /// Checks `arguments` for `tool`: JSON of its schema, project paths and sensible lines.
 fn parse(tool: Tool, arguments: &str) -> Result<Request, String> {
-    fn args<T: serde::de::DeserializeOwned>(arguments: &str) -> Result<T, String> {
-        let arguments = if arguments.trim().is_empty() { "{}" } else { arguments };
-        serde_json::from_str(arguments).map_err(|e| format!("The arguments do not match the tool's schema: {e}"))
-    }
+    use read_args as args;
     let file = |file: &str| if result::project_relative(file) { Ok(file.to_owned()) } else { Err(outside(file)) };
     let place = |arguments: &str| -> Result<Place, String> {
         let place: Place = args(arguments)?;
@@ -637,7 +682,7 @@ fn parse(tool: Tool, arguments: &str) -> Result<Request, String> {
             if let Some(folder) = &a.folder { file(folder.trim_end_matches('/'))?; }
             Request::Search { text, regex: a.regex, folder: a.folder.map(|f| f.trim_end_matches('/').to_owned()) }
         }
-        Tool::SubmitLineage | Tool::SubmitSketch | Tool::SubmitRecording | Tool::SubmitAnswer => return Err("submit tools are not reading tools".into()),
+        Tool::ProposeChange | Tool::SubmitLineage | Tool::SubmitSketch | Tool::SubmitRecording | Tool::SubmitAnswer => return Err("not a reading tool".into()),
     })
 }
 
@@ -1028,6 +1073,33 @@ mod tests {
         }
         let lineage_task = Task::Lineage(lineage::Question { direction: lineage::Direction::CameFrom, at: at("a.rb", 1, 1, None) });
         assert_eq!(definitions(&lineage_task).last().map(|d| d.name), Some("submit_lineage"));
+    }
+
+    #[test]
+    fn only_a_chat_question_proposes_changes_and_read_shows_the_file_with_them() {
+        let files = files();
+        let backend = script(Answer::Text { file: "shop/shipping.py".into(), start: 1, lines: vec!["as it is".into()] });
+        let cancel = Cancel::default();
+        let change = r#"{"file": "shop/shipping.py", "old": "return 0", "new": "return 1\n    return 2"}"#;
+        let mut sketch = Toolbox::new(sketch_task(), &backend, &files, &lineage::NoEvidence);
+        assert!(sketch.call("propose_change", change, &cancel).is_error && sketch.changes().files().next().is_none());
+        assert!(definitions(&sketch_task()).iter().all(|d| d.name != "propose_change") && every_definition().iter().any(|d| d.name == "propose_change"));
+
+        let mut tools = Toolbox::new(Task::Chat { last_attempt: false }, &backend, &files, &lineage::NoEvidence);
+        assert!(definitions(&tools.task).iter().any(|d| d.name == "propose_change"));
+        let read = r#"{"file": "shop/shipping.py", "start": 3, "end": 9}"#;
+        assert!(tools.call("read", read, &cancel).text.contains("as it is"));
+        let reply = tools.call("propose_change", change, &cancel);
+        assert!(!reply.is_error && reply.submitted.is_none() && reply.text.starts_with("Noted at shop/shipping.py:3–4."), "{}", reply.text);
+        assert_eq!(tools.call("read", read, &cancel).text, "shop/shipping.py:3–4\n    3          return 1\n    4      return 2\n");
+        assert_eq!(backend.asked.borrow().len(), 1, "Lenz answers from the changed text itself");
+        assert_eq!(tools.read()["shop/shipping.py"].as_deref(), tools.changes().text("shop/shipping.py"), "what the agent knows of the file is with its change");
+        let refused = tools.call("propose_change", change, &cancel);
+        assert!(refused.is_error && refused.text.contains("is not in shop/shipping.py"), "{}", refused.text);
+        assert_eq!(tools.log().0.iter().map(|e| e.summary.as_str()).collect::<Vec<_>>(), ["shop/shipping.py:3–9", "shop/shipping.py:3–4", "shop/shipping.py:3–9", "shop/shipping.py"]);
+        // The answer cites the code as it describes it.
+        let cite = r#"{"answer": "Both.", "cites": [{"file": "shop/shipping.py", "start": 4, "end": 4}]}"#;
+        assert!(tools.call("submit_answer", cite, &cancel).submitted.is_some());
     }
 
     #[test]

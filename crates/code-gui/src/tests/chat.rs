@@ -1105,3 +1105,85 @@ fn gui_a_chat_of_an_earlier_run_is_read_when_the_list_opens_and_goes_on(cx: &mut
     assert_eq!(f.view.read_with(&v, |r, _| r.session().state().chat().unwrap().turns.len()), 2);
     unchanged(cx, &f, &root);
 }
+
+/// The ground a row's text is drawn on is the layout's: these rows say what they are.
+#[gpui::test]
+fn gui_chat_changes_are_applied_undone_opened_and_folded_by_clicks_in_both_themes(cx: &mut TestAppContext) {
+    let long: String = (0..30).map(|n| format!("  # line {n}\n")).collect();
+    let changes = vec![serde_json::json!({"file": "cart.rb", "old": "qty.to_i", "new": "Integer(qty)"}), serde_json::json!({"file": "orders.rb", "old": "class Orders\n", "new": format!("class Orders\n{long}")})];
+    let (f, root) = chat_fixture_with(cx, LOCAL, std::sync::Arc::new(ScriptedAgent { answers: vec![answer("Done.", &[])], changes: std::sync::Mutex::new(changes), ..Default::default() }));
+    f.view.update(cx, |v, _| v.enable_draft_input_for_test());
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    open_chat(&mut v, &f);
+    ask(cx, &mut v, &f, "Make qty strict");
+    let shown = rows(&mut v, &f);
+    let has = |shown: &[(RowKind, String)], start: &str, end: &str| shown.iter().any(|(kind, text)| *kind == RowKind::Change && text.starts_with(start) && text.ends_with(end));
+    assert!(has(&shown, "2 changes in 2 files", "Apply All") && has(&shown, "cart.rb:3  Proposed", "Apply") && has(&shown, "▸ orders.rb:2  Proposed", "Apply"), "{shown:#?}");
+    assert!(shown.iter().any(|(kind, text)| matches!(kind, RowKind::Line(_)) && text == "+ count = Integer(qty)") && !shown.iter().any(|(_, text)| text.contains("line 7")), "{shown:#?}");
+    let text = |v: &mut VisualTestContext, f: &Fixture| f.view.read_with(v, |r, _| { let s = r.session().state().current_source().unwrap(); s.copy_range(0..s.len_bytes()).unwrap() });
+
+    // Apply under the pointer is raised and edits the draft; the composer keeps the keys.
+    let apply = control(&mut v, &f, ChatHit::Change { turn: 0, change: Some(0), undo: false });
+    v.simulate_mouse_move(apply, None, Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| r.chat_hover.is_some() && r.pointer() == Some(gpui::CursorStyle::PointingHand)));
+    v.simulate_click(apply, Modifiers::default());
+    settle(cx, &f, |v| v.session().chat_changes_for_test()[0].1.label() == "Applied");
+    assert_eq!(text(&mut v, &f), CART.replace("qty.to_i", "Integer(qty)"));
+    assert!(f.view.read_with(&v, |r, _| r.chat_focus));
+    let shown = rows(&mut v, &f);
+    assert!(has(&shown, "2 changes ", "Undo All  Apply All") && has(&shown, "cart.rb:3  Applied", "Undo"), "{shown:#?}");
+    // A light and a dark theme draw every row of it.
+    for theme in ["github-light", "darcula"] {
+        f.view.update(&mut v, |r, cx| r.dispatch(Command::Theme(lenz_content::theme::ThemeCommand::Select(lenz_content::theme::ThemeSelection::from_id(theme).unwrap())), cx));
+        draw(&mut v);
+    }
+    // The fold opens the long one; its place opens the file, whose text takes the keys.
+    let fold = control(&mut v, &f, ChatHit::Fold { turn: 0, change: 1 });
+    v.simulate_click(fold, Modifiers::default());
+    assert!(rows(&mut v, &f).iter().any(|(_, text)| text.contains("line 7")));
+    f.view.update(&mut v, |r, cx| { r.chat_scroll = 0; cx.notify(); });
+    v.simulate_resize(size(px(1100.0), px(1400.0)));
+    let undo = control(&mut v, &f, ChatHit::Change { turn: 0, change: Some(0), undo: true });
+    v.simulate_click(undo, Modifiers::default());
+    settle(cx, &f, |v| v.session().chat_changes_for_test()[0].1.label() == "Undone");
+    assert_eq!(text(&mut v, &f), CART);
+    let place = control(&mut v, &f, ChatHit::Place { turn: 0, change: 1 });
+    v.simulate_click(place, Modifiers::default());
+    settle(cx, &f, active_is("orders.rb"));
+    assert!(f.view.read_with(&v, |r, _| !r.chat_focus));
+    unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_chat_says_who_applies_the_changes_and_a_press_switches_it(cx: &mut TestAppContext) {
+    let (f, root) = chat_fixture(cx, vec![answer("ok", &[])]);
+    f.view.update(cx, |v, _| v.enable_draft_input_for_test());
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    open_chat(&mut v, &f);
+    // Restricted: the press says why it stays.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::SetProjectToolsTrusted(false), cx));
+    settle(cx, &f, |v| v.session().folder_trust() != Some(code_core::semantics::provider::Trust::Trusted));
+    let edits = control(&mut v, &f, ChatHit::Edits { at_once: false });
+    v.simulate_click(edits, Modifiers::default());
+    draw(&mut v);
+    let (on, said) = f.view.read_with(&v, |r, _| (r.session().state().chat_at_once(), r.session().state().activity_log().back().cloned()));
+    assert!(!on && said.as_ref().is_some_and(|m| m.contains("Trust this folder first")), "{on} {said:?}");
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::SetProjectToolsTrusted(true), cx));
+    settle(cx, &f, |v| v.session().folder_trust() == Some(code_core::semantics::provider::Trust::Trusted));
+    let edits = control(&mut v, &f, ChatHit::Edits { at_once: false });
+    v.simulate_click(edits, Modifiers::default());
+    control(&mut v, &f, ChatHit::Edits { at_once: true });
+    assert!(f.view.read_with(&v, |r, _| r.session().state().chat_at_once() && r.chat_focus));
+    // The hint keeps to the room that is left, and in a pane with none the control goes.
+    for width in [1100.0, 700.0, 420.0, 300.0] {
+        v.simulate_resize(size(px(width), px(640.0)));
+        draw(&mut v);
+        f.view.update(&mut v, |r, _| {
+            let Some(l) = r.chat_layout() else { return };
+            for (b, hit, _) in l.buttons.iter().filter(|(_, hit, _)| matches!(hit, ChatHit::Edits { .. })) { assert!(b.left() >= l.hint.right() && b.right() <= l.bounds.right(), "{width}: {hit:?} at {b:?} beside {:?}", l.hint); }
+        });
+    }
+    unchanged(cx, &f, &root);
+}

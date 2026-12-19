@@ -1,6 +1,7 @@
 //! What the chat shows, the same in both adapters: the conversation's turns (the question, what was attached, the
 //! Agent's progress and its checked answer with the lines it cites), the references attached to the next question
-//! and the composer's text. Adapters draw it; only the session changes it. Read-only: an answer never changes a file.
+//! and the composer's text. Adapters draw it; only the session changes it. What an answer changes goes into drafts,
+//! one change at a time or all at once, and never to disk ([`changes`]).
 use lenz_agent::ask::Said;
 use lenz_agent::result::Lines;
 use lenz_agent::result::answer::Answer;
@@ -10,6 +11,7 @@ use super::context::Wanted;
 use super::lineage::LineageView;
 use super::sketch::SketchView;
 
+pub mod changes;
 pub mod list;
 pub mod mention;
 pub mod rows;
@@ -234,6 +236,8 @@ pub struct Turn {
     pub answer: Option<String>,
     pub blocks: Vec<rows::Block>,
     pub cites: Vec<Cite>,
+    /// What the Agent proposed to change, file by file.
+    pub changes: Vec<changes::Change>,
     /// How the run ended and what it used.
     pub report: Option<String>,
     /// The Agent and model that answered: `local · qwen`.
@@ -256,7 +260,7 @@ pub struct Turn {
 
 impl Turn {
     pub fn new(request: u64, question: String, references: Vec<Reference>) -> Turn {
-        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), wait: Default::default(), answer: None, blocks: Vec::new(), cites: Vec::new(), report: None, agent: None, left_out: 0, replayed: (0, 0), sent: false, trimmed: Vec::new(), card: None, words: None }
+        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), wait: Default::default(), answer: None, blocks: Vec::new(), cites: Vec::new(), changes: Vec::new(), report: None, agent: None, left_out: 0, replayed: (0, 0), sent: false, trimmed: Vec::new(), card: None, words: None }
     }
 
     /// The turn that keeps `card` in the conversation.
@@ -320,6 +324,8 @@ pub struct ChatView {
     pub(crate) kept: Vec<Kept>,
     /// References the user attached; they stay for the next question until removed.
     pub pinned: Vec<Reference>,
+    /// Its answers' changes are applied as they come; else the user applies them. Not kept across a restart.
+    pub at_once: bool,
     /// Whether the active editor's file or selection is attached too.
     pub follow: bool,
     /// The composer's text and caret.

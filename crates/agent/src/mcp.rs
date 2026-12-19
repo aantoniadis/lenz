@@ -189,7 +189,7 @@ pub fn handle(line: &str, question: Option<(&mut Toolbox<'_>, &Cancel)>, one: bo
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "lenz", "version": env!("CARGO_PKG_VERSION") },
-                "instructions": "Lenz's read-only view of the user's project. Finish each question by calling the submit tool it names.",
+                "instructions": "Lenz's view of the user's project. Finish each question by calling the submit tool it names.",
             })))
         }
         "ping" => respond(id, Ok(json!({}))),
@@ -199,7 +199,8 @@ pub fn handle(line: &str, question: Option<(&mut Toolbox<'_>, &Cancel)>, one: bo
                 "name": d.name,
                 "description": d.description,
                 "inputSchema": d.input_schema,
-                "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false },
+                // A proposed change is the user's to apply, in Lenz.
+                "annotations": { "readOnlyHint": d.name != tools::Tool::ProposeChange.name(), "destructiveHint": false, "openWorldHint": false },
             })).collect();
             respond(id, Ok(json!({ "tools": tools })))
         }

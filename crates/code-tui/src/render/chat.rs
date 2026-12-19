@@ -46,7 +46,10 @@ fn marked(buf: &mut Buffer, at: Rect, row: &Row, base: Style, ground: u32, p: &P
             Mark::Dim | Mark::Forget(_) => style(quiet(p, ground), ground),
             Mark::DeleteNow => style(legible(p, p.error, lift(p)), lift(p)),
             Mark::Link => style(legible(p, p.accent, ground), ground).add_modifier(Modifier::UNDERLINED),
-            Mark::Cite(_) | Mark::Open { .. } | Mark::Keep => style(legible(p, p.accent, lift(p)), lift(p)),
+            Mark::Cite(_) | Mark::Open { .. } | Mark::Keep | Mark::Change { .. } => style(legible(p, p.accent, lift(p)), lift(p)),
+            Mark::Place(_) => style(legible(p, p.accent, ground), ground),
+            Mark::Stands(state) => style(rows::stands(p, *state, ground), ground),
+            Mark::Fold(_) => continue,
         };
         buf.set_style(Rect::new(at.x + from, at.y, to - from, 1), over);
     }
@@ -424,7 +427,12 @@ impl App {
                         controls.push((rect, ChatHit::Copy(row.turn)));
                     }
                 }
-                RowKind::Cites | RowKind::Chat { .. } => marked(buf, at, row, style(p.fg, ground), ground, p),
+                RowKind::Line(side) => {
+                    let ground = rows::line_ground(p, side);
+                    fill(buf, at, style(p.fg, ground));
+                    line(buf, at, &row.text, style(rows::line_text(p, side), ground));
+                }
+                RowKind::Cites | RowKind::Change | RowKind::Chat { .. } => marked(buf, at, row, style(p.fg, ground), ground, p),
                 RowKind::Note => marked(buf, at, row, style(dim, ground), ground, p),
                 RowKind::Failed => marked(buf, at, row, style(legible(p, p.error, ground), ground), ground, p),
                 RowKind::Text => marked(buf, at, row, style(p.fg, p.sidebar_bg), p.sidebar_bg, p),
@@ -491,17 +499,20 @@ impl App {
             line(buf, rect, hit.label(), style(accent, p.sidebar_bg));
             controls.push((rect, hit));
         }
-        // Last: Cancel while an answer runs, else what the keys do.
+        // Last: what the keys do, and Cancel while an answer runs, else who applies the changes.
         let mut hint = Rect::new(text_x, hint_y, cols as u16, 1);
-        let cancel = format!(" {} ", ChatHit::Cancel.label());
-        let wide = wrap::width(&cancel) as u16;
-        if !listed && view.running().is_some() && hint.width >= wide {
+        // What a control under the pointer does takes the row from who applies the changes, not from Cancel.
+        let tip = self.chat_hover.and_then(|hit| Some((hit, hit.tip()?)));
+        let end = self.session.state().chat_row_end().filter(|end| !matches!(end, ChatHit::Edits { .. }) || tip.is_none_or(|(hit, _)| hit == *end));
+        if let Some((hit, label)) = end.map(|hit| (hit, format!(" {} ", hit.label()))).filter(|(_, label)| usize::from(hint.width) >= wrap::width(label)) {
+            let wide = wrap::width(&label) as u16;
             let rect = Rect::new(hint.right() - wide, hint_y, wide, 1);
-            line(buf, rect, &cancel, style(legible(p, p.accent, p.header_bg), p.header_bg));
-            controls.push((rect, ChatHit::Cancel));
+            // That the user applies the changes is the rule, and quieter than what can be pressed for now.
+            line(buf, rect, &label, if hit == (ChatHit::Edits { at_once: false }) { style(dim, p.sidebar_bg) } else { style(legible(p, p.accent, p.header_bg), p.header_bg) });
+            controls.push((rect, hit));
             hint.width -= wide;
         }
-        line(buf, hint, &code_core::chrome::ellipsize(self.chat_hover.and_then(ChatHit::tip).unwrap_or_else(|| self.session.state().chat_hint(has_keys)), usize::from(hint.width)), style(dim, p.sidebar_bg));
+        line(buf, hint, &code_core::chrome::ellipsize(tip.map(|(_, tip)| tip).unwrap_or_else(|| self.session.state().chat_hint(has_keys, usize::from(hint.width))), usize::from(hint.width)), style(dim, p.sidebar_bg));
         if has_keys && self.modal.is_none() && let Some(at) = cursor { frame.set_cursor_position(at); }
         geometry.chat = ChatGeometry { area, body: Rect::new(inner.x, body_top, inner.width, visible as u16), most, field, line_first, controls };
     }

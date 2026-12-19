@@ -895,3 +895,47 @@ fn a_chat_on_disk_opens_and_is_deleted_alike_in_both_adapters(cx: &mut TestAppCo
     assert_eq!(p.both(shown).1, ["No chats in this project yet."]);
     assert_eq!(p.files(), before, "the chats changed no file");
 }
+
+#[gpui::test]
+fn chat_changes_are_applied_undone_saved_and_refused_alike_in_both_adapters(cx: &mut TestAppContext) {
+    use code_core::session::ChatHit;
+    let reply = serde_json::json!({"answer": "Done.", "cites": []}).to_string();
+    let (mut p, agents) = pair_with(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], &[], &[], &[reply], None, "cart.rb");
+    p.gui.update(&mut p.visual, |v, _| v.enable_draft_input_for_test());
+    p.tui.enable_draft_input_for_test();
+    for agent in &agents.chat { *agent.changes.lock().unwrap() = vec![serde_json::json!({"file": "cart.rb", "old": "qty.to_i", "new": "Integer(qty)"}), serde_json::json!({"file": "orders.rb", "old": "params[:qty]", "new": "params.fetch(:qty)"})]; }
+    let before = p.files();
+    let stand = |s: &Session| s.chat_changes_for_test().iter().map(|(place, state)| format!("{place} {}", state.label())).collect::<Vec<_>>();
+    let are = |states: [&'static str; 2]| move |s: &Session| s.chat_changes_for_test().iter().map(|c| c.1.label()).eq(states);
+    p.command(CommandId::AiChat);
+    p.typed("Make qty strict");
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the answer", |s| s.state().chat().is_some_and(|c| c.turns.len() == 1 && c.running().is_none()));
+    assert_eq!(p.both(stand), ["cart.rb:3 Proposed", "orders.rb:3 Proposed"]);
+    p.both(chat);
+
+    // One by its control, the rest from the menu: drafts change, the files do not, and the shown tab stays.
+    p.press(ChatHit::Change { turn: 0, change: Some(0), undo: false });
+    p.settle("one applied", are(["Applied", "Proposed"]));
+    assert!(p.chat_keys());
+    p.both(chat);
+    p.command(CommandId::ChatApplyChanges);
+    p.settle("both applied", are(["Applied", "Applied"]));
+    assert_eq!(p.both(chat).unwrap().file.as_deref(), Some("cart.rb"));
+    assert_eq!((p.both(|s| s.state().tabs().len()), p.files()), (2, before.clone()));
+    p.press(ChatHit::Change { turn: 0, change: None, undo: true });
+    p.settle("both undone", are(["Undone", "Undone"]));
+    p.press(ChatHit::Change { turn: 0, change: Some(0), undo: false });
+    p.settle("applied again", are(["Applied", "Undone"]));
+
+    // Saved, the file has it; the change still says Applied and can be undone.
+    p.command(CommandId::Save);
+    p.settle("saved", |s| !s.state().tab_dirty(s.state().active().unwrap().id()));
+    let saved = p.files();
+    assert_eq!(saved.iter().find(|f| f.0 == "cart.rb").map(|f| String::from_utf8(f.1.clone()).unwrap()), Some(CART.replace("qty.to_i", "Integer(qty)")));
+    assert_eq!(p.both(stand), ["cart.rb:3 Applied", "orders.rb:3 Undone"]);
+    p.press(ChatHit::Change { turn: 0, change: Some(0), undo: true });
+    p.settle("undone after the save", are(["Undone", "Undone"]));
+    assert_eq!(p.files(), saved, "only the draft");
+    assert!(p.both(|s| s.disabled(CommandId::ChatUndoChanges).is_some() && s.disabled(CommandId::ChatApplyChanges).is_none()));
+}

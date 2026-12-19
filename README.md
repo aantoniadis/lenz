@@ -111,7 +111,8 @@ medians were **2.33/10.45 ms**; see [validation results and frontend measurement
   with `Ctrl+Shift+V`, soft wrap with `Alt+Z`, and search with `Ctrl+F`.
 - **Understand code with an AI agent you choose**, off until you turn on **AI Features** in the application menu: Claude
   Code, Codex, Pi, OpenRouter or a local OpenAI-compatible server. **AI Chat** answers about the file, the selected lines
-  and the files and folders you attach, and changes nothing; a project's chats run side by side and are kept. **Lineage** shows where a value came from or goes, step by
+  and the files and folders you attach; asked for a change, it shows each one for you to apply or undo in unsaved drafts
+  (or, in a chat where you say so, applies them at once). A project's chats run side by side and are kept. **Lineage** shows where a value came from or goes, step by
   step in the code, and tells a step Lenz confirmed (*Verified*) from one only the agent says (*Claimed*); **Sketch**
   retells a method for one case beside the original. See the [guide](docs/tui.md#ai-features), which covers both apps.
 - **Share appearance** with Diff: theme selection, custom themes and desktop font

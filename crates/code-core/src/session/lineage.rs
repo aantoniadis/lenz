@@ -500,6 +500,8 @@ impl Session {
 #[derive(Default)]
 pub struct ScriptedAgent {
     pub answers: Vec<String>,
+    /// The changes it proposes before it answers a chat question, as `propose_change` takes them.
+    pub changes: std::sync::Mutex<Vec<serde_json::Value>>,
     pub hold: std::sync::atomic::AtomicBool,
     pub asked: std::sync::Mutex<Vec<String>>,
     /// The chat conversation each question was asked in.
@@ -528,6 +530,10 @@ impl Runner for ScriptedAgent {
         while self.hold.load(Ordering::Relaxed) {
             if cancel.is_cancelled() { self.cancelled.fetch_add(1, Ordering::Relaxed); return outcome(Ending::Cancelled, 0); }
             std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        for change in if toolbox.task.proposes() { self.changes.lock().unwrap().clone() } else { Vec::new() } {
+            let reply = toolbox.call("propose_change", &change.to_string(), cancel);
+            progress(Progress::Tool { name: "propose_change".into(), summary: change["file"].as_str().unwrap_or_default().into(), is_error: reply.is_error });
         }
         let tool = toolbox.task.submit().name();
         for (turn, answer) in self.answers.iter().enumerate() {

@@ -86,7 +86,7 @@ fn a_follow_up_goes_to_the_same_process_with_only_what_it_was_not_given() {
         assert_eq!((outcome.usage.total(), outcome.turns), (1050, 1));
         assert!((outcome.usage.cost.unwrap() - 0.01).abs() < 1e-9, "{:?}", outcome.usage);
     }
-    assert_eq!(fake.log()[0]["start"], 23, "it lists every submit tool");
+    assert_eq!(fake.log()[0]["start"], 24, "it lists every submit tool");
     assert_eq!((fake.count("start"), fake.count("end")), (1, 0));
     assert!(fake.log().iter().filter_map(|l| l["wrong"].as_str()).all(|w| w.contains("finish this one with submit_answer")));
     assert_eq!(fake.asked(), ["RULES\n\ndef add\n\nThe conversation so far, oldest first:\n\nUser: hello\n\nWhat is a cart?\n\nFinish with submit_answer.",

@@ -2,7 +2,7 @@
 //! first, then the feature's `[routing]` entry, then the global default (or the only Agent there is). A project that
 //! allows local Agents only never falls back silently: its chosen remote Agent is reported unavailable, with why.
 //! Codex runs only in a trusted folder: even with Lenz's tools alone it can run sandboxed shell commands there
-//! (ticket 02). Claude Code, with its isolation flags, and endpoints run only Lenz's read-only tools, so they work in
+//! (ticket 02). Claude Code, with its isolation flags, and endpoints run only Lenz's tools, which write no file, so they work in
 //! Restricted mode too. Code goes to a remote destination only after the user agreed to it for the project
 //! ([`Config::agreed`]); a local Agent never asks.
 use std::path::Path;

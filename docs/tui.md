@@ -537,11 +537,11 @@ controls) walk a step's hits in a loop. Each file the run added is offered in tu
 Remove removes it unless it changed since. A file from a worktree reaches the project only when kept. Lenz has no commit
 panel: kept files are named in the Activity Log and show in Git's local changes. Parity gap: none.
 
-**View › AI Chat** (with AI Features on) is a conversation with the project's Agent about its code. It is read-only:
-an answer never changes a file. The core keeps the conversation, its references and the composer's text, and runs
+**View › AI Chat** (with AI Features on) is a conversation with the project's Agent about its code. It can
+propose changes to that code (below); no answer writes a file. The core keeps the conversation, its references and the composer's text, and runs
 each question as it runs a Lineage: the Agent chosen for `chat` under `[routing]` in `agents.toml` or the default, a
 Context Pack, the first-send confirmation for a remote Agent (one at a time: a question asked while another waits is
-refused), Lenz's read-only tools and the same token limit. A question goes with its references, at most twelve: the
+refused), Lenz's tools and the same token limit. A question goes with its references, at most twelve: the
 editor's file, or the lines of its selection, follows the editor until it is removed or kept (an image or a binary
 file is not followed: the Agent could not read it); **Add Selection to Chat** keeps the editor's file or selected
 lines (first in the editor's right-click menu while code is selected) and gives the composer the keys, so the question
@@ -567,6 +567,25 @@ running question, **New Chat** starts another conversation with the typed text, 
 answer as the Agent wrote it. A conversation keeps its newest sixty turns and runs beside a Lineage or a Sketch. The
 answer arrives whole, not as it is written.
 
+Asked to change code, the Agent gives Lenz each replacement (`propose_change`), and the answer comes with the changes
+under it: one for each place in a file, with its lines before and after, its place (a click opens it) and how it
+stands: **Proposed**, **Applied**, **Undone**, or **Changed since** where the code there is another now. **Apply** and
+**Undo** are beside each, **Apply All** and **Undo All** above more than one, and **Apply Chat Changes** and **Undo Chat Changes** in the menu do
+the same for the newest changes of the shown chat from the keyboard. A change of more than two lines folds, and one longer than
+fourteen starts folded. They go into unsaved drafts, as Rename Symbol's do: a file no tab has opens in one behind the
+shown tab, the editor's own Undo takes them back, and nothing reaches the disk before Save. Lenz finds a change by its
+lines, so other edits in the file, a save, a refresh and a restart leave Apply and Undo working; where its own lines
+were edited it leaves them alone and says so. How a change stands is read from the text itself, so an edit, an Undo
+or a checkout shows there too. The next question tells the Agent which of its last changes are in the project.
+
+**Edits: ask me** in the pane's last row (**Apply Chat Changes at Once** in the menu) switches that chat to **Edits: at
+once**: the changes of an answer are applied as it comes, also when another chat is shown. It needs a trusted folder, is
+each chat's own, and starts as *ask me* in a new chat and after a restart. A cancelled or failed question applies
+nothing, and an answer Lenz kept although some of it did not check out only shows its changes. The control makes way for **Cancel** while a
+question runs. The Agent changes files that exist, inside the project and outside Git's own folder; it cannot create, move or delete
+one, and shows a new file's code in its answer instead. An endpoint in Guided mode has no tools and proposes no
+changes. Parity gap: none; from the keyboard both apps apply or undo all of the newest changes, and a single one takes a click.
+
 A project has any number of conversations. New Chat leaves the one before it working; when its answer comes, the status
 line says so and **Chats** counts it (`Chats (1)`) until it is shown. **Chats…** (the pane's **Chats**) lists them in the
 pane, the one used last first, each with how long ago that was or what it does now. Typing filters them by their names,
@@ -577,7 +596,7 @@ or **Delete All Chats of This Project…** in the menu, deletes them all. **Dele
 Conversations are kept when Lenz ends. It starts with an empty one, and the list has the others, which nothing reads
 before it opens. Each is a private file (0600) in `chats/` of Lenz Code's state folder (`$XDG_STATE_HOME/lenz-code`),
 never in the project, in plain text: the questions, the names of what was attached, the answers with the lines they
-cite, and how each question ended. It is written when a question goes to the Agent and when it ends; one that still ran
+cite, the changes they proposed with the code around them, and how each question ended. It is written when a question goes to the Agent and when it ends; one that still ran
 when Lenz ended comes back as cancelled. The question being typed, the attached references and the log of a run are not
 kept. Nothing is deleted by itself, and turning AI Features off leaves the files: Delete All Chats of This Project… removes them. Two
 windows can open the same conversation; once both asked something in it, each goes on in a file of its own. A message
@@ -624,7 +643,7 @@ pointer moves. What a running question says (its steps, what the Agent does now 
 and the tokens) changes under a selection, which then goes. While the pane has the keys, Find Action, F10 and the chat's own commands run, and other global
 shortcuts wait until Escape. A menu opened from the composer and dismissed with Escape returns the keys to it, as
 the first-send confirmation does, so what is typed next never lands in the document. One of the chat's own commands
-chosen from that menu (New Chat, Chats…, Delete Chat…, Delete All Chats of This Project…, Cancel Chat Answer, Copy Chat Answer, Copy Chat Selection, Widen Chat, Narrow Chat) leaves the keys in the
+chosen from that menu (New Chat, Chats…, Delete Chat…, Delete All Chats of This Project…, Cancel Chat Answer, Copy Chat Answer, Copy Chat Selection, Apply Chat Changes, Undo Chat Changes, Apply Chat Changes at Once, Widen Chat, Narrow Chat) leaves the keys in the
 composer, AI Chat chosen there hides the pane, and any other command takes the keys where it goes. A press outside
 the menu ends it where the press landed. Another panel that takes the keys (the explorer, Logs, the terminal, a
 Lineage, a Sketch) has them until it lets go, and then the text has them: the pane takes the keys only by a press in
@@ -669,6 +688,9 @@ The AI features are replayed through both adapters with the same keys and comman
   menu the composer opened, press Copy, a cited line, the chips and their ×, Add Selection to Chat, Cancel a running
   answer and drop the late one, New Chat, then hide the pane from the menu and with ×. Each adapter's own drawn
   controls are pressed, and who has the keys is compared after each step.
+- Changes from the chat: apply one of two by its control and the rest from the menu, undo both, apply one again, save
+  it and undo it after the save, comparing the drafts, the tabs and the files' bytes. Folding, opening a change's place and the
+  switch to *at once* are covered by each adapter's own tests.
 - Several chats: ask in two, filter the list and open one with Enter and with a click, Delete All Chats of This Project… with Keep, then
   Delete from the keys and from a row's ×. A chat known only from disk: list it, open it, and delete it.
 - Asking from the chat: press ← Trace back with the caret on no name and then on one, compare the card while the Agent

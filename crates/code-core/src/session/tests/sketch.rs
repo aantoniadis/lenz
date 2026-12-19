@@ -28,7 +28,8 @@ fn fixture(d: &Path, answers: Vec<String>) -> Fixture {
     std::fs::write(root.join("shipping.rb"), SHIPPING).unwrap();
     std::fs::write(root.join("orders.rb"), ORDERS).unwrap();
     s.dispatch(Command::OpenRoot(root.clone()));
-    settle(&mut s, |s| s.state().project.is_some());
+    // Callers are found in the files listed so far.
+    settle(&mut s, |s| s.state().project().is_some_and(|p| !p.refreshing() && matches!(p.coverage(), crate::project::Coverage::Complete(_))));
     let agent = scripted(answers);
     s.set_sketch_env(agent.clone(), None);
     open(&mut s, Command::Open(root.join("shipping.rb")), "shipping.rb");

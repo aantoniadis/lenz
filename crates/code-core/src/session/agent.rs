@@ -23,7 +23,7 @@ impl Session {
         let mut workspace = Workspace::new(root.clone(), project.paths().into(), self.state.index.snapshot());
         let mut seen = std::collections::HashSet::new();
         for tab in &self.state.tabs {
-            let Some(snapshot) = self.state.source(tab.id) else { continue };
+            let Some(snapshot) = self.state.retained(tab) else { continue };
             let Some(rel) = relative(&tab.source) else { continue };
             if !seen.insert(rel.clone()) { continue; }
             if let Some(found) = self.state.diagnostics(tab.id) {

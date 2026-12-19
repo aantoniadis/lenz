@@ -38,9 +38,10 @@ fn lenz_answers_the_handshake_lists_its_tools_and_runs_calls_through_the_toolbox
 
     let listed = result(&send(&message(3, "tools/list", json!({})), true));
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 23, "every reading tool and every submit tool, whatever is asked");
+    assert_eq!(tools.len(), 24, "every reading tool, the proposing one and every submit tool, whatever is asked");
     let submit = tools.iter().find(|t| t["name"] == "submit_sketch").expect("the task's submit tool");
     assert_eq!(submit["annotations"]["readOnlyHint"], true);
+    assert_eq!(tools.iter().filter(|t| t["annotations"]["readOnlyHint"] == false).map(|t| &t["name"]).collect::<Vec<_>>(), ["propose_change"]);
     assert_eq!(submit["inputSchema"]["type"], "object");
 
     // Lenz refuses calls while no question is asked, and answers the rest.

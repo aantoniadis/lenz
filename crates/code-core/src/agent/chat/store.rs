@@ -10,6 +10,7 @@ use std::sync::mpsc;
 
 use serde::{Deserialize, Serialize};
 
+use super::changes::Change;
 use super::{Card, CardKind, Cite, MAX_MESSAGE_BYTES, MAX_TURNS, Reference, Status, Turn, rows};
 
 /// Another version's file is neither listed nor written over.
@@ -18,9 +19,11 @@ const VERSION: u32 = 1;
 const HEADER_BYTES: u64 = 4 << 10;
 /// Characters of the title kept in it: in JSON each takes at most six bytes.
 const TITLE: usize = 200;
+/// The most text of a turn's changes that is kept. An answer names at most 64 KB of it; the rest is the lines around.
+const CHANGES_BYTES: usize = 256 << 10;
 /// The longest file: every turn with the longest question and answer, at six bytes a character, and as much again for
-/// what else a turn says.
-const FILE_BYTES: u64 = (MAX_TURNS * (lenz_agent::result::answer::MAX_CHARS + MAX_MESSAGE_BYTES) * 6 * 2) as u64;
+/// what else a turn says; then its changes.
+const FILE_BYTES: u64 = (MAX_TURNS * ((lenz_agent::result::answer::MAX_CHARS + MAX_MESSAGE_BYTES) * 2 + CHANGES_BYTES) * 6) as u64;
 
 /// What the list shows of a file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,6 +75,8 @@ pub(crate) struct SavedTurn {
     answer: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     cites: Vec<Cite>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    changes: Vec<Change>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     report: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -91,6 +96,7 @@ impl SavedTurn {
             ended: match &turn.status { Status::Done => Ended::Done, Status::Failed(why) => Ended::Failed(why.clone()), _ => Ended::Cancelled },
             answer: turn.answer.clone(),
             cites: turn.cites.clone(),
+            changes: if turn.changes.iter().map(Change::bytes).sum::<usize>() <= CHANGES_BYTES { turn.changes.clone() } else { Vec::new() },
             report: turn.report.clone(),
             agent: turn.agent.clone(),
             sent: turn.sent,
@@ -103,7 +109,7 @@ impl SavedTurn {
         let mut turn = Turn::new(0, self.question, self.references);
         turn.status = match self.ended { Ended::Done => Status::Done, Ended::Failed(why) => Status::Failed(why), Ended::Cancelled => Status::Cancelled };
         turn.blocks = self.answer.as_deref().map(rows::blocks).unwrap_or_default();
-        (turn.answer, turn.cites, turn.report, turn.agent, turn.sent) = (self.answer, self.cites, self.report, self.agent, self.sent);
+        (turn.answer, turn.cites, turn.changes, turn.report, turn.agent, turn.sent) = (self.answer, self.cites, self.changes, self.report, self.agent, self.sent);
         if let Some(c) = self.card {
             turn.card = Some(Card { kind: c.kind, view: 0, title: c.title, notes: c.notes, live: Vec::new(), reopens: false });
             turn.words = c.words;

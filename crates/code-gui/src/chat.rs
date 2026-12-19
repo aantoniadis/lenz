@@ -271,7 +271,6 @@ impl ReaderView {
             self.chat_scroll = self.chat_scroll.min(most);
             most - self.chat_scroll
         });
-        let running = !listed && view.running().is_some();
         let (draft, cursor) = (edited.text.to_owned(), edited.cursor);
         // The title row's buttons, right to left, each only where the title keeps its place.
         let chats = state.chat_label(ChatHit::Chats);
@@ -287,11 +286,15 @@ impl ReaderView {
         buttons.extend(asked.iter().copied().zip(asks).filter(|(_, (row, _))| *row < ask_rows).map(|(hit, (row, columns))| {
             (rect(x + PAD + columns.start as f32 * self.char_w, field_top + field_h + GAP + (row + 1) as f32 * ask_h, columns.len() as f32 * self.char_w, line_h()), hit, true)
         }));
-        let hint = rect(x + PAD, bottom - hint_h, width - 2.0 * PAD, line_h());
-        let cancel_w = 8.0 * self.char_w;
-        if running && width >= cancel_w + 2.0 * PAD {
-            buttons.push((rect(x + width - PAD - cancel_w, bottom - hint_h, cancel_w, line_h()), ChatHit::Cancel, true));
+        let mut hint_cols = cols;
+        if let Some(hit) = state.chat_row_end() {
+            let wide = lenz_content::wrap::width(hit.label()) + 2;
+            if cols >= wide {
+                buttons.push((rect(x + width - PAD - wide as f32 * self.char_w, bottom - hint_h, wide as f32 * self.char_w, line_h()), hit, true));
+                hint_cols = cols - wide;
+            }
         }
+        let hint = rect(x + PAD, bottom - hint_h, hint_cols as f32 * self.char_w, line_h());
         let tip = self.chat_hover.filter(|_| self.modal.is_none()).and_then(|hot| buttons.iter().find_map(|(b, hit, _)| (*b == hot).then_some((*b, hit.tip()?)))).map(|(b, tip)| {
             let w = lenz_content::wrap::width(tip) as f32 * self.char_w + 16.0;
             (rect(f32::from(b.left()).min(self.width - w - 4.0).max(0.0), bottom - hint_h, w, hint_h), tip)
@@ -309,7 +312,7 @@ impl ReaderView {
             .filter_map(|r| self.session.state().chat_wait(r.turn).map(|w| (r.turn, now.saturating_duration_since(w.since()), w.meter(now)))).collect();
         let picked = view.selection.and_then(|s| s.span(&rows));
         let dropping = self.chat_drop;
-        let hint_text = if dropping { "Drop to attach" } else { state.chat_hint(self.chat_focus) };
+        let hint_text = if dropping { "Drop to attach" } else { state.chat_hint(self.chat_focus, hint_cols) };
         Some(ChatLayout {
             bounds: rect(x, top, width, bottom - top), title, chats, listed, buttons, body, cols, picked, rows, waits, first, visible, chips, target, tip, mention,
             field: rect(x + PAD, field_top, width - 2.0 * PAD, field_h), draft, cursor, placeholder: edited.placeholder, lines, line_first,
@@ -506,7 +509,9 @@ fn paint_row(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content
         if mark == Some(Mark::Emphasis) { font.style = gpui::FontStyle::Italic; }
         // A cited line and the way to a card's view sit on a chip, a link on the pane.
         let fg = match mark {
-            Some(Mark::Cite(_) | Mark::Open { .. } | Mark::Keep) => legible(p, p.accent, lift(p)),
+            Some(Mark::Cite(_) | Mark::Open { .. } | Mark::Keep | Mark::Change { .. }) => legible(p, p.accent, lift(p)),
+            Some(Mark::Place(_)) => legible(p, p.accent, under),
+            Some(Mark::Stands(state)) => rows::stands(p, state, under),
             Some(Mark::DeleteNow) => legible(p, p.error, lift(p)),
             Some(Mark::Link) => legible(p, p.accent, under),
             Some(Mark::Dim | Mark::Forget(_)) => quiet(p, under),
@@ -567,13 +572,19 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
         match hit {
             // Cancel is the pane's one outlined button: it stops work the user is waiting on.
             ChatHit::Cancel => lenz_gpui::popup::field(window, bx, by, bw, bh, p.border, if hover { raised } else { p.sidebar_bg }),
-            ChatHit::Ask(_) if hover => round(window, (bx, by + 1.0, bw, bh - 2.0), 4.0, raised),
+            ChatHit::Ask(_) | ChatHit::Edits { .. } if hover => round(window, (bx, by + 1.0, bw, bh - 2.0), 4.0, raised),
             _ if hover => round(window, (bx, by + 2.0, bw, bh - 4.0), 4.0, p.menu_selected(p.header_bg)),
             _ => {}
         }
         let tx = bx + ((bw - lenz_content::wrap::width(label) as f32 * char_w) / 2.0).max(0.0);
         // An ask reads as something to press, like a cited line; the title row's buttons are plain text.
-        let color = match hit { ChatHit::Ask(_) => legible(p, p.accent, if hover { raised } else { p.sidebar_bg }), _ if *enabled => p.fg, _ => quiet(p, p.header_bg) };
+        // So does applying at once; that the user applies is the rule, and quieter.
+        let color = match hit {
+            ChatHit::Ask(_) | ChatHit::Edits { at_once: true } => legible(p, p.accent, if hover { raised } else { p.sidebar_bg }),
+            ChatHit::Edits { at_once: false } => quiet(p, if hover { raised } else { p.sidebar_bg }),
+            _ if *enabled => p.fg,
+            _ => quiet(p, p.header_bg),
+        };
         lenz_gpui::text(window, cx, m, tx, by, label, color);
     }
     // The transcript: a question on a raised ground with what it attached, the answer below it.
@@ -626,8 +637,16 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
                     lenz_gpui::fill(window, tx - 6.0, y, bw - 2.0 * PAD + 12.0, line_h(), p.bg);
                     paint_row(window, cx, m, p, (tx, y), row, p.fg, ground, picked);
                 }
-                RowKind::Cites => {
-                    for (range, _) in &row.marks {
+                RowKind::Line(side) => {
+                    let ground = rows::line_ground(p, side);
+                    lenz_gpui::fill(window, tx - 6.0, y, bw - 2.0 * PAD + 12.0, line_h(), ground);
+                    paint_row(window, cx, m, p, (tx, y), row, rows::line_text(p, side), ground, picked);
+                }
+                RowKind::Cites | RowKind::Change => {
+                    // Of a change's row only its control is a chip: its name is a link and how it stands is said.
+                    for (range, mark) in &row.marks {
+                        let over = ChatHit::of(*mark, row.turn).is_some() && hot == Some(l.cite_bounds(n, row, range, char_w));
+                        if row.kind == RowKind::Change && !over && !matches!(mark, Mark::Change { .. }) { continue; }
                         let chip = l.cite_bounds(n, row, range, char_w);
                         round(window, at(&chip), 4.0, if hot == Some(chip) { raised } else { lift });
                     }

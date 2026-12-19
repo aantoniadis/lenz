@@ -32,8 +32,8 @@ const POLL: Duration = Duration::from_millis(50);
 /// this and the tools never change and the model's cache of them keeps.
 const SYSTEM: &str = "\
 You work inside Lenz, a code editor, in one running conversation with a developer. Each message is one question: it \
-says how to answer it, gives what Lenz gathered for it, and ends with what is asked. Lenz's tools are read-only and \
-see the project as the editor has it. Use what you already read in this conversation instead of reading it again, \
+says how to answer it, gives what Lenz gathered for it, and ends with what is asked. Lenz's tools see the \
+project as the editor has it. Use what you already read in this conversation instead of reading it again, \
 unless Lenz says that the file changed. The submit tools belong to different kinds of question: finish each question \
 with the one it names.";
 

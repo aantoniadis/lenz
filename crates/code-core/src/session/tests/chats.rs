@@ -273,7 +273,7 @@ fn deleting_a_conversation_asks_first_stops_it_and_ends_its_process() {
 
     // Every one, from the menu: it opens the list and asks there.
     let crate::actions::CatalogAction::Interface(crate::actions::InterfaceAction::ChatList(id)) = f.s.action(CommandId::ChatDeleteAll) else { panic!("it gives the pane the keys") };
-    f.s.dispatch(Command::Chat(Session::chat_command_of(id).unwrap()));
+    f.s.dispatch(Command::Chat(f.s.state().chat_command_of(id).unwrap()));
     read(&mut f.s);
     assert!(text(&f.s).contains("Delete 1 chat? It cannot be brought back."), "{}", text(&f.s));
     chat(&mut f.s, ChatCommand::DeleteNow);

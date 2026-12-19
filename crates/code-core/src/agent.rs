@@ -152,12 +152,7 @@ impl Workspace {
     }
 
     fn read(&self, file: &str, lines: Lines) -> Result<Answer, String> {
-        let text = self.text_of(file)?;
-        let total = text.lines().count().max(1) as u32;
-        if lines.start > total { return Err(format!("{file} has {total} lines; line {} is past its end", lines.start)); }
-        let end = lines.end.min(total);
-        let shown = text.lines().skip(lines.start.saturating_sub(1) as usize).take((end + 1).saturating_sub(lines.start) as usize).map(str::to_owned).collect();
-        Ok(Answer::Text { file: file.to_owned(), start: lines.start.max(1), lines: shown })
+        tools::read_lines(file, &self.text_of(file)?, lines)
     }
 
     fn symbols(&self, query: &str, cancel: &Cancel) -> Result<Answer, String> {

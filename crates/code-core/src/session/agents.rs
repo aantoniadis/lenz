@@ -106,7 +106,7 @@ impl Session {
     fn agents_folder(&self) -> Option<PathBuf> { self.state.project.as_ref().map(|p| lenz_agent::policy::real_folder(p.root())) }
 
     /// Whether the open folder's tools are trusted (Codex runs only then).
-    fn agents_trusted(&self) -> bool { self.folder_trust() == Some(crate::semantics::provider::Trust::Trusted) }
+    pub(super) fn agents_trusted(&self) -> bool { self.folder_trust() == Some(crate::semantics::provider::Trust::Trusted) }
 
     /// The status bar's Agent for `config` here, remembering `config` for when the folder's trust changes.
     fn set_active_agent(&mut self, config: &Config) {

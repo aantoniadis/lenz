@@ -9,11 +9,11 @@ use lenz_content::theme::{self, Palette};
 use lenz_content::wrap;
 
 use super::list::Target;
-use super::{Card, CardKind, ChatView, Status, Turn};
+use super::{Card, CardKind, ChatView, Status, Turn, changes};
 use crate::agent::wait::STEPS;
 
 /// What a chat says before its first question.
-pub const EMPTY: &str = "Ask about this project. The Agent is told what is attached below, reads the code it needs, and changes no file.";
+pub const EMPTY: &str = "Ask about this project. The Agent is told what is attached below, and reads the code it needs. Ask for a change and it shows you one to apply.";
 /// And what the controls under the composer ask.
 pub const EMPTY_ASKS: &str = "Trace back finds where the value at the caret came from, Trace forward where it ends up. Sketch shows what the method there does in a case you pick.";
 /// The line over those controls while the caret is on no name they could follow.
@@ -24,6 +24,9 @@ pub const PLACEHOLDER: &str = "Ask about this code, @ for files";
 pub const TITLE: &str = "Chat";
 /// What the pane's keys do, under the composer while it has them.
 pub const HINT: &str = "Enter send · ↑↓ scroll · Esc done";
+/// And in fewer columns.
+pub const HINT_SHORT: &str = "Enter send · Esc done";
+pub const HINT_SEND: &str = "Enter send";
 /// The widest a row of text gets, in columns: a pane dragged wider keeps its lines readable.
 pub const MEASURE: usize = 96;
 
@@ -82,6 +85,23 @@ fn away(p: &Palette, hue: u32, on: u32, ratio: f32) -> u32 {
 /// The arrow beside the line of the step a Lineage is on, on the ground `on`: the theme's yellow.
 pub fn pointer(p: &Palette, on: u32) -> u32 { away(p, p.terminal[3], on, 3.0) }
 
+/// The ground of a change's line: the theme's for text that went or came, else the code's.
+pub fn line_ground(p: &Palette, side: changes::Side) -> u32 {
+    match side { changes::Side::Both => p.bg, changes::Side::New => p.block[0], changes::Side::Old => p.block[1] }
+}
+
+/// The text of a change's line, on its ground.
+pub fn line_text(p: &Palette, side: changes::Side) -> u32 { away(p, p.fg, line_ground(p, side), 4.5) }
+
+/// How a change stands, on the ground `on`: green once it is in the code, yellow where the code is another now.
+pub fn stands(p: &Palette, state: changes::State, on: u32) -> u32 {
+    match state {
+        changes::State::Applied => away(p, p.terminal[2], on, 4.5),
+        changes::State::Changed => away(p, p.terminal[3], on, 4.5),
+        changes::State::Proposed | changes::State::Undone => quiet(p, on),
+    }
+}
+
 /// The dim colour on `fill`.
 pub fn quiet(p: &Palette, fill: u32) -> u32 { legible(p, p.dim, fill) }
 
@@ -96,6 +116,14 @@ pub enum Mark {
     Cite(usize),
     /// A card's way to its open view: a click gives that view the keys.
     Open { kind: CardKind, view: u64 },
+    /// Applies a change or undoes it; None: all of the turn's.
+    Change { change: Option<usize>, undo: bool },
+    /// Where a change is: a click opens it.
+    Place(usize),
+    /// Shows or hides a change's lines.
+    Fold(usize),
+    /// How a change stands.
+    Stands(changes::State),
     /// What an Agent does now: a light moves over it, and how long it has taken shows at the row's end
     /// ([`crate::session::State::chat_wait`]).
     Live,
@@ -122,6 +150,10 @@ pub enum RowKind {
     Text,
     Heading,
     Code,
+    /// A change's name, how it stands and its control, or that of all of them.
+    Change,
+    /// A line of a change.
+    Line(changes::Side),
     Rule,
     /// The answer's cited lines, each a [`Mark::Cite`].
     Cites,
@@ -280,6 +312,71 @@ fn cite_rows(n: usize, turn: &Turn, cols: usize, out: &mut Vec<Row>) {
     if !row.text.is_empty() { out.push(row); }
 }
 
+/// `left` and, at the row's end, `controls`, which go before it where the columns do not hold both.
+fn control_row(n: usize, mut left: Row, controls: &[(&str, Mark)], cols: usize, out: &mut Vec<Row>) {
+    let wide = controls.iter().map(|(label, _)| wrap::width(label) + 2).sum::<usize>();
+    let pad = cols.saturating_sub(wrap::width(&left.text) + wide) + 2;
+    for (at, (label, mark)) in controls.iter().enumerate() {
+        left.text.push_str(&" ".repeat(if at == 0 { pad } else { 2 }));
+        let start = left.text.len();
+        left.text.push_str(label);
+        left.marks.push((start..left.text.len(), *mark));
+    }
+    if wrap::width(&left.text) > cols {
+        // Narrower than the controls: the row is cut, and what is left of a control still works.
+        let cut = crate::chrome::ellipsize(&left.text, cols);
+        let end = cut.trim_end_matches('…').len();
+        left.marks.retain_mut(|(range, _)| { range.end = range.end.min(end); range.start < range.end });
+        left.text = cut;
+    }
+    out.push(Row { turn: n, ..left });
+}
+
+/// What the Agent changed: for more than one change a row about all of them, then each with its lines.
+fn change_rows(n: usize, all: &[changes::Change], cols: usize, out: &mut Vec<Row>) {
+    if all.is_empty() { return; }
+    out.push(Row::plain(n, RowKind::Blank, String::new()));
+    let offers = |undo: bool| all.iter().any(|c| c.offers() == Some(undo));
+    if all.len() > 1 {
+        let controls: Vec<_> = [("Undo All", true), ("Apply All", false)].into_iter().filter(|(_, undo)| offers(*undo)).map(|(label, undo)| (label, Mark::Change { change: None, undo })).collect();
+        // The controls stay whole: they say what is said here less of.
+        let room = cols.saturating_sub(controls.iter().map(|(label, _)| label.len() + 2).sum::<usize>());
+        let count = format!("{} changes", all.len());
+        let long = format!("{count} in {}", super::files(changes::files(all).len()));
+        let text = if long.len() <= room { long } else { crate::chrome::ellipsize(&count, room) };
+        control_row(n, Row { marks: vec![(0..text.len(), Mark::Strong)], ..Row::plain(n, RowKind::Change, text) }, &controls, cols, out);
+    }
+    for (at, change) in all.iter().enumerate() {
+        let control = change.offers().map(|undo| (if undo { "Undo" } else { "Apply" }, Mark::Change { change: Some(at), undo }));
+        let (state, fold) = (change.state.label(), if !change.folds() { "" } else if change.shows_lines() { "▾ " } else { "▸ " });
+        // The control stays whole, then how the change stands; the name gets the rest.
+        let room = cols.saturating_sub(wrap::width(fold) + control.map_or(0, |(label, _)| label.len() + 2));
+        let stands = room >= state.len() + 2 + 8;
+        let place = crate::branches::start_ellipsis(&visible(&change.place(all)), if stands { room - state.len() - 2 } else { room });
+        let mut row = Row::plain(n, RowKind::Change, format!("{fold}{place}"));
+        if !fold.is_empty() { row.marks.push((0..fold.trim_end().len(), Mark::Fold(at))); }
+        row.marks.push((fold.len()..row.text.len(), Mark::Place(at)));
+        if stands {
+            row.text.push_str("  ");
+            let start = row.text.len();
+            row.text.push_str(state);
+            row.marks.push((start..row.text.len(), Mark::Stands(change.state)));
+        }
+        control_row(n, row, control.as_slice(), cols, out);
+        if change.shows_lines() { line_rows(n, change, cols, out); }
+    }
+}
+
+/// A change's lines, without the indentation they share.
+fn line_rows(n: usize, change: &changes::Change, cols: usize, out: &mut Vec<Row>) {
+    let lines: Vec<(changes::Side, String)> = change.lines.iter().map(|(side, text)| (*side, visible(text.trim_end_matches(['\r', '\n'])).replace('\t', "    "))).collect();
+    let shared = lines.iter().filter(|(_, text)| !text.trim().is_empty()).map(|(_, text)| text.len() - text.trim_start_matches(' ').len()).min().unwrap_or(0);
+    for (side, text) in lines {
+        let lead = match side { changes::Side::Both => "  ", changes::Side::Old => "- ", changes::Side::New => "+ " };
+        wrap_block(n, &Block { kind: RowKind::Line(side), gap: false, lead: lead.into(), text: text.get(shared..).unwrap_or_default().to_owned(), marks: Vec::new() }, cols, out);
+    }
+}
+
 /// What an Agent does now, on one row.
 pub(super) fn live_row(n: usize, kind: RowKind, text: &str, cols: usize) -> Row {
     let text = crate::chrome::ellipsize(&visible(text), cols);
@@ -336,6 +433,8 @@ pub fn transcript(view: &ChatView, live: Option<&Card>, cols: usize) -> Vec<Row>
                 rows.push(Row::plain(n, RowKind::Blank, String::new()));
                 cite_rows(n, turn, cols, &mut rows);
             }
+            change_rows(n, &turn.changes, cols, &mut rows);
+            if !turn.changes.is_empty() { rows.push(Row::plain(n, RowKind::Blank, String::new())); }
             if let Some(report) = &turn.report { wrap_plain(n, RowKind::Note, report, cols, &mut rows); }
         } else if let Some(doing) = turn.wait.line(&turn.status) {
             // What it did, the newest steps last, then what it does now. Lenz's own gathering is one step.
@@ -399,6 +498,7 @@ impl ChatView {
             if let Status::Failed(why) = &turn.status { why.hash(&mut hash); }
             turn.wait.line(&turn.status).hash(&mut hash);
             turn.card.hash(&mut hash);
+            for change in &turn.changes { (change.state, change.now(), change.shows_lines()).hash(&mut hash); }
         }
         hash.finish()
     }
@@ -413,6 +513,63 @@ mod tests {
     fn texts(rows: &[Row]) -> Vec<(RowKind, &str)> { rows.iter().map(|r| (r.kind, r.text.as_str())).collect() }
 
     fn marked(row: &Row) -> Vec<(&str, Mark)> { row.marks.iter().map(|(range, mark)| (&row.text[range.clone()], *mark)).collect() }
+
+    #[test]
+    fn changes_show_where_they_are_how_they_stand_and_what_can_be_done() {
+        use changes::{between, Side, State};
+        let old = "def add(qty)\n\tcount = qty.to_i\n\tcount\nend\n\n\n\n\n\n\ndef clear\nend\n";
+        let new = old.replace("qty.to_i", "Integer(qty)").replace("def clear\n", "def clear\n\t@count = 0\u{202e}\n");
+        let mut all = between("lib/shop/cart.rb", old, &new);
+        let laid = |all: &[changes::Change], cols: usize| { let mut rows = Vec::new(); change_rows(0, all, cols, &mut rows); rows };
+        let rows = laid(&all, 44);
+        let shown = texts(&rows);
+        assert_eq!(shown[0], (RowKind::Blank, ""));
+        assert!(shown[1].1.starts_with("2 changes in 1 file") && shown[1].1.ends_with("Apply All") && wrap::width(shown[1].1) == 44, "{shown:#?}");
+        assert!(shown[2].1.starts_with("cart.rb:2  Proposed") && shown[2].1.ends_with("Apply"), "{shown:#?}");
+        assert_eq!(shown[3..5], [(RowKind::Line(Side::Old), "- count = qty.to_i"), (RowKind::Line(Side::New), "+ count = Integer(qty)")], "without the indentation they share");
+        assert!(shown.iter().all(|(_, text)| !text.contains('\u{202e}')), "a hidden character shows: {shown:#?}");
+        assert_eq!(marked(&rows[2]), [("cart.rb:2", Mark::Place(0)), ("Proposed", Mark::Stands(State::Proposed)), ("Apply", Mark::Change { change: Some(0), undo: false })]);
+        // One of them applied: both directions are offered for all, and each row has its own.
+        all[0].state = State::Applied;
+        let rows = laid(&all, 44);
+        assert_eq!(marked(&rows[1])[1..], [("Undo All", Mark::Change { change: None, undo: true }), ("Apply All", Mark::Change { change: None, undo: false })]);
+        assert_eq!(marked(&rows[2])[1..], [("Applied", Mark::Stands(State::Applied)), ("Undo", Mark::Change { change: Some(0), undo: true })]);
+        for cols in 21..60 {
+            let rows = laid(&all, cols);
+            assert_eq!(marked(&rows[1]).iter().filter(|(text, _)| ["Undo All", "Apply All"].contains(text)).count(), 2, "{cols}: {:?}", rows[1].text);
+        }
+        assert!(laid(&all, 36)[1].text.starts_with("2 changes  ") && laid(&all, 44)[1].text.starts_with("2 changes in 1 file"));
+        // Where the code is another now, there is nothing to press.
+        all[0].state = State::Changed;
+        assert_eq!(marked(&laid(&all, 44)[2]).last().unwrap().0, "Changed since");
+        // Two files of one name are told apart by their folders, of which a narrow pane keeps the end.
+        all.extend(between("lib/orders/cart.rb", "a\n", "b\n"));
+        let names = |cols: usize| laid(&all, cols).iter().flat_map(|r| marked(r).into_iter().filter(|(_, mark)| matches!(mark, Mark::Place(_))).map(|(text, _)| text.to_owned()).collect::<Vec<_>>()).collect::<Vec<_>>();
+        assert_eq!(names(60), ["lib/shop/cart.rb:2", "lib/shop/cart.rb:12", "lib/orders/cart.rb:1"]);
+        assert_eq!(names(34)[2], "…orders/cart.rb:1");
+        all.pop();
+        // In narrow panes the control stays whole and no row is wider than the pane.
+        for cols in 1..60 {
+            let rows = laid(&all[1..], cols);
+            assert!(rows.iter().all(|r| wrap::width(&r.text) <= cols), "{cols}: {:#?}", texts(&rows));
+            if cols >= 20 { assert!(rows.iter().any(|r| marked(r).contains(&("Apply", Mark::Change { change: Some(0), undo: false }))), "{cols}: {:#?}", texts(&rows)); }
+        }
+    }
+
+    #[test]
+    fn a_long_change_is_folded_and_a_short_one_has_no_fold() {
+        use changes::between;
+        let lines = |n: usize| (0..n).map(|n| format!("row {n}\n")).collect::<String>();
+        let laid = |all: &[changes::Change]| { let mut rows = Vec::new(); change_rows(0, all, 60, &mut rows); rows };
+        let folds = |rows: &[Row]| rows.iter().flat_map(|r| marked(r).into_iter().map(|(text, mark)| (text.to_owned(), mark)).collect::<Vec<_>>()).filter(|(_, mark)| matches!(mark, Mark::Fold(_))).collect::<Vec<_>>();
+        assert!(folds(&laid(&between("a", "x\n", "y\n"))).is_empty());
+        let mut long = between("a", "x\n", &format!("x\n{}", lines(40)));
+        let rows = laid(&long);
+        assert_eq!((rows.len(), folds(&rows)), (2, vec![("▸".to_owned(), Mark::Fold(0))]));
+        long[0].open = Some(true);
+        let rows = laid(&long);
+        assert_eq!((rows.len() > 40, folds(&rows)), (true, vec![("▾".to_owned(), Mark::Fold(0))]));
+    }
 
     #[test]
     fn an_answer_is_laid_out_from_its_markdown_within_the_columns() {

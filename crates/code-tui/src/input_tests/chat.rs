@@ -3,7 +3,7 @@
 //! chips, the pane's edge and its width, who has the keys, a dialog over it, narrow and tiny terminals, text that is
 //! not Lenz's own, a window with no project, and AI Features off. A scripted Agent answers; no file changes.
 use super::*;
-use code_core::agent::chat::rows::{HINT, PLACEHOLDER};
+use code_core::agent::chat::rows::{HINT_SEND as HINT, PLACEHOLDER};
 use code_core::agent::chat::Status;
 use code_core::session::lineage_demo::{CART, LOCAL, ORDERS};
 use code_core::session::{AgentsPaths, ChatHit, ChipKind, CommandId, ScriptedAgent, TestAgentsHost};
@@ -1114,5 +1114,46 @@ fn tui_a_chat_of_an_earlier_run_is_read_when_the_list_opens_and_goes_on() {
     assert!(screen.contains("It is cast.") && screen.contains("cart.rb:3") && a.focus == Focus::Chat, "{screen}");
     ask(&mut a, "And then?");
     assert_eq!(a.session.state().chat().unwrap().turns.len(), 2);
+    unchanged(&mut a, &root);
+}
+
+#[test]
+fn tui_chat_changes_are_applied_undone_opened_and_folded_by_clicks_and_the_mode_is_switched() {
+    let dir = tempfile::tempdir().unwrap();
+    let long: String = (0..30).map(|n| format!("  # line {n}\n")).collect();
+    let changes = vec![serde_json::json!({"file": "cart.rb", "old": "qty.to_i", "new": "Integer(qty)"}), serde_json::json!({"file": "orders.rb", "old": "class Orders\n", "new": format!("class Orders\n{long}")})];
+    let agent = Arc::new(ScriptedAgent { answers: vec![answer("Done.", &[])], changes: std::sync::Mutex::new(changes), ..Default::default() });
+    let (mut a, root) = chat_app(dir.path(), LOCAL, agent);
+    a.enable_draft_input_for_test();
+    palette(&mut a, "AI Chat");
+    ask(&mut a, "Make qty strict");
+    let screen = draw_screen(&mut a, 120, 30);
+    for shown in ["2 changes in 2 files", "Apply All", "cart.rb:3  Proposed", "- count = qty.to_i", "+ count = Integer(qty)", "▸ orders.rb:2  Proposed", "Enter send · Esc done", "Edits: ask me"] { assert!(screen.contains(shown), "{shown} is missing:\n{screen}"); }
+    assert!(!screen.contains("line 7"), "a long change starts folded:\n{screen}");
+    let text = |a: &App| { let d = a.session.state().current_source().unwrap(); d.copy_range(0..d.len_bytes()).unwrap() };
+
+    press_control(&mut a, ChatHit::Change { turn: 0, change: Some(0), undo: false });
+    settle(&mut a, |a| a.session.chat_changes_for_test()[0].1.label() == "Applied");
+    assert_eq!((text(&a), a.focus), (CART.replace("qty.to_i", "Integer(qty)"), Focus::Chat));
+    shot(&mut a, 120, 30, "chat-changes");
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("cart.rb:3  Applied") && screen.contains("Undo All"), "{screen}");
+    press_control(&mut a, ChatHit::Change { turn: 0, change: Some(0), undo: true });
+    settle(&mut a, |a| a.session.chat_changes_for_test()[0].1.label() == "Undone");
+    assert_eq!(text(&a), CART);
+    press_control(&mut a, ChatHit::Fold { turn: 0, change: 1 });
+    a.chat_scroll = 0;
+    assert!(draw_screen(&mut a, 120, 30).contains("line 7") || draw_screen(&mut a, 120, 30).contains("line 2"), "its lines show");
+    draw(&mut a, 120, 60);
+    let (x, y) = control(&a, ChatHit::Place { turn: 0, change: 1 });
+    click(&mut a, x, y);
+    opened(&mut a, "orders.rb");
+    assert_eq!(a.focus, Focus::Text);
+
+    // Who applies the changes: a press switches it, in this trusted folder.
+    press_control(&mut a, ChatHit::Edits { at_once: false });
+    draw(&mut a, 120, 30);
+    assert!(a.session.state().chat_at_once() && has(&a, ChatHit::Edits { at_once: true }));
+    for width in [80, 40, 20, 12] { draw(&mut a, width, 12); }
     unchanged(&mut a, &root);
 }

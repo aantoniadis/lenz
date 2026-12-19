@@ -2,13 +2,14 @@
 //! project's rules choose for Chat, with what is attached (the active editor's file or selected lines while the chat
 //! follows it, and the files, folders and lines the user added), the conversation's earlier turns and a Context Pack
 //! gathered on a worker. The first send to a destination is confirmed; the Agent reads more with Lenz's read-only
-//! tools and submits an answer whose citations Lenz checks. The chat only reads: no answer changes a file. The pane
+//! tools, may propose changes, and submits an answer whose citations Lenz checks; [`super::chat_changes`] applies and
+//! undoes the changes. The pane
 //! shows one conversation; the others go on beside it, each with its own Agent process and at most one running
 //! question. A worker's report finds its conversation by the request's number, which no two questions share; one for a
 //! cancelled or older question is dropped. A question that ends without an answer returns to an empty composer.
 use super::*;
 use super::lineage_work::{NO_PROJECT, NO_PROJECT_FILE};
-use crate::agent::chat::{list::{self, ChatList, Entry, Target}, mention::{self, Mention}, rows, store::{Disk, DiskEvent, Job, Past, Saved, SavedTurn}, Attached, Card, CardKind, ChatView, Kept, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
+use crate::agent::chat::{changes::{self, Change}, list::{self, ChatList, Entry, Target}, mention::{self, Mention}, rows, store::{Disk, DiskEvent, Job, Past, Saved, SavedTurn}, Attached, Card, CardKind, ChatView, Kept, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
 use crate::agent::lineage::Status;
 use crate::agent::chat::select::Selection;
 use crate::agent::wait::Wait;
@@ -85,6 +86,14 @@ pub enum ChatCommand {
     Reopen { kind: CardKind, view: u64 },
     /// Open the lines an answer cites.
     OpenCite { turn: usize, cite: usize },
+    /// Apply a change an answer proposed, or undo it; None: all of them.
+    Change { turn: usize, change: Option<usize>, undo: bool },
+    /// Open the lines a change is at.
+    OpenChange { turn: usize, change: usize },
+    /// Show or hide a change's lines.
+    FoldChange { turn: usize, change: usize },
+    /// Apply the conversation's changes as its answers come, or go back to leaving that to the user.
+    AtOnce,
     /// Copy a turn's answer as the Agent wrote it; `None` copies the newest answer.
     Copy(Option<usize>),
     /// Select text of the transcript, or nothing.
@@ -111,6 +120,14 @@ pub enum ChatHit {
     /// Copy a turn's answer.
     Copy(usize),
     Cite { turn: usize, cite: usize },
+    /// Apply a change, or undo it; None: all of the turn's.
+    Change { turn: usize, change: Option<usize>, undo: bool },
+    /// A change's place in the code.
+    Place { turn: usize, change: usize },
+    /// Show or hide a change's lines.
+    Fold { turn: usize, change: usize },
+    /// Who applies the changes, as it is now.
+    Edits { at_once: bool },
     /// Stop attaching the reference at this index.
     Remove(usize),
     /// Keep what the editor shows attached: the chip that follows it, or the one that offers it.
@@ -145,11 +162,14 @@ impl ChatHit {
         Some(match mark {
             Mark::Cite(cite) => ChatHit::Cite { turn, cite },
             Mark::Open { kind, view } => ChatHit::Open { kind, view },
+            Mark::Change { change, undo } => ChatHit::Change { turn, change, undo },
+            Mark::Place(change) => ChatHit::Place { turn, change },
+            Mark::Fold(change) => ChatHit::Fold { turn, change },
             Mark::Chat(id) => ChatHit::Show(id),
             Mark::Forget(target) => ChatHit::Delete(target),
             Mark::DeleteNow => ChatHit::DeleteNow,
             Mark::Keep => ChatHit::Keep,
-            Mark::Strong | Mark::Emphasis | Mark::Code | Mark::Link | Mark::Live | Mark::Dim => return None,
+            Mark::Strong | Mark::Emphasis | Mark::Code | Mark::Link | Mark::Live | Mark::Dim | Mark::Stands(_) => return None,
         })
     }
 
@@ -166,16 +186,20 @@ impl ChatHit {
             ChatHit::Ask(CommandId::SketchCase) => "Sketch",
             ChatHit::Ask(id) => id.label(),
             ChatHit::Open { kind, .. } => kind.open_label(),
-            ChatHit::Cite { .. } | ChatHit::Remove(_) | ChatHit::Pin | ChatHit::Mention(_) | ChatHit::Show(_) | ChatHit::Delete(_) | ChatHit::DeleteNow | ChatHit::Keep => "",
+            ChatHit::Edits { at_once: false } => "Edits: ask me",
+            ChatHit::Edits { at_once: true } => "Edits: at once",
+            ChatHit::Change { .. } | ChatHit::Place { .. } | ChatHit::Fold { .. } | ChatHit::Cite { .. } | ChatHit::Remove(_) | ChatHit::Pin | ChatHit::Mention(_) | ChatHit::Show(_) | ChatHit::Delete(_) | ChatHit::DeleteNow | ChatHit::Keep => "",
         }
     }
 
-    /// What an ask finds, shown while the pointer is on it.
+    /// What an ask finds or a mode means, shown while the pointer is on it.
     pub fn tip(self) -> Option<&'static str> {
         match self {
             ChatHit::Ask(CommandId::LineageCameFrom) => Some("Finds where this value came from"),
             ChatHit::Ask(CommandId::LineageGoesTo) => Some("Finds where this value ends up"),
             ChatHit::Ask(CommandId::SketchCase) => Some("Shows what this method does in a case"),
+            ChatHit::Edits { at_once: false } => Some("You apply each change"),
+            ChatHit::Edits { at_once: true } => Some("Applied as they come"),
             _ => None,
         }
     }
@@ -193,6 +217,10 @@ impl ChatHit {
             ChatHit::Cancel => ChatCommand::Cancel,
             ChatHit::Copy(turn) => ChatCommand::Copy(Some(turn)),
             ChatHit::Cite { turn, cite } => ChatCommand::OpenCite { turn, cite },
+            ChatHit::Change { turn, change, undo } => ChatCommand::Change { turn, change, undo },
+            ChatHit::Place { turn, change } => ChatCommand::OpenChange { turn, change },
+            ChatHit::Fold { turn, change } => ChatCommand::FoldChange { turn, change },
+            ChatHit::Edits { .. } => ChatCommand::AtOnce,
             ChatHit::Remove(index) => ChatCommand::Remove(index),
             ChatHit::Pin => ChatCommand::AddSelection,
             ChatHit::Mention(index) => ChatCommand::PickMention(Some(index)),
@@ -203,7 +231,7 @@ impl ChatHit {
 
     /// Whether a press gives the keys back to the text: the pane closes, or the cited lines open to be read. An ask
     /// and a card's control give them to a view's panel, and only when that panel shows.
-    pub fn leaves(self) -> bool { matches!(self, ChatHit::Close | ChatHit::Cite { .. }) }
+    pub fn leaves(self) -> bool { matches!(self, ChatHit::Close | ChatHit::Cite { .. } | ChatHit::Place { .. }) }
 }
 
 /// A reference's chip: one the user added, the one that follows the editor, or the editor's file offered again once
@@ -270,7 +298,7 @@ impl ChatKey {
     /// Whether `id` is one of the pane's own commands: its binding runs it from the composer, and chosen from a menu
     /// the composer opened it leaves the keys in the composer (AI Chat hides the pane instead).
     pub fn own(id: CommandId) -> bool {
-        matches!(id, CommandId::AiChat | CommandId::ChatNew | CommandId::ChatList | CommandId::ChatDelete | CommandId::ChatDeleteAll | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::ChatCopySelection | CommandId::WidenChat | CommandId::NarrowChat)
+        matches!(id, CommandId::AiChat | CommandId::ChatNew | CommandId::ChatList | CommandId::ChatDelete | CommandId::ChatDeleteAll | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::ChatCopySelection | CommandId::ChatApplyChanges | CommandId::ChatUndoChanges | CommandId::ChatAtOnce | CommandId::WidenChat | CommandId::NarrowChat)
     }
 }
 
@@ -289,8 +317,9 @@ pub enum ChatEvent {
     /// attached code did not go whole, and the question's text.
     Packed { given: Given, summary: String, trimmed: Vec<String>, question: String, explores: bool },
     Progress(Progress),
-    /// The run ended; `kept` is the last refused answer, without the citations Lenz could not check.
-    Finished { outcome: Box<Outcome>, limit: u64, kept: Option<Answer> },
+    /// The run ended; `kept` is the last refused answer, without the citations Lenz could not check; `changes` is what
+    /// the Agent proposed.
+    Finished { outcome: Box<Outcome>, limit: u64, kept: Option<Answer>, changes: Vec<Change> },
     Failed(String),
 }
 
@@ -337,6 +366,9 @@ fn command_of(id: CommandId) -> Option<ChatCommand> {
 }
 
 impl State {
+    /// The command a chat menu item runs.
+    pub fn chat_command_of(&self, id: CommandId) -> Option<ChatCommand> { command_of(id).or_else(|| self.chat_changes_command(id)) }
+
     /// The chat, once it was opened: its turns, the composer and whether the pane shows.
     pub fn chat(&self) -> Option<&ChatView> { self.chat.as_ref() }
 
@@ -349,7 +381,7 @@ impl State {
     fn chats_mut(&mut self) -> impl Iterator<Item = &mut ChatView> { self.chat.iter_mut().chain(&mut self.chats) }
 
     /// The question `request`, in whichever conversation asked it.
-    fn chat_turn(&mut self, request: u64) -> Option<&mut Turn> { self.chats_mut().find_map(|v| v.turn_mut(request)) }
+    pub(super) fn chat_turn(&mut self, request: u64) -> Option<&mut Turn> { self.chats_mut().find_map(|v| v.turn_mut(request)) }
 
     /// Whether the pane shows the list of conversations in the transcript's place.
     pub fn chat_listed(&self) -> bool { self.chat_list.is_some() }
@@ -395,9 +427,22 @@ impl State {
     /// What the pane asks about the caret, under the composer: nothing under the list.
     pub fn chat_asks(&self) -> &'static [ChatHit] { if self.chat_listed() { &[] } else { &ChatHit::ASKS } }
 
-    /// What the pane's keys do, under the composer while it has them.
-    pub fn chat_hint(&self, has_keys: bool) -> &'static str {
-        match &self.chat_list { Some(list) if has_keys => list.hint(), Some(_) => "", None => self.chat.as_ref().map_or("", |v| v.hint(has_keys)) }
+    /// What the pane's keys do, under the composer while it has them, in `cols` columns where a shorter form fits them.
+    pub fn chat_hint(&self, has_keys: bool, cols: usize) -> &'static str {
+        match &self.chat_list {
+            Some(list) if has_keys => list.hint(),
+            Some(_) => "",
+            None => match self.chat.as_ref().map_or("", |v| v.hint(has_keys)) {
+                rows::HINT => [rows::HINT, rows::HINT_SHORT, rows::HINT_SEND].into_iter().find(|hint| lenz_content::wrap::width(hint) <= cols).unwrap_or(""),
+                hint => hint,
+            },
+        }
+    }
+
+    /// The control at the end of that row: it stops the running answer, else it says who applies the changes.
+    pub fn chat_row_end(&self) -> Option<ChatHit> {
+        let view = self.chat.as_ref().filter(|_| !self.chat_listed())?;
+        Some(if view.running().is_some() { ChatHit::Cancel } else { ChatHit::Edits { at_once: view.at_once } })
     }
 
     /// The first of the list's rows that a pane with `visible` of them shows; None while the transcript shows, whose
@@ -596,9 +641,6 @@ impl Session {
     #[cfg(any(test, feature = "test-support"))]
     pub fn chat_sent_for_test(&self) -> &[(String, String)] { &self.chat_env.sent }
 
-    /// The command a chat menu item runs.
-    pub fn chat_command_of(id: CommandId) -> Option<ChatCommand> { command_of(id) }
-
     /// What a key does in the composer, the same in both adapters; `None` when the composer ignores it.
     pub fn chat_key(&self, key: &field_edit::Key) -> Option<Command> {
         let view = self.state.chat.as_ref().filter(|v| v.shown)?;
@@ -677,6 +719,7 @@ impl Session {
     pub(super) fn chat_disabled(&self, id: CommandId) -> Option<&'static str> {
         let view = self.state.chat.as_ref();
         match id {
+            CommandId::ChatApplyChanges | CommandId::ChatUndoChanges | CommandId::ChatAtOnce => self.chat_changes_disabled(id),
             CommandId::ChatAddSelection => self.state.chat_follow().is_none().then_some(NO_PROJECT_FILE),
             CommandId::ChatAddExplorerEntry => self.explorer_path().is_none().then_some(NO_ENTRY),
             CommandId::ChatNew => (!self.state.chat_listed() && view.is_none_or(|v| v.turns.is_empty() && v.pinned.is_empty())).then_some(EMPTY),
@@ -823,13 +866,25 @@ impl Session {
             }
             ChatCommand::OpenCite { turn, cite } => {
                 let Some(cite) = self.state.chat.as_ref().and_then(|v| v.turns.get(turn)).and_then(|t| t.cites.get(cite)) else { return Effect::default() };
-                let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return Effect::default() };
-                let Ok(path) = lenz_agent::tools::project_path(&root, &cite.file) else { return Effect::default() };
-                let at = lenz_content::goto::LineColumn { line: cite.start, column: None };
-                let effect = self.command(Command::OpenAt { path, at });
-                Effect { repaint: true, ..effect }
+                let (file, line) = (cite.file.clone(), cite.start);
+                self.chat_open_lines(&file, line)
             }
+            ChatCommand::Change { turn, change, undo } => {
+                let Some(request) = self.state.chat.as_ref().and_then(|v| v.turns.get(turn)).filter(|t| t.card.is_none()).map(|t| t.request) else { return Effect::default() };
+                self.chat_change(request, change, undo)
+            }
+            ChatCommand::OpenChange { turn, change } => self.chat_open_change(turn, change),
+            ChatCommand::FoldChange { turn, change } => self.chat_fold_change(turn, change),
+            ChatCommand::AtOnce => self.chat_set_at_once(),
         }
+    }
+
+    /// Opens the project's `file` at `line`.
+    pub(super) fn chat_open_lines(&mut self, file: &str, line: u32) -> Effect {
+        let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return Effect::default() };
+        let Ok(path) = lenz_agent::tools::project_path(&root, file) else { return Effect::default() };
+        let effect = self.command(Command::OpenAt { path, at: lenz_content::goto::LineColumn { line, column: None } });
+        Effect { repaint: true, ..effect }
     }
 
     /// Attaches `reference` for the next questions, showing the pane.
@@ -984,7 +1039,7 @@ impl Session {
 
     /// Keeps conversation `id` on disk as it is now, once something was asked in it. The card of an open Lineage or
     /// Sketch is kept as if that closed now: Lenz may end before it does.
-    fn chat_save(&mut self, id: u64) {
+    pub(super) fn chat_save(&mut self, id: u64) {
         let Some(folder) = self.chat_folder() else { return };
         let Some(view) = self.state.chat_conversations().find(|v| v.id == id && !v.turns.is_empty()) else { return };
         let open = view.has_cards().then(|| self.state.chat_leaving()).flatten();
@@ -1263,7 +1318,8 @@ impl Session {
         // The earlier turns get a quarter of what the Agent takes; the code gets what the question leaves.
         let earlier = view.earlier(|kind, view| self.state.chat_shown(kind, view, &workspace, agent.is_local()));
         let mut given = ask::chat_given(conversation, request, &earlier, budget / 4);
-        let question = ask::chat_question(&named, &message);
+        let mut question = ask::chat_question(&named, &message);
+        if let Some(fate) = self.chat_fate() { question = format!("{fate}\n\n{question}"); }
         let left_out = given.left_out.len();
         let shown = earlier.iter().skip(left_out).filter(|said| matches!(said, Said::Shown(_))).count();
         let replayed = (earlier.len() - left_out - shown, shown);
@@ -1326,7 +1382,8 @@ impl Session {
                     Err(why) => self.chat_done(request, ChatEvent::Failed(why)),
                 }
             }
-            ChatEvent::Finished { outcome, limit, kept } => {
+            ChatEvent::Finished { outcome, limit, kept, changes } => {
+                let submitted = matches!(outcome.ending, Ending::Submitted(_));
                 let (mut report, unsent) = (outcome.report(limit), outcome.unsent);
                 let answer = match outcome.ending {
                     Ending::Submitted(Submitted::Answer(answer)) => answer,
@@ -1344,12 +1401,15 @@ impl Session {
                 };
                 if unsent > 0 { report.push_str(&format!(". The {} oldest turn{} did not fit and went unsent", unsent, if unsent == 1 { "" } else { "s" })); }
                 turn.report = Some(report.clone());
+                turn.changes = changes;
                 turn.show(answer);
                 let Some(view) = self.state.chats_mut().find(|v| v.turn(request).is_some()) else { return repaint };
                 view.used = crate::recovery::now();
                 let of = view.id;
                 self.chat_save(of);
                 if !self.chat_news(request, &format!("is answered: {report}")) { self.state.messages.push(format!("Chat: {report}")); }
+                // What a run that stopped early had changed so far is only shown.
+                if submitted { self.chat_answered_with_changes(request); }
                 repaint
             }
         }
@@ -1389,12 +1449,12 @@ impl Session {
                 let _ = progress_tx.send_blocking(Completion::Chat { request, event: ChatEvent::Progress(p) });
             };
             let outcome = runner.run(&agent, key, &mut toolbox, asked, &given, place, &cancel, &mut progress);
-            drop(toolbox);
             let kept = match (&outcome.ending, &outcome.partial) {
-                (Ending::Limit | Ending::NoResult(_), Some(json)) => answer::submit(json, &workspace, true).ok(),
+                (Ending::Limit | Ending::NoResult(_), Some(json)) => answer::submit(json, &toolbox.with_changes(), true).ok(),
                 _ => None,
             };
-            send(ChatEvent::Finished { outcome: Box::new(outcome), limit: agent.max_question_tokens, kept });
+            let changes = changes::of(toolbox.changes());
+            send(ChatEvent::Finished { outcome: Box::new(outcome), limit: agent.max_question_tokens, kept, changes });
         });
         if started.is_err() { return self.chat_done(request, ChatEvent::Failed("Lenz could not start a worker thread".into())); }
         Effect { repaint: true, ..Effect::default() }

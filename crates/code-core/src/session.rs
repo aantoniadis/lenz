@@ -132,6 +132,8 @@ pub use sketch_work::sketch_demo;
 #[path = "session/chat.rs"]
 mod chat_work;
 #[cfg(feature = "ai")]
+mod chat_changes;
+#[cfg(feature = "ai")]
 pub use chat_work::{ChatAct, ChatChip, ChatCommand, ChatEvent, ChatHit, ChatKey, ChipKind};
 #[cfg(feature = "ai")]
 #[path = "session/recording.rs"]
@@ -1113,6 +1115,11 @@ pub enum CommandId {
     /// Copy the chat's newest answer, as the Agent wrote it.
     ChatCopyAnswer,
     ChatCopySelection,
+    /// Apply what the chat's newest answer with changes proposed, or undo it.
+    ChatApplyChanges,
+    ChatUndoChanges,
+    /// Apply the shown chat's changes as its answers come.
+    ChatAtOnce,
     /// Grow or shrink the chat pane.
     WidenChat,
     NarrowChat,
@@ -1353,7 +1360,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 342] = [
+    pub const ALL: [CommandId; 345] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1539,6 +1546,9 @@ impl CommandId {
         Self::CancelChat,
         Self::ChatCopyAnswer,
         Self::ChatCopySelection,
+        Self::ChatApplyChanges,
+        Self::ChatUndoChanges,
+        Self::ChatAtOnce,
         Self::WidenChat,
         Self::NarrowChat,
         Self::NewWindow,
@@ -1867,6 +1877,9 @@ impl CommandId {
             Self::CancelChat => "Cancel Chat Answer",
             Self::ChatCopyAnswer => "Copy Chat Answer",
             Self::ChatCopySelection => "Copy Chat Selection",
+            Self::ChatApplyChanges => "Apply Chat Changes",
+            Self::ChatUndoChanges => "Undo Chat Changes",
+            Self::ChatAtOnce => "Apply Chat Changes at Once",
             Self::WidenChat => "Widen Chat",
             Self::NarrowChat => "Narrow Chat",
             Self::NewWindow => "New Window",
@@ -2120,6 +2133,9 @@ pub enum Completion {
     /// The conversations on disk were listed, one was read, or something failed.
     #[cfg(feature = "ai")]
     ChatDisk(crate::agent::chat::store::DiskEvent),
+    /// What became of the changes of a chat answer.
+    #[cfg(feature = "ai")]
+    ChatChanges(chat_changes::ChangesEvent),
     /// A Recording's work reported, for request `request`.
     #[cfg(feature = "ai")]
     Recording { request: u64, event: RecordingEvent },
@@ -2311,6 +2327,8 @@ impl Input {
                 Completion::ChatMention { .. } => "chat mention",
                 #[cfg(feature = "ai")]
                 Completion::ChatDisk(_) => "chat disk",
+                #[cfg(feature = "ai")]
+                Completion::ChatChanges(_) => "chat changes",
                 #[cfg(feature = "ai")]
                 Completion::Recording { .. } => "recording",
                 Completion::ExplorerCopied { .. } => "explorer copy",
@@ -3153,6 +3171,12 @@ impl State {
     }
 
     fn source(&self, id: TabId) -> Option<&Arc<crate::text::TextSnapshot>> { Some(self.view(id)?.snapshot) }
+    /// The text of the file in `tab`, also behind another tab while it has edits: what is on disk is older than that.
+    #[cfg(feature = "ai")]
+    fn retained(&self, tab: &Tab) -> Option<&Arc<crate::text::TextSnapshot>> {
+        let entry = self.sources.buffers.get(&tab.buffer?)?;
+        entry.snapshot.as_ref().filter(|_| tab.loaded || entry.pinned())
+    }
     /// The host app's view of the session (`None`: Lenz Code's own).
     pub fn host(&self) -> Option<&crate::host::Host> { self.host.as_ref() }
     /// Whether the host hides command `id` from menus and keys.
@@ -3642,6 +3666,8 @@ impl State {
             CommandId::AnnotateBlame => Some(self.active().is_some_and(|t| t.annotating())),
             CommandId::InlineBlame => Some(self.settings.inline_blame),
             CommandId::AiFeatures => Some(self.settings.ai_features),
+            #[cfg(feature = "ai")]
+            CommandId::ChatAtOnce => Some(self.chat_at_once()),
             CommandId::AlwaysSelectOpenedFile => Some(self.settings.always_select_opened_file),
             CommandId::MacWordMotion => Some(self.settings.mac_word_motion),
             CommandId::SaveOnLeave => Some(self.settings.save_on_leave),
@@ -3909,6 +3935,8 @@ pub struct Session {
     /// How the chat asks, and its running question's identity.
     #[cfg(feature = "ai")]
     chat_env: chat_work::ChatEnv,
+    #[cfg(feature = "ai")]
+    chat_watch: chat_changes::Watch,
     /// How Recording asks and runs, and its current run.
     #[cfg(feature = "ai")]
     recording_env: recording_work::RecordingEnv,
@@ -4237,6 +4265,8 @@ impl Session {
             sketch_env: sketch_work::SketchEnv::user(agents.clone()),
             #[cfg(feature = "ai")]
             chat_env: chat_work::ChatEnv::user(agents.clone()),
+            #[cfg(feature = "ai")]
+            chat_watch: Default::default(),
             #[cfg(feature = "ai")]
             recording_env: recording_work::RecordingEnv::user(agents),
             state: State {
@@ -4706,7 +4736,7 @@ impl Session {
             | CommandId::CloseLineage => self.lineage_disabled(id),
             CommandId::FocusAgentPanel | CommandId::OpenResultCode | CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
             CommandId::RecordValues | CommandId::CancelRecording | CommandId::RecordingPreviousHit | CommandId::RecordingNextHit => self.recording_disabled(id),
-            CommandId::AiChat | CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::ChatList | CommandId::ChatDelete | CommandId::ChatDeleteAll | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::ChatCopySelection
+            CommandId::AiChat | CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::ChatList | CommandId::ChatDelete | CommandId::ChatDeleteAll | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::ChatCopySelection | CommandId::ChatApplyChanges | CommandId::ChatUndoChanges | CommandId::ChatAtOnce
             | CommandId::WidenChat | CommandId::NarrowChat => self.chat_disabled(id),
             CommandId::SplitRight => (self.state.settings.split == Some(Split::Columns)).then_some("Already split side by side"),
             CommandId::SplitDown => (self.state.settings.split == Some(Split::Rows)).then_some("Already split one above the other"),
@@ -5861,7 +5891,7 @@ impl Session {
         self.vim_group_edit = false;
         effect.repaint |= retire_messages;
         #[cfg(feature = "ai")]
-        { effect.repaint |= self.sketch_watch() | self.lineage_watch() | self.result_watch(); }
+        { effect.repaint |= self.sketch_watch() | self.lineage_watch() | self.result_watch(); self.chat_changes_watch(); }
         self.prepare_clipboard_text(&mut effect);
         if self.closed {
             self.file_clipboard.cancel();
@@ -8661,6 +8691,8 @@ impl Session {
             #[cfg(feature = "ai")]
             Completion::ChatDisk(event) => self.chat_disk_done(event),
             #[cfg(feature = "ai")]
+            Completion::ChatChanges(event) => self.chat_changes_done(event),
+            #[cfg(feature = "ai")]
             Completion::Recording { request, event } => {
                 let progress = matches!(event, RecordingEvent::Progress(_));
                 let effect = self.recording_done(request, event);
@@ -9518,6 +9550,8 @@ impl Session {
             }
             Completion::Changed(mut change) => {
                 self.tests_changed(&change.paths, change.overflow);
+                #[cfg(feature = "ai")]
+                self.chat_changes_touched(&change);
                 // Changed files' declaration records go and are rebuilt.
                 let mut coarse = Change { overflow: change.overflow, ..Change::default() };
                 let mut files = Vec::new();
