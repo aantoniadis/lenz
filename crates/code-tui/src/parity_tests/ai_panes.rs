@@ -936,3 +936,137 @@ fn chat_changes_are_applied_undone_saved_and_refused_alike_in_both_adapters(cx: 
     assert_eq!(p.files(), saved, "only the draft");
     assert!(p.both(|s| s.disabled(CommandId::ChatUndoChanges).is_some() && s.disabled(CommandId::ChatApplyChanges).is_none()));
 }
+
+/// What the canvas used last shows and what can be done with it, in the terms both adapters present.
+#[derive(Debug, PartialEq)]
+struct CanvasShown {
+    tabs: Vec<String>,
+    /// The tab in front.
+    front: String,
+    /// `Stop 3 of 4`, and the stop's name.
+    at: (String, String),
+    open: Vec<usize>,
+    hidden: usize,
+    here: Vec<code_core::agent::canvas::Here>,
+    /// The code behind each stop that has some.
+    code: Vec<(usize, u32, Vec<String>)>,
+    so_far: Vec<(String, String)>,
+    /// Why each of its commands is off.
+    off: Vec<Option<&'static str>>,
+    /// The line pointed at and the values in the file that shows.
+    marks: Option<(Option<usize>, Vec<(usize, String)>)>,
+}
+
+fn canvas(s: &Session) -> Option<CanvasShown> {
+    use CommandId::*;
+    let v = s.state().canvas()?;
+    Some(CanvasShown {
+        tabs: s.state().tabs().iter().map(|t| t.title()).collect(), front: s.state().active().map(|t| t.title()).unwrap_or_default(),
+        at: (v.counted(), v.title(v.at())), open: (0..v.rows()).filter(|row| v.is_open(*row)).collect(), hidden: v.hidden(),
+        here: (0..v.rows()).filter_map(|row| v.stop(row)).map(|stop| stop.here).collect(),
+        code: v.snippets().iter().map(|c| (c.row, c.first, c.lines.clone())).collect(),
+        so_far: v.so_far().into_iter().map(|(name, value)| (name, format!("{value:?}"))).collect(),
+        off: [CanvasFirst, CanvasBack, CanvasNext, CanvasLast, CanvasToggleStop, CanvasHideStop, CanvasOnlyLine, CanvasShowAll, CanvasAttachStop, OpenResultCode].map(|id| s.disabled(id)).to_vec(),
+        marks: s.state().active().filter(|t| !t.is_result()).map(|t| { let m = s.state().agent_marks(t.id()); (m.step, m.chips.into_iter().map(|c| (c.line, c.text)).collect()) }),
+    })
+}
+
+/// How an item is added: the quantity and the item meet in the cart, which then knows its total.
+fn added(title: &str, last: &str) -> serde_json::Value {
+    serde_json::json!({"id": "how-add", "canvas": {"shape": "steps", "title": title, "asked": "add", "nodes": [
+        {"id": "qty", "title": "params[:qty]", "value": "\"3\"", "text": "The quantity arrives with the request.", "at": {"file": "orders.rb", "lines": [3, 3]}},
+        {"id": "item", "title": "item", "value": "nil", "at": {"file": "orders.rb", "lines": [4, 4]}},
+        {"id": "add", "title": "Cart#add", "value": "6", "text": "It doubles the count.", "at": {"file": "cart.rb", "lines": [2, 5]}},
+        {"id": "done", "kind": "step", "title": last}],
+        "edges": [{"from": "qty", "to": "add"}, {"from": "item", "to": "add"}, {"from": "add", "to": "done"}]}})
+}
+
+#[gpui::test]
+fn a_canvas_is_drawn_opened_hidden_stepped_followed_and_reopened_alike_in_both_adapters(cx: &mut TestAppContext) {
+    use code_core::agent::canvas::Here;
+    use code_core::session::ChatHit;
+    let reply = serde_json::json!({"answer": "Look at the canvas.", "cites": []}).to_string();
+    let (mut p, agents) = pair_with(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], &[], &[], &[reply], None, "cart.rb");
+    p.gui.update(&mut p.visual, |v, _| v.enable_draft_input_for_test());
+    p.tui.enable_draft_input_for_test();
+    let before = p.files();
+    p.settle("the index", |s| s.state().index_coverage().indexed == 2);
+    let draws = |canvas: serde_json::Value| for agent in &agents.chat { *agent.draws.lock().unwrap() = vec![canvas.clone()]; };
+    let answered = |turns: usize| move |s: &Session| s.state().chat().is_some_and(|c| c.turns.len() == turns && c.running().is_none());
+    assert_eq!(p.both(canvas), None);
+
+    // Drawn while the chat has the keys: it comes to the front, and the keys stay where they are.
+    draws(added("How an item is added", "The total is known"));
+    p.command(CommandId::AiChat);
+    p.typed("Draw how add works");
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the canvas", answered(1));
+    p.drain(50);
+    let drawn = p.both(canvas).expect("a canvas");
+    assert_eq!((drawn.tabs, drawn.front, drawn.at), (vec!["cart.rb".to_owned(), "How an item is added".into()], "How an item is added".into(), ("Stop 3 of 4".into(), "Cart#add".into())));
+    assert_eq!((drawn.open, drawn.here, drawn.so_far.len()), (vec![2], vec![Here::Same, Here::Same, Here::Same, Here::Nowhere], 3));
+    assert_eq!(drawn.code, [(2, 2, ["def add(item, qty)", "  count = qty.to_i", "  @total = count * 2", "end"].map(str::to_owned).to_vec())]);
+    assert!(p.chat_keys());
+
+    // The command gives it the keys. Each key does the same in both: where the user is, what is open, what is hidden.
+    p.command(CommandId::FocusAgentPanel);
+    assert!(!p.chat_keys());
+    for (gui, code, stop, open, hidden) in [("space", KeyCode::Char(' '), 3, vec![], 0), ("space", KeyCode::Char(' '), 3, vec![2], 0), ("home", KeyCode::Home, 1, vec![0, 2], 0), ("down", KeyCode::Down, 2, vec![1, 2], 0),
+        ("space", KeyCode::Char(' '), 2, vec![2], 0), ("l", KeyCode::Char('l'), 2, vec![2], 3), ("a", KeyCode::Char('a'), 2, vec![2], 0), ("h", KeyCode::Char('h'), 3, vec![2], 1), ("up", KeyCode::Up, 1, vec![0, 2], 1),
+        ("a", KeyCode::Char('a'), 1, vec![0, 2], 0), ("end", KeyCode::End, 4, vec![2, 3], 0), ("down", KeyCode::Down, 4, vec![2, 3], 0), ("up", KeyCode::Up, 3, vec![2], 0)] {
+        p.key(gui, code, KeyModifiers::NONE);
+        let now = p.both(canvas).unwrap();
+        assert_eq!((now.at.0, now.open, now.hidden), (format!("Stop {stop} of 4"), open, hidden), "{gui}");
+    }
+    p.command(CommandId::CanvasAttachStop);
+    assert_eq!(p.both(|s| s.state().chat_chips().iter().map(|c| c.label(40)).collect::<Vec<_>>()), ["cart.rb:2–5 ×"]);
+
+    // To the code behind the stop, and an edit there; the stop says so.
+    p.command(CommandId::FocusAgentPanel);
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the stop's file", |s| s.state().loading().is_none() && s.state().current_source().is_some_and(|d| d.source().ends_with("cart.rb")));
+    let followed = p.both(canvas).unwrap();
+    assert_eq!((followed.front.as_str(), followed.marks), ("cart.rb", Some((Some(1), vec![(1, "Cart#add = 6".to_owned())]))));
+    p.typed("# ");
+    let edited = |s: &Session| s.state().canvas().is_some_and(|v| (0..v.rows()).filter_map(|row| v.stop(row)).any(|stop| stop.here == Here::Changed));
+    p.settle("the stop to change", edited);
+    let changed = p.both(canvas).unwrap();
+    assert_eq!((changed.here, changed.marks), (vec![Here::Same, Here::Same, Here::Changed, Here::Nowhere], Some((Some(1), vec![]))), "its value is no longer told in the code");
+    p.command(CommandId::Save);
+    p.settle("saved", |s| !s.state().tab_dirty(s.state().active().unwrap().id()));
+    let saved = p.files();
+    assert_ne!(saved, before);
+
+    // Drawn again: in its place, checked against the code as it is now, with what the user did.
+    draws(added("How an item is added now", "The total is kept"));
+    p.command(CommandId::AiChat);
+    p.typed("Draw it again");
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the canvas again", answered(2));
+    p.drain(50);
+    let again = p.both(canvas).unwrap();
+    assert_eq!((again.tabs, again.front.as_str(), again.at.0.as_str()), (vec!["cart.rb".to_owned(), "How an item is added now".into()], "How an item is added now", "Stop 3 of 4"));
+    assert_eq!((again.open, again.here), (vec![2], vec![Here::Same, Here::Same, Here::Same, Here::Nowhere]));
+    assert_eq!(again.code.first().and_then(|c| c.2.first()).map(String::as_str), Some("#   def add(item, qty)"));
+
+    // After another folder, this one knows the chat and its canvas only from disk.
+    let [gui, tui] = p.roots.clone();
+    let others = [gui.with_file_name("other"), tui.with_file_name("other")];
+    for other in &others { std::fs::create_dir_all(other).unwrap(); }
+    for [g, t] in [others, [gui, tui]] {
+        p.gui.update(&mut p.visual, |v, cx| v.dispatch_for_test(Command::OpenRoot(g), cx));
+        p.tui.dispatch(Command::OpenRoot(t));
+    }
+    assert_eq!(p.both(canvas), None);
+    p.settle("the index", |s| s.state().index_coverage().indexed == 2);
+    p.press(ChatHit::Chats);
+    p.settle("the chats on disk", |s| s.state().chats_read_for_test());
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the chat", |s| !s.state().chat_listed());
+    p.press(ChatHit::Canvas { turn: 1, drawn: 0 });
+    p.settle("the canvas from disk", |s| s.state().canvas().is_some_and(|v| !v.snippets().is_empty()));
+    p.drain(50);
+    let reopened = p.both(canvas).unwrap();
+    assert_eq!((reopened.front, reopened.at.0.as_str(), reopened.here, reopened.code, reopened.so_far), (again.front, "Stop 3 of 4", vec![Here::Same, Here::Same, Here::Same, Here::Nowhere], again.code, again.so_far));
+    assert_eq!(p.files(), saved, "only the edit changed a file");
+}
