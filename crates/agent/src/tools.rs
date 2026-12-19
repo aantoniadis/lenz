@@ -18,7 +18,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::change::{ChangeArgs, Changes, WithChanges};
-use crate::result::{self, Lines, Snapshot, answer, lineage, recording, sketch};
+use crate::result::{self, Lines, Snapshot, answer, lineage, outside, recording, sketch};
 
 /// The most characters one tool answer carries; longer answers are cut with a note to narrow the request.
 pub const MAX_ANSWER_CHARS: usize = 12_000;
@@ -424,8 +424,6 @@ pub fn project_path(root: &Path, file: &str) -> Result<PathBuf, String> {
     let real = std::fs::canonicalize(existing).map_err(|_| outside(file))?;
     if real.starts_with(&root) { Ok(path) } else { Err(outside(file)) }
 }
-
-fn outside(file: &str) -> String { format!("{file:?} is not a path inside the project; give it relative to the project folder, like src/cart.ts") }
 
 /// What the run is for, which decides its submit tool and how a submission is checked.
 #[derive(Clone, Debug)]

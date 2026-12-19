@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::canvas::Declared;
 use super::{Anchor, Check, FORMAT, Fresh, Pinned, Problems, Refusal, Snapshot, Support, Value, pin};
 
 mod arith;
@@ -46,6 +47,10 @@ pub trait Evidence {
     /// string-keyed links ([`crate::markers::Rules::link_between`]): `same event name "order.paid"`. The edge
     /// stays Claimed.
     fn link(&self, from: &Anchor, to: &Anchor) -> Option<String> { let _ = (from, to); None }
+    /// What `file` declares, in its order; None when Lenz has no index of it.
+    fn declared(&self, file: &str) -> Option<Vec<Declared>> { let _ = file; None }
+    /// The lines of `from` call `name`, or name it as a value.
+    fn calls(&self, from: &Anchor, name: &str) -> bool { let _ = (from, name); false }
 }
 
 /// No evidence: everything stays Claimed.

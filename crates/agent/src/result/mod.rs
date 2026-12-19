@@ -8,6 +8,7 @@
 //! - A checked result keeps a hash of the text under each anchor, so [`Check`] later says which parts
 //!   an edit has moved or made stale. Results serialize in a versioned format ([`FORMAT`]) for a later Save As.
 pub mod answer;
+pub mod canvas;
 pub mod lineage;
 pub mod recording;
 pub mod sketch;
@@ -115,11 +116,27 @@ impl Split {
 impl Check<'_> {
     pub fn new(snapshot: &dyn Snapshot) -> Check<'_> { Check { snapshot, files: HashMap::new() } }
 
+    fn split(&mut self, file: &str) -> Option<&mut Split> {
+        if !self.files.contains_key(file) { self.files.insert(file.to_owned(), self.snapshot.text(file).map(Split::new)); }
+        self.files.get_mut(file)?.as_mut()
+    }
+
+    /// `anchor` pinned for later checks, with how it stands now: against `hash`, or the lines as they are when nothing
+    /// was kept of them. None when neither can be told.
+    fn adopt(&mut self, anchor: &Anchor, hash: Option<&str>) -> Option<(Pinned, Fresh)> {
+        let (start, len) = ((anchor.start as usize).checked_sub(1)?, anchor.end.checked_sub(anchor.start)? as usize + 1);
+        let hash = match hash { Some(hash) => hash.to_owned(), None => format!("{:016x}", self.split(&anchor.file)?.hash(start, len)?) };
+        let mut pinned = Pinned { anchor: anchor.clone(), hash, first: None };
+        let fresh = self.of(&pinned);
+        let at = match fresh { Fresh::Current => Some(start), Fresh::Moved { start, .. } => (start as usize).checked_sub(1), Fresh::Stale => None };
+        if let Some(at) = at { pinned.first = self.split(&anchor.file).and_then(|s| s.hash(at, 1)); }
+        Some((pinned, fresh))
+    }
+
     /// Whether the anchored text is unchanged, moved, or stale.
     pub fn of(&mut self, pinned: &Pinned) -> Fresh {
         let at = &pinned.anchor;
-        if !self.files.contains_key(&at.file) { self.files.insert(at.file.clone(), self.snapshot.text(&at.file).map(Split::new)); }
-        let Some(Some(split)) = self.files.get_mut(&at.file) else { return Fresh::Stale };
+        let Some(split) = self.split(&at.file) else { return Fresh::Stale };
         let (Ok(hash), Some(start), Some(more)) = (u64::from_str_radix(&pinned.hash, 16), (at.start as usize).checked_sub(1), at.end.checked_sub(at.start)) else { return Fresh::Stale };
         let len = more as usize + 1;
         if split.hash(start, len) == Some(hash) { return Fresh::Current; }
@@ -185,10 +202,13 @@ impl std::fmt::Display for Refusal {
 
 /// Reads a submission of type `T`, refusing oversized or malformed JSON with serde's message (it names the field
 /// and position).
-fn parse<T: serde::de::DeserializeOwned>(json: &str, what: &'static str) -> Result<T, Refusal> {
+fn parse<T: serde::de::DeserializeOwned>(json: &str, what: &'static str) -> Result<T, Refusal> { parse_within(json, what, MAX_SUBMISSION_BYTES) }
+
+/// [`parse`] for a submission of at most `max` bytes.
+fn parse_within<T: serde::de::DeserializeOwned>(json: &str, what: &'static str, max: usize) -> Result<T, Refusal> {
     let refuse = |problem: String| Refusal { what, problems: vec![problem] };
-    if json.len() > MAX_SUBMISSION_BYTES {
-        return Err(refuse(format!("the submission is {} KiB; keep it under {} KiB", json.len() / 1024, MAX_SUBMISSION_BYTES / 1024)));
+    if json.len() > max {
+        return Err(refuse(format!("the submission is {} KiB; keep it under {} KiB", json.len() / 1024, max / 1024)));
     }
     serde_json::from_str(json).map_err(|e| refuse(format!("the JSON does not match the schema: {e}")))
 }
@@ -226,11 +246,11 @@ impl Problems {
 fn pin(anchor: &Anchor, place: &str, snapshot: &dyn Snapshot, problems: &mut Problems) -> Option<Pinned> {
     let file = &anchor.file;
     if !project_relative(file) {
-        problems.add(&format!("{place}.file"), format!("{file:?} is not a path inside the project; give it relative to the project folder, like src/cart.ts"));
+        problems.add(&format!("{place}.file"), outside(file));
         return None;
     }
     let Some(text) = snapshot.text(file) else {
-        problems.add(&format!("{place}.file"), format!("{file} is not in the project; check the path with the project's search tools"));
+        problems.add(&format!("{place}.file"), not_there(file));
         return None;
     };
     let lines: Vec<&str> = text.lines().collect();
@@ -245,14 +265,21 @@ fn pin(anchor: &Anchor, place: &str, snapshot: &dyn Snapshot, problems: &mut Pro
     if let Some(symbol) = &anchor.symbol {
         let name = short_name(symbol);
         if !span.iter().any(|line| mentions(line, name)) {
-            let elsewhere: Vec<String> = lines.iter().enumerate().filter(|(_, l)| mentions(l, name)).map(|(i, _)| (i + 1).to_string()).take(5).collect();
-            let hint = if elsewhere.is_empty() { format!("it is not in {file}") } else { format!("{file} has it on line {}", elsewhere.join(", ")) };
-            problems.add(&format!("{place}.symbol"), format!("{symbol} is not written on lines {}–{}; {hint}", anchor.start, anchor.end));
+            problems.add(&format!("{place}.symbol"), format!("{symbol} is not written on lines {}–{}; {}", anchor.start, anchor.end, written(&lines, name, file)));
             return None;
         }
     }
     Some(Pinned { anchor: anchor.clone(), hash: hash(span), first: span.first().map(|line| fnv1a([*line])) })
 }
+
+/// Where else `file` writes `name`, for a refusal.
+fn written(lines: &[&str], name: &str, file: &str) -> String {
+    let elsewhere: Vec<String> = lines.iter().enumerate().filter(|(_, l)| mentions(l, name)).map(|(i, _)| (i + 1).to_string()).take(5).collect();
+    if elsewhere.is_empty() { format!("it is not in {file}") } else { format!("{file} has it on line {}", elsewhere.join(", ")) }
+}
+
+pub(crate) fn outside(file: &str) -> String { format!("{file:?} is not a path inside the project; give it relative to the project folder, like src/cart.ts") }
+fn not_there(file: &str) -> String { format!("{file} is not in the project; check the path with the project's search tools") }
 
 /// `file` is a path inside the project as agents give it: relative, `/`-separated, never leaving the folder.
 pub(crate) fn project_relative(file: &str) -> bool {

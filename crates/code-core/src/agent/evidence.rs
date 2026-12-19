@@ -3,10 +3,15 @@
 //! it to the function that declares the parameter; a call of the function it is returned from; a step whose lines
 //! use it. These are textual checks on the lines the anchors name: they confirm what is written there, not what
 //! the language resolves it to, so a confirmed edge can still be wrong where two names coincide.
-use lenz_agent::result::Anchor;
+use std::path::Path;
+
+use lenz_agent::result::canvas::Declared;
 use lenz_agent::result::lineage::{EdgeKind, Evidence};
+use lenz_agent::result::{Anchor, Lines};
+use lenz_content::highlight::{self, DeclKind};
 
 use super::{Workspace, short_symbol};
+use crate::index::Indexed;
 
 impl Workspace {
     /// The anchored lines, as the editor has them.
@@ -15,13 +20,14 @@ impl Workspace {
         text.lines().skip(anchor.start.saturating_sub(1) as usize).take((anchor.end.saturating_sub(anchor.start) + 1) as usize).map(str::to_owned).collect()
     }
 
+    fn indexed(&self, file: &str) -> Option<&[Indexed]> { self.index.iter().find(|(f, _)| &**f == file).map(|(_, entries)| &**entries) }
+
     /// The name of the innermost indexed function, method or type declared around `line` (counted from 1) of
     /// `file`.
     fn declared_around(&self, file: &str, line: u32) -> Option<String> {
-        let (_, entries) = self.index.iter().find(|(f, _)| &**f == file)?;
         let at = line.checked_sub(1)?;
-        use lenz_content::highlight::DeclKind as K;
-        entries.iter().filter(|i| matches!(i.decl.kind, K::Function | K::Method | K::Component) && i.decl.first_line <= at && at <= i.decl.last_line)
+        use DeclKind as K;
+        self.indexed(file)?.iter().filter(|i| matches!(i.decl.kind, K::Function | K::Method | K::Component) && i.decl.first_line <= at && at <= i.decl.last_line)
             .min_by_key(|i| i.decl.last_line - i.decl.first_line)
             .map(|i| short_symbol(&i.decl.name).to_owned())
     }
@@ -68,7 +74,36 @@ fn calls_with(line: &str, function: &str, value: &str) -> bool {
     })
 }
 
+/// `line` is a comment as a whole, in the languages that mark one at its start.
+fn comment(line: &str) -> bool {
+    let line = line.trim_start();
+    ["//", "/*", "* ", "--"].iter().any(|mark| line.starts_with(mark)) || line.starts_with('#') && !line.starts_with("#[")
+}
+
 impl Evidence for Workspace {
+    fn declared(&self, file: &str) -> Option<Vec<Declared>> {
+        // Read from the text: the index leaves out constants and the impl blocks that are for no trait.
+        if !crate::index::DeclIndex::wants(file) { return None; }
+        let found = highlight::declarations_while(highlight::detect(Path::new(file), "")?, self.text_of(file).ok()?, || true)?;
+        // The declarations still open around the next one: where they end, and their names one after the other.
+        let mut open: Vec<(u32, String)> = Vec::new();
+        Some(found.items.iter().map(|d| {
+            while open.last().is_some_and(|(end, _)| *end <= d.range.start) { open.pop(); }
+            let name = if d.kind == DeclKind::Impl { crate::reference::impl_type(&d.name) } else { d.name.to_string() };
+            let name = match open.last() { Some((_, owner)) => format!("{owner}::{name}"), None => name };
+            open.push((d.range.end, name.clone()));
+            Declared { name, lines: Lines { start: d.first_line + 1, end: d.last_line + 1 }, constant: d.kind == DeclKind::Constant }
+        }).collect())
+    }
+
+    fn calls(&self, from: &Anchor, name: &str) -> bool {
+        let name = short_symbol(name);
+        // Where `name` is declared it is written too, which is no call of it.
+        let own = |line: u32, at: usize| self.indexed(&from.file).into_iter().flatten()
+            .any(|i| i.line == line && i.decl.name_range.start.checked_sub(i.line_start) == u32::try_from(at).ok());
+        self.anchored(from).iter().zip(from.start.saturating_sub(1)..).any(|(text, line)| !comment(text) && words(text, name).any(|at| !own(line, at)))
+    }
+
     fn symbol(&self, anchor: &Anchor, symbol: &str) -> bool {
         let symbol = short_symbol(symbol);
         !symbol.is_empty() && self.anchored(anchor).iter().any(|l| has_word(l, symbol))

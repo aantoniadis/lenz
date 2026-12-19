@@ -74,3 +74,88 @@ fn assignments_are_told_from_comparisons_hash_keys_and_arms() {
     assert!(calls_with("add item, qty", "add", "qty"), "a call without parentheses");
     assert!(!calls_with("qty = add", "add", "qty"), "the value must be an argument");
 }
+
+const TOOLS: &str = "\
+/// The most lines.
+const MAX: usize = 9;
+
+pub struct Toolbox<'a> { log: &'a str }
+
+impl<'a> Toolbox<'a> {
+    /// Runs a tool.
+    /// It logs the call.
+    pub fn call(&mut self) -> u32 {
+        fn add(a: u32) -> u32 { a + 1 }
+        add(self.run())
+    }
+    fn run(&mut self) -> u32 {
+        // call is not called here
+        list(MAX, render)
+    }
+}
+
+impl std::fmt::Display for Toolbox<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.log) }
+}
+";
+
+#[test]
+fn a_place_belongs_to_the_declaration_around_it() {
+    use lenz_agent::result::canvas;
+    let (_d, ws) = project(&[("src/tools.rs", TOOLS), ("app/models/cart.rb", CART), ("notes.txt", "run the tools\n"), ("shop/cart.py", "LIMIT = 9\n\ndef add(qty):\n    return min(qty, LIMIT)\n")]);
+    let declared = ws.declared("src/tools.rs").unwrap();
+    let of = |name: &str| declared.iter().find(|d| d.name == name).map(|d| (d.lines.start, d.lines.end, d.constant));
+    assert_eq!((of("Toolbox::call"), of("Toolbox::call::add"), of("Toolbox::fmt")), (Some((9, 12, false)), Some((10, 10, false)), Some((20, 20, false))), "{declared:?}");
+    assert_eq!(declared.iter().filter(|d| d.name == "Toolbox").map(|d| (d.lines.start, d.lines.end)).collect::<Vec<_>>(), [(4, 4), (6, 17), (19, 21)], "a type and its impl blocks");
+    assert_eq!(ws.declared("app/models/cart.rb").unwrap().iter().map(|d| d.name.as_str()).collect::<Vec<_>>(), ["Cart", "Cart::add", "Cart::price"]);
+    assert_eq!(ws.declared("shop/cart.py").unwrap().iter().map(|d| (d.name.as_str(), d.constant)).collect::<Vec<_>>(), [("LIMIT", true), ("add", false)]);
+
+    let refused = |file: &str, name: &str, lines: [u32; 2]| {
+        let doc = serde_json::json!({ "id": "c", "canvas": { "title": "t", "nodes": [{ "id": "n", "title": "n", "at": { "file": file, "name": name, "lines": lines } }] } });
+        canvas::check(&doc.to_string(), &ws, &ws).err().map(|r| r.problems.join("; "))
+    };
+    for (name, lines) in [("Toolbox::call", [9, 12]), ("Toolbox::call", [7, 12]), ("call", [11, 11]), ("Toolbox", [4, 12]), ("Toolbox::fmt", [20, 20]), ("add", [10, 10]), ("Toolbox::call", [10, 10]), ("MAX", [1, 2]), ("tools::Toolbox::run", [13, 15]), ("render", [15, 15])] {
+        assert_eq!(refused("src/tools.rs", name, lines), None, "{name} {lines:?}");
+    }
+    assert_eq!(refused("src/tools.rs", "Toolbox::call", [13, 16]).as_deref(), Some("nodes[0].at: lines 13-16 are in Toolbox::run, not Toolbox::call"));
+    assert_eq!(refused("src/tools.rs", "Toolbox::run", [11, 14]), None, "it holds where run begins");
+    assert_eq!(refused("src/tools.rs", "Toolbox::call", [11, 14]).as_deref(), Some("nodes[0].at: lines 11-14 run from Toolbox::call into Toolbox::run; keep to one of them"));
+    assert_eq!(refused("shop/cart.py", "LIMIT", [4, 4]).as_deref(), Some("nodes[0].at: line 4 is in add, not LIMIT"), "a name that is declared is meant as that declaration");
+    assert_eq!(refused("shop/cart.py", "LIMIT", [1, 2]), None);
+    assert_eq!(refused("notes.txt", "Toolbox::run", [1, 1]), None, "a file without an index is not judged by names");
+}
+
+#[test]
+fn a_call_is_written_where_the_name_is_used_and_not_where_it_is_declared() {
+    let (_d, ws) = project(&[("src/tools.rs", TOOLS), ("app/controllers/carts_controller.rb", CONTROLLER)]);
+    let lines = |file: &str, start, end| Anchor { file: file.into(), start, end, symbol: None };
+    let tools = |start, end| lines("src/tools.rs", start, end);
+    assert!(ws.calls(&tools(9, 12), "run") && ws.calls(&tools(9, 12), "Toolbox::run"));
+    assert!(ws.calls(&tools(15, 15), "render"), "handed on as a value");
+    assert!(ws.calls(&lines("app/controllers/carts_controller.rb", 5, 5), "notify") && ws.calls(&lines("app/controllers/carts_controller.rb", 4, 4), "Cart::add"));
+    assert!(!ws.calls(&tools(13, 13), "run"), "its own declaration is no call");
+    assert!(!ws.calls(&tools(13, 16), "call"), "a comment is no call");
+    assert!(!ws.calls(&tools(9, 12), "list") && !ws.calls(&tools(9, 12), ""));
+}
+
+/// The documents a model wrote about a tree of Lenz, checked against that tree: `LENZ_CANVAS_TREE` is its folder and
+/// `LENZ_CANVAS_DOCS` the documents'.
+#[test]
+#[ignore = "needs the folders of the canvas spike"]
+fn a_models_own_documents_are_refused_only_for_wrong_names() {
+    use lenz_agent::result::canvas;
+    let (tree, docs) = (std::env::var("LENZ_CANVAS_TREE").unwrap(), std::env::var("LENZ_CANVAS_DOCS").unwrap());
+    for doc in ["how-run", "how-read", "how-change", "map-limits"] {
+        let mut canvas: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{docs}/{doc}.json")).unwrap()).unwrap();
+        canvas.as_object_mut().unwrap().remove("states");
+        canvas["shape"] = "steps".into();
+        for node in canvas["nodes"].as_array_mut().unwrap() { node.as_object_mut().unwrap().remove("recorded"); }
+        let names: std::collections::BTreeSet<String> = canvas["nodes"].as_array().unwrap().iter().chain(canvas["edges"].as_array().unwrap()).filter_map(|x| x["at"]["file"].as_str()).map(str::to_owned).collect();
+        let files: Vec<(String, String)> = names.into_iter().map(|f| { let text = std::fs::read_to_string(format!("{tree}/{f}")).unwrap(); (f, text) }).collect();
+        let (_d, ws) = project(&files.iter().map(|(f, t)| (f.as_str(), t.as_str())).collect::<Vec<_>>());
+        match canvas::check(&serde_json::json!({ "id": doc, "canvas": canvas }).to_string(), &ws, &ws) {
+            Ok(drawing) => { let solid = drawing.canvas.checked(&ws, &ws).solid; eprintln!("{doc}: taken, {} of {} ways confirmed", solid.iter().filter(|s| **s).count(), solid.len()); }
+            Err(refusal) => eprintln!("{doc}: {:#?}", refusal.problems),
+        }
+    }
+}
