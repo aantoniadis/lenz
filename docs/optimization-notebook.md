@@ -50,8 +50,21 @@ measured 0.126 and 0.119 ms, so the 0.009 ms are most likely theirs.
 Broken before and repaired: `ai_panes_release_probe` timed out at `98742516` too, since a trace and a Sketch have a tab of
 their own, so there is no memory figure from before.
 
-Not measured: launch and the size of the programs (the full performance suite was not run), frames on a physical display,
-GPU memory, macOS and Windows.
+After the review, `78d27b1b` was measured against `98742516` as a whole: the launch, editing and terminal benchmarks of the
+entry below, three rounds with the side that goes first alternating, nothing else running (load 0.7 to 1.1), AI Features
+off as on a first start. The rounds' medians, baseline then candidate:
+
+- GUI warm launch 187.5–189.6 and 186.3–190.6 ms, fresh-cache 185.4–190.7 and 186.9–190.3 ms. Ten tabs settled 233.1–234.7
+  and 235.1–235.6 MiB, peak 248.2–249.2 and 248.3–248.9 MiB.
+- GUI edit 15.9 and 15.3–15.9 ms, Redo 7.5–8.5 and 8.5 ms, Save 13.4 and 13.3–14.4 ms, Undo 2.2 and 2.2 ms but for one
+  round of 9.1 ms, which the batch below shows on its baseline too. Settled 206.3–207.0 and 207.3–211.7 MiB.
+- TUI first content 15.5–16.6 and 17.0–18.1 ms, about 1 ms more; input first byte 0.80–0.86 and 0.75–1.14 ms; settled
+  56.2–56.3 MiB in both.
+- Stripped, `lenz-code` is 107.5 MB and `lenz-code-tui` 80.2 MB, 0.8 MB more each.
+- The frame, text and layout probes repeat the figures above: layout at most 2.4 ms, placing the text 0.12 ms.
+
+Not measured: why ten tabs hold 1.5 MiB and the terminal app's first content takes 1 ms more, the whole performance suite,
+frames on a physical display, GPU memory, macOS and Windows.
 
 ## Conversations, results in tabs, the Agent's changes — 2026-12-19
 

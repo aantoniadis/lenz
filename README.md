@@ -503,7 +503,8 @@ unmeasured.
 
 Building in the AI features (the default) left launch and editing within the baseline's round-to-round spread in
 alternating Linux release rounds. Terminal input overlaps it, at **0.8–1.1 ms** against 0.6–0.9 ms. The executables grow by **7.9 MB** (GUI) and **9.0 MB** (TUI), and the
-GUI's file-backed resident pages by about **1.7 MiB**; heap is unchanged. AI Features are a setting, off until turned on in
+GUI's file-backed resident pages by about **1.7 MiB**; heap is unchanged. Canvases add another **0.8 MB** to each, about
+1.5 MiB to ten open tabs and 1 ms to the terminal app's first content. AI Features are a setting, off until turned on in
 the application menu; off, no AI command or pane shows. On, with an Agent configured and idle, Lenz reads no
 Agent file and opens no connection. A Context Pack for a 10,000-file project takes about **220 ms**, and repeated
 Lineage and Sketch panes settle in a stable memory range. Claude Code answers in one running conversation: three
