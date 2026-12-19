@@ -502,7 +502,7 @@ impl State {
             CardKind::Lineage => {
                 let mut v = match self.lineage.as_ref().filter(|_| open) { Some(v) => v.clone(), None => match kept()? { Kept::Lineage(v) => (**v).clone(), Kept::Sketch(_) => return None } };
                 v.fresh = v.graph.as_ref().map(|g| g.freshness(code));
-                (v.told(recorded)?, v.selected.map(|_| format!("step {}", v.step + 1)))
+                (v.told(recorded)?, v.selected.and_then(|node| v.number(node)).map(|number| format!("step {number}")))
             }
             CardKind::Sketch => {
                 let mut v = match self.sketch.as_ref().filter(|_| open) { Some(v) => v.clone(), None => match kept()? { Kept::Sketch(v) => (**v).clone(), Kept::Lineage(_) => return None } };

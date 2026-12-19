@@ -6,8 +6,13 @@ use lenz_agent::cache::Model;
 use lenz_agent::result::lineage::{Arith, Direction, Freshness, Lineage, Node, NodeKind, Question};
 pub use lenz_agent::result::lineage::EdgeKind;
 pub use lenz_agent::result::Support;
-use lenz_agent::result::{Fresh, ValueKind};
+use lenz_agent::result::canvas::{Canvas, from_lineage};
+use lenz_agent::result::lineage::SourceKind;
+use lenz_agent::result::{Fresh, Value, ValueKind};
 use std::path::Path;
+
+use super::canvas::{Here, Marks, Shown, Stop};
+use super::recording::Observed;
 
 pub mod chart;
 pub mod panel;
@@ -483,6 +488,39 @@ impl LineageView {
         column
     }
 
+    /// The trace as a canvas, and what Lenz knows of it. The document holds the Agent's examples alone: what a Recording saw is
+    /// in the marks, which are never kept or sent.
+    pub fn drawing(&self) -> Option<(Canvas, Marks)> {
+        let shown = self.graph.as_ref()?;
+        let mut graph = shown.clone();
+        for ((i, node), example) in graph.nodes.iter_mut().enumerate().zip(self.examples()) {
+            if self.recorded(i).is_none() { continue; }
+            let example = example.map(Value::illustrative);
+            if node.after.is_some() { node.after = example; } else { node.value = example; }
+        }
+        let stop = |(i, node): (usize, &Node)| {
+            let record = self.recorded(i);
+            let text = value_text(node);
+            let value = match (record.map(|r| &r.observed), self.arithmetic.get(i)) {
+                (Some(Observed::NotReached), _) => Some(Shown::Unreached),
+                (_, Some(Some(Arith::Mismatch { expected }))) => text.map(|text| Shown::Wrong { text, gives: expected.clone() }),
+                (Some(_), _) => text.map(|text| Shown::Recorded { text, hit: record.and_then(|r| r.note()) }),
+                (None, _) => text.map(Shown::Example),
+            };
+            let here = match self.fresh.as_ref().and_then(|f| f.nodes.get(i)) { Some(Fresh::Stale) => Here::Changed, Some(Fresh::Moved { start, end }) => Here::Moved(*start, *end), _ => Here::Same };
+            let links: Vec<String> = shown.edges.iter().filter(|e| e.to == i && e.support == Support::Claimed).filter_map(|e| Some(format!("Linked by the {}.", e.evidence.as_deref()?))).collect();
+            Stop { word: if node.kind == NodeKind::Source { node.source.map_or("", from_where) } else { "" }, changes: node.kind == NodeKind::Mutation, value, here, link: (!links.is_empty()).then(|| links.join(" ")) }
+        };
+        let marks = Marks { solid: shown.edges.iter().map(|e| e.support == Support::Verified).collect(), stops: shown.nodes.iter().enumerate().map(stop).collect() };
+        Some((from_lineage(&graph, self.title()), marks))
+    }
+
+    /// The nodes by their row on the canvas, the order they are numbered in everywhere.
+    fn canvas_order(&self) -> Vec<usize> { self.graph.as_ref().map_or_else(Vec::new, |g| super::canvas::lines::layout(&from_lineage(g, String::new())).order) }
+
+    /// Node `node`'s number on the canvas, from 1.
+    pub fn number(&self, node: usize) -> Option<usize> { self.canvas_order().iter().position(|n| *n == node).map(|row| row + 1) }
+
     /// The row of the selected node, the first where it repeats.
     pub fn selected_row(&self, rows: &[Row]) -> Option<usize> {
         let selected = self.selected?;
@@ -513,6 +551,24 @@ pub fn value_text(node: &Node) -> Option<String> {
         (Some(before), Some(after), _) => Some(format!("{} → {}", before.text, after.text)),
         (_, _, Some(value)) => Some(value.text.clone()),
         _ => None,
+    }
+}
+
+/// Where a value starts, as its stop says it.
+fn from_where(source: SourceKind) -> &'static str {
+    match source {
+        SourceKind::Literal => "written in the code",
+        SourceKind::Parameter => "a parameter",
+        SourceKind::Request => "from the request",
+        SourceKind::Environment => "from the environment",
+        SourceKind::Config => "from the settings",
+        SourceKind::Database => "from the database",
+        SourceKind::File => "from a file",
+        SourceKind::Network => "from outside",
+        SourceKind::UserInput => "typed by the user",
+        SourceKind::Clock => "from the clock",
+        SourceKind::Random => "random",
+        SourceKind::Other => "",
     }
 }
 

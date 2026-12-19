@@ -1,0 +1,243 @@
+//! What a canvas shows and how it answers the user, seen through its chart in the terminal's columns.
+use std::sync::Arc;
+
+use lenz_agent::result::Fresh;
+use lenz_agent::result::canvas::{Canvas, Checked, from_lineage};
+use serde_json::json;
+
+use super::super::chart::{Chart, Columns, Sheet, StopBox, chart};
+use super::super::{CanvasView, Here, Shown, Snippet, lines, marks};
+use crate::agent::lineage::Step;
+
+/// An order on its way: rows cart, check, price, rate, total, charge; an early end and a way back.
+fn shop() -> Canvas {
+    serde_json::from_value(json!({ "title": "How an order is paid", "asked": "charge", "nodes": [
+        { "id": "cart", "title": "cart", "at": { "file": "shop/cart.py", "lines": [4, 4] }, "value": "tea, mug", "text": "What the customer put in." },
+        { "id": "check", "title": "check(cart)", "at": { "file": "shop/cart.py", "lines": [8, 12] }, "text": "Refuses what cannot be sold." },
+        { "id": "empty", "kind": "note", "title": "Nothing to pay", "text": "The order stops here." },
+        { "id": "price", "title": "price", "at": { "file": "shop/price.py", "lines": [3, 3] }, "value": "12" },
+        { "id": "rate", "title": "rate", "kind": "data", "value": "0.2", "text": "From the tax table." },
+        { "id": "total", "title": "total", "at": { "file": "shop/cart.py", "lines": [20, 20] }, "before": "0", "after": "14.4" },
+        { "id": "charge", "title": "charge(total)", "at": { "file": "shop/pay.py", "lines": [20, 31] }, "value": "14.40", "text": "Asks the bank." }],
+        "edges": [{ "from": "cart", "to": "check" }, { "from": "check", "to": "empty", "label": "empty" }, { "from": "check", "to": "price", "label": "has items" },
+            { "from": "price", "to": "total", "kind": "passed" }, { "from": "rate", "to": "total", "kind": "merged" }, { "from": "total", "to": "charge", "label": "paid" }, { "from": "charge", "to": "check", "label": "declined" }] })).unwrap()
+}
+
+fn view(canvas: Canvas) -> CanvasView { checked(canvas, &Checked::default()) }
+
+fn checked(canvas: Canvas, checked: &Checked) -> CanvasView {
+    let (layout, marks) = (lines::layout(&canvas), marks(&canvas, checked));
+    CanvasView::new(Arc::new(canvas), layout, marks)
+}
+
+fn open(v: &CanvasView) -> Vec<usize> { (0..v.rows()).filter(|row| v.is_open(*row)).collect() }
+fn shown(c: &Chart) -> Vec<usize> { c.stops.iter().map(|s| s.row).collect() }
+fn ahead(v: &CanvasView) -> Vec<usize> { cells(v, 120).stops.iter().filter(|s| s.ahead).map(|s| s.row).collect() }
+fn cells(v: &CanvasView, cols: usize) -> Chart { chart(v, cols as f32, &Sheet::cells(), &Columns) }
+
+/// Pieces as rows of text.
+fn rows(pieces: &[super::super::chart::Piece]) -> Vec<String> {
+    let mut pieces: Vec<_> = pieces.iter().collect();
+    pieces.sort_by(|a, b| (a.area.y, a.area.x).partial_cmp(&(b.area.y, b.area.x)).unwrap());
+    let mut out: Vec<(f32, String)> = vec![];
+    for p in pieces {
+        match out.last_mut() { Some((y, row)) if *y == p.area.y => { while (lenz_content::wrap::width(row) as f32) < p.area.x { row.push(' '); } row.push_str(&p.text); } _ => out.push((p.area.y, format!("{}{}", " ".repeat(p.area.x as usize), p.text))) }
+    }
+    out.into_iter().map(|(_, row)| row.trim_start().to_owned()).collect()
+}
+fn stop(c: &Chart, row: usize) -> &StopBox { c.stops.iter().find(|s| s.row == row).unwrap() }
+fn said(v: &CanvasView, row: usize) -> Vec<String> { rows(&stop(&cells(v, 120), row).pieces) }
+
+#[test]
+fn it_begins_on_the_asked_stop_which_alone_is_open() {
+    let v = view(shop());
+    assert_eq!((v.at(), open(&v), v.stepping(), v.hidden()), (5, vec![5], false, 0));
+    let mut unasked = shop();
+    unasked.asked = None;
+    assert_eq!(view(unasked).at(), 0);
+    let mut none = view(Canvas::default());
+    assert!(!none.step(Step::Next) && !none.select(0) && none.so_far().is_empty() && none.place(0).is_none());
+    none.toggle();
+    none.hide();
+    none.only_line();
+    none.show_all();
+    assert_eq!(cells(&none, 80), Chart::default());
+}
+
+#[test]
+fn a_stop_opened_by_hand_stays_open_and_one_closed_by_hand_opens_again() {
+    let mut v = view(shop());
+    assert!(v.step(Step::Back));
+    assert_eq!((v.at(), open(&v)), (4, vec![4]), "moving on closes the stop it leaves");
+    v.toggle();
+    assert_eq!(open(&v), [0; 0]);
+    v.toggle();
+    assert!(v.step(Step::Back));
+    assert_eq!((v.at(), open(&v)), (3, vec![3, 4]), "the user opened 4");
+    v.toggle();
+    assert!(v.select(4) && v.select(3));
+    assert_eq!(open(&v), [3, 4]);
+    assert!(!v.select(3) && !v.select(99), "it is there already, or there is no such stop");
+}
+
+#[test]
+fn nothing_recedes_before_the_first_step() {
+    let mut canvas = shop();
+    canvas.asked = None;
+    let mut v = view(canvas);
+    assert_eq!(ahead(&v), [0; 0]);
+    assert!(v.select(2));
+    assert!(!v.stepping() && ahead(&v).is_empty(), "a press on a stop is no step");
+    assert!(v.step(Step::Next));
+    assert_eq!((v.stepping(), ahead(&v)), (true, vec![4, 5]));
+    assert!(v.select(1));
+    assert_eq!(ahead(&v), [2, 3, 4, 5]);
+    v.show_all();
+    assert!(!v.stepping() && ahead(&v).is_empty());
+    assert!(v.step(Step::Last) && !v.step(Step::Last) && !v.step(Step::Next) && v.step(Step::First) && !v.step(Step::Back));
+}
+
+#[test]
+fn so_far_lists_each_value_once_under_its_first_name() {
+    let example = |name: &str, value: &str| (name.to_owned(), Shown::Example(value.into()));
+    let mut canvas = shop();
+    canvas.nodes[6].value = Some("1_2".into());
+    canvas.nodes[4].title = Some("the rate of the country the customer lives in".into());
+    let mut v = view(canvas);
+    assert_eq!(v.so_far(), [example("cart", "tea, mug"), example("price", "12"), example("total", "0 → 14.4")], "1_2 is 12 again, and a long name tells nothing");
+    assert!(v.select(2));
+    assert_eq!(v.so_far(), [example("cart", "tea, mug"), example("price", "12")]);
+}
+
+#[test]
+fn only_this_line_hides_the_stops_of_the_others() {
+    let mut v = view(shop());
+    v.only_line();
+    let c = cells(&v, 120);
+    assert_eq!((v.hidden(), shown(&c), v.is_hidden(3)), (1, vec![0, 1, 2, 4, 5], true));
+    assert!(c.tracks.iter().all(|t| t.lane == 0), "a line with no stop left is not drawn");
+    v.show_all();
+    assert!(v.select(3));
+    v.only_line();
+    assert_eq!((v.hidden(), shown(&cells(&v, 120))), (5, vec![3]));
+}
+
+#[test]
+fn a_line_runs_through_a_hidden_stop_hollow_when_one_of_its_ways_is() {
+    let mut c = Checked::default();
+    c.solid = vec![true, false, true, false, true, true, true];
+    let mut v = checked(shop(), &c);
+    let main = |v: &CanvasView| cells(v, 120).tracks.iter().filter(|t| t.lane == 0).map(|t| t.solid).collect::<Vec<_>>();
+    assert_eq!(main(&v), [true, true, false, true]);
+    assert!(v.select(2));
+    v.hide();
+    assert_eq!((main(&v), v.at()), (vec![true, false, true], 3), "check to total by way of price");
+}
+
+#[test]
+fn steps_pass_over_hidden_stops_and_the_last_one_stays() {
+    let mut v = view(shop());
+    assert!(v.select(4));
+    v.hide();
+    assert_eq!((v.at(), v.hidden(), v.stepping()), (5, 1, false));
+    assert!(v.step(Step::Back) && v.at() == 3 && !v.select(4));
+    for _ in 0..9 { v.hide(); }
+    assert_eq!((v.hidden(), v.at(), shown(&cells(&v, 120))), (5, 0, vec![0]), "down while there is one, then up; the last stays");
+}
+
+#[test]
+fn an_open_stop_shows_its_text_and_its_ends_in_full() {
+    let mut v = view(shop());
+    assert_eq!(said(&v, 1), ["check(cart)", "shop/cart.py:8", "empty: Nothing to pay"]);
+    assert_eq!(said(&v, 5), ["charge(total)  e.g. 14.40   You asked here", "paid · shop/pay.py:20", "declined: back to 2, check(cart)"], "its text stands at the right");
+    assert_eq!(stop(&cells(&v, 120), 5).controls.iter().map(|c| c.1).collect::<Vec<_>>(), ["Go to Code"]);
+    assert!(v.select(1));
+    v.toggle();
+    v.toggle();
+    assert!(v.select(0));
+    assert_eq!(said(&v, 1), ["check(cart)", "shop/cart.py:8", "empty: Nothing to pay", "The order stops here.", "Refuses what cannot be sold."]);
+    assert_eq!(rows(&cells(&v, 120).side), ["So far", "cart tea, mug", "Stop 1", "What the customer put in."]);
+    let c = cells(&v, 120);
+    assert_eq!(stop(&c, 5).back.iter().map(|(_, row)| *row).collect::<Vec<_>>(), [1], "a press on the way back goes there");
+    assert!(stop(&c, 1).card.is_some() && stop(&c, 2).card.is_none());
+}
+
+#[test]
+fn a_stop_says_when_only_where_the_way_parts() {
+    let v = view(shop());
+    assert_eq!(said(&v, 2), ["price  e.g. 12", "shop/price.py:3"], "the other way only ends: the label says nothing more");
+    assert_eq!(said(&v, 0), ["cart  e.g. tea, mug", "starts here · shop/cart.py:4"]);
+    assert_eq!(said(&v, 4), ["total  e.g. 0 → 14.4", "passed, merged · shop/cart.py:20"]);
+    let fork: Canvas = serde_json::from_value(json!({ "title": "Fork", "nodes": [{ "id": "a", "title": "a" }, { "id": "b", "title": "b" }, { "id": "c", "title": "c" }, { "id": "d", "title": "d" }],
+        "edges": [{ "from": "a", "to": "b", "label": "yes" }, { "from": "a", "to": "c", "label": "no" }, { "from": "b", "to": "d", "label": "done" }, { "from": "a", "to": "d", "label": "never" }, { "from": "b", "to": "d", "label": "tired" }] })).unwrap();
+    let v = view(fork);
+    let told: Vec<String> = (0..4).map(|row| said(&v, row).join(" / ")).collect();
+    assert!(told.contains(&"b / when yes".into()) && told.contains(&"c / when no".into()), "{told:?}");
+    assert!(told.iter().any(|t| t.starts_with("d / ") && t.contains("done or tired") && t.contains("when never")), "a way given twice says both labels: {told:?}");
+}
+
+#[test]
+fn a_drawn_value_is_always_an_example_and_the_code_behind_a_stop_is_watched() {
+    let mut c = Checked::default();
+    let canvas = shop();
+    c.fresh = canvas.nodes.iter().enumerate().map(|(i, n)| n.at.as_ref().map(|_| match i { 0 => Fresh::Moved { start: 9, end: 9 }, 1 => Fresh::Stale, _ => Fresh::Current })).collect();
+    let m = marks(&canvas, &c);
+    assert_eq!(m.stops.iter().map(|s| s.here).collect::<Vec<_>>(), [Here::Moved(9, 9), Here::Changed, Here::Nowhere, Here::Same, Here::Nowhere, Here::Same, Here::Same]);
+    assert!(m.stops.iter().all(|s| matches!(s.value, None | Some(Shown::Example(_)))) && m.stops[5].changes && !m.stops[0].changes);
+    assert_eq!((m.solid.len(), m.solid.contains(&true)), (7, false), "what was not checked is not confirmed");
+    let mut v = CanvasView::new(Arc::new(canvas.clone()), lines::layout(&canvas), m.clone());
+    assert_eq!((v.place(0), v.place(3)), (Some(("shop/cart.py", 9, 9)), None));
+    assert_eq!(said(&v, 0)[1], "starts here · shop/cart.py:9");
+    assert_eq!(said(&v, 1)[1], "shop/cart.py:8 · Changed since");
+    let mut gone = m;
+    gone.stops[6].here = Here::Gone;
+    v.redraw(Arc::new(canvas.clone()), lines::layout(&canvas), gone);
+    assert_eq!((v.place(5), said(&v, 5)), (None, vec!["charge(total)  e.g. 14.40   You asked here".into(), "paid · shop/pay.py:20 · Not found".into(), "declined: back to 2, check(cart)".into()]));
+}
+
+#[test]
+fn a_narrow_canvas_says_it_all_in_the_open_stops_card() {
+    let mut v = view(shop());
+    assert!(v.select(1));
+    v.set_snippets(vec![Snippet::new(1, 8, 8..13, &["    if not cart:".into(), "        stop()".into()], &[])]);
+    let c = cells(&v, 60);
+    assert!(c.side.is_empty());
+    assert_eq!(rows(&stop(&c, 1).pieces), ["check(cart)", "shop/cart.py:8", "empty: Nothing to pay", "The order stops here.", "Refuses what cannot be sold.", " 8 if not cart:", " 9     stop()", "So far", "cart tea, mug"]
+        .map(|r| r.trim_start().to_owned()));
+    assert!(!cells(&v, 100).side.is_empty());
+    assert!(stop(&cells(&v, 100), 1).high < stop(&c, 1).high);
+}
+
+#[test]
+fn a_snippet_drops_shared_indentation_and_hides_nothing() {
+    use lenz_content::highlight::Capture;
+    let s = Snippet::new(0, 7, 8..9, &["\tif x:".into(), String::new(), "\t\ty\u{202e}z".into()], &[vec![(1..3, Capture::Keyword)], vec![], vec![(2..3, Capture::Variable)]]);
+    assert_eq!(s.lines, ["if x:", "", "    y\u{fffd}z"]);
+    assert_eq!(s.spans, [vec![(0..2, Capture::Keyword)], vec![], vec![(4..5, Capture::Variable)]]);
+}
+
+#[test]
+fn a_redraw_keeps_what_the_user_did_by_id() {
+    let chain = |ids: &[&str]| -> Canvas {
+        let ways: Vec<_> = ids.windows(2).map(|w| json!({ "from": w[0], "to": w[1] })).collect();
+        serde_json::from_value(json!({ "title": "Chain", "nodes": ids.iter().map(|id| json!({ "id": id, "title": id })).collect::<Vec<_>>(), "edges": ways })).unwrap()
+    };
+    let mut v = view(chain(&["a", "b", "c", "d", "e"]));
+    v.toggle();
+    v.toggle();
+    for row in [2, 1] { assert!(v.select(row)); if row == 2 { v.toggle(); v.toggle(); } else { v.hide(); } }
+    assert!(v.step(Step::Last));
+    assert_eq!((open(&v), v.hidden(), v.at()), (vec![0, 2, 4], 1, 4));
+    let before = v.generation();
+    let next = chain(&["new", "b", "c", "a"]);
+    v.redraw(Arc::new(next.clone()), lines::layout(&next), marks(&next, &Checked::default()));
+    assert_eq!((open(&v), v.is_hidden(1), v.at(), v.stepping()), (vec![2, 3], true, 2, true), "a and c stay open, b hidden; e is gone and d, so c is the nearest");
+    assert!(v.generation() > before && v.snippets().is_empty());
+    // What is left may all have been hidden.
+    let last = chain(&["b"]);
+    v.redraw(Arc::new(last.clone()), lines::layout(&last), marks(&last, &Checked::default()));
+    assert_eq!((v.at(), v.hidden(), shown(&cells(&v, 80))), (0, 0, vec![0]));
+    let none = from_lineage(&lenz_agent::result::lineage::Lineage { nodes: vec![], edges: vec![], steps: vec![], focus: 0, format: 0, direction: lenz_agent::result::lineage::Direction::CameFrom }, String::new());
+    v.redraw(Arc::new(none), Default::default(), Default::default());
+    assert_eq!((v.at(), v.rows()), (0, 0));
+}

@@ -417,3 +417,62 @@ fn the_code_of_a_step_shows_around_its_lines_without_their_indentation() {
     assert_eq!(Code::wanted(1, 1), (1, 5));
     assert_eq!(Code::wanted(40, 900), (36, 56), "a step on a whole file reads a screen of it");
 }
+
+/// The trace's stops as its canvas shows them, by row.
+fn canvas_rows(v: &LineageView) -> (Vec<String>, crate::agent::canvas::Marks) {
+    let (canvas, marks) = v.drawing().unwrap();
+    let layout = crate::agent::canvas::lines::layout(&canvas);
+    (layout.order.iter().map(|i| canvas.nodes[*i].title.clone().unwrap()).collect(), marks)
+}
+
+#[test]
+fn a_trace_keeps_recorded_values_out_of_its_document() {
+    use crate::agent::canvas::{Here, Shown};
+    use crate::agent::recording::{Observed, Recorded, StepRecord};
+    let mut v = view();
+    let hits = |hits: &[&str], observed| Some(StepRecord { observed, hits: hits.iter().map(|h| (*h).to_owned()).collect(), hit: 0, example: None });
+    let mut steps = vec![None, hits(&["secret-7", "secret-8"], Observed::Recorded), hits(&[], Observed::NotReached), hits(&["secret-9"], Observed::Recorded)];
+    for (step, example) in steps.iter_mut().zip([None, Some("3"), Some("37"), Some("36")]) { if let Some(step) = step { step.example = example.map(str::to_owned); } }
+    v.record(Recorded { steps, summary: "Recorded".into() });
+    v.fresh = Some(Freshness { nodes: vec![Fresh::Moved { start: 7, end: 7 }, Fresh::Current, Fresh::Stale, Fresh::Current], edges: vec![] });
+    let (canvas, marks) = v.drawing().unwrap();
+    let json = serde_json::to_string(&canvas).unwrap();
+    assert!(!json.contains("secret") && json.contains("\"value\":\"3\"") && json.contains("\"after\":\"36\""), "{json}");
+    assert_eq!(marks.stops.iter().map(|s| s.value.clone().unwrap()).collect::<Vec<_>>(), [Shown::Example("12".into()),
+        Shown::Recorded { text: "secret-7".into(), hit: Some("hit 1 of 2".into()) }, Shown::Unreached, Shown::Recorded { text: "0 → secret-9".into(), hit: None }]);
+    assert_eq!(marks.stops.iter().map(|s| s.here).collect::<Vec<_>>(), [Here::Moved(7, 7), Here::Same, Here::Changed, Here::Same]);
+    assert_eq!(canvas.title, "Where did @total come from?");
+}
+
+#[test]
+fn a_wrong_sum_says_what_it_gives_and_a_start_says_where_from() {
+    use crate::agent::canvas::Shown;
+    let mut v = view();
+    let graph = v.graph.as_mut().unwrap();
+    (graph.nodes[0].source, graph.nodes[1].source) = (Some(SourceKind::Database), Some(SourceKind::Request));
+    graph.edges[0].support = Support::Verified;
+    graph.edges[1].evidence = Some("same event name \"order.paid\"".into());
+    let marks = v.drawing().unwrap().1;
+    assert_eq!(marks.stops[2].value, Some(Shown::Wrong { text: "37".into(), gives: "36".into() }));
+    assert_eq!(marks.stops.iter().map(|s| (s.word, s.changes)).collect::<Vec<_>>(), [("from the database", false), ("from the request", false), ("", false), ("", true)]);
+    assert_eq!((marks.solid.as_slice(), marks.stops[2].link.as_deref()), ([true, false, false].as_slice(), Some("Linked by the same event name \"order.paid\".")));
+    assert!(LineageView::new(1, v.question.clone(), "x".into(), None).drawing().is_none(), "nothing to draw without an answer");
+}
+
+#[test]
+fn a_trace_in_words_numbers_its_stops_as_the_canvas_does() {
+    let mut v = view();
+    // price goes a long way to the sum, qty straight into it: the canvas sets qty beside the sum, the steps put it second.
+    let graph = v.graph.as_mut().unwrap();
+    graph.nodes.push(node("net", NodeKind::Transform, "cart.rb", 3, "net", Some("10")));
+    graph.nodes.push(node("gross", NodeKind::Transform, "cart.rb", 4, "gross", Some("12")));
+    graph.edges = vec![edge(0, 4), edge(4, 5), edge(5, 2), edge(1, 2), edge(2, 3)];
+    graph.steps = vec![0, 1, 4, 5, 2, 3];
+    let rows = canvas_rows(&v).0;
+    assert_eq!(rows, ["price", "net", "gross", "qty", "price * qty", "@total"]);
+    let told = v.told(true).unwrap();
+    let names: Vec<&str> = told.lines().skip(1).map(|l| l.split('`').nth(1).unwrap()).collect();
+    assert_eq!(names, rows, "{told}");
+    assert!(told.contains("\n5. cart.rb:5 `price * qty` = 37 (gives 36) (merge, assigned from step 3, assigned from step 4"), "{told}");
+    assert_eq!((v.number(1), v.number(3), v.number(9)), (Some(4), Some(6), None));
+}

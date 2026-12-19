@@ -1,0 +1,638 @@
+//! What stands where on a canvas in a given width: each stop's mark, lines and text as placed pieces, for the window in
+//! pixels and for the terminal in cells. Every number of the look is in [`Sheet`] and [`Face`]; what a text measures comes
+//! from the one who draws it. Nothing is cut but a closed stop's long value: opening the stop shows it whole.
+use std::collections::HashMap;
+use std::ops::Range;
+
+use lenz_agent::result::canvas::Kind;
+use lenz_content::highlight::Capture;
+use lenz_content::wrap;
+
+use super::{CanvasView, Here, Shown, Snippet, named, one_row};
+use crate::agent::chat::rows::{visible, wrapped};
+use crate::agent::lineage::edge_label;
+use crate::session::CommandId;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Area { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+/// A font and its size. Title to Small, Tag, Head and Button are Plex Sans, 600 but for End and Small; Name, Value and Code
+/// are the editor's font, Name at 600; Reading is Literata.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Face { Title, Name, EndTitle, End, Small, Tag, Head, Button, Value, Code, Reading }
+
+impl Face {
+    /// The size of the letters and the height of a row, in the window.
+    pub const fn size(self) -> (f32, f32) {
+        match self {
+            Face::Title | Face::Name => (13.5, 22.),
+            Face::EndTitle => (13., 22.),
+            Face::End => (13., 18.),
+            Face::Small | Face::Value => (12.5, 18.),
+            Face::Tag => (11.5, 17.),
+            Face::Head => (15., 20.),
+            Face::Button => (13., 30.),
+            Face::Code => (12.5, 20.),
+            Face::Reading => (16., 25.),
+        }
+    }
+}
+
+/// The colour of a piece, of [`super::hues::Hues`]. Code and Number are the editor's own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tone { Ink, Soft, Ground, Yellow, Red, Code, Number }
+
+/// A ground or an outline under the text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Plate {
+    /// Around a value: an outline for an example, filled for what Lenz recorded, a red outline for one that does not add up.
+    Example,
+    Recorded,
+    Wrong,
+    /// Ink, under "You asked here".
+    Asked,
+    /// The editor's ground under code, and the stop's own line on it.
+    Code,
+    Lit,
+    /// Raised, around what is known so far.
+    Card,
+}
+
+/// What a text takes, in the units of the one who draws it.
+pub trait Measure {
+    fn width(&self, face: Face, text: &str) -> f32;
+    /// The rows of `text` in `room`, none empty but for an empty text. A word too long for a row breaks between letters.
+    fn wrap(&self, face: Face, text: &str, room: f32) -> Vec<Range<usize>>;
+}
+
+/// The terminal: every face is one cell high and as wide as its columns.
+pub struct Columns;
+impl Measure for Columns {
+    fn width(&self, _: Face, text: &str) -> f32 { wrap::width(text) as f32 }
+    fn wrap(&self, _: Face, text: &str, room: f32) -> Vec<Range<usize>> { wrapped(text, room.max(1.) as usize) }
+}
+
+/// The measures of the page. Areas are as the window has them at the editor's default size; `zoom` is applied at the end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sheet {
+    zoom: f32,
+    cells: bool,
+    /// The first lane's middle, from one lane to the next, and the least that may become; from the last lane to the text.
+    lane: f32,
+    step: f32,
+    step_least: f32,
+    text: f32,
+    /// The text's room before the lanes move together for it, the least there ever is, and the free space at the right.
+    room: f32,
+    room_least: f32,
+    right: f32,
+    /// The page is never wider; from `two` on it has a column at the right, so wide and so far from the stops.
+    most: f32,
+    two: f32,
+    side: f32,
+    side_gap: f32,
+    /// A stop's mark, one where a value starts, the asked one; an end of its own; their middle below the row's top.
+    mark: f32,
+    start: f32,
+    asked: f32,
+    bar: [f32; 2],
+    centre: f32,
+    /// A row's space above and below, below when open, and its least height, for an end of its own too.
+    above: f32,
+    below: f32,
+    below_open: f32,
+    least: f32,
+    least_end: f32,
+    /// Between pieces beside and under each other; between the parts of an open stop.
+    gap: [f32; 2],
+    part: f32,
+    chip: [f32; 2],
+    tag: f32,
+    /// How far an open stop's card reaches past its text and its row, at the left, top, right and bottom.
+    card: [f32; 4],
+    /// Above and below a snippet's lines; its numbers' column, and the space after them.
+    code: f32,
+    number: f32,
+    number_gap: f32,
+    /// A sign under a stop, with the space after it.
+    sign: f32,
+    sign_gap: f32,
+    button: f32,
+    /// The card "So far": its padding and its rows.
+    known: [f32; 2],
+    known_row: f32,
+}
+
+impl Sheet {
+    /// The window, where the editor's font is `zoom` times its default size.
+    pub fn window(zoom: f32) -> Sheet {
+        Sheet { zoom, cells: false, lane: 60., step: 32., step_least: 12., text: 40., room: 240., room_least: 24., right: 32., most: 1180., two: 840., side: 320., side_gap: 40.,
+            mark: 18., start: 22., asked: 24., bar: [18., 8.], centre: 13., above: 2., below: 10., below_open: 16., least: 44., least_end: 30., gap: [10., 2.], part: 8., chip: [7., 1.], tag: 8.,
+            card: [14., 5., 12., 3.], code: 6., number: 38., number_gap: 14., sign: 22., sign_gap: 8., button: 11., known: [16., 13.], known_row: 21. }
+    }
+
+    /// The terminal: one row for a row of text, one free row between stops.
+    pub fn cells() -> Sheet {
+        Sheet { zoom: 1., cells: true, lane: 1., step: 2., step_least: 1., text: 2., room: 24., room_least: 2., right: 1., most: 150., two: 100., side: 34., side_gap: 3.,
+            mark: 1., start: 1., asked: 1., bar: [1., 1.], centre: 0.5, above: 0., below: 1., below_open: 1., least: 2., least_end: 2., gap: [2., 0.], part: 0., chip: [0., 0.], tag: 1.,
+            card: [1., 0., 1., 0.], code: 0., number: 4., number_gap: 1., sign: 1., sign_gap: 1., button: 0., known: [0., 0.], known_row: 1. }
+    }
+
+    fn row(&self, face: Face) -> f32 { if self.cells { 1. } else { face.size().1 } }
+}
+
+/// Text at its place, in one face and tone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Piece {
+    pub area: Area,
+    pub face: Face,
+    pub tone: Tone,
+    pub text: String,
+    pub spans: Vec<(Range<usize>, Capture)>,
+}
+
+/// A stop's mark on its lines.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mark {
+    pub area: Area,
+    /// Its line's, as in [`super::lines::Lane::hue`].
+    pub hue: Option<u8>,
+    pub filled: bool,
+    /// The user is on it.
+    pub ring: bool,
+    /// The value changes here.
+    pub square: bool,
+    /// A value starts here.
+    pub dot: bool,
+    /// An end of its own: a bar across its line.
+    pub bar: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StopBox {
+    pub row: usize,
+    pub top: f32,
+    pub high: f32,
+    pub mark: Mark,
+    /// The raised ground of an open stop.
+    pub card: Option<Area>,
+    pub plates: Vec<(Area, Plate)>,
+    pub pieces: Vec<Piece>,
+    /// Under a stop, before its text: an end, or with `true` a way back.
+    pub signs: Vec<(Area, bool)>,
+    pub controls: Vec<(CommandId, &'static str, Area)>,
+    /// A press there goes to that row.
+    pub back: Vec<(Area, usize)>,
+    /// The user has not come to it yet: it recedes.
+    pub ahead: bool,
+}
+
+/// A line between two shown stops that follow each other on it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Track {
+    pub lane: usize,
+    pub x: f32,
+    pub top: f32,
+    pub end: f32,
+    /// None for the line of an end of its own, which is thinner.
+    pub hue: Option<u8>,
+    pub again: bool,
+    /// Lenz confirms every way on it.
+    pub solid: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Chart {
+    pub stops: Vec<StopBox>,
+    pub tracks: Vec<Track>,
+    /// The column at the right: what is known so far, and the text of the stop the user is on. It starts at the page's top,
+    /// wherever the stops are scrolled to.
+    pub side: Vec<Piece>,
+    pub side_card: Option<Area>,
+    pub side_high: f32,
+    pub high: f32,
+}
+
+/// `view` in `width`: the same for the same two.
+pub fn chart(view: &CanvasView, width: f32, sheet: &Sheet, m: &dyn Measure) -> Chart {
+    let zoom = sheet.zoom;
+    if view.rows() == 0 { return Chart::default(); }
+    let mut chart = Page::new(view, (width / zoom).min(sheet.most), sheet, &Zoomed { m, zoom }).draw();
+    if zoom != 1. { chart.grow(zoom); }
+    chart
+}
+
+/// A measure in the sheet's units.
+struct Zoomed<'a> { m: &'a dyn Measure, zoom: f32 }
+impl Measure for Zoomed<'_> {
+    fn width(&self, face: Face, text: &str) -> f32 { self.m.width(face, text) / self.zoom }
+    fn wrap(&self, face: Face, text: &str, room: f32) -> Vec<Range<usize>> { self.m.wrap(face, text, room * self.zoom) }
+}
+
+impl Area {
+    fn grow(&mut self, zoom: f32) { for v in [&mut self.x, &mut self.y, &mut self.w, &mut self.h] { *v *= zoom; } }
+}
+
+impl Chart {
+    fn grow(&mut self, zoom: f32) {
+        for stop in &mut self.stops {
+            stop.top *= zoom;
+            stop.high *= zoom;
+            stop.mark.area.grow(zoom);
+            let areas = stop.card.iter_mut().chain(stop.plates.iter_mut().map(|p| &mut p.0)).chain(stop.pieces.iter_mut().map(|p| &mut p.area));
+            areas.chain(stop.signs.iter_mut().map(|s| &mut s.0)).chain(stop.controls.iter_mut().map(|c| &mut c.2)).chain(stop.back.iter_mut().map(|b| &mut b.0)).for_each(|a| a.grow(zoom));
+        }
+        for t in &mut self.tracks { for v in [&mut t.x, &mut t.top, &mut t.end] { *v *= zoom; } }
+        self.side.iter_mut().map(|p| &mut p.area).chain(&mut self.side_card).for_each(|a| a.grow(zoom));
+        self.side_high *= zoom;
+        self.high *= zoom;
+    }
+}
+
+/// Sets text into a column, from the top down.
+struct Pen<'a> {
+    s: &'a Sheet,
+    m: &'a dyn Measure,
+    x: f32,
+    w: f32,
+    y: f32,
+    /// What the row under way has taken of the width, and its height.
+    used: f32,
+    high: f32,
+    pieces: Vec<Piece>,
+    plates: Vec<(Area, Plate)>,
+}
+
+impl<'a> Pen<'a> {
+    fn new(s: &'a Sheet, m: &'a dyn Measure, x: f32, w: f32, y: f32) -> Pen<'a> { Pen { s, m, x, w: w.max(s.room_least), y, used: 0., high: 0., pieces: Vec::new(), plates: Vec::new() } }
+
+    fn end_row(&mut self) { (self.y, self.used, self.high) = (self.y + self.high, 0., 0.); }
+
+    fn piece(&mut self, x: f32, y: f32, face: Face, tone: Tone, text: &str, spans: Vec<(Range<usize>, Capture)>) -> f32 {
+        let w = self.m.width(face, text);
+        if !text.is_empty() { self.pieces.push(Piece { area: Area { x, y, w, h: self.s.row(face) }, face, tone, text: text.to_owned(), spans }); }
+        w
+    }
+
+    /// `parts` as one text in rows of their own, each part in its tone; the rows stand `indent` from the left and `high` apart.
+    fn rows(&mut self, face: Face, indent: f32, high: f32, parts: &[(Tone, &str)], spans: &[(Range<usize>, Capture)]) {
+        self.end_row();
+        let text: String = parts.iter().map(|(_, part)| *part).collect();
+        for row in self.m.wrap(face, &text, (self.w - indent).max(self.s.room_least)) {
+            let (mut x, mut from) = (self.x + indent, 0);
+            let end = row.start + text.get(row.clone()).unwrap_or_default().trim_end().len();
+            for (tone, part) in parts {
+                let at = row.start.max(from)..end.min(from + part.len());
+                from += part.len();
+                if let Some(shown) = text.get(at.clone()).filter(|t| !t.is_empty()) { x += self.piece(x, self.y, face, *tone, shown, cut(spans, &at)); }
+            }
+            self.y += high;
+        }
+    }
+
+    fn text(&mut self, face: Face, tone: Tone, text: &str) { self.rows(face, 0., self.s.row(face), &[(tone, text)], &[]); }
+
+    /// A text of more than one paragraph.
+    fn paragraphs(&mut self, face: Face, indent: f32, tone: Tone, text: &str) {
+        let text = visible(text.trim()).replace('\t', " ");
+        for line in text.split('\n') { self.rows(face, indent, self.s.row(face), &[(tone, line)], &[]); }
+    }
+
+    /// Goes on in the row under way where there is room for all of `text`, else in a new one, at most `most` rows of it. `lead`
+    /// stands before it, small and soft.
+    fn beside(&mut self, face: Face, tone: Tone, lead: &str, text: &str, plate: Option<Plate>, most: usize) {
+        let [pad, rise] = match plate { None => [0.; 2], Some(Plate::Asked) => [self.s.tag, 0.], Some(_) => self.s.chip };
+        let (mut before, line) = (self.m.width(Face::Small, lead), self.s.row(face));
+        let one = self.m.width(face, text) + before + 2. * pad;
+        if self.used > 0. {
+            if self.used + self.s.gap[0] + one <= self.w { self.used += self.s.gap[0]; } else { self.end_row(); self.y += self.s.gap[1]; }
+        }
+        let left = self.x + self.used;
+        let mut room = self.w - self.used - 2. * pad - before;
+        let fits = self.used + one <= self.w + 0.01;
+        // In the middle of the row it goes on.
+        let top = self.y + ((self.high - line - 2. * rise) / 2.).max(0.);
+        let mut y = top + rise;
+        if !lead.is_empty() {
+            self.piece(left + pad, y, Face::Small, Tone::Soft, lead, Vec::new());
+            // Hardly anything fits beside it: the text goes under it.
+            if !fits && room < before { y += line; room += before; before = 0.; }
+        }
+        let mut rows = if fits { std::iter::once(0..text.len()).collect() } else { self.m.wrap(face, text, room.max(self.s.room_least)) };
+        let whole = rows.len() <= most;
+        rows.truncate(most);
+        let (count, mut widest) = (rows.len(), 0f32);
+        for (n, row) in rows.into_iter().enumerate() {
+            let shown = text.get(row).unwrap_or_default().trim_end();
+            let shown = if n + 1 == count && !whole { self.shorten(face, shown, room) } else { shown.to_owned() };
+            widest = widest.max(self.piece(left + pad + before, y, face, tone, &shown, Vec::new()));
+            y += line;
+        }
+        let w = if fits { one } else { widest.max(self.m.width(Face::Small, lead) - before) + before + 2. * pad };
+        if let Some(plate) = plate { self.plates.push((Area { x: left, y: top, w, h: y + rise - top }, plate)); }
+        (self.used, self.high) = (if fits { self.used + one } else { self.w }, self.high.max(y + rise - self.y));
+    }
+
+    /// `text` with an ellipsis after as much of it as fits.
+    fn shorten(&self, face: Face, text: &str, room: f32) -> String {
+        let mut text = format!("{text}…");
+        while self.m.width(face, &text) > room && text.len() > '…'.len_utf8() { text.truncate(text.len() - '…'.len_utf8()); text.pop(); text.push('…'); }
+        text
+    }
+
+    fn value(&mut self, value: &Shown, most: usize) {
+        match value {
+            Shown::Example(text) => self.beside(Face::Value, Tone::Ink, "e.g. ", &one_row(text), Some(Plate::Example), most),
+            Shown::Recorded { text, hit } => {
+                self.beside(Face::Value, Tone::Ink, "", &one_row(text), Some(Plate::Recorded), most);
+                if let Some(hit) = hit { self.beside(Face::Small, Tone::Soft, "", &one_row(hit), None, usize::MAX); }
+            }
+            Shown::Wrong { text, gives } => {
+                self.beside(Face::Value, Tone::Ink, "", &one_row(text), Some(Plate::Wrong), most);
+                self.beside(Face::Small, Tone::Red, "", &format!("gives {}", one_row(gives)), None, usize::MAX);
+            }
+            Shown::Unreached => self.beside(Face::Small, Tone::Soft, "", "not reached in this run", None, usize::MAX),
+        }
+    }
+
+    /// What is known at the stop the user is on.
+    fn so_far(&mut self, known: &[(String, Shown)]) {
+        for (name, value) in known {
+            let (tone, text, gives) = match value { Shown::Wrong { text, gives } => (Tone::Red, text, format!(" gives {}", one_row(gives))), Shown::Example(text) | Shown::Recorded { text, .. } => (Tone::Ink, text, String::new()), Shown::Unreached => continue };
+            self.rows(Face::Value, 0., self.s.known_row, &[(Tone::Soft, name), (tone, &format!(" {}", one_row(text))), (Tone::Red, &gives)], &[]);
+        }
+    }
+
+    fn snippet(&mut self, snippet: &Snippet) {
+        self.end_row();
+        let (top, s) = (self.y, self.s);
+        self.y += s.code;
+        // The numbers' column grows with the file.
+        let last = snippet.first as usize + snippet.lines.len();
+        let number = s.number.max(self.m.width(Face::Code, &last.to_string()));
+        for (i, line) in snippet.lines.iter().enumerate() {
+            let (n, from) = (snippet.first + i as u32, self.y);
+            let text = n.to_string();
+            self.piece(self.x + number - self.m.width(Face::Code, &text), from, Face::Code, Tone::Number, &text, Vec::new());
+            self.rows(Face::Code, number + s.number_gap, s.row(Face::Code), &[(Tone::Code, line)], snippet.spans.get(i).map_or(&[], Vec::as_slice));
+            if snippet.own.len() == 1 && snippet.own.contains(&n) { self.plates.push((Area { x: self.x, y: from, w: self.w, h: self.y - from }, Plate::Lit)); }
+        }
+        self.y += s.code;
+        // The ground comes before the line lit on it.
+        let lit = self.plates.iter().rposition(|(a, p)| *p == Plate::Lit && a.y >= top).unwrap_or(self.plates.len());
+        self.plates.insert(lit, (Area { x: self.x, y: top, w: self.w, h: self.y - top }, Plate::Code));
+    }
+}
+
+/// The part of `spans` within `at`, counted from its start.
+fn cut(spans: &[(Range<usize>, Capture)], at: &Range<usize>) -> Vec<(Range<usize>, Capture)> {
+    spans.iter().map(|(span, capture)| (span.start.max(at.start)..span.end.min(at.end), *capture)).filter(|(span, _)| span.start < span.end).map(|(span, capture)| (span.start - at.start..span.end - at.start, capture)).collect()
+}
+
+/// Whether a title is a name or an expression of the code rather than words.
+pub fn is_code(title: &str) -> bool {
+    // What stands in quotes or brackets may be words in code too.
+    let mut bare = String::new();
+    let mut quoted = title.split('"');
+    while let Some(part) = quoted.next() { bare.push_str(part); quoted.next(); }
+    for [from, to] in [['{', '}'], ['(', ')']] {
+        if let (Some(a), Some(b)) = (bare.find(from), bare.rfind(to)) && a < b { bare.replace_range(a..=b, ""); }
+    }
+    let letters: Vec<char> = bare.chars().collect();
+    let word = |c: Option<&char>| c.is_some_and(char::is_ascii_alphabetic);
+    let words = letters.windows(5).any(|w| *w.get(2).unwrap_or(&'.') == ' ' && [0, 1, 3, 4].iter().all(|i| word(w.get(*i))));
+    let prose = letters.windows(4).any(|w| matches!(w, [a, ':' | ',', ' ', b] if a.is_ascii_alphanumeric() && b.is_ascii_alphabetic()));
+    let name = || title.starts_with(|c: char| c.is_ascii_lowercase()) && title.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+    !words && !prose && (title.contains(['.', '_', '(', ':']) || name())
+}
+
+/// A chart in the making.
+struct Page<'a> {
+    view: &'a CanvasView,
+    s: &'a Sheet,
+    m: &'a dyn Measure,
+    /// From one lane to the next; where the text starts and what room it has; where the column at the right starts.
+    step: f32,
+    left: f32,
+    room: f32,
+    side: Option<f32>,
+    /// By the rows they join: whether Lenz confirms the way, and all its labels.
+    ways: HashMap<(usize, usize), (bool, Vec<&'a str>)>,
+}
+
+impl<'a> Page<'a> {
+    fn new(view: &'a CanvasView, width: f32, s: &'a Sheet, m: &'a dyn Measure) -> Page<'a> {
+        let side = (width >= s.two).then_some(width - s.right - s.side);
+        let right = side.map_or(width - s.right, |side| side - s.side_gap);
+        let lanes = view.layout.wide.saturating_sub(1) as f32;
+        let free = right - s.lane - s.text - s.room;
+        let step = if lanes * s.step > free { let step = (free / lanes).clamp(s.step_least, s.step); if s.cells { step.floor() } else { step } } else { s.step };
+        let left = s.lane + lanes * step + s.text;
+        let row: HashMap<&str, usize> = (0..view.rows()).filter_map(|row| Some((view.node(row)?.id.as_str(), row))).collect();
+        let mut ways: HashMap<(usize, usize), (bool, Vec<&str>)> = HashMap::new();
+        for (i, e) in view.canvas.edges.iter().enumerate() {
+            let (Some(from), Some(to)) = (row.get(e.from.as_str()), row.get(e.to.as_str())) else { continue };
+            let way = ways.entry((*from, *to)).or_default();
+            way.0 |= view.marks.solid.get(i).copied().unwrap_or(false);
+            if let Some(label) = e.label.as_deref().map(str::trim).filter(|l| !l.is_empty() && !way.1.contains(l)) { way.1.push(label); }
+        }
+        Page { view, s, m, step, left, room: (right - left).max(s.room_least), side, ways }
+    }
+
+    fn x(&self, lane: usize) -> f32 { self.s.lane + lane as f32 * self.step }
+
+    fn draw(self) -> Chart {
+        let (view, s) = (self.view, self.s);
+        // The card of an open first stop reaches above its row.
+        let (mut stops, mut y) = (Vec::with_capacity(view.rows()), s.card[1]);
+        let mut centre = HashMap::new();
+        for row in (0..view.rows()).filter(|row| !view.is_hidden(*row)) {
+            let stop = self.stop(row, y);
+            centre.insert(row, y + s.centre);
+            y += stop.high;
+            stops.push(stop);
+        }
+        let mut tracks = Vec::new();
+        let mut meets: HashMap<usize, Vec<usize>> = HashMap::new();
+        for line in &view.layout.lines {
+            if !line.stops.is_empty() && line.stops.iter().all(|row| view.is_hidden(*row)) { continue; }
+            let path: Vec<usize> = line.from.into_iter().chain(line.stops.iter().copied()).chain(line.to).collect();
+            let shown: Vec<usize> = (0..path.len()).filter(|i| path.get(*i).is_some_and(|row| !view.is_hidden(*row))).collect();
+            for pair in shown.windows(2) {
+                let &[a, b] = pair else { continue };
+                let (Some(&from), Some(&to), Some(through)) = (path.get(a), path.get(b), path.get(a..=b)) else { continue };
+                let solid = through.windows(2).all(|w| matches!(w, [a, b] if self.ways.get(&(*a, *b)).is_some_and(|way| way.0)));
+                let (Some(&top), Some(&end)) = (centre.get(&from), centre.get(&to)) else { continue };
+                tracks.push(Track { lane: line.lane, x: self.x(line.lane), top, end, hue: line.hue, again: line.again, solid });
+                for row in [from, to] { meets.entry(row).or_default().push(line.lane); }
+            }
+        }
+        for stop in &mut stops { stop.mark = self.mark(stop, meets.get(&stop.row).map_or(&[], Vec::as_slice)); }
+        let mut chart = Chart { stops, tracks, high: y, ..Chart::default() };
+        if let Some(x) = self.side { self.side(x, &mut chart); }
+        chart
+    }
+
+    /// Whether a stop is an end of its own: a check that ends there, on a line of its own.
+    fn is_end(&self, row: usize) -> bool { self.view.layout.of.get(row).and_then(|line| self.view.layout.lines.get(*line)).is_some_and(|line| line.hue.is_none()) }
+
+    fn starts(&self, row: usize) -> bool { !self.view.layout.ways.iter().any(|w| w.to == row) }
+
+    /// Across every lane that meets there.
+    fn mark(&self, stop: &StopBox, meets: &[usize]) -> Mark {
+        let (view, s, row) = (self.view, self.s, stop.row);
+        let Some(line) = view.layout.of.get(row).and_then(|line| view.layout.lines.get(*line)) else { return Mark::default() };
+        let (asked, here) = (self.asked(row), row == view.at);
+        let (dot, bar) = (self.starts(row), line.hue.is_none());
+        let y = stop.top + s.centre;
+        if bar { let [w, h] = s.bar; return Mark { area: Area { x: self.x(line.lane) - w / 2., y: y - h / 2., w, h }, bar, ring: here, ..Mark::default() }; }
+        let (a, b) = meets.iter().fold((line.lane, line.lane), |(a, b), lane| (a.min(*lane), b.max(*lane)));
+        let size = if asked { s.asked } else if dot { s.start } else { s.mark };
+        Mark { area: Area { x: self.x(a) - size / 2., y: y - size / 2., w: self.x(b) - self.x(a) + size, h: size }, hue: line.hue, filled: asked || here, ring: here, square: view.stop(row).is_some_and(|s| s.changes), dot, bar }
+    }
+
+    fn asked(&self, row: usize) -> bool { self.view.canvas.asked.is_some() && self.view.node(row).map(|n| &n.id) == self.view.canvas.asked.as_ref() }
+
+    /// When the ways into a stop are taken. "When" only where the stop before has another way; and where every other way of it
+    /// just ends, the label says nothing that those ends do not.
+    fn when(&self, row: usize, when: &str) -> String {
+        let layout = &self.view.layout;
+        let into: Vec<_> = layout.ways.iter().filter(|w| w.to == row).collect();
+        let out = |from: usize| layout.ways.iter().filter(|w| w.from == from).count();
+        let ends = |from: usize| layout.ends.iter().filter(|e| e.at == from).count();
+        into.iter().filter(|w| !(into.len() == 1 && ends(w.from) > 0 && out(w.from) == 1)).filter_map(|w| {
+            let label = self.ways.get(&(w.from, w.to)).filter(|way| !way.1.is_empty())?.1.join(" or ");
+            Some(if out(w.from) + ends(w.from) > 1 { format!("{when}{label}") } else { label })
+        }).collect::<Vec<_>>().join(", or ")
+    }
+
+    /// Where a value comes from, and how it came here.
+    fn word(&self, row: usize) -> String {
+        let layout = &self.view.layout;
+        let mut words: Vec<&str> = self.view.stop(row).map(|s| s.word).filter(|w| !w.is_empty()).into_iter().collect();
+        let leads = layout.ways.iter().any(|w| w.from == row) || layout.ends.iter().any(|e| e.at == row);
+        if words.is_empty() && self.starts(row) && leads { words.push("starts here"); }
+        for kind in layout.ways.iter().filter(|w| w.to == row).filter_map(|w| self.view.canvas.edges.get(w.edge)?.kind) { if !words.contains(&edge_label(kind)) { words.push(edge_label(kind)); } }
+        words.join(", ")
+    }
+
+    fn place(&self, row: usize) -> Option<String> {
+        let at = self.view.node(row)?.at.as_ref()?;
+        Some(one_row(&format!("{}:{}", at.file, self.view.place(row).map_or(at.lines[0], |(_, line, _)| line))))
+    }
+
+    fn stop(&self, row: usize, top: f32) -> StopBox {
+        let (view, s) = (self.view, self.s);
+        let mut out = StopBox { row, top, ahead: view.stepping && row > view.at, ..StopBox::default() };
+        let (Some(node), Some(stop)) = (view.node(row), view.stop(row)) else { return out };
+        let (open, end) = (view.is_open(row), self.is_end(row));
+        let mut pen = Pen::new(s, self.m, self.left, self.room, top + s.above);
+
+        let (title, when) = (view.title(row), one_row(&self.when(row, if end { "" } else { "when " })));
+        if end {
+            let when = if when.is_empty() { String::new() } else { format!("{when}: ") };
+            pen.rows(Face::EndTitle, 0., s.row(Face::EndTitle), &[(Tone::Soft, &when), (Tone::Soft, &title)], &[]);
+        } else {
+            let face = if node.kind != Kind::Note && is_code(&title) { Face::Name } else { Face::Title };
+            pen.beside(face, Tone::Ink, "", &title, None, usize::MAX);
+        }
+        if let Some(value) = &stop.value { pen.value(value, if open { usize::MAX } else { 2 }); }
+        if self.asked(row) { pen.beside(Face::Tag, Tone::Ground, "", "You asked here", Some(Plate::Asked), usize::MAX); }
+        let place = self.place(row).unwrap_or_default();
+        let told = if end { vec![place] } else { vec![when, self.word(row), place] };
+        let told = told.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
+        let lost = match stop.here { Here::Changed => "Changed since", Here::Gone => "Not found", _ => "" };
+        let apart = if told.is_empty() || lost.is_empty() { "" } else { " · " };
+        if !told.is_empty() || !lost.is_empty() { pen.rows(Face::Small, 0., s.row(Face::Small), &[(Tone::Soft, &told), (Tone::Soft, apart), (Tone::Yellow, lost)], &[]); }
+        self.ends(row, open, &mut pen, &mut out);
+        if open { self.inside(row, &mut pen, &mut out); }
+
+        pen.end_row();
+        out.high = (pen.y - top + if open { s.below_open } else { s.below }).max(if end { s.least_end } else { s.least });
+        if open {
+            let [left, above, right, below] = s.card;
+            out.card = Some(Area { x: self.left - left, y: top - above, w: self.room + left + right, h: out.high + above - below });
+        }
+        (out.pieces, out.plates) = (pen.pieces, pen.plates);
+        if out.ahead { for p in &mut out.pieces { if matches!(p.tone, Tone::Ink | Tone::Code) { p.tone = Tone::Soft; } p.spans.clear(); } }
+        out
+    }
+
+    /// The ways that end early or go back, under the stop they leave.
+    fn ends(&self, row: usize, open: bool, pen: &mut Pen<'_>, out: &mut StopBox) {
+        let (view, s) = (self.view, self.s);
+        for end in view.layout.ends.iter().filter(|e| e.at == row) {
+            let Some(edge) = view.canvas.edges.get(end.edge) else { continue };
+            let Some(to) = view.canvas.nodes.iter().find(|n| n.id == edge.to) else { continue };
+            let label = edge.label.as_deref().map(one_row).filter(|l| !l.is_empty()).map_or_else(String::new, |l| format!("{l}: "));
+            let title = match end.back { Some(back) => format!("back to {}, {}", back + 1, named(to)), None => named(to) };
+            pen.end_row();
+            if !s.cells { pen.y += 3.; }
+            let (from, indent) = (pen.y, s.sign + s.sign_gap);
+            out.signs.push((Area { x: pen.x, y: from, w: s.sign, h: s.row(Face::End) }, end.back.is_some()));
+            pen.rows(Face::End, indent, s.row(Face::End), &[(Tone::Soft, &label), (Tone::Ink, &title)], &[]);
+            match (end.back, &to.text) {
+                (Some(back), _) => out.back.push((Area { x: pen.x, y: from, w: pen.w, h: pen.y - from }, back)),
+                (None, Some(text)) if open && to.title.is_some() => pen.paragraphs(Face::Small, indent, Tone::Soft, text),
+                _ => {}
+            }
+        }
+    }
+
+    /// What only an open stop shows.
+    fn inside(&self, row: usize, pen: &mut Pen<'_>, out: &mut StopBox) {
+        let (view, s) = (self.view, self.s);
+        let here = row == view.at;
+        let part = |pen: &mut Pen<'_>| { pen.end_row(); pen.y += s.part; };
+        // The text of the stop the user is on stands at the right where there is a column for it.
+        if let Some(text) = self.text(row).filter(|_| !here || self.side.is_none()) { part(pen); pen.paragraphs(Face::Reading, 0., Tone::Ink, text); }
+        if let Some(link) = view.stop(row).and_then(|s| s.link.as_ref()) { part(pen); pen.text(Face::Small, Tone::Soft, &one_row(link)); }
+        if let Some(snippet) = view.snippets.iter().find(|s| s.row == row && !s.lines.is_empty()) {
+            part(pen);
+            if view.node(row).is_some_and(|n| n.code.is_some()) { pen.text(Face::Small, Tone::Soft, "Not written yet"); }
+            pen.snippet(snippet);
+        }
+        if !here { return; }
+        let known = if self.side.is_none() { view.so_far() } else { Vec::new() };
+        if !known.is_empty() {
+            part(pen);
+            pen.text(Face::Head, Tone::Ink, "So far");
+            pen.so_far(&known);
+        }
+        if view.place(row).is_some() {
+            part(pen);
+            let label = "Go to Code";
+            let w = (self.m.width(Face::Button, label) + 2. * s.button).min(pen.w);
+            out.controls.push((CommandId::OpenResultCode, label, Area { x: pen.x, y: pen.y, w, h: s.row(Face::Button) }));
+            pen.y += s.row(Face::Button);
+        }
+    }
+
+    /// A stop's own words, unless they are its title already.
+    fn text(&self, row: usize) -> Option<&'a str> { let node = self.view.node(row)?; node.title.as_ref()?; node.text.as_deref().filter(|t| !t.trim().is_empty()) }
+
+    fn side(&self, x: f32, chart: &mut Chart) {
+        let (view, s) = (self.view, self.s);
+        let [pad, rise] = s.known;
+        let mut pen = Pen::new(s, self.m, x + pad, s.side - 2. * pad, rise);
+        let known = view.so_far();
+        if !known.is_empty() {
+            pen.text(Face::Head, Tone::Ink, "So far");
+            if !s.cells {
+                let told = "what is known at this stop";
+                pen.piece(pen.x + pen.w - self.m.width(Face::Small, told), pen.y - 19., Face::Small, Tone::Soft, told, Vec::new());
+                pen.y += 6.;
+            }
+            pen.so_far(&known);
+            pen.y += rise;
+            chart.side_card = Some(Area { x, y: 0., w: s.side, h: pen.y });
+            pen.y += if s.cells { 1. } else { 14. };
+        }
+        if let Some(text) = self.text(view.at) {
+            pen.text(Face::Small, Tone::Soft, &format!("Stop {}", view.at + 1));
+            if !s.cells { pen.y += 4.; }
+            pen.paragraphs(Face::Reading, 0., Tone::Ink, text);
+        }
+        (chart.side, chart.side_high) = (pen.pieces, pen.y);
+    }
+}

@@ -146,9 +146,10 @@ impl LineageView {
     pub fn told(&self, recorded: bool) -> Option<String> {
         let graph = self.graph.as_ref()?;
         let examples = self.examples();
-        let number = |node: usize| graph.steps.iter().position(|n| *n == node).map(|at| at + 1);
+        let order = self.canvas_order();
+        let number = |node: usize| order.iter().position(|n| *n == node).map(|at| at + 1);
         let mut out = format!("Lineage: {}", one_line(&self.title()));
-        for (at, &node) in graph.steps.iter().enumerate() {
+        for (at, &node) in order.iter().enumerate() {
             let (Some(step), Some((file, line, _))) = (graph.nodes.get(node), self.lines(node)) else { continue };
             let value = match self.recorded(node) {
                 Some(_) if recorded => self.value(node).map(|(v, _)| format!("{v} (recorded in a real run)")),

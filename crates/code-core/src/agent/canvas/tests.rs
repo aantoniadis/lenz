@@ -6,6 +6,9 @@ use serde_json::Value;
 
 use super::lines::{Layout, layout};
 
+mod chart;
+mod view;
+
 /// The layouts of the approved pictures, as their script worked them out: real traces and drawings of Lenz's own code, and
 /// generated graphs. Stops are numbers; nothing of what they said is kept.
 const STEPS: &str = include_str!("goldens/steps.jsonl");
@@ -161,5 +164,37 @@ fn canvas_layout_perf() {
     for (name, canvases) in cases {
         let slowest = canvases.iter().map(|c| (0..3).map(|_| { let t = std::time::Instant::now(); std::hint::black_box(layout(c)); t.elapsed() }).min().unwrap()).max().unwrap();
         println!("canvas_layout {name}: slowest {:.3} ms", slowest.as_secs_f64() * 1e3);
+        let views: Vec<_> = canvases.into_iter().map(|c| { let (layout, marks) = (layout(&c), super::marks(&c, &Default::default())); super::CanvasView::new(c.into(), layout, marks) }).collect();
+        let slowest = views.iter().map(|v| (0..3).map(|_| { let t = std::time::Instant::now(); std::hint::black_box(super::chart::chart(v, 120., &super::chart::Sheet::cells(), &super::chart::Columns)); t.elapsed() }).min().unwrap()).max().unwrap();
+        println!("canvas_chart {name}: slowest {:.3} ms", slowest.as_secs_f64() * 1e3);
     }
+}
+
+/// The colours of the approved look, worked out by its script from each theme, and from three made up to be hard.
+#[test]
+fn the_colours_are_the_spikes() {
+    use lenz_content::theme::{DARCULA, LIGHT, Palette, builtin, builtin_entries, contrast};
+    let channels = |c: u32| [16, 8, 0].map(|shift| i64::from(c >> shift & 255));
+    let washed: [u32; 16] = std::array::from_fn(|i| if i % 2 == 1 { 0xDCE8E0 } else { 0xE8DCC8 });
+    let mut seen = 0;
+    for line in include_str!("goldens/hues.txt").lines().filter(|l| !l.starts_with('#')) {
+        let (name, colours) = line.rsplit_once(": ").unwrap();
+        let p = match name {
+            "made up: all grey" => Palette { bg: 0x101010, sel_bg: 0x333333, terminal: [0x8A8A8A; 16], ..DARCULA },
+            "made up: all green" => Palette { bg: 0x020A02, sel_bg: 0x0B3B0B, terminal: [0x22C55E; 16], ..DARCULA },
+            "made up: washed out" => Palette { terminal: washed, ..LIGHT },
+            id => *builtin(id).unwrap(),
+        };
+        let h = super::hues::hues(&p);
+        let ours = [h.ground, h.ink, h.raised, h.edge, h.soft].into_iter().chain(h.line);
+        for (n, (ours, spikes)) in ours.zip(colours.split(' ')).enumerate() {
+            let spikes = u32::from_str_radix(spikes, 16).unwrap();
+            assert!(channels(ours).iter().zip(channels(spikes)).all(|(a, b)| (a - b).abs() <= 1), "{name}, colour {n}: {ours:06x} is not {spikes:06x}");
+        }
+        for text in [h.ink, h.soft, h.yellow, h.red] { for ground in [h.ground, h.raised] { assert!(contrast(text, ground) >= 4.5, "{name}: {text:06x} on {ground:06x}"); } }
+        for hue in h.line { assert!(contrast(hue, h.ground) >= 3., "{name}: a line of {hue:06x}"); }
+        assert!(contrast(h.lit, p.bg) >= 1.1, "{name}: the stop's own line shows");
+        seen += 1;
+    }
+    assert_eq!(seen, builtin_entries().len() + 3, "every theme");
 }

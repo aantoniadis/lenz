@@ -1,0 +1,24 @@
+# theme: ground ink raised edge soft, then the lines blue yellow magenta teal green, then red
+darcula: 1a2230 dee4e9 28313f 454f5d 999fa8 4499d4 d6bf55 9f6eb8 089c91 729440 d25252
+light: e8f3ff 1a1b1c ffffff b7bfc9 656a70 1750eb 9b8504 871094 027f80 067d17 c7222d
+catppuccin: 1c1d28 eceffb 2e303c 515565 9c9eaa 87b4fd fee1a0 ffbbed 65ead7 9fd979 f38ba8
+catppuccin-latte: e6e8ee 51546b eff1f5 c4c6d1 5f6277 1e66f5 b3700d c453a8 118c92 32931a d20f39
+tokyo-night: 141620 dee1ef 232632 414557 90939f 7aa2f7 e5ad5a c187d7 17a0b2 9ece6a f7768e
+gruvbox: 242221 efe6d8 36322d 595145 a8a198 2dbaa4 daa550 d381b5 86b44f 0eaee6 ea6962
+nord: 232831 f0f2f7 353a43 595f68 a8abb1 5da3e4 f4c96e c87fbc 3bcadf 99c370 bf616a
+everforest: 21272b eee9df 333738 565751 a6a4a0 35c6b8 e5b95f d892d3 84bd5e e88912 e67e80
+kanagawa: 1a1a21 f2f0e5 2d2d30 54534f 9c9a97 769be7 cd9f45 a575bf 13a187 819437 c34043
+dracula: 21222c fcfcfa 373740 626267 a8a8ab bd93f9 f1fa8c ff79c6 88e9fe 50fa7b ff5555
+one-dark: 1f2229 dfe2e7 2d3038 494d56 9b9ea4 61afef ecbe65 c678dd 21bdb5 95c473 e06c75
+rose-pine: 191822 f3f2fb 2d2c37 555361 9c9ba4 50daef fac06d c8a2f4 fdb2b9 0b7698 eb6f92
+rose-pine-dawn: f3ede8 575372 faf4ed d1cbd0 68647f 1490a1 b57721 9771be 728103 0d6a8a b95f79
+flexoki-light: f2f0e4 222120 fffcf0 c0bfb5 686762 205ea6 a68007 ce5d97 03938a 539233 d14d41
+solarized-light: f9f2df 4d5c5f fdf6e3 d6d5c8 606d6d 268bd2 a77f10 d33682 08958c 5f952b dc322f
+github-light: ecf8ff 2f3439 ffffff bfc9d0 666c72 0969da 9a6703 8250df 045897 1a7f37 cf222e
+strata-dark: 1c1a17 f2f1ed 2f2d2a 56534f 9c9b97 7dbffd e9c064 d499e2 49d7cc 81c76f f07f77
+strata-light: ecece7 36322c f7f7f3 c0c0ba 68645f 005799 835a00 733d7f 0b645f 106f01 b32322
+slate-dark: 161c2c eceff3 282f3e 4d5462 999ea6 77b5fb eacb6c c995e9 43d5db 8dce86 f57373
+slate-light: ecf1fe 2e3338 ffffff bfc3cf 656a71 0159ae 7d5e07 7835a0 016770 286824 be2132
+made up: all grey: 121212 dee4e9 212324 3f4448 8c9093 558cd1 aa841f ab71b6 019e9e 58a04a c96b64
+made up: all green: 031203 dee4e9 142317 35443e 86908d 00bfae a5ab0b da8b03 02ade9 778eff 22c55e
+made up: washed out: e8f3ff 1a1b1c ffffff b7bfc9 656a70 5188cc a68018 aa70b5 169595 4e953f c76a62
