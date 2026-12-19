@@ -4,6 +4,28 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## Conversations, results in tabs, the Agent's changes — 2026-12-19
+
+The second batch of the AI work at `990de810` against its last gated commit, `7de94da6`. Normal release profiles, the
+terminal app built alone, private Xvfb with lavapipe, three rounds with the side that goes first alternating; launch from
+`perf-probe` builds. The setting is off, as on a first start. Another project's browser tests ran on the machine now and
+then. Ranges are the three rounds' medians, baseline then candidate:
+
+- GUI warm launch 185–230 and 186–212 ms, fresh-cache 187–234 and 184–211 ms: one slow round on each side, the other two
+  185–187 and 186–190 ms. Ten tabs settled 233.0–234.1 and 233.3–235.6 MiB.
+- GUI edit 13.9–15.9 and 13.4–15.9 ms; Undo 8.0–10.8 and 2.2–3.3 ms; Redo 7.6–8.5 and 7.5–8.6 ms; Save 13.4–15.0 and
+  13.4–14.1 ms; settled 204.7–206.2 and 205.3–207.2 MiB. Nothing in the batch explains the faster Undo.
+- TUI first content 16.4–18.1 and 16.0–17.4 ms; input first byte 0.68–1.06 and 0.63–0.82 ms; stress 0.75–0.83 and
+  0.67–0.90 ms; idle CPU 0; settled RSS 51.5–61.0 and 49.4–57.0 MiB.
+- Window frames with the setting on (`ai_panes_perf`, 1440 × 900, the same in two runs): no AI view 0.077 ms in both, the
+  chat 0.121 → 0.131 ms. The Lineage, Replay, Sketch and Compare in a tab of their own: 0.125, 0.140, 0.126 and 0.120 ms.
+- TUI frames: the chat open 0.251 → 0.258 ms, a typed key 0.256 → 0.263 ms.
+
+While an Agent works, a light moves over the waiting line, which repaints the window every 80 ms. A window of 1440 × 900
+with the chat open used 0.2% of a core before and 72–76% now on that display: 3% in Lenz's own thread, 67% in lavapipe,
+which draws in software what a graphics card draws elsewhere. At rest both use 0.2–0.3%. Kept: the light was asked for. A
+machine without a graphics driver pays for it while it waits. Not measured: GPU time or power on real hardware.
+
 ## One running Claude Code conversation — 2026-12-18
 
 A first real "Where Did This Come From?" (a TypeScript project, Claude Opus 5.5) was reported as 258,042 tokens. Most of
@@ -93,7 +115,7 @@ network, macOS and Windows.
 
 On 2026-12-19 the Lineage and the Sketch moved from a bottom panel into an editor tab. `ai_panes_perf` follows them
 there (`gui_ai_panes` schema 3): its frames hold the tab alone, without the file's text beside it, so they do not
-compare with the numbers above. Not measured yet: those frames, and the repaint every 80 ms while an Agent works.
+compare with the numbers above; the next entry has them.
 
 The chat's changes are watched after each input, to say which still stand. `chat_changes_release_probe` types 1,000 keys
 a side with the conversation hidden and shown, in alternating blocks, with the most one answer changes (40 files) and 31
