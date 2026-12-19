@@ -38,7 +38,7 @@ mod archive;
 mod fields;
 mod activity;
 #[cfg(feature = "ai")]
-mod lineage;
+mod canvas;
 #[cfg(feature = "ai")]
 mod result;
 mod terminal;
@@ -451,13 +451,15 @@ pub struct ReaderView {
     /// Keys go to the results panel; its first visible result; its list's top and row count from the last paint.
     pub results_focus: bool,
     log_focus: bool,
-    /// The Lineage's list scrolled by so many rows, its cards by half rows.
-    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
-    lineage_scroll: usize,
-    /// The question, selection and Replay last laid out, so the tab follows a changed selection only.
-    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
-    lineage_seen: Option<(u64, Option<usize>, bool)>,
-    /// The part of a row the wheel moved over either so far.
+    /// By tab, what the window keeps of the canvas it shows.
+    #[cfg(feature = "ai")]
+    canvases: std::collections::HashMap<TabId, canvas::CanvasTab>,
+    /// What letters take in the canvases' fonts, and the canvases' colours in the theme.
+    #[cfg(feature = "ai")]
+    canvas_widths: canvas::Widths,
+    #[cfg(feature = "ai")]
+    canvas_inks: Option<std::rc::Rc<canvas::Inks>>,
+    /// The part of a row the wheel moved over the Sketch so far.
     #[cfg_attr(not(feature = "ai"), allow(dead_code))]
     agent_wheel: f32,
     /// The Sketch's list scrolled by so many rows; the selection and Case count last laid out.
@@ -465,8 +467,7 @@ pub struct ReaderView {
     sketch_scroll: usize,
     #[cfg(feature = "ai")]
     sketch_seen: Option<code_core::agent::sketch::panel::Seen>,
-    /// The Sketch's Original column scrolled by so many lines; the open Lineage's or Sketch's control under the
-    /// pointer.
+    /// The Sketch's Original column scrolled by so many lines; the control or the stop of a result under the pointer.
     #[cfg_attr(not(feature = "ai"), allow(dead_code))]
     sketch_lines: usize,
     #[cfg_attr(not(feature = "ai"), allow(dead_code))]
@@ -976,7 +977,7 @@ impl ReaderView {
 
     pub fn new(session: Session, path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let (font, notice) = lenz_gpui::pick_mono(cx, fonts().font_family.as_deref());
-        let mut view = Self { session, frame: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, lineage_scroll: 0, lineage_seen: None, agent_wheel: 0.0, sketch_scroll: 0, #[cfg(feature = "ai")] sketch_seen: None, sketch_lines: 0, agent_hover: None, chat_w: 0.0, chat_focus: false, #[cfg(feature = "ai")] chat_return: false, #[cfg(feature = "ai")] chat_of: 0, chat_scroll: 0, chat_seen: 0, chat_hover: None, chat_drop: false, #[cfg(feature = "ai")] chat_drag_at: None, #[cfg(feature = "ai")] chat_ticking: false, #[cfg(feature = "ai")] chat_rows: None, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, #[cfg(feature = "ai")] agent_light: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, find_hover: None, find_pressed: None, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_pointer: None, #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new(), #[cfg(feature = "test-support")] painted_sketch: Vec::new() };
+        let mut view = Self { session, frame: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, #[cfg(feature = "ai")] canvases: Default::default(), #[cfg(feature = "ai")] canvas_widths: Default::default(), #[cfg(feature = "ai")] canvas_inks: None, agent_wheel: 0.0, sketch_scroll: 0, #[cfg(feature = "ai")] sketch_seen: None, sketch_lines: 0, agent_hover: None, chat_w: 0.0, chat_focus: false, #[cfg(feature = "ai")] chat_return: false, #[cfg(feature = "ai")] chat_of: 0, chat_scroll: 0, chat_seen: 0, chat_hover: None, chat_drop: false, #[cfg(feature = "ai")] chat_drag_at: None, #[cfg(feature = "ai")] chat_ticking: false, #[cfg(feature = "ai")] chat_rows: None, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, #[cfg(feature = "ai")] agent_light: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, find_hover: None, find_pressed: None, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_pointer: None, #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new(), #[cfg(feature = "test-support")] painted_sketch: Vec::new() };
         view.layout = view.session.state().layout();
         // macOS: Command is the primary modifier, so labels read Cmd+Opt+L where they read Ctrl+Alt+L elsewhere.
         view.session.set_mac_shortcuts(cfg!(target_os = "macos"));
@@ -1443,6 +1444,9 @@ impl ReaderView {
         self.sync_prompts();
         // A project chosen for a new project tab: the window's host opens it.
         if let Some(root) = self.session.take_project_tab_request() { cx.emit(ProjectRequest::OpenFolder(root)); }
+        // A canvas was drawn in the chat: in front while the user is in the chat, and behind what they work on otherwise.
+        #[cfg(feature = "ai")]
+        if let Some(id) = effect.drew.filter(|_| self.chat_focus && self.modal.is_none()) { self.dispatch(Command::ShowCanvas(id), cx); }
         self.invalidate_input_source(cx);
         close::schedule(cx);
         if effect.repaint {
@@ -4990,7 +4994,7 @@ impl ReaderView {
         { self.chat_return = false; }
         if self.modal.is_none() && self.activity_layout().is_some_and(|l| l.bounds.contains(&ev.position)) { return; }
         #[cfg(feature = "ai")]
-        if self.modal.is_none() && self.result_bounds().is_some_and(|b| b.contains(&ev.position)) { return; }
+        if self.modal.is_none() && self.result_at(ev.position) { return; }
         #[cfg(feature = "ai")]
         if self.modal.is_none() && self.over_chat(ev.position) { return; }
         if self.modal.is_none() && self.input_state.capture.is_some() { self.cancel_input(true, cx); cx.stop_propagation(); return; }
@@ -7677,11 +7681,11 @@ impl Render for ReaderView {
         let agent_button = self.agent_button();
         let activity = self.activity_layout();
         #[cfg(feature = "ai")]
-        let lineage_tab = self.lineage_layout();
+        let (canvas_tabs, canvas_inks) = (self.canvas_layouts(cx), self.canvas_inks(&palette));
         #[cfg(feature = "ai")]
         let sketch_tab = self.sketch_layout();
         #[cfg(feature = "ai")]
-        if lineage_tab.is_none() && sketch_tab.is_none() { self.agent_hover = None; }
+        if canvas_tabs.is_empty() && sketch_tab.is_none() { self.agent_hover = None; }
         let activity_height = self.activity_height();
         let terminal_height = self.terminal_height();
         self.resize_terminal(cx);
@@ -7913,9 +7917,9 @@ impl Render for ReaderView {
                             let record_problem = |_: Bounds<Pixels>, _: u32| {};
                             paint_pane(window, cx, m, &palette, (x0, y0), char_w, f, preview_hover, record_problem);
                         }
-                        // A Lineage or a Sketch in the place of its pane's text.
+                        // A canvas or a Sketch in the place of its pane's text.
                         #[cfg(feature = "ai")]
-                        if let Some(shown) = &lineage_tab { lineage::paint(window, cx, m, &palette, x0, y0, shown, char_w, agent_hot); }
+                        for shown in &canvas_tabs { canvas::paint(window, cx, m.font, &canvas_inks, (x0, y0), shown, agent_hot); }
                         #[cfg(feature = "ai")]
                         if let Some(shown) = &sketch_tab { sketch::paint(window, cx, m, &palette, x0, y0, shown, char_w, agent_hot); }
                         if let Some((tx, ty, tw, lines)) = &ann_tip {

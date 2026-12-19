@@ -448,7 +448,7 @@ impl LineageView {
     }
 
     /// What follows the steps of a shown Lineage: whether it is a cached one, and how its Recording goes or went.
-    fn status_rest(&self) -> String {
+    pub(super) fn status_rest(&self) -> String {
         let cached = if self.origin.as_ref().is_some_and(|o| o.cached) { " · from the cache" } else { "" };
         match (&self.recording_note, &self.recording) {
             (Some(note), _) => format!("{cached} · {note}"),

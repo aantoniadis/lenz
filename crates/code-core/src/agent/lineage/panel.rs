@@ -106,6 +106,17 @@ pub struct Plan {
 /// The Agent's text on one row: what would hide or reorder it shows as U+FFFD, a line break as a space.
 fn one_line(text: &str) -> String { visible(text.trim()).replace(['\n', '\t'], " ") }
 
+/// How a trace goes, or why there is no answer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting {
+    pub status: String,
+    /// How long it has taken and what it used, while it runs: a light moves over the status then.
+    pub meter: Option<String>,
+    pub failed: bool,
+    /// What the run reported, oldest first.
+    pub notes: Vec<String>,
+}
+
 impl LineageView {
     /// What stands behind step `node`.
     pub fn badge(&self, node: usize) -> Badge {
@@ -164,6 +175,30 @@ impl LineageView {
             out.push_str(&format!("\n{}. {file}:{line} `{}`{} ({}): {}", at + 1, self.name(node), value.map(|v| format!(" = {v}")).unwrap_or_default(), what.join(", "), one_line(&step.explanation)));
         }
         Some(out)
+    }
+
+    /// What a trace without an answer says; None once it has one.
+    pub fn waiting(&self) -> Option<Waiting> {
+        if self.graph.is_some() { return None; }
+        let failed = match &self.status { Status::Failed(why) => Some(why), _ => None };
+        let live = self.wait.line(&self.status).is_some();
+        Some(Waiting { status: one_line(&self.status_text()), meter: live.then(|| self.wait.meter(std::time::Instant::now())), failed: failed.is_some(),
+            notes: self.log.iter().chain(&self.report).filter(|line| Some(*line) != failed).map(|line| one_line(line)).collect() })
+    }
+
+    /// What there is to know of an answer: whether it is a kept one, and how its Recording goes or went.
+    pub fn aside(&self) -> Option<String> {
+        let rest = self.graph.as_ref().map(|_| one_line(&self.status_rest()))?;
+        Some(rest.trim_start_matches([' ', '·']).to_owned()).filter(|rest| !rest.is_empty())
+    }
+
+    /// What a trace offers beside its canvas's own controls: to stop it, to record a run, a loop's hits.
+    pub fn actions(&self, recording: bool) -> Vec<(CommandId, &'static str)> {
+        if self.status.running() { return vec![(CommandId::CancelLineage, "Cancel")]; }
+        if self.graph.is_none() { return Vec::new(); }
+        let mut out = vec![if recording { (CommandId::CancelRecording, "Stop Recording") } else { (CommandId::RecordValues, "Record") }];
+        if self.selected.and_then(|n| self.recorded(n)).is_some_and(|r| r.hits.len() > 1) { out.extend([(CommandId::RecordingPreviousHit, "‹ Hit"), (CommandId::RecordingNextHit, "Hit ›")]); }
+        out
     }
 
     /// The header's controls, from the right: the step's code, what stops or starts work, the other view (`whole` is

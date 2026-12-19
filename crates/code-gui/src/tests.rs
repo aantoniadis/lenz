@@ -34,6 +34,8 @@ mod agents;
 #[cfg(feature = "ai")]
 mod lineage;
 #[cfg(feature = "ai")]
+mod canvas;
+#[cfg(feature = "ai")]
 mod sketch;
 #[cfg(feature = "ai")]
 mod chat;

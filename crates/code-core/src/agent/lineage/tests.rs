@@ -1,6 +1,7 @@
 use super::*;
 use super::panel::{fit, Badge, TWO_COLUMNS};
 use crate::agent::sketch::Part;
+use crate::session::CommandId;
 use lenz_agent::result::lineage::{Edge, EdgeKind, SourceKind};
 use lenz_agent::result::{Anchor, Pinned, Support, Value};
 
@@ -233,6 +234,41 @@ fn the_controls_keep_their_places_while_stepping() {
     v.status = Status::Asking { agent: "local".into() };
     v.graph = None;
     assert_eq!(labels(&v, 160), ["Cancel"]);
+}
+
+#[test]
+fn a_trace_offers_its_recording_and_the_hits_of_the_stop_it_is_on() {
+    let mut v = view();
+    assert_eq!(v.actions(false), [(CommandId::RecordValues, "Record")]);
+    assert_eq!(v.actions(true), [(CommandId::CancelRecording, "Stop Recording")]);
+    // A stop that a loop came to more than once has its hits beside it.
+    let hits = |hits: &[&str]| Some(crate::agent::recording::StepRecord { observed: Observed::Recorded, hits: hits.iter().map(|h| h.to_string()).collect(), hit: 0, example: None });
+    let on = v.selected.unwrap();
+    v.recording = Some(crate::agent::recording::Recorded { steps: (0..v.steps()).map(|n| hits(if n == on { &["1", "2"] } else { &["1"] })).collect(), summary: String::new() });
+    assert_eq!(v.actions(false)[1..], [(CommandId::RecordingPreviousHit, "‹ Hit"), (CommandId::RecordingNextHit, "Hit ›")]);
+    v.status = Status::Failed("no answer".into());
+    v.graph = None;
+    assert_eq!(v.actions(false), []);
+    v.status = Status::Asking { agent: "local".into() };
+    assert_eq!(v.actions(false), [(CommandId::CancelLineage, "Cancel")]);
+}
+
+#[test]
+fn a_trace_says_how_it_goes_why_it_failed_and_what_there_is_to_know_of_its_answer() {
+    let mut v = view();
+    assert_eq!((v.waiting(), v.aside()), (None, None), "an answer speaks for itself");
+    v.origin.as_mut().unwrap().cached = true;
+    v.recording_note = Some("Running the test…".into());
+    assert_eq!(v.aside().as_deref(), Some("from the cache · Running the test…"));
+    v.graph = None;
+    v.log = vec!["Read cart.rb:1–9".into()];
+    v.status = Status::Asking { agent: "local".into() };
+    let w = v.waiting().unwrap();
+    assert_eq!((w.status.as_str(), w.meter.as_deref(), w.failed, w.notes), ("Asking local…", Some("0 s"), false, vec!["Read cart.rb:1–9".to_owned()]));
+    (v.report, v.status) = (Some("2 turns".into()), Status::Failed("the Agent gave\nno answer".into()));
+    let w = v.waiting().unwrap();
+    assert_eq!((w.status.as_str(), w.meter, w.failed, w.notes), ("the Agent gave no answer", None, true, vec!["Read cart.rb:1–9".to_owned(), "2 turns".to_owned()]));
+    assert_eq!(v.aside(), None);
 }
 
 #[test]

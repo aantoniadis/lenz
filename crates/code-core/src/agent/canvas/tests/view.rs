@@ -5,7 +5,7 @@ use lenz_agent::result::Fresh;
 use lenz_agent::result::canvas::{Canvas, Checked, from_lineage};
 use serde_json::json;
 
-use super::super::chart::{Chart, Columns, Sheet, StopBox, chart};
+use super::super::chart::{Chart, Columns, Plate, Sheet, StopBox, chart};
 use super::super::{CanvasView, Here, Shown, Snippet, lines, marks};
 use crate::agent::lineage::Step;
 
@@ -98,6 +98,26 @@ fn nothing_recedes_before_the_first_step() {
 }
 
 #[test]
+fn a_value_that_only_repeats_the_name_of_its_stop_is_not_told_again() {
+    let mut canvas = shop();
+    canvas.nodes[0].title = Some("[tea, mug]".into());
+    canvas.nodes[0].value = Some("[tea,mug]".into());
+    let mut v = view(canvas);
+    assert!(v.select(0));
+    assert!(v.so_far().is_empty());
+    let chart = cells(&v, 80);
+    assert!(chart.stops[0].plates.iter().all(|p| p.1 != Plate::Example), "{:?}", chart.stops[0].pieces);
+    let file = v.node(0).unwrap().at.as_ref().unwrap().file.clone();
+    assert!(v.chips(&file).iter().all(|c| c.node != 0), "nor at the end of its line");
+    // An empty one is none.
+    let mut canvas = shop();
+    canvas.nodes[0].value = Some(" ".into());
+    let mut v = view(canvas);
+    assert!(v.select(0));
+    assert!(v.so_far().is_empty() && v.value(0).is_none());
+}
+
+#[test]
 fn so_far_lists_each_value_once_under_its_first_name() {
     let example = |name: &str, value: &str| (name.to_owned(), Shown::Example(value.into()));
     let mut canvas = shop();
@@ -120,6 +140,35 @@ fn only_this_line_hides_the_stops_of_the_others() {
     assert!(v.select(3));
     v.only_line();
     assert_eq!((v.hidden(), shown(&cells(&v, 120))), (5, vec![3]));
+}
+
+#[test]
+fn it_says_which_stop_of_how_many_and_how_many_are_hidden() {
+    let mut v = view(shop());
+    assert_eq!((v.counted(), v.hides()), ("Stop 6 of 6".to_owned(), None));
+    v.hide();
+    assert_eq!((v.counted(), v.hides()), ("Stop 5 of 6".to_owned(), Some("1 hidden".to_owned())), "a row keeps its number");
+    v.show_all();
+    assert_eq!(v.hides(), None);
+}
+
+#[test]
+fn what_solid_and_hollow_mean_stands_under_a_canvas_with_hollow_ways_only() {
+    let key = |c: &Chart| c.key.iter().map(|(_, solid, text)| (*solid, text.text.clone())).collect::<Vec<_>>();
+    let (sure, says) = ((true, "Lenz confirms it".to_owned()), (false, "Only the Agent says so".to_owned()));
+    let mut c = Checked::default();
+    c.solid = vec![true; 7];
+    assert_eq!(key(&cells(&checked(shop(), &c), 120)), []);
+    c.solid[2] = false;
+    let drawn = cells(&checked(shop(), &c), 120);
+    assert_eq!(key(&drawn), [sure, says.clone()]);
+    // Under the last stop, side by side, and under each other where the pane is narrow.
+    let last = drawn.stops.last().unwrap();
+    assert!(drawn.key.iter().all(|(sign, _, text)| sign.y >= last.top + last.high && text.area.y == sign.y && text.area.y + 1. <= drawn.high));
+    assert_eq!(drawn.key[0].0.y, drawn.key[1].0.y);
+    let narrow = cells(&checked(shop(), &c), 30);
+    assert_eq!(narrow.key[0].0.y + 1., narrow.key[1].0.y);
+    assert_eq!(key(&cells(&view(shop()), 120)), [says], "none of them confirmed");
 }
 
 #[test]

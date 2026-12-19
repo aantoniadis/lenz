@@ -6,7 +6,7 @@ use lenz_agent::result::canvas::{Canvas, Checked, Kind};
 use lenz_content::wrap::width;
 use serde_json::Value;
 
-use super::super::chart::{Area, Chart, Columns, Face, Measure, Piece, Sheet, chart};
+use super::super::chart::{Area, Chart, Columns, Face, Measure, Piece, Plate, Sheet, Tone, chart};
 use super::super::{CanvasView, Snippet, lines, marks};
 use super::{STEPS, document};
 use crate::agent::chat::rows::visible;
@@ -104,9 +104,38 @@ fn the_window_stands_as_approved_and_grows_with_the_font() {
     assert_eq!((first.mark.area.x, first.mark.area.w, first.mark.dot), (60. - 11., 22., true));
     assert_eq!((asked.mark.area.h, asked.mark.ring, asked.mark.filled), (24., true, true));
     assert!(c.stops.iter().any(|s| s.mark.area.w > 40.), "a stop where lines meet spans them");
+    assert_eq!(c.text, [first.pieces[0].area.x, 1060. - 32. - 320. - 40.], "up to the column at the right");
     assert!(c.stops.iter().filter(|s| !v.is_open(s.row)).all(|s| s.high == if s.pieces.len() == 1 { 44. } else { 52. }));
     let big = chart(&v, 2120., &Sheet::window(2.), &Pixels);
     assert_eq!((big.stops[0].mark.area.w, big.stops[0].high, big.tracks[0].x), (44., 2. * first.high, 120.));
+}
+
+#[test]
+fn code_stays_clear_of_the_border_of_its_box() {
+    let canvas = document(&serde_json::from_str(STEPS.lines().next().unwrap()).unwrap());
+    for wide in [560., 1060.] {
+        let mut v = view(&canvas, true);
+        v.fill((0..v.rows()).map(|row| Snippet::new(row, 98, 99..100, &["a".repeat(300)], &[])).collect(), Vec::new());
+        let c = chart(&v, wide, &Sheet::window(1.), &Pixels);
+        for stop in &c.stops {
+            for (plate, _) in stop.plates.iter().filter(|p| p.1 == Plate::Code) {
+                let ends = stop.pieces.iter().filter(|p| p.tone == Tone::Code).map(|p| p.area.x + p.area.w).fold(0., f32::max);
+                assert!(ends > plate.x && ends <= plate.x + plate.w - 10., "{wide}: {ends} in {plate:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn what_is_known_so_far_stands_apart_from_its_head() {
+    let mut canvas = document(&serde_json::from_str(STEPS.lines().next().unwrap()).unwrap());
+    canvas.nodes[0].value = Some("12".into());
+    let mut v = view(&canvas, false);
+    v.select(v.order().iter().position(|node| *node == 0).unwrap());
+    let c = chart(&v, 560., &Sheet::window(1.), &Pixels);
+    let pieces: Vec<_> = c.stops.iter().flat_map(|s| &s.pieces).collect();
+    let head = pieces.iter().position(|p| p.text == "So far").expect("below the code in a narrow window");
+    assert_eq!(pieces[head + 1].area.y - pieces[head].area.y - pieces[head].area.h, 6.);
 }
 
 #[test]

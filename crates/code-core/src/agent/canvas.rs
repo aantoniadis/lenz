@@ -5,7 +5,8 @@ use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-use lenz_agent::result::canvas::{Canvas, Checked, Drawing, Node};
+pub use lenz_agent::result::canvas::Canvas;
+use lenz_agent::result::canvas::{Checked, Drawing, Node};
 use lenz_agent::result::{Fresh, Snapshot, lineage::Evidence};
 use lenz_content::highlight::Capture;
 
@@ -372,16 +373,25 @@ impl CanvasView {
         self.generation += 1;
     }
 
+    /// Which stop the user is on, of how many.
+    pub fn counted(&self) -> String { format!("Stop {} of {}", self.at + 1, self.rows()) }
+    /// How many stops are hidden, in words.
+    pub fn hides(&self) -> Option<String> { (!self.hidden.is_empty()).then(|| format!("{} hidden", self.hidden.len())) }
+
     /// A stop's name on one row; a stop without a title is called by its text.
     pub fn title(&self, row: usize) -> String { self.node(row).map_or_else(String::new, named) }
+
+    /// A stop's value, unless it is an example that is empty or only repeats the stop's name.
+    pub fn value(&self, row: usize) -> Option<&Shown> {
+        self.stop(row)?.value.as_ref().filter(|value| !matches!(value, Shown::Example(text) if bare(text).is_empty() || bare(text) == bare(&self.title(row))))
+    }
 
     /// The values there are up to the stop the user is on: each one once, under the first name that has it. A long name tells
     /// less than the stop itself, and is left out.
     pub fn so_far(&self) -> Vec<(String, Shown)> {
-        let bare = |text: &str| text.chars().filter(|c| *c != '_' && !c.is_whitespace()).collect::<String>();
         let mut seen = HashSet::new();
         (0..self.rows()).take(self.at + 1).filter_map(|row| {
-            let value = self.stop(row)?.value.as_ref()?;
+            let value = self.value(row)?;
             let (Shown::Example(text) | Shown::Recorded { text, .. } | Shown::Wrong { text, .. }) = value else { return None };
             let name = self.title(row);
             (name.chars().count() < LONG && seen.insert(bare(text))).then(|| (name, value.clone()))
@@ -407,7 +417,7 @@ impl CanvasView {
         let mut chips: Vec<Chip> = Vec::new();
         for row in 0..most {
             let (Some(stop), Some((at, line, _))) = (self.stop(row), self.place(row)) else { continue };
-            let Some(Shown::Example(value)) = stop.value.as_ref().filter(|_| at == file && stop.here != Here::Changed) else { continue };
+            let Some(Shown::Example(value)) = self.value(row).filter(|_| at == file && stop.here != Here::Changed) else { continue };
             let (name, value) = (self.title(row), one_row(value));
             chips.retain(|c| c.line != line);
             chips.push(Chip { line, node: row, text: if name.chars().count() < LONG { format!("{name} = {value}") } else { value }, recorded: false, changed: stop.changes, mismatch: None, note: None });
@@ -420,5 +430,8 @@ impl CanvasView {
 /// A node's name on one row.
 fn named(node: &Node) -> String { one_row(node.title.as_ref().or(node.text.as_ref()).unwrap_or(&node.id)) }
 
+/// A value without what only makes it easier to read.
+fn bare(text: &str) -> String { text.chars().filter(|c| *c != '_' && !c.is_whitespace()).collect() }
+
 /// Text as it shows on one row: what would hide or reorder it as U+FFFD, a line break or a tab as a space.
-fn one_row(text: &str) -> String { visible(text.trim()).replace(['\n', '\t'], " ") }
+pub fn one_row(text: &str) -> String { visible(text.trim()).replace(['\n', '\t'], " ") }

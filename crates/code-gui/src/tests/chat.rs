@@ -22,7 +22,7 @@ fn chat_fixture(cx: &mut TestAppContext, answers: Vec<String>) -> (Fixture, std:
     chat_fixture_with(cx, LOCAL, std::sync::Arc::new(ScriptedAgent { answers, ..Default::default() }))
 }
 
-fn chat_fixture_with(cx: &mut TestAppContext, config: &str, agent: std::sync::Arc<ScriptedAgent>) -> (Fixture, std::path::PathBuf) {
+pub(super) fn chat_fixture_with(cx: &mut TestAppContext, config: &str, agent: std::sync::Arc<ScriptedAgent>) -> (Fixture, std::path::PathBuf) {
     let f = fixture(cx, None);
     let root = f.dir.path().join("project");
     std::fs::create_dir_all(&root).unwrap();
@@ -45,7 +45,7 @@ fn chat_fixture_with(cx: &mut TestAppContext, config: &str, agent: std::sync::Ar
     (f, root)
 }
 
-fn unchanged(cx: &mut TestAppContext, f: &Fixture, root: &Path) {
+pub(super) fn unchanged(cx: &mut TestAppContext, f: &Fixture, root: &Path) {
     settle(cx, f, |v| v.session().state().loading().is_none());
     assert_eq!(std::fs::read_to_string(root.join("cart.rb")).unwrap(), CART);
     assert_eq!(std::fs::read_to_string(root.join("orders.rb")).unwrap(), ORDERS);
@@ -53,7 +53,7 @@ fn unchanged(cx: &mut TestAppContext, f: &Fixture, root: &Path) {
     assert!(text == CART || text == ORDERS, "the open document is unedited: {text:?}");
 }
 
-fn draft(v: &mut VisualTestContext, f: &Fixture) -> String { f.view.read_with(v, |r, _| r.session().state().chat().map(|c| c.draft.clone()).unwrap_or_default()) }
+pub(super) fn draft(v: &mut VisualTestContext, f: &Fixture) -> String { f.view.read_with(v, |r, _| r.session().state().chat().map(|c| c.draft.clone()).unwrap_or_default()) }
 
 fn chips(v: &mut VisualTestContext, f: &Fixture) -> Vec<(String, ChipKind)> {
     draw(v);
@@ -81,7 +81,7 @@ fn ask(cx: &mut TestAppContext, v: &mut VisualTestContext, f: &Fixture, text: &s
     draw(v);
 }
 
-fn open_chat(v: &mut VisualTestContext, f: &Fixture) {
+pub(super) fn open_chat(v: &mut VisualTestContext, f: &Fixture) {
     choose_menu_command(v, f, CommandId::AiChat);
     draw(v);
     assert!(f.view.read_with(v, |r, _| r.chat_focus && r.modal.is_none()), "AI Chat shows the pane and gives it the keys");
@@ -751,7 +751,7 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
         let open = control(v, &f, lineage_card);
         v.simulate_click(open, Modifiers::default());
         draw(v);
-        assert!(f.view.update(v, |r, _| r.result_keys() && !r.log_focus && !r.chat_focus && !r.session().state().terminal().focused() && r.lineage_layout().is_some()));
+        assert!(f.view.update(v, |r, cx| r.result_keys() && !r.log_focus && !r.chat_focus && !r.session().state().terminal().focused() && r.canvas_layouts(cx).len() == 1));
     };
     reopen(&mut v);
     for theme in ["github-light", "darcula"] {
@@ -800,7 +800,7 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     // The Lineage's card opens it again in the Sketch's place with the keys, and the Sketch's card the Sketch; no Agent
     // runs. With its tab closed, Go to Canvas or Sketch brings the last one back.
     let sketch_card = f.view.read_with(&v, |r, _| r.session().state().card_control_for_test(CardKind::Sketch));
-    let panels = |v: &mut VisualTestContext| { draw(v); f.view.update(v, |r, _| (r.lineage_layout().is_some(), r.sketch_layout().is_some(), r.result_keys(), r.chat_focus)) };
+    let panels = |v: &mut VisualTestContext| { draw(v); f.view.update(v, |r, cx| (!r.canvas_layouts(cx).is_empty(), r.sketch_layout().is_some(), r.result_keys(), r.chat_focus)) };
     let asked = (tracer.asked.lock().unwrap().len(), sketcher.asked.lock().unwrap().len());
     let at = control(&mut v, &f, lineage_card);
     v.simulate_click(at, Modifiers::default());

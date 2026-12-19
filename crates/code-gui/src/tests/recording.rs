@@ -45,7 +45,7 @@ fn recording_fixture(cx: &mut TestAppContext, recipe: Recipe, driver: String) ->
 }
 
 fn button(v: &mut VisualTestContext, f: &Fixture, id: CommandId) -> Option<gpui::Point<Pixels>> {
-    f.view.update(v, |r, _| r.lineage_layout().and_then(|l| l.buttons.iter().find(|(_, c, ..)| *c == id).map(|(b, ..)| b.center())))
+    f.view.update(v, |r, cx| r.canvas_layouts(cx).iter().find_map(|l| l.button(id)).map(|b| b.center()))
 }
 
 fn dialog(v: &mut VisualTestContext, f: &Fixture) -> Option<(&'static str, String)> {

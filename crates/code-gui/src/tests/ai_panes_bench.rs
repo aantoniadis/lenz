@@ -5,8 +5,7 @@ use super::*;
 use code_core::agent::sketch::{Case, Status};
 use code_core::session::lineage_demo::{answer as lineage, CART};
 use code_core::session::sketch_demo::{express, pickup, LOCAL, ORDERS, SHIPPING};
-use code_core::session::{AgentsPaths, LineageCommand, ScriptedAgent, SketchCommand, TestAgentsHost};
-use code_core::agent::lineage::Step;
+use code_core::session::{AgentsPaths, ScriptedAgent, SketchCommand, TestAgentsHost};
 
 fn scripted(answers: Vec<String>) -> std::sync::Arc<ScriptedAgent> { std::sync::Arc::new(ScriptedAgent { answers, ..Default::default() }) }
 
@@ -80,18 +79,13 @@ fn ai_panes_perf(cx: &mut TestAppContext) {
     draw(&mut v);
     let chat = frames(&mut v);
 
-    // A Lineage in its tab: the cards, then Replay at its last step.
+    // A trace in its tab, as a canvas.
     open_at(cx, &f, &mut v, "cart.rb", 4, 14);
     choose_menu_command(&mut v, &f, CommandId::LineageCameFrom);
     settle(cx, &f, |r| r.session().state().lineage().is_some_and(|l| l.steps() == 4));
     draw(&mut v);
-    let lineage_layout = each_us(|| { f.view.update(&mut v, |r, _| { std::hint::black_box(r.lineage_layout()); }); });
-    let diagram = frames(&mut v);
-    f.view.update(&mut v, |r, cx| r.dispatch(Command::Lineage(LineageCommand::ToggleReplay), cx));
-    f.view.update(&mut v, |r, cx| r.dispatch(Command::Lineage(LineageCommand::Step(Step::Last)), cx));
-    settle(cx, &f, |r| r.session().state().loading().is_none());
-    draw(&mut v);
-    let replay = frames(&mut v);
+    let canvas_layout = each_us(|| { f.view.update(&mut v, |r, cx| { std::hint::black_box(r.canvas_layouts(cx)); }); });
+    let canvas = frames(&mut v);
     open_at(cx, &f, &mut v, "shipping.rb", 3, 5);
 
     // A Sketch in its tab, then a Compare.
@@ -107,9 +101,9 @@ fn ai_panes_perf(cx: &mut TestAppContext) {
     let compare = frames(&mut v);
     if std::env::var_os("LENZ_PERF_JSON").is_some() {
         println!("{}", serde_json::json!({
-            "schema": 3, "probe": "gui_ai_panes", "window": "1440x900", "draws": 300,
+            "schema": 4, "probe": "gui_ai_panes", "window": "1440x900", "draws": 300,
             "bare_frame_ms": [bare.0, bare.1], "chat_frame_ms": [chat.0, chat.1],
-            "diagram_frame_ms": [diagram.0, diagram.1], "replay_frame_ms": [replay.0, replay.1], "lineage_layout_us": lineage_layout,
+            "canvas_frame_ms": [canvas.0, canvas.1], "canvas_layout_us": canvas_layout,
             "sketch_frame_ms": [sketch.0, sketch.1], "compare_frame_ms": [compare.0, compare.1], "sketch_layout_us": layout,
         }));
     }

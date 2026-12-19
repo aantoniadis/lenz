@@ -1,18 +1,22 @@
-//! The tab a Lineage or a Sketch shows in: where it is, its keys, its presses and its wheel. What it shows is laid out
-//! and painted in [`super::lineage`] and [`super::sketch`]; what the keys do comes from the core.
+//! The tabs a canvas or a Sketch shows in: where they are, their keys, their presses and their wheel. What they show is laid
+//! out and painted in [`super::canvas`] and [`super::sketch`]; what the keys do comes from the core.
 use super::*;
 use super::sketch::{rect, PAD};
 use code_core::agent::sketch::{ChipState, SketchView};
-use code_core::session::{LineageCommand, SketchCommand};
+use code_core::session::SketchCommand;
 
 /// A result's controls: where each one is, its command, its label and whether it runs now.
 pub(super) type Buttons = Vec<(Bounds<Pixels>, CommandId, &'static str, bool)>;
 
 impl ReaderView {
-    /// The place of the open Lineage or Sketch: the text of the pane that shows its tab. None behind another tab, or
-    /// in a pane too short for its title and a row.
-    pub(super) fn result_bounds(&self) -> Option<Bounds<Pixels>> {
-        let pane = self.session.state().result_pane()?;
+    /// The place of the open Sketch: the pane that shows its tab, if any does.
+    pub(super) fn result_bounds(&self) -> Option<Bounds<Pixels>> { self.session.state().sketch()?; self.pane_bounds(self.session.state().result_pane()?) }
+
+    /// Whether a canvas or the Sketch is at `at`.
+    pub(super) fn result_at(&self, at: gpui::Point<Pixels>) -> bool { self.canvas_at(at) || self.result_bounds().is_some_and(|b| b.contains(&at)) }
+
+    /// The place of a result in `pane`: that of its text. None in a pane too short for a title and a row.
+    pub(super) fn pane_bounds(&self, pane: u8) -> Option<Bounds<Pixels>> {
         let mut bounds = self.panes.iter().find(|g| g.pane == pane && g.rows >= 2)?.text;
         // The part of a line under the last pane's rows is its own, not a band of another ground.
         let rest = px(self.panel_top.min(self.body_bottom())) - bounds.bottom();
@@ -64,38 +68,24 @@ impl ReaderView {
         let name = k.key.to_ascii_lowercase();
         let key = lenz_content::field_edit::Key { name: &name, text: k.key_char.as_deref(), control: k.modifiers.control, command: k.modifiers.platform, alt: k.modifiers.alt, shift: k.modifiers.shift };
         let plain = !(key.control || key.command || key.alt);
-        let command = if let Some(l) = self.lineage_layout() {
-            // The cards scroll a page without a step of their own.
-            if plain && !l.cards.is_empty() && matches!(name.as_str(), "pageup" | "pagedown") {
-                let page = l.visible.saturating_sub(2).max(1);
-                self.lineage_scroll = if name == "pageup" { l.start.saturating_sub(page) } else { (l.start + page).min(l.count.saturating_sub(l.visible)) };
-                cx.notify();
-                return true;
-            }
-            self.session.lineage_key(&key, l.visible.max(1), !l.cards.is_empty())
-        } else {
-            self.sketch_layout().and_then(|l| self.session.sketch_key(&key, l.visible))
-        };
+        // A canvas scrolls a page without a step.
+        if plain && self.canvas_page(&name, cx) { return true; }
+        let command = if self.session.state().result_pane() != Some(self.session.state().focused_pane()) { self.session.canvas_key(&key) }
+            else { self.session.canvas_key(&key).or_else(|| self.sketch_layout().and_then(|l| self.session.sketch_key(&key, l.visible))) };
         let Some(command) = command else { return false };
         self.dispatch(command, cx);
         true
     }
 
-    /// A press in the result: a control, a chip or the code above the steps runs, a step or a line is selected, and a
-    /// second press on it opens its code. `false` outside it.
+    /// A press in a result: a control or a chip runs, a stop or a line is selected, and a second press on it opens its code.
+    /// `false` outside it.
     pub(super) fn result_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.canvas_down(ev, window, cx) { return true; }
         let at = ev.position;
         if !self.result_bounds().is_some_and(|b| b.contains(&at)) { return false; }
         if let Some(pane) = self.session.state().result_pane().filter(|pane| *pane != self.session.state().focused_pane()) { self.dispatch(Command::FocusPane(pane), cx); }
         let again = ev.click_count == 2;
-        if let Some(l) = self.lineage_layout() {
-            if let Some((_, id, ..)) = l.buttons.iter().find(|(b, ..)| b.contains(&at)) { self.run(*id, window, cx); }
-            else if l.strip.as_ref().is_some_and(|s| s.bounds.contains(&at)) { self.run(CommandId::OpenResultCode, window, cx); }
-            else if let Some(node) = l.node_at(at) {
-                self.dispatch(Command::Lineage(LineageCommand::Select(node)), cx);
-                if again { self.dispatch(Command::OpenResultCode, cx); }
-            }
-        } else if let Some(l) = self.sketch_layout() {
+        if let Some(l) = self.sketch_layout() {
             if let Some((_, id, ..)) = l.buttons.iter().find(|(b, ..)| b.contains(&at)) { self.run(*id, window, cx); }
             else if let Some((_, chip, _)) = l.chips.iter().find(|(b, ..)| b.contains(&at)) { self.dispatch(Command::Sketch(SketchCommand::Pick(chip.pick)), cx); }
             else if let Some((index, right)) = l.row_at(at) {
@@ -110,9 +100,8 @@ impl ReaderView {
 
     /// The pointer over the result: the control under it is raised.
     pub(super) fn result_move(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
-        let over = self.modal.is_none() && self.result_bounds().is_some_and(|b| b.contains(&at));
-        let hover = if !over { None } else {
-            self.lineage_layout().and_then(|l| l.control_at(at)).or_else(|| self.sketch_layout().and_then(|l| {
+        let hover = if self.modal.is_some() || !self.result_at(at) { None } else {
+            self.canvas_hover(at, cx).or_else(|| self.sketch_layout().and_then(|l| {
                 l.buttons.iter().filter(|b| b.3).map(|b| b.0).chain(l.chips.iter().filter(|c| c.1.state != ChipState::Off).map(|c| c.0)).find(|b| b.contains(&at))
             }))
         };
@@ -121,6 +110,7 @@ impl ReaderView {
 
     /// The wheel over the result scrolls the column under it, within its rows. `false` outside it.
     pub(super) fn result_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) -> bool {
+        if self.canvas_wheel(ev, cx) { return true; }
         if !self.result_bounds().is_some_and(|b| b.contains(&ev.position)) { return false; }
         let lines = match ev.delta { ScrollDelta::Pixels(p) => -f32::from(p.y) / line_h(), ScrollDelta::Lines(p) => -p.y * 3.0 };
         // A touchpad's small steps add up to a row.
@@ -130,9 +120,7 @@ impl ReaderView {
             left += by - whole;
             (scroll as f32 + whole).clamp(0.0, count.saturating_sub(visible) as f32) as usize
         };
-        if let Some(l) = self.lineage_layout() {
-            self.lineage_scroll = moved(self.lineage_scroll, if l.cards.is_empty() { lines } else { 2.0 * lines }, l.count, l.visible);
-        } else if let Some(l) = self.sketch_layout() {
+        if let Some(l) = self.sketch_layout() {
             let length = self.session.state().sketch().map_or(0, SketchView::original_len);
             if l.original.is_some_and(|b| b.contains(&ev.position)) { self.sketch_lines = moved(self.sketch_lines, lines, length, l.visible); }
             else { self.sketch_scroll = moved(self.sketch_scroll, lines, l.count, l.visible); }

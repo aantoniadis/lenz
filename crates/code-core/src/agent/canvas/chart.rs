@@ -58,6 +58,9 @@ pub enum Plate {
     Card,
 }
 
+/// What the two kinds of track say.
+const KEY: [(bool, &str); 2] = [(true, "Lenz confirms it"), (false, "Only the Agent says so")];
+
 /// What a text takes, in the units of the one who draws it.
 pub trait Measure {
     fn width(&self, face: Face, text: &str) -> f32;
@@ -114,10 +117,14 @@ pub struct Sheet {
     code: f32,
     number: f32,
     number_gap: f32,
+    /// Free room between a line of code and the end of its box.
+    code_end: f32,
     /// A sign under a stop, with the space after it.
     sign: f32,
     sign_gap: f32,
     button: f32,
+    /// The sign before a button's words, with the space after it.
+    icon: f32,
     /// The card "So far": its padding and its rows.
     known: [f32; 2],
     known_row: f32,
@@ -128,14 +135,14 @@ impl Sheet {
     pub fn window(zoom: f32) -> Sheet {
         Sheet { zoom, cells: false, lane: 60., step: 32., step_least: 12., text: 40., room: 240., room_least: 24., right: 32., most: 1180., two: 840., side: 320., side_gap: 40.,
             mark: 18., start: 22., asked: 24., bar: [18., 8.], centre: 13., above: 2., below: 10., below_open: 16., least: 44., least_end: 30., gap: [10., 2.], part: 8., chip: [7., 1.], tag: 8.,
-            card: [14., 5., 12., 3.], code: 6., number: 38., number_gap: 14., sign: 22., sign_gap: 8., button: 11., known: [16., 13.], known_row: 21. }
+            card: [14., 5., 12., 3.], code: 6., number: 38., number_gap: 14., code_end: 10., sign: 22., sign_gap: 8., button: 11., icon: 21., known: [16., 13.], known_row: 21. }
     }
 
     /// The terminal: one row for a row of text, one free row between stops.
     pub fn cells() -> Sheet {
         Sheet { zoom: 1., cells: true, lane: 1., step: 2., step_least: 1., text: 2., room: 24., room_least: 2., right: 1., most: 150., two: 100., side: 34., side_gap: 3.,
             mark: 1., start: 1., asked: 1., bar: [1., 1.], centre: 0.5, above: 0., below: 1., below_open: 1., least: 2., least_end: 2., gap: [2., 0.], part: 0., chip: [0., 0.], tag: 1.,
-            card: [1., 0., 1., 0.], code: 0., number: 4., number_gap: 1., sign: 1., sign_gap: 1., button: 0., known: [0., 0.], known_row: 1. }
+            card: [1., 0., 1., 0.], code: 0., number: 4., number_gap: 1., code_end: 0., sign: 1., sign_gap: 1., button: 0., icon: 0., known: [0., 0.], known_row: 1. }
     }
 
     fn row(&self, face: Face) -> f32 { if self.cells { 1. } else { face.size().1 } }
@@ -203,6 +210,8 @@ pub struct Track {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Chart {
+    /// From where to where the stops' texts may reach.
+    pub text: [f32; 2],
     pub stops: Vec<StopBox>,
     pub tracks: Vec<Track>,
     /// The column at the right: what is known so far, and the text of the stop the user is on. It starts at the page's top,
@@ -210,6 +219,9 @@ pub struct Chart {
     pub side: Vec<Piece>,
     pub side_card: Option<Area>,
     pub side_high: f32,
+    /// Under the last stop, what the tracks mean: a piece of one, whether it is solid, and the words. Empty while every way is
+    /// confirmed.
+    pub key: Vec<(Area, bool, Piece)>,
     pub high: f32,
 }
 
@@ -244,8 +256,8 @@ impl Chart {
         }
         for t in &mut self.tracks { for v in [&mut t.x, &mut t.top, &mut t.end] { *v *= zoom; } }
         self.side.iter_mut().map(|p| &mut p.area).chain(&mut self.side_card).for_each(|a| a.grow(zoom));
-        self.side_high *= zoom;
-        self.high *= zoom;
+        for (sign, _, text) in &mut self.key { sign.grow(zoom); text.area.grow(zoom); }
+        for v in self.text.iter_mut().chain([&mut self.side_high, &mut self.high]) { *v *= zoom; }
     }
 }
 
@@ -374,7 +386,9 @@ impl<'a> Pen<'a> {
             let (n, from) = (snippet.first + i as u32, self.y);
             let text = n.to_string();
             self.piece(self.x + number - self.m.width(Face::Code, &text), from, Face::Code, Tone::Number, &text, Vec::new());
+            self.w -= s.code_end;
             self.rows(Face::Code, number + s.number_gap, s.row(Face::Code), &[(Tone::Code, line)], snippet.spans.get(i).map_or(&[], Vec::as_slice));
+            self.w += s.code_end;
             if snippet.own.len() == 1 && snippet.own.contains(&n) { self.plates.push((Area { x: self.x, y: from, w: self.w, h: self.y - from }, Plate::Lit)); }
         }
         self.y += s.code;
@@ -468,9 +482,25 @@ impl<'a> Page<'a> {
             }
         }
         for stop in &mut stops { stop.mark = self.mark(stop, meets.get(&stop.row).map_or(&[], Vec::as_slice)); }
-        let mut chart = Chart { stops, tracks, high: y, ..Chart::default() };
+        let mut chart = Chart { text: [self.left, self.left + self.room], stops, tracks, high: y, ..Chart::default() };
+        self.key(&mut chart);
         if let Some(x) = self.side { self.side(x, &mut chart); }
         chart
+    }
+
+    /// Says what solid and hollow mean, where a hollow track may ask for it.
+    fn key(&self, chart: &mut Chart) {
+        if chart.tracks.iter().all(|t| t.solid) { return; }
+        let (s, line) = (self.s, self.s.row(Face::Small));
+        let (mut x, mut y) = (self.left, chart.high + s.part);
+        for (solid, words) in KEY.into_iter().filter(|(solid, _)| chart.tracks.iter().any(|t| t.solid == *solid)) {
+            let (lead, w) = (s.sign + s.sign_gap, self.m.width(Face::Small, words));
+            if x > self.left && x + lead + w > self.left + self.room { (x, y) = (self.left, y + line); }
+            let text = Piece { area: Area { x: x + lead, y, w, h: line }, face: Face::Small, tone: Tone::Soft, text: words.to_owned(), spans: Vec::new() };
+            chart.key.push((Area { x, y, w: s.sign, h: line }, solid, text));
+            x += lead + w + 2. * s.gap[0];
+        }
+        chart.high = y + line + s.below;
     }
 
     /// Whether a stop is an end of its own: a check that ends there, on a line of its own.
@@ -542,7 +572,7 @@ impl<'a> Page<'a> {
                 piece.spans = cut(view.title_spans(row), &(start..at));
             }
         }
-        if let Some(value) = &stop.value { pen.value(value, if open { usize::MAX } else { 2 }); }
+        if let Some(value) = view.value(row) { pen.value(value, if open { usize::MAX } else { 2 }); }
         if self.asked(row) { pen.beside(Face::Tag, Tone::Ground, "", "You asked here", Some(Plate::Asked), usize::MAX); }
         let place = self.place(row).unwrap_or_default();
         let told = if end { vec![place] } else { vec![when, self.word(row), place] };
@@ -603,12 +633,13 @@ impl<'a> Page<'a> {
         if !known.is_empty() {
             part(pen);
             pen.text(Face::Head, Tone::Ink, "So far");
+            if !s.cells { pen.y += 6.; }
             pen.so_far(&known);
         }
         if view.place(row).is_some() {
             part(pen);
             let label = "Go to Code";
-            let w = (self.m.width(Face::Button, label) + 2. * s.button).min(pen.w);
+            let w = (self.m.width(Face::Button, label) + s.icon + 2. * s.button).min(pen.w);
             out.controls.push((CommandId::OpenResultCode, label, Area { x: pen.x, y: pen.y, w, h: s.row(Face::Button) }));
             pen.y += s.row(Face::Button);
         }
