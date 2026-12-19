@@ -52,6 +52,7 @@ mod sketch_class;
 mod chat;
 #[cfg(feature = "ai")]
 mod chat_changes;
+#[cfg(feature = "ai")]
 mod chats;
 #[cfg(feature = "ai")]
 mod chats_kept;
