@@ -9,6 +9,7 @@
 //! cancelled or older question is dropped. A question that ends without an answer returns to an empty composer.
 use super::*;
 use super::lineage_work::{NO_PROJECT, NO_PROJECT_FILE};
+use crate::agent::canvas::{CanvasId, Drawn};
 use crate::agent::chat::{changes::{self, Change}, list::{self, ChatList, Entry, Target}, mention::{self, Mention}, rows, store::{Disk, DiskEvent, Job, Past, Saved, SavedTurn}, Attached, Card, CardKind, ChatView, Kept, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
 use crate::agent::lineage::Status;
 use crate::agent::chat::select::Selection;
@@ -86,6 +87,8 @@ pub enum ChatCommand {
     Reopen { kind: CardKind, view: u64 },
     /// Open the lines an answer cites.
     OpenCite { turn: usize, cite: usize },
+    /// Open a canvas a turn drew.
+    OpenCanvas { turn: usize, drawn: usize },
     /// Apply a change an answer proposed, or undo it; None: all of them.
     Change { turn: usize, change: Option<usize>, undo: bool },
     /// Open the lines a change is at.
@@ -120,6 +123,8 @@ pub enum ChatHit {
     /// Copy a turn's answer.
     Copy(usize),
     Cite { turn: usize, cite: usize },
+    /// Open one of a turn's canvases.
+    Canvas { turn: usize, drawn: usize },
     /// Apply a change, or undo it; None: all of the turn's.
     Change { turn: usize, change: Option<usize>, undo: bool },
     /// A change's place in the code.
@@ -162,6 +167,7 @@ impl ChatHit {
         Some(match mark {
             Mark::Cite(cite) => ChatHit::Cite { turn, cite },
             Mark::Open { kind, view } => ChatHit::Open { kind, view },
+            Mark::Canvas(drawn) => ChatHit::Canvas { turn, drawn },
             Mark::Change { change, undo } => ChatHit::Change { turn, change, undo },
             Mark::Place(change) => ChatHit::Place { turn, change },
             Mark::Fold(change) => ChatHit::Fold { turn, change },
@@ -188,7 +194,7 @@ impl ChatHit {
             ChatHit::Open { kind, .. } => kind.open_label(),
             ChatHit::Edits { at_once: false } => "Edits: ask me",
             ChatHit::Edits { at_once: true } => "Edits: at once",
-            ChatHit::Change { .. } | ChatHit::Place { .. } | ChatHit::Fold { .. } | ChatHit::Cite { .. } | ChatHit::Remove(_) | ChatHit::Pin | ChatHit::Mention(_) | ChatHit::Show(_) | ChatHit::Delete(_) | ChatHit::DeleteNow | ChatHit::Keep => "",
+            ChatHit::Canvas { .. } | ChatHit::Change { .. } | ChatHit::Place { .. } | ChatHit::Fold { .. } | ChatHit::Cite { .. } | ChatHit::Remove(_) | ChatHit::Pin | ChatHit::Mention(_) | ChatHit::Show(_) | ChatHit::Delete(_) | ChatHit::DeleteNow | ChatHit::Keep => "",
         }
     }
 
@@ -217,6 +223,7 @@ impl ChatHit {
             ChatHit::Cancel => ChatCommand::Cancel,
             ChatHit::Copy(turn) => ChatCommand::Copy(Some(turn)),
             ChatHit::Cite { turn, cite } => ChatCommand::OpenCite { turn, cite },
+            ChatHit::Canvas { turn, drawn } => ChatCommand::OpenCanvas { turn, drawn },
             ChatHit::Change { turn, change, undo } => ChatCommand::Change { turn, change, undo },
             ChatHit::Place { turn, change } => ChatCommand::OpenChange { turn, change },
             ChatHit::Fold { turn, change } => ChatCommand::FoldChange { turn, change },
@@ -317,6 +324,8 @@ pub enum ChatEvent {
     /// attached code did not go whole, and the question's text.
     Packed { given: Given, summary: String, trimmed: Vec<String>, question: String, explores: bool },
     Progress(Progress),
+    /// The Agent drew a canvas, or drew it again.
+    Drew(Box<Drawn>),
     /// The run ended; `kept` is the last refused answer, without the citations Lenz could not check; `changes` is what
     /// the Agent proposed.
     Finished { outcome: Box<Outcome>, limit: u64, kept: Option<Answer>, changes: Vec<Change> },
@@ -869,6 +878,10 @@ impl Session {
                 let (file, line) = (cite.file.clone(), cite.start);
                 self.chat_open_lines(&file, line)
             }
+            ChatCommand::OpenCanvas { turn, drawn } => {
+                let drew = self.state.chat.as_ref().and_then(|v| Some(CanvasId { chat: v.id, name: v.turns.get(turn)?.drawn.get(drawn)?.clone() }));
+                Effect { repaint: drew.is_some(), drew, ..Effect::default() }
+            }
             ChatCommand::Change { turn, change, undo } => {
                 let Some(request) = self.state.chat.as_ref().and_then(|v| v.turns.get(turn)).filter(|t| t.card.is_none()).map(|t| t.request) else { return Effect::default() };
                 self.chat_change(request, change, undo)
@@ -1368,6 +1381,13 @@ impl Session {
         let Some(turn) = self.state.chat_turn(request).filter(|t| t.status.running()) else { return Effect::default() };
         match event {
             ChatEvent::Progress(p) => { turn.progress(&p); repaint }
+            ChatEvent::Drew(drawn) => {
+                let Some(view) = self.state.chats_mut().find(|v| v.turn(request).is_some()) else { return repaint };
+                let id = CanvasId { chat: view.id, name: drawn.name.clone() };
+                view.draw(request, *drawn);
+                let shown = self.state.chat.as_ref().is_some_and(|v| v.id == id.chat);
+                Effect { drew: shown.then_some(id), ..repaint }
+            }
             ChatEvent::Failed(why) => { self.chat_stopped(request, Status::Failed(why)); repaint }
             ChatEvent::Packed { given, summary, trimmed, question, explores } => {
                 turn.trimmed = trimmed;
@@ -1417,7 +1437,8 @@ impl Session {
 
     /// Runs the Agent once the question may be sent.
     fn chat_run(&mut self, request: u64, agent: Agent, given: Given, question: String) -> Effect {
-        let Some((of, cancel)) = self.state.chat_conversations().find(|v| v.turn(request).is_some()).map(|v| (v.id, v.cancel.clone())) else { return Effect::default() };
+        let Some((of, cancel, mut names)) = self.state.chat_conversations().find(|v| v.turn(request).is_some())
+            .map(|v| (v.id, v.cancel.clone(), v.canvases.iter().map(|c| c.name.clone()).collect::<Vec<_>>())) else { return Effect::default() };
         let Some(turn) = self.state.chat_turn(request).filter(|t| t.status.running()) else { return Effect::default() };
         turn.status = Status::Asking { agent: agent.id.clone() };
         turn.wait = Wait::default();
@@ -1441,7 +1462,15 @@ impl Session {
                 Err(why) => return send(ChatEvent::Failed(why)),
             };
             let mut toolbox = Toolbox::new(Task::Chat { last_attempt: false }, &workspace, &workspace, &workspace);
-            let asked = lenz_agent::run::Ask { system: ask::CHAT_SYSTEM, question: &question, limits: ask::limits(&agent) };
+            toolbox.draw_with(|drawing| {
+                let drawn = Drawn::take(drawing, &names, &workspace, &workspace)?;
+                if !names.contains(&drawn.name) { names.push(drawn.name.clone()); }
+                let told = drawn.told();
+                let _ = tx.send_blocking(Completion::Chat { request, event: ChatEvent::Drew(Box::new(drawn)) });
+                Ok(told)
+            });
+            let system = ask::chat_system(&agent);
+            let asked = lenz_agent::run::Ask { system: &system, question: &question, limits: ask::limits(&agent) };
             let place = Place { root: workspace.root(), relay: &relay };
             let mut news = crate::agent::wait::News::default();
             let mut progress = |p: Progress| {

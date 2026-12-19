@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::*;
 use crate::result::lineage;
-use crate::run::tests::{BAD, GOOD, Reader, files, task};
+use crate::run::tests::{BAD, DRAWING, GOOD, Reader, files, task};
 use crate::tools::{Submitted, Task};
 
 const SCENARIO: &str = "LENZ_FAKE_CLI";
@@ -151,7 +151,7 @@ fn play(scenario: &str, bridge: &Path, question: &str) -> i32 {
     match scenario {
         "claude-submits" => {
             let mut client = Client::connect(bridge);
-            assert_eq!(client.request("tools/list", json!({}))["result"]["tools"].as_array().unwrap().len(), 24);
+            assert_eq!(client.request("tools/list", json!({}))["result"]["tools"].as_array().unwrap().len(), 25);
             say(json!({ "type": "system", "subtype": "hook_started" }));
             say(init(&lenz, "connected"));
             say(assistant("msg_1", "Reading cost.", 1000, 40));
@@ -166,6 +166,16 @@ fn play(scenario: &str, bridge: &Path, question: &str) -> i32 {
             say(assistant("msg_3", "Done.", 1800, 10));
             say(json!({ "type": "result", "subtype": "success", "is_error": false, "result": "Done.", "num_turns": 3,
                 "usage": { "input_tokens": 4300, "cache_read_input_tokens": 300, "output_tokens": 150 }, "total_cost_usd": 0.0123 }));
+            0
+        }
+        "claude-draws" => {
+            let mut client = Client::connect(bridge);
+            say(init(&["mcp__lenz__draw_canvas", "mcp__lenz__submit_answer"], "connected"));
+            say(assistant("msg_1", "Drawing.", 1000, 40));
+            let drawn = client.call("draw_canvas", DRAWING);
+            assert_eq!((&drawn["isError"], &drawn["content"][0]["text"]), (&json!(false), &json!("Shown to the user.")));
+            assert_eq!(client.call("submit_answer", r#"{"answer": "Look at the second stop."}"#)["isError"], false);
+            say(json!({ "type": "result", "subtype": "success", "is_error": false, "result": "Done.", "num_turns": 2 }));
             0
         }
         "claude-early-call" => {
@@ -429,6 +439,20 @@ fn fake_task(task: Task, cli: Cli, scenario: &str, limits: Limits, timeout: Dura
     let mut process = Process::spawn(cli, command, bridge).unwrap();
     let outcome = process.ask(QUESTION, limits, timeout, &mut toolbox, cancel, &mut |p| seen.push(p));
     (outcome, seen, started.elapsed())
+}
+
+#[test]
+fn a_drawing_over_the_bridge_arrives_before_the_answer() {
+    let bridge = Bridge::open().unwrap();
+    let command = fake_command("claude-draws", &bridge);
+    let (files, seen) = (files(), std::cell::RefCell::new(vec![]));
+    let mut toolbox = Toolbox::new(Task::Chat { last_attempt: false }, &Reader, &files, &lineage::NoEvidence);
+    toolbox.draw_with(|drawing| { seen.borrow_mut().push(format!("drawn {}", drawing.id)); Ok("Shown to the user.".into()) });
+    let mut process = Process::spawn(Cli::Claude, command, bridge).unwrap();
+    let outcome = process.ask(QUESTION, Limits::new(200_000), Duration::from_secs(30), &mut toolbox, &Cancel::default(), &mut |p| seen.borrow_mut().extend(p.step()));
+    assert!(matches!(outcome.ending, Ending::Submitted(Submitted::Answer(_))), "{outcome:?}");
+    drop(toolbox);
+    assert_eq!(seen.into_inner(), ["drawn how-cost", "Drew How cost runs", "Lenz accepted the result"]);
 }
 
 fn fake_command(scenario: &str, bridge: &Bridge) -> Command {

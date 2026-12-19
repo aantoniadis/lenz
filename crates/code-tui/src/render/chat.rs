@@ -46,7 +46,7 @@ fn marked(buf: &mut Buffer, at: Rect, row: &Row, base: Style, ground: u32, p: &P
             Mark::Dim | Mark::Forget(_) => style(quiet(p, ground), ground),
             Mark::DeleteNow => style(legible(p, p.error, lift(p)), lift(p)),
             Mark::Link => style(legible(p, p.accent, ground), ground).add_modifier(Modifier::UNDERLINED),
-            Mark::Cite(_) | Mark::Open { .. } | Mark::Keep | Mark::Change { .. } => style(legible(p, p.accent, lift(p)), lift(p)),
+            Mark::Cite(_) | Mark::Open { .. } | Mark::Canvas(_) | Mark::Keep | Mark::Change { .. } => style(legible(p, p.accent, lift(p)), lift(p)),
             Mark::Place(_) => style(legible(p, p.accent, ground), ground),
             Mark::Stands(state) => style(rows::stands(p, *state, ground), ground),
             Mark::Fold(_) => continue,

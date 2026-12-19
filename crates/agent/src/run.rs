@@ -48,6 +48,7 @@ impl Progress {
             "tests" | "go_to_test" => "Found the tests,",
             "blame" | "log" => "Read the history,",
             "propose_change" => "Drafted a change,",
+            "draw_canvas" => "Drew",
             "submit_answer" | "submit_lineage" | "submit_sketch" | "submit_recording" =>
                 return Some(if *is_error { "Lenz sent the result back to be corrected" } else { "Lenz accepted the result" }.into()),
             other => other,

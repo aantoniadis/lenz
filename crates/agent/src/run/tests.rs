@@ -39,6 +39,9 @@ impl Backend for Reader {
 pub(crate) const GOOD: &str = r#"{"case": {"subject": "speed", "value": "'pickup'"}, "lines": [{"text": "return 0", "origins": [{"start": 3, "end": 3}]}]}"#;
 pub(crate) const BAD: &str = r#"{"case": {"subject": "speed", "value": "'pickup'"}, "lines": [{"text": "return 0", "origins": [{"start": 9, "end": 9}]}]}"#;
 
+/// `draw_canvas`'s arguments.
+pub(crate) const DRAWING: &str = r#"{"id": "how-cost", "canvas": {"shape": "steps", "title": "How cost runs", "nodes": [{"id": "cost", "title": "cost", "at": {"file": "shop/shipping.py", "name": "cost", "lines": [1, 3]}}, {"id": "free", "kind": "note", "text": "Pickup is free."}], "edges": [{"from": "cost", "to": "free", "label": "pickup"}]}}"#;
+
 pub(crate) fn files() -> Files { Files::new(&[("shop/shipping.py", "def cost(speed):\n    if speed == 'pickup':\n        return 0\n")]) }
 pub(crate) fn task() -> Task { Task::Sketch { unit: at("shop/shipping.py", 1, 3, Some("cost")), case: None, last_attempt: false } }
 fn usage(input: u64, output: u64) -> Usage { Usage { input, output, ..Usage::default() } }
@@ -216,6 +219,28 @@ fn a_model_behind_an_endpoint_proposes_changes_before_its_answer_and_a_guided_on
     let mut toolbox = Toolbox::new(chat, &Reader, &files, &lineage::NoEvidence);
     guided(&script, &mut toolbox, ask(), "PACK", &Cancel::default(), &mut |_| {});
     assert_eq!(script.sent.lock().unwrap()[0].1, 0, "no tools");
+}
+
+#[test]
+fn a_model_behind_an_endpoint_draws_before_its_answer() {
+    use crate::tools::Submitted;
+    let (files, drawn) = (files(), Mutex::new(vec![]));
+    let script = Script::new(vec![
+        calls(&[("draw_canvas", r#"{"id": "how-cost"}"#)], usage(900, 40)),
+        calls(&[("draw_canvas", DRAWING)], usage(1000, 60)),
+        calls(&[("submit_answer", r#"{"answer": "Look at the second stop."}"#)], usage(1100, 60)),
+    ]);
+    let mut toolbox = Toolbox::new(Task::Chat { last_attempt: false }, &Reader, &files, &lineage::NoEvidence);
+    toolbox.draw_with(|drawing| { drawn.lock().unwrap().push(drawing.id); Ok("Shown to the user.".into()) });
+    let mut steps = vec![];
+    let outcome = explore(&script, &mut toolbox, Ask { system: "system", question: "Draw how cost runs", limits: Limits::new(100_000) }, &Cancel::default(), &mut |p| steps.extend(p.step()));
+    assert!(matches!(outcome.ending, Ending::Submitted(Submitted::Answer(_))), "{outcome:?}");
+    assert_eq!(steps, ["Drew a canvas (refused)", "Drew How cost runs", "Lenz accepted the result"]);
+    drop(toolbox);
+    assert_eq!(drawn.into_inner().unwrap(), ["how-cost"]);
+    let sent = script.sent.lock().unwrap();
+    assert!(matches!(sent[1].0.last(), Some(Message::Tool { content, is_error: true, .. }) if content.contains("canvas")), "{:?}", sent[1].0.last());
+    assert!(matches!(sent[2].0.last(), Some(Message::Tool { content, is_error: false, .. }) if content == "Shown to the user."), "{:?}", sent[2].0.last());
 }
 
 #[test]

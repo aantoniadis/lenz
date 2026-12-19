@@ -38,7 +38,8 @@ fn lenz_answers_the_handshake_lists_its_tools_and_runs_calls_through_the_toolbox
 
     let listed = result(&send(&message(3, "tools/list", json!({})), true));
     let tools = listed["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 24, "every reading tool, the proposing one and every submit tool, whatever is asked");
+    assert_eq!(tools.len(), 25, "every reading tool, the proposing one, the drawing one and every submit tool, whatever is asked");
+    assert_eq!(tools.iter().find(|t| t["name"] == "draw_canvas").expect("the drawing tool")["annotations"]["readOnlyHint"], true, "a drawing changes no file");
     let submit = tools.iter().find(|t| t["name"] == "submit_sketch").expect("the task's submit tool");
     assert_eq!(submit["annotations"]["readOnlyHint"], true);
     assert_eq!(tools.iter().filter(|t| t["annotations"]["readOnlyHint"] == false).map(|t| &t["name"]).collect::<Vec<_>>(), ["propose_change"]);

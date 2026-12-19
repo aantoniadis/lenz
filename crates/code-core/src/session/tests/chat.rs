@@ -1250,3 +1250,141 @@ fn dragged_paths_are_attached_when_they_are_the_projects() {
     chat(&mut f.s, ChatCommand::AddPaths(vec![outside, f.root.join("gone.rb")]));
     assert_eq!(f.s.state().messages.last().map(String::as_str), Some("2 files were not attached: the chat attaches files and folders of the open project"));
 }
+
+/// `draw_canvas`'s arguments: a stop in cart.rb and `notes` after it, each with a way to the next.
+pub(super) fn drawing(id: &str, title: &str, notes: usize) -> serde_json::Value {
+    let mut nodes = vec![serde_json::json!({"id": "s0", "title": "Cart#add", "at": {"file": "cart.rb", "name": "Cart.add", "lines": [2, 5]}})];
+    nodes.extend((1..=notes).map(|n| serde_json::json!({"id": format!("s{n}"), "kind": "step", "title": format!("Step {n}")})));
+    let edges: Vec<_> = (1..=notes).map(|n| serde_json::json!({"from": format!("s{}", n - 1), "to": format!("s{n}")})).collect();
+    serde_json::json!({"id": id, "canvas": {"shape": "steps", "title": title, "nodes": nodes, "edges": edges}})
+}
+
+/// The canvases of the shown chat: their names, titles and how many stops they have.
+fn canvases(s: &Session) -> Vec<(String, String, usize)> { view(s).canvases.iter().map(|c| (c.name.clone(), c.canvas.title.clone(), c.canvas.nodes.len())).collect() }
+
+fn canvas(name: &str, title: &str, stops: usize) -> (String, String, usize) { (name.into(), title.into(), stops) }
+
+/// What its Agent draws from now on, and what Lenz answered it.
+pub(super) fn draws(f: &Fixture, all: Vec<serde_json::Value>) { *f.agent.draws.lock().unwrap() = all; }
+
+fn replies(f: &Fixture) -> Vec<String> { std::mem::take(&mut *f.agent.replies.lock().unwrap()) }
+
+#[test]
+fn a_drawing_shows_before_the_answer_and_stays_after_cancel() {
+    use crate::agent::chat::rows::{Mark, RowKind};
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("Look at the canvas.", &[])]);
+    f.agent.hold.store(true, std::sync::atomic::Ordering::Relaxed);
+    draws(&f, vec![drawing("how-add", "How an item is added", 2)]);
+    ask(&mut f.s, "Draw how add works");
+    let before = f.s.state().chat_stamp();
+    settle(&mut f.s, |s| !view(s).canvases.is_empty());
+    assert_eq!((canvases(&f.s), last(&f.s).drawn.clone()), (vec![canvas("how-add", "How an item is added", 3)], vec!["how-add".to_owned()]));
+    assert!(view(&f.s).running().is_some() && last(&f.s).answer.is_none(), "it shows while the Agent still works");
+    assert_ne!(f.s.state().chat_stamp(), before);
+    assert_eq!(replies(&f), ["Shown to the user as \"How an item is added\": 3 stops. Lenz confirms 0 of 2 ways; the others are drawn hollow. Draw again under the same id to change it."]);
+    let laid = f.s.state().chat_rows(60);
+    let at = laid.iter().position(|r| r.kind == RowKind::Change).expect("the canvas's row");
+    let row = &laid[at];
+    assert!(row.text.starts_with("Canvas  How an item is added · 3 stops  ") && row.text.ends_with("  Open") && row.text.chars().count() == 60, "{:?}", row.text);
+    let open = row.marks.iter().find(|(_, mark)| *mark == Mark::Canvas(0)).expect("its control");
+    assert_eq!((&row.text[open.0.clone()], ChatHit::of(open.1, 0)), ("Open", Some(ChatHit::Canvas { turn: 0, drawn: 0 })));
+    assert_eq!((laid[0].kind, laid[at - 1].kind, laid[at + 1].kind), (RowKind::Question, RowKind::Blank, RowKind::Blank), "under the question, before what the Agent does: {laid:?}");
+    // In a narrow pane the title gives way and the control stays.
+    let narrow = f.s.state().chat_rows(24);
+    assert!(narrow.iter().any(|r| r.kind == RowKind::Change && r.text.ends_with("…  Open") && r.text.chars().count() <= 24), "{narrow:?}");
+
+    chat(&mut f.s, ChatCommand::Cancel);
+    wait_quiet(&mut f.s);
+    assert_eq!((last(&f.s).status.clone(), canvases(&f.s).len()), (Status::Cancelled, 1));
+    assert!(f.s.state().chat_rows(60).iter().any(|r| r.kind == RowKind::Change), "its card stays too");
+
+    // The next question tells an Agent that keeps no conversation what it drew.
+    f.agent.hold.store(false, std::sync::atomic::Ordering::Relaxed);
+    draws(&f, vec![]);
+    chat(&mut f.s, ChatCommand::Send);
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    let sent = asked(&f).pop().unwrap();
+    assert!(sent.contains("You: (no answer)\n[You drew the canvas \"how-add\": How an item is added, 3 stops.]\n"), "{sent}");
+}
+
+#[test]
+fn a_second_drawing_takes_the_first_ones_place() {
+    use crate::agent::chat::rows::RowKind;
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("Look at the canvas.", &[])]);
+    draws(&f, vec![drawing("how-add", "First", 2), drawing("how-sum", "The sum", 1), drawing("how-add", "Second", 4)]);
+    ask(&mut f.s, "Draw how add works");
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    assert_eq!(canvases(&f.s), [canvas("how-add", "Second", 5), canvas("how-sum", "The sum", 2)]);
+    assert_eq!(last(&f.s).drawn, ["how-add", "how-sum"], "its card is there once");
+    assert_eq!(f.s.state().chat_rows(60).iter().filter(|r| r.kind == RowKind::Change).count(), 2);
+    // A later question changes it too: both its turns show what it is now.
+    draws(&f, vec![drawing("how-add", "Third", 1)]);
+    ask(&mut f.s, "Shorter, please");
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    assert_eq!((canvases(&f.s).len(), canvases(&f.s)[0].clone()), (2, canvas("how-add", "Third", 2)));
+    assert_eq!(f.s.state().chat_rows(60).iter().filter(|r| r.text.starts_with("Canvas  Third · 2 stops")).count(), 2);
+}
+
+#[test]
+fn two_chats_may_use_the_same_id() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("Look at the canvas.", &[])]);
+    draws(&f, vec![drawing("how-add", "Here", 2)]);
+    ask(&mut f.s, "Draw how add works");
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    let first = view(&f.s).id;
+    chat(&mut f.s, ChatCommand::New);
+    assert!(view(&f.s).canvases.is_empty());
+    draws(&f, vec![drawing("how-add", "There", 3)]);
+    ask(&mut f.s, "Draw how add works");
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    assert_eq!(canvases(&f.s), [canvas("how-add", "There", 4)]);
+    chat(&mut f.s, ChatCommand::Show(first));
+    assert_eq!(canvases(&f.s), [canvas("how-add", "Here", 3)]);
+}
+
+#[test]
+fn a_seventeenth_canvas_is_refused_with_the_ids() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("Look at the canvases.", &[])]);
+    draws(&f, (1..=15).map(|n| drawing(&format!("c{n}"), "One", 1)).collect());
+    ask(&mut f.s, "Draw everything");
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    replies(&f);
+    // Those of earlier questions count; one drawn again does not.
+    draws(&f, vec![drawing("c16", "One", 1), drawing("c17", "One", 1), drawing("c3", "Again", 1)]);
+    ask(&mut f.s, "And more");
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    let said = replies(&f);
+    assert!(said[0].starts_with("Shown to the user") && said[2].starts_with("Shown to the user as \"Again\""), "{said:?}");
+    assert_eq!(said[1], "Lenz did not accept this canvas. Fix these and draw it again:\n- this chat has 16 canvases; draw again under one of their ids: c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11, c12, c13, c14, c15, c16\n");
+    assert_eq!((view(&f.s).canvases.len(), last(&f.s).drawn.clone()), (16, vec!["c16".to_owned(), "c3".to_owned()]));
+}
+
+#[test]
+fn a_canvas_too_wide_to_follow_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), LOCAL, vec![answer("It is too much.", &[])]);
+    let mut wide = drawing("wide", "Everything", 18);
+    let canvas = &mut wide["canvas"];
+    canvas["edges"] = (1..=17).flat_map(|n| [serde_json::json!({"from": "s0", "to": format!("s{n}")}), serde_json::json!({"from": format!("s{n}"), "to": "s18"})]).collect();
+    draws(&f, vec![wide]);
+    ask(&mut f.s, "Draw everything");
+    settle(&mut f.s, |s| last(s).status == Status::Done);
+    assert_eq!(replies(&f), ["Lenz did not accept this canvas. Fix these and draw it again:\n- it needs 17 lines side by side, and a reader can follow 12; leave out side ways or draw two canvases\n"]);
+    assert!(view(&f.s).canvases.is_empty() && last(&f.s).drawn.is_empty());
+}
+
+#[test]
+fn a_guided_agent_is_not_told_of_drawing() {
+    let d = tempfile::tempdir().unwrap();
+    for (mode, told) in [("guided", false), ("explore", true)] {
+        let mut f = fixture(&d.path().join(mode), &format!("{LOCAL}mode = \"{mode}\"\n"), vec![answer("Here.", &[])]);
+        ask(&mut f.s, "Draw how add works");
+        settle(&mut f.s, |s| last(s).status == Status::Done);
+        let system = f.agent.told.lock().unwrap().pop().unwrap();
+        assert_eq!(system.contains("draw it with draw_canvas"), told, "{mode}: {system}");
+    }
+}

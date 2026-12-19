@@ -120,6 +120,8 @@ pub enum Mark {
     Open { kind: CardKind, view: u64 },
     /// Applies a change or undoes it; None: all of the turn's.
     Change { change: Option<usize>, undo: bool },
+    /// Opens one of the turn's canvases, by its index.
+    Canvas(usize),
     /// Where a change is: a click opens it.
     Place(usize),
     /// Shows or hides a change's lines.
@@ -152,7 +154,7 @@ pub enum RowKind {
     Text,
     Heading,
     Code,
-    /// A change's name, how it stands and its control, or that of all of them.
+    /// A change's name, how it stands and its control, or that of all of them; a canvas's name and its control.
     Change,
     /// A line of a change.
     Line(changes::Side),
@@ -334,6 +336,21 @@ fn control_row(n: usize, mut left: Row, controls: &[(&str, Mark)], cols: usize, 
     out.push(Row { turn: n, ..left });
 }
 
+/// What the Agent drew: a row for each canvas, whose control stays whole.
+fn canvas_rows(n: usize, view: &ChatView, turn: &Turn, cols: usize, out: &mut Vec<Row>) {
+    const LABEL: &str = "Canvas";
+    let first = out.len();
+    for (at, canvas) in turn.drawn.iter().enumerate().filter_map(|(at, name)| Some((at, view.canvas(name)?))) {
+        let control = ("Open", Mark::Canvas(at));
+        let room = cols.saturating_sub(LABEL.len() + 2 + control.0.len() + 2);
+        let (title, stops) = (visible(&canvas.canvas.title), canvas.stops());
+        let long = format!("{title} · {stops}");
+        let name = if wrap::width(&long) <= room { long } else { crate::chrome::ellipsize(&title, room) };
+        control_row(n, Row { marks: vec![(0..LABEL.len(), Mark::Strong)], ..Row::plain(n, RowKind::Change, format!("{LABEL}  {name}")) }, &[control], cols, out);
+    }
+    if out.len() > first { out.push(Row::plain(n, RowKind::Blank, String::new())); }
+}
+
 /// What the Agent changed: for more than one change a row about all of them, then each with its lines.
 fn change_rows(n: usize, all: &[changes::Change], cols: usize, out: &mut Vec<Row>) {
     if all.is_empty() { return; }
@@ -428,6 +445,7 @@ pub fn transcript(view: &ChatView, live: Option<&Card>, cols: usize) -> Vec<Row>
             wrap_plain(n, RowKind::Sent, &with, cols, &mut rows);
         }
         rows.push(Row::plain(n, RowKind::Blank, String::new()));
+        canvas_rows(n, view, turn, cols, &mut rows);
         if turn.answer.is_some() {
             if let Some(agent) = &turn.agent {
                 // The adapters draw Copy at the end of its first row, which keeps clear of it.
@@ -505,6 +523,7 @@ impl ChatView {
             if let Status::Failed(why) = &turn.status { why.hash(&mut hash); }
             turn.wait.line(&turn.status).hash(&mut hash);
             turn.card.hash(&mut hash);
+            for canvas in turn.drawn.iter().filter_map(|name| self.canvas(name)) { (&canvas.name, &canvas.canvas.title, canvas.canvas.nodes.len()).hash(&mut hash); }
             for change in &turn.changes { (change.state, change.now(), change.shows_lines()).hash(&mut hash); }
         }
         hash.finish()

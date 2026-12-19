@@ -146,8 +146,7 @@ pub fn lineage_question(question: &Question, label: &str, filter: Option<Filter>
     text
 }
 
-/// What every chat question tells the Agent.
-pub const CHAT_SYSTEM: &str = "\
+const CHAT_SYSTEM: &str = "\
 You answer a developer's questions about their project in Lenz, a code editor, and propose changes to its code when \
 they ask for one. You cannot run a command or reach the network, and you say so when asked to.
 
@@ -173,11 +172,18 @@ they say recorded, and the code decides where it disagrees with them: read it be
 Then call submit_answer once, with the answer and the lines it rests on as cites. The user sees only what you \
 submit, so write nothing outside the call. If Lenz refuses it, fix what it lists and submit again.";
 
+/// What an Agent with Lenz's tools is told besides.
+const CHAT_DRAWS: &str = "When the user asks for a diagram or a canvas, or to see how code works, draw it with draw_canvas before you answer.";
+
+/// What every chat question tells `agent`.
+pub fn chat_system(agent: &Agent) -> String { if explores(agent) { format!("{CHAT_SYSTEM}\n\n{CHAT_DRAWS}") } else { CHAT_SYSTEM.into() } }
+
 /// An earlier part of the conversation, as the next question replays it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said<'a> {
-    /// A question and its number in the chat; without an answer when it failed or was cancelled.
-    Turn { number: u64, question: &'a str, answer: Option<&'a str> },
+    /// A question and its number in the chat; without an answer when it failed or was cancelled. `drew`: a line for
+    /// each canvas the Agent drew for it.
+    Turn { number: u64, question: &'a str, answer: Option<&'a str>, drew: Vec<String> },
     /// A Lineage or a Sketch shown there, in words: a row saying which, then a row for each step or line.
     Shown(String),
 }
@@ -190,7 +196,10 @@ pub fn chat_given(conversation: u64, number: u64, earlier: &[Said<'_>], budget: 
     let shown = |text: &str| format!("Lenz showed the user a {text}");
     for said in earlier.iter().rev() {
         let (key, text) = match said {
-            Said::Turn { number, question, answer } => (Some(live::turn_key(*number)), format!("User: {}\nYou: {}", question.trim(), answer.map_or("(no answer)", str::trim))),
+            Said::Turn { number, question, answer, drew } => {
+                let drew: String = drew.iter().map(|line| format!("\n{line}")).collect();
+                (Some(live::turn_key(*number)), format!("User: {}\nYou: {}{drew}", question.trim(), answer.map_or("(no answer)", str::trim)))
+            }
             // Told again once it says something else: another step selected, recorded values.
             Said::Shown(text) => match shortened(text, budget.saturating_sub(used + 2)) { Some(text) => (None, shown(&text)), None => break },
         };

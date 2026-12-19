@@ -2441,6 +2441,9 @@ pub struct Effect {
     pub copy_ticket: Option<ClipboardTicket>,
     /// One accounted disk-file handoff; adapters launch it once.
     pub external: Option<lenz_content::open::Plan>,
+    /// The Agent drew this canvas in the shown chat.
+    #[cfg(feature = "ai")]
+    pub drew: Option<crate::agent::canvas::CanvasId>,
 }
 
 /// The state adapters present.

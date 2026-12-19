@@ -509,7 +509,7 @@ fn paint_row(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content
         if mark == Some(Mark::Emphasis) { font.style = gpui::FontStyle::Italic; }
         // A cited line and the way to a card's view sit on a chip, a link on the pane.
         let fg = match mark {
-            Some(Mark::Cite(_) | Mark::Open { .. } | Mark::Keep | Mark::Change { .. }) => legible(p, p.accent, lift(p)),
+            Some(Mark::Cite(_) | Mark::Open { .. } | Mark::Canvas(_) | Mark::Keep | Mark::Change { .. }) => legible(p, p.accent, lift(p)),
             Some(Mark::Place(_)) => legible(p, p.accent, under),
             Some(Mark::Stands(state)) => rows::stands(p, state, under),
             Some(Mark::DeleteNow) => legible(p, p.error, lift(p)),
@@ -643,10 +643,10 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_
                     paint_row(window, cx, m, p, (tx, y), row, rows::line_text(p, side), ground, picked);
                 }
                 RowKind::Cites | RowKind::Change => {
-                    // Of a change's row only its control is a chip: its name is a link and how it stands is said.
+                    // Of a change's or a canvas's row only its control is a chip: its name is a link and how it stands is said.
                     for (range, mark) in &row.marks {
                         let over = ChatHit::of(*mark, row.turn).is_some() && hot == Some(l.cite_bounds(n, row, range, char_w));
-                        if row.kind == RowKind::Change && !over && !matches!(mark, Mark::Change { .. }) { continue; }
+                        if row.kind == RowKind::Change && !over && !matches!(mark, Mark::Change { .. } | Mark::Canvas(_)) { continue; }
                         let chip = l.cite_bounds(n, row, range, char_w);
                         round(window, at(&chip), 4.0, if hot == Some(chip) { raised } else { lift });
                     }

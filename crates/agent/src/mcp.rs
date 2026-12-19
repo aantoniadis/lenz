@@ -199,7 +199,7 @@ pub fn handle(line: &str, question: Option<(&mut Toolbox<'_>, &Cancel)>, one: bo
                 "name": d.name,
                 "description": d.description,
                 "inputSchema": d.input_schema,
-                // A proposed change is the user's to apply, in Lenz.
+                // A proposed change is the user's to apply, in Lenz. A drawing changes nothing of theirs.
                 "annotations": { "readOnlyHint": d.name != tools::Tool::ProposeChange.name(), "destructiveHint": false, "openWorldHint": false },
             })).collect();
             respond(id, Ok(json!({ "tools": tools })))

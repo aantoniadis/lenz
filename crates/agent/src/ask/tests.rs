@@ -77,9 +77,9 @@ fn replayed(earlier: &[Said<'_>], attached: &[String], message: &str, budget: us
 #[test]
 fn a_chat_question_replays_the_newest_turns_that_fit_and_says_what_is_attached() {
     let earlier = [
-        Said::Turn { number: 1, question: "What is a cart?", answer: Some("A list of items.") },
-        Said::Turn { number: 2, question: "Who adds to it?", answer: None },
-        Said::Turn { number: 3, question: "  And who empties it? ", answer: Some("Checkout does.\n") },
+        Said::Turn { number: 1, question: "What is a cart?", answer: Some("A list of items."), drew: vec![] },
+        Said::Turn { number: 2, question: "Who adds to it?", answer: None, drew: vec![] },
+        Said::Turn { number: 3, question: "  And who empties it? ", answer: Some("Checkout does.\n"), drew: vec![] },
     ];
     let (text, dropped) = replayed(&earlier, &["cart.rb lines 2–5".into(), "the folder app/ (3 files): a.rb, b.rb, c.rb".into()], " Why twice? ", 1_000);
     assert_eq!(dropped, 0);
@@ -95,9 +95,17 @@ User: And who empties it?\nYou: Checkout does.\n\nThe user attached:\n- cart.rb 
 }
 
 #[test]
+fn a_replayed_turn_says_what_it_drew() {
+    let drew = vec!["[You drew the canvas \"how-run\": How a question runs, 15 stops.]".to_owned()];
+    let earlier = [Said::Turn { number: 1, question: "Draw it", answer: Some("Look at stop 3."), drew: drew.clone() }, Said::Turn { number: 2, question: "Again", answer: None, drew }];
+    let (text, _) = replayed(&earlier, &[], "Why?", 1_000);
+    assert!(text.contains("You: Look at stop 3.\n[You drew the canvas \"how-run\": How a question runs, 15 stops.]\n\nUser: Again\nYou: (no answer)\n[You drew the canvas \"how-run\": How a question runs, 15 stops.]\n\n"), "{text}");
+}
+
+#[test]
 fn a_chat_question_replays_what_lenz_showed_whole_or_with_its_first_rows() {
     let steps: String = (1..=30).map(|n| format!("\n{n}. cart.rb:{n} `count` = {n} (transform, verified): Counted once more.")).collect();
-    let earlier = [Said::Turn { number: 1, question: "What is a cart?", answer: Some("A list.") }, Said::Shown(format!("Lineage: Where did count come from?{steps}"))];
+    let earlier = [Said::Turn { number: 1, question: "What is a cart?", answer: Some("A list."), drew: vec![] }, Said::Shown(format!("Lineage: Where did count come from?{steps}"))];
     let (text, dropped) = replayed(&earlier, &[], "Why 3?", 5_000);
     assert_eq!(dropped, 0);
     assert!(text.contains("You: A list.\n\nLenz showed the user a Lineage: Where did count come from?\n1. cart.rb:1 `count` = 1") && text.contains("\n30. cart.rb:30"), "{text}");
@@ -114,7 +122,7 @@ fn a_chat_question_replays_what_lenz_showed_whole_or_with_its_first_rows() {
 #[test]
 fn a_turn_keeps_its_key_and_what_lenz_showed_gets_a_new_one_once_it_says_something_else() {
     let keys = |answer: &str, shown: &str| -> Vec<u64> {
-        chat_given(0, 3, &[Said::Turn { number: 1, question: "Why?", answer: Some(answer) }, Said::Shown(shown.into())], 1_000).earlier.iter().map(|e| e.key).collect()
+        chat_given(0, 3, &[Said::Turn { number: 1, question: "Why?", answer: Some(answer), drew: vec![] }, Said::Shown(shown.into())], 1_000).earlier.iter().map(|e| e.key).collect()
     };
     let (first, same, moved) = (keys("Because.", "Lineage, step 1"), keys("Because.", "Lineage, step 1"), keys("Because!", "Lineage, step 2"));
     assert_eq!(first, same);

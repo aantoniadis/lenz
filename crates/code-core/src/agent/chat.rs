@@ -7,6 +7,7 @@ use lenz_agent::result::Lines;
 use lenz_agent::result::answer::Answer;
 use lenz_content::field_edit;
 
+use super::canvas::Drawn;
 use super::context::Wanted;
 use super::lineage::LineageView;
 use super::sketch::SketchView;
@@ -238,6 +239,8 @@ pub struct Turn {
     pub cites: Vec<Cite>,
     /// What the Agent proposed to change, file by file.
     pub changes: Vec<changes::Change>,
+    /// The canvases it drew, by name, in [`ChatView::canvases`].
+    pub drawn: Vec<String>,
     /// How the run ended and what it used.
     pub report: Option<String>,
     /// The Agent and model that answered: `local · qwen`.
@@ -260,7 +263,7 @@ pub struct Turn {
 
 impl Turn {
     pub fn new(request: u64, question: String, references: Vec<Reference>) -> Turn {
-        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), wait: Default::default(), answer: None, blocks: Vec::new(), cites: Vec::new(), changes: Vec::new(), report: None, agent: None, left_out: 0, replayed: (0, 0), sent: false, trimmed: Vec::new(), card: None, words: None }
+        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), wait: Default::default(), answer: None, blocks: Vec::new(), cites: Vec::new(), changes: Vec::new(), drawn: Vec::new(), report: None, agent: None, left_out: 0, replayed: (0, 0), sent: false, trimmed: Vec::new(), card: None, words: None }
     }
 
     /// The turn that keeps `card` in the conversation.
@@ -322,6 +325,8 @@ pub struct ChatView {
     pub turns: Vec<Turn>,
     /// The closed views the turns' cards open again, the last closed last: no longer than their cards.
     pub(crate) kept: Vec<Kept>,
+    /// The canvases its Agents drew, each as it was drawn last, for as long as a turn shows it.
+    pub canvases: Vec<Drawn>,
     /// References the user attached; they stay for the next question until removed.
     pub pinned: Vec<Reference>,
     /// Its answers' changes are applied as they come; else the user applies them. Not kept across a restart.
@@ -371,6 +376,15 @@ impl ChatView {
         self.kept.extend(kept);
     }
 
+    pub fn canvas(&self, name: &str) -> Option<&Drawn> { self.canvases.iter().find(|c| c.name == name) }
+
+    /// Keeps what the question asked as `request` drew, in the place of an older canvas of that name.
+    pub(crate) fn draw(&mut self, request: u64, drawn: Drawn) {
+        let Some(turn) = self.turn_mut(request) else { return };
+        if !turn.drawn.contains(&drawn.name) { turn.drawn.push(drawn.name.clone()); }
+        match self.canvases.iter_mut().find(|c| c.name == drawn.name) { Some(old) => *old = drawn, None => self.canvases.push(drawn) }
+    }
+
     pub fn has_cards(&self) -> bool { self.turns.iter().any(|t| t.card.is_some()) }
 
     /// The turns before the newest question that went to the Agent, as that question replays them; `shown` puts the
@@ -379,12 +393,21 @@ impl ChatView {
         let before = self.turns.iter().rposition(|t| t.card.is_none()).unwrap_or(0);
         self.turns.iter().take(before).filter_map(|t| match &t.card {
             Some(card) => shown(card.kind, card.view).or_else(|| t.words.as_deref().map(then)).map(Said::Shown),
-            None => t.sent.then(|| Said::Turn { number: t.request, question: &t.question, answer: t.answer.as_deref() }),
+            None => t.sent.then(|| Said::Turn { number: t.request, question: &t.question, answer: t.answer.as_deref(), drew: self.drew(t) }),
         }).collect()
     }
 
+    /// The canvases of `turn`, as a later question tells of them.
+    fn drew(&self, turn: &Turn) -> Vec<String> {
+        turn.drawn.iter().filter_map(|name| self.canvas(name)).map(|c| format!("[You drew the canvas \"{}\": {}, {}.]", c.name, c.canvas.title, c.stops())).collect()
+    }
+
     pub fn push(&mut self, turn: Turn) {
-        if self.turns.len() == MAX_TURNS && let Some(card) = self.turns.remove(0).card { self.kept.retain(|k| k.key() != (card.kind, card.view)); }
+        if self.turns.len() == MAX_TURNS {
+            let gone = self.turns.remove(0);
+            if let Some(card) = gone.card { self.kept.retain(|k| k.key() != (card.kind, card.view)); }
+            self.canvases.retain(|c| !gone.drawn.contains(&c.name) || self.turns.iter().any(|t| t.drawn.contains(&c.name)));
+        }
         self.turns.push(turn);
         self.used = crate::recovery::now();
     }
@@ -447,6 +470,18 @@ mod tests {
     }
 
     #[test]
+    fn a_canvas_goes_with_the_last_turn_that_drew_it() {
+        let mut view = ChatView::new();
+        let of = |name: &str| Drawn { name: name.into(), canvas: Default::default(), checked: Default::default(), layout: Default::default() };
+        for n in 0..MAX_TURNS as u64 { view.push(Turn::new(n, format!("q{n}"), Vec::new())); }
+        for (turn, name) in [(0, "a"), (0, "b"), (1, "a")] { view.draw(turn, of(name)); }
+        view.push(Turn::new(60, "more".into(), Vec::new()));
+        assert_eq!(view.canvases.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["a"]);
+        view.push(Turn::new(61, "more".into(), Vec::new()));
+        assert!(view.canvases.is_empty());
+    }
+
+    #[test]
     fn a_conversation_keeps_its_newest_turns_and_replays_all_but_the_last() {
         let mut view = ChatView::new();
         assert!(view.follow && view.shown && view.running().is_none());
@@ -459,13 +494,13 @@ mod tests {
         assert_eq!((view.turns.len(), view.turns[0].question.as_str()), (MAX_TURNS, "q1"));
         let earlier = view.earlier(|_, _| None);
         assert_eq!(earlier.len(), MAX_TURNS - 1);
-        assert_eq!(earlier[0], Said::Turn { number: 1, question: "q1", answer: Some("a1") });
+        assert_eq!(earlier[0], Said::Turn { number: 1, question: "q1", answer: Some("a1"), drew: vec![] });
         view.push(Turn::new(99, "now".into(), Vec::new()));
         assert_eq!(view.running().map(|t| t.request), Some(99));
         assert_eq!(view.turns.last().unwrap().status_text(), "Gathering the code…");
         // A question that never went (99) is not replayed by the one after it.
         view.push(Turn::new(100, "then".into(), Vec::new()));
-        assert_eq!(view.earlier(|_, _| None).last(), Some(&Said::Turn { number: 60, question: "q60", answer: Some("a60") }));
+        assert_eq!(view.earlier(|_, _| None).last(), Some(&Said::Turn { number: 60, question: "q60", answer: Some("a60"), drew: vec![] }));
         let turn = view.turns.last_mut().unwrap();
         assert_eq!(turn.sent_in_part(), None);
         turn.trimmed = vec!["big.rb lines 4–9 (shortened)".into(), "not a.rb lines 1–3 (no room)".into()];

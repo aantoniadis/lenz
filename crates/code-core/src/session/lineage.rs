@@ -502,8 +502,13 @@ pub struct ScriptedAgent {
     pub answers: Vec<String>,
     /// The changes it proposes before it answers a chat question, as `propose_change` takes them.
     pub changes: std::sync::Mutex<Vec<serde_json::Value>>,
+    /// What it draws as soon as a chat question arrives, as `draw_canvas` takes it, and what Lenz replied.
+    pub draws: std::sync::Mutex<Vec<serde_json::Value>>,
+    pub replies: std::sync::Mutex<Vec<String>>,
     pub hold: std::sync::atomic::AtomicBool,
     pub asked: std::sync::Mutex<Vec<String>>,
+    /// What each question told it of its task: the system text.
+    pub told: std::sync::Mutex<Vec<String>>,
     /// The chat conversation each question was asked in.
     pub conversations: std::sync::Mutex<Vec<u64>>,
     /// How often all its conversations were ended, and which were ended alone.
@@ -526,12 +531,18 @@ impl Runner for ScriptedAgent {
         use std::sync::atomic::Ordering;
         self.conversations.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(given.conversation);
         self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(given.replayed(ask.question));
+        self.told.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(ask.system.to_owned());
+        for drawing in if toolbox.task.is_chat() { self.draws.lock().unwrap().clone() } else { Vec::new() } {
+            let reply = toolbox.call("draw_canvas", &drawing.to_string(), cancel);
+            progress(Progress::Tool { name: "draw_canvas".into(), summary: drawing["canvas"]["title"].as_str().unwrap_or_default().into(), is_error: reply.is_error });
+            self.replies.lock().unwrap().push(reply.text);
+        }
         let outcome = |ending, turns| Outcome { turns, unsent: if self.continues { 0 } else { given.left_out.len() }, ..Outcome::ended(ending) };
         while self.hold.load(Ordering::Relaxed) {
             if cancel.is_cancelled() { self.cancelled.fetch_add(1, Ordering::Relaxed); return outcome(Ending::Cancelled, 0); }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        for change in if toolbox.task.proposes() { self.changes.lock().unwrap().clone() } else { Vec::new() } {
+        for change in if toolbox.task.is_chat() { self.changes.lock().unwrap().clone() } else { Vec::new() } {
             let reply = toolbox.call("propose_change", &change.to_string(), cancel);
             progress(Progress::Tool { name: "propose_change".into(), summary: change["file"].as_str().unwrap_or_default().into(), is_error: reply.is_error });
         }

@@ -1,5 +1,5 @@
 //! The tools agents call, none of which writes a file (a chat's `propose_change` only records a change for Lenz to
-//! show), the same for the built-in endpoint loop (in process) and for command-line
+//! show, and its `draw_canvas` shows a drawing), the same for the built-in endpoint loop (in process) and for command-line
 //! agents (over `lenz mcp`). This module owns everything about a call that must not differ between them:
 //! - The tool list, with schemas generated from the argument types.
 //! - Argument checks, including paths scoped to the project.
@@ -18,7 +18,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 
 use crate::change::{ChangeArgs, Changes, WithChanges};
-use crate::result::{self, Lines, Snapshot, answer, lineage, outside, recording, sketch};
+use crate::result::{self, Lines, Snapshot, answer, canvas, lineage, outside, recording, sketch};
 
 /// The most characters one tool answer carries; longer answers are cut with a note to narrow the request.
 pub const MAX_ANSWER_CHARS: usize = 12_000;
@@ -58,6 +58,7 @@ pub enum Tool {
     Blame,
     Log,
     ProposeChange,
+    DrawCanvas,
     SubmitLineage,
     SubmitSketch,
     SubmitRecording,
@@ -68,6 +69,8 @@ impl Tool {
     /// Every reading tool; a run adds the one submit tool its task takes ([`Task::submit`]).
     pub const READING: [Tool; 19] = [Tool::Symbols, Tool::Definition, Tool::References, Tool::IncomingCalls, Tool::OutgoingCalls, Tool::Supertypes,
         Tool::Subtypes, Tool::Hover, Tool::CallSites, Tool::WriteSites, Tool::Sources, Tool::Links, Tool::Diagnostics, Tool::Read, Tool::Search, Tool::Tests, Tool::GoToTest, Tool::Blame, Tool::Log];
+    /// What a chat question can do besides looking things up and answering.
+    const CHAT: [Tool; 2] = [Tool::ProposeChange, Tool::DrawCanvas];
     /// Every submit tool: a question takes its task's ([`Task::submit`]).
     pub const SUBMIT: [Tool; 4] = [Tool::SubmitLineage, Tool::SubmitSketch, Tool::SubmitRecording, Tool::SubmitAnswer];
 
@@ -93,6 +96,7 @@ impl Tool {
             Tool::Blame => "blame",
             Tool::Log => "log",
             Tool::ProposeChange => "propose_change",
+            Tool::DrawCanvas => "draw_canvas",
             Tool::SubmitLineage => "submit_lineage",
             Tool::SubmitSketch => "submit_sketch",
             Tool::SubmitRecording => "submit_recording",
@@ -101,7 +105,7 @@ impl Tool {
     }
 
     pub fn from_name(name: &str) -> Option<Tool> {
-        Tool::READING.into_iter().chain([Tool::ProposeChange]).chain(Tool::SUBMIT).find(|t| t.name() == name)
+        Tool::READING.into_iter().chain(Tool::CHAT).chain(Tool::SUBMIT).find(|t| t.name() == name)
     }
 
     /// What the agent reads to choose it.
@@ -137,6 +141,17 @@ impl Tool {
             Tool::ProposeChange => "Propose a change to a project file, when the user asked for one: exact text of the file, and the text to put in \
                 its place. Several calls may change the same file, each as the one before left it. Lenz shows the user each change, to \
                 apply or undo; the call itself writes nothing.",
+            Tool::DrawCanvas => "\
+Draw a canvas: a diagram of code the user reads beside your answer. Use it when they ask for a diagram, a canvas or how something works, or when a picture says more than words; never write Mermaid or a file instead. Lenz lays it out, so give the meaning only, no positions or colours. `canvas` has the shape `steps`: the stops as they happen. Read the code first and link only lines you have read.
+- nodes: 6 to 18 stops, at most 25. `title`: the name or short expression in the code. `text`: one or two plain sentences. `kind`: code, data, step, or note for an outcome without code.
+- `at`: the file, `name` (the function or type the lines define or lie in), and `lines` [first, last]: the 1 to 9 lines that matter.
+- `code` {language, text} instead of `at` for code that is not written yet.
+- `value`: one example as the language prints it (12, \"paid\"), not a description; `before` and `after` where a value changes.
+- edges: `from`, `to`, and a short `label` where the way has a condition (yes, query too long). Give an edge `at` where the call is written: Lenz draws it solid when it finds the call, else hollow. `kind` (passed, returned, assigned, renamed, merged) where a value is handed on.
+- A check that can end the path early has an edge to its outcome, a note without `at`.
+- `lines` only when more than one thing travels, the main one first; then every edge names its `line`.
+- `asked`: the id of the stop the question is about, if there is one.
+Draw again under the same `id` to change it. In your answer say what to look at; do not repeat the canvas.",
             Tool::SubmitLineage => "Submit the finished Lineage. Lenz checks every anchor and answers with what to fix, if anything.",
             Tool::SubmitSketch => "Submit the finished Sketch. Lenz checks every origin and answers with what to fix, if anything.",
             Tool::SubmitRecording => "Submit the Recording's driver. Lenz checks it against the recipe and answers with what to fix, if \
@@ -159,6 +174,7 @@ impl Tool {
             Tool::Read | Tool::Blame | Tool::Log => result::schema_of::<RangeArgs>(),
             Tool::Search => result::schema_of::<SearchArgs>(),
             Tool::ProposeChange => result::schema_of::<ChangeArgs>(),
+            Tool::DrawCanvas => result::schema_of::<canvas::Drawing>(),
             Tool::SubmitLineage => lineage::schema(),
             Tool::SubmitSketch => sketch::schema(),
             Tool::SubmitRecording => recording::schema(),
@@ -175,14 +191,15 @@ pub struct Definition {
     pub input_schema: serde_json::Value,
 }
 
-/// The tools a run offers: every reading tool, a chat question's proposing one, and its task's submit tool.
+/// The tools a run offers: every reading tool, a chat question's two more, and its task's submit tool.
 pub fn definitions(task: &Task) -> Vec<Definition> {
-    if task.proposes() { define(&[Tool::ProposeChange, task.submit()]) } else { define(&[task.submit()]) }
+    let more: &[Tool] = if task.is_chat() { &Tool::CHAT } else { &[] };
+    define(&[more, &[task.submit()]].concat())
 }
 
 /// The tools a conversation offers, whose questions have different tasks: the list stays the same, so the model's cache
 /// of it keeps, and [`Toolbox::call`] refuses another task's tools.
-pub fn every_definition() -> Vec<Definition> { define(&[&[Tool::ProposeChange][..], &Tool::SUBMIT].concat()) }
+pub fn every_definition() -> Vec<Definition> { define(&[&Tool::CHAT[..], &Tool::SUBMIT].concat()) }
 
 fn define(more: &[Tool]) -> Vec<Definition> {
     Tool::READING.iter().chain(more).map(|t| Definition { name: t.name(), description: t.description(), input_schema: t.schema() }).collect()
@@ -439,8 +456,8 @@ pub enum Task {
 }
 
 impl Task {
-    /// Whether its Agent may propose changes to the code: only the chat is asked for them.
-    pub fn proposes(&self) -> bool { matches!(self, Task::Chat { .. }) }
+    /// Whether its Agent may propose changes to the code and draw: only the chat is asked for them.
+    pub fn is_chat(&self) -> bool { matches!(self, Task::Chat { .. }) }
 
     pub fn submit(&self) -> Tool {
         match self {
@@ -490,6 +507,9 @@ pub enum Outcome {
     Submitted,
 }
 
+/// Shows a checked drawing and says what the agent is told of it, or why it cannot be shown.
+type Draw<'a> = Box<dyn FnMut(canvas::Drawing) -> Result<String, String> + 'a>;
+
 /// A run's tools: one task, one backend, the project's text and Lenz's evidence. The log is bounded.
 pub struct Toolbox<'a> {
     pub task: Task,
@@ -502,14 +522,18 @@ pub struct Toolbox<'a> {
     /// The files whose lines it read to the agent, with their whole text then.
     read: BTreeMap<String, Option<Arc<str>>>,
     changes: Changes,
+    draw: Option<Draw<'a>>,
     /// The turns the run has left, as its driver counts them.
     pub left: usize,
 }
 
 impl<'a> Toolbox<'a> {
     pub fn new(task: Task, backend: &'a dyn Backend, snapshot: &'a dyn Snapshot, evidence: &'a dyn lineage::Evidence) -> Toolbox<'a> {
-        Toolbox { task, backend, snapshot, evidence, log: vec![], dropped: 0, read: BTreeMap::new(), changes: Changes::default(), left: usize::MAX }
+        Toolbox { task, backend, snapshot, evidence, log: vec![], dropped: 0, read: BTreeMap::new(), changes: Changes::default(), draw: None, left: usize::MAX }
     }
+
+    /// What `draw_canvas` does with a drawing that Lenz accepts; without it the tool is refused.
+    pub fn draw_with(&mut self, draw: impl FnMut(canvas::Drawing) -> Result<String, String> + 'a) { self.draw = Some(Box::new(draw)); }
 
     /// The calls so far, oldest first, and how many older ones were dropped.
     pub fn log(&self) -> (&[Entry], usize) { (&self.log, self.dropped) }
@@ -553,7 +577,7 @@ impl<'a> Toolbox<'a> {
         };
         if tool == self.task.submit() { return self.submit(arguments); }
         if tool == Tool::ProposeChange {
-            if !self.task.proposes() { return error("propose_change is for a chat question that asks for a change; this one changes nothing.".into(), String::new()); }
+            if !self.task.is_chat() { return error("propose_change is for a chat question that asks for a change; this one changes nothing.".into(), String::new()); }
             let args: ChangeArgs = match read_args(arguments) { Ok(args) => args, Err(why) => return error(why, shorten(arguments, 80)) };
             let lines = match self.changes.propose(&args, self.snapshot) { Ok(lines) => lines, Err(why) => return error(why, shorten(&args.file, 80)) };
             let at = if lines.end > lines.start { format!("{}:{}–{}", args.file, lines.start, lines.end) } else { format!("{}:{}", args.file, lines.start) };
@@ -562,6 +586,18 @@ impl<'a> Toolbox<'a> {
             let text = format!("Noted at {at}. read shows {} with your changes; the other tools see the project without them.", args.file);
             let outcome = Outcome::Answered { chars: text.chars().count() };
             return (Reply { text, is_error: false, submitted: None }, shorten(&at, 80), outcome);
+        }
+        if tool == Tool::DrawCanvas {
+            let Some(draw) = self.draw.as_mut().filter(|_| self.task.is_chat()) else { return error("draw_canvas is for a question in the chat".into(), String::new()) };
+            let drawing = match canvas::check(arguments, self.snapshot, self.evidence) { Ok(drawing) => drawing, Err(refusal) => return error(refusal.to_string(), "a canvas".into()) };
+            let title = shorten(&drawing.canvas.title, 80);
+            return match draw(drawing) {
+                Ok(text) => {
+                    let outcome = Outcome::Answered { chars: text.chars().count() };
+                    (Reply { text, is_error: false, submitted: None }, title, outcome)
+                }
+                Err(why) => error(canvas::refused(why).to_string(), title),
+            };
         }
         let submit = self.task.submit().name();
         if self.left <= LAST_TURNS {
@@ -695,7 +731,7 @@ fn parse(tool: Tool, arguments: &str) -> Result<Request, String> {
             if let Some(folder) = &a.folder { file(folder.trim_end_matches('/'))?; }
             Request::Search { text, regex: a.regex, folder: a.folder.map(|f| f.trim_end_matches('/').to_owned()) }
         }
-        Tool::ProposeChange | Tool::SubmitLineage | Tool::SubmitSketch | Tool::SubmitRecording | Tool::SubmitAnswer => return Err("not a reading tool".into()),
+        Tool::ProposeChange | Tool::DrawCanvas | Tool::SubmitLineage | Tool::SubmitSketch | Tool::SubmitRecording | Tool::SubmitAnswer => return Err("not a reading tool".into()),
     })
 }
 
@@ -1135,6 +1171,63 @@ mod tests {
         // The answer cites the code as it describes it.
         let cite = r#"{"answer": "Both.", "cites": [{"file": "shop/shipping.py", "start": 4, "end": 4}]}"#;
         assert!(tools.call("submit_answer", cite, &cancel).submitted.is_some());
+    }
+
+    #[test]
+    fn a_canvas_is_drawn_through_the_toolbox_and_again_under_its_id() {
+        use crate::run::tests::DRAWING;
+        let (backend, files, cancel, drawn) = (script(Answer::Files(vec![])), files(), Cancel::default(), RefCell::new(vec![]));
+        let mut tools = Toolbox::new(Task::Chat { last_attempt: false }, &backend, &files, &lineage::NoEvidence);
+        tools.draw_with(|d| {
+            drawn.borrow_mut().push((d.id, d.canvas.title));
+            if drawn.borrow().len() < 3 { Ok("Shown to the user.".into()) } else { Err("this chat has 16 canvases".into()) }
+        });
+        let reply = tools.call("draw_canvas", DRAWING, &cancel);
+        assert_eq!((reply.text.as_str(), reply.is_error, reply.submitted.is_none()), ("Shown to the user.", false, true), "the run goes on");
+        let bad = tools.call("draw_canvas", &DRAWING.replace("\"to\": \"free\"", "\"to\": \"gone\""), &cancel);
+        assert_eq!((bad.text.as_str(), bad.is_error), ("Lenz did not accept this canvas. Fix these and draw it again:\n- edges[0].to: gone is not a node's id\n", true));
+        assert!(!tools.call("draw_canvas", &DRAWING.replace("How cost runs", "How cost is worked out"), &cancel).is_error);
+        let full = tools.call("draw_canvas", DRAWING, &cancel);
+        assert_eq!((full.text.as_str(), full.is_error), ("Lenz did not accept this canvas. Fix these and draw it again:\n- this chat has 16 canvases\n", true));
+        let log: Vec<_> = tools.log().0.iter().map(|e| (e.summary.clone(), matches!(e.outcome, Outcome::Answered { .. }))).collect();
+        assert_eq!(log, [("How cost runs".into(), true), ("a canvas".into(), false), ("How cost is worked out".into(), true), ("How cost runs".into(), false)]);
+        assert!(tools.call("submit_answer", r#"{"answer": "Look at the canvas."}"#, &cancel).submitted.is_some());
+        drop(tools);
+        assert_eq!(drawn.into_inner(), ["How cost runs", "How cost is worked out", "How cost runs"].map(|title| ("how-cost".to_owned(), title.to_owned())), "a refused document is not drawn");
+    }
+
+    #[test]
+    fn drawing_is_for_a_chat_question() {
+        use crate::run::tests::DRAWING;
+        let (backend, files, cancel) = (script(Answer::Files(vec![])), files(), Cancel::default());
+        let chat = Task::Chat { last_attempt: false };
+        let trace = Task::Lineage(lineage::Question { direction: lineage::Direction::CameFrom, at: at("a.rb", 1, 1, None) });
+        for (task, sink) in [(trace, true), (sketch_task(), true), (chat.clone(), false)] {
+            let mut tools = Toolbox::new(task, &backend, &files, &lineage::NoEvidence);
+            if sink { tools.draw_with(|_| panic!("nothing to draw on")); }
+            let reply = tools.call("draw_canvas", DRAWING, &cancel);
+            assert_eq!((reply.text.as_str(), reply.is_error), ("draw_canvas is for a question in the chat", true));
+        }
+        assert!(definitions(&sketch_task()).iter().all(|d| d.name != "draw_canvas"));
+        assert!([definitions(&chat), every_definition()].iter().all(|all| all.iter().filter(|d| d.name == "draw_canvas").count() == 1));
+    }
+
+    #[test]
+    fn it_draws_in_the_last_turns_too() {
+        let (backend, files, cancel) = (script(Answer::Files(vec![])), files(), Cancel::default());
+        let mut tools = Toolbox::new(Task::Chat { last_attempt: false }, &backend, &files, &lineage::NoEvidence);
+        tools.draw_with(|_| Ok("Shown to the user.".into()));
+        tools.left = 1;
+        assert!(tools.call("symbols", r#"{"query": "x"}"#, &cancel).is_error);
+        assert!(!tools.call("draw_canvas", crate::run::tests::DRAWING, &cancel).is_error);
+    }
+
+    #[test]
+    fn the_tools_text_stays_small() {
+        let schema = Tool::DrawCanvas.schema().to_string();
+        let bytes = Tool::DrawCanvas.description().len() + schema.len();
+        assert!(bytes <= 6_000, "{bytes} bytes are sent with every question: {schema}");
+        for hidden in ["\"map\"", "\"group\"", "\"states\"", "\"hash\"", "\"symbol\"", "\"recorded\"", "$ref"] { assert!(!schema.contains(hidden), "{hidden} in {schema}"); }
     }
 
     #[test]

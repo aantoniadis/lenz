@@ -193,7 +193,7 @@ pub struct Refusal {
 impl std::fmt::Display for Refusal {
     /// The text the agent receives as the tool's error.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        writeln!(f, "Lenz did not accept this {}. Fix these and submit it again:", self.what)?;
+        writeln!(f, "Lenz did not accept this {}. Fix these and {} it again:", self.what, if self.what == canvas::WHAT { "draw" } else { "submit" })?;
         for problem in self.problems.iter().take(MAX_PROBLEMS) { writeln!(f, "- {problem}")?; }
         if self.problems.len() > MAX_PROBLEMS { writeln!(f, "- and {} more", self.problems.len() - MAX_PROBLEMS)?; }
         Ok(())

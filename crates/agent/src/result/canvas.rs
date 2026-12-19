@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use super::lineage::{EdgeKind, Evidence, Lineage};
 use super::{Anchor, Check, Fresh, Lines, Pinned, Problems, Refusal, Snapshot, Value, hash, mentions, project_relative, short_name, written};
 
-const WHAT: &str = "canvas";
+pub(super) const WHAT: &str = "canvas";
 const VERSION: u32 = 1;
 pub const MAX_BYTES: usize = 1 << 20;
 pub const MAX_NODES: usize = 120;
@@ -200,6 +200,9 @@ fn document<'de, D: Deserializer<'de>>(d: D) -> Result<Canvas, D::Error> {
     }
     d.deserialize_any(Either)
 }
+
+/// The refusal of a canvas that is sound but cannot be shown.
+pub(crate) fn refused(why: String) -> Refusal { Refusal { what: WHAT, problems: vec![why] } }
 
 /// Reads and checks `draw_canvas`'s arguments, and pins what they link to. Every problem is listed at once.
 pub fn check(arguments: &str, snapshot: &dyn Snapshot, evidence: &dyn Evidence) -> Result<Drawing, Refusal> {
