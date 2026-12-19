@@ -16,7 +16,6 @@ use lenz_agent::result::Lines;
 use lenz_agent::result::lineage::{Direction, Question};
 use lenz_agent::run::{Ending, Outcome, Progress};
 use lenz_agent::tools::{Cancel, Submitted, Task, Toolbox};
-use crate::text::SnapshotKey;
 
 /// Why a Lineage question cannot be asked: no project folder.
 pub const NO_PROJECT: &str = "Open a project folder first";
@@ -28,8 +27,6 @@ pub const IN_RESULT: &str = "Go to the code to ask about it";
 pub const NO_NAME: &str = "Put the caret on a variable, parameter or field";
 const NO_LINEAGE: &str = "Ask Where Did This Come From? or Where Does This Go? first";
 const NO_GRAPH: &str = "The Lineage has no steps yet";
-const AT_FIRST: &str = "Replay is at the first step";
-const AT_LAST: &str = "Replay is at the last step";
 const NOT_RUNNING: &str = "No Lineage question is running";
 /// Lines around the asked line sent when no declaration holds it.
 const AROUND: u32 = 20;
@@ -67,9 +64,6 @@ struct Target {
     text: String,
 }
 
-/// A tab, the text it shows and its project file.
-type Document = (TabId, SnapshotKey, Option<String>);
-
 /// How Lineage asks: the Agents in `agents.toml` unless a test gives a script, and where answers are cached.
 pub(super) struct LineageEnv {
     runner: Arc<dyn Runner>,
@@ -79,8 +73,6 @@ pub(super) struct LineageEnv {
     next: u64,
     /// The asked line's text, to refuse a result once it changed.
     asked: Option<String>,
-    /// Each tab's document and project file when a shown Lineage's steps were last checked; `None` with none shown.
-    seen: Option<Vec<Document>>,
     /// The asked Context Pack, waiting for the first-send confirmation.
     #[cfg(any(test, feature = "test-support"))]
     packs: Vec<String>,
@@ -89,7 +81,7 @@ pub(super) struct LineageEnv {
 impl LineageEnv {
     pub(super) fn user(runner: Arc<dyn Runner>) -> LineageEnv {
         let cache_root = if cfg!(any(test, feature = "test-support")) { None } else { cache::root() };
-        LineageEnv { runner, cache_root, cancel: Cancel::default(), next: 0, asked: None, seen: None,
+        LineageEnv { runner, cache_root, cancel: Cancel::default(), next: 0, asked: None,
             #[cfg(any(test, feature = "test-support"))]
             packs: Vec::new() }
     }
@@ -113,10 +105,6 @@ fn command_of(id: CommandId) -> Option<LineageCommand> {
         CommandId::LineageGoesTo => LineageCommand::Ask { direction: Direction::GoesTo, filter: None },
         CommandId::LineageWhyNil => LineageCommand::Ask { direction: Direction::CameFrom, filter: Some(Filter::WhyNil) },
         CommandId::LineageWritesBefore => LineageCommand::Ask { direction: Direction::CameFrom, filter: Some(Filter::WritesBefore) },
-        CommandId::LineageFirst => LineageCommand::Step(Step::First),
-        CommandId::LineageBack => LineageCommand::Step(Step::Back),
-        CommandId::LineageNext => LineageCommand::Step(Step::Next),
-        CommandId::LineageLast => LineageCommand::Step(Step::Last),
         CommandId::LineageReplay => LineageCommand::ToggleReplay,
         CommandId::CancelLineage => LineageCommand::Cancel,
         CommandId::CloseLineage => LineageCommand::Close,
@@ -187,19 +175,7 @@ impl Session {
         let graph = || view.and_then(|v| v.graph.as_ref());
         match command_of(id)? {
             LineageCommand::Ask { direction, .. } => self.lineage_target(direction).err(),
-            LineageCommand::Step(step) => {
-                let v = view.ok_or(NO_LINEAGE).ok();
-                let Some(v) = v else { return Some(NO_LINEAGE) };
-                let count = v.steps();
-                if count == 0 { return Some(NO_GRAPH); }
-                let at = v.step.min(count - 1);
-                match step {
-                    Step::First | Step::Back if at == 0 => Some(AT_FIRST),
-                    Step::Next | Step::Last if at + 1 >= count => Some(AT_LAST),
-                    _ => None,
-                }
-            }
-            LineageCommand::Select(_) => None,
+            LineageCommand::Step(_) | LineageCommand::Select(_) => None,
             LineageCommand::ToggleReplay => if view.is_none() { Some(NO_LINEAGE) } else if graph().is_none() { Some(NO_GRAPH) } else { None },
             LineageCommand::Cancel => (!view.is_some_and(|v| v.status.running())).then_some(NOT_RUNNING),
             LineageCommand::Close => view.is_none().then_some(NO_LINEAGE),
@@ -294,31 +270,8 @@ impl Session {
     pub(super) fn lineage_reopen(&mut self, mut view: LineageView) {
         if let (Some(graph), Some(workspace)) = (&view.graph, self.agent_workspace()) { view.fresh = Some(graph.freshness(&workspace)); }
         self.state.lineage = Some(view);
+        self.canvas_check(&crate::tabs::ResultOf::Shared, &|_| true, &mut None);
         self.lineage_code();
-    }
-
-    /// After each input: the steps in a file whose document changed, opened or closed are checked against its text.
-    /// Nothing to do without a shown Lineage.
-    pub(super) fn lineage_watch(&mut self) -> bool {
-        let Some(root) = self.state.project.as_ref().map(|p| p.root()).filter(|_| self.state.lineage.as_ref().is_some_and(|v| v.graph.is_some())) else {
-            self.lineage_env.seen = None;
-            return false;
-        };
-        let state = &self.state;
-        let documents = || state.tabs.iter().filter_map(|t| Some((t, state.source(t.id)?.key())));
-        if self.lineage_env.seen.as_ref().is_some_and(|seen| documents().map(|(t, key)| (t.id, key)).eq(seen.iter().map(|(id, key, _)| (*id, *key)))) { return false; }
-        let now: Vec<_> = documents().map(|(t, key)| (t.id, key, crate::agent::lineage::project_file(root, &t.source))).collect();
-        let Some(before) = self.lineage_env.seen.replace(now.clone()) else { return false };
-        let differ = |a: &[Document], b: &[Document]| a.iter().filter(|d| !b.contains(d)).filter_map(|d| d.2.clone()).collect::<Vec<_>>();
-        let mut files = differ(&now, &before);
-        files.extend(differ(&before, &now));
-        files.retain(|file| self.state.lineage.as_ref().and_then(|v| v.graph.as_ref()).is_some_and(|g| g.touches(file)));
-        if files.is_empty() { return false; }
-        let Some(workspace) = self.agent_workspace() else { return false };
-        let Some(LineageView { graph: Some(graph), fresh: Some(fresh), .. }) = self.state.lineage.as_mut() else { return false };
-        graph.refresh(fresh, &|file| files.iter().any(|f| f == file), &workspace);
-        self.lineage_code();
-        true
     }
 
     /// A Lineage first-send confirmation the user answered Cancel: nothing was sent.
@@ -331,7 +284,7 @@ impl Session {
     }
 
     /// Reads the code around the selected step.
-    fn lineage_code(&mut self) {
+    pub(super) fn lineage_code(&mut self) {
         let Some((file, start, end)) = self.state.lineage.as_ref().map(|v| { let (file, start, end) = v.place(); (file.to_owned(), start, end) }) else { return };
         let (first, last) = Code::wanted(start, end);
         let lines = self.code_lines(&file, first, last);

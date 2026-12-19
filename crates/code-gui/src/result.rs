@@ -34,14 +34,10 @@ impl ReaderView {
         cx.notify();
     }
 
-    /// Brings the open Lineage or Sketch to the front with the keys, or the last closed one the chat has a card of.
+    /// Brings the canvas or Sketch used last to the front with the keys, or opens the last closed one; from a canvas, the
+    /// chat's next one.
     pub(super) fn show_result(&mut self, cx: &mut Context<Self>) {
-        let state = self.session.state();
-        if state.lineage().is_none() && state.sketch().is_none() {
-            if let Some((kind, view)) = state.chat_closed() { self.open_card(kind, view, cx); }
-            return;
-        }
-        self.dispatch(Command::ShowResult, cx);
+        self.dispatch(Command::ShowResult { next: self.result_keys() }, cx);
         self.leave_panels(cx);
     }
 

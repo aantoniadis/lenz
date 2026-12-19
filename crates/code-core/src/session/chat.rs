@@ -238,7 +238,7 @@ impl ChatHit {
 
     /// Whether a press gives the keys back to the text: the pane closes, or the cited lines open to be read. An ask
     /// and a card's control give them to a view's panel, and only when that panel shows.
-    pub fn leaves(self) -> bool { matches!(self, ChatHit::Close | ChatHit::Cite { .. } | ChatHit::Place { .. }) }
+    pub fn leaves(self) -> bool { matches!(self, ChatHit::Close | ChatHit::Cite { .. } | ChatHit::Place { .. } | ChatHit::Canvas { .. }) }
 }
 
 /// A reference's chip: one the user added, the one that follows the editor, or the editor's file offered again once
@@ -387,7 +387,7 @@ impl State {
     /// Every conversation open in this run, the shown one first, then the one shown before it.
     pub fn chat_conversations(&self) -> impl Iterator<Item = &ChatView> { self.chat.iter().chain(self.chats.iter().rev()) }
 
-    fn chats_mut(&mut self) -> impl Iterator<Item = &mut ChatView> { self.chat.iter_mut().chain(&mut self.chats) }
+    pub(super) fn chats_mut(&mut self) -> impl Iterator<Item = &mut ChatView> { self.chat.iter_mut().chain(&mut self.chats) }
 
     /// The question `request`, in whichever conversation asked it.
     pub(super) fn chat_turn(&mut self, request: u64) -> Option<&mut Turn> { self.chats_mut().find_map(|v| v.turn_mut(request)) }
@@ -462,7 +462,7 @@ impl State {
     pub fn chats_news(&self) -> usize { self.chats.iter().filter(|v| v.news).count() }
 
     /// The open Lineage or Sketch as its card says it now, and whether it still runs.
-    fn chat_live(&self) -> Option<(Card, bool)> {
+    pub(super) fn chat_live(&self) -> Option<(Card, bool)> {
         if let Some(v) = &self.lineage { return Some((Card::lineage(v), v.status.running())); }
         // One card for a Sketch panel, whichever Case it shows; none before a Case is picked.
         let v = self.sketch.as_ref().filter(|v| !v.runs.is_empty())?;
@@ -880,7 +880,7 @@ impl Session {
             }
             ChatCommand::OpenCanvas { turn, drawn } => {
                 let drew = self.state.chat.as_ref().and_then(|v| Some(CanvasId { chat: v.id, name: v.turns.get(turn)?.drawn.get(drawn)?.clone() }));
-                Effect { repaint: drew.is_some(), drew, ..Effect::default() }
+                drew.map_or_else(Effect::default, |id| self.show_canvas(id))
             }
             ChatCommand::Change { turn, change, undo } => {
                 let Some(request) = self.state.chat.as_ref().and_then(|v| v.turns.get(turn)).filter(|t| t.card.is_none()).map(|t| t.request) else { return Effect::default() };
@@ -901,7 +901,7 @@ impl Session {
     }
 
     /// Attaches `reference` for the next questions, showing the pane.
-    fn chat_add(&mut self, reference: Reference) -> Effect {
+    pub(super) fn chat_add(&mut self, reference: Reference) -> Effect {
         // The composer shows what was attached.
         self.state.chat_list = None;
         let view = self.state.chat.get_or_insert_with(ChatView::new);
@@ -1131,7 +1131,7 @@ impl Session {
 
     /// Opens the closed Lineage or Sketch of a card again, without asking the Agent. It takes the open one's place,
     /// whose own card keeps it, but not while that one's question or Recording runs: a look back would stop it.
-    fn chat_reopen(&mut self, kind: CardKind, view: u64) -> Effect {
+    pub(super) fn chat_reopen(&mut self, kind: CardKind, view: u64) -> Effect {
         if self.state.chat_card_open(kind, view) { return self.show_result(); }
         let running = self.recording() || self.state.chat_live().is_some_and(|(_, running)| running);
         let Some(chat) = self.state.chat.as_mut() else { return Effect::default() };
@@ -1386,6 +1386,9 @@ impl Session {
                 let id = CanvasId { chat: view.id, name: drawn.name.clone() };
                 view.draw(request, *drawn);
                 let shown = self.state.chat.as_ref().is_some_and(|v| v.id == id.chat);
+                let of = crate::tabs::ResultOf::Canvas(id.clone());
+                // Behind what the user reads. Another chat's shows in its card, and in its tab where it has one.
+                if shown || self.state.tabs.iter().any(|t| t.result_of() == Some(&of)) { self.open_canvas(id.clone(), false); }
                 Effect { drew: shown.then_some(id), ..repaint }
             }
             ChatEvent::Failed(why) => { self.chat_stopped(request, Status::Failed(why)); repaint }

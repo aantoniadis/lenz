@@ -119,11 +119,11 @@ fn tui_lineage_asks_from_the_palette_and_replays_by_keys_and_clicks() {
 
     // The header's controls and the list's rows by clicks.
     draw(&mut a, 120, 30);
-    let first = control(&a, CommandId::LineageFirst);
+    let first = control(&a, CommandId::CanvasFirst);
     click(&mut a, first.x + 1, first.y);
     assert_eq!(step(&a), Some(0));
     draw(&mut a, 120, 30);
-    let next = control(&a, CommandId::LineageNext);
+    let next = control(&a, CommandId::CanvasNext);
     click(&mut a, next.x + 1, next.y);
     assert_eq!(step(&a), Some(1));
     draw(&mut a, 120, 30);

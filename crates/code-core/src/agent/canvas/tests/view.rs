@@ -199,7 +199,7 @@ fn a_drawn_value_is_always_an_example_and_the_code_behind_a_stop_is_watched() {
 fn a_narrow_canvas_says_it_all_in_the_open_stops_card() {
     let mut v = view(shop());
     assert!(v.select(1));
-    v.set_snippets(vec![Snippet::new(1, 8, 8..13, &["    if not cart:".into(), "        stop()".into()], &[])]);
+    v.fill(vec![Snippet::new(1, 8, 8..13, &["    if not cart:".into(), "        stop()".into()], &[])], Vec::new());
     let c = cells(&v, 60);
     assert!(c.side.is_empty());
     assert_eq!(rows(&stop(&c, 1).pieces), ["check(cart)", "shop/cart.py:8", "empty: Nothing to pay", "The order stops here.", "Refuses what cannot be sold.", " 8 if not cart:", " 9     stop()", "So far", "cart tea, mug"]

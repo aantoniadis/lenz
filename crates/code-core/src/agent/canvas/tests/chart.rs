@@ -66,7 +66,7 @@ fn view(canvas: &Canvas, open: bool) -> CanvasView {
         let at = v.at();
         for row in 0..v.rows() { v.select(row); v.toggle(); v.toggle(); }
         v.select(at);
-        v.set_snippets((0..v.rows()).map(|row| Snippet::new(row, 98, 99..100, &["fn a() {".into(), "\tlet long = \"a line that is longer than any narrow pane could hold\";".into(), "}".into()], &[])).collect());
+        v.fill((0..v.rows()).map(|row| Snippet::new(row, 98, 99..100, &["fn a() {".into(), "\tlet long = \"a line that is longer than any narrow pane could hold\";".into(), "}".into()], &[])).collect(), Vec::new());
     }
     v
 }

@@ -422,7 +422,7 @@ fn sketch_two_cases_and_compare_alike_in_both_adapters(cx: &mut TestAppContext) 
     p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
     let kept = p.both(sketch);
     assert_eq!((kept.picker, kept.runs.len()), (None, 2));
-    // Go to Lineage or Sketch from the menu comes back to it from the code its line opened.
+    // Go to Canvas or Sketch from the menu comes back to it from the code its line opened.
     p.key("down", KeyCode::Down, KeyModifiers::NONE);
     p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
     p.settle("the line's file", |s| s.state().loading().is_none() && s.state().current_source().is_some());
@@ -778,7 +778,7 @@ fn chat_asks_a_lineage_from_the_pane_and_keeps_its_card_alike_in_both_adapters(c
 
     // AI Chat gives the composer the keys beside the open Lineage; the card's control gives them to the Lineage,
     // whose tab is then closed in both. The card keeps what it said and opens the Lineage again, as it was, with no
-    // Agent run; so does Go to Lineage or Sketch.
+    // Agent run; so does Go to Canvas or Sketch.
     p.command(CommandId::AiChat);
     assert!(p.chat_keys() && p.both(lineage).is_some());
     let card = p.both(|s| s.state().card_control_for_test(CardKind::Lineage));

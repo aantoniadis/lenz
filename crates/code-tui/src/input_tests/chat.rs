@@ -748,7 +748,7 @@ fn tui_chat_pane_perf() {
     let carded = stamp(&a);
     let lineage = timed(&mut a, &mut |_| {});
     a.run(CommandId::LineageReplay);
-    a.run(CommandId::LineageLast);
+    a.run(CommandId::CanvasLast);
     settle(&mut a, |a| a.session.state().loading().is_none());
     let replay = timed(&mut a, &mut |_| {});
     a.run(CommandId::LineageReplay);
@@ -884,7 +884,7 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
     assert!(shown.contains("4 steps") && shown.contains("Sketch  cost for") && shown.contains("Open Sketch") && shown.contains("Open Lineage"), "{shown}");
 
     // The Lineage's card opens it again in the Sketch's place with the keys, and the Sketch's card the Sketch; no Agent
-    // runs. With its tab closed, Go to Lineage or Sketch brings the last one back.
+    // runs. With its tab closed, Go to Canvas or Sketch brings the last one back.
     let sketch_card = a.session.state().card_control_for_test(CardKind::Sketch);
     let panels = |a: &mut App, height: u16| { draw(a, 120, height); (!a.layout.lineage.is_empty(), !a.layout.sketch.is_empty(), a.result_keys(), a.chat_has_keys()) };
     let asked = (tracer.asked.lock().unwrap().len(), sketcher.asked.lock().unwrap().len());

@@ -382,7 +382,7 @@ impl ChatView {
     pub(crate) fn draw(&mut self, request: u64, drawn: Drawn) {
         let Some(turn) = self.turn_mut(request) else { return };
         if !turn.drawn.contains(&drawn.name) { turn.drawn.push(drawn.name.clone()); }
-        match self.canvases.iter_mut().find(|c| c.name == drawn.name) { Some(old) => *old = drawn, None => self.canvases.push(drawn) }
+        match self.canvases.iter_mut().find(|c| c.name == drawn.name) { Some(old) => old.again(drawn), None => self.canvases.push(drawn) }
     }
 
     pub fn has_cards(&self) -> bool { self.turns.iter().any(|t| t.card.is_some()) }
@@ -399,7 +399,7 @@ impl ChatView {
 
     /// The canvases of `turn`, as a later question tells of them.
     fn drew(&self, turn: &Turn) -> Vec<String> {
-        turn.drawn.iter().filter_map(|name| self.canvas(name)).map(|c| format!("[You drew the canvas \"{}\": {}, {}.]", c.name, c.canvas.title, c.stops())).collect()
+        turn.drawn.iter().filter_map(|name| self.canvas(name)).map(|c| format!("[You drew the canvas \"{}\": {}, {}.]", c.name, c.view.canvas().title, c.stops())).collect()
     }
 
     pub fn push(&mut self, turn: Turn) {
@@ -472,7 +472,7 @@ mod tests {
     #[test]
     fn a_canvas_goes_with_the_last_turn_that_drew_it() {
         let mut view = ChatView::new();
-        let of = |name: &str| Drawn { name: name.into(), canvas: Default::default(), checked: Default::default(), layout: Default::default() };
+        let of = |name: &str| Drawn { name: name.into(), checked: Default::default(), view: crate::agent::canvas::CanvasView::new(Default::default(), Default::default(), Default::default()) };
         for n in 0..MAX_TURNS as u64 { view.push(Turn::new(n, format!("q{n}"), Vec::new())); }
         for (turn, name) in [(0, "a"), (0, "b"), (1, "a")] { view.draw(turn, of(name)); }
         view.push(Turn::new(60, "more".into(), Vec::new()));

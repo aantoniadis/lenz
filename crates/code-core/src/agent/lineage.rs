@@ -176,6 +176,8 @@ pub struct LineageView {
     /// How the run ended and what it used.
     pub report: Option<String>,
     pub graph: Option<Lineage>,
+    /// The graph as a canvas, with what the user did on it; the selected node is the stop it is on.
+    pub canvas: Option<super::canvas::CanvasView>,
     pub origin: Option<Origin>,
     /// The arithmetic re-check of each node, by index.
     pub arithmetic: Vec<Option<Arith>>,
@@ -196,7 +198,7 @@ pub struct LineageView {
 
 impl LineageView {
     pub fn new(request: u64, question: Question, label: String, filter: Option<Filter>) -> LineageView {
-        LineageView { request, conversation: 0, question, label, filter, status: Status::Preparing, log: Vec::new(), wait: Default::default(), report: None, graph: None, origin: None,
+        LineageView { request, conversation: 0, question, label, filter, status: Status::Preparing, log: Vec::new(), wait: Default::default(), report: None, graph: None, canvas: None, origin: None,
             arithmetic: Vec::new(), fresh: None, step: 0, selected: None, code: None, view: View::default(), recording: None, recording_note: None }
     }
 
@@ -237,9 +239,9 @@ impl LineageView {
         self.arithmetic = graph.arithmetic();
         let focus = graph.focus;
         self.graph = Some(graph);
+        (self.origin, self.fresh, self.selected) = (Some(origin), Some(fresh), None);
+        self.draw();
         if !self.select(focus) { self.select_step(); }
-        self.origin = Some(origin);
-        self.fresh = Some(fresh);
         self.status = Status::Done;
     }
 
@@ -279,6 +281,7 @@ impl LineageView {
             if node.after.is_some() { node.after = Some(recorded); } else { node.value = Some(recorded); }
         }
         self.arithmetic = graph.arithmetic();
+        if let Some(marks) = self.marks() && let Some(canvas) = self.canvas.as_mut() { canvas.revalue(marks); }
     }
 
     /// Node `node`'s Recording, once one finished.
@@ -289,22 +292,40 @@ impl LineageView {
     /// Replay's step count: none without a graph.
     pub fn steps(&self) -> usize { self.graph.as_ref().map_or(0, |g| g.steps.len()) }
 
-    /// Moves Replay, within its steps, and selects the step's node. `false` when it did not move.
+    /// Moves Replay to another step the canvas shows and selects its node. `false` when there is none that way.
     pub fn go(&mut self, step: Step) -> bool {
-        let count = self.steps();
-        if count == 0 { return false; }
-        let last = count - 1;
-        let at = self.step.min(last);
+        let Some(graph) = &self.graph else { return false };
+        let count = graph.steps.len();
+        let at = self.step.min(count.saturating_sub(1));
+        let shows = |to: &usize| graph.steps.get(*to).is_some_and(|node| !self.hides(*node));
         let to = match step {
-            Step::First => 0,
-            Step::Back => at.saturating_sub(1),
-            Step::Next => (at + 1).min(last),
-            Step::Last => last,
+            Step::First => (0..count).find(shows),
+            Step::Back => (0..at).rev().find(shows),
+            Step::Next => (at + 1..count).find(shows),
+            Step::Last => (0..count).rev().find(shows),
         };
-        let moved = to != self.step;
+        let Some(to) = to.filter(|to| *to != at) else { return false };
         self.step = to;
-        self.selected = self.graph.as_ref().and_then(|g| g.steps.get(to)).copied();
-        moved
+        self.select_step();
+        true
+    }
+
+    /// Whether the canvas hides node `node`.
+    fn hides(&self, node: usize) -> bool { self.canvas.as_ref().is_some_and(|c| c.order().iter().position(|n| *n == node).is_some_and(|row| c.is_hidden(row))) }
+
+    /// The canvas comes to the selected node.
+    fn lead(&mut self) {
+        let (Some(canvas), Some(node)) = (self.canvas.as_mut(), self.selected) else { return };
+        let Some(row) = canvas.order().iter().position(|n| *n == node) else { return };
+        // The trace does not go where the canvas hides a stop.
+        if canvas.is_hidden(row) { self.follow(); } else { canvas.select(row); }
+    }
+
+    /// The stop the canvas is on becomes the selected node, and Replay comes to its step.
+    pub fn follow(&mut self) {
+        let Some(node) = self.canvas.as_ref().and_then(|c| c.order().get(c.at())).copied() else { return };
+        self.selected = Some(node);
+        if let Some(step) = self.graph.as_ref().and_then(|g| g.steps.iter().position(|n| *n == node)) { self.step = step; }
     }
 
     /// Turns to Replay, at the step the view is on; from the last one it starts again at the first.
@@ -319,13 +340,16 @@ impl LineageView {
         let Some(graph) = &self.graph else { return };
         self.step = self.step.min(graph.steps.len().saturating_sub(1));
         self.selected = graph.steps.get(self.step).copied();
+        self.lead();
     }
 
-    /// Selects node `node` and puts Replay at its step. `false` for a node the graph does not have.
+    /// Selects node `node` and puts Replay at its step. `false` for a node the graph does not have or the canvas hides.
     pub fn select(&mut self, node: usize) -> bool {
         let Some(step) = self.graph.as_ref().and_then(|g| g.steps.iter().position(|&n| n == node)) else { return false };
+        if self.hides(node) { return false; }
         self.selected = Some(node);
         self.step = step;
+        self.lead();
         true
     }
 
@@ -498,6 +522,15 @@ impl LineageView {
             let example = example.map(Value::illustrative);
             if node.after.is_some() { node.after = example; } else { node.value = example; }
         }
+        Some((from_lineage(&graph, self.title()), self.marks()?))
+    }
+
+    /// Draws the canvas anew.
+    fn draw(&mut self) { self.canvas = self.drawing().map(|(canvas, marks)| { let layout = super::canvas::lines::layout(&canvas); super::canvas::CanvasView::new(canvas.into(), layout, marks) }); }
+
+    /// What Lenz knows of the trace's stops, for its canvas.
+    pub fn marks(&self) -> Option<Marks> {
+        let shown = self.graph.as_ref()?;
         let stop = |(i, node): (usize, &Node)| {
             let record = self.recorded(i);
             let text = value_text(node);
@@ -511,12 +544,11 @@ impl LineageView {
             let links: Vec<String> = shown.edges.iter().filter(|e| e.to == i && e.support == Support::Claimed).filter_map(|e| Some(format!("Linked by the {}.", e.evidence.as_deref()?))).collect();
             Stop { word: if node.kind == NodeKind::Source { node.source.map_or("", from_where) } else { "" }, changes: node.kind == NodeKind::Mutation, value, here, link: (!links.is_empty()).then(|| links.join(" ")) }
         };
-        let marks = Marks { solid: shown.edges.iter().map(|e| e.support == Support::Verified).collect(), stops: shown.nodes.iter().enumerate().map(stop).collect() };
-        Some((from_lineage(&graph, self.title()), marks))
+        Some(Marks { solid: shown.edges.iter().map(|e| e.support == Support::Verified).collect(), stops: shown.nodes.iter().enumerate().map(stop).collect() })
     }
 
     /// The nodes by their row on the canvas, the order they are numbered in everywhere.
-    fn canvas_order(&self) -> Vec<usize> { self.graph.as_ref().map_or_else(Vec::new, |g| super::canvas::lines::layout(&from_lineage(g, String::new())).order) }
+    fn canvas_order(&self) -> &[usize] { self.canvas.as_ref().map_or(&[], |c| c.order()) }
 
     /// Node `node`'s number on the canvas, from 1.
     pub fn number(&self, node: usize) -> Option<usize> { self.canvas_order().iter().position(|n| *n == node).map(|row| row + 1) }

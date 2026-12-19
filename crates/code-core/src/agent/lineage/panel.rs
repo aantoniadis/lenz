@@ -177,7 +177,7 @@ impl LineageView {
         else { out.push((CommandId::RecordValues, "Record")); }
         out.push((CommandId::LineageReplay, if self.view == View::Replay { whole } else { "Replay" }));
         let words = cols >= WORDS;
-        out.extend([(CommandId::LineageLast, "Last", ">|"), (CommandId::LineageNext, "Next", ">"), (CommandId::LineageBack, "Back", "<"), (CommandId::LineageFirst, "First", "|<")]
+        out.extend([(CommandId::CanvasLast, "Last", ">|"), (CommandId::CanvasNext, "Next", ">"), (CommandId::CanvasBack, "Back", "<"), (CommandId::CanvasFirst, "First", "|<")]
             .map(|(id, word, sign)| (id, if words { word } else { sign })));
         if self.selected.and_then(|n| self.recorded(n)).is_some_and(|r| r.hits.len() > 1) {
             out.extend([(CommandId::RecordingNextHit, "Hit ›"), (CommandId::RecordingPreviousHit, "‹ Hit")]);

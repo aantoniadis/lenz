@@ -766,7 +766,7 @@ fn the_panes_keys_chips_and_controls_mean_the_same_to_both_adapters() {
     let hits = [
         (ChatHit::New, ChatCommand::New, "New", false), (ChatHit::Chats, ChatCommand::List, "Chats", false), (ChatHit::Close, ChatCommand::Close, "×", true), (ChatHit::Cancel, ChatCommand::Cancel, "Cancel", false),
         (ChatHit::Copy(2), ChatCommand::Copy(Some(2)), "Copy", false), (ChatHit::Cite { turn: 1, cite: 0 }, ChatCommand::OpenCite { turn: 1, cite: 0 }, "", true),
-        (ChatHit::Remove(3), ChatCommand::Remove(3), "", false), (ChatHit::Pin, ChatCommand::AddSelection, "", false),
+        (ChatHit::Canvas { turn: 1, drawn: 0 }, ChatCommand::OpenCanvas { turn: 1, drawn: 0 }, "", true), (ChatHit::Remove(3), ChatCommand::Remove(3), "", false), (ChatHit::Pin, ChatCommand::AddSelection, "", false),
     ];
     for (hit, command, label, leaves) in hits { assert_eq!((hit.act(), hit.label(), hit.leaves()), (ChatAct::Do(command), label, leaves), "{hit:?}"); }
     // The asks run the menu's commands, which take the keys only when their view opens; a card's control goes to its view.
@@ -951,9 +951,9 @@ fn a_card_opens_its_closed_view_again_without_the_agent_and_checked_against_the_
         chat(s, ChatCommand::Reopen { kind, view });
         assert!(s.state().chat_card_open(kind, view), "{kind:?} is open");
     };
-    assert_eq!(f.s.disabled(CommandId::FocusAgentPanel), Some("No Lineage or Sketch is open"));
+    assert_eq!(f.s.disabled(CommandId::FocusAgentPanel), Some("No canvas or Sketch is open"));
 
-    // Asked, stepped and closed: the card has the way back, and so has Go to Lineage or Sketch.
+    // Asked, stepped and closed: the card has the way back, and so has Go to Canvas or Sketch.
     f.s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
     f.s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None }));
     settle(&mut f.s, |s| s.state().lineage().is_some_and(|v| v.graph.is_some()));
@@ -998,7 +998,7 @@ fn a_card_opens_its_closed_view_again_without_the_agent_and_checked_against_the_
     chat(&mut f.s, ChatCommand::New);
     assert!(f.s.state().chat_closed().is_none());
     f.s.dispatch(Command::Sketch(SketchCommand::Close));
-    assert_eq!((f.s.state().chat_closed(), f.s.disabled(CommandId::FocusAgentPanel)), (None, Some("No Lineage or Sketch is open")), "a view without a card is gone");
+    assert_eq!((f.s.state().chat_closed(), f.s.disabled(CommandId::FocusAgentPanel)), (None, Some("No canvas or Sketch is open")), "a view without a card is gone");
 }
 
 #[test]
@@ -1260,14 +1260,14 @@ pub(super) fn drawing(id: &str, title: &str, notes: usize) -> serde_json::Value 
 }
 
 /// The canvases of the shown chat: their names, titles and how many stops they have.
-fn canvases(s: &Session) -> Vec<(String, String, usize)> { view(s).canvases.iter().map(|c| (c.name.clone(), c.canvas.title.clone(), c.canvas.nodes.len())).collect() }
+fn canvases(s: &Session) -> Vec<(String, String, usize)> { view(s).canvases.iter().map(|c| (c.name.clone(), c.view.canvas().title.clone(), c.view.rows())).collect() }
 
 fn canvas(name: &str, title: &str, stops: usize) -> (String, String, usize) { (name.into(), title.into(), stops) }
 
 /// What its Agent draws from now on, and what Lenz answered it.
 pub(super) fn draws(f: &Fixture, all: Vec<serde_json::Value>) { *f.agent.draws.lock().unwrap() = all; }
 
-fn replies(f: &Fixture) -> Vec<String> { std::mem::take(&mut *f.agent.replies.lock().unwrap()) }
+pub(super) fn replies(f: &Fixture) -> Vec<String> { std::mem::take(&mut *f.agent.replies.lock().unwrap()) }
 
 #[test]
 fn a_drawing_shows_before_the_answer_and_stays_after_cancel() {

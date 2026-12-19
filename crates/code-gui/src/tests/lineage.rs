@@ -170,7 +170,7 @@ fn gui_lineage_asks_from_the_menu_into_a_tab_of_cards_and_replays_by_keys_and_cl
         v.simulate_keystrokes(key);
         assert_eq!(step(&mut v, &f), Some(at), "{key}");
     }
-    for (id, at) in [(CommandId::LineageFirst, 0), (CommandId::LineageNext, 1)] {
+    for (id, at) in [(CommandId::CanvasFirst, 0), (CommandId::CanvasNext, 1)] {
         draw(&mut v);
         let at_button = button(&mut v, &f, id);
         v.simulate_click(at_button, Modifiers::default());

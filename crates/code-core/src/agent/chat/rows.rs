@@ -343,7 +343,7 @@ fn canvas_rows(n: usize, view: &ChatView, turn: &Turn, cols: usize, out: &mut Ve
     for (at, canvas) in turn.drawn.iter().enumerate().filter_map(|(at, name)| Some((at, view.canvas(name)?))) {
         let control = ("Open", Mark::Canvas(at));
         let room = cols.saturating_sub(LABEL.len() + 2 + control.0.len() + 2);
-        let (title, stops) = (visible(&canvas.canvas.title), canvas.stops());
+        let (title, stops) = (visible(&canvas.view.canvas().title), canvas.stops());
         let long = format!("{title} · {stops}");
         let name = if wrap::width(&long) <= room { long } else { crate::chrome::ellipsize(&title, room) };
         control_row(n, Row { marks: vec![(0..LABEL.len(), Mark::Strong)], ..Row::plain(n, RowKind::Change, format!("{LABEL}  {name}")) }, &[control], cols, out);
@@ -523,7 +523,7 @@ impl ChatView {
             if let Status::Failed(why) = &turn.status { why.hash(&mut hash); }
             turn.wait.line(&turn.status).hash(&mut hash);
             turn.card.hash(&mut hash);
-            for canvas in turn.drawn.iter().filter_map(|name| self.canvas(name)) { (&canvas.name, &canvas.canvas.title, canvas.canvas.nodes.len()).hash(&mut hash); }
+            for canvas in turn.drawn.iter().filter_map(|name| self.canvas(name)) { (&canvas.name, &canvas.view.canvas().title, canvas.view.rows()).hash(&mut hash); }
             for change in &turn.changes { (change.state, change.now(), change.shows_lines()).hash(&mut hash); }
         }
         hash.finish()

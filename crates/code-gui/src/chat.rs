@@ -383,8 +383,8 @@ impl ReaderView {
 
     /// Shows a card's Lineage or Sketch with the keys, opening one that was closed or replaced again.
     pub(super) fn open_card(&mut self, kind: CardKind, view: u64, cx: &mut Context<Self>) {
-        if !self.session.state().chat_card_open(kind, view) { self.dispatch(Command::Chat(ChatCommand::Reopen { kind, view }), cx); }
-        if self.session.state().chat_card_open(kind, view) { self.show_result(cx); }
+        self.dispatch(Command::Chat(ChatCommand::Reopen { kind, view }), cx);
+        if self.session.state().chat_card_open(kind, view) { self.leave_panels(cx); }
     }
 
     /// A press in the pane: a control runs, the composer takes the caret, the conversation starts a selection (two

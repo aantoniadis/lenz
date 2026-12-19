@@ -534,7 +534,13 @@ impl<'a> Page<'a> {
             pen.rows(Face::EndTitle, 0., s.row(Face::EndTitle), &[(Tone::Soft, &when), (Tone::Soft, &title)], &[]);
         } else {
             let face = if node.kind != Kind::Note && is_code(&title) { Face::Name } else { Face::Title };
+            let (from, mut at) = (pen.pieces.len(), 0);
             pen.beside(face, Tone::Ink, "", &title, None, usize::MAX);
+            for piece in pen.pieces.iter_mut().skip(from) {
+                let start = at + title.get(at..).and_then(|rest| rest.find(&piece.text)).unwrap_or(0);
+                at = start + piece.text.len();
+                piece.spans = cut(view.title_spans(row), &(start..at));
+            }
         }
         if let Some(value) = &stop.value { pen.value(value, if open { usize::MAX } else { 2 }); }
         if self.asked(row) { pen.beside(Face::Tag, Tone::Ground, "", "You asked here", Some(Plate::Asked), usize::MAX); }

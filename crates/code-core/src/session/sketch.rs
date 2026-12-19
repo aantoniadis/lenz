@@ -30,7 +30,7 @@ pub const NO_METHOD: &str = "Put the caret inside a method or function";
 /// Why Sketch Class for State… cannot start: the caret is not inside a class or module (outside Bash).
 pub const NO_CLASS: &str = "Put the caret inside a class or module";
 const NO_SKETCH: &str = "Sketch a method for a Case first";
-pub(super) const NO_PANEL: &str = "No Lineage or Sketch is open";
+pub(super) const NO_PANEL: &str = "No canvas or Sketch is open";
 const NOT_SHOWN: &str = "Compare Cases needs a Sketch shown";
 const BUSY: &str = "Wait for the Sketch to finish";
 const NOT_COMPARING: &str = "Not comparing Cases";
@@ -324,11 +324,9 @@ impl Session {
 
     pub(super) fn sketch_disabled(&self, id: CommandId) -> Option<&'static str> {
         let view = self.state.sketch.as_ref();
-        if id == CommandId::OpenResultCode { return self.result_code_disabled(); }
-        if id == CommandId::FocusAgentPanel { return (view.is_none() && self.state.lineage.is_none() && self.state.chat_closed().is_none()).then_some(NO_PANEL); }
         match command_of(id)? {
             // In its own tab the command gives the open Sketch's chips the keys.
-            SketchCommand::Open { compare: false } | SketchCommand::OpenClass if view.is_some() && self.state.result_active() => None,
+            SketchCommand::Open { compare: false } | SketchCommand::OpenClass if view.is_some() && self.state.result_pane() == Some(self.state.focused) => None,
             SketchCommand::Open { compare: false } => self.sketch_target(Scope::Method).err().filter(|_| self.nameless_line().is_none()),
             SketchCommand::OpenClass => self.sketch_target(Scope::Class).err(),
             SketchCommand::Open { compare: true } => {
@@ -464,7 +462,7 @@ impl Session {
             view.chip = Some(shown_chip(view));
             return self.show_result();
         }
-        if self.state.result_active() && let Some(view) = self.state.sketch.as_mut() {
+        if self.state.result_pane() == Some(self.state.focused) && let Some(view) = self.state.sketch.as_mut() {
             view.chip = Some(shown_chip(view));
             return Effect { repaint: true, ..Effect::default() };
         }

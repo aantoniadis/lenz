@@ -275,11 +275,19 @@ impl Session {
             CommandId::ReloadAgents => Command::ReloadAgents,
             #[cfg(feature = "ai")]
             CommandId::OpenResultCode => Command::OpenResultCode,
+            #[cfg(feature = "ai")]
+            CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
+            | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasAttachStop => match crate::session::Session::canvas_command_of(id) {
+                Some(command) => Command::Canvas(command),
+                None => return CatalogAction::Disabled("Not a canvas command"),
+            },
+            #[cfg(not(feature = "ai"))]
+            CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
+            | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasAttachStop => return CatalogAction::Disabled(crate::session::NO_AI),
             #[cfg(not(feature = "ai"))]
             CommandId::ReloadAgents | CommandId::OpenResultCode => return CatalogAction::Disabled(crate::session::NO_AI),
-            CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore | CommandId::LineageFirst
-            | CommandId::LineageBack | CommandId::LineageNext | CommandId::LineageLast | CommandId::LineageReplay | CommandId::CancelLineage
-            | CommandId::CloseLineage => {
+            CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore | CommandId::LineageReplay
+            | CommandId::CancelLineage | CommandId::CloseLineage => {
                 #[cfg(feature = "ai")]
                 match crate::session::Session::lineage_command_of(id) {
                     Some(command) => Command::Lineage(command),
@@ -600,6 +608,8 @@ pub enum CommandGroup {
     Projects,
     /// Lineage: where a value comes from and goes, and its Replay.
     Lineage,
+    /// The canvas: its stops, and what shows of them.
+    Canvas,
     /// Sketch: a method retold for one Case, and two Cases compared.
     Sketch,
     /// The chat pane: questions about the project, with the code attached to them.
@@ -607,7 +617,7 @@ pub enum CommandGroup {
 }
 
 impl CommandGroup {
-    pub const ALL: [Self; 41] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::Run, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::Lineage, Self::Sketch, Self::Chat, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
+    pub const ALL: [Self; 42] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::Run, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::Lineage, Self::Canvas, Self::Sketch, Self::Chat, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
 
     /// Every group, each menu followed by its submenus: the order the full command menu lists them in.
     pub fn nested() -> Vec<Self> {
@@ -655,6 +665,7 @@ impl CommandGroup {
             Self::CodeNavigation => Some(Self::Navigate),
             Self::Problems => Some(Self::Navigate),
             Self::Lineage => Some(Self::Navigate),
+            Self::Canvas => Some(Self::Navigate),
             Self::Sketch => Some(Self::Navigate),
             Self::Chat => Some(Self::View),
             Self::FindOptions => Some(Self::Find),
@@ -702,6 +713,7 @@ impl CommandGroup {
             Self::CodeNavigation => "Code Navigation",
             Self::Problems => "Problems",
             Self::Lineage => "Lineage",
+            Self::Canvas => "Canvas",
             Self::Sketch => "Sketch",
             Self::Chat => "Chat",
             Self::FindOptions => "Find Options",
@@ -774,10 +786,10 @@ impl CommandId {
             Self::ConfigureSqlMetadata | Self::ConnectSqlMetadata | Self::RefreshSqlMetadata | Self::DisconnectSqlMetadata => return G::Metadata,
             Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectSqlite | Self::SqlDialectFollowProject | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectSqlite | Self::ProjectSqlDialectUnset => return G::Dialect,
             Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => return G::Keybindings,
-            Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::LineageFirst | Self::LineageBack
-            | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
+            Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => return G::Lineage,
-            Self::FocusAgentPanel | Self::OpenResultCode | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch => return G::Sketch,
+            Self::FocusAgentPanel | Self::OpenResultCode | Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasAttachStop => return G::Canvas,
+            Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch => return G::Sketch,
             Self::AiChat | Self::ChatAddSelection | Self::ChatNew | Self::ChatList | Self::ChatDelete | Self::ChatDeleteAll | Self::CancelChat | Self::ChatCopyAnswer | Self::ChatCopySelection | Self::ChatApplyChanges | Self::ChatUndoChanges | Self::ChatAtOnce | Self::WidenChat | Self::NarrowChat => return G::Chat,
             Self::ChatAddExplorerEntry => return G::Explorer,
             _ => {}
@@ -825,8 +837,8 @@ impl CommandId {
             Self::RunTestAtCaret | Self::RunTestsInFile | Self::RunTestsInDirectory | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
             | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
             | Self::OpenDiffOnMismatch => G::Run,
-            Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::LineageFirst | Self::LineageBack
-            | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
+            Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
+            | Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasAttachStop
             | Self::FocusAgentPanel | Self::OpenResultCode | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => G::Navigate,
             Self::AiChat | Self::ChatAddSelection | Self::ChatNew | Self::ChatList | Self::ChatDelete | Self::ChatDeleteAll | Self::CancelChat | Self::ChatCopyAnswer | Self::ChatCopySelection | Self::ChatApplyChanges | Self::ChatUndoChanges | Self::ChatAtOnce | Self::WidenChat | Self::NarrowChat => G::View,
@@ -843,7 +855,8 @@ impl CommandId {
     /// without the `ai` feature. The setting's own command is not one: it is how they are turned on.
     pub fn is_ai(self) -> bool {
         matches!(self, Self::AiAgents | Self::ReloadAgents | Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore
-            | Self::LineageFirst | Self::LineageBack | Self::LineageNext | Self::LineageLast | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
+            | Self::LineageReplay | Self::CancelLineage | Self::CloseLineage
+            | Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasAttachStop
             | Self::FocusAgentPanel | Self::OpenResultCode | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::CancelSketch | Self::CloseSketch
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit
             | Self::AiChat | Self::ChatAddSelection | Self::ChatAddExplorerEntry | Self::ChatNew | Self::ChatList | Self::ChatDelete | Self::ChatDeleteAll | Self::CancelChat | Self::ChatCopyAnswer | Self::ChatCopySelection | Self::ChatApplyChanges | Self::ChatUndoChanges | Self::ChatAtOnce | Self::WidenChat | Self::NarrowChat)

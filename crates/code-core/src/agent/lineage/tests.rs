@@ -468,6 +468,7 @@ fn a_trace_in_words_numbers_its_stops_as_the_canvas_does() {
     graph.nodes.push(node("gross", NodeKind::Transform, "cart.rb", 4, "gross", Some("12")));
     graph.edges = vec![edge(0, 4), edge(4, 5), edge(5, 2), edge(1, 2), edge(2, 3)];
     graph.steps = vec![0, 1, 4, 5, 2, 3];
+    v.draw();
     let rows = canvas_rows(&v).0;
     assert_eq!(rows, ["price", "net", "gross", "qty", "price * qty", "@total"]);
     let told = v.told(true).unwrap();

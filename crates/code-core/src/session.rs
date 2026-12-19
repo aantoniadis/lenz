@@ -125,6 +125,11 @@ mod sketch_work;
 #[path = "session/result_tab.rs"]
 mod result_tab;
 #[cfg(feature = "ai")]
+#[path = "session/canvas.rs"]
+mod canvas_work;
+#[cfg(feature = "ai")]
+pub use canvas_work::CanvasCommand;
+#[cfg(feature = "ai")]
 pub use sketch_work::{PickerCommand, SketchCommand, SketchEvent, NO_CLASS as SKETCH_NO_CLASS, NO_METHOD as SKETCH_NO_METHOD};
 #[cfg(all(feature = "ai", any(test, feature = "test-support")))]
 pub use sketch_work::sketch_demo;
@@ -758,10 +763,17 @@ pub enum Command {
     /// A Lineage question, a Replay move or a Lineage panel action ([`State::lineage`]).
     #[cfg(feature = "ai")]
     Lineage(LineageCommand),
-    /// The tab of the open Lineage or Sketch comes to the front.
+    /// What a canvas does, the one in front or the one used last ([`State::canvas`]).
     #[cfg(feature = "ai")]
-    ShowResult,
-    /// Opens the code of the result's selected step or line.
+    Canvas(CanvasCommand),
+    /// The tab of this canvas comes to the front, opened when it has none.
+    #[cfg(feature = "ai")]
+    ShowCanvas(crate::agent::canvas::CanvasId),
+    /// The canvas, Lineage or Sketch used last comes to the front, or the last closed one opens again. `next`: it has the
+    /// keys already, and the next one of the shown chat comes.
+    #[cfg(feature = "ai")]
+    ShowResult { next: bool },
+    /// Opens the code of the canvas's stop, or of the Sketch's selected line.
     #[cfg(feature = "ai")]
     OpenResultCode,
     /// Sketch for Case…: the Case picker, a Case's run, Compare and the panel's actions ([`State::sketch`]).
@@ -1059,23 +1071,33 @@ pub enum CommandId {
     LineageWhyNil,
     /// Where the value came from, only the writes before the caret's line.
     LineageWritesBefore,
-    /// Replay: the Lineage's origin.
-    LineageFirst,
-    /// Replay: the step before.
-    LineageBack,
-    /// Replay: the step after.
-    LineageNext,
-    /// Replay: the asked value (came from) or where it ends up (goes to).
-    LineageLast,
+    /// The canvas goes to its first stop.
+    CanvasFirst,
+    /// The canvas goes to the stop before.
+    CanvasBack,
+    /// The canvas goes to the next stop.
+    CanvasNext,
+    /// The canvas goes to its last stop.
+    CanvasLast,
+    /// Open the stop the canvas is on, or close it.
+    CanvasToggleStop,
+    /// Leave the stop the canvas is on out.
+    CanvasHideStop,
+    /// Leave every stop out that is not on the line the canvas is on.
+    CanvasOnlyLine,
+    /// Show every stop of the canvas again.
+    CanvasShowAll,
+    /// Attach the lines of the stop the canvas is on to the chat.
+    CanvasAttachStop,
     /// Show the Lineage one step at a time, or as a whole.
     LineageReplay,
     /// Stop the running Lineage question.
     CancelLineage,
     /// Close the Lineage.
     CloseLineage,
-    /// Gives the open Lineage or Sketch panel the keys.
+    /// Brings the canvas or Sketch used last to the front with the keys; from a canvas, the chat's next one.
     FocusAgentPanel,
-    /// Open the code of the Lineage's selected step, or of what the Sketch's selected line came from.
+    /// Open the code of the canvas's stop, or of what the Sketch's selected line came from.
     OpenResultCode,
     /// Sketch the method at the caret for a Case: Lenz proposes Cases, the user picks or types one.
     SketchCase,
@@ -1360,7 +1382,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 345] = [
+    pub const ALL: [CommandId; 350] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1517,10 +1539,15 @@ impl CommandId {
         Self::LineageGoesTo,
         Self::LineageWhyNil,
         Self::LineageWritesBefore,
-        Self::LineageFirst,
-        Self::LineageBack,
-        Self::LineageNext,
-        Self::LineageLast,
+        Self::CanvasFirst,
+        Self::CanvasBack,
+        Self::CanvasNext,
+        Self::CanvasLast,
+        Self::CanvasToggleStop,
+        Self::CanvasHideStop,
+        Self::CanvasOnlyLine,
+        Self::CanvasShowAll,
+        Self::CanvasAttachStop,
         Self::LineageReplay,
         Self::CancelLineage,
         Self::CloseLineage,
@@ -1848,15 +1875,20 @@ impl CommandId {
             Self::LineageGoesTo => "Where Does This Go?",
             Self::LineageWhyNil => "Why Can This Be Nil?",
             Self::LineageWritesBefore => "Writes Before Here",
-            Self::LineageFirst => "First Step",
-            Self::LineageBack => "Previous Step",
-            Self::LineageNext => "Next Step",
-            Self::LineageLast => "Last Step",
+            Self::CanvasFirst => "First Stop",
+            Self::CanvasBack => "Previous Stop",
+            Self::CanvasNext => "Next Stop",
+            Self::CanvasLast => "Last Stop",
+            Self::CanvasToggleStop => "Open or Close Stop",
+            Self::CanvasHideStop => "Hide Stop",
+            Self::CanvasOnlyLine => "Show Only This Line",
+            Self::CanvasShowAll => "Show All Stops",
+            Self::CanvasAttachStop => "Add Stop to Chat",
             Self::LineageReplay => "Replay Lineage",
             Self::CancelLineage => "Cancel Lineage",
             Self::CloseLineage => "Close Lineage",
-            Self::FocusAgentPanel => "Go to Lineage or Sketch",
-            Self::OpenResultCode => "Open the Step's Code",
+            Self::FocusAgentPanel => "Go to Canvas or Sketch",
+            Self::OpenResultCode => "Go to Code",
             Self::SketchCase => "Sketch for Case…",
             Self::SketchClass => "Sketch Class for State…",
             Self::SketchCompare => "Compare Cases…",
@@ -2221,6 +2253,9 @@ pub enum Completion {
     /// Line colours for results of search `id`.
     ResultSpans { id: u64, spans: Vec<(usize, search::LineSpans)> },
     /// Syntax colours of the previewed snapshot `version`.
+    /// The colours of texts a canvas shows, for the result it is.
+    #[cfg(feature = "ai")]
+    Canvas { of: crate::tabs::ResultOf, painted: Vec<crate::agent::canvas::Painted> },
     PreviewHighlighted { request: u64, version: u64, parsed: Option<Parsed> },
     /// The document for previewing result `index` of search `id`.
     CurrentPreview { id: u64, index: usize, doc: Arc<Document> },
@@ -2331,6 +2366,8 @@ impl Input {
                 Completion::ChatChanges(_) => "chat changes",
                 #[cfg(feature = "ai")]
                 Completion::Recording { .. } => "recording",
+                #[cfg(feature = "ai")]
+                Completion::Canvas { .. } => "canvas",
                 Completion::ExplorerCopied { .. } => "explorer copy",
                 Completion::FileClipboard { .. } => "file clipboard",
                 Completion::ClipboardTextReady { .. } => "text clipboard",
@@ -2541,6 +2578,11 @@ pub struct State {
     /// shortcut: all opened in a run stay in memory, sixty turns each; once that shows, drop rested ones, which are on disk.
     #[cfg(feature = "ai")]
     chats: Vec<crate::agent::chat::ChatView>,
+    /// The results with a tab, the one used last at the end, and the canvas whose tab was closed last.
+    #[cfg(feature = "ai")]
+    used_results: Vec<crate::tabs::ResultOf>,
+    #[cfg(feature = "ai")]
+    closed_canvas: Option<crate::agent::canvas::CanvasId>,
     /// The list of them, while it takes the transcript's place in the pane.
     #[cfg(feature = "ai")]
     chat_list: Option<crate::agent::chat::list::ChatList>,
@@ -3532,8 +3574,12 @@ impl State {
     #[cfg(feature = "ai")]
     fn lineage_file(&self, tab: TabId) -> Option<String> {
         self.lineage.as_ref()?.graph.as_ref()?;
-        let root = self.project.as_ref()?.root();
-        crate::agent::lineage::project_file(root, &self.tabs.iter().find(|t| t.id == tab)?.source)
+        self.project_file_of(tab)
+    }
+    /// Tab `tab`'s path in the project, with `/` separators.
+    #[cfg(feature = "ai")]
+    fn project_file_of(&self, tab: TabId) -> Option<String> {
+        crate::agent::lineage::project_file(self.project.as_ref()?.root(), &self.tabs.iter().find(|t| t.id == tab)?.source)
     }
     /// The line of the step the Lineage is on in tab `tab`, counted from 0.
     #[cfg(feature = "ai")]
@@ -3578,15 +3624,23 @@ impl State {
     pub fn agent_marks(&self, tab: TabId) -> crate::agent_marks::AgentMarks {
         use crate::agent::chat::rows::{lit, quiet, Value};
         let mut marks = crate::agent_marks::AgentMarks::default();
-        if self.lineage.is_none() && self.sketch.is_none() { return marks; }
+        let Some(meant) = self.result_meant() else { return marks };
         let p = self.palette();
         marks.ground = lit(p, p.bg);
-        marks.step = self.lineage_pointer(tab);
+        // The marks are those of the result a command means: a canvas's stop and values, or the trace's, or the Sketch's.
+        let drawn = match meant { crate::tabs::ResultOf::Canvas(_) => self.canvas().zip(self.project_file_of(tab)), crate::tabs::ResultOf::Shared => None };
+        let shared = *meant == crate::tabs::ResultOf::Shared;
+        marks.step = match &drawn {
+            Some((view, file)) => view.place(view.at()).filter(|(at, ..)| at == file).map(|(_, line, _)| line.saturating_sub(1) as usize),
+            None if shared => self.lineage_pointer(tab),
+            None => None,
+        };
         marks.pointer = crate::agent::chat::rows::pointer(p, marks.ground);
-        marks.origins = self.sketch_origins(tab);
+        if shared { marks.origins = self.sketch_origins(tab); }
         let ground = |line: usize| if marks.lit(line) { marks.ground } else { p.bg };
-        let fades = self.sketch_fades(tab).into_iter().filter_map(|(line, by)| Some((line, crate::agent::sketch::fade_mark(by).chars().next()?, quiet(p, ground(line))))).collect();
-        let chips = self.lineage_chips(tab).into_iter().map(|chip| {
+        let fades = if shared { self.sketch_fades(tab) } else { Vec::new() }.into_iter().filter_map(|(line, by)| Some((line, crate::agent::sketch::fade_mark(by).chars().next()?, quiet(p, ground(line))))).collect();
+        let values = match &drawn { Some((view, file)) => view.chips(file), None if shared => self.lineage_chips(tab), None => Vec::new() };
+        let chips = values.into_iter().map(|chip| {
             let line = (chip.line as usize).saturating_sub(1);
             let value = if chip.mismatch.is_some() { Value::Wrong } else if chip.changed { Value::Changed } else { Value::Plain };
             let (fill, fg) = value.chip(p, ground(line));
@@ -3933,6 +3987,8 @@ pub struct Session {
     /// How Lineage asks and caches, and its running question's identity.
     #[cfg(feature = "ai")]
     lineage_env: lineage_work::LineageEnv,
+    #[cfg(feature = "ai")]
+    canvas_env: canvas_work::CanvasEnv,
     /// How Sketch asks and caches, and its picker's and runs' identities.
     #[cfg(feature = "ai")]
     sketch_env: sketch_work::SketchEnv,
@@ -4266,6 +4322,8 @@ impl Session {
             #[cfg(feature = "ai")]
             lineage_env: lineage_work::LineageEnv::user(agents.clone()),
             #[cfg(feature = "ai")]
+            canvas_env: Default::default(),
+            #[cfg(feature = "ai")]
             sketch_env: sketch_work::SketchEnv::user(agents.clone()),
             #[cfg(feature = "ai")]
             chat_env: chat_work::ChatEnv::user(agents.clone()),
@@ -4330,6 +4388,10 @@ impl Session {
                 chat: None,
                 #[cfg(feature = "ai")]
                 chats: Vec::new(),
+                #[cfg(feature = "ai")]
+                used_results: Vec::new(),
+                #[cfg(feature = "ai")]
+                closed_canvas: None,
                 #[cfg(feature = "ai")]
                 chat_list: None,
                 results: None,
@@ -4648,6 +4710,9 @@ impl Session {
     fn lineage_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
 
     #[cfg(not(feature = "ai"))]
+    fn canvas_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
+
+    #[cfg(not(feature = "ai"))]
     fn lineage_on(&self, _: CommandId) -> Option<bool> { None }
 
     #[cfg(not(feature = "ai"))]
@@ -4735,10 +4800,11 @@ impl Session {
             CommandId::RelativeLineNumbers | CommandId::InlineBlame | CommandId::AlwaysSelectOpenedFile | CommandId::MacWordMotion | CommandId::SaveOnLeave | CommandId::NameLetterSearch | CommandId::RankNearbyFiles | CommandId::VimMode | CommandId::StatusDetails | CommandId::FindFile | CommandId::SearchEverywhere | CommandId::FindSymbol | CommandId::FindAction | CommandId::Open | CommandId::OpenFolder | CommandId::ChooseTheme | CommandId::About | CommandId::NewWindow | CommandId::CloseWindow | CommandId::QuitAll => None,
             CommandId::AiFeatures => self.ai_features_disabled(),
             CommandId::AiAgents | CommandId::ReloadAgents => self.agents_disabled(id),
-            CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore | CommandId::LineageFirst
-            | CommandId::LineageBack | CommandId::LineageNext | CommandId::LineageLast | CommandId::LineageReplay | CommandId::CancelLineage
-            | CommandId::CloseLineage => self.lineage_disabled(id),
-            CommandId::FocusAgentPanel | CommandId::OpenResultCode | CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
+            CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore | CommandId::LineageReplay
+            | CommandId::CancelLineage | CommandId::CloseLineage => self.lineage_disabled(id),
+            CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
+            | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasAttachStop | CommandId::OpenResultCode | CommandId::FocusAgentPanel => self.canvas_disabled(id),
+            CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
             CommandId::RecordValues | CommandId::CancelRecording | CommandId::RecordingPreviousHit | CommandId::RecordingNextHit => self.recording_disabled(id),
             CommandId::AiChat | CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::ChatList | CommandId::ChatDelete | CommandId::ChatDeleteAll | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::ChatCopySelection | CommandId::ChatApplyChanges | CommandId::ChatUndoChanges | CommandId::ChatAtOnce
             | CommandId::WidenChat | CommandId::NarrowChat => self.chat_disabled(id),
@@ -5895,7 +5961,7 @@ impl Session {
         self.vim_group_edit = false;
         effect.repaint |= retire_messages;
         #[cfg(feature = "ai")]
-        { effect.repaint |= self.sketch_watch() | self.lineage_watch() | self.result_watch(); self.chat_changes_watch(); }
+        { effect.repaint |= self.sketch_watch() | self.canvas_watch(); self.chat_changes_watch(); }
         self.prepare_clipboard_text(&mut effect);
         if self.closed {
             self.file_clipboard.cancel();
@@ -6165,7 +6231,7 @@ impl Session {
         // AI Features off: an Agent's command does nothing, however it was reached.
         #[cfg(feature = "ai")]
         if !self.state.ai_on() && matches!(&command, Command::OpenAgents | Command::Agents(_) | Command::AgentsEdit(_) | Command::ReloadAgents
-            | Command::Lineage(_) | Command::Sketch(_) | Command::Chat(_) | Command::Recording(_)) { return Effect::default(); }
+            | Command::Lineage(_) | Command::Canvas(_) | Command::ShowCanvas(_) | Command::Sketch(_) | Command::Chat(_) | Command::Recording(_)) { return Effect::default(); }
 
         let repaint = Effect { repaint: true, copy: None, ..Effect::default() };
         match command {
@@ -7567,7 +7633,11 @@ impl Session {
             #[cfg(feature = "ai")]
             Command::Lineage(command) => self.lineage(command),
             #[cfg(feature = "ai")]
-            Command::ShowResult => self.show_result(),
+            Command::Canvas(command) => self.canvas(command),
+            #[cfg(feature = "ai")]
+            Command::ShowCanvas(id) => self.show_canvas(id),
+            #[cfg(feature = "ai")]
+            Command::ShowResult { next } => self.show_used(next),
             #[cfg(feature = "ai")]
             Command::OpenResultCode => self.open_result_code(),
             #[cfg(feature = "ai")]
@@ -8690,6 +8760,8 @@ impl Session {
             }
             #[cfg(feature = "ai")]
             Completion::Chat { request, event } => self.chat_done(request, event),
+            #[cfg(feature = "ai")]
+            Completion::Canvas { of, painted } => self.canvas_painted(&of, painted),
             #[cfg(feature = "ai")]
             Completion::ChatMention { generation, seq, hits } => self.chat_mentioned(generation, seq, hits),
             #[cfg(feature = "ai")]
@@ -10686,6 +10758,8 @@ impl Session {
 
     /// Filesystem changes: refresh affected tabs, follow confirmed moves, rescan the project's structure.
     fn changed(&mut self, change: Change) -> Effect {
+        #[cfg(feature = "ai")]
+        self.canvas_touched(change.paths.iter().map(PathBuf::as_path), change.overflow);
         let mut moved = Vec::new();
         for (from, to) in &change.moves {
             for id in self.state.tabs.iter().filter(|t| t.source == *from).map(|t| t.id).collect::<Vec<_>>() {
@@ -11830,6 +11904,8 @@ impl Session {
         }
         for (path, exists) in &changes { if !exists { self.state.syntax_locations.remove(path); } }
         self.state.semantics.files_changed(&changes);
+        #[cfg(feature = "ai")]
+        self.canvas_touched(changes.iter().map(|(path, _)| path.as_path()), false);
     }
 
     /// Start the next indexing chunk in the background, if any is due.
@@ -11980,7 +12056,7 @@ impl Session {
     fn code_tab(&self, id: TabId) -> TabId {
         let Some(at) = self.state.tabs.iter().position(|t| t.id == id && t.is_result()) else { return id };
         let pane = self.state.tabs.get(at).map(|t| t.pane);
-        self.state.tabs.iter().take(at).rev().chain(self.state.tabs.iter().skip(at + 1)).find(|t| Some(t.pane) == pane).map_or(id, |t| t.id)
+        self.state.tabs.iter().take(at).rev().chain(self.state.tabs.iter().skip(at + 1)).find(|t| Some(t.pane) == pane && !t.is_result()).map_or(id, |t| t.id)
     }
 
     fn apply_workspace(&mut self, mut saved: crate::workspace::Workspace) {
@@ -12153,7 +12229,7 @@ impl Session {
             return Effect::default();
         };
         #[cfg(feature = "ai")]
-        if self.state.tabs.iter().any(|t| t.id == id && t.is_result()) { self.close_lineage(); self.close_sketch(); }
+        self.result_closes(id);
         self.release(id);
         self.remove_tab(id, false);
         self.left_pane(pane)

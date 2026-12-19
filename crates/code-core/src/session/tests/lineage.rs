@@ -60,7 +60,7 @@ fn a_question_runs_the_agent_in_its_own_tab_and_replay_steps_from_origin_to_targ
         assert_eq!(s.disabled(id), None, "{id:?} is offered on a name");
         assert!(id.is_ai());
     }
-    for id in [CommandId::LineageFirst, CommandId::LineageNext, CommandId::LineageReplay, CommandId::CloseLineage, CommandId::CancelLineage] {
+    for id in [CommandId::CanvasFirst, CommandId::CanvasNext, CommandId::LineageReplay, CommandId::CloseLineage, CommandId::CancelLineage] {
         assert!(s.disabled(id).is_some(), "{id:?} waits for a Lineage");
     }
     assert_eq!(CommandId::LineageCameFrom.label(), "Where Did This Come From?");
@@ -95,11 +95,11 @@ fn a_question_runs_the_agent_in_its_own_tab_and_replay_steps_from_origin_to_targ
     assert_eq!(view(s).view, View::Replay);
     assert_eq!(s.command_menu().iter().find(|a| a.id == CommandId::LineageReplay).and_then(|a| a.on), Some(true));
     assert_eq!(code(s), ("orders.rb".into(), vec![(3, "qty = params[:qty]".into())]));
-    assert_eq!(s.disabled(CommandId::LineageBack), Some("Replay is at the first step"));
+    assert_eq!(s.disabled(CommandId::CanvasBack), Some("This is the first stop"));
     s.dispatch(Command::Lineage(LineageCommand::Step(Step::Next)));
     assert_eq!((view(s).step, code(s).0.as_str(), s.state().result_active()), (1, "cart.rb", true));
     s.dispatch(Command::Lineage(LineageCommand::Step(Step::Last)));
-    assert_eq!(s.disabled(CommandId::LineageNext), Some("Replay is at the last step"));
+    assert_eq!(s.disabled(CommandId::CanvasNext), Some("This is the last stop"));
     assert_eq!(view(s).pointer(), Some(("cart.rb", 4)));
     s.dispatch(Command::Lineage(LineageCommand::Step(Step::Back)));
     assert_eq!((view(s).step, view(s).pointer()), (2, Some(("cart.rb", 3))));
@@ -118,7 +118,7 @@ fn a_question_runs_the_agent_in_its_own_tab_and_replay_steps_from_origin_to_targ
     assert_eq!(s.state().lineage_pointer(tab), Some(2), "the diagram's selected step keeps it");
     assert_eq!(s.state().lineage_chips(tab).len(), 3, "the tree's chips: every step of the file");
     s.dispatch(Command::Lineage(LineageCommand::ToggleReplay));
-    s.dispatch(Command::ShowResult);
+    s.dispatch(Command::ShowResult { next: false });
     assert!(s.state().result_active());
     s.dispatch(Command::Lineage(LineageCommand::Select(0)));
     open(s, Command::OpenResultCode, "orders.rb");

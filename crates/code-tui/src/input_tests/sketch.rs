@@ -77,7 +77,7 @@ fn rows(screen: &str, width: usize) -> Vec<String> { screen.chars().collect::<Ve
 fn code(a: &mut App, name: &str) -> String {
     back(a, name);
     let screen = draw_screen(a, 120, 30);
-    palette(a, "Go to Lineage or Sketch");
+    palette(a, "Go to Canvas or Sketch");
     draw(a, 120, 30);
     assert!(a.result_keys());
     screen
@@ -178,7 +178,7 @@ fn tui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks() {
     a.handle(Event::Paste("must not reach the document".into()));
     unchanged(&mut a, &root);
     let tab = a.session.state().active().unwrap().id();
-    palette(&mut a, "Go to Lineage or Sketch");
+    palette(&mut a, "Go to Canvas or Sketch");
 
     // Down leaves the chips for the list, then selects the second line: its Origins are highlighted in the editor and
     // lit in the Original column; End then Up; a click on a row.
@@ -203,10 +203,10 @@ fn tui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks() {
     click(&mut a, list.x + 4, list.y);
     settle(&mut a, |a| a.session.state().loading().is_none() && a.session.state().current_source().is_some());
     assert!(!a.result_keys());
-    palette(&mut a, "Go to Lineage or Sketch");
+    palette(&mut a, "Go to Canvas or Sketch");
     key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
     assert!(!a.result_keys());
-    palette(&mut a, "Go to Lineage or Sketch");
+    palette(&mut a, "Go to Canvas or Sketch");
     // Tab goes on to the explorer, and a click comes back. Escape keeps the tab; closing it ends the Sketch.
     key(&mut a, KeyCode::Tab, KeyModifiers::NONE);
     assert!(!a.result_keys());

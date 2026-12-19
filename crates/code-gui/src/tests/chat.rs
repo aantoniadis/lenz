@@ -798,7 +798,7 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     assert!(shown[4..].starts_with(&[row(RowKind::Blank, ""), row(RowKind::Question, "Sketch  cost for speed = :express")]) && shown.ends_with(&[row(RowKind::Cites, "Open Sketch")]), "{shown:?}");
 
     // The Lineage's card opens it again in the Sketch's place with the keys, and the Sketch's card the Sketch; no Agent
-    // runs. With its tab closed, Go to Lineage or Sketch brings the last one back.
+    // runs. With its tab closed, Go to Canvas or Sketch brings the last one back.
     let sketch_card = f.view.read_with(&v, |r, _| r.session().state().card_control_for_test(CardKind::Sketch));
     let panels = |v: &mut VisualTestContext| { draw(v); f.view.update(v, |r, _| (r.lineage_layout().is_some(), r.sketch_layout().is_some(), r.result_keys(), r.chat_focus)) };
     let asked = (tracer.asked.lock().unwrap().len(), sketcher.asked.lock().unwrap().len());

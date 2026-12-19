@@ -406,7 +406,7 @@ fn another_case_keeps_the_open_panel_and_the_command_again_gives_its_chips_the_k
     let d = tempfile::tempdir().unwrap();
     let mut f = fixture(d.path(), vec![express()]);
     let s = &mut f.s;
-    assert_eq!(s.disabled(CommandId::FocusAgentPanel), Some("No Lineage or Sketch is open"));
+    assert_eq!(s.disabled(CommandId::FocusAgentPanel), Some("No canvas or Sketch is open"));
     proposals(s, false);
     let id = view(s).id;
     choose(s, ":express");
