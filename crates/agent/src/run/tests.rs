@@ -113,6 +113,31 @@ fn a_model_that_never_submits_is_nudged_then_given_up_on() {
     assert_eq!(seen.first(), Some(&Progress::Text("It returns 0 for pickup.".into())));
 }
 
+/// A model that only looks things up is told when its turns run out, and its last ones take nothing but the result.
+#[test]
+fn a_model_that_keeps_reading_is_made_to_finish_with_what_it_found() {
+    let read = || calls(&[("read", r#"{"file": "shop/shipping.py", "start": 1, "end": 3}"#)], usage(100, 10));
+    let script = Script::new(vec![read(), read(), read(), calls(&[("submit_sketch", BAD)], usage(100, 10)), calls(&[("submit_sketch", GOOD)], usage(100, 10))]);
+    let (outcome, _) = explore_with(&script, Limits { tokens: 100_000, turns: 7 }, &Cancel::default());
+    assert!(matches!(outcome.ending, Ending::Submitted(_)), "{outcome:?}");
+    let sent = script.sent.lock().unwrap();
+    let reply = |n: usize| match sent[n].0.last() { Some(Message::Tool { content, is_error, .. }) => (content.clone(), *is_error), other => panic!("{other:?}") };
+    let (told, refused) = reply(1);
+    assert!(!refused && told.contains("def cost(speed):") && told.contains("6 more turns") && told.contains("submit_sketch"), "{told}");
+    assert!(!reply(2).1, "{:?}", reply(2));
+    let (told, refused) = reply(3);
+    assert!(refused && told.contains("no more lookups") && told.contains("submit_sketch") && !told.contains("def cost"), "{told}");
+
+    // So is one that has used nine tenths of its tokens; with plenty of both nothing is said.
+    let dear = calls(&[("read", r#"{"file": "shop/shipping.py", "start": 1, "end": 3}"#)], usage(27_000, 100));
+    let script = Script::new(vec![read(), dear, calls(&[("submit_sketch", GOOD)], usage(100, 10))]);
+    let (outcome, _) = explore_with(&script, Limits::new(30_000), &Cancel::default());
+    assert!(matches!(outcome.ending, Ending::Submitted(_)), "{outcome:?}");
+    let sent = script.sent.lock().unwrap();
+    assert!(matches!(sent[1].0.last(), Some(Message::Tool { content, .. }) if !content.contains("more turns")), "{:?}", sent[1].0.last());
+    assert!(matches!(sent[2].0.last(), Some(Message::Tool { content, is_error: true, .. }) if content.contains("no more lookups")), "{:?}", sent[2].0.last());
+}
+
 #[test]
 fn cancelling_stops_between_and_during_turns_and_failures_are_reported() {
     let cancel = Cancel::default();

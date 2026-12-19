@@ -443,7 +443,9 @@ chat's earlier turns as text. Codex, OpenRouter and local servers start afresh w
 An Agent's **Token limit per question** (200,000 unless set) counts what a question adds: the text sent, what the
 Agent reads for it and what it writes. What the Agent re-reads of the conversation from its cache is shown beside it
 (`re-read from cache`) and not counted: it costs a small part of the price, but grows with the conversation. A question
-also ends after 40 turns or 15 minutes.
+also ends after 40 turns or 15 minutes. Near the end Lenz tells the Agent, and the last four turns (or the last tenth of
+the tokens) take no more lookups, only the answer, so that a long search ends with what it found. Codex is told about its
+tokens only once its run is over, so it gets no such warning. A read of more than 200 lines gives the first 200 and where to read on.
 
 **Navigate › Lineage** (with AI Features on) asks the project's Agent about the name at the caret: **Where Did This Come
 From?**, **Where Does This Go?**, and the narrowed **Why Can This Be Nil?** and **Writes Before Here**. The core runs the

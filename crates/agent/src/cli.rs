@@ -383,6 +383,7 @@ impl Process {
                     }
                 }
                 Event::Mcp(inbound) => {
+                    toolbox.left = limits.left(if cli.converses() { seen.messages.len() } else { 0 }, seen.usage().total());
                     let run = (self.ready && stopped.is_none()).then_some((&mut *toolbox, cancel));
                     let Some(call) = self.answer(inbound, run) else { continue };
                     let summary = toolbox.log().0.last().map(|e| e.summary.clone()).unwrap_or_default();

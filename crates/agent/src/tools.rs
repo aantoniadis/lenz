@@ -30,6 +30,10 @@ pub const MAX_READ_LINES: usize = 200;
 const MAX_LINE_CHARS: usize = 200;
 /// The run log keeps this many calls.
 const MAX_LOG: usize = 500;
+/// The turns a run has left when Lenz begins to say so with each lookup, and those that take only the result: enough to
+/// correct one that Lenz refuses.
+const FEW_TURNS: usize = 10;
+const LAST_TURNS: usize = 4;
 
 /// A tool an agent can call.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -500,11 +504,13 @@ pub struct Toolbox<'a> {
     /// The files whose lines it read to the agent, with their whole text then.
     read: BTreeMap<String, Option<Arc<str>>>,
     changes: Changes,
+    /// The turns the run has left, as its driver counts them.
+    pub left: usize,
 }
 
 impl<'a> Toolbox<'a> {
     pub fn new(task: Task, backend: &'a dyn Backend, snapshot: &'a dyn Snapshot, evidence: &'a dyn lineage::Evidence) -> Toolbox<'a> {
-        Toolbox { task, backend, snapshot, evidence, log: vec![], dropped: 0, read: BTreeMap::new(), changes: Changes::default() }
+        Toolbox { task, backend, snapshot, evidence, log: vec![], dropped: 0, read: BTreeMap::new(), changes: Changes::default(), left: usize::MAX }
     }
 
     /// The calls so far, oldest first, and how many older ones were dropped.
@@ -559,6 +565,10 @@ impl<'a> Toolbox<'a> {
             let outcome = Outcome::Answered { chars: text.chars().count() };
             return (Reply { text, is_error: false, submitted: None }, shorten(&at, 80), outcome);
         }
+        let submit = self.task.submit().name();
+        if self.left <= LAST_TURNS {
+            return error(format!("Lenz takes no more lookups for this question. Call {submit} now with what you found, and say what you could not confirm."), shorten(arguments, 80));
+        }
         let request = match parse(tool, arguments) {
             Ok(request) => request,
             Err(why) => return error(why, shorten(arguments, 80)),
@@ -572,8 +582,14 @@ impl<'a> Toolbox<'a> {
             _ if cancel.is_cancelled() => (Reply { text: CANCELLED.into(), is_error: true, submitted: None }, summary, Outcome::Cancelled),
             Ok(answer) => {
                 if let Answer::Text { file, .. } = &answer { self.read.insert(file.clone(), self.with_changes().text(file)); }
-                let text = render(&answer);
+                let mut text = render(&answer);
                 let outcome = Outcome::Answered { chars: text.chars().count() };
+                if let (Request::Read { lines, .. }, Answer::Text { lines: shown, .. }) = (&request, &answer)
+                    && shown.len() == MAX_READ_LINES && read_args::<RangeArgs>(arguments).is_ok_and(|asked| asked.end > lines.end)
+                {
+                    text.push_str(&format!("\n[Lenz: one read shows at most {MAX_READ_LINES} lines. Read on from line {} if you need more.]", lines.end + 1));
+                }
+                if self.left <= FEW_TURNS { text.push_str(&format!("\n\n[Lenz: {} more turns for this question. Call {submit} as soon as you can answer.]", self.left)); }
                 (Reply { text, is_error: false, submitted: None }, summary, outcome)
             }
             Err(why) => {
@@ -635,10 +651,9 @@ fn parse(tool: Tool, arguments: &str) -> Result<Request, String> {
         let a: RangeArgs = args(arguments)?;
         let file = file(&a.file)?;
         if a.start == 0 || a.end < a.start { return Err("lines count from 1, and end is at least start".into()); }
-        if let Some(cap) = cap && (a.end - a.start) as usize >= cap {
-            return Err(format!("read at most {cap} lines at a time; lines {}–{} are {}", a.start, a.end, a.end - a.start + 1));
-        }
-        Ok((file, Lines { start: a.start, end: a.end }))
+        // What fits of a range that is too wide: refused, a small model asks again and again for a little less.
+        let end = cap.map_or(a.end, |cap| a.end.min(a.start.saturating_add(cap as u32 - 1)));
+        Ok((file, Lines { start: a.start, end }))
     };
     Ok(match tool {
         Tool::Symbols => {
@@ -986,7 +1001,6 @@ mod tests {
         assert!(refused(&mut tools, "read", r#"{"file": "../secrets.txt", "start": 1, "end": 2}"#).contains("is not a path inside the project"));
         assert!(refused(&mut tools, "read", r#"{"file": "/etc/passwd", "start": 1, "end": 2}"#).contains("is not a path inside the project"));
         assert!(refused(&mut tools, "search", r#"{"text": "x", "folder": "../.."}"#).contains("is not a path inside the project"));
-        assert_eq!(refused(&mut tools, "read", r#"{"file": "a.rb", "start": 1, "end": 201}"#), "read at most 200 lines at a time; lines 1–201 are 201");
         assert!(refused(&mut tools, "definition", r#"{"file": "a.rb", "line": 0, "symbol": "x"}"#).contains("line counts from 1"));
         assert!(refused(&mut tools, "definition", r#"{"file": "a.rb"}"#).starts_with("The arguments do not match the tool's schema: missing field `line`"));
         assert!(refused(&mut tools, "symbols", "").contains("missing field `query`"));
@@ -994,6 +1008,29 @@ mod tests {
         assert!(refused(&mut tools, "submit_lineage", "{}") == "submit_lineage is for another kind of question; finish this one with submit_sketch.", "a Sketch run takes only submit_sketch");
         assert!(backend.asked.borrow().is_empty(), "nothing reached the backend");
         assert!(tools.log().0.iter().all(|e| matches!(e.outcome, Outcome::Refused(_))));
+    }
+
+    /// Refusing one made a local model spend half its turns on asking for 310 lines, then 211, then 201.
+    #[test]
+    fn a_read_that_is_too_wide_gives_what_fits_and_says_where_to_read_on() {
+        struct Long;
+        impl Backend for Long {
+            fn answer(&self, request: &Request, _: &Cancel) -> Result<Answer, String> {
+                let Request::Read { file, lines } = request else { return Err("only read".into()) };
+                read_lines(file, &"x\n".repeat(500), *lines)
+            }
+        }
+        let files = files();
+        let mut tools = Toolbox::new(sketch_task(), &Long, &files, &lineage::NoEvidence);
+        let mut read = |start: u32, end: u32| {
+            let reply = tools.call("read", &format!(r#"{{"file": "a.rb", "start": {start}, "end": {end}}}"#), &Cancel::default());
+            assert!(!reply.is_error, "{}", reply.text);
+            reply.text
+        };
+        let text = read(250, 560);
+        assert!(text.starts_with("a.rb:250–449\n") && text.ends_with("[Lenz: one read shows at most 200 lines. Read on from line 450 if you need more.]"), "{text}");
+        assert!(read(250, 450).contains("from line 450"));
+        for (start, end) in [(250, 449), (301, 500), (400, 900)] { assert!(!read(start, end).contains("Read on"), "{start}–{end}: nothing was left out"); }
     }
 
     #[test]

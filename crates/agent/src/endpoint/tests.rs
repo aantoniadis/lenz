@@ -123,6 +123,28 @@ fn openai_streams_text_tool_calls_split_across_chunks_and_usage() {
     assert_eq!(body["messages"][1], json!({ "role": "tool", "tool_call_id": "call_a", "content": "print(1)" }));
 }
 
+/// Without its own thinking a model forgets every turn why it looked something up, and DeepSeek refuses the request.
+#[test]
+fn an_openai_compatible_models_thinking_goes_back_under_the_name_it_came_under() {
+    let call = r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_a","function":{"name":"read","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}"#;
+    let fake = serve(vec![
+        Answer::Events(events(&[r#"{"choices":[{"delta":{"role":"assistant","content":null,"reasoning_content":"The form calls "}}]}"#, r#"{"choices":[{"delta":{"reasoning_content":"the route."}}]}"#, call, "[DONE]"])),
+        Answer::Json(200, r#"{"choices":[{"message":{"content":"Hi","reasoning":"Short."},"finish_reason":"stop"}]}"#.into()),
+        Answer::Events(events(&[r#"{"choices":[{"delta":{"content":"Hi","reasoning_content":""}}]}"#, "[DONE]"])),
+    ]);
+    let endpoint = openai(&fake);
+    let sent_back = || {
+        let (turn, streamed) = ask(&endpoint, &[Message::User("q".into())], &[read_tool()]);
+        let body = endpoint.openai_body(&Request { messages: &[turn.unwrap().message()], tools: &[], max_tokens: 10, structured: None });
+        (body["messages"][0].clone(), streamed)
+    };
+    let (message, streamed) = sent_back();
+    assert_eq!((message["reasoning_content"].as_str(), message["tool_calls"][0]["id"].as_str()), (Some("The form calls the route."), Some("call_a")));
+    assert_eq!(streamed, "", "thinking is not the answer's text");
+    assert_eq!(sent_back().0, json!({ "role": "assistant", "content": "Hi", "reasoning": "Short." }));
+    assert_eq!(sent_back().0, json!({ "role": "assistant", "content": "Hi" }), "a model that does not think is sent no such field");
+}
+
 #[test]
 fn anthropic_keeps_thinking_as_sent_and_assembles_tool_input() {
     let fake = serve(vec![Answer::Events(named(&[

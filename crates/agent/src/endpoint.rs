@@ -36,8 +36,8 @@ pub const PRESETS: [(&str, &str); 5] = [
 pub enum Message {
     System(String),
     User(String),
-    /// What the model said: its text, its tool calls and, for Anthropic, its content exactly as sent (thinking
-    /// included), which is sent back unchanged.
+    /// What the model said: its text, its tool calls and what goes back unchanged: Anthropic's whole content (thinking
+    /// included), or another model's thinking under the name it came under ([`keep_thinking`]).
     Assistant { text: String, calls: Vec<ToolCall>, raw: Option<Value> },
     Tool { id: String, content: String, is_error: bool },
 }
@@ -91,7 +91,7 @@ pub struct Turn {
     pub calls: Vec<ToolCall>,
     pub usage: Usage,
     pub stop: Stop,
-    /// Anthropic's content blocks, to send back as they were.
+    /// What to send back as it was: see [`Message::Assistant`].
     pub raw: Option<Value>,
 }
 
@@ -267,11 +267,12 @@ impl Endpoint {
         let messages: Vec<Value> = request.messages.iter().map(|m| match m {
             Message::System(text) => json!({ "role": "system", "content": text }),
             Message::User(text) => json!({ "role": "user", "content": text }),
-            Message::Assistant { text, calls, .. } => {
+            Message::Assistant { text, calls, raw } => {
                 let mut message = json!({ "role": "assistant", "content": if text.is_empty() && !calls.is_empty() { Value::Null } else { json!(text) } });
                 if !calls.is_empty() {
                     message["tool_calls"] = calls.iter().map(|c| json!({ "id": c.id, "type": "function", "function": { "name": c.name, "arguments": c.arguments } })).collect();
                 }
+                for (name, thinking) in raw.iter().filter_map(Value::as_object).flatten() { message[name] = thinking.clone(); }
                 message
             }
             Message::Tool { id, content, is_error } => json!({ "role": "tool", "tool_call_id": id, "content": if *is_error { format!("Error: {content}") } else { content.clone() } }),
@@ -505,6 +506,7 @@ fn openai_stream(reader: impl BufRead, stop: &AtomicBool, on_text: &mut dyn FnMu
             turn.text.push_str(text);
             on_text(text);
         }
+        keep_thinking(&mut turn.raw, delta);
         for call in delta["tool_calls"].as_array().into_iter().flatten() {
             let index = call["index"].as_u64().map_or(turn.calls.len().saturating_sub(1), |i| i as usize);
             while turn.calls.len() <= index { turn.calls.push(ToolCall { id: String::new(), name: String::new(), arguments: String::new() }); }
@@ -532,8 +534,18 @@ fn openai_whole(value: &Value) -> Result<Turn, Error> {
         text: message["content"].as_str().unwrap_or_default().to_owned(), calls, usage: openai_usage(&value["usage"]).unwrap_or_default(),
         stop: choice["finish_reason"].as_str().map_or(Stop::EndTurn, stop_of), raw: None,
     };
+    keep_thinking(&mut turn.raw, message);
     finish_calls(&mut turn);
     Ok(turn)
+}
+
+/// Adds the thinking in `message`, a whole one or a stream's next piece, to what goes back with the next request. Without
+/// it a model forgets every turn why it looked something up, and DeepSeek refuses a request with tools.
+/// shortcut: plain text only; OpenRouter's `reasoning_details` (signed or encrypted) when its Claude or GPT models need it.
+fn keep_thinking(raw: &mut Option<Value>, message: &Value) {
+    let Some((name, text)) = ["reasoning_content", "reasoning"].into_iter().find_map(|name| Some((name, message[name].as_str().filter(|t| !t.is_empty())?))) else { return };
+    let kept = raw.as_ref().and_then(|r| r[name].as_str()).unwrap_or_default();
+    *raw = Some(json!({ name: format!("{kept}{text}") }));
 }
 
 /// Gives calls without an id one, and recovers calls a model wrote as text (`<tool_call>{…}</tool_call>`, or the

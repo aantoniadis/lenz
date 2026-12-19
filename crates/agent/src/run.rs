@@ -116,6 +116,8 @@ pub struct Limits {
 
 impl Limits {
     pub fn new(tokens: u64) -> Limits { Limits { tokens, turns: MAX_TURNS } }
+    /// The turns left after `turns` that used `tokens`: none once nine tenths of the tokens are gone.
+    pub fn left(&self, turns: usize, tokens: u64) -> usize { if tokens >= self.tokens / 10 * 9 { 0 } else { self.turns.saturating_sub(turns) } }
 }
 
 /// The question a run answers: the instructions, the question itself and its limits.
@@ -185,6 +187,7 @@ pub fn explore(chat: &dyn Chat, toolbox: &mut Toolbox<'_>, ask: Ask<'_>, cancel:
             return run.outcome(Ending::NoResult(if why.is_empty() { "the model declined to answer".into() } else { format!("the model declined: {why}") }));
         }
         messages.push(turn.message());
+        toolbox.left = limits.left(run.turns, run.usage.total());
         if turn.calls.is_empty() {
             // A reply cut at its token limit is not a finished answer.
             if turn.stop != Stop::MaxTokens && let Some(result) = toolbox.prose(&turn.text, cancel) { return run.outcome(Ending::Submitted(result)); }
