@@ -130,4 +130,3 @@ fn tui_lineage_lights_every_row_of_its_steps_line_and_follows_edits() {
     a.dispatch(Command::Lineage(code_core::session::LineageCommand::Close));
     assert!(rows(&mut a, 120).iter().all(|(_, lit, chip)| !lit && !chip));
 }
-
