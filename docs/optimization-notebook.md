@@ -6,18 +6,20 @@ Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsucces
 
 ## The Sketch as a canvas — 2026-12-19
 
-The Sketch tab at `632b5a1b` against `3978e072`, its last commit with the old panel. `ai_panes_perf`, three release runs a
+The Sketch tab at `55c4436f` against `3978e072`, its last commit with the old panel. `ai_panes_perf`, three release runs a
 side on one machine, 1440 × 900 without a display; medians, baseline then candidate:
 
-- A Sketch's frame 0.136–0.137 and 0.110–0.111 ms, a Compare's 0.130–0.131 and 0.122–0.123 ms: it replaces a panel that
+- A Sketch's frame 0.136–0.137 and 0.111–0.112 ms, a Compare's 0.130–0.131 and 0.122–0.123 ms: it replaces a panel that
   drew more texts. The text is laid out once and kept until a line, the size or the Sketch changes.
 - A canvas's frame 0.117–0.118 and 0.118–0.119 ms, the largest 0.119–0.120 and 0.121–0.122 ms, while it scrolls 0.231–0.234
-  and 0.236–0.239 ms. This 1–2% is small but repeats: each text's contrast is now checked on the ground it stands on.
-- New in schema 5, a method of 180 lines: its frame 0.151–0.152 ms, and 0.377–0.378 ms when the user goes to another line,
-  which lays the whole method out again. In the terminal app at 160 × 48 (`tui_sketch_perf`) 0.379–0.381 and 0.502–0.505 ms;
-  its file alone takes 0.357–0.358 ms. Kept: laying out only what shows would save a fraction of a millisecond.
-- `ai_panes_release_probe`, one run of 4,000 cycles each: Sketches settle at 73.9–74.5 MiB from 70.8 at their start; three
-  runs before settled at 70.9–71.7 from 65.7–67.9. This run stood about 2 MiB higher from its first sample on.
+  and 0.236–0.238 ms. This 1–2% is small but repeats. Its cause was not isolated; each text's contrast is now checked on the
+  ground it stands on. The terminal app shows no such cost: 0.277–0.278 and 0.274–0.275 ms with 15 stops, 0.317–0.319 and
+  0.307–0.308 ms with the most there can be.
+- New in schema 5, a method of 180 lines: its frame 0.152–0.154 ms, and 0.374–0.378 ms when the user goes to another line,
+  which lays the whole method out again. In the terminal app at 160 × 48 (`tui_sketch_perf`) 0.380–0.381 and 0.501–0.506 ms;
+  its file alone takes 0.354–0.356 ms. Kept: laying out only what shows would save a fraction of a millisecond.
+- `ai_panes_release_probe`, 4,000 cycles of each: Sketches settle at 70.8–71.6 MiB in two runs, and at 70.9–71.7 MiB in
+  three runs of the canvas work before. A first run, at `632b5a1b`, stood 2 MiB higher from its first sample on.
 
 Not measured: frames on a physical display, GPU memory, launch and idle (nothing here runs before a Sketch is asked), macOS
 and Windows.
