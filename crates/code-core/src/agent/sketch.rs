@@ -4,7 +4,7 @@
 //! Compare, two Cases' Sketches diffed by the Lenz engine. Adapters draw it; only the session changes it. A class (or
 //! module, or Bash file) is Sketched the same way for one state: its fields stand for the parameters and the
 //! constants its code assigns them for the callers ([`Scope::Class`]).
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use lenz_agent::result::sketch::{Freshness, Sketch};
 use lenz_agent::result::{Anchor, Fresh, Lines};
@@ -13,9 +13,12 @@ pub use lenz_agent::result::Support;
 use lenz_content::field_edit;
 use lenz_content::highlight::cases::{Branch, Test, Typed, Unit, Value};
 
+use super::canvas::{LineSpans, Paints, one_row};
+use super::chat::rows::visible;
+use super::lineage::panel::Waiting;
 pub use super::lineage::{Origin, Status, MAX_LOG};
 
-pub mod panel;
+pub mod page;
 
 /// Values a parameter is proposed with, at most.
 const PER_PARAMETER: usize = 8;
@@ -206,7 +209,7 @@ impl Run {
                 let lines = if sketch.lines.len() == 1 { "1 line".to_owned() } else { format!("{} lines", sketch.lines.len()) };
                 let faded = self.faded_lines(&sketch.unit.anchor).len();
                 let claimed = sketch.lines.iter().filter(|l| l.support == Support::Claimed).count();
-                let mut text = format!("{lines} · {faded} of {} faded", sketch.summary.unit);
+                let mut text = format!("{lines} · {faded} of {} do not run", sketch.summary.unit);
                 if claimed > 0 { text.push_str(&format!(" · {claimed} claimed")); }
                 if self.origin.as_ref().is_some_and(|o| o.cached) { text.push_str(" · from the cache"); }
                 if self.stale_lines() > 0 { text.push_str(" · the code changed since"); }
@@ -330,6 +333,8 @@ pub enum ChipState {
     Plain,
     /// The Case the Sketch retells, or the one it is compared with.
     Shown,
+    /// The Case another one is compared with.
+    First,
     /// A press would do nothing yet: Compare before a Sketch is shown.
     Off,
 }
@@ -352,12 +357,12 @@ impl Chip {
 /// The strip under the panel's title: what the chips choose, then the chips.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Strip {
-    /// `speed =`, `Case`, `speed = :express compared with`, or what Lenz is reading.
+    /// `speed =`, `Case`, or what Lenz is reading.
     pub lead: String,
     pub chips: Vec<Chip>,
 }
 
-/// A line of the unit as the panel's Original column shows it.
+/// A line of the unit, as the file has it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OriginalLine {
     /// Its line in the file, from 1.
@@ -370,13 +375,8 @@ pub struct OriginalLine {
     pub lit: bool,
 }
 
-/// A Compare's tints: a line only the first Case has, one only the second has, a shared line whose values differ.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tint {
-    First,
-    Second,
-    Changed,
-}
+/// A line that runs, as it shows: on one row, with its indentation.
+pub fn retold_text(text: &str) -> String { visible(text.trim_end()).replace(['\n', '\t'], " ") }
 
 /// One Sketch for Case… and its Compare, while open.
 #[derive(Clone, Debug)]
@@ -406,15 +406,146 @@ pub struct SketchView {
     pub comparison: Option<Comparison>,
     /// The unit's open document as the selection and freshness were last checked.
     pub(crate) seen: Option<crate::text::SnapshotKey>,
+    /// The stretches opened or closed by hand, by their first line.
+    pub(crate) folds: HashSet<u32>,
+    pub(crate) paints: Paints,
+    /// The colours may not be those of what shows.
+    pub(crate) wants: bool,
+    /// The colours of the unit's lines, and by run of the lines that run.
+    pub(crate) spans: Vec<LineSpans>,
+    pub(crate) retold: Vec<Vec<LineSpans>>,
+    pub(crate) generation: u64,
 }
+
+/// Lines in a row that do not run in any shown Case, or that a class's State does not touch: one row opens and closes them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stretch {
+    pub lines: Lines,
+    /// Who says they do not run; none: the State does not touch them.
+    pub by: Option<FadeBy>,
+    pub open: bool,
+}
+
+impl Stretch {
+    /// What its row says.
+    pub fn text(&self) -> String {
+        let what = match self.by { Some(FadeBy::Proven) => "cannot run, proven by Lenz", Some(FadeBy::Model) => "left out, says the Agent", None => "are not touched for this State" };
+        format!("Lines {}–{} {what}", self.lines.start, self.lines.end)
+    }
+}
+
+/// The least lines a stretch has: that do not run, and that a State does not touch.
+const STRETCH: u32 = 3;
+const UNTOUCHED: u32 = 8;
 
 impl SketchView {
     pub fn new(unit: Anchor, label: String, run: Run) -> SketchView { SketchView { runs: vec![run], ..SketchView::chooser(unit, label, Scope::Method) } }
 
     /// A view that shows the unit and its Cases, before one is picked.
     pub fn chooser(unit: Anchor, label: String, scope: Scope) -> SketchView {
-        SketchView { id: 0, conversation: 0, unit, label, cases: Cases::default(), comparing: false, chip: None, runs: Vec::new(), scope, original: None, selected: None, comparison: None, seen: None }
+        SketchView { id: 0, conversation: 0, unit, label, cases: Cases::default(), comparing: false, chip: None, runs: Vec::new(), scope, original: None, selected: None, comparison: None, seen: None,
+            folds: HashSet::new(), paints: Paints::default(), wants: true, spans: Vec::new(), retold: Vec::new(), generation: 0 }
     }
+
+    /// Grows whenever the session may have changed the view, so that its layout can be kept.
+    pub fn generation(&self) -> u64 { self.generation }
+    pub(crate) fn touch(&mut self) { self.generation += 1; }
+
+    /// Takes the colours of the unit's lines and of the lines that run; false when they are the same. Until a worker has
+    /// coloured a text again it keeps the colours it had, where it reads the same.
+    pub(crate) fn paint(&mut self, spans: Vec<LineSpans>, retold: Vec<Vec<LineSpans>>) -> bool {
+        self.wants = false;
+        if self.spans == spans && self.retold == retold { return false; }
+        (self.spans, self.retold) = (spans, retold);
+        true
+    }
+
+    /// The colours of line `number` of the file, and of line `line` of run `run`.
+    pub fn spans(&self, number: u32) -> &[(std::ops::Range<usize>, lenz_content::highlight::Capture)] { number.checked_sub(self.unit.start).and_then(|i| self.spans.get(i as usize)).map_or(&[], Vec::as_slice) }
+    pub fn retold(&self, run: usize, line: usize) -> &[(std::ops::Range<usize>, lenz_content::highlight::Capture)] { self.retold.get(run).and_then(|r| r.get(line)).map_or(&[], Vec::as_slice) }
+
+    /// The unit's lines as last read: each with its fade for every shown Case and whether the selected line came from it.
+    pub fn code(&self) -> Vec<OriginalLine> {
+        let (faded, origins) = (self.left_out(), self.origins());
+        (self.unit.start..=self.unit.end).zip(self.original.iter().flatten()).map(|(number, text)| {
+            let fade = faded.binary_search_by_key(&number, |(n, _)| *n).ok().and_then(|i| faded.get(i)).map(|(_, by)| *by);
+            OriginalLine { number, text: visible(text).into_owned(), fade, lit: origins.iter().any(|l| l.start <= number && number <= l.end) }
+        }).collect()
+    }
+
+    /// The lines that run in none of the shown Cases; Lenz proved it only where it did for each of them.
+    fn left_out(&self) -> Vec<(u32, FadeBy)> {
+        let mut runs = self.runs.iter().filter(|r| r.sketch.is_some()).map(|r| r.faded_lines(&self.unit));
+        let first = runs.next().unwrap_or_default();
+        runs.fold(first, |kept, run| kept.into_iter().filter_map(|(n, by)| {
+            let (_, other) = run.get(run.binary_search_by_key(&n, |(n, _)| *n).ok()?)?;
+            Some((n, if *other == FadeBy::Proven { by } else { *other }))
+        }).collect())
+    }
+
+    /// The stretches of the unit, in order. Those Lenz proved and those a State does not touch start closed; what only the
+    /// Agent leaves out stays in sight.
+    pub fn stretches(&self) -> Vec<Stretch> {
+        if self.runs.iter().all(|r| r.sketch.is_none()) { return Vec::new(); }
+        let mut out: Vec<Stretch> = Vec::new();
+        let faded = self.left_out();
+        let mut add = |number: u32, by: Option<FadeBy>| match out.last_mut().filter(|s| s.lines.end + 1 == number && s.by == by) {
+            Some(last) => last.lines.end = number,
+            None => out.push(Stretch { lines: Lines { start: number, end: number }, by, open: false }),
+        };
+        if self.scope == Scope::Class {
+            let used = |n: u32| self.runs.iter().flat_map(|r| &r.sketch).flat_map(|s| s.lines.iter().flat_map(|l| l.origins.iter().map(|o| (o.anchor.start, o.anchor.end))).chain(s.faded.iter().map(|f| (f.lines.start, f.lines.end)))).any(|(a, b)| a <= n && n <= b)
+                || self.runs.iter().flat_map(|r| &r.proven).any(|l| l.start <= n && n <= l.end);
+            let mut faded = faded.iter().peekable();
+            for n in self.unit.start..=self.unit.end {
+                if let Some((_, by)) = faded.next_if(|(at, _)| *at == n) { add(n, Some(*by)); } else if !used(n) { add(n, None); }
+            }
+        } else {
+            for (n, by) in faded { add(n, Some(by)); }
+        }
+        out.retain_mut(|s| {
+            s.open = (s.by == Some(FadeBy::Model)) != self.folds.contains(&s.lines.start);
+            s.lines.end + 1 - s.lines.start >= if s.by.is_some() { STRETCH } else { UNTOUCHED }
+        });
+        out
+    }
+
+    /// Opens or closes the stretch that starts at `line`, or all: closes them while any is open. False when there is none.
+    pub(crate) fn fold(&mut self, line: Option<u32>) -> bool {
+        let stretches = self.stretches();
+        let open = stretches.iter().any(|s| s.open);
+        let turn: Vec<u32> = stretches.iter().filter(|s| line.map_or(s.open == open, |line| line == s.lines.start)).map(|s| s.lines.start).collect();
+        for start in &turn { if !self.folds.remove(start) { self.folds.insert(*start); } }
+        !turn.is_empty()
+    }
+
+    /// What its page is titled, whatever the Case: `Sketch of cost`.
+    pub fn heading(&self) -> String { format!("Sketch of {}", self.label) }
+
+    /// How the Case asked last goes, or why it has no Sketch. None when every Case has one, and before one is picked.
+    pub fn waiting(&self) -> Option<Waiting> {
+        let run = self.runs.iter().find(|r| r.sketch.is_none())?;
+        let live = run.wait.line(&run.status).is_some();
+        Some(Waiting { status: one_row(&run.status_text()), meter: live.then(|| run.wait.meter(std::time::Instant::now())), failed: matches!(run.status, Status::Failed(_)),
+            notes: run.log.iter().chain(run.report.as_ref()).filter(|note| **note != run.status_text()).map(|note| one_row(note)).collect() })
+    }
+
+    /// Which line of the list the user is on, of how many.
+    pub fn counted(&self) -> Option<String> {
+        let rows = self.list();
+        match self.selected_row(&rows) { Some(at) => Some(format!("Line {} of {}", at + 1, rows.len())), None => (!rows.is_empty()).then(|| format!("{} lines", rows.len())) }
+    }
+
+    /// How much of the method runs for the Case, or how far the two Cases of a Compare agree.
+    pub fn summary(&self) -> String {
+        if self.comparison.is_none() { return self.runs.first().map(Run::status_text).unwrap_or_default(); }
+        let rows = self.list();
+        let shared = rows.iter().filter(|r| r.left.is_some() && r.right.is_some()).count();
+        format!("{shared} shared · {} differ", rows.len() - shared)
+    }
+
+    /// Since when the Case asked last is worked on.
+    pub fn since(&self) -> std::time::Instant { self.runs.iter().find(|r| r.sketch.is_none()).map_or_else(std::time::Instant::now, |r| r.wait.since()) }
 
     /// Its tab's title: `Sketch: cost`.
     pub fn tab_title(&self) -> String { format!("Sketch: {}", super::chat::rows::visible(&self.label)) }
@@ -425,32 +556,21 @@ impl SketchView {
         match self.runs.as_slice() {
             [one] => format!("{} for {}", self.label, case(one)),
             [one, two, ..] => format!("{}: {} vs {}", self.label, case(one), case(two)),
-            [] => format!("Sketch of {}", self.label),
+            [] => self.heading(),
         }
     }
 
     /// What the panel is: said beside its title.
-    pub const BADGE: &'static str = "rewritten for reading · read-only";
+    pub const ASIDE: &'static str = "Rewritten for reading: the file is as it was.";
 
-    /// What the Sketch column says before a Case is picked.
+    /// What stands where the lines will, before a Case is picked.
     pub fn pick_hint(&self) -> String {
         let (word, what) = match self.scope { Scope::Method => ("Case", "method"), Scope::Class => ("State", "class") };
         format!("Pick a {word} above: the {what} is retold for that {word} only.")
     }
 
-    /// The unit's lines.
-    pub fn original_len(&self) -> usize { (self.unit.end.saturating_sub(self.unit.start) as usize).saturating_add(1) }
-
-    /// The Original column's head: what its faded lines mean for the shown Case.
-    pub fn original_head(&self) -> String {
-        match self.runs.first().filter(|r| r.sketch.is_some()) {
-            Some(run) => format!("faded lines do not run for {}", run.case.value),
-            None => format!("{} lines", self.original_len()),
-        }
-    }
-
     /// The strip's chips: each proposed Case, `Other…` to type one, and `Compare` (`One Case` while comparing). While
-    /// comparing the first Case leads and the chips pick the second.
+    /// comparing the first Case is the first chip, which shows it alone again, and the others pick the second.
     pub fn strip(&self) -> Strip {
         let word = self.scope.case_word();
         let case = |c: &Case| format!("{} = {}", c.subject, c.value);
@@ -461,7 +581,7 @@ impl SketchView {
         // One subject: it leads and the chips are its values.
         let subject = proposals.first().map(|(_, p)| p.case.subject.as_str()).filter(|s| proposals.iter().all(|(_, p)| p.case.subject == *s));
         let lead = match (self.comparing, first) {
-            (true, Some(first)) => format!("{} compared with", case(first)),
+            (true, Some(first)) => if subject.is_none_or(|s| s == first.subject) { format!("{} =", first.subject) } else { word.to_owned() },
             _ if proposals.is_empty() && self.cases.loading => match self.scope {
                 Scope::Method => "Reading the parameters and the callers…".to_owned(),
                 Scope::Class => "Reading the fields and where they are set…".to_owned(),
@@ -472,13 +592,14 @@ impl SketchView {
             },
             _ => subject.map_or_else(|| word.to_owned(), |s| format!("{s} =")),
         };
-        let within = subject.filter(|_| !self.comparing || first.is_some_and(|f| Some(f.subject.as_str()) == subject));
-        let mut chips: Vec<Chip> = proposals.iter().map(|(i, p)| Chip {
+        let first = first.filter(|_| self.comparing);
+        let within = subject.or(first.map(|f| f.subject.as_str())).filter(|s| first.is_none_or(|f| f.subject == *s));
+        let mut chips: Vec<Chip> = first.map(|f| Chip { label: if within.is_some() { f.value.clone() } else { case(f) }, note: String::new(), state: ChipState::First, pick: Pick::Compare }).into_iter().chain(proposals.iter().map(|(i, p)| Chip {
             label: if within.is_some() { p.case.value.clone() } else { case(&p.case) },
             note: p.note(self.scope),
             state: if Some(&p.case) == shown { ChipState::Shown } else { ChipState::Plain },
             pick: Pick::Case(*i),
-        }).collect();
+        })).collect();
         // A typed Case is shown too, though nothing proposed it.
         if let Some(typed) = shown.filter(|c| !self.cases.proposals.iter().any(|p| p.case == **c)) {
             chips.push(Chip { label: if within == Some(typed.subject.as_str()) { typed.value.clone() } else { case(typed) }, note: "typed".into(), state: ChipState::Shown, pick: Pick::Other });
@@ -490,26 +611,11 @@ impl SketchView {
         Strip { lead, chips }
     }
 
-    /// A Compare's footer: how many lines both Cases share, then what each tint means.
-    pub fn legend(&self) -> Option<(String, [(Tint, String); 3])> {
-        let comparison = self.comparison.as_ref()?;
-        let (first, second) = (self.runs.first()?, self.runs.get(1)?);
-        let lines = |r: &Run| r.sketch.as_ref().map_or(0, |s| s.lines.len());
-        let rows = comparison.rows(lines(first), lines(second));
-        let shared = rows.iter().filter(|r| matches!(r, Row::Shared { .. })).count();
-        let summary = format!("{shared} shared · {} differ", rows.len() - shared);
-        let case = |r: &Run| format!("only {}", r.case.value);
-        Some((summary, [(Tint::First, case(first)), (Tint::Second, case(second)), (Tint::Changed, "same line, another value".into())]))
-    }
-
     /// The run a request belongs to.
     pub fn run_of(&mut self, request: u64) -> Option<&mut Run> { self.runs.iter_mut().find(|r| r.request == request) }
 
     /// The first run Lenz or an Agent works on.
     pub fn working(&self) -> Option<&Run> { self.runs.iter().find(|r| r.status.works()) }
-
-    /// The wait behind a head of the tab, whose run an Agent works on.
-    pub fn waits(&self, head: &str) -> Option<&super::wait::Wait> { self.runs.iter().find(|r| r.status.works() && head.ends_with(&r.status_text())).map(|r| &r.wait) }
 
     /// Whether any run is working.
     pub fn running(&self) -> bool { self.runs.iter().any(|r| r.status.running()) }
@@ -551,26 +657,6 @@ pub fn fade_mark(by: FadeBy) -> &'static str {
     }
 }
 
-/// What the gutter marks of faded lines mean, for the panel's hint line.
-pub const FADE_LEGEND: &str = "× cannot run for this Case · ~ the Agent says it does not run";
-
-/// How a part of a shown line reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Part {
-    /// The retold code.
-    Text,
-    /// The line's value for the Case.
-    Value,
-    /// A value that differs from the other Case's on a line both share.
-    Changed,
-    /// The Claimed mark, Compare's `-` `+` marks and the space between parts.
-    Dim,
-    /// What a Lineage step is: `passed · transform`. The first to go where the row is short.
-    Note,
-    /// Where the line came from: `← L4–5`.
-    Origins,
-}
-
 /// A Sketch line as the panel shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cell {
@@ -584,16 +670,6 @@ pub struct Cell {
     pub claimed: bool,
     /// An edit changed its Origins since it was asked.
     pub stale: bool,
-}
-
-impl Cell {
-    /// The cell's parts in order: `┄ ` when Claimed, the code, `  = value`, `  ← L4–5`.
-    pub fn parts(&self, changed: bool) -> Vec<(String, Part)> {
-        let mut out = vec![(if self.claimed { "┄ " } else { "  " }.to_owned(), Part::Dim), (self.text.clone(), Part::Text)];
-        if let Some(value) = &self.value { out.extend([("  ".to_owned(), Part::Dim), (format!("= {value}"), if changed { Part::Changed } else { Part::Value })]); }
-        if !self.origins.is_empty() { out.push((format!("  ← {}", self.origins), Part::Origins)); }
-        out
-    }
 }
 
 /// A row of the panel's list: one Case's line or, in a Compare, a line both share (side by side) or one only one
@@ -617,37 +693,6 @@ impl ListRow {
         [&self.left, &self.right].into_iter().flatten().any(|c| Some((c.run, c.line)) == selected)
     }
 
-    /// The row in one column, for narrow panels: `- ` a line only the first Case has, `+ ` one only the second has,
-    /// a shared line with both values when they differ (`= 21 → 4`).
-    pub fn unified(&self) -> Vec<(String, Part)> {
-        match (&self.left, &self.right) {
-            (Some(left), Some(right)) => {
-                let mut parts = left.parts(self.differs);
-                if self.differs && let Some((value, _)) = parts.iter_mut().find(|(_, part)| *part == Part::Changed) {
-                    value.push_str(&format!(" → {}", right.value.as_deref().unwrap_or("—")));
-                }
-                parts
-            }
-            (Some(only), None) | (None, Some(only)) => {
-                let mut parts = only.parts(false);
-                if self.compare && let Some((mark, _)) = parts.first_mut() {
-                    *mark = format!("{}{}", if self.left.is_some() { "-" } else { "+" }, mark.get(1..).unwrap_or_default());
-                }
-                parts
-            }
-            (None, None) => Vec::new(),
-        }
-    }
-
-    /// One side of the row where the Cases stand side by side: a line only that Case has keeps its `- ` or `+ `, so
-    /// its tint is never the only sign.
-    pub fn side(&self, right: bool) -> Vec<(String, Part)> {
-        match if right { &self.right } else { &self.left } {
-            Some(cell) if self.left.is_some() && self.right.is_some() => cell.parts(self.differs),
-            Some(_) => self.unified(),
-            None => Vec::new(),
-        }
-    }
 }
 
 impl SketchView {
@@ -678,9 +723,10 @@ impl SketchView {
             let skips = if faded.is_empty() { String::new() } else { format!(", where lines {} do not run", faded.join(", ")) };
             out.push_str(&format!("\nFor {} = {}{skips}:", one_line(&run.case.subject), one_line(&run.case.value)));
             for cell in (0..sketch.lines.len()).filter_map(|line| self.cell(at, line)) {
-                let parts: String = cell.parts(false).into_iter().map(|(text, _)| text).collect();
+                let value = cell.value.as_ref().map_or_else(String::new, |v| format!("  = {v}"));
+                let from = if cell.origins.is_empty() { String::new() } else { format!("  ← {}", cell.origins) };
                 let note = if cell.stale { " (its code changed since)" } else if cell.claimed { " (claimed)" } else { "" };
-                out.push_str(&format!("\n{}. {}{note}", cell.line + 1, one_line(parts.trim_start_matches(['┄', ' ']))));
+                out.push_str(&format!("\n{}. {}{note}", cell.line + 1, one_line(&format!("{}{value}{from}", cell.text))));
             }
         }
         (out.len() > before).then_some(out)
@@ -704,8 +750,8 @@ impl SketchView {
     /// The list's row holding the selected line.
     pub fn selected_row(&self, rows: &[ListRow]) -> Option<usize> { rows.iter().position(|r| r.holds(self.selected)) }
 
-    /// One status line per Case: `3 lines · 4 of 12 faded`; in a Compare each starts with its Case. `true` marks a
-    /// failure.
+    /// One line per Case, for its card in the chat: `3 lines · 4 of 12 do not run`; in a Compare each starts with its Case.
+    /// `true` marks a failure.
     pub fn status_lines(&self) -> Vec<(String, bool)> {
         let failed = |r: &Run| matches!(r.status, Status::Failed(_));
         match self.runs.as_slice() {
@@ -714,17 +760,11 @@ impl SketchView {
         }
     }
 
-    /// While the first Case has no Sketch: what its run reported last and how it ended.
-    pub fn log(&self) -> Vec<String> {
-        let Some(run) = self.runs.first().filter(|r| r.sketch.is_none()) else { return Vec::new() };
-        run.log.iter().chain(run.report.as_ref()).cloned().collect()
-    }
-
-    /// The header's controls, from the right: Open Code, and Cancel while a Case runs or its Cases are read. The Cases and
+    /// The header's controls, from the right: Go to Code, and Cancel while a Case runs or its Cases are read. The Cases and
     /// Compare are the strip's chips ([`Self::strip`]).
     pub fn controls(&self) -> Vec<(crate::session::CommandId, &'static str)> {
         use crate::session::CommandId;
-        let mut out = vec![(CommandId::OpenResultCode, "Open Code")];
+        let mut out = vec![(CommandId::OpenResultCode, "Go to Code")];
         if self.running() || self.cases.loading { out.push((CommandId::CancelSketch, "Cancel")); }
         out
     }
@@ -733,6 +773,16 @@ impl SketchView {
 impl Picker {
     /// The picker's lines below its title: why there are no proposals or what they rest on, then each proposal.
     pub fn rows(&self) -> Vec<String> { self.proposals.iter().map(|p| p.label_in(self.scope)).collect() }
+
+    /// The proposals in rows of `cols` columns, each whole and with its place among them: what goes on is a little further in.
+    pub fn lines(&self, cols: usize) -> Vec<(usize, String)> {
+        use super::canvas::chart::{Columns, Face, Measure};
+        let room = cols.saturating_sub(2).max(1) as f32;
+        self.rows().iter().enumerate().flat_map(|(i, row)| {
+            let rows = if lenz_content::wrap::width(row) <= cols { std::iter::once(0..row.len()).collect() } else { Columns.wrap(Face::Value, row, room) };
+            rows.into_iter().enumerate().map(|(n, at)| (i, format!("{}{}", if n > 0 { "  " } else { "" }, row.get(at).unwrap_or_default().trim_end()))).collect::<Vec<_>>()
+        }).collect()
+    }
 
     /// The line above the proposals: reading, the note, or that nothing was proposed.
     pub fn heading(&self) -> String {

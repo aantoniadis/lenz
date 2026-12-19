@@ -6,6 +6,9 @@ use crate::agent::lineage::LineageView;
 use crate::agent::sketch::{Run, SketchView};
 use crate::tabs::ResultOf;
 
+/// A line with its tabs as spaces.
+pub(super) fn spaced(line: &str) -> String { line.replace('\t', "    ") }
+
 const NO_STEP: &str = "Select a stop or a line first";
 
 impl State {
@@ -35,7 +38,11 @@ impl State {
 
     pub fn sketch_of(&self, id: u64) -> Option<&SketchView> { self.sketches.iter().find(|v| v.id == id) }
 
-    pub(super) fn sketch_mut(&mut self, id: u64) -> Option<&mut SketchView> { self.sketches.iter_mut().find(|v| v.id == id) }
+    pub(super) fn sketch_mut(&mut self, id: u64) -> Option<&mut SketchView> {
+        let view = self.sketches.iter_mut().find(|v| v.id == id)?;
+        view.touch();
+        Some(view)
+    }
 
     pub(super) fn sketch_meant(&mut self) -> Option<&mut SketchView> { self.sketch_mut(self.sketch()?.id) }
 
@@ -45,7 +52,7 @@ impl State {
     /// The Sketch a Case was asked in as `request`.
     pub(super) fn sketch_asked(&self, request: u64) -> Option<&SketchView> { self.sketches.iter().find(|v| v.runs.iter().any(|r| r.request == request)) }
 
-    pub(super) fn case_run(&mut self, request: u64) -> Option<&mut Run> { self.sketches.iter_mut().find_map(|v| v.run_of(request)) }
+    pub(super) fn case_run(&mut self, request: u64) -> Option<&mut Run> { self.sketches.iter_mut().find(|v| v.runs.iter().any(|r| r.request == request)).and_then(|v| { v.touch(); v.run_of(request) }) }
 
     /// The pane that shows that Sketch; none behind another tab.
     pub fn sketch_pane(&self) -> Option<u8> {
@@ -159,6 +166,6 @@ impl Session {
         use lenz_agent::result::Snapshot;
         let text = self.agent_workspace()?.text(file)?;
         let count = end.checked_sub(start)? as usize + 1;
-        Some(text.lines().skip(start.saturating_sub(1) as usize).take(count).map(|l| l.replace('\t', "    ")).collect())
+        Some(text.lines().skip(start.saturating_sub(1) as usize).take(count).map(spaced).collect())
     }
 }

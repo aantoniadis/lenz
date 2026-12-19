@@ -284,6 +284,9 @@ pub(crate) struct App {
     /// The canvases by their tab: how far each is scrolled, and what was laid out of one that shows.
     #[cfg(feature = "ai")]
     pub(crate) canvases: std::collections::HashMap<TabId, code_core::agent::canvas::page::Page>,
+    /// And of each Sketch.
+    #[cfg(feature = "ai")]
+    pub(crate) sketches: std::collections::HashMap<TabId, code_core::agent::sketch::page::Page>,
     /// Their colours in the theme they were last drawn in.
     #[cfg(feature = "ai")]
     pub(crate) canvas_inks: Option<std::rc::Rc<code_core::agent::canvas::hues::Inks>>,
@@ -309,14 +312,6 @@ pub(crate) struct App {
     /// Whether a press in the conversation is held.
     #[cfg(feature = "ai")]
     pub(crate) chat_pick: bool,
-    /// The Sketch list's first shown row.
-    #[cfg(feature = "ai")]
-    pub sketch_scroll: usize,
-    #[cfg(feature = "ai")]
-    pub(crate) sketch_seen: Option<code_core::agent::sketch::panel::Seen>,
-    /// The Sketch panel's Original column, scrolled by so many lines.
-    #[cfg(feature = "ai")]
-    pub(crate) sketch_lines: usize,
     pub independent_view: Option<(usize, usize)>,
     pub quit: bool,
     pub quit_all: bool,
@@ -408,6 +403,8 @@ impl App {
             #[cfg(feature = "ai")]
             canvases: std::collections::HashMap::new(),
             #[cfg(feature = "ai")]
+            sketches: std::collections::HashMap::new(),
+            #[cfg(feature = "ai")]
             canvas_inks: None,
             #[cfg(feature = "ai")]
             chat_scroll: 0,
@@ -424,12 +421,6 @@ impl App {
             agent_light: None,
             #[cfg(feature = "ai")]
             chat_pick: false,
-            #[cfg(feature = "ai")]
-            sketch_scroll: 0,
-            #[cfg(feature = "ai")]
-            sketch_seen: None,
-            #[cfg(feature = "ai")]
-            sketch_lines: 0,
             independent_view: None,
             quit: false, quit_all: false,
             new_view: false,
@@ -4081,8 +4072,6 @@ impl App {
         }
         #[cfg(feature = "ai")]
         if self.canvas_mouse(event) { return; }
-        #[cfg(feature = "ai")]
-        if self.layout.sketch.contains(point) && self.session.state().sketch_pane().is_some() { return self.result_mouse(event); }
         #[cfg(feature = "ai")]
         if self.layout.chat.area.contains(point) && self.session.state().chat().is_some_and(|v| v.shown) { return self.chat_mouse(event); }
         if self.layout.activity.contains(point) && self.session.state().activity_log_shown() {

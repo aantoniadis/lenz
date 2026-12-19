@@ -1,19 +1,10 @@
 //! The tabs a canvas or a Sketch shows in: where they are, their keys, their presses and their wheel. What they show is laid
-//! out and painted in [`super::canvas`] and [`super::sketch`]; what the keys do comes from the core.
+//! out and painted in [`super::canvas`]; what the keys do comes from the core.
 use super::*;
-use super::sketch::{rect, PAD};
-use code_core::agent::sketch::{ChipState, SketchView};
-use code_core::session::SketchCommand;
-
-/// A result's controls: where each one is, its command, its label and whether it runs now.
-pub(super) type Buttons = Vec<(Bounds<Pixels>, CommandId, &'static str, bool)>;
 
 impl ReaderView {
-    /// The place of the open Sketch: the pane that shows its tab, if any does.
-    pub(super) fn result_bounds(&self) -> Option<Bounds<Pixels>> { self.session.state().sketch()?; self.pane_bounds(self.session.state().sketch_pane()?) }
-
-    /// Whether a canvas or the Sketch is at `at`.
-    pub(super) fn result_at(&self, at: gpui::Point<Pixels>) -> bool { self.canvas_at(at) || self.result_bounds().is_some_and(|b| b.contains(&at)) }
+    /// Whether a canvas or a Sketch is at `at`.
+    pub(super) fn result_at(&self, at: gpui::Point<Pixels>) -> bool { self.canvas_at(at) }
 
     /// The place of a result in `pane`: that of its text. None in a pane too short for a title and a row.
     pub(super) fn pane_bounds(&self, pane: u8) -> Option<Bounds<Pixels>> {
@@ -45,22 +36,6 @@ impl ReaderView {
         self.leave_panels(cx);
     }
 
-    /// The header's controls in `bounds`, from the right, as many as fit beside some of the title, and the columns left
-    /// for the title.
-    pub(super) fn result_controls(&self, bounds: Bounds<Pixels>, controls: Vec<(CommandId, &'static str)>) -> (Buttons, usize) {
-        let char_w = self.char_w;
-        let left = f32::from(bounds.left()) + PAD;
-        let mut right = f32::from(bounds.right()) - PAD + char_w;
-        let mut buttons = Vec::new();
-        for (id, label) in controls {
-            let width = (lenz_content::wrap::width(label) + 2) as f32 * char_w;
-            if right - width < left + 12.0 * char_w { break; }
-            right -= width;
-            buttons.push((rect(right, f32::from(bounds.top()), width, line_h()), id, label, self.session.disabled(id).is_none()));
-        }
-        (buttons, ((right - left) / char_w).max(0.0) as usize)
-    }
-
     /// A key while the result has them; `false` passes it on to the editor's.
     pub(super) fn result_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         if !self.result_keys() { return false; }
@@ -70,63 +45,24 @@ impl ReaderView {
         let plain = !(key.control || key.command || key.alt);
         // A canvas scrolls a page without a step.
         if plain && self.canvas_page(&name, cx) { return true; }
-        let command = if self.session.state().sketch_pane() != Some(self.session.state().focused_pane()) { self.session.canvas_key(&key) }
-            else { self.session.canvas_key(&key).or_else(|| self.sketch_layout().and_then(|l| self.session.sketch_key(&key, l.visible))) };
+        let command = self.session.canvas_key(&key).or_else(|| {
+            let page = self.canvas_layouts(cx).into_iter().find(|l| l.focused)?.sketch?.board.page();
+            self.session.sketch_key(&key, page)
+        });
         let Some(command) = command else { return false };
         self.dispatch(command, cx);
         true
     }
 
-    /// A press in a result: a control or a chip runs, a stop or a line is selected, and a second press on it opens its code.
-    /// `false` outside it.
-    pub(super) fn result_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.canvas_down(ev, window, cx) { return true; }
-        let at = ev.position;
-        if !self.result_bounds().is_some_and(|b| b.contains(&at)) { return false; }
-        if let Some(pane) = self.session.state().sketch_pane().filter(|pane| *pane != self.session.state().focused_pane()) { self.dispatch(Command::FocusPane(pane), cx); }
-        let again = ev.click_count == 2;
-        if let Some(l) = self.sketch_layout() {
-            if let Some((_, id, ..)) = l.buttons.iter().find(|(b, ..)| b.contains(&at)) { self.run(*id, window, cx); }
-            else if let Some((_, chip, _)) = l.chips.iter().find(|(b, ..)| b.contains(&at)) { self.dispatch(Command::Sketch(SketchCommand::Pick(chip.pick)), cx); }
-            else if let Some((index, right)) = l.row_at(at) {
-                let command = self.session.state().sketch().and_then(|v| v.select_row(&v.list(), index, right));
-                if let Some(command) = command { self.dispatch(Command::Sketch(command), cx); }
-                if again { self.dispatch(Command::OpenResultCode, cx); }
-            }
-        }
-        cx.notify();
-        true
-    }
+    /// A press in a result. `false` outside it.
+    pub(super) fn result_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool { self.canvas_down(ev, window, cx) }
 
     /// The pointer over the result: the control under it is raised.
     pub(super) fn result_move(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
-        let hover = if self.modal.is_some() || !self.result_at(at) { None } else {
-            self.canvas_hover(at, cx).or_else(|| self.sketch_layout().and_then(|l| {
-                l.buttons.iter().filter(|b| b.3).map(|b| b.0).chain(l.chips.iter().filter(|c| c.1.state != ChipState::Off).map(|c| c.0)).find(|b| b.contains(&at))
-            }))
-        };
+        let hover = if self.modal.is_some() { None } else { self.canvas_hover(at, cx) };
         if hover != self.agent_hover { self.agent_hover = hover; cx.notify(); }
     }
 
-    /// The wheel over the result scrolls the column under it, within its rows. `false` outside it.
-    pub(super) fn result_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) -> bool {
-        if self.canvas_wheel(ev, cx) { return true; }
-        if !self.result_bounds().is_some_and(|b| b.contains(&ev.position)) { return false; }
-        let lines = match ev.delta { ScrollDelta::Pixels(p) => -f32::from(p.y) / line_h(), ScrollDelta::Lines(p) => -p.y * 3.0 };
-        // A touchpad's small steps add up to a row.
-        let mut left = self.agent_wheel;
-        let mut moved = |scroll: usize, by: f32, count: usize, visible: usize| {
-            let whole = (left + by).trunc();
-            left += by - whole;
-            (scroll as f32 + whole).clamp(0.0, count.saturating_sub(visible) as f32) as usize
-        };
-        if let Some(l) = self.sketch_layout() {
-            let length = self.session.state().sketch().map_or(0, SketchView::original_len);
-            if l.original.is_some_and(|b| b.contains(&ev.position)) { self.sketch_lines = moved(self.sketch_lines, lines, length, l.visible); }
-            else { self.sketch_scroll = moved(self.sketch_scroll, lines, l.count, l.visible); }
-        }
-        self.agent_wheel = left;
-        cx.notify();
-        true
-    }
+    /// The wheel over the result scrolls what is under it. `false` outside it.
+    pub(super) fn result_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) -> bool { self.canvas_wheel(ev, cx) }
 }

@@ -119,7 +119,7 @@ fn ai_panes_perf(cx: &mut TestAppContext) {
     f.view.update(&mut v, |r, cx| r.dispatch(Command::Sketch(SketchCommand::Ask { case: case(":express"), compare: false }), cx));
     settle(cx, &f, |r| r.session().state().sketch().is_some_and(|s| s.runs.first().is_some_and(|r| r.status == Status::Done)));
     draw(&mut v);
-    let layout = each_us(|| { f.view.update(&mut v, |r, _| { std::hint::black_box(r.sketch_layout()); }); });
+    let layout = each_us(|| { f.view.update(&mut v, |r, cx| { std::hint::black_box(r.canvas_layouts(cx)); }); });
     let sketch = frames(&mut v);
     f.view.update(&mut v, |r, cx| r.dispatch(Command::Sketch(SketchCommand::Ask { case: case(":pickup"), compare: true }), cx));
     settle(cx, &f, |r| r.session().state().sketch().is_some_and(|s| s.runs.len() == 2 && s.runs.iter().all(|r| r.status == Status::Done) && s.comparison.is_some()));

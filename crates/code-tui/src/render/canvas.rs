@@ -2,13 +2,15 @@
 //! where on the page ([`code_core::agent::canvas::chart`]), its colours, its scroll and what a key or a press does come from
 //! the core. Here are the header, the lanes as lines of cells like a commit graph's, and the painting.
 use super::result::light;
+use super::sketch::Sketched;
 use super::*;
 use crate::app::count_click;
 use code_core::agent::canvas::chart::{Area, Chart, Columns, Face, Measure, Piece, Plate, Sheet, StopBox, Tone, Track, chart};
 use code_core::agent::canvas::hues::{Inks, legible};
 use code_core::agent::canvas::page::{Act, Hit, Page, Placed};
 use code_core::agent::canvas::{CanvasView, Step};
-use code_core::session::CanvasPane;
+use code_core::agent::sketch::SketchView;
+use code_core::session::{CanvasPane, SketchCommand};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use lenz_content::theme::mix;
 use ratatui::layout::Position;
@@ -18,7 +20,7 @@ use std::rc::Rc;
 const APART: usize = 3;
 const AIRY: u16 = 12;
 
-/// A canvas on screen, or a trace that has no answer yet.
+/// A canvas on screen, a Sketch, or a trace that has no answer yet.
 #[derive(Clone, Default)]
 pub struct CanvasGeometry {
     pub pane: u8,
@@ -30,6 +32,8 @@ pub struct CanvasGeometry {
     pub placed: Placed,
     /// The stop the user is on.
     pub at: usize,
+    /// A Sketch has a page of its own kind in the body.
+    pub sketch: Option<Sketched>,
 }
 
 impl CanvasGeometry {
@@ -78,16 +82,25 @@ impl App {
         let state = self.session.state();
         let panes: Vec<(u8, CanvasPane<'_>, Rect)> = geometry.panes.iter().filter(|g| g.text.height >= 2 && g.text.width > 2).filter_map(|g| Some((g.pane, state.canvas_in(g.pane)?, g.text))).collect();
         self.canvases.retain(|id, page| { if panes.iter().all(|(_, shown, _)| shown.tab != *id) { page.rest(); } state.tabs().iter().any(|t| t.id() == *id) });
+        self.sketches.retain(|id, page| { if panes.iter().all(|(_, shown, _)| shown.tab != *id) { page.rest(); } state.tabs().iter().any(|t| t.id() == *id) });
         if panes.is_empty() { return; }
         let inks = match &self.canvas_inks { Some(inks) if inks.p == *p => inks.clone(), _ => Rc::new(Inks::new(p)) };
         let keys = self.result_keys();
         let buf = frame.buffer_mut();
-        for (pane, CanvasPane { tab, view, trace }, area) in panes {
-            let shown = CanvasPane { tab, view, trace };
+        for (pane, CanvasPane { tab, view, trace, sketch }, area) in panes {
+            let shown = CanvasPane { tab, view, trace, sketch };
             fill(buf, area, style(inks.h.ink, inks.h.ground));
-            let actions: Vec<_> = trace.map_or_else(Vec::new, |t| t.actions(self.session.recording_of() == Some(t.request))).into_iter().map(|(id, label)| Item::Button(id, label, self.session.disabled(id).is_none())).collect();
-            let body = header(buf, &mut geometry.controls, area, (&shown.title(), view, actions, trace.and_then(|t| t.aside())), &inks);
+            let actions = trace.map(|t| t.actions(self.session.recording_of() == Some(t.request))).or(sketch.map(|s| s.controls())).unwrap_or_default();
+            let actions: Vec<_> = actions.into_iter().map(|(id, label)| Item::Button(id, label, self.session.disabled(id).is_none())).collect();
+            let body = header(buf, &mut geometry.controls, area, (&shown.title(), (view, sketch.and_then(SketchView::counted)), actions, trace.and_then(|t| t.aside()).or(sketch.map(|_| SketchView::ASIDE.to_owned()))), &inks);
             let mut c = CanvasGeometry { pane, tab: Some(tab), area, body, at: view.map_or(0, CanvasView::at), ..CanvasGeometry::default() };
+            if let Some(view) = sketch {
+                let shown = Sketched::new(view, body, self.sketches.entry(tab).or_default());
+                shown.paint(buf, body, &inks, keys && pane == state.focused_pane(), view.since().elapsed());
+                c.sketch = Some(shown);
+                geometry.canvases.push(c);
+                continue;
+            }
             let page = self.canvases.entry(tab).or_default();
             if let Some(view) = view {
                 // The last column is the scrollbar's.
@@ -104,9 +117,10 @@ impl App {
         self.canvas_inks = Some(inks);
     }
 
-    /// Scrolls the canvas in front by a page, without a step.
+    /// Scrolls the canvas in front by a page, without a step. In a Sketch the keys go from line to line.
     pub(super) fn canvas_page(&mut self, up: bool) -> bool {
         let Some(c) = self.layout.canvases.iter().find(|c| c.pane == self.session.state().focused_pane()) else { return false };
+        if c.sketch.is_some() { return false; }
         let page = f32::from(c.body.height.saturating_sub(2).max(1));
         if let Some(kept) = c.tab.and_then(|tab| self.canvases.get_mut(&tab)) { kept.scroll(if up { -page } else { page }, c.placed.most); }
         true
@@ -123,6 +137,13 @@ impl App {
                 self.leave_panels();
                 let clicks = count_click(&mut self.terminal_clicks, (at.x, at.y));
                 let button = self.layout.controls.iter().find(|(_, rect)| rect.contains(at)).map(|(id, _)| Hit::Control(*id));
+                if let Some(command) = c.sketch.as_ref().filter(|_| button.is_none() && c.body.contains(at)).and_then(|s| s.command(c.body, at)) {
+                    let line = matches!(command, SketchCommand::Select { .. });
+                    self.dispatch(Command::Sketch(command));
+                    // A second press on a line opens its code.
+                    if line && clicks == 2 { self.dispatch(Command::OpenResultCode); }
+                    return true;
+                }
                 let hit = button.or_else(|| c.hit(at));
                 let acts = match (self.canvases.get_mut(&tab), self.session.state().canvas_of(tab), hit) {
                     (Some(page), Some(view), _) => page.press(hit, usize::from(clicks), view, &c.chart),
@@ -132,16 +153,22 @@ impl App {
                 };
                 for act in acts { match act { Act::Run(id) => self.run(id), Act::Do(command) => self.dispatch(Command::Canvas(command)) } }
             }
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => if let Some(page) = self.canvases.get_mut(&tab) { page.scroll(if event.kind == MouseEventKind::ScrollUp { -3. } else { 3. }, c.placed.most); },
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => if let Some(shown) = &c.sketch {
+                let by = if event.kind == MouseEventKind::ScrollUp { -3. } else { 3. };
+                if let Some(page) = self.sketches.get_mut(&tab) { page.scroll(shown.part(c.body, at), by); }
+            } else if let Some(page) = self.canvases.get_mut(&tab) { page.scroll(if event.kind == MouseEventKind::ScrollUp { -3. } else { 3. }, c.placed.most); },
             _ => {}
         }
         true
     }
 }
 
+/// What stands over a canvas: its title, its stops or how many lines it has, its controls and what is said under these.
+type Head<'a> = (&'a str, (Option<&'a CanvasView>, Option<String>), Vec<Item>, Option<String>);
+
 /// The title with the way through the stops beside it, and at the right what a trace offers. Where they do not fit in one row,
 /// the title has rows of its own and the buttons flow under it. At most three fifths of the pane; what is left is the stops'.
-fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, (title, view, actions, aside): (&str, Option<&CanvasView>, Vec<Item>, Option<String>), inks: &Inks) -> Rect {
+fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, (title, (view, counted), actions, aside): Head<'_>, inks: &Inks) -> Rect {
     let h = &inks.h;
     let (x, room) = (area.x + 1, usize::from(area.width - 2));
     let free = usize::from((area.height * 3 / 5).clamp(1, area.height - 1));
@@ -152,6 +179,7 @@ fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, (
         groups.push(vec![Item::Button(CommandId::CanvasBack, "‹", view.leads(Step::Back).is_some()), Item::Said(format!("{:<1$}", view.counted(), "Stop  of ".len() + 2 * wide)), Item::Button(CommandId::CanvasNext, "›", view.leads(Step::Next).is_some())]);
         if let Some(hidden) = view.hides() { groups.push(vec![Item::Said(hidden), Item::Button(CommandId::CanvasShowAll, "Show All", true)]); }
     }
+    if let Some(counted) = counted { groups.push(vec![Item::Said(counted)]); }
     let after = groups.len();
     groups.extend(actions.into_iter().map(|button| vec![button]));
     let mut put = |buf: &mut Buffer, items: &[Item], mut from: usize, y: u16| for item in items {
@@ -246,6 +274,8 @@ fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
                 Plate::Code => inks.p.bg,
                 Plate::Lit => { lit.push(area.y..area.y + area.h); h.lit }
                 Plate::Card => h.raised,
+                // Only a Sketch has these.
+                Plate::Case(_) | Plate::Other | Plate::Keys | Plate::Fold | Plate::Picked | Plate::Way(_) => continue,
             };
             buf.set_style(c.place(area), Style::default().bg(color(on)));
         }
@@ -268,15 +298,15 @@ fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
     }
 }
 
-fn symbol(buf: &mut Buffer, at: Option<Position>, symbol: &str, fg: u32) {
+pub(super) fn symbol(buf: &mut Buffer, at: Option<Position>, symbol: &str, fg: u32) {
     if let Some(cell) = at.and_then(|at| buf.cell_mut(at)) { cell.set_symbol(symbol).set_style(ink(fg)); }
 }
 
 /// A text of the page in `at`, which has the colour `on`.
-fn write(buf: &mut Buffer, at: Rect, piece: &Piece, on: u32, inks: &Inks) {
+pub(super) fn write(buf: &mut Buffer, at: Rect, piece: &Piece, on: u32, inks: &Inks) {
     let strong = matches!(piece.face, Face::Title | Face::Name | Face::EndTitle | Face::Tag | Face::Head | Face::Button);
     let of = |fg: u32| if strong { bold(ink(fg)) } else { ink(fg) };
-    let tone = if piece.tone == Tone::Number { legible(inks.p.num_fg, on, inks.p.fg, 4.5) } else { inks.tone(piece.tone) };
+    let tone = if piece.tone == Tone::Number { legible(inks.p.num_fg, on, inks.p.fg, 4.5) } else { inks.on(piece.tone, on) };
     line(buf, at, &piece.text, of(tone));
     for (span, capture) in &piece.spans {
         let (Some(before), Some(text)) = (piece.text.get(..span.start), piece.text.get(span.clone())) else { continue };

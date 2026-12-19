@@ -11,7 +11,7 @@
 use super::*;
 use crate::agent::context::{Ask as PackAsk, Wanted};
 use crate::agent::lineage::{Origin, Status};
-use crate::agent::sketch::{Case, Cases, OriginalLine, Pick, Picker, Run, Scope, SketchView};
+use crate::agent::sketch::{Case, Cases, Pick, Picker, Run, Scope, SketchView};
 use crate::tabs::ResultOf;
 use crate::text::SnapshotKey;
 use lenz_agent::ask::{self, Place, Runner};
@@ -54,6 +54,8 @@ pub enum SketchCommand {
     Ask { case: Case, compare: bool },
     /// Select a line of a run's Sketch: its Origins light up in the original.
     Select { run: usize, line: usize },
+    /// Opens or closes the stretch of lines that starts there, or (`None`) all of them.
+    Fold(Option<u32>),
     /// Drop the second Case.
     EndCompare,
     Cancel,
@@ -130,9 +132,11 @@ fn holds(open: &Anchor, found: &Anchor) -> bool {
     open.file == found.file && open.symbol == found.symbol && open.start <= found.end && found.start <= open.end
 }
 
-/// The chip the keys start on: the shown Case's (while comparing, the compared one's), else the first.
+/// The chip the keys start on: the shown Case's (while comparing, the compared one's), else the first to pick.
 fn shown_chip(view: &SketchView) -> usize {
-    view.strip().chips.iter().position(|c| c.state == crate::agent::sketch::ChipState::Shown).unwrap_or(0)
+    use crate::agent::sketch::ChipState;
+    let chips = view.strip().chips;
+    chips.iter().position(|c| c.state == ChipState::Shown).or_else(|| chips.iter().position(|c| c.state != ChipState::First)).unwrap_or(0)
 }
 
 /// The question asked of the Agent: a method for a Case, or a class for a state.
@@ -144,19 +148,13 @@ fn question(scope: Scope, unit: &Anchor, label: &str, case: &Case) -> String {
 }
 
 impl State {
-    /// Lines `from..from + count` of the Sketch's unit as it was last read, for the Original column: each with its fade
-    /// for the shown Case and whether the selected Sketch line came from it. `None` when its file cannot be read.
-    pub fn sketch_original(&self, from: usize, count: usize) -> Option<Vec<OriginalLine>> {
+    /// Lines `from..from + count` of the Sketch's unit as it was last read: each with its fade for every shown Case and
+    /// whether the selected line came from it. `None` when its file cannot be read.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn sketch_original(&self, from: usize, count: usize) -> Option<Vec<crate::agent::sketch::OriginalLine>> {
         let view = self.sketch()?;
-        let lines = view.original.as_ref()?;
-        let (faded, origins) = (view.faded_lines(), view.origins());
-        let first = view.unit.start.saturating_add(from.min(u32::MAX as usize) as u32);
-        let last = view.unit.end.min(first.saturating_add(count.min(u32::MAX as usize) as u32).saturating_sub(1));
-        Some((first..=last).filter_map(|number| {
-            let text = lines.get(number.checked_sub(view.unit.start)? as usize)?.clone();
-            let fade = faded.binary_search_by_key(&number, |(n, _)| *n).ok().and_then(|i| faded.get(i)).map(|(_, by)| *by);
-            Some(OriginalLine { number, text, fade, lit: origins.iter().any(|l| l.start <= number && number <= l.end) })
-        }).collect())
+        view.original.as_ref()?;
+        Some(view.code().into_iter().skip(from).take(count).collect())
     }
 }
 
@@ -203,6 +201,7 @@ impl Session {
         match key.name {
             "c" => return sketch(SketchCommand::Pick(Pick::Compare)),
             "n" => return sketch(SketchCommand::Chip(Some(shown_chip(view)))),
+            "f" => return sketch(SketchCommand::Fold(None)),
             _ => {}
         }
         let rows = view.list();
@@ -314,7 +313,7 @@ impl Session {
                 (!busy).then_some(NOT_RUNNING)
             }
             SketchCommand::Close => view.is_none().then_some(NO_SKETCH),
-            SketchCommand::Picker(_) | SketchCommand::Ask { .. } | SketchCommand::Select { .. } | SketchCommand::Pick(_) | SketchCommand::Chip(_) => None,
+            SketchCommand::Picker(_) | SketchCommand::Ask { .. } | SketchCommand::Select { .. } | SketchCommand::Pick(_) | SketchCommand::Chip(_) | SketchCommand::Fold(_) => None,
         }
     }
 
@@ -340,6 +339,7 @@ impl Session {
                 repaint
             }
             SketchCommand::Pick(pick) => self.sketch_pick(pick),
+            SketchCommand::Fold(line) => Effect { repaint: self.state.sketch_meant().is_some_and(|view| view.fold(line)), ..Effect::default() },
             SketchCommand::Ask { case, compare } => {
                 let open = self.state.sketch().map(|v| (v.unit.clone(), v.label.clone(), v.scope));
                 let target = if compare {
@@ -439,6 +439,7 @@ impl Session {
         let (unit, label) = match found { Ok(found) => found, Err(why) => return self.command(Command::Notice(why.into())) };
         if let Some(view) = self.state.sketches.iter_mut().find(|v| v.scope == scope && holds(&v.unit, &unit)) {
             view.chip = Some(shown_chip(view));
+            view.touch();
             let of = ResultOf::Sketch(view.id);
             return self.show_result(&of);
         }
@@ -564,6 +565,7 @@ impl Session {
         view.runs.push(Run::new(request, case.clone()));
         view.comparison = None;
         view.selected = None;
+        view.folds.clear();
         view.chip = view.chip.map(|_| shown_chip(view));
         self.stop_runs(&dropped);
         self.sketch_read(id);
@@ -617,6 +619,7 @@ impl Session {
         if let SketchEvent::Proposed(found) = event {
             let Some(view) = self.state.sketches.iter_mut().find(|v| v.cases.request == request && v.cases.loading) else { return Effect::default() };
             view.cases.loading = false;
+            view.touch();
             match found {
                 Ok(found) => {
                     // The read may place the unit more exactly; a Case already asked keeps the unit it was asked of.
@@ -705,6 +708,7 @@ impl Session {
         run.sketch = Some(sketch);
         run.origin = Some(origin);
         run.status = Status::Done;
+        view.wants = true;
         view.compare();
     }
 
@@ -715,7 +719,7 @@ impl Session {
     fn sketch_read(&mut self, id: u64) {
         let Some(unit) = self.state.sketch_of(id).map(|v| v.unit.clone()) else { return };
         let lines = self.code_lines(&unit.file, unit.start, unit.end);
-        if let Some(view) = self.state.sketch_mut(id) { view.original = lines; }
+        if let Some(view) = self.state.sketch_mut(id) { (view.original, view.wants) = (lines, true); }
     }
 
     /// Whether the method reads differently now than when run `request` was asked.
@@ -748,6 +752,13 @@ impl Session {
             self.sketch_seen(id);
             self.sketch_check(id) || any
         })
+    }
+
+    /// The method's file changed: its document, or on disk, where no tab has it for [`Self::sketch_watch`].
+    pub(super) fn sketch_touched(&mut self, id: u64) -> bool {
+        let Some(view) = self.state.sketch_mut(id) else { return false };
+        view.wants = true;
+        self.state.sketch_of(id).is_some_and(|v| self.sketch_file_key(v).is_none()) && self.sketch_check(id)
     }
 
     /// Checks a Sketch's lines against the code as it is now. When it reads differently no line stays selected.

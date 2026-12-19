@@ -806,7 +806,7 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     // The Lineage's card brings it to the front with the keys, and the Sketch's card the Sketch; no Agent runs. With both
     // tabs closed, Go to Canvas or Sketch brings the last one back.
     let sketch_card = f.view.read_with(&v, |r, _| r.session().state().card_control_for_test(CardKind::Sketch));
-    let panels = |v: &mut VisualTestContext| { draw(v); f.view.update(v, |r, cx| (!r.canvas_layouts(cx).is_empty(), r.sketch_layout().is_some(), r.result_keys(), r.chat_focus)) };
+    let panels = |v: &mut VisualTestContext| { draw(v); f.view.update(v, |r, cx| { let shown = r.canvas_layouts(cx); (shown.iter().any(|l| l.sketch.is_none()), shown.iter().any(|l| l.sketch.is_some()), r.result_keys(), r.chat_focus) }) };
     let asked = (tracer.asked.lock().unwrap().len(), sketcher.asked.lock().unwrap().len());
     let at = control(&mut v, &f, lineage_card);
     v.simulate_click(at, Modifiers::default());

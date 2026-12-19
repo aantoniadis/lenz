@@ -42,6 +42,9 @@ impl Inks {
         match tone { Tone::Ink => h.ink, Tone::Soft => h.soft, Tone::Ground => h.ground, Tone::Yellow => h.yellow, Tone::Red => h.red, Tone::Code => self.p.fg, Tone::Number => legible(self.p.num_fg, self.p.bg, self.p.fg, 3.2) }
     }
 
+    /// A tone as it reads on `ground`, where that is not the canvas's own. The ground's own tone stands on ink.
+    pub fn on(&self, tone: Tone, ground: u32) -> u32 { if matches!(tone, Tone::Number | Tone::Ground) { self.tone(tone) } else { legible(self.tone(tone), ground, self.h.ink, 4.5) } }
+
     /// The theme's colour for code, so that it reads on `ground`: a comment may stand back.
     pub fn span(&self, capture: Capture, ground: u32) -> u32 {
         *self.spans.borrow_mut().entry((capture, ground)).or_insert_with(|| {

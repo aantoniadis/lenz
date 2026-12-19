@@ -160,7 +160,7 @@ fn cases_are_proposed_from_branches_and_callers_and_a_chosen_case_is_sketched_wi
     let run = &view(s).runs[0];
     assert_eq!(run.proven, [lenz_agent::result::Lines { start: 5, end: 5 }, lenz_agent::result::Lines { start: 10, end: 10 }],
         "`return 0` for :pickup and the else cannot run for :express");
-    assert_eq!(run.status_text(), "3 lines · 4 of 12 faded");
+    assert_eq!(run.status_text(), "3 lines · 4 of 12 do not run");
     let asked = f.agent.asked.lock().unwrap().clone();
     assert!(asked[0].starts_with("Sketch `cost`, lines 2–13 of shipping.rb, for the Case `speed = :express`"), "{}", asked[0]);
     assert!(!s.sketch_packs_for_test()[0].contains("base = base * 2 + 5"), "the Agent reads the method itself");
@@ -220,11 +220,12 @@ fn compare_asks_a_second_case_and_lines_the_sketches_up() {
     sketch(s, SketchCommand::Select { run: 0, line: 0 });
     assert_eq!(s.disabled(CommandId::SketchCompare), None);
 
-    // The chips for the second Case leave out the first; Other… does too, and starts from its subject.
+    // The first Case stays, and the keys go to the chips for the second, which leave it out; Other… does too, and starts from its subject.
     settle(s, |s| !view(s).cases.loading);
     key(s, "c");
     assert!(view(s).comparing);
-    assert_eq!((view(s).strip().lead, chips(s)), ("speed = :express compared with".to_owned(), vec![":pickup · 1 caller".to_owned()]));
+    assert_eq!((view(s).strip().lead, chips(s)), ("speed =".to_owned(), vec![":pickup · 1 caller".to_owned()]));
+    assert_eq!((view(s).strip().chips[0].label.as_str(), view(s).chip), (":express", Some(1)));
     sketch(s, SketchCommand::Pick(Pick::Other));
     assert_eq!(picker(s).title(), "Compare cost with Case…");
     assert_eq!((picker(s).typed.as_str(), picker(s).rows()), ("speed = ", vec!["speed = :pickup · 1 caller".to_owned()]));
@@ -296,7 +297,7 @@ fn a_typed_case_is_asked_and_a_refused_last_attempt_is_kept_as_claimed() {
     let lines: Vec<Support> = run.sketch.as_ref().map(|k| k.lines.iter().map(|l| l.support).collect()).unwrap_or_default();
     assert_eq!(lines, [Support::Verified, Support::Verified, Support::Claimed]);
     assert!(run.report.as_deref().is_some_and(|r| r.contains("Kept the last attempt; 1 of its lines are Claimed")), "{:?}", run.report);
-    assert_eq!(run.status_text(), "3 lines · 4 of 12 faded · 1 claimed");
+    assert_eq!(run.status_text(), "3 lines · 4 of 12 do not run · 1 claimed");
     assert_eq!(run.proven.len(), 2, ":freight takes neither :pickup's return nor :express's arm");
 }
 

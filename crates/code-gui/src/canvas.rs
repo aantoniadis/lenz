@@ -3,12 +3,14 @@
 //! ([`code_core::agent::canvas::hues`]) and what the keys do. Here are the measure of the fonts, the header, the scroll, the
 //! presses and the painting. A page is laid out once for a width and kept until the canvas changes.
 use super::*;
-use super::sketch::rect;
+use super::sketch::{rect, Sketched};
 use code_core::agent::canvas::chart::{Area, Chart, Columns, Face, Mark, Measure, Piece, Plate, Sheet, StopBox, Tone, chart};
 use code_core::agent::canvas::hues::Inks;
 use code_core::agent::canvas::page::{Act, Hit, Page, Placed};
 use code_core::agent::canvas::{CanvasView, Step};
-use code_core::session::CanvasPane;
+use code_core::agent::canvas::chart::code::WIDEST;
+use code_core::agent::sketch::SketchView;
+use code_core::session::{CanvasPane, SketchCommand};
 use gpui::{BorderStyle, PathBuilder, TextSystem, point};
 use lenz_content::theme::{Palette, mix};
 use lenz_content::wrap;
@@ -34,6 +36,8 @@ const ROWS: f32 = 8.;
 const PAD: f32 = 11.;
 const PAD_SIGN: f32 = 8.;
 const SIGN: f32 = 14.;
+/// What a sign takes before a label.
+const SIGN_ROOM: f32 = 21.;
 
 /// The fonts of a canvas: Plex Sans, also at 600; Literata; the editor's own, also at 600.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -66,7 +70,7 @@ impl Set {
 pub(super) type Widths = HashMap<(Set, u32, char), f32>;
 
 /// What texts take in the window. Plex Sans and Literata are measured letter by letter, the editor's font by columns.
-struct Letters { texts: Arc<TextSystem>, mono: Font, char_w: f32, zoom: f32, widths: RefCell<Widths> }
+pub(super) struct Letters { texts: Arc<TextSystem>, mono: Font, pub char_w: f32, pub zoom: f32, widths: RefCell<Widths> }
 
 impl Letters {
     fn column(&self, size: f32) -> f32 { self.char_w * size / 13. }
@@ -126,12 +130,12 @@ pub(super) struct CanvasLayout {
     pub bounds: Bounds<Pixels>,
     /// It has the keys.
     pub focused: bool,
-    zoom: f32,
-    title: Vec<Line>,
+    pub zoom: f32,
+    pub title: Vec<Line>,
     /// Which stop of how many, and how many are hidden.
     said: Vec<Line>,
     /// What there is to know of a trace's answer, or what a trace without one says.
-    told: Vec<Line>,
+    pub told: Vec<Line>,
     /// The line of `told` that a light moves over, and since when.
     live: Option<Duration>,
     pub buttons: Vec<Button>,
@@ -141,6 +145,8 @@ pub(super) struct CanvasLayout {
     pub placed: Placed,
     /// The stop the user is on.
     at: usize,
+    /// A Sketch has a page of its own kind in the body.
+    pub sketch: Option<Sketched>,
 }
 
 impl CanvasLayout {
@@ -172,7 +178,7 @@ impl CanvasLayout {
 enum Item { Button(CommandId, Option<&'static str>, bool), Said(String, f32) }
 
 impl ReaderView {
-    /// The panes that show a canvas, or a trace that is to become one.
+    /// The panes that show a canvas, a Sketch, or a trace that is to become a canvas.
     fn canvas_panes(&self) -> Vec<(u8, CanvasPane<'_>, Bounds<Pixels>)> {
         self.panes.iter().filter_map(|g| Some((g.pane, self.session.state().canvas_in(g.pane)?, self.pane_bounds(g.pane)?))).collect()
     }
@@ -181,23 +187,29 @@ impl ReaderView {
 
     /// The canvases on screen. Of one that shows no more only its scroll is kept, and of a closed one nothing.
     pub(super) fn canvas_layouts(&mut self, cx: &mut Context<Self>) -> Vec<CanvasLayout> {
-        let mut kept = std::mem::take(&mut self.canvases);
+        let (mut kept, mut sketches) = (std::mem::take(&mut self.canvases), std::mem::take(&mut self.sketches));
         let mut widths = std::mem::take(&mut self.canvas_widths);
         if widths.len() > 8192 { widths.clear(); }
         let panes = self.canvas_panes();
+        sketches.retain(|id, page| { if panes.iter().all(|(_, shown, _)| shown.tab != *id) { page.rest(); } self.session.state().tabs().iter().any(|t| t.id() == *id) });
         kept.retain(|id, page| { if panes.iter().all(|(_, shown, _)| shown.tab != *id) { page.rest(); } self.session.state().tabs().iter().any(|t| t.id() == *id) });
         let m = Letters { texts: cx.text_system().clone(), mono: self.font.clone(), char_w: self.char_w, zoom: font_size() / 13., widths: RefCell::new(widths) };
         let keys = self.result_keys();
-        let out = panes.into_iter().map(|(pane, shown, bounds)| self.canvas_layout(&m, kept.entry(shown.tab).or_default(), (pane, shown, bounds), keys && pane == self.session.state().focused_pane())).collect();
-        (self.canvases, self.canvas_widths) = (kept, m.widths.into_inner());
+        let out = panes.into_iter().map(|(pane, shown, bounds)| {
+            let mut l = self.canvas_layout(&m, kept.entry(shown.tab).or_default(), (pane, shown, bounds), keys && pane == self.session.state().focused_pane());
+            if let Some(view) = shown.sketch { l.sketch = Some(Sketched::new(view, &l, &m, sketches.entry(shown.tab).or_default())); }
+            l
+        }).collect();
+        (self.canvases, self.sketches, self.canvas_widths) = (kept, sketches, m.widths.into_inner());
         out
     }
 
     fn canvas_layout(&self, m: &Letters, page: &mut Page, (pane, shown, bounds): (u8, CanvasPane<'_>, Bounds<Pixels>), focused: bool) -> CanvasLayout {
-        let CanvasPane { tab, view, trace } = shown;
-        let mut l = CanvasLayout { pane, tab, bounds, focused, zoom: m.zoom, title: Vec::new(), said: Vec::new(), told: Vec::new(), live: None, buttons: Vec::new(), body: bounds, chart: Rc::default(), placed: Placed::default(), at: view.map_or(0, CanvasView::at) };
-        let actions = trace.map_or_else(Vec::new, |t| t.actions(self.session.recording_of() == Some(t.request)));
-        l.header(m, &shown.title(), view, actions.into_iter().map(|(id, label)| (id, label, self.session.disabled(id).is_none())), trace.and_then(|t| t.aside()));
+        let CanvasPane { tab, view, trace, sketch } = shown;
+        let mut l = CanvasLayout { pane, tab, bounds, focused, zoom: m.zoom, title: Vec::new(), said: Vec::new(), told: Vec::new(), live: None, buttons: Vec::new(), body: bounds, chart: Rc::default(), placed: Placed::default(), at: view.map_or(0, CanvasView::at), sketch: None };
+        let actions = trace.map(|t| t.actions(self.session.recording_of() == Some(t.request))).or(sketch.map(|s| s.controls())).unwrap_or_default();
+        let aside = trace.and_then(|t| t.aside()).or(sketch.map(|_| SketchView::ASIDE.to_owned()));
+        l.header(m, &shown.title(), (view, sketch.and_then(SketchView::counted), if sketch.is_some() { WIDEST } else { 1180. }), actions.into_iter().map(|(id, label)| (id, label, self.session.disabled(id).is_none())), aside);
         let Some(view) = view else {
             if let Some(trace) = trace.and_then(|t| Some((t.waiting()?, t.wait.since().elapsed()))) { l.waits(m, trace.0, trace.1); }
             *page = Page::default();
@@ -213,6 +225,8 @@ impl ReaderView {
     pub(super) fn canvas_page(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
         let up = match name { "pageup" => true, "pagedown" => false, _ => return false };
         let Some(l) = self.canvas_layouts(cx).into_iter().find(|l| l.focused) else { return false };
+        // The keys go from line to line in a Sketch.
+        if l.sketch.is_some() { return false; }
         let page = (f32::from(l.body.size.height) - 40. * l.zoom).max(20. * l.zoom);
         self.canvas_scroll(&l, if up { -page } else { page }, cx);
         true
@@ -225,7 +239,11 @@ impl ReaderView {
     /// The wheel over a canvas scrolls it, to its ends. `false` outside of all of them.
     pub(super) fn canvas_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) -> bool {
         let Some(l) = self.canvas_layouts(cx).into_iter().find(|l| l.bounds.contains(&ev.position)) else { return false };
-        self.canvas_scroll(&l, match ev.delta { ScrollDelta::Pixels(p) => -f32::from(p.y), ScrollDelta::Lines(p) => -p.y * 3. * line_h() }, cx);
+        let by = match ev.delta { ScrollDelta::Pixels(p) => -f32::from(p.y), ScrollDelta::Lines(p) => -p.y * 3. * line_h() };
+        match l.part(ev.position) {
+            Some(part) => if self.sketches.get_mut(&l.tab).is_some_and(|page| page.scroll(part, by)) { cx.notify(); },
+            None => self.canvas_scroll(&l, by, cx),
+        }
         self.result_move(ev.position, cx);
         true
     }
@@ -235,6 +253,13 @@ impl ReaderView {
         let Some(l) = self.canvas_layouts(cx).into_iter().find(|l| l.bounds.contains(&ev.position)) else { return false };
         if l.pane != self.session.state().focused_pane() { self.dispatch(Command::FocusPane(l.pane), cx); }
         cx.notify();
+        if let Some((_, command)) = l.command(ev.position) {
+            let line = matches!(command, SketchCommand::Select { .. });
+            self.dispatch(Command::Sketch(command), cx);
+            // A second press on a line opens its code.
+            if line && ev.click_count == 2 { self.dispatch(Command::OpenResultCode, cx); }
+            return true;
+        }
         let (hit, view) = (l.hit(ev.position).map(|h| h.1), self.session.state().canvas_of(l.tab));
         let acts = match (self.canvases.get_mut(&l.tab), view, hit) {
             (Some(page), Some(view), _) => page.press(hit, ev.click_count, view, &l.chart),
@@ -250,6 +275,7 @@ impl ReaderView {
     pub(super) fn canvas_hover(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) -> Option<Bounds<Pixels>> {
         if !self.canvas_at(at) { return None; }
         let l = self.canvas_layouts(cx).into_iter().find(|l| l.bounds.contains(&at))?;
+        if let Some((bounds, _)) = l.command(at) { return Some(bounds); }
         let (bounds, hit) = l.hit(at)?;
         let off = l.buttons.iter().any(|b| b.0 == bounds && !b.3);
         (!off && !matches!(hit, Hit::Inside(_))).then_some(bounds)
@@ -267,11 +293,11 @@ impl ReaderView {
 impl CanvasLayout {
     /// The title with the way through the stops beside it, and at the right what a trace offers. Where they do not fit in one
     /// row, the title has rows of its own and the buttons flow under it. At most two thirds of the pane.
-    fn header(&mut self, m: &Letters, title: &str, view: Option<&CanvasView>, actions: impl Iterator<Item = (CommandId, &'static str, bool)>, aside: Option<String>) {
+    fn header(&mut self, m: &Letters, title: &str, (view, counted, most): (Option<&CanvasView>, Option<String>, f32), actions: impl Iterator<Item = (CommandId, &'static str, bool)>, aside: Option<String>) {
         let z = m.zoom;
         let (x, top) = (f32::from(self.bounds.left()) + LEFT * z, f32::from(self.bounds.top()));
         let (wide, high) = (f32::from(self.bounds.size.width), f32::from(self.bounds.size.height));
-        let room = wide.min(1180. * z) - (LEFT + RIGHT) * z;
+        let room = wide.min(most * z) - (LEFT + RIGHT) * z;
         let from = top + (TOP * z).min(high * 0.06);
         let free = (high * 0.6 - (from - top) - UNDER * z).max(0.);
 
@@ -282,9 +308,10 @@ impl CanvasLayout {
             groups.push(vec![Item::Button(CommandId::CanvasBack, None, view.leads(Step::Back).is_some()), Item::Said(view.counted(), counter), Item::Button(CommandId::CanvasNext, None, view.leads(Step::Next).is_some())]);
             if let Some(hidden) = view.hides() { let w = m.wide(Set::Sans, LABEL.0, &hidden); groups.push(vec![Item::Said(hidden, w), Item::Button(CommandId::CanvasShowAll, Some("Show All"), true)]); }
         }
+        if let Some(counted) = counted { let w = m.wide(Set::Sans, LABEL.0, &counted); groups.push(vec![Item::Said(counted, w)]); }
         let after = groups.len();
         groups.extend(actions.map(|(id, label, on)| vec![Item::Button(id, Some(label), on)]));
-        let item = |i: &Item| match i { Item::Said(_, w) => *w, Item::Button(_, None, _) => (SIGN + 2. * PAD_SIGN) * z, Item::Button(_, Some(label), _) => m.wide(Set::Strong, LABEL.0, label) + 2. * PAD * z };
+        let item = |i: &Item| match i { Item::Said(_, w) => *w, Item::Button(_, None, _) => (SIGN + 2. * PAD_SIGN) * z, Item::Button(id, Some(label), _) => m.wide(Set::Strong, LABEL.0, label) + (2. * PAD + if sign(*id).is_some() { SIGN_ROOM } else { 0. }) * z };
         let group = |g: &Vec<Item>| g.iter().map(item).sum::<f32>() + g.len().saturating_sub(1) as f32 * GAP * z;
         let apart = 18. * z;
         let title_w = m.wide(Set::Strong, TITLE.0, title);
@@ -379,7 +406,7 @@ impl CanvasLayout {
 fn row_least(z: f32) -> f32 { 24. * z }
 
 /// What every part of the painting needs.
-struct Brush<'a> { inks: &'a Inks, mono: &'a Font, zoom: f32, fonts: [Option<Font>; 5] }
+pub(super) struct Brush<'a> { pub inks: &'a Inks, pub mono: &'a Font, pub zoom: f32, fonts: [Option<Font>; 5] }
 
 impl Brush<'_> {
     #[allow(clippy::too_many_arguments)]
@@ -396,9 +423,9 @@ impl Brush<'_> {
     }
 
     /// A text of the page at `(x, y)`, on `ground`.
-    fn piece(&mut self, window: &mut Window, cx: &mut App, (x, y): (f32, f32), p: &Piece, ground: u32) {
+    pub fn piece(&mut self, window: &mut Window, cx: &mut App, (x, y): (f32, f32), p: &Piece, ground: u32) {
         let spans: Vec<_> = p.spans.iter().map(|(at, capture)| (at.clone(), self.inks.span(*capture, ground))).collect();
-        self.write(window, cx, Set::of(p.face), p.face.size(), (x, y), self.inks.tone(p.tone), &p.text, &spans);
+        self.write(window, cx, Set::of(p.face), p.face.size(), (x, y), self.inks.on(p.tone, ground), &p.text, &spans);
     }
 
     /// A button: raised, and brighter under the pointer.
@@ -407,24 +434,28 @@ impl Brush<'_> {
         let (h_, z) = (self.inks.h, self.zoom);
         panel(window, x, y, w, h, 8. * z, if hot && on { mix(h_.raised, h_.ink, 0.12) } else { h_.raised }, Some(h_.edge));
         let color = if on { h_.ink } else { mix(h_.soft, h_.raised, 0.45) };
-        let sign: Option<&[&[(f32, f32)]]> = match id {
-            CommandId::CanvasBack => Some(&[&[(10., 4.), (6., 8.), (10., 12.)]]),
-            CommandId::CanvasNext => Some(&[&[(6., 4.), (10., 8.), (6., 12.)]]),
-            CommandId::OpenResultCode => Some(&[&[(5.5, 4.5), (2., 8.), (5.5, 11.5)], &[(10.5, 4.5), (14., 8.), (10.5, 11.5)]]),
-            _ => None,
-        };
         let mut left = x + if label.is_some() { PAD } else { PAD_SIGN } * z;
-        if let Some(sign) = sign {
+        if let Some(sign) = sign(id) {
             let unit = SIGN * z / 16.;
             for way in sign { let way: Vec<_> = way.iter().map(|(a, b)| (left + a * unit, y + (h - SIGN * z) / 2. + b * unit)).collect(); stroke(window, &way, 1.8 * unit, color); }
-            left += 21. * z;
+            left += SIGN_ROOM * z;
         }
         if let Some(label) = label { self.write(window, cx, Set::Strong, LABEL, (left, y), color, label, &[]); }
     }
 }
 
+/// The sign of a control that has one, as lines in a square of 16.
+fn sign(id: CommandId) -> Option<&'static [&'static [(f32, f32)]]> {
+    match id {
+        CommandId::CanvasBack => Some(&[&[(10., 4.), (6., 8.), (10., 12.)]]),
+        CommandId::CanvasNext => Some(&[&[(6., 4.), (10., 8.), (6., 12.)]]),
+        CommandId::OpenResultCode => Some(&[&[(5.5, 4.5), (2., 8.), (5.5, 11.5)], &[(10.5, 4.5), (14., 8.), (10.5, 11.5)]]),
+        _ => None,
+    }
+}
+
 /// A line through `way`, round at its ends and corners.
-fn stroke(window: &mut Window, way: &[(f32, f32)], wide: f32, color: u32) {
+pub(super) fn stroke(window: &mut Window, way: &[(f32, f32)], wide: f32, color: u32) {
     let mut path = PathBuilder::stroke(px(wide));
     for (i, (x, y)) in way.iter().enumerate() {
         if i == 0 { path.move_to(point(px(*x), px(*y))); } else { path.line_to(point(px(*x), px(*y))); }
@@ -455,6 +486,7 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, mono: &Font, inks: &Inks,
         }
     }
     let body = flat(l.body);
+    if let Some(shown) = &l.sketch { return shown.paint(window, cx, &mut b, body, l.focused, hot.map(flat)); }
     if l.placed.scroll > 0. { lenz_gpui::fill(window, x, body.1, w, 1., h.edge); }
     window.with_content_mask(Some(gpui::ContentMask { bounds: rect(body.0, body.1, body.2, body.3) }), |window| {
         let page = (body.0, body.1 - l.placed.scroll);
@@ -501,6 +533,8 @@ fn stop_at(window: &mut Window, cx: &mut App, b: &mut Brush<'_>, page: (f32, f32
             Plate::Code => panel(window, x, y, w, high, 8. * z, p.bg, Some(h.edge)),
             Plate::Lit => { lenz_gpui::fill(window, x + 1., y, w - 2., high, h.lit); lit.push(area.y..area.y + area.h); }
             Plate::Card => panel(window, x, y, w, high, 12. * z, h.raised, Some(h.edge)),
+            // Only a Sketch has these.
+            Plate::Case(_) | Plate::Other | Plate::Keys | Plate::Fold | Plate::Picked | Plate::Way(_) => {}
         }
     }
     for (area, back) in &stop.signs {
@@ -524,18 +558,18 @@ fn stop_at(window: &mut Window, cx: &mut App, b: &mut Brush<'_>, page: (f32, f32
     for (id, label, area) in &stop.controls { let place = l.place(*area); b.button(window, cx, at(area), *id, Some(label), true, hot == Some(place)); }
 }
 
-fn mark(window: &mut Window, inks: &Inks, page: (f32, f32), m: &Mark, ahead: bool, focused: bool, z: f32) {
+pub(super) fn mark(window: &mut Window, inks: &Inks, page: (f32, f32), m: &Mark, ahead: bool, focused: bool, z: f32) {
     let (h, a) = (&inks.h, m.area);
     let (x, y) = (page.0 + a.x, page.1 + a.y);
     let hue = m.hue.and_then(|hue| h.line.get(usize::from(hue))).copied().unwrap_or(h.soft);
     let radius = if m.bar { 2. * z } else if m.square { 4. * z } else { a.h / 2. };
     if m.ring {
-        let ring = 5. * z;
+        let ring = (a.h * 0.28).min(5. * z);
         let color = gpui::Hsla { a: if focused { 0.36 } else { 0.18 }, ..lenz_gpui::color(hue) };
         window.paint_quad(gpui::quad(rect(x - ring, y - ring, a.w + 2. * ring, a.h + 2. * ring), px(radius + ring), color, px(0.), gpui::transparent_black(), BorderStyle::Solid));
     }
     if m.bar { return rounded(window, x, y, a.w, a.h, radius, h.soft); }
     let line = if ahead { h.soft } else { h.ink };
-    window.paint_quad(gpui::quad(rect(x, y, a.w, a.h), px(radius), rgb(if m.filled { hue } else { h.ground }), px(4. * z), rgb(line), BorderStyle::Solid));
+    window.paint_quad(gpui::quad(rect(x, y, a.w, a.h), px(radius), rgb(if m.filled { hue } else { h.ground }), px((a.h * 0.23).min(4. * z)), rgb(line), BorderStyle::Solid));
     if m.dot { rounded(window, x + a.w / 2. - 3. * z, y + a.h / 2. - 3. * z, 6. * z, 6. * z, 3. * z, line); }
 }

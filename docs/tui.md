@@ -517,23 +517,36 @@ from the parameters' types, the branches on them and the call sites Lenz read (`
 that Case, and another chip shows it in the same tab, as does the command asked again in that method. The core runs the Case as it runs Lineage (cache, Context
 Pack, remote confirmation, Agent, checks).
 
-The method as written is on the left and its Sketch on the right, each line with its illustrative value and, at the
-right edge, its Origins (`base = base * 2 + 5  = 21 … ← L7–8`). Lines that do not run for the Case are dimmed and marked
-in the left column and in the editor's gutter: **×** where Lenz proved it from the branches, **~** where only the Agent
-says so; the tab's last row says which is which. Selecting a line lights its Origins in both, as a Lineage
-lights its step's line; Enter or a press on the selected line opens them in the editor. Lines the method's code changed since are dimmed. **Compare** (C in the tab) lets a chip pick a second
-Case and shows the two Sketches side by side: a line only the first Case has marked `-` in the diff's deleted tint, one only
-the second has marked `+` in its inserted tint, and a value that differs as a yellow chip, with the count of shared and
-differing lines below. **One Case** drops the second.
+The page has the look of a canvas. On the left is the method as written, in its syntax colours, with a line for the Case
+in its gutter: thick where its lines run, thin where it passes lines that do not, and a mark where a line of the list
+comes from. On the right is **What runs**: the method retold for that Case, each line with the number it comes from and
+its illustrative value (`e.g. 21`). Cases, lines and values are never cut for good: a long Case stands whole in its chip,
+in as many rows as it takes, a value takes up to two rows, and the line the user is on stands whole.
+
+Lines that do not run are softer and marked, in the method and in the editor's gutter: **×** where Lenz proved it from
+the branches, **~** where only the Agent says so; the last row says what each sign means. Stretches Lenz proved start
+folded into one row (`Lines 35–52 cannot run, proven by Lenz`); those only the Agent leaves out stay open. A press on
+that row, **Hide Left Out** over the method and F open and close them. Selecting a line lights the lines it comes from in
+the method and in the editor, as a trace lights its stop's line, and a press on a line of the method selects the line that
+comes from it. **Changed since** marks a line whose code was edited.
+
+**Compare** (C in the tab) lets a chip pick a second Case. Both have a line of their own colour through the method, which
+part where the Cases do and share a mark where both stop. The list has each line once: a value that differs shows both,
+each beside its Case's colour, and a line only one has says so (`only :express`), with the count of shared and differing
+lines above. **One Case**, or a press on the first Case's chip, drops the second.
 
 Keys in the tab: Left/Right/Home/End choose a chip and Enter asks it; Down goes to the lines, where
 Up/Down/Home/End/Page keys select, Left/Right switch a Compare's sides, and Up on the first line goes back to the
-chips. N goes to the chips from any line, C turns Compare on or off and Enter on a line opens its code; plain
-typing and pastes go nowhere. **Go to Canvas or Sketch** brings the one used last to the front with the keys, and with
-none open the one closed last, while its card is in the chat. A short pane gives up its last row first, then its column
-heads. Below 72 columns (the TUI) or 72 characters' width (the GUI) the Sketch shows without the method, and a Compare
-in one column, with a shared line's two values as `= 8 → 4`. Parity gaps: the GUI also shows the pointer over a chip; the TUI marks the shown Case with `[ ]` besides
-its colour. The method's column has no syntax colours in either.
+chips. N goes to the chips from any line, C turns Compare on or off, F folds what does not run or opens it, and Enter on
+a line, **Go to Code** or a double press opens its code; plain typing and pastes go nowhere. **Go to Canvas or Sketch**
+brings the one used last to the front with the keys, and with none open the one closed last, while its card is in the
+chat. The Cases, the method and the list scroll by themselves. Below 700 pixels (the GUI) or 84 columns (the TUI) of room
+the list stands alone, with the code of the line the user is on under it; in a low pane the last row goes first, then the
+Cases, until N brings the keys back to them. The Case picker lists long names whole, in rows.
+
+Parity gaps, none in what it says or does: the TUI draws the lines as a commit graph has them (`┃` runs, `│` passed,
+`○━○` both), puts a chip in `[ ]` in place of a card and shows the Case the keys are on by its ground in place of a ring;
+only the GUI shows the pointer over a chip or a line.
 
 **Sketch Class for State…** (with AI Features on) does the same for the class, module or object at the caret, for one value
 of one of its fields. A Rust type is its struct with every impl of it in the file, and a Bash file is its own module.

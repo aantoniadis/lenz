@@ -1,6 +1,8 @@
 //! What stands where on a canvas in a given width: each stop's mark, lines and text as placed pieces, for the window in
 //! pixels and for the terminal in cells. Every number of the look is in [`Sheet`] and [`Face`]; what a text measures comes
 //! from the one who draws it. Nothing is cut but a closed stop's long value: opening the stop shows it whole.
+pub mod code;
+
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -57,6 +59,16 @@ pub enum Plate {
     Lit,
     /// Raised, around what is known so far.
     Card,
+    /// Around a Case of a Sketch, in its line's colour while it shows, and around what opens another one.
+    Case(Option<u8>),
+    Other,
+    /// The keys are on it.
+    Keys,
+    /// Under the row that opens and closes lines that do not run, and under the line that runs the user is on.
+    Fold,
+    Picked,
+    /// A piece of a Case's line, thick or thin.
+    Way(bool),
 }
 
 /// What the two kinds of track say.
@@ -324,7 +336,8 @@ impl<'a> Pen<'a> {
     /// stands before it, small and soft.
     fn beside(&mut self, face: Face, tone: Tone, lead: &str, text: &str, plate: Option<Plate>, most: usize) {
         let [pad, rise] = match plate { None => [0.; 2], Some(Plate::Asked) => [self.s.tag, 0.], Some(_) => self.s.chip };
-        let (mut before, line) = (self.m.width(Face::Small, lead), self.s.row(face));
+        let lead_w = self.m.width(Face::Small, lead) + if self.s.cells || lead.is_empty() { 0. } else { self.s.chip[0] * 0.4 };
+        let (mut before, line) = (lead_w, self.s.row(face));
         let one = self.m.width(face, text) + before + 2. * pad;
         if self.used > 0. {
             if self.used + self.s.gap[0] + one <= self.w { self.used += self.s.gap[0]; } else { self.end_row(); self.y += self.s.gap[1]; }
@@ -350,7 +363,7 @@ impl<'a> Pen<'a> {
             widest = widest.max(self.piece(left + pad + before, y, face, tone, &shown, Vec::new()));
             y += line;
         }
-        let w = if fits { one } else { widest.max(self.m.width(Face::Small, lead) - before) + before + 2. * pad };
+        let w = if fits { one } else { widest.max(lead_w - before) + before + 2. * pad };
         if let Some(plate) = plate { self.plates.push((Area { x: left, y: top, w, h: y + rise - top }, plate)); }
         (self.used, self.high) = (if fits { self.used + one } else { self.w }, self.high.max(y + rise - self.y));
     }

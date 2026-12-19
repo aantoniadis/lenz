@@ -50,18 +50,6 @@ pub(crate) struct Geometry {
     /// The canvases on screen, one for each pane that shows one.
     #[cfg(feature = "ai")]
     pub canvases: Vec<canvas::CanvasGeometry>,
-    /// The Sketch in its tab, its chips, its Original column, its list below the heads, and the column between the two
-    /// (or a Compare's two Cases; `None`: one column).
-    #[cfg(feature = "ai")]
-    pub sketch: Rect,
-    #[cfg(feature = "ai")]
-    pub sketch_chips: Vec<(Rect, code_core::agent::sketch::Pick)>,
-    #[cfg(feature = "ai")]
-    pub sketch_original: Rect,
-    #[cfg(feature = "ai")]
-    pub sketch_list: Rect,
-    #[cfg(feature = "ai")]
-    pub sketch_divider: Option<u16>,
     /// The Case picker's rows (`None`: the typed Case's row) and buttons.
     #[cfg(feature = "ai")]
     pub picker_rows: Vec<(Rect, Option<usize>)>,
@@ -729,7 +717,6 @@ impl App {
         #[cfg(feature = "ai")]
         {
             self.draw_canvases(frame, &mut geometry, p);
-            self.draw_sketch(frame, &mut geometry, p);
             self.agent_light = self.session.state().agent_works(!geometry.chat.area.is_empty()).then(|| std::time::Instant::now() + code_core::agent::wait::TICK);
         }
         for y in geometry.divider.top()..geometry.divider.bottom() {

@@ -134,18 +134,18 @@ fn a_class_sketch_compares_two_states_and_its_controls_ask_states() {
     choose(s, ":paid");
     settle(s, |s| !view(s).running());
     assert_eq!(view(s).title(), "Order for status = :paid");
-    assert_eq!(view(s).runs[0].status_text(), "4 lines · 4 of 17 faded");
+    assert_eq!(view(s).runs[0].status_text(), "4 lines · 4 of 17 do not run");
     let tab = s.state().tabs.iter().find(|t| t.source.ends_with("order.rb")).map(|t| t.id).unwrap();
     assert_eq!(s.state().sketch_fades(tab).len(), 4, "initialize faded by the model, the raise proven");
     let controls: Vec<_> = view(s).controls().into_iter().map(|(_, label)| label).collect();
-    assert_eq!(controls, ["Open Code"]);
+    assert_eq!(controls, ["Go to Code"]);
 
     // Compare asks a second state of the same class; a typed one is prefilled with its field.
     let second = Arc::new(ScriptedAgent { answers: vec![order_new()], ..Default::default() });
     s.set_sketch_env(second.clone(), None);
     sketch(s, SketchCommand::Open { compare: true });
     let chips = |s: &Session| view(s).strip().chips.iter().map(|c| c.label.clone()).collect::<Vec<_>>();
-    assert_eq!(chips(s), [":new", ":shipped", "Other…", "One State"], "the first state is not proposed again");
+    assert_eq!(chips(s), [":paid", ":new", ":shipped", "Other…", "One State"], "the first state stays and is not proposed again");
     sketch(s, SketchCommand::Pick(Pick::Other));
     assert_eq!((picker(s).scope, picker(s).title().as_str(), picker(s).typed.as_str()), (Scope::Class, "Compare Order with State…", "status = "));
     sketch(s, SketchCommand::Picker(PickerCommand::Dismiss));

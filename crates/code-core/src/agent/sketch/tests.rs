@@ -149,7 +149,7 @@ fn faded_lines_keep_proven_and_model_fades_apart_within_the_unit() {
     let unit = Anchor { file: "a.rb".into(), start: 1, end: 20, symbol: None };
     assert_eq!(run.faded_lines(&unit), [(5, FadeBy::Proven), (9, FadeBy::Model), (10, FadeBy::Proven), (11, FadeBy::Model)],
         "a retold line is never faded; lines outside the unit are dropped");
-    assert_eq!(run.status_text(), "1 line · 4 of 20 faded");
+    assert_eq!(run.status_text(), "1 line · 4 of 20 do not run");
     let mut view = SketchView::new(unit, "cost".into(), run);
     assert_eq!(view.title(), "cost for speed = :a");
     assert!(!view.select(0, 1));
@@ -158,7 +158,7 @@ fn faded_lines_keep_proven_and_model_fades_apart_within_the_unit() {
 }
 
 #[test]
-fn the_list_shows_one_case_or_the_compare_and_unified_rows_mark_each_side() {
+fn the_list_shows_one_case_or_what_both_of_a_compare_run() {
     let unit = Anchor { file: "a.rb".into(), start: 1, end: 20, symbol: None };
     let mut first = Run::new(1, case("speed", ":express"));
     first.sketch = Some(sketch(&[("base = weight", "8", (3, 3)), ("base = base * 2", "16", (5, 6)), ("return base", "16", (9, 9))], &[]));
@@ -167,11 +167,9 @@ fn the_list_shows_one_case_or_the_compare_and_unified_rows_mark_each_side() {
     let rows = view.list();
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[1].first().map(|c| (c.run, c.line, c.origins.as_str())), Some((0, 1, "L5–6")));
-    let text = |parts: Vec<(String, Part)>| parts.into_iter().map(|(t, _)| t).collect::<String>();
-    assert_eq!(text(rows[0].unified()), "  base = weight  = 8  ← L3");
-    assert_eq!(view.status_lines(), [("3 lines · 0 of 20 faded".to_owned(), false)]);
-    assert_eq!(view.controls().iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Open Code"]);
-    assert!(view.log().is_empty(), "a shown Sketch replaces the run's log");
+    assert_eq!(view.summary(), "3 lines · 0 of 20 do not run");
+    assert_eq!(view.controls().iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Go to Code"]);
+    assert!(view.waiting().is_none());
 
     // The second Case asks: the list keeps the first Case until both are shown.
     let mut second = Run::new(2, case("speed", ":pickup"));
@@ -179,7 +177,8 @@ fn the_list_shows_one_case_or_the_compare_and_unified_rows_mark_each_side() {
     second.status = Status::Asking { agent: "local".into() };
     view.runs.push(second);
     assert_eq!(view.list().len(), 3);
-    assert_eq!(view.controls().iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Open Code", "Cancel"]);
+    assert_eq!(view.controls().iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Go to Code", "Cancel"]);
+    assert_eq!(view.waiting().map(|w| (w.status, w.failed)), Some(("Asking local…".to_owned(), false)));
     assert_eq!(view.status_lines()[1], ("speed = :pickup: Asking local…".to_owned(), false));
 
     let second = &mut view.runs[1];
@@ -190,13 +189,11 @@ fn the_list_shows_one_case_or_the_compare_and_unified_rows_mark_each_side() {
     let rows = view.list();
     assert_eq!(rows.len(), 3);
     assert!(rows[0].differs && rows[0].left.is_some() && rows[0].right.is_some());
-    assert_eq!(text(rows[0].unified()), "  base = weight  = 8 → 4  ← L3");
-    assert_eq!(text(rows[1].unified()), "- base = base * 2  = 16  ← L5–6");
-    assert_eq!(text(rows[1].side(false)), "- base = base * 2  = 16  ← L5–6", "marked side by side too");
-    assert_eq!((text(rows[0].side(false)), text(rows[0].side(true)), rows[1].side(true).len()), ("  base = weight  = 8  ← L3".into(), "  base = weight  = 4  ← L3".into(), 0));
+    let cell = |c: &Option<Cell>| c.as_ref().map(|c| (c.text.clone(), c.value.clone().unwrap_or_default(), c.origins.clone()));
+    let has = |text: &str, value: &str, origins: &str| Some((text.to_owned(), value.to_owned(), origins.to_owned()));
+    assert_eq!((cell(&rows[0].left), cell(&rows[0].right)), (has("base = weight", "8", "L3"), has("base = weight", "4", "L3")));
+    assert_eq!((cell(&rows[1].left), cell(&rows[1].right)), (has("base = base * 2", "16", "L5–6"), None));
     assert!(rows[2].right.as_ref().is_some_and(|c| c.claimed));
-    assert_eq!(text(rows[2].right.as_ref().unwrap().parts(true)), "┄ return base  = 4  ← L9");
-    assert_eq!(rows[2].right.as_ref().unwrap().parts(true)[3].1, Part::Changed);
 
     // The selection finds its row from either side.
     assert!(view.select(1, 1));
@@ -233,13 +230,12 @@ fn the_strip_lists_the_cases_marks_the_shown_one_and_while_comparing_picks_the_s
     view.cases.loading = true;
     assert_eq!(view.strip().lead, "Reading the parameters and the callers…");
     assert_eq!(chips(&view), [("Other…".to_owned(), Plain), ("Compare".to_owned(), Off)]);
-    assert_eq!(view.controls().iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Open Code", "Cancel"], "the read can be cancelled");
+    assert_eq!(view.controls().iter().map(|(_, l)| *l).collect::<Vec<_>>(), ["Go to Code", "Cancel"], "the read can be cancelled");
     view.cases.loading = false;
     view.cases.note = Some("3 calls read".into());
     assert_eq!(view.strip().lead, "No Case proposed (3 calls read)");
     assert_eq!((view.title(), view.pick_hint()), ("Sketch of cost".to_owned(), "Pick a Case above: the method is retold for that Case only.".to_owned()));
-    assert_eq!((view.original_len(), view.original_head()), (20, "20 lines".to_owned()));
-    assert!(view.list().is_empty() && view.status_lines().is_empty() && view.log().is_empty() && view.legend().is_none());
+    assert!(view.list().is_empty() && view.summary().is_empty() && view.waiting().is_none());
 
     // One subject leads its values.
     let proposal = |subject: &str, value: &str, callers: usize| Proposal { case: case(subject, value), callers, declared: true };
@@ -256,22 +252,19 @@ fn the_strip_lists_the_cases_marks_the_shown_one_and_while_comparing_picks_the_s
     view.runs[0].sketch = Some(sketch(&[("base = weight", "8", (3, 3)), ("return base", "16", (9, 9))], &[]));
     view.runs[0].status = Status::Done;
     assert_eq!(chips(&view)[3].1, Plain);
-    assert_eq!(view.original_head(), "faded lines do not run for :express");
 
-    // Comparing: the first Case leads, the chips pick the second.
+    // Comparing: the first Case stays, the other chips pick the second.
     view.comparing = true;
-    assert_eq!(view.strip().lead, "speed = :express compared with");
-    assert_eq!(chips(&view), [(":pickup · no caller passes it".to_owned(), Plain), ("Other…".to_owned(), Plain), ("One Case".to_owned(), Plain)]);
-    assert_eq!(view.strip().chips[0].pick, Pick::Case(1), "a chip names its proposal, wherever it stands");
+    assert_eq!(view.strip().lead, "speed =");
+    assert_eq!(chips(&view), [(":express".to_owned(), ChipState::First), (":pickup · no caller passes it".to_owned(), Plain), ("Other…".to_owned(), Plain), ("One Case".to_owned(), Plain)]);
+    assert_eq!(view.strip().chips[1].pick, Pick::Case(1), "a chip names its proposal, wherever it stands");
     let mut second = Run::new(2, case("speed", ":freight"));
     second.sketch = Some(sketch(&[("base = weight", "4", (3, 3)), ("base = 40", "40", (5, 5)), ("return base", "16", (9, 9))], &[]));
     second.status = Status::Done;
     view.runs.push(second);
     view.compare();
-    assert_eq!(chips(&view)[1], (":freight · typed".to_owned(), On), "a typed Case is shown though nothing proposed it");
-    let (summary, tints) = view.legend().expect("both Cases are lined up");
-    assert_eq!(summary, "2 shared · 1 differ");
-    assert_eq!(tints.map(|(tint, text)| (tint, text)), [(Tint::First, "only :express".to_owned()), (Tint::Second, "only :freight".to_owned()), (Tint::Changed, "same line, another value".to_owned())]);
+    assert_eq!(chips(&view)[2], (":freight · typed".to_owned(), On), "a typed Case is shown though nothing proposed it");
+    assert_eq!(view.summary(), "2 shared · 1 differ");
 
     // Several subjects: each chip names its own.
     view.runs.clear();
@@ -282,66 +275,6 @@ fn the_strip_lists_the_cases_marks_the_shown_one_and_while_comparing_picks_the_s
     // A class's chips count the places that write the state.
     view.scope = Scope::Class;
     assert_eq!((view.strip().lead.as_str(), chips(&view)[1].0.as_str()), ("State", "speed = :pickup · never written"));
-}
-
-#[test]
-fn the_panel_keeps_its_strip_and_a_row_of_body_and_gives_up_the_footer_then_the_heads() {
-    use panel::{fit, height, reveal, TWO_COLUMNS};
-    let unit = Anchor { file: "a.rb".into(), start: 11, end: 30, symbol: None };
-    let mut view = SketchView::chooser(unit, "cost".into(), Scope::Method);
-    view.cases.proposals = (0..24).map(|i| Proposal { case: case("speed", &format!(":value_{i}")), callers: i, declared: true }).collect();
-    let others = |strip: &Strip| (strip.chips.len() - 2, strip.chips.len() - 1);
-    for cols in [1, 8, 24, 40, 71, TWO_COLUMNS, 100, 200] {
-        for rows in 1..=24 {
-            for chip in [None, Some(0), Some(13), Some(25)] {
-                view.chip = chip;
-                let strip = view.strip();
-                let plan = view.plan(&strip, cols, rows, true);
-                let at = format!("{cols}x{rows}, keys on {chip:?}");
-                assert!(plan.chips.iter().all(|p| p.row < plan.strip && p.columns.end <= cols), "{at}: {plan:?}");
-                assert!(rows < 3 || 1 + plan.strip + plan.heads.len() + usize::from(plan.footer.is_some()) < rows, "{at}: the body has no row");
-                // The chip the keys are on is always drawn, and from two rows of chips so are Other… and Compare.
-                if let Some(chip) = chip && rows > 1 { assert!(plan.chips.iter().any(|p| p.chip == chip), "{at}: {plan:?}"); }
-                let (other, compare) = others(&strip);
-                if cols >= 24 && rows >= 7 { assert!([other, compare].iter().all(|c| plan.chips.iter().any(|p| p.chip == *c)), "{at}: {plan:?}"); }
-                for pair in plan.chips.windows(2) { assert!((pair[0].row, pair[0].columns.end) <= (pair[1].row, pair[1].columns.start + cols * usize::from(pair[1].row > pair[0].row)), "{at}: {pair:?}"); }
-            }
-        }
-    }
-    // Wide: the original on the left, how to start on the right. Narrow, or with the file closed: the Sketch alone.
-    view.chip = None;
-    let strip = view.strip();
-    let wide = view.plan(&strip, 100, 16, true);
-    assert_eq!((wide.split, wide.heads), (Some(50), vec![[Some(("Original · 20 lines".into(), false)), Some(("Sketch".into(), false))]]));
-    assert_eq!(wide.notes, [("Pick a Case above: the method is retold for that".to_owned(), false), ("Case only.".to_owned(), false)]);
-    assert_eq!(wide.footer.map(|f| f.text).as_deref(), Some("←→ choose a Case · Enter sketches it"));
-    assert_eq!((view.plan(&strip, 71, 16, true).split, view.plan(&strip, 100, 16, false).split), (None, None));
-
-    // A failure too long for its head is said in full below it.
-    let mut run = Run::new(1, case("speed", ":value_1"));
-    run.status = Status::Failed("the Agent answered with lines that are not in the method, twice, so there is no Sketch".into());
-    view.runs = vec![run];
-    let failed = view.plan(&strip, 100, 16, true);
-    assert_eq!(failed.heads[0][1].as_ref().map(|(_, failed)| *failed), Some(true));
-    assert_eq!(failed.notes.iter().map(|(t, _)| t.as_str()).collect::<Vec<_>>().join(" "), "the Agent answered with lines that are not in the method, twice, so there is no Sketch");
-    assert!(view.plan(&strip, 200, 16, true).notes.is_empty(), "its head says it all");
-    assert!(!view.plan(&strip, 200, 3, true).notes.is_empty(), "no head: the body says it");
-
-    // The selected line's origins, as rows of the Original column.
-    view.runs[0].sketch = Some(sketch(&[("base = weight", "8", (13, 13)), ("return base", "16", (19, 21))], &[]));
-    view.runs[0].status = Status::Done;
-    assert_eq!(view.lit_rows(), None);
-    assert!(view.select(0, 1));
-    assert_eq!(view.lit_rows(), Some(8..11));
-    assert_eq!((reveal(0, 8..11, 5), reveal(7, 8..11, 5), reveal(9, 8..11, 5), reveal(0, 8..20, 5)), (6, 7, 8, 8));
-    assert_eq!((height(5), height(6), height(40), height(200)), (0, 3, 20, 24));
-
-    // A line fits its column: origins at the right edge, then gone, then the code cut before its value.
-    let text = |cols: usize| fit(view.list()[0].unified(), cols).into_iter().map(|(t, _)| t).collect::<String>();
-    assert_eq!(text(30), "  base = weight  = 8     ← L13");
-    assert_eq!(text(20), "  base = weight  = 8");
-    assert_eq!(text(14), "  base =…  = 8");
-    for cols in 8..40 { assert!(lenz_content::wrap::width(&text(cols)) <= cols, "{cols}: {}", text(cols)); }
 }
 
 #[test]

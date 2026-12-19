@@ -1,11 +1,14 @@
 //! The canvases through the session, the same for both adapters: the tab each one shows in, which one a command means, the
 //! commands themselves with why one is off, the code and the colours of the open stops, and one watch that keeps every canvas
 //! with a tab true to the project. The trace's canvas is one of them, in the tab it shares with the Sketch.
+use super::result_tab::spaced;
 use super::*;
 use crate::agent::canvas::chart::is_code;
-use crate::agent::canvas::{mark_of, marks, one_row, Asks, Canvas, CanvasId, CanvasView, Drawn, Here, LineSpans, Painted, Snippet, Step, Text};
+use crate::agent::canvas::{mark_of, marks, one_row, Asks, Canvas, CanvasId, CanvasView, Drawn, Here, LineSpans, Painted, Paints, Snippet, Step, Text};
+use crate::agent::chat::rows::visible;
 use crate::agent::chat::{CardKind, Reference};
 use crate::agent::lineage::{project_file, LineageView};
+use crate::agent::sketch::{retold_text, SketchView};
 use crate::tabs::ResultOf;
 use crate::text::SnapshotKey;
 use lenz_agent::result::canvas::{Checked, Kind};
@@ -32,13 +35,13 @@ pub enum CanvasCommand {
     Attach,
 }
 
-/// What a pane shows of canvases: the tab of one, or of a trace that is to become one.
+/// What a pane shows of canvases: the tab of one, of a trace that is to become one, or of a Sketch.
 #[derive(Clone, Copy)]
-pub struct CanvasPane<'a> { pub tab: TabId, pub view: Option<&'a CanvasView>, pub trace: Option<&'a LineageView> }
+pub struct CanvasPane<'a> { pub tab: TabId, pub view: Option<&'a CanvasView>, pub trace: Option<&'a LineageView>, pub sketch: Option<&'a SketchView> }
 
 impl CanvasPane<'_> {
     /// Its title, on one row.
-    pub fn title(&self) -> String { one_row(&self.trace.map_or_else(|| self.view.map_or_else(String::new, |v| v.canvas().title.clone()), LineageView::title)) }
+    pub fn title(&self) -> String { if let Some(sketch) = self.sketch { return one_row(&sketch.heading()); } one_row(&self.trace.map_or_else(|| self.view.map_or_else(String::new, |v| v.canvas().title.clone()), LineageView::title)) }
 
     /// Tells one trace from the next in the tab they share.
     pub fn request(&self) -> u64 { self.trace.map_or(0, |t| t.request) }
@@ -102,12 +105,13 @@ impl State {
     /// The canvas tab `tab` shows.
     pub fn canvas_of(&self, tab: TabId) -> Option<&CanvasView> { self.canvas_view(self.tabs.iter().find(|t| t.id == tab)?.result_of()?) }
 
-    /// The canvas in front in pane `pane`, or the trace there that has no answer yet.
+    /// The canvas in front in pane `pane`, the trace there that has no answer yet, or the Sketch.
     pub fn canvas_in(&self, pane: u8) -> Option<CanvasPane<'_>> {
         let tab = self.shown(pane)?;
         let trace = match tab.result_of() { Some(ResultOf::Trace(request)) => self.trace(*request), _ => None };
-        let shown = CanvasPane { tab: tab.id(), view: self.canvas_of(tab.id()), trace };
-        (shown.view.is_some() || trace.is_some()).then_some(shown)
+        let sketch = match tab.result_of() { Some(ResultOf::Sketch(id)) => self.sketch_of(*id), _ => None };
+        let shown = CanvasPane { tab: tab.id(), view: self.canvas_of(tab.id()), trace, sketch };
+        (shown.view.is_some() || trace.is_some() || sketch.is_some()).then_some(shown)
     }
 
     /// Which result a command means.
@@ -290,7 +294,12 @@ impl Session {
         if let Some((files, all)) = self.canvas_news() {
             let touched = |file: &str| all || files.iter().any(|f| file.strip_prefix(f.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')));
             let results: Vec<ResultOf> = self.state.tabs.iter().filter_map(|t| t.result_of().cloned()).collect();
-            for of in &results { repaint |= self.canvas_check(of, &touched, &mut code); }
+            for of in &results {
+                repaint |= match of {
+                    ResultOf::Sketch(id) => self.state.sketch_of(*id).is_some_and(|v| touched(&v.unit.file)) && self.sketch_touched(*id),
+                    _ => self.canvas_check(of, &touched, &mut code),
+                };
+            }
         }
         repaint | self.canvas_fill(code)
     }
@@ -381,11 +390,49 @@ impl Session {
 
     /// Gives the canvases on screen the code of their open stops.
     fn canvas_fill(&mut self, code: Option<Once>) -> bool {
-        let shown: Vec<ResultOf> = (0..2).filter_map(|pane| self.state.shown(pane)?.result_of().cloned()).filter(|of| self.state.canvas_view(of).is_some_and(CanvasView::wants_code)).collect();
+        let shown: Vec<ResultOf> = (0..2).filter_map(|pane| self.state.shown(pane)?.result_of().cloned()).filter(|of| match of {
+            ResultOf::Sketch(id) => self.state.sketch_of(*id).is_some_and(|v| v.wants),
+            _ => self.state.canvas_view(of).is_some_and(CanvasView::wants_code),
+        }).collect();
         if shown.is_empty() { return false; }
         let Some(code) = code.or_else(|| self.code_now()) else { return false };
         // Not any(): each one is filled.
-        shown.iter().fold(false, |repaint, of| self.canvas_fill_one(of, &code) | repaint)
+        shown.iter().fold(false, |repaint, of| (if let ResultOf::Sketch(id) = of { self.sketch_fill(*id, &code) } else { self.canvas_fill_one(of, &code) }) | repaint)
+    }
+
+    /// Gives a Sketch the colours of its method's lines and of the lines that run.
+    fn sketch_fill(&mut self, id: u64, code: &Once) -> bool {
+        let Some(view) = self.state.sketch_of(id) else { return false };
+        let mut asks: Vec<Paint> = Vec::new();
+        let (file, start, end) = (&view.unit.file, view.unit.start.max(1), view.unit.end);
+        let text = code.text(file).unwrap_or_default();
+        let language = language_in(file, &text);
+        let found: Vec<LineSpans> = match self.parsed(file) {
+            Some(Ok(parsed)) => parsed.spans(start as usize - 1..end as usize),
+            Some(Err(())) => Vec::new(),
+            None => {
+                let spans = self.colours(&view.paints, Text::File(file.clone()), &text, || (language, (start..=end).collect()), &mut asks);
+                (start..=end).map(|n| spans.get(&n).cloned().unwrap_or_default()).collect()
+            }
+        };
+        // The lines show as they were read; one that reads differently by now waits for its colours.
+        let same = |(i, line): (usize, &str)| {
+            let spans = found.get(i).filter(|_| view.original.as_ref().and_then(|o| o.get(i)).is_some_and(|shown| *shown == spaced(line) && visible(shown) == shown.as_str()));
+            spans.into_iter().flatten().map(|(at, capture)| { let place = |byte: usize| byte + 3 * line.bytes().take(byte).filter(|b| *b == b'\t').count(); (place(at.start)..place(at.end), *capture) }).collect()
+        };
+        let lines: Vec<LineSpans> = text.lines().skip(start as usize - 1).take((end + 1).saturating_sub(start) as usize).enumerate().map(same).collect();
+        let retold: Vec<Vec<LineSpans>> = view.runs.iter().enumerate().map(|(run, r)| {
+            let texts: Vec<String> = r.sketch.iter().flat_map(|s| &s.lines).map(|l| retold_text(&l.text)).collect();
+            if texts.is_empty() { return Vec::new(); }
+            let spans = self.colours(&view.paints, Text::Code(run), &texts.join("\n"), || (language, (1..=texts.len() as u32).collect()), &mut asks);
+            (1..=texts.len() as u32).map(|n| spans.get(&n).cloned().unwrap_or_default()).collect()
+        }).collect();
+
+        let Some(view) = self.state.sketch_mut(id) else { return false };
+        for ask in &asks { view.paints.ask(ask.text.clone(), ask.mark); }
+        let changed = view.paint(lines, retold);
+        self.find_colours(ResultOf::Sketch(id), asks);
+        changed
     }
 
     fn canvas_fill_one(&mut self, of: &ResultOf, code: &Once) -> bool {
@@ -400,7 +447,7 @@ impl Session {
             let drawn = view.node(row).and_then(|n| n.code.as_ref()).map(|c| (c.text.trim_end_matches('\n'), &c.language));
             if let Some((text, language)) = drawn {
                 let lines: Vec<String> = text.lines().map(str::to_owned).collect();
-                let spans = self.colours(view, Text::Code(row), text, || (language_of(language), (1..=lines.len() as u32).collect()), &mut asks);
+                let spans = self.colours(view.paints(), Text::Code(row), text, || (language_of(language), (1..=lines.len() as u32).collect()), &mut asks);
                 snippets.push(Snippet::new(row, 1, 0..0, &lines, &(1..=lines.len() as u32).map(|n| spans.get(&n).cloned().unwrap_or_default()).collect::<Vec<_>>()));
             } else if let Some((file, own, first, last)) = wanted(row) && let Some(text) = code.text(file) {
                 let lines: Vec<String> = text.lines().skip(first as usize - 1).take((last + 1 - first) as usize).map(str::to_owned).collect();
@@ -413,7 +460,7 @@ impl Session {
                     None => {
                         // All its stops' lines at once, so that opening another one waits for nothing.
                         let all = || (language_in(file, &text), (0..view.rows()).filter_map(wanted).filter(|w| w.0 == file).flat_map(|w| w.2..=w.3).collect());
-                        let spans = self.colours(view, Text::File(file.to_owned()), &text, all, &mut asks);
+                        let spans = self.colours(view.paints(), Text::File(file.to_owned()), &text, all, &mut asks);
                         (first..=last).map(|n| spans.get(&n).cloned().unwrap_or_default()).collect()
                     }
                 };
@@ -426,30 +473,33 @@ impl Session {
             let (title, node) = (view.title(row), view.node(row));
             if node.is_none_or(|n| n.kind == Kind::Note) || !is_code(&title) { return LineSpans::new(); }
             let language = || its(row).or_else(|| language_of(&node?.code.as_ref()?.language)).or_else(|| (0..view.rows()).find_map(its));
-            self.colours(view, Text::Title(row), &title, || (language(), [1].into()), &mut asks).get(&1).cloned().unwrap_or_default()
+            self.colours(view.paints(), Text::Title(row), &title, || (language(), [1].into()), &mut asks).get(&1).cloned().unwrap_or_default()
         }).collect();
 
         let Some(view) = self.state.canvas_view_mut(of) else { return false };
         for ask in &asks { view.ask(ask.text.clone(), ask.mark); }
         let changed = view.fill(snippets, titles);
-        if !asks.is_empty() {
-            let (of, tx) = (of.clone(), self.tx.clone());
-            // shortcut: the worker ends its parse when the canvas is closed meanwhile; stop it if files ever take long
-            self.jobs.submit(Priority::Visible, move || {
-                let painted = asks.into_iter().filter_map(|ask| {
-                    let parsed = parse_while(ask.language, ask.source, || true)?;
-                    Some((ask.text, ask.mark, ask.lines.into_iter().map(|n| (n, parsed.spans(n as usize - 1..n as usize).pop().unwrap_or_default())).collect()))
-                }).collect();
-                let _ = tx.send_blocking(Completion::Canvas { of, painted });
-            });
-        }
+        self.find_colours(of.clone(), asks);
         changed
     }
 
+    fn find_colours(&self, of: ResultOf, asks: Vec<Paint>) {
+        if asks.is_empty() { return; }
+        let tx = self.tx.clone();
+        // shortcut: the worker ends its parse when the canvas is closed meanwhile; stop it if files ever take long
+        self.jobs.submit(Priority::Visible, move || {
+            let painted = asks.into_iter().filter_map(|ask| {
+                let parsed = parse_while(ask.language, ask.source, || true)?;
+                Some((ask.text, ask.mark, ask.lines.into_iter().map(|n| (n, parsed.spans(n as usize - 1..n as usize).pop().unwrap_or_default())).collect()))
+            }).collect();
+            let _ = tx.send_blocking(Completion::Canvas { of, painted });
+        });
+    }
+
     /// The colours a worker found for `text`, by line. The first time, `asks` takes what it needs to find them.
-    fn colours(&self, view: &CanvasView, text: Text, source: &str, needs: impl FnOnce() -> (Option<Language>, std::collections::BTreeSet<u32>), asks: &mut Vec<Paint>) -> HashMap<u32, LineSpans> {
+    fn colours(&self, paints: &Paints, text: Text, source: &str, needs: impl FnOnce() -> (Option<Language>, std::collections::BTreeSet<u32>), asks: &mut Vec<Paint>) -> HashMap<u32, LineSpans> {
         let mark = mark_of(source);
-        if let Some(found) = view.painted(&text, mark) { return found.clone(); }
+        if let Some(found) = paints.of(&text, mark) { return found.clone(); }
         if asks.iter().any(|ask| ask.text == text) || source.len() > crate::document::LARGE_BYTES { return HashMap::new(); }
         if let (Some(language), lines) = needs() { asks.push(Paint { text, mark, language, source: source.into(), lines }); }
         HashMap::new()
@@ -467,7 +517,9 @@ impl Session {
 
     /// A worker's colours for the canvas they were asked for, which may read differently by now.
     pub(super) fn canvas_painted(&mut self, of: &ResultOf, painted: Vec<Painted>) -> Effect {
-        if let Some(view) = self.state.canvas_view_mut(of) { for text in painted { view.paint(text); } }
+        if let ResultOf::Sketch(id) = of {
+            if let Some(view) = self.state.sketch_mut(*id) { for text in painted { view.wants |= view.paints.take(text); } }
+        } else if let Some(view) = self.state.canvas_view_mut(of) { for text in painted { view.paint(text); } }
         Effect::default()
     }
 }

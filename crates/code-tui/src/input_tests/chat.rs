@@ -108,7 +108,7 @@ pub(super) fn shot_of(a: &mut App, width: u16, height: u16, name: &str, area: im
                 let cell = &buffer[(x, y)];
                 if cell.symbol().trim().is_empty() || ["─", "┃", "│"].contains(&cell.symbol()) { continue; }
                 let (Some(fg), Some(bg)) = (rgb(cell.fg), rgb(cell.bg)) else { panic!("{name} in {theme}: {:?} at {x},{y} has no theme colour", cell.symbol()) };
-                let least = if "◉○□●■┊┼┤├┴┬╯╮╰╭╴↺".contains(cell.symbol()) { 3.0 } else { 4.5 };
+                let least = if "◉○□●■━┊┼┤├┴┬╯╮╰╭╴↺".contains(cell.symbol()) { 3.0 } else { 4.5 };
                 assert!(contrast(fg, bg) >= least, "{name} in {theme}: {:?} at {x},{y} is {:.2}:1 (#{fg:06x} on #{bg:06x})", cell.symbol(), contrast(fg, bg));
                 text += 1;
             }
@@ -903,7 +903,7 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
     // The Lineage's card brings it to the front with the keys, and the Sketch's card the Sketch; no Agent runs. With both
     // tabs closed, Go to Canvas or Sketch brings the last one back.
     let sketch_card = a.session.state().card_control_for_test(CardKind::Sketch);
-    let panels = |a: &mut App, height: u16| { draw(a, 120, height); (!a.layout.canvases.is_empty(), !a.layout.sketch.is_empty(), a.result_keys(), a.chat_has_keys()) };
+    let panels = |a: &mut App, height: u16| { draw(a, 120, height); (a.layout.canvases.iter().any(|c| c.sketch.is_none()), a.layout.canvases.iter().any(|c| c.sketch.is_some()), a.result_keys(), a.chat_has_keys()) };
     let asked = (tracer.asked.lock().unwrap().len(), sketcher.asked.lock().unwrap().len());
     press_control(&mut a, lineage_card);
     assert_eq!(panels(&mut a, 30), (true, false, true, false));

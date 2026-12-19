@@ -1,11 +1,13 @@
 //! Sketch through real keys, clicks, pastes and the wheel: its tab from the command menu with its Cases as chips,
-//! `Other…` and its picker, the original beside the Sketch's lines with values and Origins, the editor's fades and
-//! Origin lines, Compare side by side and unified in narrow windows, tiny windows in both theme kinds, scroll
-//! clamping, Cancel and dismissal. A scripted Agent answers; no file changes.
+//! `Other…` and its picker, the method beside the lines that run with their values, what does not run folded, the editor's
+//! fades and Origin lines, Compare, narrow and tiny windows in both theme kinds, scroll clamping, Cancel and dismissal. A scripted Agent answers; no file changes.
 use super::*;
-use code_core::agent::sketch::{ChipState, FadeBy, Part, Pick, Status};
+use crate::canvas::CanvasLayout;
+use code_core::agent::canvas::chart::code::{Layer, Part};
+use code_core::agent::canvas::chart::{Plate, Tone};
+use code_core::agent::sketch::{ChipState, Pick, Status};
 use code_core::session::sketch_demo::{express, pickup, LOCAL, ORDERS, SHIPPING};
-use code_core::session::{AgentsPaths, ScriptedAgent, TestAgentsHost};
+use code_core::session::{AgentsPaths, ScriptedAgent, SketchCommand, TestAgentsHost};
 
 fn scripted(answers: Vec<String>) -> std::sync::Arc<ScriptedAgent> { std::sync::Arc::new(ScriptedAgent { answers, ..Default::default() }) }
 
@@ -41,16 +43,55 @@ fn open_panel(cx: &mut TestAppContext, v: &mut VisualTestContext, f: &Fixture, i
     draw(v);
 }
 
-/// The chips as they read, each with whether it is the shown Case's.
+/// The Sketch's page as its pane shows it.
+fn page(v: &mut VisualTestContext, f: &Fixture) -> Option<CanvasLayout> {
+    draw(v);
+    f.view.update(v, |r, cx| r.canvas_layouts(cx).into_iter().find(|l| l.sketch.is_some()))
+}
+
+/// The middle of what shows of a control of the page, where a press on it lands.
+fn spot(l: &CanvasLayout, wanted: impl Fn(&SketchCommand) -> bool) -> Option<gpui::Point<Pixels>> {
+    let shown = l.sketch.as_ref()?;
+    let found = shown.board.panes().into_iter().zip(shown.scrolls).find_map(|((_, p), scroll)| {
+        let (a, _) = p.layer.hits.iter().find(|(_, c)| wanted(c))?;
+        let (top, end) = ((a.y - scroll).max(0.), (a.y + a.h - scroll).min(p.area.h));
+        (top < end).then(|| (a.x + a.w / 2., p.area.y + (top + end) / 2.))
+    });
+    let (x, y) = found.or_else(|| shown.board.still.hits.iter().find(|(_, c)| wanted(c)).map(|(a, _)| (a.x + a.w / 2., a.y + a.h / 2.)))?;
+    Some(gpui::point(l.body.left() + px(x), l.body.top() + px(y)))
+}
+
+/// A part of the page as its rows read.
+fn words(layer: &Layer) -> Vec<String> {
+    let mut rows: Vec<(f32, Vec<(f32, String)>)> = Vec::new();
+    for p in &layer.pieces {
+        let piece = (p.area.x, p.text.trim().to_owned());
+        match rows.iter_mut().find(|(y, _)| (*y - p.area.y).abs() < 8.) { Some((_, row)) => row.push(piece), None => rows.push((p.area.y, vec![piece])) }
+    }
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rows.into_iter().map(|(_, mut row)| { row.sort_by(|a, b| a.0.total_cmp(&b.0)); row.into_iter().map(|(_, t)| t).collect::<Vec<_>>().join(" ") }).collect()
+}
+
+/// What the cards hold, the code's and the list's, and what stands over, between and under them.
+fn read(v: &mut VisualTestContext, f: &Fixture) -> [Vec<String>; 3] {
+    let shown = page(v, f).unwrap().sketch.unwrap();
+    [&shown.board.still, &shown.board.code.layer, &shown.board.runs.layer].map(words)
+}
+
+/// The chips as they read, each with whether it is the shown Case's; each of them is on the page.
 fn chips(v: &mut VisualTestContext, f: &Fixture) -> Vec<(String, bool)> {
-    f.view.update(v, |r, _| r.sketch_layout().unwrap().chips.iter().map(|(_, c, _)| (c.text(), c.state == ChipState::Shown)).collect())
+    let board = page(v, f).unwrap().sketch.unwrap().board;
+    let strip = f.view.read_with(v, |r, _| r.session().state().sketch().unwrap().strip());
+    let on: String = [words(&board.cases.layer), words(&board.still)].concat().join(" ");
+    assert!(strip.chips.iter().all(|c| on.contains(&c.label)), "{on}");
+    strip.chips.iter().map(|c| (c.text(), matches!(c.state, ChipState::Shown | ChipState::First))).collect()
 }
 
 /// Clicks the chip whose label is `label`.
 fn press_chip(v: &mut VisualTestContext, f: &Fixture, label: &str) {
-    draw(v);
-    let at = f.view.update(v, |r, _| r.sketch_layout().unwrap().chips.iter().find(|(_, c, _)| c.label == label).map(|(b, ..)| b.center()).unwrap_or_else(|| panic!("no {label} chip")));
-    v.simulate_click(at, Modifiers::default());
+    let l = page(v, f).unwrap();
+    let pick = f.view.read_with(v, |r, _| r.session().state().sketch().unwrap().strip().chips.into_iter().find(|c| c.label == label).map(|c| c.pick)).unwrap_or_else(|| panic!("no {label} chip"));
+    v.simulate_click(spot(&l, |c| *c == SketchCommand::Pick(pick)).unwrap(), Modifiers::default());
 }
 
 /// The picker that `Other…` opens over the panel.
@@ -60,20 +101,15 @@ fn open_picker(v: &mut VisualTestContext, f: &Fixture) {
     draw(v);
 }
 
-/// What stands over the columns, left then right.
-fn heads(v: &mut VisualTestContext, f: &Fixture) -> Vec<String> {
-    f.view.update(v, |r, _| r.sketch_layout().unwrap().heads.1.into_iter().flatten().flatten().map(|(text, _)| text).collect())
-}
-
 fn run_done(r: &ReaderView, run: usize) -> bool { r.session().state().sketch().and_then(|v| v.runs.get(run)).is_some_and(|r| r.status == Status::Done) }
 
 fn selected(v: &mut VisualTestContext, f: &Fixture) -> Option<(usize, usize)> { f.view.read_with(v, |r, _| r.session().state().sketch().and_then(|s| s.selected)) }
 
-fn text(parts: &[(String, Part)]) -> String { parts.iter().map(|(t, _)| t.as_str()).collect() }
-
-/// The pane's shown rows, as the unified list writes them.
-fn shown(v: &mut VisualTestContext, f: &Fixture) -> Vec<String> {
-    f.view.update(v, |r, _| r.sketch_layout().map(|l| l.rows.iter().map(|(_, row)| text(&row.unified())).collect()).unwrap_or_default())
+/// The numbers of the lines of the code that are lit.
+fn lit(v: &mut VisualTestContext, f: &Fixture) -> Vec<String> {
+    let layer = &page(v, f).unwrap().sketch.unwrap().board.code.layer;
+    let rows: Vec<_> = layer.plates.iter().filter(|(_, p)| *p == Plate::Lit).map(|(a, _)| *a).collect();
+    layer.pieces.iter().filter(|p| p.tone == Tone::Number && rows.iter().any(|a| p.area.y >= a.y && p.area.y < a.y + a.h)).map(|p| p.text.trim().to_owned()).collect()
 }
 
 fn paste(v: &mut VisualTestContext, text: &str) {
@@ -119,7 +155,7 @@ fn gui_ai_features_off_takes_the_sketch_pane_its_marks_and_the_status_item_away(
     settle(cx, &f, |r| run_done(r, 0));
     draw(&mut v);
     let tab = f.view.read_with(&v, |r, _| r.session().state().tabs().iter().find(|t| t.title() == "shipping.rb").unwrap().id());
-    assert!(f.view.update(&mut v, |r, _| r.sketch_layout().is_some() && r.agent_button().is_some()));
+    assert!(page(&mut v, &f).is_some() && f.view.read_with(&v, |r, _| r.agent_button().is_some()));
     assert!(f.view.read_with(&v, |r, _| !r.session().state().sketch_fades(tab).is_empty()));
 
     // The pane has the keys: F10 leaves it for the command menu, where the setting reads on.
@@ -128,7 +164,7 @@ fn gui_ai_features_off_takes_the_sketch_pane_its_marks_and_the_status_item_away(
     choose_menu_row(&mut v, &f, "AI Features (on)");
     draw(&mut v);
     assert!(f.view.read_with(&v, |r, _| !r.session().state().ai_on() && r.modal.is_none()));
-    assert!(f.view.update(&mut v, |r, _| r.sketch_layout().is_none() && r.agent_button().is_none() && !r.result_keys() && r.session().state().tabs().len() == 1), "its tab and the status item are gone");
+    assert!(page(&mut v, &f).is_none() && f.view.read_with(&v, |r, _| r.agent_button().is_none() && !r.result_keys() && r.session().state().tabs().len() == 1), "its tab and the status item are gone");
     assert!(f.view.read_with(&v, |r, _| r.session().state().sketch_fades(tab).is_empty() && r.session().state().sketch_origins(tab).is_empty()));
     v.simulate_keystrokes("f10");
     let rows: Vec<String> = f.view.read_with(&v, |r, _| r.modal_rows().into_iter().map(|row| row.0).collect());
@@ -140,7 +176,7 @@ fn gui_ai_features_off_takes_the_sketch_pane_its_marks_and_the_status_item_away(
 
     choose_menu_row(&mut v, &f, "AI Features (off)");
     draw(&mut v);
-    assert!(f.view.update(&mut v, |r, _| r.session().state().ai_on() && r.sketch_layout().is_none()), "on again, nothing comes back by itself");
+    assert!(page(&mut v, &f).is_none() && f.view.read_with(&v, |r, _| r.session().state().ai_on()), "on again, nothing comes back by itself");
     settle(cx, &f, |r| r.session.disabled(CommandId::SketchCase).is_none());
     open_panel(cx, &mut v, &f, CommandId::SketchCase);
     choose_menu_command(&mut v, &f, CommandId::Close);
@@ -154,22 +190,21 @@ fn gui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks(cx: &mut TestApp
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(1100.0), px(640.0)));
     draw(&mut v);
-    assert!(f.view.update(&mut v, |r, _| r.sketch_layout().is_none()), "nothing shows before a Case");
+    assert!(page(&mut v, &f).is_none(), "nothing shows before a Case");
     open_panel(cx, &mut v, &f, CommandId::SketchCase);
-    // The method beside an empty Sketch, its Cases as chips and the keys on the first.
+    // The method beside a card that says what to do, its Cases as chips and the keys on the first.
     assert_eq!(chips(&mut v, &f), [(":pickup · 1 caller".to_owned(), false), (":express · 2 callers".to_owned(), false), ("Other…".to_owned(), false), ("Compare".to_owned(), false)]);
-    assert_eq!(heads(&mut v, &f), ["Original · 12 lines", "Sketch"]);
-    let (title, lead, keys, first, notes) = f.view.update(&mut v, |r, _| {
-        let l = r.sketch_layout().unwrap();
-        (l.title.clone(), l.lead.clone().map(|(_, t)| t), l.chips.iter().position(|(_, _, keys)| *keys), l.lines.first().cloned().unwrap(), l.notes.clone())
-    });
-    assert_eq!((title.as_str(), lead.as_deref(), keys), ("Sketch of cost", Some("speed ="), Some(0)));
-    assert!(first.number == 2 && first.text.contains("def cost") && notes[0].0.starts_with("Pick a Case above"), "{first:?} {notes:?}");
+    let l = page(&mut v, &f).unwrap();
+    assert_eq!(l.title.iter().map(|t| t.text.as_str()).collect::<String>(), "Sketch of cost");
+    let cases = &l.sketch.as_ref().unwrap().board.cases.layer;
+    assert!(words(cases)[0].starts_with("speed = :pickup 1 caller") && matches!(cases.plates[0], (a, Plate::Keys) if a == cases.plates[1].0), "{:?}", cases.plates);
+    let [_, code, runs] = read(&mut v, &f);
+    assert!(code[0] == "2 def cost(order, speed)" && runs[0].starts_with("Pick a Case above"), "{code:?} {runs:?}");
     // Other… opens the picker for a Case that is not proposed.
     open_picker(&mut v, &f);
     let (title, heading, labels, buttons) = f.view.update(&mut v, |r, _| {
         let l = r.picker_layout().unwrap();
-        (l.title.clone(), l.heading.clone(), l.labels.clone(), l.buttons.iter().map(|(_, _, label, _)| *label).collect::<Vec<_>>())
+        (l.title.clone(), l.heading.clone(), l.lines.iter().map(|l| l.1.clone()).collect::<Vec<_>>(), l.buttons.iter().map(|(_, _, label, _)| *label).collect::<Vec<_>>())
     });
     assert_eq!(title, "Sketch cost for Case…");
     assert_eq!(heading, "Proposed from 3 calls read");
@@ -182,16 +217,16 @@ fn gui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks(cx: &mut TestApp
     assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.result_keys()), "the tab takes the keys");
     settle(cx, &f, |r| run_done(r, 0));
     draw(&mut v);
-    let (title, footer, badge) = f.view.update(&mut v, |r, _| { let l = r.sketch_layout().unwrap(); (l.title.clone(), l.footer.clone().map(|(_, f)| f.text), l.badge.is_some()) });
-    assert_eq!((title.as_str(), badge), ("cost for speed = :express", true), "what the panel is, is said beside its title");
-    assert_eq!(heads(&mut v, &f), ["Original · faded lines do not run for :express", "Sketch · 3 lines · 4 of 12 faded"]);
-    assert_eq!(footer.as_deref(), Some(code_core::agent::sketch::FADE_LEGEND));
+    let l = page(&mut v, &f).unwrap();
+    assert!(l.told.iter().any(|t| t.text.contains("the file is as it was")), "what the page is, is said under its title");
     assert_eq!(chips(&mut v, &f)[1], (":express · 2 callers".to_owned(), true));
-    let rows = shown(&mut v, &f);
-    assert!(rows.iter().any(|r| r.contains("base = base * 2 + 5  = 21  ← L7–8")), "a line with its value and Origins: {rows:?}");
-    // The Original column fades the same lines as the editor, with the same marks.
-    let faded: Vec<_> = f.view.update(&mut v, |r, _| r.sketch_layout().unwrap().lines.into_iter().filter_map(|l| Some((l.number, l.fade?))).collect());
-    assert!(faded.contains(&(5, FadeBy::Proven)) && faded.contains(&(9, FadeBy::Model)), "{faded:?}");
+    let [still, code, runs] = read(&mut v, &f);
+    let all = still.join(" ");
+    assert!(["cost shipping.rb", "What runs 3 lines · 4 of 12 do not run", "Runs for the Case", "Cannot run, proven by Lenz", "Left out, says the Agent"].iter().all(|part| all.contains(part)), "{all}");
+    assert!(runs.iter().any(|r| r.starts_with("7 base = base * 2 + 5")), "a line with its value and where it comes from: {runs:?}");
+    // The code marks the same lines as the editor, with the same marks; its colours are the file's.
+    assert!(code.iter().any(|r| r.starts_with("5 ×")) && code.iter().any(|r| r.starts_with("9 ~")), "{code:?}");
+    assert!(l.sketch.unwrap().board.code.layer.pieces.iter().any(|p| p.text.contains("def cost") && !p.spans.is_empty()));
     // The editor dims and marks faded lines: `return 0` cannot run, the Agent says the else does not.
     let marks = painted(cx, &mut v, &f, "shipping.rb");
     assert!(marks.contains(&(4, Some('×'), false)), "{marks:?}");
@@ -209,48 +244,54 @@ fn gui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks(cx: &mut TestApp
     assert_eq!(selected(&mut v, &f), Some((0, 0)));
     v.simulate_keystrokes("down");
     assert_eq!(selected(&mut v, &f), Some((0, 1)));
-    draw(&mut v);
-    let lit: Vec<u32> = f.view.update(&mut v, |r, _| r.sketch_layout().unwrap().lines.into_iter().filter(|l| l.lit).map(|l| l.number).collect());
-    assert_eq!(lit, [7, 8]);
+    assert_eq!(lit(&mut v, &f), ["7", "8"]);
     let origins: Vec<usize> = painted(cx, &mut v, &f, "shipping.rb").into_iter().filter(|(_, _, o)| *o).map(|(l, ..)| l).collect();
     assert_eq!(origins, [6, 7]);
     v.simulate_keystrokes("end");
     assert_eq!(selected(&mut v, &f), Some((0, 2)));
     v.simulate_keystrokes("up");
     assert_eq!(selected(&mut v, &f), Some((0, 1)));
-    draw(&mut v);
-    let first = f.view.update(&mut v, |r, _| { let l = r.sketch_layout().unwrap(); gpui::point(l.body.left() + px(30.0), l.body.top() + px(line_h() * 0.5)) });
+    let l = page(&mut v, &f).unwrap();
+    let first = spot(&l, |c| *c == SketchCommand::Select { run: 0, line: 0 }).unwrap();
     v.simulate_click(first, Modifiers::default());
     assert_eq!(selected(&mut v, &f), Some((0, 0)));
 
-    // The pointer raises a chip and takes the hand; a chip that can do nothing yet stays flat.
-    let chip = f.view.update(&mut v, |r, _| r.sketch_layout().unwrap().chips[0].0);
-    v.simulate_mouse_move(chip.center(), None, Modifiers::default());
-    assert_eq!(f.view.read_with(&v, |r, _| (r.agent_hover, r.pointer())), (Some(chip), Some(gpui::CursorStyle::PointingHand)));
-    v.simulate_mouse_move(first, None, Modifiers::default());
+    // The pointer raises what a press does something to, and takes the hand; what can do nothing yet stays flat.
+    let chip = spot(&l, |c| *c == SketchCommand::Pick(Pick::Case(0))).unwrap();
+    v.simulate_mouse_move(chip, None, Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| r.agent_hover.is_some_and(|b| b.contains(&chip)) && r.pointer() == Some(gpui::CursorStyle::PointingHand)));
+    v.simulate_mouse_move(gpui::point(l.body.left() + px(2.0), l.body.bottom() - px(2.0)), None, Modifiers::default());
     assert_eq!(f.view.read_with(&v, |r, _| r.agent_hover), None);
+
+    // The lines the Agent left out stand open and a press on their row closes them; the one control opens all.
+    let folds = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().state().sketch().unwrap().stretches().iter().map(|k| k.open).collect::<Vec<_>>());
+    if let Some(at) = spot(&l, |c| matches!(c, SketchCommand::Fold(Some(_)))) {
+        let before = folds(&mut v);
+        v.simulate_click(at, Modifiers::default());
+        assert_ne!(folds(&mut v), before);
+    }
 
     // Enter opens the selected line's code, and the command gives the Sketch the keys back. Escape keeps its tab, as
     // any other; closing the tab closes the Sketch.
     v.simulate_keystrokes("enter");
     settle(cx, &f, |v| v.session().state().loading().is_none() && v.session().state().current_source().is_some_and(|d| d.source().ends_with("shipping.rb")));
     draw(&mut v);
-    assert!(f.view.update(&mut v, |r, _| !r.result_keys() && r.sketch_layout().is_none() && r.session().state().sketch().is_some()));
+    assert!(page(&mut v, &f).is_none() && f.view.read_with(&v, |r, _| !r.result_keys() && r.session().state().sketch().is_some()));
     choose_menu_command(&mut v, &f, CommandId::FocusAgentPanel);
     draw(&mut v);
-    assert!(f.view.update(&mut v, |r, _| r.result_keys() && r.sketch_layout().is_some()));
+    assert!(page(&mut v, &f).is_some() && f.view.read_with(&v, |r, _| r.result_keys()));
     v.simulate_keystrokes("escape");
     assert!(f.view.read_with(&v, |r, _| r.session().state().sketch().is_some()));
     choose_menu_command(&mut v, &f, CommandId::Close);
     settle(cx, &f, |v| v.session().state().loading().is_none());
     draw(&mut v);
-    assert!(f.view.update(&mut v, |r, _| r.session().state().sketch().is_none() && r.sketch_layout().is_none() && !r.result_keys()));
+    assert!(page(&mut v, &f).is_none() && f.view.read_with(&v, |r, _| r.session().state().sketch().is_none() && !r.result_keys()));
     assert_eq!(f.view.read_with(&v, |r, _| r.sketch_painted()), [], "the fades go with the Sketch");
     unchanged(cx, &f, &root);
 }
 
 #[gpui::test]
-fn gui_sketch_compares_side_by_side_and_unified_in_narrow_windows(cx: &mut TestAppContext) {
+fn gui_sketch_compares_two_cases_in_one_list_at_any_width(cx: &mut TestAppContext) {
     let (f, root) = sketch_fixture(cx);
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(1100.0), px(640.0)));
@@ -260,12 +301,12 @@ fn gui_sketch_compares_side_by_side_and_unified_in_narrow_windows(cx: &mut TestA
     paste(&mut v, "speed = :express");
     v.simulate_keystrokes("enter");
     settle(cx, &f, |r| run_done(r, 0));
-    // c: the chips pick the second Case, without the first. Other… lists it too: a click picks :pickup and a second
+    // c: the chips pick the second Case, and the first stays the first of them. Other… lists it too: a click picks :pickup and a second
     // click asks it.
     f.view.update(&mut v, |r, _| r.session.set_sketch_env(scripted(vec![pickup()]), None));
     v.simulate_keystrokes("c");
     draw(&mut v);
-    assert_eq!(chips(&mut v, &f).into_iter().map(|(text, _)| text).collect::<Vec<_>>(), [":pickup · 1 caller", "Other…", "One Case"]);
+    assert_eq!(chips(&mut v, &f).into_iter().map(|(text, _)| text).collect::<Vec<_>>(), [":express", ":pickup · 1 caller", "Other…", "One Case"]);
     open_picker(&mut v, &f);
     let (title, buttons, row, typed) = f.view.update(&mut v, |r, _| {
         let l = r.picker_layout().unwrap();
@@ -284,21 +325,17 @@ fn gui_sketch_compares_side_by_side_and_unified_in_narrow_windows(cx: &mut TestA
     settle(cx, &f, |r| run_done(r, 1));
 
     draw(&mut v);
-    let (title, divider, first, body) = f.view.update(&mut v, |r, _| {
-        let l = r.sketch_layout().unwrap();
-        let first = l.rows.first().map(|(_, row)| (row.left.as_ref().and_then(|c| c.value.clone()), row.right.as_ref().and_then(|c| c.value.clone())));
-        (l.title.clone(), l.divider, first, l.body)
-    });
-    assert!(title.contains("cost: speed = :express vs speed = :pickup"), "{title}");
-    let divider = divider.expect("side by side");
-    // Each Case over its column; the footer counts the lines and says what each tint means.
-    let over = heads(&mut v, &f);
-    assert!(over.len() == 2 && over[0].starts_with("speed = :express: 3 lines") && over[1].starts_with("speed = :pickup: 2 lines"), "{over:?}");
-    let footer = f.view.update(&mut v, |r, _| r.sketch_layout().unwrap().footer.map(|(_, f)| (f.text, f.tints.into_iter().map(|(_, t)| t).collect::<Vec<_>>())));
-    assert_eq!(footer, Some(("1 shared · 3 differ".into(), vec!["only :express".into(), "only :pickup".into(), "same line, another value".into()])));
-    assert_eq!(first, Some((Some("8".into()), Some("4".into()))), "both Cases' first line on one row");
-    // A click on the right half selects the second Case's line; Left and Right switch sides.
-    v.simulate_click(gpui::point(px(divider + 30.0), body.top() + px(line_h() * 0.5)), Modifiers::default());
+    // Both are chips in their lines' colours, and what differs is said on its line.
+    assert_eq!(chips(&mut v, &f)[..2], [(":express".to_owned(), true), (":pickup · 1 caller".to_owned(), true)]);
+    let [still, _, runs] = read(&mut v, &f);
+    assert!(still.join(" ").contains("What runs 1 shared · 3 differ") && still.join(" ").contains("Both Cases stop here"), "{still:?}");
+    assert!(runs[..2].join(" ").contains("e.g. 8 e.g. 4"), "both values of the first line: {runs:?}");
+    assert!(runs.iter().any(|r| r.contains("only :express")) && runs.iter().any(|r| r.contains("only :pickup")), "{runs:?}");
+    let l = page(&mut v, &f).unwrap();
+    let layer = &l.sketch.as_ref().unwrap().board.runs.layer;
+    assert!(layer.marks[0].area.w > layer.marks[1].area.w && layer.rails.iter().any(|r| r.hue == 0) && layer.rails.iter().any(|r| r.hue == 1), "two lines, and one stop for both");
+    // A click on the second Case's line or its value selects its line; Left and Right switch sides.
+    v.simulate_click(spot(&l, |c| *c == SketchCommand::Select { run: 1, line: 0 }).unwrap(), Modifiers::default());
     assert_eq!(selected(&mut v, &f), Some((1, 0)));
     v.simulate_keystrokes("left");
     assert_eq!(selected(&mut v, &f), Some((0, 0)));
@@ -307,13 +344,11 @@ fn gui_sketch_compares_side_by_side_and_unified_in_narrow_windows(cx: &mut TestA
     v.simulate_keystrokes("end");
     assert_eq!(selected(&mut v, &f), Some((1, 1)), "the last row holds only the second Case's line");
 
-    // Narrow: unified, `-` only the first Case, `+` only the second, both values on a shared line.
-    v.simulate_resize(size(px(380.0), px(500.0)));
-    draw(&mut v);
-    assert!(f.view.update(&mut v, |r, _| r.sketch_layout().unwrap().divider.is_none()), "unified");
-    let rows = shown(&mut v, &f);
-    assert!(rows.iter().any(|r| r.starts_with("- base = base * 2 + 5")) && rows.iter().any(|r| r.starts_with("+ return 0")), "{rows:?}");
-    assert!(rows.iter().any(|r| r.contains("= 8 → 4")), "{rows:?}");
+    // Narrow: the list alone, with the same words, and the code of the line the user is on under it.
+    v.simulate_resize(size(px(640.0), px(500.0)));
+    let board = page(&mut v, &f).unwrap().sketch.unwrap().board;
+    assert!(board.code.area.h == 0.0 && board.runs.layer.plates.iter().any(|(_, p)| *p == Plate::Code), "{:?}", board.code.area);
+    assert!(words(&board.runs.layer).join(" ").contains("only :pickup"));
 
     // One Case: the strip's last chip ends the Compare; a click on a Case then shows it instead.
     v.simulate_resize(size(px(1100.0), px(640.0)));
@@ -322,8 +357,7 @@ fn gui_sketch_compares_side_by_side_and_unified_in_narrow_windows(cx: &mut TestA
     f.view.update(&mut v, |r, _| r.session.set_sketch_env(scripted(vec![pickup()]), None));
     press_chip(&mut v, &f, ":pickup");
     settle(cx, &f, |r| run_done(r, 0));
-    draw(&mut v);
-    assert_eq!(f.view.update(&mut v, |r, _| r.sketch_layout().unwrap().title), "cost for speed = :pickup");
+    assert!(chips(&mut v, &f).contains(&(":pickup · 1 caller".to_owned(), true)));
     unchanged(cx, &f, &root);
 }
 
@@ -357,11 +391,15 @@ fn gui_sketch_pane_and_picker_fit_tiny_windows_in_both_themes_and_clamp_their_sc
             draw(&mut v);
             v.simulate_keystrokes("down end up");
             draw(&mut v);
-            f.view.update(&mut v, |r, _| if let Some(l) = r.sketch_layout() {
+            if let Some(l) = page(&mut v, &f) {
                 assert!(l.bounds.bottom() <= px(h) && l.bounds.right() <= px(w), "{w}x{h}: {:?}", l.bounds);
-                assert!(l.chips.iter().map(|c| c.0).chain(l.original).chain([l.body]).all(|b| b.bottom() <= l.bounds.bottom() + px(0.5) && b.right() <= l.bounds.right()), "{w}x{h}: inside the panel");
-                assert!(l.start <= l.count.saturating_sub(l.visible), "{w}x{h}: scroll {} of {}", l.start, l.count);
-            });
+                let shown = l.sketch.unwrap();
+                let [wide, high] = [l.body.size.width, l.body.size.height].map(f32::from);
+                for ((part, p), scroll) in shown.board.panes().into_iter().zip(shown.scrolls) {
+                    assert!(p.area.x + p.area.w <= wide.max(1.) + 0.5 && p.area.y + p.area.h <= high.max(1.) + 0.5, "{w}x{h}: {part:?} {:?} in {wide}x{high}", p.area);
+                    assert!(scroll >= 0. && scroll <= (p.high - p.area.h).max(0.), "{w}x{h}: {part:?} scrolled {scroll} of {}", p.high);
+                }
+            }
         }
     }
     // A short pane: the selection stays in view, the wheel stops at the last row and the first.
@@ -369,22 +407,26 @@ fn gui_sketch_pane_and_picker_fit_tiny_windows_in_both_themes_and_clamp_their_sc
     draw(&mut v);
     v.simulate_keystrokes("down end");
     draw(&mut v);
-    let (at, count, visible, start) = f.view.update(&mut v, |r, _| { let l = r.sketch_layout().unwrap(); (l.body.center(), l.count, l.visible, l.start) });
-    assert!(count > visible, "{count} rows, {visible} shown");
-    let shown = f.view.read_with(&v, |r, _| r.session().state().sketch().and_then(|s| s.selected_row(&s.list()))).unwrap();
-    assert!((start..start + visible).contains(&shown), "the selected row is shown");
-    for _ in 0..10 { v.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Lines(gpui::point(0.0, -3.0)), ..Default::default() }); }
-    assert_eq!(f.view.read_with(&v, |r, _| r.sketch_scroll), count - visible);
-    for _ in 0..10 { v.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 3.0)), ..Default::default() }); }
-    assert_eq!(f.view.read_with(&v, |r, _| r.sketch_scroll), 0);
+    let l = page(&mut v, &f).unwrap();
+    let shown = l.sketch.as_ref().unwrap();
+    let runs = &shown.board.runs;
+    assert!(runs.high > runs.area.h && runs.area.h > 20., "{} in {}", runs.high, runs.area.h);
+    let [top, end] = runs.at.unwrap();
+    assert!(end > shown.scrolls[2] && top < shown.scrolls[2] + runs.area.h, "the selected row is shown");
+    let at = gpui::point(l.body.left() + px(runs.area.x + runs.area.w / 2.), l.body.top() + px(runs.area.y + runs.area.h / 2.));
+    assert_eq!(l.part(at), Some(Part::Runs));
+    let (most, scrolled) = (runs.high - runs.area.h, |v: &mut VisualTestContext| page(v, &f).unwrap().sketch.unwrap().scrolls[2]);
+    for _ in 0..30 { v.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Lines(gpui::point(0.0, -3.0)), ..Default::default() }); }
+    assert_eq!(scrolled(&mut v), most);
+    for _ in 0..30 { v.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 3.0)), ..Default::default() }); }
+    assert_eq!(scrolled(&mut v), 0.);
     // Dismissed at a tiny size by the menu's Close Sketch.
     v.simulate_resize(size(px(1.0), px(1.0)));
     draw(&mut v);
-    f.view.update(&mut v, |r, cx| r.dispatch(Command::Sketch(code_core::session::SketchCommand::Close), cx));
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Sketch(SketchCommand::Close), cx));
     assert!(f.view.read_with(&v, |r, _| r.session().state().sketch().is_none()));
     v.simulate_resize(size(px(1100.0), px(640.0)));
-    draw(&mut v);
-    assert!(f.view.update(&mut v, |r, _| r.sketch_layout().is_none()));
+    assert!(page(&mut v, &f).is_none());
     unchanged(cx, &f, &root);
 }
 
@@ -399,21 +441,45 @@ fn gui_sketch_cancels_from_the_header_while_the_agent_works(cx: &mut TestAppCont
     open_panel(cx, &mut v, &f, CommandId::SketchCase);
     v.simulate_keystrokes("enter");
     settle(cx, &f, |r| r.session().state().sketch().is_some_and(|s| matches!(s.runs.first().map(|r| &r.status), Some(Status::Asking { .. }))));
-    draw(&mut v);
-    let (status, cancel) = f.view.update(&mut v, |r, _| {
-        let l = r.sketch_layout().unwrap();
-        (l.heads.1.clone(), l.buttons.iter().find(|(_, id, ..)| *id == CommandId::CancelSketch).map(|(b, ..)| b.center()).expect("Cancel"))
-    });
-    assert!(status[0][1].as_ref().is_some_and(|(s, _)| s == "Sketch · Asking local…"), "{status:?}");
-    v.simulate_click(cancel, Modifiers::default());
-    draw(&mut v);
-    let (status, controls) = f.view.update(&mut v, |r, _| {
-        let l = r.sketch_layout().unwrap();
-        (l.heads.1.clone(), l.buttons.iter().map(|(_, id, ..)| *id).collect::<Vec<_>>())
-    });
-    assert!(status[0][1].as_ref().is_some_and(|(s, _)| s == "Sketch · Cancelled"), "{status:?}");
-    assert!(!controls.contains(&CommandId::CancelSketch), "Cancel goes once nothing runs");
+    let l = page(&mut v, &f).unwrap();
+    let shown = l.sketch.as_ref().unwrap();
+    assert!(words(&shown.board.runs.layer).join(" ").contains("Asking local") && shown.board.live.is_some(), "{:?}", words(&shown.board.runs.layer));
+    v.simulate_click(l.button(CommandId::CancelSketch).expect("Cancel").center(), Modifiers::default());
+    let l = page(&mut v, &f).unwrap();
+    let [still, _, runs] = read(&mut v, &f);
+    assert!([still, runs].concat().join(" ").contains("Cancelled"));
+    assert!(l.button(CommandId::CancelSketch).is_none() && l.sketch.unwrap().board.live.is_none(), "Cancel goes once nothing runs");
     unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_sketch_picker_shows_a_long_case_whole_and_a_press_on_any_of_its_rows_picks_it(cx: &mut TestAppContext) {
+    use code_core::session::sketch_demo::{priced, CHECKOUT, PRICING, SILVER};
+    let (f, root) = sketch_fixture(cx);
+    std::fs::write(root.join("pricing.ts"), PRICING).unwrap();
+    std::fs::write(root.join("checkout.ts"), CHECKOUT).unwrap();
+    f.view.update(cx, |v, cx| v.dispatch(Command::Open(root.join("pricing.ts")), cx));
+    settle(cx, &f, |v| v.session().state().loading().is_none() && v.session().state().current_source().is_some_and(|d| d.source().ends_with("pricing.ts")));
+    f.view.update(cx, |v, cx| v.dispatch(Command::GoToLine(lenz_content::goto::LineColumn { line: 12, column: Some(5) }), cx));
+    settle(cx, &f, |v| v.session.disabled(CommandId::SketchCase).is_none());
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(700.0), px(700.0)));
+    open_panel(cx, &mut v, &f, CommandId::SketchCase);
+    open_picker(&mut v, &f);
+    let (lines, last) = f.view.update(&mut v, |r, _| {
+        let l = r.picker_layout().unwrap();
+        assert!(l.lines.iter().all(|(_, text)| text.chars().count() as f32 * r.char_w <= l.bounds.size.width.as_f32()), "{:?}", l.lines);
+        (l.lines.clone(), l.rows.iter().rfind(|(_, i)| *i == Some(1)).unwrap().0.center())
+    });
+    let whole = |i: usize| lines.iter().filter(|l| l.0 == i).map(|l| l.1.trim()).collect::<Vec<_>>().join(" ");
+    assert!(whole(0).contains("tier is gold") && whole(1).contains("tier is silver") && lines.iter().filter(|l| l.0 == 1).count() > 1, "{lines:#?}");
+    v.simulate_click(last, Modifiers::default());
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().case_picker().map(|p| p.selected)), Some(1));
+    f.view.update(&mut v, |r, _| r.session.set_sketch_env(scripted(vec![priced(SILVER)]), None));
+    draw(&mut v);
+    v.simulate_click(last, Modifiers::default());
+    settle(cx, &f, |r| run_done(r, 0));
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().sketch().unwrap().runs[0].case.value.clone()), SILVER);
 }
 
 #[gpui::test]
@@ -435,7 +501,7 @@ fn gui_sketch_class_proposes_states_and_its_pane_asks_another_state_or_compares(
     open_picker(&mut v, &f);
     let (title, heading, labels, typed_label) = f.view.update(&mut v, |r, _| {
         let l = r.picker_layout().unwrap();
-        (l.title.clone(), l.heading.clone(), l.labels.clone(), l.typed_label)
+        (l.title.clone(), l.heading.clone(), l.lines.iter().map(|l| l.1.clone()).collect::<Vec<_>>(), l.typed_label)
     });
     assert_eq!(title, "Sketch Order for State…");
     assert_eq!(heading, "Proposed from 3 writes read");
@@ -444,22 +510,18 @@ fn gui_sketch_class_proposes_states_and_its_pane_asks_another_state_or_compares(
     v.simulate_keystrokes("escape");
     press_chip(&mut v, &f, ":paid");
     settle(cx, &f, |r| run_done(r, 0));
-    draw(&mut v);
-    assert_eq!(f.view.update(&mut v, |r, _| r.sketch_layout().unwrap().title), "Order for status = :paid");
-    let rows = shown(&mut v, &f);
-    assert!(rows.iter().any(|r| r.contains("@status = :shipped  = :shipped  ← L11–12")), "{rows:?}");
+    assert!(chips(&mut v, &f).contains(&(":paid · 1 write".to_owned(), true)));
+    let [_, _, rows] = read(&mut v, &f);
+    assert!(rows.join(" ").contains("11 @status = :shipped e.g. :shipped"), "{rows:?}");
     let marks = painted(cx, &mut v, &f, "order.rb");
     assert!(marks.contains(&(13, Some('×'), false)), "the raise cannot run when paid: {marks:?}");
 
     // `n` in the panel goes to the shown state's chip; `c` compares with a second state, and again goes back to one.
     v.simulate_keystrokes("down n");
-    let keyed = |v: &mut VisualTestContext| { draw(v); f.view.update(v, |r, _| r.sketch_layout().unwrap().chips.into_iter().find(|(_, _, keys)| *keys).map(|(_, c, _)| (c.label, c.pick))) };
+    let keyed = |v: &mut VisualTestContext| { draw(v); f.view.read_with(v, |r, _| { let s = r.session().state().sketch().unwrap(); s.strip().chips.into_iter().nth(s.chip?).map(|c| (c.label, c.pick)) }) };
     assert_eq!(keyed(&mut v), Some((":paid".into(), Pick::Case(0))));
     v.simulate_keystrokes("c");
-    draw(&mut v);
-    let lead = f.view.update(&mut v, |r, _| r.sketch_layout().unwrap().lead.map(|(_, t)| t));
-    assert_eq!(lead.as_deref(), Some("status = :paid compared with"));
-    assert_eq!(chips(&mut v, &f).into_iter().map(|(text, _)| text).collect::<Vec<_>>(), [":new · 1 write", ":shipped · 1 write", "Other…", "One State"]);
+    assert_eq!(chips(&mut v, &f), [(":paid".to_owned(), true), (":new · 1 write".to_owned(), false), (":shipped · 1 write".to_owned(), false), ("Other…".to_owned(), false), ("One State".to_owned(), false)]);
     v.simulate_keystrokes("c");
     assert_eq!(chips(&mut v, &f).len(), 5);
     choose_menu_command(&mut v, &f, CommandId::Close);

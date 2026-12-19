@@ -1,77 +1,149 @@
-//! The Sketch in its tab and the Case picker. The tab shows the unit's Cases as chips, the original beside the Sketch
-//! (its lines that cannot run faded, those the picked line came from lit), or a Compare's two Cases; narrow panes show
-//! the Sketch alone and a Compare unified (`-` and `+`), as the TUI does. `Other…` opens the picker, which lists the
-//! proposed Cases and a typed one. What is shown, which rows and columns it takes
-//! ([`code_core::agent::sketch::panel`]) and what the keys do come from the core; the tab keeps only its scrolls and
-//! the control under the pointer.
+//! A Sketch in the window, and the Case picker. What stands where on a Sketch's page comes from the core
+//! ([`code_core::agent::canvas::chart::code`]), as does what a press does; its header, its fonts and its colours are those of
+//! every canvas ([`super::canvas`]). Here are its painting and the picker that `Other…` opens, which lists the proposed Cases and
+//! a typed one.
+use super::canvas::{Brush, CanvasLayout, Letters, mark, stroke};
 use super::*;
-use code_core::agent::chat::rows::{self, legible, lift, quiet};
-use code_core::agent::sketch::panel::{self, Footer, Head};
-use code_core::agent::sketch::{fade_mark, Cell, Chip, ChipState, ListRow, OriginalLine, Part, Pick, Picker, SketchView, Tint};
+use code_core::agent::canvas::chart::code::{Board, FOLDED, Layer, Pane, Part, board};
+use code_core::agent::canvas::chart::{Area, Plate, Sheet};
+use code_core::agent::sketch::page::Page;
+use code_core::agent::sketch::{Picker, SketchView};
 use code_core::session::{PickerCommand, SketchCommand};
-use gpui::{point, size};
-
-/// The space at an Agent panel's sides, and between its rows of chips and its parts.
-pub(super) const PAD: f32 = 8.0;
-pub(super) const GAP: f32 = 4.0;
+use gpui::{BorderStyle, point, size};
+use lenz_content::theme::mix;
+use lenz_gpui::markdown::{READING_SANS, panel, rounded};
+use std::rc::Rc;
+use std::time::Duration;
 
 pub(super) fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> {
     Bounds { origin: point(px(x), px(y)), size: size(px(w.max(0.0)), px(h.max(0.0))) }
 }
 
-/// What the panel shows and where, computed before painting and for hit-testing.
-pub(super) struct SketchLayout {
-    pub bounds: Bounds<Pixels>,
-    pub buttons: super::result::Buttons,
-    pub title: String,
-    /// What the panel is, beside its title: where it starts, when there is room.
-    pub badge: Option<f32>,
-    /// What the chips choose, before them; none once the keys moved past it.
-    pub lead: Option<(Bounds<Pixels>, String)>,
-    /// Each chip, and whether the keys are on it.
-    pub chips: Vec<(Bounds<Pixels>, Chip, bool)>,
-    /// What stands over the left column (or the only one) and over the right one, from this y.
-    pub heads: (f32, Vec<[Option<Head>; 2]>),
-    /// The heads an Agent works behind and for how long: a light moves over them.
-    pub waits: Vec<(String, std::time::Duration)>,
-    /// The Original column while it shows, its shown lines, the first one's index and how many there are.
-    pub original: Option<Bounds<Pixels>>,
-    pub lines: Vec<OriginalLine>,
-    pub lines_first: usize,
-    pub lines_count: usize,
-    /// The list, below the heads: the right column beside the original, both columns in a Compare.
-    pub body: Bounds<Pixels>,
-    /// The shown rows: each one's index in the list and the row.
-    pub rows: Vec<(usize, ListRow)>,
-    pub selected: Option<(usize, usize)>,
-    /// Where the right column starts; `None`: one column.
-    pub divider: Option<f32>,
-    /// The list's first shown row, its length and how many rows show, for the wheel.
-    pub start: usize,
-    pub count: usize,
-    pub visible: usize,
-    /// What the list says while there is no Sketch.
-    pub notes: Vec<Head>,
-    pub footer: Option<(f32, Footer)>,
-    pub focused: bool,
+/// What the pointer is over, in the window.
+type Spot = (f32, f32, f32, f32);
+
+/// The page of a Sketch as a pane shows it: how far its parts are scrolled, and since when its Agent works.
+pub(super) struct Sketched { pub board: Rc<Board>, pub scrolls: [f32; 3], since: Duration }
+
+impl Sketched {
+    pub fn new(view: &SketchView, l: &CanvasLayout, m: &Letters, page: &mut Page) -> Sketched {
+        let size = [l.body.size.width, l.body.size.height].map(f32::from);
+        // The page ends a little above the pane.
+        let size = [size[0], (size[1] - 14. * m.zoom).max(1.)];
+        let board = page.board(view, [size[0], size[1], m.zoom, m.char_w], || board(view, size, &Sheet::window(m.zoom), m));
+        Sketched { board, scrolls: page.scrolls(), since: view.since().elapsed() }
+    }
+
+    /// Paints the page into `body`; `hot` is what the pointer raises.
+    pub fn paint(&self, window: &mut Window, cx: &mut App, b: &mut Brush<'_>, (x, y, w, h): (f32, f32, f32, f32), focused: bool, hot: Option<Spot>) {
+        let (board, inks) = (&self.board, b.inks);
+        window.with_content_mask(Some(gpui::ContentMask { bounds: rect(x, y - 5. * b.zoom, w, h + 19. * b.zoom) }), |window| {
+            self.layer(window, cx, b, &board.still, (x, y), [f32::MIN, f32::MAX], (None, focused, hot));
+            for ((part, pane), scroll) in board.panes().into_iter().zip(self.scrolls) {
+                let Pane { area, high, layer, .. } = pane;
+                if area.h <= 0. || *high <= 0. { continue; }
+                let (left, top) = (x + area.x, y + area.y);
+                // The ring about a Case with the keys stands a little outside it.
+                let out = if part == Part::Cases { 5. * b.zoom } else { 0. };
+                window.with_content_mask(Some(gpui::ContentMask { bounds: rect(left - out, top - out, area.w + 2. * out, area.h + 2. * out) }), |window| {
+                    self.layer(window, cx, b, layer, (x, top - scroll), [scroll, scroll + area.h], (Some(part), focused, hot));
+                });
+                if scroll > 0. && part != Part::Cases { lenz_gpui::fill(window, left + 1., top, area.w - 2., 1., inks.h.edge); }
+                if *high > area.h + 0.5 { lenz_gpui::popup::scrollbar(window, left, top, area.w - 2., area.h, lenz_gpui::popup::Scrolled { total: *high as usize, first: scroll as usize, visible: area.h as usize }, &inks.p); }
+            }
+        });
+    }
+
+    /// What stands on one ground at `(x, y)`, as far as it shows `from` there `to` there. `part` is none for what stays in place.
+    #[allow(clippy::too_many_arguments)]
+    fn layer(&self, window: &mut Window, cx: &mut App, b: &mut Brush<'_>, layer: &Layer, (x, y): (f32, f32), [from, to]: [f32; 2], (part, focused, hot): (Option<Part>, bool, Option<Spot>)) {
+        let (inks, z) = (b.inks, b.zoom);
+        let (h, p) = (&inks.h, &inks.p);
+        let shown = |a: &Area| a.y + a.h >= from && a.y <= to;
+        let at = |a: &Area| (x + a.x, y + a.y, a.w, a.h);
+        let raised = |a: &Area| hot.is_some_and(|hot| { let a = at(a); (hot.0 - a.0).abs() < 0.5 && (hot.1 - a.1).abs() < 0.5 && (hot.2 - a.2).abs() < 0.5 });
+        // The line under the pointer, of the code or of those that run.
+        if let Some((a, _)) = layer.hits.iter().find(|(a, c)| matches!(c, SketchCommand::Select { .. }) && raised(a)) {
+            let (x, y, w, high) = at(a);
+            if part == Some(Part::Code) { lenz_gpui::fill(window, x + 1., y, w - 2., high, mix(p.bg, h.ink, 0.06)); } else { rounded(window, x, y, w, high, 8. * z, mix(h.raised, h.ink, 0.07)); }
+        }
+        let quad = |window: &mut Window, (x, y, w, high): (f32, f32, f32, f32), radius: f32, fill: Option<u32>, wide: f32, edge: u32, style: BorderStyle| {
+            window.paint_quad(gpui::quad(rect(x, y, w, high), px(radius), fill.map_or(gpui::transparent_black(), |c| gpui::Hsla::from(rgb(c))), px(wide), rgb(edge), style));
+        };
+        let chip = |a: &Area| if raised(a) { mix(h.raised, h.ink, 0.12) } else { h.raised };
+        for (a, plate) in layer.plates.iter().filter(|(a, _)| shown(a)) {
+            let place @ (x, y, w, high) = at(a);
+            match plate {
+                Plate::Card => panel(window, x, y, w, high, 12. * z, h.raised, Some(h.edge)),
+                // The code under its head, to the card's edge; a piece of it under a line has a box of its own.
+                Plate::Code if part.is_none() => window.paint_quad(gpui::quad(rect(x + 1., y, w - 2., high - 1.), gpui::Corners { bottom_left: px(11. * z), bottom_right: px(11. * z), ..Default::default() }, rgb(p.bg), px(0.), gpui::transparent_black(), BorderStyle::Solid)),
+                Plate::Code => panel(window, x, y, w, high, 8. * z, p.bg, Some(h.edge)),
+                Plate::Lit => lenz_gpui::fill(window, x + 1., y, w - 2., high, h.lit),
+                Plate::Picked => rounded(window, x, y, w, high, 8. * z, h.lit),
+                Plate::Fold => lenz_gpui::fill(window, x + 1., y, w - 2., high, mix(p.bg, h.ink, if raised(a) { 2. * FOLDED } else { FOLDED })),
+                Plate::Case(hue) => match hue.and_then(|hue| h.line.get(usize::from(hue))) {
+                    Some(line) => quad(window, place, 8. * z, Some(chip(a)), 2. * z, *line, BorderStyle::Solid),
+                    None => quad(window, place, 8. * z, Some(chip(a)), 1., h.edge, BorderStyle::Solid),
+                },
+                Plate::Other => quad(window, place, 8. * z, raised(a).then(|| chip(a)), 1., mix(h.edge, h.ink, 0.25), BorderStyle::Dashed),
+                Plate::Keys => if focused { let out = 4. * z; quad(window, (x - out, y - out, w + 2. * out, high + 2. * out), 12. * z, None, 2. * z, h.ink, BorderStyle::Solid); },
+                Plate::Way(thick) => { let wide = if *thick { 7. } else { 2.5 } * z; rounded(window, x, y + (high - wide) / 2., w, wide, wide / 2., h.line[0]); }
+                Plate::Example => { let ground = layer.ground(a, part, inks); panel(window, x, y, w, high, 6. * z, ground, Some(mix(h.edge, ground, 0.1))); }
+                Plate::Recorded | Plate::Wrong | Plate::Asked => {}
+            }
+        }
+        for r in layer.rails.iter().filter(|r| r.end >= from && r.top <= to) {
+            let wide = if r.thick { 7. } else { 2.5 } * z;
+            let color = h.line.get(usize::from(r.hue)).copied().unwrap_or(h.soft);
+            lenz_gpui::fill(window, x + r.x - wide / 2., y + r.top, wide, r.end - r.top, color);
+        }
+        for m in layer.marks.iter().filter(|m| shown(&m.area)) { mark(window, inks, (x, y), m, false, focused, z); }
+        for (a, hue) in layer.dots.iter().filter(|(a, _)| shown(a)) {
+            let (x, y, w, high) = at(a);
+            rounded(window, x, y, w, high, high / 2., h.line.get(usize::from(*hue)).copied().unwrap_or(h.soft));
+        }
+        for (a, open) in layer.folds.iter().filter(|(a, _)| shown(a)) {
+            let (x, y, w, high) = at(a);
+            let (cx, cy, r) = (x + w / 2., y + high / 2., 3.2 * z);
+            let way = if *open { [(cx - r, cy - r / 2.), (cx, cy + r / 2.), (cx + r, cy - r / 2.)] } else { [(cx - r / 2., cy - r), (cx + r / 2., cy), (cx - r / 2., cy + r)] };
+            stroke(window, &way, 1.7 * z, h.soft);
+        }
+        for (n, piece) in layer.pieces.iter().enumerate().filter(|(_, p)| shown(&p.area)) {
+            let (x, y, ..) = at(&piece.area);
+            let ground = layer.ground(&piece.area, part, inks);
+            if part == Some(Part::Runs) && self.board.live == Some(n) {
+                let (size, line_h) = piece.face.size();
+                chat::paint_light(window, cx, Metrics { font: &gpui::font(READING_SANS), font_size: size * z, line_h: line_h * z, num_w: 0. }, p, (x, y), &piece.text, ground, self.since);
+            } else { b.piece(window, cx, (x, y), piece, ground); }
+        }
+    }
+
 }
 
-impl SketchLayout {
-    /// The row a press at `at` selects, by its index in the list, and whether it is in a Compare's second column.
-    pub fn row_at(&self, at: gpui::Point<Pixels>) -> Option<(usize, bool)> {
-        if !self.body.contains(&at) { return None; }
-        let (index, _) = self.rows.get(((f32::from(at.y) - f32::from(self.body.top())) / line_h()) as usize)?;
-        Some((*index, self.original.is_none() && self.divider.is_some_and(|x| f32::from(at.x) > x)))
+impl CanvasLayout {
+    fn spot(&self, at: gpui::Point<Pixels>) -> (f32, f32) { (f32::from(at.x - self.body.left()), f32::from(at.y - self.body.top())) }
+
+    /// The part of a Sketch the wheel moves at `at`.
+    pub(super) fn part(&self, at: gpui::Point<Pixels>) -> Option<Part> { let (x, y) = self.spot(at); Some(self.sketch.as_ref()?.board.part(x, y)) }
+
+    /// What a press on a Sketch at `at` does, and where that stands.
+    pub(super) fn command(&self, at: gpui::Point<Pixels>) -> Option<(Bounds<Pixels>, SketchCommand)> {
+        let shown = self.sketch.as_ref().filter(|_| self.body.contains(&at))?;
+        let (x, y) = self.spot(at);
+        let (a, command) = shown.board.hit(x, y, shown.scrolls)?;
+        Some((rect(f32::from(self.body.left()) + a.x, f32::from(self.body.top()) + a.y, a.w, a.h), command.clone()))
     }
 }
 
-/// The Case picker as laid out: its box, the proposal rows (`None`: the typed Case's row) and the buttons.
+/// The Case picker as laid out: its box, the rows of the proposals on screen (`None`: the typed Case's row) and the buttons. A
+/// long name goes on in further rows, and the proposals scroll by these.
 pub(super) struct PickerLayout {
     pub bounds: Bounds<Pixels>,
     pub title: String,
     pub heading: String,
     pub rows: Vec<(Bounds<Pixels>, Option<usize>)>,
-    pub labels: Vec<String>,
+    pub lines: Vec<(usize, String)>,
+    pub typed_row: usize,
     pub selected: usize,
     pub typed: String,
     /// The typed row's label: `Other Case: `, `Other State: `.
@@ -89,61 +161,6 @@ pub(super) struct PickerLayout {
 }
 
 impl ReaderView {
-    pub(super) fn sketch_layout(&mut self) -> Option<SketchLayout> {
-        let state = self.session.state();
-        let view = state.sketch();
-        if view.is_none() { self.sketch_seen = None; }
-        let (view, bounds) = (view?, self.result_bounds()?);
-        let focused = self.result_keys();
-        let char_w = self.char_w;
-        let (edge, top, width, height) = (f32::from(bounds.left()), f32::from(bounds.top()), f32::from(bounds.size.width), f32::from(bounds.size.height));
-        let left = edge + PAD;
-        let cols = ((width - 2.0 * PAD) / char_w).max(1.0) as usize;
-        let (buttons, room) = self.result_controls(bounds, view.controls());
-        let title = code_core::chrome::ellipsize(&view.title(), room);
-        let wide = lenz_content::wrap::width(&title) + 2;
-        let badge = (wide + lenz_content::wrap::width(SketchView::BADGE) < room).then_some(left + wide as f32 * char_w);
-
-        let strip = view.strip();
-        let lines = state.sketch_original(0, 1).is_some();
-        let plan = view.plan(&strip, cols, ((height - 4.0 * GAP) / line_h()) as usize, lines);
-        let strip_top = top + line_h() + GAP;
-        let at = |row: usize, columns: &std::ops::Range<usize>| rect(left + columns.start as f32 * char_w, strip_top + row as f32 * (line_h() + GAP), columns.len() as f32 * char_w, line_h());
-        let lead = plan.lead.map(|wide| (at(0, &(0..wide)), code_core::chrome::ellipsize(&strip.lead, wide)));
-        let keys_on = view.chip.filter(|_| focused);
-        let chips = plan.chips.iter().filter_map(|p| Some((at(p.row, &p.columns), strip.chips.get(p.chip)?.clone(), keys_on == Some(p.chip)))).collect();
-        let heads_top = strip_top + plan.strip as f32 * (line_h() + GAP);
-        let bottom = top + height - if plan.footer.is_some() { line_h() } else { 0.0 };
-        let body_top = heads_top + plan.heads.len() as f32 * line_h() + if plan.heads.is_empty() { 0.0 } else { GAP };
-        let divider = plan.split.map(|wide| (left + wide as f32 * char_w).floor());
-        let compare = view.comparison.is_some();
-        let from = divider.filter(|_| !compare).unwrap_or(edge);
-        let body = rect(from, body_top, edge + width - from, bottom - body_top);
-        let visible = ((f32::from(body.size.height) / line_h()) as usize).max(1);
-
-        let rows = view.list();
-        // Follow the selection when it changed (a click, a key, a new Case), else keep the user's scrolls.
-        let seen = (view.id, view.selected, view.runs.len());
-        if self.sketch_seen != Some(seen) {
-            if self.sketch_seen.is_none_or(|(id, ..)| id != view.id) { (self.sketch_scroll, self.sketch_lines) = (0, 0); }
-            self.sketch_seen = Some(seen);
-            if let Some(row) = view.selected_row(&rows) { self.sketch_scroll = panel::reveal(self.sketch_scroll, row..row + 1, visible); }
-            if let Some(lit) = view.lit_rows() { self.sketch_lines = panel::reveal(self.sketch_lines, lit, visible); }
-        }
-        self.sketch_scroll = self.sketch_scroll.min(rows.len().saturating_sub(visible));
-        self.sketch_lines = self.sketch_lines.min(view.original_len().saturating_sub(visible));
-        let original = divider.filter(|_| !compare).map(|x| rect(edge, body_top, x - edge, bottom - body_top));
-        let lines = original.and_then(|_| state.sketch_original(self.sketch_lines, visible)).unwrap_or_default();
-        let notes = if rows.is_empty() { plan.notes.iter().skip(plan.notes.len().saturating_sub(visible)).cloned().collect() } else { Vec::new() };
-        let waits = plan.heads.iter().flatten().flatten().filter_map(|(head, _)| Some((head.clone(), view.waits(head)?.since().elapsed()))).collect();
-        Some(SketchLayout {
-            bounds, buttons, title, badge, lead, chips, waits, heads: (heads_top, plan.heads), original, lines, lines_first: self.sketch_lines, lines_count: view.original_len(), body,
-            selected: view.selected, divider, start: self.sketch_scroll, count: rows.len(), visible,
-            rows: rows.into_iter().enumerate().skip(self.sketch_scroll).take(visible).collect(),
-            notes, footer: plan.footer.map(|f| (bottom, f)), focused,
-        })
-    }
-
     /// The core opened or closed the Case picker: so does the modal.
     pub(super) fn sync_case_picker(&mut self) {
         match (self.session.state().case_picker().is_some(), &self.modal) {
@@ -170,7 +187,8 @@ impl ReaderView {
         let button_h = lh + if compact { 0.0 } else { 8.0 };
         let keys_h = if compact { 0.0 } else { lh + 4.0 };
         // The heading, the proposals, the typed Case's row, the keys, then the buttons.
-        let needed = pad + title_h + lh + (picker.proposals.len() + 1) as f32 * lh + 8.0 + keys_h + button_h + pad;
+        let lines = picker.lines(((w - 2.0 * pad) / self.char_w).max(0.0) as usize);
+        let needed = pad + title_h + lh + (lines.len() + 1) as f32 * lh + 8.0 + keys_h + button_h + pad;
         let h = needed.min((self.height - 16.0).max(0.0));
         let (x, y) = ((self.width - w) / 2.0, (self.height - h) / 2.0);
         let footer_y = (y + h - pad - button_h).max(y);
@@ -178,14 +196,16 @@ impl ReaderView {
         let heading_y = y + pad + title_h;
         let body_y = (heading_y + lh).min(keys_y);
         let rows_room = (((keys_y - 4.0 - body_y).max(0.0) / lh).floor() as usize).saturating_sub(1);
-        let visible = rows_room.min(picker.proposals.len());
-        let selected = picker.selected.min(picker.proposals.len().saturating_sub(1));
-        let first = self.modal_first(picker.selected, selected..selected + 1, picker.proposals.len(), visible);
+        let visible = rows_room.min(lines.len());
+        let of = |i: usize| lines.iter().position(|l| l.0 == i);
+        let start = of(picker.selected).unwrap_or(lines.len().saturating_sub(1));
+        let end = of(picker.selected + 1).unwrap_or(lines.len());
+        let first = self.modal_first(picker.selected, start..end.min(start + visible.max(1)), lines.len(), visible);
         let clip = |ry: f32| ry + lh <= y + h;
         let mut rows = Vec::new();
-        for i in 0..visible {
+        for (i, (proposal, _)) in lines.iter().skip(first).take(visible).enumerate() {
             let ry = body_y + i as f32 * lh;
-            if clip(ry) { rows.push((rect(x + pad / 2.0, ry, w - pad, lh), Some(first + i))); }
+            if clip(ry) { rows.push((rect(x + pad / 2.0, ry, w - pad, lh), Some(*proposal))); }
         }
         let typed_y = body_y + visible as f32 * lh;
         if typed_y + lh <= keys_y.max(body_y + lh) && clip(typed_y) { rows.push((rect(x + pad / 2.0, typed_y, w - pad, lh), None)); }
@@ -197,10 +217,10 @@ impl ReaderView {
             if bw > 0.0 && clip(footer_y) { buttons.push((rect(bx, footer_y, bw, button_h), command, label, enabled)); }
             bx += bw + 8.0;
         }
-        Some(PickerLayout { bounds: rect(x, y, w, h), title: picker.title(), heading: picker.heading(), rows, labels: picker.rows(), selected: picker.selected,
+        Some(PickerLayout { bounds: rect(x, y, w, h), title: picker.title(), heading: picker.heading(), rows, typed_row: picker.typed_row(), selected: picker.selected,
             typed: picker.typed.clone(), typed_label: picker.typed_label(), cursor: picker.cursor,
             field_x: x + pad + lenz_content::wrap::width(picker.typed_label()) as f32 * self.char_w,
-            keys: (!compact).then_some(keys_y), buttons, first, visible, max_scroll: picker.proposals.len().saturating_sub(visible), pad, char_w: self.char_w })
+            keys: (!compact).then_some(keys_y), buttons, first, visible, max_scroll: lines.len().saturating_sub(visible), lines, pad, char_w: self.char_w })
     }
 
     /// A click in the picker: a button runs, a row is selected, and a click on the selected proposal (or a double
@@ -212,7 +232,7 @@ impl ReaderView {
             return cx.notify();
         }
         let Some(&(_, index)) = l.rows.iter().find(|(b, _)| b.contains(&ev.position)) else { return };
-        let row = index.unwrap_or(l.labels.len());
+        let row = index.unwrap_or(l.typed_row);
         let again = l.selected == row || ev.click_count >= 2;
         self.dispatch(Command::Sketch(SketchCommand::Picker(PickerCommand::Row(row))), cx);
         if again && index.is_some() { self.dispatch(Command::Sketch(SketchCommand::Picker(PickerCommand::Choose)), cx); }
@@ -237,152 +257,6 @@ impl ReaderView {
     }
 }
 
-/// An Agent panel's ground and its header: the panel's bounds, its title, its controls and whether it has the keys.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-pub(super) fn paint_header(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content::theme::Palette, char_w: f32, (x0, y0): (f32, f32),
-    (bounds, title, buttons, focused): (Bounds<Pixels>, &str, &[(Bounds<Pixels>, CommandId, &'static str, bool)], bool), hot: Option<Bounds<Pixels>>) {
-    let (x, top, w) = (x0 + f32::from(bounds.left()), y0 + f32::from(bounds.top()), f32::from(bounds.size.width));
-    lenz_gpui::fill(window, x, top, w, f32::from(bounds.size.height), p.sidebar_bg);
-    lenz_gpui::fill(window, x, top, w, line_h(), p.header_bg);
-    lenz_gpui::fill(window, x, top, w, 1.0, p.border);
-    lenz_gpui::text(window, cx, m, x + PAD, top, title, if focused { legible(p, p.accent, p.header_bg) } else { p.fg });
-    for (b, _, label, enabled) in buttons {
-        let (bx, by) = (x0 + f32::from(b.left()), y0 + f32::from(b.top()));
-        if hot == Some(*b) { rounded(window, rect(bx, by + 2.0, f32::from(b.size.width), f32::from(b.size.height) - 4.0), p.menu_selected(p.header_bg)); }
-        lenz_gpui::text(window, cx, m, bx + char_w, by, label, if *enabled { p.fg } else { quiet(p, p.header_bg) });
-    }
-}
-
-fn rounded(window: &mut Window, bounds: Bounds<Pixels>, color: u32) { window.paint_quad(gpui::fill(bounds, rgb(color)).corner_radii(px(4.0))); }
-
-/// A row's parts between `from` and `to` on the ground `bg`: a value sits on a chip of its own; a stale row is dim
-/// throughout.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn paint_parts(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content::theme::Palette, char_w: f32, (from, to): (f32, f32), y: f32, parts: Vec<(String, Part)>, stale: bool, bg: u32) {
-    let mut x = from;
-    for (text, part) in panel::fit(parts, ((to - from) / char_w).max(0.0) as usize) {
-        let width = lenz_content::wrap::width(&text) as f32 * char_w;
-        let (on, color) = part.colors(p, bg, stale);
-        if on != bg { rounded(window, rect(x - 3.0, y + 1.0, width + 6.0, line_h() - 2.0), on); }
-        lenz_gpui::text(window, cx, m, x, y, &text, color);
-        x += width;
-    }
-}
-
-/// Paints the panel at the window's origin `(x0, y0)`; `hot` is the control under the pointer.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn paint(window: &mut Window, cx: &mut App, m: Metrics<'_>, p: &lenz_content::theme::Palette, x0: f32, y0: f32, l: &SketchLayout, char_w: f32, hot: Option<Bounds<Pixels>>) {
-    let at = |b: &Bounds<Pixels>| (x0 + f32::from(b.left()), y0 + f32::from(b.top()), f32::from(b.size.width), f32::from(b.size.height));
-    let cut = |text: &str, width: f32| code_core::chrome::ellipsize(text, (width / char_w).max(0.0) as usize);
-    let (x, top, w, _) = at(&l.bounds);
-    let (ground, raised, dim) = (lift(p), p.menu_selected(p.sidebar_bg), quiet(p, p.sidebar_bg));
-    let failed = legible(p, p.error, p.sidebar_bg);
-    paint_header(window, cx, m, p, char_w, (x0, y0), (l.bounds, &l.title, &l.buttons, l.focused), hot);
-    if let Some(from) = l.badge { lenz_gpui::text(window, cx, m, x0 + from, top, SketchView::BADGE, quiet(p, p.header_bg)); }
-    // The strip: a Case is filled, the shown one outlined in the accent, the one the keys are on raised; the controls
-    // after the Cases are outlines.
-    if let Some((b, lead)) = &l.lead { lenz_gpui::text(window, cx, m, x0 + f32::from(b.left()), y0 + f32::from(b.top()), lead, dim); }
-    for (b, chip, keys) in &l.chips {
-        let (bx, by, bw, bh) = at(b);
-        let lifted = *keys || hot == Some(*b);
-        let fill = if lifted { raised } else if matches!(chip.pick, Pick::Case(_)) || chip.state == ChipState::Shown { ground } else { p.sidebar_bg };
-        let edge = if *keys || chip.state == ChipState::Shown { p.accent } else { p.border };
-        lenz_gpui::popup::field(window, bx, by, bw, bh, edge, fill);
-        let text = cut(&chip.text(), bw - 2.0 * char_w + 0.5);
-        let label = lenz_content::wrap::width(&chip.label).min(lenz_content::wrap::width(&text));
-        let (name, note) = text.split_at(text.char_indices().scan(0, |used, (i, c)| { let from = *used; *used += lenz_content::wrap::width(c.encode_utf8(&mut [0; 4])); Some((i, from)) })
-            .find(|(_, from)| *from >= label).map_or(text.len(), |(i, _)| i));
-        lenz_gpui::text(window, cx, m, bx + char_w, by, name, if chip.state == ChipState::Off { quiet(p, fill) } else { p.fg });
-        lenz_gpui::text(window, cx, m, bx + (1 + label) as f32 * char_w, by, note, quiet(p, fill));
-    }
-    let columns = |right: bool| match (l.divider, right) {
-        (Some(d), false) => (x + PAD, x0 + d - PAD),
-        (Some(d), true) => (x0 + d + PAD, x + w - PAD),
-        (None, _) => (x + PAD, x + w - PAD),
-    };
-    for (n, pair) in l.heads.1.iter().enumerate() {
-        for (right, head) in pair.iter().enumerate() {
-            let Some((text, bad)) = head else { continue };
-            let (from, to) = columns(right == 1);
-            let (y, shown) = (y0 + l.heads.0 + n as f32 * line_h(), cut(text, to - from));
-            match l.waits.iter().find(|(head, _)| head == text) {
-                Some((_, elapsed)) => chat::paint_light(window, cx, m, p, (from, y), &shown, p.sidebar_bg, *elapsed),
-                None => lenz_gpui::text(window, cx, m, from, y, &shown, if *bad { failed } else { dim }),
-            }
-        }
-    }
-    let (body_x, body_y, body_w, body_h) = at(&l.body);
-    if let Some(d) = l.divider {
-        let from = y0 + l.heads.0;
-        lenz_gpui::fill(window, x0 + d, from, 1.0, body_y + body_h - from, p.border);
-    }
-    if let Some(b) = &l.original {
-        let (ox, oy, ow, oh) = at(b);
-        let digits = l.lines.last().map_or(1, |line| line.number.to_string().len());
-        let lit = rows::lit(p, p.sidebar_bg);
-        window.with_content_mask(Some(gpui::ContentMask { bounds: rect(ox, oy, ow, oh) }), |window| {
-            for (n, line) in l.lines.iter().enumerate() {
-                let y = oy + n as f32 * line_h();
-                if line.lit { lenz_gpui::fill(window, ox, y, ow, line_h(), lit); }
-                let on = if line.lit { lit } else { p.sidebar_bg };
-                let number = format!("{:>digits$} {}", line.number, line.fade.map_or(" ", fade_mark));
-                lenz_gpui::text(window, cx, m, ox + PAD, y, &number, if line.lit { legible(p, p.accent, on) } else { quiet(p, on) });
-                lenz_gpui::text(window, cx, m, ox + PAD + (digits + 3) as f32 * char_w, y, &line.text, if line.fade.is_some() { quiet(p, on) } else { p.fg });
-            }
-        });
-        lenz_gpui::popup::scrollbar(window, ox, oy, ow, oh, lenz_gpui::popup::Scrolled { total: l.lines_count, first: l.lines_first, visible: l.visible }, p);
-    }
-    window.with_content_mask(Some(gpui::ContentMask { bounds: rect(body_x, body_y, body_w, body_h) }), |window| {
-        let (from, _) = columns(l.original.is_some());
-        for (n, (text, bad)) in l.notes.iter().enumerate() {
-            lenz_gpui::text(window, cx, m, from, body_y + n as f32 * line_h(), text, if *bad { failed } else { dim });
-        }
-        let picked = if l.focused && !l.chips.iter().any(|(_, _, keys)| *keys) { p.selected_bg } else { p.fold_bg };
-        for (k, (_, row)) in l.rows.iter().enumerate() {
-            let y = body_y + k as f32 * line_h();
-            let holds = |cell: Option<&Cell>| cell.is_some_and(|c| Some((c.run, c.line)) == l.selected);
-            // A line only the first Case has reads as deleted, one only the second has as inserted, as in a diff.
-            let bg = |cell: Option<&Cell>| match (row.compare, row.left.is_some(), row.right.is_some()) {
-                _ if cell.is_none() => p.sidebar_bg,
-                _ if holds(cell) => picked,
-                (true, true, false) => Tint::First.colors(p).0,
-                (true, false, true) => Tint::Second.colors(p).0,
-                _ => p.sidebar_bg,
-            };
-            let mut side = |cell: Option<&Cell>, parts: Vec<(String, Part)>, (from, to): (f32, f32)| {
-                let (bg, stale) = (bg(cell), cell.is_some_and(|c| c.stale));
-                if bg != p.sidebar_bg { lenz_gpui::fill(window, from - PAD, y, to - from + 2.0 * PAD, line_h(), bg); }
-                paint_parts(window, cx, m, p, char_w, (from, to), y, parts, stale, bg);
-            };
-            if l.divider.is_some() && l.original.is_none() {
-                for (cell, right) in [(row.left.as_ref(), false), (row.right.as_ref(), true)] {
-                    side(cell, row.side(right), columns(right));
-                }
-            } else {
-                let cell = if holds(row.right.as_ref()) { row.right.as_ref() } else { row.first() };
-                side(cell, row.unified(), columns(l.original.is_some()));
-            }
-        }
-    });
-    if !l.rows.is_empty() {
-        lenz_gpui::popup::scrollbar(window, body_x, body_y, body_w, body_h, lenz_gpui::popup::Scrolled { total: l.count, first: l.start, visible: l.visible }, p);
-    }
-    if let Some((y, footer)) = &l.footer {
-        let (mut x, y, right) = (x + PAD, y0 + y, x + w - PAD);
-        let text = cut(&footer.text, right - x);
-        lenz_gpui::text(window, cx, m, x, y, &text, dim);
-        x += (lenz_content::wrap::width(&text) + 2) as f32 * char_w;
-        for (which, text) in &footer.tints {
-            let width = (lenz_content::wrap::width(text) + 2) as f32 * char_w;
-            if x + width > right { break; }
-            let (bg, fg) = which.colors(p);
-            if bg != p.sidebar_bg { rounded(window, rect(x, y + 1.0, width, line_h() - 2.0), bg); }
-            lenz_gpui::text(window, cx, m, x + char_w, y, text, fg);
-            x += width + char_w;
-        }
-    }
-}
-
 impl PickerLayout {
     pub(super) fn paint(&self, window: &mut Window, cx: &mut App, m: Metrics, p: &lenz_content::theme::Palette, x0: f32, y0: f32) {
         let (x, y, w, h) = (x0 + f32::from(self.bounds.origin.x), y0 + f32::from(self.bounds.origin.y), f32::from(self.bounds.size.width), f32::from(self.bounds.size.height));
@@ -395,16 +269,13 @@ impl PickerLayout {
             lenz_gpui::text(window, cx, Metrics { font: &bold, ..m }, x + pad, y + pad, &code_core::chrome::ellipsize(&self.title, cols), p.fg);
             let heading_y = self.rows.first().map_or(y + pad + lh, |(b, _)| y0 + f32::from(b.origin.y) - lh);
             lenz_gpui::text(window, cx, m, x + pad, heading_y, &code_core::chrome::ellipsize(&self.heading, cols), p.dim);
-            for (b, index) in &self.rows {
+            for (n, (b, index)) in self.rows.iter().enumerate() {
                 let (rx, ry, rw) = (x0 + f32::from(b.origin.x), y0 + f32::from(b.origin.y), f32::from(b.size.width));
-                let row = index.unwrap_or(self.labels.len());
+                let row = index.unwrap_or(self.typed_row);
                 let selected = row == self.selected;
                 if selected { lenz_gpui::fill(window, rx, ry, rw, lh, p.menu_selected(bg)); }
                 match index {
-                    Some(i) => {
-                        let label = self.labels.get(*i).map_or("", String::as_str);
-                        lenz_gpui::text(window, cx, m, x + pad, ry, &code_core::chrome::ellipsize(label, cols), p.fg);
-                    }
+                    Some(_) => lenz_gpui::text(window, cx, m, x + pad, ry, self.lines.get(self.first + n).map_or("", |l| &l.1), p.fg),
                     None => {
                         lenz_gpui::text(window, cx, m, x + pad, ry, self.typed_label, p.dim);
                         let fw = (x + w - pad - self.field_x).max(0.0);
@@ -420,7 +291,7 @@ impl PickerLayout {
             }
             if let Some((b, _)) = self.rows.iter().find(|(_, i)| i.is_some()) {
                 lenz_gpui::popup::scrollbar(window, x, y0 + f32::from(b.origin.y), w, self.visible as f32 * lh,
-                    lenz_gpui::popup::Scrolled { total: self.labels.len(), first: self.first, visible: self.visible }, p);
+                    lenz_gpui::popup::Scrolled { total: self.lines.len(), first: self.first, visible: self.visible }, p);
             }
             if let Some(ky) = self.keys { lenz_gpui::text(window, cx, m, x + pad, y0 + ky + 2.0, &code_core::chrome::ellipsize(Picker::KEYS, cols), p.dim); }
             for (b, _, label, enabled) in &self.buttons {

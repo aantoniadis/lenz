@@ -186,6 +186,25 @@ pub enum Text { File(String), Title(usize), Code(usize) }
 /// The colours of one text: which one, the [`mark_of`] it had then, and by line number the colours.
 pub type Painted = (Text, u64, HashMap<u32, LineSpans>);
 
+/// The colours asked for, by the text as it was then; those of a worker that is not done are empty.
+#[derive(Clone, Debug, Default)]
+pub struct Paints(HashMap<Text, (u64, HashMap<u32, LineSpans>)>);
+
+impl Paints {
+    /// The colours of `text`, whose mark is `mark`: empty while a worker is at it, None when they were not asked for.
+    pub fn of(&self, text: &Text, mark: u64) -> Option<&HashMap<u32, LineSpans>> { self.0.get(text).filter(|(of, _)| *of == mark).map(|(_, lines)| lines) }
+
+    /// The colours of `text` as it is now are asked for.
+    pub fn ask(&mut self, text: Text, mark: u64) { self.0.insert(text, (mark, HashMap::new())); }
+
+    /// Takes the colours of a text; false for one that reads differently now.
+    pub fn take(&mut self, (text, mark, lines): Painted) -> bool {
+        let Some(asked) = self.0.get_mut(&text).filter(|(of, _)| *of == mark) else { return false };
+        asked.1 = lines;
+        true
+    }
+}
+
 /// What tells a text from another one.
 pub fn mark_of(text: &str) -> u64 {
     use std::hash::{Hash, Hasher};
@@ -230,8 +249,7 @@ pub struct CanvasView {
     snippets: Vec<Snippet>,
     /// By row, the colours of a title that is code.
     titles: Vec<LineSpans>,
-    /// The colours asked for, by the text as it was then; those of a worker that is not done are empty.
-    painted: HashMap<Text, (u64, HashMap<u32, LineSpans>)>,
+    paints: Paints,
     /// The code that shows may not be what the open stops need.
     wants: bool,
     /// The stop the user is on; never a hidden one.
@@ -248,7 +266,7 @@ pub struct CanvasView {
 impl CanvasView {
     pub fn new(canvas: Arc<Canvas>, layout: Layout, marks: Marks) -> CanvasView {
         let asked = canvas.asked.as_ref().and_then(|id| layout.order.iter().position(|i| canvas.nodes.get(*i).is_some_and(|n| n.id == *id)));
-        CanvasView { canvas, layout, marks, snippets: Vec::new(), titles: Vec::new(), painted: HashMap::new(), wants: true, at: asked.unwrap_or(0), stepping: false, open: HashSet::new(), closed: false, hidden: HashSet::new(), generation: 0 }
+        CanvasView { canvas, layout, marks, snippets: Vec::new(), titles: Vec::new(), paints: Paints::default(), wants: true, at: asked.unwrap_or(0), stepping: false, open: HashSet::new(), closed: false, hidden: HashSet::new(), generation: 0 }
     }
 
     /// Shows the canvas as it is now. What is open and hidden and where the user is stays, by the stops' ids; from a stop that
@@ -262,7 +280,7 @@ impl CanvasView {
         let mut near: Vec<usize> = (0..self.rows()).collect();
         near.sort_by_key(|row| (row.abs_diff(self.at), *row));
         let at = near.into_iter().filter_map(now).find(|row| !hidden.contains(row)).or_else(|| (0..layout.order.len()).find(|row| !hidden.contains(row)));
-        *self = CanvasView { canvas, layout, marks, snippets: Vec::new(), titles: Vec::new(), painted: HashMap::new(), wants: true, at: at.unwrap_or(0), stepping: self.stepping, open, closed: self.closed && stays, hidden, generation: self.generation + 1 };
+        *self = CanvasView { canvas, layout, marks, snippets: Vec::new(), titles: Vec::new(), paints: Paints::default(), wants: true, at: at.unwrap_or(0), stepping: self.stepping, open, closed: self.closed && stays, hidden, generation: self.generation + 1 };
     }
 
     pub fn canvas(&self) -> &Arc<Canvas> { &self.canvas }
@@ -290,18 +308,12 @@ impl CanvasView {
         true
     }
 
-    /// The colours of `text`, whose mark is `mark`: empty while a worker is at it, None when they were not asked for.
-    pub fn painted(&self, text: &Text, mark: u64) -> Option<&HashMap<u32, LineSpans>> { self.painted.get(text).filter(|(of, _)| *of == mark).map(|(_, lines)| lines) }
+    pub fn paints(&self) -> &Paints { &self.paints }
 
     /// The colours of `text` as it is now are asked for.
-    pub fn ask(&mut self, text: Text, mark: u64) { self.painted.insert(text, (mark, HashMap::new())); }
+    pub fn ask(&mut self, text: Text, mark: u64) { self.paints.ask(text, mark); }
 
-    /// Takes the colours of a text. Those of a text that reads differently now are dropped.
-    pub fn paint(&mut self, (text, mark, lines): Painted) {
-        let Some(asked) = self.painted.get_mut(&text).filter(|(of, _)| *of == mark) else { return };
-        asked.1 = lines;
-        self.wants = true;
-    }
+    pub fn paint(&mut self, painted: Painted) { self.wants |= self.paints.take(painted); }
 
     /// Takes the stops' values, of a Recording; where their code is stays as it was found.
     pub fn revalue(&mut self, mut marks: Marks) {

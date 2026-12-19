@@ -399,7 +399,7 @@ fn sketch_two_cases_and_compare_alike_in_both_adapters(cx: &mut TestAppContext) 
     // c: the chips pick the second Case; Enter asks the first of them; both Sketches line up.
     p.key("c", KeyCode::Char('c'), KeyModifiers::NONE);
     let compare = p.both(sketch);
-    assert_eq!(chips(&compare), [":pickup · 1 caller", "Other…", "One Case"]);
+    assert_eq!(chips(&compare), [":express", ":pickup · 1 caller", "Other…", "One Case"]);
     p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
     p.settle("the second Sketch", done(1));
     let both = p.both(sketch);
@@ -412,7 +412,7 @@ fn sketch_two_cases_and_compare_alike_in_both_adapters(cx: &mut TestAppContext) 
     }
     // N goes back to the chips, on the compared Case; Other… there and Escape ask nothing and keep both Sketches.
     p.key("n", KeyCode::Char('n'), KeyModifiers::NONE);
-    assert_eq!(p.both(sketch).strip.and_then(|(_, chip)| chip), Some(0));
+    assert_eq!(p.both(sketch).strip.and_then(|(_, chip)| chip), Some(1));
     p.key("right", KeyCode::Right, KeyModifiers::NONE);
     p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
     assert!(p.both(sketch).picker.is_some_and(|x| x.0 == "Compare cost with Case…"));
@@ -581,7 +581,7 @@ fn sketch_class_states_and_compare_alike_in_both_adapters(cx: &mut TestAppContex
 
     // c: Compare with a second state; Enter asks the first one left.
     p.key("c", KeyCode::Char('c'), KeyModifiers::NONE);
-    assert_eq!(chips(&p.both(sketch)), [":new · 1 write", ":shipped · 1 write", "Other…", "One State"]);
+    assert_eq!(chips(&p.both(sketch)), [":paid", ":new · 1 write", ":shipped · 1 write", "Other…", "One State"]);
     p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
     p.settle("the second Sketch", done(1));
     let both = p.both(sketch);
