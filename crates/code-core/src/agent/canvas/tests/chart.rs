@@ -45,7 +45,7 @@ fn sound(v: &CanvasView, canvas: &Canvas, wide: f32, sheet: &Sheet, m: &dyn Meas
         if v.is_open(n) {
             for text in node.value.iter() { assert!(said.contains(&bare(text)), "{name}: {text:?} of {n} in {said}"); }
             let beside = glued(&c.side);
-            for text in node.text.iter() { assert!(said.contains(&bare(text)) || n == v.at() && beside.contains(&bare(text)), "{name}: {text:?} of {n} in {said}"); }
+            for text in node.text.iter().map(|text| text.replace('`', "")) { let text = text.as_str(); assert!(said.contains(&bare(text)) || n == v.at() && beside.contains(&bare(text)), "{name}: {text:?} of {n} in {said}"); }
         }
     }
     assert!(c.high + 0.01 >= floor, "{name}");
@@ -136,6 +136,18 @@ fn what_is_known_so_far_stands_apart_from_its_head() {
     let pieces: Vec<_> = c.stops.iter().flat_map(|s| &s.pieces).collect();
     let head = pieces.iter().position(|p| p.text == "So far").expect("below the code in a narrow window");
     assert_eq!(pieces[head + 1].area.y - pieces[head].area.y - pieces[head].area.h, 6.);
+}
+
+/// An Agent writes names in backticks, which are marks and not words.
+#[test]
+fn the_backticks_around_names_in_a_text_are_not_shown() {
+    let canvas: Canvas = serde_json::from_value(serde_json::json!({"shape": "steps", "title": "Cart", "nodes": [{"id": "a", "title": "`total` in a template", "text": "`limits(&agent)` builds the `Limits`."}]})).unwrap();
+    let v = view(&canvas, true);
+    for (wide, sheet, m) in [(1180., Sheet::window(1.), &Pixels as &dyn Measure), (60., Sheet::cells(), &Columns)] {
+        let c = chart(&v, wide, &sheet, m);
+        let said: Vec<&str> = c.stops[0].pieces.iter().chain(&c.side).map(|p| p.text.trim()).collect();
+        assert!(said.contains(&"limits(&agent) builds the Limits.") && said.contains(&"`total` in a template"), "{said:?}");
+    }
 }
 
 #[test]

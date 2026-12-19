@@ -314,7 +314,8 @@ impl<'a> Pen<'a> {
 
     /// A text of more than one paragraph.
     fn paragraphs(&mut self, face: Face, indent: f32, tone: Tone, text: &str) {
-        let text = visible(text.trim()).replace('\t', " ");
+        // An Agent writes names in backticks.
+        let text = visible(text.trim()).replace('\t', " ").replace('`', "");
         for line in text.split('\n') { self.rows(face, indent, self.s.row(face), &[(tone, line)], &[]); }
     }
 
