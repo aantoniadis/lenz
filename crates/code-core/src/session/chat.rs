@@ -8,7 +8,7 @@
 //! cancelled or older question is dropped. A question that ends without an answer returns to an empty composer.
 use super::*;
 use super::lineage_work::{NO_PROJECT, NO_PROJECT_FILE};
-use crate::agent::chat::{list::{self, ChatList, Entry, Target}, mention::{self, Mention}, rows, Attached, Card, CardKind, ChatView, Kept, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
+use crate::agent::chat::{list::{self, ChatList, Entry, Target}, mention::{self, Mention}, rows, store::{Disk, DiskEvent, Job, Past, Saved, SavedTurn}, Attached, Card, CardKind, ChatView, Kept, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
 use crate::agent::lineage::Status;
 use crate::agent::chat::select::Selection;
 use crate::agent::wait::Wait;
@@ -301,6 +301,10 @@ pub(super) struct ChatEnv {
     last: u64,
     /// The newest ranking for the composer's `@word`: an older one stops and its answer is dropped.
     mention: Arc<AtomicU64>,
+    /// Keeps the conversations on disk; none before there is something to read or write.
+    disk: Option<Disk>,
+    /// It was said that one could not be kept: the next failure likely has the same cause.
+    unsaved: bool,
     /// Each question as sent: its Context Pack and its text.
     #[cfg(any(test, feature = "test-support"))]
     sent: Vec<(String, String)>,
@@ -308,7 +312,7 @@ pub(super) struct ChatEnv {
 
 impl ChatEnv {
     pub(super) fn user(runner: Arc<dyn Runner>) -> ChatEnv {
-        ChatEnv { runner, last: 0, mention: Arc::default(),
+        ChatEnv { runner, last: 0, mention: Arc::default(), disk: None, unsaved: false,
             #[cfg(any(test, feature = "test-support"))]
             sent: Vec::new() }
     }
@@ -350,12 +354,18 @@ impl State {
     /// Whether the pane shows the list of conversations in the transcript's place.
     pub fn chat_listed(&self) -> bool { self.chat_list.is_some() }
 
+    /// Whether the open list has read the conversations on disk.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn chats_read_for_test(&self) -> bool { self.chat_list.as_ref().is_some_and(|l| l.reading.is_none()) }
+
     /// What the list shows: the conversations that hold something and match its filter, the one used last first, then
     /// the row that deletes them all.
     fn chat_entries(&self) -> Vec<Entry> {
         let Some(list) = &self.chat_list else { return Vec::new() };
         let mut entries: Vec<Entry> = self.chat_conversations().filter(|v| !v.blank())
-            .map(|v| Entry { target: Target::Chat(v.id), title: v.title(), used: v.used, going: v.going() }).filter(|e| list.shows(&e.title)).collect();
+            .map(|v| Entry { target: Target::Chat(v.id), title: v.title(), used: v.used, going: v.going() })
+            .chain(list.past.iter().map(|p| Entry { target: Target::Chat(p.id), title: p.title.clone(), used: p.used, going: list::Going::Rests }))
+            .filter(|e| list.shows(&e.title)).collect();
         entries.sort_by_key(|e| std::cmp::Reverse((e.used, match e.target { Target::Chat(id) => id, Target::All => 0 })));
         if !entries.is_empty() && list.filter.trim().is_empty() { entries.push(Entry { target: Target::All, title: "Delete all chats of this project…".into(), used: 0, going: list::Going::Rests }); }
         entries
@@ -403,6 +413,22 @@ impl State {
         // One card for a Sketch panel, whichever Case it shows; none before a Case is picked.
         let v = self.sketch.as_ref().filter(|v| !v.runs.is_empty())?;
         Some((Card::sketch(v), v.runs.iter().any(|r| r.status.running())))
+    }
+
+    /// The card of the open Lineage or Sketch as it stays when that goes, and what the card opens again.
+    fn chat_leaving(&self) -> Option<(Card, Option<Kept>)> {
+        let (live, running) = self.chat_live()?;
+        if !self.chat_conversations().any(|v| v.has_card(live.kind, live.view)) { return None; }
+        let kept = match (&self.lineage, &self.sketch) {
+            (Some(v), _) => Kept::lineage(v),
+            (None, v) => v.as_ref().and_then(Kept::sketch),
+        };
+        let mut card = kept.as_ref().map_or(live, Kept::card);
+        if running {
+            if kept.is_none() { card.notes.clear(); }
+            card.notes.push((CLOSED_EARLY.into(), false));
+        }
+        Some((card, kept))
     }
 
     /// Whether the Lineage or Sketch of that card is the open one.
@@ -461,7 +487,7 @@ impl State {
         let Some(view) = &self.chat else { return 0 };
         if let Some(list) = &self.chat_list {
             let mut hash = std::collections::hash_map::DefaultHasher::new();
-            (self.chat_entries(), &list.filter, list.at, list.asks, crate::recovery::now() / 60).hash(&mut hash);
+            (self.chat_entries(), &list.filter, list.at, list.asks, list.reading.is_some(), crate::recovery::now() / 60).hash(&mut hash);
             return hash.finish();
         }
         // Only a chat that keeps a card reads a view.
@@ -655,7 +681,8 @@ impl Session {
             CommandId::ChatAddExplorerEntry => self.explorer_path().is_none().then_some(NO_ENTRY),
             CommandId::ChatNew => (!self.state.chat_listed() && view.is_none_or(|v| v.turns.is_empty() && v.pinned.is_empty())).then_some(EMPTY),
             CommandId::ChatDelete => self.chat_doomed().is_none().then_some(EMPTY),
-            CommandId::ChatDeleteAll => self.state.chat_conversations().all(ChatView::blank).then_some(NO_CHATS),
+            // Those on disk are known once the list has read them.
+            CommandId::ChatDeleteAll => (!self.chat_deletable(Target::All)).then_some(NO_CHATS),
             CommandId::CancelChat => view.is_none_or(|v| v.running().is_none()).then_some(NOT_RUNNING),
             CommandId::ChatCopyAnswer => view.is_none_or(|v| v.turns.iter().all(|t| t.answer.is_none())).then_some(NO_ANSWER),
             CommandId::ChatCopySelection => self.state.chat_selected_text().is_none().then_some(NO_SELECTION),
@@ -736,7 +763,7 @@ impl Session {
             ChatCommand::New => self.chat_new(),
             ChatCommand::Show(id) => {
                 if self.state.chat.as_ref().is_some_and(|v| v.id == id) { self.state.chat_list = None; return repaint; }
-                let Some(at) = self.state.chats.iter().position(|v| v.id == id) else { return Effect::default() };
+                let Some(at) = self.state.chats.iter().position(|v| v.id == id) else { return self.chat_load(id) };
                 let view = self.state.chats.remove(at);
                 self.chat_show(view)
             }
@@ -757,11 +784,11 @@ impl Session {
             }
             ChatCommand::ListBack => {
                 let Some(list) = self.state.chat_list.as_mut() else { return Effect::default() };
-                if list.asks { list.asks = false; } else if !list.filter.is_empty() { *list = ChatList::default(); } else { self.state.chat_list = None; }
+                if list.asks { list.asks = false; } else if !list.filter.is_empty() { (list.filter, list.cursor, list.at) = Default::default(); } else { self.state.chat_list = None; }
                 repaint
             }
             ChatCommand::Delete(target) => {
-                let Some(target) = target.or_else(|| self.chat_doomed()).filter(|t| match t { Target::Chat(id) => self.state.chat_conversations().any(|v| v.id == *id && !v.blank()), Target::All => !self.state.chat_conversations().all(ChatView::blank) }) else { return Effect::default() };
+                let Some(target) = target.or_else(|| self.chat_doomed()).filter(|t| self.chat_deletable(*t)) else { return Effect::default() };
                 let view = self.state.chat.get_or_insert_with(ChatView::new);
                 view.shown = true;
                 if !self.state.chat_entries().iter().any(|e| e.target == target) { self.chat_list_open(None); }
@@ -769,7 +796,7 @@ impl Session {
                 repaint
             }
             ChatCommand::DeleteNow => {
-                let Some(target) = self.chat_doomed().filter(|_| self.state.chat_list.as_ref().is_some_and(|l| l.asks)) else { return Effect::default() };
+                let Some(target) = self.chat_doomed().filter(|_| self.state.chat_list.as_ref().is_some_and(ChatList::asking)) else { return Effect::default() };
                 self.chat_delete(target)
             }
             ChatCommand::Reopen { kind, view } => self.chat_reopen(kind, view),
@@ -928,23 +955,110 @@ impl Session {
         let Some(of) = self.state.lineage.as_ref().map(|v| v.conversation).or(self.state.sketch.as_ref().map(|v| v.conversation)) else { return };
         let Some(view) = self.state.chats_mut().find(|v| v.id == of) else { return };
         if !view.has_card(card.kind, card.view) { view.push(Turn::card(card)); }
+        self.chat_save(of);
     }
 
     /// Before the open Lineage or Sketch goes (closed, or replaced by another): its card keeps what it showed last,
     /// and the chat what the card opens again.
     pub(super) fn chat_keep_card(&mut self) {
-        let Some((live, running)) = self.state.chat_live() else { return };
-        if !self.state.chat_conversations().any(|v| v.has_card(live.kind, live.view)) { return; }
-        let kept = match (&self.state.lineage, &self.state.sketch) {
-            (Some(v), _) => Kept::lineage(v),
-            (None, v) => v.as_ref().and_then(Kept::sketch),
-        };
-        let mut card = kept.as_ref().map_or(live, Kept::card);
-        if running {
-            if kept.is_none() { card.notes.clear(); }
-            card.notes.push((CLOSED_EARLY.into(), false));
+        let Some((card, kept)) = self.state.chat_leaving() else { return };
+        let Some(view) = self.state.chats_mut().find(|v| v.has_card(card.kind, card.view)) else { return };
+        view.keep(card, kept);
+        let of = view.id;
+        self.chat_save(of);
+    }
+
+    /// The folder of the open project's conversations, named as its places' file is.
+    fn chat_folder(&self) -> Option<PathBuf> {
+        let state = self.places_dir.parent().filter(|dir| !dir.as_os_str().is_empty())?;
+        Some(crate::places::file_for(&state.join("chats"), self.project_real.as_ref()?).with_extension(""))
+    }
+
+    fn chat_disk(&mut self, job: Job) -> bool {
+        let tx = &self.tx;
+        self.chat_env.disk.get_or_insert_with(|| {
+            let tx = tx.clone();
+            Disk::new(move |event| { let _ = tx.send_blocking(Completion::ChatDisk(event)); })
+        }).ask(job)
+    }
+
+    /// Keeps conversation `id` on disk as it is now, once something was asked in it. The card of an open Lineage or
+    /// Sketch is kept as if that closed now: Lenz may end before it does.
+    fn chat_save(&mut self, id: u64) {
+        let Some(folder) = self.chat_folder() else { return };
+        let Some(view) = self.state.chat_conversations().find(|v| v.id == id && !v.turns.is_empty()) else { return };
+        let open = view.has_cards().then(|| self.state.chat_leaving()).flatten();
+        let turns = view.turns.iter().map(|t| match (&t.card, &open) {
+            (Some(card), Some((now, kept))) if (card.kind, card.view) == (now.kind, now.view) => SavedTurn::of(&Turn { words: kept.as_ref().and_then(Kept::told), ..Turn::card(now.clone()) }),
+            _ => SavedTurn::of(t),
+        }).collect();
+        let saved = Saved { title: view.title(), used: view.used, turns };
+        if !self.chat_disk(Job::Save { id, folder, saved }) { self.chat_unsaved("The chat could not be saved: Lenz could not start a worker thread".into()); }
+    }
+
+    fn chat_unsaved(&mut self, why: String) {
+        if !std::mem::replace(&mut self.chat_env.unsaved, true) { self.state.messages.push(why); }
+    }
+
+    /// After a report about the open Lineage or Sketch, or a Recording: what it came to is kept with its conversation.
+    pub(super) fn chat_save_result(&mut self) {
+        let Some((card, false)) = self.state.chat_live() else { return };
+        let of = self.state.chat_conversations().find(|v| v.has_card(card.kind, card.view)).map(|v| v.id);
+        if let Some(of) = of { self.chat_save(of); }
+    }
+
+    /// Reads a listed conversation of an earlier run, to show it.
+    fn chat_load(&mut self, id: u64) -> Effect {
+        let Some(list) = self.state.chat_list.as_mut().filter(|l| l.opening != Some(id)) else { return Effect::default() };
+        let Some(file) = list.past.iter().find(|p| p.id == id).map(|p| p.file.clone()) else { return Effect::default() };
+        (list.opening, list.at) = (Some(id), Some(Target::Chat(id)));
+        self.chat_disk(Job::Load { id, file });
+        Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// The conversations' thread answered. What another list asked for, or one that closed since, is dropped.
+    pub(super) fn chat_disk_done(&mut self, event: DiskEvent) -> Effect {
+        match event {
+            DiskEvent::Listed { seq, found } => {
+                if self.state.chat_list.as_ref().is_none_or(|l| l.reading != Some(seq)) { return Effect::default(); }
+                let past = found.into_iter().map(|(file, title, used)| Past { id: self.chat_env.number(), file, title, used }).collect();
+                let Some(list) = self.state.chat_list.as_mut() else { return Effect::default() };
+                (list.past, list.reading) = (past, None);
+                let entries = self.state.chat_entries();
+                if let Some(list) = self.state.chat_list.as_mut() { list.asks &= entries.iter().any(|e| Some(e.target) == list.at); }
+            }
+            DiskEvent::Loaded { id, result } => {
+                let Some(list) = self.state.chat_list.as_mut().filter(|l| l.opening == Some(id)) else { return Effect::default() };
+                list.opening = None;
+                match result {
+                    Ok((used, mut turns)) => {
+                        // The numbers of its questions are this session's, in their order; an Agent is told them.
+                        for turn in turns.iter_mut().filter(|t| t.card.is_none()) { turn.request = self.chat_env.number(); }
+                        return self.chat_show(ChatView { id, used, turns, ..ChatView::new() });
+                    }
+                    Err(why) => self.state.messages.push(format!("The chat could not be opened: {why}")),
+                }
+            }
+            DiskEvent::Failed(why) => self.chat_unsaved(why),
         }
-        if let Some(view) = self.state.chats_mut().find(|v| v.has_card(card.kind, card.view)) { view.keep(card, kept); }
+        Effect { repaint: true, ..Effect::default() }
+    }
+
+    /// Waits until what was asked of the conversations' thread is done.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn chat_flush_for_test(&mut self) {
+        let (done, wait) = std::sync::mpsc::channel();
+        if self.chat_env.disk.is_some() && self.chat_disk(Job::Flush(done)) { let _ = wait.recv_timeout(std::time::Duration::from_secs(10)); }
+    }
+
+    /// Whether there is something `target` stands for. Until the list has read the project's folder, there may be.
+    fn chat_deletable(&self, target: Target) -> bool {
+        let list = self.state.chat_list.as_ref();
+        let past = list.map_or(&[][..], |l| &l.past);
+        match target {
+            Target::Chat(id) => self.state.chat_conversations().any(|v| v.id == id && !v.blank()) || past.iter().any(|p| p.id == id),
+            Target::All => !self.state.chat_conversations().all(ChatView::blank) || !past.is_empty() || list.is_none_or(|l| l.reading.is_some()) && self.chat_folder().is_some(),
+        }
     }
 
     /// Opens the closed Lineage or Sketch of a card again, without asking the Agent. It takes the open one's place,
@@ -999,9 +1113,13 @@ impl Session {
         Effect { repaint: true, ..Effect::default() }
     }
 
-    /// Opens the list at `at`, in the transcript's and the composer's place.
+    /// Opens the list at `at`, in the transcript's and the composer's place. The conversations of earlier runs join it
+    /// once they are read.
     fn chat_list_open(&mut self, at: Option<Target>) {
-        self.state.chat_list = Some(ChatList { at, ..ChatList::default() });
+        let seq = self.chat_env.number();
+        let open = self.state.chat_conversations().map(|v| v.id).collect();
+        let reads = self.chat_folder().is_some_and(|folder| self.chat_disk(Job::List { seq, folder, open }));
+        self.state.chat_list = Some(ChatList { at, reading: reads.then_some(seq), ..ChatList::default() });
         if let Some(view) = self.state.chat.as_mut() { view.selection = None; }
     }
 
@@ -1022,9 +1140,11 @@ impl Session {
         }
     }
 
-    /// Deletes a conversation, or every one that holds something: its question stops and its Agent process ends. An
-    /// empty one takes the shown one's place, and the list stays open.
+    /// Deletes a conversation, or every one that is listed, here and on disk: its question stops and its Agent process
+    /// ends. An empty one takes the shown one's place, and the list stays open.
     fn chat_delete(&mut self, target: Target) -> Effect {
+        let past = self.state.chat_list.take().map(|l| l.past).unwrap_or_default();
+        let (gone, past): (Vec<Past>, Vec<Past>) = past.into_iter().partition(|p| target == Target::All || target == Target::Chat(p.id));
         let doomed: Vec<(u64, String)> = self.state.chat_conversations().filter(|v| !v.blank() && (target == Target::All || target == Target::Chat(v.id))).map(|v| (v.id, v.title())).collect();
         for (id, _) in &doomed {
             let gone = if self.state.conversation() == *id {
@@ -1041,16 +1161,18 @@ impl Session {
         for of in self.state.lineage.as_mut().map(|v| &mut v.conversation).into_iter().chain(self.state.sketch.as_mut().map(|v| &mut v.conversation)) {
             if doomed.iter().any(|(id, _)| id == of) { *of = now; }
         }
-        self.state.chat_list = Some(ChatList::default());
-        self.state.messages.push(match &doomed[..] {
-            [(_, title)] => format!("Deleted the chat “{}”", crate::chrome::ellipsize(title, 40)),
-            more => format!("Deleted {} chats of this project", more.len()),
+        self.chat_disk(Job::Delete { open: doomed.iter().map(|(id, _)| *id).collect(), files: gone.iter().map(|p| p.file.clone()).collect() });
+        self.state.chat_list = Some(ChatList { past, ..ChatList::default() });
+        let titles: Vec<&str> = doomed.iter().map(|(_, title)| &**title).chain(gone.iter().map(|p| &*p.title)).collect();
+        self.state.messages.push(match titles[..] {
+            [title] => format!("Deleted the chat “{}”", crate::chrome::ellipsize(title, 40)),
+            _ => format!("Deleted {} chats of this project", titles.len()),
         });
         Effect { repaint: true, ..Effect::default() }
     }
 
     /// Forgets every conversation, stopping what runs: another project folder opens, whose files neither the turns nor
-    /// the references would be about. The pane stays as it is, and so does the composer's text.
+    /// the references would be about. What was asked stays on disk, for the list. The pane stays as it is, and so does the composer's text.
     pub(super) fn forget_chats(&mut self) {
         // Lineage, Sketch and Recording ask in a conversation too, whether or not the chat was opened; a question of
         // theirs that runs keeps it until it is done.
@@ -1091,6 +1213,8 @@ impl Session {
             view.draft = question;
             view.cursor = field_edit::Cursor::default();
         }
+        let of = view.id;
+        self.chat_save(of);
         if let Some(why) = why { self.chat_news(request, &format!("has no answer: {why}")); }
     }
 
@@ -1221,6 +1345,10 @@ impl Session {
                 if unsent > 0 { report.push_str(&format!(". The {} oldest turn{} did not fit and went unsent", unsent, if unsent == 1 { "" } else { "s" })); }
                 turn.report = Some(report.clone());
                 turn.show(answer);
+                let Some(view) = self.state.chats_mut().find(|v| v.turn(request).is_some()) else { return repaint };
+                view.used = crate::recovery::now();
+                let of = view.id;
+                self.chat_save(of);
                 if !self.chat_news(request, &format!("is answered: {report}")) { self.state.messages.push(format!("Chat: {report}")); }
                 repaint
             }
@@ -1229,7 +1357,7 @@ impl Session {
 
     /// Runs the Agent once the question may be sent.
     fn chat_run(&mut self, request: u64, agent: Agent, given: Given, question: String) -> Effect {
-        let Some(cancel) = self.state.chat_conversations().find(|v| v.turn(request).is_some()).map(|v| v.cancel.clone()) else { return Effect::default() };
+        let Some((of, cancel)) = self.state.chat_conversations().find(|v| v.turn(request).is_some()).map(|v| (v.id, v.cancel.clone())) else { return Effect::default() };
         let Some(turn) = self.state.chat_turn(request).filter(|t| t.status.running()) else { return Effect::default() };
         turn.status = Status::Asking { agent: agent.id.clone() };
         turn.wait = Wait::default();
@@ -1237,6 +1365,8 @@ impl Session {
         turn.sent = true;
         // From here the log is what the Agent does, which the status line shows.
         turn.log.clear();
+        // Asked: should Lenz end before the answer, the question is kept.
+        self.chat_save(of);
         #[cfg(any(test, feature = "test-support"))]
         self.chat_env.sent.push((lenz_agent::context::render(&given.pack), given.replayed(&question)));
         let Some(workspace) = self.agent_workspace() else { return self.chat_done(request, ChatEvent::Failed(NO_PROJECT.into())) };

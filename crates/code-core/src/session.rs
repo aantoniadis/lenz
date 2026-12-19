@@ -2117,6 +2117,9 @@ pub enum Completion {
     /// What the `@word` in the chat's composer offers, for ranking `seq` over project `generation`.
     #[cfg(feature = "ai")]
     ChatMention { generation: u64, seq: u64, hits: Vec<crate::agent::chat::Reference> },
+    /// The conversations on disk were listed, one was read, or something failed.
+    #[cfg(feature = "ai")]
+    ChatDisk(crate::agent::chat::store::DiskEvent),
     /// A Recording's work reported, for request `request`.
     #[cfg(feature = "ai")]
     Recording { request: u64, event: RecordingEvent },
@@ -2306,6 +2309,8 @@ impl Input {
                 Completion::Chat { .. } => "chat",
                 #[cfg(feature = "ai")]
                 Completion::ChatMention { .. } => "chat mention",
+                #[cfg(feature = "ai")]
+                Completion::ChatDisk(_) => "chat disk",
                 #[cfg(feature = "ai")]
                 Completion::Recording { .. } => "recording",
                 Completion::ExplorerCopied { .. } => "explorer copy",
@@ -8636,15 +8641,32 @@ impl Session {
             #[cfg(feature = "ai")]
             Completion::Agents { dialog, done } => self.agents_done(dialog, done),
             #[cfg(feature = "ai")]
-            Completion::Lineage { request, event } => self.lineage_done(request, event),
+            Completion::Lineage { request, event } => {
+                let progress = matches!(event, LineageEvent::Progress(_));
+                let effect = self.lineage_done(request, event);
+                if !progress { self.chat_save_result(); }
+                effect
+            }
             #[cfg(feature = "ai")]
-            Completion::Sketch { request, event } => self.sketch_done(request, event),
+            Completion::Sketch { request, event } => {
+                let progress = matches!(event, SketchEvent::Progress(_));
+                let effect = self.sketch_done(request, event);
+                if !progress { self.chat_save_result(); }
+                effect
+            }
             #[cfg(feature = "ai")]
             Completion::Chat { request, event } => self.chat_done(request, event),
             #[cfg(feature = "ai")]
             Completion::ChatMention { generation, seq, hits } => self.chat_mentioned(generation, seq, hits),
             #[cfg(feature = "ai")]
-            Completion::Recording { request, event } => self.recording_done(request, event),
+            Completion::ChatDisk(event) => self.chat_disk_done(event),
+            #[cfg(feature = "ai")]
+            Completion::Recording { request, event } => {
+                let progress = matches!(event, RecordingEvent::Progress(_));
+                let effect = self.recording_done(request, event);
+                if !progress { self.chat_save_result(); }
+                effect
+            }
             Completion::ArchiveListed(listed) => self.archive_listed(listed),
             Completion::ArchiveLoaded(loaded) => self.archive_loaded(*loaded),
             Completion::ArchiveSaved(saved) => self.archive_saved(*saved),
@@ -12812,6 +12834,9 @@ impl Session {
             }
         }
         self.checkpoint_workspace();
+        // The open Lineage or Sketch stays in its conversation as it is now.
+        #[cfg(feature = "ai")]
+        self.chat_keep_card();
         // The shown file is left at exit; the saver (a field) drops after this body and writes it.
         if let Some(id) = self.state.active {
             self.release(id);

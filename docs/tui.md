@@ -428,13 +428,16 @@ pi's models may come from them, but a tool they add cannot run and a dialog they
 sending a project's code, once for each model, Local Agents Only refuses it, and values a Recording saw are not sent to
 it. A local server set up as an OpenAI-compatible endpoint has none of these limits.
 
-**Claude Code and Pi run as one conversation.** Lineage, Sketch, Recording and the chat ask the same running process, so
-a later question is sent only what that conversation was not given yet, and is told which of the files it knows changed
+**Claude Code and Pi run as one process for each chat.** A Lineage, Sketch or Recording asks the same running process as
+the chat that was shown when it started, so
+a later question is sent only what that process was not given yet, and is told which of the files it knows changed
 since. It starts at the first question, never with the app, and holds about 150 to 170 MiB while it rests. One
-question runs at a time: a chat question asked while a Lineage or a Sketch runs waits (`Waiting for the question before
-this one`), and the other way round. Cancel stops the question and keeps the conversation. It ends with **New Chat**,
-opening another folder, turning AI Features off, closing the window, or an hour without a question, and once it holds
-100,000 tokens or Pi summarized it; a changed Agent or model starts its own. The next question then starts a new conversation, with the
+question of a chat runs at a time: a chat question asked while that chat's Lineage or Sketch runs waits (`Waiting for
+another question to finish…`), and the other way round; the questions of other chats run beside it. A window runs at
+most four processes: one more ends the one that rested longest, and while four work it waits. Cancel stops the question
+and keeps the process. It ends when its chat is deleted, with opening another folder, turning AI Features off, closing
+the window, or an hour without a question, and once it holds
+100,000 tokens or Pi summarized it; a changed Agent or model starts its own. The next question then starts a new process, with the
 chat's earlier turns as text. Codex, OpenRouter and local servers start afresh with each question.
 
 An Agent's **Token limit per question** (200,000 unless set) counts what a question adds: the text sent, what the
@@ -557,12 +560,28 @@ attached file or line that does not exist fails the question before it is sent. 
 endpoint in **Guided** mode) is sent the code, since it can read nothing: what the user attached first, the editor's file
 last and shortened around the caret, and for a folder the names of its first forty files.
 
-The earlier turns of the conversation go with each question while they fit, or stay in Claude Code's
-running conversation. The answer is Markdown
+The earlier turns of the conversation go with each question while they fit, or stay with Claude Code's or Pi's
+running process. The answer is Markdown
 with the lines it cites; a cited line opens at the line it had when the answer came. **Cancel Chat Answer** stops a
-running question, **New Chat** starts over and keeps the typed text, and **Copy Chat Answer** copies the newest
-answer as the Agent wrote it. A conversation keeps its newest sixty turns, runs beside a Lineage or a Sketch, and is
-not kept across restarts. The answer arrives whole, not as it is written.
+running question, **New Chat** starts another conversation with the typed text, and **Copy Chat Answer** copies the newest
+answer as the Agent wrote it. A conversation keeps its newest sixty turns and runs beside a Lineage or a Sketch. The
+answer arrives whole, not as it is written.
+
+A project has any number of conversations. New Chat leaves the one before it working; when its answer comes, the status
+line says so and **Chats** counts it (`Chats (1)`) until it is shown. **Chats…** (the pane's **Chats**) lists them in the
+pane, the one used last first, each with how long ago that was or what it does now. Typing filters them by their names,
+which are their first questions; Up, Down, Page Up, Page Down and the wheel move, Enter or a click opens one, and Escape
+clears the filter and then goes back. Delete, or a row's **×**, asks in the list itself before it deletes; the last row,
+or **Delete All Chats of This Project…** in the menu, deletes them all. **Delete Chat…** there is about the one that is shown.
+
+Conversations are kept when Lenz ends. It starts with an empty one, and the list has the others, which nothing reads
+before it opens. Each is a private file (0600) in `chats/` of Lenz Code's state folder (`$XDG_STATE_HOME/lenz-code`),
+never in the project, in plain text: the questions, the names of what was attached, the answers with the lines they
+cite, and how each question ended. It is written when a question goes to the Agent and when it ends; one that still ran
+when Lenz ended comes back as cancelled. The question being typed, the attached references and the log of a run are not
+kept. Nothing is deleted by itself, and turning AI Features off leaves the files: Delete All Chats of This Project… removes them. Two
+windows can open the same conversation; once both asked something in it, each goes on in a file of its own. A message
+says when one cannot be written or read.
 
 A Lineage or a Sketch asked while there is a chat (from the pane, the menu or a key) leaves a card in the
 conversation: what was asked, and how it went (`Asking local…`, `4 steps`, the failure). The card of the open
@@ -570,20 +589,22 @@ Lineage or Sketch reads that from the view each time it is drawn, and its **Open
 its tab to the front with the keys. When the view is closed or replaced by another, the same
 control opens it again as it was, without asking the Agent, and marks the steps or lines whose code changed since; it
 takes the open view's place, whose own card keeps it, but not while that one's question or Recording runs. A view
-closed while its Agent still worked says so and has nothing to open; of a Compare, the answered Case opens. The chat
-keeps a closed view as long as its card: New Chat, another folder, or turning AI Features off forgets both. A card is
+closed while its Agent still worked says so and has nothing to open; of a Compare, the answered Case opens. A closed
+view is kept as long as its card while Lenz runs, until another folder opens or AI Features are turned off. After that
+the card keeps what it showed in words, without recorded values, and cannot open it: ask again to see it. A card is
 no question: nothing is sent for it, it does not hold up a question, and it counts among the sixty turns.
 
 A later question knows what the card's view shows, open or closed, at its place in the conversation: a Lineage's steps
 with their lines, values and what happens there, a Sketch's lines for each answered Case, what changed in the code
-since, and which step or line of an open one is selected. One without an answer adds nothing. They share the quarter
+since, and which step or line of an open one is selected. Of a card from before a restart it is told the words, and
+that the code may have changed. One without an answer adds nothing. They share the quarter
 of the Agent's budget that earlier turns get; a long one goes with its first rows and says so. The first-send
 confirmation counts them. A value from **Record Values…** comes from a run on this machine, so only an Agent on this
 machine is given it: any other gets the example it replaced. What that Agent then writes about it is part of the
 conversation, which goes to the Agent you ask next: start a New Chat before asking a remote one if it must not.
 
-The GUI draws the chat as a pane at the window's right, beside the files and above the panels: a title row with **New
-Chat** and **×**, the conversation, the references as chips, the composer and under it **← Trace back**,
+The GUI draws the chat as a pane at the window's right, beside the files and above the panels: a title row with the
+conversation's name, **Chats**, **New Chat** and **×**, the conversation, the references as chips, the composer and under it **← Trace back**,
 **Trace forward →** and **Sketch**. Those three run Where Did This Come From?, Where Does This Go? and Sketch for
 Case… on the name or the method at the caret in the file; the view that opens takes the keys, and one that cannot run
 says why in the status line and leaves the keys in the composer. The line over them names what the two traces would
@@ -603,7 +624,7 @@ pointer moves. What a running question says (its steps, what the Agent does now 
 and the tokens) changes under a selection, which then goes. While the pane has the keys, Find Action, F10 and the chat's own commands run, and other global
 shortcuts wait until Escape. A menu opened from the composer and dismissed with Escape returns the keys to it, as
 the first-send confirmation does, so what is typed next never lands in the document. One of the chat's own commands
-chosen from that menu (New Chat, Cancel Chat Answer, Copy Chat Answer, Copy Chat Selection, Widen Chat, Narrow Chat) leaves the keys in the
+chosen from that menu (New Chat, Chats…, Delete Chat…, Delete All Chats of This Project…, Cancel Chat Answer, Copy Chat Answer, Copy Chat Selection, Widen Chat, Narrow Chat) leaves the keys in the
 composer, AI Chat chosen there hides the pane, and any other command takes the keys where it goes. A press outside
 the menu ends it where the press landed. Another panel that takes the keys (the explorer, Logs, the terminal, a
 Lineage, a Sketch) has them until it lets go, and then the text has them: the pane takes the keys only by a press in
@@ -648,6 +669,8 @@ The AI features are replayed through both adapters with the same keys and comman
   menu the composer opened, press Copy, a cited line, the chips and their ×, Add Selection to Chat, Cancel a running
   answer and drop the late one, New Chat, then hide the pane from the menu and with ×. Each adapter's own drawn
   controls are pressed, and who has the keys is compared after each step.
+- Several chats: ask in two, filter the list and open one with Enter and with a click, Delete All Chats of This Project… with Keep, then
+  Delete from the keys and from a row's ×. A chat known only from disk: list it, open it, and delete it.
 - Asking from the chat: press ← Trace back with the caret on no name and then on one, compare the card while the Agent
   works and when it has answered, take the keys back with AI Chat, press the card's Open Lineage, close the Lineage's
   tab, open it again from its card and with Go to Lineage or Sketch, and ask about it in the chat. A Sketch asked from the pane is covered by each adapter's own tests.

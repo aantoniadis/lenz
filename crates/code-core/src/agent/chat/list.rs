@@ -5,6 +5,7 @@ use lenz_content::field_edit;
 use lenz_content::wrap;
 
 use super::rows::{self, Mark, Row, RowKind};
+use super::store::Past;
 
 /// The composer's text while the list is open and nothing is typed.
 pub const PLACEHOLDER: &str = "Filter chats";
@@ -32,10 +33,19 @@ pub struct ChatList {
     pub at: Option<Target>,
     /// That row asks whether to delete.
     pub asks: bool,
+    /// The conversations on disk that are not open in this session, the one used last first.
+    pub past: Vec<Past>,
+    /// The request that still reads them.
+    pub reading: Option<u64>,
+    /// The one being read to be shown.
+    pub opening: Option<u64>,
 }
 
 impl ChatList {
-    pub fn hint(&self) -> &'static str { if self.asks { ASKING } else { HINT } }
+    pub fn hint(&self) -> &'static str { if self.asking() { ASKING } else { HINT } }
+
+    /// Whether the question to delete shows. It waits for the conversations on disk: how many go is what it says.
+    pub fn asking(&self) -> bool { self.asks && self.reading.is_none() }
 
     /// The highlighted one of `entries`.
     pub fn index(&self, entries: &[Entry]) -> usize { entries.iter().position(|e| Some(e.target) == self.at).unwrap_or(0) }
@@ -88,7 +98,8 @@ pub fn rows(entries: &[Entry], list: &ChatList, now: u64, cols: usize) -> Vec<Ro
     let cols = cols.max(1);
     let mut out = Vec::new();
     let chats = entries.iter().filter(|e| e.target != Target::All).count();
-    if chats == 0 { rows::wrap_plain(0, RowKind::Note, if list.filter.trim().is_empty() { "No chats in this project yet." } else { "No chat has these words in its name." }, cols, &mut out); }
+    let none = if list.reading.is_some() { "Looking for this project’s chats…" } else if list.filter.trim().is_empty() { "No chats in this project yet." } else { "No chat has these words in its name." };
+    if chats == 0 { rows::wrap_plain(0, RowKind::Note, none, cols, &mut out); }
     let highlighted = list.index(entries);
     for (n, entry) in entries.iter().enumerate() {
         let at = n == highlighted;
@@ -104,7 +115,7 @@ pub fn rows(entries: &[Entry], list: &ChatList, now: u64, cols: usize) -> Vec<Ro
             live.marks.push((0..live.text.len(), Mark::Chat(id)));
             out.push(live);
         }
-        if at && list.asks {
+        if at && list.asking() {
             let question = match (entry.target, chats) {
                 (Target::Chat(_), _) => "Delete this chat? It cannot be brought back.".into(),
                 (Target::All, 1) => "Delete 1 chat? It cannot be brought back.".into(),

@@ -1048,6 +1048,7 @@ fn gui_chats_are_listed_in_the_pane_filtered_scrolled_opened_and_deleted(cx: &mu
     let l = layout(&mut v);
     assert!(l.rows[l.first..].iter().take(l.visible).any(|r| r.kind == RowKind::Chat { at: true } && r.text.starts_with("Question 12?")), "{} of {:?}", l.first, l.rows.len());
     for _ in 0..40 { v.simulate_event(gpui::ScrollEvent { position: l.body.center(), delta: gpui::ScrollDelta::Lines(gpui::point(0.0, 3.0)), ..Default::default() }); }
+    settle(cx, &f, |r| r.session().state().chats_read_for_test());
     let cross = control(&mut v, &f, ChatHit::Delete(Target::Chat(ids[38])));
     v.simulate_mouse_move(cross, None, Modifiers::default());
     draw(&mut v);
@@ -1073,5 +1074,34 @@ fn gui_chats_are_listed_in_the_pane_filtered_scrolled_opened_and_deleted(cx: &mu
             assert!(l.buttons.iter().all(|(b, ..)| b.left() >= l.bounds.left() && b.right() <= l.bounds.right()), "{w}x{h}");
         });
     }
+    unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_a_chat_of_an_earlier_run_is_read_when_the_list_opens_and_goes_on(cx: &mut TestAppContext) {
+    let (f, root) = chat_fixture(cx, vec![answer("It is cast.", &[("cart.rb", 3, 3)])]);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1100.0), px(640.0)));
+    draw(&mut v);
+    open_chat(&mut v, &f);
+    ask(cx, &mut v, &f, "Why to_i?");
+    // Another folder forgets the conversation, as the end of Lenz does: what is left of it is on disk.
+    let other = f.dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    for folder in [other, root.clone()] { f.view.update(&mut v, |r, cx| r.dispatch(Command::OpenRoot(folder), cx)); }
+    draw(&mut v);
+    assert!(!rows(&mut v, &f).iter().any(|(_, text)| text.contains("to_i")));
+    let chats = control(&mut v, &f, ChatHit::Chats);
+    v.simulate_click(chats, Modifiers::default());
+    settle(cx, &f, |r| r.session().state().chats_read_for_test());
+    let listed = rows(&mut v, &f);
+    assert!(listed.len() == 2 && listed[0].1.starts_with("Why to_i?"), "{listed:?}");
+    v.simulate_keystrokes("enter");
+    settle(cx, &f, |r| !r.session().state().chat_listed());
+    assert!(rows(&mut v, &f).iter().any(|(_, text)| text == "It is cast."));
+    v.simulate_keystrokes("escape");
+    open_chat(&mut v, &f);
+    ask(cx, &mut v, &f, "And then?");
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().chat().unwrap().turns.len()), 2);
     unchanged(cx, &f, &root);
 }

@@ -841,6 +841,7 @@ fn chats_are_listed_filtered_opened_and_deleted_alike_in_both_adapters(cx: &mut 
     // From the menu, Delete All shows the list and asks there; Keep, then a press on a row.
     let asks = |s: &Session| s.state().chat_rows(60).iter().any(|r| r.text == "Delete 2 chats? They cannot be brought back.");
     p.command(CommandId::ChatDeleteAll);
+    p.settle("the chats on disk", |s| s.state().chats_read_for_test());
     assert!(p.both(asks) && p.chat_keys());
     p.press(ChatHit::Keep);
     assert!(!p.both(asks));
@@ -848,6 +849,7 @@ fn chats_are_listed_filtered_opened_and_deleted_alike_in_both_adapters(cx: &mut 
     assert_eq!(p.both(|s| s.state().chat().map(|c| c.id)), Some(ids[1]));
     // Delete from the keys, answered with Enter: the list stays with the other one.
     p.command(CommandId::ChatList);
+    p.settle("the chats on disk", |s| s.state().chats_read_for_test());
     p.key("delete", KeyCode::Delete, KeyModifiers::NONE);
     p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(p.both(listed), [row(true, "Why to_i?"), row(false, all)]);
@@ -856,5 +858,40 @@ fn chats_are_listed_filtered_opened_and_deleted_alike_in_both_adapters(cx: &mut 
     assert_eq!(p.both(|s| (listed(s), s.state().chat_rows(60)[0].text.clone())), (Vec::new(), "No chats in this project yet.".into()));
     p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
     assert!(!p.both(|s| s.state().chat_listed()) && p.chat_keys());
+    assert_eq!(p.files(), before, "the chats changed no file");
+}
+
+#[gpui::test]
+fn a_chat_on_disk_opens_and_is_deleted_alike_in_both_adapters(cx: &mut TestAppContext) {
+    use code_core::session::ChatHit;
+    let reply = serde_json::json!({"answer": "It is cast.", "cites": []}).to_string();
+    let (mut p, _agents) = pair_with(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], &[], &[], &[reply], None, "cart.rb");
+    let before = p.files();
+    p.command(CommandId::AiChat);
+    p.typed("Why to_i?");
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the answer", |s| s.state().chat().is_some_and(|c| c.turns.len() == 1 && c.running().is_none()));
+    // After another folder, this one knows the conversation only from disk.
+    let [gui, tui] = p.roots.clone();
+    let others = [gui.with_file_name("other"), tui.with_file_name("other")];
+    for other in &others { std::fs::create_dir_all(other).unwrap(); }
+    for [g, t] in [others, [gui, tui]] {
+        p.gui.update(&mut p.visual, |v, cx| v.dispatch_for_test(Command::OpenRoot(g), cx));
+        p.tui.dispatch(Command::OpenRoot(t));
+    }
+    let shown = |s: &Session| (s.state().chat_title(), s.state().chat_rows(60).into_iter().map(|r| r.text).collect::<Vec<_>>());
+    assert!(!p.both(shown).1.iter().any(|row| row.contains("to_i")));
+    p.press(ChatHit::Chats);
+    p.settle("the chats on disk", |s| s.state().chats_read_for_test());
+    assert!(p.both(shown).1[0].starts_with("Why to_i?"));
+    p.typed("to_i");
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the chat", |s| !s.state().chat_listed());
+    let (title, rows) = p.both(shown);
+    assert!(title == "Why to_i?" && rows.iter().any(|row| row == "It is cast.") && p.chat_keys(), "{title} {rows:?}");
+    p.command(CommandId::ChatDelete);
+    p.settle("the chats on disk", |s| s.state().chats_read_for_test());
+    p.press(ChatHit::DeleteNow);
+    assert_eq!(p.both(shown).1, ["No chats in this project yet."]);
     assert_eq!(p.files(), before, "the chats changed no file");
 }

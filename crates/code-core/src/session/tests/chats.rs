@@ -164,6 +164,9 @@ fn press(s: &mut Session, name: &str, text: Option<&str>) -> ChatKey {
     key
 }
 
+/// The list has read the conversations on disk: from then on it can ask whether to delete.
+fn read(s: &mut Session) { settle(s, |s| s.state().chats_read_for_test()); }
+
 /// The list's rows that stand for a conversation: the title, and whether it is highlighted.
 fn listed(s: &Session) -> Vec<(String, bool)> {
     s.state().chat_rows(60).iter().filter_map(|r| match r.kind { RowKind::Chat { at } => Some((r.text.split("  ").next().unwrap().trim().to_owned(), at)), _ => None }).collect()
@@ -236,7 +239,7 @@ fn the_list_shows_every_conversation_filters_them_and_opens_one() {
 fn deleting_a_conversation_asks_first_stops_it_and_ends_its_process() {
     let d = tempfile::tempdir().unwrap();
     let mut f = fixture(d.path(), LOCAL, vec![answer("It is cast.", &[])]);
-    assert_eq!((f.s.disabled(CommandId::ChatDelete), f.s.disabled(CommandId::ChatDeleteAll)), (Some("The chat has no conversation yet"), Some("This project has no chats")));
+    assert_eq!((f.s.disabled(CommandId::ChatDelete), f.s.disabled(CommandId::ChatDeleteAll)), (Some("The chat has no conversation yet"), None), "those on disk are not known yet");
     ask(&mut f.s, "Why to_i?");
     settle(&mut f.s, |s| last(s).status == Status::Done);
     let first = view(&f.s).id;
@@ -247,6 +250,7 @@ fn deleting_a_conversation_asks_first_stops_it_and_ends_its_process() {
     let second = view(&f.s).id;
     // Kept: Escape, and any other move, answers no.
     chat(&mut f.s, ChatCommand::List);
+    read(&mut f.s);
     press(&mut f.s, "delete", None);
     let text = |s: &Session| s.state().chat_rows(60).iter().map(|r| r.text.trim().to_owned()).collect::<Vec<_>>().join("\n");
     assert!(text(&f.s).contains("Delete this chat? It cannot be brought back.\nDelete  Keep"), "{}", text(&f.s));
@@ -270,6 +274,7 @@ fn deleting_a_conversation_asks_first_stops_it_and_ends_its_process() {
     // Every one, from the menu: it opens the list and asks there.
     let crate::actions::CatalogAction::Interface(crate::actions::InterfaceAction::ChatList(id)) = f.s.action(CommandId::ChatDeleteAll) else { panic!("it gives the pane the keys") };
     f.s.dispatch(Command::Chat(Session::chat_command_of(id).unwrap()));
+    read(&mut f.s);
     assert!(text(&f.s).contains("Delete 1 chat? It cannot be brought back."), "{}", text(&f.s));
     chat(&mut f.s, ChatCommand::DeleteNow);
     assert_eq!((listed(&f.s).len(), text(&f.s).as_str()), (0, "No chats in this project yet."));
@@ -291,6 +296,7 @@ fn an_open_view_whose_conversation_is_deleted_belongs_to_the_shown_one() {
     assert_eq!(view(&f.s).title(), "Lineage: Where did count come from?");
     chat(&mut f.s, ChatCommand::New);
     chat(&mut f.s, ChatCommand::Delete(Some(Target::Chat(first))));
+    read(&mut f.s);
     chat(&mut f.s, ChatCommand::DeleteNow);
     assert_eq!(f.s.state().lineage().unwrap().conversation, view(&f.s).id);
     f.s.dispatch(Command::Lineage(LineageCommand::Close));

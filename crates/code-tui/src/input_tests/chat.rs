@@ -1059,6 +1059,7 @@ fn tui_chats_are_listed_in_the_pane_filtered_scrolled_opened_and_deleted() {
 
     // A press on a row opens it; its × asks first, and Keep keeps it.
     palette(&mut a, "Chats…");
+    settle(&mut a, |a| a.session.state().chats_read_for_test());
     press_control(&mut a, ChatHit::Delete(Target::Chat(ids[28])));
     assert!(draw_screen(&mut a, 120, 30).contains("Delete this chat?"));
     shot(&mut a, 120, 30, "chats-delete");
@@ -1089,5 +1090,29 @@ fn tui_chats_are_listed_in_the_pane_filtered_scrolled_opened_and_deleted() {
     agent.hold.store(false, Ordering::Relaxed);
     settle(&mut a, |a| a.session.state().chats_news() == 1);
     assert!(draw_screen(&mut a, 120, 30).contains("Chats (1)"));
+    unchanged(&mut a, &root);
+}
+
+#[test]
+fn tui_a_chat_of_an_earlier_run_is_read_when_the_list_opens_and_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = chat_app(dir.path(), LOCAL, scripted(vec![answer("It is cast.", &[("cart.rb", 3, 3)])]));
+    palette(&mut a, "AI Chat");
+    ask(&mut a, "Why to_i?");
+    drop(a);
+    // Lenz started again over the same folders.
+    let (mut a, root) = chat_app(dir.path(), LOCAL, scripted(vec![answer("It is cast.", &[])]));
+    palette(&mut a, "AI Chat");
+    assert!(!draw_screen(&mut a, 120, 30).contains("Why to_i?"));
+    press_control(&mut a, ChatHit::Chats);
+    settle(&mut a, |a| a.session.state().chats_read_for_test());
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("Why to_i?") && screen.contains("Delete all chats of this"), "{screen}");
+    press(&mut a, KeyCode::Enter);
+    settle(&mut a, |a| !a.session.state().chat_listed());
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("It is cast.") && screen.contains("cart.rb:3") && a.focus == Focus::Chat, "{screen}");
+    ask(&mut a, "And then?");
+    assert_eq!(a.session.state().chat().unwrap().turns.len(), 2);
     unchanged(&mut a, &root);
 }

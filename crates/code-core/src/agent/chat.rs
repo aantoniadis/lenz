@@ -14,6 +14,7 @@ pub mod list;
 pub mod mention;
 pub mod rows;
 pub mod select;
+pub mod store;
 
 pub use super::lineage::{Status, MAX_LOG};
 
@@ -27,7 +28,8 @@ pub const MAX_MESSAGE_BYTES: usize = 8_000;
 pub const MAX_FOLDER_FILES: usize = 40;
 
 /// Code the user attached to a question, by its path in the project (`/` separators).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Reference {
     File(String),
     /// A folder, without a trailing `/`; the project folder itself is empty.
@@ -127,7 +129,7 @@ pub struct Attached {
 }
 
 /// Lines an answer cites, checked against the project when the answer was accepted.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cite {
     pub file: String,
     pub start: u32,
@@ -140,7 +142,8 @@ impl Cite {
 }
 
 /// Which view a card stands for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum CardKind { Lineage, Sketch }
 
 impl CardKind {
@@ -206,6 +209,9 @@ impl Kept {
         Card { reopens: true, ..match self { Kept::Lineage(v) => Card::lineage(v), Kept::Sketch(v) => Card::sketch(v) } }
     }
 
+    /// What it shows in words, as it was when it closed and without the values of a Recording.
+    pub(crate) fn told(&self) -> Option<String> { match self { Kept::Lineage(v) => v.told(false), Kept::Sketch(v) => v.told() } }
+
     /// The card it belongs to: its kind and view.
     pub(crate) fn key(&self) -> (CardKind, u64) {
         match self { Kept::Lineage(v) => (CardKind::Lineage, v.request), Kept::Sketch(v) => (CardKind::Sketch, v.id) }
@@ -244,11 +250,13 @@ pub struct Turn {
     /// Set, the turn is a card: no question of the chat's, and nothing is sent for it. A later question replays what
     /// its view shows.
     pub card: Option<Card>,
+    /// What the card's view said when it closed ([`Kept::told`]): all a later question has of one from before a restart.
+    pub words: Option<String>,
 }
 
 impl Turn {
     pub fn new(request: u64, question: String, references: Vec<Reference>) -> Turn {
-        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), wait: Default::default(), answer: None, blocks: Vec::new(), cites: Vec::new(), report: None, agent: None, left_out: 0, replayed: (0, 0), sent: false, trimmed: Vec::new(), card: None }
+        Turn { request, question, references, status: Status::Preparing, log: Vec::new(), wait: Default::default(), answer: None, blocks: Vec::new(), cites: Vec::new(), report: None, agent: None, left_out: 0, replayed: (0, 0), sent: false, trimmed: Vec::new(), card: None, words: None }
     }
 
     /// The turn that keeps `card` in the conversation.
@@ -287,6 +295,12 @@ impl Turn {
             Status::Cancelled => "Cancelled: no answer".into(),
         }
     }
+}
+
+/// What a card keeps of its view, in `words`: a row saying which, then its steps or lines.
+fn then(words: &str) -> String {
+    let (first, rest) = words.split_once('\n').unwrap_or((words, ""));
+    format!("{first} (as it was then: the code may have changed since)\n{rest}")
 }
 
 /// A conversation and its composer.
@@ -344,26 +358,21 @@ impl ChatView {
     /// Whether the card of the view `view` of `kind` is here.
     pub fn has_card(&self, kind: CardKind, view: u64) -> bool { self.turns.iter().filter_map(|t| t.card.as_ref()).any(|c| c.kind == kind && c.view == view) }
 
-    /// The card of the view `view` of `kind`.
-    pub fn card_mut(&mut self, kind: CardKind, view: u64) -> Option<&mut Card> {
-        self.turns.iter_mut().rev().filter_map(|t| t.card.as_mut()).find(|c| c.kind == kind && c.view == view)
-    }
-
     /// Before its view goes: the card says what it showed last, and opens what is `kept` of it.
     pub(crate) fn keep(&mut self, card: Card, kept: Option<Kept>) {
-        let Some(of) = self.card_mut(card.kind, card.view) else { return };
-        *of = Card { live: Vec::new(), ..card };
+        let Some(turn) = self.turns.iter_mut().rev().find(|t| t.card.as_ref().is_some_and(|c| c.kind == card.kind && c.view == card.view)) else { return };
+        (turn.card, turn.words) = (Some(Card { live: Vec::new(), ..card }), kept.as_ref().and_then(Kept::told));
         self.kept.extend(kept);
     }
 
     pub fn has_cards(&self) -> bool { self.turns.iter().any(|t| t.card.is_some()) }
 
     /// The turns before the newest question that went to the Agent, as that question replays them; `shown` puts the
-    /// view of a card in words.
+    /// view of a card in words, else it is told what the card keeps of one from before a restart.
     pub fn earlier(&self, shown: impl Fn(CardKind, u64) -> Option<String>) -> Vec<Said<'_>> {
         let before = self.turns.iter().rposition(|t| t.card.is_none()).unwrap_or(0);
         self.turns.iter().take(before).filter_map(|t| match &t.card {
-            Some(card) => shown(card.kind, card.view).map(Said::Shown),
+            Some(card) => shown(card.kind, card.view).or_else(|| t.words.as_deref().map(then)).map(Said::Shown),
             None => t.sent.then(|| Said::Turn { number: t.request, question: &t.question, answer: t.answer.as_deref() }),
         }).collect()
     }
