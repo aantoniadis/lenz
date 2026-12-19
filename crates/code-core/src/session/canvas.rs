@@ -3,9 +3,9 @@
 //! with a tab true to the project. The trace's canvas is one of them, in the tab it shares with the Sketch.
 use super::*;
 use crate::agent::canvas::chart::is_code;
-use crate::agent::canvas::{mark_of, marks, one_row, Asks, Canvas, CanvasId, CanvasView, Drawn, Here, LineSpans, Painted, Snippet, Text};
+use crate::agent::canvas::{mark_of, marks, one_row, Asks, Canvas, CanvasId, CanvasView, Drawn, Here, LineSpans, Painted, Snippet, Step, Text};
 use crate::agent::chat::{CardKind, Reference};
-use crate::agent::lineage::{project_file, LineageView, Step};
+use crate::agent::lineage::{project_file, LineageView};
 use crate::tabs::ResultOf;
 use crate::text::SnapshotKey;
 use lenz_agent::result::canvas::{Checked, Kind};
@@ -194,10 +194,6 @@ impl Session {
                 return self.chat_add(lines);
             }
         }
-        if of == ResultOf::Shared && let Some(trace) = self.state.lineage.as_mut() {
-            trace.follow();
-            self.lineage_code();
-        }
         repaint
     }
 
@@ -383,7 +379,6 @@ impl Session {
         }
         let changed = view.mark(fresh);
         view.want_code();
-        if *of == ResultOf::Shared { self.lineage_code(); return true; }
         changed
     }
 

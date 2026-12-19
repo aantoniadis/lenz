@@ -11,7 +11,7 @@ use lenz_agent::result::{Fresh, Snapshot, lineage::Evidence};
 use lenz_content::highlight::Capture;
 
 use super::chat::rows::visible;
-use super::lineage::{Chip, Step};
+use super::lineage::Chip;
 
 pub mod chart;
 pub mod hues;
@@ -21,6 +21,15 @@ pub mod page;
 mod tests;
 
 use lines::{Layout, MAX_LANES, Way};
+
+/// The moves along a canvas's stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    First,
+    Back,
+    Next,
+    Last,
+}
 
 /// Canvases a chat keeps.
 pub const MAX_CANVASES: usize = 16;

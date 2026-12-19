@@ -7,7 +7,7 @@ use crate::agent::lineage::{LineageView, Status};
 use crate::agent::recording::{Driver, Observed, Recipe};
 use crate::session::recording_demo::{answer as recording, DRIVER, RECIPE};
 use crate::session::lineage_demo::{answer, CART, LOCAL, ORDERS};
-use crate::session::{AgentsPaths, LineageCommand, RecordingChoice, RecordingCommand, ScriptedAgent, TestAgentsHost};
+use crate::session::{AgentsPaths, CanvasCommand, LineageCommand, RecordingChoice, RecordingCommand, ScriptedAgent, TestAgentsHost};
 use lenz_agent::result::lineage::Direction;
 
 struct Fixture {
@@ -202,7 +202,7 @@ fn a_recording_confirms_its_plan_runs_once_and_replaces_the_examples_with_hits()
     let count = chips.iter().find(|c| c.line == 3).map(|c| c.display().1).unwrap_or_default();
     assert!(count.contains("count = 5"), "{count}");
     assert!(chips.iter().any(|c| c.display().1.contains("not reached in this run")), "{:?}", chips.iter().map(|c| c.display()).collect::<Vec<_>>());
-    s.dispatch(Command::Lineage(LineageCommand::Select(2)));
+    s.dispatch(Command::Canvas(CanvasCommand::Select(2)));
     assert_eq!(s.disabled(CommandId::RecordingPreviousHit), Some("The selected step has no other recorded hit"));
     assert_eq!(s.disabled(CommandId::RecordingNextHit), None);
     s.dispatch(Command::Recording(RecordingCommand::Hit { forward: true }));

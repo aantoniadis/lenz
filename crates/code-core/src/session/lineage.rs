@@ -3,10 +3,10 @@
 //! answer, else gathers the Context Pack for that Agent's budget; the first-send confirmation names what is sent; a
 //! second worker runs the Agent with Lenz's tools, streaming progress, and keeps the checked result in the cache.
 //! Work for an older question, or after Cancel or Close, is dropped by its request number; a result whose asked line
-//! changed while the Agent worked is refused. Replay's moves open each step's code.
+//! changed while the Agent worked is refused. Its answer is a canvas ([`super::canvas`]).
 use super::*;
 use crate::agent::context::{Ask as PackAsk, Wanted};
-use crate::agent::lineage::{Code, LineageView, Origin, Status, Step, View};
+use crate::agent::lineage::{LineageView, Origin, Status};
 use lenz_agent::ask::{self, Filter, Place, Runner};
 use lenz_agent::cache::{self, Cache, Cached, Model};
 use lenz_agent::config::{Agent, Feature};
@@ -26,7 +26,6 @@ pub const IN_RESULT: &str = "Go to the code to ask about it";
 /// Why a Lineage question cannot be asked: the caret is not on a name.
 pub const NO_NAME: &str = "Put the caret on a variable, parameter or field";
 const NO_LINEAGE: &str = "Ask Where Did This Come From? or Where Does This Go? first";
-const NO_GRAPH: &str = "The Lineage has no steps yet";
 const NOT_RUNNING: &str = "No Lineage question is running";
 /// Lines around the asked line sent when no declaration holds it.
 const AROUND: u32 = 20;
@@ -36,11 +35,6 @@ const AROUND: u32 = 20;
 pub enum LineageCommand {
     /// Ask about the name at the caret.
     Ask { direction: Direction, filter: Option<Filter> },
-    Step(Step),
-    /// Select a node (by index).
-    Select(usize),
-    /// Switch between the diagram (tree) and Replay.
-    ToggleReplay,
     Cancel,
     Close,
 }
@@ -107,7 +101,6 @@ fn command_of(id: CommandId) -> Option<LineageCommand> {
         CommandId::LineageGoesTo => LineageCommand::Ask { direction: Direction::GoesTo, filter: None },
         CommandId::LineageWhyNil => LineageCommand::Ask { direction: Direction::CameFrom, filter: Some(Filter::WhyNil) },
         CommandId::LineageWritesBefore => LineageCommand::Ask { direction: Direction::CameFrom, filter: Some(Filter::WritesBefore) },
-        CommandId::LineageReplay => LineageCommand::ToggleReplay,
         CommandId::CancelLineage => LineageCommand::Cancel,
         CommandId::CloseLineage => LineageCommand::Close,
         _ => return None,
@@ -174,47 +167,17 @@ impl Session {
 
     pub(super) fn lineage_disabled(&self, id: CommandId) -> Option<&'static str> {
         let view = self.state.lineage.as_ref();
-        let graph = || view.and_then(|v| v.graph.as_ref());
         match command_of(id)? {
             LineageCommand::Ask { direction, .. } => self.lineage_target(direction).err(),
-            LineageCommand::Step(_) | LineageCommand::Select(_) => None,
-            LineageCommand::ToggleReplay => if view.is_none() { Some(NO_LINEAGE) } else if graph().is_none() { Some(NO_GRAPH) } else { None },
             LineageCommand::Cancel => (!view.is_some_and(|v| v.status.running())).then_some(NOT_RUNNING),
             LineageCommand::Close => view.is_none().then_some(NO_LINEAGE),
         }
-    }
-
-    /// Whether Replay is on, for its menu item's check mark.
-    pub(super) fn lineage_on(&self, id: CommandId) -> Option<bool> {
-        (id == CommandId::LineageReplay).then(|| self.state.lineage.as_ref().is_some_and(|v| v.view == View::Replay))
     }
 
     pub(super) fn lineage(&mut self, command: LineageCommand) -> Effect {
         let repaint = Effect { repaint: true, ..Effect::default() };
         match command {
             LineageCommand::Ask { direction, filter } => self.lineage_ask(direction, filter),
-            LineageCommand::Step(step) => {
-                let Some(view) = self.state.lineage.as_mut() else { return Effect::default() };
-                view.go(step);
-                self.lineage_code();
-                repaint
-            }
-            LineageCommand::Select(node) => {
-                let Some(view) = self.state.lineage.as_mut() else { return Effect::default() };
-                if !view.select(node) { return Effect::default(); }
-                self.lineage_code();
-                repaint
-            }
-            LineageCommand::ToggleReplay => {
-                let Some(view) = self.state.lineage.as_mut().filter(|v| v.graph.is_some()) else { return Effect::default() };
-                if view.view == View::Replay {
-                    view.view = View::Diagram;
-                    return repaint;
-                }
-                view.replay();
-                self.lineage_code();
-                repaint
-            }
             LineageCommand::Cancel => {
                 let Some(view) = self.state.lineage.as_mut().filter(|v| v.status.running()) else { return Effect::default() };
                 let confirming = view.status == Status::Confirming;
@@ -226,35 +189,6 @@ impl Session {
             }
             LineageCommand::Close => self.close_lineage(),
         }
-    }
-
-    /// The command a key in the Lineage's tab gives. `cards`: the adapter draws the steps as cards, one after the other,
-    /// so Up and Down step as Left and Right do; without them they move through the list. A key with Ctrl, Cmd or Alt is
-    /// the editor's.
-    pub fn lineage_key(&self, key: &lenz_content::field_edit::Key, page: usize, cards: bool) -> Option<Command> {
-        let view = self.state.lineage.as_ref()?;
-        if key.control || key.command || key.alt { return None; }
-        let step = |step: Step| Some(Command::Lineage(LineageCommand::Step(step)));
-        let rows = view.rows();
-        let at = view.selected_row(&rows).unwrap_or(0);
-        let to = match key.name {
-            "enter" => return Some(Command::OpenResultCode),
-            "r" => return Some(Command::Lineage(LineageCommand::ToggleReplay)),
-            "left" => return step(Step::Back),
-            "right" => return step(Step::Next),
-            "up" if cards => return step(Step::Back),
-            "down" if cards => return step(Step::Next),
-            "home" if cards => return step(Step::First),
-            "end" if cards => return step(Step::Last),
-            "up" => at.saturating_sub(1),
-            "down" => at + 1,
-            "pageup" => at.saturating_sub(page),
-            "pagedown" => at.saturating_add(page),
-            "home" => 0,
-            "end" => usize::MAX,
-            _ => return None,
-        };
-        Some(Command::Lineage(LineageCommand::Select(rows.get(to.min(rows.len().saturating_sub(1)))?.node)))
     }
 
     /// Closes the Lineage, stopping its work; nothing it was waiting for is shown.
@@ -273,7 +207,6 @@ impl Session {
         if let (Some(graph), Some(workspace)) = (&view.graph, self.agent_workspace()) { view.fresh = Some(graph.freshness(&workspace)); }
         self.state.lineage = Some(view);
         self.canvas_check(&crate::tabs::ResultOf::Shared, &|_| true, &mut None);
-        self.lineage_code();
     }
 
     /// A Lineage first-send confirmation the user answered Cancel: nothing was sent.
@@ -283,14 +216,6 @@ impl Session {
             view.note("Nothing was sent".into());
             self.lineage_env.restart();
         }
-    }
-
-    /// Reads the code around the selected step.
-    pub(super) fn lineage_code(&mut self) {
-        let Some((file, start, end)) = self.state.lineage.as_ref().map(|v| { let (file, start, end) = v.place(); (file.to_owned(), start, end) }) else { return };
-        let (first, last) = Code::wanted(start, end);
-        let lines = self.code_lines(&file, first, last);
-        if let Some(view) = self.state.lineage.as_mut() { view.code = lines.map(|lines| Code { file, start, end, first, lines }); }
     }
 
     fn lineage_ask(&mut self, direction: Direction, filter: Option<Filter>) -> Effect {
@@ -316,7 +241,6 @@ impl Session {
         let Some(workspace) = self.agent_workspace() else { return Effect::default() };
         view.note(format!("Gathering the code for {}", agent.id));
         self.state.lineage = Some(view);
-        self.lineage_code();
         self.chat_card();
         self.show_result();
         self.lineage_env.asked = Some(target.text.clone());
@@ -361,7 +285,6 @@ impl Session {
                 let (Cached::Lineage(graph), cache::Freshness::Lineage(fresh)) = (result, fresh) else { return Effect::default() };
                 view.report = Some(format!("From the cache: {} · {}{}", model.agent, model.model, if partial { ", part of a larger Lineage" } else { "" }));
                 view.show(graph, Origin { model, cached: true, partial }, fresh);
-                self.lineage_code();
                 repaint
             }
             LineageEvent::Packed { pack, summary } => {
@@ -385,7 +308,6 @@ impl Session {
                             return repaint;
                         }
                         view.show(graph, Origin { model, cached: false, partial: false }, fresh);
-                        self.lineage_code();
                         self.state.messages.push(format!("Lineage: {report}"));
                     }
                     Ending::Cancelled => view.status = Status::Cancelled,

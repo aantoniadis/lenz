@@ -1,9 +1,10 @@
-//! Lineage through the session with a scripted Agent: the full run, Cancel, dropped and refused results, Replay's
-//! moves opening each step, what a new question resets, the first-send confirmation and the cache. Every test uses
-//! temporary folders and an in-memory keyring.
+//! Lineage through the session with a scripted Agent: the full run, Cancel, dropped and refused results, the code of its
+//! steps, what a new question resets, the first-send confirmation and the cache. Every test uses temporary folders and an
+//! in-memory keyring.
 use super::*;
-use crate::agent::lineage::{LineageView, Status, Step, View};
-use crate::session::{AgentsPaths, LineageCommand, ScriptedAgent, TestAgentsHost};
+use crate::agent::canvas::Step;
+use crate::agent::lineage::{LineageView, Status};
+use crate::session::{AgentsPaths, CanvasCommand, LineageCommand, ScriptedAgent, TestAgentsHost};
 use lenz_agent::ask::Filter;
 use lenz_agent::result::lineage::Direction;
 use std::sync::atomic::Ordering;
@@ -44,15 +45,9 @@ fn ask(s: &mut Session) { s.dispatch(Command::Lineage(LineageCommand::Ask { dire
 
 fn answered(agent: Vec<String>) -> ScriptedAgent { ScriptedAgent { answers: agent, ..Default::default() } }
 
-/// The code shown above the steps: its file, and the step's lines without their indentation.
-fn code(s: &Session) -> (String, Vec<(u32, String)>) {
-    let code = view(s).code.clone().expect("the step's code");
-    (code.file.clone(), code.rows(5).into_iter().filter(|r| r.2).map(|r| (r.0, r.1.trim().to_owned())).collect())
-}
-
 
 #[test]
-fn a_question_runs_the_agent_in_its_own_tab_and_replay_steps_from_origin_to_target() {
+fn a_question_runs_the_agent_in_its_own_tab_and_its_steps_lead_to_their_code() {
     let d = tempfile::tempdir().unwrap();
     let mut f = fixture(d.path(), LOCAL, answered(vec![answer()]), None);
     let s = &mut f.s;
@@ -60,7 +55,7 @@ fn a_question_runs_the_agent_in_its_own_tab_and_replay_steps_from_origin_to_targ
         assert_eq!(s.disabled(id), None, "{id:?} is offered on a name");
         assert!(id.is_ai());
     }
-    for id in [CommandId::CanvasFirst, CommandId::CanvasNext, CommandId::LineageReplay, CommandId::CloseLineage, CommandId::CancelLineage] {
+    for id in [CommandId::CanvasFirst, CommandId::CanvasNext, CommandId::CloseLineage, CommandId::CancelLineage] {
         assert!(s.disabled(id).is_some(), "{id:?} waits for a Lineage");
     }
     assert_eq!(CommandId::LineageCameFrom.label(), "Where Did This Come From?");
@@ -69,9 +64,8 @@ fn a_question_runs_the_agent_in_its_own_tab_and_replay_steps_from_origin_to_targ
     ask(s);
     assert_eq!(view(s).title(), "Where did count come from?");
     assert!(view(s).status.running());
-    // It has a tab of its own from the start, with the asked line; nothing that needs a text works in it.
+    // It has a tab of its own from the start; nothing that needs a text works in it.
     assert_eq!((s.state().result_tab().map(Tab::title), s.state().result_pane(), s.state().result_active()), (Some("Trace back: count".into()), Some(0), true));
-    assert_eq!(code(s), ("cart.rb".into(), vec![(4, "@total = count * 2".into())]));
     assert!(s.state().current().is_none() && s.state().loading().is_none() && !s.state().tab_dirty(s.state().result_tab().unwrap().id()));
     for id in [CommandId::Save, CommandId::FindInFile, CommandId::Reload, CommandId::Undo, CommandId::Copy, CommandId::SelectAll, CommandId::ToggleBookmark, CommandId::AnnotateBlame, CommandId::Definition] {
         assert!(s.disabled(id).is_some(), "{id:?} needs a text");
@@ -81,8 +75,7 @@ fn a_question_runs_the_agent_in_its_own_tab_and_replay_steps_from_origin_to_targ
     settle(s, |s| view(s).status == Status::Done);
     let v = view(s);
     assert_eq!(v.steps(), 4);
-    assert_eq!((v.step, v.selected), (3, Some(3)), "the asked value is selected");
-    assert_eq!(v.breadcrumb().as_deref(), Some("came from: params[:qty] → qty → count → count"));
+    assert_eq!((v.selected(), v.pointer()), (Some(3), Some(("cart.rb", 4))), "it is at the asked value");
     assert!(v.report.as_deref().is_some_and(|r| r.starts_with("Done in 1 turn;")), "{:?}", v.report);
     let asked = f.agent.asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 1);
@@ -90,48 +83,33 @@ fn a_question_runs_the_agent_in_its_own_tab_and_replay_steps_from_origin_to_targ
     let pack = s.lineage_packs_for_test().first().cloned().unwrap_or_default();
     assert!(pack.contains("line 4 of cart.rb") && !pack.contains("@total = count * 2"), "the Agent reads the asked code itself: {pack}");
 
-    // Replay's moves stay in the tab and show each step's code; End then Up steps back once from the last.
-    s.dispatch(Command::Lineage(LineageCommand::ToggleReplay));
-    assert_eq!(view(s).view, View::Replay);
-    assert_eq!(s.command_menu().iter().find(|a| a.id == CommandId::LineageReplay).and_then(|a| a.on), Some(true));
-    assert_eq!(code(s), ("orders.rb".into(), vec![(3, "qty = params[:qty]".into())]));
-    assert_eq!(s.disabled(CommandId::CanvasBack), Some("This is the first stop"));
-    s.dispatch(Command::Lineage(LineageCommand::Step(Step::Next)));
-    assert_eq!((view(s).step, code(s).0.as_str(), s.state().result_active()), (1, "cart.rb", true));
-    s.dispatch(Command::Lineage(LineageCommand::Step(Step::Last)));
-    assert_eq!(s.disabled(CommandId::CanvasNext), Some("This is the last stop"));
-    assert_eq!(view(s).pointer(), Some(("cart.rb", 4)));
-    s.dispatch(Command::Lineage(LineageCommand::Step(Step::Back)));
-    assert_eq!((view(s).step, view(s).pointer()), (2, Some(("cart.rb", 3))));
-    assert_eq!(view(s).ledger().iter().map(|e| (e.name.as_str(), e.value.as_str(), e.note.as_str())).collect::<Vec<_>>(),
-        [("params[:qty]", "\"3\"", "source · request"), ("qty", "\"3\"", "passed from params[:qty]"), ("count", "3", "assigned from qty")]);
+    // Its steps stay in the tab; End then Up steps back once from the last.
+    let step = |s: &mut Session, step: Step| { s.dispatch(Command::Canvas(CanvasCommand::Step(step))); };
+    step(s, Step::First);
+    assert_eq!((view(s).pointer(), s.disabled(CommandId::CanvasBack), s.state().result_active()), (Some(("orders.rb", 3)), Some("This is the first stop"), true));
+    step(s, Step::Last);
+    assert_eq!((view(s).pointer(), s.disabled(CommandId::CanvasNext)), (Some(("cart.rb", 4)), Some("This is the last stop")));
+    step(s, Step::Back);
+    assert_eq!(view(s).pointer(), Some(("cart.rb", 3)));
     // Enter opens the step's code at its line; the result stays in its tab.
     assert_eq!(s.action(CommandId::OpenResultCode), crate::actions::CatalogAction::Command(Command::OpenResultCode));
     open(s, Command::OpenResultCode, "cart.rb");
     assert_eq!((s.state().selection().map(|c| s.state().current().unwrap().line_of(c.head)), s.state().result_pane()), (Some(2), None));
-    // The pointer and chips of the open tab: Replay's step line, and the steps so far at their lines.
+    // The pointer and the values so far, at their lines in the open tab.
     let tab = s.state().active().map(|t| t.id).expect("cart.rb");
     assert_eq!(s.state().lineage_pointer(tab), Some(2), "line 3, counted from 0");
     assert_eq!(s.state().lineage_chips(tab).iter().map(|c| (c.line, c.display())).collect::<Vec<_>>(),
         vec![(2, ("e.g. ", "qty = \"3\"".to_owned())), (3, ("e.g. ", "count = 3".to_owned()))]);
-    s.dispatch(Command::Lineage(LineageCommand::ToggleReplay));
-    assert_eq!(s.state().lineage_pointer(tab), Some(2), "the diagram's selected step keeps it");
-    assert_eq!(s.state().lineage_chips(tab).len(), 3, "the tree's chips: every step of the file");
-    s.dispatch(Command::Lineage(LineageCommand::ToggleReplay));
     s.dispatch(Command::ShowResult { next: false });
     assert!(s.state().result_active());
-    s.dispatch(Command::Lineage(LineageCommand::Select(0)));
+    step(s, Step::First);
     open(s, Command::OpenResultCode, "orders.rb");
-    assert_eq!(view(s).step, 0);
     let tab = s.state().active().map(|t| t.id).expect("orders.rb");
-    assert_eq!(s.state().lineage_chips(tab).iter().map(|c| c.line).collect::<Vec<_>>(), vec![3], "Replay's origin only");
-    assert_eq!(s.state().lineage_pointer(tab), Some(2));
-    s.dispatch(Command::Lineage(LineageCommand::Select(99)));
-    assert_eq!(view(s).step, 0, "a node the graph does not have changes nothing");
+    assert_eq!((s.state().lineage_chips(tab).iter().map(|c| c.line).collect::<Vec<_>>(), s.state().lineage_pointer(tab)), (vec![3], Some(2)));
 
     s.dispatch(Command::Lineage(LineageCommand::Close));
     assert!(s.state().lineage().is_none() && s.state().result_tab().is_none(), "the tab goes with it");
-    assert!(s.disabled(CommandId::LineageReplay).is_some());
+    assert!(s.disabled(CommandId::CloseLineage).is_some());
     assert!(s.state().current_source().is_some_and(|d| d.source().ends_with("orders.rb")), "the file in front stays");
 }
 
@@ -154,7 +132,7 @@ fn the_results_tab_closes_splits_and_is_never_restored() {
     s.dispatch(Command::Split(Split::Columns));
     settle(s, |s| s.state().loading().is_none() && s.state().shown(0).is_some_and(|t| s.state().view(t.id()).is_some()));
     assert_eq!((s.state().result_pane(), s.state().focused_pane(), s.state().tabs.len()), (Some(1), 1, 2));
-    s.dispatch(Command::Lineage(LineageCommand::Select(0)));
+    s.dispatch(Command::Canvas(CanvasCommand::Select(0)));
     open(s, Command::OpenResultCode, "orders.rb");
     assert_eq!((s.state().result_pane(), s.state().focused_pane()), (Some(1), 0));
     // A new question takes the same tab, where it is.
@@ -325,22 +303,21 @@ fn a_new_question_replaces_the_old_one_and_a_changed_line_refuses_the_result() {
 }
 
 #[test]
-fn a_new_question_resets_replay_and_selection() {
+fn a_new_question_starts_at_its_own_asked_value() {
     let d = tempfile::tempdir().unwrap();
     let mut f = fixture(d.path(), LOCAL, answered(vec![answer()]), None);
     ask(&mut f.s);
     settle(&mut f.s, |s| view(s).status == Status::Done);
-    f.s.dispatch(Command::Lineage(LineageCommand::ToggleReplay));
-    f.s.dispatch(Command::Lineage(LineageCommand::Step(Step::Last)));
-    assert_eq!(view(&f.s).step, 3);
-    // From the last step's line, ask again.
+    f.s.dispatch(Command::Canvas(CanvasCommand::Step(Step::Back)));
+    f.s.dispatch(Command::Canvas(CanvasCommand::Hide));
+    assert_eq!(view(&f.s).selected(), Some(3));
     open(&mut f.s, Command::OpenResultCode, "cart.rb");
     f.s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
     ask(&mut f.s);
-    let v = view(&f.s);
-    assert_eq!((v.step, v.selected, v.graph.is_none(), v.view), (0, None, true, View::Diagram));
+    assert_eq!((view(&f.s).selected(), view(&f.s).canvas.is_none()), (None, true));
     settle(&mut f.s, |s| view(s).status == Status::Done);
-    assert_eq!((view(&f.s).step, view(&f.s).selected), (3, Some(3)));
+    let canvas = view(&f.s).canvas.as_ref().unwrap();
+    assert_eq!((view(&f.s).selected(), canvas.hidden(), canvas.stepping()), (Some(3), 0, false));
 }
 
 /// A double-click leaves the caret after the name, as typing it does: the name is asked about all the same.

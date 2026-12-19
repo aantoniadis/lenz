@@ -234,7 +234,7 @@ impl Session {
             RecordingCommand::Cancel => (!self.recording_env.busy()).then_some(NOT_RECORDING),
             RecordingCommand::Hit { forward } => {
                 let Some(view) = view else { return Some(NO_LINEAGE) };
-                let record = view.selected.and_then(|n| view.recorded(n));
+                let record = view.selected().and_then(|n| view.recorded(n));
                 let other = record.is_some_and(|r| if forward { r.hit + 1 < r.hits.len() } else { r.hit > 0 });
                 (!other).then_some(NO_HITS)
             }

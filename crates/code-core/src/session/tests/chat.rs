@@ -934,7 +934,7 @@ fn a_lineage_or_sketch_asked_beside_a_chat_keeps_a_card_that_reads_its_view_unti
 fn a_card_opens_its_closed_view_again_without_the_agent_and_checked_against_the_code_now() {
     use crate::agent::lineage::panel::Badge;
     use crate::session::sketch_demo::{express, SHIPPING};
-    use crate::session::{lineage_demo, LineageCommand, SketchCommand};
+    use crate::session::{lineage_demo, CanvasCommand, LineageCommand, SketchCommand};
     use lenz_agent::result::lineage::Direction;
     use lenz_agent::result::sketch::Case;
     let d = tempfile::tempdir().unwrap();
@@ -957,7 +957,7 @@ fn a_card_opens_its_closed_view_again_without_the_agent_and_checked_against_the_
     f.s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
     f.s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None }));
     settle(&mut f.s, |s| s.state().lineage().is_some_and(|v| v.graph.is_some()));
-    f.s.dispatch(Command::Lineage(LineageCommand::Select(2)));
+    f.s.dispatch(Command::Canvas(CanvasCommand::Select(2)));
     settle(&mut f.s, |s| s.state().loading().is_none());
     let request = f.s.state().lineage().unwrap().request;
     f.s.dispatch(Command::Lineage(LineageCommand::Close));
@@ -975,7 +975,7 @@ fn a_card_opens_its_closed_view_again_without_the_agent_and_checked_against_the_
     go(&mut f.s, CardKind::Lineage);
     assert!(f.s.state().sketch().is_none() && f.s.state().chat_closed().is_some_and(|(kind, _)| kind == CardKind::Sketch));
     let v = f.s.state().lineage().unwrap();
-    assert_eq!((v.request, v.status.clone(), v.selected, v.badge(0)), (request, Status::Done, Some(2), Badge::Changed), "the first step's line reads differently now");
+    assert_eq!((v.request, v.status.clone(), v.selected(), v.badge(0)), (request, Status::Done, Some(2), Badge::Changed), "the first step's line reads differently now");
     assert!(v.badge(2) != Badge::Changed);
     assert_eq!(cards(&f.s).len(), 2, "no card is added");
     assert_ne!(f.s.state().chat_stamp(), closed);

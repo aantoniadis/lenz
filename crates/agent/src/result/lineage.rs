@@ -1,6 +1,6 @@
 //! Lineage: the steps a value takes, as a graph of anchored nodes, for **Where Did This Come From?** (sources
-//! lead to the asked value) or **Where Does This Go?** (the asked value leads to where it ends up). Replay walks
-//! [`Lineage::steps`] in order. Values are Illustrative unless a Recording observed them.
+//! lead to the asked value) or **Where Does This Go?** (the asked value leads to where it ends up).
+//! [`Lineage::steps`] is the order it is told in. Values are Illustrative unless a Recording observed them.
 use std::collections::{BTreeSet, HashMap};
 
 use schemars::JsonSchema;
@@ -164,7 +164,7 @@ pub struct Lineage {
     pub focus: usize,
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
-    /// Replay's order: every node once, each after the nodes leading to it, ties in submission order.
+    /// The order it is told in: every node once, each after the nodes leading to it, ties in submission order.
     pub steps: Vec<usize>,
 }
 
@@ -384,9 +384,6 @@ impl Lineage {
         self.nodes.iter().any(|n| n.anchor.anchor.file == file) || self.edges.iter().any(|e| e.at.as_ref().is_some_and(|at| at.anchor.file == file))
     }
 
-    /// The node `steps[step]` names.
-    pub fn step(&self, step: usize) -> Option<&Node> { self.steps.get(step).and_then(|&n| self.nodes.get(n)) }
-
     /// A saved Lineage, refused unless its format is this one and its indices point inside it.
     pub fn load(json: &str) -> Result<Lineage, String> {
         let lineage: Lineage = serde_json::from_str(json).map_err(|e| format!("This Lineage cannot be read: {e}"))?;
@@ -479,7 +476,7 @@ export class Cart {
             (EdgeKind::Assigned, Support::Claimed, None), (EdgeKind::Assigned, Support::Claimed, Some("same event name \"cart.add\""))],
             "a link explains a Claimed edge and leaves it Claimed; a Verified edge needs none");
         assert_eq!(lineage.nodes[0].value, Some(Value { text: "\"12\"".into(), kind: super::super::ValueKind::Illustrative }));
-        assert_eq!(lineage.step(4).map(|n| n.id.as_str()), Some("pushed"));
+        assert_eq!(lineage.steps.get(4).map(|&n| lineage.nodes[n].id.as_str()), Some("pushed"));
         let no_evidence = submit(&good().to_string(), &question(), &files(), &NoEvidence).unwrap();
         assert!(no_evidence.nodes.iter().all(|n| n.support == Support::Claimed) && no_evidence.edges.iter().all(|e| e.support == Support::Claimed));
     }

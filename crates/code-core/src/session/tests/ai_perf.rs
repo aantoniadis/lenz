@@ -6,8 +6,9 @@
 //! cargo test --locked --release -p code-core --lib ai_ -- --ignored --nocapture --test-threads=1
 //! ```
 use super::*;
+use crate::agent::canvas::Step;
 use crate::agent::context::{Ask, Wanted};
-use crate::session::{AgentsPaths, LineageCommand, PickerCommand, ScriptedAgent, SketchCommand, TestAgentsHost};
+use crate::session::{AgentsPaths, CanvasCommand, LineageCommand, PickerCommand, ScriptedAgent, SketchCommand, TestAgentsHost};
 use lenz_agent::result::lineage::Direction;
 use lenz_agent::result::Lines;
 use lenz_agent::tools::Cancel;
@@ -153,7 +154,7 @@ fn forget_test_records(s: &mut Session, agent: &ScriptedAgent) {
     *agent.asked.lock().unwrap() = Vec::new();
 }
 
-/// Lineage and Sketch opened, used and closed again and again (a scripted Agent; Replay opens each step's file):
+/// Lineage and Sketch opened, used and closed again and again (a scripted Agent; the first step's code opens beside it):
 /// memory is sampled every 25 cycles and must settle in a stable range, and every Close leaves no pane, chip or fade.
 /// A first phase only moves between the same files, with no Agent, so Lineage's memory can be read against it.
 #[test]
@@ -186,7 +187,8 @@ fn ai_panes_release_probe() {
             settle(&mut s, |s| s.state().lineage().is_some_and(|v| v.status == crate::agent::lineage::Status::Done));
             lineage_ms.push(ms(now));
             assert_eq!(s.state().lineage().map(|v| v.steps()), Some(4));
-            s.dispatch(Command::Lineage(LineageCommand::ToggleReplay));
+            s.dispatch(Command::Canvas(CanvasCommand::Step(Step::First)));
+            s.dispatch(Command::OpenResultCode);
             settle(&mut s, |s| s.state().loading().is_none() && s.state().current_source().is_some_and(|d| d.source().ends_with("orders.rb")));
             s.dispatch(Command::Lineage(LineageCommand::Close));
             let tab = s.state().active().map(|t| t.id).expect("a tab");
@@ -221,6 +223,6 @@ fn ai_panes_release_probe() {
         "workload_version": 2, "cycles_each": cycles, "seconds": start.elapsed().as_secs_f64(),
         "lineage_ms_median": median(lineage_ms), "sketch_ms_median": median(sketch_ms),
         "samples": samples, "memory_kind": memory_kind(),
-        "correctness": "every Lineage has 4 steps and Replay opens orders.rb; every Sketch run is Done; every Close leaves no pane, chips or fades",
+        "correctness": "every Lineage has 4 steps and the first one opens orders.rb; every Sketch run is Done; every Close leaves no pane, chips or fades",
     }));
 }

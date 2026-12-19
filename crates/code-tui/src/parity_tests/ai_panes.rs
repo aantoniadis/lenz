@@ -188,7 +188,6 @@ struct LineageShown {
     title: String,
     status: Status,
     graph: bool,
-    step: usize,
     selected: Option<usize>,
     /// Its canvas: which stop of how many, the open ones and how many are hidden.
     canvas: Option<(String, Vec<usize>, usize)>,
@@ -204,9 +203,9 @@ struct LineageShown {
 fn lineage(s: &Session) -> Option<LineageShown> {
     let v = s.state().lineage()?;
     Some(LineageShown {
-        title: v.title(), status: v.status.clone(), graph: v.graph.is_some(), step: v.step, selected: v.selected,
+        title: v.title(), status: v.status.clone(), graph: v.graph.is_some(), selected: v.selected(),
         canvas: v.canvas.as_ref().map(|c| (c.counted(), (0..c.rows()).filter(|row| c.is_open(*row)).collect(), c.hidden())),
-        code: v.code.as_ref().map(|c| c.place()), active: s.state().result_active(),
+        code: v.pointer().map(|(file, line)| format!("{file}:{line}")), active: s.state().result_active(),
         chips: s.state().tabs().iter().flat_map(|t| s.state().lineage_chips(t.id())).map(|c| (c.line, c.text)).collect(),
         known: v.canvas.as_ref().map_or_else(Vec::new, |c| c.so_far().into_iter().map(|(name, value)| format!("{name} {value:?}")).collect()),
     })
@@ -242,7 +241,7 @@ fn lineage_asks_steps_cancels_and_resets_alike_in_both_adapters(cx: &mut TestApp
     p.command(CommandId::LineageCameFrom);
     p.settle("the answer", |s| s.state().lineage().is_some_and(|v| v.status == Status::Done));
     let shown = p.both(lineage).expect("a Lineage");
-    assert_eq!((shown.step, shown.selected, shown.graph), (3, Some(3), true));
+    assert_eq!((shown.selected, shown.graph), (Some(3), true));
     assert_eq!((shown.canvas, shown.known.len()), (Some(("Stop 4 of 4".into(), vec![3], 0)), 2), "{:?}", shown.known);
     assert_eq!(shown.chips.len(), 3, "{:?}", shown.chips);
 
@@ -253,7 +252,7 @@ fn lineage_asks_steps_cancels_and_resets_alike_in_both_adapters(cx: &mut TestApp
         p.key(gui, code, KeyModifiers::NONE);
         p.settle("the step's file", |s| s.state().loading().is_none());
         let now = p.both(lineage).expect("a Lineage");
-        assert_eq!((now.step, now.canvas), (step, Some((format!("Stop {} of 4", step + 1), open, hidden))), "{gui}");
+        assert_eq!((now.selected, now.canvas), (Some(step), Some((format!("Stop {} of 4", step + 1), open, hidden))), "{gui}");
         assert_eq!((now.active, now.code.as_deref()), (true, Some(["orders.rb:3", "cart.rb:2", "cart.rb:3", "cart.rb:4"][step])), "{gui}");
     }
     // Enter opens the step's code in both, and the command goes back to the Lineage.

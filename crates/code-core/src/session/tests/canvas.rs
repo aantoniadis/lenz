@@ -3,10 +3,9 @@
 //! an in-memory keyring.
 use super::chat::{answer, ask, chat, draws, drawing, fixture, last, sent, view, Fixture};
 use super::*;
-use crate::agent::canvas::{mark_of, CanvasId, CanvasView, Here, Text};
+use crate::agent::canvas::{mark_of, CanvasId, CanvasView, Here, Step, Text};
 use crate::agent::chat::list::Target;
 use crate::agent::chat::{Reference, Status};
-use crate::agent::lineage::Step;
 use crate::session::lineage_demo::{self, LOCAL};
 use crate::session::{CanvasCommand, ChatCommand, LineageCommand, ScriptedAgent};
 use crate::tabs::ResultOf;
@@ -254,24 +253,24 @@ fn every_canvas_command_has_a_reason_when_it_is_off() {
 }
 
 #[test]
-fn a_step_on_a_traces_canvas_moves_the_trace() {
+fn a_step_on_a_traces_canvas_moves_its_marks_in_the_code() {
     let d = tempfile::tempdir().unwrap();
     let mut f = fixture(d.path(), LOCAL, vec![]);
     trace(&mut f);
-    let at = |s: &Session| { let v = s.state().lineage().unwrap(); (v.step, v.selected, v.code.as_ref().map(|c| c.start), seen(s).at()) };
-    assert_eq!(at(&f.s), (3, Some(3), Some(4), 3));
+    let cart = f.s.state().tabs().iter().find(|t| t.source().ends_with("cart.rb")).unwrap().id();
+    let values = |s: &Session| s.state().agent_marks(cart).chips.iter().map(|c| c.line).collect::<Vec<_>>();
+    assert_eq!(values(&f.s), [1, 2, 3]);
     run(&mut f.s, CanvasCommand::Step(Step::First));
-    assert_eq!(at(&f.s), (0, Some(0), Some(3), 0));
-    f.s.dispatch(Command::Lineage(LineageCommand::Step(Step::Next)));
-    assert_eq!(at(&f.s), (1, Some(1), Some(2), 1), "and the other way round");
-    f.s.dispatch(Command::Lineage(LineageCommand::Select(2)));
-    assert_eq!(at(&f.s), (2, Some(2), Some(3), 2));
-    // What the canvas hides, the trace does not go to.
-    run(&mut f.s, CanvasCommand::Hide);
-    f.s.dispatch(Command::Lineage(LineageCommand::Select(2)));
-    assert_eq!(at(&f.s), (3, Some(3), Some(4), 3), "hiding went on to the next stop");
-    f.s.dispatch(Command::Lineage(LineageCommand::Step(Step::Back)));
-    assert_eq!(at(&f.s), (1, Some(1), Some(2), 1), "past the hidden one");
+    assert_eq!(values(&f.s), [0; 0], "while stepping, only the values so far");
+    run(&mut f.s, CanvasCommand::Step(Step::Next));
+    assert_eq!(values(&f.s), [1]);
+    run(&mut f.s, CanvasCommand::ShowAll);
+    assert_eq!(values(&f.s), [1, 2, 3]);
+    run(&mut f.s, CanvasCommand::Select(3));
+    let at = |s: &Session| s.state().lineage().unwrap().pointer().map(|(file, line)| (file.to_owned(), line));
+    assert_eq!(at(&f.s), Some(("cart.rb".into(), 4)));
+    run(&mut f.s, CanvasCommand::Step(Step::First));
+    assert_eq!(at(&f.s), Some(("orders.rb".into(), 3)));
 }
 
 #[test]

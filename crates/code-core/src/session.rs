@@ -760,7 +760,7 @@ pub enum Command {
     /// Read `agents.toml` again; its problems become notices.
     #[cfg(feature = "ai")]
     ReloadAgents,
-    /// A Lineage question, a Replay move or a Lineage panel action ([`State::lineage`]).
+    /// A Lineage question, or its end ([`State::lineage`]).
     #[cfg(feature = "ai")]
     Lineage(LineageCommand),
     /// What a canvas does, the one in front or the one used last ([`State::canvas`]).
@@ -1089,8 +1089,6 @@ pub enum CommandId {
     CanvasShowAll,
     /// Attach the lines of the stop the canvas is on to the chat.
     CanvasAttachStop,
-    /// Show the Lineage one step at a time, or as a whole.
-    LineageReplay,
     /// Stop the running Lineage question.
     CancelLineage,
     /// Close the Lineage.
@@ -1382,7 +1380,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 350] = [
+    pub const ALL: [CommandId; 349] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1548,7 +1546,6 @@ impl CommandId {
         Self::CanvasOnlyLine,
         Self::CanvasShowAll,
         Self::CanvasAttachStop,
-        Self::LineageReplay,
         Self::CancelLineage,
         Self::CloseLineage,
         Self::FocusAgentPanel,
@@ -1884,7 +1881,6 @@ impl CommandId {
             Self::CanvasOnlyLine => "Show Only This Line",
             Self::CanvasShowAll => "Show All Stops",
             Self::CanvasAttachStop => "Add Stop to Chat",
-            Self::LineageReplay => "Replay Lineage",
             Self::CancelLineage => "Cancel Lineage",
             Self::CloseLineage => "Close Lineage",
             Self::FocusAgentPanel => "Go to Canvas or Sketch",
@@ -2565,7 +2561,7 @@ pub struct State {
     /// The first-send confirmation's text, while an AI command waits for it.
     #[cfg(feature = "ai")]
     consent: Option<String>,
-    /// The Lineage panel's question, run and Replay, while open.
+    /// The Lineage's question, run and canvas, while open.
     #[cfg(feature = "ai")]
     lineage: Option<crate::agent::lineage::LineageView>,
     /// The Sketch panel's Cases, runs and Compare, while open.
@@ -3570,7 +3566,7 @@ impl State {
     /// computer. `None` until `agents.toml` has been read (Lenz reads nothing at startup) or when none is set up.
     #[cfg(feature = "ai")]
     pub fn active_agent(&self) -> Option<&lenz_agent::setup::Active> { self.active_agent.as_ref().and_then(Option::as_ref) }
-    /// The Lineage panel, while open: its question, run status, graph, Replay's step and selection, adapters draw.
+    /// The Lineage, while open: its question, how its run goes and its canvas.
     #[cfg(feature = "ai")]
     pub fn lineage(&self) -> Option<&crate::agent::lineage::LineageView> { self.lineage.as_ref() }
     /// Tab `tab`'s path in the project as the Lineage names it, while a Lineage with a graph is open.
@@ -4697,7 +4693,6 @@ impl Session {
             CommandId::PreserveCase => Some(self.preserve_case),
             CommandId::ToggleReplace => Some(self.replace_open),
             CommandId::FindInSelection => Some(self.state.active().and_then(|t| t.find.as_ref()).is_some_and(|f| f.scope.is_some())),
-            CommandId::LineageReplay => self.lineage_on(id),
             _ => self.state.setting(id),
         }
     }
@@ -4714,9 +4709,6 @@ impl Session {
 
     #[cfg(not(feature = "ai"))]
     fn canvas_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
-
-    #[cfg(not(feature = "ai"))]
-    fn lineage_on(&self, _: CommandId) -> Option<bool> { None }
 
     #[cfg(not(feature = "ai"))]
     fn sketch_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
@@ -4803,7 +4795,7 @@ impl Session {
             CommandId::RelativeLineNumbers | CommandId::InlineBlame | CommandId::AlwaysSelectOpenedFile | CommandId::MacWordMotion | CommandId::SaveOnLeave | CommandId::NameLetterSearch | CommandId::RankNearbyFiles | CommandId::VimMode | CommandId::StatusDetails | CommandId::FindFile | CommandId::SearchEverywhere | CommandId::FindSymbol | CommandId::FindAction | CommandId::Open | CommandId::OpenFolder | CommandId::ChooseTheme | CommandId::About | CommandId::NewWindow | CommandId::CloseWindow | CommandId::QuitAll => None,
             CommandId::AiFeatures => self.ai_features_disabled(),
             CommandId::AiAgents | CommandId::ReloadAgents => self.agents_disabled(id),
-            CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore | CommandId::LineageReplay
+            CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore
             | CommandId::CancelLineage | CommandId::CloseLineage => self.lineage_disabled(id),
             CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
             | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasAttachStop | CommandId::OpenResultCode | CommandId::FocusAgentPanel => self.canvas_disabled(id),

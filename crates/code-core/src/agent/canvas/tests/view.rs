@@ -6,8 +6,7 @@ use lenz_agent::result::canvas::{Canvas, Checked, from_lineage};
 use serde_json::json;
 
 use super::super::chart::{Chart, Columns, Plate, Sheet, StopBox, chart};
-use super::super::{CanvasView, Here, Shown, Snippet, lines, marks};
-use crate::agent::lineage::Step;
+use super::super::{CanvasView, Here, Shown, Snippet, Step, lines, marks};
 
 /// An order on its way: rows cart, check, price, rate, total, charge; an early end and a way back.
 pub(super) fn shop() -> Canvas {

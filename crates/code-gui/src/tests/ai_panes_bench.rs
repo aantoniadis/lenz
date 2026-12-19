@@ -1,5 +1,5 @@
 //! Frame cost of the Agent's panes: the window drawn with none of them, with the chat pane and a long conversation,
-//! and then with a Lineage (its cards, its Replay), a Sketch and a Compare in the text's place in turn.
+//! and then with a Lineage, a Sketch and a Compare in the text's place in turn.
 //! Run with `LENZ_PERF_JSON=1 cargo test --release -p code-gui --features test-support ai_panes_perf -- --ignored --nocapture`.
 use super::*;
 use code_core::agent::sketch::{Case, Status};

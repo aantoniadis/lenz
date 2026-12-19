@@ -119,7 +119,7 @@ fn tui_recording_confirms_its_plan_by_key_runs_and_shows_the_recorded_values() {
     assert_eq!(files(&root), ["cart.rb", "orders.rb"], "nothing written into the project");
 
     // The hit controls walk count's two hits.
-    a.dispatch(Command::Lineage(code_core::session::LineageCommand::Select(2)));
+    a.dispatch(Command::Canvas(code_core::session::CanvasCommand::Select(2)));
     draw(&mut a, 120, 30);
     let next = control(&a, CommandId::RecordingNextHit).expect("the hit controls");
     click(&mut a, next.x + 1, next.y);

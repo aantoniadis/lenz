@@ -117,7 +117,7 @@ fn gui_recording_confirms_its_plan_by_key_runs_and_shows_the_recorded_values(cx:
 
     // The hit buttons walk count's two hits.
     choose_menu_command(&mut v, &f, CommandId::FocusAgentPanel);
-    f.view.update(&mut v, |r, cx| r.dispatch(Command::Lineage(code_core::session::LineageCommand::Select(2)), cx));
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Canvas(code_core::session::CanvasCommand::Select(2)), cx));
     draw(&mut v);
     let next = button(&mut v, &f, CommandId::RecordingNextHit).expect("the hit buttons");
     v.simulate_click(next, Modifiers::default());

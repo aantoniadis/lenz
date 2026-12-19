@@ -2,11 +2,10 @@
 use super::canvas::{draw, shop, trace, PRICED};
 use super::chat::{answer, ask, asked, chat, drawing, draws, fixture, last, replies, sent, view, Fixture};
 use super::*;
-use crate::agent::canvas::{CanvasView, Shown};
+use crate::agent::canvas::{CanvasView, Shown, Step};
 use crate::agent::chat::list::Target;
 use crate::agent::chat::rows::RowKind;
 use crate::agent::chat::{CardKind, Cite, Status};
-use crate::agent::lineage::Step;
 use crate::session::lineage_demo::LOCAL;
 use crate::session::{CanvasCommand, ChatAct, ChatCommand, LineageCommand};
 use lenz_content::field_edit;

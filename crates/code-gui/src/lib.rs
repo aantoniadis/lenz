@@ -8335,7 +8335,7 @@ struct PaneDrawn {
 
 struct PaneFrame {
     relative_caret: Option<usize>,
-    /// Replay's execution pointer: its row (in lines from the pane's top) and line.
+    /// The pointer of a trace's or a canvas's stop: its row (in lines from the pane's top) and line.
     pointer: Option<(f32, usize)>,
     inline: Vec<inline_diagnostics::Annotation>,
     csv: Option<csv::Frame>,
