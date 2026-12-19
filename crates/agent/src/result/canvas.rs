@@ -239,6 +239,9 @@ pub fn check(arguments: &str, snapshot: &dyn Snapshot, evidence: &dyn Evidence) 
     }
     if let Some(asked) = &canvas.asked && !ids.contains_key(asked) { problems.add("asked", format!("{asked} is not a node's id")); }
     let lines: Vec<&str> = canvas.lines.iter().map(|l| l.id.as_str()).collect();
+    // Forgotten on one way, the line is asked for there; on several, once for all.
+    let (ways, unnamed) = (canvas.edges.len(), canvas.edges.iter().filter(|e| e.line.is_none()).count());
+    if lines.len() > 1 && unnamed > 1 { problems.add("edges", format!("{unnamed} of {ways} do not say which `line` they are on; write {} on each, or leave `lines` out", lines.join(" or "))); }
     for (i, edge) in canvas.edges.iter_mut().enumerate() {
         let place = format!("edges[{i}]");
         for (field, id) in [("from", &edge.from), ("to", &edge.to)] {
@@ -246,7 +249,7 @@ pub fn check(arguments: &str, snapshot: &dyn Snapshot, evidence: &dyn Evidence) 
         }
         if edge.from == edge.to { problems.add(&place, format!("it goes from {} to itself; leave it out, or say it in the stop's text", edge.from)); }
         match &edge.line {
-            None if lines.len() > 1 => problems.add(&format!("{place}.line"), format!("say which line it is on: {}", lines.join(", "))),
+            None if lines.len() > 1 && unnamed == 1 => problems.add(&format!("{place}.line"), format!("say which line it is on: {}", lines.join(", "))),
             Some(line) if !lines.is_empty() && !lines.contains(&line.as_str()) => problems.add(&format!("{place}.line"), format!("{line} is not one of the lines: {}", lines.join(", "))),
             _ => {}
         }
@@ -509,6 +512,7 @@ def checkout(cart):
             (with(|c| { c["lines"] = json!([{ "id": "order" }, { "id": "money" }]); c["edges"][0]["line"] = json!("order"); }), "edges[1].line: say which line it is on: order, money"),
             (with(|c| { c["lines"] = json!([{ "id": "order" }, { "id": "money" }]); c["edges"][0]["line"] = json!("order"); c["edges"][1]["line"] = json!("cash"); }),
                 "edges[1].line: cash is not one of the lines: order, money"),
+            (with(|c| c["lines"] = json!([{ "id": "order" }, { "id": "money" }])), "edges: 2 of 2 do not say which `line` they are on; write order or money on each, or leave `lines` out"),
             (with(|c| c["nodes"] = (0..121).map(|i| json!({ "id": format!("n{i}"), "text": "x" })).collect()), "nodes: 121 stops; a canvas holds at most 120 and reads well up to 25"),
             (with(|c| c["edges"] = (0..241).map(|_| json!({ "from": "checkout", "to": "total" })).collect()), "edges: 241 ways; a canvas holds at most 240"),
             (with(|c| c["nodes"] = json!([])), "nodes: a canvas needs at least one stop"),

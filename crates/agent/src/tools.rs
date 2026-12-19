@@ -147,11 +147,11 @@ Draw a canvas: a diagram of code the user reads beside your answer. Use it when 
 - `at`: the file, `name` (the function or type the lines define or lie in), and `lines` [first, last]: the 1 to 9 lines that matter.
 - `code` {language, text} instead of `at` for code that is not written yet.
 - `value`: one example as the language prints it (12, \"paid\"), not a description; `before` and `after` where a value changes.
-- edges: `from`, `to`, and a short `label` where the way has a condition (yes, query too long). Give an edge `at` where the call is written: Lenz draws it solid when it finds the call, else hollow. `kind` (passed, returned, assigned, renamed, merged) where a value is handed on.
+- edges: `from`, `to`, and a short `label` where the way has a condition (yes, query too long). `at`: the line that leads on to the next stop, such as the call, the branch or the assignment. Lenz draws a way solid when it finds the next stop called there, else hollow. `kind` (passed, returned, assigned, renamed, merged) where a value is handed on.
 - A check that can end the path early has an edge to its outcome, a note without `at`.
 - `lines` only when more than one thing travels, the main one first; then every edge names its `line`.
 - `asked`: the id of the stop the question is about, if there is one.
-Draw again under the same `id` to change it. In your answer say what to look at; do not repeat the canvas.",
+Draw again under the same `id` to change it. The canvas holds the explanation: keep your answer to two or three sentences that say what to look at.",
             Tool::SubmitLineage => "Submit the finished Lineage. Lenz checks every anchor and answers with what to fix, if anything.",
             Tool::SubmitSketch => "Submit the finished Sketch. Lenz checks every origin and answers with what to fix, if anything.",
             Tool::SubmitRecording => "Submit the Recording's driver. Lenz checks it against the recipe and answers with what to fix, if \
