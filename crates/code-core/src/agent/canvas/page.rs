@@ -13,6 +13,8 @@ pub struct Page {
     scroll: f32,
     /// The trace and the stop last shown, and whether that was open: the page follows when it is another one.
     seen: Option<(u64, usize, bool)>,
+    /// How high that stop was, until the user scrolls: its code comes a moment after it opens.
+    shown: Option<f32>,
     /// Where the pressed stop's top is on the page as it shows: there it stays when it opens.
     hold: Option<f32>,
     /// The stop the last press went to, for a second press on it.
@@ -58,7 +60,8 @@ impl Page {
         let most = (chart.high.max(chart.side_high) + below - high).max(0.);
         let seen = Some((trace, at, view.is_open(at)));
         let held = self.hold.take();
-        if self.seen != seen && let Some(stop) = chart.stops.iter().find(|s| s.row == at) {
+        if let Some(stop) = chart.stops.iter().find(|s| s.row == at) && (self.seen != seen || self.shown.is_some_and(|high| high != stop.high)) {
+            self.shown = Some(stop.high);
             if let Some(held) = held { self.scroll = stop.top - held; }
             // As little as it takes to show the stop, and its top where the body does not hold it.
             self.scroll = self.scroll.max(stop.top + stop.high - high).min(stop.top - chart.lead);
@@ -71,6 +74,7 @@ impl Page {
     /// Scrolls by so much, at most to `most`. Whether that moved it.
     pub fn scroll(&mut self, by: f32, most: f32) -> bool {
         let to = (self.scroll + by).clamp(0., most);
+        self.shown = None;
         std::mem::replace(&mut self.scroll, to) != to
     }
 

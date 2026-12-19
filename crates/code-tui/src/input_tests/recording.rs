@@ -109,7 +109,9 @@ fn tui_recording_confirms_its_plan_by_key_runs_and_shows_the_recorded_values() {
     finished(&mut a);
     let screen = draw_screen(&mut a, 120, 30);
     assert!(screen.contains("Recorded 3 of 4 steps"), "{screen}");
-    assert!(screen.contains("count  5 (hit 1 of 2; the Agent said 3)"), "the recorded value at its step:\n{screen}");
+    a.run(CommandId::CanvasBack);
+    let screen = draw_screen(&mut a, 120, 30);
+    assert!(screen.contains("count  5  hit 1 of 2"), "the recorded value at its stop:\n{}", screen.chars().collect::<Vec<_>>().chunks(120).map(|r| r.iter().collect::<String>()).collect::<Vec<_>>().join("\n"));
     back(&mut a, "cart.rb");
     let screen = draw_screen(&mut a, 120, 30);
     assert!(screen.contains("count = 5"), "and at the end of cart.rb's line:\n{screen}");
@@ -122,7 +124,7 @@ fn tui_recording_confirms_its_plan_by_key_runs_and_shows_the_recorded_values() {
     let next = control(&a, CommandId::RecordingNextHit).expect("the hit controls");
     click(&mut a, next.x + 1, next.y);
     assert_eq!(a.session.state().lineage().and_then(|v| v.recorded(2)).map(|r| r.hit), Some(1));
-    assert!(draw_screen(&mut a, 120, 30).contains("count  7 (hit 2 of 2"));
+    assert!(draw_screen(&mut a, 120, 30).contains("count  7  hit 2 of 2"));
 
     // Escape cancels the next plan: nothing runs again.
     record(&mut a);

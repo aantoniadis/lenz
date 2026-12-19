@@ -143,8 +143,8 @@ impl Sheet {
     /// The terminal: one row for a row of text, one free row between stops.
     pub fn cells() -> Sheet {
         Sheet { zoom: 1., cells: true, lane: 1., step: 2., step_least: 1., text: 2., edge: 1., room: 24., room_least: 2., right: 1., most: 150., two: 100., side: 34., side_gap: 3.,
-            mark: 1., start: 1., asked: 1., bar: [1., 1.], centre: 0.5, above: 0., below: 1., below_open: 1., least: 2., least_end: 2., gap: [2., 0.], part: 0., chip: [0., 0.], tag: 1.,
-            card: [1., 0., 1., 0.], code: 0., number: 4., number_gap: 1., code_end: 0., sign: 1., sign_gap: 1., button: 0., icon: 0., known: [0., 0.], known_row: 1. }
+            mark: 1., start: 1., asked: 1., bar: [1., 1.], centre: 0.5, above: 0., below: 1., below_open: 2., least: 2., least_end: 2., gap: [2., 0.], part: 1., chip: [0., 0.], tag: 1.,
+            card: [1., 0., 1., 1.], code: 0., number: 4., number_gap: 1., code_end: 0., sign: 1., sign_gap: 1., button: 1., icon: 0., known: [1., 0.], known_row: 1. }
     }
 
     fn row(&self, face: Face) -> f32 { if self.cells { 1. } else { face.size().1 } }
@@ -164,6 +164,8 @@ pub struct Piece {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Mark {
     pub area: Area,
+    /// Its own line's middle; it may reach across others.
+    pub lane: f32,
     /// Its line's, as in [`super::lines::Lane::hue`].
     pub hue: Option<u8>,
     pub filled: bool,
@@ -256,6 +258,7 @@ impl Chart {
             stop.top *= zoom;
             stop.high *= zoom;
             stop.mark.area.grow(zoom);
+            stop.mark.lane *= zoom;
             let areas = stop.card.iter_mut().chain(stop.plates.iter_mut().map(|p| &mut p.0)).chain(stop.pieces.iter_mut().map(|p| &mut p.area));
             areas.chain(stop.signs.iter_mut().map(|s| &mut s.0)).chain(stop.controls.iter_mut().map(|c| &mut c.2)).chain(stop.back.iter_mut().map(|b| &mut b.0)).for_each(|a| a.grow(zoom));
         }
@@ -497,7 +500,7 @@ impl<'a> Page<'a> {
     fn key(&self, chart: &mut Chart) {
         if chart.tracks.iter().all(|t| t.solid) { return; }
         let (s, line) = (self.s, self.s.row(Face::Small));
-        let (mut x, mut y) = (self.left, chart.high + s.part);
+        let (mut x, mut y) = (self.left, chart.high + if s.cells { 0. } else { s.part });
         for (solid, words) in KEY.into_iter().filter(|(solid, _)| chart.tracks.iter().any(|t| t.solid == *solid)) {
             let (lead, w) = (s.sign + s.sign_gap, self.m.width(Face::Small, words));
             if x > self.left && x + lead + w > self.left + self.room { (x, y) = (self.left, y + line); }
@@ -520,10 +523,10 @@ impl<'a> Page<'a> {
         let (asked, here) = (self.asked(row), row == view.at);
         let (dot, bar) = (self.starts(row), line.hue.is_none());
         let y = stop.top + s.centre;
-        if bar { let [w, h] = s.bar; return Mark { area: Area { x: self.x(line.lane) - w / 2., y: y - h / 2., w, h }, bar, ring: here, ..Mark::default() }; }
+        if bar { let [w, h] = s.bar; return Mark { area: Area { x: self.x(line.lane) - w / 2., y: y - h / 2., w, h }, lane: self.x(line.lane), bar, ring: here, ..Mark::default() }; }
         let (a, b) = meets.iter().fold((line.lane, line.lane), |(a, b), lane| (a.min(*lane), b.max(*lane)));
         let size = if asked { s.asked } else if dot { s.start } else { s.mark };
-        Mark { area: Area { x: self.x(a) - size / 2., y: y - size / 2., w: self.x(b) - self.x(a) + size, h: size }, hue: line.hue, filled: asked || here, ring: here, square: view.stop(row).is_some_and(|s| s.changes), dot, bar }
+        Mark { area: Area { x: self.x(a) - size / 2., y: y - size / 2., w: self.x(b) - self.x(a) + size, h: size }, lane: self.x(line.lane), hue: line.hue, filled: asked || here, ring: here, square: view.stop(row).is_some_and(|s| s.changes), dot, bar }
     }
 
     fn asked(&self, row: usize) -> bool { self.view.canvas.asked.is_some() && self.view.node(row).map(|n| &n.id) == self.view.canvas.asked.as_ref() }

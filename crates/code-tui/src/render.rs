@@ -6,7 +6,7 @@ mod details;
 #[cfg(feature = "ai")]
 mod agents;
 #[cfg(feature = "ai")]
-pub(crate) mod lineage;
+pub(crate) mod canvas;
 #[cfg(feature = "ai")]
 pub(crate) mod sketch;
 #[cfg(feature = "ai")]
@@ -47,21 +47,9 @@ pub(crate) struct Geometry {
     pub results_panel: Rect,
     pub results_divider: Option<u16>,
     pub activity: Rect,
-    /// The Lineage in its tab, the code around its step, and its list below them: its rows as drawn, each with its
-    /// step, and how many there are with those scrolled out.
+    /// The canvases on screen, one for each pane that shows one.
     #[cfg(feature = "ai")]
-    pub lineage: Rect,
-    #[cfg(feature = "ai")]
-    pub lineage_code: Rect,
-    #[cfg(feature = "ai")]
-    pub lineage_list: Rect,
-    #[cfg(feature = "ai")]
-    pub lineage_rows: Vec<(Rect, usize)>,
-    #[cfg(feature = "ai")]
-    pub lineage_count: usize,
-    /// Replay's values so far as drawn, each with the step that gave it.
-    #[cfg(feature = "ai")]
-    pub lineage_values: Vec<(Rect, usize)>,
+    pub canvases: Vec<canvas::CanvasGeometry>,
     /// The Sketch in its tab, its chips, its Original column, its list below the heads, and the column between the two
     /// (or a Compare's two Cases; `None`: one column).
     #[cfg(feature = "ai")]
@@ -740,7 +728,7 @@ impl App {
         }
         #[cfg(feature = "ai")]
         {
-            self.draw_lineage(frame, &mut geometry, p);
+            self.draw_canvases(frame, &mut geometry, p);
             self.draw_sketch(frame, &mut geometry, p);
             self.agent_light = self.session.state().agent_works(!geometry.chat.area.is_empty()).then(|| std::time::Instant::now() + code_core::agent::wait::TICK);
         }

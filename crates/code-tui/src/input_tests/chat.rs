@@ -18,10 +18,10 @@ fn answer(text: &str, cites: &[(&str, u32, u32)]) -> String {
     serde_json::json!({"answer": text, "cites": cites}).to_string()
 }
 
-fn scripted(answers: Vec<String>) -> Arc<ScriptedAgent> { Arc::new(ScriptedAgent { answers, ..Default::default() }) }
+pub(super) fn scripted(answers: Vec<String>) -> Arc<ScriptedAgent> { Arc::new(ScriptedAgent { answers, ..Default::default() }) }
 
 /// A project with cart.rb open and an Agent from `config` whose run tries the script's answers in turn.
-fn chat_app(dir: &Path, config: &str, agent: Arc<ScriptedAgent>) -> (App, std::path::PathBuf) {
+pub(super) fn chat_app(dir: &Path, config: &str, agent: Arc<ScriptedAgent>) -> (App, std::path::PathBuf) {
     let root = dir.join("project");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("cart.rb"), CART).unwrap();
@@ -40,11 +40,11 @@ fn chat_app(dir: &Path, config: &str, agent: Arc<ScriptedAgent>) -> (App, std::p
     (a, root)
 }
 
-fn opened(a: &mut App, name: &str) {
+pub(super) fn opened(a: &mut App, name: &str) {
     settle(a, |a| a.session.state().loading().is_none() && a.session.state().current_source().is_some_and(|d| d.source().ends_with(name)));
 }
 
-fn palette(a: &mut App, label: &str) {
+pub(super) fn palette(a: &mut App, label: &str) {
     key(a, KeyCode::F(10), KeyModifiers::NONE);
     a.handle(Event::Paste(label.into()));
     key(a, KeyCode::Enter, KeyModifiers::NONE);
@@ -52,11 +52,11 @@ fn palette(a: &mut App, label: &str) {
 
 fn press(a: &mut App, code: KeyCode) { key(a, code, KeyModifiers::NONE); }
 
-fn typed(a: &mut App, text: &str) { for c in text.chars() { press(a, KeyCode::Char(c)); } }
+pub(super) fn typed(a: &mut App, text: &str) { for c in text.chars() { press(a, KeyCode::Char(c)); } }
 
-fn lines(screen: &str, width: usize) -> Vec<String> { screen.chars().collect::<Vec<_>>().chunks(width).map(|r| r.iter().collect()).collect() }
+pub(super) fn lines(screen: &str, width: usize) -> Vec<String> { screen.chars().collect::<Vec<_>>().chunks(width).map(|r| r.iter().collect()).collect() }
 
-fn draft(a: &App) -> String { a.session.state().chat().map(|c| c.draft.clone()).unwrap_or_default() }
+pub(super) fn draft(a: &App) -> String { a.session.state().chat().map(|c| c.draft.clone()).unwrap_or_default() }
 
 fn chips(a: &App) -> Vec<(String, ChipKind)> { a.session.state().chat_chips().iter().map(|c| (c.label(80), c.kind)).collect() }
 
@@ -76,7 +76,7 @@ fn press_control(a: &mut App, hit: ChatHit) {
     click(a, x, y);
 }
 
-fn mouse(a: &mut App, kind: MouseEventKind, x: u16, y: u16) {
+pub(super) fn mouse(a: &mut App, kind: MouseEventKind, x: u16, y: u16) {
     a.handle(Event::Mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE }));
 }
 
@@ -89,8 +89,8 @@ fn ask(a: &mut App, question: &str) {
 
 fn shot(a: &mut App, width: u16, height: u16, name: &str) { shot_of(a, width, height, name, |a| a.layout.chat.area); }
 
-/// `area` as drawn in a dark and a light theme: every text cell is at least 4.5:1 on its ground (the borders, the
-/// rules and the scrollbar's thumb are not text). With `LENZ_SHOT_DIR` set, each screen is also written there as
+/// `area` as drawn in a dark and a light theme: every text cell is at least 4.5:1 on its ground, a canvas's marks and the
+/// turns of its lines 3:1 (the borders, the rules and the scrollbar's thumb are not text). With `LENZ_SHOT_DIR` set, each screen is also written there as
 /// `name`-theme.html (cells, colours, weights), to look at.
 pub(super) fn shot_of(a: &mut App, width: u16, height: u16, name: &str, area: impl Fn(&App) -> ratatui::layout::Rect) {
     use lenz_content::theme::{contrast, ThemeCommand, ThemeSelection};
@@ -108,7 +108,8 @@ pub(super) fn shot_of(a: &mut App, width: u16, height: u16, name: &str, area: im
                 let cell = &buffer[(x, y)];
                 if cell.symbol().trim().is_empty() || ["─", "┃", "│"].contains(&cell.symbol()) { continue; }
                 let (Some(fg), Some(bg)) = (rgb(cell.fg), rgb(cell.bg)) else { panic!("{name} in {theme}: {:?} at {x},{y} has no theme colour", cell.symbol()) };
-                assert!(contrast(fg, bg) >= 4.5, "{name} in {theme}: {:?} at {x},{y} is {:.2}:1 (#{fg:06x} on #{bg:06x})", cell.symbol(), contrast(fg, bg));
+                let least = if "◉○□●■┊┼┤├┴┬╯╮╰╭╴↺".contains(cell.symbol()) { 3.0 } else { 4.5 };
+                assert!(contrast(fg, bg) >= least, "{name} in {theme}: {:?} at {x},{y} is {:.2}:1 (#{fg:06x} on #{bg:06x})", cell.symbol(), contrast(fg, bg));
                 text += 1;
             }
         }
@@ -126,7 +127,7 @@ pub(super) fn shot_of(a: &mut App, width: u16, height: u16, name: &str, area: im
     }
 }
 
-fn unchanged(a: &mut App, root: &Path) {
+pub(super) fn unchanged(a: &mut App, root: &Path) {
     settle(a, |a| a.session.state().loading().is_none());
     assert_eq!(std::fs::read_to_string(root.join("cart.rb")).unwrap(), CART);
     assert_eq!(std::fs::read_to_string(root.join("orders.rb")).unwrap(), ORDERS);
@@ -747,12 +748,8 @@ fn tui_chat_pane_perf() {
     settle(&mut a, |a| a.session.state().lineage().is_some_and(|v| v.status == Status::Done));
     let carded = stamp(&a);
     let lineage = timed(&mut a, &mut |_| {});
-    a.run(CommandId::LineageReplay);
-    a.run(CommandId::CanvasLast);
-    settle(&mut a, |a| a.session.state().loading().is_none());
-    let replay = timed(&mut a, &mut |_| {});
-    a.run(CommandId::LineageReplay);
-    eprintln!("a frame with the Lineage in Replay at its last step (median, p95 ms): {replay:.3?}");
+    let step = timed(&mut a, &mut |a| { let up = a.session.disabled(CommandId::CanvasNext).is_some(); a.run(if up { CommandId::CanvasFirst } else { CommandId::CanvasNext }); });
+    eprintln!("a step of the trace's canvas and its frame (median, p95 ms): {step:.3?}");
     a.dispatch(Command::Chat(code_core::session::ChatCommand::New));
     let bare = timed(&mut a, &mut |_| {});
     eprintln!("the stamp: {plain:.0} ns with no card, {carded:.0} ns reading an open Lineage; a frame with the Lineage open (median, p95 ms): its card in the long chat {lineage:.3?}, an empty chat {bare:.3?}");
@@ -843,7 +840,7 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
     let reopen = |a: &mut App| {
         press_control(a, lineage_card);
         draw(a, 120, 30);
-        assert!(a.result_keys() && !a.log_focus && !a.chat_has_keys() && !a.session.state().terminal().focused() && !a.layout.lineage.is_empty());
+        assert!(a.result_keys() && !a.log_focus && !a.chat_has_keys() && !a.session.state().terminal().focused() && !a.layout.canvases.is_empty());
     };
     back(&mut a, "cart.rb");
     draw(&mut a, 120, 30);
@@ -886,7 +883,7 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
     // The Lineage's card opens it again in the Sketch's place with the keys, and the Sketch's card the Sketch; no Agent
     // runs. With its tab closed, Go to Canvas or Sketch brings the last one back.
     let sketch_card = a.session.state().card_control_for_test(CardKind::Sketch);
-    let panels = |a: &mut App, height: u16| { draw(a, 120, height); (!a.layout.lineage.is_empty(), !a.layout.sketch.is_empty(), a.result_keys(), a.chat_has_keys()) };
+    let panels = |a: &mut App, height: u16| { draw(a, 120, height); (!a.layout.canvases.is_empty(), !a.layout.sketch.is_empty(), a.result_keys(), a.chat_has_keys()) };
     let asked = (tracer.asked.lock().unwrap().len(), sketcher.asked.lock().unwrap().len());
     press_control(&mut a, lineage_card);
     assert_eq!(panels(&mut a, 30), (true, false, true, false));

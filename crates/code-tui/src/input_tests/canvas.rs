@@ -1,0 +1,449 @@
+//! Canvases through the terminal's real keys, clicks and the wheel: a trace's and the ones an Agent draws in the chat. Its
+//! lanes cell by cell; the way through one with the arrows, the header and presses; one that lands while the user types; two
+//! beside each other; a dialog over it; tiny terminals and both theme kinds. A scripted Agent answers; no file changes.
+use super::*;
+use super::chat::{chat_app, draft, lines, mouse, opened, palette, scripted, shot_of, typed, unchanged};
+use super::lineage::{lineage_app, with_answer};
+use crate::render::canvas::CanvasGeometry;
+use code_core::agent::canvas::chart::Face;
+use code_core::agent::canvas::CanvasId;
+use code_core::session::lineage_demo::LOCAL;
+use code_core::session::{CanvasCommand, ChatCommand, CommandId, ScriptedAgent};
+use ratatui::layout::{Position, Rect};
+
+/// The one canvas on screen.
+fn canvas(a: &App) -> CanvasGeometry {
+    assert_eq!(a.layout.canvases.len(), 1, "one pane shows a canvas");
+    a.layout.canvases[0].clone()
+}
+
+/// The rows of the canvas on screen, without the cells after their last letter.
+fn shown(a: &mut App, w: u16, h: u16) -> Vec<String> {
+    let screen = lines(&draw_screen(a, w, h), usize::from(w));
+    let at = canvas(a).area;
+    screen[usize::from(at.y)..usize::from(at.bottom())].iter().map(|row| row.chars().skip(usize::from(at.x)).take(usize::from(at.width)).collect::<String>().trim_end().to_owned()).collect()
+}
+
+/// The cell of a stop's mark.
+fn mark(a: &App, row: usize) -> (u16, u16) {
+    let c = canvas(a);
+    (c.body.y..c.body.bottom()).flat_map(|y| (c.body.x..c.body.right()).map(move |x| (x, y))).find(|(x, y)| c.mark(row) == Some(Position::new(*x, *y))).unwrap_or_else(|| panic!("stop {row} is not on screen"))
+}
+
+fn button(a: &App, id: CommandId) -> Rect { a.layout.controls.iter().find(|(c, _)| *c == id).map(|(_, r)| *r).unwrap_or_else(|| panic!("no {id:?} button in {:?}", a.layout.controls)) }
+
+fn push(a: &mut App, id: CommandId) {
+    draw(a, 100, 40);
+    let at = button(a, id);
+    click(a, at.x + 1, at.y);
+}
+
+fn press(a: &mut App, code: KeyCode) { key(a, code, KeyModifiers::NONE); }
+
+/// Where the user is, which stops are open and how many are hidden.
+fn state(a: &App) -> (usize, Vec<usize>, usize) {
+    let c = a.session.state().canvas().unwrap();
+    (c.at(), (0..c.rows()).filter(|row| c.is_open(*row)).collect(), c.hidden())
+}
+
+/// A drawing as `draw_canvas` takes it: a way of `notes` steps from Cart#add, and from its last one back to the second.
+fn drawing(id: &str, title: &str, notes: usize) -> serde_json::Value {
+    let mut nodes = vec![serde_json::json!({"id": "s0", "title": "Cart#add", "at": {"file": "cart.rb", "name": "Cart.add", "lines": [2, 5]}})];
+    nodes.extend((1..=notes).map(|n| serde_json::json!({"id": format!("s{n}"), "kind": "step", "title": format!("Step {n}"), "text": format!("What step {n} does, in a few words.")})));
+    let mut edges: Vec<_> = (1..=notes).map(|n| serde_json::json!({"from": format!("s{}", n - 1), "to": format!("s{n}")})).collect();
+    if notes > 2 { edges.push(serde_json::json!({"from": format!("s{notes}"), "to": "s1", "label": "more items"})); }
+    serde_json::json!({"id": id, "canvas": {"shape": "steps", "title": title, "nodes": nodes, "edges": edges}})
+}
+
+/// A terminal whose chat has an Agent that makes `draws` for each question, then answers it.
+fn drawn_app(dir: &Path, draws: Vec<serde_json::Value>) -> (App, std::path::PathBuf, Arc<ScriptedAgent>) {
+    let agent = Arc::new(ScriptedAgent { answers: vec![serde_json::json!({"answer": "Look at the canvas.", "cites": []}).to_string()], draws: std::sync::Mutex::new(draws), ..Default::default() });
+    let (a, root) = chat_app(dir, LOCAL, agent.clone());
+    (a, root, agent)
+}
+
+fn ask(a: &mut App, text: &str) {
+    if a.session.state().chat().is_none() { palette(a, "AI Chat"); }
+    typed(a, text);
+    press(a, KeyCode::Enter);
+    settle(a, |a| a.session.state().chat().is_some_and(|c| !c.canvases.is_empty() && c.running().is_none()));
+}
+
+/// A terminal with one canvas of `notes` steps in front, with the keys and without the chat.
+fn one(dir: &Path, notes: usize) -> (App, std::path::PathBuf) {
+    let (mut a, root, _) = drawn_app(dir, vec![drawing("how-add", "How an item is added", notes)]);
+    ask(&mut a, "Draw how add works");
+    a.show_result();
+    a.dispatch(Command::Chat(ChatCommand::Close));
+    draw(&mut a, 100, 40);
+    assert!(a.result_keys());
+    (a, root)
+}
+
+/// What `count` is made of: three values that meet at the asked one. Lenz can confirm one of the ways.
+fn three() -> String {
+    let at = |file: &str, line: u32, symbol: &str| serde_json::json!({"file": file, "start": line, "end": line, "symbol": symbol});
+    serde_json::json!({
+        "focus": "total",
+        "nodes": [
+            {"id": "param", "kind": "source", "source": "request", "anchor": at("orders.rb", 3, "qty"), "label": "params[:qty]", "explanation": "Arrives with the request.", "value": "\"3\""},
+            {"id": "qty", "kind": "transform", "anchor": at("cart.rb", 2, "qty"), "label": "qty", "explanation": "add receives it.", "value": "\"3\""},
+            {"id": "item", "kind": "source", "source": "request", "anchor": at("orders.rb", 4, "nil"), "label": "item", "explanation": "Nothing is passed.", "value": "nil"},
+            {"id": "cart", "kind": "source", "source": "literal", "anchor": at("orders.rb", 4, "Cart"), "label": "Cart.new", "explanation": "A new cart for each order.", "value": "#<Cart>"},
+            {"id": "total", "kind": "target", "anchor": at("cart.rb", 4, "total"), "label": "@total", "explanation": "Twice the count.", "value": "6"}
+        ],
+        "edges": [
+            {"from": "param", "to": "qty", "kind": "passed", "explanation": "Passed to add.", "at": at("orders.rb", 4, "add")},
+            {"from": "qty", "to": "total", "kind": "assigned", "explanation": "Doubled."},
+            {"from": "item", "to": "total", "kind": "merged", "explanation": "Not used."},
+            {"from": "cart", "to": "total", "kind": "merged", "explanation": "Keeps it."}
+        ]
+    }).to_string()
+}
+
+/// Asks for the trace and waits for it, with the colours of its code.
+fn trace(a: &mut App) {
+    palette(a, "Where Did This Come From");
+    settle(a, |a| a.session.state().canvas().is_some_and(|c| c.snippets().iter().any(|s| s.spans.iter().any(|row| !row.is_empty()))));
+}
+
+const THREE: &str = r##" Where did count come from?    ‹  Stop 5 of 5  ›                   Record
+
+ ◉     params[:qty]  e.g. "3"
+ │     from the request · orders.rb:3
+ │
+ ○     qty  e.g. "3"
+ ┊     passed · cart.rb:2
+ ┊
+ ┊ ◉   item  e.g. nil
+ ┊ ┊   from the request · orders.rb:4
+ ┊ ┊
+ ┊ ┊ ◉ Cart.new  e.g. #<Cart>
+ ┊ ┊ ┊ written in the code · orders.rb:4
+ ┊ ┊ ┊
+ ●─┴─╯ @total  e.g. 6   You asked here
+       assigned, merged · cart.rb:4
+
+       Twice the count.
+
+          2   def add(item, qty)
+          3     count = qty.to_i
+          4     @total = count * 2
+          5   end
+          6 end
+
+       So far
+       params[:qty] "3"
+       item nil
+       Cart.new #<Cart>
+       @total 6
+
+        Go to Code
+
+
+       │ Lenz confirms it    ┊ Only the Agent says so"##;
+
+/// Lines that part and meet to both sides, a check that ends early, and a way back.
+const TURNS: &str = r##" Turns    ‹  Stop 1 of 7  ›
+
+ ●─┬───╮ Step a
+ ┊ ┊   ┊ starts here
+ ┊ ┊   ┊
+ ○ ┊   ┊ Step b
+ ┊ ┊   ┊
+ ┊ ○─╮ ┊ Step d
+ ┊ ┊ ┊ ┊
+ ○─╯ ┊ ┊ Step e
+ ┊   ┊ ┊
+ ┊   ┊ ○ Step c
+ ┊   ┊ ┊ ╴ empty: It stops
+ ┊   ┊ ┊
+ ┊   ╰─○ Step f
+ ┊     ┊
+ ○─────╯ Step g
+         ↺ more: back to 2, Step b
+
+         ┊ Only the Agent says so"##;
+
+#[test]
+fn a_trace_draws_its_lanes_as_a_commit_graph() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root) = with_answer(dir.path(), three());
+    trace(&mut a);
+    let rows = shown(&mut a, 100, 44);
+    assert_eq!(rows.join("\n").trim_end(), THREE, "\n{}", rows.join("\n"));
+    unchanged_files(&root);
+}
+
+#[test]
+fn a_drawing_turns_its_lines_where_they_part_and_meet() {
+    let dir = tempfile::tempdir().unwrap();
+    let node = |id: &str| serde_json::json!({"id": id, "title": format!("Step {id}"), "text": "Some words."});
+    let way = |from: &str, to: &str| serde_json::json!({"from": from, "to": to});
+    let mut nodes: Vec<_> = ["a", "b", "c", "d", "e", "f", "g"].iter().map(|id| node(id)).collect();
+    nodes.push(serde_json::json!({"id": "x", "kind": "note", "title": "It stops"}));
+    let mut edges: Vec<_> = [("a", "b"), ("a", "c"), ("a", "d"), ("b", "e"), ("c", "f"), ("d", "e"), ("d", "f"), ("e", "g"), ("f", "g")].iter().map(|(from, to)| way(from, to)).collect();
+    edges.push(serde_json::json!({"from": "c", "to": "x", "label": "empty"}));
+    edges.push(serde_json::json!({"from": "g", "to": "b", "label": "more"}));
+    let (mut a, root, _) = drawn_app(dir.path(), vec![serde_json::json!({"id": "turns", "canvas": {"shape": "steps", "title": "Turns", "nodes": nodes, "edges": edges}})]);
+    ask(&mut a, "Draw");
+    a.show_result();
+    a.dispatch(Command::Chat(ChatCommand::Close));
+    press(&mut a, KeyCode::Char(' '));
+    let rows = shown(&mut a, 100, 44);
+    assert_eq!(rows.join("\n").trim_end(), TURNS, "\n{}", rows.join("\n"));
+    super::back(&mut a, "cart.rb");
+    unchanged(&mut a, &root);
+}
+
+/// The layout keeps lines from crossing where it can: every turn on its own.
+#[test]
+fn a_line_turns_to_where_it_goes() {
+    let signs = |across: (bool, bool)| [(true, true), (true, false), (false, true), (false, false)].map(|(up, down)| crate::render::canvas::turn(up, down, across.0, across.1));
+    assert_eq!(signs((true, true)), ["┼", "┴", "┬", "─"], "in the middle");
+    assert_eq!(signs((true, false)), ["┤", "╯", "╮", "─"], "at the right end");
+    assert_eq!(signs((false, true)), ["├", "╰", "╭", "─"], "at the left end");
+}
+
+fn unchanged_files(root: &Path) {
+    use code_core::session::lineage_demo::{CART, ORDERS};
+    assert_eq!((std::fs::read_to_string(root.join("cart.rb")).unwrap(), std::fs::read_to_string(root.join("orders.rb")).unwrap()), (CART.to_owned(), ORDERS.to_owned()));
+}
+
+#[test]
+fn keys_and_presses_do_what_the_window_does() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root) = lineage_app(dir.path());
+    draw(&mut a, 100, 40);
+    assert!(a.layout.canvases.is_empty(), "nothing shows before a question");
+    trace(&mut a);
+    let rows = shown(&mut a, 120, 40);
+    assert!(a.result_keys() && rows[0].contains("Where did count come from?") && rows[0].contains("Stop 4 of 4") && rows[0].ends_with("Record"), "{rows:#?}");
+    let c = canvas(&a);
+    let of = |row: usize, face: Face| c.chart.stops[row].pieces.iter().filter(|p| p.face == face).map(|p| p.text.as_str()).collect::<Vec<_>>().join("|");
+    assert_eq!((of(1, Face::Name), of(1, Face::Value), of(1, Face::Small)), ("qty".into(), "\"3\"".into(), "e.g. |passed · cart.rb:2".into()), "what the window says");
+
+    // Keys the canvas has no use for change nothing, nor does a paste.
+    for c in ['x', 'y'] { press(&mut a, KeyCode::Char(c)); }
+    a.handle(Event::Paste("must not reach the document".into()));
+    assert_eq!(state(&a), (3, vec![3], 0));
+    for (code, at) in [(KeyCode::Up, 2), (KeyCode::Left, 1), (KeyCode::Down, 2), (KeyCode::Right, 3), (KeyCode::Home, 0), (KeyCode::End, 3), (KeyCode::Down, 3)] {
+        press(&mut a, code);
+        assert_eq!(state(&a).0, at, "{code:?}");
+    }
+    press(&mut a, KeyCode::Char(' '));
+    assert_eq!(state(&a), (3, vec![], 0));
+    for c in [' ', 'h'] { press(&mut a, KeyCode::Char(c)); }
+    // Beside the explorer the title has a row of its own and the buttons flow under it.
+    let head = shown(&mut a, 100, 40)[1].clone();
+    assert!(state(&a).2 == 1 && head.contains("Stop 3 of 4") && head.contains("1 hidden") && head.contains("Show All"), "{head}");
+    push(&mut a, CommandId::CanvasShowAll);
+    assert_eq!(state(&a).2, 0);
+    for (id, at) in [(CommandId::CanvasBack, 1), (CommandId::CanvasNext, 2)] { push(&mut a, id); assert_eq!(state(&a).0, at, "{id:?}"); }
+
+    // A press goes to a stop, another one closes it, the next opens it again; it stays under the pointer.
+    draw(&mut a, 100, 40);
+    let at = mark(&a, 0);
+    for open in [vec![0, 3], vec![3], vec![0, 3]] {
+        a.terminal_clicks = None;
+        click(&mut a, at.0, at.1);
+        assert_eq!(state(&a), (0, open, 0));
+        draw(&mut a, 100, 40);
+        assert_eq!(mark(&a, 0), at);
+    }
+    // A second press at once opens its code, as Enter and Go to Code do; its stop stays open.
+    a.terminal_clicks = None;
+    click(&mut a, at.0, at.1);
+    draw(&mut a, 100, 40);
+    click(&mut a, at.0, at.1);
+    opened(&mut a, "orders.rb");
+    assert!(!a.result_keys());
+    a.show_result();
+    assert_eq!(state(&a), (0, vec![0, 3], 0));
+    press(&mut a, KeyCode::Enter);
+    opened(&mut a, "orders.rb");
+    a.show_result();
+    draw(&mut a, 100, 40);
+    let c = canvas(&a);
+    let code = c.place(&c.chart.stops[0].controls[0].2);
+    click(&mut a, code.x + 1, code.y);
+    opened(&mut a, "orders.rb");
+    a.show_result();
+    // Escape keeps the tab, as any other; closing it closes the trace.
+    press(&mut a, KeyCode::Esc);
+    assert!(a.result_keys());
+    a.run(CommandId::Close);
+    settle(&mut a, |a| a.session.state().loading().is_none());
+    draw(&mut a, 100, 40);
+    assert!(a.layout.canvases.is_empty() && a.canvases.is_empty() && a.session.state().lineage().is_none());
+    unchanged_files(&root);
+}
+
+#[test]
+fn a_canvas_lands_while_the_user_types_in_the_chat() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root, agent) = drawn_app(dir.path(), vec![drawing("how-add", "How an item is added", 3)]);
+    let held = |on: bool| agent.hold.store(on, std::sync::atomic::Ordering::Relaxed);
+    palette(&mut a, "AI Chat");
+    held(true);
+    typed(&mut a, "Draw how add works");
+    press(&mut a, KeyCode::Enter);
+    typed(&mut a, "ab");
+    settle(&mut a, |a| a.session.state().chat().is_some_and(|c| c.canvases.len() == 1));
+    let rows = shown(&mut a, 140, 40);
+    assert!(rows[0].contains("How an item is added") && !a.result_keys() && a.chat_has_keys(), "it comes to the front, without the keys:\n{rows:#?}");
+    typed(&mut a, "cd h");
+    assert_eq!((draft(&a), state(&a)), ("abcd h".to_owned(), (0, vec![0], 0)), "every letter is the composer's");
+    // Its way back leads to the stop it names.
+    a.dispatch(Command::Canvas(CanvasCommand::Select(3)));
+    let rows = shown(&mut a, 140, 40);
+    assert!(rows.iter().any(|r| r.contains("↺ more items: back to 2, Step 1")), "{rows:#?}");
+    let c = canvas(&a);
+    let back = c.place(&c.chart.stops[3].back[0].0);
+    click(&mut a, back.x, back.y);
+    assert_eq!(state(&a).0, 1);
+    held(false);
+    settle(&mut a, |a| a.session.state().chat().is_some_and(|c| c.running().is_none()));
+
+    // With the keys in the editor the file stays in front, and so it does under a dialog.
+    super::back(&mut a, "cart.rb");
+    *agent.draws.lock().unwrap() = vec![drawing("other", "Another one", 2)];
+    for edit in [lenz_content::field_edit::Command::SelectAll, lenz_content::field_edit::Command::Insert("And another".into())] { a.dispatch(Command::Chat(ChatCommand::Edit(edit))); }
+    a.dispatch(Command::Chat(ChatCommand::Send));
+    settle(&mut a, |a| a.session.state().chat().is_some_and(|c| c.canvases.len() == 2 && c.running().is_none()));
+    draw(&mut a, 140, 40);
+    assert!(a.layout.canvases.is_empty() && !a.result_keys() && a.session.state().tabs().iter().any(|t| t.title() == "Another one"), "its tab waits behind the file");
+    unchanged(&mut a, &root);
+}
+
+#[test]
+fn a_canvas_survives_tiny_terminals() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root) = one(dir.path(), 20);
+    for (w, h) in [(20, 6), (10, 3), (1, 1), (40, 10), (8, 3), (0, 0), (3, 30), (100, 40), (160, 12)] {
+        for code in [KeyCode::End, KeyCode::Up, KeyCode::PageDown, KeyCode::PageUp, KeyCode::Home, KeyCode::End] {
+            draw(&mut a, w, h);
+            press(&mut a, code);
+        }
+        draw(&mut a, w, h);
+        assert_eq!(state(&a).0, 20);
+        for c in a.layout.canvases.clone() {
+            assert!(c.area.right() <= w && c.area.bottom() <= h && !c.body.is_empty() && c.body.bottom() <= c.area.bottom(), "{w}x{h}: {:?} {:?}", c.area, c.body);
+            assert!((0.0..=c.placed.most).contains(&c.placed.scroll), "{w}x{h}: {:?}", c.placed);
+            assert!(c.mark(20).is_some(), "{w}x{h}: the stop the user is on is in sight");
+            for (id, r) in a.layout.controls.iter().filter(|(_, r)| c.area.intersects(*r)) { assert!(r.right() <= c.area.right() && r.bottom() <= c.body.y, "{w}x{h}: {id:?} at {r:?}"); }
+        }
+    }
+    // The wheel stops at the ends; scrolled down, a larger and a smaller terminal show no empty page.
+    draw(&mut a, 60, 12);
+    let c = canvas(&a);
+    let wheel = |a: &mut App, kind| for _ in 0..80 { mouse(a, kind, c.body.x + 2, c.body.y); };
+    wheel(&mut a, MouseEventKind::ScrollUp);
+    draw(&mut a, 60, 12);
+    assert_eq!(canvas(&a).placed.scroll, 0.0);
+    wheel(&mut a, MouseEventKind::ScrollDown);
+    draw(&mut a, 60, 12);
+    let end = canvas(&a).placed;
+    assert!(end.most > 0.0 && end.scroll == end.most, "{end:?}");
+    draw(&mut a, 60, 400);
+    assert_eq!(canvas(&a).placed.scroll, 0.0, "all of it shows");
+    draw(&mut a, 60, 12);
+    assert!(canvas(&a).placed.scroll <= canvas(&a).placed.most);
+    // Dismissed at a tiny size.
+    draw(&mut a, 8, 3);
+    a.run(CommandId::Close);
+    draw(&mut a, 100, 40);
+    assert!(a.layout.canvases.is_empty() && a.canvases.is_empty());
+    unchanged(&mut a, &root);
+}
+
+#[test]
+fn two_panes_show_two_canvases() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root, _) = drawn_app(dir.path(), vec![drawing("how-add", "How an item is added", 12), drawing("how-pay", "How it is paid", 4)]);
+    ask(&mut a, "Draw both");
+    let chat = a.session.state().chat().unwrap().id;
+    let show = |a: &mut App, name: &str| a.dispatch(Command::ShowCanvas(CanvasId { chat, name: name.into() }));
+    show(&mut a, "how-add");
+    a.leave_panels();
+    a.dispatch(Command::Chat(ChatCommand::Close));
+    a.dispatch(Command::Split(code_core::session::Split::Columns));
+    a.dispatch(Command::FocusPane(0));
+    show(&mut a, "how-pay");
+    draw(&mut a, 160, 24);
+    let head = |a: &mut App| { let rows = lines(&draw_screen(a, 160, 24), 160); a.layout.canvases.iter().map(|c| rows[usize::from(c.area.y)].chars().skip(usize::from(c.area.x)).take(usize::from(c.area.width)).collect::<String>()).collect::<Vec<_>>() };
+    let heads = head(&mut a);
+    assert!(heads.len() == 2 && heads[0].contains("How it is paid") && heads[1].contains("How an item is added"), "{heads:#?}");
+    assert_eq!((a.layout.canvases[0].pane, a.layout.canvases[1].pane, a.session.state().focused_pane()), (0, 1, 0));
+    // The wheel scrolls the one under it, which keeps its place while the other is worked with.
+    let there = a.layout.canvases[1].body;
+    mouse(&mut a, MouseEventKind::ScrollDown, there.x + 2, there.y + 2);
+    draw(&mut a, 160, 24);
+    assert_eq!(a.layout.canvases.iter().map(|c| c.placed.scroll).collect::<Vec<_>>(), [0.0, 3.0]);
+    press(&mut a, KeyCode::Down);
+    let heads = head(&mut a);
+    assert!(heads[0].contains("Stop 2 of 5") && heads[1].contains("Stop 1 of 13"), "{heads:#?}");
+    // A press in the other one gives it the keys and does what it says there.
+    let over = a.layout.canvases[1].area;
+    let next = a.layout.controls.iter().find(|(id, r)| *id == CommandId::CanvasNext && over.intersects(*r)).unwrap().1;
+    click(&mut a, next.x + 1, next.y);
+    let heads = head(&mut a);
+    assert!(a.session.state().focused_pane() == 1 && heads[0].contains("Stop 2 of 5") && heads[1].contains("Stop 2 of 13"), "{heads:#?}");
+    super::back(&mut a, "cart.rb");
+    unchanged(&mut a, &root);
+}
+
+#[test]
+fn a_dialog_over_a_canvas_keeps_its_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root) = one(dir.path(), 8);
+    let before = state(&a);
+    let body = canvas(&a).body;
+    press(&mut a, KeyCode::F(10));
+    assert!(a.modal.is_some());
+    draw(&mut a, 100, 40);
+    for code in [KeyCode::Down, KeyCode::Char('h'), KeyCode::Char(' '), KeyCode::End] { press(&mut a, code); }
+    mouse(&mut a, MouseEventKind::ScrollDown, body.x, body.bottom() - 1);
+    draw(&mut a, 100, 40);
+    assert_eq!((state(&a), canvas(&a).placed.scroll), (before, 0.0));
+    while a.modal.is_some() { press(&mut a, KeyCode::Esc); }
+    press(&mut a, KeyCode::Char('h'));
+    assert_eq!(state(&a).2, 1, "then the keys are the canvas's again");
+    super::back(&mut a, "cart.rb");
+    unchanged(&mut a, &root);
+}
+
+#[test]
+fn a_trace_at_work_says_so_and_can_be_cancelled() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root) = lineage_app(dir.path());
+    let agent = scripted(vec![three()]);
+    agent.hold.store(true, std::sync::atomic::Ordering::Relaxed);
+    a.session.set_lineage_env(agent, None);
+    palette(&mut a, "Where Did This Come From");
+    settle(&mut a, |a| a.session.state().lineage().is_some_and(|v| matches!(v.status, code_core::agent::lineage::Status::Asking { .. })));
+    let rows = shown(&mut a, 100, 24);
+    assert!(rows[0].contains("Where did count come from?") && rows.iter().any(|r| r.contains("Asking local…")) && a.agent_light.is_some(), "a light moves over it:\n{rows:#?}");
+    for (w, h) in [(20, 6), (10, 3), (1, 1), (100, 24)] { draw(&mut a, w, h); }
+    let cancel = button(&a, CommandId::CancelLineage);
+    click(&mut a, cancel.x + 1, cancel.y);
+    let rows = shown(&mut a, 100, 24);
+    assert!(rows.iter().any(|r| r.contains("Cancelled")) && a.agent_light.is_none(), "{rows:#?}");
+    assert!(!a.layout.controls.iter().any(|(id, _)| *id == CommandId::CancelLineage), "Cancel goes once nothing runs");
+    super::back(&mut a, "cart.rb");
+    unchanged_files(&root);
+}
+
+#[test]
+fn canvases_are_readable_in_a_dark_and_a_light_theme() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = with_answer(dir.path(), three());
+    trace(&mut a);
+    let area = |a: &App| a.layout.canvases[0].area;
+    shot_of(&mut a, 100, 34, "trace", area);
+    shot_of(&mut a, 48, 34, "trace-narrow", area);
+    for code in [KeyCode::Home, KeyCode::Right] { press(&mut a, code); }
+    shot_of(&mut a, 160, 40, "trace-wide", area);
+    a.focus = Focus::Tree;
+    shot_of(&mut a, 100, 34, "trace-unfocused", area);
+}

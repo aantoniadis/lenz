@@ -190,27 +190,25 @@ struct LineageShown {
     graph: bool,
     step: usize,
     selected: Option<usize>,
-    view: code_core::agent::lineage::View,
+    /// Its canvas: which stop of how many, the open ones and how many are hidden.
+    canvas: Option<(String, Vec<usize>, usize)>,
     /// Where the code around the step is, and the value chips in the open files.
     code: Option<String>,
     chips: Vec<(u32, String)>,
     /// Whether its tab is the active one.
     active: bool,
-    /// The status row, what happens at the step, and the values so far.
-    status_row: Option<(String, bool)>,
-    narration: Option<(&'static str, String, Vec<String>)>,
-    ledger: Vec<String>,
+    /// The values so far.
+    known: Vec<String>,
 }
 
 fn lineage(s: &Session) -> Option<LineageShown> {
     let v = s.state().lineage()?;
     Some(LineageShown {
-        title: v.title(), status: v.status.clone(), graph: v.graph.is_some(), step: v.step, selected: v.selected, view: v.view,
+        title: v.title(), status: v.status.clone(), graph: v.graph.is_some(), step: v.step, selected: v.selected,
+        canvas: v.canvas.as_ref().map(|c| (c.counted(), (0..c.rows()).filter(|row| c.is_open(*row)).collect(), c.hidden())),
         code: v.code.as_ref().map(|c| c.place()), active: s.state().result_active(),
         chips: s.state().tabs().iter().flat_map(|t| s.state().lineage_chips(t.id())).map(|c| (c.line, c.text)).collect(),
-        status_row: v.plan(120, 12).status,
-        narration: v.narration(120, 2).map(|n| (n.badge.label(), n.name, n.rows)),
-        ledger: v.ledger().iter().map(|e| e.parts().into_iter().map(|(text, _)| text).collect()).collect(),
+        known: v.canvas.as_ref().map_or_else(Vec::new, |c| c.so_far().into_iter().map(|(name, value)| format!("{name} {value:?}")).collect()),
     })
 }
 
@@ -245,17 +243,17 @@ fn lineage_asks_steps_cancels_and_resets_alike_in_both_adapters(cx: &mut TestApp
     p.settle("the answer", |s| s.state().lineage().is_some_and(|v| v.status == Status::Done));
     let shown = p.both(lineage).expect("a Lineage");
     assert_eq!((shown.step, shown.selected, shown.graph), (3, Some(3), true));
-    assert_eq!((shown.status_row, shown.narration), (Some(("Step 4 of 4".into(), false)), Some(("Claimed", "count".into(), vec!["Doubled into the total.".into()]))));
+    assert_eq!((shown.canvas, shown.known.len()), (Some(("Stop 4 of 4".into(), vec![3], 0)), 2), "{:?}", shown.known);
     assert_eq!(shown.chips.len(), 3, "{:?}", shown.chips);
 
-    // Replay by the same keys: each step shows its code in both.
-    for (gui, code, step) in [("r", KeyCode::Char('r'), 0), ("down", KeyCode::Down, 1), ("end", KeyCode::End, 3), ("up", KeyCode::Up, 2),
-        ("left", KeyCode::Left, 1), ("right", KeyCode::Right, 2), ("home", KeyCode::Home, 0)] {
+    // Stepped, closed, hidden and shown again by the same keys: each stop has its code in both.
+    for (gui, code, step, open, hidden) in [("home", KeyCode::Home, 0, vec![0], 0), ("down", KeyCode::Down, 1, vec![1], 0), ("end", KeyCode::End, 3, vec![3], 0), ("up", KeyCode::Up, 2, vec![2], 0),
+        ("left", KeyCode::Left, 1, vec![1], 0), ("right", KeyCode::Right, 2, vec![2], 0), ("h", KeyCode::Char('h'), 3, vec![3], 1), ("a", KeyCode::Char('a'), 3, vec![3], 0),
+        ("home", KeyCode::Home, 0, vec![0], 0), ("space", KeyCode::Char(' '), 0, vec![], 0), ("space", KeyCode::Char(' '), 0, vec![0], 0)] {
         p.key(gui, code, KeyModifiers::NONE);
         p.settle("the step's file", |s| s.state().loading().is_none());
         let now = p.both(lineage).expect("a Lineage");
-        assert_eq!(now.step, step, "{gui}");
-        assert_eq!(now.view, code_core::agent::lineage::View::Replay, "{gui}");
+        assert_eq!((now.step, now.canvas), (step, Some((format!("Stop {} of 4", step + 1), open, hidden))), "{gui}");
         assert_eq!((now.active, now.code.as_deref()), (true, Some(["orders.rb:3", "cart.rb:2", "cart.rb:3", "cart.rb:4"][step])), "{gui}");
     }
     // Enter opens the step's code in both, and the command goes back to the Lineage.

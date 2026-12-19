@@ -101,3 +101,17 @@ fn a_pressed_stop_stays_under_the_pointer() {
     // Where the page can scroll so far.
     assert_eq!(after.scroll, (laid.stops[1].top - top).clamp(0., after.most));
 }
+
+/// Its code comes a moment after a stop opens, and a narrower pane makes it longer.
+#[test]
+fn a_stop_that_grows_still_shows_whole_until_the_user_scrolls() {
+    let (mut v, mut page) = (view(shop()), Page::default());
+    v.select(v.rows() - 1);
+    let show = |page: &mut Page, wide: f32| { let c = page.chart(&v, [wide, 1., 1.], || chart(&v, wide, &Sheet::cells(), &Columns)); let at = page.place(&v, 0, &c, 22., 0.); let stop = c.stops.last().unwrap(); (at, stop.top + stop.high - at.scroll) };
+    let (wide, end) = show(&mut page, WIDE);
+    assert!(wide.scroll > 0. && end <= 22.);
+    let (narrow, end) = show(&mut page, 34.);
+    assert!(narrow.scroll > wide.scroll && end <= 22., "{end} in {narrow:?}");
+    page.scroll(-5., narrow.most);
+    assert_eq!(show(&mut page, WIDE).0.scroll, (narrow.scroll - 5.).min(wide.most), "then the page is where the user put it");
+}

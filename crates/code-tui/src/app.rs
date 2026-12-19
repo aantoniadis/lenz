@@ -281,12 +281,12 @@ pub(crate) struct App {
     /// The last left press in the terminal's cells (when, which cell, how many in a row), for word and line selection.
     pub(crate) terminal_clicks: Option<(Instant, (u16, u16), u8)>,
     pub log_scroll: usize,
-    /// The Lineage list's first shown row.
+    /// The canvases by their tab: how far each is scrolled, and what was laid out of one that shows.
     #[cfg(feature = "ai")]
-    pub lineage_scroll: usize,
-    /// The question, selection and view last drawn, so the list follows a changed selection only.
+    pub(crate) canvases: std::collections::HashMap<TabId, code_core::agent::canvas::page::Page>,
+    /// Their colours in the theme they were last drawn in.
     #[cfg(feature = "ai")]
-    pub(crate) lineage_seen: Option<(u64, Option<usize>, code_core::agent::lineage::View)>,
+    pub(crate) canvas_inks: Option<std::rc::Rc<code_core::agent::canvas::hues::Inks>>,
     /// The chat's transcript: rows scrolled up from its newest, the rows it had when last drawn (rows added below a
     /// scrolled view leave it in place), and its rows for the conversation and width last drawn.
     #[cfg(feature = "ai")]
@@ -406,9 +406,9 @@ impl App {
             terminal_clicks: None,
             log_scroll: 0,
             #[cfg(feature = "ai")]
-            lineage_scroll: 0,
+            canvases: std::collections::HashMap::new(),
             #[cfg(feature = "ai")]
-            lineage_seen: None,
+            canvas_inks: None,
             #[cfg(feature = "ai")]
             chat_scroll: 0,
             #[cfg(feature = "ai")]
@@ -790,6 +790,9 @@ impl App {
             self.copy = Some(copy);
             self.copy_ticket = effect.copy_ticket;
         }
+        // A canvas drawn for the one who types in the chat comes to the front, without the keys.
+        #[cfg(feature = "ai")]
+        if let Some(id) = effect.drew.filter(|_| self.chat_has_keys() && self.modal.is_none()) { self.dispatch(Command::ShowCanvas(id)); }
         self.sync_preview_selection();
         self.clamp();
         self.show_documentation();
@@ -4077,7 +4080,9 @@ impl App {
             return;
         }
         #[cfg(feature = "ai")]
-        if (self.layout.lineage.contains(point) || self.layout.sketch.contains(point)) && self.session.state().result_pane().is_some() { return self.result_mouse(event); }
+        if self.canvas_mouse(event) { return; }
+        #[cfg(feature = "ai")]
+        if self.layout.sketch.contains(point) && self.session.state().result_pane().is_some() { return self.result_mouse(event); }
         #[cfg(feature = "ai")]
         if self.layout.chat.area.contains(point) && self.session.state().chat().is_some_and(|v| v.shown) { return self.chat_mouse(event); }
         if self.layout.activity.contains(point) && self.session.state().activity_log_shown() {
