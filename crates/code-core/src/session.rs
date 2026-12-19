@@ -101,6 +101,57 @@ mod sql_work;
 mod csv_work;
 #[path = "session/vim.rs"]
 mod vim;
+#[cfg(feature = "ai")]
+#[path = "session/agent.rs"]
+mod agent_work;
+#[cfg(feature = "ai")]
+#[path = "session/agents.rs"]
+mod agents_work;
+#[cfg(feature = "ai")]
+pub use agents_work::{AgentsHost, AgentsPaths, NO_CONFIG_FOLDER};
+#[cfg(all(feature = "ai", any(test, feature = "test-support")))]
+pub use agents_work::TestAgentsHost;
+#[cfg(feature = "ai")]
+#[path = "session/lineage.rs"]
+mod lineage_work;
+#[cfg(feature = "ai")]
+pub use lineage_work::{LineageCommand, LineageEvent, IN_RESULT as LINEAGE_IN_RESULT, NO_NAME as LINEAGE_NO_NAME, NO_PROJECT as LINEAGE_NO_PROJECT, NO_PROJECT_FILE as LINEAGE_NO_PROJECT_FILE};
+#[cfg(all(feature = "ai", any(test, feature = "test-support")))]
+pub use lineage_work::{lineage_demo, ScriptedAgent};
+#[cfg(feature = "ai")]
+#[path = "session/sketch.rs"]
+mod sketch_work;
+#[cfg(feature = "ai")]
+#[path = "session/result_tab.rs"]
+mod result_tab;
+#[cfg(feature = "ai")]
+#[path = "session/canvas.rs"]
+mod canvas_work;
+#[cfg(feature = "ai")]
+pub use canvas_work::{CanvasCommand, CanvasPane};
+#[cfg(all(feature = "ai", any(test, feature = "test-support")))]
+pub use canvas_work::canvas_demo;
+#[cfg(feature = "ai")]
+pub use sketch_work::{PickerCommand, SketchCommand, SketchEvent, NO_CLASS as SKETCH_NO_CLASS, NO_METHOD as SKETCH_NO_METHOD};
+#[cfg(all(feature = "ai", any(test, feature = "test-support")))]
+pub use sketch_work::sketch_demo;
+#[cfg(feature = "ai")]
+#[path = "session/chat.rs"]
+mod chat_work;
+#[cfg(feature = "ai")]
+mod chat_changes;
+#[cfg(feature = "ai")]
+pub use chat_work::{ChatAct, ChatChip, ChatCommand, ChatEvent, ChatHit, ChatKey, ChipKind};
+#[cfg(feature = "ai")]
+#[path = "session/recording.rs"]
+mod recording_work;
+#[cfg(feature = "ai")]
+pub use recording_work::{RecordingCommand, RecordingEvent, NO_RECIPE as RECORDING_NO_RECIPE, NOT_TRUSTED as RECORDING_NOT_TRUSTED, PLAN_TITLE as RECORDING_PLAN_TITLE, REVIEW_TITLE as RECORDING_REVIEW_TITLE};
+#[cfg(all(feature = "ai", any(test, feature = "test-support")))]
+pub use recording_work::recording_demo;
+/// A feature that asks an Agent (Lineage, Sketch).
+#[cfg(feature = "ai")]
+pub use lenz_agent::config::Feature as AiFeature;
 pub use vim::VimMode;
 
 use std::{
@@ -159,6 +210,32 @@ pub const FIND_HISTORY: usize = 50;
 pub const TICK: std::time::Duration = std::time::Duration::from_secs(5);
 /// Why a command the host app hides does not run.
 pub const HOST_HIDDEN: &str = "Not available in this app";
+/// Why AI commands cannot run in a build without the `ai` feature; they are hidden from the menus as well.
+pub const NO_AI: &str = "This build of Lenz Code has no AI features";
+/// Why an AI command does not run while the AI Features setting is off.
+pub const AI_OFF: &str = "AI Features are off: turn them on in the application menu";
+
+/// The first-send confirmation's title: an AI command would send this project's code to a remote Agent for the
+/// first time.
+pub const CONSENT_TITLE: &str = "Send code to a remote Agent?";
+
+/// The answer to the first-send confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConsentChoice {
+    /// Send, and remember the destination for this project.
+    Send,
+    /// Send nothing.
+    Cancel,
+}
+/// The answer to a Recording's questions: its plan (Run or Cancel) and each file it added (Keep or Remove).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecordingChoice {
+    Run,
+    Cancel,
+    Keep,
+    Remove,
+}
+
 /// Why SQL assistance is unavailable in a host's file it gave no dialect: Lenz Code's SQL Dialect menu is hidden there.
 pub const HOST_NO_DIALECT: &str = "No SQL assistance for this file: it has no connection";
 /// How long a load runs before the status bar names it: switching files loads for milliseconds.
@@ -668,6 +745,52 @@ pub enum Command {
     CloseServerInstall,
     OpenServerRuntime,
     CloseServerRuntime,
+    /// Turn the AI Features setting on or off. Off stops every Agent's work and closes what it showed.
+    SetAiFeatures(bool),
+    /// Open the AI Agents dialog: reads `agents.toml` ([`State::agents`]).
+    #[cfg(feature = "ai")]
+    OpenAgents,
+    /// Close the AI Agents dialog and stop its work.
+    #[cfg(feature = "ai")]
+    CloseAgents,
+    /// A button, key or menu item of the open AI Agents dialog.
+    #[cfg(feature = "ai")]
+    Agents(lenz_agent::setup::Command),
+    /// Edit the AI Agents form's focused field (typing, the caret, the clipboard; a key is never copied).
+    #[cfg(feature = "ai")]
+    AgentsEdit(lenz_content::field_edit::Command),
+    /// Read `agents.toml` again; its problems become notices.
+    #[cfg(feature = "ai")]
+    ReloadAgents,
+    /// A Lineage question, or its end ([`State::lineage`]).
+    #[cfg(feature = "ai")]
+    Lineage(LineageCommand),
+    /// What a canvas does, the one in front or the one used last ([`State::canvas`]).
+    #[cfg(feature = "ai")]
+    Canvas(CanvasCommand),
+    /// The tab of this canvas comes to the front, opened when it has none.
+    #[cfg(feature = "ai")]
+    ShowCanvas(crate::agent::canvas::CanvasId),
+    /// The canvas, Lineage or Sketch used last comes to the front, or the last closed one opens again. `next`: it has the
+    /// keys already, and the next one of the shown chat comes.
+    #[cfg(feature = "ai")]
+    ShowResult { next: bool },
+    /// Opens the code of the canvas's stop, or of the Sketch's selected line.
+    #[cfg(feature = "ai")]
+    OpenResultCode,
+    /// Sketch for Case…: the Case picker, a Case's run, Compare and the panel's actions ([`State::sketch`]).
+    #[cfg(feature = "ai")]
+    Sketch(SketchCommand),
+    /// The chat pane: its composer, references, Send, Cancel and the lines an answer cites ([`State::chat`]).
+    #[cfg(feature = "ai")]
+    Chat(ChatCommand),
+    /// Record Values…, its Cancel and the hit scrubber ([`Session::recording`]).
+    #[cfg(feature = "ai")]
+    Recording(RecordingCommand),
+    /// Answer the Recording's plan or a question about a file it added (nothing without the ai feature).
+    RecordingChoice(RecordingChoice),
+    /// Answer the first-send confirmation (nothing without the ai feature).
+    ConsentChoice(ConsentChoice),
     SetServerRuntime(Option<PathBuf>),
     /// Activate these Maven profiles (typed as a list; empty: the project's defaults) for JDT LS's import, then restart it.
     SetMavenProfiles(String),
@@ -936,6 +1059,94 @@ pub enum CommandId {
     ChooseTheme,
     /// The application's name, version, platform, licence and project page (the adapter shows it).
     About,
+    /// The AI Features setting: off (the default), nothing about AI shows or runs. The one AI entry shown while off.
+    AiFeatures,
+    /// The AI Agents dialog: the Agents in `agents.toml`, their status, Add, Edit, Test, Set Default and Delete.
+    AiAgents,
+    /// Read `agents.toml` again and report its problems.
+    ReloadAgents,
+    /// Lineage of the name at the caret: where its value came from.
+    LineageCameFrom,
+    /// Lineage of the name at the caret: where its value goes.
+    LineageGoesTo,
+    /// Where the value came from, only along the paths that leave it nil, null, None or undefined.
+    LineageWhyNil,
+    /// Where the value came from, only the writes before the caret's line.
+    LineageWritesBefore,
+    /// The canvas goes to its first stop.
+    CanvasFirst,
+    /// The canvas goes to the stop before.
+    CanvasBack,
+    /// The canvas goes to the next stop.
+    CanvasNext,
+    /// The canvas goes to its last stop.
+    CanvasLast,
+    /// Open the stop the canvas is on, or close it.
+    CanvasToggleStop,
+    /// Leave the stop the canvas is on out.
+    CanvasHideStop,
+    /// Leave every stop out that is not on the line the canvas is on.
+    CanvasOnlyLine,
+    /// Show every stop of the canvas again.
+    CanvasShowAll,
+    /// Attach the lines of the stop the canvas is on to the chat.
+    CanvasAttachStop,
+    /// Stop the running Lineage question.
+    CancelLineage,
+    /// Close the Lineage.
+    CloseLineage,
+    /// Brings the canvas or Sketch used last to the front with the keys; from a canvas, the chat's next one.
+    FocusAgentPanel,
+    /// Open the code of the canvas's stop, or of what the Sketch's selected line came from.
+    OpenResultCode,
+    /// Sketch the method at the caret for a Case: Lenz proposes Cases, the user picks or types one.
+    SketchCase,
+    /// Sketch the class (module, Bash file) at the caret for one state of its fields.
+    SketchClass,
+    /// Sketch the shown method for a second Case and line the two Sketches up.
+    SketchCompare,
+    /// Drop the compared Case.
+    SketchEndCompare,
+    /// Fold the lines of the Sketch's method that do not run, or open them all.
+    SketchFold,
+    /// Stop the running Sketch.
+    CancelSketch,
+    /// Close the Sketch.
+    CloseSketch,
+    /// Run the shown Lineage's code once and replace its examples with the values observed.
+    RecordValues,
+    /// Stop the Recording.
+    CancelRecording,
+    /// The selected step's previous recorded hit.
+    RecordingPreviousHit,
+    /// The selected step's next recorded hit.
+    RecordingNextHit,
+    /// Show the chat pane and put the keys in its composer, or hide it from there (the adapter owns the keys).
+    AiChat,
+    /// Attach the editor's selected lines, or its file, to the chat's next questions.
+    ChatAddSelection,
+    /// Attach the explorer's highlighted file or folder to the chat's next questions.
+    ChatAddExplorerEntry,
+    /// Start another conversation of the chat.
+    ChatNew,
+    /// Show the list of the chat's conversations, or go back from it.
+    ChatList,
+    /// Delete a conversation, or all of the project's, after asking in the list.
+    ChatDelete,
+    ChatDeleteAll,
+    /// Stop the chat's running answer.
+    CancelChat,
+    /// Copy the chat's newest answer, as the Agent wrote it.
+    ChatCopyAnswer,
+    ChatCopySelection,
+    /// Apply what the chat's newest answer with changes proposed, or undo it.
+    ChatApplyChanges,
+    ChatUndoChanges,
+    /// Apply the shown chat's changes as its answers come.
+    ChatAtOnce,
+    /// Grow or shrink the chat pane.
+    WidenChat,
+    NarrowChat,
     /// A separate window with its own session (the adapter creates it).
     NewWindow,
     Definition,
@@ -1162,6 +1373,10 @@ pub struct Layout {
     pub results_list_permille: Option<u32>,
     /// The terminal panel's share of the height below the toolbar, in thousandths.
     pub terminal_permille: Option<u32>,
+    /// The chat pane's width, in pixels.
+    pub chat_width: Option<u32>,
+    /// The terminal editor's chat pane width, in cells.
+    pub chat_columns: Option<u32>,
 }
 
 impl Layout {
@@ -1169,7 +1384,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 304] = [
+    pub const ALL: [CommandId; 350] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1319,6 +1534,52 @@ impl CommandId {
         Self::DeleteLine,
         Self::ChooseTheme,
         Self::About,
+        Self::AiFeatures,
+        Self::AiAgents,
+        Self::ReloadAgents,
+        Self::LineageCameFrom,
+        Self::LineageGoesTo,
+        Self::LineageWhyNil,
+        Self::LineageWritesBefore,
+        Self::CanvasFirst,
+        Self::CanvasBack,
+        Self::CanvasNext,
+        Self::CanvasLast,
+        Self::CanvasToggleStop,
+        Self::CanvasHideStop,
+        Self::CanvasOnlyLine,
+        Self::CanvasShowAll,
+        Self::CanvasAttachStop,
+        Self::CancelLineage,
+        Self::CloseLineage,
+        Self::FocusAgentPanel,
+        Self::OpenResultCode,
+        Self::SketchCase,
+        Self::SketchClass,
+        Self::SketchCompare,
+        Self::SketchEndCompare,
+        Self::SketchFold,
+        Self::CancelSketch,
+        Self::CloseSketch,
+        Self::RecordValues,
+        Self::CancelRecording,
+        Self::RecordingPreviousHit,
+        Self::RecordingNextHit,
+        Self::AiChat,
+        Self::ChatAddSelection,
+        Self::ChatAddExplorerEntry,
+        Self::ChatNew,
+        Self::ChatList,
+        Self::ChatDelete,
+        Self::ChatDeleteAll,
+        Self::CancelChat,
+        Self::ChatCopyAnswer,
+        Self::ChatCopySelection,
+        Self::ChatApplyChanges,
+        Self::ChatUndoChanges,
+        Self::ChatAtOnce,
+        Self::WidenChat,
+        Self::NarrowChat,
         Self::NewWindow,
         Self::Definition,
         Self::PeekDefinition,
@@ -1609,6 +1870,52 @@ impl CommandId {
             Self::DeleteLine => "Delete Line",
             Self::ChooseTheme => "Change theme",
             Self::About => crate::chrome::ABOUT_TITLE,
+            Self::AiFeatures => "AI Features",
+            Self::AiAgents => "AI Agents…",
+            Self::ReloadAgents => "Reload Agents",
+            Self::LineageCameFrom => "Where Did This Come From?",
+            Self::LineageGoesTo => "Where Does This Go?",
+            Self::LineageWhyNil => "Why Can This Be Nil?",
+            Self::LineageWritesBefore => "Writes Before Here",
+            Self::CanvasFirst => "First Stop",
+            Self::CanvasBack => "Previous Stop",
+            Self::CanvasNext => "Next Stop",
+            Self::CanvasLast => "Last Stop",
+            Self::CanvasToggleStop => "Open or Close Stop",
+            Self::CanvasHideStop => "Hide Stop",
+            Self::CanvasOnlyLine => "Show Only This Line",
+            Self::CanvasShowAll => "Show All Stops",
+            Self::CanvasAttachStop => "Add Stop to Chat",
+            Self::CancelLineage => "Cancel Lineage",
+            Self::CloseLineage => "Close Lineage",
+            Self::FocusAgentPanel => "Go to Canvas or Sketch",
+            Self::OpenResultCode => "Go to Code",
+            Self::SketchCase => "Sketch for Case…",
+            Self::SketchClass => "Sketch Class for State…",
+            Self::SketchCompare => "Compare Cases…",
+            Self::SketchEndCompare => "Stop Comparing Cases",
+            Self::SketchFold => "Hide / Show Left Out Lines",
+            Self::CancelSketch => "Cancel Sketch",
+            Self::CloseSketch => "Close Sketch",
+            Self::RecordValues => "Record Values…",
+            Self::CancelRecording => "Cancel Recording",
+            Self::RecordingPreviousHit => "Previous Hit",
+            Self::RecordingNextHit => "Next Hit",
+            Self::AiChat => "AI Chat",
+            Self::ChatAddSelection => "Add Selection to Chat",
+            Self::ChatAddExplorerEntry => "Add to Chat",
+            Self::ChatNew => "New Chat",
+            Self::ChatList => "Chats…",
+            Self::ChatDelete => "Delete Chat…",
+            Self::ChatDeleteAll => "Delete All Chats of This Project…",
+            Self::CancelChat => "Cancel Chat Answer",
+            Self::ChatCopyAnswer => "Copy Chat Answer",
+            Self::ChatCopySelection => "Copy Chat Selection",
+            Self::ChatApplyChanges => "Apply Chat Changes",
+            Self::ChatUndoChanges => "Undo Chat Changes",
+            Self::ChatAtOnce => "Apply Chat Changes at Once",
+            Self::WidenChat => "Widen Chat",
+            Self::NarrowChat => "Narrow Chat",
             Self::NewWindow => "New Window",
             Self::Definition => "Go to Definition",
             Self::PeekDefinition => "Peek Definition",
@@ -1839,6 +2146,33 @@ pub enum Completion {
     ArchiveRecovered { ticket: u64, result: Result<Document, String> },
     /// The recent projects' git branches, read off the UI thread.
     RecentBranches(Vec<(PathBuf, Option<String>)>),
+    /// An agent run's question for a language server, asked on the UI thread and answered through its channel.
+    #[cfg(feature = "ai")]
+    AgentAsk(crate::agent::AgentAsk),
+    /// The AI Agents dialog's background work finished (a Test, a model list, a look for local servers).
+    #[cfg(feature = "ai")]
+    Agents { dialog: u64, done: lenz_agent::setup::Done },
+    /// A Lineage question's work reported, for request `request`.
+    #[cfg(feature = "ai")]
+    Lineage { request: u64, event: LineageEvent },
+    /// A Sketch's work reported (the Case picker's proposals or a Case's run), for request `request`.
+    #[cfg(feature = "ai")]
+    Sketch { request: u64, event: SketchEvent },
+    /// A chat question's work reported, for request `request`.
+    #[cfg(feature = "ai")]
+    Chat { request: u64, event: ChatEvent },
+    /// What the `@word` in the chat's composer offers, for ranking `seq` over project `generation`.
+    #[cfg(feature = "ai")]
+    ChatMention { generation: u64, seq: u64, hits: Vec<crate::agent::chat::Reference> },
+    /// The conversations on disk were listed, one was read, or something failed.
+    #[cfg(feature = "ai")]
+    ChatDisk(crate::agent::chat::store::DiskEvent),
+    /// What became of the changes of a chat answer.
+    #[cfg(feature = "ai")]
+    ChatChanges(chat_changes::ChangesEvent),
+    /// A Recording's work reported, for request `request`.
+    #[cfg(feature = "ai")]
+    Recording { request: u64, event: RecordingEvent },
     TerminalStarted { id: crate::terminal::Id, generation: u64, result: Result<crate::terminal::Process, String> },
     TerminalWake { id: crate::terminal::Id, generation: u64 },
     /// The files Run Tests for Local (or Branch) Changes found changed in the project at `root`, for `request`.
@@ -1920,6 +2254,12 @@ pub enum Completion {
     ProjectRanked { id: u64, step: usize, best: index::Ranked, found: search::Found, cache: Option<(Arc<str>, FileIndex)> },
     /// Line colours for results of search `id`.
     ResultSpans { id: u64, spans: Vec<(usize, search::LineSpans)> },
+    /// The colours of texts a canvas shows, for the result it is.
+    #[cfg(feature = "ai")]
+    Canvas { of: crate::tabs::ResultOf, painted: Vec<crate::agent::canvas::Painted> },
+    /// What the project confirms of a canvas that was kept with its chat; `known`: with all its functions known.
+    #[cfg(feature = "ai")]
+    CanvasChecked { id: crate::agent::canvas::CanvasId, canvas: Arc<crate::agent::canvas::Canvas>, checked: lenz_agent::result::canvas::Checked, known: bool },
     /// Syntax colours of the previewed snapshot `version`.
     PreviewHighlighted { request: u64, version: u64, parsed: Option<Parsed> },
     /// The document for previewing result `index` of search `id`.
@@ -2013,6 +2353,26 @@ impl Input {
                 Completion::ArchiveRecovered { .. } => "archive-recovered",
                 Completion::TerminalStarted { .. } | Completion::TerminalWake { .. } => "terminal",
                 Completion::RecentBranches(_) => "recent branches",
+                #[cfg(feature = "ai")]
+                Completion::AgentAsk(_) => "agent ask",
+                #[cfg(feature = "ai")]
+                Completion::Agents { .. } => "agents",
+                #[cfg(feature = "ai")]
+                Completion::Lineage { .. } => "lineage",
+                #[cfg(feature = "ai")]
+                Completion::Sketch { .. } => "sketch",
+                #[cfg(feature = "ai")]
+                Completion::Chat { .. } => "chat",
+                #[cfg(feature = "ai")]
+                Completion::ChatMention { .. } => "chat mention",
+                #[cfg(feature = "ai")]
+                Completion::ChatDisk(_) => "chat disk",
+                #[cfg(feature = "ai")]
+                Completion::ChatChanges(_) => "chat changes",
+                #[cfg(feature = "ai")]
+                Completion::Recording { .. } => "recording",
+                #[cfg(feature = "ai")]
+                Completion::Canvas { .. } | Completion::CanvasChecked { .. } => "canvas",
                 Completion::ExplorerCopied { .. } => "explorer copy",
                 Completion::FileClipboard { .. } => "file clipboard",
                 Completion::ClipboardTextReady { .. } => "text clipboard",
@@ -2123,6 +2483,9 @@ pub struct Effect {
     pub copy_ticket: Option<ClipboardTicket>,
     /// One accounted disk-file handoff; adapters launch it once.
     pub external: Option<lenz_content::open::Plan>,
+    /// The Agent drew this canvas in the shown chat.
+    #[cfg(feature = "ai")]
+    pub drew: Option<crate::agent::canvas::CanvasId>,
 }
 
 /// The state adapters present.
@@ -2192,6 +2555,42 @@ pub struct State {
     semantics: Semantics,
     server_install: Option<semantics::installer::Install>,
     server_runtime: Option<semantics::runtime::Runtime>,
+    /// The AI Agents dialog, while open.
+    #[cfg(feature = "ai")]
+    agents: Option<lenz_agent::setup::Setup>,
+    /// The status bar's Agent, once `agents.toml` has been read (never at startup); `Some(None)`: none set up.
+    #[cfg(feature = "ai")]
+    active_agent: Option<Option<lenz_agent::setup::Active>>,
+    /// The AI Agents form's caret: the focused field's index and its cursor.
+    #[cfg(feature = "ai")]
+    agents_cursor: (usize, lenz_content::field_edit::Cursor),
+    /// The first-send confirmation's text, while an AI command waits for it.
+    #[cfg(feature = "ai")]
+    consent: Option<String>,
+    /// The open Lineages, each in a tab of its own: their question, run and canvas.
+    #[cfg(feature = "ai")]
+    traces: Vec<crate::agent::lineage::LineageView>,
+    /// The open Sketches, each in a tab of its own: their Cases, runs and Compare.
+    #[cfg(feature = "ai")]
+    sketches: Vec<crate::agent::sketch::SketchView>,
+    /// The Case picker of Sketch for Case… or Compare Cases…, while open.
+    #[cfg(feature = "ai")]
+    case_picker: Option<crate::agent::sketch::Picker>,
+    /// The chat's conversation, references and composer, once opened.
+    #[cfg(feature = "ai")]
+    chat: Option<crate::agent::chat::ChatView>,
+    /// The chat's other conversations, the one shown last at the end: they work, or were open in this run.
+    /// shortcut: all opened in a run stay in memory, sixty turns each; once that shows, drop rested ones, which are on disk.
+    #[cfg(feature = "ai")]
+    chats: Vec<crate::agent::chat::ChatView>,
+    /// The results with a tab, the one used last at the end, and the canvas whose tab was closed last.
+    #[cfg(feature = "ai")]
+    used_results: Vec<crate::tabs::ResultOf>,
+    #[cfg(feature = "ai")]
+    closed_canvas: Option<crate::agent::canvas::CanvasId>,
+    /// The list of them, while it takes the transcript's place in the pane.
+    #[cfg(feature = "ai")]
+    chat_list: Option<crate::agent::chat::list::ChatList>,
     runtime_saving: Option<u64>,
     provider_saves: usize,
     /// The semantic request being answered.
@@ -2823,10 +3222,21 @@ impl State {
     }
 
     fn source(&self, id: TabId) -> Option<&Arc<crate::text::TextSnapshot>> { Some(self.view(id)?.snapshot) }
+    /// The text of the file in `tab`, also behind another tab while it has edits: what is on disk is older than that.
+    #[cfg(feature = "ai")]
+    fn retained(&self, tab: &Tab) -> Option<&Arc<crate::text::TextSnapshot>> {
+        let entry = self.sources.buffers.get(&tab.buffer?)?;
+        entry.snapshot.as_ref().filter(|_| tab.loaded || entry.pinned())
+    }
     /// The host app's view of the session (`None`: Lenz Code's own).
     pub fn host(&self) -> Option<&crate::host::Host> { self.host.as_ref() }
     /// Whether the host hides command `id` from menus and keys.
-    pub fn hidden(&self, id: CommandId) -> bool { self.host.as_ref().is_some_and(|h| h.hides(id)) }
+    pub fn hidden(&self, id: CommandId) -> bool {
+        (id.is_ai() && !self.ai_on()) || (id == CommandId::AiFeatures && !cfg!(feature = "ai")) || self.host.as_ref().is_some_and(|h| h.hides(id))
+    }
+    /// Whether AI shows and runs at all: a build with the `ai` feature whose AI Features setting is on. Off, every AI
+    /// command is hidden and refused, and no pane, mark, dialog or status item about an Agent shows.
+    pub fn ai_on(&self) -> bool { cfg!(feature = "ai") && self.settings.ai_features }
     /// Whether Lenz Code's own status items and start text stay hidden for the host's.
     pub fn plain(&self) -> bool { self.host.as_ref().is_some_and(|h| h.plain) }
     /// The `duckdb_executable` setting: the DuckDB CLI to run instead of the one on `PATH`.
@@ -3155,6 +3565,102 @@ impl State {
     }
     pub fn server_install(&self) -> Option<&semantics::installer::Install> { self.server_install.as_ref() }
     pub fn server_runtime(&self) -> Option<&semantics::runtime::Runtime> { self.server_runtime.as_ref() }
+    /// The AI Agents dialog, while open: adapters present its page, rows, fields, notice and actions.
+    #[cfg(feature = "ai")]
+    pub fn agents(&self) -> Option<&lenz_agent::setup::Setup> { self.agents.as_ref() }
+    /// The status bar's Agent item: the Agent this project's AI commands ask and whether it keeps code on this
+    /// computer. `None` until `agents.toml` has been read (Lenz reads nothing at startup) or when none is set up.
+    #[cfg(feature = "ai")]
+    pub fn active_agent(&self) -> Option<&lenz_agent::setup::Active> { self.active_agent.as_ref().and_then(Option::as_ref) }
+    /// Tab `tab`'s path in the project as the Lineage names it, while a Lineage with a graph is open.
+    #[cfg(feature = "ai")]
+    fn lineage_file(&self, tab: TabId) -> Option<String> {
+        self.lineage()?.graph.as_ref()?;
+        self.project_file_of(tab)
+    }
+    /// Tab `tab`'s path in the project, with `/` separators.
+    #[cfg(feature = "ai")]
+    fn project_file_of(&self, tab: TabId) -> Option<String> {
+        crate::agent::lineage::project_file(self.project.as_ref()?.root(), &self.tabs.iter().find(|t| t.id == tab)?.source)
+    }
+    /// The line of the step the Lineage is on in tab `tab`, counted from 0.
+    #[cfg(feature = "ai")]
+    pub fn lineage_pointer(&self, tab: TabId) -> Option<usize> {
+        let file = self.lineage_file(tab)?;
+        let (at, line) = self.lineage()?.pointer()?;
+        (at == file).then(|| line.saturating_sub(1) as usize)
+    }
+    /// The Lineage value chips of tab `tab`, by line.
+    #[cfg(feature = "ai")]
+    pub fn lineage_chips(&self, tab: TabId) -> Vec<crate::agent::lineage::Chip> {
+        match (self.lineage(), self.lineage_file(tab)) {
+            (Some(view), Some(file)) => view.chips(&file),
+            _ => Vec::new(),
+        }
+    }
+    /// The Case picker, while open: its proposals, the typed Case and the selected row.
+    #[cfg(feature = "ai")]
+    pub fn case_picker(&self) -> Option<&crate::agent::sketch::Picker> { self.case_picker.as_ref() }
+    /// Whether tab `tab` shows the Sketch's method.
+    #[cfg(feature = "ai")]
+    fn sketch_tab(&self, tab: TabId) -> Option<&crate::agent::sketch::SketchView> {
+        let view = self.sketch()?;
+        let root = self.project.as_ref()?.root();
+        (crate::agent::lineage::project_file(root, &self.tabs.iter().find(|t| t.id == tab)?.source)? == view.unit.file).then_some(view)
+    }
+    /// The faded lines of tab `tab` (counted from 0) and who faded each, while it shows the Sketch's method.
+    #[cfg(feature = "ai")]
+    pub fn sketch_fades(&self, tab: TabId) -> Vec<(usize, crate::agent::sketch::FadeBy)> {
+        self.sketch_tab(tab).map(|v| v.faded_lines().into_iter().map(|(n, by)| (n.saturating_sub(1) as usize, by)).collect()).unwrap_or_default()
+    }
+    /// The selected Sketch line's Origins in tab `tab`, as line ranges counted from 0, inclusive.
+    #[cfg(feature = "ai")]
+    pub fn sketch_origins(&self, tab: TabId) -> Vec<std::ops::RangeInclusive<usize>> {
+        self.sketch_tab(tab).map(|v| v.origins().into_iter().map(|l| l.start.saturating_sub(1) as usize..=l.end.saturating_sub(1) as usize).collect()).unwrap_or_default()
+    }
+    /// What an open Lineage or Sketch shows in tab `tab`'s lines. Adapters ask once a frame for each pane.
+    #[cfg(feature = "ai")]
+    pub fn agent_marks(&self, tab: TabId) -> crate::agent_marks::AgentMarks {
+        use crate::agent::chat::rows::{lit, quiet, Value};
+        use crate::tabs::ResultOf;
+        let mut marks = crate::agent_marks::AgentMarks::default();
+        let Some(meant) = self.result_meant() else { return marks };
+        let p = self.palette();
+        marks.ground = lit(p, p.bg);
+        // The marks are those of the result a command means: a canvas's stop and values, or the trace's, or the Sketch's.
+        let drawn = match meant { ResultOf::Canvas(_) => self.canvas().zip(self.project_file_of(tab)), ResultOf::Trace(_) | ResultOf::Sketch(_) => None };
+        let (traced, sketched) = (matches!(meant, ResultOf::Trace(_)), matches!(meant, ResultOf::Sketch(_)));
+        marks.step = match &drawn {
+            Some((view, file)) => view.place(view.at()).filter(|(at, ..)| at == file).map(|(_, line, _)| line.saturating_sub(1) as usize),
+            None if traced => self.lineage_pointer(tab),
+            None => None,
+        };
+        marks.pointer = crate::agent::chat::rows::pointer(p, marks.ground);
+        if sketched { marks.origins = self.sketch_origins(tab); }
+        let ground = |line: usize| if marks.lit(line) { marks.ground } else { p.bg };
+        let fades = if sketched { self.sketch_fades(tab) } else { Vec::new() }.into_iter().filter_map(|(line, by)| Some((line, crate::agent::sketch::fade_mark(by).chars().next()?, quiet(p, ground(line))))).collect();
+        let values = match &drawn { Some((view, file)) => view.chips(file), None if traced => self.lineage_chips(tab), None => Vec::new() };
+        let chips = values.into_iter().map(|chip| {
+            let line = (chip.line as usize).saturating_sub(1);
+            let value = if chip.mismatch.is_some() { Value::Wrong } else if chip.changed { Value::Changed } else { Value::Plain };
+            let (fill, fg) = value.chip(p, ground(line));
+            let (lead, text) = chip.display();
+            crate::agent_marks::ValueChip { line, lead, text, fill, fg, quiet: quiet(p, fill) }
+        }).collect();
+        (marks.fades, marks.chips) = (fades, chips);
+        marks
+    }
+    #[cfg(not(feature = "ai"))]
+    pub fn agent_marks(&self, _: TabId) -> crate::agent_marks::AgentMarks { crate::agent_marks::AgentMarks::default() }
+    /// The open AI Agents dialog as lines and buttons, the same in both adapters.
+    #[cfg(feature = "ai")]
+    pub fn agents_sheet(&self) -> Option<crate::chrome::agents::Sheet> { self.agents.as_ref().map(crate::chrome::agents::sheet) }
+    /// The caret of the AI Agents form's focused field.
+    #[cfg(feature = "ai")]
+    pub fn agents_cursor(&self) -> lenz_content::field_edit::Cursor {
+        let focus = match self.agents.as_ref().map(|d| d.page()) { Some(lenz_agent::setup::Page::Form(form)) => Some(form.focus), _ => None };
+        if focus == Some(self.agents_cursor.0) { self.agents_cursor.1 } else { lenz_content::field_edit::Cursor::default() }
+    }
     /// Every language server of this session and its state.
     pub fn servers(&self) -> Vec<ProviderView> {
         self.semantics.views()
@@ -3217,6 +3723,9 @@ impl State {
             CommandId::FileIcons => Some(self.settings.file_icons),
             CommandId::AnnotateBlame => Some(self.active().is_some_and(|t| t.annotating())),
             CommandId::InlineBlame => Some(self.settings.inline_blame),
+            CommandId::AiFeatures => Some(self.settings.ai_features),
+            #[cfg(feature = "ai")]
+            CommandId::ChatAtOnce => Some(self.chat_at_once()),
             CommandId::AlwaysSelectOpenedFile => Some(self.settings.always_select_opened_file),
             CommandId::MacWordMotion => Some(self.settings.mac_word_motion),
             CommandId::SaveOnLeave => Some(self.settings.save_on_leave),
@@ -3469,6 +3978,28 @@ pub struct Session {
     pub(crate) project_tab_request: Option<PathBuf>,
     /// Shortcut labels spelled as on macOS (see [`Session::set_mac_shortcuts`]).
     mac_shortcuts: bool,
+    /// Agent runs' language-server questions: one asked at a time, the rest queued.
+    #[cfg(feature = "ai")]
+    agent_asks: crate::agent::Asks,
+    /// Where the AI Agents dialog reads and writes, and the computer it asks.
+    #[cfg(feature = "ai")]
+    agents_env: agents_work::Env,
+    /// How Lineage asks and caches, and its running question's identity.
+    #[cfg(feature = "ai")]
+    lineage_env: lineage_work::LineageEnv,
+    #[cfg(feature = "ai")]
+    canvas_env: canvas_work::CanvasEnv,
+    /// How Sketch asks and caches, and its picker's and runs' identities.
+    #[cfg(feature = "ai")]
+    sketch_env: sketch_work::SketchEnv,
+    /// How the chat asks, and its running question's identity.
+    #[cfg(feature = "ai")]
+    chat_env: chat_work::ChatEnv,
+    #[cfg(feature = "ai")]
+    chat_watch: chat_changes::Watch,
+    /// How Recording asks and runs, and its current run.
+    #[cfg(feature = "ai")]
+    recording_env: recording_work::RecordingEnv,
     state: State,
     cache: InactiveCache,
     index_cache_dir: PathBuf,
@@ -3770,6 +4301,9 @@ impl Session {
         // Recovered drafts live in the reader's own cache, outside every checkout.
         let recovery_dir = config.cache.join("recovery");
         let recovery = crate::recovery::Recovery::open(recovery_dir.clone());
+        // One for every feature: they ask in the same conversation.
+        #[cfg(feature = "ai")]
+        let agents: Arc<dyn lenz_agent::ask::Runner> = Arc::new(lenz_agent::ask::Agents::default());
         let mut session = Self {
             shown_position: Default::default(),
             hierarchy_tip: Default::default(),
@@ -3781,6 +4315,22 @@ impl Session {
             vim_group_edit: false,
             comparison_seq: 0,
             id: crate::close::SessionId::allocate(), external_seq: 0, external_pending: None, reconcile_seq: 0, reconcile: None, close_seq: 0, closing: None, closed: false, last_close: None, projects_info: crate::projects::Info { count: 1, position: 0, layout: crate::projects::Layout::Tabs }, mac_shortcuts: false, line_clipboard: None, open_prompt: None, open_project_seq: 0, project_tab_request: None,
+            #[cfg(feature = "ai")]
+            agent_asks: Default::default(),
+            #[cfg(feature = "ai")]
+            agents_env: agents_work::Env::user(),
+            #[cfg(feature = "ai")]
+            lineage_env: lineage_work::LineageEnv::user(agents.clone()),
+            #[cfg(feature = "ai")]
+            canvas_env: Default::default(),
+            #[cfg(feature = "ai")]
+            sketch_env: sketch_work::SketchEnv::user(agents.clone()),
+            #[cfg(feature = "ai")]
+            chat_env: chat_work::ChatEnv::user(agents.clone()),
+            #[cfg(feature = "ai")]
+            chat_watch: Default::default(),
+            #[cfg(feature = "ai")]
+            recording_env: recording_work::RecordingEnv::user(agents),
             state: State {
                 host: None,
                 host_sql: Default::default(),
@@ -3820,6 +4370,30 @@ impl Session {
                 vim: Default::default(),
                 text_size: [(0, 0); 2],
                 server_install: None, server_runtime: None, runtime_saving: None, provider_saves: 0,
+                #[cfg(feature = "ai")]
+                agents: None,
+                #[cfg(feature = "ai")]
+                active_agent: None,
+                #[cfg(feature = "ai")]
+                agents_cursor: Default::default(),
+                #[cfg(feature = "ai")]
+                consent: None,
+                #[cfg(feature = "ai")]
+                traces: Vec::new(),
+                #[cfg(feature = "ai")]
+                sketches: Vec::new(),
+                #[cfg(feature = "ai")]
+                case_picker: None,
+                #[cfg(feature = "ai")]
+                chat: None,
+                #[cfg(feature = "ai")]
+                chats: Vec::new(),
+                #[cfg(feature = "ai")]
+                used_results: Vec::new(),
+                #[cfg(feature = "ai")]
+                closed_canvas: None,
+                #[cfg(feature = "ai")]
+                chat_list: None,
                 results: None,
                 navigation: None,
                 index: DeclIndex::new(index::INDEX_BYTES),
@@ -4061,9 +4635,14 @@ impl Session {
         self.state.view(t.id).is_none_or(|v| v.folds().is_none()).then_some("Folds are not ready yet")
     }
 
-    /// `entries` without the commands a host hides, and without a separator left first, last or doubled.
-    pub(crate) fn shown_entries(&self, entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
-        if self.state.host.is_none() { return entries; }
+    /// `entries` without the commands that are hidden (a host's, and the AI commands while AI Features are off);
+    /// under a host, also without a separator left first, last or doubled.
+    pub(crate) fn shown_entries(&self, mut entries: Vec<MenuEntry>) -> Vec<MenuEntry> {
+        if self.state.host.is_none() {
+            // An AI command sits beside its neighbours without a separator of its own, so none is left over.
+            entries.retain(|e| !matches!(e, MenuEntry::Command(id) if self.state.hidden(*id)));
+            return entries;
+        }
         let mut out: Vec<MenuEntry> = Vec::with_capacity(entries.len());
         for entry in entries {
             match entry {
@@ -4119,8 +4698,74 @@ impl Session {
         }
     }
 
+    #[cfg(not(feature = "ai"))]
+    fn agents_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
+
+    /// A build without AI has no AI Features to turn on.
+    #[cfg(not(feature = "ai"))]
+    fn set_ai_features(&mut self, _: bool) -> Effect { Effect::default() }
+
+    #[cfg(not(feature = "ai"))]
+    fn lineage_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
+
+    #[cfg(not(feature = "ai"))]
+    fn canvas_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
+
+    #[cfg(not(feature = "ai"))]
+    fn sketch_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
+
+    #[cfg(not(feature = "ai"))]
+    fn chat_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
+
+    #[cfg(not(feature = "ai"))]
+    fn recording_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
+    #[cfg(not(feature = "ai"))]
+    fn ai_features_disabled(&self) -> Option<&'static str> { Some(NO_AI) }
+
+    /// A Recording's open question; a build without AI never records.
+    #[cfg(not(feature = "ai"))]
+    pub fn recording_prompt(&self) -> Option<(&'static str, String)> { None }
+
+    /// A Recording's buttons; a build without AI has none.
+    #[cfg(not(feature = "ai"))]
+    pub fn recording_choices(&self) -> Vec<(&'static str, RecordingChoice)> { Vec::new() }
+
+    /// A Recording's keys; a build without AI has none.
+    #[cfg(not(feature = "ai"))]
+    pub fn recording_key(&self, _: &lenz_content::field_edit::Key) -> Option<RecordingChoice> { None }
+
+    /// The status bar's AI item; a build without AI has none.
+    #[cfg(not(feature = "ai"))]
+    pub fn agent_status(&self) -> Option<(String, bool)> { None }
+
+    /// The first-send confirmation's text; a build without AI never asks.
+    #[cfg(not(feature = "ai"))]
+    pub fn consent_text(&self) -> Option<String> { None }
+
+    /// The first-send confirmation's buttons, in order: Send, then Cancel. Empty while it is closed.
+    pub fn consent_choices(&self) -> Vec<(&'static str, ConsentChoice)> {
+        if self.consent_text().is_none() { return Vec::new(); }
+        vec![("Send", ConsentChoice::Send), ("Cancel", ConsentChoice::Cancel)]
+    }
+
+    /// What `key` answers in the first-send confirmation, the same in both adapters: Enter or S sends, Escape or C
+    /// cancels; any other key does nothing (the dialog still keeps it from the windows behind).
+    pub fn consent_key(&self, key: &lenz_content::field_edit::Key) -> Option<ConsentChoice> {
+        self.consent_text()?;
+        let plain = !(key.control || key.command || key.alt);
+        match key.name {
+            "enter" => Some(ConsentChoice::Send),
+            "escape" => Some(ConsentChoice::Cancel),
+            "s" if plain => Some(ConsentChoice::Send),
+            "c" if plain => Some(ConsentChoice::Cancel),
+            _ => None,
+        }
+    }
+
     pub fn disabled(&self, id: CommandId) -> Option<&'static str> {
         if self.closed {return Some("This reader view is closed");}
+        if !cfg!(feature = "ai") && (id.is_ai() || id == CommandId::AiFeatures) { return Some(NO_AI); }
+        if id.is_ai() && !self.state.ai_on() { return Some(AI_OFF); }
         if self.state.hidden(id) { return Some(HOST_HIDDEN); }
         if self.state.explorer.selected.as_deref().is_some_and(|path| self.state.archive_tree.is_virtual(path)) && matches!(id,
             CommandId::NewExplorerFile | CommandId::NewExplorerFolder | CommandId::RenameExplorerEntry | CommandId::MoveExplorerEntry
@@ -4149,6 +4794,16 @@ impl Session {
 
             CommandId::CsvTable | CommandId::CsvHeader | CommandId::CsvFilter | CommandId::CsvSort | CommandId::CsvClearFilter | CommandId::CsvMoveLeft | CommandId::CsvMoveRight | CommandId::CsvDropColumn | CommandId::CsvEditCell => self.csv_disabled(id),
             CommandId::RelativeLineNumbers | CommandId::InlineBlame | CommandId::AlwaysSelectOpenedFile | CommandId::MacWordMotion | CommandId::SaveOnLeave | CommandId::NameLetterSearch | CommandId::RankNearbyFiles | CommandId::VimMode | CommandId::StatusDetails | CommandId::FindFile | CommandId::SearchEverywhere | CommandId::FindSymbol | CommandId::FindAction | CommandId::Open | CommandId::OpenFolder | CommandId::ChooseTheme | CommandId::About | CommandId::NewWindow | CommandId::CloseWindow | CommandId::QuitAll => None,
+            CommandId::AiFeatures => self.ai_features_disabled(),
+            CommandId::AiAgents | CommandId::ReloadAgents => self.agents_disabled(id),
+            CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore
+            | CommandId::CancelLineage | CommandId::CloseLineage => self.lineage_disabled(id),
+            CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
+            | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasAttachStop | CommandId::OpenResultCode | CommandId::FocusAgentPanel => self.canvas_disabled(id),
+            CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::SketchFold | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
+            CommandId::RecordValues | CommandId::CancelRecording | CommandId::RecordingPreviousHit | CommandId::RecordingNextHit => self.recording_disabled(id),
+            CommandId::AiChat | CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::ChatList | CommandId::ChatDelete | CommandId::ChatDeleteAll | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::ChatCopySelection | CommandId::ChatApplyChanges | CommandId::ChatUndoChanges | CommandId::ChatAtOnce
+            | CommandId::WidenChat | CommandId::NarrowChat => self.chat_disabled(id),
             CommandId::SplitRight => (self.state.settings.split == Some(Split::Columns)).then_some("Already split side by side"),
             CommandId::SplitDown => (self.state.settings.split == Some(Split::Rows)).then_some("Already split one above the other"),
             CommandId::Unsplit | CommandId::FocusOtherPane | CommandId::EnlargeFirstPane | CommandId::EnlargeSecondPane => self.state.settings.split.is_none().then_some("The file panel is not split"),
@@ -4914,7 +5569,7 @@ impl Session {
         if text {
             entries.extend([CommandId::Definition, CommandId::PeekDefinition, CommandId::TypeDefinition, CommandId::Implementation, CommandId::GoToSuper, CommandId::Usages, CommandId::CallHierarchy, CommandId::TypeHierarchy, CommandId::Documentation, CommandId::RenameSymbol].map(C));
             entries.extend([Separator, C(CommandId::Collapse), C(CommandId::Expand), C(CommandId::CollapseAll), C(CommandId::ExpandAll)]);
-            entries.extend([Separator, C(CommandId::Copy), C(CommandId::SendSelectionToTerminal), C(CommandId::Cut), C(CommandId::Paste), C(CommandId::Delete), C(CommandId::ReadOnlyMode), C(CommandId::CopyPath), C(CommandId::CopyPathLine), C(CommandId::CopyReference)]);
+            entries.extend([Separator, C(CommandId::Copy), C(CommandId::SendSelectionToTerminal), C(CommandId::Cut), C(CommandId::Paste), C(CommandId::Delete), C(CommandId::ReadOnlyMode), C(CommandId::CopyPath), C(CommandId::CopyPathLine), C(CommandId::CopyReference), C(CommandId::ChatAddSelection)]);
         } else {
             if matches!(self.state.rendering(), Some(Rendering::Preview(_))) {
                 entries.extend([C(CommandId::Copy), C(CommandId::CopyCodeBlock), Separator, C(CommandId::ShowInSource), C(CommandId::FollowLink), Separator]);
@@ -4939,6 +5594,12 @@ impl Session {
             }
         }
         entries.extend([Separator, C(CommandId::OpenInEditor), C(CommandId::OpenWithDefaultApp), C(CommandId::ResolveExternalChange), C(CommandId::CompareWith), C(CommandId::CompareSaved), C(CommandId::CloseSavedComparison)]);
+        // Selected code leads with the chat: the entry is near the end otherwise. Hidden with AI off, its separator too.
+        let chat = C(CommandId::ChatAddSelection);
+        if text && !self.state.hidden(CommandId::ChatAddSelection) && self.state.selection().is_some_and(|s| !s.range().is_empty()) {
+            entries.retain(|e| *e != chat);
+            entries.splice(0..0, [chat, Separator]);
+        }
         entries.extend([Separator, C(CommandId::SplitRight), C(CommandId::SplitDown)]);
         if matches!(self.state.rendering(), Some(Rendering::Source)) {
             entries.push(C(CommandId::PreviewBeside));
@@ -4955,7 +5616,7 @@ impl Session {
     fn tree_menu_entries(&self) -> Vec<MenuEntry> {
         use MenuEntry::{Command as C, Separator};
         vec![C(CommandId::NewExplorerFile), C(CommandId::NewExplorerFolder), Separator,
-            C(CommandId::CopyExplorerName), C(CommandId::CopyExplorerFullPath), C(CommandId::CopyExplorerRelativePath), C(CommandId::PasteTerminalPath), Separator,
+            C(CommandId::CopyExplorerName), C(CommandId::CopyExplorerFullPath), C(CommandId::CopyExplorerRelativePath), C(CommandId::PasteTerminalPath), C(CommandId::ChatAddExplorerEntry), Separator,
             C(CommandId::CopyExplorerEntry), C(CommandId::PasteExplorerEntry), C(CommandId::CancelExplorerCopy), Separator,
             C(CommandId::RunExplorerTests), Separator,
             C(CommandId::RenameExplorerEntry), C(CommandId::MoveExplorerEntry), Separator,
@@ -5295,6 +5956,8 @@ impl Session {
         };
         self.vim_group_edit = false;
         effect.repaint |= retire_messages;
+        #[cfg(feature = "ai")]
+        { effect.repaint |= self.sketch_watch() | self.canvas_watch(); self.chat_changes_watch(); }
         self.prepare_clipboard_text(&mut effect);
         if self.closed {
             self.file_clipboard.cancel();
@@ -5561,6 +6224,11 @@ impl Session {
                 || matches!(&command, Command::ActivateTab(id) if self.state.tabs.iter().any(|t| t.id == *id && t.comparison_side.is_none())))
         { self.close_saved_comparison(); }
 
+        // AI Features off: an Agent's command does nothing, however it was reached.
+        #[cfg(feature = "ai")]
+        if !self.state.ai_on() && matches!(&command, Command::OpenAgents | Command::Agents(_) | Command::AgentsEdit(_) | Command::ReloadAgents
+            | Command::Lineage(_) | Command::Canvas(_) | Command::ShowCanvas(_) | Command::Sketch(_) | Command::Chat(_) | Command::Recording(_)) { return Effect::default(); }
+
         let repaint = Effect { repaint: true, copy: None, ..Effect::default() };
         match command {
             Command::PreviewProjectReplace(text) => self.preview_project_replace(text),
@@ -5572,9 +6240,14 @@ impl Session {
             Command::ToggleWorkspaceFile(i) => self.toggle_workspace_file(i),
             Command::Terminal(command) => {
                 let watched = self.test_run_tab();
+                #[cfg(feature = "ai")]
+                let recording = self.recording_tab();
                 let mut effect = self.terminal_command(command);
                 // Closing or restarting the Tests tab ends its run even when no more output wakes it.
                 if let Some((id, _)) = watched && self.test_run_tab() != watched { effect.repaint |= self.test_run_wake(id).repaint; }
+                // So does closing or restarting a Recording's tab.
+                #[cfg(feature = "ai")]
+                if let Some((id, _)) = recording && self.recording_tab() != recording { effect.repaint |= self.recording_wake(id).repaint; }
                 effect
             }
             Command::Csv(command) => self.csv_command(command),
@@ -6228,6 +6901,8 @@ impl Session {
             Command::Split(split) => {
                 let was = self.state.settings.split.replace(split);
                 self.save_settings();
+                // A result has one tab: it goes to the new pane, and the code it is about stays.
+                if was.is_none() && let Some(id) = self.state.active().filter(|t| t.is_result()).map(Tab::id) { return self.move_tab(id, 1 - self.state.focused, 0); }
                 if was.is_none() && let Some(t) = self.state.active() {
                     // The new pane shows the active source too, at the same place, sharing its snapshot.
                     let pane = 1 - self.state.focused;
@@ -6940,6 +7615,41 @@ impl Session {
                 repaint
             }
             Command::CloseServerRuntime => { self.state.server_runtime = None; repaint }
+            Command::SetAiFeatures(on) => self.set_ai_features(on),
+            #[cfg(feature = "ai")]
+            Command::OpenAgents => self.open_agents(),
+            #[cfg(feature = "ai")]
+            Command::CloseAgents => self.close_agents(),
+            #[cfg(feature = "ai")]
+            Command::Agents(command) => self.agents_command(command),
+            #[cfg(feature = "ai")]
+            Command::AgentsEdit(command) => self.agents_edit(command),
+            #[cfg(feature = "ai")]
+            Command::ReloadAgents => self.reload_agents(),
+            #[cfg(feature = "ai")]
+            Command::Lineage(command) => self.lineage(command),
+            #[cfg(feature = "ai")]
+            Command::Canvas(command) => self.canvas(command),
+            #[cfg(feature = "ai")]
+            Command::ShowCanvas(id) => self.show_canvas(id),
+            #[cfg(feature = "ai")]
+            Command::ShowResult { next } => self.show_used(next),
+            #[cfg(feature = "ai")]
+            Command::OpenResultCode => self.open_result_code(),
+            #[cfg(feature = "ai")]
+            Command::Sketch(command) => self.sketch(command),
+            #[cfg(feature = "ai")]
+            Command::Chat(command) => self.chat(command),
+            #[cfg(feature = "ai")]
+            Command::Recording(command) => self.recording_command(command),
+            #[cfg(feature = "ai")]
+            Command::RecordingChoice(choice) => self.recording_choice(choice),
+            #[cfg(not(feature = "ai"))]
+            Command::RecordingChoice(_) => Effect::default(),
+            #[cfg(feature = "ai")]
+            Command::ConsentChoice(choice) => self.consent_choice(choice),
+            #[cfg(not(feature = "ai"))]
+            Command::ConsentChoice(_) => Effect::default(),
             Command::SetServerRuntime(path) => {
                 if self.disabled(CommandId::ServerRuntime).is_some() { return Effect::default(); }
                 let Some(kind) = self.state.server_runtime.as_ref().map(|m| m.kind).filter(|k| Some(*k) == self.runtime_kind()) else { return Effect::default() };
@@ -7186,13 +7896,13 @@ impl Session {
                 semantics::Lane::CodeAction => self.pending_code_action.as_ref().is_some_and(|p| p.request() == wait.request),
                 semantics::Lane::Format => self.state.formatting.as_ref().is_some_and(|f| f.request() == wait.request),
                 semantics::Lane::AutoInsert => self.pending_auto_insert.as_ref().is_some_and(|p| p.request() == wait.request),
-                semantics::Lane::CompletionDetail | semantics::Lane::Rename => false,
+                semantics::Lane::CompletionDetail | semantics::Lane::Rename | semantics::Lane::Agent => false,
             };
             if !current || !requested {
                 if requested { match lane { semantics::Lane::Foreground => { self.state.asking = None; repaint = true; }, semantics::Lane::Hover => self.cancel_documentation(), semantics::Lane::Highlight => self.pending_highlight = None, semantics::Lane::Completion => self.cancel_completion(), semantics::Lane::Signature => self.cancel_signature(), semantics::Lane::CodeAction => self.cancel_code_action(), semantics::Lane::Format => {
                     let why = if self.state.formatting.as_ref().is_some_and(|f| f.tool()) { "the file changed before the project's formatter could run" } else { "the file changed before the language server could be asked" };
                     repaint |= self.format_unavailable(why.into()).repaint;
-                } semantics::Lane::AutoInsert => self.cancel_auto_insert(), semantics::Lane::Hierarchy | semantics::Lane::CompletionDetail | semantics::Lane::Rename => {} } }
+                } semantics::Lane::AutoInsert => self.cancel_auto_insert(), semantics::Lane::Hierarchy | semantics::Lane::CompletionDetail | semantics::Lane::Rename | semantics::Lane::Agent => {} } }
                 continue;
             }
             let Some(doc) = self.admitted_document(wait.tab, Priority::Visible) else { self.semantic_wait.insert(lane, wait); continue };
@@ -7213,7 +7923,7 @@ impl Session {
                     semantics::Lane::Signature => { let manual = self.pending_signature.as_ref().map(|p| p.manual()); if let Some(manual) = manual { repaint |= self.signature_unavailable(manual, why).repaint; } }
                     semantics::Lane::CodeAction => { if self.pending_code_action.is_some() { repaint |= self.code_action_unavailable(why).repaint; } }
                     semantics::Lane::Format => repaint |= self.format_unavailable(why).repaint,
-                    semantics::Lane::Foreground | semantics::Lane::Hierarchy | semantics::Lane::CompletionDetail | semantics::Lane::AutoInsert | semantics::Lane::Rename => {}
+                    semantics::Lane::Foreground | semantics::Lane::Hierarchy | semantics::Lane::CompletionDetail | semantics::Lane::AutoInsert | semantics::Lane::Rename | semantics::Lane::Agent => {}
                 }
             }
         }
@@ -7733,7 +8443,7 @@ impl Session {
                     semantics::Lane::Foreground => state.asking.as_ref().is_some_and(|asking| asking.request == fence.request && asking.project == fence.project && asking.source == fence.source),
                     semantics::Lane::Hierarchy => state.results.as_ref().is_some_and(|r| Some(r.id) == fence.result_set && r.hierarchy.as_ref().is_some_and(|h| h.session == server && h.loading(fence.request) == fence.node
                         && fence.node.and_then(|node| h.nodes.get(node)).is_some_and(|node| Self::hierarchy_item_current(state, &node.call)))),
-                    semantics::Lane::Hover | semantics::Lane::Highlight | semantics::Lane::Completion | semantics::Lane::CompletionDetail | semantics::Lane::Signature | semantics::Lane::CodeAction | semantics::Lane::Format | semantics::Lane::AutoInsert | semantics::Lane::Rename => false,
+                    semantics::Lane::Hover | semantics::Lane::Highlight | semantics::Lane::Completion | semantics::Lane::CompletionDetail | semantics::Lane::Signature | semantics::Lane::CodeAction | semantics::Lane::Format | semantics::Lane::AutoInsert | semantics::Lane::Rename | semantics::Lane::Agent => false,
                 }
             }
         }
@@ -7854,7 +8564,7 @@ impl Session {
                         && let Some(node) = h.loading(fence.request).filter(|node| Some(*node) == fence.node)
                     { h.failed(node, fence.request, why); r.rebuild_hierarchy(); return Effect { repaint: true, copy: None, ..Effect::default() }; }
                 }
-                semantics::Lane::Hover | semantics::Lane::Highlight | semantics::Lane::Completion | semantics::Lane::CompletionDetail | semantics::Lane::Signature | semantics::Lane::CodeAction | semantics::Lane::Format | semantics::Lane::AutoInsert | semantics::Lane::Rename => {}
+                semantics::Lane::Hover | semantics::Lane::Highlight | semantics::Lane::Completion | semantics::Lane::CompletionDetail | semantics::Lane::Signature | semantics::Lane::CodeAction | semantics::Lane::Format | semantics::Lane::AutoInsert | semantics::Lane::Rename | semantics::Lane::Agent => {}
             },
         }
         Effect::default()
@@ -7880,6 +8590,10 @@ impl Session {
             semantics::Lane::Format => return self.format_reply(reply),
             semantics::Lane::Rename => return self.rename_reply(reply),
             semantics::Lane::AutoInsert => return self.auto_insert_reply(reply),
+            #[cfg(feature = "ai")]
+            semantics::Lane::Agent => return self.agent_reply(reply),
+            #[cfg(not(feature = "ai"))]
+            semantics::Lane::Agent => return Effect::default(),
         }
         let project = self.state.project.as_ref().map_or(0, |p| p.generation());
         let Some(asking) = self.state.asking.as_ref().filter(|a| a.request == reply.request && a.project == project && self.state.semantics.has_session(reply.session)) else {
@@ -8020,8 +8734,48 @@ impl Session {
     fn complete(&mut self, completion: Completion) -> Effect { self.complete_source(completion, None) }
 
     fn complete_source(&mut self, completion: Completion, buffer: Option<crate::text::BufferId>) -> Effect {
+        #[cfg(feature = "ai")]
+        use crate::tabs::ResultOf;
         match completion {
             Completion::WorkspacePrepared { request, apply, result } => self.workspace_prepared(request, apply, result),
+            #[cfg(feature = "ai")]
+            Completion::AgentAsk(ask) => self.agent_ask(ask),
+            #[cfg(feature = "ai")]
+            Completion::Agents { dialog, done } => self.agents_done(dialog, done),
+            #[cfg(feature = "ai")]
+            Completion::Lineage { request, event } => {
+                let progress = matches!(event, LineageEvent::Progress(_));
+                let effect = self.lineage_done(request, event);
+                if !progress { self.chat_save_result(Some(ResultOf::Trace(request))); }
+                effect
+            }
+            #[cfg(feature = "ai")]
+            Completion::Sketch { request, event } => {
+                let progress = matches!(event, SketchEvent::Progress(_));
+                let effect = self.sketch_done(request, event);
+                if !progress { self.chat_save_result(self.state.sketch_asked(request).map(|v| ResultOf::Sketch(v.id))); }
+                effect
+            }
+            #[cfg(feature = "ai")]
+            Completion::Chat { request, event } => self.chat_done(request, event),
+            #[cfg(feature = "ai")]
+            Completion::Canvas { of, painted } => self.canvas_painted(&of, painted),
+            #[cfg(feature = "ai")]
+            Completion::CanvasChecked { id, canvas, checked, known } => self.canvas_checked(id, &canvas, checked, known),
+            #[cfg(feature = "ai")]
+            Completion::ChatMention { generation, seq, hits } => self.chat_mentioned(generation, seq, hits),
+            #[cfg(feature = "ai")]
+            Completion::ChatDisk(event) => self.chat_disk_done(event),
+            #[cfg(feature = "ai")]
+            Completion::ChatChanges(event) => self.chat_changes_done(event),
+            #[cfg(feature = "ai")]
+            Completion::Recording { request, event } => {
+                let progress = matches!(event, RecordingEvent::Progress(_));
+                let of = self.recording_of().map(ResultOf::Trace);
+                let effect = self.recording_done(request, event);
+                if !progress { self.chat_save_result(of); }
+                effect
+            }
             Completion::ArchiveListed(listed) => self.archive_listed(listed),
             Completion::ArchiveLoaded(loaded) => self.archive_loaded(*loaded),
             Completion::ArchiveSaved(saved) => self.archive_saved(*saved),
@@ -8031,12 +8785,16 @@ impl Session {
                 let mut effect = self.terminal_started(id, generation, result);
                 // A run whose program could not start ends here.
                 effect.repaint |= self.test_run_wake(id).repaint;
+                #[cfg(feature = "ai")]
+                { effect.repaint |= self.recording_wake(id).repaint; }
                 effect
             }
             Completion::ChangedFiles { request, root, branch, result } => self.changed_files_found(request, &root, branch, result),
             Completion::TerminalWake { id, generation } => {
                 let mut effect = self.terminal_wake(id, generation);
                 effect.repaint |= self.test_run_wake(id).repaint;
+                #[cfg(feature = "ai")]
+                { effect.repaint |= self.recording_wake(id).repaint; }
                 effect
             }
             Completion::ExplorerCopied { request, result } => self.explorer_copied(request, result),
@@ -8652,6 +9410,8 @@ impl Session {
                 if p.ranking.is_none() && p.finder.as_ref().is_some_and(|f| !f.ready) {
                     self.rank();
                 }
+                #[cfg(feature = "ai")]
+                if done { self.chat_mention(true); }
                 if let Some(n) = &mut self.state.navigation
                     && (matches!(n.scope, crate::navigation::Scope::All | crate::navigation::Scope::Files)
                         || rescan && done && n.scope == crate::navigation::Scope::Symbols)
@@ -8867,6 +9627,8 @@ impl Session {
             }
             Completion::Changed(mut change) => {
                 self.tests_changed(&change.paths, change.overflow);
+                #[cfg(feature = "ai")]
+                self.chat_changes_touched(&change);
                 // Changed files' declaration records go and are rebuilt.
                 let mut coarse = Change { overflow: change.overflow, ..Change::default() };
                 let mut files = Vec::new();
@@ -9997,6 +10759,8 @@ impl Session {
 
     /// Filesystem changes: refresh affected tabs, follow confirmed moves, rescan the project's structure.
     fn changed(&mut self, change: Change) -> Effect {
+        #[cfg(feature = "ai")]
+        self.canvas_touched(change.paths.iter().map(PathBuf::as_path), change.overflow);
         let mut moved = Vec::new();
         for (from, to) in &change.moves {
             for id in self.state.tabs.iter().filter(|t| t.source == *from).map(|t| t.id).collect::<Vec<_>>() {
@@ -10334,6 +11098,9 @@ impl Session {
         self.state.places = Default::default();
         self.state.missing.clear();
         self.places_file = None;
+        // A Lineage is about the folder it was asked in, and so are a chat's turns and references.
+        #[cfg(feature = "ai")]
+        { self.close_results(); self.forget_chats(); }
         self.state.project = Some(Project::new(root.clone(), generation, self.state.settings.folders_first));
         // Trust is decided on the folder with its links resolved (one lookup as it opens); a dialog about the folder
         // before it does not apply.
@@ -10961,7 +11728,7 @@ impl Session {
 
     /// Where the reader is now, for history.
     fn here(&self) -> Option<Location> {
-        self.state.active().filter(|t| t.comparison_side.is_none()).map(|t| self.state.location(t))
+        self.state.active().filter(|t| t.comparison_side.is_none() && !t.is_result()).map(|t| self.state.location(t))
     }
 
     /// A committed navigation to `path`: the tab already showing it, else the preview tab (or a new retained tab
@@ -11138,6 +11905,8 @@ impl Session {
         }
         for (path, exists) in &changes { if !exists { self.state.syntax_locations.remove(path); } }
         self.state.semantics.files_changed(&changes);
+        #[cfg(feature = "ai")]
+        self.canvas_touched(changes.iter().map(|(path, _)| path.as_path()), false);
     }
 
     /// Start the next indexing chunk in the background, if any is due.
@@ -11242,6 +12011,7 @@ impl Session {
                 self.decorate(id);
             }
             None => {
+                if t.is_result() { return; }
                 let path = t.source.clone();
                 if self.cache.contains(&path) {
                     // Check the kept snapshot is current off the UI thread before reusing it.
@@ -11272,7 +12042,7 @@ impl Session {
         let tabs: Vec<_> = self.state.tabs.iter().filter(|t| t.is_file()).take(crate::workspace::MAX_TABS).collect();
         let index = |id| tabs.iter().position(|t| Some(t.id) == id);
         let workspace = crate::workspace::Workspace {
-            active: index(self.state.active), other: index(self.state.other), focused: self.state.focused,
+            active: index(self.state.active.map(|id| self.code_tab(id))), other: index(self.state.other.map(|id| self.code_tab(id))), focused: self.state.focused,
             split: self.state.settings.split, layout: self.state.settings.layout, soft_wrap: self.state.settings.soft_wrap,
             expanded: project.expanded(), explorer: self.state.explorer.clone(),
             archives: self.state.archive_tree.roots().to_vec(),
@@ -11281,6 +12051,13 @@ impl Session {
         };
         if self.state.places.workspace.as_deref() != Some(&workspace) { Arc::make_mut(&mut self.state.places).workspace = Some(Box::new(workspace)); }
         true
+    }
+
+    /// Tab `id`, or for a result, which is not restored, the tab it was asked in.
+    fn code_tab(&self, id: TabId) -> TabId {
+        let Some(at) = self.state.tabs.iter().position(|t| t.id == id && t.is_result()) else { return id };
+        let pane = self.state.tabs.get(at).map(|t| t.pane);
+        self.state.tabs.iter().take(at).rev().chain(self.state.tabs.iter().skip(at + 1)).find(|t| Some(t.pane) == pane && !t.is_result()).map_or(id, |t| t.id)
     }
 
     fn apply_workspace(&mut self, mut saved: crate::workspace::Workspace) {
@@ -11452,6 +12229,8 @@ impl Session {
         let Some(pane) = self.state.tabs.iter().find(|t| t.id == id).map(|t| t.pane) else {
             return Effect::default();
         };
+        #[cfg(feature = "ai")]
+        self.result_closes(id);
         self.release(id);
         self.remove_tab(id, false);
         self.left_pane(pane)
@@ -11470,13 +12249,15 @@ impl Session {
     /// keeps the reason it went.
     fn remove_tab(&mut self, id: TabId, keep_messages: bool) {
         let Some(i) = self.state.tabs.iter().position(|t| t.id == id) else { return };
+        // A result gives its place back to the tab it was asked in.
+        let asked = Some(self.code_tab(id)).filter(|asked| *asked != id);
         let pane = self.state.tabs.remove(i).pane;
         self.state.syntax_problems.retain(|buffer, _| self.state.tabs.iter().any(|t| t.buffer == Some(*buffer)));
         self.state.merged_problems.get_mut().unwrap_or_else(|e| e.into_inner()).retain(|buffer, _| self.state.tabs.iter().any(|t| t.buffer == Some(*buffer)));
         if self.state.active == Some(id) {
             self.state.active = None;
             let messages = std::mem::take(&mut self.state.messages.current);
-            if let Some(next) = self.nearest(pane, i) {
+            if let Some(next) = asked.or_else(|| self.nearest(pane, i)) {
                 self.activate(next);
             }
             if keep_messages {
@@ -11484,7 +12265,7 @@ impl Session {
             }
         }
         if self.state.other == Some(id) {
-            self.state.other = self.nearest(pane, i);
+            self.state.other = asked.or_else(|| self.nearest(pane, i));
             self.show_other();
         }
         self.release_current();
@@ -11892,7 +12673,7 @@ impl Session {
 
     /// Read and decode tab `id`'s source off the UI thread; a load superseded before it starts reads nothing.
     fn load(&mut self, id: TabId, reload: bool) {
-        let Some(path) = self.state.tabs.iter().find(|t| t.id == id).map(|t| t.source.clone()) else { return };
+        let Some(path) = self.state.tabs.iter().find(|t| t.id == id && !t.is_result()).map(|t| t.source.clone()) else { return };
         if let Some(location) = crate::archive::Location::from_uri(&path) { self.load_archive_entry(id, reload, location); return; }
         let request = self.next_request();
         self.pending = Some((id, reload));
@@ -12168,6 +12949,9 @@ impl Session {
             }
         }
         self.checkpoint_workspace();
+        // The open Lineages and Sketches stay in their conversations as they are now.
+        #[cfg(feature = "ai")]
+        for of in self.state.agent_results() { self.chat_keep_card(&of); }
         // The shown file is left at exit; the saver (a field) drops after this body and writes it.
         if let Some(id) = self.state.active {
             self.release(id);
@@ -12178,6 +12962,8 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         self.terminal_release_all();
+        #[cfg(feature = "ai")]
+        self.stop_agents();
         self.cancel_explorer_copy();
         self.file_clipboard.cancel();
         self.state.server_install = None;
@@ -12331,11 +13117,13 @@ struct Settings {
     /// Per-command chords that override the preset, by command slug (`none` leaves a command without one).
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     keybindings: std::collections::BTreeMap<String, String>,
+    /// AI Features: off, no AI command, pane, mark or status item shows and nothing about an Agent is read or run.
+    ai_features: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, keymap: KeymapPreset::IntelliJ, keybindings: Default::default() }
+        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, keymap: KeymapPreset::IntelliJ, keybindings: Default::default(), ai_features: false }
     }
 }
 

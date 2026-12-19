@@ -1,0 +1,486 @@
+//! The Agent's canvas as Lenz shows it, for the window and the terminal alike: where its stops and lines go
+//! ([`lines`]), what the user has opened, hidden and come to ([`CanvasView`]), and what stands where in a given width
+//! ([`chart`]). The document itself, and what the project confirms of it, are in [`lenz_agent::result::canvas`].
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
+use std::sync::Arc;
+
+pub use lenz_agent::result::canvas::Canvas;
+use lenz_agent::result::canvas::{Checked, Drawing, Kind, Node};
+use lenz_agent::result::{Fresh, Snapshot, lineage::Evidence};
+use lenz_content::highlight::Capture;
+
+use super::chat::rows::visible;
+use super::lineage::Chip;
+
+pub mod chart;
+pub mod hues;
+pub mod lines;
+pub mod page;
+#[cfg(test)]
+mod tests;
+
+use lines::{Layout, MAX_LANES, Way};
+
+/// The moves along a canvas's stops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    First,
+    Back,
+    Next,
+    Last,
+}
+
+/// Canvases a chat keeps.
+pub const MAX_CANVASES: usize = 16;
+/// What the name of a trace from before a restart starts with: an Agent's own names have no colon.
+pub const TRACE: &str = "trace:";
+/// A name of so many letters tells less than the stop itself.
+const LONG: usize = 40;
+
+/// A canvas by its chat ([`super::chat::ChatView::id`]) and the name the Agent gave it there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CanvasId { pub chat: u64, pub name: String }
+
+/// A drawing the Agent made in a chat, laid out and checked on the worker that took it, and what the user did with it.
+#[derive(Clone, Debug)]
+pub struct Drawn {
+    pub name: String,
+    pub checked: Checked,
+    pub asks: Asks,
+    pub view: CanvasView,
+}
+
+/// When the project is asked what it confirms of a canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asks {
+    /// It was: with the drawing, or since.
+    Done,
+    /// It was kept with its chat, and nothing is known of it yet.
+    Soon,
+    /// It was, but the project's functions were not all known.
+    Again,
+}
+
+impl Drawn {
+    /// A canvas that was kept with its chat, or None for one that cannot be drawn. What the project confirms of it is
+    /// asked when it opens.
+    pub(super) fn kept(name: String, canvas: Arc<Canvas>) -> Option<Drawn> {
+        if !canvas.sound() { return None; }
+        let (layout, checked) = (lines::layout(&canvas), Checked::default());
+        let marks = marks(&canvas, &checked);
+        Some(Drawn { name, checked, asks: Asks::Soon, view: CanvasView::new(canvas, layout, marks) })
+    }
+
+    /// Takes `drawing` into a chat that has the canvases `names`, or says why it cannot be shown.
+    pub fn take(drawing: Drawing, names: &[String], snapshot: &dyn Snapshot, evidence: &dyn Evidence) -> Result<Drawn, String> {
+        let Drawing { id: name, canvas } = drawing;
+        if names.len() >= MAX_CANVASES && !names.contains(&name) {
+            return Err(format!("this chat has {} canvases; draw again under one of their ids: {}", names.len(), names.join(", ")));
+        }
+        let layout = lines::layout(&canvas);
+        if layout.wide > MAX_LANES {
+            return Err(format!("it needs {} lines side by side, and a reader can follow {MAX_LANES}; leave out side ways or draw two canvases", layout.wide));
+        }
+        let checked = canvas.checked(snapshot, evidence);
+        let marks = marks(&canvas, &checked);
+        Ok(Drawn { name, checked, asks: Asks::Done, view: CanvasView::new(Arc::new(canvas), layout, marks) })
+    }
+
+    /// Drawn again under its name: what the user did with it stays.
+    pub fn again(&mut self, new: Drawn) {
+        let CanvasView { canvas, layout, marks, .. } = new.view;
+        self.view.redraw(canvas, layout, marks);
+        (self.checked, self.asks) = (new.checked, new.asks);
+    }
+
+    /// What the Agent is told of it.
+    pub fn told(&self) -> String {
+        let (solid, ways) = (self.checked.solid.iter().filter(|solid| **solid).count(), self.checked.solid.len());
+        let confirms = match ways {
+            0 => String::new(),
+            _ if solid == ways => " Lenz confirms every way.".into(),
+            _ => format!(" Lenz confirms {solid} of {ways} ways; the others are drawn hollow."),
+        };
+        // An outcome has no code; of the other stops most should lead to theirs.
+        let stops = || self.view.canvas.nodes.iter().filter(|n| n.kind != Kind::Note);
+        let (all, linked) = (stops().count(), stops().filter(|n| n.at.is_some() || n.code.is_some()).count());
+        let links = if linked * 2 < all { format!(" Only {linked} of {all} stops say where their code is: give the others `at`, so that the user can go there.") } else { String::new() };
+        format!("Shown to the user as \"{}\": {}.{confirms}{links} Draw again under the same id to change it.", self.view.canvas.title, self.stops())
+    }
+
+    /// `15 stops`.
+    pub fn stops(&self) -> String { let n = self.view.canvas.nodes.len(); format!("{n} stop{}", if n == 1 { "" } else { "s" }) }
+}
+
+/// A stop's value as it shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Shown {
+    Example(String),
+    /// What Lenz saw in a real run, and what there is to say of it: which hit of a loop, what the Agent had said.
+    Recorded { text: String, hit: Option<String> },
+    /// The expression gives another one.
+    Wrong { text: String, gives: String },
+    /// The run did not come here.
+    Unreached,
+}
+
+/// Whether the code a stop points at is still there.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Here {
+    Same,
+    Moved(u32, u32),
+    Changed,
+    Gone,
+    /// The stop points at no code.
+    #[default]
+    Nowhere,
+}
+
+/// What Lenz adds to a stop: nothing of it is in the document.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Stop {
+    /// Where its value comes from, in words; empty when there is nothing to say.
+    pub word: &'static str,
+    pub changes: bool,
+    pub value: Option<Shown>,
+    pub here: Here,
+    /// What Lenz found about a way into it that it cannot confirm.
+    pub link: Option<String>,
+}
+
+/// What Lenz knows of a canvas beyond its document.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Marks {
+    /// By edge: the project confirms it.
+    pub solid: Vec<bool>,
+    /// By node.
+    pub stops: Vec<Stop>,
+}
+
+/// The marks of a canvas that was drawn, or kept: its values are what the Agent says.
+pub fn marks(canvas: &Canvas, checked: &Checked) -> Marks {
+    let here = |(i, node): (usize, &Node)| match (&node.at, checked.fresh.get(i).copied().flatten()) {
+        (None, _) => Here::Nowhere,
+        (_, Some(Fresh::Moved { start, end })) => Here::Moved(start, end),
+        (_, Some(Fresh::Stale)) => Here::Changed,
+        _ => Here::Same,
+    };
+    let value = |node: &Node| match (&node.before, &node.after, &node.value) {
+        (Some(before), Some(after), _) => Some(format!("{before} → {after}")),
+        (_, _, value) => value.clone(),
+    };
+    Marks {
+        solid: (0..canvas.edges.len()).map(|i| checked.solid.get(i).copied().unwrap_or(false)).collect(),
+        stops: canvas.nodes.iter().enumerate().map(|(i, node)| Stop { word: "", changes: node.before.is_some() && node.after.is_some(), value: value(node).map(Shown::Example), here: here((i, node)), link: None }).collect(),
+    }
+}
+
+/// A line's colours, in bytes of the line.
+pub type LineSpans = Vec<(Range<usize>, Capture)>;
+
+/// A text of a canvas that is coloured as code: a file of the project, or by their row a stop's title or the code it holds.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Text { File(String), Title(usize), Code(usize) }
+
+/// The colours of one text: which one, the [`mark_of`] it had then, and by line number the colours.
+pub type Painted = (Text, u64, HashMap<u32, LineSpans>);
+
+/// The colours asked for, by the text as it was then; those of a worker that is not done are empty.
+#[derive(Clone, Debug, Default)]
+pub struct Paints(HashMap<Text, (u64, HashMap<u32, LineSpans>)>);
+
+impl Paints {
+    /// The colours of `text`, whose mark is `mark`: empty while a worker is at it, None when they were not asked for.
+    pub fn of(&self, text: &Text, mark: u64) -> Option<&HashMap<u32, LineSpans>> { self.0.get(text).filter(|(of, _)| *of == mark).map(|(_, lines)| lines) }
+
+    /// The colours of `text` as it is now are asked for.
+    pub fn ask(&mut self, text: Text, mark: u64) { self.0.insert(text, (mark, HashMap::new())); }
+
+    /// Takes the colours of a text; false for one that reads differently now.
+    pub fn take(&mut self, (text, mark, lines): Painted) -> bool {
+        let Some(asked) = self.0.get_mut(&text).filter(|(of, _)| *of == mark) else { return false };
+        asked.1 = lines;
+        true
+    }
+}
+
+/// What tells a text from another one.
+pub fn mark_of(text: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut hash);
+    hash.finish()
+}
+
+/// The code of an open stop, ready to draw: tabs are spaces, the indentation all lines share is gone, and what would hide
+/// or reorder text shows as U+FFFD.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Snippet {
+    pub row: usize,
+    /// The first line's number, and which of them are the stop's own.
+    pub first: u32,
+    pub own: Range<u32>,
+    pub lines: Vec<String>,
+    /// By line, its colours.
+    pub spans: Vec<LineSpans>,
+}
+
+impl Snippet {
+    /// `spans` are those of the lines as they are in the file; a line without any has no colours.
+    pub fn new(row: usize, first: u32, own: Range<u32>, lines: &[String], spans: &[LineSpans]) -> Snippet {
+        let drawn: Vec<(String, Vec<usize>)> = lines.iter().map(|line| lenz_content::display::display_line(line)).collect();
+        let shared = drawn.iter().filter(|(text, _)| !text.trim().is_empty()).map(|(text, _)| text.len() - text.trim_start_matches(' ').len()).min().unwrap_or(0);
+        let spans = drawn.iter().enumerate().map(|(i, (_, at))| {
+            let place = |byte: usize| at.get(byte).or(at.last()).map_or(0, |at| at.saturating_sub(shared));
+            spans.get(i).into_iter().flatten().map(|(range, capture)| (place(range.start)..place(range.end), *capture)).filter(|(range, _)| !range.is_empty()).collect()
+        }).collect();
+        Snippet { row, first, own, lines: drawn.into_iter().map(|(text, _)| text.get(shared..).unwrap_or_default().trim_end().to_owned()).collect(), spans }
+    }
+}
+
+/// One canvas and what the user did with it. Stops are told by their row, the one numbering there is: hiding or opening one
+/// changes no other's.
+#[derive(Clone, Debug)]
+pub struct CanvasView {
+    canvas: Arc<Canvas>,
+    layout: Layout,
+    marks: Marks,
+    snippets: Vec<Snippet>,
+    /// By row, the colours of a title that is code.
+    titles: Vec<LineSpans>,
+    paints: Paints,
+    /// The code that shows may not be what the open stops need.
+    wants: bool,
+    /// The stop the user is on; never a hidden one.
+    at: usize,
+    stepping: bool,
+    /// Opened by hand: they stay open when the user moves on.
+    open: HashSet<usize>,
+    /// The stop the user is on was closed by hand.
+    closed: bool,
+    hidden: HashSet<usize>,
+    generation: u64,
+}
+
+impl CanvasView {
+    pub fn new(canvas: Arc<Canvas>, layout: Layout, marks: Marks) -> CanvasView {
+        let asked = canvas.asked.as_ref().and_then(|id| layout.order.iter().position(|i| canvas.nodes.get(*i).is_some_and(|n| n.id == *id)));
+        CanvasView { canvas, layout, marks, snippets: Vec::new(), titles: Vec::new(), paints: Paints::default(), wants: true, at: asked.unwrap_or(0), stepping: false, open: HashSet::new(), closed: false, hidden: HashSet::new(), generation: 0 }
+    }
+
+    /// Shows the canvas as it is now. What is open and hidden and where the user is stays, by the stops' ids; from a stop that
+    /// is gone the user comes to the nearest one left.
+    pub fn redraw(&mut self, canvas: Arc<Canvas>, layout: Layout, marks: Marks) {
+        let now = |row: usize| { let id = &self.node(row)?.id; layout.order.iter().position(|i| canvas.nodes.get(*i).is_some_and(|n| n.id == *id)) };
+        let open = self.open.iter().filter_map(|row| now(*row)).collect();
+        let mut hidden: HashSet<usize> = self.hidden.iter().filter_map(|row| now(*row)).collect();
+        if hidden.len() >= layout.order.len() { hidden.clear(); }
+        let stays = now(self.at).is_some();
+        let mut near: Vec<usize> = (0..self.rows()).collect();
+        near.sort_by_key(|row| (row.abs_diff(self.at), *row));
+        let at = near.into_iter().filter_map(now).find(|row| !hidden.contains(row)).or_else(|| (0..layout.order.len()).find(|row| !hidden.contains(row)));
+        *self = CanvasView { canvas, layout, marks, snippets: Vec::new(), titles: Vec::new(), paints: Paints::default(), wants: true, at: at.unwrap_or(0), stepping: self.stepping, open, closed: self.closed && stays, hidden, generation: self.generation + 1 };
+    }
+
+    pub fn canvas(&self) -> &Arc<Canvas> { &self.canvas }
+    pub fn marks(&self) -> &Marks { &self.marks }
+    pub fn snippets(&self) -> &[Snippet] { &self.snippets }
+
+    /// The colours of `row`'s title.
+    pub fn title_spans(&self, row: usize) -> &[(Range<usize>, Capture)] { self.titles.get(row).map_or(&[], Vec::as_slice) }
+
+    /// Whether the open stops wait for their code ([`Self::fill`]).
+    pub fn wants_code(&self) -> bool { self.wants }
+    /// The code of a stop may read differently now.
+    pub fn want_code(&mut self) { self.wants = true; }
+
+    /// Gives the open stops their code and the titles their colours; false when that changes nothing. Until a worker has
+    /// coloured a text again, its lines keep the colours they had.
+    pub fn fill(&mut self, mut snippets: Vec<Snippet>, titles: Vec<LineSpans>) -> bool {
+        self.wants = false;
+        for new in snippets.iter_mut().filter(|s| s.spans.iter().all(Vec::is_empty)) {
+            if let Some(old) = self.snippets.iter().find(|s| s.row == new.row && s.lines == new.lines) { new.spans.clone_from(&old.spans); }
+        }
+        if self.snippets == snippets && self.titles == titles { return false; }
+        (self.snippets, self.titles) = (snippets, titles);
+        self.generation += 1;
+        true
+    }
+
+    pub fn paints(&self) -> &Paints { &self.paints }
+
+    /// The colours of `text` as it is now are asked for.
+    pub fn ask(&mut self, text: Text, mark: u64) { self.paints.ask(text, mark); }
+
+    pub fn paint(&mut self, painted: Painted) { self.wants |= self.paints.take(painted); }
+
+    /// Takes the stops' values, of a Recording; where their code is stays as it was found.
+    pub fn revalue(&mut self, mut marks: Marks) {
+        for (new, old) in marks.stops.iter_mut().zip(&self.marks.stops) { new.here = old.here; }
+        self.mark(marks);
+    }
+
+    /// Takes what Lenz knows now; false when it is the same.
+    pub fn mark(&mut self, marks: Marks) -> bool {
+        if self.marks == marks { return false; }
+        (self.marks, self.wants) = (marks, true);
+        self.generation += 1;
+        true
+    }
+
+    /// Grows with every change of what shows, so that a chart of it can be kept.
+    pub fn generation(&self) -> u64 { self.generation }
+
+    /// How many stops have a row, hidden ones included.
+    pub fn rows(&self) -> usize { self.layout.order.len() }
+    /// By row, the stop's index in the document.
+    pub fn order(&self) -> &[usize] { &self.layout.order }
+    pub fn ways(&self) -> &[Way] { &self.layout.ways }
+    pub fn at(&self) -> usize { self.at }
+    pub fn stepping(&self) -> bool { self.stepping }
+    pub fn hidden(&self) -> usize { self.hidden.len() }
+    pub fn is_hidden(&self, row: usize) -> bool { self.hidden.contains(&row) }
+
+    /// The stop the user is on is open unless they closed it, another one only when they opened it.
+    pub fn is_open(&self, row: usize) -> bool { row < self.rows() && (self.open.contains(&row) || row == self.at && !self.closed) }
+
+    pub fn node(&self, row: usize) -> Option<&Node> { self.canvas.nodes.get(*self.layout.order.get(row)?) }
+    pub fn stop(&self, row: usize) -> Option<&Stop> { self.marks.stops.get(*self.layout.order.get(row)?) }
+
+    /// The shown rows before `row`, the nearest first, and those after it.
+    fn around(&self, row: usize) -> [Option<usize>; 2] {
+        let shows = |row: &usize| !self.hidden.contains(row);
+        [(0..row).rev().find(shows), (row + 1..self.rows()).find(shows)]
+    }
+
+    /// Where `step` goes; None at the end of the way.
+    pub fn leads(&self, step: Step) -> Option<usize> {
+        let shows = |row: &usize| !self.hidden.contains(row);
+        match step {
+            Step::First => (0..self.at).find(shows),
+            Step::Back => self.around(self.at)[0],
+            Step::Next => self.around(self.at)[1],
+            Step::Last => (self.at + 1..self.rows()).rev().find(shows),
+        }
+    }
+
+    /// Whether no other stop shows.
+    pub fn alone(&self) -> bool { self.around(self.at) == [None, None] }
+
+    /// Whether a stop shows that is not on the line of the one the user is on.
+    pub fn others(&self) -> bool { let line = self.layout.of.get(self.at); self.layout.of.iter().enumerate().any(|(row, of)| Some(of) != line && !self.hidden.contains(&row)) }
+
+    /// Goes on to another shown stop, from which on those after it recede. False at the end of the way.
+    pub fn step(&mut self, step: Step) -> bool {
+        let Some(to) = self.leads(step) else { return false };
+        self.stepping = true;
+        self.go(to);
+        true
+    }
+
+    /// Goes to a stop. False where the user is already, or when it does not show.
+    pub fn select(&mut self, row: usize) -> bool {
+        let goes = row != self.at && row < self.rows() && !self.hidden.contains(&row);
+        if goes { self.go(row); }
+        goes
+    }
+
+    fn go(&mut self, row: usize) {
+        (self.at, self.closed, self.wants) = (row, false, true);
+        self.generation += 1;
+    }
+
+    /// Opens or closes the stop the user is on.
+    pub fn toggle(&mut self) {
+        let Some(id) = (self.at < self.rows()).then_some(self.at) else { return };
+        self.closed = self.is_open(id);
+        if self.closed { self.open.remove(&id); } else { self.open.insert(id); }
+        self.wants = true;
+        self.generation += 1;
+    }
+
+    /// Hides the stop the user is on and goes to the next one, or the one before. The last one stays.
+    pub fn hide(&mut self) {
+        let [before, after] = self.around(self.at);
+        let Some(to) = after.or(before) else { return };
+        self.hidden.insert(self.at);
+        self.go(to);
+    }
+
+    /// Hides every stop that is not on the line of the one the user is on.
+    pub fn only_line(&mut self) {
+        let Some(line) = self.layout.of.get(self.at) else { return };
+        self.hidden.extend(self.layout.of.iter().enumerate().filter(|(_, of)| *of != line).map(|(row, _)| row));
+        self.generation += 1;
+    }
+
+    /// Shows every stop again, and none recedes.
+    pub fn show_all(&mut self) {
+        self.hidden.clear();
+        (self.stepping, self.wants) = (false, true);
+        self.generation += 1;
+    }
+
+    /// Which stop the user is on, of how many.
+    pub fn counted(&self) -> String { format!("Stop {} of {}", self.at + 1, self.rows()) }
+    /// How many stops are hidden, in words.
+    pub fn hides(&self) -> Option<String> { (!self.hidden.is_empty()).then(|| format!("{} hidden", self.hidden.len())) }
+
+    /// A stop's name on one row; a stop without a title is called by its text.
+    pub fn title(&self, row: usize) -> String { self.node(row).map_or_else(String::new, named) }
+
+    /// A stop's value, unless it is an example that is empty or only repeats the stop's name.
+    pub fn value(&self, row: usize) -> Option<&Shown> {
+        self.stop(row)?.value.as_ref().filter(|value| !matches!(value, Shown::Example(text) if bare(text).is_empty() || bare(text) == bare(&self.title(row))))
+    }
+
+    /// The values there are up to the stop the user is on: each one once, under the first name that has it. A long name tells
+    /// less than the stop itself, and is left out.
+    pub fn so_far(&self) -> Vec<(String, Shown)> {
+        let mut seen = HashSet::new();
+        (0..self.rows()).take(self.at + 1).filter_map(|row| {
+            let value = self.value(row)?;
+            let (Shown::Example(text) | Shown::Recorded { text, .. } | Shown::Wrong { text, .. }) = value else { return None };
+            let name = self.title(row);
+            (name.chars().count() < LONG && seen.insert(bare(text))).then(|| (name, value.clone()))
+        }).collect()
+    }
+
+    /// Where a stop's code is now: its file, and the first and the last line.
+    pub fn place(&self, row: usize) -> Option<(&str, u32, u32)> {
+        let (at, here) = (self.node(row)?.at.as_ref()?, self.stop(row)?.here);
+        let [start, end] = match here { Here::Moved(start, end) => [start, end], Here::Gone | Here::Nowhere => return None, _ => at.lines };
+        Some((at.file.as_str(), start, end))
+    }
+
+    /// Why a stop has no code to go to.
+    pub fn code_off(&self, row: usize) -> Option<&'static str> {
+        match self.stop(row).map_or(Here::Nowhere, |s| s.here) { Here::Nowhere => Some("This stop has no code"), Here::Gone => Some("The code of this stop is gone"), _ => None }
+    }
+
+    /// The values of the stops in `file`, each at its line: while stepping those up to the stop the user is on. The last stop of
+    /// a line tells; one whose code changed tells nothing. A long name leaves the value alone.
+    pub fn chips(&self, file: &str) -> Vec<Chip> {
+        let most = if self.stepping { self.at + 1 } else { self.rows() };
+        let mut chips: Vec<Chip> = Vec::new();
+        for row in 0..most {
+            let (Some(stop), Some((at, line, _))) = (self.stop(row), self.place(row)) else { continue };
+            let Some(Shown::Example(value)) = self.value(row).filter(|_| at == file && stop.here != Here::Changed) else { continue };
+            let (name, value) = (self.title(row), one_row(value));
+            chips.retain(|c| c.line != line);
+            chips.push(Chip { line, node: row, text: if name.chars().count() < LONG { format!("{name} = {value}") } else { value }, recorded: false, changed: stop.changes, mismatch: None, note: None });
+        }
+        chips.sort_by_key(|c| c.line);
+        chips
+    }
+}
+
+/// A node's name on one row.
+fn named(node: &Node) -> String { one_row(node.title.as_ref().or(node.text.as_ref()).unwrap_or(&node.id)) }
+
+/// A value without what only makes it easier to read.
+fn bare(text: &str) -> String { text.chars().filter(|c| *c != '_' && !c.is_whitespace()).collect() }
+
+/// Text as it shows on one row: what would hide or reorder it as U+FFFD, a line break or a tab as a space.
+pub fn one_row(text: &str) -> String { visible(text.trim()).replace(['\n', '\t'], " ") }

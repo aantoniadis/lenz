@@ -4,6 +4,26 @@
 #![deny(unsafe_code)] // audited FFI only: the macOS terminal's `os` module in `terminal/worker.rs`
 
 pub mod actions;
+#[cfg(feature = "ai")]
+pub mod agent;
+pub mod agent_marks;
+
+/// `lenz-code mcp <file>` and `lenz-code-tui mcp <file>`: a command-line agent's connection to Lenz's tools for
+/// the run that wrote `file` (see `lenz_agent::mcp`). `None` for any other arguments, or without the `ai` feature.
+pub fn mcp_command(args: &[std::ffi::OsString]) -> Option<std::process::ExitCode> {
+    #[cfg(feature = "ai")]
+    if let [command, file] = args && command == "mcp" {
+        return Some(match lenz_agent::mcp::relay(std::path::Path::new(file)) {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("lenz mcp: {e}");
+                std::process::ExitCode::FAILURE
+            }
+        });
+    }
+    let _ = args;
+    None
+}
 pub mod archive;
 pub mod archive_tree;
 mod analysis;

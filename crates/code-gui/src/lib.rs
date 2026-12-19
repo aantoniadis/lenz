@@ -37,6 +37,10 @@ mod open_path;
 mod archive;
 mod fields;
 mod activity;
+#[cfg(feature = "ai")]
+mod canvas;
+#[cfg(feature = "ai")]
+mod result;
 mod terminal;
 mod source;
 mod inline_diagnostics;
@@ -47,6 +51,12 @@ mod save_as;
 mod recovery;
 mod reconcile;
 mod projects;
+#[cfg(feature = "ai")]
+mod agents;
+#[cfg(feature = "ai")]
+mod sketch;
+#[cfg(feature = "ai")]
+mod chat;
 pub use projects::{ProjectRequest, ProjectsWindow, open_projects_window};
 
 static FONTS: std::sync::OnceLock<lenz_content::appearance::FontPreferences> = std::sync::OnceLock::new();
@@ -191,6 +201,11 @@ pub enum Modal {
     ConfirmDelete { removal: code_core::trash::Removal, from: String, error: Option<String> },
     /// The keymap: its rows' highlight, and whether the next key becomes a shortcut for the highlighted command.
     Keymap { at: usize, capture: bool },
+    /// AI Agents…: the core's dialog ([`code_core::State::agents`]), shown while the core keeps it open.
+    Agents,
+    /// Sketch's Case picker ([`code_core::State::case_picker`]), shown while the core keeps it open.
+    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
+    CasePicker,
 }
 
 /// What a details dialog is: plain text, the core's commit popup, or its checkout-problem dialog.
@@ -215,6 +230,12 @@ pub enum Details {
     /// The folder-trust dialog: Escape stays restricted; Enter takes the focused choice (Stay Restricted unless Tab
     /// moved the focus just before); Alt+T trusts, Alt+P trusts the parent folder.
     Trust,
+    /// The first-send confirmation: an AI command would send this project's code to a remote Agent. Enter or S
+    /// sends; Escape, C or a click outside sends nothing.
+    Consent,
+    /// A Recording's plan (R runs; Escape, C or a click outside cancels; Enter does nothing) or a file it added to
+    /// the project (K keeps; R, Escape or a click outside removes).
+    Recording,
 }
 
 /// A drawn breadcrumb: its bounds, pane, crumb (`None`: a shrunk "…"), whether it is the `›` after the crumb, and its
@@ -351,7 +372,12 @@ pub struct ReaderView {
     #[cfg(feature = "test-support")]
     painted_marks: Vec<(u8, code_core::index::Mark)>,
     #[cfg(feature = "test-support")]
+    painted_sketch: Vec<(usize, Option<char>, bool)>,
+    #[cfg(feature = "test-support")]
     painted_inline: Vec<(u8, inline_diagnostics::Annotation)>,
+    /// The Lineage step's pointer as last painted: the pane and line.
+    #[cfg(feature = "test-support")]
+    painted_pointer: Option<(u8, usize)>,
     /// The file-type icons of the open list dialog's rows as last painted (New Scratch File's kinds).
     #[cfg(feature = "test-support")]
     pub painted_modal_icons: Vec<char>,
@@ -425,6 +451,47 @@ pub struct ReaderView {
     /// Keys go to the results panel; its first visible result; its list's top and row count from the last paint.
     pub results_focus: bool,
     log_focus: bool,
+    /// By tab, what the window keeps of the canvas it shows.
+    #[cfg(feature = "ai")]
+    canvases: std::collections::HashMap<TabId, code_core::agent::canvas::page::Page>,
+    /// What letters take in the canvases' fonts, and the canvases' colours in the theme.
+    #[cfg(feature = "ai")]
+    canvas_widths: canvas::Widths,
+    #[cfg(feature = "ai")]
+    canvas_inks: Option<std::rc::Rc<code_core::agent::canvas::hues::Inks>>,
+    /// What is kept of each Sketch on screen, as of the canvases; what the pointer raises on either.
+    #[cfg(feature = "ai")]
+    sketches: std::collections::HashMap<TabId, code_core::agent::sketch::page::Page>,
+    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
+    agent_hover: Option<Bounds<Pixels>>,
+    /// The chat pane's width from the last paint (0 when hidden); keys go to its composer; its transcript scrolled
+    /// up by so many rows from the newest, of the row count last laid out; the control under the pointer.
+    chat_w: f32,
+    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
+    chat_focus: bool,
+    /// The chat had the keys when a menu opened over it: dismissed with Escape, the menu returns them.
+    #[cfg(feature = "ai")]
+    chat_return: bool,
+    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
+    chat_scroll: usize,
+    /// The conversation that scroll is of.
+    #[cfg(feature = "ai")]
+    chat_of: u64,
+    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
+    chat_seen: usize,
+    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
+    chat_hover: Option<Bounds<Pixels>>,
+    /// Files are dragged over the chat pane.
+    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
+    chat_drop: bool,
+    /// Where the pointer is while a press in the conversation is held, and whether it scrolls past an edge.
+    #[cfg(feature = "ai")]
+    chat_drag_at: Option<gpui::Point<Pixels>>,
+    #[cfg(feature = "ai")]
+    chat_ticking: bool,
+    /// The transcript's rows for the conversation's stamp and the columns they were wrapped to.
+    #[cfg(feature = "ai")]
+    chat_rows: Option<(u64, usize, std::rc::Rc<Vec<code_core::agent::chat::rows::Row>>)>,
     log_scroll: usize,
     results_scroll: usize,
     panel_list_y: f32,
@@ -466,6 +533,9 @@ pub struct ReaderView {
     caret_seen: Option<(TabId, code_core::text::SnapshotKey, Selection)>,
     caret_shown: bool,
     caret_blink: Option<gpui::Task<()>>,
+    /// Draws the light over what an Agent does now, while the chat shows one working.
+    #[cfg(feature = "ai")]
+    agent_light: Option<gpui::Task<()>>,
     /// The window's height, the results panel's top and the split divider (x for columns, y for rows), from the
     /// last paint.
     height: f32,
@@ -747,6 +817,9 @@ type NameAt = (TabId, std::ops::Range<usize>);
 /// The documentation popup's layout for one preview, its scroll, and where it was drawn.
 /// The window width from which the results preview sits beside the list rather than below it.
 const SIDE_PREVIEW_MIN_W: f32 = 900.0;
+/// The chat pane's narrowest width, and what the files panel keeps beside it.
+const CHAT_MIN: f32 = 220.0;
+const CHAT_FILES_MIN: f32 = 160.0;
 
 /// The most suggestions the completion popup shows at once (Page Up/Down moves by this many).
 pub const COMPLETION_ROWS: usize = 8;
@@ -847,6 +920,8 @@ pub enum Drag {
     ResultsList,
     /// The terminal panel's top edge.
     Terminal,
+    /// The chat pane's left edge.
+    Chat,
     Split,
     Annotations { pane: u8, tab: TabId, key: code_core::text::SnapshotKey },
     Tab { id: TabId, x: f32, y: f32, moved: bool },
@@ -894,7 +969,7 @@ impl ReaderView {
 
     pub fn new(session: Session, path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let (font, notice) = lenz_gpui::pick_mono(cx, fonts().font_family.as_deref());
-        let mut view = Self { session, frame: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, find_hover: None, find_pressed: None, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new() };
+        let mut view = Self { session, frame: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, #[cfg(feature = "ai")] canvases: Default::default(), #[cfg(feature = "ai")] canvas_widths: Default::default(), #[cfg(feature = "ai")] canvas_inks: None, #[cfg(feature = "ai")] sketches: Default::default(), agent_hover: None, chat_w: 0.0, chat_focus: false, #[cfg(feature = "ai")] chat_return: false, #[cfg(feature = "ai")] chat_of: 0, chat_scroll: 0, chat_seen: 0, chat_hover: None, chat_drop: false, #[cfg(feature = "ai")] chat_drag_at: None, #[cfg(feature = "ai")] chat_ticking: false, #[cfg(feature = "ai")] chat_rows: None, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, #[cfg(feature = "ai")] agent_light: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, find_hover: None, find_pressed: None, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_pointer: None, #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new(), #[cfg(feature = "test-support")] painted_sketch: Vec::new() };
         view.layout = view.session.state().layout();
         // macOS: Command is the primary modifier, so labels read Cmd+Opt+L where they read Ctrl+Alt+L elsewhere.
         view.session.set_mac_shortcuts(cfg!(target_os = "macos"));
@@ -1072,6 +1147,10 @@ impl ReaderView {
             Some(Modal::StatusDetails { kind: Details::Terminal { ticket }, .. }) => self.dispatch(Command::Terminal(code_core::terminal::Command::Confirm { ticket, accept: false }), cx),
             Some(Modal::Navigation { .. }) => { self.navigation_drawn = None; self.dispatch(Command::CloseSearchEverywhere, cx); },
             Some(Modal::ServerRuntime { .. }) => self.dispatch(Command::CloseServerRuntime, cx),
+            #[cfg(feature = "ai")]
+            Some(Modal::Agents) => self.dispatch(Command::CloseAgents, cx),
+            #[cfg(feature = "ai")]
+            Some(Modal::CasePicker) => self.dispatch(Command::Sketch(code_core::session::SketchCommand::Picker(code_core::session::PickerCommand::Dismiss)), cx),
             Some(Modal::StatusDetails { kind: Details::Install, .. }) => self.dispatch(Command::CloseServerInstall, cx),
             Some(Modal::Themes { .. }) => self.dispatch(Command::PreviewTheme(None), cx),
             Some(Modal::StatusDetails { kind: Details::External, .. }) => self.choose_external(code_core::external::Choice::Cancel,cx),
@@ -1087,6 +1166,13 @@ impl ReaderView {
             Some(Modal::StatusDetails { kind: Details::Checkout, .. }) => self.dispatch(Command::CheckoutChoice(code_core::branches::CheckoutChoice::Cancel), cx),
             // Dismissed (Escape, Enter, a click outside): the folder stays restricted.
             Some(Modal::StatusDetails { kind: Details::Trust, .. }) => self.dispatch(Command::TrustChoice(code_core::session::TrustChoice::StayRestricted), cx),
+            // Dismissed: nothing is sent.
+            Some(Modal::StatusDetails { kind: Details::Consent, .. }) => self.dispatch(Command::ConsentChoice(code_core::session::ConsentChoice::Cancel), cx),
+            // Dismissed: the plan does not run; an added file is removed, so the project is as it was.
+            Some(Modal::StatusDetails { kind: Details::Recording, .. }) => {
+                let escape = lenz_content::field_edit::Key { name: "escape", ..Default::default() };
+                if let Some(c) = self.session.recording_key(&escape) { self.dispatch(Command::RecordingChoice(c), cx); }
+            }
             _ => {}
         }
         self.sync_install_prompt();
@@ -1107,7 +1193,7 @@ impl ReaderView {
         }
     }
 
-    /// One key or menu step of a panel's size, within the limits its drag keeps: 20 px of explorer, or a twentieth
+    /// One key or menu step of a panel's size, within the limits its drag keeps: 20 px of explorer or chat, or a twentieth
     /// of the height (results) or the panel (split). A hidden explorer is shown first.
     fn resize_panel(&mut self, panel: code_core::actions::Panel, grow: bool, cx: &mut Context<Self>) {
         use code_core::actions::Panel;
@@ -1115,7 +1201,9 @@ impl ReaderView {
         match panel {
             Panel::Explorer if !self.tree_shown => { self.tree_shown = true; self.remember_explorer(); cx.notify(); return; }
             Panel::Explorer if self.sidebar_w <= 0.0 => return,
-            Panel::Explorer => self.layout.explorer_width = Some((self.sidebar_w + if grow { 20.0 } else { -20.0 }).clamp(120.0, (self.width - 160.0).max(120.0)).round() as u32),
+            Panel::Explorer => self.layout.explorer_width = Some((self.sidebar_w + if grow { 20.0 } else { -20.0 }).clamp(120.0, (self.width - self.chat_w - 160.0).max(120.0)).round() as u32),
+            Panel::Chat if self.chat_w <= 0.0 => return,
+            Panel::Chat => self.layout.chat_width = Some((self.chat_w + if grow { 20.0 } else { -20.0 }).clamp(CHAT_MIN, (self.width - self.sidebar_w - CHAT_FILES_MIN).max(CHAT_MIN)).round() as u32),
             Panel::Results => {
                 let (top, bottom) = (toolbar_h() + line_h(), self.body_bottom());
                 let shown = ((bottom - self.panel_top.min(bottom)) / (bottom - top).max(1.0) * 1000.0).round() as u32;
@@ -1187,6 +1275,8 @@ impl ReaderView {
         self.sync_recovery_prompt();
         self.sync_reconcile_prompt();
         self.sync_terminal_prompt();
+        #[cfg(feature = "ai")]
+        self.sync_case_picker();
     }
 
     fn metrics(&self) -> Metrics<'_> {
@@ -1251,7 +1341,7 @@ impl ReaderView {
             self.terminal_ui.wheel = 0.0;
             self.terminal_ui.mouse_capture = None;
             if self.session.state().terminal().focused() {
-                self.tree_focus = false; self.results_focus = false; self.log_focus = false;
+                self.tree_focus = false; self.results_focus = false; self.log_focus = false; self.chat_focus = false;
                 self.find_focus = None; self.crumb_focus = None;
             }
         }
@@ -1342,31 +1432,13 @@ impl ReaderView {
         {
             cx.write_to_primary(ClipboardItem::new_string(text.to_owned()));
         }
-        // The core's commit popup opens, follows and closes its dialog.
-        // The core's Git Branches popup opens and closes its list.
-        match (self.session.state().branches().is_some(), &self.modal) {
-            (true, None) => self.modal = Some(Modal::Branches { query: String::new(), at: 0 }),
-            (false, Some(Modal::Branches { .. } | Modal::BranchMenu { .. })) => self.modal = None,
-            _ => {}
-        }
-        // So do the checkout-problem dialog's.
-        for (kind, title, now) in [(Details::Workspace, "Edit Preview", self.session.workspace_preview().map(|p| p.text())), (Details::Change, "Marked change", self.session.inspected_change_text()), (Details::Commit, "Commit", self.session.commit_text()), (Details::Checkout, "Checkout", self.session.checkout_text()), (Details::Trust, code_core::session::TRUST_TITLE, self.session.trust_text())] {
-            match (now, &mut self.modal) {
-                (Some(t), Some(Modal::StatusDetails { kind: k, text, .. })) if *k == kind => *text = t,
-                (None, Some(Modal::StatusDetails { kind: k, .. })) if *k == kind => {
-                    if kind == Details::Workspace { self.results_focus = false; self.tree_focus = false; }
-                    self.modal = None;
-                },
-                (Some(text), None) => {
-                    self.modal_scroll.set(0);
-                    self.modal = Some(Modal::StatusDetails { title, text, logo: None, kind });
-                }
-                _ => {}
-            }
-        }
+        self.sync_core_dialogs();
         self.sync_prompts();
         // A project chosen for a new project tab: the window's host opens it.
         if let Some(root) = self.session.take_project_tab_request() { cx.emit(ProjectRequest::OpenFolder(root)); }
+        // A canvas was drawn in the chat: in front while the user is in the chat, and behind what they work on otherwise.
+        #[cfg(feature = "ai")]
+        if let Some(id) = effect.drew.filter(|_| self.chat_focus && self.modal.is_none()) { self.dispatch(Command::ShowCanvas(id), cx); }
         self.invalidate_input_source(cx);
         close::schedule(cx);
         if effect.repaint {
@@ -1383,7 +1455,7 @@ impl ReaderView {
 
     fn sync_caret_blink(&mut self, window: &Window, cx: &mut Context<Self>) {
         let target = (window.is_window_active() && self.focus.is_focused(window) && self.modal.is_none() && !self.session.state().terminal().focused() && !self.csv_active()
-            && !self.log_focus && !self.tree_focus && !self.results_focus && self.find_focus.is_none() && self.crumb_focus.is_none()
+            && !self.panel_focus() && !self.tree_focus && !self.results_focus && self.find_focus.is_none() && self.crumb_focus.is_none()
             && self.input_state.capture.is_none()).then(|| {
                 let state = self.session.state();
                 let tab = state.active()?;
@@ -1399,6 +1471,18 @@ impl ReaderView {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
                 if this.update(cx, |v, cx| { v.caret_shown = !v.caret_shown; cx.notify(); }).is_err() { break; }
+            }
+        }));
+    }
+
+    #[cfg(feature = "ai")]
+    fn sync_agent_light(&mut self, cx: &mut Context<Self>) {
+        if !self.session.state().agent_works(self.chat_w > 0.0) { self.agent_light = None; return; }
+        if self.agent_light.is_some() { return; }
+        self.agent_light = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(code_core::agent::wait::TICK).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() { break; }
             }
         }));
     }
@@ -1441,9 +1525,22 @@ impl ReaderView {
     pub fn run(&mut self, id: CommandId, window: &mut Window, cx: &mut Context<Self>) {
         // A command the host hides runs from no button, key or menu either.
         if self.session.state().hidden(id) { return; }
+        // Chosen from a menu the chat's composer opened: one of the chat's own commands leaves the keys in the
+        // composer, any other takes them with it. (Find Action is that menu opening.)
+        #[cfg(feature = "ai")]
+        if self.chat_return && id != CommandId::FindAction {
+            self.chat_return = false;
+            if code_core::session::ChatKey::own(id) { self.chat_focus = true; }
+        }
         if matches!(id, CommandId::CopyRevision | CommandId::CopyActivityLog | CommandId::CopyServerDetails) && self.session.disabled(id).is_none() {
             self.run_command(id, window, cx);
             return self.mark_copied(cx);
+        }
+        // The question comes next: typed into the text it would replace the selected code.
+        #[cfg(feature = "ai")]
+        if id == CommandId::ChatAddSelection && self.session.disabled(id).is_none() {
+            self.run_command(id, window, cx);
+            return self.focus_chat(cx);
         }
         self.run_command(id, window, cx);
     }
@@ -1458,6 +1555,7 @@ impl ReaderView {
         self.terminal_ui.path_context = None;
         if id == CommandId::ToggleActivityLog {
             self.log_focus = !self.session.state().activity_log_shown();
+            self.chat_focus = false;
             self.log_scroll = 0;
         }
         if id == CommandId::CsvTable && self.session.disabled(id).is_none() {
@@ -1494,6 +1592,12 @@ impl ReaderView {
                 }
                 self.dispatch(command, cx);
                 match id {
+                    // A Lineage or a Sketch came to the front in its tab: so do the keys.
+                    #[cfg(feature = "ai")]
+                    CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore
+                        | CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare if self.session.state().result_active() => self.leave_panels(cx),
+                    #[cfg(feature = "ai")]
+                    CommandId::OpenResultCode => self.leave_panels(cx),
                     // Shown results take the keys; hidden ones give them back to the text.
                     CommandId::Outline | CommandId::ShowProblems | CommandId::CheckProjectSyntax | CommandId::ToggleResults => {
                         self.results_focus = self.session.state().results().is_some();
@@ -1583,6 +1687,24 @@ impl ReaderView {
                     };
                     self.modal = Some(Modal::StatusDetails { title, text, logo: None, kind: if action == InterfaceAction::SqlDialect { Details::Sql } else { Details::Text } });
                     cx.notify();
+                }
+                InterfaceAction::AiAgents => {
+                    #[cfg(feature = "ai")]
+                    self.open_agents(cx);
+                }
+                InterfaceAction::AiChat => {
+                    #[cfg(feature = "ai")]
+                    self.toggle_chat(cx);
+                }
+                InterfaceAction::ChatList(id) => {
+                    #[cfg(feature = "ai")]
+                    self.open_chats(id, cx);
+                    #[cfg(not(feature = "ai"))]
+                    let _ = id;
+                }
+                InterfaceAction::FocusAgentPanel => {
+                    #[cfg(feature = "ai")]
+                    self.show_result(cx);
                 }
                 InterfaceAction::About => {
                     self.dispatch(Command::CloseDocumentation, cx);
@@ -1988,6 +2110,64 @@ impl ReaderView {
     #[cfg(feature = "test-support")]
     pub fn dispatch_for_test(&mut self, command: Command, cx: &mut Context<Self>) { self.dispatch(command, cx); }
 
+    /// The core's popups and dialogs (Git Branches, commit, checkout, folder trust, first-send confirmation) open,
+    /// follow and close as its state does.
+    fn sync_core_dialogs(&mut self) {
+        // The core's commit popup opens, follows and closes its dialog.
+        // The core's Git Branches popup opens and closes its list.
+        match (self.session.state().branches().is_some(), &self.modal) {
+            (true, None) => self.modal = Some(Modal::Branches { query: String::new(), at: 0 }),
+            (false, Some(Modal::Branches { .. } | Modal::BranchMenu { .. })) => self.modal = None,
+            _ => {}
+        }
+        // So do the checkout-problem dialog's.
+        let recording = self.session.recording_prompt();
+        let recording_title = recording.as_ref().map_or("Recording", |r| r.0);
+        for (kind, title, now) in [(Details::Recording, recording_title, recording.map(|r| r.1)), (Details::Workspace, "Edit Preview", self.session.workspace_preview().map(|p| p.text())), (Details::Change, "Marked change", self.session.inspected_change_text()), (Details::Commit, "Commit", self.session.commit_text()), (Details::Checkout, "Checkout", self.session.checkout_text()), (Details::Trust, code_core::session::TRUST_TITLE, self.session.trust_text()), (Details::Consent, code_core::session::CONSENT_TITLE, self.session.consent_text())] {
+            match (now, &mut self.modal) {
+                (Some(t), Some(Modal::StatusDetails { kind: k, text, title: shown, .. })) if *k == kind => {
+                    // A Recording's next question (another file) starts at its top.
+                    if kind == Details::Recording && (*shown != title || !text.starts_with(t.lines().next().unwrap_or_default())) { self.modal_scroll.set(0); }
+                    *text = t;
+                    *shown = title;
+                }
+                (None, Some(Modal::StatusDetails { kind: k, .. })) if *k == kind => {
+                    if kind == Details::Workspace { self.results_focus = false; self.tree_focus = false; }
+                    self.modal = None;
+                },
+                (Some(text), None) => {
+                    self.modal_scroll.set(0);
+                    self.modal = Some(Modal::StatusDetails { title, text, logo: None, kind });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// An AI command as the core runs it, sending nothing; the window shows its first-send confirmation as after any
+    /// dispatch.
+    #[cfg(all(feature = "test-support", feature = "ai"))]
+    pub fn ask_agent_for_test(&mut self, feature: code_core::session::AiFeature, what: &str) -> Result<(), String> {
+        let asked = self.session.ask_agent_for_test(feature, what);
+        self.sync_core_dialogs();
+        asked
+    }
+
+    /// AI Agents… reads and writes these files and this keyring, never the user's own (other crates' tests).
+    #[cfg(all(feature = "test-support", feature = "ai"))]
+    pub fn set_agents_env_for_test(&mut self, paths: code_core::session::AgentsPaths, host: std::sync::Arc<code_core::session::TestAgentsHost>) {
+        self.session.set_agents_env(paths, host);
+    }
+
+    /// Where the chat pane's control `hit` is drawn, and whether the pane has the keys (other crates' tests).
+    #[cfg(all(feature = "test-support", feature = "ai"))]
+    pub fn chat_control_for_test(&mut self, hit: code_core::session::ChatHit) -> Option<gpui::Point<Pixels>> {
+        let char_w = self.char_w;
+        self.chat_layout().and_then(|l| l.point_of(hit, char_w))
+    }
+    #[cfg(all(feature = "test-support", feature = "ai"))]
+    pub fn chat_has_keys_for_test(&self) -> bool { self.chat_focus }
+
     /// Deletions go to this private trash, never the user's own (other crates' tests).
     #[cfg(feature = "test-support")]
     pub fn set_trash_home_for_test(&mut self, home: PathBuf) { self.session.set_trash_home_for_test(home); }
@@ -2000,7 +2180,7 @@ impl ReaderView {
     }
 
     fn draft_context(&self) -> bool {
-        self.session.text_input_enabled() && self.session.vim_insert_allowed() && !self.csv_active() && self.modal.is_none() && !self.session.state().terminal().focused() && !self.log_focus && !self.tree_focus && !self.results_focus && self.find_focus.is_none() && self.crumb_focus.is_none()
+        self.session.text_input_enabled() && self.session.vim_insert_allowed() && !self.csv_active() && self.modal.is_none() && !self.session.state().terminal().focused() && !self.panel_focus() && !self.tree_focus && !self.results_focus && self.find_focus.is_none() && self.crumb_focus.is_none()
             && self.session.state().active().and_then(|t| self.session.state().view(t.id())).is_some_and(|v| !matches!(v.rendering(), Some(Rendering::Preview(_) | Rendering::Pending)))
     }
 
@@ -2111,6 +2291,9 @@ impl ReaderView {
 
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.reset_caret_blink(); cx.notify();
+        // The menu the chat's composer opened is gone, however it went: the composer is not owed the keys.
+        #[cfg(feature = "ai")]
+        if self.modal.is_none() { self.chat_return = false; }
         let k = &ev.keystroke;
         if !matches!(k.key.as_str(), "shift" | "control" | "alt" | "super" | "meta" | "fn") { self.double_shift.interrupt(); }
         let (key, ctrl, shift) = (k.key.as_str(), k.modifiers.control || k.modifiers.platform, k.modifiers.shift);
@@ -2125,7 +2308,12 @@ impl ReaderView {
         if self.modal.is_some() {
             if !matches!(key, "enter" | "escape") { self.modal_seen.set(None); }
             self.modal_key(ev, window, cx);
-            if self.modal.is_none() { self.modal_seen.set(None); }
+            if self.modal.is_none() {
+                self.modal_seen.set(None);
+                // A menu opened from the chat and dismissed leaves the next keys in its composer, not in the document.
+                #[cfg(feature = "ai")]
+                if std::mem::take(&mut self.chat_return) && key == "escape" && self.session.state().chat().is_some_and(|c| c.shown) { self.focus_chat(cx); }
+            }
             cx.notify();
             cx.stop_propagation();
             return;
@@ -2135,8 +2323,12 @@ impl ReaderView {
         }
         if self.terminal_key(ev, window, cx) { return; }
         if self.activity_key(ev, window, cx) { return; }
+        #[cfg(feature = "ai")]
+        if self.result_key(ev, cx) { return; }
+        #[cfg(feature = "ai")]
+        if self.chat_key(ev, window, cx) { return; }
         // The welcome screen: Up/Down choose a row, Enter runs it.
-        if !self.tree_focus && !self.results_focus && !self.log_focus && self.find_focus.is_none() && !ctrl && !k.modifiers.alt
+        if !self.tree_focus && !self.results_focus && !self.panel_focus() && self.find_focus.is_none() && !ctrl && !k.modifiers.alt
             && matches!(key, "up" | "down" | "enter") && !self.session.state().start_items().is_empty()
         {
             if key == "enter" { return self.run_start_item(self.session.state().start_selected(), window, cx); }
@@ -2171,7 +2363,7 @@ impl ReaderView {
         if self.results_focus && k.modifiers.alt && !ctrl && !shift && matches!(key, "left" | "right") {
             return self.run(if key == "left" { CommandId::PreviousResults } else { CommandId::NextResults }, window, cx);
         }
-        if !self.log_focus && !self.tree_focus && !self.results_focus && self.find_focus.is_none() && self.crumb_focus.is_none() && !self.csv_active() && self.input_state.capture.is_none() {
+        if !self.panel_focus() && !self.tree_focus && !self.results_focus && self.find_focus.is_none() && self.crumb_focus.is_none() && !self.csv_active() && self.input_state.capture.is_none() {
             let text = k.key_char.as_deref().filter(|text| text.chars().count() == 1 && !text.chars().any(char::is_control));
             let press = text.map(|text| code_core::keymap::KeyPress { key: text.into(), ctrl, alt: k.modifiers.alt, shift: false })
                 .or_else(|| code_core::keymap::KeyPress::new(key, ctrl, shift, k.modifiers.alt));
@@ -2357,6 +2549,9 @@ impl ReaderView {
         match self.modal.take() {
             Some(Modal::StatusDetails { .. }) => {},
             Some(Modal::Navigation { .. }) => {}, // Handled above without taking the modal.
+            // Its keys never reach here (see `modal_key_inner`): Enter is the core's.
+            Some(Modal::Agents) => self.modal = Some(Modal::Agents),
+            Some(Modal::CasePicker) => self.modal = Some(Modal::CasePicker),
             Some(Modal::ServerRuntime { path, at }) => {
                 let choice = self.session.state().server_runtime().and_then(|m| m.choices(&path).get(at).cloned());
                 self.modal = Some(Modal::ServerRuntime { path, at });
@@ -2373,7 +2568,8 @@ impl ReaderView {
                 }
             }
             Some(Modal::Commands { at }) => {
-                if let Some(&id) = CommandId::grouped().get(at) { self.run(id, window, cx); }
+                // The rows shown: hidden commands (a host's, or AI in a build without it) are not among them.
+                if let Some(id) = self.session.command_menu().get(at).map(|a| a.id) { self.run(id, window, cx); }
             }
             Some(m @ (Modal::AppMenu { at } | Modal::CommandGroup { at, .. })) => {
                 let group = match m { Modal::CommandGroup { group, .. } => Some(group), _ => None };
@@ -2393,7 +2589,7 @@ impl ReaderView {
             Some(Modal::ScratchFiles { files, query, at }) => {
                 let path = save_as::matching_scratch_files(&files, &query).nth(at).cloned();
                 if let Some(path) = path {
-                    self.tree_focus = false; self.results_focus = false; self.log_focus = false;
+                    self.tree_focus = false; self.results_focus = false; self.log_focus = false; self.chat_focus = false;
                     self.find_focus = None; self.crumb_focus = None;
                     self.dispatch(Command::OpenScratch(path), cx);
                 } else { self.modal = Some(Modal::ScratchFiles { files, query, at }); }
@@ -2446,7 +2642,7 @@ impl ReaderView {
             m @ Some(Modal::NewBranch { .. } | Modal::Revision { .. } | Modal::Create { .. } | Modal::PasteEntry { .. } | Modal::SaveAs { .. } | Modal::RenameTerminal { .. } | Modal::CreateTest { .. } | Modal::WorkspaceInput { .. } | Modal::Relocate { .. } | Modal::ConfirmDelete { .. }) => self.modal = m,
             Some(Modal::NewScratch { query, at }) => match code_core::scratch::matching(&query).get(at) {
                 Some(&kind) => {
-                    self.tree_focus = false; self.results_focus = false; self.log_focus = false;
+                    self.tree_focus = false; self.results_focus = false; self.log_focus = false; self.chat_focus = false;
                     self.find_focus = None; self.crumb_focus = None;
                     self.dispatch(Command::NewScratchFile(kind), cx);
                 },
@@ -2479,7 +2675,7 @@ impl ReaderView {
             return;
         }
         match &mut self.modal {
-            Some(Modal::Navigation { .. }) => return,
+            Some(Modal::Navigation { .. } | Modal::Agents | Modal::CasePicker) => return,
             Some(Modal::Commands { at } | Modal::AppMenu { at } | Modal::CommandGroup { at, .. } | Modal::LanguageServer { at }) => *at = row,
             Some(Modal::Themes { at, .. }) => match row.checked_sub(THEME_HEADER_ROWS) {
                 Some(i) => *at = i,
@@ -2509,6 +2705,10 @@ impl ReaderView {
         if self.popup_field_key() != before { self.popup_fields.clear(); }
     }
     fn modal_key_inner(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(feature = "ai")]
+        if matches!(self.modal, Some(Modal::Agents)) { self.agents_key(ev, cx); cx.stop_propagation(); return; }
+        #[cfg(feature = "ai")]
+        if matches!(self.modal, Some(Modal::CasePicker)) { self.picker_key(ev, cx); cx.stop_propagation(); return; }
         if self.open_path_key(ev, cx) { return; }
         if let Some(Modal::StatusDetails { kind: Details::Terminal { ticket }, .. }) = self.modal {
             match ev.keystroke.key.as_str() {
@@ -2594,6 +2794,28 @@ impl ReaderView {
                 self.dispatch(Command::TrustChoice(c), cx);
                 return cx.notify();
             }
+        }
+        if let Some(Modal::StatusDetails { kind: Details::Consent, .. }) = &self.modal {
+            // The core maps its keys, the same as in the terminal; a held key never answers.
+            let k = &ev.keystroke;
+            let name = k.key.to_ascii_lowercase();
+            let press = lenz_content::field_edit::Key { name: &name, text: k.key_char.as_deref(), control: k.modifiers.control, command: k.modifiers.platform, alt: k.modifiers.alt, shift: k.modifiers.shift };
+            if !ev.is_held && let Some(c) = self.session.consent_key(&press) {
+                self.dispatch(Command::ConsentChoice(c), cx);
+                return cx.notify();
+            }
+        }
+        if let Some(Modal::StatusDetails { kind: Details::Recording, .. }) = &self.modal {
+            // The core maps its keys, the same as in the terminal; a held key never answers.
+            let k = &ev.keystroke;
+            let name = k.key.to_ascii_lowercase();
+            let press = lenz_content::field_edit::Key { name: &name, text: k.key_char.as_deref(), control: k.modifiers.control, command: k.modifiers.platform, alt: k.modifiers.alt, shift: k.modifiers.shift };
+            if !ev.is_held && let Some(c) = self.session.recording_key(&press) {
+                self.dispatch(Command::RecordingChoice(c), cx);
+                return cx.notify();
+            }
+            // Only its scrolling keys go on: Enter answers nothing (running code takes R, keeping a file K).
+            if !matches!(name.as_str(), "up" | "down" | "pageup" | "pagedown" | "home" | "end") { return; }
         }
         if let Some(Modal::StatusDetails { kind: Details::Checkout, .. }) = &self.modal {
             // s Smart Checkout, f Force, y confirms the discard (another key than f, and never a held one); Escape
@@ -3255,10 +3477,10 @@ impl ReaderView {
         }
         let len = match &self.modal {
             // Handled above.
-            Some(Modal::StatusDetails { .. } | Modal::Navigation { .. } | Modal::Search { .. } | Modal::Declarations { .. } | Modal::Root { .. } | Modal::SqlMetadata { .. } | Modal::MavenProfiles { .. } | Modal::Context { .. } | Modal::OpenPath { .. } | Modal::GoTo { .. } | Modal::Siblings { .. } | Modal::Places { .. } | Modal::Recent { .. } | Modal::Mnemonic | Modal::Branches { .. } | Modal::BranchMenu { .. } | Modal::NewBranch { .. } | Modal::Revision { .. } | Modal::Create { .. } | Modal::PasteEntry { .. } | Modal::SaveAs { .. } | Modal::NewScratch { .. } | Modal::RenameTerminal { .. } | Modal::WorkspaceInput { .. } | Modal::Relocate { .. } | Modal::ConfirmDelete { .. } | Modal::Keymap { .. } | Modal::CreateTest { .. }) => 0,
+            Some(Modal::StatusDetails { .. } | Modal::Navigation { .. } | Modal::Search { .. } | Modal::Declarations { .. } | Modal::Root { .. } | Modal::SqlMetadata { .. } | Modal::MavenProfiles { .. } | Modal::Context { .. } | Modal::OpenPath { .. } | Modal::GoTo { .. } | Modal::Siblings { .. } | Modal::Places { .. } | Modal::Recent { .. } | Modal::Mnemonic | Modal::Branches { .. } | Modal::BranchMenu { .. } | Modal::NewBranch { .. } | Modal::Revision { .. } | Modal::Create { .. } | Modal::PasteEntry { .. } | Modal::SaveAs { .. } | Modal::NewScratch { .. } | Modal::RenameTerminal { .. } | Modal::WorkspaceInput { .. } | Modal::Relocate { .. } | Modal::ConfirmDelete { .. } | Modal::Keymap { .. } | Modal::CreateTest { .. } | Modal::Agents | Modal::CasePicker) => 0,
             Some(Modal::ServerRuntime { .. }) => self.modal_rows().len().saturating_sub(FINDER_HEADER_ROWS),
             Some(Modal::LanguageServer { .. }) => self.server_rows().len(),
-            Some(Modal::Commands { .. }) => CommandId::ALL.len(),
+            Some(Modal::Commands { .. }) => self.session.command_menu().len(),
             Some(Modal::AppMenu { .. }) => self.session.menu(None).len(),
             Some(Modal::CommandGroup { group, .. }) => self.session.menu(Some(*group)).len(),
             Some(Modal::Themes { ids, .. }) => ids.len(),
@@ -3652,6 +3874,18 @@ impl ReaderView {
             self.clamp_context();
             return cx.notify();
         }
+        #[cfg(feature = "ai")]
+        if let Some(layout) = self.agents_layout() {
+            let delta = match ev.delta { ScrollDelta::Pixels(p) => -f32::from(p.y) / line_h(), ScrollDelta::Lines(l) => -l.y * 3.0 };
+            self.scroll_modal(delta, layout.max_scroll);
+            return cx.notify();
+        }
+        #[cfg(feature = "ai")]
+        if let Some(layout) = self.picker_layout() {
+            let delta = match ev.delta { ScrollDelta::Pixels(p) => -f32::from(p.y) / line_h(), ScrollDelta::Lines(l) => -l.y * 3.0 };
+            self.scroll_modal(delta, layout.max_scroll);
+            return cx.notify();
+        }
         if self.modal.is_some() {
             if let Some(layout) = self.form_layout() {
                 let delta = match ev.delta { ScrollDelta::Pixels(p) => -f32::from(p.y) / line_h(), ScrollDelta::Lines(l) => -l.y * 3.0 };
@@ -3684,6 +3918,10 @@ impl ReaderView {
         if self.session.state().documentation().is_some() {
             self.dispatch(Command::CloseDocumentation, cx);
         }
+        #[cfg(feature = "ai")]
+        if self.result_wheel(ev, cx) { return; }
+        #[cfg(feature = "ai")]
+        if self.chat_wheel(ev, cx) { return; }
         if let Some(l) = self.activity_layout() && l.bounds.contains(&ev.position) {
             let delta = match ev.delta { ScrollDelta::Pixels(p) => -f32::from(p.y) / line_h(), ScrollDelta::Lines(p) => -p.y * 3.0 };
             let maximum = l.rows.len().saturating_sub(l.visible);
@@ -3864,6 +4102,16 @@ impl ReaderView {
                 code_core::session::TrustChoice::StayRestricted => "Stay Restricted (Esc)",
                 code_core::session::TrustChoice::Trust => "Trust (Alt+T)",
                 code_core::session::TrustChoice::TrustParent => "Trust Parent Folder (Alt+P)",
+            }).collect(),
+            Details::Consent => self.session.consent_choices().into_iter().map(|(_, c)| match c {
+                code_core::session::ConsentChoice::Send => "Send (Enter)",
+                code_core::session::ConsentChoice::Cancel => "Cancel (Esc)",
+            }).collect(),
+            Details::Recording => self.session.recording_choices().into_iter().map(|(_, c)| match c {
+                code_core::session::RecordingChoice::Run => "Run (R)",
+                code_core::session::RecordingChoice::Cancel => "Cancel (Esc)",
+                code_core::session::RecordingChoice::Keep => "Keep (K)",
+                code_core::session::RecordingChoice::Remove => "Remove (Esc)",
             }).collect(),
             Details::Change => vec!["Show Diff (D)", "Revert This Change (R)", "Close"],
             Details::Commit => vec!["Show Diff", self.copy_label("Copy Revision"), "Close"],
@@ -4296,6 +4544,9 @@ impl ReaderView {
         self.reset_caret_blink();
         if self.modal.is_none() && self.input_state.capture.is_some() { self.cancel_input(true, cx); cx.stop_propagation(); return; }
         self.double_shift.interrupt();
+        // A press on a row of a menu the chat's composer opened is that menu's choice; any other press ends it.
+        #[cfg(feature = "ai")]
+        if self.modal.is_none() { self.chat_return = false; }
         window.focus(&self.focus, cx);
         if self.field_click(ev, window, cx) { return; }
         if matches!(self.modal, Some(Modal::Branches { .. })) && !self.branch_hits_valid { return cx.notify(); }
@@ -4314,6 +4565,10 @@ impl ReaderView {
             } else { self.terminal_ui.path_context = None; }
             return cx.notify();
         }
+        #[cfg(feature = "ai")]
+        if matches!(self.modal, Some(Modal::Agents)) { return self.agents_click(ev, cx); }
+        #[cfg(feature = "ai")]
+        if matches!(self.modal, Some(Modal::CasePicker)) { return self.picker_click(ev, cx); }
         if self.form_click(ev.position, window, cx) { return; }
         // A click on a modal's row picks it (see `modal_click`); on its header, input or padding it does nothing; one
         // outside dismisses the modal. Go to Line has no rows: any click dismisses it, as before.
@@ -4344,6 +4599,16 @@ impl ReaderView {
                             (Details::Trust, Some(i)) => {
                                 if let Some(&(_, c)) = self.session.trust_choices().get(i) {
                                     self.dispatch(Command::TrustChoice(c), cx);
+                                }
+                            }
+                            (Details::Consent, Some(i)) => {
+                                if let Some(&(_, c)) = self.session.consent_choices().get(i) {
+                                    self.dispatch(Command::ConsentChoice(c), cx);
+                                }
+                            }
+                            (Details::Recording, Some(i)) => {
+                                if let Some(&(_, c)) = self.session.recording_choices().get(i) {
+                                    self.dispatch(Command::RecordingChoice(c), cx);
                                 }
                             }
                             (Details::Workspace, Some(i)) => { if i < 2 { self.modal_scroll.set(0); } self.dispatch(match i { 0 => Command::MoveWorkspaceFile(-1), 1 => Command::MoveWorkspaceFile(1), 2 => Command::ToggleCurrentWorkspaceFile, 3 => Command::ApplyWorkspaceEdit, _ => Command::CancelWorkspaceEdit }, cx); },
@@ -4436,14 +4701,20 @@ impl ReaderView {
         let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
         if self.activity_button().is_some_and(|(b, _)| b.contains(&ev.position)) { return self.run(CommandId::ToggleActivityLog, window, cx); }
         if self.restricted_button().is_some_and(|(b, _)| b.contains(&ev.position)) { return self.run(CommandId::FolderTrust, window, cx); }
+        if self.agent_button().is_some_and(|(b, ..)| b.contains(&ev.position)) { return self.run(CommandId::AiAgents, window, cx); }
         if self.results_button().is_some_and(|(b, _)| b.contains(&ev.position)) { return self.run(CommandId::ToggleResults, window, cx); }
         if self.details_button().is_some_and(|(b, _)| b.contains(&ev.position)) { return self.run(CommandId::StatusDetails, window, cx); }
+        #[cfg(feature = "ai")]
+        if self.chat_down(ev, window, cx) { return; }
         if let Some(l) = self.activity_layout() && l.bounds.contains(&ev.position) {
+            self.chat_focus = false;
             self.log_focus = true;
             if let Some((_, id, _)) = l.buttons.iter().find(|(b, _, _)| b.contains(&ev.position)) { self.run(*id, window, cx); }
             return cx.notify();
         }
         self.log_focus = false;
+        // A drag of the chat's own edge leaves it the keys.
+        if !matches!(self.divider_at(x, y), Some(Drag::Chat)) { self.chat_focus = false; }
         if y >= self.height - self.status_h() {
             if self.commands_button().is_some_and(|(b, _)| b.contains(&ev.position)) {
                 self.open_navigation(code_core::navigation::Scope::Actions, cx);
@@ -4600,6 +4871,8 @@ impl ReaderView {
             return;
         }
         self.tree_focus = false;
+        #[cfg(feature = "ai")]
+        if self.result_down(ev, window, cx) { return; }
         // A click on a hierarchy marker: ↑ goes to the super, ↓ to the subtypes or overrides (of the active file).
         if let Some((pane, line, up)) = self.hierarchy_mark_at(ev.position) {
             if pane != self.session.state().focused_pane() {
@@ -4708,7 +4981,14 @@ impl ReaderView {
     /// A right-click in a pane's text: that pane takes focus, the caret moves to the pointer unless it is inside
     /// the selection, and the context menu opens there.
     fn on_right_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // A right press ends the menu the chat's composer opened: what it opens is its own.
+        #[cfg(feature = "ai")]
+        { self.chat_return = false; }
         if self.modal.is_none() && self.activity_layout().is_some_and(|l| l.bounds.contains(&ev.position)) { return; }
+        #[cfg(feature = "ai")]
+        if self.modal.is_none() && self.result_at(ev.position) { return; }
+        #[cfg(feature = "ai")]
+        if self.modal.is_none() && self.over_chat(ev.position) { return; }
         if self.modal.is_none() && self.input_state.capture.is_some() { self.cancel_input(true, cx); cx.stop_propagation(); return; }
         self.double_shift.interrupt();
         // A Git Branches row: its actions.
@@ -4871,10 +5151,10 @@ impl ReaderView {
     /// I-beam over text; `None` keeps the platform's default.
     pub fn pointer(&self) -> Option<gpui::CursorStyle> {
         match self.drag.or(self.hover_divider) {
-            Some(Drag::Explorer | Drag::ResultsList | Drag::Annotations { .. }) => Some(gpui::CursorStyle::ResizeLeftRight),
+            Some(Drag::Explorer | Drag::ResultsList | Drag::Chat | Drag::Annotations { .. }) => Some(gpui::CursorStyle::ResizeLeftRight),
             Some(Drag::Split) if self.session.state().split() == Some(Split::Columns) => Some(gpui::CursorStyle::ResizeLeftRight),
             Some(Drag::Split | Drag::Results | Drag::Terminal) => Some(gpui::CursorStyle::ResizeUpDown),
-            None if self.link.is_some() || self.run_hovered().is_some() || self.mark_hovered().is_some() || self.app_menu_hover || self.commands_hover || self.nav_hover.is_some() || self.preview_hover.is_some() || self.preview_widget_hover => Some(gpui::CursorStyle::PointingHand),
+            None if self.link.is_some() || self.run_hovered().is_some() || self.mark_hovered().is_some() || self.app_menu_hover || self.commands_hover || self.nav_hover.is_some() || self.preview_hover.is_some() || self.preview_widget_hover || self.chat_hover.is_some() || self.agent_hover.is_some() => Some(gpui::CursorStyle::PointingHand),
             None if self.text_hover && self.modal.is_none() => Some(gpui::CursorStyle::IBeam),
             _ => None,
         }
@@ -4997,7 +5277,11 @@ impl ReaderView {
         self.hover_link(window, x, y, ev.modifiers.control || ev.modifiers.platform, cx);
         self.rest_pointer(window, ev, cx);
         let gutter = self.panes.iter().find(|g| g.text.contains(&ev.position) && x < f32::from(g.text.origin.x) + num_w()).map(|g| g.pane);
-        let text_hover = self.panes.iter().any(|g| g.text.contains(&ev.position) && {
+        #[cfg(feature = "ai")]
+        let chat_text = self.chat_move(ev.position, cx);
+        #[cfg(not(feature = "ai"))]
+        let chat_text = false;
+        let text_hover = chat_text || self.panes.iter().any(|g| g.text.contains(&ev.position) && {
             let i = g.pane as usize;
             self.markdown[i].is_some() || self.source_geometry[i].is_some() && x >= f32::from(g.text.origin.x) + num_w()
         });
@@ -5009,6 +5293,8 @@ impl ReaderView {
             self.gutter_hover = gutter;
             cx.notify();
         }
+        #[cfg(feature = "ai")]
+        { if self.chat_drag_move(ev, cx) { return; } self.result_move(ev.position, cx); }
         let divider = self.divider_at(x, y);
         if divider != self.hover_divider {
             self.hover_divider = divider;
@@ -5077,6 +5363,8 @@ impl ReaderView {
 
     fn on_mouse_up(&mut self, ev: &gpui::MouseUpEvent, _window: &mut Window, cx: &mut Context<Self>) {
         // A released button ends the drag selection at once, and with it the scrolling past an edge.
+        #[cfg(feature = "ai")]
+        if ev.button == MouseButton::Left { self.chat_drag_at = None; }
         if ev.button == MouseButton::Left { self.dragging = false; self.field_drag = None; if self.find_pressed.take().is_some() { cx.notify(); } }
         if self.modal.is_some() { self.drag = None; self.terminal_ui.explorer_drag = None; self.terminal_ui.mouse_capture = None; return; }
         if self.terminal_drag_end(ev, cx) { self.drag = None; self.tab_drop = None; return; }
@@ -5109,6 +5397,9 @@ impl ReaderView {
         if self.sidebar_w > 0.0 && self.sidebar_w < self.width && near(x, self.sidebar_w) && below_toolbar {
             return Some(Drag::Explorer);
         }
+        if self.chat_w > 0.0 && self.chat_w < self.width - self.sidebar_w && near(x, self.width - self.chat_w) && below_toolbar {
+            return Some(Drag::Chat);
+        }
         match self.session.state().split() {
             Some(Split::Columns) if near(x, self.split_at) && below_toolbar => Some(Drag::Split),
             Some(Split::Rows) if self.panes.len() > 1 && x > self.sidebar_w && near(y, self.split_at) => Some(Drag::Split),
@@ -5133,7 +5424,8 @@ impl ReaderView {
                 let Some((top, h, list)) = self.tree_bar() else { self.drag = None; return };
                 self.tree_scroll = lenz_gpui::popup::first_at(y - top - grab, h, list);
             }
-            Drag::Explorer => self.layout.explorer_width = Some(x.clamp(120.0, (self.width - 160.0).max(120.0)).round() as u32),
+            Drag::Explorer => self.layout.explorer_width = Some(x.clamp(120.0, (self.width - self.chat_w - 160.0).max(120.0)).round() as u32),
+            Drag::Chat => self.layout.chat_width = Some((self.width - x).clamp(CHAT_MIN, (self.width - self.sidebar_w - CHAT_FILES_MIN).max(CHAT_MIN)).round() as u32),
             Drag::Results => {
                 let bottom = self.body_bottom();
                 self.layout.results_permille = permille(((bottom - y) / (bottom - top).max(1.0)).clamp(0.05, 0.95));
@@ -5147,7 +5439,7 @@ impl ReaderView {
             Drag::Split => {
                 let k = match self.session.state().split() {
                     Some(Split::Rows) => (y - top) / (self.panel_top.min(self.body_bottom()) - top - line_h()).max(1.0),
-                    _ => (x - self.sidebar_w) / (self.width - self.sidebar_w).max(1.0),
+                    _ => (x - self.sidebar_w) / (self.width - self.chat_w - self.sidebar_w).max(1.0),
                 };
                 self.layout.split_permille = permille(k.clamp(0.1, 0.9));
             }
@@ -5155,6 +5447,8 @@ impl ReaderView {
                 let moved = moved || (x - x0).hypot(y - y0) > 6.0;
                 self.drag = Some(Drag::Tab { id, x: x0, y: y0, moved });
                 self.tab_drop = if moved { self.drop_target(id, x, y) } else { None };
+                #[cfg(feature = "ai")]
+                self.chat_drag_over(moved.then(|| gpui::point(px(x), px(y))), cx);
             }
             Drag::Scrollbar { pane, shown, grab, y: y0, moved } => {
                 if self.shown_buffer(pane) != Some(shown) { self.drag = None; return; }
@@ -5196,7 +5490,7 @@ impl ReaderView {
                 }
             }
             Some(Drag::Tab { .. } | Drag::Scrollbar { .. } | Drag::Tree { .. }) | None => {}
-            Some(Drag::Explorer | Drag::Results | Drag::ResultsList | Drag::Split | Drag::Terminal) => self.dispatch(Command::SetLayout(self.layout), cx),
+            Some(Drag::Explorer | Drag::Results | Drag::ResultsList | Drag::Split | Drag::Terminal | Drag::Chat) => self.dispatch(Command::SetLayout(self.layout), cx),
         }
         self.tab_drop = None;
         cx.notify();
@@ -5244,7 +5538,10 @@ impl ReaderView {
         // The cells end left of the first button at the right end; a plain host's has only Commands there.
         let right = self.results_button().or_else(|| self.details_button()).or_else(|| self.activity_button())
             .or_else(|| self.commands_button().map(|(b, label)| (b, label.to_owned()))).map_or(self.width - left, |(b, _)| f32::from(b.origin.x) - STATUS_PAD).max(left);
-        let room = right - left;
+        // The Restricted and Agent items take their room first, so no cell runs under them.
+        let restricted_w = self.restricted_button().map_or(0.0, |(b, _)| f32::from(b.size.width) + STATUS_PAD)
+            + self.agent_button().map_or(0.0, |(b, ..)| f32::from(b.size.width) + STATUS_PAD);
+        let room = (right - left - restricted_w).max(0.0);
         let position = self.session.status_position();
         let position_w = if self.width >= 480.0 { (12.0 * self.char_w).min(room * 0.3) } else { 0.0 };
         let (label, server_action) = self.session.language_server_control();
@@ -5256,9 +5553,7 @@ impl ReaderView {
             let cols = (w.max(0.0) / self.char_w).floor() as usize;
             (Bounds { origin: gpui::point(px(x), px(self.height - self.status_h())), size: gpui::size(px(w.max(0.0)), px(self.status_h())) }, code_core::chrome::ellipsize(text, cols))
         };
-        // The Restricted item takes the message's room.
-        let restricted_w = self.restricted_button().map_or(0.0, |(b, _)| f32::from(b.size.width) + STATUS_PAD);
-        let message_w = (room - server_w - sql_w - position_w - restricted_w).max(0.0);
+        let message_w = (room - server_w - sql_w - position_w).max(0.0);
         (cell(left + position_w, server_w, &label), cell(left + position_w + server_w + sql_w, message_w, &self.session.status_message()), cell(left, position_w, &position), cell(left + position_w + server_w, sql_w, &sql), server_action)
     }
 
@@ -6130,6 +6425,10 @@ impl ReaderView {
     /// For tests: the hierarchy markers painted in the gutters: pane and the line's arrows.
     #[cfg(feature = "test-support")]
     pub fn hierarchy_marks_painted(&self) -> Vec<(u8, code_core::index::Mark)> { self.painted_marks.clone() }
+    /// For adapter checks: the editor rows an open Lineage or Sketch marks: the line from 0, its fade mark, whether it
+    /// is lit (a step's line, an Origin).
+    #[cfg(feature = "test-support")]
+    pub fn sketch_painted(&self) -> Vec<(usize, Option<char>, bool)> { self.painted_sketch.clone() }
     /// For tests: the test run control's tooltip as last painted.
     #[cfg(feature = "test-support")]
     pub fn run_tooltip(&self) -> Option<String> { self.painted_run_tip.clone() }
@@ -6145,6 +6444,12 @@ impl ReaderView {
         decor.into_iter().filter(|d| d.3 & code_core::decor::PROBLEM != 0)
             .filter_map(|(y, r, color, _)| Some((rows.iter().find(|row| row.y == y)?.text.get(r)?.to_owned(), color))).collect()
     }
+    /// For adapter checks: the visible Lineage value chips (line, text, fill) and its step's pointer (pane, line).
+    #[cfg(feature = "test-support")]
+    pub fn lineage_painted(&self) -> PaintedLineage {
+        let chips = self.painted_inline.iter().filter_map(|(_, a)| Some((a.line, a.text.clone(), a.chip?.0))).collect();
+        (chips, self.painted_pointer)
+    }
     /// For adapter checks: the visible inline diagnostic labels, logical source lines and colours.
     #[cfg(feature = "test-support")]
     pub fn inline_problem_labels(&self) -> Vec<(usize, String, u32)> {
@@ -6156,6 +6461,9 @@ impl ReaderView {
         if self.height >= status_h() + toolbar_h() + line_h() { status_h() } else { 0.0 }
     }
 
+    /// Whether the Activity Log or the chat has the keys rather than the text.
+    fn panel_focus(&self) -> bool { self.log_focus || self.chat_focus }
+
     /// Where the panes, the explorer and the results panel end: the status bar's top.
     fn body_bottom(&self) -> f32 {
         (self.height - self.status_h() - self.activity_height() - self.terminal_height()).max(0.0)
@@ -6164,7 +6472,7 @@ impl ReaderView {
     /// The modal's rows, each wrapped to the menu's width, with the index of the row each line belongs to.
     fn modal_shortcuts(&self) -> Vec<(usize, String)> {
         let ids: Vec<_> = match self.modal.as_ref() {
-            Some(Modal::Commands { .. }) => CommandId::grouped().into_iter().enumerate().collect(),
+            Some(Modal::Commands { .. }) => self.session.command_menu().into_iter().map(|a| a.id).enumerate().collect(),
             Some(Modal::LanguageServer { .. }) => self.server_rows().into_iter().enumerate().filter_map(|(row, r)| r.1.map(|id| (row, id))).collect(),
             Some(m @ (Modal::AppMenu { .. } | Modal::CommandGroup { .. })) => {
                 let group = match m { Modal::CommandGroup { group, .. } => Some(*group), _ => None };
@@ -6278,7 +6586,7 @@ impl ReaderView {
     /// The open modal's box and wrapped lines. Paint and hit testing share the independent viewport.
     fn modal_layout(&self) -> Option<ModalLayout> {
         if self.modal.as_ref().is_some_and(Modal::is_form) { return None; }
-        let at = self.modal.as_ref().filter(|m| !matches!(m, Modal::Context { .. } | Modal::Navigation { .. } | Modal::Search { .. }))?.at();
+        let at = self.modal.as_ref().filter(|m| !matches!(m, Modal::Context { .. } | Modal::Navigation { .. } | Modal::Search { .. } | Modal::Agents | Modal::CasePicker))?.at();
         let mut lines = self.modal_lines();
         let at = at.min(lines.last().map_or(0, |r| r.0));
         let mw = self.modal_width();
@@ -6403,7 +6711,7 @@ impl ReaderView {
             if matches!(self.modal, Some(Modal::Commands { .. })) {
                 // Each group under its menu path, a rule above every group but the first.
                 let mut group = None;
-                for (row, id) in CommandId::grouped().into_iter().enumerate() {
+                for (row, id) in self.session.command_menu().into_iter().map(|a| a.id).enumerate() {
                     if group.replace(id.group()) == Some(id.group()) { continue; }
                     let Some(at) = lines.iter().position(|r| r.0 == row) else { continue };
                     lines.insert(at, (usize::MAX, id.group().path(), true));
@@ -6455,6 +6763,8 @@ impl ReaderView {
             Some(Modal::OpenPath { kind, input, error }) => vec![(kind.title().into(), None), (input.text().into(), None), (error.clone().unwrap_or_default(), None)],
             Some(Modal::StatusDetails { title, text, .. }) => std::iter::once((title.to_string(), None)).chain(text.lines().map(|line| (line.to_owned(), None))).collect(),
             Some(Modal::Navigation { .. }) => self.navigation_rows(),
+            // Laid out by `agents_layout`, not as a list.
+            Some(Modal::Agents | Modal::CasePicker) => Vec::new(),
             Some(Modal::ServerRuntime { path, .. }) => {
                 let model = self.session.state().server_runtime();
                 let mut rows = vec![(format!("{} › {path}", model.map_or("Server runtime executable / install folder", |m| m.kind.input_label())), None), (String::new(), None)];
@@ -6761,6 +7071,26 @@ impl ReaderView {
             _ => Vec::new(),
         };
         let comparison_marks = tab.map_or_else(Vec::new, |t| rows.iter().filter(|row| row.number > 0 && state.comparison_changed_line(t.id(), row.number as usize - 1)).map(|row| (row.y, Some('▌'))).collect());
+        let transient = tab.and_then(|tab| state.view(tab.id()).zip(state.presentation_view(tab.id())))
+            .is_some_and(|(base, shown)| base.snapshot().key() != shown.snapshot().key());
+        // An open Lineage's or Sketch's marks: the lit rows' ground, the faded rows' colour and marks, the step's pointer.
+        let agent = tab.filter(|_| csv.is_none() && !transient).map_or_else(Default::default, |t| state.agent_marks(t.id()));
+        let (mut lit, mut fades, mut pointer) = (Vec::new(), Vec::new(), None);
+        if let Some(t) = tab.filter(|_| !agent.is_empty()) && let Some(view) = state.presentation_view(t.id()) {
+            let logical = view.layout_rows(g.rows, state.wrap_cols(t)).rows;
+            for row in &mut rows {
+                let Some(line) = logical.get(row.y as usize).map(|r| r.line) else { continue };
+                if agent.lit(line) { lit.push(row.y); }
+                let fade = agent.fade(line);
+                if let Some((mark, fg)) = fade {
+                    row.fg = vec![(0..row.text.len(), fg)];
+                    if row.number > 0 { fades.push((row.y, Some(mark))); }
+                }
+                if row.number > 0 && agent.step == Some(line) { pointer = Some((row.y, line)); }
+                #[cfg(feature = "test-support")]
+                if fade.is_some() || agent.lit(line) { drawn.sketch.push((line, fade.map(|(mark, _)| mark), agent.lit(line))); }
+            }
+        }
         // The draft's change against its baseline: the change's letter, then a deletion above the line.
         let change_marks = tab.map_or_else(Vec::new, |t| state.markers(t.id()).map_or_else(Vec::new, |markers| {
             rows.iter().filter(|row| row.number > 0).flat_map(|row| {
@@ -6789,9 +7119,6 @@ impl ReaderView {
         }
         // Rows under the sticky band are hidden by it; its own marks are painted over it.
         let band = sticky.iter().map(|(_, r)| r.y + 1.0).reduce(f32::max).unwrap_or(0.0);
-        // Annotations of the rows below the band (a line's first row): row, label, age shade, of the hovered commit.
-        let transient = tab.and_then(|tab| state.view(tab.id()).zip(state.presentation_view(tab.id())))
-            .is_some_and(|(base, shown)| base.snapshot().key() != shown.snapshot().key());
         // Test run controls (viewport only): beside each test's first line below the band, and beside the sticky
         // lines over it. Row, 0-based line, mark and colour.
         let runs: Vec<(f32, usize, code_core::test_results::Mark, u32)> = match tab {
@@ -6848,6 +7175,9 @@ impl ReaderView {
         self.painted_annotations.extend(ann.iter().map(|(_, label, _, _)| label.clone()));
         bookmarks.retain(|(y, _)| *y >= band);
         marks.retain(|&(i, ..)| i as f32 >= band);
+        // The step's pointer takes the bookmark's place on its line.
+        let pointer = pointer.filter(|(y, _)| *y >= band);
+        if let Some((y, _)) = pointer { bookmarks.retain(|(b, _)| *b != y); }
         let sticky_parts = tab.map_or_else(Vec::new, |tab| sticky.iter().map(|(line, row)| {
             state.presentation_view(tab.id()).and_then(|view| match view.layout_row(*line, 0, state.wrap_cols(tab)) {
                 code_core::layout::Query::Ready(Some(logical)) => Some(self.source_parts(tab, &logical, row, window)),
@@ -6865,7 +7195,7 @@ impl ReaderView {
         });
         #[cfg(feature = "test-support")]
         drawn.markers.extend(change_marks.iter().map(|&(_, glyph, color)| (glyph, color)));
-        let mut frame = PaneFrame { relative_caret: tab.and_then(|t| state.relative_number_origin(t.id())), inline: Vec::new(), csv, row_parts, sticky_parts, preview_button: self.preview_button(*g), find: self.find_box(g), geom: *g, focused: g.pane == focused && split.is_some(), tabs, rows, marks, bookmarks, sticky_bookmarks, comparison_marks, change_marks, sticky_change, runs, hier, link, decor, hscroll, picture, markdown, pending, unshowable, hint, start, sticky, sticky_decor, ann, scrollbar };
+        let mut frame = PaneFrame { relative_caret: tab.and_then(|t| state.relative_number_origin(t.id())), pointer, inline: Vec::new(), csv, row_parts, sticky_parts, preview_button: self.preview_button(*g), find: self.find_box(g), geom: *g, focused: g.pane == focused && split.is_some(), tabs, rows, marks, bookmarks, sticky_bookmarks, comparison_marks, agent, lit, fades, change_marks, sticky_change, runs, hier, link, decor, hscroll, picture, markdown, pending, unshowable, hint, start, sticky, sticky_decor, ann, scrollbar };
         frame.inline = self.inline_annotations(&frame, window);
         frame
     }
@@ -6960,29 +7290,37 @@ impl Render for ReaderView {
         let list_w = self.panel_list_w;
         let (list, preview) = self.panel_contents(list_rows, preview_rows.saturating_sub(1));
         let preview_title = self.session.state().results().and_then(|r| r.preview().and_then(|p| r.location(p.index)));
+        // The chat pane takes its column from the files panel's right, beside the tabs and the text.
+        #[cfg(feature = "ai")]
+        let chat_pane = self.chat_layout();
+        #[cfg(feature = "ai")]
+        { self.chat_w = chat_pane.as_ref().map_or(0.0, |l| f32::from(l.bounds.size.width)); }
+        #[cfg(feature = "ai")]
+        let (chat_hot, agent_hot) = (self.chat_hover, self.agent_hover);
+        let files_right = self.width - self.chat_w;
         // The panes: one, or two side by side or one above the other, split where the divider was dragged (half by
         // default). Rows split on whole lines; the lower pane has a tab bar of its own.
         let split = self.session.state().split();
-        let (fx, fw) = (self.sidebar_w, (self.width - self.sidebar_w).max(0.0));
+        let (fx, fw) = (self.sidebar_w, (files_right - self.sidebar_w).max(0.0));
         let share = self.layout.split_permille.map_or(0.5, |k| (k as f32 / 1000.0).clamp(0.1, 0.9));
         let area = |x: f32, y: f32, w: f32, rows: usize| Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px(w.max(0.0)), px(rows as f32 * line_h())) };
         let mut panes = Vec::new();
         match split {
-            None => panes.push(PaneGeom { pane: 0, bar: (nav_end, self.width, toolbar_h()), text: area(fx, body_top, fw, text_rows), rows: text_rows, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() }),
+            None => panes.push(PaneGeom { pane: 0, bar: (nav_end, files_right, toolbar_h()), text: area(fx, body_top, fw, text_rows), rows: text_rows, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() }),
             Some(Split::Columns) => {
-                let x = if fw >= 120.0 { (fx + (fw * share).round()).clamp(fx + 60.0, self.width - 60.0) } else { fx + (fw / 2.0).floor() };
+                let x = if fw >= 120.0 { (fx + (fw * share).round()).clamp(fx + 60.0, files_right - 60.0) } else { fx + (fw / 2.0).floor() };
                 self.split_at = x;
                 panes.push(PaneGeom { pane: 0, bar: (nav_end, x, toolbar_h()), text: area(fx, body_top, x - fx, text_rows), rows: text_rows, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() });
-                panes.push(PaneGeom { pane: 1, bar: (x + 1.0, self.width, toolbar_h()), text: area(x + 1.0, body_top, self.width - x - 1.0, text_rows), rows: text_rows, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() });
+                panes.push(PaneGeom { pane: 1, bar: (x + 1.0, files_right, toolbar_h()), text: area(x + 1.0, body_top, files_right - x - 1.0, text_rows), rows: text_rows, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() });
             }
             Some(Split::Rows) => {
                 // Too short for two panes and a bar: the first pane alone, until there is room.
                 let top = if text_rows >= 3 { ((((text_rows - 1) as f32) * share).round() as usize).clamp(1, text_rows - 2) } else { text_rows };
                 let y = body_top + top as f32 * line_h();
                 self.split_at = y;
-                panes.push(PaneGeom { pane: 0, bar: (nav_end, self.width, toolbar_h()), text: area(fx, body_top, fw, top), rows: top, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() });
+                panes.push(PaneGeom { pane: 0, bar: (nav_end, files_right, toolbar_h()), text: area(fx, body_top, fw, top), rows: top, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() });
                 if text_rows >= 3 {
-                    panes.push(PaneGeom { pane: 1, bar: (fx, self.width, y), text: area(fx, y + line_h(), fw, text_rows - 1 - top), rows: text_rows - 1 - top, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() });
+                    panes.push(PaneGeom { pane: 1, bar: (fx, files_right, y), text: area(fx, y + line_h(), fw, text_rows - 1 - top), rows: text_rows - 1 - top, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() });
                 }
             }
         }
@@ -6990,7 +7328,7 @@ impl Render for ReaderView {
         let mut crumb_rows: Vec<(u8, f32, f32, f32)> = Vec::new();
         if self.session.state().breadcrumbs() {
             for g in &mut panes {
-                if g.rows >= 2 && self.session.state().presentation_shown(g.pane).is_some() {
+                if g.rows >= 2 && self.session.state().presentation_shown(g.pane).is_some_and(|t| !t.is_result()) {
                     crumb_rows.push((g.pane, f32::from(g.text.origin.x), f32::from(g.text.origin.y), f32::from(g.text.size.width)));
                     g.text.origin.y += px(line_h());
                     g.text.size.height -= px(line_h());
@@ -7162,6 +7500,8 @@ impl Render for ReaderView {
         // Clamp owned scroll to the current layout; a tab still loading keeps its position.
         self.prepare_source(&panes, window);
         self.sync_caret_blink(window, cx);
+        #[cfg(feature = "ai")]
+        self.sync_agent_light(cx);
         // Each pane's content: an image, a Markdown preview laid out for its width, or its text rows.
         let mut frames = Vec::new();
         self.csv_ui.hits_clear();
@@ -7172,9 +7512,9 @@ impl Render for ReaderView {
             let frame = self.pane_frame(g, tabs, &mut drawn, window, cx);
             frames.push(frame);
         }
-        let PaneDrawn { sticky_hits, start_hits, marks: marks_drawn, folds: folds_drawn, #[cfg(feature = "test-support")] markers: painted_markers, #[cfg(feature = "test-support")] runs: painted_runs, #[cfg(feature = "test-support")] marks_painted: painted_marks, #[cfg(feature = "test-support")] scrollbars: painted_scrollbars } = drawn;
+        let PaneDrawn { sticky_hits, start_hits, marks: marks_drawn, folds: folds_drawn, #[cfg(feature = "test-support")] markers: painted_markers, #[cfg(feature = "test-support")] runs: painted_runs, #[cfg(feature = "test-support")] marks_painted: painted_marks, #[cfg(feature = "test-support")] scrollbars: painted_scrollbars, #[cfg(feature = "test-support")] sketch: painted_sketch } = drawn;
         #[cfg(feature = "test-support")]
-        { self.painted_markers = painted_markers; self.painted_runs = painted_runs; self.painted_marks = painted_marks; self.painted_scrollbars = painted_scrollbars; self.painted_inline = frames.iter().flat_map(|frame| frame.inline.iter().cloned().map(|annotation| (frame.geom.pane, annotation))).collect(); }
+        { self.painted_markers = painted_markers; self.painted_runs = painted_runs; self.painted_marks = painted_marks; self.painted_scrollbars = painted_scrollbars; self.painted_sketch = painted_sketch; self.painted_inline = frames.iter().flat_map(|frame| frame.inline.iter().cloned().map(|annotation| (frame.geom.pane, annotation))).collect(); self.painted_pointer = frames.iter().find_map(|frame| frame.pointer.map(|(_, line)| (frame.geom.pane, line))); }
         self.source_geometry = [0, 1].map(|pane| self.session.state().presentation_shown(pane).filter(|tab| self.session.state().csv(tab.id()).is_none()).and_then(|tab| self.session.state().presentation_view(tab.id())).and_then(|view| SourceGeometry::new(&view, self)));
         self.sticky_hits = sticky_hits;
         self.start_hits = start_hits;
@@ -7183,6 +7523,10 @@ impl Render for ReaderView {
         self.uploads.keep(frames.iter().flat_map(|f| f.picture.iter().map(|(t, _)| t.clone()).chain(f.markdown.iter().flat_map(|m| m.2.iter().map(|(_, t)| t.clone())))).collect(), window);
         let navigation = self.navigation_frame();
         let form = self.form_layout();
+        #[cfg(feature = "ai")]
+        let agents = self.agents_layout();
+        #[cfg(feature = "ai")]
+        let picker = self.picker_layout();
         let search = self.search_layout();
         let modal = self.modal_layout();
         self.branch_hits_valid = matches!(self.modal, Some(Modal::Branches { .. })) && modal.is_some();
@@ -7326,7 +7670,12 @@ impl Render for ReaderView {
         let results_button = self.results_button();
         let details_button = self.details_button();
         let restricted_button = self.restricted_button();
+        let agent_button = self.agent_button();
         let activity = self.activity_layout();
+        #[cfg(feature = "ai")]
+        let (canvas_tabs, canvas_inks) = (self.canvas_layouts(cx), self.canvas_inks(&palette));
+        #[cfg(feature = "ai")]
+        if canvas_tabs.is_empty() { self.agent_hover = None; }
         let activity_height = self.activity_height();
         let terminal_height = self.terminal_height();
         self.resize_terminal(cx);
@@ -7334,7 +7683,7 @@ impl Render for ReaderView {
         let terminal_drop = cx.weak_entity();
         let text_input = {
             self.input_state.registered.set(false);
-            ((self.field_target().is_some() || !self.log_focus && (self.terminal_active() || self.draft_target().is_some() || self.csv_field().is_some())) && self.focus.is_focused(window)).then(|| (self.focus.clone(), cx.entity().clone(), self.input_state.registered.clone()))
+            ((self.field_target().is_some() || !self.panel_focus() && (self.terminal_active() || self.draft_target().is_some() || self.csv_field().is_some())) && self.focus.is_focused(window)).then(|| (self.focus.clone(), cx.entity().clone(), self.input_state.registered.clone()))
         };
         #[cfg(feature = "test-support")]
         let painted_problem_bounds = { self.painted_problem_bounds.borrow_mut().clear(); self.painted_problem_bounds.clone() };
@@ -7347,16 +7696,23 @@ impl Render for ReaderView {
                 if v.view_size(window) == gpui::size(px(v.width), px(v.height)) {
                     v.terminal_ui.external_paths = None;
                     let at = v.local(window.mouse_position());
-                    v.terminal_drop_paths(paths.paths(), at, cx);
+                    v.drop_paths(paths.paths(), at, cx);
                 }
             }))
             .on_drag_move(cx.listener(|v,event: &gpui::DragMoveEvent<gpui::ExternalPaths>,_,cx| {
+                #[cfg(feature = "ai")]
+                { let at = v.local(event.event.position); v.chat_drag_over(Some(at), cx); }
                 v.terminal_ui.external_paths = v.modal.is_none().then(|| event.drag(cx).paths().to_vec());
             }))
             .on_key_down(cx.listener(Self::on_key))
             // Pointer positions come in window coordinates: each handler sees them in this view's own.
             .on_scroll(cx.listener(|v, ev: &ScrollEvent, window, cx| { let ev = ScrollEvent { position: v.local(ev.position), ..ev.clone() }; v.on_wheel(&ev, window, cx) }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|v, ev: &MouseDownEvent, window, cx| { let ev = v.local_down(ev); v.on_mouse_down(&ev, window, cx) }))
+            .on_mouse_down(MouseButton::Left, cx.listener(|v, ev: &MouseDownEvent, window, cx| {
+                let ev = v.local_down(ev);
+                v.on_mouse_down(&ev, window, cx);
+                #[cfg(feature = "ai")]
+                if v.modal.is_none() { v.chat_return = false; }
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(|v, ev: &gpui::MouseUpEvent, window, cx| { let ev = v.local_up(ev); v.on_mouse_up(&ev, window, cx) }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|v, ev: &gpui::MouseUpEvent, window, cx| { let ev = v.local_up(ev); v.on_mouse_up(&ev, window, cx) }))
             .on_mouse_down(MouseButton::Middle, cx.listener(|v, ev: &MouseDownEvent, window, cx| { if v.modal.is_none() { let ev = v.local_down(ev); v.terminal_click(&ev, window, cx); } }))
@@ -7379,7 +7735,7 @@ impl Render for ReaderView {
                             // GPUI's hover filter suppresses on_drop after keyboard input, including native file drops.
                             if phase == gpui::DispatchPhase::Bubble && window.last_input_was_keyboard() && cx.has_active_drag() {
                                 let handled = terminal_drop.update(cx,|view,cx| {
-                                    view.terminal_ui.external_paths.take().is_some_and(|paths| { let at = view.local(event.position); view.terminal_drop_paths(&paths,at,cx) })
+                                    view.terminal_ui.external_paths.take().is_some_and(|paths| { let at = view.local(event.position); view.drop_paths(&paths,at,cx) })
                                 }).unwrap_or(false);
                                 if handled {cx.stop_active_drag(window); cx.stop_propagation();}
                             }
@@ -7491,9 +7847,12 @@ impl Render for ReaderView {
                         if let Some((b, label)) = &restricted_button {
                             lenz_gpui::text(window, cx, m, x0 + f32::from(b.left()), y0 + f32::from(b.top()) + 2.0, label, palette.error);
                         }
+                        if let Some((b, label, unavailable)) = &agent_button {
+                            lenz_gpui::text(window, cx, m, x0 + f32::from(b.left()), y0 + f32::from(b.top()) + 2.0, label, if *unavailable { palette.error } else { palette.accent });
+                        }
                         if let Some(log) = &activity {
                             let top = y0 + f32::from(log.bounds.top());
-                            lenz_gpui::fill(window, x0, top, w, activity_height, palette.sidebar_bg);
+                            lenz_gpui::fill(window, x0, top, w, f32::from(log.bounds.size.height), palette.sidebar_bg);
                             lenz_gpui::fill(window, x0, top, w, line_h(), palette.header_bg);
                             let title_width = log.buttons.last().map_or(w, |(b, _, _)| f32::from(b.left()));
                             let title = code_core::chrome::ellipsize("Activity Log", (title_width / char_w) as usize);
@@ -7548,6 +7907,9 @@ impl Render for ReaderView {
                             let record_problem = |_: Bounds<Pixels>, _: u32| {};
                             paint_pane(window, cx, m, &palette, (x0, y0), char_w, f, preview_hover, record_problem);
                         }
+                        // A canvas or a Sketch in the place of its pane's text.
+                        #[cfg(feature = "ai")]
+                        for shown in &canvas_tabs { canvas::paint(window, cx, m.font, &canvas_inks, (x0, y0), shown, agent_hot); }
                         if let Some((tx, ty, tw, lines)) = &ann_tip {
                             let th = lines.len() as f32 * line_h() + 8.0;
                             lenz_gpui::popup::surface(window, x0 + tx, y0 + ty, *tw, th, &palette);
@@ -7565,6 +7927,8 @@ impl Render for ReaderView {
                             Some(Split::Rows) if frames.len() > 1 => lenz_gpui::fill(window, x0 + sidebar_w, y0 + split_at, w - sidebar_w, 1.0, palette.border),
                             _ => {}
                         }
+                        #[cfg(feature = "ai")]
+                        if let Some(pane) = &chat_pane { chat::paint(window, cx, m, &palette, x0, y0, pane, char_w, chat_hot); }
                         if let Some(status) = &status {
                             let (px0, pw) = (f32::from(bounds.origin.x), f32::from(bounds.size.width));
                             let top = y0 + panel_top;
@@ -7639,6 +8003,10 @@ impl Render for ReaderView {
                         // A dialog that must be answered shades the window behind it.
                         if form.is_some() || (modal.is_some() && details_modal) { lenz_gpui::popup::shade(window, bounds); }
                         if let Some(form) = &form { form.paint(window, cx, m, &palette, x0, y0); }
+                        #[cfg(feature = "ai")]
+                        if let Some(dialog) = &agents { lenz_gpui::popup::shade(window, bounds); dialog.paint(window, cx, m, &palette, x0, y0); }
+                        #[cfg(feature = "ai")]
+                        if let Some(dialog) = &picker { lenz_gpui::popup::shade(window, bounds); dialog.paint(window, cx, m, &palette, x0, y0); }
                         if let Some(l) = &modal {
                             let (mx, my) = (x0 + f32::from(l.bounds.origin.x), y0 + f32::from(l.bounds.origin.y));
                             let (mw, mh) = (f32::from(l.bounds.size.width), f32::from(l.bounds.size.height));
@@ -7948,10 +8316,15 @@ struct PaneDrawn {
     marks_painted: Vec<(u8, code_core::index::Mark)>,
     #[cfg(feature = "test-support")]
     scrollbars: Vec<PaintedScrollbar>,
+    /// The Sketch's shown lines: line, fade mark, whether it is an Origin.
+    #[cfg(feature = "test-support")]
+    sketch: Vec<(usize, Option<char>, bool)>,
 }
 
 struct PaneFrame {
     relative_caret: Option<usize>,
+    /// The pointer of a trace's or a canvas's stop: its row (in lines from the pane's top) and line.
+    pointer: Option<(f32, usize)>,
     inline: Vec<inline_diagnostics::Annotation>,
     csv: Option<csv::Frame>,
     geom: PaneGeom,
@@ -7972,6 +8345,10 @@ struct PaneFrame {
     bookmarks: Vec<(f32, Option<char>)>,
     sticky_bookmarks: Vec<(f32, Option<char>)>,
     comparison_marks: Vec<(f32, Option<char>)>,
+    /// An open Lineage's or Sketch's marks in the pane's tab, the rows of its lit lines, and its fades' gutter marks.
+    agent: code_core::agent_marks::AgentMarks,
+    lit: Vec<f32>,
+    fades: Vec<(f32, Option<char>)>,
     /// The draft's change markers on text rows: row, its letter, and the letter's colour.
     change_marks: Vec<(f32, char, u32)>,
     /// The same on the sticky lines pinned over them.
@@ -8071,8 +8448,11 @@ fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_
             lenz_gpui::text(window, cx, m, tx + 24.0, ty + 24.0, hint, palette.dim);
         }
         paint_start(window, cx, m, palette, tx, ty, char_w, &f.start);
+        for y in &f.lit { lenz_gpui::fill(window, tx, ty + y * m.line_h, tw, m.line_h, f.agent.ground); }
+        // The line a panel has selected has its number in the text's colour.
+        let bright = lenz_content::theme::Palette { num_fg: palette.fg, ..*palette };
         for (i, row) in f.rows.iter().enumerate() {
-            paint_source_row(window, cx, m, palette, text, tx, tw, f.hscroll, row, f.relative_caret, f.row_parts.get(i).map_or(&[], Vec::as_slice));
+            paint_source_row(window, cx, m, if f.lit.contains(&row.y) { &bright } else { palette }, text, tx, tw, f.hscroll, row, f.relative_caret, f.row_parts.get(i).map_or(&[], Vec::as_slice));
         }
         for &(row, collapsed, bright) in &f.marks {
             let color = if bright { palette.fg } else { palette.num_fg };
@@ -8080,6 +8460,8 @@ fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_
         }
         paint_bookmarks(window, cx, m, tx + 2.0, ty, &f.bookmarks, palette.accent);
         paint_bookmarks(window, cx, m, tx, ty, &f.comparison_marks, palette.edge[2]);
+        paint_bookmarks(window, cx, m, tx + 2.0, ty, &f.fades, palette.dim);
+        if let Some((row, _)) = f.pointer { paint_pointer(window, tx + 1.0, ty + (row + 0.5) * m.line_h, m.font_size / 13.0, f.agent.pointer); }
         paint_change_marks(window, cx, m, tx, ty, &f.change_marks);
         if let Some((ry, shown)) = &f.link
             && let Some(row) = f.rows.iter().find(|r| r.y == *ry)
@@ -8273,7 +8655,21 @@ fn paint_source_row(window: &mut Window, cx: &mut App, metrics: Metrics<'_>, pal
     }
 }
 
+/// The Lineage step's pointer, an arrow with its left end at `x` and its middle at `y`.
+fn paint_pointer(window: &mut Window, x: f32, y: f32, scale: f32, color: u32) {
+    let at = |dx: f32, dy: f32| gpui::point(px(x + dx * scale), px(y + dy * scale));
+    let mut path = gpui::PathBuilder::fill();
+    path.move_to(at(0.0, -3.5));
+    for (dx, dy) in [(6.0, -3.5), (6.0, -5.5), (12.5, 0.0), (6.0, 5.5), (6.0, 3.5), (0.0, 3.5)] { path.line_to(at(dx, dy)); }
+    path.close();
+    if let Ok(path) = path.build() { window.paint_path(path, lenz_gpui::color(color)); }
+}
+
 /// Bookmark marks at the gutter's left edge (line numbers are right-aligned): the key, or a dot when it has none.
+/// The Lineage value chips as last painted (line, text, fill) and its step's pointer (pane, line), for adapter checks.
+#[cfg(feature = "test-support")]
+pub type PaintedLineage = (Vec<(usize, String, u32)>, Option<(u8, usize)>);
+
 fn paint_bookmarks(window: &mut Window, cx: &mut App, m: Metrics, x: f32, ty: f32, marks: &[(f32, Option<char>)], color: u32) {
     for &(row, key) in marks {
         let glyph = key.map_or_else(|| "●".to_string(), String::from);
@@ -8580,6 +8976,7 @@ impl Modal {
             Modal::Branches { at, .. } => *at + FINDER_HEADER_ROWS,
             Modal::BranchMenu { at, .. } => *at + 1,
             Modal::Keymap { at, .. } => *at + 1,
+            Modal::Agents | Modal::CasePicker => 0,
         }
     }
 }

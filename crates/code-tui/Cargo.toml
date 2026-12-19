@@ -11,12 +11,15 @@ name = "lenz-code-tui"
 path = "src/main.rs"
 
 [features]
+default = ["ai"]
+# AI commands (Lineage, Sketch, AI Agents…); off builds no agent code, HTTP or TLS.
+ai = ["code-core/ai", "code-gui?/ai"]
 # Combined adapter replay only; the standalone TUI build does not link GPUI.
 gui-test = ["dep:code-gui", "dep:gpui"]
 
 [dependencies]
 lenz-terminal-ui = { path = "../terminal-ui" }
-code-core = { path = "../code-core" }
+code-core = { path = "../code-core", default-features = false }
 lenz-content.workspace = true
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "layout-cache"] }
 # `use-dev-tty`: level-triggered poll(2); the default mio source reads 1 KiB per edge and leaves a longer burst
@@ -28,7 +31,7 @@ async-io = "2.6.0"
 unicode-width = "0.2.2"
 unicode-segmentation = "1.13.3"
 base64 = "0.23.1"
-code-gui = { path = "../code-gui", optional = true, features = ["test-support"] }
+code-gui = { path = "../code-gui", optional = true, default-features = false, features = ["test-support"] }
 gpui = { workspace = true, optional = true, features = ["test-support"] }
 
 # SIGTERM/SIGHUP give the terminal back; Windows has neither.
@@ -37,7 +40,7 @@ signal-hook = "0.4.6"
 
 [dev-dependencies]
 lenz-archive = { path = "../archive", features = ["testing"] }
-code-core = { path = "../code-core", features = ["test-support"] }
+code-core = { path = "../code-core", default-features = false, features = ["test-support"] }
 tempfile = "3"
 # Throwaway git repositories for the blame tests.
 lenz-content = { workspace = true, features = ["git-testing", "write-testing"] }

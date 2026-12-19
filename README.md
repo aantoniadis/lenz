@@ -109,6 +109,13 @@ medians were **2.33/10.45 ms**; see [validation results and frontend measurement
   with the same label and disabled reason in the window and the terminal.
 - **Read** syntax-highlighted text, images and rendered Markdown. Toggle source/preview
   with `Ctrl+Shift+V`, soft wrap with `Alt+Z`, and search with `Ctrl+F`.
+- **Understand code with an AI agent you choose**, off until you turn on **AI Features** in the application menu: Claude
+  Code, Codex, Pi, OpenRouter or a local OpenAI-compatible server. **AI Chat** answers about the file, the selected lines
+  and the files and folders you attach; asked for a change, it shows each one for you to apply or undo in unsaved drafts
+  (or, in a chat where you say so, applies them at once). A project's chats run side by side and are kept. Ask how something works and the
+  agent draws a **canvas**: the stops the code goes through, each opening to its lines, with a way solid where Lenz finds
+  it in the code and hollow where only the agent says so. **Lineage** shows on one where a value came from or goes;
+  **Sketch** retells a method for one case beside the original. See the [guide](docs/tui.md#ai-features), which covers both apps.
 - **Share appearance** with Diff: theme selection, custom themes and desktop font
   preferences. Each app keeps its own documents and navigation state.
 
@@ -493,6 +500,24 @@ measurements](docs/optimization-notebook.md#lenz-sql-release-validation--2026-12
 unmeasured.
 
 ### Lenz Code
+
+Building in the AI features (the default) left launch and editing within the baseline's round-to-round spread in
+alternating Linux release rounds. Terminal input overlaps it, at **0.8–1.1 ms** against 0.6–0.9 ms. The executables grow by **7.9 MB** (GUI) and **9.0 MB** (TUI), and the
+GUI's file-backed resident pages by about **1.7 MiB**; heap is unchanged. Canvases add another **0.8 MB** to each, about
+1.5 MiB to ten open tabs and 1 ms to the terminal app's first content. AI Features are a setting, off until turned on in
+the application menu; off, no AI command or pane shows. On, with an Agent configured and idle, Lenz reads no
+Agent file and opens no connection. A Context Pack for a 10,000-file project takes about **220 ms**, and repeated
+Lineage and Sketch panes settle in a stable memory range. Claude Code answers in one running conversation: three
+related questions took **41 s** against 59 s with a new process for each, at about **29% less** cost (medians of five real runs
+a side with Claude Haiku 5.5), and the resting `claude` process holds about 150 MiB of its own until the chat ends or an hour passes. A leaner repository map is **pending agreement**: it saves
+about 9 MiB and is 5–10% slower. A desktop frame with a canvas or Sketch open takes **0.11–0.13 ms** against 0.08 ms
+without (0.24 ms while the largest canvas scrolls, 0.15 ms with a Sketch of 180 lines and 0.38 ms for a step in it), and a terminal frame with the chat open **0.26 ms** against 0.22 ms,
+or **0.28–0.32 ms** with a canvas beside it. See the notebook entries for
+[Sketches](docs/optimization-notebook.md#the-sketch-as-a-canvas--2026-12-19),
+[canvases](docs/optimization-notebook.md#canvases--2026-12-19),
+[the chat and views](docs/optimization-notebook.md#ai-chat-pane-and-reworked-views--2026-12-18),
+[the conversation](docs/optimization-notebook.md#one-running-claude-code-conversation--2026-12-18) and
+[the Agent work](docs/optimization-notebook.md#ai-code-understanding--2026-12-18).
 
 Running Ruby tests leaves ordinary files unchanged. A test file's background parse takes **2–10%** longer, after its text
 is shown: **25.5→27.9 ms** at 56 KB and **495.7→520.3 ms** at 1 MiB. Drawing it with a run control on every test costs

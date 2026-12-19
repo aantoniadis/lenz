@@ -119,6 +119,8 @@ pub enum Lane {
     Rename,
     /// Text inserted after a typed character (a closing tag): never cancelled by completion or documentation.
     AutoInsert,
+    /// An agent's read-only questions, one at a time: never cancelling the user's own, nor cancelled by them.
+    Agent,
 }
 
 impl Question {
@@ -1290,6 +1292,41 @@ impl Semantics {
             self.last_asked = Some(session);
         }
         s.request(question, params, request)
+    }
+
+    /// An agent's question about line `line` (0-based) of `path`, which need not be open, at a column given in both
+    /// encodings: asked of the running, initialized server serving `language` there, in [`Lane::Agent`]. Starts no
+    /// server, and asks none the folder's trust leaves off. Returns the server session asked, for item questions.
+    pub fn ask_agent(&mut self, path: &Path, language: lenz_content::highlight::Language, line: u32, (utf8, utf16): (u32, u32), question: Question, request: u64) -> Result<u64, String> {
+        let (p, root) = self.resolved_language(language, path).ok_or_else(|| format!("No language server is set up for {language:?}"))?;
+        let serves = |s: &&Server| PROVIDERS[s.key.provider].languages.contains(&language) && path.starts_with(&s.key.root);
+        let index = match root {
+            Some(Some(root)) => self.servers.iter().position(|s| s.key.provider == p && s.key.root == root),
+            _ => None,
+        }.or_else(|| self.servers.iter().enumerate().filter(|(_, s)| serves(s)).max_by_key(|(_, s)| s.key.root.as_os_str().len()).map(|(i, _)| i));
+        let name = PROVIDERS[p].name;
+        let s = index.and_then(|i| self.servers.get_mut(i)).ok_or_else(|| format!("{name} is not running for this file; open a {language:?} file in Lenz to start it"))?;
+        match &s.status {
+            Status::Missing(why) => return Err(format!("{name} is unavailable: {why}")),
+            Status::Restricted(_) => return Err(format!("{name}: {}", provider::RESTRICTED)),
+            Status::Failed(why) => return Err(format!("{name} stopped: {why}")),
+            _ if !s.initialized() => return Err(format!("{name} is not ready yet")),
+            _ => {}
+        }
+        if !s.supports(question) { return Err(format!("{name} does not provide {}", question.noun())); }
+        let character = match s.encoding { Encoding::Utf8 => utf8, Encoding::Utf16 => utf16 };
+        let mut params = json!({ "textDocument": { "uri": lsp::file_uri(path) }, "position": { "line": line, "character": character } });
+        if question == Question::Usages { params["context"] = json!({ "includeDeclaration": false }); }
+        s.request_method(Lane::Agent, question.method(), params, request)?;
+        Ok(s.session)
+    }
+
+    /// An agent's question about one of server session `session`'s hierarchy items (its callers, callees, supertypes
+    /// or subtypes), in [`Lane::Agent`].
+    pub fn ask_agent_item(&mut self, session: u64, item: Value, question: Question, request: u64) -> Result<(), String> {
+        let s = self.servers.iter_mut().find(|s| s.session == session && s.initialized()).ok_or("the language server stopped or restarted; ask again")?;
+        if !s.supports(question) { return Err(format!("{} does not provide {}", PROVIDERS[s.key.provider].name, question.noun())); }
+        s.request_method(Lane::Agent, question.method(), json!({ "item": item }), request)
     }
 
     /// The diagnostics an initialized server last published for `path`, for the version they describe.

@@ -4,6 +4,262 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## The Sketch as a canvas — 2026-12-19
+
+The Sketch tab at `55c4436f` against `3978e072`, its last commit with the old panel. `ai_panes_perf`, three release runs a
+side on one machine, 1440 × 900 without a display; medians, baseline then candidate:
+
+- A Sketch's frame 0.136–0.137 and 0.111–0.112 ms, a Compare's 0.130–0.131 and 0.122–0.123 ms: it replaces a panel that
+  drew more texts. The text is laid out once and kept until a line, the size or the Sketch changes.
+- A canvas's frame 0.117–0.118 and 0.118–0.119 ms, the largest 0.119–0.120 and 0.121–0.122 ms, while it scrolls 0.231–0.234
+  and 0.236–0.238 ms. This 1–2% is small but repeats. Its cause was not isolated; each text's contrast is now checked on the
+  ground it stands on. The terminal app shows no such cost: 0.277–0.278 and 0.274–0.275 ms with 15 stops, 0.317–0.319 and
+  0.307–0.308 ms with the most there can be.
+- New in schema 5, a method of 180 lines: its frame 0.152–0.154 ms, and 0.374–0.378 ms when the user goes to another line,
+  which lays the whole method out again. In the terminal app at 160 × 48 (`tui_sketch_perf`) 0.380–0.381 and 0.501–0.506 ms;
+  its file alone takes 0.354–0.356 ms. Kept: laying out only what shows would save a fraction of a millisecond.
+- `ai_panes_release_probe`, 4,000 cycles of each: Sketches settle at 70.8–71.6 MiB in two runs, and at 70.9–71.7 MiB in
+  three runs of the canvas work before. A first run, at `632b5a1b`, stood 2 MiB higher from its first sample on.
+
+Not measured: frames on a physical display, GPU memory, launch and idle (nothing here runs before a Sketch is asked), macOS
+and Windows.
+
+## Canvases — 2026-12-19
+
+A trace's tab (cards, and Replay beside them) became a canvas, and an Agent can draw one from the chat. Candidate from
+`8fa4688c` against the last commit before the work, `98742516`: release probes in the test binaries (no display, a
+scripted Agent), three runs each on the same machine, which had other work on it (load average 4 to 6). Medians, baseline
+then candidate; the three runs' range where they differ:
+
+| | Before | Now |
+| --- | ---: | ---: |
+| Window frame, 1440 × 900, no AI view | 0.076 ms | 0.077–0.078 ms |
+| The chat open | 0.130 ms | 0.131 ms |
+| A trace: diagram, Replay; now its canvas | 0.123, 0.139 ms | 0.111 ms |
+| A drawn canvas of 15 stops; of 120 stops and 240 ways | — | 0.117; 0.119 ms |
+| The largest one while it scrolls | — | 0.233 ms |
+| Sketch; Compare | 0.125; 0.119 ms | 0.133; 0.128–0.129 ms |
+| Terminal frame, 160 × 48, the chat hidden; open | 0.222; 0.262 ms | 0.223; 0.260–0.264 ms |
+| A step in a trace and its frame | 0.300 ms | 0.293 ms |
+| A drawn canvas of 15 stops; of 120; scrolled | — | 0.278; 0.317–0.319; 0.301–0.304 ms |
+| A trace's card in a long chat | 0.294 ms | 0.277 ms |
+| A keystroke beside a 60-step trace, lines unmoved; moved | 0.223; 1.82 ms | 0.226–0.228; 1.85–1.86 ms |
+
+Sketch and Compare draw as before. The probe now has two canvases more in its tab strip and chat; without them it
+measured 0.126 and 0.119 ms, so the 0.009 ms are most likely theirs.
+
+- **Layout** (`canvas_layout_perf`), the slowest of each kind: 2.5–2.7 ms for 15 stops with 18 ways, 1.9–2.0 ms for 12
+  with 15, 0.54 ms for 120 with 240; placing the text, at most 0.14 ms. It is done once for each drawing in the worker that
+  checks it, and the text again when a stop opens or the width changes. A frame that changes nothing takes 1.6 µs for both,
+  against 5.3 µs for the old diagram. The smaller graphs are the slower ones: there every placing of the lines is tried.
+  Leaving out placings that cannot become the best one any more brought the search from 552 to 96 ms in the prototype,
+  with the same result.
+- **Text for the Agent**: all tools together are 25,250 bytes as MCP lists them, 4,133 more for `draw_canvas`. An Agent
+  that keeps its conversation sends them once and reads them from its cache after that.
+- **Memory** (`ai_panes_release_probe`, 4,000 cycles for each phase, three runs): moving between two files 31.8–32.4 MiB,
+  opening, stepping and closing a trace 64.1–64.5 MiB, a Sketch 70.5–72.0 MiB, each flat after its first 500 cycles. The
+  entry of 2026-12-18 below blamed the allocator for a rise while moving between files, which `98742516` shows too. But
+  the probe opened thousands of files a second, and with 5 ms between cycles there is no rise: it most likely measured the
+  queue of background work, which nobody who reads the files can build up.
+- **Stress** (`canvases_stress`, both apps in one process): 600 s, 6,894 cycles of 16 canvases drawn, drawn again, walked,
+  hidden, resized and closed, 220,608 drawings. Memory once nothing is open: 37.4 MiB at the start, then 54.9–56.5 MiB
+  from the first minute to the last. A first run rose from 55 to 89 MiB, 5.6 KiB a cycle. Nearly all of it was the test's
+  own: a record of every question, and timers waiting for the test's clock. Tracing the allocations named both. The app's
+  share was a list of the canvases used last, which kept closed ones; it now keeps only the open ones.
+
+Broken before and repaired: `ai_panes_release_probe` timed out at `98742516` too, since a trace and a Sketch have a tab of
+their own, so there is no memory figure from before.
+
+After the review, `78d27b1b` was measured against `98742516` as a whole: the launch, editing and terminal benchmarks of the
+entry below, three rounds with the side that goes first alternating, nothing else running (load 0.7 to 1.1), AI Features
+off as on a first start. The rounds' medians, baseline then candidate:
+
+- GUI warm launch 187.5–189.6 and 186.3–190.6 ms, fresh-cache 185.4–190.7 and 186.9–190.3 ms. Ten tabs settled 233.1–234.7
+  and 235.1–235.6 MiB, peak 248.2–249.2 and 248.3–248.9 MiB.
+- GUI edit 15.9 and 15.3–15.9 ms, Redo 7.5–8.5 and 8.5 ms, Save 13.4 and 13.3–14.4 ms, Undo 2.2 and 2.2 ms but for one
+  round of 9.1 ms, which the batch below shows on its baseline too. Settled 206.3–207.0 and 207.3–211.7 MiB.
+- TUI first content 15.5–16.6 and 17.0–18.1 ms, about 1 ms more; input first byte 0.80–0.86 and 0.75–1.14 ms; settled
+  56.2–56.3 MiB in both.
+- Stripped, `lenz-code` is 107.5 MB and `lenz-code-tui` 80.2 MB, 0.8 MB more each.
+- The frame, text and layout probes repeat the figures above: layout at most 2.4 ms, placing the text 0.12 ms.
+
+Not measured: why ten tabs hold 1.5 MiB and the terminal app's first content takes 1 ms more, confirming a canvas's calls
+in a project with a very large index (each name that its line does not settle is looked up in all of it, on a worker), the
+whole performance suite,
+frames on a physical display, GPU memory, macOS and Windows.
+
+## Conversations, results in tabs, the Agent's changes — 2026-12-19
+
+The second batch of the AI work at `990de810` against its last gated commit, `7de94da6`. Normal release profiles, the
+terminal app built alone, private Xvfb with lavapipe, three rounds with the side that goes first alternating; launch from
+`perf-probe` builds. The setting is off, as on a first start. Another project's browser tests ran on the machine now and
+then. Ranges are the three rounds' medians, baseline then candidate:
+
+- GUI warm launch 185–230 and 186–212 ms, fresh-cache 187–234 and 184–211 ms: one slow round on each side, the other two
+  185–187 and 186–190 ms. Ten tabs settled 233.0–234.1 and 233.3–235.6 MiB.
+- GUI edit 13.9–15.9 and 13.4–15.9 ms; Undo 8.0–10.8 and 2.2–3.3 ms; Redo 7.6–8.5 and 7.5–8.6 ms; Save 13.4–15.0 and
+  13.4–14.1 ms; settled 204.7–206.2 and 205.3–207.2 MiB. Nothing in the batch explains the faster Undo.
+- TUI first content 16.4–18.1 and 16.0–17.4 ms; input first byte 0.68–1.06 and 0.63–0.82 ms; stress 0.75–0.83 and
+  0.67–0.90 ms; idle CPU 0; settled RSS 51.5–61.0 and 49.4–57.0 MiB.
+- Window frames with the setting on (`ai_panes_perf`, 1440 × 900, the same in two runs): no AI view 0.077 ms in both, the
+  chat 0.121 → 0.131 ms. The Lineage, Replay, Sketch and Compare in a tab of their own: 0.125, 0.140, 0.126 and 0.120 ms.
+- TUI frames: the chat open 0.251 → 0.258 ms, a typed key 0.256 → 0.263 ms.
+
+While an Agent works, a light moves over the waiting line, which repaints the window every 80 ms. A window of 1440 × 900
+with the chat open used 0.2% of a core before and 72–76% now on that display: 3% in Lenz's own thread, 67% in lavapipe,
+which draws in software what a graphics card draws elsewhere. At rest both use 0.2–0.3%. Kept: the light was asked for. A
+machine without a graphics driver pays for it while it waits. Not measured: GPU time or power on real hardware.
+
+## One running Claude Code conversation — 2026-12-18
+
+A first real "Where Did This Come From?" (a TypeScript project, Claude Opus 5.5) was reported as 258,042 tokens. Most of
+it was one conversation's own text re-read from the cache at each of its turns; the rest was a Context Pack sent to an
+Agent that reads the project itself. Each row is one run of the release app on a private Xvfb, and the Agent's
+own path differs from run to run.
+
+| Question | Turns | Time | Added tokens | Re-read | Reported cost |
+|---|---|---|---|---|---|
+| As first written: new process, whole pack | 6 | 63 s | 258,042 with the re-read | | $0.57 |
+| New process, the asked code only, re-read counted apart | 7 | 68 s | 47,108 | 168,503 | $0.52 |
+| Running conversation: the same question, first | 8 | 63 s | 48,199 | 182,790 | $0.53 |
+| then a chat question with the file attached | 2 | 10 s | 12,722 | 88,775 | $0.13 |
+| then "Where Does This Go?" | 5 | 30 s | 12,834 | 266,745 | $0.21 |
+| New process: "Where Does This Go?" alone | 4 | 21 s | 13,712 | 56,117 | $0.15 |
+
+Single runs settle nothing (the last two rows would say the conversation costs more), so the same chat was repeated:
+"Came from", "Goes to", then a chat question, in one running process, and with the process ended between questions, so
+that each starts a new one and is sent the chat so far, as before. Claude Haiku 5.5, five runs a side, interleaved.
+Medians [range]; the cost is these runs' tokens at Claude Opus 5.5's prices:
+
+| Question | One process | New process each | |
+|---|---|---|---|
+| Came from (first in both) | 20.3 ¢ [14.7–22.9], 24 s | 16.4 ¢ [13.4–19.8], 20 s | the same work; the gap is run to run |
+| Goes to | 7.8 ¢ [7.4–16.7], 10 s | 24.5 ¢ [20.7–24.7], 27 s | a third |
+| Chat | 13.5 ¢ [13.3–14.2], 8 s | 18.6 ¢ [16.4–20.1], 13 s | 27% less |
+| Whole chat | 41.9 ¢ [36.1–53.7], 41 s [34–54] | 59.0 ¢ [52.7–62.5], 59 s [53–61] | 29% less |
+
+- The saving is in what the Agent does not read and write again: "Goes to" wrote 1,733 tokens against 6,200 and added
+  2,836 to the cache against 11,084. A question about other code saves less; that was not measured.
+- A refused result costs the whole submission again. Lenz now corrects a Lineage's source that has something before it
+  and its merge of one value, and keeps an answer's citation whose name the file does not have.
+- The cache entries were written with a one-hour life, as long as a conversation rests, so a question after a pause should
+  still re-read cheaply (no pause was tried). The re-read grows with the conversation and is not under the token limit; a new one starts at 100,000 tokens.
+- An interrupt sent right behind a question is acknowledged and ignored, so Lenz repeats it every 500 ms, four times,
+  before it signals the process. After a real Cancel the next question was answered in 2.6 s by the same process.
+- A resting process holds about 156 MiB RSS (one reading). Closing the window, quitting the terminal app and SIGTERM
+  ended it within 0.3 s and left no `lenz-mcp-*` folder.
+- The tradeoff: the questions of one conversation run one after another, where a chat question beside a Lineage used to
+  run at once.
+
+Not measured: a conversation that reaches its 100,000 tokens, an hour's rest, or a lost process with the real program
+(tests cover all three with a stand-in), launch and editing again (the app starts nothing until a question), macOS
+and Windows.
+
+## AI chat pane and reworked views — 2026-12-18
+
+Lenz Code with AI Features as a setting (off by default), the chat pane, the reworked Lineage and Sketch views and the
+marks in the code, at `b201830b`, against `main`'s merge base (`49b4143`), which has no AI. Normal release profiles,
+the terminal app built alone, one Linux machine, private Xvfb with lavapipe. Three rounds with the build that goes
+first alternating, each running `code-launch-bench.py` (10 trials), `code-editor-gui-bench.py` (20 rounds) and
+`code-tui-bench.py` (100,000 lines, 20 rounds, 5 s stress). The setting is off, as on a first start. Ranges are the
+three rounds' medians, baseline then candidate:
+
+- GUI warm launch 188.4–194.6 and 187.6–191.1 ms; fresh-cache 185.6–191.7 and 187.7–189.7 ms. Edit 15.4–15.9 in
+  both; Undo 2.2 and 2.2–2.8 ms; Redo 7.5–8.5 in both; Save 13.3–13.5 and 13.3–13.4 ms.
+- GUI ten tabs settled 224.9–225.6 and 226.8–227.3 MiB; editor settled 203.8–204.6 and 205.0–207.1 MiB, and while
+  editing 203.4–208.6 and 212.4–213.6 MiB. That last gap did not repeat: in three more pairs, run side by side and read
+  from `smaps_rollup`, resident memory was 198.4–204.5 and 200.2–201.4 MiB, anonymous memory 66.3–72.6 and
+  66.6–67.8 MiB, and file pages 109.0–109.3 and 110.6–111.2 MiB. What remains is about 1.7 MiB of the larger
+  executable.
+- TUI first content 14.0–16.4 and 14.6–15.3 ms; input first byte 0.58–0.93 and 0.79–1.10 ms; stress 0.75–0.80 and
+  0.74–0.85 ms; idle CPU 0 in both. Settled RSS 53.0–53.1 and 48.2–57.7 MiB, peak 61.4–61.8 and 55.9–68.2 MiB: the
+  bimodal level of the 2026-12-07 entry. Inconclusive: the input ranges overlap with the candidate's higher, and 20
+  keystrokes a round do not settle it. Adding the terminal chat pane alone measured 0.786 → 0.770 ms over 360
+  keystrokes a side.
+- Stripped executables: `lenz-code` 98,071,992 and 105,990,336 B (+7.9 MB, +8.1%); `lenz-code-tui` 69,659,784 and
+  78,682,328 B (+9.0 MB, +13.0%).
+
+Frames with the setting on (release probes `ai_panes_perf` and `tui_chat_pane_perf`, medians), from the first version
+of each view to the reworked one:
+
+- GUI at 1440 × 900: Lineage diagram 0.115 → 0.134 ms, Replay 0.098 → 0.146 ms, Sketch 0.133 → 0.172 ms, Compare
+  0.144 → 0.169 ms; a frame with no AI view 0.077 ms.
+- TUI at 160 × 48: 0.219 ms with the chat hidden and 0.249 ms open over an answer of 1,285 rows; a typed key 0.254 ms; a
+  Lineage 0.262 → about 0.29 ms; a Sketch beside its chat card 0.287 → 0.311 ms.
+
+A keystroke in a 20,000-line file that a 60-step Lineage goes through took 124 ms once lines had moved, as first written:
+every step looked for its lines in the whole file. Splitting and hashing each file once brought it to 1.8 ms, and
+0.23 ms while no line has moved (`lineage_refresh_perf`).
+
+With the setting on and an Agent configured, the idle apps open no `agents.toml`, key or secret, connect nowhere and
+start no program for an Agent; with it off the same (`strace` of both apps, 12 s and 8 s, private folders).
+
+Not measured: launch and memory with the setting on, frames on a physical display, GPU memory, real Agents over the
+network, macOS and Windows.
+
+On 2026-12-19 the Lineage and the Sketch moved from a bottom panel into an editor tab. `ai_panes_perf` follows them
+there (`gui_ai_panes` schema 3): its frames hold the tab alone, without the file's text beside it, so they do not
+compare with the numbers above; the next entry has them.
+
+The chat's changes are watched after each input, to say which still stand. `chat_changes_release_probe` types 1,000 keys
+a side with the conversation hidden and shown, in alternating blocks, with the most one answer changes (40 files) and 31
+tabs open: a key took 74 µs and 98 µs (p50), 234 and 264 µs (p95). The watch reads no file; it compares the open tabs.
+
+## AI code understanding — 2026-12-18
+
+Lenz Code with the `ai` feature (Lineage, Sketch, Recording, the AI Agents dialog) against `main`'s merge base
+(`49b4143`), which has none of it. Candidates from `ff2297f`, built twice: `ai` (the default) and with
+`--no-default-features` (AI compiled out). Normal release profiles, the terminal app built alone; private Xvfb with
+lavapipe on a 4-CPU Linux container. Three rounds, each running the three builds in rotated order through
+`code-launch-bench.py` (20 trials), `code-editor-gui-bench.py` (30 rounds) and `code-tui-bench.py` (100,000 lines,
+30 rounds, 10 s stress). Ranges are the three rounds' medians, in baseline, AI out, AI in order:
+
+- GUI warm launch 223.2–244.3, 219.6–229.0, 223.8–244.0 ms; fresh-cache 229.4–237.6, 219.8–232.5, 221.6–233.6 ms.
+  Edit 5.6–7.9, 2.9–6.6, 3.9–5.7 ms; Undo 12.1–13.6, 3.4–12.6, 12.6–13.7 ms; Save 14.0–15.1, 12.4–16.3,
+  15.4–16.9 ms. No direction holds across rounds.
+- GUI ten tabs settled 214.8–215.4, 218.8–219.3, 216.3–217.2 MiB; editor settled 205.6–207.1, 208.8–209.7,
+  209.4–215.2 MiB. Five idle launches read from `smaps_rollup` put the difference in file-backed pages: anonymous
+  memory 56.1, 55.9 and 56.1 MiB, file pages 106.2, 107.8 and 107.7 MiB (medians).
+- TUI first content 25.7–32.1, 23.9–29.1, 26.3–31.2 ms; input first byte 1.3–1.4, 1.2–1.4, 1.2–1.4 ms; stress
+  1.4–1.7, 1.5–1.7, 1.5–1.8 ms; idle CPU 0 in all. Settled RSS 49.6–53.3, 50.4–54.1, 54.9–55.2 MiB, peak
+  55.3–63.4, 56.0–64.2, 65.0–65.2 MiB. Six more alternating baseline/AI pairs overlap (settled 53.3–59.2 against
+  50.6–60.9 MiB, peak 63.4–64.8 against 56.7–66.9 MiB): the bimodal settled level of the 2026-12-07 entry. Idle TUI
+  anonymous memory 9.6, 9.6 and 9.8 MiB, file pages 13.2, 14.3 and 14.7 MiB (medians of five).
+- Stripped executables: `lenz-code` 98,081,912, 98,053,112 and 105,614,080 B (AI in: +7.5 MB, +7.7%);
+  `lenz-code-tui` 69,659,464, 69,791,432 and 78,393,624 B (+8.7 MB, +12.5%). The cost of building AI in, which is
+  the default; `--no-default-features` takes it out.
+- Idle with an Agent configured: under `strace` with an `agents.toml` present (TUI keys then quit; GUI 12 s), the AI
+  build opens no Agents, secrets or Agent-result file and connects nowhere; the same four D-Bus connection attempts
+  occur in all three builds. `agents.toml` is read only when an AI command runs, so configured-and-idle and
+  not-configured share one path.
+- The declaration index is unchanged since the baseline (`index.rs`, `project.rs`); the new syntax analysis
+  (`highlight/sites.rs`, `cases.rs`) is called only by Agent work.
+
+Agent work (release probes in `session/tests/ai_perf.rs`, `--ignored`):
+
+- `ai_context_release_probe`, 10,000 generated Rust files in 200 folders: index 3.35–3.41 s; a question's capture
+  0.36–0.38 ms; project profile about 10 ms; repository map 205–226 ms (its 5,000-file cap, 25,000 symbols); Context
+  Pack 217–223 ms within a 24,000-character budget. RSS 46 → 68–69 MiB after the first map, then flat.
+- Inconclusive, pending agreement: the map keeps each read file's text until it has its names. Four variants that
+  count while reading saved 8–11 MiB of that high-water mark and were all slower, each alternated three times with
+  the kept map (about 206 ms): reading twice 313–326 ms at 57.9 MiB; a per-file seen set of every word 262–266 ms at
+  about 60.5 MiB; one table of every word with a last-text stamp 232–236 ms (SipHash) and 215–218 ms (foldhash) at
+  58–60 MiB; counting every indexed declaration name while reading (no word table) 225–226 ms at 59–60 MiB, as the
+  candidate set is twice the mapped one. None was kept.
+- `ai_panes_release_probe` (workload 2), 2,000 and 4,000 cycles each of Lineage ask, Replay and Close, and of the
+  Sketch picker, Choose and Close, with a scripted Agent: Lineage 0.42–0.47 ms, Sketch 2.2–2.4 ms of core work per
+  cycle; every Close left no pane, chips or fades. Sketch is flat (70.4–73.2 MiB across 2,000 cycles; 71.5–71.7
+  across 4,000). Lineage rises over its first 1,000 cycles to about 80 MiB and then holds 80–86 MiB. A first phase
+  that only moves between the same two files with no Agent rises faster (35 → 62–66 MiB over 2,000 cycles), and a
+  temporary copy of that loop in the baseline grew the same way (30–33 → 55–60 MiB) and levelled at 68–71 MiB by
+  3,000 cycles, so the rise belongs to navigation and the allocator, not to AI (it was the probe's own pace: see
+  [Canvases](#canvases--2026-12-19)). `MALLOC_ARENA_MAX=2` did not
+  change it. Workload 1 also kept every question and Pack that test builds record, and grew about 1 KiB a cycle
+  more; workload 2 drops them each cycle.
+
+Not measured: Lenz SQL (also builds `ai` by default), real Agents over the network (only the scripted Agent and
+the Agent-free idle path), GPU memory, macOS and Windows.
+
 ## Lenz SQL release validation — 2026-12-07
 
 The first full measurement of Lenz SQL (SQLite, DuckDB through the CLI, PostgreSQL, Redshift untested), and Lenz Code

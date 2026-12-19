@@ -11,12 +11,15 @@ name = "lenz-code"
 path = "src/main.rs"
 
 [features]
+default = ["ai"]
+# AI commands (Lineage, Sketch, AI Agents…); off builds no agent code, HTTP or TLS.
+ai = ["code-core/ai"]
 test-support = ["gpui/test-support", "code-core/test-support"]
 # Benchmark markers on stderr; never in release builds that ship.
 perf-probe = []
 
 [dependencies]
-code-core = { path = "../code-core" }
+code-core = { path = "../code-core", default-features = false }
 lenz-content.workspace = true
 lenz-gpui.workspace = true
 gpui.workspace = true

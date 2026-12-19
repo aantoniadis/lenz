@@ -398,7 +398,7 @@ fn stand_in(path: &Path, log: &Path) {
 }
 
 /// `providers.ruby-lsp` given `env` in the session's settings file, read again as after a restart.
-fn ruby_provider_env(s: &mut Session, dir: &Path, env: serde_json::Value) {
+pub(super) fn ruby_provider_env(s: &mut Session, dir: &Path, env: serde_json::Value) {
     let providers = dir.join("config/lenz-code/providers.json");
     let mut settings: serde_json::Value = serde_json::from_slice(&std::fs::read(&providers).unwrap()).unwrap();
     settings["providers"]["ruby-lsp"]["env"] = env;

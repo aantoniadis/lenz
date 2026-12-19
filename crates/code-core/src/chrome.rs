@@ -1,5 +1,7 @@
 //! Shared toolbar commands and status content; adapters own their layout.
 pub mod forms;
+#[cfg(feature = "ai")]
+pub mod agents;
 use crate::{
     actions::CommandGroup,
     project::Coverage,
@@ -213,7 +215,7 @@ impl Session {
 
     /// Cursor position (line and character column, as Go to Line takes them) or image dimensions.
     pub fn status_position(&self) -> String {
-        let Some(tab) = self.state().active() else {
+        let Some(tab) = self.state().active().filter(|tab| !tab.is_result()) else {
             return String::new();
         };
         if let Some(image) = self.state().view(tab.id()).map(|v| v.snapshot())

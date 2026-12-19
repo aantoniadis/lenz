@@ -29,6 +29,20 @@ mod problems;
 mod host;
 mod inline_diagnostics;
 mod project_syntax;
+#[cfg(feature = "ai")]
+mod agents;
+#[cfg(feature = "ai")]
+mod lineage;
+#[cfg(feature = "ai")]
+mod canvas;
+#[cfg(feature = "ai")]
+mod sketch;
+#[cfg(feature = "ai")]
+mod chat;
+#[cfg(feature = "ai")]
+mod ai_panes_bench;
+#[cfg(feature = "ai")]
+mod recording;
 #[cfg(target_os = "linux")]
 mod composition_probe;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, size};
@@ -131,6 +145,14 @@ fn fixture_trusting(cx: &mut TestAppContext, file: Option<(&str, &[u8])>, server
         let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| view.clone())).unwrap();(view,window.into())
     };
     Fixture { dir, view, window, make }
+}
+
+/// Goes to the open tab of the file `name`, and waits for its text.
+#[cfg(feature = "ai")]
+fn back(cx: &mut TestAppContext, f: &Fixture, name: &'static str) {
+    let tab = f.view.read_with(cx, |r, _| r.session().state().tabs().iter().find(|t| t.title() == name).map(|t| t.id())).unwrap();
+    f.view.update(cx, |r, cx| r.dispatch(Command::ActivateTab(tab), cx));
+    settle(cx, f, move |v| v.session().state().loading().is_none() && v.session().state().current_source().is_some_and(|d| d.source().ends_with(name)));
 }
 
 /// Run the executor until `done` for up to `seconds` (real language servers), letting worker threads finish.
@@ -1649,7 +1671,7 @@ fn themes_change_through_the_chooser_and_persist_for_the_reader_only(cx: &mut Te
     for entry in &themes {
         let (id, bg) = (entry.id.as_str(), entry.palette.bg);
         // Theme… from the command menu (Ctrl+T finds declarations, as the spec's table says).
-        let theme = CommandId::grouped().iter().position(|&c| c == CommandId::ChooseTheme).unwrap();
+        let theme = menu_index(CommandId::ChooseTheme);
         v.simulate_keystrokes("f10");
         for _ in 0..theme {
             v.simulate_keystrokes("down");
@@ -1718,7 +1740,7 @@ fn narrow_windows_cut_the_status_bar_and_wrap_menu_reasons_and_shift_keys_select
     v.simulate_keystrokes("ctrl-f4 f10");
     draw(&mut v);
     let menu = f.view.read_with(&v, |v, _| v.modal_lines());
-    let index = CommandId::grouped().iter().position(|&c| c == CommandId::Reload).unwrap();
+    let index = menu_index(CommandId::Reload);
     let reload: String = menu.iter().filter(|(i, _, _)| *i == index).map(|(_, l, _)| l.as_str()).collect();
     assert_eq!(reload, "Reload", "action rows stay concise");
     for _ in 0..index { v.simulate_keystrokes("down"); }
@@ -2139,7 +2161,7 @@ fn a_new_window_has_its_own_session(cx: &mut TestAppContext) {
     let before = cx.update(|cx| cx.windows().len());
     let mut v = visual(cx, &f);
     v.simulate_keystrokes("f10");
-    for _ in 0..CommandId::grouped().iter().position(|id| *id == CommandId::NewWindow).unwrap() { v.simulate_keystrokes("down"); }
+    for _ in 0..menu_index(CommandId::NewWindow) { v.simulate_keystrokes("down"); }
     v.simulate_keystrokes("enter");
     drop(v);
     cx.run_until_parked();
@@ -5073,7 +5095,7 @@ fn the_toggles_run_from_the_command_menu_and_show_their_state(cx: &mut TestAppCo
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(900.0), px(500.0)));
     let menu = |v: &mut VisualTestContext, id: CommandId| {
-        let at = CommandId::grouped().iter().position(|c| *c == id).unwrap();
+        let at = menu_index(id);
         v.simulate_keystrokes(&format!("f10{}", " down".repeat(at)));
         draw(v);
         let label = f.view.read_with(v, |r, _| r.modal_rows()[at].0.clone());
@@ -5090,7 +5112,7 @@ fn the_toggles_run_from_the_command_menu_and_show_their_state(cx: &mut TestAppCo
     assert_eq!(menu(&mut v, CommandId::SemanticHighlighting), "Semantic Highlighting (on)");
     v.simulate_keystrokes("f10");
     draw(&mut v);
-    let at = CommandId::grouped().iter().position(|c| *c == CommandId::SemanticHighlighting).unwrap();
+    let at = menu_index(CommandId::SemanticHighlighting);
     assert_eq!(f.view.read_with(&v, |r, _| r.modal_rows()[at].0.clone()), "Semantic Highlighting (off)");
 }
 
@@ -5190,6 +5212,12 @@ fn ctrl_h_opens_the_type_hierarchy_and_tab_enter_and_menus_work(cx: &mut TestApp
     assert_eq!(std::fs::read_to_string(pkg.join("src/lib.rs")).unwrap(), lib);
 }
 
+/// `id`'s row in the full command menu: the catalog's order, less the AI commands (AI Features is off in these
+/// fixtures, and the setting itself is absent from a build without the ai feature).
+fn menu_index(id: CommandId) -> usize {
+    CommandId::grouped().into_iter().filter(|c| !c.is_ai() && (cfg!(feature = "ai") || *c != CommandId::AiFeatures)).position(|c| c == id).expect("the command is in the menu")
+}
+
 /// Click modal row `row` (of `modal_rows`) at the middle of its first drawn line, from the layout paint and clicks
 /// share.
 fn click_modal_row(f: &Fixture, v: &mut VisualTestContext, row: usize) {
@@ -5222,7 +5250,7 @@ fn clicks_pick_rows_in_the_command_menu_recent_folders_and_theme_chooser(cx: &mu
     v.simulate_resize(size(px(900.0), px(600.0)));
     // The command menu: a click on Open Recent Folder… runs it.
     v.simulate_keystrokes("f10");
-    let recent = CommandId::grouped().iter().position(|&c| c == CommandId::OpenRecent).unwrap();
+    let recent = menu_index(CommandId::OpenRecent);
     click_modal_row(&f, &mut v, recent);
     assert!(matches!(f.view.read_with(&v, |v, _| v.modal.clone()), Some(Modal::Recent { at: 0, .. })));
     // Recent projects, newest first, after the filter and hint rows: each name with where it lives; a click on the
@@ -5240,7 +5268,7 @@ fn clicks_pick_rows_in_the_command_menu_recent_folders_and_theme_chooser(cx: &mu
     // The theme chooser from the menu (highlighted by keys so its row is drawn), then a click on Light.
     let mut v = visual(cx, &f);
     v.simulate_keystrokes("f10");
-    let theme = CommandId::grouped().iter().position(|&c| c == CommandId::ChooseTheme).unwrap();
+    let theme = menu_index(CommandId::ChooseTheme);
     for _ in 0..theme {
         v.simulate_keystrokes("down");
     }
@@ -5558,7 +5586,7 @@ fn every_toggle_shows_on_or_off_in_the_command_menu(cx: &mut TestAppContext) {
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(900.0), px(600.0)));
     draw(&mut v);
-    let label = |v: &VisualTestContext, id: CommandId| f.view.read_with(v, |r, _| r.modal_rows()[CommandId::grouped().iter().position(|c| *c == id).unwrap()].0.clone());
+    let label = |v: &VisualTestContext, id: CommandId| f.view.read_with(v, |r, _| r.modal_rows()[menu_index(id)].0.clone());
     v.simulate_keystrokes("f10");
     assert_eq!(label(&v, CommandId::SoftWrap), "Soft Wrap (off)");
     assert_eq!(label(&v, CommandId::StickyScroll), "Sticky Scroll (on)");
@@ -6028,7 +6056,8 @@ fn menu_groups_support_pointer_back_disabled_actions_and_tiny_appearances(cx: &m
         v.simulate_click(button, Modifiers::default());
         click_row(&mut v, "Language Servers");
         // Up from the end passes over the line between the application's commands and All commands.
-        v.simulate_keystrokes("escape end up up up up up");
+        // AI Features is the application's one AI row while the setting is off.
+        v.simulate_keystrokes(if cfg!(feature = "ai") { "escape end up up up up up up" } else { "escape end up up up up up" });
         assert_eq!(f.view.read_with(&v, |r, _| r.modal_rows()[r.modal.as_ref().unwrap().at()].0.clone()), "All commands…");
         v.simulate_keystrokes("enter");
         assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::Navigation { .. }))));

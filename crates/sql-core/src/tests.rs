@@ -86,7 +86,7 @@ impl Fixture {
 
 #[test]
 fn first_start_makes_a_folder_with_a_console_per_connection_and_hides_lenz_codes_own_tools() {
-    let f = fixture(&[("a", NUMBERS), ("b", NUMBERS)]);
+    let mut f = fixture(&[("a", NUMBERS), ("b", NUMBERS)]);
     assert_eq!(std::fs::read_to_string(f.console("a")).unwrap(), "");
     assert!(f.console("b").exists());
     let rows: Vec<String> = f.editor.state().tree_rows().map(|r| r.name.to_string()).collect();
@@ -95,6 +95,13 @@ fn first_start_makes_a_folder_with_a_console_per_connection_and_hides_lenz_codes
     assert!(f.editor.command_menu().iter().all(|a| !host.hides(a.id)));
     assert_eq!(f.editor.disabled(CommandId::GitBranches), Some(code_core::session::HOST_HIDDEN));
     assert!(f.editor.actions().iter().any(|a| a.id == CommandId::Save));
+    // No AI in Lenz SQL: neither the setting nor a command it would turn on, in the menus or by a command.
+    let offered: Vec<CommandId> = f.editor.command_menu().iter().chain(&f.editor.actions()).map(|a| a.id).collect();
+    for id in CommandId::ALL.into_iter().filter(|id| id.is_ai() || *id == CommandId::AiFeatures) {
+        assert!(host.hides(id) && !offered.contains(&id) && f.editor.disabled(id).is_some(), "{id:?}");
+    }
+    f.editor.dispatch(Code::SetAiFeatures(true));
+    assert!(!f.editor.state().ai_on(), "a host that hides the setting cannot have it turned on");
     for dir in ["config/lenz-code", "state/lenz-code", "cache/lenz-code"] { assert!(!f.dir.path().join(dir).exists(), "{dir}"); }
     assert!(f.dir.path().join("state/lenz-sql/editor/recent-roots.json").exists() || !f.dir.path().join("state/lenz-code").exists());
 }

@@ -34,6 +34,9 @@ pub(crate) enum Focus {
     Text,
     Results,
     Breadcrumbs,
+    /// The chat pane's composer.
+    #[cfg(feature = "ai")]
+    Chat,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Prompt {
@@ -102,7 +105,49 @@ pub(crate) enum Prompt {
     Revision,
     /// Every command's chord: type to filter, Enter captures a new shortcut, F6 restores the preset.
     Keymap,
+    /// AI Agents…: the core's setup dialog ([`code_core::chrome::agents::sheet`]); its pages, fields and focus are
+    /// the core's, so the modal keeps only the scroll offset (`top`) and the focus it last revealed (`at`).
+    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
+    Agents,
+    /// Sketch for Case… or Compare Cases…: the core's Case picker ([`code_core::agent::sketch::Picker`]); its
+    /// proposals, selection and typed Case are the core's, so the modal keeps only the scroll offset (`top`).
+    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
+    CasePicker,
 }
+/// A terminal key as the core's adapter-neutral key, given to `f`; `None` for keys the core never names.
+pub(crate) fn core_key<R>(key: KeyEvent, f: impl FnOnce(&lenz_content::field_edit::Key) -> R) -> Option<R> {
+    let text = if let KeyCode::Char(c) = key.code { c.to_string() } else { String::new() };
+    let function;
+    let name = match key.code {
+        KeyCode::Enter => "enter",
+        KeyCode::Esc => "escape",
+        KeyCode::Tab | KeyCode::BackTab => "tab",
+        KeyCode::Up => "up",
+        KeyCode::Down => "down",
+        KeyCode::Left => "left",
+        KeyCode::Right => "right",
+        KeyCode::Home => "home",
+        KeyCode::End => "end",
+        KeyCode::PageUp => "pageup",
+        KeyCode::PageDown => "pagedown",
+        KeyCode::Backspace => "backspace",
+        KeyCode::Delete => "delete",
+        KeyCode::Char(' ') => "space",
+        KeyCode::Char(_) => text.as_str(),
+        KeyCode::F(n) => { function = format!("f{n}"); function.as_str() }
+        _ => return None,
+    };
+    let lowered = name.to_ascii_lowercase();
+    Some(f(&lenz_content::field_edit::Key {
+        name: &lowered,
+        text: (!text.is_empty()).then_some(text.as_str()),
+        control: key.modifiers.contains(KeyModifiers::CONTROL),
+        command: key.modifiers.contains(KeyModifiers::SUPER),
+        alt: key.modifiers.contains(KeyModifiers::ALT),
+        shift: key.modifiers.contains(KeyModifiers::SHIFT) || key.code == KeyCode::BackTab,
+    }))
+}
+
 /// What a details prompt is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Details {
@@ -126,6 +171,12 @@ pub(crate) enum Details {
     /// moved the focus just before). No letter trusts: without the kitty keyboard protocol, Alt+T arrives as Escape
     /// then T.
     Trust,
+    /// The first-send confirmation: an AI command would send this project's code to a remote Agent. Enter or S
+    /// sends, Escape or C cancels, as in the GUI.
+    Consent,
+    /// A Recording's plan (R runs; Escape or C cancels; Enter does nothing) or a file it added to the project (K
+    /// keeps; R or Escape removes), as in the GUI.
+    Recording,
 }
 pub(crate) struct Modal {
     pub kind: Prompt,
@@ -230,6 +281,37 @@ pub(crate) struct App {
     /// The last left press in the terminal's cells (when, which cell, how many in a row), for word and line selection.
     pub(crate) terminal_clicks: Option<(Instant, (u16, u16), u8)>,
     pub log_scroll: usize,
+    /// The canvases by their tab: how far each is scrolled, and what was laid out of one that shows.
+    #[cfg(feature = "ai")]
+    pub(crate) canvases: std::collections::HashMap<TabId, code_core::agent::canvas::page::Page>,
+    /// And of each Sketch.
+    #[cfg(feature = "ai")]
+    pub(crate) sketches: std::collections::HashMap<TabId, code_core::agent::sketch::page::Page>,
+    /// Their colours in the theme they were last drawn in.
+    #[cfg(feature = "ai")]
+    pub(crate) canvas_inks: Option<std::rc::Rc<code_core::agent::canvas::hues::Inks>>,
+    /// The chat's transcript: rows scrolled up from its newest, the rows it had when last drawn (rows added below a
+    /// scrolled view leave it in place), and its rows for the conversation and width last drawn.
+    #[cfg(feature = "ai")]
+    pub chat_scroll: usize,
+    /// The conversation that scroll is of.
+    #[cfg(feature = "ai")]
+    pub(crate) chat_of: u64,
+    #[cfg(feature = "ai")]
+    pub(crate) chat_seen: usize,
+    #[cfg(feature = "ai")]
+    pub(crate) chat_rows: Option<(u64, usize, std::rc::Rc<Vec<code_core::agent::chat::rows::Row>>)>,
+    /// The chat's ask under the pointer: the pane's last row says what it finds.
+    #[cfg(feature = "ai")]
+    pub(crate) chat_hover: Option<code_core::session::ChatHit>,
+    /// The chat pane's width while its left edge is dragged.
+    #[cfg(feature = "ai")]
+    pub(crate) chat_drag: Option<u16>,
+    /// When to draw the light over what an Agent does now again.
+    pub(crate) agent_light: Option<Instant>,
+    /// Whether a press in the conversation is held.
+    #[cfg(feature = "ai")]
+    pub(crate) chat_pick: bool,
     pub independent_view: Option<(usize, usize)>,
     pub quit: bool,
     pub quit_all: bool,
@@ -256,7 +338,7 @@ pub(crate) struct App {
     pub source_cache: std::cell::RefCell<crate::source::Cache>,
     pub(crate) source_redraw: bool,
     pub crumb_at: usize,
-    drag: Option<(u8, TabId, u64, usize)>,
+    pub(crate) drag: Option<(u8, TabId, u64, usize)>,
     /// The annotation edge being resized, fenced to its shown source.
     annotation_drag: Option<(u8, TabId, code_core::text::SnapshotKey)>,
     /// The explorer's width while its right edge is dragged; remembered in the layout on release.
@@ -274,7 +356,7 @@ pub(crate) struct App {
     /// The scrollbar thumb being dragged, fenced to the tab its pane showed.
     pub(crate) scrollbar_drag: Option<ScrollbarDrag>,
     /// The dragged size when the button went down: a click that does not move it remembers nothing.
-    divider_from: u32,
+    pub(crate) divider_from: u32,
     /// The last text click (when, where) and how many came in a row there: two take the word, three its group.
     clicks: Option<(Instant, (u8, TabId, usize), u8)>,
     tree_click: Option<(Instant, PathBuf)>,
@@ -318,6 +400,27 @@ impl App {
             terminal_drag: None,
             terminal_clicks: None,
             log_scroll: 0,
+            #[cfg(feature = "ai")]
+            canvases: std::collections::HashMap::new(),
+            #[cfg(feature = "ai")]
+            sketches: std::collections::HashMap::new(),
+            #[cfg(feature = "ai")]
+            canvas_inks: None,
+            #[cfg(feature = "ai")]
+            chat_scroll: 0,
+            #[cfg(feature = "ai")]
+            chat_of: 0,
+            #[cfg(feature = "ai")]
+            chat_seen: 0,
+            #[cfg(feature = "ai")]
+            chat_rows: None,
+            #[cfg(feature = "ai")]
+            chat_hover: None,
+            #[cfg(feature = "ai")]
+            chat_drag: None,
+            agent_light: None,
+            #[cfg(feature = "ai")]
+            chat_pick: false,
             independent_view: None,
             quit: false, quit_all: false,
             new_view: false,
@@ -571,7 +674,7 @@ impl App {
         self.sync_change_inspector();
     }
     pub fn next_deadline(&self) -> Option<Instant> {
-        if self.source_redraw { Some(Instant::now()) } else { self.hover.map(|h| h.due) }
+        if self.source_redraw { Some(Instant::now()) } else { self.hover.map(|h| h.due).into_iter().chain(self.agent_light).min() }
     }
     fn hover_current(&self, hover: Hover) -> bool {
         self.modal.is_none()
@@ -585,7 +688,7 @@ impl App {
                 })
     }
     pub fn tick(&mut self, now: Instant) -> bool {
-        let repaint = std::mem::take(&mut self.source_redraw);
+        let repaint = std::mem::take(&mut self.source_redraw) | self.agent_light.take_if(|at| *at <= now).is_some();
         let Some(hover) = self.hover else {
             return repaint;
         };
@@ -678,6 +781,9 @@ impl App {
             self.copy = Some(copy);
             self.copy_ticket = effect.copy_ticket;
         }
+        // A canvas drawn for the one who types in the chat comes to the front, without the keys.
+        #[cfg(feature = "ai")]
+        if let Some(id) = effect.drew.filter(|_| self.chat_has_keys() && self.modal.is_none()) { self.dispatch(Command::ShowCanvas(id)); }
         self.sync_preview_selection();
         self.clamp();
         self.show_documentation();
@@ -685,9 +791,16 @@ impl App {
     }
     pub(crate) fn show_documentation(&mut self) {
         // The core's commit popup opens, follows and closes its dialog.
-        for (kind, title, now) in [(Details::Workspace, "Edit Preview · A applies · Esc cancels · 1–9 toggle files", self.session.workspace_preview().map(|p|p.text())), (Details::Commit, "Commit", self.session.commit_text()), (Details::Checkout, "Checkout", self.session.checkout_text()), (Details::Trust, code_core::session::TRUST_TITLE, self.session.trust_text())] {
+        let recording = self.session.recording_prompt();
+        let recording_title = recording.as_ref().map_or("Recording", |r| r.0);
+        for (kind, title, now) in [(Details::Recording, recording_title, recording.map(|r| r.1)), (Details::Workspace, "Edit Preview · A applies · Esc cancels · 1–9 toggle files", self.session.workspace_preview().map(|p|p.text())), (Details::Commit, "Commit", self.session.commit_text()), (Details::Checkout, "Checkout", self.session.checkout_text()), (Details::Trust, code_core::session::TRUST_TITLE, self.session.trust_text()), (Details::Consent, code_core::session::CONSENT_TITLE, self.session.consent_text())] {
             match (now, self.modal.as_mut()) {
-                (Some(text), Some(Modal { kind: Prompt::Details { kind: k, body, .. }, .. })) if *k == kind => *body = text,
+                (Some(text), Some(Modal { kind: Prompt::Details { kind: k, body, title: shown, .. }, top, .. })) if *k == kind => {
+                    // A Recording's next question (another file) starts at its top.
+                    if kind == Details::Recording && (*shown != title || !body.starts_with(text.lines().next().unwrap_or_default())) { *top = 0; }
+                    *body = text;
+                    *shown = title;
+                }
                 (None, Some(Modal { kind: Prompt::Details { kind: k, .. }, .. })) if *k == kind => {
                     if kind == Details::Workspace { self.focus = Focus::Text; }
                     self.modal = None;
@@ -728,6 +841,12 @@ impl App {
             self.copied = true;
             return;
         }
+        // The question comes next: typed into the text it would replace the selected code.
+        #[cfg(feature = "ai")]
+        if id == CommandId::ChatAddSelection && self.session.disabled(id).is_none() {
+            self.run_command(id);
+            return self.focus_chat();
+        }
         self.run_command(id);
     }
 
@@ -762,6 +881,10 @@ impl App {
                     return;
                 }
                 self.dispatch(command);
+                // The tab of a Lineage or a Sketch takes the keys, and so does the code it opens.
+                #[cfg(feature = "ai")]
+                if matches!(id, CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore
+                    | CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare) && self.session.state().result_active() || id == CommandId::OpenResultCode { self.leave_panels(); }
                 if id == CommandId::LocateFile {
                     self.tree_shown = true;
                     self.focus = Focus::Tree;
@@ -911,6 +1034,15 @@ impl App {
             Panel::Terminal => {
                 layout.terminal_permille = Some(step(self.terminal_share(), 50, 50, 950));
             }
+            // Two columns a step, kept within what leaves the files their columns.
+            #[cfg(feature = "ai")]
+            Panel::Chat => {
+                use crate::render::chat::{FILES_MIN, MIN, WIDTH};
+                let room = u32::from(self.layout.reading.width) + u32::from(self.layout.chat.area.width);
+                layout.chat_columns = Some(step(layout.chat_columns.unwrap_or(u32::from(WIDTH)), 2, u32::from(MIN), room.saturating_sub(u32::from(FILES_MIN)).max(u32::from(MIN))));
+            }
+            #[cfg(not(feature = "ai"))]
+            Panel::Chat => {}
         }
         self.dispatch(Command::SetLayout(layout));
     }
@@ -920,6 +1052,29 @@ impl App {
             InterfaceAction::CloseWindow => { self.quit = true; return; }
             InterfaceAction::QuitAll => { self.quit_all = true; return; }
             InterfaceAction::Open => Prompt::Open,
+            InterfaceAction::AiAgents => {
+                #[cfg(feature = "ai")]
+                if let Some(prompt) = self.open_agents() { prompt } else { return }
+                #[cfg(not(feature = "ai"))]
+                return
+            }
+            InterfaceAction::AiChat => {
+                #[cfg(feature = "ai")]
+                self.toggle_chat();
+                return
+            }
+            InterfaceAction::ChatList(id) => {
+                #[cfg(feature = "ai")]
+                self.open_chats(id);
+                #[cfg(not(feature = "ai"))]
+                let _ = id;
+                return
+            }
+            InterfaceAction::FocusAgentPanel => {
+                #[cfg(feature = "ai")]
+                self.show_result();
+                return
+            }
             InterfaceAction::PasteTerminalPath => Prompt::TerminalPath,
             InterfaceAction::WorkspaceInput { rename } => Prompt::WorkspaceInput { rename },
             InterfaceAction::RenameTerminal(id) => Prompt::RenameTerminal { id },
@@ -1335,7 +1490,18 @@ impl App {
                 Prompt::Details { kind: Details::Checkout, .. } => self.dispatch(Command::CheckoutChoice(code_core::branches::CheckoutChoice::Cancel)),
                 // Dismissed: the folder stays restricted, as Escape chooses.
                 Prompt::Details { kind: Details::Trust, .. } => self.dispatch(Command::TrustChoice(code_core::session::TrustChoice::StayRestricted)),
+                // Dismissed: nothing is sent.
+                Prompt::Details { kind: Details::Consent, .. } => self.dispatch(Command::ConsentChoice(code_core::session::ConsentChoice::Cancel)),
+                // Dismissed: the plan does not run; an added file is removed, so the project is as it was.
+                Prompt::Details { kind: Details::Recording, .. } => {
+                    let escape = lenz_content::field_edit::Key { name: "escape", ..Default::default() };
+                    if let Some(c) = self.session.recording_key(&escape) { self.dispatch(Command::RecordingChoice(c)); }
+                }
                 Prompt::Branches | Prompt::BranchMenu { .. } => self.dispatch(Command::CloseBranches),
+                #[cfg(feature = "ai")]
+                Prompt::Agents if self.session.state().agents().is_some() => self.dispatch(Command::CloseAgents),
+                #[cfg(feature = "ai")]
+                Prompt::CasePicker if self.session.state().case_picker().is_some() => self.dispatch(Command::Sketch(code_core::session::SketchCommand::Picker(code_core::session::PickerCommand::Dismiss))),
                 Prompt::Details { .. } if self.session.state().documentation().is_some() => {
                     self.dispatch(Command::CloseDocumentation)
                 }
@@ -1632,6 +1798,8 @@ impl App {
                 }
                 Prompt::Siblings { .. } => "Breadcrumb entries",
                 Prompt::Help => "Reader help",
+                Prompt::Agents => "AI Agents",
+                Prompt::CasePicker => "Case",
                 Prompt::Details { title, .. } => title,
                 Prompt::Branches => {
                     let Some(b) = self.session.state().branches() else { return String::new() };
@@ -1711,12 +1879,20 @@ impl App {
             }
             Event::Paste(text) => {
                 if self.log_focus && self.modal.is_none() && !self.session.state().terminal().focused() { return false; }
+                #[cfg(feature = "ai")]
+                if self.result_keys() { return false; }
+                #[cfg(feature = "ai")]
+                if self.chat_paste(&text) { return true; }
                 if self.modal.is_some() {
                     self.double_shift.key(false);
                     // Pasted into the folder-trust dialog: its focus goes back to Stay Restricted.
                     if matches!(self.modal.as_ref().map(|m| &m.kind), Some(Prompt::Details { kind: Details::Trust, .. })) {
                         self.dispatch(Command::TrustFocus(code_core::session::FocusMove::Reset));
                     }
+                    #[cfg(feature = "ai")]
+                    if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::Agents) { self.agents_paste(&text); return true; }
+                    #[cfg(feature = "ai")]
+                    if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::CasePicker) { self.picker_paste(&text); return true; }
                     self.edit_prompt(&text, false);
                 } else if self.session.state().terminal().focused() {
                     self.terminal_command(code_core::terminal::Command::Paste(text));
@@ -1733,9 +1909,13 @@ impl App {
             Event::Mouse(mouse) if mouse.kind == MouseEventKind::Moved => {
                 self.double_shift.key(mouse.modifiers.contains(KeyModifiers::SHIFT));
                 let before = (self.modal.as_ref().map(|m| m.at), self.find_hover);
+                #[cfg(feature = "ai")]
+                let chat = { let under = self.chat_under(mouse.column, mouse.row); std::mem::replace(&mut self.chat_hover, under) != under };
+                #[cfg(not(feature = "ai"))]
+                let chat = false;
                 self.mouse(mouse);
-                // A find mark's tooltip shows or goes as the pointer moves.
-                return before != (self.modal.as_ref().map(|m| m.at), self.find_hover);
+                // A find mark's tooltip, and what an ask of the chat finds, show or go as the pointer moves.
+                return chat || before != (self.modal.as_ref().map(|m| m.at), self.find_hover);
             }
             Event::Mouse(mouse) => {
                 self.double_shift.key(mouse.modifiers.contains(KeyModifiers::SHIFT));
@@ -1765,6 +1945,10 @@ impl App {
     fn edit_prompt(&mut self, text: &str, backspace: bool) { self.type_field(text, backspace); }
     // Callers require an open modal; branches that dismiss or replace it return before accessing it again.
     fn modal_key(&mut self, key: KeyEvent) {
+        #[cfg(feature = "ai")]
+        if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::Agents) { return self.agents_key(key); }
+        #[cfg(feature = "ai")]
+        if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::CasePicker) { return self.picker_key(key); }
         // The find box's own keys (the core's table for this keymap), and the keymap's find chords, before the field's
         // (Ctrl+H deletes a word there).
         if let Some(Modal { kind: Prompt::Find, secondary_focus, capture: None, .. }) = &self.modal && let Some(press) = key_press(key) {
@@ -1893,6 +2077,22 @@ impl App {
                 // Answered: the core closes its dialog.
                 self.modal = None;
                 return self.dispatch(Command::TrustChoice(choice));
+            }
+            if !matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End) || control || alt { return; }
+        }
+        // The first-send confirmation answers its own keys; only its scrolling keys go on, and nothing reaches behind it.
+        if matches!(kind, Prompt::Details { kind: Details::Consent, .. }) {
+            if let Some(Some(choice)) = core_key(key, |press| self.session.consent_key(press)) {
+                self.modal = None;
+                return self.dispatch(Command::ConsentChoice(choice));
+            }
+            if !matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End) || control || alt { return; }
+        }
+        // So does a Recording's question.
+        if matches!(kind, Prompt::Details { kind: Details::Recording, .. }) {
+            if let Some(Some(choice)) = core_key(key, |press| self.session.recording_key(press)) {
+                self.modal = None;
+                return self.dispatch(Command::RecordingChoice(choice));
             }
             if !matches!(key.code, KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown | KeyCode::Home | KeyCode::End) || control || alt { return; }
         }
@@ -2609,7 +2809,12 @@ impl App {
                 self.close_modal();
                 match choice.target {
                     ChoiceTarget::Information | ChoiceTarget::ServerRuntime(_) | ChoiceTarget::Keymap(_) => {}
-                    ChoiceTarget::Action(id) => self.run(id),
+                    ChoiceTarget::Action(id) => {
+                        // From a menu the chat's composer opened, only the chat's own commands leave the keys there.
+                        #[cfg(feature = "ai")]
+                        if self.focus == Focus::Chat && !code_core::session::ChatKey::own(id) { self.focus = Focus::Text; }
+                        self.run(id)
+                    }
                     // Asks where when this tab already has a project open.
                     ChoiceTarget::Path(path) if kind == Prompt::RecentRoots => self.dispatch(Command::OpenProject(path)),
                     ChoiceTarget::Path(path) if matches!(kind, Prompt::ScratchFiles(_)) => {
@@ -2879,6 +3084,10 @@ impl App {
             }
             return;
         }
+        #[cfg(feature = "ai")]
+        if self.result_key(key) { return; }
+        #[cfg(feature = "ai")]
+        if self.chat_key(key) { return; }
         if self.modal.is_none() && self.focus == Focus::Text {
             let press = key_press(key).map(|mut press| {
                 if let KeyCode::Char(c) = key.code { press.key = c.to_string(); press.shift = false; }
@@ -3091,6 +3300,9 @@ impl App {
             return;
         }
         match self.focus {
+            // The pane takes its keys before this; what reaches here was passed on.
+            #[cfg(feature = "ai")]
+            Focus::Chat => {}
             Focus::Tree => {
                 // Space marks the entry for Compare Selected (Ctrl+D); Esc forgets the marks.
                 if key.code == KeyCode::Char(' ') {
@@ -3435,6 +3647,8 @@ impl App {
                 _ => self.explorer_drag = None,
             }
         }
+        #[cfg(feature = "ai")]
+        if self.chat_edge(event) || self.chat_selecting(event) { return; }
         // A dialog opened mid-drag ends it, keeping the size from before.
         if self.modal.is_some() { self.explorer_drag = None; self.split_drag = None; self.results_drag = None; self.results_list_drag = None; self.terminal_resize = None; self.scrollbar_drag = None; }
         // The results heading drags the panel's share of the height.
@@ -3594,6 +3808,10 @@ impl App {
             return;
         }
         self.hover = None;
+        #[cfg(feature = "ai")]
+        if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::Agents) { return self.agents_mouse(event); }
+        #[cfg(feature = "ai")]
+        if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::CasePicker) { return self.picker_mouse(event); }
         if self.modal.is_some() {
             if let Some(Modal { kind: Prompt::Details { kind: Details::Terminal(ticket), .. }, .. }) = self.modal.as_ref()
                 && event.kind == MouseEventKind::Down(MouseButton::Left)
@@ -3725,6 +3943,28 @@ impl App {
                 return;
             }
             if matches!(event.kind, MouseEventKind::Down(MouseButton::Left))
+                && let Some(Modal { kind: Prompt::Details { kind: Details::Consent, .. }, .. }) = &self.modal
+            {
+                if let Some(i) = self.layout.details_choices.iter().position(|b| b.contains(point))
+                    && let Some(&(_, c)) = self.session.consent_choices().get(i)
+                {
+                    self.modal = None;
+                    self.dispatch(Command::ConsentChoice(c));
+                }
+                return;
+            }
+            if matches!(event.kind, MouseEventKind::Down(MouseButton::Left))
+                && let Some(Modal { kind: Prompt::Details { kind: Details::Recording, .. }, .. }) = &self.modal
+            {
+                if let Some(i) = self.layout.details_choices.iter().position(|b| b.contains(point))
+                    && let Some(&(_, c)) = self.session.recording_choices().get(i)
+                {
+                    self.modal = None;
+                    self.dispatch(Command::RecordingChoice(c));
+                }
+                return;
+            }
+            if matches!(event.kind, MouseEventKind::Down(MouseButton::Left))
                 && let Some(Modal { kind: Prompt::Details { kind: Details::Checkout, .. }, .. }) = &self.modal
             {
                 if let Some(i) = self.layout.details_choices.iter().position(|b| b.contains(point))
@@ -3830,6 +4070,10 @@ impl App {
             self.dispatch(Command::ApplyCodeAction);
             return;
         }
+        #[cfg(feature = "ai")]
+        if self.canvas_mouse(event) { return; }
+        #[cfg(feature = "ai")]
+        if self.layout.chat.area.contains(point) && self.session.state().chat().is_some_and(|v| v.shown) { return self.chat_mouse(event); }
         if self.layout.activity.contains(point) && self.session.state().activity_log_shown() {
             let maximum = self.session.state().activity_log_rows(self.layout.activity.width.saturating_sub(2) as usize).len().saturating_sub(self.layout.activity.height.saturating_sub(1) as usize);
             match event.kind {
@@ -4415,6 +4659,18 @@ impl App {
             (Some(body),None) => self.prompt(Prompt::Details {title:"File changed on disk",body,logo:false,kind:Details::Reconcile}),
             (None,Some(Modal {kind:Prompt::Details {kind:Details::Reconcile,..},..})) => self.modal=None,
             _=>{}
+        }
+        // The Case picker shows while the core keeps it; once a Case is asked, the Sketch's tab takes the keys.
+        #[cfg(feature = "ai")]
+        match (self.session.state().case_picker().is_some(), &self.modal) {
+            // Set directly: `prompt` dispatches, and a dispatch syncs the prompts again.
+            (true, None) => self.modal = Some(Modal { kind: Prompt::CasePicker, input: String::new(), secondary: String::new(), secondary_focus: false, at: 0, top: 0,
+                reveal_selection: true, error: None, capture: None, selected: false, caret: None, editors: [None; 2] }),
+            (false, Some(Modal { kind: Prompt::CasePicker, .. })) => {
+                self.modal = None;
+                if self.session.state().sketch().is_some() { self.leave_panels(); }
+            }
+            _ => {}
         }
         let close=self.session.close_prompt().map(|p|p.text());
         match (close,&mut self.modal) {

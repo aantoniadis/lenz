@@ -31,7 +31,9 @@ fn hidden_commands_leave_both_menus_and_their_keys_while_lenz_code_keeps_all() {
     let d = tempfile::tempdir().unwrap();
     let (mut s, _) = consoles(d.path());
     let all = s.command_menu().len();
-    assert_eq!(s.actions().len(), CommandId::ALL.len(), "Lenz Code lists every command");
+    // Every command but the AI ones, off until AI Features is on (the setting itself is absent in a build without AI).
+    let every = CommandId::ALL.iter().filter(|id| !id.is_ai() && (cfg!(feature = "ai") || **id != CommandId::AiFeatures)).count();
+    assert_eq!(s.actions().len(), every, "Lenz Code lists every command");
     s.dispatch(Command::SetHost(Some(sql_host())));
     let host = sql_host();
     let listed: Vec<CommandId> = s.actions().iter().map(|a| a.id).collect();
@@ -45,7 +47,7 @@ fn hidden_commands_leave_both_menus_and_their_keys_while_lenz_code_keeps_all() {
     assert_eq!(s.key_command(&press), None, "a hidden command's key runs nothing");
     s.dispatch(Command::SetHost(None));
     assert_eq!(s.key_command(&press), Some(git));
-    assert_eq!(s.actions().len(), CommandId::ALL.len());
+    assert_eq!(s.actions().len(), every);
 }
 
 #[test]

@@ -216,6 +216,10 @@ pub enum WriteOutcome {
     Uncertain(WriteError),
 }
 
+/// The name Lenz gives the temporary file a save writes before it replaces the file: `.lenz-…lenz~`. It exists only
+/// for an instant and is never the user's, so file lists leave it out.
+pub fn is_save_temporary(name: &str) -> bool { name.starts_with(".lenz-") && name.ends_with(".lenz~") }
+
 /// Reads metadata and baseline bytes from the same opened file. Unlike Diff's
 /// content-only snapshot, this identity also rejects same-content substitutions.
 pub fn read_exact(path: &Path, declared: Option<&str>) -> Result<(Snapshot, TargetIdentity, Decoded), WriteError> {

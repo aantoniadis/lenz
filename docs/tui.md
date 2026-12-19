@@ -384,6 +384,420 @@ Language Servers menu, F10 and Find Action open it again; **Trust Project Tools 
 Project Tools in This Folder** stay in the same menus ([folder
 trust](code/providers.md#project-tools-and-folder-trust)).
 
+## AI features
+
+**AI Features** (the application menu, F10 and Find Action) is the setting every AI feature below waits for. It is
+off until you turn it on, and both adapters read the one saved setting (`ai_features` in `settings.json`). Lenz SQL
+has neither the setting nor the AI commands: they ask about a project folder, and it opens none. While it is off the setting is the only AI entry: AI Agents…, Reload Agents, AI Chat, Lineage, Sketch and
+Record Values are in no menu, Find Action list or shortcut list, the status bar names no Agent, no AI pane, dialog,
+value chip or fade shows, and Lenz reads no Agent file and starts nothing for an Agent. Turning it off stops a
+running question or Recording as Cancel does and closes the chat, the Lineage, the Sketch and its Case picker, AI
+Agents… and a first-send confirmation; turning it on again reopens none of them. While files a Recording added wait for Keep or
+Remove the setting stays on and its row says so: it neither deletes nor keeps a file for you. Another window that
+is already open keeps its own state until it restarts. A build without the `ai` Cargo feature has neither the
+setting nor the commands.
+
+**AI Agents…** (the application menu, F10 and Find Action, with AI Features on) opens the same
+shared dialog in both adapters: the Agents in `agents.toml`, with their kind, model, local or remote and status; Add,
+Edit, Test, Set Default, Delete and Reload; first use offers the Agents found on this machine (Claude Code, Codex, Pi,
+local servers) or another kind. The form's fields, validation, focus and keys are the core's: Tab and Shift+Tab or
+Up/Down move between fields, Left/Right (or Space) change a choice, Enter saves, Ctrl+T tests, F4 lists the endpoint's
+or Pi's models, Escape steps back and then closes. An API key is masked, never copied or cut, and goes to the OS keyring (or
+the file or variable chosen); only `agents.toml` and that store change. Tests and model lists run off the input
+thread, and a closed dialog's result is dropped. Nothing is read at startup: after the first AI command, an **AI:**
+item in the status bar (both adapters) names the default Agent, in the error colour when it cannot answer, and a click
+opens the dialog. The dialog takes every key before the editor, scrolls in a short terminal (the wheel, or the focus
+moving) and a click outside it keeps it open. The terminal takes a paste as one insertion into the focused field; a
+click on the selected Agent edits it, where the GUI uses a double click (a parity difference in pointer use only).
+
+Code leaves this computer only through an explicit AI command, under the project's rules from `agents.toml`, which are
+the core's in both adapters. A project set to **Local Agents Only** (O in the dialog's list) runs only local Agents;
+Codex runs only in a folder whose project tools are trusted, since it may run commands there, and the status bar's
+Agent follows the folder's trust. The first time a project's code would go to a remote Agent's destination, the same
+confirmation opens in both adapters (**Send code to a remote Agent?**): it names the feature, what is sent, the Agent
+and where it sends it; Enter or S sends and remembers the destination for that project, and Escape, C or a dismissal
+sends nothing. Outside a project folder it asks each time. **Forget Consent** (F) makes the project ask again. The
+confirmation takes every key before the editor and keeps its buttons in tiny terminals.
+
+**Pi** (`pi` 1.10 or later) brings any model it is set up with, one on this computer too. Its Agent names one
+(`provider/model`, from List Models; a thinking level such as `:low` may follow): Lenz never falls back to pi's own
+default, asks nothing before pi reports that it runs the named model with Lenz's tools only, and stops it otherwise.
+Lenz starts pi in an empty folder of its own, without its built-in tools, its MCP support, its saved sessions and
+anything from the project (settings, extensions, `.mcp.json`, `AGENTS.md`); your own pi extensions still load, since
+pi's models may come from them, but a tool they add cannot run and a dialog they open is dismissed. Lenz cannot tell where pi's model runs, so Pi counts as a remote Agent: it asks before
+sending a project's code, once for each model, Local Agents Only refuses it, and values a Recording saw are not sent to
+it. A local server set up as an OpenAI-compatible endpoint has none of these limits.
+
+**Claude Code and Pi run as one process for each chat.** A Lineage, Sketch or Recording asks the same running process as
+the chat that was shown when it started, so
+a later question is sent only what that process was not given yet, and is told which of the files it knows changed
+since. It starts at the first question, never with the app, and holds about 150 to 170 MiB while it rests. One
+question of a chat runs at a time: a chat question asked while that chat's Lineage or Sketch runs waits (`Waiting for
+another question to finish…`), and the other way round; the questions of other chats run beside it. A window runs at
+most four processes: one more ends the one that rested longest, and while four work it waits. Cancel stops the question
+and keeps the process. It ends when its chat is deleted, with opening another folder, turning AI Features off, closing
+the window, or an hour without a question, and once it holds
+100,000 tokens or Pi summarized it; a changed Agent or model starts its own. The next question then starts a new process, with the
+chat's earlier turns as text. Codex, OpenRouter and local servers start afresh with each question.
+
+An Agent's **Token limit per question** (200,000 unless set) counts what a question adds: the text sent, what the
+Agent reads for it and what it writes. What the Agent re-reads of the conversation from its cache is shown beside it
+(`re-read from cache`) and not counted: it costs a small part of the price, but grows with the conversation. A question
+also ends after 40 turns or 15 minutes. Near the end Lenz tells the Agent, and the last four turns (or the last tenth of
+the tokens) take no more lookups, only the answer, so that a long search ends with what it found. Codex is told about its
+tokens only once its run is over, so it gets no such warning. A read of more than 200 lines gives the first 200 and where to read on.
+
+**Navigate › Lineage** (with AI Features on) asks the project's Agent about the name at the caret: **Where Did This Come
+From?**, **Where Does This Go?**, and the narrowed **Why Can This Be Nil?** and **Writes Before Here**. The core runs the
+question for both adapters: a cached answer that still matches the code, else a question that says where the name is and
+holds no code (Lineage, Sketch and Recording alike; only an Agent without tools, an endpoint in **Guided** mode, is sent
+the code around it), the confirmation above for a remote Agent, the Agent with Lenz's read-only tools, Lenz's checks and the cache. **Cancel
+Lineage** stops the one on screen; asking the same again or opening another folder drops the old answer, and an answer whose asked line was
+edited meanwhile is refused.
+
+The answer opens as a canvas (below) in an editor tab of its own (`Trace back: count`, `Trace forward: qty`, `Why nil: count`,
+`Writes before: count`), with the whole height of the pane. Every Lineage and every Sketch has its own tab, and several can work
+at once; only the same question asked again is answered in the tab it has. A new one opens in the pane that already shows a
+canvas or a Sketch, so the code beside it stays, else beside the active tab. The tab moves, splits and closes as any does, Back
+returns to it, and closing it closes the Lineage, which the chat's card opens again. A command means the one on screen, else the
+one used last, and the editor's marks follow it.
+**Split Right** puts it beside the code. While the Agent works the tab shows what it does now, with a light moving over
+that row, the time and tokens so far, its last reports and **Cancel**. A trace's canvas also has **Record** (**Stop
+Recording** while one runs) and, at a stop a Recording saw more than once, **‹ Hit** and **Hit ›**.
+
+In the code, the line of the stop the user is on is lit across its width, on every row when it wraps, with **▶** in the
+gutter. Each stop's value is a chip at the end of its line (`e.g. qty = 3`): blue, yellow where the stop changed it,
+error-coloured when Lenz's arithmetic check disagrees. All of them show until the first step is taken, then those so
+far. A problem on that line takes precedence, and the chip takes precedence over inline blame. The marks follow edits: a
+line typed above moves them, a stop whose own line was edited loses its chip and reads **Changed since**, and undo
+brings it back.
+
+**A canvas** shows code as stops on a line, in the order they happen, in both adapters. A trace is one, and so is each
+drawing an Agent makes in a chat: ask for a diagram, or how something works, and it draws one with the `draw_canvas`
+tool. Lenz checks the drawing (its places, names and ways), tells the Agent what to fix, or shows it at once, before
+the answer: in a tab of its own, in front while the chat has the keys (which stay there) and behind the code otherwise,
+and as a row under the question that opens it again. A drawing under the same name replaces the one there and keeps what the user opened and hid. An Agent in
+Guided mode has no tools, so it cannot draw. A chat keeps up to 16 canvases.
+
+- **The lines.** The longest way is the trunk at the left, the others run beside it, at most 12; in a trace that has more,
+  those share the last place. A way is solid where Lenz finds the hand-off in the code and hollow (`┊` in the TUI) where
+  only the Agent says so; a key under the last stop says which is which. A call counts when it is written on something
+  named after the type or file of the function it goes to, within them, or when that is the only function of its name in
+  Lenz's index. It is a check of the text: a variable named after one type that holds another can still mislead it. Steps
+  inside one function are not calls, so ways between them stay hollow. A check that can end early is closed into one row
+  under its stop, and a loop says which stop it goes back to.
+- **A stop** has its name, its value and its file and line. Opened, it shows the lines of code around it in their syntax
+  colours with its own lit, the Agent's words, **So far** (each name's value at this point, `5.00 → 7.00` where a stop
+  changed it) and **Go to Code**. In a pane from 840 pixels or 100 columns on, the words and So far of the stop the user
+  is on stand in a column at the right instead. `e.g.` marks the Agent's example; only a value Lenz recorded itself has a
+  ground of its own. **Changed since** marks a stop whose code was edited, **Not found** one whose code is gone. Of lines
+  that stood twice in their file Lenz does not take the other for the edited one.
+- **Keys**, in both: Up/Down or Left/Right step, Home/End go to the first and last stop, Page keys scroll, Space opens or
+  closes the stop, Enter goes to its code, H hides it, L shows only its line, A shows all again, C adds it to the chat. A
+  stop opened by a step closes with the next one; one opened by Space or a press stays open. Plain typing and pastes go
+  nowhere, and every other shortcut works as in any tab: Escape does not close it, Close Tab does. Each is also a
+  command in both menus.
+- **The mouse.** A press on a stop goes to it and opens it, a second one closes it, and a double press goes to its code.
+- **Go to Canvas or Sketch** brings the one used last to the front with the keys, and from there the chat's next one. The
+  stop's file opens as Go to Definition opens one, and Back returns.
+
+Canvases are kept with their chat and open again after a restart, checked against the code as it is now. What a later
+Lenz wrote into one, this one leaves as it is, whether or not it can draw it. They are not files yet, and an Agent can draw only stops in an order: maps, states before and after a change, and one method's cases
+are refused for now.
+
+Parity gaps of the canvas, none of them in what it says or does: the TUI draws everything in the terminal's own font,
+where the GUI sets titles in IBM Plex Sans and an Agent's words in Literata; it has no rounded cards and no outline
+around an example value or a wrong one, which the words `e.g.` and `gives …` tell instead; a second line of the same
+hue is grey; and nothing shows the pointer over a stop or a control. Neither adapter has motion.
+
+**Navigate › Sketch** (with AI Features on) retells the method at the caret for one Case. **Sketch for Case…** opens
+the Sketch in an editor tab of its own (`Sketch: cost`) in both adapters, with the keys on its Cases: one chip for each Case proposed
+from the parameters' types, the branches on them and the call sites Lenz read (`:express · 2 callers`), then
+**Other…**, which opens the Case picker to type any `subject = value`, and **Compare**. A click or Enter on a chip asks
+that Case, and another chip shows it in the same tab, as does the command asked again in that method. The core runs the Case as it runs Lineage (cache, Context
+Pack, remote confirmation, Agent, checks).
+
+The page has the look of a canvas. On the left is the method as written, in its syntax colours, with a line for the Case
+in its gutter: thick where its lines run, thin where it passes lines that do not, and a mark where a line of the list
+comes from. On the right is **What runs**: the method retold for that Case, each line with the number it comes from and
+its illustrative value (`e.g. 21`). Cases and lines are never cut: a long one goes on in the next row, as
+many as it takes. A long value takes two rows until the user is on its line, where it stands whole.
+
+Lines that do not run are softer and marked, in the method and in the editor's gutter: **×** where Lenz proved it from
+the branches, **~** where only the Agent says so; the last row says what each sign means. Stretches Lenz proved start
+folded into one row (`Lines 35–52 cannot run, proven by Lenz`); those only the Agent leaves out stay open. A press on
+that row, **Hide Left Out** over the method, F and **Hide / Show Left Out Lines** in the command menu open and close them. Selecting a line lights the lines it comes from in
+the method and in the editor, as a trace lights its stop's line, and a press on a line of the method selects the line that
+comes from it. **Changed since** marks a line whose code was edited.
+
+**Compare** (C in the tab) lets a chip pick a second Case. Both have a line of their own colour through the method, which
+part where the Cases do and share a mark where both stop. The list has each line once: a value that differs shows both,
+each beside its Case's colour, and a line only one has says so (`only :express`), with the count of shared and differing
+lines above. **One Case**, or a press on the first Case's chip, drops the second.
+
+Keys in the tab: Left/Right/Home/End choose a chip and Enter asks it; Down goes to the lines, where
+Up/Down/Home/End/Page keys select, Left/Right switch a Compare's sides, and Up on the first line goes back to the
+chips. N goes to the chips from any line, C turns Compare on or off, F folds what does not run or opens it, and Enter on
+a line, **Go to Code** or a double press opens its code; plain typing and pastes go nowhere. **Go to Canvas or Sketch**
+brings the one used last to the front with the keys, and with none open the one closed last, while its card is in the
+chat. The Cases, the method and the list scroll by themselves. Below 700 pixels (the GUI) or 84 columns (the TUI) of room
+the list stands alone, with the code of the line the user is on under it; in a low pane the last row goes first, then the
+Cases, until N brings the keys back to them. The Case picker lists long names whole, in rows.
+
+Parity gaps, none in what it says or does: the TUI draws the lines as a commit graph has them (`┃` runs, `│` passed,
+`○━○` both), puts a chip in `[ ]` in place of a card and shows the Case the keys are on by its ground in place of a ring;
+only the GUI shows the pointer over a chip or a line.
+
+**Sketch Class for State…** (with AI Features on) does the same for the class, module or object at the caret, for one value
+of one of its fields. A Rust type is its struct with every impl of it in the file, and a Bash file is its own module.
+Its chips are states proposed from the fields' declared types and values, the branches on them in every method, and the
+constants the class's code assigns them (`:paid · 1 write`); **Other…** takes a typed one. The Agent retells each method
+that runs in that state, grouped by method, and the fades run across all the methods. Compare picks a second state.
+Parity gap: none in behaviour. Not read: fields set through setters or reflection, and a Rust struct declared in
+another file.
+
+**Navigate › Record Values…** (with AI Features on; the Lineage's Record) replaces a shown Lineage's example values
+with values from one real run, in a trusted folder whose asked file's language has a recipe. The core runs it for both
+adapters: the Lineage's Agent writes a driver to the recipe (Lenz checks it), and the plan's dialog names what runs,
+where, the files it adds and changes, the stand-ins and the whole driver. R runs it; Escape, C, Cancel or a dismissal
+runs nothing, and Enter answers nothing in either adapter. A driver that changes project files runs in a throwaway Git
+worktree, removed after success, failure or Cancel. The driver runs in a terminal tab with its output visible;
+**Cancel Recording** (the tab's Stop) stops it and records nothing. Values come only from the probes' file named by
+`LENZ_PROBE_FILE`, bounded, cut when long and with secrets redacted. The steps' chips then show the recorded hit (`count
+= 5 (hit 1 of 2; the Agent said 3)`) or `not reached in this run`, and **Previous / Next Hit** (the tab's hit
+controls) walk a step's hits in a loop. Each file the run added is offered in turn: K keeps it, and R, Escape, a dismissal or
+Remove removes it unless it changed since. A file from a worktree reaches the project only when kept. Lenz has no commit
+panel: kept files are named in the Activity Log and show in Git's local changes. Parity gap: none.
+
+**View › AI Chat** (with AI Features on) is a conversation with the project's Agent about its code. It can
+propose changes to that code (below); no answer writes a file. The core keeps the conversation, its references and the composer's text, and runs
+each question as it runs a Lineage: the Agent chosen for `chat` under `[routing]` in `agents.toml` or the default, a
+Context Pack, the first-send confirmation for a remote Agent (one at a time: a question asked while another waits is
+refused), Lenz's tools and the same token limit. A question goes with its references, at most twelve: the
+editor's file, or the lines of its selection, follows the editor until it is removed or kept (an image or a binary
+file is not followed: the Agent could not read it); **Add Selection to Chat** keeps the editor's file or selected
+lines (first in the editor's right-click menu while code is selected) and gives the composer the keys, so the question
+can be typed at once, and **Add to Chat** (the explorer's menu) keeps
+the highlighted file or folder. An `@` in the composer lists the open files, and letters after it the project's files
+and folders, at most eight, ranked as Go to File ranks them; `@cart.rb:10-20`, or `:10`, lists the files that have
+those lines. Up and Down choose, Enter, Tab or a click attaches the choice and puts its name where the `@` word was, and
+Escape closes the list. Enter sends nothing while a name is still being looked up. In the GUI a file or a folder
+dragged from the explorer, a tab, or files from a file manager attach when released over the pane, which says **Drop to
+attach**; what is not in the project is left out, with a message. Parity gap: the terminal app has no dragging onto the
+chat; `@` and **Add to Chat** attach the same.
+
+The chat sends references, not code: the question names each file, folder and range of lines, says which file is open
+in the editor and where the caret is, and the Agent reads what it needs with Lenz's tools, unsaved edits included. An
+attached file or line that does not exist fails the question before it is sent. Only an Agent without tools (an
+endpoint in **Guided** mode) is sent the code, since it can read nothing: what the user attached first, the editor's file
+last and shortened around the caret, and for a folder the names of its first forty files.
+
+The earlier turns of the conversation go with each question while they fit, or stay with Claude Code's or Pi's
+running process. The answer is Markdown
+with the lines it cites; a cited line opens at the line it had when the answer came. **Cancel Chat Answer** stops a
+running question, **New Chat** starts another conversation with the typed text, and **Copy Chat Answer** copies the newest
+answer as the Agent wrote it. A conversation keeps its newest sixty turns and runs beside a Lineage or a Sketch. The
+answer arrives whole, not as it is written.
+
+Asked to change code, the Agent gives Lenz each replacement (`propose_change`), and the answer comes with the changes
+under it: one for each place in a file, with its lines before and after, its place (a click opens it) and how it
+stands: **Proposed**, **Applied**, **Undone**, or **Changed since** where the code there is another now. **Apply** and
+**Undo** are beside each, **Apply All** and **Undo All** above more than one, and **Apply Chat Changes** and **Undo Chat Changes** in the menu do
+the same for the newest changes of the shown chat from the keyboard. A change of more than two lines folds, and one longer than
+fourteen starts folded. They go into unsaved drafts, as Rename Symbol's do: a file no tab has opens in one behind the
+shown tab, the editor's own Undo takes them back, and nothing reaches the disk before Save. Lenz finds a change by its
+lines, so other edits in the file, a save, a refresh and a restart leave Apply and Undo working; where its own lines
+were edited it leaves them alone and says so. How a change stands is read from the text itself, so an edit, an Undo
+or a checkout shows there too. The next question tells the Agent which of its last changes are in the project.
+
+**Edits: ask me** in the pane's last row (**Apply Chat Changes at Once** in the menu) switches that chat to **Edits: at
+once**: the changes of an answer are applied as it comes, also when another chat is shown. It needs a trusted folder, is
+each chat's own, and starts as *ask me* in a new chat and after a restart. A cancelled or failed question applies
+nothing, and an answer Lenz kept although some of it did not check out only shows its changes. The control makes way for **Cancel** while a
+question runs. The Agent changes files that exist, inside the project and outside Git's own folder; it cannot create, move or delete
+one, and shows a new file's code in its answer instead. An endpoint in Guided mode has no tools and proposes no
+changes. Parity gap: none; from the keyboard both apps apply or undo all of the newest changes, and a single one takes a click.
+
+A project has any number of conversations. New Chat leaves the one before it working; when its answer comes, the status
+line says so and **Chats** counts it (`Chats (1)`) until it is shown. **Chats…** (the pane's **Chats**) lists them in the
+pane, the one used last first, each with how long ago that was or what it does now. Typing filters them by their names,
+which are their first questions; Up, Down, Page Up, Page Down and the wheel move, Enter or a click opens one, and Escape
+clears the filter and then goes back. Delete, or a row's **×**, asks in the list itself before it deletes; the last row,
+or **Delete All Chats of This Project…** in the menu, deletes them all. **Delete Chat…** there is about the one that is shown.
+
+Conversations are kept when Lenz ends. It starts with an empty one, and the list has the others, which nothing reads
+before it opens. Each is a private file (0600) in `chats/` of Lenz Code's state folder (`$XDG_STATE_HOME/lenz-code`),
+never in the project, in plain text: the questions, the names of what was attached, the answers with the lines they
+cite, the changes they proposed with the code around them, and how each question ended. It is written when a question goes to the Agent and when it ends; one that still ran
+when Lenz ended comes back as cancelled. The question being typed, the attached references and the log of a run are not
+kept. Nothing is deleted by itself, and turning AI Features off leaves the files: Delete All Chats of This Project… removes them. Two
+windows can open the same conversation; once both asked something in it, each goes on in a file of its own. A message
+says when one cannot be written or read.
+
+A Lineage or a Sketch asked while there is a chat (from the pane, the menu or a key) leaves a card in the
+conversation: what was asked, and how it went (`Asking local…`, `4 steps`, the failure). The card of an open
+Lineage or Sketch reads that from the view each time it is drawn, and its **Open Lineage** or **Open Sketch** brings
+its tab to the front with the keys. When the view is closed, the same
+control opens it again as it was, without asking the Agent, and marks the steps or lines whose code changed since. A view
+closed while its Agent still worked says so and has nothing to open; of a Compare, the answered Case opens. A closed
+view is kept as long as its card while Lenz runs, until another folder opens or AI Features are turned off. After that
+the card keeps what it showed in words, without recorded values. A Lineage's then opens as a canvas in a tab of its own:
+with the Agent's examples, checked against the code as it is now, to step through but not to record. A Sketch's has
+nothing to open: ask again to see it. The canvases an Agent drew come back with their chat, too. A card is
+no question: nothing is sent for it, it does not hold up a question, and it counts among the sixty turns.
+
+A later question knows what the card's view shows, open or closed, at its place in the conversation: a Lineage's steps
+with their lines, values and what happens there, a Sketch's lines for each answered Case, what changed in the code
+since, and which step or line of an open one is selected. Of a card from before a restart it is told the words, and
+that the code may have changed. One without an answer adds nothing. They share the quarter
+of the Agent's budget that earlier turns get; a long one goes with its first rows and says so. The first-send
+confirmation counts them. A value from **Record Values…** comes from a run on this machine, so only an Agent on this
+machine is given it: any other gets the example it replaced. What that Agent then writes about it is part of the
+conversation, which goes to the Agent you ask next: start a New Chat before asking a remote one if it must not.
+
+The GUI draws the chat as a pane at the window's right, beside the files and above the panels: a title row with the
+conversation's name, **Chats**, **New Chat** and **×**, the conversation, the references as chips, the composer and under it **← Trace back**,
+**Trace forward →** and **Sketch**. Those three run Where Did This Come From?, Where Does This Go? and Sketch for
+Case… on the name or the method at the caret in the file; the view that opens takes the keys, and one that cannot run
+says why in the status line and leaves the keys in the composer. The line over them names what the two traces would
+follow (`count, line 4`), or says to put the caret on a name. The pointer on one of the three says what it finds: in a
+tooltip in the GUI, in the pane's last row in the TUI, where the terminal must report pointer movement; the empty
+chat says the same in words. A pane too short for everything drops those rows first, then references. Enter sends;
+Up, Down, Page Up and Page Down scroll; Backspace in an empty composer takes the last reference off; Escape returns
+the keys to the text and leaves the pane open; AI Chat from the pane closes it. A chip's **×** takes the reference off, a click on the
+followed chip keeps it, and once the chat stopped following the editor a `+` chip offers its file again. A cited line
+opens with a click, and each answer has **Copy**. The pane's left edge drags, and **Widen Chat** and **Narrow Chat**
+step it; the width is saved (`chat_width` in the layout). In a window too narrow for the files and the chat, the
+pane shows only while it has the keys and takes the files' place. The composer is one soft-wrapped line and takes
+typed and pasted text, not an input method's composition. The conversation's text is selected with the mouse: a drag
+takes what it covers and scrolls past the pane's top and bottom, two presses take a word and three a paragraph, and
+Copy (or **Copy Chat Selection**) takes it with wrapped lines joined again. A terminal scrolls on only while the held
+pointer moves. What a running question says (its steps, what the Agent does now with a light moving over it, the time
+and the tokens) changes under a selection, which then goes. While the pane has the keys, Find Action, F10 and the chat's own commands run, and other global
+shortcuts wait until Escape. A menu opened from the composer and dismissed with Escape returns the keys to it, as
+the first-send confirmation does, so what is typed next never lands in the document. One of the chat's own commands
+chosen from that menu (New Chat, Chats…, Delete Chat…, Delete All Chats of This Project…, Cancel Chat Answer, Copy Chat Answer, Copy Chat Selection, Apply Chat Changes, Undo Chat Changes, Apply Chat Changes at Once, Widen Chat, Narrow Chat) leaves the keys in the
+composer, AI Chat chosen there hides the pane, and any other command takes the keys where it goes. A press outside
+the menu ends it where the press landed. Another panel that takes the keys (the explorer, Logs, the terminal, a
+Lineage, a Sketch) has them until it lets go, and then the text has them: the pane takes the keys only by a press in
+it or by AI Chat. Tab does nothing in the composer.
+
+The TUI draws the same pane from the same rows at the terminal's right, beside the files and above the results
+panel, with the same keys, controls, chips and commands; the core decides what each key and control does, so the two
+adapters cannot differ there. The differences are the terminal's:
+- The width is in columns, forty to begin with and saved as `chat_columns`. The border column drags, and Widen Chat
+  and Narrow Chat step two columns, between twenty-four columns and what leaves the files twenty-four. With fewer
+  than forty-eight columns for both, the pane shows only while it has the keys and takes the files' place; with fewer
+  than twelve columns or four rows it is not drawn and the keys return to the text.
+- The terminal pastes with its own paste keys (bracketed paste), and Ctrl+V says so. Copy uses the terminal's
+  clipboard (OSC 52).
+- There is no hover: a control looks the same until it is pressed. The wheel scrolls three rows.
+- Bold, emphasis, code and cited lines are styled by cell, so a mark starts and ends on a cell edge.
+
+In the pane, text that is not Lenz's own (an answer, a question, an Agent's name, a file name, an error an endpoint
+returned) is laid out with U+FFFD in place of each control character and each character that reorders or hides
+text, in both adapters, so an answer cannot disguise a file's name there. The terminal draws no control character
+anywhere, so a run's report in the status bar or in Logs cannot drive it either. Copy gives the answer as the Agent
+wrote it.
+
+The chat's own tests in each adapter cover its keys, clicks, wheel, edge drag, focus hand-offs to the explorer, Logs,
+the terminal and the text, a dialog over it, a running, cancelled and failed answer, narrow and tiny sizes, a window
+with no project, hostile text, a dark and a light theme and AI Features off; the TUI's check each text cell of the
+pane for 4.5:1 against its ground in both themes, and the GUI's also cover a split and the find widget beside it.
+
+The AI features are replayed through both adapters with the same keys and command-menu choices (`parity_tests` with
+`gui-test`), comparing the core state after each input and both projects' files at the end:
+- AI Features: Sketch a Case, turn the setting off from each command menu, wait for late work to change nothing,
+  then turn it on again.
+- AI Agents…: set an Agent up and confirm the first send.
+- Lineage: ask from the menu, open another file while the Agent works, Cancel, drop the late answer, ask again from
+  the origin, step through its canvas with arrows, Home and End, open a stop's code with Enter and go back, ask the narrowed Why Can This Be Nil?, then close.
+- Sketch: open it, type a Case through Other…, pick a second from the chips with Compare, select lines across
+  both, go back to the chips, dismiss the picker, open a line's code with Enter and return with Go to Canvas or Sketch, then close.
+- Sketch Class for State…: pick a proposed state, compare it with a second, go back to one, then close.
+- Record Values…: cancel the plan, run it and check the recorded chips, cancel a running driver through the
+  terminal's Stop question, and Keep and Remove the files a run adds.
+- AI Chat: open it from the menu, type a question and send it, choose a chat command and another command from a
+  menu the composer opened, press Copy, a cited line, the chips and their ×, Add Selection to Chat, Cancel a running
+  answer and drop the late one, New Chat, then hide the pane from the menu and with ×. Each adapter's own drawn
+  controls are pressed, and who has the keys is compared after each step.
+- Changes from the chat: apply one of two by its control and the rest from the menu, undo both, apply one again, save
+  it and undo it after the save, comparing the drafts, the tabs and the files' bytes. Folding, opening a change's place and the
+  switch to *at once* are covered by each adapter's own tests.
+- Several chats: ask in two, filter the list and open one with Enter and with a click, Delete All Chats of This Project… with Keep, then
+  Delete from the keys and from a row's ×. A chat known only from disk: list it, open it, and delete it.
+- Asking from the chat: press ← Trace back with the caret on no name and then on one, compare the card while the Agent
+  works and when it has answered, take the keys back with AI Chat, press the card's Open Lineage, close the Lineage's
+  tab, open it again from its card and with Go to Canvas or Sketch, and ask about it in the chat. A Sketch asked from the pane is covered by each adapter's own tests.
+- Canvases: a drawing lands while a question is typed, then open it from its row, open, hide and step through its stops,
+  show one line and all again, add a stop to the chat, go to a stop's code and edit it, draw it again under the same
+  name, open another folder, and open it again from the chat on disk.
+
+Clicks elsewhere, the wheel, tiny windows, the hit controls and One Case are covered by each adapter's own tests
+rather than this replay. No behaviour gap was found beyond the presentation differences named above.
+
+Ruby files record with a scratch driver outside the project, so a Ruby Recording adds and changes no project file. Its
+driver requires Lenz's helper (`LENZ_PROBE_HELPER`), which watches the steps listed in `LENZ_PROBE_STEPS` with a
+`TracePoint` and reads each value after its line ran, a `def` or block line's parameters as the call starts, and each
+pass of a loop as a hit. A Rails app (`bin/rails`) runs it with `bin/rails runner` and Spring off; a project with a
+`Gemfile` and `Gemfile.lock` runs it with `bundle exec ruby`; any other project runs it with `ruby`. Bundler runs frozen
+and never writes the lockfile, so a `Gemfile` without one runs plain `ruby`. The run uses the Ruby that
+`providers.ruby-lsp` selects, as the Tests tab does; Rails runs with Bootsnap off, though Rails may still append to its
+log. Checked with Ruby 3.1, 3.2 and 3.3.
+
+Python and Bash files record the same way, each with its own helper. Python's (`lenz_probe.py`, `sys.settrace`) runs in
+`with lenz_probe.record():` on the project's interpreter: the environment Pyright's settings configure, else the
+project's `.venv` or `venv` (activated), else `python3` on `PATH`. Bytecode caches stay off, so importing the project
+writes no `__pycache__`. Checked with Python 3.11, 3.12 and 3.13. Bash's (`lenz_probe.sh`, Bash 4.2 or later, `DEBUG`
+and `RETURN` traps) runs a script with `lenz_probe_record source "$PWD/deploy.sh" staging`, or a function; it works
+under `set -euo pipefail` and counts loop passes as hits. A Recording's stand-ins (for Bash always `rm`, `mv`, `curl`,
+`wget`, `git`, `ssh`, `scp`, `rsync` and `sudo`, plus any the Agent names) are programs Lenz puts first on the run's
+`PATH`. They log their arguments and change nothing, so `rm`, `command rm`, `xargs rm` and child scripts all reach them.
+A command named by its full path (`/bin/rm`) is not replaced; the plan shows the whole driver before anything runs.
+Platform gap: on Windows, Lenz writes no stand-in programs.
+
+JavaScript and TypeScript files record with a scratch ES module driver run by `node`, found on the `PATH`
+that `providers.typescript-language-server`'s environment gives (else the inherited one). Its helper (`lenz_probe.cjs`, Node 18 or later) runs the call in
+`await probe.record(() => ...)` while a worker thread debugs the main thread through Node's inspector: a breakpoint at
+each step, stepped over and read in the same frame, so values survive an `await`, and a function line reads its
+parameters. A dotted name is read through data properties only, so no getter runs. TypeScript runs with Node's type
+stripping (`--experimental-strip-types`, Node 22.6 or later), which keeps every line in place, so no source maps or
+build step are involved; checked with Node 22 and 24. TypeScript that needs more than removing types (enums,
+namespaces, decorators, path aliases), code that needs a bundler or JSX, and code that only runs in a browser are not
+recordable: the Agent says why, and the Activity Log shows "Recording: not recordable: ..." with nothing planned or run.
+A step on a line that throws out of its function is left unread.
+
+Java and Kotlin files share one JVM path: a scratch Java driver that defines `record(...)` and makes the call in it.
+Lenz's helper (`lenz_probe.java`, JDK 17 or later, run by the JDK's source launcher) builds the project first, never
+into the project itself: a Maven project (`pom.xml`) has its dependencies resolved by `mvn dependency:build-classpath`
+and `src/main/java` compiled by javac; a Gradle project (Java or Kotlin) is built by Gradle with every build folder,
+its project cache and Kotlin's `.kotlin` folder moved into the Recording's work folder; any other Java project is
+compiled by javac alone, with the jars in `lib/`. The plan names the build and how long the last one took, and the
+Activity Log the build's time. The helper then runs the driver under the JVM's debugger (JDI) and reads each step as
+its line ends, a method's own line its parameters; a value shows as its `toString()` when its class overrides it (with
+every breakpoint off meanwhile), else as its fields. The JDK is the one `JAVA_HOME` names in the Java language
+server's environment or Lenz's, else `java` on `PATH`. Kotlin records only in Gradle builds; the driver calls Kotlin
+code as Java sees it (`CartKt`, `Companion`). Limits: multi-module Maven builds whose modules depend on each other,
+sources a build plugin generates, and code only a framework container can construct are not recordable; Gradle runs
+without its daemon, so each build starts cold; code on other threads than the one calling `record` is not recorded.
+Checked with JDK 21, Maven 3.9 and Gradle 8.14 with Kotlin 2.0.
+
+Rust files record with a test module rather than a scratch program, so the driver can use private items: the Agent
+names an existing `.rs` file of the project, and the plan shows it under Changes. In a throwaway Git worktree that
+carries the uncommitted changes (tracked edits through `git stash create`, which touches no stash or index, and new
+files that Git does not ignore, up to 64 MiB), Lenz appends `#[cfg(test)] #[path = "..."] mod lenz_recording;` to that
+file's end, so every existing line keeps its number. Lenz's helper (`lenz_probe_gdb.py`, Python 3.8 or later) builds
+the package's tests with `cargo test --no-run` in a `lenz-recording` profile (full debug info, no optimisation) in the
+project's own target folder, so later builds reuse the dependencies; `cargo clean` removes it. A lock file Git ignores
+is copied from the project into the worktree. The helper then runs the driver's `record` test under gdb (`rust-gdb`
+when installed) and reads each step as its line ends, a function's own line its parameters, as gdb prints them. The
+run uses rust-analyzer's environment, so it finds the same `cargo`. Limits: Linux only (macOS's debugger is lldb and
+Windows has neither); a block's tail expression line (`count` before `}`) is left unread; code on other threads than
+the test's (a multi-thread runtime's tasks, thread pools) is not recorded; `no_std`, embedded, WebAssembly and
+proc-macro crates are not recordable. Checked with Rust 1.97, gdb 15 and Python 3.13.
+
+## Draft marks, Find and the explorer
+
 The editor's gutter marks the draft's changes against a named baseline in both adapters: **M** (blue) for a modified
 line, **A** (green) for an added one and **D** where lines were deleted above, each a letter and not only a colour.
 Tracked files compare with HEAD (unsaved edits included, so Save keeps the marks), new files say they are new, and
@@ -596,6 +1010,8 @@ Both adapters build their menus, labels, availability and disabled reasons from 
   arrows); Terminal.app's default Esc b / Esc f arrive as Alt+B / Alt+F instead. Option+Shift+Left/Right keep moving the
   tab, so select by word with Ctrl+Shift+Left/Right, and Back/Forward stay in the menus there. Cmd+arrows do not reach a
   terminal, so Search Everywhere's query has no to-the-ends key (Ctrl+A clears it).
+- Lenz Code's AI features: a canvas has one font, no rounded cards and no outlines around values here, and nothing shows the
+  pointer over a stop or a control ([AI features](#ai-features)).
 - The Version Picker's **Take ‹version›** buttons and the Conflict List's **File actions ▾** are toolbar items.
 - Terminal text selection and Linux primary selection belong to the emulator. Clipboard copy uses OSC 52 and needs terminal support; it transports exact text, and source control characters are drawn visibly.
 - Images are limited to cell geometry and colors, except where kitty graphics or Sixel apply as described above.

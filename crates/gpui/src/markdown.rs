@@ -18,7 +18,7 @@ use lenz_content::{
 pub const READING_SANS: &str = "IBM Plex Sans";
 pub const READING_SERIF: &str = "Literata";
 
-/// The embedded reading fonts' files, registered by [`register_reading_fonts`] when a reading view first needs them.
+/// The embedded reading fonts' files, registered by [`register_reading_font`] when a reading view first needs them.
 const READING_FONT_FILES: [[&[u8]; 4]; 2] = [
     [
         include_bytes!("../../../assets/fonts/IBMPlexSans-Regular.ttf"),
@@ -36,7 +36,7 @@ const READING_FONT_FILES: [[&[u8]; 4]; 2] = [
 
 /// Give the text system embedded reading family `family`, once per process and only when a reading view first uses
 /// it: startup neither parses nor holds the fonts, and the family not chosen is never loaded.
-fn register_reading_font(family: &str, text_system: &gpui::TextSystem) {
+pub fn register_reading_font(family: &str, text_system: &gpui::TextSystem) {
     static DONE: [std::sync::Once; 2] = [std::sync::Once::new(), std::sync::Once::new()];
     let Some(i) = [READING_SANS, READING_SERIF].iter().position(|name| *name == family) else { return };
     DONE[i].call_once(|| {

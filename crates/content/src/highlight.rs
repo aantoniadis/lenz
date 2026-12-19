@@ -53,6 +53,8 @@ mod json;
 mod xml;
 mod yaml_erb;
 mod ruby_tests;
+pub mod sites;
+pub mod cases;
 
 pub use ruby_tests::{TestItem, TestItems, TestKind, TestStyle};
 

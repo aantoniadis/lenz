@@ -1,6 +1,14 @@
-//! Viewport-only diagnostic labels and inline blame, painted separately from source text and its input geometry.
+//! Viewport-only diagnostic labels, Lineage value chips and inline blame, painted separately from source text and its
+//! input geometry.
 use super::*;
 use unicode_segmentation::UnicodeSegmentation;
+
+/// The room between a value chip's edges and its text, and from the line's text to the chip.
+const CHIP_PAD: f32 = 8.0;
+const CHIP_GAP: f32 = 16.0;
+
+/// A chip's text is a size smaller than the code it stands beside.
+fn chip_metrics(m: Metrics<'_>) -> Metrics<'_> { Metrics { font_size: m.font_size * 12.0 / 13.0, ..m } }
 
 #[derive(Clone)]
 pub(super) struct Annotation {
@@ -11,6 +19,8 @@ pub(super) struct Annotation {
     pub width: f32,
     pub text: String,
     pub color: u32,
+    /// A value chip's fill, how many bytes of the text lead its value, and their colour.
+    pub chip: Option<(u32, usize, u32)>,
     pub sticky: bool,
 }
 
@@ -23,31 +33,34 @@ impl ReaderView {
         if state.view(tab.id()).is_none_or(|base| base.snapshot().key() != view.snapshot().key()) { return Vec::new(); }
         // Inline blame: the caret line's commit, faint, where no problem is labelled on that line.
         let blame = state.caret_blame(tab.id());
-        if blame.is_none() && state.diagnostics(tab.id()).is_none_or(|found| found.items.is_empty()) { return Vec::new(); }
+        if blame.is_none() && frame.agent.chips.is_empty() && state.diagnostics(tab.id()).is_none_or(|found| found.items.is_empty()) { return Vec::new(); }
         let logical = view.layout_rows(frame.geom.rows, state.wrap_cols(tab)).rows;
         let band = frame.sticky.iter().map(|(row, _)| row.y + 1.0).reduce(f32::max).unwrap_or(0.0);
         let annotation = |row: &TextRow, logical: &code_core::layout::Row, parts: &[(std::ops::Range<usize>, f32)], sticky| {
             if parts.is_empty() || !logical.last { return None; }
             use code_core::semantics::diagnostics::Severity;
             let palette = state.palette();
-            let (label, color) = match state.inline_problem(tab.id(), logical.line) {
-                Some(problem) => {
+            let (label, color, chip) = match (state.inline_problem(tab.id(), logical.line), frame.agent.chip(logical.line)) {
+                (Some(problem), _) => {
                     let count = if problem.other_count == 0 { String::new() } else { format!(" (+{})", problem.other_count) };
                     let color = match problem.severity { Severity::Error => palette.error, Severity::Warning => palette.accent, Severity::Information | Severity::Hint => palette.dim };
-                    (format!("{}: {}{count}", problem.severity.label(), problem.message), color)
+                    (format!("{}: {}{count}", problem.severity.label(), problem.message), color, None)
                 }
-                None => (blame.as_ref().filter(|(line, _)| *line == logical.line)?.1.clone(), palette.dim),
+                (None, Some(chip)) => (format!("{}{}", chip.lead, chip.text), chip.fg, Some(chip)),
+                (None, None) => (blame.as_ref().filter(|(line, _)| *line == logical.line)?.1.clone(), palette.dim, None),
             };
             if !self.source_row(tab, logical)?.complete() { return None; }
             let x = (lenz_gpui::text_x(self.metrics(), 0.0, frame.hscroll)
-                + native_x(window, self.metrics(), row, parts, row.text.len()) + 2.0 * self.char_w)
+                + native_x(window, self.metrics(), row, parts, row.text.len()) + if chip.is_some() { CHIP_GAP + CHIP_PAD } else { 2.0 * self.char_w })
                 .max(num_w() + 8.0);
-            let width = (f32::from(frame.geom.text.size.width) - x - 4.0).max(0.0);
+            let width = (f32::from(frame.geom.text.size.width) - x - if chip.is_some() { 4.0 + CHIP_PAD } else { 4.0 }).max(0.0);
             let label = display::cap_marks(&label);
             let label = display::show_bidi(&label);
-            let text = fit(window, self.metrics(), &label, width);
+            let text = fit(window, if chip.is_some() { chip_metrics(self.metrics()) } else { self.metrics() }, &label, width);
             if text.is_empty() { return None; }
-            Some(Annotation { #[cfg(feature = "test-support")] line: logical.line, row: row.y, x, width, text, color, sticky })
+            // A chip cut inside its lead has no value left to tell from it.
+            let chip = chip.map(|c| (c.fill, if text.starts_with(c.lead) { c.lead.len() } else { 0 }, c.quiet));
+            Some(Annotation { #[cfg(feature = "test-support")] line: logical.line, row: row.y, x, width, text, color, chip, sticky })
         };
         let mut annotations = Vec::new();
         for (i, row) in frame.rows.iter().enumerate().filter(|(_, row)| row.y >= band) {
@@ -67,12 +80,14 @@ impl ReaderView {
     }
 }
 
+fn shape(window: &Window, metrics: Metrics<'_>, text: &str) -> gpui::ShapedLine {
+    let run = gpui::TextRun { len: text.len(), font: metrics.font.clone(), color: gpui::Hsla::default(), background_color: None, underline: None, strikethrough: None };
+    window.text_system().shape_line(text.to_owned().into(), px(metrics.font_size), &[run], None)
+}
+
 fn fit(window: &Window, metrics: Metrics<'_>, text: &str, width: f32) -> String {
     if width <= 0.0 { return String::new(); }
-    let shape = |text: &str| {
-        let run = gpui::TextRun { len: text.len(), font: metrics.font.clone(), color: gpui::Hsla::default(), background_color: None, underline: None, strikethrough: None };
-        window.text_system().shape_line(text.to_owned().into(), px(metrics.font_size), &[run], None)
-    };
+    let shape = |text: &str| shape(window, metrics, text);
     let shaped = shape(text);
     if f32::from(shaped.width) <= width { return text.to_owned(); }
     let room = width - f32::from(shape("…").width);
@@ -86,9 +101,16 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, metrics: Metrics<'_>, are
     for annotation in annotations.iter().filter(|annotation| annotation.sticky == sticky) {
         let x = f32::from(area.origin.x) + annotation.x;
         let y = f32::from(area.origin.y) + annotation.row * metrics.line_h;
-        let mask = Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px(annotation.width), px(metrics.line_h)) };
+        let (pad, metrics) = if annotation.chip.is_some() { (CHIP_PAD, chip_metrics(metrics)) } else { (0.0, metrics) };
+        let mask = Bounds { origin: gpui::point(px(x - pad), px(y)), size: gpui::size(px(annotation.width + 2.0 * pad), px(metrics.line_h)) };
         window.with_content_mask(Some(gpui::ContentMask { bounds: mask }), |window| {
-            lenz_gpui::text(window, cx, metrics, x, y, &annotation.text, annotation.color);
+            let lead = annotation.chip.map(|(fill, lead, quiet)| {
+                let width = f32::from(shape(window, metrics, &annotation.text).width) + 2.0 * CHIP_PAD;
+                let chip = Bounds { origin: gpui::point(px(x - CHIP_PAD), px(y + 1.5)), size: gpui::size(px(width), px(metrics.line_h - 3.0)) };
+                window.paint_quad(gpui::fill(chip, rgb(fill)).corner_radii(px(4.0)));
+                (0..lead, quiet)
+            });
+            lenz_gpui::colored_text(window, cx, metrics, annotation.color, x, y, &annotation.text, lead.as_slice(), &[]);
         });
     }
 }

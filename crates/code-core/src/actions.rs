@@ -23,6 +23,8 @@ pub enum Panel {
     FirstPane,
     /// The terminal panel below the files.
     Terminal,
+    /// The chat pane right of the files.
+    Chat,
 }
 
 /// Interface requests whose inputs and layout belong to the frontend.
@@ -67,6 +69,16 @@ pub enum InterfaceAction {
     RecentLocations,
     ChooseTheme,
     About,
+    /// Open the AI Agents dialog: dispatch [`Command::OpenAgents`] and show [`crate::State::agents`].
+    AiAgents,
+    /// Show the chat pane ([`crate::session::ChatCommand::Open`]) and give its composer the keys; from the composer,
+    /// hide it ([`crate::session::ChatCommand::Close`]) and give them back to the editor.
+    AiChat,
+    /// Show the chat pane with its list of conversations, which asks there before it deletes: dispatch the command's
+    /// [`crate::session::ChatCommand`] and give the pane the keys.
+    ChatList(CommandId),
+    /// The open Lineage or Sketch panel takes the keys.
+    FocusAgentPanel,
     OpenInEditor,
     OpenWithDefaultApp,
     CompareWith,
@@ -243,6 +255,65 @@ impl Session {
             CommandId::RecentLocations => return CatalogAction::Interface(InterfaceAction::RecentLocations),
             CommandId::ChooseTheme => return CatalogAction::Interface(InterfaceAction::ChooseTheme),
             CommandId::About => return CatalogAction::Interface(InterfaceAction::About),
+            CommandId::AiFeatures => Command::SetAiFeatures(!state.ai_on()),
+            CommandId::AiAgents => return CatalogAction::Interface(InterfaceAction::AiAgents),
+            CommandId::AiChat => return CatalogAction::Interface(InterfaceAction::AiChat),
+            CommandId::ChatList | CommandId::ChatDelete | CommandId::ChatDeleteAll => return CatalogAction::Interface(InterfaceAction::ChatList(id)),
+            CommandId::FocusAgentPanel => return CatalogAction::Interface(InterfaceAction::FocusAgentPanel),
+            CommandId::WidenChat | CommandId::NarrowChat => return CatalogAction::Interface(InterfaceAction::Resize { panel: Panel::Chat, grow: id == CommandId::WidenChat }),
+            CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::ChatCopySelection
+            | CommandId::ChatApplyChanges | CommandId::ChatUndoChanges | CommandId::ChatAtOnce => {
+                #[cfg(feature = "ai")]
+                match state.chat_command_of(id) {
+                    Some(command) => Command::Chat(command),
+                    None => return CatalogAction::Disabled("Not a chat command"),
+                }
+                #[cfg(not(feature = "ai"))]
+                return CatalogAction::Disabled(crate::session::NO_AI);
+            }
+            #[cfg(feature = "ai")]
+            CommandId::ReloadAgents => Command::ReloadAgents,
+            #[cfg(feature = "ai")]
+            CommandId::OpenResultCode => Command::OpenResultCode,
+            #[cfg(feature = "ai")]
+            CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
+            | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasAttachStop => match crate::session::Session::canvas_command_of(id) {
+                Some(command) => Command::Canvas(command),
+                None => return CatalogAction::Disabled("Not a canvas command"),
+            },
+            #[cfg(not(feature = "ai"))]
+            CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
+            | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasAttachStop => return CatalogAction::Disabled(crate::session::NO_AI),
+            #[cfg(not(feature = "ai"))]
+            CommandId::ReloadAgents | CommandId::OpenResultCode => return CatalogAction::Disabled(crate::session::NO_AI),
+            CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore
+            | CommandId::CancelLineage | CommandId::CloseLineage => {
+                #[cfg(feature = "ai")]
+                match crate::session::Session::lineage_command_of(id) {
+                    Some(command) => Command::Lineage(command),
+                    None => return CatalogAction::Disabled("Not a Lineage command"),
+                }
+                #[cfg(not(feature = "ai"))]
+                return CatalogAction::Disabled(crate::session::NO_AI);
+            }
+            CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::SketchFold | CommandId::CancelSketch | CommandId::CloseSketch => {
+                #[cfg(feature = "ai")]
+                match crate::session::Session::sketch_command_of(id) {
+                    Some(command) => Command::Sketch(command),
+                    None => return CatalogAction::Disabled("Not a Sketch command"),
+                }
+                #[cfg(not(feature = "ai"))]
+                return CatalogAction::Disabled(crate::session::NO_AI);
+            }
+            CommandId::RecordValues | CommandId::CancelRecording | CommandId::RecordingPreviousHit | CommandId::RecordingNextHit => {
+                #[cfg(feature = "ai")]
+                match crate::session::Session::recording_command_of(id) {
+                    Some(command) => Command::Recording(command),
+                    None => return CatalogAction::Disabled("Not a Recording command"),
+                }
+                #[cfg(not(feature = "ai"))]
+                return CatalogAction::Disabled(crate::session::NO_AI);
+            }
             CommandId::CloseWindow => return CatalogAction::Interface(InterfaceAction::CloseWindow),
             CommandId::QuitAll => return CatalogAction::Interface(InterfaceAction::QuitAll),
             CommandId::NewWindow => return CatalogAction::Interface(InterfaceAction::NewWindow),
@@ -535,10 +606,18 @@ pub enum CommandGroup {
     Keybindings,
     /// Project tabs: several projects in one window, as tabs or side by side.
     Projects,
+    /// Lineage: where a value comes from and goes.
+    Lineage,
+    /// The canvas: its stops, and what shows of them.
+    Canvas,
+    /// Sketch: a method retold for one Case, and two Cases compared.
+    Sketch,
+    /// The chat pane: questions about the project, with the code attached to them.
+    Chat,
 }
 
 impl CommandGroup {
-    pub const ALL: [Self; 38] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::Run, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
+    pub const ALL: [Self; 42] = [Self::File, Self::Projects, Self::View, Self::Navigate, Self::Find, Self::Selection, Self::Git, Self::Run, Self::LanguageServers, Self::Sql, Self::Application, Self::Recovery, Self::FileLocation, Self::New, Self::Tabs, Self::Compare, Self::Layout, Self::Appearance, Self::Folding, Self::Hints, Self::Explorer, Self::Csv, Self::Annotations, Self::Branches, Self::GitCompare, Self::Changes, Self::Bookmarks, Self::CodeNavigation, Self::Problems, Self::Lineage, Self::Canvas, Self::Sketch, Self::Chat, Self::FindOptions, Self::Selections, Self::Lines, Self::EditingSettings, Self::ServerSetup, Self::Metadata, Self::Dialect, Self::Keybindings, Self::Terminal];
 
     /// Every group, each menu followed by its submenus: the order the full command menu lists them in.
     pub fn nested() -> Vec<Self> {
@@ -585,6 +664,10 @@ impl CommandGroup {
             Self::Bookmarks => Some(Self::Navigate),
             Self::CodeNavigation => Some(Self::Navigate),
             Self::Problems => Some(Self::Navigate),
+            Self::Lineage => Some(Self::Navigate),
+            Self::Canvas => Some(Self::Navigate),
+            Self::Sketch => Some(Self::Navigate),
+            Self::Chat => Some(Self::View),
             Self::FindOptions => Some(Self::Find),
             Self::Selections => Some(Self::Selection),
             Self::Lines => Some(Self::Selection),
@@ -629,6 +712,10 @@ impl CommandGroup {
             Self::Bookmarks => "Bookmarks",
             Self::CodeNavigation => "Code Navigation",
             Self::Problems => "Problems",
+            Self::Lineage => "Lineage",
+            Self::Canvas => "Canvas",
+            Self::Sketch => "Sketch",
+            Self::Chat => "Chat",
             Self::FindOptions => "Find Options",
             Self::Selections => "Selections and Cursors",
             Self::Lines => "Lines and Indentation",
@@ -699,6 +786,12 @@ impl CommandId {
             Self::ConfigureSqlMetadata | Self::ConnectSqlMetadata | Self::RefreshSqlMetadata | Self::DisconnectSqlMetadata => return G::Metadata,
             Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectSqlite | Self::SqlDialectFollowProject | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectSqlite | Self::ProjectSqlDialectUnset => return G::Dialect,
             Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => return G::Keybindings,
+            Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::CancelLineage | Self::CloseLineage
+            | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => return G::Lineage,
+            Self::FocusAgentPanel | Self::OpenResultCode | Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasAttachStop => return G::Canvas,
+            Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::SketchFold | Self::CancelSketch | Self::CloseSketch => return G::Sketch,
+            Self::AiChat | Self::ChatAddSelection | Self::ChatNew | Self::ChatList | Self::ChatDelete | Self::ChatDeleteAll | Self::CancelChat | Self::ChatCopyAnswer | Self::ChatCopySelection | Self::ChatApplyChanges | Self::ChatUndoChanges | Self::ChatAtOnce | Self::WidenChat | Self::NarrowChat => return G::Chat,
+            Self::ChatAddExplorerEntry => return G::Explorer,
             _ => {}
         }
         match self {
@@ -744,7 +837,13 @@ impl CommandId {
             Self::RunTestAtCaret | Self::RunTestsInFile | Self::RunTestsInDirectory | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
             | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
             | Self::OpenDiffOnMismatch => G::Run,
-            Self::ChooseTheme | Self::About | Self::CloseWindow | Self::QuitAll
+            Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::CancelLineage | Self::CloseLineage
+            | Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasAttachStop
+            | Self::FocusAgentPanel | Self::OpenResultCode | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::SketchFold | Self::CancelSketch | Self::CloseSketch
+            | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => G::Navigate,
+            Self::AiChat | Self::ChatAddSelection | Self::ChatNew | Self::ChatList | Self::ChatDelete | Self::ChatDeleteAll | Self::CancelChat | Self::ChatCopyAnswer | Self::ChatCopySelection | Self::ChatApplyChanges | Self::ChatUndoChanges | Self::ChatAtOnce | Self::WidenChat | Self::NarrowChat => G::View,
+            Self::ChatAddExplorerEntry => G::File,
+            Self::ChooseTheme | Self::About | Self::AiFeatures | Self::AiAgents | Self::ReloadAgents | Self::CloseWindow | Self::QuitAll
             | Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => G::Application,
         }
     }
@@ -752,6 +851,17 @@ impl CommandId {
 
 
 impl CommandId {
+    /// AI commands: hidden from both command menus, and refused, while the AI Features setting is off and in a build
+    /// without the `ai` feature. The setting's own command is not one: it is how they are turned on.
+    pub fn is_ai(self) -> bool {
+        matches!(self, Self::AiAgents | Self::ReloadAgents | Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore
+            | Self::CancelLineage | Self::CloseLineage
+            | Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasAttachStop
+            | Self::FocusAgentPanel | Self::OpenResultCode | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::SketchFold | Self::CancelSketch | Self::CloseSketch
+            | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit
+            | Self::AiChat | Self::ChatAddSelection | Self::ChatAddExplorerEntry | Self::ChatNew | Self::ChatList | Self::ChatDelete | Self::ChatDeleteAll | Self::CancelChat | Self::ChatCopyAnswer | Self::ChatCopySelection | Self::ChatApplyChanges | Self::ChatUndoChanges | Self::ChatAtOnce | Self::WidenChat | Self::NarrowChat)
+    }
+
     /// Lenz commands whose chords still run while the terminal has the keys; every other key goes to its program.
     pub fn passes_terminal_focus(self) -> bool {
         matches!(self, Self::FocusEditor | Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal

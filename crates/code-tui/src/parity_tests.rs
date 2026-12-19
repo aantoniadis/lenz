@@ -6,6 +6,10 @@ mod vim;
 mod setup_and_feedback;
 mod test_runs;
 mod hierarchy_marks;
+#[cfg(feature = "ai")]
+mod agents;
+#[cfg(feature = "ai")]
+mod ai_panes;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use gpui::{AppContext, TestAppContext, VisualTestContext};
@@ -25,10 +29,13 @@ fn menu_path(session: &Session, id: CommandId) -> Vec<usize> {
     let mut parent = None;
     let mut steps = Vec::new();
     for group in group.parent().into_iter().chain([group]) {
+        // The Application group's own commands sit in the root menu, without a row of their own.
+        if group == code_core::actions::CommandGroup::Application && parent.is_none() && session.menu(None).iter().all(|r| r.target != MenuTarget::Group(group)) { continue; }
         steps.push(session.menu(parent).iter().position(|r| r.target == MenuTarget::Group(group)).unwrap());
         parent = Some(group);
     }
-    steps.push(session.menu(parent).iter().position(|r| r.target == MenuTarget::Run(id)).unwrap());
+    // Down skips the root menu's separator.
+    steps.push(session.menu(parent).iter().filter(|r| r.target != MenuTarget::Separator).position(|r| r.target == MenuTarget::Run(id)).unwrap());
     steps
 }
 
