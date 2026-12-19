@@ -22,8 +22,8 @@ use tree_sitter::{Node, ParseOptions, Parser};
 
 use super::{Language, PARSE_LIMIT, config, on_worker, within};
 
-/// The longest argument or default text kept, in characters.
-const MAX_TEXT: usize = 80;
+/// The longest argument or default text kept, in characters. Two texts that differ only after it read as one.
+const MAX_TEXT: usize = 400;
 
 /// What to read in one file.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -171,7 +171,7 @@ fn bash() {
 
 #[test]
 fn long_arguments_are_shortened_to_one_line_and_other_languages_are_not_read() {
-    let text = format!("cost(\n  {},\n  2)\n", "a".repeat(200));
+    let text = format!("cost(\n  {},\n  2)\n", "a".repeat(2 * MAX_TEXT));
     let sites = read(Python, &text, "cost", &[1], None);
     let Use::Call(arguments) = &sites.uses[0] else { panic!() };
     assert_eq!(arguments[0].text.chars().count(), MAX_TEXT);

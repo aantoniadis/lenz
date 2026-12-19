@@ -24,8 +24,8 @@ use tree_sitter::{Node, ParseOptions, Parser, Tree};
 
 use super::{Language, PARSE_LIMIT, config, on_worker, within};
 
-/// The longest type or value text kept, in characters.
-const MAX_TEXT: usize = 80;
+/// The longest type or value text kept, in characters. Two values that differ only after it read as one.
+const MAX_TEXT: usize = 400;
 /// Branches a unit reports, at most.
 const MAX_BRANCHES: usize = 200;
 

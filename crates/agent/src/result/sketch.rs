@@ -126,8 +126,11 @@ pub fn submit(json: &str, unit: &Anchor, case: Option<&Case>, snapshot: &dyn Sna
 pub fn check(submission: &Submission, unit: &Anchor, asked: Option<&Case>, snapshot: &dyn Snapshot, last_attempt: bool) -> Result<Sketch, Refusal> {
     let mut problems = Problems::default();
     let Some(pinned_unit) = pin(unit, "unit", snapshot, &mut problems) else { return Err(Refusal { what: WHAT, problems: problems.0 }) };
-    problems.text("case.subject", &submission.case.subject, CASE, false);
-    problems.text("case.value", &submission.case.value, CASE, false);
+    // The asked Case is as long as the code that passes it.
+    if !asked.is_some_and(|a| same_case(a, &submission.case)) {
+        problems.text("case.subject", &submission.case.subject, CASE, false);
+        problems.text("case.value", &submission.case.value, CASE, false);
+    }
     if let Some(asked) = asked.filter(|a| !same_case(a, &submission.case)) {
         problems.add("case", format!("this retells `{} = {}`; Lenz asked for `{} = {}`: sketch that Case",
             submission.case.subject.trim(), submission.case.value.trim(), asked.subject, asked.value));
@@ -283,6 +286,12 @@ def shipping_cost(order, speed):
         let mut spaced = express();
         spaced["case"] = serde_json::json!({"subject": " speed", "value": "Speed . EXPRESS "});
         assert!(submit(&spaced.to_string(), &unit(), Some(&asked("Speed.EXPRESS")), &files(), false).is_ok(), "spacing is not another Case");
+        // A caller may pass a whole sentence or query: the Case Lenz asked for may be as long as it is.
+        let long = format!("\"{}\"", "weight over 30 and ".repeat(8));
+        spaced["case"] = serde_json::json!({"subject": "speed", "value": long});
+        let sketch = submit(&spaced.to_string(), &unit(), Some(&asked(&long)), &files(), false).expect("the asked Case, whole");
+        assert_eq!(sketch.case.value, long);
+        assert!(submit(&spaced.to_string(), &unit(), None, &files(), false).is_err(), "an Agent's own stays short");
         let mut other_subject = express();
         other_subject["case"]["subject"] = "order".into();
         assert!(submit(&other_subject.to_string(), &unit(), Some(&asked("Speed.EXPRESS")), &files(), false).is_err());

@@ -8,6 +8,8 @@ use crate::session::sketch_demo::{express, pickup, LOCAL, ORDERS, SHIPPING};
 use crate::session::{AgentsPaths, PickerCommand, ScriptedAgent, SketchCommand, TestAgentsHost};
 use lenz_agent::result::sketch::Case;
 
+mod page;
+
 struct Fixture {
     s: Session,
     root: PathBuf,
@@ -17,7 +19,10 @@ struct Fixture {
 fn scripted(answers: Vec<String>) -> Arc<ScriptedAgent> { Arc::new(ScriptedAgent { answers, ..Default::default() }) }
 
 /// A project with shipping.rb open and the caret inside `cost`; a local Agent that answers `answers`.
-fn fixture(d: &Path, answers: Vec<String>) -> Fixture {
+fn fixture(d: &Path, answers: Vec<String>) -> Fixture { project(d, &[("shipping.rb", SHIPPING), ("orders.rb", ORDERS)], 3, answers) }
+
+/// A project of `files` with the first of them open and the caret at its line `line`.
+fn project(d: &Path, files: &[(&str, &str)], line: u32, answers: Vec<String>) -> Fixture {
     let mut s = session(&d.join("session"));
     let paths = AgentsPaths { agents: d.join("config/lenz/agents.toml"), secrets: d.join("config/lenz/secrets.toml") };
     s.set_agents_env(paths.clone(), Arc::new(TestAgentsHost::default()));
@@ -25,15 +30,14 @@ fn fixture(d: &Path, answers: Vec<String>) -> Fixture {
     std::fs::write(&paths.agents, LOCAL).unwrap();
     let root = d.join("project");
     std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("shipping.rb"), SHIPPING).unwrap();
-    std::fs::write(root.join("orders.rb"), ORDERS).unwrap();
+    for (name, text) in files { std::fs::write(root.join(name), text).unwrap(); }
     s.dispatch(Command::OpenRoot(root.clone()));
     // Callers are found in the files listed so far.
     settle(&mut s, |s| s.state().project().is_some_and(|p| !p.refreshing() && matches!(p.coverage(), crate::project::Coverage::Complete(_))));
     let agent = scripted(answers);
     s.set_sketch_env(agent.clone(), None);
-    open(&mut s, Command::Open(root.join("shipping.rb")), "shipping.rb");
-    s.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
+    open(&mut s, Command::Open(root.join(files[0].0)), files[0].0);
+    s.dispatch(Command::GoToLine(LineColumn { line, column: Some(5) }));
     settle(&mut s, |s| s.disabled(CommandId::SketchCase).is_none());
     Fixture { s, root, agent }
 }

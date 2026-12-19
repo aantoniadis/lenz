@@ -928,6 +928,64 @@ end
         }).to_string()
     }
 
+    /// A method as long as real ones get, in TypeScript, whose `rule` is a sentence: two of its Cases differ only in the last
+    /// word. Its callers are in [`CHECKOUT`].
+    pub const PRICING: &str = include_str!("sketch_demo/pricing.ts");
+    pub const GOLD: &str = "\"country in (GR, CY) and weight between 0 and 30 and ordered after 2026-01-01 and tier is gold\"";
+    pub const SILVER: &str = "\"country in (GR, CY) and weight between 0 and 30 and ordered after 2026-01-01 and tier is silver\"";
+    pub const CHECKOUT: &str = "\
+import { Pricing } from \"./pricing\";
+
+export const gold = (p: Pricing, o: Order) => p.quote(o, \"country in (GR, CY) and weight between 0 and 30 and ordered after 2026-01-01 and tier is gold\");
+export const silver = (p: Pricing, o: Order) => p.quote(o, \"country in (GR, CY) and weight between 0 and 30 and ordered after 2026-01-01 and tier is silver\");
+";
+
+    /// `quote` for [`GOLD`] or [`SILVER`]: 25 or 23 lines, with texts and values that do not fit in a row.
+    pub fn priced(rule: &str) -> String {
+        let at = |needle: &str| PRICING.lines().position(|l| l.contains(needle)).map_or(0, |i| i + 1);
+        let gold = rule == GOLD;
+        let mut lines = Vec::new();
+        let mut line = |text: &str, from: &str, to: &str, value: &str| {
+            let mut line = serde_json::json!({"text": text, "origins": [{"start": at(from), "end": at(to)}]});
+            if !value.is_empty() { line["value"] = value.into(); }
+            lines.push(line);
+        };
+        let mut one = |text: &str, from: &str, value: &str| line(text, from, from, value);
+        one("const customer = await this.store.customer(order.customerId);", "const customer =", "{ id: \"c-17\", tier: \"gold\", orders: 14, credit: 0, joined: 2024-03-02 }");
+        one("const lines = order.lines.filter((line) => line.quantity > 0 && !line.cancelled && line.product !== undefined);", "const lines =", "[{ product: \"lamp\", quantity: 2 }, { product: \"rug\", quantity: 1 }, { product: \"shelf\", quantity: 1 }]");
+        one("let goods = 0;", "let goods", "0");
+        one("let weight = 0;", "let weight", "0");
+        one("const notes: string[] = [];", "const notes", "[]");
+        one("for (const line of lines) {", "for (const line of lines) {", "3 times");
+        one("  const price = line.product.salePrice ?? line.product.price;", "const price =", "39.5, then 120, then 64");
+        one("  goods += Math.round(price * 100) * line.quantity;", "goods +=", "7900, then 19900, then 26300");
+        one("  weight += line.product.weight * line.quantity;", "weight += line", "3.2, then 9.2, then 14.2");
+        if gold {
+            one("discount = Math.round(goods * 0.12);", "goods * 0.12", "3156");
+            one("discount += Math.min(Math.round(goods * 0.03), 1500);", "goods * 0.03", "3945");
+            one("notes.push(\"A little extra for a customer of many orders\");", "A little extra", "");
+            one("notes.push(`Gold: ${(discount / 100).toFixed(2)} ${order.currency} off`);", "Gold: ", "\"Gold: 39.45 EUR off\"");
+        } else {
+            one("discount = Math.round(goods * 0.05);", "goods * 0.05", "1315");
+            one("notes.push(`Silver: ${(discount / 100).toFixed(2)} ${order.currency} off`);", "Silver: ", "\"Silver: 13.15 EUR off\"");
+        }
+        one("const zone = await this.zone(order, customer);", "const zone =", "Zone.Country");
+        one("shipping = 350;", "shipping = 350", "350");
+        one("shipping += Math.ceil(weight - 2) * 80;", "* 80", "1390");
+        one("notes.push(`Free delivery from ${FREE_FROM} ${order.currency}`);", "Free delivery", "\"Free delivery from 120 EUR\"");
+        one("shipping = 0;", "      shipping = 0;", "0");
+        one("const taxable = goods - discount + shipping + wrapping;", "const taxable", if gold { "22355" } else { "24985" });
+        one("tax = Math.round(this.rate(zone, customer) * taxable);", "customer) * taxable", if gold { "5365" } else { "5996" });
+        one("const points = Math.floor((goods - discount) / 100);", "const points", if gold { "223" } else { "249" });
+        one("notes.push(`${points} points for the next order`);", "points for the next", "");
+        one("const total = taxable + tax;", "const total", if gold { "27720" } else { "30981" });
+        line("await this.store.remember({ order: order.id, customer: customer.id, rule, total, shipping, discount, wrapping, tax, at: this.clock.now() });", "this.store.remember", "      at: this.clock.now(),", "");
+        line("return { total: total / 100, shipping: shipping / 100, discount: discount / 100, currency: order.currency, notes };", "total: total / 100", "discount: discount / 100,", if gold { "{ total: 277.2, shipping: 0, discount: 39.45, currency: \"EUR\", notes: [\"A little extra for a customer of many orders\", \"Gold: 39.45 EUR off\", \"Free delivery from 120 EUR\"] }" } else { "{ total: 309.81, shipping: 0, discount: 13.15, currency: \"EUR\", notes: [\"Silver: 13.15 EUR off\", \"Free delivery from 120 EUR\"] }" });
+        let faded = [("if (lines.length === 0)", "The order is empty"), ("if (order.voucher)", "takes ${(Math.min"), ("case Zone.Local:", "Delivered today"), ("case Zone.Islands:", "leave Europe"), ("if (order.gift)", "Wrapped for free"), ("customer.credit > 0", "reason: \"quote\""), ("if (late.length", "Ready in")]
+            .map(|(from, to)| serde_json::json!({"start": at(from), "end": at(to)}));
+        serde_json::json!({"case": {"subject": "rule", "value": rule}, "lines": lines, "faded": faded}).to_string()
+    }
+
     /// `cost` for `speed = :pickup`: free.
     pub fn pickup() -> String {
         serde_json::json!({
