@@ -937,6 +937,9 @@ fn chat_changes_are_applied_undone_saved_and_refused_alike_in_both_adapters(cx: 
     assert!(p.both(|s| s.disabled(CommandId::ChatUndoChanges).is_some() && s.disabled(CommandId::ChatApplyChanges).is_none()));
 }
 
+/// The lit line in the code in front, and the values at the ends of lines.
+type EditorMarks = (Option<usize>, Vec<(usize, String)>);
+
 /// What the canvas used last shows and what can be done with it, in the terms both adapters present.
 #[derive(Debug, PartialEq)]
 struct CanvasShown {
@@ -954,7 +957,7 @@ struct CanvasShown {
     /// Why each of its commands is off.
     off: Vec<Option<&'static str>>,
     /// The line pointed at and the values in the file that shows.
-    marks: Option<(Option<usize>, Vec<(usize, String)>)>,
+    marks: Option<EditorMarks>,
 }
 
 fn canvas(s: &Session) -> Option<CanvasShown> {
