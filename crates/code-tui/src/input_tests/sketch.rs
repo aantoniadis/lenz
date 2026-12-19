@@ -219,17 +219,6 @@ fn tui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks() {
     press(&mut a, SketchCommand::Select { run: 0, line: 0 });
     assert_eq!(selected(&a), Some((0, 0)));
 
-    // `f` closes every stretch that does not run and opens them again, as the control over the code does.
-    let open = |a: &App| a.session.state().sketch().unwrap().stretches().iter().map(|k| k.open).collect::<Vec<_>>();
-    let before = open(&a);
-    key(&mut a, KeyCode::Char('f'), KeyModifiers::NONE);
-    if !before.is_empty() {
-        assert_ne!(open(&a), before);
-        draw(&mut a, 120, 30);
-        press(&mut a, SketchCommand::Fold(None));
-        assert_eq!(open(&a), before);
-    }
-
     // A second press at once opens the line's code, and Enter too; the command gives the Sketch the keys back.
     draw(&mut a, 120, 30);
     let at = spot(&a, |c| *c == SketchCommand::Select { run: 0, line: 0 }).unwrap();
@@ -255,6 +244,39 @@ fn tui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks() {
     let screen = draw_screen(&mut a, 120, 30);
     assert!(!a.result_keys() && !screen.contains("What runs") && !screen.contains('×'), "{screen}");
     unchanged(&mut a, &root);
+}
+
+#[test]
+fn tui_sketch_opens_and_closes_what_does_not_run_by_key_press_and_command() {
+    use code_core::session::sketch_demo::GOLD;
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = long_app(dir.path(), GOLD);
+    press_chip(&mut a, Pick::Case(0));
+    settle(&mut a, |a| run_done(a, 0));
+    draw(&mut a, 160, 48);
+    let stretches = |a: &App| a.session.state().sketch().unwrap().stretches().iter().map(|k| (k.lines.start, k.open)).collect::<Vec<_>>();
+    let before = stretches(&a);
+    assert!(before.iter().any(|k| k.1) && before.iter().any(|k| !k.1), "{before:?}");
+    // The row of one turns that one, and back. The first are beside the line that comes from line 66.
+    a.dispatch(Command::Sketch(SketchCommand::Select { run: 0, line: 15 }));
+    draw(&mut a, 160, 48);
+    let one = before.iter().position(|k| spot(&a, |c| *c == SketchCommand::Fold(Some(k.0))).is_some()).expect("a stretch on screen");
+    press(&mut a, SketchCommand::Fold(Some(before[one].0)));
+    let turned: Vec<usize> = stretches(&a).iter().zip(&before).enumerate().filter(|(_, (now, was))| now != was).map(|(i, _)| i).collect();
+    assert_eq!(turned, [one]);
+    draw(&mut a, 160, 48);
+    press(&mut a, SketchCommand::Fold(Some(before[one].0)));
+    assert_eq!(stretches(&a), before);
+    // The key, the control over the method and the command turn all: closed while any is open, else open.
+    let all = |a: &App, open: bool| stretches(a).iter().all(|k| k.1 == open);
+    key(&mut a, KeyCode::Char('f'), KeyModifiers::NONE);
+    assert!(all(&a, false));
+    let screen = draw_screen(&mut a, 160, 48);
+    assert!(screen.contains("Show All Lines") && screen.contains("left out, says the Agent"), "{screen}");
+    press(&mut a, SketchCommand::Fold(None));
+    assert!(all(&a, true));
+    palette(&mut a, "Hide / Show Left Out Lines");
+    assert!(all(&a, false));
 }
 
 #[test]

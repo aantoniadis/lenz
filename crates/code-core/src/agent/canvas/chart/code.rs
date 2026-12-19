@@ -1,7 +1,7 @@
 //! A Sketch's page: its Cases; the method's own code with a line per Case in its gutter, which stops where that Case's lines
 //! come from; and beside it the lines that run. Three parts that scroll by themselves between what stays in place. In a
-//! narrow pane the lines stand alone, and the one the user is on shows its code. Nothing is cut for good: a closed line takes
-//! two rows at most, and the one the user is on stands whole.
+//! narrow pane the lines stand alone, and the one the user is on shows its code. No line of code is cut: it goes on in the
+//! next row. A long value takes two rows until the user is on its line, where it stands whole.
 use std::ops::Range;
 
 use lenz_agent::result::sketch::FadeBy;
@@ -111,7 +111,7 @@ const WINDOW: Sizes = Sizes { left: 30., right: 32., most: WIDEST, two: 700., sh
 const CELLS: Sizes = Sizes { left: 1., right: 2., most: 220., two: 84., share: 0.54, between: 2., chip: 1., chip_pad: [1., 0.], swatch: [2., 1.], after: 1., chip_gap: [1., 0.], part: 1., pad: 1., head: 0., inner: 0.,
     lane: 1.5, lanes: 2., stop: 1., mark: 1., number: 1.5, text: 2., row: [0., 0.], fold: 1., legend: 1., least: 10., tight: 4. };
 
-/// A line of the list that the user is not on takes so many rows, and its value so many.
+/// The value of a line that the user is not on takes so many rows, and so many a Case's name where room is short.
 const CLOSED: usize = 2;
 /// Under the line the user is on, so many lines of its code at most where the code does not stand beside it.
 const BESIDE: usize = 12;
@@ -161,9 +161,9 @@ impl Layer {
 }
 
 impl Pen<'_> {
-    /// A line of code from the row under way on, as far in as it is in the code, at most `most` rows of it. What does not fit
-    /// goes on a little further in. The last row stays under way.
-    fn line(&mut self, tone: Tone, text: &str, spans: &[(Range<usize>, Capture)], most: usize) {
+    /// A line of code from the row under way on, as far in as it is in the code. What does not fit goes on a little further
+    /// in. The last row stays under way.
+    fn line(&mut self, tone: Tone, text: &str, spans: &[(Range<usize>, Capture)]) {
         self.end_row();
         let (text, letter, high) = (text.trim_end(), self.m.width(Face::Code, " "), self.s.row(Face::Code));
         let own = text.len() - text.trim_start_matches(' ').len();
@@ -172,16 +172,12 @@ impl Pen<'_> {
         let whole = deep + self.m.width(Face::Code, code) <= self.w + 0.01;
         let room = (self.w - deep - 2. * letter).max(letter);
         let rows = if whole { std::iter::once(0..code.len()).collect() } else { self.m.wrap(Face::Code, code, room) };
-        let count = rows.len().min(most);
-        for (n, row) in rows.iter().take(count).enumerate() {
+        for (n, row) in rows.iter().enumerate() {
             if n > 0 { self.y += high; }
             let shown = code.get(row.clone()).unwrap_or_default().trim_end();
-            let last = n + 1 == count && rows.len() > count;
-            let words = if last { self.shorten(Face::Code, shown, room) } else { shown.to_owned() };
-            let at = own + row.start..own + row.start + words.trim_end_matches('…').len();
+            let at = own + row.start..own + row.start + shown.len();
             let x = self.x + deep + if n > 0 { 2. * letter } else { 0. };
-            let w = self.piece(x, self.y, Face::Code, tone, &words, cut(spans, &at));
-            self.used = if last { self.w } else { x - self.x + w };
+            self.used = x - self.x + self.piece(x, self.y, Face::Code, tone, shown, cut(spans, &at));
         }
         self.high = high;
     }
@@ -396,7 +392,7 @@ impl Maker<'_> {
             if let Some(by) = line.fade { pen.piece(numbers + digits + if s.cells { 0. } else { (k.text - self.m.width(Face::Code, "×")) / 2. }, y, Face::Code, Tone::Soft, fade_mark(by), Vec::new()); }
             let shown = line.text.get(shared..).unwrap_or_default();
             let spans = cut(view.spans(line.number), &(shared..line.text.len()));
-            pen.line(if line.fade.is_some() { Tone::Soft } else { Tone::Code }, shown, if line.fade.is_some() { &[] } else { &spans }, usize::MAX);
+            pen.line(if line.fade.is_some() { Tone::Soft } else { Tone::Code }, shown, if line.fade.is_some() { &[] } else { &spans });
             pen.end_row();
             let area = Area { x: at.x, y, w: at.w, h: pen.y - y };
             if line.lit {
@@ -541,8 +537,8 @@ impl Maker<'_> {
                 pen.piece(numbers + digits - self.m.width(Face::Code, &number), pen.y, Face::Code, Tone::Number, &number, Vec::new());
                 if more { pen.piece(numbers + digits, pen.y, Face::Code, Tone::Number, "+", Vec::new()); }
             }
+            pen.line(Tone::Code, &retold_text(&cell.text), view.retold(cell.run, cell.line));
             let most = if on { usize::MAX } else { CLOSED };
-            pen.line(Tone::Code, &retold_text(&cell.text), view.retold(cell.run, cell.line), most);
             let case = |run: usize| view.runs.get(run).map(|r| r.case.value.as_str()).filter(|v| v.chars().count() <= 24);
             if row.differs {
                 for (cell, hue) in [(&row.left, 0), (&row.right, 1)] {

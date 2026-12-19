@@ -35,6 +35,7 @@ const NOT_SHOWN: &str = "Compare Cases needs a Sketch shown";
 const BUSY: &str = "Wait for the Sketch to finish";
 const NOT_COMPARING: &str = "Not comparing Cases";
 const NOT_RUNNING: &str = "No Sketch is running";
+const ALL_SHOWN: &str = "No lines of the method are left out";
 
 /// A Sketch command, the same from both adapters' menus, keys and clicks.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +121,7 @@ fn command_of(id: CommandId) -> Option<SketchCommand> {
         CommandId::SketchClass => SketchCommand::OpenClass,
         CommandId::SketchCompare => SketchCommand::Open { compare: true },
         CommandId::SketchEndCompare => SketchCommand::EndCompare,
+        CommandId::SketchFold => SketchCommand::Fold(None),
         CommandId::CancelSketch => SketchCommand::Cancel,
         CommandId::CloseSketch => SketchCommand::Close,
         _ => return None,
@@ -313,7 +315,8 @@ impl Session {
                 (!busy).then_some(NOT_RUNNING)
             }
             SketchCommand::Close => view.is_none().then_some(NO_SKETCH),
-            SketchCommand::Picker(_) | SketchCommand::Ask { .. } | SketchCommand::Select { .. } | SketchCommand::Pick(_) | SketchCommand::Chip(_) | SketchCommand::Fold(_) => None,
+            SketchCommand::Fold(_) => view.map_or(Some(NO_SKETCH), |v| v.stretches().is_empty().then_some(ALL_SHOWN)),
+            SketchCommand::Picker(_) | SketchCommand::Ask { .. } | SketchCommand::Select { .. } | SketchCommand::Pick(_) | SketchCommand::Chip(_) => None,
         }
     }
 

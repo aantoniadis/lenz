@@ -263,14 +263,6 @@ fn gui_sketch_picks_a_case_and_selects_lines_by_keys_and_clicks(cx: &mut TestApp
     v.simulate_mouse_move(gpui::point(l.body.left() + px(2.0), l.body.bottom() - px(2.0)), None, Modifiers::default());
     assert_eq!(f.view.read_with(&v, |r, _| r.agent_hover), None);
 
-    // The lines the Agent left out stand open and a press on their row closes them; the one control opens all.
-    let folds = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().state().sketch().unwrap().stretches().iter().map(|k| k.open).collect::<Vec<_>>());
-    if let Some(at) = spot(&l, |c| matches!(c, SketchCommand::Fold(Some(_)))) {
-        let before = folds(&mut v);
-        v.simulate_click(at, Modifiers::default());
-        assert_ne!(folds(&mut v), before);
-    }
-
     // Enter opens the selected line's code, and the command gives the Sketch the keys back. Escape keeps its tab, as
     // any other; closing the tab closes the Sketch.
     v.simulate_keystrokes("enter");
@@ -452,9 +444,9 @@ fn gui_sketch_cancels_from_the_header_while_the_agent_works(cx: &mut TestAppCont
     unchanged(cx, &f, &root);
 }
 
-#[gpui::test]
-fn gui_sketch_picker_shows_a_long_case_whole_and_a_press_on_any_of_its_rows_picks_it(cx: &mut TestAppContext) {
-    use code_core::session::sketch_demo::{priced, CHECKOUT, PRICING, SILVER};
+/// A method of 180 lines whose Cases are two long ones, with the caret in it.
+fn pricing_fixture(cx: &mut TestAppContext) -> Fixture {
+    use code_core::session::sketch_demo::{CHECKOUT, PRICING};
     let (f, root) = sketch_fixture(cx);
     std::fs::write(root.join("pricing.ts"), PRICING).unwrap();
     std::fs::write(root.join("checkout.ts"), CHECKOUT).unwrap();
@@ -462,6 +454,51 @@ fn gui_sketch_picker_shows_a_long_case_whole_and_a_press_on_any_of_its_rows_pick
     settle(cx, &f, |v| v.session().state().loading().is_none() && v.session().state().current_source().is_some_and(|d| d.source().ends_with("pricing.ts")));
     f.view.update(cx, |v, cx| v.dispatch(Command::GoToLine(lenz_content::goto::LineColumn { line: 12, column: Some(5) }), cx));
     settle(cx, &f, |v| v.session.disabled(CommandId::SketchCase).is_none());
+    f
+}
+
+#[gpui::test]
+fn gui_sketch_opens_and_closes_what_does_not_run_by_key_press_and_command(cx: &mut TestAppContext) {
+    use code_core::session::sketch_demo::{priced, GOLD};
+    let f = pricing_fixture(cx);
+    f.view.update(cx, |r, _| r.session.set_sketch_env(scripted(vec![priced(GOLD)]), None));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1440.0), px(900.0)));
+    open_panel(cx, &mut v, &f, CommandId::SketchCase);
+    v.simulate_keystrokes("enter");
+    settle(cx, &f, |r| run_done(r, 0));
+    let stretches = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.session().state().sketch().unwrap().stretches().iter().map(|k| (k.lines.start, k.open)).collect::<Vec<_>>());
+    let before = stretches(&mut v);
+    assert!(before.iter().any(|k| k.1) && before.iter().any(|k| !k.1), "{before:?}");
+    let click = |v: &mut VisualTestContext, line: Option<u32>| {
+        let l = page(v, &f).unwrap();
+        v.simulate_click(spot(&l, |c| *c == SketchCommand::Fold(line)).unwrap_or_else(|| panic!("no fold {line:?} on the page")), Modifiers::default());
+    };
+    // The row of one turns that one, and back. The first are beside the line that comes from line 66.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Sketch(SketchCommand::Select { run: 0, line: 15 }), cx));
+    let l = page(&mut v, &f).unwrap();
+    let one = before.iter().position(|k| spot(&l, |c| *c == SketchCommand::Fold(Some(k.0))).is_some()).expect("a stretch on the page");
+    click(&mut v, Some(before[one].0));
+    let turned: Vec<usize> = stretches(&mut v).iter().zip(&before).enumerate().filter(|(_, (now, was))| now != was).map(|(i, _)| i).collect();
+    assert_eq!(turned, [one]);
+    click(&mut v, Some(before[one].0));
+    assert_eq!(stretches(&mut v), before);
+    // The key, the control over the method and the command turn all: closed while any is open, else open.
+    let all = |v: &mut VisualTestContext, open: bool| stretches(v).iter().all(|k| k.1 == open);
+    v.simulate_keystrokes("f");
+    assert!(all(&mut v, false));
+    let words = read(&mut v, &f).concat().join("\n");
+    assert!(words.contains("Show All Lines") && words.contains("left out, says the Agent"), "{words}");
+    click(&mut v, None);
+    assert!(all(&mut v, true));
+    choose_menu_command(&mut v, &f, CommandId::SketchFold);
+    assert!(all(&mut v, false));
+}
+
+#[gpui::test]
+fn gui_sketch_picker_shows_a_long_case_whole_and_a_press_on_any_of_its_rows_picks_it(cx: &mut TestAppContext) {
+    use code_core::session::sketch_demo::{priced, SILVER};
+    let f = pricing_fixture(cx);
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(700.0), px(700.0)));
     open_panel(cx, &mut v, &f, CommandId::SketchCase);

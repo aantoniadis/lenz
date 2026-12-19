@@ -85,7 +85,24 @@ pub trait Measure {
 pub struct Columns;
 impl Measure for Columns {
     fn width(&self, _: Face, text: &str) -> f32 { wrap::width(text) as f32 }
-    fn wrap(&self, _: Face, text: &str, room: f32) -> Vec<Range<usize>> { wrapped(text, room.max(1.) as usize) }
+    fn wrap(&self, _: Face, text: &str, room: f32) -> Vec<Range<usize>> {
+        let room = room.max(1.) as usize;
+        let mut rows = wrapped(text, room);
+        // A row does not end inside an operator (`&&`, `!==`, `=>`): all of it goes to the next.
+        let sign = |c: char| "&|=<>!?+-*/:.".contains(c);
+        let mut n = 0;
+        while let (Some(row), Some(_)) = (rows.get(n).cloned(), rows.get(n + 1)) {
+            let part = |at: Range<usize>| text.get(at).unwrap_or_default();
+            let start = row.start + part(row.clone()).trim_end_matches(sign).len();
+            if part(row.end..text.len()).starts_with(sign) && start > row.start && (1..=3).contains(&(row.end - start)) {
+                rows.truncate(n);
+                rows.push(row.start..start);
+                rows.extend(wrapped(part(start..text.len()), room).into_iter().map(|r| start + r.start..start + r.end));
+            }
+            n += 1;
+        }
+        rows
+    }
 }
 
 /// The measures of the page. Areas are as the window has them at the editor's default size; `zoom` is applied at the end.

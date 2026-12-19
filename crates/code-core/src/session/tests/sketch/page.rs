@@ -51,7 +51,9 @@ fn only_stretches_lenz_proved_start_closed_and_each_opens_and_closes() {
     assert_eq!(shown(s), before);
     key(s, "f");
     assert!(shown(s).iter().all(|(_, open)| !open));
-    key(s, "f");
+    assert_eq!((CommandId::SketchFold.label(), s.disabled(CommandId::SketchFold)), ("Hide / Show Left Out Lines", None));
+    let crate::actions::CatalogAction::Command(fold) = s.action(CommandId::SketchFold) else { panic!("{:?}", s.action(CommandId::SketchFold)) };
+    s.command(fold);
     assert!(shown(s).iter().all(|(_, open)| *open));
     // Another Case starts as its own lines ask.
     sketched(s, GOLD, false);
@@ -82,7 +84,7 @@ fn the_method_and_the_lines_that_run_have_their_colours_while_the_file_is_behind
 }
 
 use crate::agent::canvas::chart::code::{board, Board, Layer, Part};
-use crate::agent::canvas::chart::{Columns, Face, Plate, Sheet, Tone};
+use crate::agent::canvas::chart::{Columns, Face, Measure, Plate, Sheet, Tone};
 use crate::agent::sketch::page::Page;
 
 fn cells(s: &Session, w: usize, h: usize) -> Board { board(view(s), [w as f32, h as f32], &Sheet::cells(), &Columns) }
@@ -105,7 +107,7 @@ fn tidy(board: &Board, w: usize) {
 }
 
 #[test]
-fn a_long_sketch_cuts_nothing_the_user_is_on_and_keeps_the_rest_at_two_rows() {
+fn a_long_sketch_cuts_no_line_and_keeps_the_values_the_user_is_not_on_at_two_rows() {
     let d = tempfile::tempdir().unwrap();
     let mut f = pricing(d.path());
     let s = &mut f.s;
@@ -119,6 +121,8 @@ fn a_long_sketch_cuts_nothing_the_user_is_on_and_keeps_the_rest_at_two_rows() {
             let [top, end] = page.runs.at.unwrap();
             let on: String = page.runs.layer.pieces.iter().filter(|p| p.area.y >= top && p.area.y < end && p.tone != Tone::Number).map(|p| p.text.replace(' ', "")).collect();
             let has = |text: &str| on.contains(&text.replace(' ', ""));
+            let cut: Vec<_> = page.runs.layer.pieces.iter().filter(|p| p.face == Face::Code && p.text.ends_with('…')).map(|p| &p.text).collect();
+            assert!(cut.is_empty(), "{width}: {cut:?}");
             assert!(has(&l.text) && l.value.as_ref().is_none_or(|v| has(&v.text)), "{width}: {:?} is not whole in {on}", l.text);
             let number = page.runs.layer.pieces.iter().find(|p| p.area.y >= top && p.tone == Tone::Number).map(|p| p.text.clone());
             assert_eq!(number, Some(l.origins[0].anchor.start.to_string()));
@@ -134,6 +138,20 @@ fn a_long_sketch_cuts_nothing_the_user_is_on_and_keeps_the_rest_at_two_rows() {
     let hidden: Vec<_> = view(s).stretches().into_iter().filter(|k| !k.open).collect();
     for l in view(s).code().iter().filter(|l| !hidden.iter().any(|k| k.lines.start <= l.number && l.number <= k.lines.end)) { assert!(all.contains(&l.text.replace(' ', "")), "line {} is not whole", l.number); }
     assert!(!hidden.is_empty() && hidden.iter().all(|k| all.contains(&k.text().replace(' ', ""))), "{hidden:?}");
+}
+
+#[test]
+fn an_operator_of_the_code_stays_in_one_row() {
+    let code = "if (!line.cancelled && line.product !== undefined || (order) => order.total >= least) total += 1;";
+    let sign = |c: char| "&|=<>!+".contains(c);
+    for room in 8..60 {
+        let rows = Columns.wrap(Face::Code, code, room as f32);
+        assert_eq!(rows.iter().map(|r| &code[r.clone()]).collect::<String>(), code);
+        for r in &rows { assert!(code[r.clone()].trim_end().len() <= room, "{room}: {:?}", &code[r.clone()]); }
+        for r in rows.iter().skip(1) { assert!(!(code[..r.start].ends_with(sign) && code[r.start..].starts_with(sign)), "{room}: {:?}", &code[r.clone()]); }
+    }
+    // A long run of signs is no operator, and breaks where the row ends.
+    assert_eq!(Columns.wrap(Face::Code, &"=".repeat(25), 10.).len(), 3);
 }
 
 #[test]

@@ -520,13 +520,13 @@ Pack, remote confirmation, Agent, checks).
 The page has the look of a canvas. On the left is the method as written, in its syntax colours, with a line for the Case
 in its gutter: thick where its lines run, thin where it passes lines that do not, and a mark where a line of the list
 comes from. On the right is **What runs**: the method retold for that Case, each line with the number it comes from and
-its illustrative value (`e.g. 21`). Cases, lines and values are never cut for good: a long Case stands whole in its chip,
-in as many rows as it takes, a value takes up to two rows, and the line the user is on stands whole.
+its illustrative value (`e.g. 21`). Cases and lines are never cut: a long one goes on in the next row, as
+many as it takes. A long value takes two rows until the user is on its line, where it stands whole.
 
 Lines that do not run are softer and marked, in the method and in the editor's gutter: **×** where Lenz proved it from
 the branches, **~** where only the Agent says so; the last row says what each sign means. Stretches Lenz proved start
 folded into one row (`Lines 35–52 cannot run, proven by Lenz`); those only the Agent leaves out stay open. A press on
-that row, **Hide Left Out** over the method and F open and close them. Selecting a line lights the lines it comes from in
+that row, **Hide Left Out** over the method, F and **Hide / Show Left Out Lines** in the command menu open and close them. Selecting a line lights the lines it comes from in
 the method and in the editor, as a trace lights its stop's line, and a press on a line of the method selects the line that
 comes from it. **Changed since** marks a line whose code was edited.
 

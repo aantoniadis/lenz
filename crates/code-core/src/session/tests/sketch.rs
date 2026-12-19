@@ -119,7 +119,7 @@ fn cases_are_proposed_from_branches_and_callers_and_a_chosen_case_is_sketched_wi
     let d = tempfile::tempdir().unwrap();
     let mut f = fixture(d.path(), vec![express()]);
     let s = &mut f.s;
-    for id in [CommandId::SketchCompare, CommandId::SketchEndCompare, CommandId::CancelSketch, CommandId::CloseSketch] {
+    for id in [CommandId::SketchCompare, CommandId::SketchEndCompare, CommandId::SketchFold, CommandId::CancelSketch, CommandId::CloseSketch] {
         assert!(s.disabled(id).is_some(), "{id:?} waits for a Sketch");
     }
     assert!(CommandId::SketchCase.is_ai());

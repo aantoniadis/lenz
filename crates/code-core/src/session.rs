@@ -1107,6 +1107,8 @@ pub enum CommandId {
     SketchCompare,
     /// Drop the compared Case.
     SketchEndCompare,
+    /// Fold the lines of the Sketch's method that do not run, or open them all.
+    SketchFold,
     /// Stop the running Sketch.
     CancelSketch,
     /// Close the Sketch.
@@ -1382,7 +1384,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 349] = [
+    pub const ALL: [CommandId; 350] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1556,6 +1558,7 @@ impl CommandId {
         Self::SketchClass,
         Self::SketchCompare,
         Self::SketchEndCompare,
+        Self::SketchFold,
         Self::CancelSketch,
         Self::CloseSketch,
         Self::RecordValues,
@@ -1891,6 +1894,7 @@ impl CommandId {
             Self::SketchClass => "Sketch Class for State…",
             Self::SketchCompare => "Compare Cases…",
             Self::SketchEndCompare => "Stop Comparing Cases",
+            Self::SketchFold => "Hide / Show Left Out Lines",
             Self::CancelSketch => "Cancel Sketch",
             Self::CloseSketch => "Close Sketch",
             Self::RecordValues => "Record Values…",
@@ -4796,7 +4800,7 @@ impl Session {
             | CommandId::CancelLineage | CommandId::CloseLineage => self.lineage_disabled(id),
             CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
             | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasAttachStop | CommandId::OpenResultCode | CommandId::FocusAgentPanel => self.canvas_disabled(id),
-            CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
+            CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::SketchFold | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
             CommandId::RecordValues | CommandId::CancelRecording | CommandId::RecordingPreviousHit | CommandId::RecordingNextHit => self.recording_disabled(id),
             CommandId::AiChat | CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::ChatList | CommandId::ChatDelete | CommandId::ChatDeleteAll | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::ChatCopySelection | CommandId::ChatApplyChanges | CommandId::ChatUndoChanges | CommandId::ChatAtOnce
             | CommandId::WidenChat | CommandId::NarrowChat => self.chat_disabled(id),
