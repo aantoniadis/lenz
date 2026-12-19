@@ -95,6 +95,10 @@ On 2026-12-19 the Lineage and the Sketch moved from a bottom panel into an edito
 there (`gui_ai_panes` schema 3): its frames hold the tab alone, without the file's text beside it, so they do not
 compare with the numbers above. Not measured yet: those frames, and the repaint every 80 ms while an Agent works.
 
+The chat's changes are watched after each input, to say which still stand. `chat_changes_release_probe` types 1,000 keys
+a side with the conversation hidden and shown, in alternating blocks, with the most one answer changes (40 files) and 31
+tabs open: a key took 74 µs and 98 µs (p50), 234 and 264 µs (p95). The watch reads no file; it compares the open tabs.
+
 ## AI code understanding — 2026-12-18
 
 Lenz Code with the `ai` feature (Lineage, Sketch, Recording, the AI Agents dialog) against `main`'s merge base

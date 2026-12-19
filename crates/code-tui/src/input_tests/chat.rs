@@ -1150,7 +1150,15 @@ fn tui_chat_changes_are_applied_undone_opened_and_folded_by_clicks_and_the_mode_
     opened(&mut a, "orders.rb");
     assert_eq!(a.focus, Focus::Text);
 
-    // Who applies the changes: a press switches it, in this trusted folder.
+    // Who applies the changes: a press switches it, and says why it stays where the folder is restricted.
+    let trusted = |a: &App| a.session.folder_trust() == Some(code_core::semantics::provider::Trust::Trusted);
+    a.dispatch(Command::SetProjectToolsTrusted(false));
+    settle(&mut a, |a| !trusted(a) && a.session.disabled(CommandId::ServerRuntime).is_none_or(|why| !why.contains("finish saving")));
+    press_control(&mut a, ChatHit::Edits { at_once: false });
+    let said = a.session.state().activity_log().back().cloned();
+    assert!(!a.session.state().chat_at_once() && said.as_ref().is_some_and(|m| m.contains("Trust this folder first")), "{said:?}");
+    a.dispatch(Command::SetProjectToolsTrusted(true));
+    settle(&mut a, trusted);
     press_control(&mut a, ChatHit::Edits { at_once: false });
     draw(&mut a, 120, 30);
     assert!(a.session.state().chat_at_once() && has(&a, ChatHit::Edits { at_once: true }));

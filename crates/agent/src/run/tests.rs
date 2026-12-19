@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use super::*;
 use crate::endpoint::{Message, ToolCall};
-use crate::result::{lineage, tests::{Files, at}};
+use crate::result::{lineage, tests::{Files, at}, Snapshot as _};
 use crate::tools::{Answer, Backend, Request as ToolRequest, Task};
 
 /// A request as the script saw it: its messages, how many tools, its token limit, whether structured.
@@ -161,6 +161,36 @@ fn a_chat_run_reads_then_submits_an_answer_whose_citations_lenz_checks() {
     let outcome = guided(&script, &mut toolbox, Ask { system: "system", question: "Is pickup free?", limits: Limits::new(100_000) }, "PACK", &Cancel::default(), &mut |_| {});
     assert!(matches!(&outcome.ending, Ending::Submitted(Submitted::Answer(a)) if a.cites.len() == 1), "{outcome:?}");
     assert!(matches!(&script.sent.lock().unwrap()[0].0[1], Message::User(text) if text.contains("\"answer\"") && text.contains("\"cites\"")), "the schema is in the question");
+}
+
+#[test]
+fn a_model_behind_an_endpoint_proposes_changes_before_its_answer_and_a_guided_one_has_no_tool_for_it() {
+    use crate::tools::Submitted;
+    let files = files();
+    let chat = Task::Chat { last_attempt: false };
+    let change = |old: &str| format!(r#"{{"file": "shop/shipping.py", "old": "{old}", "new": "return 5"}}"#);
+    let script = Script::new(vec![
+        calls(&[("propose_change", &change("return 9"))], usage(900, 40)),
+        calls(&[("propose_change", &change("return 0"))], usage(1000, 60)),
+        calls(&[("submit_answer", r#"{"answer": "Pickup costs 5 now.", "cites": [{"file": "shop/shipping.py", "start": 3, "end": 3}]}"#)], usage(1100, 60)),
+    ]);
+    let mut toolbox = Toolbox::new(chat.clone(), &Reader, &files, &lineage::NoEvidence);
+    let ask = || Ask { system: "system", question: "Make pickup cost 5", limits: Limits::new(100_000) };
+    let outcome = explore(&script, &mut toolbox, ask(), &Cancel::default(), &mut |_| {});
+    assert!(matches!(outcome.ending, Ending::Submitted(Submitted::Answer(_))), "{outcome:?}");
+    {
+        let sent = script.sent.lock().unwrap();
+        assert!(matches!(sent[1].0.last(), Some(Message::Tool { is_error: true, .. })), "text that is not there is refused: {:?}", sent[1].0.last());
+        assert!(matches!(sent[2].0.last(), Some(Message::Tool { is_error: false, .. })), "{:?}", sent[2].0.last());
+    }
+    let text = toolbox.with_changes().text("shop/shipping.py").unwrap();
+    assert!(text.contains("return 5") && !text.contains("return 0"), "{text}");
+    assert!(files.text("shop/shipping.py").unwrap().contains("return 0"), "the project is as it was");
+
+    let script = Script::new(vec![says(r#"{"answer": "Set it to 5.", "cites": []}"#, usage(500, 100))]);
+    let mut toolbox = Toolbox::new(chat, &Reader, &files, &lineage::NoEvidence);
+    guided(&script, &mut toolbox, ask(), "PACK", &Cancel::default(), &mut |_| {});
+    assert_eq!(script.sent.lock().unwrap()[0].1, 0, "no tools");
 }
 
 #[test]

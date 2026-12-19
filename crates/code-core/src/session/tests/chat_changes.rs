@@ -52,6 +52,15 @@ fn at_once(s: &mut Session) {
 /// The text of `file` as a tab has it.
 fn draft(f: &Fixture, file: &str) -> String { f.s.agent_workspace().unwrap().text_of(file).unwrap().to_string() }
 
+/// Takes what still comes in for `ms`: for what must not happen, which has no state to wait for.
+fn drain(s: &mut Session, ms: u64) {
+    let until = std::time::Instant::now() + Duration::from_millis(ms);
+    while std::time::Instant::now() < until {
+        while let Ok(c) = s.completions().try_recv() { s.dispatch(c); }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
 fn message(s: &Session) -> &str { s.state().messages.last().map_or("", |m| m) }
 
 /// Types `text` at the start of line `line` of the file shown.
@@ -182,6 +191,7 @@ fn what_a_stopped_question_had_changed_is_shown_or_dropped_but_never_applied() {
     agent(&mut f, &[INTEGER], vec![answer("Done.", &[("cart.rb", 900, 901)])]);
     ask(&mut f.s, "Make qty strict");
     settle(&mut f.s, |s| !last(s).status.running());
+    drain(&mut f.s, 300);
     assert_eq!((last(&f.s).answer.as_deref(), states(&f.s)), (Some("Done."), vec![Proposed]));
     assert_eq!(draft(&f, "cart.rb"), CART);
 
@@ -191,6 +201,7 @@ fn what_a_stopped_question_had_changed_is_shown_or_dropped_but_never_applied() {
     ask(&mut f.s, "Again");
     sent(&mut f, 1);
     chat(&mut f.s, ChatCommand::Cancel);
+    drain(&mut f.s, 300);
     assert!(last(&f.s).changes.is_empty());
     assert_eq!(draft(&f, "cart.rb"), CART);
 }
@@ -209,13 +220,13 @@ fn the_next_question_says_what_became_of_the_last_changes() {
     assert!(asked(&f)[2].contains(&format!("In the project now: {place}.")), "{}", asked(&f)[2]);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_link_into_gits_own_files_is_never_changed() {
     let d = tempfile::tempdir().unwrap();
     let mut f = proposing(d.path(), &[("settings", "a", "b")]);
     std::fs::create_dir_all(f.root.join(".git")).unwrap();
     std::fs::write(f.root.join(".git/config"), "a\n").unwrap();
-    #[cfg(unix)]
     std::os::unix::fs::symlink(f.root.join(".git/config"), f.root.join("settings")).unwrap();
     answered(&mut f.s, "Change it");
     assert_eq!(states(&f.s), [Proposed]);
@@ -266,4 +277,36 @@ fn a_file_with_windows_line_endings_keeps_them() {
     assert_eq!(std::fs::read_to_string(f.root.join("win.rb")).unwrap(), "one\r\n2\r\nmore\r\nthree\r\n");
     run(&mut f.s, None, true);
     settle(&mut f.s, |s| states(s) == [Undone]);
+}
+
+/// What typing costs while a conversation with changes is shown, against the same conversation hidden: 40 changed files
+/// (the most one answer has), 31 tabs. `cargo test --locked --release -p code-core chat_changes_release_probe -- --ignored --nocapture`
+#[test]
+#[ignore = "explicit release probe of typing beside shown changes"]
+fn chat_changes_release_probe() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = proposing(d.path(), &[]);
+    let names: Vec<String> = (0..40).map(|n| format!("lib/part_{n:02}.rb")).collect();
+    for name in &names { std::fs::write(f.root.join(name), format!("# a line of the file\n{}", "total = total + 1\n".repeat(400))).unwrap(); }
+    let changes: Vec<_> = names.iter().map(|name| (name.as_str(), "# a line of the file", "# another line")).collect();
+    agent(&mut f, &changes, vec![answer("Done.", &[])]);
+    answered(&mut f.s, "Change them all");
+    assert_eq!(states(&f.s).len(), 40);
+    for name in &names[..30] { open(&mut f.s, Command::OpenRetained(f.root.join(name)), name); }
+    drain(&mut f.s, 500);
+    let mut times = [Vec::new(), Vec::new()];
+    for block in 0..40 {
+        let shown = block % 2;
+        f.s.state.chat.as_mut().unwrap().shown = shown == 1;
+        for _ in 0..50 {
+            let start = std::time::Instant::now();
+            f.s.dispatch(Command::InsertText { text: "x".into(), kind: crate::text::EditKind::Typing });
+            times[shown].push(start.elapsed().as_secs_f64() * 1e6);
+        }
+        drain(&mut f.s, 60);
+    }
+    assert!(draft(&f, &names[29]).contains(&"x".repeat(2000)), "every key was typed");
+    let of = |times: &mut Vec<f64>| { times.sort_by(f64::total_cmp); json!({"p50_us": times[times.len() / 2], "p95_us": times[times.len() * 95 / 100], "max_us": times[times.len() - 1]}) };
+    let [hidden, shown] = &mut times;
+    eprintln!("CHAT_CHANGES_PROBE {}", json!({"workload_version": 1, "files": 40, "tabs": 31, "keys": 1000, "hidden": of(hidden), "shown": of(shown)}));
 }
