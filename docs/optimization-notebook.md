@@ -63,7 +63,9 @@ off as on a first start. The rounds' medians, baseline then candidate:
 - Stripped, `lenz-code` is 107.5 MB and `lenz-code-tui` 80.2 MB, 0.8 MB more each.
 - The frame, text and layout probes repeat the figures above: layout at most 2.4 ms, placing the text 0.12 ms.
 
-Not measured: why ten tabs hold 1.5 MiB and the terminal app's first content takes 1 ms more, the whole performance suite,
+Not measured: why ten tabs hold 1.5 MiB and the terminal app's first content takes 1 ms more, confirming a canvas's calls
+in a project with a very large index (each name that its line does not settle is looked up in all of it, on a worker), the
+whole performance suite,
 frames on a physical display, GPU memory, macOS and Windows.
 
 ## Conversations, results in tabs, the Agent's changes — 2026-12-19

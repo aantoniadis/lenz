@@ -479,7 +479,8 @@ Guided mode has no tools, so it cannot draw. A chat keeps up to 16 canvases.
 - **The lines.** The longest way is the trunk at the left, the others run beside it, at most 12; in a trace that has more,
   those share the last place. A way is solid where Lenz finds the hand-off in the code and hollow (`┊` in the TUI) where
   only the Agent says so; a key under the last stop says which is which. A call counts when it is written on something
-  named after the type or file of the function it goes to, within them, or when no other function has that name. Steps
+  named after the type or file of the function it goes to, within them, or when that is the only function of its name in
+  Lenz's index. It is a check of the text: a variable named after one type that holds another can still mislead it. Steps
   inside one function are not calls, so ways between them stay hollow. A check that can end early is closed into one row
   under its stop, and a loop says which stop it goes back to.
 - **A stop** has its name, its value and its file and line. Opened, it shows the lines of code around it in their syntax
