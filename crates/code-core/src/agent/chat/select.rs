@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn a_wrapped_paragraph_copies_as_one_line_and_code_keeps_its_lines() {
         let view = chat("The quantity arrives as text, so it is cast before it multiplies.\n\n- a first point that is long enough to wrap\n- second\n\n```ruby\ncount = qty.to_i\nreturn if count <= 0\n```");
-        let rows = transcript(&view, None, 24);
+        let rows = transcript(&view, &[], 24);
         let last = rows.len() - 1;
         let all = select(&rows, 24, (0, 0), (last, rows[last].text.len()));
         assert_eq!(all.text(&rows).as_deref(), Some("Why is the cast there at all?\n\nThe quantity arrives as text, so it is cast before it multiplies.\n\n  • a first point that is long enough to wrap\n  • second\n\ncount = qty.to_i\nreturn if count <= 0"));
@@ -138,7 +138,7 @@ mod tests {
         assert_eq!((Selection::within(span, wraps - 1, &rows[wraps - 1]), Selection::within(span, wraps, &rows[wraps]), Selection::within(span, wraps + 1, &rows[wraps + 1])), (Some(4..rows[wraps - 1].text.len()), Some(4..8), None));
         // A word too long for a row is broken without a space.
         let view = chat("see https://example.test/a/very/long/path/to/a/page here");
-        let rows = transcript(&view, None, 16);
+        let rows = transcript(&view, &[], 16);
         let first = row(&rows, "see");
         assert_eq!(Selection::press(&rows, 16, Spot { row: first, at: 0 }, 3, None).text(&rows).as_deref(), Some("see https://example.test/a/very/long/path/to/a/page here"));
     }
@@ -146,7 +146,7 @@ mod tests {
     #[test]
     fn presses_select_a_word_and_a_paragraph_and_a_press_alone_selects_nothing() {
         let view = chat("It is cast with to_i before it multiplies the price.\n\nAnd 日本 too.");
-        let rows = transcript(&view, None, 20);
+        let rows = transcript(&view, &[], 20);
         let at = row(&rows, "to_i");
         let spot = Spot { row: at, at: rows[at].text.find("to_i").unwrap() + 1 };
         let one = Selection::press(&rows, 20, spot, 1, None);
@@ -166,19 +166,19 @@ mod tests {
     #[test]
     fn a_selection_goes_when_what_it_covers_changes_and_stays_when_rows_are_added() {
         let mut view = chat("It is cast.");
-        let rows = transcript(&view, None, 20);
+        let rows = transcript(&view, &[], 20);
         let at = row(&rows, "It is");
         let picked = select(&rows, 20, (at, 0), (at, 5));
         let mut next = Turn::new(2, "And then?".into(), Vec::new());
         next.status = Status::Asking { agent: "local".into() };
         view.push(next);
-        let more = transcript(&view, None, 20);
+        let more = transcript(&view, &[], 20);
         assert_eq!(picked.text(&more).as_deref(), Some("It is"));
         let newest = row(&more, "Asking");
         let working = select(&more, 20, (newest, 0), (newest, 6));
         view.turns[1].status = Status::Cancelled;
-        assert_eq!(working.text(&transcript(&view, None, 20)), None);
-        assert_eq!(picked.text(&transcript(&view, None, 9)), None, "laid out in other columns");
+        assert_eq!(working.text(&transcript(&view, &[], 20)), None);
+        assert_eq!(picked.text(&transcript(&view, &[], 9)), None, "laid out in other columns");
         assert_eq!(picked.text(&[]), None);
     }
 }

@@ -40,6 +40,8 @@ pub(super) struct Pending {
     agent: Agent,
     folder: Option<PathBuf>,
     then: Then,
+    /// What it does when nothing is sent.
+    unsent: Box<dyn FnOnce(&mut Session) + Send>,
 }
 
 impl Env {
@@ -86,9 +88,8 @@ impl Session {
     pub(super) fn set_ai_features(&mut self, on: bool) -> Effect {
         if self.state.settings.ai_features == on || self.disabled(CommandId::AiFeatures).is_some() { return Effect::default(); }
         if !on {
-            // Closing the Lineage stops its Recording; the Sketch closes its picker.
-            self.close_lineage();
-            self.close_sketch();
+            // Closing a Lineage stops its Recording; a Sketch closes its picker.
+            self.close_results();
             self.close_chat();
             self.close_agents();
             if self.state.consent.is_some() { self.drop_consent(); }
@@ -253,15 +254,15 @@ impl Session {
     /// An AI command's way to an Agent: reads `agents.toml` (an AI command is the only time Lenz does), lets the
     /// project's rules choose the Agent (`Err`: why none can run here), then runs `then` with it, at once when the code
     /// stays on this computer or the project agreed to the Agent's destination, otherwise once the user answers the
-    /// first-send confirmation, which names what is sent (`what`) and where. Cancel sends nothing.
-    pub(crate) fn ask_agent(&mut self, feature: Feature, what: &str, then: impl FnOnce(&mut Session, Agent) -> Effect + Send + 'static) -> Result<Effect, String> {
+    /// first-send confirmation, which names what is sent (`what`) and where. Cancel sends nothing, and runs `unsent`.
+    pub(crate) fn ask_agent(&mut self, feature: Feature, what: &str, unsent: impl FnOnce(&mut Session) + Send + 'static, then: impl FnOnce(&mut Session, Agent) -> Effect + Send + 'static) -> Result<Effect, String> {
         let (config, agent) = self.choose_agent_in(feature)?;
         let folder = self.agents_folder();
         if config.agreed(&agent, folder.as_deref()) { return Ok(then(self, agent)); }
-        // One confirmation waits at a time: a chat question whose confirmation this one replaces sends nothing.
-        if self.agents_env.pending.is_some() { self.chat_consent_cancelled(); }
+        // One confirmation waits at a time: the question whose confirmation this one replaces sends nothing.
+        if let Some(replaced) = self.agents_env.pending.take() { (replaced.unsent)(self); }
         self.state.consent = Some(lenz_agent::policy::consent_text(feature, &agent, folder.as_deref(), what));
-        self.agents_env.pending = Some(Pending { agent, folder, then: Box::new(then) });
+        self.agents_env.pending = Some(Pending { agent, folder, then: Box::new(then), unsent: Box::new(unsent) });
         Ok(Effect { repaint: true, ..Effect::default() })
     }
 
@@ -301,10 +302,7 @@ impl Session {
         let repaint = Effect { repaint: true, ..Effect::default() };
         if choice == ConsentChoice::Cancel {
             self.state.messages.push(format!("Nothing was sent to {}", pending.agent.id));
-            self.lineage_consent_cancelled();
-            self.sketch_consent_cancelled();
-            self.recording_consent_cancelled();
-            self.chat_consent_cancelled();
+            (pending.unsent)(self);
             return repaint;
         }
         if let Some(folder) = &pending.folder {
@@ -313,6 +311,7 @@ impl Session {
             let project = lenz_agent::policy::with_destination(&config, folder, &pending.agent.destination());
             if let Err(why) = lenz_agent::store::set_project(&paths.agents, &project) {
                 self.state.messages.push(format!("Nothing was sent: Lenz could not keep your answer in {} ({why})", lenz_agent::config::FILE));
+                (pending.unsent)(self);
                 return repaint;
             }
             let (config, _) = setup::load(&paths.agents);
@@ -330,7 +329,7 @@ impl Session {
     /// [`Self::agent_sends_for_test`].
     #[cfg(any(test, feature = "test-support"))]
     pub fn ask_agent_for_test(&mut self, feature: Feature, what: &str) -> Result<(), String> {
-        self.ask_agent(feature, what, |s, agent| {
+        self.ask_agent(feature, what, |_| {}, |s, agent| {
             s.agents_env.sent.push(agent.id);
             Effect { repaint: true, ..Effect::default() }
         }).map(|_| ())

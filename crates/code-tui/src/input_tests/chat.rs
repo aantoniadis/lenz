@@ -879,14 +879,14 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
     a.dispatch(Command::Terminal(code_core::terminal::Command::Hide));
     draw(&mut a, 120, 30);
 
-    // Sketch takes the Lineage's tab and gives its chips the keys; a Case picked there is sketched, and
-    // the Lineage's card keeps what it said and the way back to it.
+    // Sketch opens beside the Lineage and gives its chips the keys; a Case picked there is sketched, and the Lineage's
+    // card still says what that shows.
     a.dispatch(Command::OpenRetained(root.join("shipping.rb")));
     opened(&mut a, "shipping.rb");
     a.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
     settle(&mut a, |a| a.session.disabled(CommandId::SketchCase).is_none());
     press_control(&mut a, sketch);
-    assert!(a.modal.is_none() && a.result_keys() && !a.chat_has_keys() && a.session.state().lineage().is_none());
+    assert!(a.modal.is_none() && a.result_keys() && !a.chat_has_keys() && a.session.state().lineage().is_some());
     settle(&mut a, |a| a.session.state().sketch().is_some_and(|v| !v.cases.loading));
     let screen = draw_screen(&mut a, 120, 30);
     assert!(!pane(&a, &screen).contains("Open Sketch"), "no card before a Case is picked");
@@ -896,12 +896,12 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
     press(&mut a, KeyCode::Enter);
     settle(&mut a, |a| a.session.state().sketch().is_some_and(|v| v.runs[0].status == Status::Done));
     let screen = draw_screen(&mut a, 120, 30);
-    assert!(a.result_keys() && !a.chat_has_keys() && a.session.state().lineage().is_none());
+    assert!(a.result_keys() && !a.chat_has_keys() && a.session.state().lineage().is_some());
     let shown = pane(&a, &screen);
     assert!(shown.contains("4 steps") && shown.contains("Sketch  cost for") && shown.contains("Open Sketch") && shown.contains("Open Lineage"), "{shown}");
 
-    // The Lineage's card opens it again in the Sketch's place with the keys, and the Sketch's card the Sketch; no Agent
-    // runs. With its tab closed, Go to Canvas or Sketch brings the last one back.
+    // The Lineage's card brings it to the front with the keys, and the Sketch's card the Sketch; no Agent runs. With both
+    // tabs closed, Go to Canvas or Sketch brings the last one back.
     let sketch_card = a.session.state().card_control_for_test(CardKind::Sketch);
     let panels = |a: &mut App, height: u16| { draw(a, 120, height); (!a.layout.canvases.is_empty(), !a.layout.sketch.is_empty(), a.result_keys(), a.chat_has_keys()) };
     let asked = (tracer.asked.lock().unwrap().len(), sketcher.asked.lock().unwrap().len());
@@ -909,10 +909,11 @@ fn tui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards() 
     assert_eq!(panels(&mut a, 30), (true, false, true, false));
     press_control(&mut a, sketch_card);
     assert_eq!(panels(&mut a, 30), (false, true, true, false));
-    a.run(CommandId::Close);
+    a.run(CommandId::CloseSketch);
+    a.run(CommandId::CloseLineage);
     assert_eq!(panels(&mut a, 30), (false, false, false, false));
     a.run(CommandId::FocusAgentPanel);
-    assert_eq!(panels(&mut a, 30), (false, true, true, false));
+    assert_eq!(panels(&mut a, 30), (true, false, true, false));
     assert_eq!((tracer.asked.lock().unwrap().len(), sketcher.asked.lock().unwrap().len()), asked);
 
     // Behind a file, which the chat follows: a pane at its narrowest wraps the asks; a short one drops them before the references and keeps the composer.

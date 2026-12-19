@@ -131,8 +131,8 @@ pub(crate) struct SavedTurn {
 }
 
 impl SavedTurn {
-    /// The turns of `view`. `open` is the open Lineage or Sketch as it would be kept if it closed now.
-    pub(crate) fn all(view: &ChatView, open: Option<&(Card, Option<Kept>)>) -> Vec<SavedTurn> {
+    /// The turns of `view`. `open`: its open Lineages and Sketches as they would be kept if they closed now.
+    pub(crate) fn all(view: &ChatView, open: &[(Card, Option<Kept>)]) -> Vec<SavedTurn> {
         view.turns.iter().enumerate().map(|(n, turn)| {
             let whole = |name: &str| turn.whole.iter().find(|w| w.0 == name).map(|w| w.1.clone());
             let canvas = |name: &str| {
@@ -143,7 +143,7 @@ impl SavedTurn {
                 return SavedTurn { drawn: turn.drawn.iter().map(|name| SavedCanvas { name: name.clone(), canvas: canvas(name) }).collect(), ..SavedTurn::of(turn) };
             };
             let key = (card.kind, card.view);
-            let (card, words, kept) = match open.filter(|(now, _)| (now.kind, now.view) == key) {
+            let (card, words, kept) = match open.iter().find(|(now, _)| (now.kind, now.view) == key) {
                 Some((now, kept)) => (now, kept.as_ref().and_then(Kept::told), kept.as_ref()),
                 None => (card, turn.words.clone(), view.kept.iter().find(|k| k.key() == key)),
             };
@@ -371,7 +371,7 @@ mod tests {
 
     fn saved(title: &str, used: u64, turns: &[Turn]) -> Saved { of(title, used, &ChatView { turns: turns.to_vec(), ..ChatView::new() }) }
 
-    fn of(title: &str, used: u64, view: &ChatView) -> Saved { Saved { title: title.into(), used, turns: SavedTurn::all(view, None) } }
+    fn of(title: &str, used: u64, view: &ChatView) -> Saved { Saved { title: title.into(), used, turns: SavedTurn::all(view, &[]) } }
 
     /// A drawing of one stop after the other, whose first says `text`.
     fn drawn(name: &str, text: &str) -> Drawn {
@@ -493,7 +493,7 @@ mod tests {
             let back = load(&kept(d.path(), |turns| change(&mut turns[1]["drawn"][0]["canvas"]))).unwrap().1;
             assert_eq!(names(&back), ["b", "trace:3"], "{what}");
             let view = ChatView { turns: back.turns, canvases: back.canvases, ..ChatView::new() };
-            let rows: Vec<_> = rows::transcript(&view, None, 60).into_iter().filter(|r| r.text.contains("Open")).map(|r| r.text.trim().to_owned()).collect();
+            let rows: Vec<_> = rows::transcript(&view, &[], 60).into_iter().filter(|r| r.text.contains("Open")).map(|r| r.text.trim().to_owned()).collect();
             assert!(rows.len() == 2 && rows[0].contains("How b works"), "{what}: {rows:?}");
 
             let back = load(&kept(d.path(), |turns| change(&mut turns[3]["card"]["canvas"]))).unwrap().1;
@@ -519,7 +519,7 @@ mod tests {
             let (was, (header, back)) = (turns(&file), load(&file).unwrap());
             let mut files = Files::from([(1, File { path: file.clone(), stamp: header.stamp })]);
             let view = ChatView { turns: back.turns, canvases: back.canvases, ..ChatView::new() };
-            save(&mut files, 1, d.path(), Saved { title: "t".into(), used: 1, turns: SavedTurn::all(&view, None) }).unwrap();
+            save(&mut files, 1, d.path(), Saved { title: "t".into(), used: 1, turns: SavedTurn::all(&view, &[]) }).unwrap();
             let now = turns(&files[&1].path);
             assert_eq!((&now[1]["drawn"][0], &now[3]["card"]["canvas"]), (&was[1]["drawn"][0], &was[3]["card"]["canvas"]), "{what}");
         }

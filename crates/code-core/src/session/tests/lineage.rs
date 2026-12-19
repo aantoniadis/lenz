@@ -10,7 +10,7 @@ use lenz_agent::result::lineage::Direction;
 use std::sync::atomic::Ordering;
 
 use crate::session::lineage_demo::{answer, CART, LOCAL, ORDERS};
-const REMOTE: &str = "default = \"router\"\n[agents.router]\nkind = \"openai-compatible\"\nbase_url = \"https://openrouter.ai/api/v1\"\nmodel = \"m\"\napi_key_env = \"OPENROUTER_API_KEY\"\n";
+pub(super) const REMOTE: &str = "default = \"router\"\n[agents.router]\nkind = \"openai-compatible\"\nbase_url = \"https://openrouter.ai/api/v1\"\nmodel = \"m\"\napi_key_env = \"OPENROUTER_API_KEY\"\n";
 
 struct Fixture {
     s: Session,
@@ -65,8 +65,8 @@ fn a_question_runs_the_agent_in_its_own_tab_and_its_steps_lead_to_their_code() {
     assert_eq!(view(s).title(), "Where did count come from?");
     assert!(view(s).status.running());
     // It has a tab of its own from the start; nothing that needs a text works in it.
-    assert_eq!((s.state().result_tab().map(Tab::title), s.state().result_pane(), s.state().result_active()), (Some("Trace back: count".into()), Some(0), true));
-    assert!(s.state().current().is_none() && s.state().loading().is_none() && !s.state().tab_dirty(s.state().result_tab().unwrap().id()));
+    assert_eq!((result_tab(s).map(Tab::title), result_pane(s), s.state().result_active()), (Some("Trace back: count".into()), Some(0), true));
+    assert!(s.state().current().is_none() && s.state().loading().is_none() && !s.state().tab_dirty(result_tab(s).unwrap().id()));
     for id in [CommandId::Save, CommandId::FindInFile, CommandId::Reload, CommandId::Undo, CommandId::Copy, CommandId::SelectAll, CommandId::ToggleBookmark, CommandId::AnnotateBlame, CommandId::Definition] {
         assert!(s.disabled(id).is_some(), "{id:?} needs a text");
     }
@@ -94,7 +94,7 @@ fn a_question_runs_the_agent_in_its_own_tab_and_its_steps_lead_to_their_code() {
     // Enter opens the step's code at its line; the result stays in its tab.
     assert_eq!(s.action(CommandId::OpenResultCode), crate::actions::CatalogAction::Command(Command::OpenResultCode));
     open(s, Command::OpenResultCode, "cart.rb");
-    assert_eq!((s.state().selection().map(|c| s.state().current().unwrap().line_of(c.head)), s.state().result_pane()), (Some(2), None));
+    assert_eq!((s.state().selection().map(|c| s.state().current().unwrap().line_of(c.head)), result_pane(s)), (Some(2), None));
     // The pointer and the values so far, at their lines in the open tab.
     let tab = s.state().active().map(|t| t.id).expect("cart.rb");
     assert_eq!(s.state().lineage_pointer(tab), Some(2), "line 3, counted from 0");
@@ -108,7 +108,7 @@ fn a_question_runs_the_agent_in_its_own_tab_and_its_steps_lead_to_their_code() {
     assert_eq!((s.state().lineage_chips(tab).iter().map(|c| c.line).collect::<Vec<_>>(), s.state().lineage_pointer(tab)), (vec![3], Some(2)));
 
     s.dispatch(Command::Lineage(LineageCommand::Close));
-    assert!(s.state().lineage().is_none() && s.state().result_tab().is_none(), "the tab goes with it");
+    assert!(s.state().lineage().is_none() && result_tab(s).is_none(), "the tab goes with it");
     assert!(s.disabled(CommandId::CloseLineage).is_some());
     assert!(s.state().current_source().is_some_and(|d| d.source().ends_with("orders.rb")), "the file in front stays");
 }
@@ -123,7 +123,7 @@ fn the_results_tab_closes_splits_and_is_never_restored() {
     ask(s);
     settle(s, |s| matches!(view(s).status, Status::Asking { .. }));
     s.dispatch(Command::Close);
-    assert!(s.state().lineage().is_none() && s.state().result_tab().is_none());
+    assert!(s.state().lineage().is_none() && result_tab(s).is_none());
     settle(s, |s| s.state().current_source().is_some_and(|d| d.source().ends_with("cart.rb")));
     f.agent.hold.store(false, Ordering::Relaxed);
     ask(s);
@@ -131,22 +131,21 @@ fn the_results_tab_closes_splits_and_is_never_restored() {
     // Split, the result goes to the new pane and its code stays; a step's code opens beside it.
     s.dispatch(Command::Split(Split::Columns));
     settle(s, |s| s.state().loading().is_none() && s.state().shown(0).is_some_and(|t| s.state().view(t.id()).is_some()));
-    assert_eq!((s.state().result_pane(), s.state().focused_pane(), s.state().tabs.len()), (Some(1), 1, 2));
+    assert_eq!((result_pane(s), s.state().focused_pane(), s.state().tabs.len()), (Some(1), 1, 2));
     s.dispatch(Command::Canvas(CanvasCommand::Select(0)));
     open(s, Command::OpenResultCode, "orders.rb");
-    assert_eq!((s.state().result_pane(), s.state().focused_pane()), (Some(1), 0));
-    // A new question takes the same tab, where it is.
+    assert_eq!((result_pane(s), s.state().focused_pane()), (Some(1), 0));
+    // A new question opens where the first one shows.
     back(s, "orders.rb");
     s.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(12) }));
-    let before = s.state().result_tab().map(Tab::id);
     ask(s);
-    assert_eq!((s.state().result_tab().map(Tab::id), s.state().result_active(), s.state().result_tab().map(Tab::title)), (before, true, Some("Trace back: params".into())));
+    assert_eq!((s.state().focused_pane(), s.state().active().map(Tab::title), s.state().tabs.iter().filter(|t| t.is_result()).count()), (1, Some("Trace back: params".into()), 2));
     s.capture_workspace();
     let kept = s.state().places.workspace.clone().expect("a workspace");
     assert!(kept.tabs.iter().all(|t| !t.path.to_string_lossy().contains("lenz:")), "{kept:?}");
     s.dispatch(Command::OpenRoot(d.path().join("session")));
     settle(s, |s| s.state().project.as_ref().is_some_and(|p| p.root().ends_with("session")));
-    assert!(s.state().lineage().is_none() && s.state().result_tab().is_none(), "another folder's result goes");
+    assert!(s.state().lineage().is_none() && result_tab(s).is_none(), "another folder's result goes");
 }
 
 /// An Agent with Lenz's tools reads what it needs, so no code goes; a guided one answers from the pack alone.

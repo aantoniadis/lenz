@@ -891,8 +891,7 @@ fn a_lineage_or_sketch_asked_beside_a_chat_keeps_a_card_that_reads_its_view_unti
     assert_eq!(last(&f.s).replayed, (1, 1));
     assert_eq!(view(&f.s).turns.iter().map(|t| t.card.is_some()).collect::<Vec<_>>(), [false, true, false]);
 
-    // A Sketch replaces the Lineage: the Lineage's card keeps what it showed and the way to it; the Sketch's reads
-    // its view.
+    // A Sketch beside the Lineage: each card reads its own view.
     std::fs::write(f.root.join("shipping.rb"), SHIPPING).unwrap();
     open(&mut f.s, Command::Open(f.root.join("shipping.rb")), "shipping.rb");
     f.s.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
@@ -900,16 +899,18 @@ fn a_lineage_or_sketch_asked_beside_a_chat_keeps_a_card_that_reads_its_view_unti
     sketcher.hold.store(true, Relaxed);
     f.s.dispatch(Command::Sketch(SketchCommand::Ask { case: Case { subject: "speed".into(), value: ":express".into() }, compare: false }));
     settle(&mut f.s, |s| s.state().sketch().is_some_and(|v| matches!(v.runs[0].status, Status::Asking { .. })));
-    assert!(f.s.state().lineage().is_none());
+    assert!(f.s.state().lineage().is_some());
     let kept = cards(&f.s);
-    assert_eq!((kept.len(), kept[0].notes.clone(), kept[1].kind, kept[1].title.as_str()), (2, vec![("4 steps".to_owned(), false)], CardKind::Sketch, "cost for speed = :express"));
+    assert_eq!((kept.len(), kept[1].kind, kept[1].title.as_str()), (2, CardKind::Sketch, "cost for speed = :express"));
     let shown = rows(&f.s);
     assert!(shown.contains(&row(RowKind::Sent, "4 steps")) && shown.contains(&row(RowKind::Cites, "Open Lineage")), "{shown:?}");
-    assert_eq!((kept[0].reopens, kept[1].reopens, f.s.state().chat_closed()), (true, false, Some((CardKind::Lineage, request))));
-    // While that Sketch's Agent works the Lineage stays closed: opening it would stop the question.
+    assert_eq!((kept[0].reopens, kept[1].reopens, f.s.state().chat_closed()), (false, false, None));
+    // Closed, the Lineage's card keeps what it showed and the way to it, which takes nothing from the Sketch at work.
+    f.s.dispatch(Command::Lineage(LineageCommand::Close));
+    assert_eq!((rows(&f.s), f.s.state().chat_closed()), (shown.clone(), Some((CardKind::Lineage, request))));
+    assert_eq!((cards(&f.s)[0].notes.clone(), cards(&f.s)[0].reopens), (vec![("4 steps".to_owned(), false)], true));
     chat(&mut f.s, ChatCommand::Reopen { kind: CardKind::Lineage, view: request });
-    assert!(f.s.state().lineage().is_none() && f.s.state().sketch().is_some_and(|v| v.runs[0].status.running()));
-    assert_eq!(f.s.state().messages.last().map(String::as_str), Some("Cancel the running Lineage or Sketch first, or let it finish"));
+    assert!(f.s.state().lineage().is_some() && f.s.state().sketch().is_some_and(|v| v.runs[0].status.running()));
     assert!(shown.ends_with(&[row(RowKind::Question, "Sketch  cost for speed = :express"), row(RowKind::Sent, "Asking local…"), row(RowKind::Blank, ""), row(RowKind::Cites, "Open Sketch")]), "{shown:?}");
 
     // Closed while its Agent works, the card says so and has nothing to open.
@@ -965,7 +966,7 @@ fn a_card_opens_its_closed_view_again_without_the_agent_and_checked_against_the_
     assert_eq!((cards(&f.s), f.s.state().chat_closed(), f.s.disabled(CommandId::FocusAgentPanel)), (vec![(CardKind::Lineage, true)], Some((CardKind::Lineage, request)), None));
 
     // A Sketch, whose card is the second; then back to the Lineage, at the step it was on, its steps checked against
-    // a line typed above them. The Sketch it replaces has its own way back.
+    // a line typed above them.
     open(&mut f.s, Command::Open(f.root.join("shipping.rb")), "shipping.rb");
     f.s.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
     settle(&mut f.s, |s| s.disabled(CommandId::SketchCase).is_none());
@@ -973,17 +974,18 @@ fn a_card_opens_its_closed_view_again_without_the_agent_and_checked_against_the_
     settle(&mut f.s, |s| s.state().sketch().is_some_and(|v| v.runs[0].sketch.is_some()));
     std::fs::write(f.root.join("orders.rb"), format!("# later\n{}", lineage_demo::ORDERS.replace("params[:qty]", "params[:count]"))).unwrap();
     go(&mut f.s, CardKind::Lineage);
-    assert!(f.s.state().sketch().is_none() && f.s.state().chat_closed().is_some_and(|(kind, _)| kind == CardKind::Sketch));
+    assert!(f.s.state().sketch().is_some() && f.s.state().chat_closed().is_none(), "the Sketch stays open");
     let v = f.s.state().lineage().unwrap();
     assert_eq!((v.request, v.status.clone(), v.selected(), v.badge(0)), (request, Status::Done, Some(2), Badge::Changed), "the first step's line reads differently now");
     assert!(v.badge(2) != Badge::Changed);
     assert_eq!(cards(&f.s).len(), 2, "no card is added");
     assert_ne!(f.s.state().chat_stamp(), closed);
 
-    // And back to the Sketch, the keys on the chip of its Case.
+    // And the Sketch, closed and opened again, the keys on the chip of its Case.
+    f.s.dispatch(Command::Sketch(SketchCommand::Close));
     go(&mut f.s, CardKind::Sketch);
     let v = f.s.state().sketch().unwrap();
-    assert_eq!((f.s.state().lineage().is_none(), v.title(), v.chip.is_some(), v.selected, v.runs[0].stale_lines()), (true, "cost for speed = :express".into(), true, None, 0));
+    assert_eq!((f.s.state().lineage().is_some(), v.title(), v.chip.is_some(), v.selected, v.runs[0].stale_lines()), (true, "cost for speed = :express".into(), true, None, 0));
     assert_eq!((tracer.asked.lock().unwrap().len(), sketcher.asked.lock().unwrap().len()), (1, 1), "no Agent ran again");
     // A Compare closed before its second Case answered opens with the first.
     sketcher.hold.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -998,6 +1000,7 @@ fn a_card_opens_its_closed_view_again_without_the_agent_and_checked_against_the_
     chat(&mut f.s, ChatCommand::New);
     assert!(f.s.state().chat_closed().is_none());
     f.s.dispatch(Command::Sketch(SketchCommand::Close));
+    f.s.dispatch(Command::Lineage(LineageCommand::Close));
     assert_eq!((f.s.state().chat_closed(), f.s.disabled(CommandId::FocusAgentPanel)), (None, Some("No canvas or Sketch is open")), "a view without a card is gone");
 }
 
@@ -1017,7 +1020,7 @@ fn a_question_knows_closed_results_as_the_code_is_now_and_says_so_before_the_fir
     f.s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None }));
     settle(&mut f.s, |s| s.state().lineage().is_some_and(|v| v.graph.is_some()));
     // One value is from a Recording: a run on this machine.
-    let traced = f.s.state.lineage.as_mut().unwrap();
+    let traced = f.s.state.traces.last_mut().unwrap();
     let probe = crate::agent::recording::Probe { file: "cart.rb".into(), line: 3, name: "count".into(), value: "7001".into(), hit: 1 };
     traced.record(crate::agent::recording::observe(traced.graph.as_ref().unwrap(), &[probe], &traced.examples()));
     open(&mut f.s, Command::Open(f.root.join("shipping.rb")), "shipping.rb");
@@ -1026,6 +1029,7 @@ fn a_question_knows_closed_results_as_the_code_is_now_and_says_so_before_the_fir
     f.s.dispatch(Command::Sketch(SketchCommand::Ask { case: Case { subject: "speed".into(), value: ":express".into() }, compare: false }));
     settle(&mut f.s, |s| s.state().sketch().is_some_and(|v| v.runs[0].sketch.is_some()));
     f.s.dispatch(Command::Sketch(SketchCommand::Close));
+    f.s.dispatch(Command::Lineage(LineageCommand::Close));
     back(&mut f.s, "shipping.rb");
     // Both are closed, and a step's line changed since. A remote Agent is asked first, so what goes is said first.
     std::fs::write(f.root.join("orders.rb"), format!("# later\n{}", lineage_demo::ORDERS.replace("params[:qty]", "params[:count]"))).unwrap();

@@ -731,7 +731,7 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     v.simulate_click(asks[0], Modifiers::default());
     draw(&mut v);
     f.view.read_with(&v, |r, _| {
-        assert!(r.session().state().lineage().is_none() && r.chat_focus && r.session().state().result_tab().is_none(), "nothing opened");
+        assert!(r.session().state().lineage().is_none() && r.chat_focus && !r.session().state().tabs().iter().any(|t| t.is_result()), "nothing opened");
         assert!(r.session().state().notices().last().is_some_and(|n| n.contains("Put the caret on a variable")), "{:?}", r.session().state().notices());
     });
 
@@ -780,8 +780,8 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     // Over its tab the asks say where to ask.
     assert_eq!(f.view.update(&mut v, |r, _| r.chat_layout().unwrap().target.unwrap().1), code_core::session::LINEAGE_IN_RESULT);
 
-    // Sketch takes the Lineage's tab and gives its chips the keys; a Case picked there is sketched, and
-    // the Lineage's card keeps what it said and the way back to it.
+    // Sketch opens beside the Lineage and gives its chips the keys; a Case picked there is sketched, and the Lineage's
+    // card still says what that shows.
     let shipping = root.join("shipping.rb");
     f.view.update(&mut v, |r, cx| r.dispatch(Command::Open(shipping), cx));
     settle(cx, &f, active_is("shipping.rb"));
@@ -789,7 +789,7 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     settle(cx, &f, |r| r.session.disabled(CommandId::SketchCase).is_none());
     let at = control(&mut v, &f, sketch);
     v.simulate_click(at, Modifiers::default());
-    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.result_keys() && !r.chat_focus && r.session().state().lineage().is_none()));
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.result_keys() && !r.chat_focus && r.session().state().lineage().is_some()));
     settle(cx, &f, |r| r.session().state().sketch().is_some_and(|s| !s.cases.loading));
     draw(&mut v);
     assert!(!rows(&mut v, &f).iter().any(|r| r.1.starts_with("Sketch")), "no card before a Case is picked");
@@ -799,12 +799,12 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     v.simulate_keystrokes("enter");
     settle(cx, &f, |r| r.session().state().sketch().is_some_and(|s| s.runs[0].status == Status::Done));
     let shown = rows(&mut v, &f);
-    assert!(f.view.read_with(&v, |r, _| r.result_keys() && !r.chat_focus && r.session().state().lineage().is_none()));
+    assert!(f.view.read_with(&v, |r, _| r.result_keys() && !r.chat_focus && r.session().state().lineage().is_some()));
     assert_eq!(shown[..4], [row(RowKind::Question, "Lineage  Where did count come from?"), row(RowKind::Sent, "4 steps"), row(RowKind::Blank, ""), row(RowKind::Cites, "Open Lineage")]);
     assert!(shown[4..].starts_with(&[row(RowKind::Blank, ""), row(RowKind::Question, "Sketch  cost for speed = :express")]) && shown.ends_with(&[row(RowKind::Cites, "Open Sketch")]), "{shown:?}");
 
-    // The Lineage's card opens it again in the Sketch's place with the keys, and the Sketch's card the Sketch; no Agent
-    // runs. With its tab closed, Go to Canvas or Sketch brings the last one back.
+    // The Lineage's card brings it to the front with the keys, and the Sketch's card the Sketch; no Agent runs. With both
+    // tabs closed, Go to Canvas or Sketch brings the last one back.
     let sketch_card = f.view.read_with(&v, |r, _| r.session().state().card_control_for_test(CardKind::Sketch));
     let panels = |v: &mut VisualTestContext| { draw(v); f.view.update(v, |r, cx| (!r.canvas_layouts(cx).is_empty(), r.sketch_layout().is_some(), r.result_keys(), r.chat_focus)) };
     let asked = (tracer.asked.lock().unwrap().len(), sketcher.asked.lock().unwrap().len());
@@ -814,10 +814,11 @@ fn gui_chat_asks_a_lineage_and_a_sketch_about_the_caret_and_keeps_their_cards(cx
     let at = control(&mut v, &f, sketch_card);
     v.simulate_click(at, Modifiers::default());
     assert_eq!(panels(&mut v), (false, true, true, false));
-    choose_menu_command(&mut v, &f, CommandId::Close);
+    choose_menu_command(&mut v, &f, CommandId::CloseSketch);
+    choose_menu_command(&mut v, &f, CommandId::CloseLineage);
     assert_eq!(panels(&mut v), (false, false, false, false));
     choose_menu_command(&mut v, &f, CommandId::FocusAgentPanel);
-    assert_eq!(panels(&mut v), (false, true, true, false));
+    assert_eq!(panels(&mut v), (true, false, true, false));
     assert_eq!((tracer.asked.lock().unwrap().len(), sketcher.asked.lock().unwrap().len()), asked);
 
     // A short window drops the asks before the references and keeps the composer and a row of the conversation.

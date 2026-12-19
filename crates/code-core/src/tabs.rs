@@ -37,9 +37,12 @@ pub(crate) const UNTITLED: &str = "untitled://";
 /// Which of the Agent's results a tab shows. Without the AI features there is none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResultOf {
-    /// The open Lineage or Sketch, which take turns in one tab.
+    /// The Lineage asked as that request.
     #[cfg(feature = "ai")]
-    Shared,
+    Trace(u64),
+    /// The Sketch with that id.
+    #[cfg(feature = "ai")]
+    Sketch(u64),
     #[cfg(feature = "ai")]
     Canvas(crate::agent::canvas::CanvasId),
 }
@@ -455,6 +458,9 @@ impl Tab {
     pub fn is_result(&self) -> bool { self.result.is_some() }
     /// Which result it shows.
     pub fn result_of(&self) -> Option<&ResultOf> { self.result.as_ref() }
+    /// Shows another result in its place.
+    #[cfg(feature = "ai")]
+    pub(crate) fn show_result(&mut self, of: ResultOf) { self.result = Some(of); }
     pub fn title(&self) -> String {
         if self.result.is_some() { return self.display.display().to_string(); }
         if let Some(side) = self.comparison_side { return side.label().into(); }

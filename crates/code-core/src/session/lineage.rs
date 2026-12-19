@@ -7,6 +7,7 @@
 use super::*;
 use crate::agent::context::{Ask as PackAsk, Wanted};
 use crate::agent::lineage::{LineageView, Origin, Status};
+use crate::tabs::ResultOf;
 use lenz_agent::ask::{self, Filter, Place, Runner};
 use lenz_agent::cache::{self, Cache, Cached, Model};
 use lenz_agent::config::{Agent, Feature};
@@ -63,10 +64,8 @@ pub(super) struct LineageEnv {
     runner: Arc<dyn Runner>,
     /// None: nothing is cached (tests that give no folder of their own).
     cache_root: Option<PathBuf>,
-    pub(super) cancel: Cancel,
-    next: u64,
-    /// The asked line's text, to refuse a result once it changed.
-    asked: Option<String>,
+    /// The questions at work, each with its asked line's text.
+    pub(super) works: Works,
     /// The asked Context Pack, waiting for the first-send confirmation.
     #[cfg(any(test, feature = "test-support"))]
     packs: Vec<String>,
@@ -75,20 +74,43 @@ pub(super) struct LineageEnv {
 impl LineageEnv {
     pub(super) fn user(runner: Arc<dyn Runner>) -> LineageEnv {
         let cache_root = if cfg!(any(test, feature = "test-support")) { None } else { cache::root() };
-        LineageEnv { runner, cache_root, cancel: Cancel::default(), next: 0, asked: None,
+        LineageEnv { runner, cache_root, works: Works::default(),
             #[cfg(any(test, feature = "test-support"))]
             packs: Vec::new() }
     }
+}
 
-    /// Stops the current question's work and numbers the next.
-    fn restart(&mut self) -> u64 {
-        self.cancel.cancel();
-        self.cancel = Cancel::default();
-        self.number()
+/// What workers and Agents do for a feature's questions, several at once: each is stopped alone, by its request.
+#[derive(Default)]
+pub(super) struct Works {
+    next: u64,
+    /// The text a question is about as it was asked, to refuse an answer once it changed.
+    running: std::collections::HashMap<u64, (Cancel, Option<String>)>,
+}
+
+impl Works {
+    /// A number no other question of the feature has in this session.
+    pub(super) fn number(&mut self) -> u64 { self.next += 1; self.next }
+
+    /// Numbers a question whose work begins.
+    pub(super) fn start(&mut self) -> u64 {
+        let request = self.number();
+        self.running.insert(request, Default::default());
+        request
     }
 
-    /// A number no other Lineage of this session has.
-    pub(super) fn number(&mut self) -> u64 { self.next += 1; self.next }
+    /// What stops that question's work; one that is stopped already gets one that stops at once.
+    pub(super) fn cancel(&self, request: u64) -> Cancel {
+        self.running.get(&request).map_or_else(|| { let over = Cancel::default(); over.cancel(); over }, |work| work.0.clone())
+    }
+
+    pub(super) fn about(&mut self, request: u64, text: Option<String>) { if let Some(work) = self.running.get_mut(&request) { work.1 = text; } }
+
+    pub(super) fn asked(&self, request: u64) -> Option<&str> { self.running.get(&request)?.1.as_deref() }
+
+    pub(super) fn stop(&mut self, request: u64) { if let Some((cancel, _)) = self.running.remove(&request) { cancel.cancel(); } }
+
+    pub(super) fn stop_all(&self) { for (cancel, _) in self.running.values() { cancel.cancel(); } }
 }
 
 fn model_of(agent: &Agent) -> Model {
@@ -166,7 +188,7 @@ impl Session {
     }
 
     pub(super) fn lineage_disabled(&self, id: CommandId) -> Option<&'static str> {
-        let view = self.state.lineage.as_ref();
+        let view = self.state.lineage();
         match command_of(id)? {
             LineageCommand::Ask { direction, .. } => self.lineage_target(direction).err(),
             LineageCommand::Cancel => (!view.is_some_and(|v| v.status.running())).then_some(NOT_RUNNING),
@@ -179,72 +201,70 @@ impl Session {
         match command {
             LineageCommand::Ask { direction, filter } => self.lineage_ask(direction, filter),
             LineageCommand::Cancel => {
-                let Some(view) = self.state.lineage.as_mut().filter(|v| v.status.running()) else { return Effect::default() };
+                let Some(request) = self.state.lineage().filter(|v| v.status.running()).map(|v| v.request) else { return Effect::default() };
+                let Some(view) = self.state.trace_mut(request) else { return Effect::default() };
                 let confirming = view.status == Status::Confirming;
                 view.status = Status::Cancelled;
                 view.note("Cancelled".into());
-                self.lineage_env.restart();
+                self.lineage_env.works.stop(request);
                 if confirming { self.drop_consent(); }
                 repaint
             }
-            LineageCommand::Close => self.close_lineage(),
+            LineageCommand::Close => self.state.lineage().map(|v| v.request).map_or_else(Effect::default, |request| self.close_trace(request)),
         }
     }
 
-    /// Closes the Lineage, stopping its work; nothing it was waiting for is shown.
-    pub(super) fn close_lineage(&mut self) -> Effect {
-        if self.state.lineage.is_none() { return Effect::default(); }
-        self.recording_lineage_closed();
-        self.chat_keep_card();
-        let Some(view) = self.state.lineage.take() else { return Effect::default() };
-        self.lineage_env.restart();
+    /// Closes a Lineage, stopping its work; nothing it was waiting for is shown.
+    pub(super) fn close_trace(&mut self, request: u64) -> Effect {
+        let Some(at) = self.state.traces.iter().position(|v| v.request == request) else { return Effect::default() };
+        self.recording_lineage_closed(request);
+        self.chat_keep_card(&ResultOf::Trace(request));
+        let view = self.state.traces.remove(at);
+        self.lineage_env.works.stop(request);
         if view.status == Status::Confirming { self.drop_consent(); }
         Effect { repaint: true, ..Effect::default() }
     }
 
-    /// Shows a Lineage that was closed or replaced again, its steps checked against the code as it is now.
+    /// Shows a Lineage that was closed again, its steps checked against the code as it is now.
     pub(super) fn lineage_reopen(&mut self, mut view: LineageView) {
         if let (Some(graph), Some(workspace)) = (&view.graph, self.agent_workspace()) { view.fresh = Some(graph.freshness(&workspace)); }
-        self.state.lineage = Some(view);
-        self.canvas_check(&crate::tabs::ResultOf::Shared, &|_| true, &mut None);
+        let of = ResultOf::Trace(view.request);
+        self.state.traces.push(view);
+        self.canvas_check(&of, &|_| true, &mut None);
     }
 
     /// A Lineage first-send confirmation the user answered Cancel: nothing was sent.
-    pub(super) fn lineage_consent_cancelled(&mut self) {
-        if let Some(view) = self.state.lineage.as_mut().filter(|v| v.status == Status::Confirming) {
+    fn lineage_unsent(&mut self, request: u64) {
+        if let Some(view) = self.state.trace_mut(request).filter(|v| v.status == Status::Confirming) {
             view.status = Status::Cancelled;
             view.note("Nothing was sent".into());
-            self.lineage_env.restart();
+            self.lineage_env.works.stop(request);
         }
     }
 
     fn lineage_ask(&mut self, direction: Direction, filter: Option<Filter>) -> Effect {
         let Ok(target) = self.lineage_target(direction) else { return Effect::default() };
-        // One Agent panel at a time: a Lineage question replaces an open Sketch and its picker, and a Recording of
-        // the Lineage it replaces.
-        self.close_sketch();
-        self.recording_lineage_closed();
-        self.chat_keep_card();
-        let request = self.lineage_env.restart();
-        if self.state.lineage.as_ref().is_some_and(|v| v.status == Status::Confirming) { self.drop_consent(); }
+        let request = self.lineage_env.works.start();
+        // The same question is answered again in the tab it has.
+        if let Some(before) = self.state.traces.iter().find(|v| v.question == target.question && v.filter == filter).map(|v| v.request) {
+            self.close_trace(before);
+            self.state.pass_tab(&ResultOf::Trace(before), ResultOf::Trace(request));
+        }
         let mut view = LineageView { conversation: self.state.conversation(), ..LineageView::new(request, target.question.clone(), target.label.clone(), filter) };
         let agent = match self.choose_agent(Feature::Lineage) {
             Ok(agent) => agent,
             Err(why) => {
                 view.status = Status::Failed(why);
-                self.state.lineage = Some(view);
-                self.chat_card();
-                self.show_result();
+                self.lineage_env.works.stop(request);
+                self.lineage_shown(view);
                 return Effect { repaint: true, ..Effect::default() };
             }
         };
         let Some(workspace) = self.agent_workspace() else { return Effect::default() };
         view.note(format!("Gathering the code for {}", agent.id));
-        self.state.lineage = Some(view);
-        self.chat_card();
-        self.show_result();
-        self.lineage_env.asked = Some(target.text.clone());
-        let (tx, cancel, cache_root) = (self.tx.clone(), self.lineage_env.cancel.clone(), self.lineage_env.cache_root.clone());
+        self.lineage_shown(view);
+        self.lineage_env.works.about(request, Some(target.text));
+        let (tx, cancel, cache_root) = (self.tx.clone(), self.lineage_env.works.cancel(request), self.lineage_env.cache_root.clone());
         let (model, budget, explores) = (model_of(&agent), ask::budget(&agent), ask::explores(&agent));
         let question = target.question;
         let text = ask::lineage_question(&question, &target.label, filter);
@@ -269,10 +289,24 @@ impl Session {
         Effect { repaint: true, ..Effect::default() }
     }
 
-    /// A worker's report; one for an older question, a cancelled or a closed one is dropped.
+    /// A new question's Lineage, with its card and its tab.
+    fn lineage_shown(&mut self, view: LineageView) {
+        let of = ResultOf::Trace(view.request);
+        self.state.traces.push(view);
+        self.chat_card(&of);
+        self.show_result(&of);
+    }
+
+    /// A worker's report; one for a cancelled or a closed question is dropped.
     pub(super) fn lineage_done(&mut self, request: u64, event: LineageEvent) -> Effect {
+        let effect = self.lineage_report(request, event);
+        if !self.state.trace(request).is_some_and(|v| v.status.running()) { self.lineage_env.works.stop(request); }
+        effect
+    }
+
+    fn lineage_report(&mut self, request: u64, event: LineageEvent) -> Effect {
         let repaint = Effect { repaint: true, ..Effect::default() };
-        let Some(view) = self.state.lineage.as_mut().filter(|v| v.request == request && v.status.running()) else { return Effect::default() };
+        let Some(view) = self.state.trace_mut(request).filter(|v| v.status.running()) else { return Effect::default() };
         match event {
             LineageEvent::Progress(p) => { view.progress(&p); repaint }
             LineageEvent::Failed(why) => {
@@ -289,7 +323,7 @@ impl Session {
             }
             LineageEvent::Packed { pack, summary } => {
                 view.status = Status::Confirming;
-                match self.ask_agent(Feature::Lineage, &summary, move |s, agent| s.lineage_run(request, agent, pack)) {
+                match self.ask_agent(Feature::Lineage, &summary, move |s| s.lineage_unsent(request), move |s, agent| s.lineage_run(request, agent, pack)) {
                     Ok(effect) => Effect { repaint: true, ..effect },
                     Err(why) => self.lineage_done(request, LineageEvent::Failed(why)),
                 }
@@ -299,10 +333,10 @@ impl Session {
                 view.report = Some(report.clone());
                 match outcome.ending {
                     Ending::Submitted(Submitted::Lineage(graph)) => {
-                        let moved = self.lineage_asked_changed();
+                        let moved = self.lineage_asked_changed(request);
                         // Its other lines may have been edited while the Agent worked.
                         let Some(fresh) = self.agent_workspace().map(|w| graph.freshness(&w)) else { return repaint };
-                        let Some(view) = self.state.lineage.as_mut() else { return repaint };
+                        let Some(view) = self.state.trace_mut(request) else { return repaint };
                         if moved {
                             view.status = Status::Failed("The asked line changed while the Agent worked: ask again".into());
                             return repaint;
@@ -322,15 +356,15 @@ impl Session {
     }
 
     /// Whether the asked line reads differently now.
-    fn lineage_asked_changed(&self) -> bool {
-        let (Some(view), Some(asked)) = (self.state.lineage.as_ref(), self.lineage_env.asked.as_deref()) else { return false };
+    fn lineage_asked_changed(&self, request: u64) -> bool {
+        let (Some(view), Some(asked)) = (self.state.trace(request), self.lineage_env.works.asked(request)) else { return false };
         let at = &view.question.at;
         self.code_lines(&at.file, at.start, at.start).is_some_and(|now| now.first().map(String::as_str) != Some(asked.trim_end_matches(['\r', '\n']).replace('\t', "    ").as_str()))
     }
 
     /// Runs the Agent once the question may be sent.
     fn lineage_run(&mut self, request: u64, agent: Agent, pack: Vec<Part>) -> Effect {
-        let Some(view) = self.state.lineage.as_mut().filter(|v| v.request == request && v.status.running()) else { return Effect::default() };
+        let Some(view) = self.state.trace_mut(request).filter(|v| v.status.running()) else { return Effect::default() };
         view.status = Status::Asking { agent: agent.id.clone() };
         view.wait = Default::default();
         view.note(format!("Asking {}", agent.id));
@@ -339,7 +373,7 @@ impl Session {
         self.lineage_env.packs.push(lenz_agent::context::render(&pack));
         let Some(workspace) = self.agent_workspace() else { return Effect::default() };
         let host = self.agents_host();
-        let (tx, cancel, cache_root, runner) = (self.tx.clone(), self.lineage_env.cancel.clone(), self.lineage_env.cache_root.clone(), self.lineage_env.runner.clone());
+        let (tx, cancel, cache_root, runner) = (self.tx.clone(), self.lineage_env.works.cancel(request), self.lineage_env.cache_root.clone(), self.lineage_env.runner.clone());
         let relay = std::env::current_exe().unwrap_or_default();
         let progress_tx = tx.clone();
         let started = std::thread::Builder::new().name("lineage-run".into()).spawn(move || {

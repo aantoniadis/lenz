@@ -452,12 +452,15 @@ From?**, **Where Does This Go?**, and the narrowed **Why Can This Be Nil?** and 
 question for both adapters: a cached answer that still matches the code, else a question that says where the name is and
 holds no code (Lineage, Sketch and Recording alike; only an Agent without tools, an endpoint in **Guided** mode, is sent
 the code around it), the confirmation above for a remote Agent, the Agent with Lenz's read-only tools, Lenz's checks and the cache. **Cancel
-Lineage** stops it; asking again or opening another folder drops the old answer, and an answer whose asked line was
+Lineage** stops the one on screen; asking the same again or opening another folder drops the old answer, and an answer whose asked line was
 edited meanwhile is refused.
 
-The answer opens as a canvas (below) in an editor tab of its own (`Trace back: count`, `Trace forward: qty`), with the
-whole height of the pane. There is one such tab: a later Lineage or Sketch takes its place, and the chat's cards bring an
-earlier one back. It moves, splits and closes as any tab does, Back returns to it, and closing it closes the Lineage.
+The answer opens as a canvas (below) in an editor tab of its own (`Trace back: count`, `Trace forward: qty`, `Why nil: count`,
+`Writes before: count`), with the whole height of the pane. Every Lineage and every Sketch has its own tab, and several can work
+at once; only the same question asked again is answered in the tab it has. A new one opens in the pane that already shows a
+canvas or a Sketch, so the code beside it stays, else beside the active tab. The tab moves, splits and closes as any does, Back
+returns to it, and closing it closes the Lineage, which the chat's card opens again. A command means the one on screen, else the
+one used last, and the editor's marks follow it.
 **Split Right** puts it beside the code. While the Agent works the tab shows what it does now, with a light moving over
 that row, the time and tokens so far, its last reports and **Cancel**. A trace's canvas also has **Record** (**Stop
 Recording** while one runs) and, at a stop a Recording saw more than once, **‹ Hit** and **Hit ›**.
@@ -508,11 +511,11 @@ around an example value or a wrong one, which the words `e.g.` and `gives …` t
 hue is grey; and nothing shows the pointer over a stop or a control. Neither adapter has motion.
 
 **Navigate › Sketch** (with AI Features on) retells the method at the caret for one Case. **Sketch for Case…** opens
-the Sketch in that same editor tab (`Sketch: cost`) in both adapters, with the keys on its Cases: one chip for each Case proposed
+the Sketch in an editor tab of its own (`Sketch: cost`) in both adapters, with the keys on its Cases: one chip for each Case proposed
 from the parameters' types, the branches on them and the call sites Lenz read (`:express · 2 callers`), then
 **Other…**, which opens the Case picker to type any `subject = value`, and **Compare**. A click or Enter on a chip asks
-that Case, and another chip shows it in the same tab. The core runs the Case as it runs Lineage (cache, Context
-Pack, remote confirmation, Agent, checks), and a Sketch and a Lineage replace each other.
+that Case, and another chip shows it in the same tab, as does the command asked again in that method. The core runs the Case as it runs Lineage (cache, Context
+Pack, remote confirmation, Agent, checks).
 
 The method as written is on the left and its Sketch on the right, each line with its illustrative value and, at the
 right edge, its Origins (`base = base * 2 + 5  = 21 … ← L7–8`). Lines that do not run for the Case are dimmed and marked
@@ -619,11 +622,10 @@ windows can open the same conversation; once both asked something in it, each go
 says when one cannot be written or read.
 
 A Lineage or a Sketch asked while there is a chat (from the pane, the menu or a key) leaves a card in the
-conversation: what was asked, and how it went (`Asking local…`, `4 steps`, the failure). The card of the open
+conversation: what was asked, and how it went (`Asking local…`, `4 steps`, the failure). The card of an open
 Lineage or Sketch reads that from the view each time it is drawn, and its **Open Lineage** or **Open Sketch** brings
-its tab to the front with the keys. When the view is closed or replaced by another, the same
-control opens it again as it was, without asking the Agent, and marks the steps or lines whose code changed since; it
-takes the open view's place, whose own card keeps it, but not while that one's question or Recording runs. A view
+its tab to the front with the keys. When the view is closed, the same
+control opens it again as it was, without asking the Agent, and marks the steps or lines whose code changed since. A view
 closed while its Agent still worked says so and has nothing to open; of a Compare, the answered Case opens. A closed
 view is kept as long as its card while Lenz runs, until another folder opens or AI Features are turned off. After that
 the card keeps what it showed in words, without recorded values. A Lineage's then opens as a canvas in a tab of its own:

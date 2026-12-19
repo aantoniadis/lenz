@@ -404,6 +404,8 @@ pub struct SketchView {
     pub selected: Option<(usize, usize)>,
     /// Both runs' Sketches lined up, once both are shown.
     pub comparison: Option<Comparison>,
+    /// The unit's open document as the selection and freshness were last checked.
+    pub(crate) seen: Option<crate::text::SnapshotKey>,
 }
 
 impl SketchView {
@@ -411,7 +413,7 @@ impl SketchView {
 
     /// A view that shows the unit and its Cases, before one is picked.
     pub fn chooser(unit: Anchor, label: String, scope: Scope) -> SketchView {
-        SketchView { id: 0, conversation: 0, unit, label, cases: Cases::default(), comparing: false, chip: None, runs: Vec::new(), scope, original: None, selected: None, comparison: None }
+        SketchView { id: 0, conversation: 0, unit, label, cases: Cases::default(), comparing: false, chip: None, runs: Vec::new(), scope, original: None, selected: None, comparison: None, seen: None }
     }
 
     /// Its tab's title: `Sketch: cost`.

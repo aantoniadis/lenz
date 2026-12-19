@@ -56,9 +56,9 @@ fn show(s: &mut Session, name: &str) { let id = id(s, name); s.dispatch(Command:
 
 fn run(s: &mut Session, command: CanvasCommand) -> Effect { s.dispatch(Command::Canvas(command)) }
 
-fn tabs(s: &Session) -> Vec<String> { s.state().tabs().iter().map(Tab::title).collect() }
+pub(super) fn tabs(s: &Session) -> Vec<String> { s.state().tabs().iter().map(Tab::title).collect() }
 
-fn front(s: &Session) -> String { s.state().active().map(Tab::title).unwrap_or_default() }
+pub(super) fn front(s: &Session) -> String { s.state().active().map(Tab::title).unwrap_or_default() }
 
 fn seen(s: &Session) -> &CanvasView { s.state().canvas().expect("a canvas is open") }
 
@@ -174,13 +174,12 @@ fn a_canvas_tab_is_not_the_traces_tab() {
     draw(&mut f, vec![shop("price", PRICED)]);
     let traced = "Trace back: count";
     assert_eq!(tabs(&f.s), ["cart.rb", PRICED, traced]);
-    assert_eq!(f.s.state().result_tab().map(Tab::title).as_deref(), Some(traced));
-    // Another trace takes the trace's tab and leaves the canvas's alone.
+    // Asked again, the question takes the trace's tab and leaves the canvas's alone.
     trace(&mut f);
     assert_eq!((tabs(&f.s), front(&f.s)), (vec!["cart.rb".to_owned(), PRICED.into(), traced.into()], traced.into()));
-    assert_eq!((f.s.state().result_pane(), seen(&f.s).rows()), (Some(0), 4));
+    assert_eq!(seen(&f.s).rows(), 4);
     show(&mut f.s, "price");
-    assert_eq!((f.s.state().result_pane(), seen(&f.s).rows()), (None, 5));
+    assert_eq!(seen(&f.s).rows(), 5);
     // Closing the canvas leaves the trace, and the other way round; what comes after closes nothing.
     f.s.dispatch(Command::Close);
     f.s.dispatch(Command::Notice("later".into()));
@@ -191,7 +190,7 @@ fn a_canvas_tab_is_not_the_traces_tab() {
     f.s.dispatch(Command::Notice("later".into()));
     assert_eq!((tabs(&f.s), front(&f.s)), (vec!["cart.rb".to_owned(), PRICED.into()], PRICED.into()));
     trace(&mut f);
-    let tab = f.s.state().result_tab().unwrap().id();
+    let tab = f.s.state().tabs().iter().find(|t| t.title() == traced).unwrap().id();
     f.s.dispatch(Command::CloseTab(tab));
     f.s.dispatch(Command::Notice("later".into()));
     assert!(tabs(&f.s) == ["cart.rb", PRICED] && f.s.state().lineage().is_none() && view(&f.s).canvas("price").is_some());

@@ -158,6 +158,11 @@ impl CardKind {
     pub fn open_label(self) -> &'static str {
         match self { CardKind::Lineage => "Open Lineage", CardKind::Sketch => "Open Sketch" }
     }
+
+    /// The view such a card is of.
+    pub(crate) fn result(self, view: u64) -> crate::tabs::ResultOf {
+        match self { CardKind::Lineage => crate::tabs::ResultOf::Trace(view), CardKind::Sketch => crate::tabs::ResultOf::Sketch(view) }
+    }
 }
 
 /// A Lineage or a Sketch asked while there was a chat: what was asked and how it went. While its view is open the
@@ -165,7 +170,7 @@ impl CardKind {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Card {
     pub kind: CardKind,
-    /// The view's request (a Sketch's first Case's): a later view never has it again.
+    /// The view's request, or a Sketch's id: a later view never has it again.
     pub view: u64,
     /// `Where did qty come from?`, `cost for speed = EXPRESS`.
     pub title: String,

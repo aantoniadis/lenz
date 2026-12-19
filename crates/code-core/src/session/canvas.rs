@@ -96,7 +96,7 @@ fn language_of(name: &str) -> Option<Language> {
 fn language_in(file: &str, text: &str) -> Option<Language> { detect(Path::new(file), text.lines().next().unwrap_or_default()) }
 
 impl State {
-    /// The canvas a command means, which the editor's marks follow too: the active tab's, else the one used last.
+    /// The canvas a command means, which the editor's marks follow too: the one on screen, else the one used last.
     pub fn canvas(&self) -> Option<&CanvasView> { self.canvas_view(self.result_meant()?) }
 
     /// The canvas tab `tab` shows.
@@ -105,27 +105,26 @@ impl State {
     /// The canvas in front in pane `pane`, or the trace there that has no answer yet.
     pub fn canvas_in(&self, pane: u8) -> Option<CanvasPane<'_>> {
         let tab = self.shown(pane)?;
-        let trace = self.lineage().filter(|_| tab.result_of() == Some(&ResultOf::Shared));
+        let trace = match tab.result_of() { Some(ResultOf::Trace(request)) => self.trace(*request), _ => None };
         let shown = CanvasPane { tab: tab.id(), view: self.canvas_of(tab.id()), trace };
         (shown.view.is_some() || trace.is_some()).then_some(shown)
     }
 
     /// Which result a command means.
-    pub(super) fn result_meant(&self) -> Option<&ResultOf> {
-        let open = |of: &&ResultOf| self.tabs.iter().any(|t| t.result_of() == Some(*of));
-        self.active().and_then(Tab::result_of).or_else(|| self.used_results.iter().rev().find(open)).or_else(|| self.tabs.iter().find_map(Tab::result_of))
-    }
+    pub(super) fn result_meant(&self) -> Option<&ResultOf> { self.results_used().next() }
 
     fn canvas_view(&self, of: &ResultOf) -> Option<&CanvasView> {
         match of {
-            ResultOf::Shared => self.lineage.as_ref()?.canvas.as_ref(),
+            ResultOf::Trace(request) => self.trace(*request)?.canvas.as_ref(),
+            ResultOf::Sketch(_) => None,
             ResultOf::Canvas(id) => self.chat_conversations().find(|v| v.id == id.chat)?.canvas(&id.name).map(|c| &c.view),
         }
     }
 
     fn canvas_view_mut(&mut self, of: &ResultOf) -> Option<&mut CanvasView> {
         match of {
-            ResultOf::Shared => self.lineage.as_mut()?.canvas.as_mut(),
+            ResultOf::Trace(request) => self.trace_mut(*request)?.canvas.as_mut(),
+            ResultOf::Sketch(_) => None,
             ResultOf::Canvas(id) => self.drawn_mut(id).map(|c| &mut c.view),
         }
     }
@@ -133,13 +132,13 @@ impl State {
     fn drawn_mut(&mut self, id: &CanvasId) -> Option<&mut Drawn> { self.chats_mut().find(|v| v.id == id.chat)?.canvases.iter_mut().find(|c| c.name == id.name) }
 
     /// The shown chat's traces, Sketches and canvases that can be gone to, in the order of their cards.
-    fn result_cards(&self) -> Vec<(Option<(CardKind, u64)>, ResultOf)> {
+    fn result_cards(&self) -> Vec<ResultOf> {
         let Some(chat) = &self.chat else { return Vec::new() };
         let mut cards = Vec::new();
         for turn in &chat.turns {
-            if let Some(card) = turn.card.as_ref().filter(|c| self.chat_card_open(c.kind, c.view) || chat.kept.iter().any(|k| k.key() == (c.kind, c.view))) { cards.push((Some((card.kind, card.view)), ResultOf::Shared)); }
+            if let Some(card) = turn.card.as_ref().filter(|c| self.chat_card_open(c.kind, c.view) || chat.kept.iter().any(|k| k.key() == (c.kind, c.view))) { cards.push(card.kind.result(card.view)); }
             for name in turn.drawn.iter().filter(|name| chat.canvas(name).is_some()) {
-                let of = (None, ResultOf::Canvas(CanvasId { chat: chat.id, name: name.clone() }));
+                let of = ResultOf::Canvas(CanvasId { chat: chat.id, name: name.clone() });
                 if !cards.contains(&of) { cards.push(of); }
             }
         }
@@ -246,25 +245,20 @@ impl Session {
         let cards = self.state.result_cards();
         let active = self.state.active().and_then(Tab::result_of).cloned();
         if next && let Some(active) = active {
-            let here = |(card, of): &(Option<(CardKind, u64)>, ResultOf)| *of == active && card.is_none_or(|(kind, view)| self.state.chat_card_open(kind, view));
-            let from = cards.iter().position(here).map_or(0, |at| at + 1);
-            // A card whose view is closed does not open while another's question or Recording runs.
-            let busy = self.recording() || self.state.chat_live().is_some_and(|(_, running)| running);
-            let goes = |card: &&(Option<(CardKind, u64)>, ResultOf)| !busy || card.0.is_none_or(|(kind, view)| self.state.chat_card_open(kind, view));
-            let to = cards.iter().cycle().skip(from).take(cards.len()).find(goes).cloned();
-            return to.map_or_else(Effect::default, |card| self.show_card(card));
+            let from = cards.iter().position(|of| *of == active).map_or(0, |at| at + 1);
+            return cards.get(from).or(cards.first()).cloned().map_or_else(Effect::default, |of| self.show_card(of));
         }
-        if let Some(of) = self.state.result_meant().cloned() { return self.show_card((None, of)); }
+        if let Some(of) = self.state.result_meant().cloned() { return self.show_card(of); }
         if let Some(id) = self.closed_canvas() { return self.show_canvas(id); }
         if let Some((kind, view)) = self.state.chat_closed() { return self.chat_reopen(kind, view); }
         cards.last().cloned().map_or_else(Effect::default, |card| self.show_card(card))
     }
 
-    fn show_card(&mut self, (card, of): (Option<(CardKind, u64)>, ResultOf)) -> Effect {
-        match (card, of) {
-            (Some((kind, view)), _) => self.chat_reopen(kind, view),
-            (None, ResultOf::Canvas(id)) => self.show_canvas(id),
-            (None, ResultOf::Shared) => self.show_result(),
+    fn show_card(&mut self, of: ResultOf) -> Effect {
+        match of {
+            ResultOf::Trace(request) => self.chat_reopen(CardKind::Lineage, request),
+            ResultOf::Sketch(id) => self.chat_reopen(CardKind::Sketch, id),
+            ResultOf::Canvas(id) => self.show_canvas(id),
         }
     }
 
@@ -280,8 +274,9 @@ impl Session {
     pub(super) fn canvas_watch(&mut self) -> bool {
         let gone: Vec<TabId> = self.state.tabs.iter().filter(|t| match t.result_of() {
             None => false,
-            Some(ResultOf::Shared) => self.state.lineage.is_none() && self.state.sketch.is_none(),
-            Some(of) => self.state.canvas_view(of).is_none(),
+            Some(ResultOf::Trace(request)) => self.state.trace(*request).is_none(),
+            Some(ResultOf::Sketch(id)) => self.state.sketch_of(*id).is_none(),
+            Some(of @ ResultOf::Canvas(_)) => self.state.canvas_view(of).is_none(),
         }).map(|t| t.id).collect();
         for tab in &gone { self.close_tab(*tab); }
         if !self.state.tabs.iter().any(Tab::is_result) {
@@ -363,8 +358,9 @@ impl Session {
         if code.is_none() { *code = self.code_now(); }
         let Some(code) = &*code else { return false };
         let fresh = match of {
-            ResultOf::Shared => {
-                let Some(trace) = self.state.lineage.as_mut() else { return false };
+            ResultOf::Sketch(_) => None,
+            ResultOf::Trace(request) => {
+                let Some(trace) = self.state.trace_mut(*request) else { return false };
                 let LineageView { graph: Some(graph), fresh: Some(fresh), .. } = trace else { return false };
                 graph.refresh(fresh, touched, code);
                 trace.marks()

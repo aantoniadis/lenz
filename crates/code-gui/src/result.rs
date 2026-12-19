@@ -10,7 +10,7 @@ pub(super) type Buttons = Vec<(Bounds<Pixels>, CommandId, &'static str, bool)>;
 
 impl ReaderView {
     /// The place of the open Sketch: the pane that shows its tab, if any does.
-    pub(super) fn result_bounds(&self) -> Option<Bounds<Pixels>> { self.session.state().sketch()?; self.pane_bounds(self.session.state().result_pane()?) }
+    pub(super) fn result_bounds(&self) -> Option<Bounds<Pixels>> { self.session.state().sketch()?; self.pane_bounds(self.session.state().sketch_pane()?) }
 
     /// Whether a canvas or the Sketch is at `at`.
     pub(super) fn result_at(&self, at: gpui::Point<Pixels>) -> bool { self.canvas_at(at) || self.result_bounds().is_some_and(|b| b.contains(&at)) }
@@ -70,7 +70,7 @@ impl ReaderView {
         let plain = !(key.control || key.command || key.alt);
         // A canvas scrolls a page without a step.
         if plain && self.canvas_page(&name, cx) { return true; }
-        let command = if self.session.state().result_pane() != Some(self.session.state().focused_pane()) { self.session.canvas_key(&key) }
+        let command = if self.session.state().sketch_pane() != Some(self.session.state().focused_pane()) { self.session.canvas_key(&key) }
             else { self.session.canvas_key(&key).or_else(|| self.sketch_layout().and_then(|l| self.session.sketch_key(&key, l.visible))) };
         let Some(command) = command else { return false };
         self.dispatch(command, cx);
@@ -83,7 +83,7 @@ impl ReaderView {
         if self.canvas_down(ev, window, cx) { return true; }
         let at = ev.position;
         if !self.result_bounds().is_some_and(|b| b.contains(&at)) { return false; }
-        if let Some(pane) = self.session.state().result_pane().filter(|pane| *pane != self.session.state().focused_pane()) { self.dispatch(Command::FocusPane(pane), cx); }
+        if let Some(pane) = self.session.state().sketch_pane().filter(|pane| *pane != self.session.state().focused_pane()) { self.dispatch(Command::FocusPane(pane), cx); }
         let again = ev.click_count == 2;
         if let Some(l) = self.sketch_layout() {
             if let Some((_, id, ..)) = l.buttons.iter().find(|(b, ..)| b.contains(&at)) { self.run(*id, window, cx); }

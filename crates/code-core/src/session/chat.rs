@@ -14,6 +14,7 @@ use crate::agent::chat::{changes::{self, Change}, list::{self, ChatList, Entry, 
 use crate::agent::lineage::Status;
 use crate::agent::chat::select::Selection;
 use crate::agent::wait::Wait;
+use crate::tabs::ResultOf;
 use lenz_agent::ask::{self, Place, Runner, Said};
 use lenz_agent::config::{Agent, Feature};
 use lenz_agent::live::Given;
@@ -33,10 +34,8 @@ const NO_MESSAGE: &str = "Type a question first";
 const NO_ENTRY: &str = "Highlight a file or folder in the explorer";
 /// What an adapter says of dropped paths that are not the project's.
 const NOT_PROJECT: &str = "the chat attaches files and folders of the open project";
-/// What the card of a view closed (or replaced) while its Agent still worked says.
+/// What the card of a view closed while its Agent still worked says.
 const CLOSED_EARLY: &str = "Closed before it answered";
-/// Why a card does not open its closed view yet.
-const PANEL_BUSY: &str = "Cancel the running Lineage or Sketch first, or let it finish";
 /// One first-send confirmation waits at a time; the chat does not replace another feature's.
 const WAITING: &str = "Another question waits for your answer: answer it, then ask again";
 
@@ -461,21 +460,26 @@ impl State {
     /// How many other conversations have an answer (or a failure) nobody has seen.
     pub fn chats_news(&self) -> usize { self.chats.iter().filter(|v| v.news).count() }
 
-    /// The open Lineage or Sketch as its card says it now, and whether it still runs.
-    pub(super) fn chat_live(&self) -> Option<(Card, bool)> {
-        if let Some(v) = &self.lineage { return Some((Card::lineage(v), v.status.running())); }
-        // One card for a Sketch panel, whichever Case it shows; none before a Case is picked.
-        let v = self.sketch.as_ref().filter(|v| !v.runs.is_empty())?;
-        Some((Card::sketch(v), v.runs.iter().any(|r| r.status.running())))
+    /// An open Lineage or Sketch as its card says it now, and whether it still runs.
+    fn chat_live(&self, of: &ResultOf) -> Option<(Card, bool)> {
+        match of {
+            ResultOf::Trace(request) => self.trace(*request).map(|v| (Card::lineage(v), v.status.running())),
+            // One card for a Sketch panel, whichever Case it shows; none before a Case is picked.
+            ResultOf::Sketch(id) => self.sketch_of(*id).filter(|v| !v.runs.is_empty()).map(|v| (Card::sketch(v), v.runs.iter().any(|r| r.status.running()))),
+            ResultOf::Canvas(_) => None,
+        }
     }
 
-    /// The card of the open Lineage or Sketch as it stays when that goes, and what the card opens again.
-    fn chat_leaving(&self) -> Option<(Card, Option<Kept>)> {
-        let (live, running) = self.chat_live()?;
+    /// The cards of a conversation whose Lineage or Sketch is open, as they say it now.
+    fn chat_lives(&self, view: &ChatView) -> Vec<Card> { view.turns.iter().filter_map(|t| t.card.as_ref()).filter_map(|c| self.chat_live(&c.kind.result(c.view))).map(|(card, _)| card).collect() }
+
+    /// The card of an open Lineage or Sketch as it stays when that goes, and what the card opens again.
+    fn chat_leaving(&self, of: &ResultOf) -> Option<(Card, Option<Kept>)> {
+        let (live, running) = self.chat_live(of)?;
         if !self.chat_conversations().any(|v| v.has_card(live.kind, live.view)) { return None; }
-        let kept = match (&self.lineage, &self.sketch) {
-            (Some(v), _) => Kept::lineage(v),
-            (None, v) => v.as_ref().and_then(Kept::sketch),
+        let kept = match live.kind {
+            CardKind::Lineage => self.trace(live.view).and_then(Kept::lineage),
+            CardKind::Sketch => self.sketch_of(live.view).and_then(Kept::sketch),
         };
         let mut card = kept.as_ref().map_or(live, Kept::card);
         if running {
@@ -485,11 +489,11 @@ impl State {
         Some((card, kept))
     }
 
-    /// Whether the Lineage or Sketch of that card is the open one.
+    /// Whether the Lineage or Sketch of that card is open.
     pub fn chat_card_open(&self, kind: CardKind, view: u64) -> bool {
         match kind {
-            CardKind::Lineage => self.lineage.as_ref().is_some_and(|v| v.request == view),
-            CardKind::Sketch => self.sketch.as_ref().is_some_and(|v| v.id == view),
+            CardKind::Lineage => self.trace(view).is_some(),
+            CardKind::Sketch => self.sketch_of(view).is_some(),
         }
     }
 
@@ -502,8 +506,8 @@ impl State {
 
     /// Whether what that card opens is in front.
     pub fn chat_card_shown(&self, kind: CardKind, view: u64) -> bool {
-        let canvas = || self.card_canvas(kind, view).is_some_and(|id| self.active().and_then(Tab::result_of) == Some(&crate::tabs::ResultOf::Canvas(id)));
-        self.chat_card_open(kind, view) || canvas()
+        let of = self.card_canvas(kind, view).map_or_else(|| kind.result(view), ResultOf::Canvas);
+        self.active().and_then(Tab::result_of) == Some(&of)
     }
 
     /// What the Lineage or Sketch of a card shows, in words and checked against `code`: the open view, else what the
@@ -513,12 +517,12 @@ impl State {
         let open = self.chat_card_open(kind, view);
         let (mut text, on) = match kind {
             CardKind::Lineage => {
-                let mut v = match self.lineage.as_ref().filter(|_| open) { Some(v) => v.clone(), None => match kept()? { Kept::Lineage(v) => (**v).clone(), Kept::Sketch(_) => return None } };
+                let mut v = match self.trace(view) { Some(v) => v.clone(), None => match kept()? { Kept::Lineage(v) => (**v).clone(), Kept::Sketch(_) => return None } };
                 v.fresh = v.graph.as_ref().map(|g| g.freshness(code));
                 (v.told(recorded)?, v.selected().and_then(|node| v.number(node)).map(|number| format!("step {number}")))
             }
             CardKind::Sketch => {
-                let mut v = match self.sketch.as_ref().filter(|_| open) { Some(v) => v.clone(), None => match kept()? { Kept::Sketch(v) => (**v).clone(), Kept::Lineage(_) => return None } };
+                let mut v = match self.sketch_of(view) { Some(v) => v.clone(), None => match kept()? { Kept::Sketch(v) => (**v).clone(), Kept::Lineage(_) => return None } };
                 for run in &mut v.runs { run.fresh = run.sketch.as_ref().map(|s| s.freshness(code)); }
                 (v.told()?, v.selected.and_then(|(run, line)| Some(format!("line {} for {}", line + 1, v.runs.get(run)?.case.value))))
             }
@@ -539,13 +543,12 @@ impl State {
         ChatHit::Open { kind, view: card.map_or(u64::MAX, |c| c.view) }
     }
 
-    /// The conversation as rows at most `cols` columns wide ([`rows::transcript`]); the card of the open Lineage or
+    /// The conversation as rows at most `cols` columns wide ([`rows::transcript`]); the card of an open Lineage or
     /// Sketch says what that view says now.
     pub fn chat_rows(&self, cols: usize) -> Vec<rows::Row> {
         let Some(view) = &self.chat else { return Vec::new() };
         if let Some(list) = &self.chat_list { return list::rows(&self.chat_entries(), list, crate::recovery::now(), cols); }
-        let live = view.has_cards().then(|| self.chat_live()).flatten();
-        rows::transcript(view, live.as_ref().map(|(card, _)| card), cols)
+        rows::transcript(view, &self.chat_lives(view), cols)
     }
 
     /// A value that changes whenever [`Self::chat_rows`] might: an adapter keeps its rows until it does.
@@ -560,18 +563,18 @@ impl State {
         // Only a chat that keeps a card reads a view.
         if !view.has_cards() { return view.stamp(); }
         let mut hash = std::collections::hash_map::DefaultHasher::new();
-        (view.stamp(), self.chat_live().map(|(card, _)| card)).hash(&mut hash);
+        (view.stamp(), self.chat_lives(view)).hash(&mut hash);
         hash.finish()
     }
 
-    /// The waits of the questions the pane shows at work: the conversation's (in the list, every one's), the Lineage's,
-    /// the Sketch's Cases.
+    /// The waits of the questions the pane shows at work: the conversation's (in the list, every one's), the Lineages',
+    /// the Sketches' Cases.
     fn agent_waits(&self) -> impl Iterator<Item = &Wait> {
         let shown = if self.chat_listed() { usize::MAX } else { 1 };
         let chat = self.chat_conversations().take(shown).filter_map(ChatView::running).filter(|t| t.status.works()).map(|t| &t.wait);
-        let lineage = self.lineage.as_ref().filter(|v| v.status.works()).map(|v| &v.wait);
-        let sketch = self.sketch.iter().flat_map(|v| &v.runs).filter(|r| r.status.works()).map(|r| &r.wait);
-        chat.chain(lineage).chain(sketch)
+        let traces = self.traces.iter().filter(|v| v.status.works()).map(|v| &v.wait);
+        let sketches = self.sketches.iter().flat_map(|v| &v.runs).filter(|r| r.status.works()).map(|r| &r.wait);
+        chat.chain(traces).chain(sketches)
     }
 
     /// The selected text of the transcript, while the pane shows it and its rows still say it.
@@ -583,8 +586,12 @@ impl State {
     /// Whether a line on screen has a light that moves: an adapter then draws again every [`crate::agent::wait::TICK`].
     /// `chat`: the adapter shows the chat, whose cards have the result's light too.
     pub fn agent_works(&self, chat: bool) -> bool {
-        let result = || self.lineage.as_ref().is_some_and(|v| v.status.works()) || self.sketch.as_ref().is_some_and(|v| v.working().is_some());
-        chat && self.agent_waits().next().is_some() || self.result_pane().is_some() && result()
+        let shown = |pane| match self.shown(pane).and_then(Tab::result_of) {
+            Some(ResultOf::Trace(request)) => self.trace(*request).is_some_and(|v| v.status.works()),
+            Some(ResultOf::Sketch(id)) => self.sketch_of(*id).is_some_and(|v| v.working().is_some()),
+            Some(ResultOf::Canvas(_)) | None => false,
+        };
+        chat && self.agent_waits().next().is_some() || (0..2).any(shown)
     }
 
     /// The wait a transcript row marked [`rows::Mark::Live`] shows: its question's, or its card's view's.
@@ -594,10 +601,10 @@ impl State {
             return self.chat_conversations().find(|v| v.id == id)?.running().map(|t| &t.wait);
         }
         let turn = self.chat.as_ref()?.turns.get(turn)?;
-        match turn.card.as_ref().map(|c| c.kind) {
+        match turn.card.as_ref().map(|c| (c.kind, c.view)) {
             None => Some(&turn.wait),
-            Some(CardKind::Lineage) => self.lineage.as_ref().map(|v| &v.wait),
-            Some(CardKind::Sketch) => self.sketch.as_ref()?.working().map(|r| &r.wait),
+            Some((CardKind::Lineage, view)) => self.trace(view).map(|v| &v.wait),
+            Some((CardKind::Sketch, view)) => self.sketch_of(view)?.working().map(|r| &r.wait),
         }
     }
 
@@ -1030,19 +1037,19 @@ impl Session {
         effect
     }
 
-    /// Keeps the card of the Lineage or Sketch just asked, in the conversation it belongs to.
-    pub(super) fn chat_card(&mut self) {
-        let Some((card, _)) = self.state.chat_live() else { return };
-        let Some(of) = self.state.lineage.as_ref().map(|v| v.conversation).or(self.state.sketch.as_ref().map(|v| v.conversation)) else { return };
+    /// Keeps the card of a Lineage or Sketch just asked, in the conversation it belongs to.
+    pub(super) fn chat_card(&mut self, of: &ResultOf) {
+        let Some((card, _)) = self.state.chat_live(of) else { return };
+        let of = match card.kind { CardKind::Lineage => self.state.trace(card.view).map(|v| v.conversation), CardKind::Sketch => self.state.sketch_of(card.view).map(|v| v.conversation) };
+        let Some(of) = of else { return };
         let Some(view) = self.state.chats_mut().find(|v| v.id == of) else { return };
         if !view.has_card(card.kind, card.view) { view.push(Turn::card(card)); }
         self.chat_save(of);
     }
 
-    /// Before the open Lineage or Sketch goes (closed, or replaced by another): its card keeps what it showed last,
-    /// and the chat what the card opens again.
-    pub(super) fn chat_keep_card(&mut self) {
-        let Some((card, kept)) = self.state.chat_leaving() else { return };
+    /// Before an open Lineage or Sketch goes: its card keeps what it showed last, and the chat what the card opens again.
+    pub(super) fn chat_keep_card(&mut self, of: &ResultOf) {
+        let Some((card, kept)) = self.state.chat_leaving(of) else { return };
         let Some(view) = self.state.chats_mut().find(|v| v.has_card(card.kind, card.view)) else { return };
         view.keep(card, kept);
         let of = view.id;
@@ -1068,8 +1075,8 @@ impl Session {
     pub(super) fn chat_save(&mut self, id: u64) {
         let Some(folder) = self.chat_folder() else { return };
         let Some(view) = self.state.chat_conversations().find(|v| v.id == id && !v.turns.is_empty()) else { return };
-        let open = view.has_cards().then(|| self.state.chat_leaving()).flatten();
-        let saved = Saved { title: view.title(), used: view.used, turns: SavedTurn::all(view, open.as_ref()) };
+        let open: Vec<_> = view.turns.iter().filter_map(|t| t.card.as_ref()).filter_map(|c| self.state.chat_leaving(&c.kind.result(c.view))).collect();
+        let saved = Saved { title: view.title(), used: view.used, turns: SavedTurn::all(view, &open) };
         if !self.chat_disk(Job::Save { id, folder, saved }) { self.chat_unsaved("The chat could not be saved: Lenz could not start a worker thread".into()); }
     }
 
@@ -1077,9 +1084,9 @@ impl Session {
         if !std::mem::replace(&mut self.chat_env.unsaved, true) { self.state.messages.push(why); }
     }
 
-    /// After a report about the open Lineage or Sketch, or a Recording: what it came to is kept with its conversation.
-    pub(super) fn chat_save_result(&mut self) {
-        let Some((card, false)) = self.state.chat_live() else { return };
+    /// After a report about an open Lineage or Sketch, or a Recording: what it came to is kept with its conversation.
+    pub(super) fn chat_save_result(&mut self, of: Option<ResultOf>) {
+        let Some((card, false)) = of.and_then(|of| self.state.chat_live(&of)) else { return };
         let of = self.state.chat_conversations().find(|v| v.has_card(card.kind, card.view)).map(|v| v.id);
         if let Some(of) = of { self.chat_save(of); }
     }
@@ -1114,7 +1121,7 @@ impl Session {
                         for turn in &mut turns {
                             match &mut turn.card {
                                 None => turn.request = self.chat_env.number(),
-                                Some(card) => if card.reopens { card.view = self.lineage_env.number(); }
+                                Some(card) => if card.reopens { card.view = self.lineage_env.works.number(); }
                             }
                         }
                         return self.chat_show(ChatView { id, used, turns, canvases, ..ChatView::new() });
@@ -1144,34 +1151,26 @@ impl Session {
         }
     }
 
-    /// Opens the closed Lineage or Sketch of a card again, without asking the Agent. It takes the open one's place,
-    /// whose own card keeps it, but not while that one's question or Recording runs: a look back would stop it.
+    /// Shows the Lineage or Sketch of a card: a closed one opens again, without asking the Agent.
     pub(super) fn chat_reopen(&mut self, kind: CardKind, view: u64) -> Effect {
-        if self.state.chat_card_open(kind, view) { return self.show_result(); }
-        // One from before a restart is a canvas of its own, which takes no other's place.
+        let of = kind.result(view);
+        if self.state.chat_card_open(kind, view) { return self.show_result(&of); }
+        // One from before a restart is a canvas of its own.
         if let Some(id) = self.state.card_canvas(kind, view) { return self.show_canvas(id); }
-        let running = self.recording() || self.state.chat_live().is_some_and(|(_, running)| running);
         let Some(chat) = self.state.chat.as_mut() else { return Effect::default() };
         let Some(at) = chat.kept.iter().position(|k| k.key() == (kind, view)) else { return Effect::default() };
-        let repaint = Effect { repaint: true, ..Effect::default() };
-        if running {
-            self.state.messages.push(PANEL_BUSY.into());
-            return repaint;
-        }
-        let kept = chat.kept.remove(at);
-        self.close_lineage();
-        self.close_sketch();
-        match kept {
+        match chat.kept.remove(at) {
             Kept::Lineage(view) => self.lineage_reopen(*view),
             Kept::Sketch(view) => self.sketch_reopen(*view),
         }
-        self.show_result()
+        self.show_result(&of)
     }
 
     /// Stops what the Agents do for this session and ends their conversations: it is closing.
     pub(super) fn stop_agents(&self) {
         for view in self.state.chat_conversations() { view.cancel.cancel(); }
-        for cancel in [&self.lineage_env.cancel, &self.sketch_env.cancel, &self.recording_env.cancel] { cancel.cancel(); }
+        for works in [&self.lineage_env.works, &self.sketch_env.works] { works.stop_all(); }
+        self.recording_env.cancel.cancel();
         self.chat_env.runner.close();
     }
 
@@ -1241,9 +1240,9 @@ impl Session {
             self.chat_env.runner.end(*id);
             if gone.running().is_some_and(|t| t.status == Status::Confirming) { self.drop_consent(); }
         }
-        // An open Lineage or Sketch of one that is gone goes on in the shown one.
+        // The open Lineages and Sketches of one that is gone go on in the shown one.
         let now = self.state.conversation();
-        for of in self.state.lineage.as_mut().map(|v| &mut v.conversation).into_iter().chain(self.state.sketch.as_mut().map(|v| &mut v.conversation)) {
+        for of in self.state.traces.iter_mut().map(|v| &mut v.conversation).chain(self.state.sketches.iter_mut().map(|v| &mut v.conversation)) {
             if doomed.iter().any(|(id, _)| id == of) { *of = now; }
         }
         self.chat_disk(Job::Delete { open: doomed.iter().map(|(id, _)| *id).collect(), files: gone.iter().map(|p| p.file.clone()).collect() });
@@ -1279,8 +1278,8 @@ impl Session {
     }
 
     /// The chat's first-send confirmation was answered Cancel, or another question's took its place: nothing was sent.
-    pub(super) fn chat_consent_cancelled(&mut self) {
-        let Some((view, request)) = self.state.chat_conversations().find_map(|v| Some((v, v.running().filter(|t| t.status == Status::Confirming)?.request))) else { return };
+    fn chat_unsent(&mut self, request: u64) {
+        let Some(view) = self.state.chat_conversations().find(|v| v.running().is_some_and(|t| t.request == request && t.status == Status::Confirming)) else { return };
         view.cancel.cancel();
         if let Some(turn) = self.state.chat_turn(request) { turn.note("Nothing was sent".into()); }
         self.chat_stopped(request, Status::Cancelled);
@@ -1415,7 +1414,7 @@ impl Session {
                 turn.trimmed = trimmed;
                 if self.state.consent.is_some() { return self.chat_done(request, ChatEvent::Failed(WAITING.into())); }
                 let what = self.chat_sends(request, &summary, explores);
-                match self.ask_agent(Feature::Chat, &what, move |s, agent| s.chat_run(request, agent, given, question)) {
+                match self.ask_agent(Feature::Chat, &what, move |s| s.chat_unsent(request), move |s, agent| s.chat_run(request, agent, given, question)) {
                     Ok(effect) => {
                         // Still gathering: the question waits for the first-send confirmation.
                         if let Some(turn) = self.state.chat_turn(request).filter(|t| t.status == Status::Preparing) { turn.status = Status::Confirming; }

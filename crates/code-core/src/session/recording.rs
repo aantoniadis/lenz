@@ -9,6 +9,7 @@
 use super::*;
 use super::test_runs::PrivateDir;
 use crate::agent::context::{Ask as PackAsk, Wanted};
+use crate::agent::lineage::LineageView;
 use crate::agent::recording::{self as rec, Plan, Reader, Recipe};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -145,6 +146,8 @@ pub(super) struct RecordingEnv {
     pub(super) cancel: Cancel,
     next: u64,
     phase: Phase,
+    /// The waiting first-send confirmation is the Recording's.
+    confirming: bool,
     review: Option<Review>,
     dir: Option<PrivateDir>,
     /// Cleanups still running, so tests (and a quick second Recording) can wait for them.
@@ -155,13 +158,14 @@ pub(super) struct RecordingEnv {
 
 impl RecordingEnv {
     pub(super) fn user(runner: Arc<dyn Runner>) -> RecordingEnv {
-        RecordingEnv { runner, recipes: rec::recipes().to_vec(), cancel: Cancel::default(), next: 0, phase: Phase::Idle,
+        RecordingEnv { runner, recipes: rec::recipes().to_vec(), cancel: Cancel::default(), next: 0, phase: Phase::Idle, confirming: false,
             review: None, dir: None, cleaning: 0, builds: HashMap::new() }
     }
 
     fn restart(&mut self) -> u64 {
         self.cancel.cancel();
         self.cancel = Cancel::default();
+        self.confirming = false;
         self.next += 1;
         self.next
     }
@@ -172,6 +176,15 @@ impl RecordingEnv {
     }
 
     fn busy(&self) -> bool { !matches!(self.phase, Phase::Idle) }
+
+    /// The Lineage it records for.
+    fn lineage(&self) -> Option<u64> {
+        match &self.phase {
+            Phase::Asking { lineage, .. } | Phase::Confirming { lineage, .. } | Phase::Preparing { lineage, .. } => Some(*lineage),
+            Phase::Running(run) => Some(run.lineage),
+            Phase::Idle => None,
+        }
+    }
 }
 
 fn command_of(id: CommandId) -> Option<RecordingCommand> {
@@ -206,9 +219,11 @@ impl Session {
     /// The command a Recording menu item runs.
     pub(crate) fn recording_command_of(id: CommandId) -> Option<RecordingCommand> { command_of(id) }
 
-    /// The recipe for the shown Lineage's asked file.
-    fn recording_recipe(&self) -> Option<Recipe> {
-        let view = self.state.lineage.as_ref()?;
+    /// The Lineage a Recording is under way for.
+    pub fn recording_of(&self) -> Option<u64> { self.recording_env.lineage() }
+
+    /// The recipe for a Lineage's asked file.
+    fn recording_recipe(&self, view: &LineageView) -> Option<Recipe> {
         self.recording_env.recipes.iter().copied().find(|r| r.records(&view.question.at.file))
     }
 
@@ -219,7 +234,7 @@ impl Session {
     }
 
     pub(super) fn recording_disabled(&self, id: CommandId) -> Option<&'static str> {
-        let view = self.state.lineage.as_ref();
+        let view = self.state.lineage();
         match command_of(id)? {
             RecordingCommand::Start => {
                 let view = view.ok_or(NO_LINEAGE).ok();
@@ -228,7 +243,7 @@ impl Session {
                 if view.graph.as_ref().is_none_or(|g| g.steps.is_empty()) { return Some(NO_GRAPH); }
                 if self.recording_env.busy() { return Some(BUSY); }
                 if self.recording_env.review.is_some() { return Some(REVIEWING); }
-                if self.recording_recipe().is_none() { return Some(NO_RECIPE); }
+                if self.recording_recipe(view).is_none() { return Some(NO_RECIPE); }
                 (self.folder_trust() != Some(crate::semantics::provider::Trust::Trusted)).then_some(NOT_TRUSTED)
             }
             RecordingCommand::Cancel => (!self.recording_env.busy()).then_some(NOT_RECORDING),
@@ -247,20 +262,15 @@ impl Session {
             RecordingCommand::Start => self.recording_start(),
             RecordingCommand::Cancel => self.recording_cancel(),
             RecordingCommand::Hit { forward } => {
-                let Some(view) = self.state.lineage.as_mut() else { return Effect::default() };
+                let Some(view) = self.state.lineage().map(|v| v.request).and_then(|request| self.state.trace_mut(request)) else { return Effect::default() };
                 if view.step_hit(forward) { repaint } else { Effect::default() }
             }
         }
     }
 
-    /// The Lineage the Recording belongs to, while it is still shown.
-    fn recording_view(&mut self, lineage: u64) -> Option<&mut crate::agent::lineage::LineageView> {
-        self.state.lineage.as_mut().filter(|v| v.request == lineage)
-    }
-
     /// Notes a Recording's progress in its Lineage's status and log.
     fn recording_note(&mut self, lineage: u64, line: String) {
-        if let Some(view) = self.recording_view(lineage) {
+        if let Some(view) = self.state.trace_mut(lineage) {
             view.note(line.clone());
             view.recording_note = Some(line);
         }
@@ -268,11 +278,7 @@ impl Session {
 
     /// Ends the Recording that is not running yet, with `why` in its Lineage.
     fn recording_failed(&mut self, why: String) -> Effect {
-        let lineage = match &self.recording_env.phase {
-            Phase::Asking { lineage, .. } | Phase::Confirming { lineage, .. } | Phase::Preparing { lineage, .. } => Some(*lineage),
-            Phase::Running(run) => Some(run.lineage),
-            Phase::Idle => None,
-        };
+        let lineage = self.recording_env.lineage();
         self.recording_env.phase = Phase::Idle;
         self.recording_env.restart();
         if let Some(lineage) = lineage { self.recording_note(lineage, format!("Recording: {why}")); }
@@ -284,7 +290,7 @@ impl Session {
         if let Some(why) = self.recording_disabled(CommandId::RecordValues) {
             return self.command(Command::Notice(format!("{}: {why}", CommandId::RecordValues.label())));
         }
-        let (Some(recipe), Some(view)) = (self.recording_recipe(), self.state.lineage.as_ref()) else { return Effect::default() };
+        let Some((view, recipe)) = self.state.lineage().and_then(|view| Some((view, self.recording_recipe(view)?))) else { return Effect::default() };
         let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return Effect::default() };
         let recipe = recipe.for_project(&root);
         let Some(graph) = view.graph.as_ref() else { return Effect::default() };
@@ -307,7 +313,7 @@ impl Session {
         self.recording_env.phase = Phase::Asking { lineage, recipe: Box::new(recipe) };
         self.recording_note(lineage, format!("Recording: gathering the code for {}", agent.id));
         let (tx, cancel, budget, explores) = (self.tx.clone(), self.recording_env.cancel.clone(), ask::budget(&agent), ask::explores(&agent));
-        let text = self.recording_question(recipe).unwrap_or_default();
+        let text = self.recording_question(lineage, recipe).unwrap_or_default();
         let started = std::thread::Builder::new().name("recording-pack".into()).spawn(move || {
             let send = |event| { let _ = tx.send_blocking(Completion::Recording { request, event }); };
             let around = |file: &str, line: u32| workspace.enclosing(file, line).unwrap_or(Lines { start: line.saturating_sub(AROUND).max(1), end: line + AROUND });
@@ -323,9 +329,9 @@ impl Session {
         Effect { repaint: true, ..Effect::default() }
     }
 
-    /// The question the Agent is asked: the recipe and the shown Lineage's steps, with their examples.
-    fn recording_question(&self, recipe: Recipe) -> Option<String> {
-        let view = self.state.lineage.as_ref()?;
+    /// The question the Agent is asked: the recipe and the Lineage's steps, with their examples.
+    fn recording_question(&self, lineage: u64, recipe: Recipe) -> Option<String> {
+        let view = self.state.trace(lineage)?;
         let graph = view.graph.as_ref()?;
         let examples = view.examples();
         let steps: Vec<RecordingStep> = graph.steps.iter().filter_map(|&i| {
@@ -386,9 +392,9 @@ impl Session {
         plan.env = env;
     }
 
-    /// The shown Lineage's steps, as the recipe's probe helper watches them.
-    fn recording_watches(&self) -> Vec<rec::Watch> {
-        let Some(graph) = self.state.lineage.as_ref().and_then(|v| v.graph.as_ref()) else { return Vec::new() };
+    /// The Lineage's steps, as the recipe's probe helper watches them.
+    fn recording_watches(&self, lineage: u64) -> Vec<rec::Watch> {
+        let Some(graph) = self.state.trace(lineage).and_then(|v| v.graph.as_ref()) else { return Vec::new() };
         let mut watches: Vec<rec::Watch> = Vec::new();
         for node in graph.steps.iter().filter_map(|&i| graph.nodes.get(i)) {
             let a = &node.anchor.anchor;
@@ -403,8 +409,8 @@ impl Session {
         match std::mem::replace(&mut self.recording_env.phase, Phase::Idle) {
             Phase::Idle => Effect::default(),
             Phase::Asking { lineage, .. } => {
+                if self.recording_env.confirming { self.drop_consent(); }
                 self.recording_env.restart();
-                if self.state.consent.is_some() { self.drop_consent(); }
                 self.recording_note(lineage, "Recording cancelled: nothing ran".into());
                 repaint
             }
@@ -433,7 +439,7 @@ impl Session {
     }
 
     /// A first-send confirmation the user answered Cancel: nothing was sent.
-    pub(super) fn recording_consent_cancelled(&mut self) {
+    fn recording_unsent(&mut self) {
         if let Phase::Asking { lineage, .. } = self.recording_env.phase {
             self.recording_env.phase = Phase::Idle;
             self.recording_env.restart();
@@ -441,14 +447,15 @@ impl Session {
         }
     }
 
-    /// The Lineage closed or a new question replaced it: a Recording that has not started running ends; a running one
-    /// is stopped and records nothing.
-    pub(super) fn recording_lineage_closed(&mut self) {
+    /// That Lineage closed: a Recording for it that has not started running ends; a running one is stopped and records
+    /// nothing.
+    pub(super) fn recording_lineage_closed(&mut self, request: u64) {
+        if self.recording_env.lineage() != Some(request) { return; }
         match &self.recording_env.phase {
             Phase::Idle => {}
             Phase::Running(_) | Phase::Preparing { .. } => { self.recording_cancel(); }
             Phase::Asking { .. } | Phase::Confirming { .. } => {
-                if matches!(self.recording_env.phase, Phase::Asking { .. }) && self.state.consent.is_some() { self.drop_consent(); }
+                if self.recording_env.confirming { self.drop_consent(); }
                 self.recording_env.phase = Phase::Idle;
                 self.recording_env.restart();
             }
@@ -473,7 +480,8 @@ impl Session {
             RecordingEvent::Progress(line) => { self.recording_note(lineage, format!("Recording: {line}")); repaint }
             RecordingEvent::Failed(why) => self.recording_failed(why),
             RecordingEvent::Packed { pack, summary } => {
-                match self.ask_agent(Feature::Lineage, &summary, move |s, agent| s.recording_ask(request, agent, pack)) {
+                self.recording_env.confirming = true;
+                match self.ask_agent(Feature::Lineage, &summary, |s| s.recording_unsent(), move |s, agent| s.recording_ask(request, agent, pack)) {
                     Ok(effect) => Effect { repaint: true, ..effect },
                     Err(why) => self.recording_failed(why),
                 }
@@ -487,12 +495,12 @@ impl Session {
                             Ok(dir) => dir,
                             Err(why) => return self.recording_failed(format!("Lenz could not make its private folder ({why})")),
                         };
-                        let label = self.recording_view(lineage).map(|v| v.label.clone()).unwrap_or_default();
+                        let label = self.state.trace(lineage).map(|v| v.label.clone()).unwrap_or_default();
                         match Plan::new(request, recipe, &agent, &label, recording, &root, &private) {
                             Ok(mut plan) => {
-                                if recipe.helper.is_some() { plan.steps = self.recording_watches(); }
+                                if recipe.helper.is_some() { plan.steps = self.recording_watches(lineage); }
                                 if !recipe.build.is_empty() { plan.last_build = self.recording_env.builds.get(&root).copied(); }
-                                let asked = self.recording_view(lineage).map(|v| root.join(&v.question.at.file)).unwrap_or_else(|| root.clone());
+                                let asked = self.state.trace(lineage).map(|v| root.join(&v.question.at.file)).unwrap_or_else(|| root.clone());
                                 self.recording_runtime(&mut plan, &asked);
                                 self.state.messages.push(format!("Recording: {report}"));
                                 self.recording_note(lineage, "Recording: waiting for Run or Cancel".into());
@@ -516,9 +524,10 @@ impl Session {
         let Phase::Asking { lineage, ref recipe } = self.recording_env.phase else { return Effect::default() };
         let recipe = **recipe;
         if request != self.recording_env.next { return Effect::default(); }
+        self.recording_env.confirming = false;
         self.recording_note(lineage, format!("Recording: asking {} for a driver", agent.id));
-        let Some(text) = self.recording_question(recipe) else { return self.recording_failed("the Lineage closed".into()) };
-        let conversation = self.recording_view(lineage).map(|v| v.conversation).unwrap_or_default();
+        let Some(text) = self.recording_question(lineage, recipe) else { return self.recording_failed("the Lineage closed".into()) };
+        let conversation = self.state.trace(lineage).map(|v| v.conversation).unwrap_or_default();
         let Some(workspace) = self.agent_workspace() else { return Effect::default() };
         let host = self.agents_host();
         let (tx, cancel, runner) = (self.tx.clone(), self.recording_env.cancel.clone(), self.recording_env.runner.clone());
@@ -732,7 +741,7 @@ impl Session {
         let message = if cancelled {
             self.recording_note(lineage, "Recording cancelled: nothing recorded".into());
             "Recording cancelled: nothing recorded".to_owned()
-        } else if let Some(view) = self.recording_view(lineage) && let Some(graph) = &view.graph {
+        } else if let Some(view) = self.state.trace_mut(lineage) && let Some(graph) = &view.graph {
             let examples = view.examples();
             let recorded = rec::observe(graph, &reader.records, &examples);
             let summary = recorded.summary.clone();

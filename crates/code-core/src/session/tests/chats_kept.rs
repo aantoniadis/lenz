@@ -69,7 +69,7 @@ fn open_trace(s: &mut Session) {
 /// Gives the open trace the values of a real run.
 fn record(f: &mut Fixture) {
     let step = || crate::agent::recording::StepRecord { observed: crate::agent::recording::Observed::Recorded, hits: vec!["secret-42".into()], hit: 0, example: None };
-    let lineage = f.s.state.lineage.as_mut().unwrap();
+    let lineage = f.s.state.traces.last_mut().unwrap();
     let steps = lineage.graph.as_ref().unwrap().nodes.iter().map(|_| Some(step())).collect();
     lineage.record(crate::agent::recording::Recorded { steps, summary: "Recorded 4 of 4 steps".into() });
     assert!(lineage.told(true).unwrap().contains("secret-42"));

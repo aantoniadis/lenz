@@ -85,7 +85,7 @@ impl App {
         for (pane, CanvasPane { tab, view, trace }, area) in panes {
             let shown = CanvasPane { tab, view, trace };
             fill(buf, area, style(inks.h.ink, inks.h.ground));
-            let actions: Vec<_> = trace.map_or_else(Vec::new, |t| t.actions(self.session.recording())).into_iter().map(|(id, label)| Item::Button(id, label, self.session.disabled(id).is_none())).collect();
+            let actions: Vec<_> = trace.map_or_else(Vec::new, |t| t.actions(self.session.recording_of() == Some(t.request))).into_iter().map(|(id, label)| Item::Button(id, label, self.session.disabled(id).is_none())).collect();
             let body = header(buf, &mut geometry.controls, area, (&shown.title(), view, actions, trace.and_then(|t| t.aside())), &inks);
             let mut c = CanvasGeometry { pane, tab: Some(tab), area, body, at: view.map_or(0, CanvasView::at), ..CanvasGeometry::default() };
             let page = self.canvases.entry(tab).or_default();

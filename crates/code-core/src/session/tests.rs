@@ -53,6 +53,8 @@ mod chat;
 #[cfg(feature = "ai")]
 mod canvas;
 #[cfg(feature = "ai")]
+mod result_tabs;
+#[cfg(feature = "ai")]
 mod chat_changes;
 #[cfg(feature = "ai")]
 mod chats;
@@ -4467,6 +4469,13 @@ fn dropping_a_session_with_a_full_channel_does_not_hang() {
 fn titles(s: &Session) -> Vec<String> {
     s.state().tabs().iter().map(|t| format!("{}{}{}", t.title(), if t.retained() { "" } else { "~" }, if s.state().active().is_some_and(|a| a.id() == t.id()) { "*" } else { "" })).collect()
 }
+
+/// The tab of the only result of an Agent, and the pane that shows one.
+#[cfg(feature = "ai")]
+fn result_tab(s: &Session) -> Option<&Tab> { s.state().tabs().iter().find(|t| t.is_result()) }
+
+#[cfg(feature = "ai")]
+fn result_pane(s: &Session) -> Option<u8> { (0..2).find(|pane| s.state().shown(*pane).is_some_and(Tab::is_result)) }
 
 /// Goes from an Agent's result back to the open file `name`, where the caret was left.
 #[cfg(feature = "ai")]

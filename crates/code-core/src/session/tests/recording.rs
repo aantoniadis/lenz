@@ -221,6 +221,37 @@ fn a_recording_confirms_its_plan_runs_once_and_replaces_the_examples_with_hits()
 }
 
 #[test]
+fn a_recording_stays_with_its_lineage_while_another_is_asked_shown_and_closed() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = fixture(d.path(), RECIPE, recording(DRIVER, &[], &[]));
+    let s = &mut f.s;
+    trust(s);
+    let first = view(s).request;
+    f.agent.hold.store(true, std::sync::atomic::Ordering::Relaxed);
+    record(s);
+    back(s, "cart.rb");
+    s.dispatch(Command::GoToLine(LineColumn { line: 4, column: Some(14) }));
+    let other = |s: &mut Session| s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: Some(lenz_agent::ask::Filter::WhyNil) }));
+    other(s);
+    assert_eq!((view(s).request == first, s.recording_of()), (false, Some(first)));
+    f.agent.hold.store(false, std::sync::atomic::Ordering::Relaxed);
+    let text = planned(s);
+    assert!(text.ends_with(DRIVER), "{text}");
+    s.dispatch(Command::RecordingChoice(RecordingChoice::Run));
+    settle(s, |s| view(s).status == Status::Done);
+    assert!(s.recording() || s.state().trace(first).is_some_and(|v| v.recorded(2).is_some()));
+    s.dispatch(Command::Lineage(LineageCommand::Close));
+    finished(s);
+    let v = view(s);
+    assert_eq!((v.request, v.recorded(2).map(|r| r.hits.clone())), (first, Some(vec!["5".to_owned(), "7".to_owned()])));
+    // The values of one Lineage are not those of the next.
+    back(s, "cart.rb");
+    other(s);
+    settle(s, |s| view(s).status == Status::Done);
+    assert!(view(s).request != first && view(s).recorded(2).is_none());
+}
+
+#[test]
 fn a_recording_without_a_recipe_or_steps_is_refused_and_close_ends_it() {
     let d = tempfile::tempdir().unwrap();
     let mut f = fixture(d.path(), Recipe { extensions: &["py"], ..RECIPE }, recording(DRIVER, &[], &[]));

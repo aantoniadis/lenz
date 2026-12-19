@@ -124,7 +124,13 @@ impl LineageView {
 
     /// Its tab's title: `Trace back: qty`.
     pub fn tab_title(&self) -> String {
-        format!("{}: {}", match self.question.direction { Direction::CameFrom => "Trace back", Direction::GoesTo => "Trace forward" }, super::chat::rows::visible(&self.label))
+        let asked = match (self.filter, self.question.direction) {
+            (Some(Filter::WhyNil), _) => "Why nil",
+            (Some(Filter::WritesBefore), _) => "Writes before",
+            (None, Direction::CameFrom) => "Trace back",
+            (None, Direction::GoesTo) => "Trace forward",
+        };
+        format!("{asked}: {}", super::chat::rows::visible(&self.label))
     }
 
     /// The question in words: `Where did qty come from?`, with the filter.

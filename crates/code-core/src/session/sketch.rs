@@ -9,10 +9,10 @@
 //! for State…** does the same for the class (module, Bash file) at the caret: its states come from its fields and
 //! what its code assigns them, and the Sketch retells each method that runs in that state.
 use super::*;
-use std::collections::HashMap;
 use crate::agent::context::{Ask as PackAsk, Wanted};
 use crate::agent::lineage::{Origin, Status};
 use crate::agent::sketch::{Case, Cases, OriginalLine, Pick, Picker, Run, Scope, SketchView};
+use crate::tabs::ResultOf;
 use crate::text::SnapshotKey;
 use lenz_agent::ask::{self, Place, Runner};
 use lenz_agent::cache::{self, Cache, Cached, Model};
@@ -22,7 +22,7 @@ use lenz_agent::live::Given;
 use lenz_agent::result::{Anchor, Fresh, Lines};
 use lenz_agent::result::sketch::Sketch;
 use lenz_agent::run::{Ending, Outcome, Progress};
-use lenz_agent::tools::{Cancel, Submitted, Task, Toolbox};
+use lenz_agent::tools::{Submitted, Task, Toolbox};
 use lenz_content::field_edit;
 
 /// Why Sketch for Case… cannot start: the caret is not inside a function or method.
@@ -93,15 +93,8 @@ pub(super) struct SketchEnv {
     runner: Arc<dyn Runner>,
     /// None: nothing is cached (tests that give no folder of their own).
     cache_root: Option<PathBuf>,
-    /// Stops the runs' work.
-    pub(super) cancel: Cancel,
-    /// Stops the picker's work.
-    picker_cancel: Cancel,
-    next: u64,
-    /// Each run's method text when asked, to refuse a result once it changed.
-    asked: HashMap<u64, String>,
-    /// The method's file as the selection and freshness were last checked.
-    seen: Option<SnapshotKey>,
+    /// The Cases being read and the runs at work, each run with its method's text.
+    pub(super) works: super::lineage_work::Works,
     #[cfg(any(test, feature = "test-support"))]
     packs: Vec<String>,
 }
@@ -109,29 +102,9 @@ pub(super) struct SketchEnv {
 impl SketchEnv {
     pub(super) fn user(runner: Arc<dyn Runner>) -> SketchEnv {
         let cache_root = if cfg!(any(test, feature = "test-support")) { None } else { cache::root() };
-        SketchEnv { runner, cache_root, cancel: Cancel::default(), picker_cancel: Cancel::default(), next: 0, asked: HashMap::new(), seen: None,
+        SketchEnv { runner, cache_root, works: Default::default(),
             #[cfg(any(test, feature = "test-support"))]
             packs: Vec::new() }
-    }
-
-    fn number(&mut self) -> u64 {
-        self.next += 1;
-        self.next
-    }
-
-    /// Stops the runs' work and numbers the next run.
-    fn restart(&mut self) -> u64 {
-        self.cancel.cancel();
-        self.cancel = Cancel::default();
-        self.asked.clear();
-        self.number()
-    }
-
-    /// Stops the picker's work and numbers the next picker.
-    fn restart_picker(&mut self) -> u64 {
-        self.picker_cancel.cancel();
-        self.picker_cancel = Cancel::default();
-        self.number()
     }
 }
 
@@ -174,7 +147,7 @@ impl State {
     /// Lines `from..from + count` of the Sketch's unit as it was last read, for the Original column: each with its fade
     /// for the shown Case and whether the selected Sketch line came from it. `None` when its file cannot be read.
     pub fn sketch_original(&self, from: usize, count: usize) -> Option<Vec<OriginalLine>> {
-        let view = self.sketch.as_ref()?;
+        let view = self.sketch()?;
         let lines = view.original.as_ref()?;
         let (faded, origins) = (view.faded_lines(), view.origins());
         let first = view.unit.start.saturating_add(from.min(u32::MAX as usize) as u32);
@@ -224,7 +197,7 @@ impl Session {
     /// keys are on a chip of the strip or in the list, which shows `page` rows: Down leaves the chips for the list, Up
     /// on its first row goes back.
     pub fn sketch_key(&self, key: &field_edit::Key, page: usize) -> Option<Command> {
-        let view = self.state.sketch.as_ref()?;
+        let view = self.state.sketch()?;
         if key.control || key.command || key.alt { return None; }
         let sketch = |c: SketchCommand| Some(Command::Sketch(c));
         match key.name {
@@ -323,10 +296,10 @@ impl Session {
     }
 
     pub(super) fn sketch_disabled(&self, id: CommandId) -> Option<&'static str> {
-        let view = self.state.sketch.as_ref();
+        let view = self.state.sketch();
         match command_of(id)? {
             // In its own tab the command gives the open Sketch's chips the keys.
-            SketchCommand::Open { compare: false } | SketchCommand::OpenClass if view.is_some() && self.state.result_pane() == Some(self.state.focused) => None,
+            SketchCommand::Open { compare: false } | SketchCommand::OpenClass if self.state.sketch_active() => None,
             SketchCommand::Open { compare: false } => self.sketch_target(Scope::Method).err().filter(|_| self.nameless_line().is_none()),
             SketchCommand::OpenClass => self.sketch_target(Scope::Class).err(),
             SketchCommand::Open { compare: true } => {
@@ -359,7 +332,7 @@ impl Session {
             }
             SketchCommand::Picker(command) => self.sketch_picker(command),
             SketchCommand::Chip(chip) => {
-                let Some(view) = self.state.sketch.as_mut() else { return Effect::default() };
+                let Some(view) = self.state.sketch_meant() else { return Effect::default() };
                 let last = view.strip().chips.len().saturating_sub(1);
                 let chip = chip.map(|i| i.min(last));
                 if view.chip == chip { return Effect::default(); }
@@ -368,7 +341,7 @@ impl Session {
             }
             SketchCommand::Pick(pick) => self.sketch_pick(pick),
             SketchCommand::Ask { case, compare } => {
-                let open = self.state.sketch.as_ref().map(|v| (v.unit.clone(), v.label.clone(), v.scope));
+                let open = self.state.sketch().map(|v| (v.unit.clone(), v.label.clone(), v.scope));
                 let target = if compare {
                     if self.sketch_disabled(CommandId::SketchCompare).is_some() { return Effect::default(); }
                     open
@@ -380,76 +353,71 @@ impl Session {
                 self.sketch_ask(unit, label, scope, case, compare)
             }
             SketchCommand::Select { run, line } => {
-                let Some(view) = self.state.sketch.as_mut() else { return Effect::default() };
+                let Some(view) = self.state.sketch_meant() else { return Effect::default() };
                 if !view.select(run, line) { return Effect::default(); }
                 view.chip = None;
                 repaint
             }
             SketchCommand::EndCompare => {
-                let Some(view) = self.state.sketch.as_mut().filter(|v| v.comparing || v.runs.len() > 1) else { return Effect::default() };
-                let confirming = view.runs.iter().skip(1).any(|r| r.status == Status::Confirming);
-                let dropped: Vec<u64> = view.runs.drain(1.min(view.runs.len())..).map(|r| r.request).collect();
-                for request in dropped { self.sketch_env.asked.remove(&request); }
-                if confirming { self.drop_consent(); }
-                let Some(view) = self.state.sketch.as_mut() else { return repaint };
+                let Some(view) = self.state.sketch_meant().filter(|v| v.comparing || v.runs.len() > 1) else { return Effect::default() };
+                let dropped: Vec<Run> = view.runs.drain(1.min(view.runs.len())..).collect();
                 view.comparing = false;
                 view.comparison = None;
                 if view.selected.is_some_and(|(run, _)| run > 0) { view.selected = None; }
                 view.chip = view.chip.map(|_| shown_chip(view));
+                self.stop_runs(&dropped);
                 repaint
             }
             SketchCommand::Cancel => {
-                let mut changed = false;
-                if let Some(picker) = self.state.case_picker.as_mut().filter(|p| p.loading) {
-                    picker.loading = false;
-                    picker.note = Some("Cancelled".into());
-                    self.sketch_env.restart_picker();
-                    changed = true;
-                }
-                if let Some(view) = self.state.sketch.as_mut().filter(|v| v.cases.loading) {
+                let Some(view) = self.state.sketch_meant() else { return Effect::default() };
+                let (reads, request) = (view.cases.loading, view.cases.request);
+                if reads {
                     view.cases.loading = false;
                     view.cases.note = Some("Cancelled".into());
-                    self.sketch_env.restart_picker();
-                    changed = true;
                 }
-                let confirming = self.state.sketch.as_ref().is_some_and(|v| v.runs.iter().any(|r| r.status == Status::Confirming));
-                if let Some(view) = self.state.sketch.as_mut().filter(|v| v.running()) {
-                    for run in view.runs.iter_mut().filter(|r| r.status.running()) {
-                        run.status = Status::Cancelled;
-                        run.note("Cancelled".into());
+                let stopped: Vec<Run> = view.runs.iter().filter(|r| r.status.running()).cloned().collect();
+                for run in view.runs.iter_mut().filter(|r| r.status.running()) {
+                    run.status = Status::Cancelled;
+                    run.note("Cancelled".into());
+                }
+                if reads {
+                    self.sketch_env.works.stop(request);
+                    if let Some(picker) = self.state.case_picker.as_mut().filter(|p| p.loading) {
+                        picker.loading = false;
+                        picker.note = Some("Cancelled".into());
                     }
-                    self.sketch_env.restart();
-                    if confirming { self.drop_consent(); }
-                    changed = true;
                 }
-                if changed { repaint } else { Effect::default() }
+                self.stop_runs(&stopped);
+                if reads || !stopped.is_empty() { repaint } else { Effect::default() }
             }
-            SketchCommand::Close => self.close_sketch(),
+            SketchCommand::Close => self.state.sketch().map(|v| v.id).map_or_else(Effect::default, |id| self.close_sketch(id)),
         }
     }
 
-    /// Closes the Sketch and its picker, stopping their work; nothing they were waiting for is shown.
-    pub(super) fn close_sketch(&mut self) -> Effect {
-        let picker = self.state.case_picker.take().is_some();
-        if picker || self.state.sketch.is_some() { self.sketch_env.restart_picker(); }
-        self.chat_keep_card();
-        let Some(view) = self.state.sketch.take() else { return Effect { repaint: picker, ..Effect::default() } };
-        self.sketch_env.restart();
-        self.sketch_env.seen = None;
-        if view.runs.iter().any(|r| r.status == Status::Confirming) { self.drop_consent(); }
+    /// Stops what works for `runs`, which no longer wait for it, and withdraws their first-send confirmation.
+    fn stop_runs(&mut self, runs: &[Run]) {
+        for run in runs { self.sketch_env.works.stop(run.request); }
+        if runs.iter().any(|r| r.status == Status::Confirming) { self.drop_consent(); }
+    }
+
+    /// Closes a Sketch and its picker, stopping their work; nothing they were waiting for is shown.
+    pub(super) fn close_sketch(&mut self, id: u64) -> Effect {
+        let Some(at) = self.state.sketches.iter().position(|v| v.id == id) else { return Effect::default() };
+        self.chat_keep_card(&ResultOf::Sketch(id));
+        let view = self.state.sketches.remove(at);
+        if self.state.case_picker.as_ref().is_some_and(|p| p.request == view.cases.request) { self.state.case_picker = None; }
+        self.sketch_env.works.stop(view.cases.request);
+        self.stop_runs(&view.runs);
         Effect { repaint: true, ..Effect::default() }
     }
 
-    /// A Sketch first-send confirmation the user answered Cancel: nothing was sent.
-    pub(super) fn sketch_consent_cancelled(&mut self) {
-        let Some(view) = self.state.sketch.as_mut() else { return };
-        let mut cancelled = false;
-        for run in view.runs.iter_mut().filter(|r| r.status == Status::Confirming) {
+    /// A Sketch first-send confirmation the user answered Cancel, or another question's replaced: nothing was sent.
+    fn sketch_unsent(&mut self, request: u64) {
+        if let Some(run) = self.state.case_run(request).filter(|r| r.status == Status::Confirming) {
             run.status = Status::Cancelled;
             run.note("Nothing was sent".into());
-            cancelled = true;
+            self.sketch_env.works.stop(request);
         }
-        if cancelled { self.sketch_env.restart(); }
     }
 
     /// Opens the panel on the unit at the caret (a method, or a class for its states) with its Cases to pick from,
@@ -457,44 +425,44 @@ impl Session {
     /// panel already open on that unit stays as it is.
     fn sketch_open(&mut self, compare: bool, scope: Scope) -> Effect {
         if compare {
-            let Some(view) = self.state.sketch.as_mut() else { return Effect::default() };
+            let Some(view) = self.state.sketch_meant() else { return Effect::default() };
             view.comparing = true;
             view.chip = Some(shown_chip(view));
-            return self.show_result();
+            let of = ResultOf::Sketch(view.id);
+            return self.show_result(&of);
         }
-        if self.state.result_pane() == Some(self.state.focused) && let Some(view) = self.state.sketch.as_mut() {
+        if self.state.sketch_active() && let Some(view) = self.state.sketch_meant() {
             view.chip = Some(shown_chip(view));
             return Effect { repaint: true, ..Effect::default() };
         }
         let found = self.sketch_target(scope).or_else(|why| (scope == Scope::Method).then(|| self.nameless_target()).flatten().ok_or(why));
         let (unit, label) = match found { Ok(found) => found, Err(why) => return self.command(Command::Notice(why.into())) };
-        if let Some(view) = self.state.sketch.as_mut().filter(|v| v.scope == scope && holds(&v.unit, &unit)) {
+        if let Some(view) = self.state.sketches.iter_mut().find(|v| v.scope == scope && holds(&v.unit, &unit)) {
             view.chip = Some(shown_chip(view));
-            return self.show_result();
+            let of = ResultOf::Sketch(view.id);
+            return self.show_result(&of);
         }
-        // One Agent panel at a time: the panel replaces an open Lineage, and the Sketch before it.
-        self.close_lineage();
-        self.close_sketch();
         let mut view = SketchView { conversation: self.state.conversation(), ..SketchView::chooser(unit, label, scope) };
-        view.id = self.sketch_env.number();
+        view.id = self.sketch_env.works.number();
         view.chip = Some(0);
-        self.state.sketch = Some(view);
-        self.sketch_read();
-        self.show_result();
-        self.sketch_cases()
+        let id = view.id;
+        self.state.sketches.push(view);
+        self.sketch_read(id);
+        self.show_result(&ResultOf::Sketch(id));
+        self.sketch_cases(id)
     }
 
-    /// Starts reading the open panel's Cases: a method's from its parameters, branches and callers, or a class's
+    /// Starts reading a new panel's Cases: a method's from its parameters, branches and callers, or a class's
     /// states.
-    fn sketch_cases(&mut self) -> Effect {
+    fn sketch_cases(&mut self, id: u64) -> Effect {
         let repaint = Effect { repaint: true, ..Effect::default() };
-        let request = self.sketch_env.restart_picker();
+        let request = self.sketch_env.works.start();
         let workspace = self.agent_workspace();
-        let Some(view) = self.state.sketch.as_mut() else { return Effect::default() };
+        let Some(view) = self.state.sketch_mut(id) else { return Effect::default() };
         view.cases = Cases { loading: workspace.is_some(), request, ..Cases::default() };
         let Some(workspace) = workspace else { return repaint };
         let (unit, scope) = (view.unit.clone(), view.scope);
-        let (tx, cancel) = (self.tx.clone(), self.sketch_env.picker_cancel.clone());
+        let (tx, cancel) = (self.tx.clone(), self.sketch_env.works.cancel(request));
         let started = std::thread::Builder::new().name("sketch-cases".into()).spawn(move || {
             let event = SketchEvent::Proposed(match scope {
                 Scope::Method => workspace.propose_cases(&unit, &cancel),
@@ -509,7 +477,7 @@ impl Session {
     /// A chip of the open panel's strip; the keys are on it from then on. One that cannot go yet says why.
     fn sketch_pick(&mut self, pick: Pick) -> Effect {
         let repaint = Effect { repaint: true, ..Effect::default() };
-        let Some(view) = self.state.sketch.as_mut() else { return Effect::default() };
+        let Some(view) = self.state.sketch_meant() else { return Effect::default() };
         if let Some(at) = view.strip().chips.iter().position(|c| c.pick == pick) { view.chip = Some(at); }
         let compare = match pick {
             Pick::Case(_) => view.comparing,
@@ -517,7 +485,7 @@ impl Session {
             Pick::Compare => !view.comparing && view.runs.len() < 2,
         };
         if compare && let Some(why) = self.sketch_disabled(CommandId::SketchCompare) { return self.command(Command::Notice(why.into())); }
-        let Some(view) = self.state.sketch.as_ref() else { return Effect::default() };
+        let Some(view) = self.state.sketch() else { return Effect::default() };
         match pick {
             Pick::Case(i) => {
                 let Some(case) = view.cases.proposals.get(i).map(|p| p.case.clone()) else { return Effect::default() };
@@ -575,59 +543,45 @@ impl Session {
         }
     }
 
-    /// Asks `case` of `unit` (a method, or a class for [`Scope::Class`]): a new Sketch, or (`compare`) the second Case
-    /// of the shown one.
+    /// Asks `case` of `unit` (a method, or a class for [`Scope::Class`]): in the Sketch open on it, else in a new one; or
+    /// (`compare`) as the second Case of the one meant.
     fn sketch_ask(&mut self, unit: Anchor, label: String, scope: Scope, case: Case, compare: bool) -> Effect {
         // The panel open on this unit stays, with its Cases and its card: only what it shows changes.
-        let open = self.state.sketch.as_ref().is_some_and(|v| v.unit == unit && v.scope == scope);
-        let request = if compare { self.sketch_env.number() } else {
-            if self.state.sketch.as_ref().is_some_and(|v| v.runs.iter().any(|r| r.status == Status::Confirming)) { self.drop_consent(); }
-            // One Agent panel at a time: a new Sketch replaces an open Lineage, and the Sketch before it.
-            self.close_lineage();
-            if !open { self.chat_keep_card(); }
-            self.sketch_env.restart()
-        };
-        let run = Run::new(request, case.clone());
-        let mut read_cases = false;
-        let mut view = match self.state.sketch.take().filter(|_| compare || open) {
-            Some(mut view) if compare => {
-                for dropped in view.runs.drain(1.min(view.runs.len())..) { self.sketch_env.asked.remove(&dropped.request); }
-                view.comparing = true;
-                view
-            }
-            Some(mut view) => {
-                view.runs.clear();
-                view.comparing = false;
-                view
-            }
+        let open = if compare { self.state.sketch() } else { self.state.sketches.iter().find(|v| v.unit == unit && v.scope == scope) }.map(|v| v.id);
+        let id = match open {
+            Some(id) => id,
             None if compare => return Effect::default(),
             None => {
-                let mut view = SketchView { conversation: self.state.conversation(), ..SketchView::chooser(unit.clone(), label, scope) };
-                view.id = self.sketch_env.number();
-                read_cases = true;
-                view
+                let id = self.sketch_env.works.number();
+                self.state.sketches.push(SketchView { id, conversation: self.state.conversation(), ..SketchView::chooser(unit.clone(), label, scope) });
+                id
             }
         };
-        view.runs.push(run);
+        let request = self.sketch_env.works.start();
+        let Some(view) = self.state.sketch_mut(id) else { return Effect::default() };
+        let dropped: Vec<Run> = view.runs.drain(usize::from(compare).min(view.runs.len())..).collect();
+        view.comparing = compare;
+        view.runs.push(Run::new(request, case.clone()));
         view.comparison = None;
         view.selected = None;
-        view.chip = view.chip.map(|_| shown_chip(&view));
-        self.state.sketch = Some(view);
-        self.sketch_read();
-        if read_cases { self.sketch_cases(); }
-        self.chat_card();
-        self.show_result();
-        self.sketch_env.seen = self.sketch_file_key();
+        view.chip = view.chip.map(|_| shown_chip(view));
+        self.stop_runs(&dropped);
+        self.sketch_read(id);
+        if open.is_none() { self.sketch_cases(id); }
+        self.chat_card(&ResultOf::Sketch(id));
+        self.show_result(&ResultOf::Sketch(id));
+        self.sketch_seen(id);
         let agent = match self.choose_agent(Feature::Sketch) {
             Ok(agent) => agent,
             Err(why) => return self.sketch_done(request, SketchEvent::Failed(why)),
         };
         let Some(workspace) = self.agent_workspace() else { return Effect::default() };
-        if let Some(run) = self.state.sketch.as_mut().and_then(|v| v.run_of(request)) { run.note(format!("Gathering the code for {}", agent.id)); }
-        if let Some(text) = self.sketch_unit_text(&unit) { self.sketch_env.asked.insert(request, text); }
-        let (tx, cancel, cache_root) = (self.tx.clone(), self.sketch_env.cancel.clone(), self.sketch_env.cache_root.clone());
+        if let Some(run) = self.state.case_run(request) { run.note(format!("Gathering the code for {}", agent.id)); }
+        let text = self.sketch_unit_text(&unit);
+        self.sketch_env.works.about(request, text);
+        let (tx, cancel, cache_root) = (self.tx.clone(), self.sketch_env.works.cancel(request), self.sketch_env.cache_root.clone());
         let (model, budget, explores) = (model_of(&agent), ask::budget(&agent), ask::explores(&agent));
-        let label = self.state.sketch.as_ref().map(|v| v.label.clone()).unwrap_or_default();
+        let label = self.state.sketch_of(id).map(|v| v.label.clone()).unwrap_or_default();
         let text = question(scope, &unit, &label, &case);
         let send = move |event| { let _ = tx.send_blocking(Completion::Sketch { request, event }); };
         let started = std::thread::Builder::new().name("sketch-pack".into()).spawn(move || {
@@ -651,11 +605,17 @@ impl Session {
         Effect { repaint: true, ..Effect::default() }
     }
 
-    /// A worker's report; one for an older request, a dismissed picker or a closed Sketch is dropped.
+    /// A worker's report; one for a Case or a Sketch that is no longer open is dropped.
     pub(super) fn sketch_done(&mut self, request: u64, event: SketchEvent) -> Effect {
+        let effect = self.sketch_report(request, event);
+        if !self.state.case_run(request).is_some_and(|r| r.status.running()) { self.sketch_env.works.stop(request); }
+        effect
+    }
+
+    fn sketch_report(&mut self, request: u64, event: SketchEvent) -> Effect {
         let repaint = Effect { repaint: true, ..Effect::default() };
         if let SketchEvent::Proposed(found) = event {
-            let Some(view) = self.state.sketch.as_mut().filter(|v| v.cases.request == request && v.cases.loading) else { return Effect::default() };
+            let Some(view) = self.state.sketches.iter_mut().find(|v| v.cases.request == request && v.cases.loading) else { return Effect::default() };
             view.cases.loading = false;
             match found {
                 Ok(found) => {
@@ -680,7 +640,7 @@ impl Session {
             }
             return repaint;
         }
-        let Some(run) = self.state.sketch.as_mut().and_then(|v| v.run_of(request)).filter(|r| r.status.running()) else { return Effect::default() };
+        let Some(run) = self.state.case_run(request).filter(|r| r.status.running()) else { return Effect::default() };
         match event {
             SketchEvent::Proposed(_) => Effect::default(),
             SketchEvent::Progress(p) => { run.progress(&p); repaint }
@@ -700,7 +660,7 @@ impl Session {
             SketchEvent::Packed { pack, summary, proven } => {
                 run.proven = proven;
                 run.status = Status::Confirming;
-                match self.ask_agent(Feature::Sketch, &summary, move |s, agent| s.sketch_run(request, agent, pack)) {
+                match self.ask_agent(Feature::Sketch, &summary, move |s| s.sketch_unsent(request), move |s, agent| s.sketch_run(request, agent, pack)) {
                     Ok(effect) => Effect { repaint: true, ..effect },
                     Err(why) => self.sketch_done(request, SketchEvent::Failed(why)),
                 }
@@ -722,13 +682,13 @@ impl Session {
                 };
                 let Some((sketch, report)) = shown else { return repaint };
                 if self.sketch_unit_changed(request) {
-                    let what = if self.state.sketch.as_ref().is_some_and(|v| v.scope == Scope::Class) { "class" } else { "method" };
-                    if let Some(run) = self.state.sketch.as_mut().and_then(|v| v.run_of(request)) {
+                    let what = if self.state.sketch_asked(request).is_some_and(|v| v.scope == Scope::Class) { "class" } else { "method" };
+                    if let Some(run) = self.state.case_run(request) {
                         run.status = Status::Failed(format!("The {what} changed while the Agent worked: ask again"));
                     }
                     return repaint;
                 }
-                if let Some(run) = self.state.sketch.as_mut().and_then(|v| v.run_of(request)) { run.report = Some(report.clone()); }
+                if let Some(run) = self.state.case_run(request) { run.report = Some(report.clone()); }
                 self.sketch_show(request, sketch, Origin { model, cached: false, partial: false }, None);
                 self.state.messages.push(format!("Sketch: {report}"));
                 repaint
@@ -738,7 +698,7 @@ impl Session {
 
     /// Shows a checked Sketch in run `request`, and lines up a Compare once both Cases are shown.
     fn sketch_show(&mut self, request: u64, sketch: Sketch, origin: Origin, fresh: Option<lenz_agent::result::sketch::Freshness>) {
-        let Some(view) = self.state.sketch.as_mut() else { return };
+        let Some(view) = self.state.sketch_asked(request).map(|v| v.id).and_then(|id| self.state.sketch_mut(id)) else { return };
         let Some(run) = view.run_of(request) else { return };
         let fresh = fresh.unwrap_or_else(|| lenz_agent::result::sketch::Freshness { unit: Fresh::Current, lines: vec![Fresh::Current; sketch.lines.len()] });
         run.fresh = Some(fresh);
@@ -752,44 +712,50 @@ impl Session {
     fn sketch_unit_text(&self, unit: &Anchor) -> Option<String> { Some(self.code_lines(&unit.file, unit.start, unit.end)?.join("\n")) }
 
     /// Reads the unit's lines again for the Original column.
-    fn sketch_read(&mut self) {
-        let Some(unit) = self.state.sketch.as_ref().map(|v| v.unit.clone()) else { return };
+    fn sketch_read(&mut self, id: u64) {
+        let Some(unit) = self.state.sketch_of(id).map(|v| v.unit.clone()) else { return };
         let lines = self.code_lines(&unit.file, unit.start, unit.end);
-        if let Some(view) = self.state.sketch.as_mut() { view.original = lines; }
+        if let Some(view) = self.state.sketch_mut(id) { view.original = lines; }
     }
 
     /// Whether the method reads differently now than when run `request` was asked.
     fn sketch_unit_changed(&self, request: u64) -> bool {
-        let (Some(view), Some(asked)) = (self.state.sketch.as_ref(), self.sketch_env.asked.get(&request)) else { return false };
-        self.sketch_unit_text(&view.unit).is_some_and(|now| now != *asked)
+        let (Some(view), Some(asked)) = (self.state.sketch_asked(request), self.sketch_env.works.asked(request)) else { return false };
+        self.sketch_unit_text(&view.unit).is_some_and(|now| now != asked)
     }
 
     /// The method's open document's identity.
-    fn sketch_file_key(&self) -> Option<SnapshotKey> {
-        let view = self.state.sketch.as_ref()?;
+    fn sketch_file_key(&self, view: &SketchView) -> Option<SnapshotKey> {
         let root = self.state.project.as_ref()?.root();
         let path = lenz_agent::tools::project_path(root, &view.unit.file).ok()?;
         let tab = self.state.tabs.iter().find(|t| t.source == path)?;
         Some(self.state.source(tab.id)?.key())
     }
 
-    /// After each input: once the method's file changed, the selected line is cleared and each Sketch's lines are
-    /// checked against the new text. Nothing to do without a shown Sketch.
-    pub(super) fn sketch_watch(&mut self) -> bool {
-        if self.state.sketch.is_none() { return false; }
-        // Behind another tab the file keeps no text: it is compared again once it shows.
-        let key = self.sketch_file_key();
-        if key.is_none() || key == self.sketch_env.seen { return false; }
-        self.sketch_env.seen = key;
-        self.sketch_check()
+    /// The method's file as it is now counts as checked.
+    fn sketch_seen(&mut self, id: u64) {
+        let key = self.state.sketch_of(id).and_then(|v| self.sketch_file_key(v));
+        if let Some(view) = self.state.sketch_mut(id) { view.seen = key; }
     }
 
-    /// Checks each Sketch's lines against the code as it is now. When it reads differently no line stays selected.
-    fn sketch_check(&mut self) -> bool {
-        let before = self.state.sketch.as_ref().and_then(|v| v.original.clone());
-        self.sketch_read();
+    /// After each input: once a method's file changed, its Sketch's selected line is cleared and the lines are checked
+    /// against the new text. Nothing to do without an open Sketch.
+    pub(super) fn sketch_watch(&mut self) -> bool {
+        // Behind another tab the file keeps no text: it is compared again once it shows.
+        let changed = |v: &&SketchView| self.sketch_file_key(v).is_some_and(|key| v.seen != Some(key));
+        let changed: Vec<u64> = self.state.sketches.iter().filter(changed).map(|v| v.id).collect();
+        changed.into_iter().fold(false, |any, id| {
+            self.sketch_seen(id);
+            self.sketch_check(id) || any
+        })
+    }
+
+    /// Checks a Sketch's lines against the code as it is now. When it reads differently no line stays selected.
+    fn sketch_check(&mut self, id: u64) -> bool {
+        let before = self.state.sketch_of(id).and_then(|v| v.original.clone());
+        self.sketch_read(id);
         let Some(workspace) = self.agent_workspace() else { return false };
-        let Some(view) = self.state.sketch.as_mut() else { return false };
+        let Some(view) = self.state.sketch_mut(id) else { return false };
         let mut changed = view.original != before;
         for run in &mut view.runs {
             let Some(sketch) = &run.sketch else { continue };
@@ -801,18 +767,19 @@ impl Session {
         changed
     }
 
-    /// Shows a Sketch that was closed or replaced again, checked against the code as it is now, with the keys on the
+    /// Shows a Sketch that was closed again, checked against the code as it is now, with the keys on the
     /// chip of the Case it shows.
     pub(super) fn sketch_reopen(&mut self, mut view: SketchView) {
         view.chip = Some(shown_chip(&view));
-        self.state.sketch = Some(view);
-        self.sketch_check();
-        self.sketch_env.seen = self.sketch_file_key();
+        let id = view.id;
+        self.state.sketches.push(view);
+        self.sketch_check(id);
+        self.sketch_seen(id);
     }
 
     /// Runs the Agent once the question may be sent.
     fn sketch_run(&mut self, request: u64, agent: Agent, pack: Vec<Part>) -> Effect {
-        let Some(view) = self.state.sketch.as_mut() else { return Effect::default() };
+        let Some(view) = self.state.sketch_asked(request).map(|v| v.id).and_then(|id| self.state.sketch_mut(id)) else { return Effect::default() };
         let (unit, label, scope, conversation) = (view.unit.clone(), view.label.clone(), view.scope, view.conversation);
         let Some(run) = view.run_of(request).filter(|r| r.status.running()) else { return Effect::default() };
         run.status = Status::Asking { agent: agent.id.clone() };
@@ -823,7 +790,7 @@ impl Session {
         self.sketch_env.packs.push(lenz_agent::context::render(&pack));
         let Some(workspace) = self.agent_workspace() else { return Effect::default() };
         let host = self.agents_host();
-        let (tx, cancel, cache_root, runner) = (self.tx.clone(), self.sketch_env.cancel.clone(), self.sketch_env.cache_root.clone(), self.sketch_env.runner.clone());
+        let (tx, cancel, cache_root, runner) = (self.tx.clone(), self.sketch_env.works.cancel(request), self.sketch_env.cache_root.clone(), self.sketch_env.runner.clone());
         let relay = std::env::current_exe().unwrap_or_default();
         let progress_tx = tx.clone();
         let started = std::thread::Builder::new().name("sketch-run".into()).spawn(move || {

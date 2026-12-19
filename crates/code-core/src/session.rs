@@ -2563,12 +2563,12 @@ pub struct State {
     /// The first-send confirmation's text, while an AI command waits for it.
     #[cfg(feature = "ai")]
     consent: Option<String>,
-    /// The Lineage's question, run and canvas, while open.
+    /// The open Lineages, each in a tab of its own: their question, run and canvas.
     #[cfg(feature = "ai")]
-    lineage: Option<crate::agent::lineage::LineageView>,
-    /// The Sketch panel's Cases, runs and Compare, while open.
+    traces: Vec<crate::agent::lineage::LineageView>,
+    /// The open Sketches, each in a tab of its own: their Cases, runs and Compare.
     #[cfg(feature = "ai")]
-    sketch: Option<crate::agent::sketch::SketchView>,
+    sketches: Vec<crate::agent::sketch::SketchView>,
     /// The Case picker of Sketch for Case… or Compare Cases…, while open.
     #[cfg(feature = "ai")]
     case_picker: Option<crate::agent::sketch::Picker>,
@@ -3568,13 +3568,10 @@ impl State {
     /// computer. `None` until `agents.toml` has been read (Lenz reads nothing at startup) or when none is set up.
     #[cfg(feature = "ai")]
     pub fn active_agent(&self) -> Option<&lenz_agent::setup::Active> { self.active_agent.as_ref().and_then(Option::as_ref) }
-    /// The Lineage, while open: its question, how its run goes and its canvas.
-    #[cfg(feature = "ai")]
-    pub fn lineage(&self) -> Option<&crate::agent::lineage::LineageView> { self.lineage.as_ref() }
     /// Tab `tab`'s path in the project as the Lineage names it, while a Lineage with a graph is open.
     #[cfg(feature = "ai")]
     fn lineage_file(&self, tab: TabId) -> Option<String> {
-        self.lineage.as_ref()?.graph.as_ref()?;
+        self.lineage()?.graph.as_ref()?;
         self.project_file_of(tab)
     }
     /// Tab `tab`'s path in the project, with `/` separators.
@@ -3586,27 +3583,24 @@ impl State {
     #[cfg(feature = "ai")]
     pub fn lineage_pointer(&self, tab: TabId) -> Option<usize> {
         let file = self.lineage_file(tab)?;
-        let (at, line) = self.lineage.as_ref()?.pointer()?;
+        let (at, line) = self.lineage()?.pointer()?;
         (at == file).then(|| line.saturating_sub(1) as usize)
     }
     /// The Lineage value chips of tab `tab`, by line.
     #[cfg(feature = "ai")]
     pub fn lineage_chips(&self, tab: TabId) -> Vec<crate::agent::lineage::Chip> {
-        match (self.lineage.as_ref(), self.lineage_file(tab)) {
+        match (self.lineage(), self.lineage_file(tab)) {
             (Some(view), Some(file)) => view.chips(&file),
             _ => Vec::new(),
         }
     }
-    /// The Sketch panel, while open: its method, each Case's run and Sketch, the selected line and the Compare.
-    #[cfg(feature = "ai")]
-    pub fn sketch(&self) -> Option<&crate::agent::sketch::SketchView> { self.sketch.as_ref() }
     /// The Case picker, while open: its proposals, the typed Case and the selected row.
     #[cfg(feature = "ai")]
     pub fn case_picker(&self) -> Option<&crate::agent::sketch::Picker> { self.case_picker.as_ref() }
     /// Whether tab `tab` shows the Sketch's method.
     #[cfg(feature = "ai")]
     fn sketch_tab(&self, tab: TabId) -> Option<&crate::agent::sketch::SketchView> {
-        let view = self.sketch.as_ref()?;
+        let view = self.sketch()?;
         let root = self.project.as_ref()?.root();
         (crate::agent::lineage::project_file(root, &self.tabs.iter().find(|t| t.id == tab)?.source)? == view.unit.file).then_some(view)
     }
@@ -3624,23 +3618,24 @@ impl State {
     #[cfg(feature = "ai")]
     pub fn agent_marks(&self, tab: TabId) -> crate::agent_marks::AgentMarks {
         use crate::agent::chat::rows::{lit, quiet, Value};
+        use crate::tabs::ResultOf;
         let mut marks = crate::agent_marks::AgentMarks::default();
         let Some(meant) = self.result_meant() else { return marks };
         let p = self.palette();
         marks.ground = lit(p, p.bg);
         // The marks are those of the result a command means: a canvas's stop and values, or the trace's, or the Sketch's.
-        let drawn = match meant { crate::tabs::ResultOf::Canvas(_) => self.canvas().zip(self.project_file_of(tab)), crate::tabs::ResultOf::Shared => None };
-        let shared = *meant == crate::tabs::ResultOf::Shared;
+        let drawn = match meant { ResultOf::Canvas(_) => self.canvas().zip(self.project_file_of(tab)), ResultOf::Trace(_) | ResultOf::Sketch(_) => None };
+        let (traced, sketched) = (matches!(meant, ResultOf::Trace(_)), matches!(meant, ResultOf::Sketch(_)));
         marks.step = match &drawn {
             Some((view, file)) => view.place(view.at()).filter(|(at, ..)| at == file).map(|(_, line, _)| line.saturating_sub(1) as usize),
-            None if shared => self.lineage_pointer(tab),
+            None if traced => self.lineage_pointer(tab),
             None => None,
         };
         marks.pointer = crate::agent::chat::rows::pointer(p, marks.ground);
-        if shared { marks.origins = self.sketch_origins(tab); }
+        if sketched { marks.origins = self.sketch_origins(tab); }
         let ground = |line: usize| if marks.lit(line) { marks.ground } else { p.bg };
-        let fades = if shared { self.sketch_fades(tab) } else { Vec::new() }.into_iter().filter_map(|(line, by)| Some((line, crate::agent::sketch::fade_mark(by).chars().next()?, quiet(p, ground(line))))).collect();
-        let values = match &drawn { Some((view, file)) => view.chips(file), None if shared => self.lineage_chips(tab), None => Vec::new() };
+        let fades = if sketched { self.sketch_fades(tab) } else { Vec::new() }.into_iter().filter_map(|(line, by)| Some((line, crate::agent::sketch::fade_mark(by).chars().next()?, quiet(p, ground(line))))).collect();
+        let values = match &drawn { Some((view, file)) => view.chips(file), None if traced => self.lineage_chips(tab), None => Vec::new() };
         let chips = values.into_iter().map(|chip| {
             let line = (chip.line as usize).saturating_sub(1);
             let value = if chip.mismatch.is_some() { Value::Wrong } else if chip.changed { Value::Changed } else { Value::Plain };
@@ -4380,9 +4375,9 @@ impl Session {
                 #[cfg(feature = "ai")]
                 consent: None,
                 #[cfg(feature = "ai")]
-                lineage: None,
+                traces: Vec::new(),
                 #[cfg(feature = "ai")]
-                sketch: None,
+                sketches: Vec::new(),
                 #[cfg(feature = "ai")]
                 case_picker: None,
                 #[cfg(feature = "ai")]
@@ -8735,6 +8730,8 @@ impl Session {
     fn complete(&mut self, completion: Completion) -> Effect { self.complete_source(completion, None) }
 
     fn complete_source(&mut self, completion: Completion, buffer: Option<crate::text::BufferId>) -> Effect {
+        #[cfg(feature = "ai")]
+        use crate::tabs::ResultOf;
         match completion {
             Completion::WorkspacePrepared { request, apply, result } => self.workspace_prepared(request, apply, result),
             #[cfg(feature = "ai")]
@@ -8745,14 +8742,14 @@ impl Session {
             Completion::Lineage { request, event } => {
                 let progress = matches!(event, LineageEvent::Progress(_));
                 let effect = self.lineage_done(request, event);
-                if !progress { self.chat_save_result(); }
+                if !progress { self.chat_save_result(Some(ResultOf::Trace(request))); }
                 effect
             }
             #[cfg(feature = "ai")]
             Completion::Sketch { request, event } => {
                 let progress = matches!(event, SketchEvent::Progress(_));
                 let effect = self.sketch_done(request, event);
-                if !progress { self.chat_save_result(); }
+                if !progress { self.chat_save_result(self.state.sketch_asked(request).map(|v| ResultOf::Sketch(v.id))); }
                 effect
             }
             #[cfg(feature = "ai")]
@@ -8770,8 +8767,9 @@ impl Session {
             #[cfg(feature = "ai")]
             Completion::Recording { request, event } => {
                 let progress = matches!(event, RecordingEvent::Progress(_));
+                let of = self.recording_of().map(ResultOf::Trace);
                 let effect = self.recording_done(request, event);
-                if !progress { self.chat_save_result(); }
+                if !progress { self.chat_save_result(of); }
                 effect
             }
             Completion::ArchiveListed(listed) => self.archive_listed(listed),
@@ -11098,7 +11096,7 @@ impl Session {
         self.places_file = None;
         // A Lineage is about the folder it was asked in, and so are a chat's turns and references.
         #[cfg(feature = "ai")]
-        { self.close_lineage(); self.close_sketch(); self.forget_chats(); }
+        { self.close_results(); self.forget_chats(); }
         self.state.project = Some(Project::new(root.clone(), generation, self.state.settings.folders_first));
         // Trust is decided on the folder with its links resolved (one lookup as it opens); a dialog about the folder
         // before it does not apply.
@@ -12947,9 +12945,9 @@ impl Session {
             }
         }
         self.checkpoint_workspace();
-        // The open Lineage or Sketch stays in its conversation as it is now.
+        // The open Lineages and Sketches stay in their conversations as they are now.
         #[cfg(feature = "ai")]
-        self.chat_keep_card();
+        for of in self.state.agent_results() { self.chat_keep_card(&of); }
         // The shown file is left at exit; the saver (a field) drops after this body and writes it.
         if let Some(id) = self.state.active {
             self.release(id);

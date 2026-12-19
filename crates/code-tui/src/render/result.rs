@@ -19,7 +19,7 @@ impl App {
     /// The place of the open Sketch: the text of the pane that shows its tab. None behind another tab, or in a pane too small
     /// for its title and a row.
     pub(super) fn result_area(&self, geometry: &Geometry) -> Option<Rect> {
-        let pane = self.session.state().result_pane()?;
+        let pane = self.session.state().sketch_pane()?;
         geometry.panes.iter().find(|g| g.pane == pane).map(|g| g.text).filter(|text| text.height >= 2 && text.width > 2)
     }
 
@@ -68,7 +68,7 @@ impl App {
         if !self.result_keys() { return false; }
         // A canvas scrolls a page without a step.
         if key.modifiers == KeyModifiers::NONE && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) && self.canvas_page(key.code == KeyCode::PageUp) { return true; }
-        let sketch = self.session.state().sketch().is_some() && self.session.state().result_pane() == Some(self.session.state().focused_pane());
+        let sketch = self.session.state().sketch().is_some() && self.session.state().sketch_pane() == Some(self.session.state().focused_pane());
         let command = core_key(key, |press| self.session.canvas_key(press).or_else(|| if sketch { self.session.sketch_key(press, usize::from(self.layout.sketch_list.height).max(1)) } else { None }));
         let Some(Some(command)) = command else { return false };
         self.dispatch(command);
@@ -81,7 +81,7 @@ impl App {
         let at = ratatui::layout::Position::new(event.column, event.row);
         match event.kind {
             MouseEventKind::Down(MouseButton::Left) => {
-                if let Some(pane) = self.session.state().result_pane().filter(|pane| *pane != self.session.state().focused_pane()) { self.dispatch(Command::FocusPane(pane)); }
+                if let Some(pane) = self.session.state().sketch_pane().filter(|pane| *pane != self.session.state().focused_pane()) { self.dispatch(Command::FocusPane(pane)); }
                 self.leave_panels();
                 if let Some((id, _)) = self.layout.controls.iter().find(|(_, rect)| rect.contains(at)) { return self.run(*id); }
                 if let Some((_, pick)) = self.layout.sketch_chips.iter().find(|(rect, _)| rect.contains(at)) { return self.dispatch(Command::Sketch(SketchCommand::Pick(*pick))); }

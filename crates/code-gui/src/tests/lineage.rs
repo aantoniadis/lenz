@@ -111,7 +111,7 @@ fn gui_a_trace_stays_beside_the_code_it_opens_in_a_split_window(cx: &mut TestApp
     settle(cx, &f, |r| r.session().state().loading().is_none());
     draw(&mut v);
     let l = canvas(&mut v, &f);
-    assert!(f.view.read_with(&v, |r, _| r.session().state().result_pane() == Some(1) && l.bounds.left() >= px(r.split_at)), "{:?}", l.bounds);
+    assert!(f.view.read_with(&v, |r, _| r.session().state().shown(1).is_some_and(|t| t.is_result()) && l.bounds.left() >= px(r.split_at)), "{:?}", l.bounds);
     v.simulate_click(mark(&l, 0), Modifiers::default());
     v.simulate_keystrokes("enter");
     opened(cx, &f, "orders.rb");

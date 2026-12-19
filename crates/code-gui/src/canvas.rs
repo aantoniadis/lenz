@@ -196,7 +196,7 @@ impl ReaderView {
     fn canvas_layout(&self, m: &Letters, page: &mut Page, (pane, shown, bounds): (u8, CanvasPane<'_>, Bounds<Pixels>), focused: bool) -> CanvasLayout {
         let CanvasPane { tab, view, trace } = shown;
         let mut l = CanvasLayout { pane, tab, bounds, focused, zoom: m.zoom, title: Vec::new(), said: Vec::new(), told: Vec::new(), live: None, buttons: Vec::new(), body: bounds, chart: Rc::default(), placed: Placed::default(), at: view.map_or(0, CanvasView::at) };
-        let actions = trace.map_or_else(Vec::new, |t| t.actions(self.session.recording()));
+        let actions = trace.map_or_else(Vec::new, |t| t.actions(self.session.recording_of() == Some(t.request)));
         l.header(m, &shown.title(), view, actions.into_iter().map(|(id, label)| (id, label, self.session.disabled(id).is_none())), trace.and_then(|t| t.aside()));
         let Some(view) = view else {
             if let Some(trace) = trace.and_then(|t| Some((t.waiting()?, t.wait.since().elapsed()))) { l.waits(m, trace.0, trace.1); }

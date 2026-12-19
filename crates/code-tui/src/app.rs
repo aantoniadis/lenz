@@ -4082,7 +4082,7 @@ impl App {
         #[cfg(feature = "ai")]
         if self.canvas_mouse(event) { return; }
         #[cfg(feature = "ai")]
-        if self.layout.sketch.contains(point) && self.session.state().result_pane().is_some() { return self.result_mouse(event); }
+        if self.layout.sketch.contains(point) && self.session.state().sketch_pane().is_some() { return self.result_mouse(event); }
         #[cfg(feature = "ai")]
         if self.layout.chat.area.contains(point) && self.session.state().chat().is_some_and(|v| v.shown) { return self.chat_mouse(event); }
         if self.layout.activity.contains(point) && self.session.state().activity_log_shown() {

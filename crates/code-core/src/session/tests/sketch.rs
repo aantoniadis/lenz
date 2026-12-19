@@ -371,7 +371,7 @@ fn cancel_close_and_dismiss_drop_late_work_and_the_picker_needs_a_method() {
 }
 
 #[test]
-fn one_agent_panel_at_a_time_a_sketch_and_a_lineage_replace_each_other() {
+fn a_sketch_works_on_while_a_lineage_is_asked_and_closed() {
     use crate::session::LineageCommand;
     use lenz_agent::result::lineage::Direction;
     let d = tempfile::tempdir().unwrap();
@@ -379,25 +379,13 @@ fn one_agent_panel_at_a_time_a_sketch_and_a_lineage_replace_each_other() {
     let s = &mut f.s;
     f.agent.hold.store(true, std::sync::atomic::Ordering::Relaxed);
     sketch(s, SketchCommand::Ask { case: case("speed", ":express"), compare: false });
-    assert!(s.state().sketch().is_some());
-    // The caret on `base`: a Lineage question takes the Sketch's tab.
-    let tab = s.state().result_tab().map(Tab::id);
     back(s, "shipping.rb");
     s.dispatch(Command::GoToLine(LineColumn { line: 3, column: Some(5) }));
     s.dispatch(Command::Lineage(LineageCommand::Ask { direction: Direction::CameFrom, filter: None }));
-    assert!(s.state().lineage().is_some(), "the Lineage asks");
-    assert!(s.state().sketch().is_none(), "the Sketch closed");
-    assert_eq!((s.state().result_tab().map(Tab::id), s.state().result_tab().map(Tab::title)), (tab, Some("Trace back: base".into())));
-    assert_eq!(s.disabled(CommandId::FocusAgentPanel), None);
-    // Sketch for Case… opens its panel in the Lineage's place.
-    back(s, "shipping.rb");
-    sketch(s, SketchCommand::Open { compare: false });
-    assert!(s.state().sketch().is_some() && s.state().lineage().is_none());
-    sketch(s, SketchCommand::Ask { case: case("speed", ":pickup"), compare: false });
-    assert!(s.state().lineage().is_none(), "the Lineage closed");
-    assert!(s.state().sketch().is_some());
+    assert!(s.state().lineage().is_some() && view(s).running());
+    s.dispatch(Command::Lineage(LineageCommand::Close));
     f.agent.hold.store(false, std::sync::atomic::Ordering::Relaxed);
-    wait_quiet(s);
+    settle(s, |s| view(s).runs[0].status == Status::Done);
     assert!(s.state().lineage().is_none(), "the closed Lineage's late work is dropped");
 }
 
