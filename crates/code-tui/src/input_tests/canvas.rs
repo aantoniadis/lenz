@@ -408,6 +408,15 @@ fn a_canvas_is_saved_and_opened_from_its_file() {
     push(&mut a, CommandId::SaveAs);
     assert!(asks(&a));
     press(&mut a, KeyCode::Esc);
+    // The canvas's own keys are letters in the field.
+    let before = state(&a);
+    key(&mut a, KeyCode::Char('s'), KeyModifiers::CONTROL);
+    press(&mut a, KeyCode::End);
+    for c in "efhla ".chars() { press(&mut a, KeyCode::Char(c)); }
+    assert_eq!(a.modal.as_ref().unwrap().input, format!("{}efhla ", path.display()));
+    press(&mut a, KeyCode::Esc);
+    draw(&mut a, 100, 40);
+    assert_eq!((state(&a), a.layout.canvases.len()), (before, 1));
     key(&mut a, KeyCode::Char('s'), KeyModifiers::CONTROL);
     assert!(asks(&a));
     press(&mut a, KeyCode::Enter);
@@ -426,6 +435,18 @@ fn a_canvas_is_saved_and_opened_from_its_file() {
     let from_file = |a: &App| a.session.state().canvas_in(0).is_some_and(|c| c.file);
     a.dispatch(Command::Open(path.clone()));
     settle(&mut a, from_file);
+    // Its header has one button more: readable in a narrow pane and in half a split, and no row of it leaves a tiny one.
+    coloured(&mut a);
+    shot_of(&mut a, 48, 34, "canvas-file-narrow", |a| a.layout.canvases[0].area);
+    let head = shown(&mut a, 48, 34)[..5].join("\n");
+    for id in [CommandId::ShowInFiles, CommandId::SaveAs, CommandId::ShowInSource] { assert!(head.contains(id.label()), "{head}"); }
+    for (w, h) in [(40, 10), (20, 6), (10, 3), (3, 30), (1, 1), (160, 12)] {
+        draw(&mut a, w, h);
+        for c in a.layout.canvases.clone() {
+            assert!(!c.body.is_empty() && c.body.bottom() <= c.area.bottom() && c.area.right() <= w && c.area.bottom() <= h, "{w}x{h}: {:?} {:?}", c.area, c.body);
+            for (id, r) in a.layout.controls.iter().filter(|(_, r)| c.area.intersects(*r)) { assert!(r.right() <= c.area.right() && r.bottom() <= c.body.y, "{w}x{h}: {id:?} at {r:?}"); }
+        }
+    }
     push(&mut a, CommandId::ShowInSource);
     opened(&mut a, "how-the-total-comes-to-be.canvas.json");
     draw(&mut a, 100, 40);

@@ -213,6 +213,13 @@ fn gui_a_canvas_is_saved_and_opened_from_its_file(cx: &mut TestAppContext) {
         f.view.read_with(&v, |r, _| assert!(matches!(&r.modal, Some(Modal::SaveAs { input, .. }) if *input == root.join(name).display().to_string()), "{over}"));
         v.simulate_keystrokes("escape");
     }
+    // The canvas's own keys are letters in the field.
+    let before = state(&v, &f);
+    press(&mut v, &f, CommandId::SaveAs);
+    v.simulate_keystrokes("end e f h l a space");
+    f.view.read_with(&v, |r, _| assert!(matches!(&r.modal, Some(Modal::SaveAs { input, .. }) if *input == format!("{}efhla ", root.join(name).display()))));
+    v.simulate_keystrokes("escape");
+    assert_eq!((state(&v, &f), canvases(&mut v, &f).len()), (before, 1));
     press(&mut v, &f, CommandId::SaveAs);
     v.simulate_keystrokes("enter");
     let said = format!("Saved the canvas as {name}");

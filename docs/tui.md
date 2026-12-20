@@ -481,7 +481,7 @@ any does, and **Go to Canvas** opens a closed one again as it was.
 - **Go to Canvas** brings what Claude just showed, else the one used last, to the front with the keys, and from there the next
   one. Go to Code opens the stop's file as Go to Definition opens one, in the other pane of a split window, and Back returns.
 
-**Save As…** over the canvas, or Ctrl+S, writes it as a file to keep, to commit or to send: `<name>.canvas.json`, in the project
+**Save As…** over the canvas, or Ctrl+S on one from Claude, writes it as a file to keep, to commit or to send: `<name>.canvas.json`, in the project
 folder unless you say otherwise. Lenz adds that ending where it is missing, for by it Lenz knows a canvas, and asks before it
 replaces a file. The canvas in front stays Claude's own.
 
