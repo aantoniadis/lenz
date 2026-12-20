@@ -13,7 +13,7 @@ use super::{Folders, claude, pi};
 const NAME: &str = "Lenz Code";
 const PREFIX: &str = "lenz-claude-";
 /// The skills both agents get: one function with the values of one case, and a change before it is made.
-const SKILLS: [(&str, &str); 2] = [("skills/lenz-sketch", include_str!("lenz-sketch.md")), ("skills/lenz-plan", include_str!("lenz-plan.md"))];
+const SKILLS: [(&str, &str); 3] = [("skills/lenz-sketch", include_str!("lenz-sketch.md")), ("skills/lenz-plan", include_str!("lenz-plan.md")), ("skills/lenz-change", include_str!("lenz-change.md"))];
 /// Seconds Claude Code waits for an answer to a report; Lenz answers within less.
 const PATIENCE: u32 = 2;
 

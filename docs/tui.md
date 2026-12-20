@@ -435,10 +435,12 @@ permissions; Lenz changes none of them. The same in both adapters:
   show me", or "where does this value come from? show me". Ask for one function with the values of one case, "sketch checkout
   for an empty cart", and each of its lines that runs gets its value. Before a change, "before you change anything, show me how
   you would split Cart.total" draws the code as it is and as it would be, and Lenz tells the agent to edit nothing until you agree.
-  Asking is enough; by name they are the skills `/lenz:lenz-sketch` and `/lenz:lenz-plan` in Claude Code, `/skill:lenz-sketch` and
-  `/skill:lenz-plan` in pi. Where the next step's function is not named on the line its way starts at, Lenz tells
+  After a change, "walk me through what you changed" puts a note on each place it changed, with the reason, in the order that
+  explains the change; removed code has its note on the line that now stands where it was.
+  Asking is enough; by name they are the skills `/lenz:lenz-sketch`, `/lenz:lenz-plan` and `/lenz:lenz-change` in Claude Code,
+  `/skill:lenz-sketch`, `/skill:lenz-plan` and `/skill:lenz-change` in pi. Where the next step's function is not named on the line its way starts at, Lenz tells
   the agent, which can look again. It reads and changes files with its own tools, as in any terminal.
-  Lenz does not show its changes yet: in manual mode Claude Code asks about an edit in the terminal, although it also prints
+  Lenz itself does not record an agent's edits yet: those notes are the agent's word, and in manual mode Claude Code asks about an edit in the terminal, although it also prints
   `Opened changes in Lenz Code`.
 - **How they find each other.** Lenz listens on a port of this machine only, and takes no request without its secret. Its own
   terminals have the secret, and so does a lock file that only you can read, in Claude Code's `ide` folder, as other editors
