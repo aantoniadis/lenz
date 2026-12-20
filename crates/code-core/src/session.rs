@@ -11770,14 +11770,16 @@ impl Session {
             }
         };
         let shown = view.layout_rows(rows, cols);
+        // Three rows stay above it, where there are as many; before the first drawing their number is not known.
+        let above = if rows == 0 { -3 } else { -((rows - 1).min(3) as isize) };
         let top = if rows > 0 && shown.rows.iter().any(|row| row.line == line && row.index == position.row) { None } else {
             if let Some(work) = shown.pending { self.defer_layout(tab, work, LayoutPurpose::Reveal { line, byte }); return; }
             Some(match cols {
-            Some(cols) => match view.layout_step((line, position.row), -3, cols) {
+            Some(cols) => match view.layout_step((line, position.row), above, cols) {
                 Query::Ready(top) => top,
                 Query::Pending(work) => { self.defer_layout(tab, work, LayoutPurpose::Reveal { line, byte }); return; }
             },
-            None => (view.visible().step(line, -3), 0),
+            None => (view.visible().step(line, above), 0),
             })
         };
         if let Some(top) = top && let Some(tab) = self.state.display_tab_mut(tab) { tab.set_top(top.0, top.1); }

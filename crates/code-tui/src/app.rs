@@ -290,6 +290,9 @@ pub(crate) struct App {
     /// Their colours in the theme they were last drawn in.
     #[cfg(feature = "ai")]
     pub(crate) canvas_inks: Option<std::rc::Rc<code_core::agent::canvas::hues::Inks>>,
+    /// The Walkthrough's open note, and how many of its rows are scrolled away.
+    #[cfg(feature = "ai")]
+    pub(crate) walk_scroll: (Option<(usize, String)>, usize),
     /// The chat's transcript: rows scrolled up from its newest, the rows it had when last drawn (rows added below a
     /// scrolled view leave it in place), and its rows for the conversation and width last drawn.
     #[cfg(feature = "ai")]
@@ -406,6 +409,8 @@ impl App {
             sketches: std::collections::HashMap::new(),
             #[cfg(feature = "ai")]
             canvas_inks: None,
+            #[cfg(feature = "ai")]
+            walk_scroll: (None, 0),
             #[cfg(feature = "ai")]
             chat_scroll: 0,
             #[cfg(feature = "ai")]
@@ -3259,6 +3264,8 @@ impl App {
                 self.dispatch(Command::ClearTreeMarks);
             } else if let Some(path) = archive_parent {
                 self.dispatch(Command::ArchiveTreeParent { path });
+            } else if self.walk_escape() {
+                // The Walkthrough's note at the pane's foot is closed first.
             } else if self.focus == Focus::Text && self.session.disabled(CommandId::CollapseSelections).is_none() {
                 // Several cursors go back to one before Esc means leaving the text.
                 self.run(CommandId::CollapseSelections);
@@ -3339,6 +3346,8 @@ impl App {
                 }
             }
             Focus::Breadcrumbs => {
+                #[cfg(feature = "ai")]
+                if self.walk_page(key.code) { return; }
                 let pane = self.session.state().focused_pane();
                 let len = self
                     .session
@@ -3551,7 +3560,8 @@ impl App {
                 .iter()
                 .filter(|p| !p.preview)
                 .find_map(|pane| {
-                    if !pane.text.contains(ratatui::layout::Position::new(x, y)) {
+                    let at = ratatui::layout::Position::new(x, y);
+                    if !pane.text.contains(at) || self.over_walk(at) {
                         return None;
                     }
                     let hit = pane
@@ -3590,6 +3600,11 @@ impl App {
             }
         });
     }
+    #[cfg(not(feature = "ai"))]
+    fn over_walk(&self, _: ratatui::layout::Position) -> bool { false }
+    #[cfg(not(feature = "ai"))]
+    fn walk_escape(&mut self) -> bool { false }
+
     /// Whether a cell is on the split panes' boundary: the first pane's last column (the next one is the second
     /// pane's gutter), or the lower pane's tab bar; tabs and pane buttons keep their clicks.
     fn on_split_boundary(&self, x: u16, y: u16) -> bool {
@@ -3609,7 +3624,7 @@ impl App {
         let (x, y) = (event.column, event.row);
         let point = ratatui::layout::Position::new(x, y);
         let state = self.session.state();
-        self.pointer_text = self.modal.is_none() && self.layout.panes.iter().any(|g| g.text.contains(point)
+        self.pointer_text = self.modal.is_none() && !self.over_walk(point) && self.layout.panes.iter().any(|g| g.text.contains(point)
             && state.shown(g.pane).is_some_and(|tab| state.csv(tab.id()).is_none()));
         if self.modal.is_some() || matches!(event.kind, MouseEventKind::Down(_)) { self.annotation_drag = None; }
         if let Some((pane, tab, key)) = self.annotation_drag {
@@ -4060,6 +4075,8 @@ impl App {
             }
             return;
         }
+        #[cfg(feature = "ai")]
+        if self.walk_mouse(event) { return; }
         if matches!(event.kind, MouseEventKind::Down(_)) && self.session.state().terminal().focused() {
             self.terminal_command(code_core::terminal::Command::Focus(false));
         }
@@ -4436,7 +4453,7 @@ impl App {
                     .layout
                     .panes
                     .iter()
-                    .find(|p| p.text.contains(point) || p.strip.contains(point))
+                    .find(|p| p.text.contains(point) || p.strip.contains(point) || p.over_walk(point))
                     .map(|p| p.pane)
                 {
                     self.dispatch(Command::FocusPane(pane));

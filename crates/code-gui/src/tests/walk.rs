@@ -449,8 +449,22 @@ fn gui_a_long_note_scrolls_to_its_end(cx: &mut TestAppContext) {
         wheel(&mut v, card(&l).body.center(), -500.0);
         assert_eq!(card(&walk(&mut v, f)).scroll, 0.0);
     }
-    // The next step's note starts at its top.
     v.simulate_resize(size(px(1440.0), px(420.0)));
+    // By the keys from the breadcrumbs, and with them on a button.
+    run(&mut v, f, CommandId::FocusBreadcrumbs);
+    for buttons in [false, true] {
+        if buttons { v.simulate_keystrokes("tab"); }
+        v.simulate_keystrokes("pagedown");
+        let one = card(&walk(&mut v, f)).scroll;
+        assert!(one > 0.0, "{buttons}");
+        for _ in 0..60 { v.simulate_keystrokes("pagedown"); }
+        let l = walk(&mut v, f);
+        assert_eq!(card(&l).scroll, card(&l).most, "{buttons}");
+        for _ in 0..60 { v.simulate_keystrokes("pageup"); }
+        assert_eq!(card(&walk(&mut v, f)).scroll, 0.0, "{buttons}");
+    }
+    v.simulate_keystrokes("escape");
+    // The next step's note starts at its top.
     let at = card(&walk(&mut v, f)).body.center();
     wheel(&mut v, at, 5.0);
     assert!(card(&walk(&mut v, f)).scroll > 0.0);
@@ -522,19 +536,4 @@ fn gui_many_steps_keep_apart(cx: &mut TestAppContext) {
         run(&mut v, f, CommandId::CanvasNext);
     }
     shop.unchanged();
-}
-
-/// What is read stands out from its ground in every theme, light and dark.
-#[test]
-fn a_walkthroughs_colours_read_in_every_theme() {
-    use code_core::agent::canvas::hues::Inks;
-    use lenz_content::theme::{builtin_entries, contrast};
-    for (name, p) in builtin_entries().into_iter().map(|e| (e.label, e.palette)) {
-        let l = crate::walk::Look::new(&Inks::new(&p));
-        for (what, color, ground) in [("text", l.ink, p.bg), ("quiet text", l.soft, p.bg), ("a button after a line", l.accent, p.bg), ("the step", l.on_accent, l.accent), ("changed", l.yellow, p.bg),
-            ("a note's title", l.note, p.bg), ("the card's text", l.card_ink, l.card), ("changed on the card", l.card_yellow, l.card)] {
-            assert!(contrast(color, ground) >= 4.5, "{name}: {what}, {color:06x} on {ground:06x}");
-        }
-        for ground in [p.sidebar_bg, p.selected_bg, p.fold_bg] { assert!(contrast(l.count(ground), ground) >= 4.5, "{name}: the explorer's count on {ground:06x}"); }
-    }
 }

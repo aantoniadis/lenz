@@ -171,6 +171,23 @@ fn canvas_layout_perf() {
     }
 }
 
+/// What is read of a Walkthrough stands out from its ground in every theme, light and dark: in the window on the editor's, in
+/// the terminal on that of the line numbers too.
+#[test]
+fn a_walkthroughs_colours_read_in_every_theme() {
+    use super::hues::{Inks, Look};
+    use lenz_content::theme::{builtin_entries, contrast};
+    for (name, p) in builtin_entries().into_iter().map(|e| (e.label, e.palette)) {
+        let l = Look::new(&Inks::new(&p));
+        for (what, color, ground) in [("text", l.ink, p.bg), ("quiet text", l.soft, p.bg), ("a button after a line", l.accent, p.bg), ("the step", l.on_accent, l.accent), ("changed", l.yellow, p.bg),
+            ("a note's title", l.note, p.bg), ("the card's text", l.card_ink, l.card), ("changed on the card", l.card_yellow, l.card)] {
+            assert!(contrast(color, ground) >= 4.5, "{name}: {what}, {color:06x} on {ground:06x}");
+        }
+        for color in [l.ink, l.soft, l.accent, l.yellow] { assert!(contrast(Look::on(color, p.gutter_bg), p.gutter_bg) >= 4.5, "{name}: {color:06x} beside the line numbers"); }
+        for ground in [p.sidebar_bg, p.selected_bg, p.fold_bg] { assert!(contrast(l.count(ground), ground) >= 4.5, "{name}: the explorer's count on {ground:06x}"); }
+    }
+}
+
 /// The colours of the approved look, worked out by its script from each theme, and from three made up to be hard.
 #[test]
 fn the_colours_are_the_spikes() {

@@ -79,12 +79,12 @@ fn ink(fg: u32) -> Style { Style::default().fg(color(fg)) }
 
 impl App {
     pub(super) fn draw_canvases(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
+        let inks = self.inks(p);
         let state = self.session.state();
         let panes: Vec<(u8, CanvasPane<'_>, Rect)> = geometry.panes.iter().filter(|g| g.text.height >= 2 && g.text.width > 2).filter_map(|g| Some((g.pane, state.canvas_in(g.pane)?, g.text))).collect();
         self.canvases.retain(|id, page| { if panes.iter().all(|(_, shown, _)| shown.tab != *id) { page.rest(); } state.tabs().iter().any(|t| t.id() == *id) });
         self.sketches.retain(|id, page| { if panes.iter().all(|(_, shown, _)| shown.tab != *id) { page.rest(); } state.tabs().iter().any(|t| t.id() == *id) });
         if panes.is_empty() { return; }
-        let inks = match &self.canvas_inks { Some(inks) if inks.p == *p => inks.clone(), _ => Rc::new(Inks::new(p)) };
         let keys = self.result_keys();
         let buf = frame.buffer_mut();
         for (pane, CanvasPane { tab, view, trace, sketch }, area) in panes {
@@ -114,7 +114,6 @@ impl App {
             }
             geometry.canvases.push(c);
         }
-        self.canvas_inks = Some(inks);
     }
 
     /// Scrolls the canvas in front by a page, without a step. In a Sketch the keys go from line to line.

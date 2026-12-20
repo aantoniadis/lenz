@@ -62,6 +62,9 @@ mod chat;
 #[cfg(feature = "ai")]
 #[path = "input_tests/canvas.rs"]
 mod canvas;
+#[cfg(all(feature = "ai", unix))]
+#[path = "input_tests/walk.rs"]
+mod walk;
 use crossterm::event::{KeyEvent, KeyModifiers};
 use lenz_content::theme::{ThemeOverrides, ThemePaths};
 use std::{

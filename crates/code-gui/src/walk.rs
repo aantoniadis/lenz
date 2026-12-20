@@ -6,11 +6,11 @@ use super::*;
 use super::canvas::{Brush, Letters, Set, sign, stroke, track};
 use super::sketch::rect;
 use code_core::agent::canvas::Step;
-use code_core::agent::canvas::hues::{Inks, legible};
+use code_core::agent::canvas::hues::{Inks, Look, far, legible};
 use code_core::agent_marks::{FileWalk, Note, When, place_notes};
 use code_core::session::{State, WalkCommand, WalkHead};
 use gpui::{BorderStyle, PathBuilder, Point, point};
-use lenz_content::theme::{contrast, mix};
+use lenz_content::theme::mix;
 use lenz_gpui::markdown::{outline, panel, rounded};
 use std::rc::Rc;
 
@@ -40,40 +40,6 @@ const CARD: (f32, f32, f32) = (16., 13., 14.);
 const CHANGED: &str = "Changed since";
 
 fn zoom() -> f32 { font_size() / 14. }
-
-/// The colours on the editor's own ground, which is not a canvas's.
-pub(super) struct Look {
-    pub ground: u32,
-    pub ink: u32,
-    pub soft: u32,
-    pub note: u32,
-    pub accent: u32,
-    /// Text on a ground of the accent's colour.
-    pub on_accent: u32,
-    pub yellow: u32,
-    pub card: u32,
-    pub card_ink: u32,
-    pub card_yellow: u32,
-    blue: u32,
-}
-
-/// Black or white, whichever is further from `ground`.
-fn far(ground: u32) -> u32 { if contrast(ground, 0xffffff) > contrast(ground, 0) { 0xffffff } else { 0 } }
-
-impl Look {
-    pub fn new(inks: &Inks) -> Look {
-        let (h, ground) = (inks.h, inks.p.bg);
-        let on = |color: u32, ground: u32| legible(color, ground, far(ground), 4.5);
-        let accent = on(h.line[0], ground);
-        Look {
-            ground, ink: on(h.ink, ground), soft: on(h.soft, ground), note: on(mix(h.ink, ground, 0.18), ground), accent, on_accent: on(if far(accent) == 0 { 0x14181f } else { 0xffffff }, accent),
-            yellow: on(h.yellow, ground), card: h.raised, card_ink: on(h.ink, h.raised), card_yellow: on(h.yellow, h.raised), blue: h.line[0],
-        }
-    }
-
-    /// The explorer's count on a row's own ground.
-    pub fn count(&self, ground: u32) -> u32 { legible(self.blue, ground, far(ground), 4.5) }
-}
 
 /// A control of the Walkthrough: the header's, and Ask on a note.
 pub(super) struct Button {
@@ -646,10 +612,15 @@ impl ReaderView {
     }
 
     /// The keys of its buttons, which follow the breadcrumbs: Tab goes into them and on, Shift+Tab back, Enter or Space runs one
-    /// and stays on it. `false` for a key that is the breadcrumbs' or the text's.
+    /// and stays on it. The page keys scroll the open note. `false` for a key that is the breadcrumbs' or the text's.
     pub(super) fn walk_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let k = &ev.keystroke;
         let Some(l) = self.walk.clone().filter(|l| self.crumb_focus.is_some_and(|(pane, _)| pane == l.pane) && !(k.modifiers.control || k.modifiers.platform || k.modifiers.alt)) else { return false };
+        if let (Some(c), Some(way)) = (l.card.as_ref().filter(|c| c.most > 0.), match k.key.as_str() { "pageup" => Some(-1.), "pagedown" => Some(1.), _ => None }) {
+            self.walk_scroll.1 = (self.walk_scroll.1 + way * (f32::from(c.body.size.height) - line_h()).max(line_h())).clamp(0., c.most);
+            cx.notify();
+            return true;
+        }
         match (self.walk_focus, k.key.as_str(), k.modifiers.shift) {
             (None, "tab", false) => match l.after(false) { Some(first) => self.walk_focus = Some(first), None => return false },
             (None, ..) => return false,

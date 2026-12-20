@@ -12,6 +12,8 @@ pub(crate) mod sketch;
 #[cfg(feature = "ai")]
 mod result;
 #[cfg(feature = "ai")]
+mod walk;
+#[cfg(feature = "ai")]
 pub(crate) mod chat;
 use crate::app::{App, Focus, Prompt};
 use lenz_content::find::FindOption;
@@ -145,7 +147,17 @@ pub(crate) struct PaneGeometry {
     pub marks: Vec<(u16, code_core::index::Mark)>,
     pub hits: Vec<TextHit>,
     source: Option<SourceIdentity>,
+    /// The rows of the sticky lines over the text's top.
+    pinned: u16,
+    room: WalkRoom,
+    #[cfg(feature = "ai")]
+    walk: walk::WalkGeometry,
 }
+
+/// What a Walkthrough takes of a pane: a row over the text, cells between the line numbers and the code, a column right of
+/// the code or rows under it.
+#[derive(Clone, Copy, Default)]
+struct WalkRoom { head: u16, rail: u16, column: u16, foot: u16 }
 
 impl PaneGeometry {
     /// The pane's scrollbar: the core's over shown lines, with its marks; a Markdown preview's (layout rows) or a CSV
@@ -162,6 +174,15 @@ impl PaneGeometry {
         // As the wheel reads it: the remembered top of this version, else the drawn one.
         let top = app.preview_scroll.get(&tab.id()).filter(|(source, _)| source.matches(&view)).map_or(self.preview_top, |(_, top)| *top);
         Some((Scrollbar { total: self.preview_total as f64, top: top as f64, visible: f64::from(self.text.height.max(1)) }, Vec::new()))
+    }
+
+    /// Whether the Walkthrough has that cell.
+    #[cfg_attr(not(feature = "ai"), allow(unused_variables))]
+    pub(crate) fn over_walk(&self, at: ratatui::layout::Position) -> bool {
+        #[cfg(feature = "ai")]
+        return self.walk.contains(at);
+        #[cfg(not(feature = "ai"))]
+        false
     }
 
     pub(crate) fn source_view<'a>(&self, app: &'a App) -> Option<View<'a>> {
@@ -641,7 +662,7 @@ impl App {
         };
         // Resize commands own view clamping and wrap state in the core.
         for (pane, rect) in panels.iter().copied().enumerate() {
-            let text = text_area(self.session.state(), pane as u8, rect);
+            let (text, _) = text_area(&self.session, pane as u8, rect);
             if self
                 .layout
                 .panes
@@ -697,10 +718,12 @@ impl App {
         geometry.tree.height = geometry.tree.height.saturating_sub(1);
         for (pane, rect) in panels.into_iter().enumerate() {
             if self.session.state().focused_pane() == pane as u8 && self.session.state().shown(pane as u8).is_some_and(|tab| self.session.state().csv(tab.id()).is_some()) {
-                let area = text_area(self.session.state(), pane as u8, rect);
+                let (area, _) = text_area(&self.session, pane as u8, rect);
                 self.session.dispatch(Command::Csv(code_core::csv::Command::Size { rows: area.height.saturating_sub(2) as usize, columns: usize::from(area.width / 18).max(1) }));
             }
             let mut pane = draw_pane(frame, self, pane as u8, rect, p);
+            #[cfg(feature = "ai")]
+            self.draw_walk(frame.buffer_mut(), &mut pane, rect, p);
             draw_file_toggle(frame, self, &mut pane, p);
             draw_scrollbar(frame.buffer_mut(), self, &pane, p);
             geometry.panes.push(pane);
@@ -1044,6 +1067,20 @@ impl App {
         });
         let list = Rect::new(area.x, area.y + 1, area.width, area.height - 1);
         lenz_terminal_ui::tree::paint(frame.buffer_mut(), list, painted, p, self.focus == Focus::Tree, self.nerd_icons());
+        #[cfg(feature = "ai")]
+        {
+            let counts: Vec<_> = visible.iter().zip(list.y..).filter_map(|((i, entry, _), y)| {
+                let steps = Some(state.walk_steps(&entry.path)).filter(|steps| *steps > 0)?;
+                let marks = [state.tree_marks().contains(&entry.path), state.row_status(entry).is_some(), state.row_dirty(entry), state.row_problem_count(entry) > 0].into_iter().filter(|mark| *mark).count();
+                let name = 3 + 2 * entry.depth.min(20) + lenz_content::file_icons::file(&entry.name).label(self.nerd_icons(), &entry.name).width();
+                let ground = if *i == self.tree_at && self.focus == Focus::Tree { p.selected_bg } else if state.tree_marks().contains(&entry.path) { p.fold_bg } else { p.sidebar_bg };
+                Some((Rect { y, height: 1, ..list }, (steps, marks, name), ground))
+            }).collect();
+            if !counts.is_empty() {
+                let look = code_core::agent::canvas::hues::Look::new(&self.inks(p));
+                for (row, of, ground) in counts { walk::count(frame.buffer_mut(), &look, row, of, ground); }
+            }
+        }
     }
 
     /// The results list's width in a panel `width` wide: a share of it while the preview sits beside the list (64
@@ -2233,10 +2270,16 @@ fn mark_cells(state: &State, pane: u8, width: u16) -> u16 {
 
 /// Pane `pane`'s text within `area`: right of the gutter and left of the scrollbar column, which a pane showing text, a
 /// preview or a table has unless its text would be narrower than 12 columns (the strip goes before the text does).
-fn text_area(state: &State, pane: u8, area: Rect) -> Rect {
+fn text_area(session: &code_core::session::Session, pane: u8, area: Rect) -> (Rect, WalkRoom) {
+    let state = session.state();
     // A Lineage or a Sketch takes everything under the tabs.
-    if state.shown(pane).is_some_and(Tab::is_result) { return Rect { y: area.y + 1.min(area.height), height: area.height.saturating_sub(1), ..area }; }
-    text_below(state, pane, area, 1 + u16::from(state.breadcrumbs()))
+    if state.shown(pane).is_some_and(Tab::is_result) { return (Rect { y: area.y + 1.min(area.height), height: area.height.saturating_sub(1), ..area }, WalkRoom::default()); }
+    let text = text_below(state, pane, area, 1 + u16::from(state.breadcrumbs()));
+    #[cfg(feature = "ai")]
+    let room = walk::room(session, pane, area, text);
+    #[cfg(not(feature = "ai"))]
+    let room = WalkRoom::default();
+    (Rect { x: text.x + room.rail, y: text.y + room.head, width: text.width - room.rail - room.column, height: text.height - room.head - room.foot }, room)
 }
 
 /// [`text_area`] under `bars` rows of the pane's own bars.
@@ -2271,8 +2314,9 @@ fn draw_file_toggle(frame: &mut ratatui::Frame, app: &App, geometry: &mut PaneGe
     geometry.controls.push((control.id, button));
 }
 
-fn strip_area(text: Rect, area: Rect) -> Rect {
-    Rect::new(text.right(), text.y, area.right().saturating_sub(text.right()).min(1), text.height)
+fn strip_area(text: Rect, column: u16, area: Rect) -> Rect {
+    let x = text.right() + column;
+    Rect::new(x, text.y, area.right().saturating_sub(x).min(1), text.height)
 }
 
 /// Nothing open: the start screen's commands, then each group of recents under its heading, each a click target.
@@ -2395,11 +2439,12 @@ fn draw_pane(
         .panes
         .get(pane as usize)
         .and_then(|pane| pane.markdown.clone());
-    let text = text_area(state, pane, area);
+    let (text, room) = text_area(&app.session, pane, area);
     let mut geometry = PaneGeometry {
         pane,
         text,
-        strip: strip_area(text, area),
+        room,
+        strip: strip_area(text, room.column, area),
         gutter_x: area.x,
         ann: annotation_cells(state, pane, area.width),
         ..Default::default()
@@ -2790,8 +2835,10 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
         (1.., Some(first), Some(last)) => state.hierarchy_marks(tab.id(), first.line..last.line + 1).to_vec(),
         _ => Vec::new(),
     };
-    if run > 0 { geometry.run_x = geometry.text.x.checked_sub(2 + hier); }
-    if hier > 0 { geometry.mark_x = geometry.text.x.checked_sub(3); }
+    let rail = geometry.room.rail;
+    if run > 0 { geometry.run_x = geometry.text.x.checked_sub(2 + hier + rail); }
+    if hier > 0 { geometry.mark_x = geometry.text.x.checked_sub(3 + rail); }
+    geometry.pinned = sticky.iter().map(|pinned| pinned.row as u16 + 1).max().unwrap_or(0);
     if rows.is_empty() && layout.pending.is_some() {
         line(buf, geometry.text, "Preparing text…", style(p.dim, p.bg));
     }
@@ -2817,6 +2864,7 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
             false,
             (run, control),
             (hier, mark),
+            rail,
             &agent,
             &mut geometry.hits,
             p,
@@ -2862,6 +2910,7 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
             true,
             (run, control.as_ref()),
             (hier, mark),
+            rail,
             &agent,
             &mut geometry.hits,
             p,
@@ -2959,6 +3008,7 @@ fn draw_source_row(
     sticky: bool,
     (run, control): (u16, Option<&code_core::test_results::Control>),
     (hier, mark): (u16, Option<code_core::index::Mark>),
+    rail: u16,
     agent: &code_core::agent_marks::AgentMarks,
     hits: &mut Vec<TextHit>,
     p: &Palette,
@@ -2983,12 +3033,13 @@ fn draw_source_row(
     } else {
         None
     };
-    let pointer = r.index == 0 && !sticky && agent.step == Some(r.line);
+    // A Walkthrough has the step's number there instead.
+    let pointer = r.index == 0 && !sticky && agent.step == Some(r.line) && agent.walk.is_empty();
     let mark_glyph = if pointer { '▶' } else if changed { '▌' } else if bookmark.is_some() { '●' } else if r.index == 0 && let Some((mark, _)) = fade { mark } else { ' ' };
     let fold_mark = fold.map_or(" ", |(_, shut)| if shut { "▸" } else { "▾" });
     // The blame column first: the line's date and author on its commit's age shade (none on wrapped and sticky rows).
     let digits = number_cells(view.line_count()) as usize + 3;
-    let ann = (area.x.saturating_sub(gutter_x) as usize).saturating_sub(digits + usize::from(MARKER_CELLS + run + hier)) as u16;
+    let ann = (area.x.saturating_sub(gutter_x) as usize).saturating_sub(digits + usize::from(MARKER_CELLS + run + hier + rail)) as u16;
     if ann > 0 {
         let a = matches!(tab.blame_status(), Some(code_core::blame::Status::Ready))
             .then(|| tab.annotation_with_width(r.line, state.layout().annotation_cols())).flatten().filter(|_| r.index == 0 && !sticky);
@@ -3029,11 +3080,13 @@ fn draw_source_row(
     };
     let number = if r.index == 0 {
         format!(
-            "{marker}{}{:>width$}{glyph}{arrows}{}",
+            "{marker}{}{:>width$}{glyph}{arrows}{:rail$}{}",
             mark_glyph,
             state.line_number(tab.id(), r.line),
+            "",
             fold_mark,
-            width = gutter.saturating_sub(2 + usize::from(MARKER_CELLS + run + hier))
+            width = gutter.saturating_sub(2 + usize::from(MARKER_CELLS + run + hier + rail)),
+            rail = usize::from(rail)
         )
     } else {
         " ".repeat(gutter)
@@ -3065,11 +3118,11 @@ fn draw_source_row(
             buf[(gutter_x + 1, y)].set_fg(color(code_core::markers::deleted_color(p)));
         }
     }
-    if let Some(c) = control && run > 0 && area.x >= gutter_x + 2 + hier && let Some(cell) = buf.cell_mut((area.x - 2 - hier, y)) {
+    if let Some(c) = control && run > 0 && area.x >= gutter_x + 2 + hier + rail && let Some(cell) = buf.cell_mut((area.x - 2 - hier - rail, y)) {
         cell.set_fg(color(c.color(p, p.gutter_bg)));
     }
-    if mark.is_some() && hier > 0 && area.x >= gutter_x + 3 {
-        for x in [area.x - 3, area.x - 2] { if let Some(cell) = buf.cell_mut((x, y)) { cell.set_fg(color(p.accent)); } }
+    if mark.is_some() && hier > 0 && area.x >= gutter_x + 3 + rail {
+        for x in [area.x - 3 - rail, area.x - 2 - rail] { if let Some(cell) = buf.cell_mut((x, y)) { cell.set_fg(color(p.accent)); } }
     }
     let Some(native) = native.as_ref() else {
         line(buf, Rect::new(area.x, y, area.width, 1), "Preparing text…", style(p.dim, base));

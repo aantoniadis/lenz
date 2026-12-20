@@ -48,8 +48,7 @@ impl Inks {
     /// The theme's colour for code, so that it reads on `ground`: a comment may stand back.
     pub fn span(&self, capture: Capture, ground: u32) -> u32 {
         *self.spans.borrow_mut().entry((capture, ground)).or_insert_with(|| {
-            let toward = if contrast(ground, 0xffffff) > contrast(ground, 0) { 0xffffff } else { 0 };
-            legible(self.p.syntax_color(capture), ground, toward, if matches!(capture, Capture::Comment | Capture::DocComment) { 3.2 } else { 4.5 })
+            legible(self.p.syntax_color(capture), ground, far(ground), if matches!(capture, Capture::Comment | Capture::DocComment) { 3.2 } else { 4.5 })
         })
     }
 }
@@ -78,6 +77,42 @@ pub fn hues(p: &Palette) -> Hues {
         ground, ink, raised, edge: mix(ground, p.fg, if dark { 0.3 } else { 0.22 }), soft: legible(mix(ink, ground, 0.4), worst, ink, 4.8),
         line, yellow: legible(yellow, worst, ink, 4.5), red: legible(bad, worst, ink, 4.5), lit: mix(p.bg, blue, if dark { 0.24 } else { 0.16 }),
     }
+}
+
+/// Black or white, whichever is further from `ground`.
+pub fn far(ground: u32) -> u32 { if contrast(ground, 0xffffff) > contrast(ground, 0) { 0xffffff } else { 0 } }
+
+/// The colours of what a Walkthrough shows on the editor's own ground, which is not a canvas's.
+pub struct Look {
+    pub ground: u32,
+    pub ink: u32,
+    pub soft: u32,
+    pub note: u32,
+    pub accent: u32,
+    /// Text on a ground of the accent's colour.
+    pub on_accent: u32,
+    pub yellow: u32,
+    pub card: u32,
+    pub card_ink: u32,
+    pub card_yellow: u32,
+    blue: u32,
+}
+
+impl Look {
+    pub fn new(inks: &Inks) -> Look {
+        let (h, ground) = (inks.h, inks.p.bg);
+        let accent = Look::on(h.line[0], ground);
+        Look {
+            ground, ink: Look::on(h.ink, ground), soft: Look::on(h.soft, ground), note: Look::on(mix(h.ink, ground, 0.18), ground), accent, on_accent: Look::on(if far(accent) == 0 { 0x14181f } else { 0xffffff }, accent),
+            yellow: Look::on(h.yellow, ground), card: h.raised, card_ink: Look::on(h.ink, h.raised), card_yellow: Look::on(h.yellow, h.raised), blue: h.line[0],
+        }
+    }
+
+    /// `color` as text on another ground, such as that of the line numbers.
+    pub fn on(color: u32, ground: u32) -> u32 { legible(color, ground, far(ground), 4.5) }
+
+    /// The explorer's count on a row's own ground.
+    pub fn count(&self, ground: u32) -> u32 { Look::on(self.blue, ground) }
 }
 
 /// `color` moved toward `toward` only as far as it takes to read on `on` at `least` to one.

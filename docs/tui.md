@@ -505,6 +505,29 @@ Canvases are kept with their chat and open again after a restart, checked agains
 Lenz wrote into one, this one leaves as it is, whether or not it can draw it. They are not files yet, and an Agent can draw only stops in an order: maps, states before and after a change, and one method's cases
 are refused for now.
 
+**A Walkthrough** is a canvas shown in the files it tells of. One that Claude Code draws from Lenz's terminal opens so while the
+terminal has the keys; an edit under way is left alone. **Show in Files**, in both command menus, does it for the canvas in
+front, else for the one Claude Code or the Agent drew last. Both adapters show the same, from the same core:
+
+- **At the code.** Each step's number stands beside its line, the one you are on filled; the line down to the next step is
+  strong where you have been and solid where Lenz finds the call in the code, else hollow. An arrow goes to the line a step
+  ends at, and a button after the line (`3 in pricing.py`) to a step in another file. The explorer counts the steps of each
+  file (`4 steps`). An edit moves the marks with their lines; a step whose code is no longer what was told says
+  **Changed since**.
+- **Over the code.** The title, `Step 2 of 5`, and **Previous**, **Next**, **Show as Canvas** and **Close**. In a narrow pane
+  Show as Canvas is only in the menus, then the title is cut and the buttons become signs (`‹ › ×`).
+- **The notes.** Right of the code where the pane has room for both, each beside its line; a press opens one. Else only the
+  open one shows: in the GUI over the code under its line, in the TUI in rows of its own at the pane's foot, at most two
+  fifths of it, one row in a pane lower than eight. Longer ones scroll, by the wheel, or by PageUp and PageDown after Focus
+  Breadcrumbs. **Ask Claude About This** puts the step into Claude's prompt without sending it.
+- **The keys.** Next and Previous Step (Alt+Shift+N and Alt+Shift+P) work from the file and from the terminal, and leave the
+  keys where they are, as a press on a number, a note or a button does. Escape in the file closes a note that takes room
+  from the code.
+
+Parity gaps of the Walkthrough: the TUI has no circles around the numbers and no dotted line from a step to its note, which
+has the step's number before its title instead; its line for a way Lenz does not confirm is broken, not hollow; the buttons
+over the code are reached by their commands or the mouse there, where the GUI also has Tab from the breadcrumbs.
+
 Parity gaps of the canvas, none of them in what it says or does: the TUI draws everything in the terminal's own font,
 where the GUI sets titles in IBM Plex Sans and an Agent's words in Literata; it has no rounded cards and no outline
 around an example value or a wrong one, which the words `e.g.` and `gives …` tell instead; a second line of the same
@@ -1011,7 +1034,8 @@ Both adapters build their menus, labels, availability and disabled reasons from 
   tab, so select by word with Ctrl+Shift+Left/Right, and Back/Forward stay in the menus there. Cmd+arrows do not reach a
   terminal, so Search Everywhere's query has no to-the-ends key (Ctrl+A clears it).
 - Lenz Code's AI features: a canvas has one font, no rounded cards and no outlines around values here, and nothing shows the
-  pointer over a stop or a control ([AI features](#ai-features)).
+  pointer over a stop or a control; a Walkthrough has no circles and no dotted lines, and its open note stands at the pane's
+  foot where there is no room beside the code ([AI features](#ai-features)).
 - The Version Picker's **Take ‹version›** buttons and the Conflict List's **File actions ▾** are toolbar items.
 - Terminal text selection and Linux primary selection belong to the emulator. Clipboard copy uses OSC 52 and needs terminal support; it transports exact text, and source control characters are drawn visibly.
 - Images are limited to cell geometry and colors, except where kitty graphics or Sixel apply as described above.
