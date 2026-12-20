@@ -11,8 +11,8 @@ use lenz_content::highlight::Capture;
 use lenz_content::wrap;
 
 use super::lines::MAX_LANES;
-use super::{CanvasView, Here, Shown, Snippet, named, one_row};
-use crate::agent::chat::rows::{visible, wrapped};
+use super::{CanvasView, Here, Shown, Snippet, flowed, named, one_row};
+use crate::agent::chat::rows::wrapped;
 use crate::agent::lineage::edge_label;
 use crate::session::CommandId;
 
@@ -344,9 +344,7 @@ impl<'a> Pen<'a> {
 
     /// A text of more than one paragraph.
     fn paragraphs(&mut self, face: Face, indent: f32, tone: Tone, text: &str) {
-        // An Agent writes names in backticks.
-        let text = visible(text.trim()).replace('\t', " ").replace('`', "");
-        for line in text.split('\n') { self.rows(face, indent, self.s.row(face), &[(tone, line)], &[]); }
+        for line in flowed(text).split('\n') { self.rows(face, indent, self.s.row(face), &[(tone, line)], &[]); }
     }
 
     /// Goes on in the row under way where there is room for all of `text`, else in a new one, at most `most` rows of it. `lead`

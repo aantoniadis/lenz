@@ -438,9 +438,9 @@ impl ReaderView {
         let projected = self.ready_source_row(tab, row)?; let local = projected.caret(bytes.start)?;
         let start = projected.x_for(window, self.metrics(), local)?;
         let end = projected.caret(bytes.end).and_then(|byte| projected.x_for(window, self.metrics(), byte)).unwrap_or(start);
-        let x = lenz_gpui::text_x(self.metrics(), f32::from(geometry.text.origin.x), tab.column() as f32 * self.char_w) + row.indent as f32 * self.char_w + start;
+        let x = lenz_gpui::text_x(geometry.metrics(&self.font), f32::from(geometry.text.origin.x), tab.column() as f32 * self.char_w) + row.indent as f32 * self.char_w + start;
         let y = f32::from(geometry.text.origin.y) + at as f32 * line_h();
-        if x < f32::from(geometry.text.left()) + num_w() + 4.0 || x >= f32::from(geometry.text.right())
+        if x < f32::from(geometry.text.left()) + geometry.gutter() + 4.0 || x >= f32::from(geometry.text.right())
             || y < f32::from(geometry.text.top()) || y >= f32::from(geometry.text.bottom()) { return None; }
         Some(Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px((end - start).max(2.0)), px(line_h())) })
     }

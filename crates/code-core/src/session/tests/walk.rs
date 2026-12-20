@@ -61,6 +61,8 @@ fn next_goes_into_the_other_file_and_back() {
     assert_eq!(lines(&f.s), [(2, "1".into(), When::Now), (3, "3".into(), When::Next), (6, "4".into(), When::Next)]);
     assert_eq!(marks(&f.s).jumps.iter().map(|j| j.label.as_str()).collect::<Vec<_>>(), ["2 in pricing.py"]);
     assert_eq!(f.s.disabled(CommandId::CanvasBack), Some("This is the first step"));
+    assert_eq!(f.s.state().walk_head(0).unwrap().buttons().map(|(_, label, on)| (label, on)), [("Previous", false), ("Next", true), ("Show as Canvas", true), ("Close", true)]);
+    assert_eq!(f.s.walk_ask(), Some(false), "no Claude Code is connected");
 
     goes(&mut f.s, step(Step::Next), ("pricing.py", 4));
     assert_eq!((counted(&f.s), lines(&f.s)), ("Step 2 of 4".into(), vec![(3, "2".into(), When::Now)]));
@@ -71,6 +73,9 @@ fn next_goes_into_the_other_file_and_back() {
     settle(&mut f.s, |s| s.state().view(s.state().active().unwrap().id()).is_some_and(|v| v.folds().is_some()));
     f.s.dispatch(Command::CollapseAll);
     assert!(!shown(&f.s, 20).contains(&6));
+    let closed = lines(&f.s);
+    assert!(closed.iter().all(|(line, ..)| shown(&f.s, 20).contains(line)), "{closed:?}");
+    assert_eq!(closed.iter().map(|(_, label, _)| label.as_str()).collect::<Vec<_>>(), ["1·3", "4"]);
     goes(&mut f.s, Command::Walk(WalkCommand::Select(3)), ("checkout.py", 7));
     assert!(shown(&f.s, 20).contains(&6));
     assert_eq!((f.s.disabled(CommandId::CanvasNext), counted(&f.s)), (Some("This is the last step"), "Step 4 of 4".into()));

@@ -73,10 +73,17 @@ pub(super) type Widths = HashMap<(Set, u32, char), f32>;
 pub(super) struct Letters { texts: Arc<TextSystem>, mono: Font, pub char_w: f32, pub zoom: f32, widths: RefCell<Widths> }
 
 impl Letters {
+    /// `zoom` is how much larger than written the sizes are, `char_w` what a column of the editor takes.
+    pub fn new(texts: Arc<TextSystem>, mono: Font, char_w: f32, zoom: f32, mut widths: Widths) -> Letters {
+        if widths.len() > 8192 { widths.clear(); }
+        Letters { texts, mono, char_w, zoom, widths: RefCell::new(widths) }
+    }
+    pub fn into_widths(self) -> Widths { self.widths.into_inner() }
+
     fn column(&self, size: f32) -> f32 { self.char_w * size / 13. }
 
     /// `text` in `set`, whose letters are `size` high at the editor's default font size, as wide as it is painted.
-    fn wide(&self, set: Set, size: f32, text: &str) -> f32 {
+    pub fn wide(&self, set: Set, size: f32, text: &str) -> f32 {
         if matches!(set, Set::Mono | Set::Bold) { return wrap::width(text) as f32 * self.column(size); }
         let at = size * self.zoom;
         let mut widths = self.widths.borrow_mut();
@@ -92,7 +99,7 @@ impl Letters {
         set.font(&self.mono)
     }
 
-    fn rows(&self, set: Set, size: f32, text: &str, room: f32) -> Vec<std::ops::Range<usize>> {
+    pub fn rows(&self, set: Set, size: f32, text: &str, room: f32) -> Vec<std::ops::Range<usize>> {
         if matches!(set, Set::Mono | Set::Bold) { return Columns.wrap(Face::Code, text, (room / self.column(size)).floor()); }
         if self.wide(set, size, text) <= room { return std::iter::once(0..text.len()).collect(); }
         let mut from = 0;
@@ -103,7 +110,7 @@ impl Letters {
     }
 
     /// `text` with an ellipsis after as much of it as fits.
-    fn cut(&self, set: Set, size: f32, text: &str, room: f32) -> String {
+    pub fn cut(&self, set: Set, size: f32, text: &str, room: f32) -> String {
         if self.wide(set, size, text) <= room { return text.to_owned(); }
         let mut text = text.to_owned();
         while text.pop().is_some() { let cut = format!("{}…", text.trim_end()); if self.wide(set, size, &cut) <= room { return cut; } }
@@ -188,19 +195,18 @@ impl ReaderView {
     /// The canvases on screen. Of one that shows no more only its scroll is kept, and of a closed one nothing.
     pub(super) fn canvas_layouts(&mut self, cx: &mut Context<Self>) -> Vec<CanvasLayout> {
         let (mut kept, mut sketches) = (std::mem::take(&mut self.canvases), std::mem::take(&mut self.sketches));
-        let mut widths = std::mem::take(&mut self.canvas_widths);
-        if widths.len() > 8192 { widths.clear(); }
+        let widths = std::mem::take(&mut self.canvas_widths);
         let panes = self.canvas_panes();
         sketches.retain(|id, page| { if panes.iter().all(|(_, shown, _)| shown.tab != *id) { page.rest(); } self.session.state().tabs().iter().any(|t| t.id() == *id) });
         kept.retain(|id, page| { if panes.iter().all(|(_, shown, _)| shown.tab != *id) { page.rest(); } self.session.state().tabs().iter().any(|t| t.id() == *id) });
-        let m = Letters { texts: cx.text_system().clone(), mono: self.font.clone(), char_w: self.char_w, zoom: font_size() / 13., widths: RefCell::new(widths) };
+        let m = Letters::new(cx.text_system().clone(), self.font.clone(), self.char_w, font_size() / 13., widths);
         let keys = self.result_keys();
         let out = panes.into_iter().map(|(pane, shown, bounds)| {
             let mut l = self.canvas_layout(&m, kept.entry(shown.tab).or_default(), (pane, shown, bounds), keys && pane == self.session.state().focused_pane());
             if let Some(view) = shown.sketch { l.sketch = Some(Sketched::new(view, &l, &m, sketches.entry(shown.tab).or_default())); }
             l
         }).collect();
-        (self.canvases, self.sketches, self.canvas_widths) = (kept, sketches, m.widths.into_inner());
+        (self.canvases, self.sketches, self.canvas_widths) = (kept, sketches, m.into_widths());
         out
     }
 
@@ -408,9 +414,19 @@ fn row_least(z: f32) -> f32 { 24. * z }
 /// What every part of the painting needs.
 pub(super) struct Brush<'a> { pub inks: &'a Inks, pub mono: &'a Font, pub zoom: f32, fonts: [Option<Font>; 5] }
 
+impl<'a> Brush<'a> {
+    pub fn new(inks: &'a Inks, mono: &'a Font, zoom: f32) -> Brush<'a> { Brush { inks, mono, zoom, fonts: Default::default() } }
+}
+
 impl Brush<'_> {
+    /// What `text` takes as [`Self::write`] paints it.
+    pub fn width(&self, window: &Window, set: Set, size: f32, text: &str) -> f32 {
+        let run = gpui::TextRun { len: text.len(), font: set.font(self.mono), color: gpui::Hsla::default(), background_color: None, underline: None, strikethrough: None };
+        f32::from(window.text_system().shape_line(text.to_owned().into(), px(size * self.zoom), &[run], None).width)
+    }
+
     #[allow(clippy::too_many_arguments)]
-    fn write(&mut self, window: &mut Window, cx: &mut App, set: Set, size: (f32, f32), (x, y): (f32, f32), color: u32, text: &str, spans: &[(std::ops::Range<usize>, u32)]) {
+    pub fn write(&mut self, window: &mut Window, cx: &mut App, set: Set, size: (f32, f32), (x, y): (f32, f32), color: u32, text: &str, spans: &[(std::ops::Range<usize>, u32)]) {
         let mono = self.mono;
         let Some(font) = self.fonts.get_mut(set as usize) else { return };
         let font = font.get_or_insert_with(|| set.font(mono));
@@ -445,7 +461,7 @@ impl Brush<'_> {
 }
 
 /// The sign of a control that has one, as lines in a square of 16.
-fn sign(id: CommandId) -> Option<&'static [&'static [(f32, f32)]]> {
+pub(super) fn sign(id: CommandId) -> Option<&'static [&'static [(f32, f32)]]> {
     match id {
         CommandId::CanvasBack => Some(&[&[(10., 4.), (6., 8.), (10., 12.)]]),
         CommandId::CanvasNext => Some(&[&[(6., 4.), (10., 8.), (6., 12.)]]),
@@ -465,7 +481,7 @@ pub(super) fn stroke(window: &mut Window, way: &[(f32, f32)], wide: f32, color: 
 }
 
 /// The track of a line, `wide` across: filled where Lenz confirms the way, open where only the Agent says so.
-fn track(window: &mut Window, (x, y, w, h): (f32, f32, f32, f32), wide: f32, color: u32, solid: bool, ground: u32) {
+pub(super) fn track(window: &mut Window, (x, y, w, h): (f32, f32, f32, f32), wide: f32, color: u32, solid: bool, ground: u32) {
     window.paint_quad(gpui::quad(rect(x, y, w, h), px(wide / 2.), rgb(if solid { color } else { ground }), px(if solid { 0. } else { wide / 4. }), rgb(color), BorderStyle::Solid));
 }
 
@@ -473,7 +489,7 @@ fn track(window: &mut Window, (x, y, w, h): (f32, f32, f32, f32), wide: f32, col
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint(window: &mut Window, cx: &mut App, mono: &Font, inks: &Inks, (x0, y0): (f32, f32), l: &CanvasLayout, hot: Option<Bounds<Pixels>>) {
     let (h, z) = (inks.h, l.zoom);
-    let mut b = Brush { inks, mono, zoom: z, fonts: Default::default() };
+    let mut b = Brush::new(inks, mono, z);
     let flat = |b: Bounds<Pixels>| (x0 + f32::from(b.left()), y0 + f32::from(b.top()), f32::from(b.size.width), f32::from(b.size.height));
     let (x, y, w, high) = flat(l.bounds);
     lenz_gpui::fill(window, x, y, w, high, h.ground);

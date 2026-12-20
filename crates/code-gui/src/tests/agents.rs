@@ -259,7 +259,7 @@ fn gui_the_claude_item_opens_the_question(cx: &mut TestAppContext) {
 
 /// The place in the next question Lenz puts into Claude's prompt: the file's name and its lines, from 0.
 #[cfg(unix)]
-fn asked_about(claude: &mut code_core::session::StandInClaude) -> Option<(String, Option<u64>, Option<u64>)> {
+pub(super) fn asked_about(claude: &mut code_core::session::StandInClaude) -> Option<(String, Option<u64>, Option<u64>)> {
     loop {
         let note = claude.told(std::time::Duration::from_millis(900))?;
         if note["method"] != "at_mentioned" { continue; }

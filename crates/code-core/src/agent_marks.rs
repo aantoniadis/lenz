@@ -49,6 +49,26 @@ pub struct FileWalk {
 impl FileWalk {
     pub fn is_empty(&self) -> bool { self.stops.is_empty() }
     pub fn mark(&self, line: usize) -> Option<&Mark> { self.stops.binary_search_by_key(&line, |m| m.line).ok().and_then(|at| self.stops.get(at)) }
+
+    /// The same where folds are closed: what is inside one stands on the line that shows it, which `shown` says.
+    pub fn folded(mut self, shown: impl Fn(usize) -> usize) -> FileWalk {
+        for mark in std::mem::take(&mut self.stops) {
+            let line = shown(mark.line);
+            let Some(same) = self.stops.last_mut().filter(|m| m.line == line) else { self.stops.push(Mark { line, ..mark }); continue };
+            same.rows.extend(mark.rows);
+            same.rows.sort_unstable();
+            if !same.label.is_empty() { same.label = Mark::label(&same.rows); }
+            same.when = match (same.when, mark.when) { (When::Now, _) | (_, When::Now) => When::Now, (When::Past, _) | (_, When::Past) => When::Past, _ => When::Next };
+            same.changed |= mark.changed;
+        }
+        for way in &mut self.ways { (way.from, way.to) = (shown(way.from), shown(way.to)); }
+        for exit in &mut self.exits { (exit.from, exit.to) = (shown(exit.from), shown(exit.to)); }
+        self.ways.retain(|w| w.from != w.to);
+        self.exits.retain(|e| e.from != e.to);
+        for jump in &mut self.jumps { jump.line = shown(jump.line); }
+        for note in &mut self.notes { note.line = shown(note.line); }
+        self
+    }
 }
 
 /// Where a step stands from the one the user is on.
@@ -65,6 +85,11 @@ pub struct Mark {
     pub when: When,
     /// The code reads differently than when the step was drawn.
     pub changed: bool,
+}
+
+impl Mark {
+    /// The numbers of the steps in `rows`, as both adapters write them.
+    pub fn label(rows: &[usize]) -> String { rows.iter().map(|row| (row + 1).to_string()).collect::<Vec<_>>().join("·") }
 }
 
 /// The line beside the code from one step to the next one in the file, which may be above it.
@@ -151,7 +176,26 @@ impl AgentMarks {
 
 #[cfg(test)]
 mod tests {
-    use super::place_notes;
+    use super::*;
+
+    #[test]
+    fn what_a_closed_fold_hides_stands_on_its_line() {
+        let mark = |line, row: usize, when, changed| Mark { line, rows: vec![row], label: (row + 1).to_string(), when, changed };
+        let way = |from, to| Segment { from, to, past: false, solid: true };
+        let note = |row, line| Note { row, line, title: String::new(), text: None, open: false, changed: false };
+        let walk = FileWalk {
+            stops: vec![mark(1, 0, When::Past, false), mark(5, 3, When::Next, true), mark(6, 2, When::Now, false), mark(20, 4, When::Next, false)],
+            ways: vec![way(1, 6), way(6, 5), way(5, 20)],
+            exits: vec![Exit { from: 1, to: 2 }, Exit { from: 5, to: 7 }],
+            jumps: vec![Jump { line: 6, row: 9, label: "10 in pay.ts".into() }],
+            notes: vec![note(0, 1), note(3, 5), note(2, 6), note(4, 20)],
+        };
+        // Lines 5 to 8 are closed under line 4.
+        let walk = walk.folded(|line| if (5..=8).contains(&line) { 4 } else { line });
+        assert_eq!(walk.stops, [mark(1, 0, When::Past, false), Mark { line: 4, rows: vec![2, 3], label: "3·4".into(), when: When::Now, changed: true }, mark(20, 4, When::Next, false)]);
+        assert_eq!((walk.ways, walk.exits), (vec![way(1, 4), way(4, 20)], vec![Exit { from: 1, to: 2 }]));
+        assert_eq!((walk.jumps[0].line, walk.notes.iter().map(|n| n.line).collect::<Vec<_>>()), (4, vec![1, 4, 4, 20]));
+    }
 
     #[test]
     fn notes_stand_at_their_lines_and_make_room_for_the_open_one() {

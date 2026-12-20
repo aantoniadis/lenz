@@ -37,6 +37,8 @@ mod lineage;
 mod canvas;
 #[cfg(feature = "ai")]
 mod sketch;
+#[cfg(all(feature = "ai", unix))]
+mod walk;
 #[cfg(feature = "ai")]
 mod chat;
 #[cfg(feature = "ai")]

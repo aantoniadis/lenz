@@ -50,9 +50,9 @@ impl ReaderView {
                 (None, None) => (blame.as_ref().filter(|(line, _)| *line == logical.line)?.1.clone(), palette.dim, None),
             };
             if !self.source_row(tab, logical)?.complete() { return None; }
-            let x = (lenz_gpui::text_x(self.metrics(), 0.0, frame.hscroll)
+            let x = (lenz_gpui::text_x(frame.geom.metrics(&self.font), 0.0, frame.hscroll)
                 + native_x(window, self.metrics(), row, parts, row.text.len()) + if chip.is_some() { CHIP_GAP + CHIP_PAD } else { 2.0 * self.char_w })
-                .max(num_w() + 8.0);
+                .max(frame.geom.gutter() + 8.0);
             let width = (f32::from(frame.geom.text.size.width) - x - if chip.is_some() { 4.0 + CHIP_PAD } else { 4.0 }).max(0.0);
             let label = display::cap_marks(&label);
             let label = display::show_bidi(&label);
@@ -83,6 +83,13 @@ impl ReaderView {
 fn shape(window: &Window, metrics: Metrics<'_>, text: &str) -> gpui::ShapedLine {
     let run = gpui::TextRun { len: text.len(), font: metrics.font.clone(), color: gpui::Hsla::default(), background_color: None, underline: None, strikethrough: None };
     window.text_system().shape_line(text.to_owned().into(), px(metrics.font_size), &[run], None)
+}
+
+/// Where an annotation ends as it is painted, from the text's left.
+#[cfg(feature = "ai")]
+pub(super) fn end(window: &Window, metrics: Metrics<'_>, a: &Annotation) -> f32 {
+    let (pad, metrics) = if a.chip.is_some() { (CHIP_PAD, chip_metrics(metrics)) } else { (0.0, metrics) };
+    a.x + f32::from(shape(window, metrics, &a.text).width) + pad
 }
 
 fn fit(window: &Window, metrics: Metrics<'_>, text: &str, width: f32) -> String {

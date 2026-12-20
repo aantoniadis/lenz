@@ -44,6 +44,13 @@ pub struct WalkHead {
     pub next: bool,
 }
 
+impl WalkHead {
+    /// Its buttons in order: what each does, its words, and whether it can run now.
+    pub fn buttons(&self) -> [(WalkCommand, &'static str, bool); 4] {
+        [(WalkCommand::Step(Step::Back), "Previous", self.back), (WalkCommand::Step(Step::Next), "Next", self.next), (WalkCommand::ShowAsCanvas, CommandId::ShowAsCanvas.label(), true), (WalkCommand::Close, "Close", true)]
+    }
+}
+
 impl State {
     /// The head of the Walkthrough in pane `pane`, over a file.
     pub fn walk_head(&self, pane: u8) -> Option<WalkHead> {
@@ -71,6 +78,9 @@ impl Session {
     pub fn passes_terminal(&self, id: CommandId) -> bool {
         id.passes_terminal_focus() || self.state.walk.is_some() && matches!(id, CommandId::CanvasBack | CommandId::CanvasNext | CommandId::AskClaudeAboutThis)
     }
+
+    /// Whether an open note's Ask Claude About This can run now. None: this project or this system has no Claude Code in Lenz.
+    pub fn walk_ask(&self) -> Option<bool> { self.claude_status().map(|status| status != ClaudeStatus::NotConnected) }
 
     pub(super) fn walk_disabled(&self, id: CommandId) -> Option<&'static str> {
         match id {

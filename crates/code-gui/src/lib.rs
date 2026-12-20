@@ -57,11 +57,15 @@ mod agents;
 mod sketch;
 #[cfg(feature = "ai")]
 mod chat;
+#[cfg(feature = "ai")]
+mod walk;
 pub use projects::{ProjectRequest, ProjectsWindow, open_projects_window};
 
 static FONTS: std::sync::OnceLock<lenz_content::appearance::FontPreferences> = std::sync::OnceLock::new();
 fn fonts() -> &'static lenz_content::appearance::FontPreferences {
     static DEFAULT: std::sync::OnceLock<lenz_content::appearance::FontPreferences> = std::sync::OnceLock::new();
+    #[cfg(all(test, feature = "ai"))]
+    if let Some(sized) = walk::sized() { return sized; }
     FONTS.get().unwrap_or_else(|| DEFAULT.get_or_init(Default::default))
 }
 fn font_size() -> f32 { fonts().font_size }
@@ -464,6 +468,14 @@ pub struct ReaderView {
     sketches: std::collections::HashMap<TabId, code_core::agent::sketch::page::Page>,
     #[cfg_attr(not(feature = "ai"), allow(dead_code))]
     agent_hover: Option<Bounds<Pixels>>,
+    /// The Walkthrough as last painted; its button that has the keys, while the breadcrumbs have them; and how far which note's
+    /// text is scrolled.
+    #[cfg(feature = "ai")]
+    walk: Option<std::rc::Rc<walk::WalkLayout>>,
+    #[cfg(feature = "ai")]
+    walk_focus: Option<code_core::session::WalkCommand>,
+    #[cfg(feature = "ai")]
+    walk_scroll: (Option<(usize, String)>, f32),
     /// The chat pane's width from the last paint (0 when hidden); keys go to its composer; its transcript scrolled
     /// up by so many rows from the newest, of the row count last laid out; the control under the pointer.
     chat_w: f32,
@@ -907,8 +919,27 @@ pub struct PaneGeom {
     pub run: f32,
     /// The hierarchy markers' column width, left of the run controls' (0: none; only a tab with markers).
     pub hier: f32,
-    /// The scrollbar at the pane's right edge, right of `text` (zero-sized: none).
+    /// The Walkthrough's rail, between the line numbers and the fold marks, part of the gutter (0: none).
+    pub rail: f32,
+    /// The Walkthrough's notes' column, right of `text` (0: none; the pane is too narrow, or has no Walkthrough).
+    pub notes: f32,
+    /// The Walkthrough's header, above `text` (0: none).
+    pub head: f32,
+    /// The scrollbar at the pane's right edge, right of `text` and the notes (zero-sized: none).
     pub bar_strip: Bounds<Pixels>,
+}
+
+impl PaneGeom {
+    /// What stands left of the pane's lines, in `text`: their numbers, the rail and the fold marks.
+    fn gutter(&self) -> f32 { num_w() + self.rail }
+
+    /// Whether `at` is over the pane's lines, the notes beside them or their scrollbar.
+    fn over(&self, at: gpui::Point<Pixels>) -> bool {
+        self.text.contains(&at) || self.bar_strip.contains(&at) || Bounds { origin: gpui::point(self.text.right(), self.text.origin.y), size: gpui::size(px(self.notes), self.text.size.height) }.contains(&at)
+    }
+
+    /// The pane's text geometry.
+    fn metrics<'a>(&self, font: &'a Font) -> Metrics<'a> { Metrics { num_w: self.gutter(), ..metrics(font) } }
 }
 
 /// What the pointer is dragging: a divider, or a tab (from where it was pressed; `moved` once it travelled).
@@ -969,7 +1000,7 @@ impl ReaderView {
 
     pub fn new(session: Session, path: Option<PathBuf>, cx: &mut Context<Self>) -> Self {
         let (font, notice) = lenz_gpui::pick_mono(cx, fonts().font_family.as_deref());
-        let mut view = Self { session, frame: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, #[cfg(feature = "ai")] canvases: Default::default(), #[cfg(feature = "ai")] canvas_widths: Default::default(), #[cfg(feature = "ai")] canvas_inks: None, #[cfg(feature = "ai")] sketches: Default::default(), agent_hover: None, chat_w: 0.0, chat_focus: false, #[cfg(feature = "ai")] chat_return: false, #[cfg(feature = "ai")] chat_of: 0, chat_scroll: 0, chat_seen: 0, chat_hover: None, chat_drop: false, #[cfg(feature = "ai")] chat_drag_at: None, #[cfg(feature = "ai")] chat_ticking: false, #[cfg(feature = "ai")] chat_rows: None, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, #[cfg(feature = "ai")] agent_light: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, find_hover: None, find_pressed: None, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_pointer: None, #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new(), #[cfg(feature = "test-support")] painted_sketch: Vec::new() };
+        let mut view = Self { session, frame: None, start_hover: None, #[cfg(all(test, feature = "test-support"))] start_drawn: Vec::new(), field_native: Default::default(), field_native_target: None, field_native_stale: false, field_native_suppress: None, field_native_notify: 0, popup_fields: Default::default(), find_fields: Default::default(), open_path_request: 0, focus: cx.focus_handle(), font, rows: 0, tree_rows: 0, results_focus: false, log_focus: false, log_scroll: 0, #[cfg(feature = "ai")] canvases: Default::default(), #[cfg(feature = "ai")] canvas_widths: Default::default(), #[cfg(feature = "ai")] canvas_inks: None, #[cfg(feature = "ai")] sketches: Default::default(), agent_hover: None, #[cfg(feature = "ai")] walk: None, #[cfg(feature = "ai")] walk_focus: None, #[cfg(feature = "ai")] walk_scroll: (None, 0.0), chat_w: 0.0, chat_focus: false, #[cfg(feature = "ai")] chat_return: false, #[cfg(feature = "ai")] chat_of: 0, chat_scroll: 0, chat_seen: 0, chat_hover: None, chat_drop: false, #[cfg(feature = "ai")] chat_drag_at: None, #[cfg(feature = "ai")] chat_ticking: false, #[cfg(feature = "ai")] chat_rows: None, results_scroll: 0, panel_list_y: f32::MAX, panel_list_w: f32::MAX, panel_list_rows: 0, tab_hits: Vec::new(), nav_hover: None, modal_hover: None, preview_hover: None, preview_widget_hover: false, app_menu_hover: false, commands_hover: false, icon_font: None, logos: Default::default(), logo_px: 0, logo_uploads: Default::default(), about_upload: Default::default(), make_config: std::rc::Rc::new(Config::from_env), text_bounds: None, panes: Vec::new(), layout: Layout::default(), drag: None, tab_drop: None, hover_divider: None, link: None, caret_rest: (None, None), caret_seen: None, caret_shown: true, caret_blink: None, #[cfg(feature = "ai")] agent_light: None, doc_popup: None, completion_doc: None, completion_doc_building: None, completion_doc_drawn: None, completion_drawn: None, signature_drawn: None, code_actions_drawn: None, doc_rest: (None, None), doc_grace: None, height: 600.0, panel_top: f32::MAX, split_at: 0.0, char_w: font_size() * 0.6, width: 800.0, dragging: false, drag_scroll: (0.0, 0.0, 0.0, 0.0), drag_ticking: false, gutter_hover: None, text_hover: false, preview_drag: false, themes_started: false, modal: None, double_shift: Default::default(), mac_keys: cfg!(target_os = "macos"), follow_seen: 0, navigation_drawn: None, field_drag: None, branch_hits_valid: false, modal_scroll: Default::default(), modal_wheel: Default::default(), wheel: Default::default(), wheel_tab: [None; 2], tab_scroll: Default::default(), tab_scroll_max: Default::default(), tab_scroll_seen: [None; 2], tab_scroll_manual: [false; 2], modal_seen: Default::default(), tree_sel: None, tree_scroll: 0, tree_wheel: 0.0, results_wheel: 0.0, tree_reveal: false, reveal_seen: 0, tree_focus: false, tree_shown: true, launched: Vec::new(), pending_explorer: None, sidebar_w: 0.0, image: [None, None], uploads: Default::default(), markdown: [None, None], reading: None, reading_popup: None, preview_copied: None, find_focus: None, find_replace: false, find_hover: None, find_pressed: None, sent_size: [(0, 0); 2], source: source::Cache::default(), source_geometry: [None, None], sticky_hits: Vec::new(), start_hits: Vec::new(), marks_drawn: Vec::new(), fold_marks_drawn: Vec::new(), crumb_hits: Vec::new(), crumb_focus: None, copied: None, copied_clear: None, ann_hover: None, #[cfg(feature = "test-support")] opened_windows: Vec::new(), #[cfg(feature = "test-support")] exe: None, input_state: Default::default(), csv_ui: Default::default(), terminal_ui: Default::default(), #[cfg(test)] painted_annotations: Vec::new(), #[cfg(test)] painted_badges: Vec::new(), #[cfg(feature = "test-support")] painted_markers: Vec::new(), #[cfg(feature = "test-support")] painted_inline: Vec::new(), #[cfg(feature = "test-support")] painted_pointer: None, #[cfg(feature = "test-support")] painted_modal_icons: Vec::new(), #[cfg(feature = "test-support")] painted_scrollbars: Vec::new(), #[cfg(feature = "test-support")] painted_problem_bounds: Default::default(), #[cfg(feature = "test-support")] painted_completion_doc: None, run_hover: None, #[cfg(feature = "test-support")] painted_runs: Vec::new(), #[cfg(feature = "test-support")] painted_run_tip: None, #[cfg(feature = "test-support")] painted_marks: Vec::new(), #[cfg(feature = "test-support")] painted_sketch: Vec::new() };
         view.layout = view.session.state().layout();
         // macOS: Command is the primary modifier, so labels read Cmd+Opt+L where they read Ctrl+Alt+L elsewhere.
         view.session.set_mac_shortcuts(cfg!(target_os = "macos"));
@@ -1281,6 +1312,11 @@ impl ReaderView {
 
     fn metrics(&self) -> Metrics<'_> {
         metrics(&self.font)
+    }
+
+    /// The text geometry of pane `pane`, with the gutter it was last drawn with.
+    fn pane_metrics(&self, pane: u8) -> Metrics<'_> {
+        self.panes.iter().find(|g| g.pane == pane).map_or_else(|| self.metrics(), |g| g.metrics(&self.font))
     }
 
     /// Runs one of Lenz Code's commands with the view's own bookkeeping (repaint, clipboard, the view state it
@@ -1807,8 +1843,9 @@ impl ReaderView {
                     cx.notify();
                 }
                 InterfaceAction::FocusBreadcrumbs => {
-                    let pane = self.session.state().focused_pane();
-                    self.crumb_focus = self.crumb_hits.iter().filter(|h| h.pane == pane).filter_map(|h| h.crumb).max().map(|i| (pane, i));
+                    #[cfg(feature = "ai")]
+                    { self.walk_focus = None; }
+                    self.crumb_focus = self.last_crumb(self.session.state().focused_pane());
                     cx.notify();
                 }
                 InterfaceAction::GoToLine => {
@@ -2327,6 +2364,8 @@ impl ReaderView {
         if self.result_key(ev, cx) { return; }
         #[cfg(feature = "ai")]
         if self.chat_key(ev, window, cx) { return; }
+        #[cfg(feature = "ai")]
+        if self.walk_escape(ev, cx) { return; }
         // The welcome screen: Up/Down choose a row, Enter runs it.
         if !self.tree_focus && !self.results_focus && !self.panel_focus() && self.find_focus.is_none() && !ctrl && !k.modifiers.alt
             && matches!(key, "up" | "down" | "enter") && !self.session.state().start_items().is_empty()
@@ -2383,6 +2422,8 @@ impl ReaderView {
             }
             return;
         }
+        #[cfg(feature = "ai")]
+        if self.walk_key(ev, cx) { return cx.stop_propagation(); }
         if let Some((pane, i)) = self.crumb_focus {
             let last = self.crumb_hits.iter().filter(|h| h.pane == pane).filter_map(|h| h.crumb).max().unwrap_or(0);
             let shown = |j: usize| self.crumb_hits.iter().any(|h| h.pane == pane && h.crumb == Some(j));
@@ -3919,7 +3960,7 @@ impl ReaderView {
             self.dispatch(Command::CloseDocumentation, cx);
         }
         #[cfg(feature = "ai")]
-        if self.result_wheel(ev, cx) { return; }
+        if self.walk_wheel(ev, cx) || self.result_wheel(ev, cx) { return; }
         #[cfg(feature = "ai")]
         if self.chat_wheel(ev, cx) { return; }
         if let Some(l) = self.activity_layout() && l.bounds.contains(&ev.position) {
@@ -3959,7 +4000,7 @@ impl ReaderView {
             cx.notify();
             return;
         }
-        if let Some(g) = self.panes.iter().find(|g| g.text.contains(&ev.position) || g.bar_strip.contains(&ev.position)).copied()
+        if let Some(g) = self.panes.iter().find(|g| g.over(ev.position)).copied()
             && g.pane != self.session.state().focused_pane()
         {
             self.dispatch(Command::FocusPane(g.pane), cx);
@@ -4018,7 +4059,7 @@ impl ReaderView {
         let tab = state.presentation_shown(pane)?;
         let view = state.presentation_view(tab.id())?;
         let g = self.panes.iter().find(|g| g.pane == pane)?;
-        let width = (f32::from(g.text.size.width) - num_w() - 16.0).max(1.0);
+        let width = (f32::from(g.text.size.width) - g.gutter() - 16.0).max(1.0);
         let cols = state.wrap_cols(tab);
         let layout = view.layout_rows(count, cols);
         if layout.pending.is_some() { return None; }
@@ -4227,7 +4268,7 @@ impl ReaderView {
         let row = rows.get(at).or_else(|| rows.last())?;
         let projected = self.ready_source_row(tab, row)?;
         let scroll = tab.column() as f32 * self.char_w;
-        let tx = lenz_gpui::text_x(self.metrics(), f32::from(bounds.origin.x), scroll) + row.indent as f32 * self.char_w;
+        let tx = lenz_gpui::text_x(self.pane_metrics(tab.pane()), f32::from(bounds.origin.x), scroll) + row.indent as f32 * self.char_w;
         let byte = projected.hit(window, self.metrics(), x - tx)?;
         Some((row.line, byte.saturating_sub(view.snapshot().line_range(row.line)?.start)))
     }
@@ -4242,10 +4283,11 @@ impl ReaderView {
         let rows = view.layout_rows(at + 1, state.wrap_cols(tab)).rows;
         let row = rows.get(at)?;
         let (_, collapsed) = view.fold_at(row.line)?;
-        if row.index == 0 && (num_w() - fold_w()..num_w()).contains(&(x - f32::from(bounds.origin.x))) { return Some(row.line); }
+        let m = self.pane_metrics(tab.pane());
+        if row.index == 0 && (m.num_w - fold_w()..m.num_w).contains(&(x - f32::from(bounds.origin.x))) { return Some(row.line); }
         let projected = self.ready_source_row(tab, row)?;
         if !row.last || !projected.complete() || !collapsed { return None; }
-        let tx = lenz_gpui::text_x(self.metrics(), f32::from(bounds.origin.x), tab.column() as f32 * self.char_w) + row.indent as f32 * self.char_w;
+        let tx = lenz_gpui::text_x(m, f32::from(bounds.origin.x), tab.column() as f32 * self.char_w) + row.indent as f32 * self.char_w;
         let end = projected.x_for(window, self.metrics(), projected.text.len())?;
         (lenz_gpui::column_at(window, self.metrics(), PLACEHOLDER, x - tx - end) > 0).then_some(row.line)
     }
@@ -4273,6 +4315,8 @@ impl ReaderView {
         if !held || self.modal.is_some() || self.drag.is_some() || self.dragging {
             return None;
         }
+        #[cfg(feature = "ai")]
+        if self.over_walk(gpui::point(px(x), px(y))) { return None; }
         let g = self.panes.iter().find(|g| g.text.contains(&gpui::point(px(x), px(y))))?;
         let state = self.session.state();
         let tab = state.presentation_shown(g.pane)?;
@@ -4372,7 +4416,7 @@ impl ReaderView {
         let popup = self.doc_popup.as_mut()?;
         let h = (popup.layout.height + 2.0).min(self.height * 0.4).max(line_h());
         let (tx, ty) = (f32::from(g.text.origin.x), f32::from(g.text.origin.y));
-        let x = (lenz_gpui::text_x(metrics(&self.font), tx, column as f32 * self.char_w) + anchor_x).clamp(0.0, (self.width - w).max(0.0));
+        let x = (lenz_gpui::text_x(g.metrics(&self.font), tx, column as f32 * self.char_w) + anchor_x).clamp(0.0, (self.width - w).max(0.0));
         let below = ty + (row + 1.0) * line_h() + 4.0;
         let y = if below + h > self.height { (ty + row * line_h() - h - 4.0).max(0.0) } else { below };
         popup.bounds = Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px(w), px(h)) };
@@ -4409,7 +4453,7 @@ impl ReaderView {
         let w = ((chars as f32 + 3.0) * self.char_w).clamp(120.0_f32.min(self.width), self.width.clamp(1.0, 480.0));
         let h = shown as f32 * line_h() + 4.0;
         let (tx, ty) = (f32::from(g.text.origin.x), f32::from(g.text.origin.y));
-        let x = (lenz_gpui::text_x(metrics(&self.font), tx, t.column() as f32 * self.char_w) + anchor_x).clamp(0.0, (self.width - w).max(0.0));
+        let x = (lenz_gpui::text_x(g.metrics(&self.font), tx, t.column() as f32 * self.char_w) + anchor_x).clamp(0.0, (self.width - w).max(0.0));
         let below = ty + (row + 1.0) * line_h() + 2.0;
         let y = if below + h > self.height { (ty + row * line_h() - h - 2.0).max(0.0) } else { below };
         let mut bounds = Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px(w), px(h)) };
@@ -4458,7 +4502,7 @@ impl ReaderView {
         let w = ((chars as f32 + 4.0) * self.char_w).clamp(120.0_f32.min(self.width), self.width.clamp(1.0, 640.0));
         let h = (shown + usize::from(reason.is_some())) as f32 * line_h() + 4.0;
         let (tx, ty) = (f32::from(g.text.origin.x), f32::from(g.text.origin.y));
-        let x = (lenz_gpui::text_x(metrics(&self.font), tx, t.column() as f32 * self.char_w) + anchor_x).clamp(0.0, (self.width - w).max(0.0));
+        let x = (lenz_gpui::text_x(g.metrics(&self.font), tx, t.column() as f32 * self.char_w) + anchor_x).clamp(0.0, (self.width - w).max(0.0));
         let below = ty + (row + 1.0) * line_h() + 2.0;
         let y = if below + h > self.height { (ty + row * line_h() - h - 2.0).max(0.0) } else { below };
         let bounds = Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px(w), px(h)) };
@@ -4495,7 +4539,7 @@ impl ReaderView {
         let w = ((chars as f32 + 2.0) * self.char_w).min(self.width.max(1.0));
         let hgt = lines.len() as f32 * line_h() + 4.0;
         let (tx, ty) = (f32::from(g.text.origin.x), f32::from(g.text.origin.y));
-        let x = (lenz_gpui::text_x(metrics(&self.font), tx, t.column() as f32 * self.char_w) + anchor_x).clamp(0.0, (self.width - w).max(0.0));
+        let x = (lenz_gpui::text_x(g.metrics(&self.font), tx, t.column() as f32 * self.char_w) + anchor_x).clamp(0.0, (self.width - w).max(0.0));
         let above = ty + row * line_h() - hgt - 2.0;
         let y = if above >= 0.0 { above } else { ty + (row + 1.0) * line_h() + 2.0 };
         let bounds = Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px(w), px(hgt)) };
@@ -4634,6 +4678,8 @@ impl ReaderView {
             return;
         }
         if self.terminal_click(ev, window, cx) { return; }
+        #[cfg(feature = "ai")]
+        if self.walk_down(ev.position, cx) { return; }
         self.blur_terminal(cx);
         // The Preview/Table toggle floats over the file: it takes the click before the table or the text under it.
         if self.modal.is_none() && let Some((pane, b, action)) = self.panes.iter().find_map(|g| self.preview_button(*g).filter(|(b, _)| b.contains(&ev.position)).map(|(b, action)| (g.pane, b, action))) {
@@ -4987,7 +5033,7 @@ impl ReaderView {
         { self.chat_return = false; }
         if self.modal.is_none() && self.activity_layout().is_some_and(|l| l.bounds.contains(&ev.position)) { return; }
         #[cfg(feature = "ai")]
-        if self.modal.is_none() && self.result_at(ev.position) { return; }
+        if self.modal.is_none() && (self.result_at(ev.position) || self.over_walk(ev.position)) { return; }
         #[cfg(feature = "ai")]
         if self.modal.is_none() && self.over_chat(ev.position) { return; }
         if self.modal.is_none() && self.input_state.capture.is_some() { self.cancel_input(true, cx); cx.stop_propagation(); return; }
@@ -5277,14 +5323,18 @@ impl ReaderView {
         if self.terminal_drag_move(ev, cx) { return; }
         self.hover_link(window, x, y, ev.modifiers.control || ev.modifiers.platform, cx);
         self.rest_pointer(window, ev, cx);
-        let gutter = self.panes.iter().find(|g| g.text.contains(&ev.position) && x < f32::from(g.text.origin.x) + num_w()).map(|g| g.pane);
+        #[cfg(feature = "ai")]
+        let walk = self.over_walk(ev.position);
+        #[cfg(not(feature = "ai"))]
+        let walk = false;
+        let gutter = self.panes.iter().find(|g| !walk && g.text.contains(&ev.position) && x < f32::from(g.text.origin.x) + g.gutter()).map(|g| g.pane);
         #[cfg(feature = "ai")]
         let chat_text = self.chat_move(ev.position, cx);
         #[cfg(not(feature = "ai"))]
         let chat_text = false;
-        let text_hover = chat_text || self.panes.iter().any(|g| g.text.contains(&ev.position) && {
+        let text_hover = chat_text || !walk && self.panes.iter().any(|g| g.text.contains(&ev.position) && {
             let i = g.pane as usize;
-            self.markdown[i].is_some() || self.source_geometry[i].is_some() && x >= f32::from(g.text.origin.x) + num_w()
+            self.markdown[i].is_some() || self.source_geometry[i].is_some() && x >= f32::from(g.text.origin.x) + g.gutter()
         });
         if text_hover != self.text_hover {
             self.text_hover = text_hover;
@@ -5417,7 +5467,7 @@ impl ReaderView {
                 if self.session.state().shown(pane).is_none_or(|t| t.id() != tab) || self.session.state().view(tab).is_none_or(|v| v.snapshot().key() != key || v.tab().annotation_cols() == 0) { self.drag = None; return; }
                 let Some(g) = self.panes.iter().find(|g| g.pane == pane) else { self.drag = None; return };
                 let left = f32::from(g.text.origin.x) - g.ann;
-                let max = ((f32::from(g.text.right()) - left - num_w() - 52.0) / self.char_w).floor().max(12.0) as usize;
+                let max = ((f32::from(g.text.right()) - left - g.gutter() - 52.0) / self.char_w).floor().max(12.0) as usize;
                 let width = ((x - left - 12.0) / self.char_w).round().max(12.0) as usize;
                 self.dispatch(Command::ResizeAnnotations { width: width.min(max), commit: false }, cx);
             }
@@ -5519,6 +5569,8 @@ impl ReaderView {
                 tone: self.session.state().row_tone(r),
                 status: self.session.state().row_status(r),
                 dirty: self.session.state().row_dirty(r),
+                #[cfg(feature = "ai")]
+                steps: self.session.state().walk_steps(&r.path),
             }).collect()
     }
 
@@ -5690,7 +5742,7 @@ impl ReaderView {
     pub fn text_point_of(&self, at: usize) -> Option<(f32, f32)> {
         let b = self.text_bounds?;
         let line = self.session.state().presentation_view(self.session.state().active()?.id())?.snapshot().line_range(0)?;
-        let x = f32::from(b.origin.x) + num_w() + 8.0 + (at.checked_sub(line.start)? as f32 + 0.5) * self.char_w;
+        let x = f32::from(b.origin.x) + self.pane_metrics(self.session.state().focused_pane()).num_w + 8.0 + (at.checked_sub(line.start)? as f32 + 0.5) * self.char_w;
         Some((x, f32::from(b.origin.y) + line_h() / 2.0))
     }
 
@@ -5982,6 +6034,9 @@ impl ReaderView {
         })
     }
 
+    /// The innermost breadcrumb of a pane, which takes the keys first.
+    fn last_crumb(&self, pane: u8) -> Option<(u8, usize)> { self.crumb_hits.iter().filter(|h| h.pane == pane).filter_map(|h| h.crumb).max().map(|i| (pane, i)) }
+
     /// Rows for `tab`'s first `rows` visible lines.
     /// Lay out each breadcrumb bar (`(pane, x, y, width)`): crumbs and a `›` after each, right to left from the
     /// innermost; when they do not fit, folders and then outer declarations shrink to one "…" each run, keeping the
@@ -6014,7 +6069,11 @@ impl ReaderView {
                     continue;
                 };
                 let lw = width(&label);
-                let focused = crumb.is_some() && self.crumb_focus == Some((pane, i));
+                #[cfg(feature = "ai")]
+                let here = self.walk_focus.is_none();
+                #[cfg(not(feature = "ai"))]
+                let here = true;
+                let focused = here && crumb.is_some() && self.crumb_focus == Some((pane, i));
                 let color = if crumb == Some(n - 1) { palette.fg } else { palette.dim };
                 hits.push(CrumbHit { bounds: Bounds { origin: gpui::point(px(at), px(y)), size: gpui::size(px(lw), px(line_h())) }, pane, crumb, chevron: false, label: label.clone() });
                 cells.push(CrumbCell { x: at, y, w: lw, text: label, color, bg: focused.then_some(palette.selected_bg) });
@@ -6095,7 +6154,7 @@ impl ReaderView {
         let view = state.presentation_view(tab.id())?;
         let tab = view.tab();
         let g = self.panes.iter().find(|g| g.pane == tab.pane())?;
-        let width = (f32::from(g.text.size.width) - num_w() - 16.0).max(1.0);
+        let width = (f32::from(g.text.size.width) - g.gutter() - 16.0).max(1.0);
         let pan = tab.column() as f32 * self.char_w;
         if state.wrap_cols(tab).is_some() {
             self.source.get_wrapped(g.pane, &view, row.line, row.display.start, pan - row.indent as f32 * self.char_w, width).filter(|row| !row.pending())
@@ -6175,7 +6234,7 @@ impl ReaderView {
                     Query::Pending(work) => { pending = pending.or(Some(work)); },
                 }
             }
-            let width = (f32::from(g.text.size.width) - num_w() - 16.0).max(1.0);
+            let width = (f32::from(g.text.size.width) - g.gutter() - 16.0).max(1.0);
             for row in rows {
                 if cols.is_some() {
                     let cursor = self.source.cursor(g.pane, &view, row.line, row.display.start);
@@ -7177,8 +7236,8 @@ impl ReaderView {
         self.painted_annotations.extend(ann.iter().map(|(_, label, _, _)| label.clone()));
         bookmarks.retain(|(y, _)| *y >= band);
         marks.retain(|&(i, ..)| i as f32 >= band);
-        // The step's pointer takes the bookmark's place on its line.
-        let pointer = pointer.filter(|(y, _)| *y >= band);
+        // The step's pointer takes the bookmark's place on its line; a Walkthrough has its number there.
+        let pointer = pointer.filter(|(y, _)| *y >= band && agent.walk.is_empty());
         if let Some((y, _)) = pointer { bookmarks.retain(|(b, _)| *b != y); }
         let sticky_parts = tab.map_or_else(Vec::new, |tab| sticky.iter().map(|(line, row)| {
             state.presentation_view(tab.id()).and_then(|view| match view.layout_row(*line, 0, state.wrap_cols(tab)) {
@@ -7197,7 +7256,7 @@ impl ReaderView {
         });
         #[cfg(feature = "test-support")]
         drawn.markers.extend(change_marks.iter().map(|&(_, glyph, color)| (glyph, color)));
-        let mut frame = PaneFrame { relative_caret: tab.and_then(|t| state.relative_number_origin(t.id())), pointer, inline: Vec::new(), csv, row_parts, sticky_parts, preview_button: self.preview_button(*g), find: self.find_box(g), geom: *g, focused: g.pane == focused && split.is_some(), tabs, rows, marks, bookmarks, sticky_bookmarks, comparison_marks, agent, lit, fades, change_marks, sticky_change, runs, hier, link, decor, hscroll, picture, markdown, pending, unshowable, hint, start, sticky, sticky_decor, ann, scrollbar };
+        let mut frame = PaneFrame { relative_caret: tab.and_then(|t| state.relative_number_origin(t.id())), pointer, inline: Vec::new(), csv, row_parts, sticky_parts, preview_button: self.preview_button(*g), find: self.find_box(g), geom: *g, focused: g.pane == focused && split.is_some(), tabs, rows, marks, bookmarks, sticky_bookmarks, comparison_marks, agent, lit, fades, change_marks, sticky_change, runs, hier, link, decor, hscroll, picture, markdown, pending, unshowable, hint, start, sticky, sticky_decor, ann, scrollbar, #[cfg(feature = "ai")] walk: None };
         frame.inline = self.inline_annotations(&frame, window);
         frame
     }
@@ -7306,23 +7365,24 @@ impl Render for ReaderView {
         let (fx, fw) = (self.sidebar_w, (files_right - self.sidebar_w).max(0.0));
         let share = self.layout.split_permille.map_or(0.5, |k| (k as f32 / 1000.0).clamp(0.1, 0.9));
         let area = |x: f32, y: f32, w: f32, rows: usize| Bounds { origin: gpui::point(px(x), px(y)), size: gpui::size(px(w.max(0.0)), px(rows as f32 * line_h())) };
+        let geom = |pane, bar, text, rows| PaneGeom { pane, bar, text, rows, ann: 0.0, run: 0.0, hier: 0.0, rail: 0.0, notes: 0.0, head: 0.0, bar_strip: Bounds::default() };
         let mut panes = Vec::new();
         match split {
-            None => panes.push(PaneGeom { pane: 0, bar: (nav_end, files_right, toolbar_h()), text: area(fx, body_top, fw, text_rows), rows: text_rows, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() }),
+            None => panes.push(geom(0, (nav_end, files_right, toolbar_h()), area(fx, body_top, fw, text_rows), text_rows)),
             Some(Split::Columns) => {
                 let x = if fw >= 120.0 { (fx + (fw * share).round()).clamp(fx + 60.0, files_right - 60.0) } else { fx + (fw / 2.0).floor() };
                 self.split_at = x;
-                panes.push(PaneGeom { pane: 0, bar: (nav_end, x, toolbar_h()), text: area(fx, body_top, x - fx, text_rows), rows: text_rows, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() });
-                panes.push(PaneGeom { pane: 1, bar: (x + 1.0, files_right, toolbar_h()), text: area(x + 1.0, body_top, files_right - x - 1.0, text_rows), rows: text_rows, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() });
+                panes.push(geom(0, (nav_end, x, toolbar_h()), area(fx, body_top, x - fx, text_rows), text_rows));
+                panes.push(geom(1, (x + 1.0, files_right, toolbar_h()), area(x + 1.0, body_top, files_right - x - 1.0, text_rows), text_rows));
             }
             Some(Split::Rows) => {
                 // Too short for two panes and a bar: the first pane alone, until there is room.
                 let top = if text_rows >= 3 { ((((text_rows - 1) as f32) * share).round() as usize).clamp(1, text_rows - 2) } else { text_rows };
                 let y = body_top + top as f32 * line_h();
                 self.split_at = y;
-                panes.push(PaneGeom { pane: 0, bar: (nav_end, files_right, toolbar_h()), text: area(fx, body_top, fw, top), rows: top, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() });
+                panes.push(geom(0, (nav_end, files_right, toolbar_h()), area(fx, body_top, fw, top), top));
                 if text_rows >= 3 {
-                    panes.push(PaneGeom { pane: 1, bar: (fx, files_right, y), text: area(fx, y + line_h(), fw, text_rows - 1 - top), rows: text_rows - 1 - top, ann: 0.0, run: 0.0, hier: 0.0, bar_strip: Bounds::default() });
+                    panes.push(geom(1, (fx, files_right, y), area(fx, y + line_h(), fw, text_rows - 1 - top), text_rows - 1 - top));
                 }
             }
         }
@@ -7338,6 +7398,8 @@ impl Render for ReaderView {
                 }
             }
         }
+        #[cfg(feature = "ai")]
+        for g in &mut panes { walk::take_head(self.session.state(), g); }
         // The run controls' column, left of the gutter (and of the blame column), while the pane's tab has Ruby tests
         // and shows its text; none when it would leave the text less than 40 px. Other files' text never moves.
         // The blame column, left of the line numbers, while the pane's tab is annotated and shows its text; none when
@@ -7364,6 +7426,8 @@ impl Render for ReaderView {
                 g.text.origin.x += px(w);
                 g.text.size.width -= px(w);
             }
+            #[cfg(feature = "ai")]
+            if text { walk::take_rail(state, t.id(), g); }
         }
         // The scrollbar: a strip at the right edge of a pane showing text, a preview or a table, taken from its text
         // (so lines wrap before it); none once the text right of the gutter (a preview or a table has none) would be
@@ -7374,15 +7438,29 @@ impl Render for ReaderView {
             let Some(t) = state.presentation_shown(g.pane) else { continue };
             let Some(view) = state.presentation_view(t.id()) else { continue };
             if view.snapshot().image().is_some() && !t.image_source() { continue }
-            let gutter = if state.csv(t.id()).is_some() || matches!(view.rendering(), Some(Rendering::Preview(_) | Rendering::Pending)) { 0.0 } else { num_w() };
+            let gutter = if state.csv(t.id()).is_some() || matches!(view.rendering(), Some(Rendering::Preview(_) | Rendering::Pending)) { 0.0 } else { g.gutter() };
             if f32::from(g.text.size.width) - gutter - 16.0 >= 2.0 * strip_w {
                 g.text.size.width -= px(strip_w);
                 g.bar_strip = Bounds { origin: gpui::point(g.text.right(), g.text.origin.y), size: gpui::size(px(strip_w), g.text.size.height) };
             }
+            #[cfg(feature = "ai")]
+            walk::take_notes(g, self.char_w);
         }
         let (crumb_hits, crumb_cells) = self.layout_crumbs(&crumb_rows);
         self.crumb_hits = crumb_hits;
-        if self.crumb_focus.is_some_and(|(pane, i)| !self.crumb_hits.iter().any(|h| h.pane == pane && h.crumb == Some(i))) {
+        // Its buttons keep the keys while another file opens, and lose them with the Walkthrough.
+        #[cfg(feature = "ai")]
+        if self.walk_focus.is_some() {
+            match self.crumb_focus.filter(|&(pane, _)| panes.iter().any(|g| g.pane == pane && g.head > 0.0)) {
+                Some((pane, _)) => self.crumb_focus = self.last_crumb(pane).or(self.crumb_focus),
+                None => (self.walk_focus, self.crumb_focus) = (None, None),
+            }
+        }
+        #[cfg(feature = "ai")]
+        let kept = self.walk_focus.is_some();
+        #[cfg(not(feature = "ai"))]
+        let kept = false;
+        if !kept && self.crumb_focus.is_some_and(|(pane, i)| !self.crumb_hits.iter().any(|h| h.pane == pane && h.crumb == Some(i))) {
             self.crumb_focus = None;
         }
         // A pane not shown (unsplit, or too short) keeps no preview or image.
@@ -7437,7 +7515,7 @@ impl Render for ReaderView {
         // The core places matches (and wraps lines) by each pane's text size.
         for g in &panes {
             if self.session.state().shown(g.pane).is_some_and(|t| self.session.state().csv(t.id()).is_some()) { continue; }
-            let cols = ((f32::from(g.text.size.width) - num_w() - 16.0) / self.char_w).floor().max(1.0) as usize;
+            let cols = ((f32::from(g.text.size.width) - g.gutter() - 16.0) / self.char_w).floor().max(1.0) as usize;
             if let Some(sent) = self.sent_size.get_mut(g.pane as usize).filter(|s| **s != (cols, g.rows)) {
                 *sent = (cols, g.rows);
                 let _ = self.session.dispatch(Command::SetTextSize { pane: g.pane, cols, rows: g.rows });
@@ -7513,6 +7591,14 @@ impl Render for ReaderView {
         for (g, tabs) in panes.iter().zip(bars) {
             let frame = self.pane_frame(g, tabs, &mut drawn, window, cx);
             frames.push(frame);
+        }
+        #[cfg(feature = "ai")]
+        {
+            self.walk = None;
+            for frame in &mut frames {
+                frame.walk = self.walk_layout(frame, window, cx);
+                self.walk = self.walk.take().or_else(|| frame.walk.clone());
+            }
         }
         let PaneDrawn { sticky_hits, start_hits, marks: marks_drawn, folds: folds_drawn, #[cfg(feature = "test-support")] markers: painted_markers, #[cfg(feature = "test-support")] runs: painted_runs, #[cfg(feature = "test-support")] marks_painted: painted_marks, #[cfg(feature = "test-support")] scrollbars: painted_scrollbars, #[cfg(feature = "test-support")] sketch: painted_sketch } = drawn;
         #[cfg(feature = "test-support")]
@@ -7678,7 +7764,7 @@ impl Render for ReaderView {
         #[cfg(feature = "ai")]
         let (canvas_tabs, canvas_inks) = (self.canvas_layouts(cx), self.canvas_inks(&palette));
         #[cfg(feature = "ai")]
-        if canvas_tabs.is_empty() { self.agent_hover = None; }
+        if canvas_tabs.is_empty() && self.walk.is_none() { self.agent_hover = None; }
         let activity_height = self.activity_height();
         let terminal_height = self.terminal_height();
         self.resize_terminal(cx);
@@ -7881,17 +7967,18 @@ impl Render for ReaderView {
                             lenz_gpui::fill(window, x0, y0 + body_top, sidebar_w, body_h, palette.sidebar_bg);
                             window.with_content_mask(Some(gpui::ContentMask { bounds: body }), |window| {
                                 let frame = lenz_gpui::tree::Frame { x: x0, y: y0 + body_top, width: sidebar_w, char_w, focus: tree_focus, icon_w, matched: match_colors(&palette) };
-                                // At the row's end, right to left: the Compare Selected check, the Git status letter
-                                // (its color is extra), the unsaved-draft mark and the problems mark.
-                                let rows = tree.iter().map(|line| lenz_content::tree::Row {
-                                    id: &line.path, depth: line.depth, label: &line.name, icon: line.icon, expanded: line.expanded,
-                                    tone: line.tone.color(&palette), highlight: &line.highlight, selected: line.selected, marked: line.marked,
-                                    ends: [line.marked.then_some(("✓", palette.fg)), line.status.map(|s| (s.letter(), s.color(&palette))), line.dirty.then_some(("●", palette.accent)), line.error.then_some(("•", palette.error))],
-                                    disabled: None,
-                                });
+                                let rows = tree.iter().map(|line| tree_row(line, &palette));
                                 lenz_gpui::tree::paint(window, cx, m, &palette, &frame, rows, |window, cx, icon, x, y| {
                                     paint_icon(window, cx, icon_font.as_ref(), &logos, body, &palette, icon, x, y);
                                 });
+                                #[cfg(feature = "ai")]
+                                for (i, line) in tree.iter().enumerate().filter(|(_, line)| line.steps > 0) {
+                                    let row = tree_row(line, &palette);
+                                    let at = lenz_gpui::tree::geometry(&row, &frame);
+                                    let end = at.ends.iter().flatten().copied().reduce(f32::min).map_or(x0 + sidebar_w - 10.0, |x| x - char_w / 2.0);
+                                    let ground = lenz_gpui::tree::background(&row, tree_focus, &palette).unwrap_or(palette.sidebar_bg);
+                                    walk::count(window, cx, &canvas_inks, m.font, line.steps, (at.label + line.name.chars().count() as f32 * char_w, end, frame.y + i as f32 * line_h()), ground);
+                                }
                             });
                             if let Some((top, h, list)) = tree_bar { lenz_gpui::popup::scrollbar(window, x0, y0 + top, sidebar_w - 1.0, h, list, &palette); }
                             lenz_gpui::fill(window, x0 + sidebar_w - 1.0, y0 + toolbar_h(), 1.0, body_h + tabs_h, palette.border);
@@ -8382,6 +8469,9 @@ struct PaneFrame {
     ann: Vec<(f32, String, Option<f32>, bool)>,
     /// The scrollbar's thumb (start, size) and each marked track cell with its mark's kind.
     scrollbar: DrawnBar,
+    /// The Walkthrough, in its pane.
+    #[cfg(feature = "ai")]
+    walk: Option<std::rc::Rc<walk::WalkLayout>>,
 }
 
 /// A scrollbar as drawn: its thumb (start, size) and each marked track cell with its mark's kind.
@@ -8396,6 +8486,7 @@ pub type PaintedScrollbar = (u8, Option<(f32, f32)>, Vec<MarkKind>);
 #[allow(clippy::too_many_arguments)]
 fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_content::theme::Palette, (x0, y0): (f32, f32), char_w: f32, f: &PaneFrame, preview_hover: Option<(u8, usize)>, mut record_problem: impl FnMut(Bounds<Pixels>, u32)) {
     let g = &f.geom;
+    let m = Metrics { num_w: g.gutter(), ..m };
     let text = Bounds { origin: gpui::point(px(x0) + g.text.origin.x, px(y0) + g.text.origin.y), size: g.text.size };
     let (tx, ty, tw) = (f32::from(text.origin.x), f32::from(text.origin.y), f32::from(text.size.width));
     if g.ann > 0.0 {
@@ -8463,7 +8554,7 @@ fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_
         }
         for &(row, collapsed, bright) in &f.marks {
             let color = if bright { palette.fg } else { palette.num_fg };
-            lenz_gpui::text(window, cx, m, tx + num_w() - fold_w() + 1.0, ty + row as f32 * m.line_h, if collapsed { "▸" } else { "▾" }, color);
+            lenz_gpui::text(window, cx, m, tx + m.num_w - fold_w() + 1.0, ty + row as f32 * m.line_h, if collapsed { "▸" } else { "▾" }, color);
         }
         paint_bookmarks(window, cx, m, tx + 2.0, ty, &f.bookmarks, palette.accent);
         paint_bookmarks(window, cx, m, tx, ty, &f.comparison_marks, palette.edge[2]);
@@ -8519,13 +8610,18 @@ fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_
             // Their own fold marks, over the marks of the rows the band hides (those are not drawn).
             for (row, fold) in &f.sticky {
                 if let Some(collapsed) = fold {
-                    lenz_gpui::text(window, cx, m, tx + num_w() - fold_w() + 1.0, ty + row.y * m.line_h, if *collapsed { "▸" } else { "▾" }, palette.num_fg);
+                    lenz_gpui::text(window, cx, m, tx + m.num_w - fold_w() + 1.0, ty + row.y * m.line_h, if *collapsed { "▸" } else { "▾" }, palette.num_fg);
                 }
             }
             lenz_gpui::fill(window, tx, ty + n * m.line_h - 1.0, tw, 1.0, palette.border);
             paint_bookmarks(window, cx, m, tx + 2.0, ty, &f.sticky_bookmarks, palette.accent);
             paint_change_marks(window, cx, m, tx, ty, &f.sticky_change);
         }
+    });
+    #[cfg(feature = "ai")]
+    if let Some(walk) = &f.walk { walk.paint(window, cx, m.font, (x0, y0)); }
+    // What floats over the text.
+    window.with_content_mask(Some(gpui::ContentMask { bounds: text }), |window| {
         if let Some(b) = &f.find {
             // The find widget's codicons from the embedded Lenz Icons, whatever fonts are installed.
             let icons = lenz_gpui::icon_font(cx);
@@ -8870,6 +8966,20 @@ pub struct TreeLine {
     pub status: Option<lenz_content::branches::FileStatus>,
     /// Unsaved changes in a tab: a mark independent of the Git status.
     pub dirty: bool,
+    /// The steps of the Walkthrough in the file.
+    #[cfg(feature = "ai")]
+    pub steps: usize,
+}
+
+/// A line of the project tree as the shared tree paints it. At the row's end, right to left: the Compare Selected check, the
+/// Git status letter (its color is extra), the unsaved-draft mark and the problems mark.
+fn tree_row<'a>(line: &'a TreeLine, palette: &lenz_content::theme::Palette) -> lenz_content::tree::Row<'a, icons::Icon> {
+    lenz_content::tree::Row {
+        id: &line.path, depth: line.depth, label: &line.name, icon: line.icon, expanded: line.expanded,
+        tone: line.tone.color(palette), highlight: &line.highlight, selected: line.selected, marked: line.marked,
+        ends: [line.marked.then_some(("✓", palette.fg)), line.status.map(|s| (s.letter(), s.color(palette))), line.dirty.then_some(("●", palette.accent)), line.error.then_some(("•", palette.error))],
+        disabled: None,
+    }
 }
 
 /// Space between an icon and the name after it.

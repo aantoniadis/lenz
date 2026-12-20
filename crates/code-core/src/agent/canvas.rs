@@ -531,5 +531,8 @@ pub(super) fn named(node: &Node) -> String { one_row(node.title.as_ref().or(node
 /// A value without what only makes it easier to read.
 fn bare(text: &str) -> String { text.chars().filter(|c| *c != '_' && !c.is_whitespace()).collect() }
 
+/// A step's text as it shows, in paragraphs. An Agent writes names in backticks.
+pub fn flowed(text: &str) -> String { visible(text.trim()).replace('\t', " ").replace('`', "") }
+
 /// Text as it shows on one row: what would hide or reorder it as U+FFFD, a line break or a tab as a space.
 pub fn one_row(text: &str) -> String { visible(text.trim()).replace(['\n', '\t'], " ") }

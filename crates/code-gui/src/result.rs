@@ -59,7 +59,7 @@ impl ReaderView {
 
     /// The pointer over the result: the control under it is raised.
     pub(super) fn result_move(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
-        let hover = if self.modal.is_some() { None } else { self.canvas_hover(at, cx) };
+        let hover = if self.modal.is_some() { None } else { self.canvas_hover(at, cx).or_else(|| self.walk_hover(at)) };
         if hover != self.agent_hover { self.agent_hover = hover; cx.notify(); }
     }
 

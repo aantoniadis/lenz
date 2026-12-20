@@ -3718,7 +3718,10 @@ impl State {
         // The marks are those of the result a command means: a canvas's stop and values, or the trace's, or the Sketch's.
         let drawn = match meant { ResultOf::Canvas(_) => self.canvas_view(meant).zip(self.project_file_of(tab)), ResultOf::Trace(_) | ResultOf::Sketch(_) => None };
         let (traced, sketched) = (matches!(meant, ResultOf::Trace(_)), matches!(meant, ResultOf::Sketch(_)));
-        if walk.is_some() && let Some((view, file)) = self.canvas_view(meant).zip(self.project_file_of(tab)) { marks.walk = crate::agent::walk::file_walk(view, &file); }
+        if walk.is_some() && let Some((view, file)) = self.canvas_view(meant).zip(self.project_file_of(tab)) {
+            marks.walk = crate::agent::walk::file_walk(view, &file);
+            if !marks.walk.is_empty() && let Some(shown) = self.presentation_view(tab).map(|view| view.visible()) { marks.walk = marks.walk.folded(|line| shown.shown(line)); }
+        }
         marks.step = match &drawn {
             Some((view, file)) => view.place(view.at()).filter(|(at, ..)| at == file).map(|(_, line, _)| line.saturating_sub(1) as usize),
             None if traced => self.lineage_pointer(tab),

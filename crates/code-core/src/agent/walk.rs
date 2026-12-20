@@ -2,7 +2,7 @@
 //! steps that can be gone to there. Both adapters draw what this says.
 use std::collections::{BTreeMap, HashSet};
 
-use super::canvas::{named, one_row, CanvasView, Here, Step};
+use super::canvas::{flowed, named, one_row, CanvasView, Here, Step};
 use crate::agent_marks::{Exit, FileWalk, Jump, Mark, Note, Segment, When};
 
 /// Where step `row` is, unless it is hidden or has no code: its file and its first line, from 0.
@@ -27,7 +27,7 @@ pub fn file_walk(view: &CanvasView, file: &str) -> FileWalk {
     let changed = |row: &usize| view.stop(*row).is_some_and(|s| s.here == Here::Changed);
     walk.stops = stops.into_iter().map(|(line, rows)| Mark {
         line,
-        label: if ordered { rows.iter().map(|row| (row + 1).to_string()).collect::<Vec<_>>().join("·") } else { String::new() },
+        label: if ordered { Mark::label(&rows) } else { String::new() },
         when: if rows.contains(&view.at()) { When::Now } else if ordered && rows.iter().any(|row| *row < view.at()) { When::Past } else { When::Next },
         changed: rows.iter().any(changed),
         rows,
@@ -65,7 +65,7 @@ fn lines_from(view: &CanvasView, file: &str, row: usize, walk: &mut FileWalk) {
 fn note(view: &CanvasView, file: &str, line: usize, row: usize, exits: &mut Vec<Exit>) -> Note {
     let nodes = &view.canvas().nodes;
     // A step without a title has its text for one.
-    let mut text: Vec<String> = view.node(row).filter(|n| n.title.is_some()).and_then(|n| n.text.clone()).into_iter().collect();
+    let mut text: Vec<String> = view.node(row).filter(|n| n.title.is_some()).and_then(|n| n.text.as_deref()).map(flowed).filter(|text| !text.is_empty()).into_iter().collect();
     for end in view.ends().iter().filter(|e| e.at == row) {
         let Some(edge) = view.canvas().edges.get(end.edge) else { continue };
         let Some(index) = nodes.iter().position(|n| n.id == edge.to) else { continue };
@@ -135,7 +135,7 @@ mod tests {
             step("empty", "An empty cart leaves here", at("src/checkout.ts", 4)), end("none", "Nothing is bought", 5),
             step("price", "Price with the tier discount", at("src/checkout.ts", 8)), step("tier", "The tier's rate", at("src/pricing.ts", 3)),
             step("charge", "The card is charged", at("src/checkout.ts", 9)), end("declined", "Declined", 11),
-            Node { text: Some("The card has already been charged here.".into()), ..step("save", "The order is saved after the charge", at("src/checkout.ts", 14)) },
+            Node { text: Some("The `card` has already been\tcharged here.\u{202e}\n".into()), ..step("save", "The order is saved after the charge", at("src/checkout.ts", 14)) },
             step("mail", "The receipt is sent", at("src/checkout.ts", 15))],
             &[("empty", "none"), ("empty", "price"), ("price", "tier"), ("tier", "charge"), ("charge", "declined"), ("charge", "save"), ("save", "mail")], |_| true);
         assert!(view.select(4));
@@ -157,7 +157,7 @@ mod tests {
         assert_eq!(ways(&walk), [(3, 7, true, true), (7, 8, true, true), (8, 13, true, true), (13, 14, false, true)]);
         assert_eq!(walk.notes.iter().map(|n| (n.row, n.line, n.title.as_str(), n.open)).collect::<Vec<_>>(), [(0, 3, "An empty cart leaves here", false), (1, 7, "Price with the tier discount", false),
             (3, 8, "The card is charged", false), (4, 13, "The order is saved after the charge", true), (5, 14, "The receipt is sent", false)]);
-        assert_eq!((walk.notes[3].text.as_deref(), walk.notes[4].text.as_deref()), (Some("The card has already been charged here."), None));
+        assert_eq!((walk.notes[3].text.as_deref(), walk.notes[4].text.as_deref()), (Some("The card has already been charged here.\u{FFFD}"), None));
 
         let there = file_walk(&view, "src/pricing.ts");
         assert_eq!((labels(&there), ways(&there)), (vec![(2, "3", Past)], vec![]));
