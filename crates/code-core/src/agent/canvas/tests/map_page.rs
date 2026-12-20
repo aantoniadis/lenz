@@ -5,7 +5,7 @@ use std::sync::Arc;
 use lenz_agent::canvas::{Canvas, Checked, Drawing, Edge, Kind, Line, Node, Shape};
 use serde_json::Value;
 
-use super::super::chart::{Area, Chart, Face, Measure, Plate, Sheet, Sign, StopBox, Sure, Tone, chart};
+use super::super::chart::{Area, Chart, Face, Measure, Plate, Sheet, Sign, StopBox, Sure, Tone, chart, shorten};
 use super::super::page::{Act, Hit, Page, Placed};
 use super::super::{CanvasView, Drawn, Layout, Snippet, marks};
 use super::chart::{Pixels, bare, glued, over};
@@ -29,6 +29,25 @@ fn middle(a: &Area) -> (f32, f32) { (a.x + a.w / 2., a.y + a.h / 2.) }
 fn names(v: &CanvasView, c: &Chart) -> Vec<String> { c.stops.iter().map(|s| v.node(s.row).unwrap().id.clone()).collect() }
 /// The rows of an open stop's ways: `from `, the stop's name and what the way says.
 pub(super) fn ways(card: &StopBox) -> Vec<String> { card.back.iter().map(|(at, _)| card.pieces.iter().filter(|p| p.face == Face::End && p.area.y >= at.y && p.area.y < at.y + at.h).map(|p| p.text.as_str()).collect()).collect() }
+
+/// A name that is far too long is cut without measuring it again for every letter it loses.
+#[test]
+fn a_long_name_costs_no_more_than_what_shows_of_it() {
+    struct Counted(std::cell::Cell<usize>);
+    impl Measure for Counted {
+        fn width(&self, face: Face, text: &str) -> f32 { self.0.set(self.0.get() + text.len()); Pixels.width(face, text) }
+        fn wrap(&self, face: Face, text: &str, room: f32) -> Vec<std::ops::Range<usize>> { Pixels.wrap(face, text, room) }
+    }
+    let mut canvas = plan().view.canvas().as_ref().clone();
+    canvas.nodes[0].title = Some(format!("{}.b", "a".repeat(5000)));
+    let (m, v) = (Counted(Default::default()), view(&canvas));
+    let c = chart(&v, 900., &Sheet::window(1.), &m);
+    assert!(c.stops[0].pieces[0].text.starts_with("aaaa") && c.stops[0].pieces[0].text.ends_with("a…"), "{:?}", c.stops[0].pieces);
+    assert!(m.0.get() < 200_000, "{} letters measured", m.0.get());
+    for (text, room, shown) in [("abcdef", 4, "abc…"), ("abcdef", 7, "abcdef…"), ("abcdef", 0, "…"), ("äöüß", 3, "äö…"), ("漢字漢字", 5, "漢字…"), ("", 5, "…")] {
+        assert_eq!(shorten(&Pixels, Face::Small, text, room as f32 * 7.5), shown, "{text} in {room}");
+    }
+}
 
 /// What must hold for any map in any width.
 fn sound(v: &CanvasView, wide: f32, zoom: f32, name: &str) -> Chart {

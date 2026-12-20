@@ -6,7 +6,7 @@ use super::*;
 use code_core::agent::canvas::chart::{Area, Chart, Columns, Face, KeyPart, Mark, Measure, Piece, Plate, Route, Sheet, Sign, StopBox, Sure, Tone, chart};
 use code_core::agent::canvas::hues::{Hues, Inks};
 use code_core::agent::canvas::page::{Act, Hit, Page, Placed};
-use code_core::agent::canvas::{CanvasView, Step};
+use code_core::agent::canvas::{CanvasView, Step, fitting};
 use code_core::agent::walk::near;
 use code_core::session::CanvasPane;
 use gpui::{BorderStyle, PathBuilder, TextSystem, point, size};
@@ -113,10 +113,10 @@ impl Letters {
 
     /// `text` with an ellipsis after as much of it as fits.
     pub fn cut(&self, set: Set, size: f32, text: &str, room: f32) -> String {
-        if self.wide(set, size, text) <= room { return text.to_owned(); }
-        let mut text = text.to_owned();
-        while text.pop().is_some() { let cut = format!("{}…", text.trim_end()); if self.wide(set, size, &cut) <= room { return cut; } }
-        text
+        if fitting(text, |start| self.wide(set, size, start) <= room).len() == text.len() { return text.to_owned(); }
+        let cut = |start: &str| format!("{}…", start.trim_end());
+        let shown = cut(fitting(text, |start| self.wide(set, size, &cut(start)) <= room));
+        if self.wide(set, size, &shown) <= room { shown } else { String::new() }
     }
 }
 

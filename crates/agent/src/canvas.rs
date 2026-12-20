@@ -17,10 +17,15 @@ pub const MAX_BYTES: usize = 1 << 20;
 pub const MAX_NODES: usize = 120;
 pub const MAX_EDGES: usize = 240;
 const ID: usize = 40;
+/// The lines of a map: as many as a reader can tell apart side by side.
+const MAX_LINES: usize = 12;
+const LINE_LABEL: usize = 40;
 /// Past any file, and far from where counting lines ends.
 const MAX_LINE: u32 = 1 << 30;
 /// The most problems one refusal lists; Claude fixes those first.
 const MAX_PROBLEMS: usize = 20;
+/// The most letters of one: it may repeat what the document says.
+const PROBLEM: usize = 400;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -264,26 +269,36 @@ fn document<'de, D: Deserializer<'de>>(d: D) -> Result<Canvas, D::Error> {
     d.deserialize_any(Either)
 }
 
-/// A canvas Lenz did not accept, with what to fix, each prefixed by the field it is about.
+/// A canvas Lenz did not accept: the first things to fix, each prefixed by the field it is about, and how many there are.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Refusal(pub Vec<String>);
+pub struct Refusal { pub problems: Vec<String>, pub count: usize }
+
+impl Refusal {
+    pub fn one(why: String) -> Refusal { Refusal { problems: vec![brief(why)], count: 1 } }
+}
+
+fn brief(why: String) -> String { match why.char_indices().nth(PROBLEM) { Some((at, _)) => format!("{}…", why.get(..at).unwrap_or_default()), None => why } }
+
 
 impl std::fmt::Display for Refusal {
     /// The text Claude receives as the tool's error.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         writeln!(f, "Lenz did not accept this canvas. Fix these and show it again:")?;
-        for problem in self.0.iter().take(MAX_PROBLEMS) { writeln!(f, "- {problem}")?; }
-        if self.0.len() > MAX_PROBLEMS { writeln!(f, "- and {} more", self.0.len() - MAX_PROBLEMS)?; }
+        for problem in &self.problems { writeln!(f, "- {problem}")?; }
+        if self.count > self.problems.len() { writeln!(f, "- and {} more", self.count - self.problems.len())?; }
         Ok(())
     }
 }
 
-/// Problems found while checking one canvas.
+/// Problems found while checking one canvas: the first ones, and how many.
 #[derive(Default)]
-struct Problems(Vec<String>);
+struct Problems { first: Vec<String>, count: usize }
 
 impl Problems {
-    fn add(&mut self, place: &str, problem: impl std::fmt::Display) { self.0.push(format!("{place}: {problem}")); }
+    fn add(&mut self, place: &str, problem: impl std::fmt::Display) {
+        self.count += 1;
+        if self.first.len() < MAX_PROBLEMS { self.first.push(brief(format!("{place}: {problem}"))); }
+    }
 
     /// `text` is present, on one line and at most `max` characters long.
     fn text(&mut self, place: &str, text: &str, max: usize) {
@@ -293,7 +308,7 @@ impl Problems {
         else if text.contains('\n') { self.add(place, "keep it to one line"); }
     }
 
-    fn finish<T>(self, what: T) -> Result<T, Refusal> { if self.0.is_empty() { Ok(what) } else { Err(Refusal(self.0)) } }
+    fn finish<T>(self, what: T) -> Result<T, Refusal> { if self.count == 0 { Ok(what) } else { Err(Refusal { problems: self.first, count: self.count }) } }
 }
 
 /// The JSON schema of [`Drawing`], every definition inlined: models follow a flat schema best.
@@ -306,8 +321,8 @@ pub(crate) fn schema() -> serde_json::Value {
 }
 
 fn parse<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, Refusal> {
-    if text.len() > MAX_BYTES { return Err(Refusal(vec![format!("the canvas is {} KiB; keep it under {} KiB", text.len() / 1024, MAX_BYTES / 1024)])); }
-    serde_json::from_str(text).map_err(|e| Refusal(vec![format!("the JSON does not match the schema: {e}")]))
+    if text.len() > MAX_BYTES { return Err(Refusal::one(format!("the canvas is {} KiB; keep it under {} KiB", text.len() / 1024, MAX_BYTES / 1024))); }
+    serde_json::from_str(text).map_err(|e| Refusal::one(format!("the JSON does not match the schema: {e}")))
 }
 
 /// Reads and checks the arguments of `show`, and pins what they link to. Every problem is listed at once.
@@ -339,10 +354,10 @@ fn examine(canvas: &mut Canvas, problems: &mut Problems, mut places: Option<Plac
     }
     problems.text("title", &canvas.title, usize::MAX);
     if canvas.nodes.is_empty() { problems.add("nodes", "a canvas needs at least one stop"); }
-    let crowded = problems.0.len();
+    let crowded = problems.count;
     if canvas.nodes.len() > MAX_NODES { problems.add("nodes", format!("{} stops; a canvas holds at most {MAX_NODES} and reads well up to 25", canvas.nodes.len())); }
     if canvas.edges.len() > MAX_EDGES { problems.add("edges", format!("{} ways; a canvas holds at most {MAX_EDGES}", canvas.edges.len())); }
-    if problems.0.len() > crowded { return; }
+    if problems.count > crowded { return; }
 
     let mut pin = |at: &mut At, place: String, problems: &mut Problems| if inside(at, &place, problems) && let Some(places) = &mut places { places.pin(at, &place, problems); };
     let mut ids: HashMap<String, usize> = HashMap::new();
@@ -356,7 +371,17 @@ fn examine(canvas: &mut Canvas, problems: &mut Problems, mut places: Option<Plac
         if let Some(at) = &mut node.at { pin(at, format!("{place}.at"), problems); }
     }
     if let Some(asked) = &canvas.asked && !ids.contains_key(asked) { problems.add("asked", format!("{asked} is not a node's id")); }
-    let lines: Vec<&str> = canvas.lines.iter().map(|l| l.id.as_str()).collect();
+    let before = problems.count;
+    if canvas.lines.len() > MAX_LINES { problems.add("lines", format!("{} lines; a map holds at most {MAX_LINES} and reads well with 2 to 5", canvas.lines.len())); }
+    else {
+        for (i, line) in canvas.lines.iter().enumerate() {
+            problems.text(&format!("lines[{i}].id"), &line.id, ID);
+            if canvas.lines.iter().take(i).any(|l| l.id == line.id) { problems.add(&format!("lines[{i}].id"), format!("{} is used by another line", line.id)); }
+            if let Some(label) = &line.label { problems.text(&format!("lines[{i}].label"), label, LINE_LABEL); }
+        }
+    }
+    // With the lines themselves wrong, what each way says of them can wait.
+    let lines: Vec<&str> = if problems.count > before { Vec::new() } else { canvas.lines.iter().map(|l| l.id.as_str()).collect() };
     // Forgotten on one way, the line is asked for there; on several, once for all.
     let (ways, unnamed) = (canvas.edges.len(), canvas.edges.iter().filter(|e| e.line.is_none()).count());
     if lines.len() > 1 && unnamed > 1 { problems.add("edges", format!("{unnamed} of {ways} do not say which `line` they are on; write {} on each, or leave `lines` out", lines.join(" or "))); }
@@ -378,14 +403,14 @@ fn examine(canvas: &mut Canvas, problems: &mut Problems, mut places: Option<Plac
 
 /// Whether `at` can be a place of the project at all.
 fn inside(at: &At, place: &str, problems: &mut Problems) -> bool {
-    let (file, [start, end], before) = (&at.file, at.lines, problems.0.len());
+    let (file, [start, end], before) = (&at.file, at.lines, problems.count);
     let in_file = format!("{place}.file");
     if !project_relative(file) { problems.add(&in_file, outside(file)); }
     else if file.split('/').any(|part| part.eq_ignore_ascii_case(".git")) { problems.add(&in_file, format!("{file} belongs to Git; link the project's own files")); }
     else if start == 0 { problems.add(place, "lines count from 1"); }
     else if end < start { problems.add(place, "the last line comes before the first"); }
     else if end > MAX_LINE { problems.add(place, format!("no file has {end} lines")); }
-    problems.0.len() == before
+    problems.count == before
 }
 
 /// The files the places of one canvas are in, each read and asked about once.
@@ -614,7 +639,7 @@ def checkout(cart):
     /// `good()` with `change` made to its canvas.
     fn with(change: impl FnOnce(&mut Json)) -> Json { let mut doc = good(); change(&mut doc["canvas"]); doc }
     pub(super) fn checked(doc: &Json) -> Result<Drawing, Refusal> { check(&doc.to_string(), &files(), &Index(files())) }
-    pub(super) fn refused(doc: &Json) -> Vec<String> { checked(doc).expect_err(&doc.to_string()).0 }
+    pub(super) fn refused(doc: &Json) -> Vec<String> { checked(doc).expect_err(&doc.to_string()).problems }
 
     #[test]
     fn a_canvas_of_steps_is_taken_and_its_lines_are_pinned() {
@@ -627,6 +652,18 @@ def checkout(cart):
         assert!(drawing.canvas.edges[0].at.as_ref().unwrap().hash.is_some());
         let again: Canvas = serde_json::from_str(&serde_json::to_string(&drawing.canvas).unwrap()).unwrap();
         assert_eq!(again, drawing.canvas, "written as JSON and read back it is the same");
+    }
+
+    #[test]
+    fn a_map_with_too_many_or_too_long_lines_is_refused() {
+        let map = |lines: Json, on: &str| with(|c| { c["shape"] = json!("map"); c["lines"] = lines; for e in c["edges"].as_array_mut().unwrap() { e["line"] = json!(on); } });
+        assert!(checked(&map((0..12).map(|n| json!({ "id": format!("l{n}"), "label": "l".repeat(40) })).collect(), "l3")).is_ok());
+        for (lines, on, sentence) in [
+            ((0..13).map(|n| json!({ "id": format!("l{n}") })).collect::<Json>(), "l0", "lines: 13 lines; a map holds at most 12 and reads well with 2 to 5"),
+            (json!([{ "id": "l".repeat(41) }]), "l", "lines[0].id: 41 characters; keep it to 40"),
+            (json!([{ "id": "o", "label": "l".repeat(41) }]), "o", "lines[0].label: 41 characters; keep it to 40"),
+            (json!([{ "id": "o" }, { "id": "o" }]), "o", "lines[1].id: o is used by another line"),
+        ] { assert_eq!(refused(&map(lines, on)), [sentence]); }
     }
 
     #[test]
@@ -661,7 +698,7 @@ def checkout(cart):
 
     #[test]
     fn a_file_leads_nowhere_outside_the_project() {
-        let refused = |change: &dyn Fn(&mut Json)| { let mut doc = good()["canvas"].clone(); change(&mut doc); read(&doc.to_string()).expect_err(&doc.to_string()).0.join("; ") };
+        let refused = |change: &dyn Fn(&mut Json)| { let mut doc = good()["canvas"].clone(); change(&mut doc); read(&doc.to_string()).expect_err(&doc.to_string()).problems.join("; ") };
         for file in ["../secrets.txt", "/etc/passwd", "a/../../b", ".git/config", "lib/.GIT/hooks/x", ""] {
             for place in ["nodes", "edges"] {
                 let why = refused(&|c| c[place][0]["at"]["file"] = json!(file));
@@ -674,7 +711,7 @@ def checkout(cart):
         assert_eq!(refused(&|c| c["version"] = json!(2)), "version: this Lenz draws version 1, not 2");
         assert!(refused(&|c| c["edges"][0]["to"] = json!("nobody")).contains("nobody is not a node's id"));
         assert!(read("not a canvas").is_err() && read("").is_err());
-        assert!(read(&" ".repeat(MAX_BYTES + 1)).unwrap_err().0[0].contains("keep it under"));
+        assert!(read(&" ".repeat(MAX_BYTES + 1)).unwrap_err().problems[0].contains("keep it under"));
     }
 
     #[test]
@@ -723,8 +760,8 @@ def checkout(cart):
         let big = with(|c| c["nodes"][0]["text"] = json!("x".repeat(MAX_BYTES)));
         assert_eq!(refused(&big), ["the canvas is 1024 KiB; keep it under 1024 KiB"]);
         assert!(checked(&good()).is_ok() && check("{", &files(), &NoEvidence).unwrap_err().to_string().starts_with("Lenz did not accept this canvas. Fix these and show it again:\n- "));
-        let many = Refusal((1..=23).map(|i| format!("p{i}")).collect()).to_string();
-        assert!(many.contains("- p20\n- and 3 more\n") && !many.contains("p21"));
+        let many = { let mut all = Problems::default(); for i in 1..=23 { all.add("here", format!("p{i}")); } all.finish(()).unwrap_err().to_string() };
+        assert!(many.contains("- here: p20\n- and 3 more\n") && !many.contains("p21"));
     }
 
     #[test]
@@ -856,7 +893,7 @@ def checkout(cart):
     fn a_value_says_that_a_run_printed_it() {
         let from = |said: Json| checked(&with(|c| c["nodes"][1]["from_run"] = said)).map(|d| d.canvas.nodes[1].from_run);
         for (said, means) in [(json!(true), true), (json!("true"), true), (json!(false), false), (json!("false"), false), (json!(null), false)] { assert_eq!(from(said.clone()).unwrap(), means, "{said}"); }
-        assert!(from(json!("yes")).unwrap_err().0[0].contains("from_run is true or false"));
+        assert!(from(json!("yes")).unwrap_err().problems[0].contains("from_run is true or false"));
         assert!(!checked(&good()).unwrap().canvas.text().contains("from_run"), "nothing is written of an example");
         assert!(schema().to_string().contains("were printed by a run of this code"));
     }

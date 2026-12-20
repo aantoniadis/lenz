@@ -523,8 +523,8 @@ both menus shows the other. It opens with Now, and as a canvas, not as a Walkthr
 
 - **Now** is the code as it is. A stop that will not be there after the change says **Goes away**.
 - **After** marks what differs: **New** for a stop that comes, **Changes** for one that stays. Opened, the latter shows its lines as
-  they are and under them the new ones, marked **Not written yet**; once its lines have changed they say **As planned** instead, and
-  the stop says **Changed since**, so the drawing shows how far the change has come.
+  they are and under them the new ones, marked **Not written yet**; once its lines have changed they say **Planned** instead, and
+  the stop says **Changed since**, so the drawing shows where the change has begun. Whether it became what was planned, Lenz does not say.
 - **A planned way** has holes (`╏` in the TUI), since no code holds it. Lenz never shows one as confirmed.
 - The stop you are on stays where it is on the screen when both have it, and what you opened and hid stays too. Drawn again by the
   agent, the canvas stays in the one you are in. Expand All, Collapse All and Show All act on both, and a saved file holds both.
@@ -568,7 +568,7 @@ of it. Show in Files walks it all the same. One method's cases are refused for n
 Parity gaps of the canvas, none of them in what it can do: the TUI has a map as a list, as above; it draws everything in the terminal's own font,
 where the GUI sets titles in IBM Plex Sans and the agent's words in Literata; it has no rounded cards and no outline
 around a value, which `e.g.` tells instead, or around New, Changes and Goes away, which have a ground; a second line of the same hue is grey; and nothing shows the pointer over a stop or
-a control. Neither adapter has motion.
+a control.
 
 The AI features are replayed through both adapters with the same keys and command-menu choices (`parity_tests` with
 `gui-test`), with stand-ins for Claude Code and pi in each, comparing the core state after each input and both projects' files at

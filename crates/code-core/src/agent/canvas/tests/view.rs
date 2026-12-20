@@ -485,6 +485,6 @@ fn a_changed_stop_shows_its_lines_and_then_the_new_ones() {
     d.view.expand_all();
     d.view.expand_all();
     fill(&mut d.view);
-    assert_eq!(rows(&d.view, 1)[3], "As planned");
+    assert_eq!(rows(&d.view, 1)[3], "Planned");
     assert_eq!(rows(&d.view, 2)[0], "Not written yet");
 }

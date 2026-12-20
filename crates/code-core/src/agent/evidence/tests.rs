@@ -106,7 +106,7 @@ fn a_place_belongs_to_the_declaration_around_it() {
 
     let refused = |file: &str, name: &str, lines: [u32; 2]| {
         let doc = serde_json::json!({ "id": "c", "canvas": { "title": "t", "nodes": [{ "id": "n", "title": "n", "at": { "file": file, "name": name, "lines": lines } }] } });
-        canvas::check(&doc.to_string(), &ws, &ws).err().map(|r| r.0.join("; "))
+        canvas::check(&doc.to_string(), &ws, &ws).err().map(|r| r.problems.join("; "))
     };
     for (name, lines) in [("Toolbox::call", [9, 12]), ("Toolbox::call", [7, 12]), ("call", [11, 11]), ("Toolbox", [4, 12]), ("Toolbox::fmt", [20, 20]), ("add", [10, 10]), ("Toolbox::call", [10, 10]), ("MAX", [1, 2]), ("tools::Toolbox::run", [13, 15]), ("render", [15, 15])] {
         assert_eq!(refused("src/tools.rs", name, lines), None, "{name} {lines:?}");

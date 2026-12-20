@@ -144,6 +144,19 @@ fn animations_are_a_setting_of_the_app_that_has_them() {
     assert!(!again.state().animations());
 }
 
+/// The checkout's map as it is now, and nothing planned.
+fn plain_map() -> serde_json::Value {
+    let mut plain = checkout();
+    plain["id"] = json!("plain");
+    plain["canvas"].as_object_mut().unwrap().remove("states");
+    for part in ["nodes", "edges"] {
+        let all = plain["canvas"][part].as_array_mut().unwrap();
+        all.retain(|one| one["states"][0] != "after");
+        for one in all { let one = one.as_object_mut().unwrap(); one.remove("states"); one.remove("in"); }
+    }
+    plain
+}
+
 #[test]
 fn a_map_opens_as_a_canvas_and_stays_where_the_user_walks_it() {
     let mut f = cart();
@@ -154,14 +167,7 @@ fn a_map_opens_as_a_canvas_and_stays_where_the_user_walks_it() {
     assert_eq!(f.s.state.messages.last().map(|m| &**m), Some("Claude shows \"Splitting Orders#create\": 10 stops, Now and After"));
 
     // Without a plan too: side by side is the point of it.
-    let mut plain = checkout();
-    plain["id"] = json!("plain");
-    plain["canvas"].as_object_mut().unwrap().remove("states");
-    for (part, keep) in [("nodes", "after"), ("edges", "after")] {
-        let all = plain["canvas"][part].as_array_mut().unwrap();
-        all.retain(|one| one["states"][0] != keep);
-        for one in all { let one = one.as_object_mut().unwrap(); one.remove("states"); one.remove("in"); }
-    }
+    let plain = plain_map();
     let (said, refused) = f.shows(plain.clone());
     assert!(!refused && said.starts_with("Shown in Lenz: 10 stops in 2 files."), "{said}");
     let opened = |s: &Session| s.state().canvas_active() && s.state().canvas_view(&CanvasId("plain".into())).is_some() && s.state().walk_head(0).is_none() && s.state().terminal().focused();
@@ -203,6 +209,16 @@ fn a_plan_waits_for_one_who_types() {
     assert_eq!((f.s.claude_status(), f.s.claude_click()), (Some(ClaudeStatus::NewCanvas("Claude")), Some(CommandId::GoToCanvas)));
     f.s.dispatch(Command::GoToCanvas { next: false });
     assert_eq!((f.s.state().canvas_active(), seen(&f.s).state()), (true, 0));
+}
+
+#[test]
+fn a_map_waits_for_one_who_types_as_a_canvas() {
+    let mut f = cart();
+    f.s.enable_text_input_for_test();
+    let _claude = f.claude(7);
+    f.shows(plain_map());
+    assert!(!f.s.state().canvas_active());
+    assert_eq!((f.s.claude_status(), f.s.claude_click()), (Some(ClaudeStatus::NewCanvas("Claude")), Some(CommandId::GoToCanvas)));
 }
 
 #[test]

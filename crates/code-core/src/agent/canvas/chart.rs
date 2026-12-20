@@ -8,7 +8,7 @@ use lenz_agent::canvas::{Change, Kind};
 use lenz_content::highlight::Capture;
 use lenz_content::wrap;
 
-use super::{CanvasView, Here, Snippet, edge_label, flowed, named, one_row, wrapped};
+use super::{CanvasView, Here, Snippet, edge_label, fitting, flowed, named, one_row, wrapped};
 use crate::session::CommandId;
 
 mod map;
@@ -529,11 +529,7 @@ impl<'a> Pen<'a> {
 }
 
 /// `text` with an ellipsis after as much of it as fits.
-fn shorten(m: &dyn Measure, face: Face, text: &str, room: f32) -> String {
-    let mut text = format!("{text}…");
-    while m.width(face, &text) > room && text.len() > '…'.len_utf8() { text.truncate(text.len() - '…'.len_utf8()); text.pop(); text.push('…'); }
-    text
-}
+pub(super) fn shorten(m: &dyn Measure, face: Face, text: &str, room: f32) -> String { format!("{}…", fitting(text, |start| m.width(face, &format!("{start}…")) <= room)) }
 
 /// The part of `spans` within `at`, counted from its start.
 fn cut(spans: &[(Range<usize>, Capture)], at: &Range<usize>) -> Vec<(Range<usize>, Capture)> {
@@ -835,7 +831,7 @@ impl<'a> Page<'a> {
         for snippet in self.view.snippets.iter().filter(|s| s.row == row && !s.lines.is_empty()) {
             pen.part();
             // Lines that read differently by now may be these.
-            if snippet.drawn { pen.text(Face::Small, Tone::Soft, if self.view.stop(row).is_some_and(|s| s.here == Here::Changed) { "As planned" } else { "Not written yet" }); }
+            if snippet.drawn { pen.text(Face::Small, Tone::Soft, if self.view.stop(row).is_some_and(|s| s.here == Here::Changed) { "Planned" } else { "Not written yet" }); }
             pen.snippet(snippet, "");
         }
     }

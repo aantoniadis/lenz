@@ -76,7 +76,7 @@ impl Canvas {
 
 /// What is wrong with a canvas's states, once its stops and ways are known to be right.
 pub(super) fn examine(canvas: &Canvas, problems: &mut Problems) {
-    let before = problems.0.len();
+    let before = problems.count;
     let ids: Vec<&str> = canvas.states.iter().map(|s| s.id.as_str()).collect();
     if ids.len() > MAX_STATES { return problems.add("states", format!("{} states; a canvas holds at most {MAX_STATES}", ids.len())); }
     for (i, state) in canvas.states.iter().enumerate() {
@@ -84,6 +84,10 @@ pub(super) fn examine(canvas: &Canvas, problems: &mut Problems) {
         if ids.iter().take(i).any(|id| *id == state.id) { problems.add(&format!("states[{i}].id"), format!("{} is used by another state", state.id)); }
         if let Some(label) = &state.label { problems.text(&format!("states[{i}].label"), label, LABEL); }
     }
+    let counts = canvas.nodes.iter().enumerate().flat_map(|(i, n)| [(format!("nodes[{i}].states"), n.states.len()), (format!("nodes[{i}].in"), n.differs.len())])
+        .chain(canvas.edges.iter().enumerate().map(|(i, e)| (format!("edges[{i}].states"), e.states.len())));
+    for (place, count) in counts.filter(|(_, count)| *count > MAX_STATES) { problems.add(&place, format!("{count} states; a canvas holds at most {MAX_STATES}")); }
+    if problems.count > before { return; }
     let named = canvas.nodes.iter().enumerate().flat_map(|(i, n)| n.states.iter().map(move |s| (format!("nodes[{i}].states"), s)).chain(n.differs.keys().map(move |s| (format!("nodes[{i}].in"), s))))
         .chain(canvas.edges.iter().enumerate().flat_map(|(i, e)| e.states.iter().map(move |s| (format!("edges[{i}].states"), s))));
     let unknown: Vec<(String, &String)> = named.filter(|(_, id)| !ids.contains(&id.as_str())).collect();
@@ -93,12 +97,17 @@ pub(super) fn examine(canvas: &Canvas, problems: &mut Problems) {
         for (place, id) in unknown { problems.add(&place, format!("{id} is not one of the states: {}", ids.join(", "))); }
     }
     let [now, later, ..] = ids.as_slice() else { return };
-    if problems.0.len() > before { return; }
+    if problems.count > before { return; }
 
     for (i, node) in canvas.nodes.iter().enumerate() {
         let place = format!("nodes[{i}]");
         if node.code.is_some() && canvas.within(&node.states, 0) {
-            problems.add(&format!("{place}.code"), format!("code that is not in the project yet cannot be in {now}: say \"states\": [\"{later}\"], or put it under \"in\": {{\"{later}\": ...}}"));
+            // Only code that is there can become another.
+            let or = if node.at.is_some() { format!(", or put it under \"in\": {{\"{later}\": ...}}") } else { String::new() };
+            problems.add(&format!("{place}.code"), format!("code that is not in the project yet cannot be in {now}: say \"states\": [\"{later}\"]{or}"));
+        }
+        else if node.at.is_none() && canvas.within(&node.states, 0) && node.differs.values().any(|d| d.code.is_some()) {
+            problems.add(&format!("{place}.in"), format!("it has no code now that could change: say \"states\": [\"{later}\"] if it is new, or where its code is with `at`"));
         }
         for id in node.differs.keys() {
             if id == now { problems.add(&format!("{place}.in"), format!("{now} is the code as it is; write that on the stop itself")); }
@@ -118,7 +127,7 @@ pub(super) fn examine(canvas: &Canvas, problems: &mut Problems) {
     }
     for (state, id) in ids.iter().enumerate() {
         if !canvas.nodes.iter().any(|n| canvas.within(&n.states, state)) { problems.add("states", format!("{id} has no stop")); }
-        else if state > 0 && problems.0.len() == before && canvas.repeats(state) {
+        else if state > 0 && problems.count == before && canvas.repeats(state) {
             problems.add("states", format!("{id} shows the same as {now}; say what differs, by `states` on stops and ways and by `in` on a stop that changes"));
         }
     }
@@ -257,7 +266,9 @@ mod tests {
             (with(|c| c["nodes"][1]["in"] = json!({ "later": { "text": "x" } })), "nodes[1].in: later is not one of the states: now, after".into()),
             (with(|c| c["nodes"][1]["in"] = json!({ "now": { "text": "x" } })), "nodes[1].in: now is the code as it is; write that on the stop itself".into()),
             (with(|c| c["nodes"][2]["in"] = json!({ "after": { "text": "x" } })), "nodes[2].in: this stop is not in after".into()),
-            (with(|c| { c["nodes"][3].as_object_mut().unwrap().remove("states"); }), "nodes[3].code: code that is not in the project yet cannot be in now: say \"states\": [\"after\"], or put it under \"in\": {\"after\": ...}".into()),
+            (with(|c| { c["nodes"][3].as_object_mut().unwrap().remove("states"); }), "nodes[3].code: code that is not in the project yet cannot be in now: say \"states\": [\"after\"]".into()),
+            (with(|c| { let stop = c["nodes"][1].as_object_mut().unwrap(); let code = stop["in"]["after"]["code"].clone(); stop.insert("code".into(), code); }), "nodes[1].code: code that is not in the project yet cannot be in now: say \"states\": [\"after\"], or put it under \"in\": {\"after\": ...}".into()),
+            (with(|c| { let stop = c["nodes"][3].as_object_mut().unwrap(); stop.remove("states"); let code = stop.remove("code"); stop.insert("in".into(), json!({ "after": { "code": code } })); }), "nodes[3].in: it has no code now that could change: say \"states\": [\"after\"] if it is new, or where its code is with `at`".into()),
             (with(|c| c["edges"][3]["states"] = json!(["now"])), "edges[3].states: subtotal is not in now".into()),
             (with(|c| c["edges"][3]["from"] = json!("price")), "edges[3]: price and subtotal are in no state together".into()),
             (with(|c| for i in [0, 1, 3] { c["nodes"][i]["states"] = json!(["after"]); c["nodes"][i].as_object_mut().unwrap().remove("in"); c["nodes"][2] = json!({ "id": "price", "title": "price", "states": ["after"] }); }), "states: now has no stop".into()),
@@ -270,12 +281,37 @@ mod tests {
         }
     }
 
+    /// A file may come from anyone: what is wrong with it is said in a few words, however much of it is wrong.
+    #[test]
+    fn a_refusal_stays_small_whatever_the_file_says() {
+        let (long, many) = ("a".repeat(2000), vec!["x"; 2000]);
+        let mut lines = plan();
+        lines["canvas"]["lines"] = (0..200).map(|n| json!({ "id": format!("{n}{}", "l".repeat(200)) })).collect();
+        lines["canvas"]["edges"] = (0..MAX_EDGES).map(|_| json!({ "from": "checkout", "to": "total", "line": "x" })).collect();
+        for (doc, first) in [
+            (with(|c| { c["states"][0]["id"] = json!(long); c["nodes"][0]["states"] = json!(many); }), "states[0].id: 2000 characters; keep it to 40"),
+            (with(|c| c["nodes"][0]["states"] = json!(many)), "nodes[0].states: 2000 states; a canvas holds at most 4"),
+            (with(|c| c["nodes"][1]["in"] = (0..2000).map(|n| (format!("x{n}"), json!({ "text": "x" }))).collect::<serde_json::Map<_, _>>().into()), "nodes[1].in: 2000 states; a canvas holds at most 4"),
+            (with(|c| c["edges"][0]["states"] = json!(many)), "edges[0].states: 2000 states; a canvas holds at most 4"),
+            (lines, "lines: 200 lines; a map holds at most 12"),
+            (with(|c| c["asked"] = json!(long)), "asked: aaaa"),
+            (with(|c| c["version"] = json!(long)), "the JSON does not match the schema"),
+        ] {
+            let refusal = read(&doc["canvas"].to_string()).unwrap_err();
+            assert!(refusal.problems.iter().any(|p| p.starts_with(first)), "{first}: {:.300?}", refusal.problems);
+            assert!(refusal.to_string().len() < 8 * 1024 && refusal.problems.iter().map(String::len).sum::<usize>() < 8 * 1024, "{first}: {}", refusal.to_string().len());
+        }
+        // More than are listed are still counted.
+        let refusal = read(&with(|c| for n in 0..30 { c["edges"].as_array_mut().unwrap().push(json!({ "from": format!("x{n}"), "to": "total" })); })["canvas"].to_string()).unwrap_err();
+        assert!(refusal.count == 30 && refusal.problems.len() == 20 && refusal.to_string().ends_with("- and 10 more\n"), "{refusal}");
+    }
+
     #[test]
     fn a_file_keeps_its_states() {
         let canvas = checked(&with(|c| c["nodes"][0]["from_run"] = json!(false))).unwrap().canvas;
         assert_eq!(read(&canvas.text()).unwrap(), canvas);
         assert!(canvas.to_save().0.text().contains("\"in\""));
-        let refused = read(&plan()["canvas"].to_string().replace("[\"after\"]", "[\"later\"]")).unwrap_err().0;
+        let refused = read(&plan()["canvas"].to_string().replace("[\"after\"]", "[\"later\"]")).unwrap_err().problems;
         assert!(refused.iter().any(|p| p.contains("later is not one of the states")), "{refused:?}");
     }
 }

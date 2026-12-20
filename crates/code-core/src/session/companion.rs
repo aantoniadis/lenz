@@ -222,7 +222,7 @@ impl Session {
         Some(match self.state.arrived() {
             None => ClaudeStatus::Ready(last.agent.name()),
             // With another canvas in front, Show in Files means that one.
-            Some(of) if self.to_files() == Ok(of.clone()) && self.state.canvas_view(&of).is_some_and(|v| v.states().is_empty()) => ClaudeStatus::NewWalkthrough(who),
+            Some(of) if self.to_files() == Ok(of.clone()) && !self.state.canvas_view(&of).is_some_and(CanvasView::seen_whole) => ClaudeStatus::NewWalkthrough(who),
             Some(_) => ClaudeStatus::NewCanvas(who),
         })
     }
@@ -354,7 +354,7 @@ impl Session {
             let drawn = code.saved(|saved| canvas::check(&drawing.to_string(), saved, saved).map(|drawing| {
                 let doubts = drawing.canvas.doubts(&drawing.canvas.checked(saved, saved), saved, saved);
                 (drawing, doubts)
-            })).and_then(|(drawing, doubts)| Ok((Drawn::take(drawing, &code, &code).map_err(|why| canvas::Refusal(vec![why]))?, doubts)));
+            })).and_then(|(drawing, doubts)| Ok((Drawn::take(drawing, &code, &code).map_err(canvas::Refusal::one)?, doubts)));
             match drawn {
                 Ok((drawn, doubts)) => { let _ = tx.send_blocking(Completion::Shown { project, by, said: drawn.shown(&doubts), drawn: Box::new(drawn), reply }); }
                 Err(refusal) => reply.send(Err(refusal.to_string())),
@@ -375,10 +375,11 @@ impl Session {
         // Edits since the worker read the files count when it opens.
         if self.state.canvas_tab(&id).is_some() { self.open_canvas(id.clone(), false); }
         let walks = self.state.walk.as_ref().is_some_and(|w| w.of == id);
-        let (plan, map) = self.state.canvas_view(&id).map_or((false, false), |v| (!v.states().is_empty(), v.canvas().shape == canvas::Shape::Map));
+        let view = self.state.canvas_view(&id);
+        let (plan, whole) = (view.is_some_and(|v| !v.states().is_empty()), view.is_some_and(CanvasView::seen_whole));
         let seen = walks && !plan || (0..2).any(|pane| self.state.shown(pane).and_then(Tab::canvas_id) == Some(&id));
         if !seen { (self.state.arrived, self.companion.showed) = (Some(id.clone()), Some(by)); }
-        if self.state.terminal.focused() && (plan || map) && !seen {
+        if self.state.terminal.focused() && whole && !seen {
             if walks { self.state.walk = None; }
             self.open_canvas(id, true);
         }

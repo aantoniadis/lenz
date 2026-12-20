@@ -81,7 +81,7 @@ impl Session {
         let tx = self.tx.clone();
         self.jobs.submit(Priority::Visible, move || {
             let read = text_of(&path)
-                .and_then(|text| canvas::read(&text).map_err(|refusal| match refusal.0.as_slice() { [first, _, ..] => format!("{first}, and {} more", refusal.0.len() - 1), all => all.concat() }))
+                .and_then(|text| canvas::read(&text).map_err(|refusal| match refusal.problems.as_slice() { [first, _, ..] => format!("{first}, and {} more", refusal.count - 1), all => all.concat() }))
                 .and_then(|canvas| Drawn::take(Drawing { id: id.0.clone(), canvas }, &code, &code)).map(Box::new);
             let _ = tx.send_blocking(Completion::CanvasRead { id, project, read });
         });

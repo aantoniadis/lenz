@@ -434,6 +434,8 @@ impl CanvasView {
     pub fn state(&self) -> usize { self.state }
     /// Whether it shows code as it will be.
     pub fn planned(&self) -> bool { self.state > 0 }
+    /// Whether it opens as a canvas rather than in the files: a plan, or a map.
+    pub fn seen_whole(&self) -> bool { !self.states().is_empty() || self.canvas.shape == lenz_agent::canvas::Shape::Map }
 
     pub fn marks(&self) -> &Marks { &self.marks }
     pub fn snippets(&self) -> &[Snippet] { &self.snippets }
@@ -695,6 +697,16 @@ fn bare(text: &str) -> String { text.chars().filter(|c| *c != '_' && !c.is_white
 
 /// A step's text as it shows, in paragraphs. Claude writes names in backticks.
 pub fn flowed(text: &str) -> String { visible(text.trim()).replace('\t', " ").replace('`', "") }
+
+/// The longest start of `text` that fits, looked for from the front: a text far too long costs no more than what shows of it.
+pub fn fitting(text: &str, fits: impl Fn(&str) -> bool) -> &str {
+    let start = |end: usize| text.get(..text.floor_char_boundary(end)).unwrap_or(text);
+    let (mut least, mut most) = (0, 32);
+    while most < text.len() && fits(start(most)) { (least, most) = (most, most * 2); }
+    if most >= text.len() { if fits(text) { return text; } most = text.len(); }
+    while most - least > 1 { let middle = least + (most - least) / 2; if fits(start(middle)) { least = middle; } else { most = middle; } }
+    start(least)
+}
 
 /// Text as it shows on one row: what would hide or reorder it as U+FFFD, a line break or a tab as a space.
 pub fn one_row(text: &str) -> String { visible(text.trim()).replace(['\n', '\t'], " ") }
