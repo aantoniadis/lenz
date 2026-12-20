@@ -4,6 +4,31 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## Long values at the end of a line — 2026-12-20
+
+Lenz Code at `5bcd8c1c`. A value an agent gives a line stands at the line's end, cut to the room there. The window shaped all
+of it in every frame and looked for the cut from its end, so the time grew with the square of its length. Release test build,
+one Linux machine, one run each, a list of one-digit numbers; a frame with the value opened in full:
+
+| Value | Lines opened | Before | Now |
+| --- | ---: | ---: | ---: |
+| 4 KiB | 2,049 | 2.2 ms | 0.4 ms |
+| 64 KiB | 32,769 | 454 ms | 0.5 ms |
+
+- **Kept: the core gives both apps at most 1,000 letters** for the end of a line. The popup was not the cause: it draws only the
+  lines in view. Looking for the cut from the front was not tried, since the order on the screen is another one in
+  right-to-left text.
+- **A value over 64 KiB is not laid out** with a line for each entry. One of 64 KiB takes about 90 ms from the press to its popup.
+- **What is left.** A long message of a problem is still cut in the old way. An open stop on a canvas with a value of 64 KiB costs about 7 ms
+  a frame, one of 900 KiB 13 ms, and that one takes 1.3 s to open in full; then a frame is under 3 ms.
+- **Usual values** (`gui_walk_frames_perf`, `tui_walk_frames_perf`, two runs each, twelve steps open), `df998cad` and this commit: a desktop
+  frame 0.40 and 0.40–0.44 ms, while scrolling 0.46–0.49 and 0.49–0.55 ms; a terminal frame 0.24–0.25 ms in both. The slower of the two new
+  runs was as much slower without steps (0.46 against 0.41 ms while scrolling), so the machine explains it, not the change.
+- **Stress** (`canvases_stress`, 300 s): 1,105 cycles; memory once nothing is open rises from 43.2 to 43.9 MiB in the first half and
+  stays at 43.8–44.0 MiB in the second. One minute, the usual length here, only shows the rise.
+
+Not measured: program sizes, start, GPU memory and frames on a physical display, macOS and Windows.
+
 ## What the AI features cost once the chat was gone — 2026-12-20
 
 Lenz Code at `3aa5e43e`, with only the connection to Claude Code, the Walkthrough and canvases left, against `main` at `49b41436`,
