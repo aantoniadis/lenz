@@ -7491,18 +7491,23 @@ impl Render for ReaderView {
         });
         // The hovered test run control's tooltip, beside the pointer, cut to the window's width.
         // A hierarchy marker's says what it leads to.
+        // So does a button in the heading of a panel of terminals.
+        let button = self.terminal_ui.tip.filter(|_| self.modal.is_none()).map(|(panel, id, at)| (self.session.panel_tooltip(panel, id), at));
         let run_tip = self.run_hover.and_then(|at| {
             let state = self.session.state();
             let tooltip = match (self.run_hovered(), self.mark_hovered()) {
-                (Some((pane, control)), _) => state.test_control_tooltip(state.shown(pane)?.id(), control.line)?,
-                (None, Some((pane, line, up))) => state.hierarchy_tooltip(state.shown(pane)?.id(), line, up)?,
-                (None, None) => return None,
+                (Some((pane, control)), _) => state.test_control_tooltip(state.shown(pane)?.id(), control.line),
+                (None, Some((pane, line, up))) => state.hierarchy_tooltip(state.shown(pane)?.id(), line, up),
+                (None, None) => None,
             };
-            let fits = ((self.width - 24.0) / self.char_w).floor().max(1.0) as usize;
+            tooltip.map(|tooltip| (tooltip, at))
+        }).or(button).map(|(tooltip, at)| {
+            let (from, to) = self.span();
+            let fits = ((to - from - 24.0) / self.char_w).floor().max(1.0) as usize;
             let label = code_core::chrome::ellipsize(&tooltip, fits);
             let w = lenz_content::wrap::width(&label) as f32 * self.char_w + 16.0;
-            let x = (f32::from(at.x) + 12.0).min(self.width - w - 4.0).max(0.0);
-            Some((x, f32::from(at.y) + 16.0, w, label))
+            let x = (f32::from(at.x) + 12.0).min(to - w - 4.0).max(from);
+            (x, f32::from(at.y) + 16.0, w, label)
         });
         #[cfg(feature = "test-support")]
         { self.painted_run_tip = run_tip.as_ref().map(|t| t.3.clone()); }
@@ -7765,10 +7770,6 @@ impl Render for ReaderView {
                                 lenz_gpui::text(window, cx, m, x0 + tx + 8.0, y0 + ty + 4.0 + i as f32 * line_h(), l, if i == 0 { palette.accent } else { palette.fg });
                             }
                         }
-                        if let Some((tx, ty, tw, label)) = &run_tip {
-                            lenz_gpui::popup::surface(window, x0 + tx, y0 + ty, *tw, line_h() + 8.0, &palette);
-                            lenz_gpui::text(window, cx, m, x0 + tx + 8.0, y0 + ty + 4.0, label, palette.fg);
-                        }
                         // The split's divider.
                         match split {
                             Some(Split::Columns) => lenz_gpui::fill(window, x0 + split_at, y0, 1.0, panel_top - tabs_h + tabs_h, palette.border),
@@ -7840,6 +7841,10 @@ impl Render for ReaderView {
                             });
                         }
                         for terminal in terminals.iter().flatten() { terminal.paint(window, cx, m, &palette, x0, y0, icon_font.as_ref(), &logos); }
+                        if let Some((tx, ty, tw, label)) = &run_tip {
+                            lenz_gpui::popup::surface(window, x0 + tx, y0 + ty, *tw, line_h() + 8.0, &palette);
+                            lenz_gpui::text(window, cx, m, x0 + tx + 8.0, y0 + ty + 4.0, label, palette.fg);
+                        }
                         if let Some(frame) = &navigation {
                             frame.paint(window, cx, m, &palette, x0, y0, icon_font.as_ref(), &logos);
                         }

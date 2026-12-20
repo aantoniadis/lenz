@@ -13,6 +13,8 @@ pub(super) struct Ui {
     pub hover: Option<(terminal::Id,usize,usize)>,
     /// The start button under the pointer.
     pub hot: Option<CommandId>,
+    /// The button of a heading under the pointer, and where the pointer came onto it.
+    pub tip: Option<(Panel, CommandId, gpui::Point<Pixels>)>,
     pub wheel: f32,
     pub external_paths: Option<Vec<PathBuf>>,
     pub explorer_drag: Option<(Arc<str>, f32, f32, bool)>,
@@ -86,10 +88,11 @@ impl ReaderView {
     /// The side the agents' panel stands at and its width, while it is open there.
     fn docked(&self) -> Option<(Side, f32)> { self.dock.filter(|_| self.session.state().terminal().view(Panel::Agents).shown()) }
 
-    /// Whether `at` is on the edge of the agents' panel at a side, which drags its width: the strip its cells leave free.
+    /// Whether `at` is on the edge of the agents' panel at a side, which drags its width: the strip its cells leave free, below the
+    /// heading, whose tabs and buttons reach the edge.
     fn on_agent_edge(&self, at: gpui::Point<Pixels>) -> bool {
         let x = f32::from(at.x);
-        self.docked().is_some_and(|(side, _)| match side { Side::Left => (-EDGE..0.0).contains(&x), _ => (self.width..self.width + EDGE).contains(&x) })
+        f32::from(at.y) >= toolbar_h() && self.docked().is_some_and(|(side, _)| match side { Side::Left => (-EDGE..0.0).contains(&x), _ => (self.width..self.width + EDGE).contains(&x) })
     }
 
     /// Where `panel` is, if it is on the screen: the agents' at its side with the whole height; at the bottom both side by side, or
@@ -361,6 +364,7 @@ impl ReaderView {
             self.drag = edge;
             cx.stop_propagation(); return true;
         }
+        self.terminal_ui.tip = None;
         self.cancel_input(true,cx);
         self.dispatch(Command::Terminal(TerminalCommand::Show(panel)),cx);
         let buttons = layout.buttons.iter().map(|(b,id,_)| (b,id)).chain(layout.start.iter().map(|(b,id)| (b,id)));
@@ -415,6 +419,8 @@ impl ReaderView {
         let under = self.panel_at(ev.position);
         let hot = under.as_ref().and_then(|(_, l)| l.start.iter().find(|(b,_)| b.contains(&ev.position)).map(|(_,id)| *id)).filter(|_| !captured);
         if hot != self.terminal_ui.hot { self.terminal_ui.hot = hot; cx.notify(); }
+        let tip = under.as_ref().filter(|_| !captured).and_then(|(panel, l)| l.buttons.iter().find(|(b,..)| b.contains(&ev.position)).map(|(_,id,_)| (*panel,*id,ev.position)));
+        if tip.map(|t| (t.0,t.1)) != self.terminal_ui.tip.map(|t| (t.0,t.1)) { self.terminal_ui.tip = tip; cx.notify(); }
         let over = under.as_ref().filter(|(_, l)| l.grid.contains(&ev.position)).map(|(panel,_)| *panel);
         if let Some(button) = ev.pressed_button.and_then(mouse_button) {
             self.terminal_ui.hover = None;

@@ -12130,7 +12130,14 @@ impl Session {
     /// The tooltip as a terminal shows it: without the chords terminals do not deliver (Ctrl+H, Ctrl+Alt+Shift+J).
     pub fn find_terminal_tooltip(&self, id: CommandId) -> String { self.find_tooltip_for(id, true) }
 
-    fn find_tooltip_for(&self, id: CommandId, terminal: bool) -> String {
+    /// What a button of `panel`'s heading does, its keys, and why it cannot now.
+    pub fn panel_tooltip(&self, panel: crate::terminal::Panel, id: CommandId) -> String {
+        let tip = self.tooltip_name(id, false);
+        match self.panel_disabled(panel, id) { Some(why) => format!("{tip} — {why}"), None => tip }
+    }
+
+    /// A command's name and its keys.
+    fn tooltip_name(&self, id: CommandId, terminal: bool) -> String {
         let name = match id {
             CommandId::MatchCase => "Match Case",
             CommandId::WholeWord => "Whole Word",
@@ -12148,7 +12155,11 @@ impl Session {
             if !keys.contains(&label) { keys.push(label); }
         }
         let keys: Vec<String> = keys.into_iter().map(|k| if self.mac_shortcuts { keymap::mac_spelling(&k) } else { k }).collect();
-        let mut tip = if keys.is_empty() { name.to_owned() } else { format!("{name} ({})", keys.join(", ")) };
+        if keys.is_empty() { name.to_owned() } else { format!("{name} ({})", keys.join(", ")) }
+    }
+
+    fn find_tooltip_for(&self, id: CommandId, terminal: bool) -> String {
+        let mut tip = self.tooltip_name(id, terminal);
         // Close names the other way out too: back to the text with the matches kept.
         if id == CommandId::CloseFind && self.disabled(id).is_none() {
             tip = format!("{tip} · {}", self.find_tooltip_for(CommandId::FindToEditor, terminal));

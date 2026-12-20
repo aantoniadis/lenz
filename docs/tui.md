@@ -416,7 +416,8 @@ permissions; Lenz changes none of them. The same in both adapters:
   Panel Left**, **Right** and **to the Bottom** place it. At a side you drag its edge, or use **Make Agent Panel Wider** and
   **Narrower**, four columns a step; it keeps at least 30 columns and leaves 40 to the rest. Lenz Code remembers the place and the
   width. At the bottom it stands beside the Terminal panel, half each and of one height. In a window below 100 columns it is at the
-  bottom wherever you put it, and there only the panel you used last shows.
+  bottom wherever you put it, and there only the panel you used last shows. In the GUI each button of a heading says what it does
+  under the pointer, with its keys and why it cannot now; the TUI shows no tooltips.
 
 - **The status bar** says `Agent: not connected`, or of the one you used last `Claude: ready` or `pi: working`, and `new
   Walkthrough` or `new canvas` with the name of the one that drew it until you have opened what it showed while you were in the editor. A press opens what is new, else it goes to the agent you used last,

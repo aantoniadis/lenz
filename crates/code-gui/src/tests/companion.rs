@@ -237,6 +237,10 @@ fn gui_the_agent_panel_stands_at_the_side_it_is_moved_to(cx: &mut TestAppContext
     assert_eq!((left.left(), left.top(), left.size), (px(0.0), px(0.0), before.size));
     let shells = bounds(&v, Panel::Shells).unwrap();
     assert_eq!((shells.left(), shells.right()), (left.right(), px(w)));
+    // The Terminal panel's edge ends where its panel does: at its height the agent's cells are cells.
+    v.simulate_mouse_down(point(px(60.0), shells.top() + px(1.0)), MouseButton::Left, Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| r.drag.is_none()));
+    v.simulate_mouse_up(point(px(60.0), shells.top() + px(1.0)), MouseButton::Left, Modifiers::default());
 
     // There, the text, the explorer's edge, the menu button and the wheel are where they are drawn.
     let of = text(&v);
@@ -388,6 +392,61 @@ fn gui_a_link_does_not_stay_lit_behind_the_agent_panel(cx: &mut TestAppContext) 
     let panel = f.view.read_with(&v, |r, _| r.terminal_layout(Panel::Agents).unwrap().bounds.center());
     v.simulate_mouse_move(panel, None, Modifiers::control());
     assert!(f.view.read_with(&v, |r, _| r.link.is_none()));
+}
+
+/// The buttons of the heading say what they do under the pointer, and at the left they take a press up to the panel's edge, which
+/// drags only below them.
+#[gpui::test]
+fn gui_the_heading_of_the_agent_panel_names_its_buttons(cx: &mut TestAppContext) {
+    let (f, root) = project_with(cx, &[("cart.txt", "one\n")], "cart.txt");
+    f.view.update(cx, |r, _| r.session.set_claude_program(program(&root, "my-claude")));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1200.0), px(700.0))); draw(&mut v);
+    let run = |v: &mut VisualTestContext, id| { f.view.update_in(v, |r, window, cx| r.run(id, window, cx)); draw(v); };
+    run(&mut v, CommandId::AgentPanelLeft);
+    let buttons = f.view.read_with(&v, |r, _| r.terminal_layout(Panel::Agents).unwrap().buttons.iter().map(|b| (r.global(b.0), b.1)).collect::<Vec<_>>());
+    let tip = |v: &mut VisualTestContext, at| { v.simulate_mouse_move(at, None, Modifiers::default()); draw(v); f.view.read_with(v, |r, _| r.run_tooltip()) };
+    for (b, id) in &buttons {
+        let said = tip(&mut v, b.center()).unwrap();
+        assert!(said.starts_with(id.label()), "{said}");
+        assert_eq!(f.view.read_with(&v, |r, _| r.session().panel_disabled(Panel::Agents, *id)).is_some(), said.contains(" — "), "{said}");
+    }
+    assert_eq!(tip(&mut v, point(px(60.0), px(300.0))), None);
+    // Nothing of it stays once a button is pressed, or while a dialog is open.
+    let hide = buttons.iter().find(|b| b.1 == CommandId::ShowAgentPanel).unwrap().0;
+    assert!(tip(&mut v, hide.center()).is_some());
+    f.view.update(&mut v, |r, _| r.modal = Some(Modal::Commands { at: 0 })); draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| r.run_tooltip()), None);
+    f.view.update(&mut v, |r, _| r.modal = None); draw(&mut v);
+    v.simulate_click(point(hide.right() - px(1.0), hide.center().y), Modifiers::default()); draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.terminal_layout(Panel::Agents).is_none() && r.drag.is_none() && r.run_tooltip().is_none()));
+}
+
+/// The panel's side and the width dragged there are the next window's too.
+#[gpui::test]
+fn gui_the_agent_panel_stands_where_it_stood_after_a_restart(cx: &mut TestAppContext) {
+    let (f, root) = project_with(cx, &[("cart.txt", "one\n")], "cart.txt");
+    let place = |v: &mut VisualTestContext, f: &Fixture, opens| {
+        v.simulate_resize(size(px(1500.0), px(700.0)));
+        f.view.update_in(v, |r, window, cx| r.run(opens, window, cx)); draw(v);
+        f.view.read_with(v, |r, _| r.global(r.terminal_layout(Panel::Agents).unwrap().bounds))
+    };
+    let mut v = visual(cx, &f);
+    let first = place(&mut v, &f, CommandId::AgentPanelLeft);
+    let edge = f32::from(first.right()) - 2.0;
+    drag(&mut v, (edge, 300.0), (edge + 150.0, 300.0));
+    let dragged = f.view.read_with(&v, |r, _| r.global(r.terminal_layout(Panel::Agents).unwrap().bounds));
+    assert!((dragged.size.width - first.size.width - px(150.0)).abs() <= px(8.0) && dragged.left() == px(0.0));
+
+    let view = cx.new(|cx| {
+        let mut session = Session::new((f.make)(true));
+        session.set_claude_folders(ClaudeFolders { claude: None, runtime: root.with_file_name("run") });
+        ReaderView::new(session, None, cx)
+    });
+    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| view.clone())).unwrap();
+    let again = Fixture { view, window: window.into(), ..f };
+    let mut v = visual(cx, &again);
+    assert_eq!(place(&mut v, &again, CommandId::ShowAgentPanel), dragged);
 }
 
 /// At its narrowest the panel's heading still names the agent in front, and why one cannot start stands below its button.
