@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     actions::{CatalogAction, InterfaceAction},
-    terminal::{self, Command as T, Id, Panel},
+    terminal::{self, Command as T, Id, Panel, Side},
 };
 use std::collections::HashMap;
 
@@ -63,7 +63,14 @@ impl Session {
         let view = self.state.terminal.view(panel);
         let tab = view.active();
         match id {
-            CommandId::ShowTerminal | CommandId::NewTerminal | CommandId::FocusTerminal | CommandId::ShowAgentPanel | CommandId::FocusAgent => {
+            CommandId::WidenAgentPanel | CommandId::NarrowAgentPanel => match self.state.agent_dock() {
+                Some(_) => None,
+                None if !self.state.terminal.view(Panel::Agents).shown() => Some("The agent panel is hidden"),
+                None if self.state.settings.layout.agent_side == Side::Bottom => Some("The agent panel is at the bottom"),
+                None => Some("The window is too narrow for a panel at its side"),
+            },
+            CommandId::ShowTerminal | CommandId::NewTerminal | CommandId::FocusTerminal | CommandId::ShowAgentPanel | CommandId::MoveAgentPanel
+            | CommandId::AgentPanelLeft | CommandId::AgentPanelRight | CommandId::AgentPanelBottom | CommandId::FocusAgent => {
                 (!cfg!(any(target_os = "linux", target_os = "macos")))
                     .then_some("Integrated terminals are currently supported on Linux and macOS")
             }
@@ -121,6 +128,9 @@ impl Session {
         let command = match id {
             CommandId::ShowTerminal => toggle(Panel::Shells),
             CommandId::ShowAgentPanel => toggle(Panel::Agents),
+            CommandId::AgentPanelLeft => T::Dock(Side::Left),
+            CommandId::AgentPanelRight => T::Dock(Side::Right),
+            CommandId::AgentPanelBottom => T::Dock(Side::Bottom),
             CommandId::NewTerminal => T::New,
             CommandId::FocusTerminal => T::Show(Panel::Shells),
             CommandId::FocusAgent => self.agent_used_last().map_or(T::Show(Panel::Agents), T::Activate),
@@ -363,6 +373,18 @@ impl Session {
             T::Show(Panel::Shells) if self.state.terminal.view(Panel::Shells).active().is_none() => return self.terminal_command(T::New),
             T::Show(panel) => self.state.terminal.show(panel),
             T::Hide(panel) => self.state.terminal.hide(panel),
+            T::Room(columns) => {
+                self.state.terminal.columns = columns;
+                effect.repaint = false;
+            }
+            T::Dock(_) if !self.state.ai_on() => {}
+            T::Dock(side) => {
+                if self.state.settings.layout.agent_side != side {
+                    self.state.settings.layout.agent_side = side;
+                    self.save_settings();
+                }
+                return self.terminal_command(T::Show(Panel::Agents));
+            }
             T::At { id, command } => return self.send_terminal(id, *command),
             T::New => {
                 if !cfg!(any(target_os = "linux", target_os = "macos")) {
@@ -1228,6 +1250,66 @@ mod tests {
         s.dispatch(Command::Terminal(T::Hide(Panel::Agents)));
         assert!(!s.state.terminal.in_front(agents[1]) && s.state.terminal.focused());
         s.dispatch(Command::Terminal(T::At { id: Id(u64::MAX), command: Box::new(T::Scroll { lines: 1, local: true }) }));
+    }
+
+    #[cfg(feature = "ai")]
+    #[test]
+    fn the_agent_panel_stands_at_the_side_the_user_moves_it_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path());
+        let run = |s: &mut Session, id| match s.terminal_action(id) { CatalogAction::Command(command) => { s.dispatch(command); } _ => panic!("{id:?}") };
+        let room = |s: &mut Session, columns| { s.dispatch(Command::Terminal(T::Room(columns))); s.state.agent_dock() };
+        s.dispatch(Command::Terminal(T::Dock(Side::Left)));
+        assert!(!s.state.terminal.any_shown() && s.state.settings.layout.agent_side == Side::Right, "there is none while AI Features are off");
+        s.state.settings.ai_features = true;
+        assert_eq!(room(&mut s, 180), None);
+        assert_eq!(s.disabled(CommandId::WidenAgentPanel), Some("The agent panel is hidden"));
+
+        // At the right first, a third of the window; the bottom is for the Terminal panel, whose height there is nothing to change of.
+        run(&mut s, CommandId::ShowAgentPanel);
+        assert_eq!((s.state.agent_dock(), s.state.bottom_panels(true)), (Some((Side::Right, 60)), [false, false]));
+        assert_eq!((s.disabled(CommandId::TallerTerminal), s.disabled(CommandId::WidenAgentPanel)), (Some("The terminal is hidden"), None));
+        s.dispatch(Command::Terminal(T::New));
+        assert_eq!((s.state.bottom_panels(true), s.state.bottom_panels(false)), ([true, false], [true, false]));
+        assert_eq!(s.disabled(CommandId::TallerTerminal), None);
+
+        // Moving it shows it, and the menu marks where it is.
+        run(&mut s, CommandId::ShowAgentPanel); run(&mut s, CommandId::ShowAgentPanel);
+        assert!(!s.state.terminal.view(Panel::Agents).shown());
+        for (id, side) in [(CommandId::AgentPanelLeft, Side::Left), (CommandId::AgentPanelRight, Side::Right)] {
+            run(&mut s, id);
+            assert_eq!(s.state.agent_dock(), Some((side, 60)));
+            assert_eq!([CommandId::AgentPanelLeft, CommandId::AgentPanelRight, CommandId::AgentPanelBottom].map(|of| s.state.setting(of) == Some(true)).iter().filter(|on| **on).count(), 1);
+            assert_eq!(s.state.setting(id), Some(true));
+        }
+
+        // Both sides of the edge keep room to work in; a narrow window has the panels at the bottom, where the one used last shows.
+        for (columns, share, wanted) in [(180, 50, 30), (180, 950, 140), (100, 333, 33), (100, 950, 60), (400, 500, 200)] {
+            s.state.settings.layout.agent_permille = Some(share);
+            assert_eq!(room(&mut s, columns), Some((Side::Right, wanted)), "{columns} at {share}");
+        }
+        assert_eq!(room(&mut s, 99), None);
+        assert_eq!((s.state.bottom_panels(true), s.disabled(CommandId::WidenAgentPanel)), ([false, true], Some("The window is too narrow for a panel at its side")));
+        // What is dragged to is what comes back.
+        for columns in [100, 137, 180, 333] {
+            room(&mut s, columns);
+            for wide in [0, 29, 30, 31, columns / 2, columns - 40, columns] {
+                s.state.settings.layout.agent_permille = s.state.agent_share(wide);
+                assert_eq!(s.state.agent_dock(), Some((Side::Right, wide.clamp(30, columns - 40))), "{wide} of {columns}");
+            }
+        }
+        for (from, wider, to) in [(60, true, 64), (60, false, 56), (31, false, 30), (293, true, 293)] {
+            s.state.settings.layout.agent_permille = s.state.agent_share(from);
+            s.state.settings.layout.agent_permille = s.state.agent_step(wider);
+            assert_eq!(s.state.agent_dock(), Some((Side::Right, to)));
+        }
+        run(&mut s, CommandId::AgentPanelBottom);
+        assert_eq!((s.state.agent_dock(), s.state.bottom_panels(true), s.state.bottom_panels(false)), (None, [true, true], [false, true]));
+        assert_eq!(s.disabled(CommandId::NarrowAgentPanel), Some("The agent panel is at the bottom"));
+        assert_eq!(s.agent_side_menu().len(), 3);
+        // Sizes remembered before there was a side.
+        let old: crate::session::Layout = serde_json::from_str(r#"{"terminal_permille":400}"#).unwrap();
+        assert_eq!((old.agent_side, old.agent_permille, old.terminal_permille), (Side::Right, None, Some(400)));
     }
 
     #[cfg(feature = "ai")]

@@ -930,6 +930,10 @@ impl App {
             Panel::Terminal => {
                 layout.terminal_permille = Some(step(self.terminal_share(), 50, 50, 950));
             }
+            Panel::Agents => match self.session.state().agent_step(grow) {
+                Some(share) => layout.agent_permille = Some(share),
+                None => return,
+            },
         }
         self.dispatch(Command::SetLayout(layout));
     }
@@ -946,9 +950,10 @@ impl App {
             }
             InterfaceAction::PasteTerminalPath => Prompt::TerminalPath,
             InterfaceAction::WorkspaceInput { rename } => Prompt::WorkspaceInput { rename },
-            InterfaceAction::StartAgent => {
-                let (x, y) = self.layout.controls.iter().find(|(id, _)| *id == CommandId::StartAgent).map_or((0, 1), |(_, r)| (r.x, r.y + 1));
-                Prompt::Context { x, y, entries: self.session.agent_menu() }
+            InterfaceAction::StartAgent | InterfaceAction::MoveAgentPanel => {
+                let (of, entries) = if action == InterfaceAction::StartAgent { (CommandId::StartAgent, self.session.agent_menu()) } else { (CommandId::MoveAgentPanel, self.session.agent_side_menu()) };
+                let (x, y) = self.layout.controls.iter().find(|(id, _)| *id == of).map_or((0, 1), |(_, r)| (r.x, r.y + 1));
+                Prompt::Context { x, y, entries }
             }
             InterfaceAction::RenameTerminal(id) => Prompt::RenameTerminal { id },
             InterfaceAction::CreateTest => Prompt::CreateTest,

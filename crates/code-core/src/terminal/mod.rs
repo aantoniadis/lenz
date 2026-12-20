@@ -43,6 +43,10 @@ pub enum Command {
     /// Shows a panel, which takes the keys when it has a tab for them; an empty Terminal panel gets a shell.
     Show(Panel),
     Hide(Panel),
+    /// Moves the agents' panel, and shows it.
+    Dock(Side),
+    /// The width of the window in columns, from the adapter whenever it lays itself out anew.
+    Room(usize),
     /// Pointer and layout traffic for the tab it is over: the keys stay where they are.
     At { id: Id, command: Box<Command> },
     New,
@@ -182,8 +186,21 @@ impl Panel {
         match self { Self::Shells => Self::Agents, Self::Agents => Self::Shells }
     }
 }
-/// Both panels show side by side from this many columns on; with fewer only the one used last shows.
+/// Where the agents' panel stands: beside everything else with the window's full height, or at the bottom with the Terminal panel.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Side {
+    Left,
+    #[default]
+    Right,
+    Bottom,
+}
+/// Both panels show from this many columns on, and the agents' has room at a side; with fewer they share the bottom, where only
+/// the one used last shows.
 pub const BOTH_COLUMNS: usize = 100;
+/// The columns the agents' panel gets at a side of a `window` that wide: it keeps 30, and the rest of the window 40.
+pub(crate) fn side_columns(wanted: usize, window: usize) -> usize {
+    wanted.clamp(30, window.saturating_sub(40).max(30))
+}
 
 pub struct Tab {
     pub(crate) id: Id,
@@ -282,6 +299,8 @@ pub struct State {
     agents: Front,
     panel: Panel,
     focused: bool,
+    /// The window's width, as the adapter said ([`Command::Room`]).
+    pub(crate) columns: usize,
     pub(crate) prompt: Option<Prompt>,
     pub(crate) find: Option<String>,
     pub(crate) find_cursor: lenz_content::field_edit::Cursor,

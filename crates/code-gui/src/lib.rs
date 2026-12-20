@@ -1173,6 +1173,10 @@ impl ReaderView {
                 let shown = (self.terminal_height() / available * 1000.0).round() as u32;
                 self.layout.terminal_permille = step(self.layout.terminal_permille.unwrap_or(shown), 50, 950);
             }
+            Panel::Agents => match self.session.state().agent_step(grow) {
+                Some(share) => self.layout.agent_permille = Some(share),
+                None => return,
+            },
         }
         self.dispatch(Command::SetLayout(self.layout), cx);
     }
@@ -1306,7 +1310,9 @@ impl ReaderView {
                 self.find_focus = None; self.crumb_focus = None;
             }
         }
-        self.layout.annotation_width = self.session.state().layout().annotation_width;
+        // What the core changes itself; the next divider's drag must not bring the old one back.
+        let layout = self.session.state().layout();
+        (self.layout.annotation_width, self.layout.agent_side) = (layout.annotation_width, layout.agent_side);
         if let Some(ticket) = self.session.external_ready() {
             let delivery = self.session.dispatch(Command::TakeExternal { ticket });
             effect.repaint |= delivery.repaint;
@@ -1570,10 +1576,11 @@ impl ReaderView {
             }
             CatalogAction::Interface(action) => match action {
                 InterfaceAction::Resize { panel, grow } => self.resize_panel(panel, grow, cx),
-                InterfaceAction::StartAgent => {
-                    let button = self.terminal_layout(code_core::terminal::Panel::Agents).and_then(|l| l.buttons.into_iter().find(|(b, id, _)| *id == CommandId::StartAgent && b.size.width > px(0.0)));
+                InterfaceAction::StartAgent | InterfaceAction::MoveAgentPanel => {
+                    let (of, entries) = if action == InterfaceAction::StartAgent { (CommandId::StartAgent, self.session.agent_menu()) } else { (CommandId::MoveAgentPanel, self.session.agent_side_menu()) };
+                    let button = self.terminal_layout(code_core::terminal::Panel::Agents).and_then(|l| l.buttons.into_iter().find(|(b, id, _)| *id == of && b.size.width > px(0.0)));
                     let at = button.map_or(gpui::point(px(self.width / 3.0), px(self.height / 3.0)), |(b, ..)| b.bottom_left());
-                    self.modal = Some(Modal::Context { entries: self.session.agent_menu(), at: 0, x: at.x.into(), y: at.y.into(), scroll: 0.0 });
+                    self.modal = Some(Modal::Context { entries, at: 0, x: at.x.into(), y: at.y.into(), scroll: 0.0 });
                 }
                 InterfaceAction::RenameTerminal(id) => {
                     if let Some(tab) = self.session.state().terminal().tabs().iter().find(|tab| tab.id() == id) {
