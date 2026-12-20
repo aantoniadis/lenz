@@ -249,3 +249,42 @@ fn tui_ai_first_send_confirmation_holds_every_key_cancel_sends_nothing_and_send_
     assert_eq!(config_files(&paths), ["agents.toml"]);
     assert_eq!(std::fs::read_to_string(main).unwrap(), SOURCE);
 }
+
+/// A `claude` in Lenz's terminal, as the installed one connects.
+#[cfg(unix)]
+#[test]
+fn the_claude_item_opens_the_question() {
+    use code_core::session::{ClaudeFolders, ClaudeStatus, StandInClaude};
+    let d = tempfile::tempdir().unwrap();
+    let (mut a, paths, _, _) = agents_app(d.path(), TestAgentsHost::default());
+    let folders = ClaudeFolders { claude: Some(d.path().join("claude")), runtime: d.path().join("run") };
+    for dir in ["claude", "run"] { std::fs::create_dir_all(d.path().join(dir)).unwrap(); }
+    a.session.set_claude_folders(folders);
+    a.dispatch(Command::OpenRoot(d.path().join("project")));
+    let item = |a: &mut App, width| {
+        let screen = draw_screen(a, width, 26);
+        let label = a.session.claude_status().unwrap().label();
+        let at = a.session.claude_click().and_then(|id| a.layout.controls.iter().rfind(|(c, _)| *c == id).map(|(_, r)| *r));
+        assert_eq!(at.is_some(), screen.contains(label), "{screen}");
+        at
+    };
+    assert!(item(&mut a, 120).is_some());
+    let _claude = StandInClaude::start(&a.session.claude_env_for_test(), 7).unwrap();
+    settle(&mut a, |a| a.session.claude_status() == Some(ClaudeStatus::Asks));
+    assert!(!consent_open(&a) && a.session.consent_text().is_none(), "it does not ask by itself");
+
+    let rect = item(&mut a, 80).unwrap();
+    click(&mut a, rect.x + 1, rect.y);
+    draw_screen(&mut a, 80, 26);
+    assert!(consent_open(&a));
+    press(&mut a, KeyCode::Enter);
+    assert_eq!(a.session.claude_status(), Some(ClaudeStatus::Ready));
+    assert!(std::fs::read_to_string(&paths.agents).unwrap().contains("send_to = [\"claude-code\"]"));
+
+    // Connected, a click goes to the terminal; in a narrow one the item makes room before any other.
+    let rect = item(&mut a, 120).unwrap();
+    click(&mut a, rect.x + 1, rect.y);
+    assert!(a.session.state().terminal().focused());
+    for (width, shown) in [(100, true), (40, false)] { assert_eq!(item(&mut a, width).is_some(), shown, "{width}"); }
+    for (w, h) in [(20, 6), (8, 3), (1, 1)] { draw_screen(&mut a, w, h); }
+}

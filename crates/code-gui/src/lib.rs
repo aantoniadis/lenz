@@ -4702,6 +4702,7 @@ impl ReaderView {
         if self.activity_button().is_some_and(|(b, _)| b.contains(&ev.position)) { return self.run(CommandId::ToggleActivityLog, window, cx); }
         if self.restricted_button().is_some_and(|(b, _)| b.contains(&ev.position)) { return self.run(CommandId::FolderTrust, window, cx); }
         if self.agent_button().is_some_and(|(b, ..)| b.contains(&ev.position)) { return self.run(CommandId::AiAgents, window, cx); }
+        if self.claude_button().is_some_and(|(b, _)| b.contains(&ev.position)) && let Some(id) = self.session.claude_click() { return self.run(id, window, cx); }
         if self.results_button().is_some_and(|(b, _)| b.contains(&ev.position)) { return self.run(CommandId::ToggleResults, window, cx); }
         if self.details_button().is_some_and(|(b, _)| b.contains(&ev.position)) { return self.run(CommandId::StatusDetails, window, cx); }
         #[cfg(feature = "ai")]
@@ -5538,9 +5539,10 @@ impl ReaderView {
         // The cells end left of the first button at the right end; a plain host's has only Commands there.
         let right = self.results_button().or_else(|| self.details_button()).or_else(|| self.activity_button())
             .or_else(|| self.commands_button().map(|(b, label)| (b, label.to_owned()))).map_or(self.width - left, |(b, _)| f32::from(b.origin.x) - STATUS_PAD).max(left);
-        // The Restricted and Agent items take their room first, so no cell runs under them.
+        // The Restricted, Agent and Claude items take their room first, so no cell runs under them.
         let restricted_w = self.restricted_button().map_or(0.0, |(b, _)| f32::from(b.size.width) + STATUS_PAD)
-            + self.agent_button().map_or(0.0, |(b, ..)| f32::from(b.size.width) + STATUS_PAD);
+            + self.agent_button().map_or(0.0, |(b, ..)| f32::from(b.size.width) + STATUS_PAD)
+            + self.claude_button().map_or(0.0, |(b, _)| f32::from(b.size.width) + STATUS_PAD);
         let room = (right - left - restricted_w).max(0.0);
         let position = self.session.status_position();
         let position_w = if self.width >= 480.0 { (12.0 * self.char_w).min(room * 0.3) } else { 0.0 };
@@ -7671,6 +7673,7 @@ impl Render for ReaderView {
         let details_button = self.details_button();
         let restricted_button = self.restricted_button();
         let agent_button = self.agent_button();
+        let claude_button = self.claude_button();
         let activity = self.activity_layout();
         #[cfg(feature = "ai")]
         let (canvas_tabs, canvas_inks) = (self.canvas_layouts(cx), self.canvas_inks(&palette));
@@ -7849,6 +7852,10 @@ impl Render for ReaderView {
                         }
                         if let Some((b, label, unavailable)) = &agent_button {
                             lenz_gpui::text(window, cx, m, x0 + f32::from(b.left()), y0 + f32::from(b.top()) + 2.0, label, if *unavailable { palette.error } else { palette.accent });
+                        }
+                        if let Some((b, status)) = &claude_button {
+                            let color = if *status == code_core::session::ClaudeStatus::Asks { palette.accent } else { palette.fg };
+                            lenz_gpui::text(window, cx, m, x0 + f32::from(b.left()), y0 + f32::from(b.top()) + 2.0, status.label(), color);
                         }
                         if let Some(log) = &activity {
                             let top = y0 + f32::from(log.bounds.top());

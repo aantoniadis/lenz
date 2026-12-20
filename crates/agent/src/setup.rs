@@ -304,9 +304,12 @@ impl Setup {
         let mut setup = Setup { paths, folder: place.folder.map(crate::policy::real_folder), trusted: place.trusted, config: Config::default(), rows: vec![], selected: 0,
             page: Page::List, notice: None, tested: None, testing: None, work: 0 };
         setup.reload(host);
-        if setup.config.agents.is_empty() && setup.notice.as_ref().is_none_or(|n| !n.error) { setup.page = Page::Choose(setup.choose(host)); }
+        if setup.starts_empty() && setup.notice.as_ref().is_none_or(|n| !n.error) { setup.page = Page::Choose(setup.choose(host)); }
         setup
     }
+
+    /// Whether the list would have nothing to change: no Agent, and nothing the project decided.
+    fn starts_empty(&self) -> bool { self.config.agents.is_empty() && self.project_entry().is_none_or(|p| !p.local_only && p.send_to.is_empty()) }
 
     pub fn page(&self) -> &Page { &self.page }
     pub fn rows(&self) -> &[Row] { &self.rows }
@@ -530,7 +533,7 @@ impl Setup {
         match page {
             Page::List => return Effect::Close,
             Page::Form(form) if form.from_choose && form.editing.is_none() => self.page = Page::Choose(self.choose(host)),
-            Page::Choose(_) if self.config.agents.is_empty() => return Effect::Close,
+            Page::Choose(_) if self.starts_empty() => return Effect::Close,
             _ => {}
         }
         self.notice = None;

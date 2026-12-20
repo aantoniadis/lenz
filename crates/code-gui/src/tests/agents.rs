@@ -218,3 +218,41 @@ fn gui_ai_first_send_confirmation_holds_every_key_cancel_sends_nothing_and_send_
     let path = f.dir.path().join("main.rs");
     assert_eq!(std::fs::read(path).unwrap(), SOURCE);
 }
+
+/// A `claude` in Lenz's terminal, as the installed one connects.
+#[cfg(unix)]
+#[gpui::test]
+fn gui_the_claude_item_opens_the_question(cx: &mut TestAppContext) {
+    use code_core::session::{ClaudeFolders, ClaudeStatus, StandInClaude};
+    let (f, paths, _) = agents_fixture(cx, TestAgentsHost::default());
+    let folders = ClaudeFolders { claude: Some(f.dir.path().join("claude")), runtime: f.dir.path().join("run") };
+    for dir in ["claude", "run"] { std::fs::create_dir_all(f.dir.path().join(dir)).unwrap(); }
+    let root = f.dir.path().to_owned();
+    cx.update(|cx| f.view.update(cx, |r, cx| { r.session.set_claude_folders(folders); r.dispatch(Command::OpenRoot(root), cx); }));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1200.0), px(500.0)));
+    draw(&mut v);
+    let item = |v: &mut VisualTestContext| f.view.read_with(v, |r, _| r.claude_button());
+    assert_eq!(item(&mut v).map(|(_, status)| status), Some(ClaudeStatus::NotConnected));
+    let _claude = StandInClaude::start(&f.view.read_with(&v, |r, _| r.session().claude_env_for_test()), 7).unwrap();
+    settle(&mut v, &f, |r| r.session().claude_status() == Some(ClaudeStatus::Asks));
+    v.simulate_resize(size(px(700.0), px(500.0)));
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.session().consent_text().is_none()), "it does not ask by itself");
+
+    let (button, _) = item(&mut v).unwrap();
+    v.simulate_click(point(button.left() + px(2.0), button.top() + px(2.0)), Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_some() && r.session().consent_text().is_some()));
+    v.simulate_keystrokes("enter");
+    assert_eq!(item(&mut v).map(|(_, status)| status), Some(ClaudeStatus::Ready));
+    assert!(std::fs::read_to_string(&paths.agents).unwrap().contains("send_to = [\"claude-code\"]"));
+
+    // Connected, a click goes to the terminal; in a narrow window the item makes room before any other.
+    let (button, _) = item(&mut v).unwrap();
+    v.simulate_click(point(button.left() + px(2.0), button.top() + px(2.0)), Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| r.session().state().terminal().focused()));
+    v.simulate_resize(size(px(320.0), px(400.0)));
+    draw(&mut v);
+    assert_eq!(item(&mut v), None);
+    assert!(f.view.read_with(&v, |r, _| r.activity_button().is_some()));
+}

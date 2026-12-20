@@ -58,6 +58,15 @@ impl ReaderView {
         let label = code_core::chrome::ellipsize(&label, (width / self.char_w + 0.01).floor() as usize);
         (!label.is_empty()).then(|| (Bounds { origin: point(px(right - width), px(self.height - self.status_h())), size: size(px(width), px(self.status_h())) }, label, unavailable))
     }
+    /// The Claude Code in Lenz's terminal ("Claude: ready") left of the Agent; a click does what it needs next. Cut short it
+    /// would say nothing, so in a narrow window it is the first to make room; its question stays longer.
+    pub(super) fn claude_button(&self) -> Option<(Bounds<Pixels>, code_core::session::ClaudeStatus)> {
+        let status = self.session.claude_status()?;
+        let right = self.agent_button().map(|(b, ..)| b).or_else(|| self.restricted_button().map(|(b, _)| b)).or_else(|| self.results_button().map(|(b, _)| b))
+            .or_else(|| self.details_button().map(|(b, _)| b)).or_else(|| self.activity_button().map(|(b, _)| b)).map(|b| f32::from(b.left()) - STATUS_PAD)?;
+        let width = (lenz_content::wrap::width(status.label()) + 1) as f32 * self.char_w;
+        (width <= right / if status == code_core::session::ClaudeStatus::Asks { 2.0 } else { 3.0 }).then(|| (Bounds { origin: point(px(right - width), px(self.height - self.status_h())), size: size(px(width), px(self.status_h())) }, status))
+    }
     pub(super) fn activity_layout(&mut self) -> Option<ActivityLayout> {
         let height = self.activity_height();
         if height == 0.0 { return None; }

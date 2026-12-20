@@ -10,7 +10,7 @@ publish.workspace = true
 default = ["ai"]
 # Agent runs over the project (Lineage, Sketch); off builds a core with no agent code.
 ai = ["dep:lenz-agent"]
-test-support = []
+test-support = ["lenz-agent?/test-support"]
 
 [dependencies]
 lenz-content.workspace = true
@@ -64,6 +64,8 @@ sha2 = "0.11.1"
 
 [dev-dependencies]
 lenz-archive = { workspace = true, features = ["testing"] }
+# The Claude Code that tests connect.
+lenz-agent = { path = "../agent", features = ["test-support"] }
 tempfile = "3"
 # Throwaway git repositories for the blame tests.
 lenz-content = { workspace = true, features = ["git-testing", "write-testing"] }

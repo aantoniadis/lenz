@@ -1,6 +1,8 @@
 use super::{Command, Exit, Frame, Id, Program};
 use crate::session;
-use std::{ffi::OsString, path::PathBuf, sync::Arc};
+use std::sync::Arc;
+#[cfg(test)]
+use std::{ffi::OsString, path::PathBuf};
 
 pub struct Update {
     pub frame: Option<Arc<Frame>>,
@@ -20,24 +22,14 @@ pub use unix::Process;
 pub struct Process;
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 impl Process {
-    pub(crate) fn spawn(
+    pub(crate) fn run(
         _id: Id,
         _generation: u64,
-        _cwd: PathBuf,
-        _shell: OsString,
+        _program: &Program,
         _tx: async_channel::Sender<session::Completion>,
         _colors: super::Colors,
     ) -> Result<Self, String> {
         Err("The integrated terminal is supported on Linux and macOS; this platform's process lifecycle is unverified".into())
-    }
-    pub(crate) fn run(
-        id: Id,
-        generation: u64,
-        program: &Program,
-        tx: async_channel::Sender<session::Completion>,
-        colors: super::Colors,
-    ) -> Result<Self, String> {
-        Self::spawn(id, generation, program.cwd.clone(), program.program.clone(), tx, colors)
     }
     pub(crate) fn send(&self, _command: Command) -> Result<(), String> {
         Err("Terminal is unavailable".into())
@@ -200,6 +192,8 @@ mod unix {
         }
     }
     impl Process {
+        /// A shell.
+        #[cfg(test)]
         pub(crate) fn spawn(
             id: Id,
             generation: u64,
@@ -208,11 +202,7 @@ mod unix {
             tx: async_channel::Sender<session::Completion>,
             colors: crate::terminal::Colors,
         ) -> Result<Self, String> {
-            let mut command = CommandBuilder::new(shell);
-            command.arg("-i");
-            command.cwd(cwd);
-            terminal_env(&mut command);
-            Self::start(id, generation, command, tx, colors)
+            Self::run(id, generation, &Program { program: shell, args: vec!["-i".into()], env: Vec::new(), cwd, label: String::new() }, tx, colors)
         }
         /// Runs `program` itself in the PTY: its arguments are passed as they are, with no shell to expand them.
         pub(crate) fn run(

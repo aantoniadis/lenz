@@ -104,7 +104,7 @@ impl Session {
     }
 
     /// The real project folder the dialog and the status bar's Agent are for.
-    fn agents_folder(&self) -> Option<PathBuf> { self.state.project.as_ref().map(|p| lenz_agent::policy::real_folder(p.root())) }
+    pub(super) fn agents_folder(&self) -> Option<PathBuf> { self.state.project.as_ref().map(|p| lenz_agent::policy::real_folder(p.root())) }
 
     /// Whether the open folder's tools are trusted (Codex runs only then).
     pub(super) fn agents_trusted(&self) -> bool { self.folder_trust() == Some(crate::semantics::provider::Trust::Trusted) }
@@ -115,7 +115,11 @@ impl Session {
         let place = Place { folder: folder.as_deref(), trusted: self.agents_trusted() };
         self.state.active_agent = Some(Active::of(config, place));
         self.agents_env.config = Some(config.clone());
+        self.companion_config(config);
     }
+
+    /// `agents.toml` as it is now; empty when there is none.
+    pub(super) fn agents_config(&self) -> Config { self.agents_env.paths().map(|paths| setup::load(&paths.agents).0).unwrap_or_default() }
 
     /// The folder's trust changed: the status bar's Agent may run here now, or no longer (Codex).
     pub(super) fn refresh_active_agent(&mut self) {
@@ -257,13 +261,18 @@ impl Session {
     /// first-send confirmation, which names what is sent (`what`) and where. Cancel sends nothing, and runs `unsent`.
     pub(crate) fn ask_agent(&mut self, feature: Feature, what: &str, unsent: impl FnOnce(&mut Session) + Send + 'static, then: impl FnOnce(&mut Session, Agent) -> Effect + Send + 'static) -> Result<Effect, String> {
         let (config, agent) = self.choose_agent_in(feature)?;
+        if config.agreed(&agent, self.agents_folder().as_deref()) { return Ok(then(self, agent)); }
+        Ok(self.ask_consent(feature.label(), agent, what, unsent, then))
+    }
+
+    /// Opens the first-send confirmation: `who` would send `what` to `agent`.
+    pub(super) fn ask_consent(&mut self, who: &str, agent: Agent, what: &str, unsent: impl FnOnce(&mut Session) + Send + 'static, then: impl FnOnce(&mut Session, Agent) -> Effect + Send + 'static) -> Effect {
         let folder = self.agents_folder();
-        if config.agreed(&agent, folder.as_deref()) { return Ok(then(self, agent)); }
         // One confirmation waits at a time: the question whose confirmation this one replaces sends nothing.
         if let Some(replaced) = self.agents_env.pending.take() { (replaced.unsent)(self); }
-        self.state.consent = Some(lenz_agent::policy::consent_text(feature, &agent, folder.as_deref(), what));
+        self.state.consent = Some(lenz_agent::policy::consent_text(who, &agent, folder.as_deref(), what));
         self.agents_env.pending = Some(Pending { agent, folder, then: Box::new(then), unsent: Box::new(unsent) });
-        Ok(Effect { repaint: true, ..Effect::default() })
+        Effect { repaint: true, ..Effect::default() }
     }
 
     /// The Agent the project's rules choose for `feature`, reading `agents.toml` (`Err`: why none can run here). Nothing

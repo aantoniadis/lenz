@@ -109,6 +109,11 @@ mod agent_work;
 mod agents_work;
 #[cfg(feature = "ai")]
 pub use agents_work::{AgentsHost, AgentsPaths, NO_CONFIG_FOLDER};
+#[cfg(all(feature = "ai", unix))]
+#[path = "session/companion.rs"]
+mod companion_work;
+#[cfg(all(feature = "ai", unix, any(test, feature = "test-support")))]
+pub use lenz_agent::companion::{Folders as ClaudeFolders, stand_in::Claude as StandInClaude};
 #[cfg(all(feature = "ai", any(test, feature = "test-support")))]
 pub use agents_work::TestAgentsHost;
 #[cfg(feature = "ai")]
@@ -226,6 +231,26 @@ pub enum ConsentChoice {
     Send,
     /// Send nothing.
     Cancel,
+}
+/// What the status bar says of the Claude Code in Lenz's terminal ([`Session::claude_status`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaudeStatus {
+    NotConnected,
+    /// One waits for the user's answer for this project.
+    Asks,
+    Ready,
+    /// It answers a prompt.
+    Working,
+}
+impl ClaudeStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NotConnected => "Claude: not connected",
+            Self::Asks => "Claude: asks to connect",
+            Self::Ready => "Claude: ready",
+            Self::Working => "Claude: working",
+        }
+    }
 }
 /// The answer to a Recording's questions: its plan (Run or Cancel) and each file it added (Keep or Remove).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -747,6 +772,10 @@ pub enum Command {
     CloseServerRuntime,
     /// Turn the AI Features setting on or off. Off stops every Agent's work and closes what it showed.
     SetAiFeatures(bool),
+    /// Run Claude Code in Lenz's terminal, or go to the one that runs; asks first in a project that has not agreed to it.
+    StartClaudeCode,
+    /// Ask whether Lenz and the Claude Code in its terminal may work together in this project.
+    ConnectClaudeCode,
     /// Open the AI Agents dialog: reads `agents.toml` ([`State::agents`]).
     #[cfg(feature = "ai")]
     OpenAgents,
@@ -1065,6 +1094,10 @@ pub enum CommandId {
     AiAgents,
     /// Read `agents.toml` again and report its problems.
     ReloadAgents,
+    /// Run Claude Code in Lenz's terminal, or go to the one that runs.
+    StartClaudeCode,
+    /// Answer the Claude Code in Lenz's terminal that asks to connect.
+    ConnectClaudeCode,
     /// Lineage of the name at the caret: where its value came from.
     LineageCameFrom,
     /// Lineage of the name at the caret: where its value goes.
@@ -1384,7 +1417,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 350] = [
+    pub const ALL: [CommandId; 352] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1537,6 +1570,8 @@ impl CommandId {
         Self::AiFeatures,
         Self::AiAgents,
         Self::ReloadAgents,
+        Self::StartClaudeCode,
+        Self::ConnectClaudeCode,
         Self::LineageCameFrom,
         Self::LineageGoesTo,
         Self::LineageWhyNil,
@@ -1873,6 +1908,8 @@ impl CommandId {
             Self::AiFeatures => "AI Features",
             Self::AiAgents => "AI Agents…",
             Self::ReloadAgents => "Reload Agents",
+            Self::StartClaudeCode => "Start Claude Code",
+            Self::ConnectClaudeCode => "Connect Claude Code…",
             Self::LineageCameFrom => "Where Did This Come From?",
             Self::LineageGoesTo => "Where Does This Go?",
             Self::LineageWhyNil => "Why Can This Be Nil?",
@@ -2152,6 +2189,9 @@ pub enum Completion {
     /// The AI Agents dialog's background work finished (a Test, a model list, a look for local servers).
     #[cfg(feature = "ai")]
     Agents { dialog: u64, done: lenz_agent::setup::Done },
+    /// The Claude Code in Lenz's terminal said something, through the listener of this number.
+    #[cfg(all(feature = "ai", unix))]
+    Companion { door: u64, event: lenz_agent::companion::Event },
     /// A Lineage question's work reported, for request `request`.
     #[cfg(feature = "ai")]
     Lineage { request: u64, event: LineageEvent },
@@ -2357,6 +2397,8 @@ impl Input {
                 Completion::AgentAsk(_) => "agent ask",
                 #[cfg(feature = "ai")]
                 Completion::Agents { .. } => "agents",
+                #[cfg(all(feature = "ai", unix))]
+                Completion::Companion { .. } => "companion",
                 #[cfg(feature = "ai")]
                 Completion::Lineage { .. } => "lineage",
                 #[cfg(feature = "ai")]
@@ -3984,6 +4026,9 @@ pub struct Session {
     /// Where the AI Agents dialog reads and writes, and the computer it asks.
     #[cfg(feature = "ai")]
     agents_env: agents_work::Env,
+    /// The Claude Code in Lenz's terminal.
+    #[cfg(all(feature = "ai", unix))]
+    companion: companion_work::Companion,
     /// How Lineage asks and caches, and its running question's identity.
     #[cfg(feature = "ai")]
     lineage_env: lineage_work::LineageEnv,
@@ -4319,6 +4364,8 @@ impl Session {
             agent_asks: Default::default(),
             #[cfg(feature = "ai")]
             agents_env: agents_work::Env::user(),
+            #[cfg(all(feature = "ai", unix))]
+            companion: Default::default(),
             #[cfg(feature = "ai")]
             lineage_env: lineage_work::LineageEnv::user(agents.clone()),
             #[cfg(feature = "ai")]
@@ -4734,6 +4781,22 @@ impl Session {
     #[cfg(not(feature = "ai"))]
     pub fn recording_key(&self, _: &lenz_content::field_edit::Key) -> Option<RecordingChoice> { None }
 
+    /// Without Lenz's terminal there is no Claude Code in it.
+    #[cfg(not(all(feature = "ai", unix)))]
+    fn companion_disabled(&self, _: CommandId) -> Option<&'static str> { Some(if cfg!(feature = "ai") { "Lenz's terminal does not run on Windows yet" } else { NO_AI }) }
+    #[cfg(not(all(feature = "ai", unix)))]
+    fn start_claude(&mut self) -> Effect { Effect::default() }
+    #[cfg(not(all(feature = "ai", unix)))]
+    fn connect_claude(&mut self) -> Effect { Effect::default() }
+    #[cfg(all(feature = "ai", not(unix)))]
+    fn companion_config(&mut self, _: &lenz_agent::config::Config) {}
+
+    /// The status bar's Claude and what a click on it does; none without AI or Lenz's terminal.
+    #[cfg(not(all(feature = "ai", unix)))]
+    pub fn claude_status(&self) -> Option<ClaudeStatus> { None }
+    #[cfg(not(all(feature = "ai", unix)))]
+    pub fn claude_click(&self) -> Option<CommandId> { None }
+
     /// The status bar's AI item; a build without AI has none.
     #[cfg(not(feature = "ai"))]
     pub fn agent_status(&self) -> Option<(String, bool)> { None }
@@ -4796,6 +4859,7 @@ impl Session {
             CommandId::RelativeLineNumbers | CommandId::InlineBlame | CommandId::AlwaysSelectOpenedFile | CommandId::MacWordMotion | CommandId::SaveOnLeave | CommandId::NameLetterSearch | CommandId::RankNearbyFiles | CommandId::VimMode | CommandId::StatusDetails | CommandId::FindFile | CommandId::SearchEverywhere | CommandId::FindSymbol | CommandId::FindAction | CommandId::Open | CommandId::OpenFolder | CommandId::ChooseTheme | CommandId::About | CommandId::NewWindow | CommandId::CloseWindow | CommandId::QuitAll => None,
             CommandId::AiFeatures => self.ai_features_disabled(),
             CommandId::AiAgents | CommandId::ReloadAgents => self.agents_disabled(id),
+            CommandId::StartClaudeCode | CommandId::ConnectClaudeCode => self.companion_disabled(id),
             CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore
             | CommandId::CancelLineage | CommandId::CloseLineage => self.lineage_disabled(id),
             CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
@@ -5958,6 +6022,8 @@ impl Session {
         effect.repaint |= retire_messages;
         #[cfg(feature = "ai")]
         { effect.repaint |= self.sketch_watch() | self.canvas_watch(); self.chat_changes_watch(); }
+        #[cfg(all(feature = "ai", unix))]
+        { effect.repaint |= self.companion_watch(); }
         self.prepare_clipboard_text(&mut effect);
         if self.closed {
             self.file_clipboard.cancel();
@@ -7616,6 +7682,8 @@ impl Session {
             }
             Command::CloseServerRuntime => { self.state.server_runtime = None; repaint }
             Command::SetAiFeatures(on) => self.set_ai_features(on),
+            Command::StartClaudeCode => self.start_claude(),
+            Command::ConnectClaudeCode => self.connect_claude(),
             #[cfg(feature = "ai")]
             Command::OpenAgents => self.open_agents(),
             #[cfg(feature = "ai")]
@@ -8742,6 +8810,8 @@ impl Session {
             Completion::AgentAsk(ask) => self.agent_ask(ask),
             #[cfg(feature = "ai")]
             Completion::Agents { dialog, done } => self.agents_done(dialog, done),
+            #[cfg(all(feature = "ai", unix))]
+            Completion::Companion { door, event } => self.companion_event(door, event),
             #[cfg(feature = "ai")]
             Completion::Lineage { request, event } => {
                 let progress = matches!(event, LineageEvent::Progress(_));

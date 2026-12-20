@@ -345,3 +345,20 @@ fn a_project_switches_to_local_agents_only_forgets_its_consent_and_restricted_mo
     let trusted = Setup::open(p, Place { folder: Some(&project), trusted: true }, &host);
     assert_eq!(status(&trusted)[0].1, "Ready");
 }
+
+/// Claude Code in Lenz's terminal needs no Agent, and its answer must be possible to take back all the same.
+#[test]
+fn what_a_project_decided_can_be_changed_without_any_agent() {
+    for (decided, command, after) in [("send_to = [\"claude-code\"]", Command::ForgetConsent, "any Agent · asks before sending code anywhere"),
+        ("local_only = true", Command::LocalOnly, "any Agent · asks before sending code anywhere")] {
+        let dir = tempfile::tempdir().unwrap();
+        let (p, folder, host) = (paths(&dir), crate::policy::real_folder(dir.path()), Fake::default());
+        std::fs::write(&p.agents, format!("[projects.\"{}\"]\n{decided}\n", folder.display())).unwrap();
+        let mut setup = Setup::open(p, Place { folder: Some(&folder), trusted: true }, &host);
+        assert!(matches!(setup.page(), Page::List), "{decided}");
+        run(&mut setup, &host, [Command::Add]);
+        assert!(matches!(setup.page(), Page::Choose(_)));
+        run(&mut setup, &host, [Command::Back, command]);
+        assert!(setup.project_line().unwrap().ends_with(after), "{:?}", setup.project_line());
+    }
+}

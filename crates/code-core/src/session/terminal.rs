@@ -540,8 +540,12 @@ impl Session {
         tab.exit = None;
         let cwd = tab.cwd.clone();
         let program = tab.program.clone();
+        #[cfg(all(feature = "ai", unix))]
+        let reuse = tab.reuse.clone();
         let tx = self.tx.clone();
         let colors = terminal::Colors::of(&self.state.palette);
+        #[cfg(all(feature = "ai", unix))]
+        let claude = self.claude_door().filter(|_| program.is_none() || reuse.as_deref() == Some(super::companion_work::TAB));
         #[cfg(any(test, feature = "test-support"))]
         let shell = std::ffi::OsString::from("/bin/sh");
         #[cfg(not(any(test, feature = "test-support")))]
@@ -555,12 +559,14 @@ impl Session {
         let result = std::thread::Builder::new()
             .name(format!("terminal-start-{}", id.0))
             .spawn(move || {
+                let program = program.unwrap_or_else(|| terminal::Program { program: shell, args: vec!["-i".into()], env: Vec::new(), cwd, label: String::new() });
+                // A shell and Claude Code itself find this window; a test run or another program is not told of it.
+                #[cfg(all(feature = "ai", unix))]
+                let program = terminal::Program { env: claude.map(|c| c.env()).unwrap_or_default().into_iter().chain(program.env).collect(), ..program };
                 let result = if cancelled.load(Ordering::Acquire) {
                     Err("Terminal startup cancelled".into())
-                } else if let Some(program) = &program {
-                    terminal::Process::run(id, generation, program, tx.clone(), colors)
                 } else {
-                    terminal::Process::spawn(id, generation, cwd, shell, tx.clone(), colors)
+                    terminal::Process::run(id, generation, &program, tx.clone(), colors)
                 };
                 // Even cancelled startup returns ownership: normal close awaits its cleanup.
                 let _ = tx.send_blocking(Completion::TerminalStarted {

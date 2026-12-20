@@ -78,13 +78,13 @@ impl Config {
     }
 }
 
-/// The first send's confirmation: what `feature` sends (`what`), where, and how to take the answer back.
-pub fn consent_text(feature: Feature, agent: &Agent, folder: Option<&Path>, what: &str) -> String {
+/// The first send's confirmation: what `who` sends (`what`), where, and how to take the answer back.
+pub fn consent_text(who: &str, agent: &Agent, folder: Option<&Path>, what: &str) -> String {
     let remembered = match folder {
         Some(folder) => format!("Lenz asks once for {}: Forget Consent in AI Agents… takes it back, and Local Agents Only keeps this project's code on this computer.", folder.display()),
         None => "Outside a project folder Lenz asks each time.".into(),
     };
-    format!("{} sends {what} to {}, {}.\n\n{remembered} Cancel sends nothing.", feature.label(), agent.id, agent.destination_text())
+    format!("{who} sends {what} to {}, {}.\n\n{remembered} Cancel sends nothing.", agent.id, agent.destination_text())
 }
 
 /// `folder`'s project entry with `destination` agreed to: its own entry, or a new one keeping what it inherited from
@@ -202,10 +202,10 @@ default = "router"
         assert!(agreed("renamed", Some("/work/agreed")), "the same host under another name");
         assert!(!agreed("evil", Some("/work/agreed")), "a host is matched whole");
         assert!(!agreed("router", Some("/work/open")) && !agreed("router", None), "another project, or none, asks");
-        let said = consent_text(Feature::Lineage, config.agent("router").unwrap(), Some(Path::new("/work/open")), "the method's code");
+        let said = consent_text("Lineage", config.agent("router").unwrap(), Some(Path::new("/work/open")), "the method's code");
         assert!(said.starts_with("Lineage sends the method's code to router, the endpoint at openrouter.ai."), "{said}");
         assert!(said.contains("/work/open") && said.ends_with("Cancel sends nothing."), "{said}");
-        assert!(consent_text(Feature::Sketch, config.agent("claude").unwrap(), None, "x").contains("Claude Code, which sends it to Anthropic"));
+        assert!(consent_text("Sketch", config.agent("claude").unwrap(), None, "x").contains("Claude Code, which sends it to Anthropic"));
         // Agreeing in a folder under a project keeps what that folder inherited and agrees for it alone.
         let shop = with_destination(&config, Path::new("/work/shop/tools/x"), "openrouter.ai");
         assert_eq!(shop, Project { path: "/work/shop/tools/x".into(), default: Some("local".into()), local_only: false, send_to: vec!["openrouter.ai".into()] });
