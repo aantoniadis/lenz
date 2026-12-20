@@ -4,18 +4,13 @@ mod activity;
 mod terminal;
 mod details;
 #[cfg(feature = "ai")]
-mod agents;
-#[cfg(feature = "ai")]
 pub(crate) mod canvas;
-#[cfg(feature = "ai")]
-pub(crate) mod sketch;
 #[cfg(feature = "ai")]
 mod result;
 #[cfg(feature = "ai")]
 mod walk;
-#[cfg(feature = "ai")]
-pub(crate) mod chat;
 use crate::app::{App, Focus, Prompt};
+use code_core::agent_marks::LEAD;
 use lenz_content::find::FindOption;
 use lenz_content::icons::Icon;
 use lenz_content::{markdown::BlockKind, scrollbar::Scrollbar, theme::Palette};
@@ -52,14 +47,6 @@ pub(crate) struct Geometry {
     /// The canvases on screen, one for each pane that shows one.
     #[cfg(feature = "ai")]
     pub canvases: Vec<canvas::CanvasGeometry>,
-    /// The Case picker's rows (`None`: the typed Case's row) and buttons.
-    #[cfg(feature = "ai")]
-    pub picker_rows: Vec<(Rect, Option<usize>)>,
-    #[cfg(feature = "ai")]
-    pub picker_buttons: Vec<(Rect, code_core::session::PickerCommand)>,
-    /// The chat pane right of the files.
-    #[cfg(feature = "ai")]
-    pub chat: chat::ChatGeometry,
     pub terminal: crate::terminal::Geometry,
     pub panes: Vec<PaneGeometry>,
     pub modal: Rect,
@@ -96,13 +83,6 @@ pub(crate) struct Geometry {
     /// The find prompt: its query and replacement fields, and each control's mark with the command it runs.
     pub find_fields: Vec<Rect>,
     pub find_marks: Vec<(CommandId, Rect)>,
-    /// The AI Agents dialog's shown lines and buttons, each with its index in the core's sheet, and how far it scrolls.
-    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
-    pub agents_lines: Vec<(Rect, usize)>,
-    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
-    pub agents_buttons: Vec<(Rect, usize)>,
-    #[cfg_attr(not(feature = "ai"), allow(dead_code))]
-    pub agents_max_scroll: usize,
 }
 
 impl Geometry {
@@ -618,15 +598,12 @@ impl App {
             main.width,
             results_height,
         );
-        #[cfg_attr(not(feature = "ai"), allow(unused_mut))]
-        let mut reading = Rect::new(
+        let reading = Rect::new(
             main.x,
             main.y,
             main.width,
             main.height.saturating_sub(results_height),
         );
-        #[cfg(feature = "ai")]
-        self.draw_chat(frame, &mut geometry, &mut reading, p);
         geometry.reading = reading;
         // The first pane's share, as dragged or remembered (shared with the GUI); each pane keeps a few cells.
         let share = self.split_drag.or(self.session.state().layout().split_permille).map_or(500, |k| k.clamp(100, 900));
@@ -738,10 +715,7 @@ impl App {
             }
         }
         #[cfg(feature = "ai")]
-        {
-            self.draw_canvases(frame, &mut geometry, p);
-            self.agent_light = self.session.state().agent_works(!geometry.chat.area.is_empty()).then(|| std::time::Instant::now() + code_core::agent::wait::TICK);
-        }
+        self.draw_canvases(frame, &mut geometry, p);
         for y in geometry.divider.top()..geometry.divider.bottom() {
             frame.buffer_mut()[(geometry.divider.x, y)].set_symbol("│").set_style(style(p.border, p.bg));
         }
@@ -958,22 +932,12 @@ impl App {
             line(frame.buffer_mut(), restricted_rect, &code_core::chrome::ellipsize(&restricted, restricted_width as usize), style(p.error, p.status_bg).add_modifier(Modifier::BOLD));
             geometry.controls.push((CommandId::FolderTrust, restricted_rect));
         }
-        // The Agent AI commands would use, once agents.toml has been read: a click opens AI Agents…; the error colour
-        // while that Agent cannot answer.
-        let agent = self.session.agent_status();
-        let agent_width = agent.as_ref().map_or(0, |(label, _)| (label.width() as u16 + 2).min(restricted_rect.x.saturating_sub(sql_rect.right()) / 2));
-        let agent_rect = Rect::new(restricted_rect.x.saturating_sub(agent_width), area.y, agent_width, 1);
-        if let Some((label, unavailable)) = &agent && agent_width > 0 {
-            line(frame.buffer_mut(), agent_rect, &code_core::chrome::ellipsize(&format!(" {label} "), agent_width as usize),
-                style(if *unavailable { p.error } else { p.accent }, p.status_bg).add_modifier(Modifier::UNDERLINED));
-            geometry.controls.push((CommandId::AiAgents, agent_rect));
-        }
         // The Claude Code in Lenz's terminal: a click does what it needs next. Cut short it would say nothing, so in a
         // narrow terminal it is the first to make room, and only what waits for the user comes before the message.
-        let room = agent_rect.x.saturating_sub(sql_rect.right());
+        let room = restricted_rect.x.saturating_sub(sql_rect.right());
         let claude = self.session.claude_status().zip(self.session.claude_click()).filter(|(status, _)| status.label().width() as u16 + 2 <= if status.waits() { room } else { room / 2 });
         let claude_width = claude.map_or(0, |(status, _)| status.label().width() as u16 + 2);
-        let claude_rect = Rect::new(agent_rect.x.saturating_sub(claude_width), area.y, claude_width, 1);
+        let claude_rect = Rect::new(restricted_rect.x.saturating_sub(claude_width), area.y, claude_width, 1);
         if let Some((status, id)) = claude {
             line(frame.buffer_mut(), claude_rect, &format!(" {} ", status.label()),
                 style(if status.waits() { p.accent } else { p.fg }, p.status_bg).add_modifier(Modifier::UNDERLINED));
@@ -1682,16 +1646,6 @@ impl App {
     }
 
     fn draw_modal(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
-        #[cfg(feature = "ai")]
-        if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::Agents) {
-            self.draw_agents(frame, geometry, p);
-            return;
-        }
-        #[cfg(feature = "ai")]
-        if self.modal.as_ref().is_some_and(|m| m.kind == Prompt::CasePicker) {
-            self.draw_picker(frame, geometry, p);
-            return;
-        }
         if let Some(text) = self.form_text() {
             self.draw_form(frame, geometry, p, text);
             return;
@@ -2272,8 +2226,8 @@ fn mark_cells(state: &State, pane: u8, width: u16) -> u16 {
 /// preview or a table has unless its text would be narrower than 12 columns (the strip goes before the text does).
 fn text_area(session: &code_core::session::Session, pane: u8, area: Rect) -> (Rect, WalkRoom) {
     let state = session.state();
-    // A Lineage or a Sketch takes everything under the tabs.
-    if state.shown(pane).is_some_and(Tab::is_result) { return (Rect { y: area.y + 1.min(area.height), height: area.height.saturating_sub(1), ..area }, WalkRoom::default()); }
+    // A canvas takes everything under the tabs.
+    if state.shown(pane).is_some_and(Tab::is_canvas) { return (Rect { y: area.y + 1.min(area.height), height: area.height.saturating_sub(1), ..area }, WalkRoom::default()); }
     let text = text_below(state, pane, area, 1 + u16::from(state.breadcrumbs()));
     #[cfg(feature = "ai")]
     let room = walk::room(session, pane, area, text);
@@ -2569,7 +2523,7 @@ fn draw_pane(
         }
         x += width;
     }
-    if state.breadcrumbs() && area.height > 1 && !state.shown(pane).is_some_and(Tab::is_result) {
+    if state.breadcrumbs() && area.height > 1 && !state.shown(pane).is_some_and(Tab::is_canvas) {
         let bar_row = Rect::new(area.x, area.y + 1, area.width, 1);
         fill(frame.buffer_mut(), bar_row, style(p.fg, p.bg));
         if let Some(bar) = state.breadcrumbs_for(pane) {
@@ -2689,7 +2643,7 @@ fn draw_pane(
         draw_start(frame, app, &items, &mut geometry, p);
         return geometry;
     };
-    if tab.is_result() { return geometry; }
+    if tab.is_canvas() { return geometry; }
     let Some(view) = state.view(tab.id()) else {
         line(
             frame.buffer_mut(),
@@ -3019,8 +2973,8 @@ fn draw_source_row(
     let tab = view.tab();
     let Some(source_line) = view.snapshot().line_range(r.line) else { return };
     let changed = state.comparison_changed_line(tab.id(), r.line);
-    // An open Lineage's or Sketch's marks: what its panel has selected is lit, faded lines are quiet and marked.
-    let (fade, lit) = if sticky { (None, false) } else { (agent.fade(r.line), agent.lit(r.line)) };
+    // The line a canvas's stop or the Walkthrough is at is lit.
+    let lit = !sticky && agent.lit(r.line);
     let base = if sticky { p.header_bg } else if lit { agent.ground } else if changed { p.block[2] } else { p.bg };
     fill(
         buf,
@@ -3035,7 +2989,7 @@ fn draw_source_row(
     };
     // A Walkthrough has the step's number there instead.
     let pointer = r.index == 0 && !sticky && agent.step == Some(r.line) && agent.walk.is_empty();
-    let mark_glyph = if pointer { '▶' } else if changed { '▌' } else if bookmark.is_some() { '●' } else if r.index == 0 && let Some((mark, _)) = fade { mark } else { ' ' };
+    let mark_glyph = if pointer { '▶' } else if changed { '▌' } else if bookmark.is_some() { '●' } else { ' ' };
     let fold_mark = fold.map_or(" ", |(_, shut)| if shut { "▸" } else { "▾" });
     // The blame column first: the line's date and author on its commit's age shade (none on wrapped and sticky rows).
     let digits = number_cells(view.line_count()) as usize + 3;
@@ -3106,7 +3060,7 @@ fn draw_source_row(
             if lit { agent.ground } else { p.gutter_bg },
         ),
     );
-    // The Lineage step's pointer, in the gutter.
+    // The pointer of a canvas's stop, in the gutter.
     if pointer && let Some(cell) = buf.cell_mut((gutter_x.saturating_add(MARKER_CELLS), y)).filter(|_| gutter_x.saturating_add(MARKER_CELLS) < area.x) {
         cell.set_fg(color(agent.pointer));
     }
@@ -3150,7 +3104,6 @@ fn draw_source_row(
         let mut st = style(p.fg, base);
         let (capture, mods) = view.style_at(r.line, byte);
         if let Some(capture) = capture { st = st.fg(color(p.syntax_color(capture))); }
-        if let Some((_, fg)) = fade { st = st.fg(color(fg)); }
         if mods & code_core::decor::MUTABLE != 0 { st = st.add_modifier(Modifier::UNDERLINED); }
         if mods & code_core::decor::DEPRECATED != 0 { st = st.add_modifier(Modifier::CROSSED_OUT); }
         let hint = cell.hint;
@@ -3244,12 +3197,12 @@ fn draw_source_row(
             line(buf, Rect::new(x, y, area.right() - x, 1), &message, style(fg, base));
         }
     } else if r.last && native.end.is_some() && !native.pending && let Some(chip) = agent.chip(r.line) {
-        // A Lineage value: the step's name and example value, where no problem is labelled on that line.
+        // An example value, where no problem is labelled on that line.
         let x = end_x.saturating_add(if fold.is_some_and(|(_, shut)| shut) { 2 } else { 0 }).saturating_add(2);
         if x < area.right() {
             let room = area.right() - x;
-            line(buf, Rect::new(x, y, room, 1), &format!(" {}{} ", chip.lead, chip.text), style(chip.fg, chip.fill));
-            let lead = 1 + chip.lead.len() as u16;
+            line(buf, Rect::new(x, y, room, 1), &format!(" {LEAD}{} ", chip.text), style(chip.fg, chip.fill));
+            let lead = 1 + LEAD.len() as u16;
             if lead < room { buf.set_style(Rect::new(x, y, lead, 1), style(chip.quiet, chip.fill)); }
         }
     } else if r.last && !sticky && native.end.is_some() && !native.pending

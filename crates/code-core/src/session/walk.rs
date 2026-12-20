@@ -2,10 +2,8 @@
 //! pane of its own, whose code carries the marks ([`crate::agent::walk`]); its canvas needs no tab. Previous and Next open a
 //! step's file in that pane and leave the keys where they are, so that a Claude Code in the terminal can go on.
 use super::*;
-use crate::agent::canvas::{one_row, CanvasView, Step};
-use crate::agent::chat::rows::visible;
+use crate::agent::canvas::{one_row, visible, CanvasId, CanvasView, Step};
 use crate::agent::walk;
-use crate::tabs::ResultOf;
 
 const NO_WALK: &str = "No Walkthrough is open";
 
@@ -27,7 +25,7 @@ pub enum WalkCommand {
 /// The open Walkthrough.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Walk {
-    pub of: ResultOf,
+    pub of: CanvasId,
     /// The pane whose files carry its marks.
     pub pane: u8,
     /// The step's file has yet to be read, in a pane without the keys.
@@ -54,7 +52,7 @@ impl WalkHead {
 impl State {
     /// The head of the Walkthrough in pane `pane`, over a file.
     pub fn walk_head(&self, pane: u8) -> Option<WalkHead> {
-        let walk = self.walk.as_ref().filter(|w| w.pane == pane && !self.shown(pane).is_some_and(Tab::is_result))?;
+        let walk = self.walk.as_ref().filter(|w| w.pane == pane && !self.shown(pane).is_some_and(Tab::is_canvas))?;
         let view = self.canvas_view(&walk.of)?;
         let what = if view.canvas().edges.is_empty() { "Note" } else { "Step" };
         let leads = |step| walk::leads(view, step).is_some();
@@ -67,10 +65,10 @@ impl State {
     pub(super) fn walk_view(&self) -> Option<&CanvasView> { self.canvas_view(&self.walk.as_ref()?.of) }
 
     /// Whether the canvas's commands mean the Walkthrough: no canvas is in front.
-    pub(super) fn walk_meant(&self) -> bool { self.walk.is_some() && self.active().and_then(Tab::result_of).is_none_or(|of| self.canvas_view(of).is_none()) }
+    pub(super) fn walk_meant(&self) -> bool { self.walk.is_some() && self.active().and_then(Tab::canvas_id).is_none_or(|of| self.canvas_view(of).is_none()) }
 
     /// The canvas Claude Code showed last, while the user has yet to see it.
-    pub(super) fn arrived(&self) -> Option<ResultOf> { self.arrived.clone().map(ResultOf::Canvas).filter(|of| self.canvas_view(of).is_some()) }
+    pub(super) fn arrived(&self) -> Option<CanvasId> { self.arrived.clone().filter(|of| self.canvas_view(of).is_some()) }
 }
 
 impl Session {
@@ -104,30 +102,29 @@ impl Session {
 
     /// The canvas Show in Files means: the one in front, the one Claude Code showed last, else the one used, closed or drawn
     /// last.
-    pub(super) fn to_files(&self) -> Result<ResultOf, &'static str> {
+    pub(super) fn to_files(&self) -> Result<CanvasId, &'static str> {
         let state = &self.state;
-        let drawn = |of: &ResultOf| state.canvas_view(of).is_some();
-        let of = state.active().and_then(Tab::result_of).cloned().filter(drawn).or_else(|| state.arrived())
-            .or_else(|| state.results_used().find(|of| drawn(of)).cloned())
-            .or_else(|| self.closed_canvas().map(ResultOf::Canvas))
-            .or_else(|| state.result_cards().into_iter().rev().find(drawn)).ok_or(canvas_work::NO_CANVAS)?;
+        let of = state.active().and_then(Tab::canvas_id).cloned().or_else(|| state.arrived())
+            .or_else(|| state.canvas_meant().cloned())
+            .or_else(|| self.closed_canvas())
+            .or_else(|| state.drawn.last().map(|c| c.id.clone())).ok_or(canvas_work::NO_CANVAS)?;
         state.canvas_view(&of).and_then(walk::near).map(|_| of).ok_or("No step of this canvas is in a file")
     }
 
     /// The pane a canvas's steps show in: not over the canvas in front when the window is split.
     pub(super) fn walk_pane(&self) -> u8 {
         let (state, here) = (&self.state, self.state.focused);
-        if state.settings.split.is_some() && state.result_active() { return 1 - here; }
+        if state.settings.split.is_some() && state.canvas_active() { return 1 - here; }
         state.walk.as_ref().map_or(here, |w| w.pane)
     }
 
     /// Shows the steps of a canvas in the files, from the one the user is on.
-    pub(super) fn start_walk(&mut self, of: ResultOf, pane: u8) -> Effect {
+    pub(super) fn start_walk(&mut self, of: CanvasId, pane: u8) -> Effect {
         // What happened to the project while it had no tab.
         self.canvas_check(&of, &|_| true, &mut None);
         if self.state.canvas_view(&of).and_then(walk::near).is_none() { return Effect::default(); }
         if self.state.arrived().as_ref() == Some(&of) { self.state.arrived = None; }
-        self.used_result(of.clone());
+        self.used_canvas(&of);
         self.state.walk = Some(Walk { of, pane, late: false });
         self.open_step()
     }
@@ -157,11 +154,11 @@ impl Session {
             WalkCommand::Ask => self.ask_claude_step(),
             WalkCommand::ShowAsCanvas => {
                 if let Some(walk) = self.state.walk.take() { self.focus_pane(walk.pane); }
-                self.show_card(of)
+                self.show_canvas(of)
             }
             WalkCommand::Close => {
                 self.state.walk = None;
-                if let ResultOf::Canvas(id) = &of && !self.state.tabs.iter().any(|t| t.result_of() == Some(&of)) { self.state.closed_canvas = Some(id.clone()); }
+                if self.state.canvas_tab(&of).is_none() { self.state.closed_canvas = Some(of); }
                 repaint
             }
             WalkCommand::ShowInFiles => repaint,
@@ -187,7 +184,7 @@ impl Session {
         Effect { repaint: true, ..effect }
     }
 
-    fn step_path(&self, file: &str) -> Option<PathBuf> { lenz_agent::tools::project_path(self.state.project.as_ref()?.root(), file).ok() }
+    pub(super) fn step_path(&self, file: &str) -> Option<PathBuf> { lenz_agent::anchor::project_path(self.state.project.as_ref()?.root(), file).ok() }
 
     /// After each input: the Walkthrough ends with its canvas, stays in a pane there is, and comes to its line in a file that
     /// was read late.

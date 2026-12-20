@@ -172,8 +172,6 @@ impl Session {
         self.cancel_semantic_analysis();
         let settings = self.state.semantics.set_trust(folder.clone(), trusted, inner, browse.as_deref());
         self.save_provider_settings(settings);
-        #[cfg(feature = "ai")]
-        self.refresh_active_agent();
         self.synced = 0;
         self.state.messages.push(if trusted { format!("Trusted {}: its project tools may run", folder.display()) }
             else { format!("{} stays restricted: Lenz runs no code from it", folder.display()) });

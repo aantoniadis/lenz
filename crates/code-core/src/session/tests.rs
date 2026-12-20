@@ -40,30 +40,12 @@ mod highlight_stability;
 mod csv;
 mod scrollbar;
 mod problems;
-#[cfg(feature = "ai")]
-mod agents;
-#[cfg(feature = "ai")]
-mod lineage;
-#[cfg(feature = "ai")]
-mod sketch;
-#[cfg(feature = "ai")]
-mod sketch_class;
-#[cfg(feature = "ai")]
-mod chat;
 #[cfg(all(feature = "ai", unix))]
 mod canvas;
-#[cfg(feature = "ai")]
-mod chat_changes;
-#[cfg(feature = "ai")]
-mod chats;
-#[cfg(feature = "ai")]
-mod recording;
 #[cfg(all(feature = "ai", unix))]
 mod companion;
 #[cfg(all(feature = "ai", unix))]
 mod walk;
-#[cfg(feature = "ai")]
-mod ai_perf;
 mod project_syntax;
 mod branch_inventory;
 mod scratch_numbering;
@@ -2633,16 +2615,17 @@ fn an_empty_session_offers_open_and_explains_the_rest() {
     assert_eq!(disabled(CommandId::RecoverDrafts), Some("No recovered drafts are offered"));
     assert_eq!(disabled(CommandId::SaveAs), Some("No file is open"));
     // The AI commands show once AI Features is on, in a build with the ai feature.
-    let expected: Vec<&str> = vec!["Show / Hide Terminal", "New Terminal", "Focus Terminal", "Focus Editor", "Send Selection to Terminal", "Paste File Path to Terminal…", "Close Terminal Tab…", "Stop Terminal…", "Rename Terminal Tab…", "Restart Terminal", "Next Terminal Tab", "Previous Terminal Tab", "Copy Terminal Selection", "Find in Terminal…", "Open File…", "Open Folder…", "Open Recent Folder…", "Find File…", "Search in Project…", "Replace in Project…", "Rename Symbol…", "Apply Previewed Edits", "Cancel Edit Preview", "Find in File…", "Next Match", "Previous Match", "Close Find", "Find: Match Case", "Find: Whole Word", "Find: Regular Expression", "Replace", "Replace All", "List All Matches", "Toggle Replace", "Find: In Selection", "Find: Preserve Case", "Select All Matches", "Previous Search Term", "Next Search Term", "Find: Back to Editor", "Go to Line…", "Soft Wrap", "Relative Line Numbers", "Vim Editing", "macOS Word Motion", "Save When Leaving a File", "Search Everywhere: Letters in File Names", "Search Everywhere: Rank by Open and Recent Files", "Sticky Scroll", "Breadcrumbs", "Hierarchy Markers", "Focus Breadcrumbs", "File Outline", "Find Declaration…", "Rerun Search", "Close Results", "Show / Hide Results", "Stop Search", "Collapse / Expand All Results", "Next Result", "Previous Result", "Previous Results", "Next Results", "Back", "Forward", "Toggle Bookmark", "Set Bookmark Mnemonic…", "Show Bookmarks…", "Next Bookmark", "Previous Bookmark", "Recent Files…", "Recent Locations…", "Keep Tab Open", "Next Tab", "Previous Tab", "Reload", "Close Tab", "Close All Tabs", "Close Other Tabs", "Close Tabs to Left", "Close Tabs to Right", "Close Window", "New Project Tab", "Open Folder in New Project Tab…", "Close Project Tab", "Next Project Tab", "Previous Project Tab", "Projects Side by Side", "Quit All Windows", "Select All", "Copy", "Cut", "Paste", "Delete", "Read-only Mode", "Undo", "Redo", "Save", "Save As…", "New File", "New Scratch File…", "Scratch Files…", "New File in Explorer…", "New Folder in Explorer…", "Copy File Name", "Copy Full Path", "Copy Project-Relative Path", "Copy File / Folder", "Paste File / Folder…", "Cancel File Copy", "Show File / Folder Git History", "Rename in Explorer…", "Move in Explorer…", "Delete in Explorer…", "Delete Permanently in Explorer…", "Restore Last Deleted Entry", "Recover Unsaved Draft…", "Recheck Saved File", "Confirm Rechecked Save", "Resolve External Change…", "Copy Path", "Copy Path:Line", "Copy Reference", "Go to Test or Subject", "Create Test", "Run Test at Caret", "Run Tests in File", "Run Tests in Directory", "Run Tests", "Rerun Last Test Run", "Rerun Failed Tests", "Stop Test Run…", "Show Test Difference", "Show Test Results", "Next Test Failure", "Previous Test Failure", "Run Tests for Local Changes", "Run Tests for Branch Changes", "Open Lenz Diff on Test Value Mismatch", "Open in Editor", "Open with Default App", "Compare Saved Disk Inputs…", "Compare with Last Saved Version", "Close Saved Comparison", "Compare Selected Saved Disk Inputs", "Collapse", "Expand", "Collapse All", "Expand All", "Collapse Comments and Imports", "Extend Selection", "Shrink Selection", "Add Cursor Below", "Add Cursor Above", "Select Next Occurrence", "Collapse to Single Cursor", "Indent Selection", "Outdent Selection", "Toggle Comment", "Move Lines Up", "Move Lines Down", "Duplicate Lines Up", "Duplicate Lines Down", "Delete Line", "Change theme", "About Lenz Code", "AI Features", "AI Agents…", "Reload Agents", "Start Claude Code", "Connect Claude Code…", "Ask Claude About This", "Ask Claude About This File or Folder", "Where Did This Come From?", "Where Does This Go?", "Why Can This Be Nil?", "Writes Before Here", "First Stop", "Previous Stop", "Next Stop", "Last Stop", "Open or Close Stop", "Hide Stop", "Show Only This Line", "Show All Stops", "Add Stop to Chat", "Cancel Lineage", "Close Lineage", "Go to Canvas or Sketch", "Go to Code", "Show in Files", "Show as Canvas", "Close Walkthrough", "Sketch for Case…", "Sketch Class for State…", "Compare Cases…", "Stop Comparing Cases", "Hide / Show Left Out Lines", "Cancel Sketch", "Close Sketch", "Record Values…", "Cancel Recording", "Previous Hit", "Next Hit", "AI Chat", "Add Selection to Chat", "Add to Chat", "New Chat", "Chats…", "Delete Chat…", "Delete All Chats of This Project…", "Cancel Chat Answer", "Copy Chat Answer", "Copy Chat Selection", "Apply Chat Changes", "Undo Chat Changes", "Apply Chat Changes at Once", "Widen Chat", "Narrow Chat", "New Window", "Go to Definition", "Peek Definition", "Go to Type Definition", "Go to Implementation", "Go to Super", "Find Usages", "Call Hierarchy", "Call Hierarchy: Callers", "Call Hierarchy: Callees", "Type Hierarchy", "Type Hierarchy: Supertypes", "Type Hierarchy: Subtypes", "Quick Documentation", "Documentation on Hover", "Code Completion", "Parameter Info", "Show Quick Fixes…", "Next Problem", "Previous Problem", "Problems…", "Show / Hide Activity Log", "Copy Activity Log", "Clear Activity Log", "Check Project Syntax", "Cancel Project Syntax Check", "Format Document", "Format Selection", "Organize Imports", "Save Without Formatting", "Completion While Typing", "File Icons", "Inlay Hints: Types", "Inlay Hints: Parameter Names", "Semantic Highlighting", "Find Symbol (language server)…", "File Symbols (language server)", "Set Workspace Root…", "Language Server Status…", "Server Details…", "Copy Language Server Details", "Install Language Server…", "Start Installation", "Cancel Installation", "Choose Language Server Runtime…", "Maven Profiles…", "Activate the Maven Profile That Adds This File", "Restart Language Server", "Exclude Ruby Tooling Gems for This Project", "Reset LSP Settings for This Project", "Reuse Saved Declaration Index", "Rebuild Project Index", "Disable Language Server for This Folder", "Enable Language Server for This Folder", "Trust Project Tools in This Folder", "Stop Trusting Project Tools in This Folder", "Folder Trust…", "CSV: Table / Source", "CSV: Toggle Header Row", "CSV: Filter Selected Column…", "CSV: Sort Selected Column (Ascending / Descending / Source)", "CSV: Clear Filter", "CSV: Move Column Left", "CSV: Move Column Right", "CSV: Drop Selected Column", "CSV: Edit Selected Cell…", "Image Source / Rendered", "Markdown Source / Preview", "Open Markdown Preview to the Side", "Show in Source", "Follow Link", "Copy Code Block", "Show / Hide Explorer", "Select Opened File in Explorer", "Explorer: Folders First", "Explorer: All by Name", "Explorer: Always Select Opened File", "Git Branches…", "New Branch…", "Checkout Tag or Revision…", "Show Local Changes", "Compare with Branch, Tag or Revision…", "Compare with Base Branch", "Show Branch Changes", "Compare with Worktree…", "Resolve Conflicts in Lenz Diff", "Annotate with Git Blame", "Inline Blame", "Close Annotations", "Narrow Annotation Gutter", "Widen Annotation Gutter", "Show Commit…", "Show Diff", "Copy Revision", "Split Right", "Split Down", "Close Split", "Widen Explorer", "Narrow Explorer", "Make Results Taller", "Make Results Shorter", "Make Terminal Taller", "Make Terminal Shorter", "Enlarge Left / Top Pane", "Enlarge Right / Bottom Pane", "Focus Other Pane", "Move Tab to Other Pane", "Search Everywhere…", "Find Symbol…", "Find Action…", "Status details…", "Editing Preferences…", "Project Indentation: Tabs", "Project Indentation: 2 Spaces", "Project Indentation: 4 Spaces", "Project Indentation: EditorConfig and Language Defaults", "Format on Save for This Project", "SQL Dialect…", "Configure SQL Metadata…", "Connect SQL Metadata", "Refresh SQL Metadata", "Disconnect SQL Metadata", "Inspect Marked Change", "Show Change Diff", "Revert This Change", "Close Change Inspector", "SQL Dialect for This File: PostgreSQL", "SQL Dialect for This File: DuckDB", "SQL Dialect for This File: SQLite", "SQL Dialect for This File: Follow Project Default", "Project SQL Dialect: PostgreSQL", "Project SQL Dialect: DuckDB", "Project SQL Dialect: SQLite", "Project SQL Dialect: Not Set", "Keymap…", "Keymap: IntelliJ (Default)", "Keymap: VS Code", "Reset All Keybindings"];
-    // A fresh session has AI Features off: of AI, only the setting is listed (and not even that without the ai feature).
+    let expected: Vec<&str> = vec!["Show / Hide Terminal", "New Terminal", "Focus Terminal", "Focus Editor", "Send Selection to Terminal", "Paste File Path to Terminal…", "Close Terminal Tab…", "Stop Terminal…", "Rename Terminal Tab…", "Restart Terminal", "Next Terminal Tab", "Previous Terminal Tab", "Copy Terminal Selection", "Find in Terminal…", "Open File…", "Open Folder…", "Open Recent Folder…", "Find File…", "Search in Project…", "Replace in Project…", "Rename Symbol…", "Apply Previewed Edits", "Cancel Edit Preview", "Find in File…", "Next Match", "Previous Match", "Close Find", "Find: Match Case", "Find: Whole Word", "Find: Regular Expression", "Replace", "Replace All", "List All Matches", "Toggle Replace", "Find: In Selection", "Find: Preserve Case", "Select All Matches", "Previous Search Term", "Next Search Term", "Find: Back to Editor", "Go to Line…", "Soft Wrap", "Relative Line Numbers", "Vim Editing", "macOS Word Motion", "Save When Leaving a File", "Search Everywhere: Letters in File Names", "Search Everywhere: Rank by Open and Recent Files", "Sticky Scroll", "Breadcrumbs", "Hierarchy Markers", "Focus Breadcrumbs", "File Outline", "Find Declaration…", "Rerun Search", "Close Results", "Show / Hide Results", "Stop Search", "Collapse / Expand All Results", "Next Result", "Previous Result", "Previous Results", "Next Results", "Back", "Forward", "Toggle Bookmark", "Set Bookmark Mnemonic…", "Show Bookmarks…", "Next Bookmark", "Previous Bookmark", "Recent Files…", "Recent Locations…", "Keep Tab Open", "Next Tab", "Previous Tab", "Reload", "Close Tab", "Close All Tabs", "Close Other Tabs", "Close Tabs to Left", "Close Tabs to Right", "Close Window", "New Project Tab", "Open Folder in New Project Tab…", "Close Project Tab", "Next Project Tab", "Previous Project Tab", "Projects Side by Side", "Quit All Windows", "Select All", "Copy", "Cut", "Paste", "Delete", "Read-only Mode", "Undo", "Redo", "Save", "Save As…", "New File", "New Scratch File…", "Scratch Files…", "New File in Explorer…", "New Folder in Explorer…", "Copy File Name", "Copy Full Path", "Copy Project-Relative Path", "Copy File / Folder", "Paste File / Folder…", "Cancel File Copy", "Show File / Folder Git History", "Rename in Explorer…", "Move in Explorer…", "Delete in Explorer…", "Delete Permanently in Explorer…", "Restore Last Deleted Entry", "Recover Unsaved Draft…", "Recheck Saved File", "Confirm Rechecked Save", "Resolve External Change…", "Copy Path", "Copy Path:Line", "Copy Reference", "Go to Test or Subject", "Create Test", "Run Test at Caret", "Run Tests in File", "Run Tests in Directory", "Run Tests", "Rerun Last Test Run", "Rerun Failed Tests", "Stop Test Run…", "Show Test Difference", "Show Test Results", "Next Test Failure", "Previous Test Failure", "Run Tests for Local Changes", "Run Tests for Branch Changes", "Open Lenz Diff on Test Value Mismatch", "Open in Editor", "Open with Default App", "Compare Saved Disk Inputs…", "Compare with Last Saved Version", "Close Saved Comparison", "Compare Selected Saved Disk Inputs", "Collapse", "Expand", "Collapse All", "Expand All", "Collapse Comments and Imports", "Extend Selection", "Shrink Selection", "Add Cursor Below", "Add Cursor Above", "Select Next Occurrence", "Collapse to Single Cursor", "Indent Selection", "Outdent Selection", "Toggle Comment", "Move Lines Up", "Move Lines Down", "Duplicate Lines Up", "Duplicate Lines Down", "Delete Line", "Change theme", "About Lenz Code", "AI Features", "Start Claude Code", "Ask Claude About This", "Ask Claude About This File or Folder", "First Stop", "Previous Stop", "Next Stop", "Last Stop", "Open or Close Stop", "Hide Stop", "Show Only This Line", "Show All Stops", "Go to Canvas", "Go to Code", "Show in Files", "Show as Canvas", "Close Walkthrough", "New Window", "Go to Definition", "Peek Definition", "Go to Type Definition", "Go to Implementation", "Go to Super", "Find Usages", "Call Hierarchy", "Call Hierarchy: Callers", "Call Hierarchy: Callees", "Type Hierarchy", "Type Hierarchy: Supertypes", "Type Hierarchy: Subtypes", "Quick Documentation", "Documentation on Hover", "Code Completion", "Parameter Info", "Show Quick Fixes…", "Next Problem", "Previous Problem", "Problems…", "Show / Hide Activity Log", "Copy Activity Log", "Clear Activity Log", "Check Project Syntax", "Cancel Project Syntax Check", "Format Document", "Format Selection", "Organize Imports", "Save Without Formatting", "Completion While Typing", "File Icons", "Inlay Hints: Types", "Inlay Hints: Parameter Names", "Semantic Highlighting", "Find Symbol (language server)…", "File Symbols (language server)", "Set Workspace Root…", "Language Server Status…", "Server Details…", "Copy Language Server Details", "Install Language Server…", "Start Installation", "Cancel Installation", "Choose Language Server Runtime…", "Maven Profiles…", "Activate the Maven Profile That Adds This File", "Restart Language Server", "Exclude Ruby Tooling Gems for This Project", "Reset LSP Settings for This Project", "Reuse Saved Declaration Index", "Rebuild Project Index", "Disable Language Server for This Folder", "Enable Language Server for This Folder", "Trust Project Tools in This Folder", "Stop Trusting Project Tools in This Folder", "Folder Trust…", "CSV: Table / Source", "CSV: Toggle Header Row", "CSV: Filter Selected Column…", "CSV: Sort Selected Column (Ascending / Descending / Source)", "CSV: Clear Filter", "CSV: Move Column Left", "CSV: Move Column Right", "CSV: Drop Selected Column", "CSV: Edit Selected Cell…", "Image Source / Rendered", "Markdown Source / Preview", "Open Markdown Preview to the Side", "Show in Source", "Follow Link", "Copy Code Block", "Show / Hide Explorer", "Select Opened File in Explorer", "Explorer: Folders First", "Explorer: All by Name", "Explorer: Always Select Opened File", "Git Branches…", "New Branch…", "Checkout Tag or Revision…", "Show Local Changes", "Compare with Branch, Tag or Revision…", "Compare with Base Branch", "Show Branch Changes", "Compare with Worktree…", "Resolve Conflicts in Lenz Diff", "Annotate with Git Blame", "Inline Blame", "Close Annotations", "Narrow Annotation Gutter", "Widen Annotation Gutter", "Show Commit…", "Show Diff", "Copy Revision", "Split Right", "Split Down", "Close Split", "Widen Explorer", "Narrow Explorer", "Make Results Taller", "Make Results Shorter", "Make Terminal Taller", "Make Terminal Shorter", "Enlarge Left / Top Pane", "Enlarge Right / Bottom Pane", "Focus Other Pane", "Move Tab to Other Pane", "Search Everywhere…", "Find Symbol…", "Find Action…", "Status details…", "Editing Preferences…", "Project Indentation: Tabs", "Project Indentation: 2 Spaces", "Project Indentation: 4 Spaces", "Project Indentation: EditorConfig and Language Defaults", "Format on Save for This Project", "SQL Dialect…", "Configure SQL Metadata…", "Connect SQL Metadata", "Refresh SQL Metadata", "Disconnect SQL Metadata", "Inspect Marked Change", "Show Change Diff", "Revert This Change", "Close Change Inspector", "SQL Dialect for This File: PostgreSQL", "SQL Dialect for This File: DuckDB", "SQL Dialect for This File: SQLite", "SQL Dialect for This File: Follow Project Default", "Project SQL Dialect: PostgreSQL", "Project SQL Dialect: DuckDB", "Project SQL Dialect: SQLite", "Project SQL Dialect: Not Set", "Keymap…", "Keymap: IntelliJ (Default)", "Keymap: VS Code", "Reset All Keybindings"];
+    // A fresh session has AI Features off: of AI, only the setting is listed (and not even that in a build without AI).
     let off: Vec<&str> = expected.iter().copied()
-        .filter(|l| !CommandId::ALL.iter().any(|id| id.label() == *l && (id.is_ai() || (*id == CommandId::AiFeatures && !cfg!(feature = "ai"))))).collect();
+        .filter(|l| !CommandId::ALL.iter().any(|id| id.label() == *l && (id.is_ai() || (*id == CommandId::AiFeatures && !AI)))).collect();
     assert_eq!(actions.iter().map(|a| a.label).collect::<Vec<_>>(), off);
     assert!(!s.state().ai_on());
     assert_eq!(s.state().setting(CommandId::AiFeatures), Some(false));
     s.dispatch(Command::SetAiFeatures(true));
-    assert_eq!(s.state().ai_on(), cfg!(feature = "ai"));
-    assert_eq!(s.actions().iter().map(|a| a.label).collect::<Vec<_>>(), if cfg!(feature = "ai") { expected } else { off });    assert_eq!(disabled(CommandId::FoldersFirst), Some("Already sorted this way"));
+    assert_eq!(s.state().ai_on(), AI);
+    assert_eq!(s.actions().iter().map(|a| a.label).collect::<Vec<_>>(), if AI { expected } else { off });
+    assert_eq!(disabled(CommandId::FoldersFirst), Some("Already sorted this way"));
     assert_eq!(disabled(CommandId::LocateFile), Some("No file is open"));
     assert_eq!(disabled(CommandId::RunTestsInDirectory), Some("No file is open"));
     assert_eq!(disabled(CommandId::WidenExplorer), Some("No folder or library is open"));
@@ -3358,7 +3341,7 @@ fn visible_find_is_admitted_when_background_analysis_submissions_are_saturated()
 }
 
 #[test]
-fn equal_version_numbers_in_different_buffers_cannot_share_analysis_results() {
+fn equal_version_numbers_in_different_buffers_cannot_share_analysis_canvass() {
     let d = tempfile::tempdir().unwrap();
     let a = write(d.path(), "a.rs", b"fn a() {}\n"); let b = write(d.path(), "b.rs", b"fn b() {}\n");
     let mut s = session(d.path());
@@ -4186,7 +4169,7 @@ fn large_encoded_sources_keep_their_existing_syntax_reduction() {
 }
 
 #[test]
-fn an_old_analysis_result_cannot_complete_a_reopened_view_request() {
+fn an_old_analysis_canvas_cannot_complete_a_reopened_view_request() {
     let d = tempfile::tempdir().unwrap();
     let file = write(d.path(), "again.rs", b"fn current() {}\n");
     let mut s = session(d.path());
@@ -4470,15 +4453,8 @@ fn titles(s: &Session) -> Vec<String> {
     s.state().tabs().iter().map(|t| format!("{}{}{}", t.title(), if t.retained() { "" } else { "~" }, if s.state().active().is_some_and(|a| a.id() == t.id()) { "*" } else { "" })).collect()
 }
 
-/// The tab of the only result of an Agent, and the pane that shows one.
-#[cfg(feature = "ai")]
-fn result_tab(s: &Session) -> Option<&Tab> { s.state().tabs().iter().find(|t| t.is_result()) }
-
-#[cfg(feature = "ai")]
-fn result_pane(s: &Session) -> Option<u8> { (0..2).find(|pane| s.state().shown(*pane).is_some_and(Tab::is_result)) }
-
-/// Goes from an Agent's result back to the open file `name`, where the caret was left.
-#[cfg(feature = "ai")]
+/// Goes from a canvas back to the open file `name`, where the caret was left.
+#[cfg(all(feature = "ai", unix))]
 fn back(s: &mut Session, name: &str) {
     let tab = s.state().tabs.iter().find(|t| t.source.ends_with(name)).map(|t| t.id).unwrap_or_else(|| panic!("{name} is open"));
     open(s, Command::ActivateTab(tab), name);
@@ -10688,8 +10664,8 @@ fn transient_layout_uses_the_existing_worker_and_rejects_completion_after_cancel
 #[test]
 fn task_submenus_preserve_commands_and_have_one_level_of_parents() {
     use crate::{actions::CommandGroup, chrome::MenuTarget};
-    // With AI Features off (the default) and on: off, the setting is the application menu's only AI row.
-    for on in [false, cfg!(feature = "ai")] {
+    // With AI Features off (the default) and on.
+    for on in [false, AI] {
     let dir = tempfile::tempdir().unwrap();
     let mut s = session(dir.path());
     if on { s.dispatch(Command::SetAiFeatures(true)); }
@@ -10698,16 +10674,11 @@ fn task_submenus_preserve_commands_and_have_one_level_of_parents() {
     let line = root.iter().position(|t| *t == MenuTarget::Separator).unwrap();
     assert_eq!(root[line - 1], MenuTarget::AllCommands);
     assert!(!root.contains(&MenuTarget::Group(CommandGroup::Application)));
-    let ai: &[MenuTarget] = match (cfg!(feature = "ai"), on) {
-        (false, _) => &[],
-        (true, false) => &[MenuTarget::Run(CommandId::AiFeatures)],
-        (true, true) => &[MenuTarget::Run(CommandId::AiFeatures), MenuTarget::Run(CommandId::AiAgents), MenuTarget::Run(CommandId::ReloadAgents)],
-    };
-    let expected: Vec<MenuTarget> = [MenuTarget::Run(CommandId::ChooseTheme), MenuTarget::Run(CommandId::About)].into_iter().chain(ai.iter().cloned())
+    let expected: Vec<MenuTarget> = [MenuTarget::Run(CommandId::ChooseTheme), MenuTarget::Run(CommandId::About)].into_iter().chain(AI.then_some(MenuTarget::Run(CommandId::AiFeatures)))
         .chain([MenuTarget::Group(CommandGroup::Keybindings), MenuTarget::Run(CommandId::CloseWindow), MenuTarget::Run(CommandId::QuitAll)]).collect();
     assert_eq!(root[line + 1..], expected);
     for group in CommandGroup::ALL {
-        // A submenu with no command in this build (Lineage without the ai feature) is not offered.
+        // A submenu with no command in this build (Canvas without the ai feature) is not offered.
         if !s.group_shown(group) {
             assert!(group.parent().is_some_and(|p| s.menu(Some(p)).iter().all(|r| r.target != MenuTarget::Group(group))));
             continue;
@@ -10721,7 +10692,7 @@ fn task_submenus_preserve_commands_and_have_one_level_of_parents() {
         let rows = s.menu(Some(group));
         for id in CommandId::ALL.into_iter().filter(|id| id.group() == group) {
             let row = rows.iter().find(|r| r.target == MenuTarget::Run(id));
-            if id.is_ai() && !on || (id == CommandId::AiFeatures && !cfg!(feature = "ai")) {
+            if id.is_ai() && !on || (id == CommandId::AiFeatures && !AI) {
                 assert!(row.is_none(), "{id:?} stays out of the menus while AI is off");
                 continue;
             }

@@ -5,7 +5,7 @@ use super::*;
 use super::companion::{shows, with_claude};
 use crate::canvas::CanvasLayout;
 use code_core::agent::canvas::chart::{Face, Plate, StopBox};
-use code_core::agent::canvas::{CanvasId, Owner};
+use code_core::agent::canvas::CanvasId;
 use code_core::agent::canvas::page::Hit;
 use code_core::session::canvas_demo::{total, way, CART, ORDERS};
 use code_core::session::{CanvasCommand, StandInClaude};
@@ -79,7 +79,7 @@ fn gui_a_canvas_steps_with_keys_and_mouse(cx: &mut TestAppContext) {
     v.simulate_resize(size(px(1100.0), px(900.0)));
     assert!(canvases(&mut v, &f).is_empty(), "nothing shows before Claude draws");
     shows(&mut v, &f, &mut claude, &total());
-    choose_menu_command(&mut v, &f, CommandId::FocusAgentPanel);
+    choose_menu_command(&mut v, &f, CommandId::GoToCanvas);
     let l = canvas(&mut v, &f);
     assert!(f.view.read_with(&v, |r, _| r.result_keys() && r.tab_hits.len() == 2 && r.crumb_hits.is_empty()), "a tab beside cart.rb's takes the keys");
     let pane = f.view.read_with(&v, |r, _| r.panes[0].text);
@@ -128,7 +128,7 @@ fn gui_a_canvas_steps_with_keys_and_mouse(cx: &mut TestAppContext) {
     opened(cx, &f, "orders.rb");
     f.view.update(&mut v, |r, cx| r.show_result(cx));
     assert_eq!(state(&v, &f), (0, vec![0, 3], 0));
-    press(&mut v, &f, CommandId::OpenResultCode);
+    press(&mut v, &f, CommandId::OpenCanvasCode);
     opened(cx, &f, "orders.rb");
     f.view.update(&mut v, |r, cx| r.show_result(cx));
     draw(&mut v);
@@ -142,7 +142,7 @@ fn gui_a_canvas_steps_with_keys_and_mouse(cx: &mut TestAppContext) {
     assert!(f.view.read_with(&v, |r, _| r.result_keys()));
     choose_menu_command(&mut v, &f, CommandId::Close);
     settle(cx, &f, |r| r.session().state().loading().is_none());
-    assert!(canvases(&mut v, &f).is_empty() && f.view.read_with(&v, |r, _| !r.result_keys() && r.session().state().tabs().iter().all(|t| !t.is_result())));
+    assert!(canvases(&mut v, &f).is_empty() && f.view.read_with(&v, |r, _| !r.result_keys() && r.session().state().tabs().iter().all(|t| !t.is_canvas())));
     unchanged(cx, &f, &root);
 }
 
@@ -183,7 +183,7 @@ fn gui_two_panes_show_two_canvases(cx: &mut TestAppContext) {
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(1700.0), px(600.0)));
     for canvas in [way("how-add", "How an item is added", 12), way("how-pay", "How it is paid", 4)] { shows(&mut v, &f, &mut claude, &canvas); }
-    let show = |v: &mut VisualTestContext, name: &str| f.view.update(v, |r, cx| r.dispatch(Command::ShowCanvas(CanvasId { owner: Owner::Window, name: name.into() }), cx));
+    let show = |v: &mut VisualTestContext, name: &str| f.view.update(v, |r, cx| r.dispatch(Command::ShowCanvas(CanvasId(name.into())), cx));
     // Both have a tab: one that is new opens where a canvas shows.
     for name in ["how-pay", "how-add"] { show(&mut v, name); }
     f.view.update(&mut v, |r, cx| { r.leave_panels(cx); r.dispatch(Command::Split(Split::Columns), cx); r.dispatch(Command::FocusPane(0), cx); });

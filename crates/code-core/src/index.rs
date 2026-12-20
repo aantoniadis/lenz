@@ -381,30 +381,6 @@ impl DeclIndex {
             && i.decl.first_line <= line && line <= i.decl.last_line).cloned()
     }
 
-    /// The innermost function or method (or JS component) in `path` whose lines hold `line` (0-based).
-    pub fn function_at(&self, path: &str, line: u32) -> Option<Indexed> {
-        self.files.get(path)?.1.iter().filter(|i| (method_like(i.decl.kind) || i.decl.kind == highlight::DeclKind::Component)
-            && i.decl.first_line <= line && line <= i.decl.last_line).min_by_key(|i| i.decl.last_line - i.decl.first_line).cloned()
-    }
-
-    /// The innermost class, module, object, interface or Rust impl in `path` whose lines hold `line` (0-based), else
-    /// the owner of the method there (a Rust struct owns the methods of its impls), with the lines (0-based) it and the
-    /// methods it owns cover.
-    pub fn class_at(&self, path: &str, line: u32) -> Option<(Indexed, (u32, u32))> {
-        let items = &self.files.get(path)?.1;
-        let class = |i: &Indexed| type_like(i.decl.kind) || i.decl.kind == highlight::DeclKind::Impl;
-        let holds = |i: &Indexed| i.decl.first_line <= line && line <= i.decl.last_line;
-        let span = |(_, i): &(usize, &Indexed)| i.decl.last_line - i.decl.first_line;
-        let (at, found) = items.iter().enumerate().filter(|(_, i)| class(i) && holds(i)).min_by_key(span).or_else(|| {
-            let (_, method) = items.iter().enumerate().filter(|(_, i)| method_like(i.decl.kind) && holds(i)).min_by_key(span)?;
-            let owner = method.decl.parent? as usize;
-            items.get(owner).filter(|o| class(o)).map(|o| (owner, o))
-        })?;
-        let owned = items.iter().filter(|i| i.decl.parent == Some(at as u32));
-        let lines = owned.fold((found.decl.first_line, found.decl.last_line), |(a, b), i| (a.min(i.decl.first_line), b.max(i.decl.last_line)));
-        Some((found.clone(), lines))
-    }
-
     /// The type and module declarations named `name` (a reopened class gives one per file that opens it).
     pub fn types_named(&self, name: &str) -> Vec<Found> {
         self.related(&self.types, name, RELATION_LIMIT, |_, d| type_like(d.decl.kind) && &*d.decl.name == name)

@@ -1,34 +1,9 @@
-//! What agents answer with, after Lenz has checked it: a [`lineage::Lineage`], a [`sketch::Sketch`] or a chat
-//! [`answer::Answer`], every part anchored to lines of the project. The model claims, Lenz checks:
-//! - An agent submits JSON matching a schema generated from the submission types ([`lineage::schema`],
-//!   [`sketch::schema`]).
-//! - Lenz resolves every anchor against the project's current text ([`Snapshot`]) and refuses the submission with
-//!   problems the agent can fix ([`Refusal`]).
-//! - Lenz decides Verified or Claimed from its own evidence ([`lineage::Evidence`]), never from the agent.
-//! - A checked result keeps a hash of the text under each anchor, so [`Check`] later says which parts
-//!   an edit has moved or made stale. Results serialize in a versioned format ([`FORMAT`]) for a later Save As.
-pub mod answer;
-pub mod canvas;
-pub mod lineage;
-pub mod recording;
-pub mod sketch;
-
+//! Places in the project, as lines of a file. Claude names them, Lenz resolves each against the project's current text
+//! ([`Snapshot`]) and keeps a hash of the lines, so [`Check`] later says whether an edit moved them or made them stale.
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
-
-/// The version of the saved result format; a reader refuses others.
-pub const FORMAT: u32 = 1;
-
-/// The largest submission Lenz reads; a bigger one is refused before parsing.
-pub const MAX_SUBMISSION_BYTES: usize = 256 * 1024;
-
-/// The most problems one refusal lists; the agent fixes those first.
-const MAX_PROBLEMS: usize = 20;
 
 /// The project's current text, as the editor has it (unsaved edits included).
 pub trait Snapshot {
@@ -37,7 +12,7 @@ pub trait Snapshot {
 }
 
 /// Lines `start..=end` of a file, counted from 1.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Anchor {
     /// The file, relative to the project folder, with / separators: `src/cart.ts`.
     pub file: String,
@@ -46,12 +21,11 @@ pub struct Anchor {
     /// The last line, inclusive: `start` for one line.
     pub end: u32,
     /// The name of the variable, parameter, field, method or class this is about, as written on these lines.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub symbol: Option<String>,
 }
 
 /// Lines `start..=end` of a file the context names, counted from 1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lines {
     /// The first line, counted from 1.
     pub start: u32,
@@ -60,13 +34,12 @@ pub struct Lines {
 }
 
 /// An anchor Lenz resolved, with a hash of the text it pointed at then.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Pinned {
     pub anchor: Anchor,
     /// FNV-1a of the anchored lines joined by `\n`, as 16 hex digits, after a [`TWICE`] where the file had them twice.
     pub hash: String,
     /// FNV-1a of the first of them: finds where they moved to without hashing them at every line of the file.
-    #[serde(default)]
     pub first: Option<u64>,
 }
 
@@ -124,7 +97,7 @@ impl Check<'_> {
 
     /// `anchor` pinned for later checks, with how it stands now: against `hash`, or the lines as they are when nothing
     /// was kept of them. None when neither can be told.
-    fn adopt(&mut self, anchor: &Anchor, hash: Option<&str>) -> Option<(Pinned, Fresh)> {
+    pub fn adopt(&mut self, anchor: &Anchor, hash: Option<&str>) -> Option<(Pinned, Fresh)> {
         let (start, len) = ((anchor.start as usize).checked_sub(1)?, anchor.end.checked_sub(anchor.start)? as usize + 1);
         let hash = match hash { Some(hash) => hash.to_owned(), None => {
             let Split { text, lines, .. } = self.split(&anchor.file)?;
@@ -160,135 +133,16 @@ impl Check<'_> {
     }
 }
 
-/// How sure Lenz is of a node, edge or Sketch line.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Support {
-    /// The language server or an index confirms it.
-    Verified,
-    /// Only the model says so.
-    Claimed,
-}
-
-/// A value shown beside code.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Value {
-    pub text: String,
-    pub kind: ValueKind,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ValueKind {
-    /// Proposed by the model as an example.
-    Illustrative,
-    /// Observed in a Recording.
-    Recorded,
-}
-
-impl Value {
-    pub fn illustrative(text: impl Into<String>) -> Value { Value { text: text.into(), kind: ValueKind::Illustrative } }
-}
-
-/// A submission Lenz did not accept, with what to fix, each prefixed by the field it is about.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Refusal {
-    pub what: &'static str,
-    pub problems: Vec<String>,
-}
-
-impl std::fmt::Display for Refusal {
-    /// The text the agent receives as the tool's error.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        writeln!(f, "Lenz did not accept this {}. Fix these and {} it again:", self.what, if self.what == canvas::WHAT { "draw" } else { "submit" })?;
-        for problem in self.problems.iter().take(MAX_PROBLEMS) { writeln!(f, "- {problem}")?; }
-        if self.problems.len() > MAX_PROBLEMS { writeln!(f, "- and {} more", self.problems.len() - MAX_PROBLEMS)?; }
-        Ok(())
-    }
-}
-
-/// Reads a submission of type `T`, refusing oversized or malformed JSON with serde's message (it names the field
-/// and position).
-fn parse<T: serde::de::DeserializeOwned>(json: &str, what: &'static str) -> Result<T, Refusal> { parse_within(json, what, MAX_SUBMISSION_BYTES) }
-
-/// [`parse`] for a submission of at most `max` bytes.
-fn parse_within<T: serde::de::DeserializeOwned>(json: &str, what: &'static str, max: usize) -> Result<T, Refusal> {
-    let refuse = |problem: String| Refusal { what, problems: vec![problem] };
-    if json.len() > max {
-        return Err(refuse(format!("the submission is {} KiB; keep it under {} KiB", json.len() / 1024, max / 1024)));
-    }
-    serde_json::from_str(json).map_err(|e| refuse(format!("the JSON does not match the schema: {e}")))
-}
-
-/// The JSON schema of a submission type, every definition inlined: small and local models follow a flat schema
-/// best, and some tool-calling endpoints refuse `$ref`.
-pub(crate) fn schema_of<T: JsonSchema>() -> serde_json::Value {
-    let generator = schemars::generate::SchemaSettings::draft07().with(|s| { s.inline_subschemas = true; }).into_generator();
-    let mut schema = generator.into_root_schema_for::<T>().to_value();
-    if let Some(object) = schema.as_object_mut() { object.remove("$schema"); object.remove("definitions"); }
-    schema
-}
-
-/// Problems found while checking one submission.
-#[derive(Default)]
-struct Problems(Vec<String>);
-
-impl Problems {
-    fn add(&mut self, place: &str, problem: impl std::fmt::Display) { self.0.push(format!("{place}: {problem}")); }
-
-    /// `text` is present and short enough: `max` characters, on one line unless `lines`.
-    fn text(&mut self, place: &str, text: &str, max: usize, lines: bool) {
-        let count = text.chars().count();
-        if text.trim().is_empty() { self.add(place, "must not be empty"); }
-        else if count > max { self.add(place, format!("{count} characters; keep it to {max}")); }
-        else if !lines && text.contains('\n') { self.add(place, "keep it to one line"); }
-    }
-
-    fn finish<T>(self, what: &'static str, value: T) -> Result<T, Refusal> {
-        if self.0.is_empty() { Ok(value) } else { Err(Refusal { what, problems: self.0 }) }
-    }
-}
-
-/// Resolves `anchor` against `snapshot`: a project file, existing lines and, when named, a symbol written on them.
-fn pin(anchor: &Anchor, place: &str, snapshot: &dyn Snapshot, problems: &mut Problems) -> Option<Pinned> {
-    let file = &anchor.file;
-    if !project_relative(file) {
-        problems.add(&format!("{place}.file"), outside(file));
-        return None;
-    }
-    let Some(text) = snapshot.text(file) else {
-        problems.add(&format!("{place}.file"), not_there(file));
-        return None;
-    };
-    let lines: Vec<&str> = text.lines().collect();
-    let Some(span) = span(&lines, anchor.start, anchor.end) else {
-        let range = if anchor.start == anchor.end { format!("line {} does", anchor.start) } else { format!("lines {}–{} do", anchor.start, anchor.end) };
-        let why = if anchor.start == 0 { "lines count from 1".to_owned() }
-            else if anchor.end < anchor.start { "end comes before start".to_owned() }
-            else { format!("{file} has {} lines", lines.len()) };
-        problems.add(place, format!("{range} not exist: {why}"));
-        return None;
-    };
-    if let Some(symbol) = &anchor.symbol {
-        let name = short_name(symbol);
-        if !span.iter().any(|line| mentions(line, name)) {
-            problems.add(&format!("{place}.symbol"), format!("{symbol} is not written on lines {}–{}; {}", anchor.start, anchor.end, written(&lines, name, file)));
-            return None;
-        }
-    }
-    Some(Pinned { anchor: anchor.clone(), hash: kept_hash(&lines, span), first: span.first().map(|line| fnv1a([*line])) })
-}
-
 /// Where else `file` writes `name`, for a refusal.
-fn written(lines: &[&str], name: &str, file: &str) -> String {
+pub(crate) fn written(lines: &[&str], name: &str, file: &str) -> String {
     let elsewhere: Vec<String> = lines.iter().enumerate().filter(|(_, l)| mentions(l, name)).map(|(i, _)| (i + 1).to_string()).take(5).collect();
     if elsewhere.is_empty() { format!("it is not in {file}") } else { format!("{file} has it on line {}", elsewhere.join(", ")) }
 }
 
 pub(crate) fn outside(file: &str) -> String { format!("{file:?} is not a path inside the project; give it relative to the project folder, like src/cart.ts") }
-fn not_there(file: &str) -> String { format!("{file} is not in the project; check the path with the project's search tools") }
+pub(crate) fn not_there(file: &str) -> String { format!("{file} is not in the project; check the path") }
 
-/// `file` is a path inside the project as agents give it: relative, `/`-separated, never leaving the folder.
+/// `file` is a path inside the project as Claude gives it: relative, `/`-separated, never leaving the folder.
 pub(crate) fn project_relative(file: &str) -> bool {
     !(file.is_empty() || file.starts_with('/') || file.contains('\\') || file.split('/').any(|part| part == ".." || part.is_empty())
         || file.chars().nth(1) == Some(':'))
@@ -307,20 +161,20 @@ pub fn project_path(root: &Path, file: &str) -> Result<PathBuf, String> {
 }
 
 /// Lines `start..=end` (from 1) of `lines`.
-fn span<'a, 'b>(lines: &'b [&'a str], start: u32, end: u32) -> Option<&'b [&'a str]> {
+pub(crate) fn span<'a, 'b>(lines: &'b [&'a str], start: u32, end: u32) -> Option<&'b [&'a str]> {
     if start == 0 || end < start { return None; }
     lines.get(start as usize - 1..end as usize)
 }
 
 /// The part of a qualified name that is written at its use: `Cart::add` → `add`, `self.qty` → `qty`.
-fn short_name(symbol: &str) -> &str {
+pub(crate) fn short_name(symbol: &str) -> &str {
     let symbol = symbol.trim().trim_end_matches("()");
     let cut = ["::", ".", "#", "->"].iter().filter_map(|sep| symbol.rfind(sep).map(|i| i + sep.len())).max().unwrap_or(0);
     symbol.get(cut..).map(str::trim).filter(|s| !s.is_empty()).unwrap_or(symbol)
 }
 
 /// `line` names `name` as a whole word (sigils such as `@`, `$` and `:` belong to the name).
-fn mentions(line: &str, name: &str) -> bool {
+pub(crate) fn mentions(line: &str, name: &str) -> bool {
     if name.is_empty() { return false; }
     let word = |c: char| c.is_alphanumeric() || c == '_';
     line.match_indices(name).any(|(i, _)| {
@@ -330,10 +184,7 @@ fn mentions(line: &str, name: &str) -> bool {
     })
 }
 
-/// FNV-1a of `text`, as 16 hex digits: names for files that hold results.
-pub(crate) fn fnv(text: &str) -> String { hash(&[text]) }
-
-/// FNV-1a over `lines` joined by `\n`: stable across Lenz versions, unlike `std`'s hasher, since results are saved.
+/// FNV-1a over `lines` joined by `\n`: stable across Lenz versions, unlike `std`'s hasher, since a canvas keeps it.
 fn fnv1a<'a>(lines: impl IntoIterator<Item = &'a str>) -> u64 {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for (i, line) in lines.into_iter().enumerate() {
@@ -346,13 +197,13 @@ fn fnv1a<'a>(lines: impl IntoIterator<Item = &'a str>) -> u64 {
 }
 
 /// [`fnv1a`] as 16 hex digits.
-fn hash(lines: &[&str]) -> String { format!("{:016x}", fnv1a(lines.iter().copied())) }
+pub(crate) fn hash(lines: &[&str]) -> String { format!("{:016x}", fnv1a(lines.iter().copied())) }
 
 /// Stands before the hash of lines that their file had more than once: where one of them went cannot be told.
 const TWICE: char = '~';
 
 /// [`hash`] of `span`, at least one line of `lines`, marked if they have it twice.
-fn kept_hash(lines: &[&str], span: &[&str]) -> String {
+pub(crate) fn kept_hash(lines: &[&str], span: &[&str]) -> String {
     let twice = lines.windows(span.len().max(1)).filter(|other| *other == span).nth(1).is_some();
     format!("{}{}", if twice { TWICE.to_string() } else { String::new() }, hash(span))
 }
@@ -383,53 +234,24 @@ pub(crate) mod tests {
 
     const RUBY: &str = "class Cart\n  def add(item, qty)\n    @items << [item, qty]\n  end\n\n  def empty?\n    @items.empty?\n  end\nend\n";
 
-    fn check(anchor: &Anchor, files: &Files) -> Result<Pinned, Vec<String>> {
-        let mut problems = Problems::default();
-        pin(anchor, "anchor", files, &mut problems).ok_or(problems.0)
-    }
-
-    #[test]
-    fn anchors_resolve_to_existing_lines_and_name_what_is_written_there() {
-        let files = Files::new(&[("app/cart.rb", RUBY)]);
-        assert!(check(&at("app/cart.rb", 2, 3, Some("qty")), &files).is_ok());
-        assert!(check(&at("app/cart.rb", 3, 3, Some("Cart#@items")), &files).is_ok(), "a sigil belongs to the name");
-        assert!(check(&at("app/cart.rb", 6, 6, Some("empty?")), &files).is_ok());
-        assert_eq!(check(&at("app/cart.rb", 9, 12, None), &files), Err(vec!["anchor: lines 9–12 do not exist: app/cart.rb has 9 lines".into()]));
-        assert_eq!(check(&at("app/cart.rb", 0, 0, None), &files), Err(vec!["anchor: line 0 does not exist: lines count from 1".into()]));
-        assert_eq!(check(&at("app/cart.rb", 3, 2, None), &files), Err(vec!["anchor: lines 3–2 do not exist: end comes before start".into()]));
-        assert_eq!(check(&at("app/cart.rb", 6, 6, Some("item")), &files),
-            Err(vec!["anchor.symbol: item is not written on lines 6–6; app/cart.rb has it on line 2, 3".into()]));
-        assert_eq!(check(&at("app/cart.rb", 2, 2, Some("it")), &files).unwrap_err()[0], "anchor.symbol: it is not written on lines 2–2; it is not in app/cart.rb",
-            "a part of a word is not the word");
-        // `?` stays outside a name: Ruby's `empty?` then also matches `empty`, but Rust's `qty?` and TypeScript's
-        // `qty?.x` match `qty`; a check that refuses errs on the side of accepting
-        assert!(check(&at("app/cart.rb", 7, 7, Some("empty")), &files).is_ok());
-        assert_eq!(check(&at("app/gone.rb", 1, 1, None), &files), Err(vec!["anchor.file: app/gone.rb is not in the project; check the path with the project's search tools".into()]));
-        for path in ["/etc/passwd", "../x.rb", "app//cart.rb", "app\\cart.rb", "C:/x.rb", ""] {
-            assert!(check(&at(path, 1, 1, None), &files).unwrap_err()[0].contains("is not a path inside the project"), "{path}");
-        }
-    }
-
     /// The last one left of two alike is as likely the other.
     #[test]
     fn lines_that_stood_twice_are_not_followed_to_the_other_place() {
         let text = "def pay\n  cart.save!\nend\ndef cancel\n  cart.save!\nend\n";
         let before = Files::new(&[("app/orders.rb", text)]);
         let first = at("app/orders.rb", 2, 2, None);
-        let pinned = check(&first, &before).unwrap();
+        let (pinned, fresh) = Check::new(&before).adopt(&first, None).unwrap();
         let edited = Files::new(&[("app/orders.rb", &text.replacen("save!", "save", 1))]);
-        assert_eq!(Check::new(&before).of(&pinned), Fresh::Current);
+        assert_eq!((fresh, Check::new(&before).of(&pinned)), (Fresh::Current, Fresh::Current));
         assert_eq!(Check::new(&edited).of(&pinned), Fresh::Stale, "line 5 is another call");
-        let (adopted, fresh) = Check::new(&before).adopt(&first, None).unwrap();
-        assert_eq!((fresh, Check::new(&edited).of(&adopted)), (Fresh::Current, Fresh::Stale), "nor when Lenz reads the lines itself");
         assert_eq!(Check::new(&edited).adopt(&first, Some(&pinned.hash)).unwrap().1, Fresh::Stale, "nor once it was kept");
     }
 
     #[test]
     fn a_pinned_anchor_is_current_moved_by_edits_above_it_or_stale() {
         let mut files = Files::new(&[("app/cart.rb", RUBY)]);
-        let pinned = check(&at("app/cart.rb", 6, 7, None), &files).unwrap();
-        // One saved before Lenz kept the first line's hash is followed all the same.
+        let (pinned, _) = Check::new(&files).adopt(&at("app/cart.rb", 6, 7, None), None).unwrap();
+        // One that was stale when it was adopted has no hash of its first line; it is followed all the same.
         let older = Pinned { first: None, ..pinned.clone() };
         let fresh = |files: &Files| {
             let fresh = Check::new(files).of(&pinned);
@@ -449,7 +271,7 @@ pub(crate) mod tests {
         assert_eq!(fresh(&twice), Fresh::Stale);
         assert_eq!(hash(&["a", "b"]), hash(&["a", "b"]));
         assert_ne!(hash(&["a", "b"]), hash(&["ab"]));
-        assert_eq!(hash(&["Lenz"]), "a5a87fb4bb5f35a2", "FNV-1a, stable across versions: saved results keep it");
+        assert_eq!(hash(&["Lenz"]), "a5a87fb4bb5f35a2", "FNV-1a, stable across versions: a canvas keeps it");
     }
 
     #[test]
@@ -478,15 +300,5 @@ pub(crate) mod tests {
         assert!(mentions("let total = qty * price;", "qty"));
         assert!(!mentions("let quantity = 1;", "qty") && !mentions("qty2 = 1", "qty") && !mentions("x_qty = 1", "qty"));
         assert!(mentions("  echo \"$TOTAL\"", "$TOTAL") && mentions("界 = 1", "界"));
-    }
-
-    #[test]
-    fn a_refusal_lists_what_to_fix_and_caps_its_length() {
-        let refusal = Refusal { what: "Lineage", problems: (1..=23).map(|i| format!("p{i}")).collect() };
-        let text = refusal.to_string();
-        assert!(text.starts_with("Lenz did not accept this Lineage. Fix these and submit it again:\n- p1\n"));
-        assert!(text.contains("- p20\n- and 3 more\n") && !text.contains("p21"));
-        let big = format!("{{\"x\": \"{}\"}}", "a".repeat(MAX_SUBMISSION_BYTES));
-        assert!(parse::<serde_json::Value>(&big, "Sketch").unwrap_err().problems[0].contains("keep it under 256 KiB"));
     }
 }

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::wire::Request;
 use super::{Event, FileProblems, Note, Shared};
-use crate::result::{canvas, schema_of};
+use crate::canvas;
 
 /// MCP versions Lenz answers, newest first; a client asking for another gets the newest.
 const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -37,7 +37,7 @@ fn tool() -> Value {
     json!({
         "name": TOOL,
         "description": format!("{WHEN}\n{HOW}"),
-        "inputSchema": schema_of::<canvas::Drawing>(),
+        "inputSchema": canvas::schema(),
         "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false },
         // Claude Code otherwise lists only the tool's name, and the model has to look for it first.
         "_meta": { "anthropic/alwaysLoad": true },

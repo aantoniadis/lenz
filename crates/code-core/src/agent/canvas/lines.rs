@@ -2,8 +2,7 @@
 //! through them, and the lane of each. It depends on the document alone: a stop that opens or is hidden moves no line.
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use lenz_agent::result::canvas::{Canvas, Kind};
-use lenz_agent::result::lineage::EdgeKind;
+use lenz_agent::canvas::{Canvas, EdgeKind, Kind};
 
 /// The most lines side by side that a reader can follow.
 pub const MAX_LANES: usize = 12;

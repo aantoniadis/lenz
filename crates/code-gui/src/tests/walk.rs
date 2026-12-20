@@ -177,7 +177,7 @@ fn gui_next_walks_through_both_files(cx: &mut TestAppContext) {
     assert_eq!((state(&mut v, f), typing(&v)), ((Some("4".into()), here, 5), true));
 
     press(&mut v, f, WalkCommand::ShowAsCanvas);
-    assert!(on(&mut v, f).is_none() && f.view.read_with(&v, |r, _| r.session().state().result_active()));
+    assert!(on(&mut v, f).is_none() && f.view.read_with(&v, |r, _| r.session().state().canvas_active()));
     run(&mut v, f, CommandId::ShowInFiles);
     settle(&mut v, f, active_is("checkout.py"));
     press(&mut v, f, WalkCommand::Close);

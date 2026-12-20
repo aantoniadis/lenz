@@ -1,17 +1,14 @@
-//! Canvases in the window: a trace's and the ones an Agent draws in a chat, one in each pane that shows one. What stands
+//! Canvases in the window: the ones Claude Code draws, one in each pane that shows one. What stands
 //! where on the page comes from the core ([`code_core::agent::canvas::chart`]), as do its colours
 //! ([`code_core::agent::canvas::hues`]) and what the keys do. Here are the measure of the fonts, the header, the scroll, the
 //! presses and the painting. A page is laid out once for a width and kept until the canvas changes.
 use super::*;
-use super::sketch::{rect, Sketched};
 use code_core::agent::canvas::chart::{Area, Chart, Columns, Face, Mark, Measure, Piece, Plate, Sheet, StopBox, Tone, chart};
 use code_core::agent::canvas::hues::Inks;
 use code_core::agent::canvas::page::{Act, Hit, Page, Placed};
 use code_core::agent::canvas::{CanvasView, Step};
-use code_core::agent::canvas::chart::code::WIDEST;
-use code_core::agent::sketch::SketchView;
-use code_core::session::{CanvasPane, SketchCommand};
-use gpui::{BorderStyle, PathBuilder, TextSystem, point};
+use code_core::session::CanvasPane;
+use gpui::{BorderStyle, PathBuilder, TextSystem, point, size};
 use lenz_content::theme::{Palette, mix};
 use lenz_content::wrap;
 use lenz_gpui::markdown::{READING_SANS, READING_SERIF, panel, register_reading_font, rounded};
@@ -19,7 +16,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
 
 /// The page's measures that the core's do not have, at the editor's default font size: its left, right and top padding, the
 /// header's rows and what stands between them.
@@ -28,16 +24,19 @@ const RIGHT: f32 = 32.;
 const TOP: f32 = 22.;
 const UNDER: f32 = 12.;
 const TITLE: (f32, f32) = (21., 28.);
-const SMALL: (f32, f32) = (12.5, 18.);
 const LABEL: (f32, f32) = (13., 30.);
 const GAP: f32 = 10.;
 const ROWS: f32 = 8.;
+/// The header is at most this wide, however wide the pane.
+const WIDEST: f32 = 1180.;
 /// A button's padding beside words and beside a sign alone, and the sign's size.
 const PAD: f32 = 11.;
 const PAD_SIGN: f32 = 8.;
 const SIGN: f32 = 14.;
 /// What a sign takes before a label.
 const SIGN_ROOM: f32 = 21.;
+
+pub(super) fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<Pixels> { Bounds { origin: point(px(x), px(y)), size: size(px(w.max(0.0)), px(h.max(0.0))) } }
 
 /// The fonts of a canvas: Plex Sans, also at 600; Literata; the editor's own, also at 600.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -123,9 +122,9 @@ impl Measure for Letters {
     fn wrap(&self, face: Face, text: &str, room: f32) -> Vec<std::ops::Range<usize>> { self.rows(Set::of(face), face.size().0, text, room) }
 }
 
-/// A row of text of the header or of a trace that has no answer yet; its place is the window's.
+/// A row of text of the header; its place is the window's.
 #[derive(Clone, Debug)]
-pub(super) struct Line { x: f32, y: f32, size: (f32, f32), strong: bool, tone: Tone, pub text: String }
+struct Line { x: f32, y: f32, size: (f32, f32), strong: bool, tone: Tone, text: String }
 
 /// A button of the header: where, what it does, its words or none for an arrow, and whether it can run now.
 pub(super) type Button = (Bounds<Pixels>, CommandId, Option<&'static str>, bool);
@@ -138,13 +137,9 @@ pub(super) struct CanvasLayout {
     /// It has the keys.
     pub focused: bool,
     pub zoom: f32,
-    pub title: Vec<Line>,
+    title: Vec<Line>,
     /// Which stop of how many, and how many are hidden.
     said: Vec<Line>,
-    /// What there is to know of a trace's answer, or what a trace without one says.
-    pub told: Vec<Line>,
-    /// The line of `told` that a light moves over, and since when.
-    live: Option<Duration>,
     pub buttons: Vec<Button>,
     /// Where the stops are; they scroll there.
     pub body: Bounds<Pixels>,
@@ -152,8 +147,6 @@ pub(super) struct CanvasLayout {
     pub placed: Placed,
     /// The stop the user is on.
     at: usize,
-    /// A Sketch has a page of its own kind in the body.
-    pub sketch: Option<Sketched>,
 }
 
 impl CanvasLayout {
@@ -161,8 +154,6 @@ impl CanvasLayout {
     pub fn title(&self) -> String { self.title.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join(" ") }
     #[cfg(test)]
     pub fn said(&self) -> Vec<String> { self.said.iter().map(|l| l.text.clone()).collect() }
-    #[cfg(test)]
-    pub fn told(&self) -> Vec<String> { self.told.iter().map(|l| l.text.clone()).collect() }
     #[cfg(test)]
     pub fn button(&self, id: CommandId) -> Option<Bounds<Pixels>> {
         let inside = self.chart.stops.iter().flat_map(|s| &s.controls).filter(|c| c.0 == id).map(|c| self.place(c.2));
@@ -185,7 +176,7 @@ impl CanvasLayout {
 enum Item { Button(CommandId, Option<&'static str>, bool), Said(String, f32) }
 
 impl ReaderView {
-    /// The panes that show a canvas, a Sketch, or a trace that is to become a canvas.
+    /// The panes that show a canvas.
     fn canvas_panes(&self) -> Vec<(u8, CanvasPane<'_>, Bounds<Pixels>)> {
         self.panes.iter().filter_map(|g| Some((g.pane, self.session.state().canvas_in(g.pane)?, self.pane_bounds(g.pane)?))).collect()
     }
@@ -194,45 +185,20 @@ impl ReaderView {
 
     /// The canvases on screen. Of one that shows no more only its scroll is kept, and of a closed one nothing.
     pub(super) fn canvas_layouts(&mut self, cx: &mut Context<Self>) -> Vec<CanvasLayout> {
-        let (mut kept, mut sketches) = (std::mem::take(&mut self.canvases), std::mem::take(&mut self.sketches));
-        let widths = std::mem::take(&mut self.canvas_widths);
+        let (mut kept, widths) = (std::mem::take(&mut self.canvases), std::mem::take(&mut self.canvas_widths));
         let panes = self.canvas_panes();
-        sketches.retain(|id, page| { if panes.iter().all(|(_, shown, _)| shown.tab != *id) { page.rest(); } self.session.state().tabs().iter().any(|t| t.id() == *id) });
         kept.retain(|id, page| { if panes.iter().all(|(_, shown, _)| shown.tab != *id) { page.rest(); } self.session.state().tabs().iter().any(|t| t.id() == *id) });
         let m = Letters::new(cx.text_system().clone(), self.font.clone(), self.char_w, font_size() / 13., widths);
         let keys = self.result_keys();
-        let out = panes.into_iter().map(|(pane, shown, bounds)| {
-            let mut l = self.canvas_layout(&m, kept.entry(shown.tab).or_default(), (pane, shown, bounds), keys && pane == self.session.state().focused_pane());
-            if let Some(view) = shown.sketch { l.sketch = Some(Sketched::new(view, &l, &m, sketches.entry(shown.tab).or_default())); }
-            l
-        }).collect();
-        (self.canvases, self.sketches, self.canvas_widths) = (kept, sketches, m.into_widths());
+        let out = panes.into_iter().map(|(pane, shown, bounds)| CanvasLayout::new(&m, kept.entry(shown.tab).or_default(), (pane, shown, bounds), keys && pane == self.session.state().focused_pane())).collect();
+        (self.canvases, self.canvas_widths) = (kept, m.into_widths());
         out
-    }
-
-    fn canvas_layout(&self, m: &Letters, page: &mut Page, (pane, shown, bounds): (u8, CanvasPane<'_>, Bounds<Pixels>), focused: bool) -> CanvasLayout {
-        let CanvasPane { tab, view, trace, sketch } = shown;
-        let mut l = CanvasLayout { pane, tab, bounds, focused, zoom: m.zoom, title: Vec::new(), said: Vec::new(), told: Vec::new(), live: None, buttons: Vec::new(), body: bounds, chart: Rc::default(), placed: Placed::default(), at: view.map_or(0, CanvasView::at), sketch: None };
-        let actions = trace.map(|t| t.actions(self.session.recording_of() == Some(t.request))).or(sketch.map(|s| s.controls())).unwrap_or_default();
-        let aside = trace.and_then(|t| t.aside()).or(sketch.map(|_| SketchView::ASIDE.to_owned()));
-        l.header(m, &shown.title(), (view, sketch.and_then(SketchView::counted), if sketch.is_some() { WIDEST } else { 1180. }), actions.into_iter().map(|(id, label)| (id, label, self.session.disabled(id).is_none())), aside);
-        let Some(view) = view else {
-            if let Some(trace) = trace.and_then(|t| Some((t.waiting()?, t.wait.since().elapsed()))) { l.waits(m, trace.0, trace.1); }
-            *page = Page::default();
-            return l;
-        };
-        let wide = f32::from(bounds.size.width);
-        l.chart = page.chart(view, [wide, m.zoom, m.char_w], || chart(view, wide, &Sheet::window(m.zoom), m));
-        l.placed = page.place(view, shown.request(), &l.chart, f32::from(l.body.size.height), LEFT * m.zoom);
-        l
     }
 
     /// A key while a canvas has them that only moves the page; the others are the core's.
     pub(super) fn canvas_page(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
         let up = match name { "pageup" => true, "pagedown" => false, _ => return false };
         let Some(l) = self.canvas_layouts(cx).into_iter().find(|l| l.focused) else { return false };
-        // The keys go from line to line in a Sketch.
-        if l.sketch.is_some() { return false; }
         let page = (f32::from(l.body.size.height) - 40. * l.zoom).max(20. * l.zoom);
         self.canvas_scroll(&l, if up { -page } else { page }, cx);
         true
@@ -246,10 +212,7 @@ impl ReaderView {
     pub(super) fn canvas_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) -> bool {
         let Some(l) = self.canvas_layouts(cx).into_iter().find(|l| l.bounds.contains(&ev.position)) else { return false };
         let by = match ev.delta { ScrollDelta::Pixels(p) => -f32::from(p.y), ScrollDelta::Lines(p) => -p.y * 3. * line_h() };
-        match l.part(ev.position) {
-            Some(part) => if self.sketches.get_mut(&l.tab).is_some_and(|page| page.scroll(part, by)) { cx.notify(); },
-            None => self.canvas_scroll(&l, by, cx),
-        }
+        self.canvas_scroll(&l, by, cx);
         self.result_move(ev.position, cx);
         true
     }
@@ -259,20 +222,9 @@ impl ReaderView {
         let Some(l) = self.canvas_layouts(cx).into_iter().find(|l| l.bounds.contains(&ev.position)) else { return false };
         if l.pane != self.session.state().focused_pane() { self.dispatch(Command::FocusPane(l.pane), cx); }
         cx.notify();
-        if let Some((_, command)) = l.command(ev.position) {
-            let line = matches!(command, SketchCommand::Select { .. });
-            self.dispatch(Command::Sketch(command), cx);
-            // A second press on a line opens its code.
-            if line && ev.click_count == 2 { self.dispatch(Command::OpenResultCode, cx); }
-            return true;
-        }
-        let (hit, view) = (l.hit(ev.position).map(|h| h.1), self.session.state().canvas_of(l.tab));
-        let acts = match (self.canvases.get_mut(&l.tab), view, hit) {
-            (Some(page), Some(view), _) => page.press(hit, ev.click_count, view, &l.chart),
-            // A trace without an answer has only its buttons.
-            (_, _, Some(Hit::Control(id))) => vec![Act::Run(id)],
-            _ => Vec::new(),
-        };
+        let hit = l.hit(ev.position).map(|h| h.1);
+        let Some((page, view)) = self.canvases.get_mut(&l.tab).zip(self.session.state().canvas_of(l.tab)) else { return true };
+        let acts = page.press(hit, ev.click_count, view, &l.chart);
         for act in acts { match act { Act::Run(id) => self.run(id, window, cx), Act::Do(command) => self.dispatch(Command::Canvas(command), cx) } }
         true
     }
@@ -281,7 +233,6 @@ impl ReaderView {
     pub(super) fn canvas_hover(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) -> Option<Bounds<Pixels>> {
         if !self.canvas_at(at) { return None; }
         let l = self.canvas_layouts(cx).into_iter().find(|l| l.bounds.contains(&at))?;
-        if let Some((bounds, _)) = l.command(at) { return Some(bounds); }
         let (bounds, hit) = l.hit(at)?;
         let off = l.buttons.iter().any(|b| b.0 == bounds && !b.3);
         (!off && !matches!(hit, Hit::Inside(_))).then_some(bounds)
@@ -297,26 +248,32 @@ impl ReaderView {
 }
 
 impl CanvasLayout {
-    /// The title with the way through the stops beside it, and at the right what a trace offers. Where they do not fit in one
-    /// row, the title has rows of its own and the buttons flow under it. At most two thirds of the pane.
-    fn header(&mut self, m: &Letters, title: &str, (view, counted, most): (Option<&CanvasView>, Option<String>, f32), actions: impl Iterator<Item = (CommandId, &'static str, bool)>, aside: Option<String>) {
+    fn new(m: &Letters, page: &mut Page, (pane, shown, bounds): (u8, CanvasPane<'_>, Bounds<Pixels>), focused: bool) -> CanvasLayout {
+        let (view, wide) = (shown.view, f32::from(bounds.size.width));
+        let mut l = CanvasLayout { pane, tab: shown.tab, bounds, focused, zoom: m.zoom, title: Vec::new(), said: Vec::new(), buttons: Vec::new(), body: bounds, chart: Rc::default(), placed: Placed::default(), at: view.at() };
+        l.header(m, &shown.title(), view);
+        l.chart = page.chart(view, [wide, m.zoom, m.char_w], || chart(view, wide, &Sheet::window(m.zoom), m));
+        l.placed = page.place(view, &l.chart, f32::from(l.body.size.height), LEFT * m.zoom);
+        l
+    }
+
+    /// The title with the way through the stops beside it. Where they do not fit in one row, the title has rows of its own and
+    /// the buttons flow under it. At most two thirds of the pane.
+    fn header(&mut self, m: &Letters, title: &str, view: &CanvasView) {
         let z = m.zoom;
         let (x, top) = (f32::from(self.bounds.left()) + LEFT * z, f32::from(self.bounds.top()));
         let (wide, high) = (f32::from(self.bounds.size.width), f32::from(self.bounds.size.height));
-        let room = wide.min(most * z) - (LEFT + RIGHT) * z;
+        let room = wide.min(WIDEST * z) - (LEFT + RIGHT) * z;
         let from = top + (TOP * z).min(high * 0.06);
         let free = (high * 0.6 - (from - top) - UNDER * z).max(0.);
 
         let mut groups = Vec::new();
-        if let Some(view) = view.filter(|v| v.rows() > 0) {
+        if view.rows() > 0 {
             let digits = "0".repeat(view.rows().to_string().len());
             let counter = m.wide(Set::Sans, LABEL.0, &format!("Stop {digits} of {digits}"));
             groups.push(vec![Item::Button(CommandId::CanvasBack, None, view.leads(Step::Back).is_some()), Item::Said(view.counted(), counter), Item::Button(CommandId::CanvasNext, None, view.leads(Step::Next).is_some())]);
             if let Some(hidden) = view.hides() { let w = m.wide(Set::Sans, LABEL.0, &hidden); groups.push(vec![Item::Said(hidden, w), Item::Button(CommandId::CanvasShowAll, Some("Show All"), true)]); }
         }
-        if let Some(counted) = counted { let w = m.wide(Set::Sans, LABEL.0, &counted); groups.push(vec![Item::Said(counted, w)]); }
-        let after = groups.len();
-        groups.extend(actions.map(|(id, label, on)| vec![Item::Button(id, Some(label), on)]));
         let item = |i: &Item| match i { Item::Said(_, w) => *w, Item::Button(_, None, _) => (SIGN + 2. * PAD_SIGN) * z, Item::Button(id, Some(label), _) => m.wide(Set::Strong, LABEL.0, label) + (2. * PAD + if sign(*id).is_some() { SIGN_ROOM } else { 0. }) * z };
         let group = |g: &Vec<Item>| g.iter().map(item).sum::<f32>() + g.len().saturating_sub(1) as f32 * GAP * z;
         let apart = 18. * z;
@@ -335,12 +292,8 @@ impl CanvasLayout {
         let line = |text: String, y: f32| Line { x, y, size: TITLE, strong: true, tone: Tone::Ink, text };
         if title_w + all <= room && LABEL.1 * z <= free {
             self.title.push(line(title.to_owned(), y + (LABEL.1 - TITLE.1) / 2. * z));
-            // What a trace offers stands at the page's end.
-            let mut end = x + room;
-            let acts = groups.split_off(after);
             let mut at = x + title_w + apart;
             for g in groups { let w = group(&g); put(self, g, at, y); at += w + apart; }
-            for g in acts.into_iter().rev() { end -= group(&g); put(self, g, end, y); end -= GAP * z; }
             y += LABEL.1 * z;
         } else {
             // The buttons' rows come before the title's second one, and its first one before them.
@@ -365,51 +318,11 @@ impl CanvasLayout {
             }
             for row in flow { y += ROWS * z; for (g, at) in row { put(self, g, x + at, y); } y += LABEL.1 * z; }
         }
-        if let Some(aside) = aside {
-            let small = SMALL.1 * z;
-            let most = ((free - (y - from) - 4. * z) / small).max(0.) as usize;
-            if most > 0 { y += 4. * z; }
-            for at in m.rows(Set::Sans, SMALL.0, &aside, room.max(row_least(z))).into_iter().take(most) {
-                self.told.push(Line { x, y, size: SMALL, strong: false, tone: Tone::Soft, text: aside.get(at).unwrap_or_default().trim_end().to_owned() });
-                y += small;
-            }
-        }
         if y > from { y += UNDER * z; }
         let y = y.max(top).min(top + high);
         self.body = rect(f32::from(self.bounds.left()), y, wide, top + high - y);
     }
-
-    /// How a trace goes, or why it has no answer: what it does now, then as many of the last reports as there is room for.
-    fn waits(&mut self, m: &Letters, w: code_core::agent::lineage::panel::Waiting, since: Duration) {
-        let z = m.zoom;
-        let (x, mut y) = (f32::from(self.bounds.left()) + LEFT * z, f32::from(self.body.top()) + 5. * z);
-        let room = (f32::from(self.bounds.size.width).min(860. * z) - (LEFT + RIGHT) * z).max(row_least(z));
-        let (size, tone) = ((14., 22.), if w.failed { Tone::Red } else { Tone::Soft });
-        let mut end = x;
-        for at in m.rows(Set::Sans, size.0, &w.status, room) {
-            let text = w.status.get(at).unwrap_or_default().trim_end().to_owned();
-            end = x + m.wide(Set::Sans, size.0, &text);
-            self.told.push(Line { x, y, size, strong: false, tone, text });
-            y += size.1 * z;
-        }
-        if let Some(meter) = w.meter {
-            // A light over one row only.
-            if self.told.len() == 1 { self.live = Some(since); }
-            let at = if end + 18. * z + m.wide(Set::Sans, SMALL.0, &meter) <= x + room { (end + 18. * z, y - (size.1 + SMALL.1) / 2. * z) } else { y += SMALL.1 * z; (x, y - SMALL.1 * z) };
-            self.told.push(Line { x: at.0, y: at.1, size: SMALL, strong: false, tone: Tone::Soft, text: meter });
-        }
-        y += 8. * z;
-        let rows: Vec<String> = w.notes.iter().flat_map(|note| m.rows(Set::Sans, SMALL.0, note, room).into_iter().filter_map(|at| Some(note.get(at)?.trim_end().to_owned()))).collect();
-        let shown = ((f32::from(self.body.bottom()) - y) / (SMALL.1 * z)).max(0.) as usize;
-        for text in rows.iter().skip(rows.len().saturating_sub(shown)) {
-            self.told.push(Line { x, y, size: SMALL, strong: false, tone: Tone::Soft, text: text.clone() });
-            y += SMALL.1 * z;
-        }
-    }
 }
-
-/// The least room for a text in a pane too narrow for one.
-fn row_least(z: f32) -> f32 { 24. * z }
 
 /// What every part of the painting needs.
 pub(super) struct Brush<'a> { pub inks: &'a Inks, pub mono: &'a Font, pub zoom: f32, fonts: [Option<Font>; 5] }
@@ -465,7 +378,7 @@ pub(super) fn sign(id: CommandId) -> Option<&'static [&'static [(f32, f32)]]> {
     match id {
         CommandId::CanvasBack => Some(&[&[(10., 4.), (6., 8.), (10., 12.)]]),
         CommandId::CanvasNext => Some(&[&[(6., 4.), (10., 8.), (6., 12.)]]),
-        CommandId::OpenResultCode => Some(&[&[(5.5, 4.5), (2., 8.), (5.5, 11.5)], &[(10.5, 4.5), (14., 8.), (10.5, 11.5)]]),
+        CommandId::OpenCanvasCode => Some(&[&[(5.5, 4.5), (2., 8.), (5.5, 11.5)], &[(10.5, 4.5), (14., 8.), (10.5, 11.5)]]),
         _ => None,
     }
 }
@@ -480,7 +393,7 @@ pub(super) fn stroke(window: &mut Window, way: &[(f32, f32)], wide: f32, color: 
     if let Ok(path) = path.build() { window.paint_path(path, rgb(color)); }
 }
 
-/// The track of a line, `wide` across: filled where Lenz confirms the way, open where only the Agent says so.
+/// The track of a line, `wide` across: filled where Lenz confirms the way, open where only Claude says so.
 pub(super) fn track(window: &mut Window, (x, y, w, h): (f32, f32, f32, f32), wide: f32, color: u32, solid: bool, ground: u32) {
     window.paint_quad(gpui::quad(rect(x, y, w, h), px(wide / 2.), rgb(if solid { color } else { ground }), px(if solid { 0. } else { wide / 4. }), rgb(color), BorderStyle::Solid));
 }
@@ -495,14 +408,7 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, mono: &Font, inks: &Inks,
     lenz_gpui::fill(window, x, y, w, high, h.ground);
     for line in l.title.iter().chain(&l.said) { b.line(window, cx, (x0, y0), line); }
     for (at, id, label, on) in &l.buttons { b.button(window, cx, flat(*at), *id, *label, *on, hot == Some(*at)); }
-    for (n, line) in l.told.iter().enumerate() {
-        match l.live.filter(|_| n == 0) {
-            Some(since) => { let font = Set::Sans.font(mono); chat::paint_light(window, cx, Metrics { font: &font, font_size: line.size.0 * z, line_h: line.size.1 * z, num_w: 0. }, &inks.p, (x0 + line.x, y0 + line.y), &line.text, h.ground, since); }
-            None => b.line(window, cx, (x0, y0), line),
-        }
-    }
     let body = flat(l.body);
-    if let Some(shown) = &l.sketch { return shown.paint(window, cx, &mut b, body, l.focused, hot.map(flat)); }
     if l.placed.scroll > 0. { lenz_gpui::fill(window, x, body.1, w, 1., h.edge); }
     window.with_content_mask(Some(gpui::ContentMask { bounds: rect(body.0, body.1, body.2, body.3) }), |window| {
         let page = (body.0, body.1 - l.placed.scroll);
@@ -543,14 +449,10 @@ fn stop_at(window: &mut Window, cx: &mut App, b: &mut Brush<'_>, page: (f32, f32
         let (x, y, w, high) = at(area);
         match plate {
             Plate::Example => panel(window, x, y, w, high, 6. * z, ground, Some(h.edge)),
-            Plate::Recorded => panel(window, x, y, w, high, 6. * z, mix(ground, h.edge, 0.6), Some(h.edge)),
-            Plate::Wrong => panel(window, x, y, w, high, 6. * z, ground, Some(h.red)),
             Plate::Asked => rounded(window, x, y, w, high, 9. * z, h.ink),
             Plate::Code => panel(window, x, y, w, high, 8. * z, p.bg, Some(h.edge)),
             Plate::Lit => { lenz_gpui::fill(window, x + 1., y, w - 2., high, h.lit); lit.push(area.y..area.y + area.h); }
             Plate::Card => panel(window, x, y, w, high, 12. * z, h.raised, Some(h.edge)),
-            // Only a Sketch has these.
-            Plate::Case(_) | Plate::Other | Plate::Keys | Plate::Fold | Plate::Picked | Plate::Way(_) => {}
         }
     }
     for (area, back) in &stop.signs {

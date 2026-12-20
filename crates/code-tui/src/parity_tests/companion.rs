@@ -2,7 +2,7 @@
 //! opened, stepped, hidden, followed into the code and drawn again, and AI Features goes off and on. After each input both
 //! sessions hold the same state, and both projects end with the same bytes. A stand-in plays Claude Code in each.
 use super::*;
-use code_core::agent::canvas::{CanvasId, Here, Owner, Step};
+use code_core::agent::canvas::{CanvasId, Here, Step};
 use code_core::session::canvas_demo::{self, CART, ORDERS};
 use code_core::session::{CanvasCommand, ClaudeFolders, ClaudeStatus, StandInClaude};
 use serde_json::{json, Value};
@@ -209,8 +209,8 @@ fn canvas(s: &Session) -> Option<CanvasShown> {
         here: (0..v.rows()).filter_map(|row| v.stop(row)).map(|stop| stop.here).collect(),
         code: v.snippets().iter().map(|c| (c.row, c.first, c.lines.clone())).collect(),
         so_far: v.so_far().into_iter().map(|(name, value)| (name, format!("{value:?}"))).collect(),
-        off: [CanvasFirst, CanvasBack, CanvasNext, CanvasLast, CanvasToggleStop, CanvasHideStop, CanvasOnlyLine, CanvasShowAll, OpenResultCode].map(|id| s.disabled(id)).to_vec(),
-        marks: s.state().active().filter(|t| !t.is_result()).map(|t| { let m = s.state().agent_marks(t.id()); (m.step, m.chips.into_iter().map(|c| (c.line, c.text)).collect()) }),
+        off: [CanvasFirst, CanvasBack, CanvasNext, CanvasLast, CanvasToggleStop, CanvasHideStop, CanvasOnlyLine, CanvasShowAll, OpenCanvasCode].map(|id| s.disabled(id)).to_vec(),
+        marks: s.state().active().filter(|t| !t.is_canvas()).map(|t| { let m = s.state().agent_marks(t.id()); (m.step, m.chips.into_iter().map(|c| (c.line, c.text)).collect()) }),
     })
 }
 
@@ -237,7 +237,7 @@ fn a_canvas_is_drawn_opened_hidden_stepped_followed_and_reopened_alike_in_both_a
     // Drawn while the keys are in the editor, it waits; the command brings it to the front with the keys.
     p.shows(&mut claudes, &added("How an item is added", "The total is known"));
     assert_eq!(p.both(|s| s.state().active().map(|t| t.title())), Some("cart.rb".into()));
-    p.command(CommandId::FocusAgentPanel);
+    p.command(CommandId::GoToCanvas);
     p.drain(50);
     let drawn = p.both(canvas).expect("a canvas");
     assert_eq!((drawn.tabs, drawn.front, drawn.at), (vec!["cart.rb".to_owned(), "How an item is added".into()], "How an item is added".into(), ("Stop 3 of 4".into(), "Cart#add".into())));
@@ -270,7 +270,7 @@ fn a_canvas_is_drawn_opened_hidden_stepped_followed_and_reopened_alike_in_both_a
 
     // Drawn again: in its place, checked against the code as it is now, with what the user did.
     p.shows(&mut claudes, &added("How an item is added now", "The total is kept"));
-    p.command(CommandId::FocusAgentPanel);
+    p.command(CommandId::GoToCanvas);
     p.drain(50);
     let again = p.both(canvas).unwrap();
     assert_eq!((again.tabs, again.front.as_str(), again.at.0.as_str()), (vec!["cart.rb".to_owned(), "How an item is added now".into()], "How an item is added now", "Stop 3 of 4"));
@@ -280,7 +280,7 @@ fn a_canvas_is_drawn_opened_hidden_stepped_followed_and_reopened_alike_in_both_a
     // Closed, it opens again as it was left. Another folder has none, nor has this one after it.
     p.command(CommandId::Close);
     assert_eq!(p.both(|s| s.state().tabs().iter().map(|t| t.title()).collect::<Vec<_>>()), ["cart.rb"]);
-    p.command(CommandId::FocusAgentPanel);
+    p.command(CommandId::GoToCanvas);
     let reopened = p.both(canvas).unwrap();
     assert_eq!((reopened.front, reopened.at, reopened.open, reopened.code), (again.front, again.at, again.open, again.code));
     let [gui, tui] = p.roots.clone();
@@ -299,7 +299,7 @@ fn a_canvas_is_drawn_opened_hidden_stepped_followed_and_reopened_alike_in_both_a
 struct AiShown { on: bool, commands: Vec<CommandId>, status: Option<ClaudeStatus>, canvases: usize }
 
 fn ai(s: &Session) -> AiShown {
-    AiShown { on: s.state().ai_on(), commands: s.command_menu().iter().map(|a| a.id).filter(|id| id.is_ai()).collect(), status: s.claude_status(), canvases: s.state().tabs().iter().filter(|t| t.is_result()).count() }
+    AiShown { on: s.state().ai_on(), commands: s.command_menu().iter().map(|a| a.id).filter(|id| id.is_ai()).collect(), status: s.claude_status(), canvases: s.state().tabs().iter().filter(|t| t.is_canvas()).count() }
 }
 
 #[gpui::test]
@@ -308,7 +308,7 @@ fn ai_features_turned_off_and_on_from_the_menu_alike_in_both_adapters(cx: &mut T
     let before = p.files();
     let mut claudes = p.connect();
     p.shows(&mut claudes, &added("How an item is added", "The total is known"));
-    p.command(CommandId::FocusAgentPanel);
+    p.command(CommandId::GoToCanvas);
     let on = p.both(ai);
     assert_eq!((on.on, on.status, on.canvases), (true, Some(ClaudeStatus::Ready), 1));
     assert!([CommandId::StartClaudeCode, CommandId::AskClaudeAboutThis, CommandId::ShowInFiles].iter().all(|id| on.commands.contains(id)), "{:?}", on.commands);
@@ -345,7 +345,7 @@ fn canvases_stress(cx: &mut TestAppContext) {
             for n in 0..16 { let stops = 3 + (cycles * 7 + n * 5 + turn) % 40; p.shows(&mut claudes, &canvas_demo::canvas(&format!("c{n}"), &format!("{title} {n}"), stops, stops * 2)); }
         }
         for n in 0..16 {
-            p.dispatch(Command::ShowCanvas(CanvasId { owner: Owner::Window, name: format!("c{n}") }));
+            p.dispatch(Command::ShowCanvas(CanvasId(format!("c{n}"))));
             let (w, h) = [(1440, 900), (900, 500), (520, 380), (240, 200)][(cycles + n) % 4];
             p.visual.simulate_resize(gpui::size(gpui::px(w as f32), gpui::px(h as f32)));
             p.terminal.backend_mut().resize(w / 8, h / 16);
@@ -358,7 +358,7 @@ fn canvases_stress(cx: &mut TestAppContext) {
             p.dispatch(Command::CloseTab(tab));
         }
         p.draw();
-        assert_eq!(p.both(|s| s.state().tabs().iter().filter(|t| t.is_result()).count()), 0);
+        assert_eq!(p.both(|s| s.state().tabs().iter().filter(|t| t.is_canvas()).count()), 0);
         cycles += 1;
         if started.elapsed().as_secs_f64() >= samples.len() as f64 * seconds as f64 / 60.0 { samples.push((cycles, started.elapsed().as_secs_f64(), rss_mib())); }
     }

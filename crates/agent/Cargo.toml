@@ -1,6 +1,6 @@
 [package]
 name = "lenz-agent"
-description = "Lenz's AI agents: their settings, keys, choice per feature and project, and readiness"
+description = "Claude Code beside Lenz: the connection from its terminal, and the canvases it draws"
 license = "MIT"
 edition.workspace = true
 version.workspace = true
@@ -11,32 +11,18 @@ publish.workspace = true
 test-support = []
 
 [dependencies]
-lenz-content.workspace = true
-# Source-marker and link rules, matched a line at a time; already in the workspace through lenz-content.
-regex = "1.13"
-toml = "1.1.8"
-# Writes agents.toml keeping its comments, order and unknown keys.
-toml_edit = "0.25"
-# API keys in the OS keyring: Secret Service (pure Rust, zbus), Keychain, Credential Manager; already in the
-# workspace through Lenz SQL.
-keyring = "4"
-# Agents' results arrive as JSON checked against schemas generated from the types; already in the workspace
-# through gpui.
+# Canvases arrive as JSON checked against a schema generated from the types; already in the workspace through gpui.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = { version = "1.2.3", features = ["derive"] }
 
-# Endpoint Agents' HTTP: blocking, rustls with ring (already linked for Lenz SQL) and the system's certificates.
-ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
-# ring as rustls's provider, as Lenz SQL uses it (ureq's own choice would add aws-lc-rs and its C build).
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
-# The token a command-line agent's MCP relay presents: ring's system randomness, linked through rustls already.
-ring = { version = "0.17", default-features = false }
-# The companion's WebSocket handshake answers in base64; already in the workspace through the terminal apps.
-base64 = "0.23.1"
-
-# Stopping a command-line agent's whole process group (interrupt, then terminate).
 [target.'cfg(unix)'.dependencies]
+# The WebSocket handshake: the standard's SHA-1 in base64. Both are already in the workspace.
+base64 = "0.23.1"
+sha1_smol = "1"
+# The token a `claude` presents; already in the workspace.
+getrandom = "0.4"
+# Whether the Lenz that left files behind still runs.
 libc = "0.2"
 
 [dev-dependencies]

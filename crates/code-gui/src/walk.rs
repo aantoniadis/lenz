@@ -3,8 +3,7 @@
 //! comes from the core ([`code_core::agent_marks::FileWalk`]), and what a press does goes there. [`WalkLayout`] is worked out
 //! once a frame, from the rows as they are painted; the painting, the pointer and the tests read the same one.
 use super::*;
-use super::canvas::{Brush, Letters, Set, sign, stroke, track};
-use super::sketch::rect;
+use super::canvas::{Brush, Letters, Set, rect, sign, stroke, track};
 use code_core::agent::canvas::Step;
 use code_core::agent::canvas::hues::{Inks, Look, far, legible};
 use code_core::agent_marks::{FileWalk, Note, When, place_notes};
@@ -429,7 +428,7 @@ impl WalkLayout {
         let mask = |b: Bounds<Pixels>| { let (x, y, w, h) = flat(b); Some(gpui::ContentMask { bounds: rect(x, y, w, h) }) };
         let mut b = Brush::new(&self.inks, mono, z);
         let (left, top, wide, _) = flat(self.column);
-        if wide > 0. { for y in &self.lit { lenz_gpui::fill(window, left, top + y, wide, line_h(), code_core::agent::chat::rows::lit(p, p.bg)); } }
+        if wide > 0. { for y in &self.lit { lenz_gpui::fill(window, left, top + y, wide, line_h(), code_core::agent::canvas::hues::lit(p, p.bg)); } }
         window.with_content_mask(mask(self.body), |window| {
             for w in &self.ways {
                 let (thick, color) = match (w.past, w.solid) { (true, _) => (7. * z, look.accent), (_, true) => (2.5 * z, look.soft), _ => (5. * z, look.soft) };
@@ -604,7 +603,7 @@ impl ReaderView {
     /// Escape in the text closes the note that lies over the code, before it does anything else in the code.
     pub(super) fn walk_escape(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let k = &ev.keystroke;
-        let elsewhere = self.panel_focus() || self.tree_focus || self.results_focus || self.find_focus.is_some() || self.crumb_focus.is_some() || self.input_state.capture.is_some();
+        let elsewhere = self.log_focus || self.tree_focus || self.results_focus || self.find_focus.is_some() || self.crumb_focus.is_some() || self.input_state.capture.is_some();
         if k.key != "escape" || k.modifiers.modified() || elsewhere || !self.session.walk_escapes() || !self.walk_card_over() { return false; }
         self.dispatch(Command::Walk(WalkCommand::Toggle), cx);
         true

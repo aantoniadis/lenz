@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [features]
 default = ["ai"]
-# AI commands (Lineage, Sketch, AI Agents…); off builds no agent code, HTTP or TLS.
+# AI Features: Claude Code in the terminal, the Walkthrough and canvases; off builds none of their code.
 ai = ["code-core/ai", "code-gui?/ai"]
 # Combined adapter replay only; the standalone TUI build does not link GPUI.
 gui-test = ["dep:code-gui", "dep:gpui"]

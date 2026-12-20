@@ -558,24 +558,19 @@ fn private_dirs(dir: &Path) -> std::io::Result<()> {
 
 /// Best effort, atomically: a failed save loses state, never a project file. The file is private (0600): places
 /// keep the text of lines the user visited, and a save never widens a file the user restricted.
-pub fn write_atomic(file: &Path, bytes: &[u8]) { let _ = try_write_atomic(file, bytes); }
-
-/// The same for a caller that says when it failed.
-pub fn try_write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_atomic(file: &Path, bytes: &[u8]) {
     use std::sync::atomic::{AtomicU64, Ordering};
-    let Some(dir) = file.parent() else { return Err(std::io::ErrorKind::InvalidInput.into()) };
+    let Some(dir) = file.parent() else { return };
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let temp = file.with_extension(format!("tmp-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
     let mut options = lenz_content::write::private_file_options();
     options.write(true).create_new(true);
-    let done = private_dirs(dir)
-        .and_then(|()| options.open(&temp))
-        .and_then(|mut f| std::io::Write::write_all(&mut f, bytes))
-        .and_then(|()| std::fs::rename(&temp, file));
-    if done.is_err() {
+    let ok = private_dirs(dir).is_ok()
+        && options.open(&temp).and_then(|mut f| std::io::Write::write_all(&mut f, bytes)).is_ok()
+        && std::fs::rename(&temp, file).is_ok();
+    if !ok {
         let _ = std::fs::remove_file(&temp);
     }
-    done
 }
 
 /// A save of one project's places.

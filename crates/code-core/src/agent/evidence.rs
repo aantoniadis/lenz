@@ -1,13 +1,12 @@
-//! What Lenz confirms of a Lineage from the project's text ([`lenz_agent::result::lineage::Evidence`]), never from
-//! the agent's word: a name written on its lines; an assignment whose right side names the value; a call passing
+//! What Lenz confirms of a canvas from the project's text ([`lenz_agent::canvas::Evidence`]), never from
+//! Claude's word: a name written on its lines; an assignment whose right side names the value; a call passing
 //! it to the function that declares the parameter; a call of the function it is returned from; a step whose lines
 //! use it. These are textual checks on the lines the anchors name: they confirm what is written there, not what
 //! the language resolves it to, so a confirmed edge can still be wrong where two names coincide.
 use std::path::Path;
 
-use lenz_agent::result::canvas::Declared;
-use lenz_agent::result::lineage::{EdgeKind, Evidence};
-use lenz_agent::result::{Anchor, Lines};
+use lenz_agent::canvas::{Declared, EdgeKind, Evidence};
+use lenz_agent::anchor::{Anchor, Lines, Snapshot};
 use lenz_content::highlight::{self, DeclKind};
 
 use super::{Workspace, short_symbol};
@@ -16,11 +15,17 @@ use crate::index::Indexed;
 impl Workspace {
     /// The anchored lines, as the editor has them.
     fn anchored(&self, anchor: &Anchor) -> Vec<String> {
-        let Ok(text) = self.text_of(&anchor.file) else { return Vec::new() };
+        let Some(text) = self.text(&anchor.file) else { return Vec::new() };
         text.lines().skip(anchor.start.saturating_sub(1) as usize).take((anchor.end.saturating_sub(anchor.start) + 1) as usize).map(str::to_owned).collect()
     }
 
     fn indexed(&self, file: &str) -> Option<&[Indexed]> { self.index.iter().find(|(f, _)| &**f == file).map(|(_, entries)| &**entries) }
+
+    /// `symbol` is written on the anchored lines.
+    fn symbol(&self, anchor: &Anchor, symbol: &str) -> bool {
+        let symbol = short_symbol(symbol);
+        !symbol.is_empty() && self.anchored(anchor).iter().any(|l| has_word(l, symbol))
+    }
 
     /// The name of the innermost indexed function, method or type declared around `line` (counted from 1) of
     /// `file`.
@@ -129,7 +134,7 @@ impl Evidence for Workspace {
     fn declared(&self, file: &str) -> Option<Vec<Declared>> {
         // Read from the text: the index leaves out constants and the impl blocks that are for no trait.
         if !crate::index::DeclIndex::wants(file) { return None; }
-        let found = highlight::declarations_while(highlight::detect(Path::new(file), "")?, self.text_of(file).ok()?, || true)?;
+        let found = highlight::declarations_while(highlight::detect(Path::new(file), "")?, self.text(file)?, || true)?;
         // The declarations still open around the next one: where they end, and their names one after the other.
         let mut open: Vec<(u32, String)> = Vec::new();
         Some(found.items.iter().map(|d| {
@@ -161,11 +166,6 @@ impl Evidence for Workspace {
         self.anchored(from).iter().zip(from.start.saturating_sub(1)..).any(|(text, line)| !comment(text) && words(text, name).any(|at| !own(line, at) && meant(text, at)))
     }
 
-    fn symbol(&self, anchor: &Anchor, symbol: &str) -> bool {
-        let symbol = short_symbol(symbol);
-        !symbol.is_empty() && self.anchored(anchor).iter().any(|l| has_word(l, symbol))
-    }
-
     fn edge(&self, from: &Anchor, to: &Anchor, at: Option<&Anchor>, kind: EdgeKind) -> bool {
         let (Some(value), Some(target)) = (name(from), name(to)) else { return false };
         let place = at.unwrap_or(to);
@@ -185,17 +185,6 @@ impl Evidence for Workspace {
                 self.symbol(from, value) && lines.iter().any(|l| has_word(l, &function))
             }
         }
-    }
-
-    fn link(&self, from: &Anchor, to: &Anchor) -> Option<String> {
-        let (rules, _) = lenz_agent::markers::Rules::current();
-        let line = |a: &Anchor| -> Option<(&'static str, String)> {
-            let text = self.text_of(&a.file).ok()?;
-            let language = lenz_agent::markers::language(std::path::Path::new(&a.file), text.lines().next().unwrap_or_default())?;
-            Some((language, text.lines().nth(a.start.saturating_sub(1) as usize)?.to_owned()))
-        };
-        let ((la, ta), (lb, tb)) = (line(from)?, line(to)?);
-        rules.link_between((la, &ta), (lb, &tb))
     }
 }
 

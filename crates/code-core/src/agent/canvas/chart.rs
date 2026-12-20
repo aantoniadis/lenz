@@ -1,19 +1,15 @@
 //! What stands where on a canvas in a given width: each stop's mark, lines and text as placed pieces, for the window in
 //! pixels and for the terminal in cells. Every number of the look is in [`Sheet`] and [`Face`]; what a text measures comes
 //! from the one who draws it. Nothing is cut but a closed stop's long value: opening the stop shows it whole.
-pub mod code;
-
 use std::collections::HashMap;
 use std::ops::Range;
 
-use lenz_agent::result::canvas::Kind;
+use lenz_agent::canvas::Kind;
 use lenz_content::highlight::Capture;
 use lenz_content::wrap;
 
 use super::lines::MAX_LANES;
-use super::{CanvasView, Here, Shown, Snippet, flowed, named, one_row};
-use crate::agent::chat::rows::wrapped;
-use crate::agent::lineage::edge_label;
+use super::{CanvasView, Here, Snippet, edge_label, flowed, named, one_row, wrapped};
 use crate::session::CommandId;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -43,15 +39,13 @@ impl Face {
 
 /// The colour of a piece, of [`super::hues::Hues`]. Code and Number are the editor's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Tone { Ink, Soft, Ground, Yellow, Red, Code, Number }
+pub enum Tone { Ink, Soft, Ground, Yellow, Code, Number }
 
 /// A ground or an outline under the text.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Plate {
-    /// Around a value: an outline for an example, filled for what Lenz recorded, a red outline for one that does not add up.
+    /// Around a value.
     Example,
-    Recorded,
-    Wrong,
     /// Ink, under "You asked here".
     Asked,
     /// The editor's ground under code, and the stop's own line on it.
@@ -59,20 +53,10 @@ pub enum Plate {
     Lit,
     /// Raised, around what is known so far.
     Card,
-    /// Around a Case of a Sketch, in its line's colour while it shows, and around what opens another one.
-    Case(Option<u8>),
-    Other,
-    /// The keys are on it.
-    Keys,
-    /// Under the row that opens and closes lines that do not run, and under the line that runs the user is on.
-    Fold,
-    Picked,
-    /// A piece of a Case's line, thick or thin.
-    Way(bool),
 }
 
 /// What the two kinds of track say.
-const KEY: [(bool, &str); 2] = [(true, "Lenz confirms it"), (false, "Only the Agent says so")];
+const KEY: [(bool, &str); 2] = [(true, "Lenz confirms it"), (false, "Only Claude says so")];
 
 /// What a text takes, in the units of the one who draws it.
 pub trait Measure {
@@ -390,27 +374,9 @@ impl<'a> Pen<'a> {
         text
     }
 
-    fn value(&mut self, value: &Shown, most: usize) {
-        match value {
-            Shown::Example(text) => self.beside(Face::Value, Tone::Ink, "e.g. ", &one_row(text), Some(Plate::Example), most),
-            Shown::Recorded { text, hit } => {
-                self.beside(Face::Value, Tone::Ink, "", &one_row(text), Some(Plate::Recorded), most);
-                if let Some(hit) = hit { self.beside(Face::Small, Tone::Soft, "", &one_row(hit), None, usize::MAX); }
-            }
-            Shown::Wrong { text, gives } => {
-                self.beside(Face::Value, Tone::Ink, "", &one_row(text), Some(Plate::Wrong), most);
-                self.beside(Face::Small, Tone::Red, "", &format!("gives {}", one_row(gives)), None, usize::MAX);
-            }
-            Shown::Unreached => self.beside(Face::Small, Tone::Soft, "", "not reached in this run", None, usize::MAX),
-        }
-    }
-
     /// What is known at the stop the user is on.
-    fn so_far(&mut self, known: &[(String, Shown)]) {
-        for (name, value) in known {
-            let (tone, text, gives) = match value { Shown::Wrong { text, gives } => (Tone::Red, text, format!(" gives {}", one_row(gives))), Shown::Example(text) | Shown::Recorded { text, .. } => (Tone::Ink, text, String::new()), Shown::Unreached => continue };
-            self.rows(Face::Value, 0., self.s.known_row, &[(Tone::Soft, name), (tone, &format!(" {}", one_row(text))), (Tone::Red, &gives)], &[]);
-        }
+    fn so_far(&mut self, known: &[(String, String)]) {
+        for (name, value) in known { self.rows(Face::Value, 0., self.s.known_row, &[(Tone::Soft, name), (Tone::Ink, &format!(" {}", one_row(value)))], &[]); }
     }
 
     fn snippet(&mut self, snippet: &Snippet) {
@@ -494,8 +460,6 @@ impl<'a> Page<'a> {
         Page { view, s, m, step, left, room: (right - left).max(s.room_least), side, ways }
     }
 
-    /// shortcut: the lanes of a trace from the last one on share its place, as no Agent may draw more; give them their own once
-    /// real traces are that wide.
     fn x(&self, lane: usize) -> f32 { self.s.lane + lane.min(MAX_LANES - 1) as f32 * self.step }
 
     fn draw(self) -> Chart {
@@ -582,9 +546,9 @@ impl<'a> Page<'a> {
     /// Where a value comes from, and how it came here.
     fn word(&self, row: usize) -> String {
         let layout = &self.view.layout;
-        let mut words: Vec<&str> = self.view.stop(row).map(|s| s.word).filter(|w| !w.is_empty()).into_iter().collect();
+        let mut words: Vec<&str> = Vec::new();
         let leads = layout.ways.iter().any(|w| w.from == row) || layout.ends.iter().any(|e| e.at == row);
-        if words.is_empty() && self.starts(row) && leads { words.push("starts here"); }
+        if self.starts(row) && leads { words.push("starts here"); }
         for kind in layout.ways.iter().filter(|w| w.to == row).filter_map(|w| self.view.canvas.edges.get(w.edge)?.kind) { if !words.contains(&edge_label(kind)) { words.push(edge_label(kind)); } }
         words.join(", ")
     }
@@ -615,7 +579,7 @@ impl<'a> Page<'a> {
                 piece.spans = cut(view.title_spans(row), &(start..at));
             }
         }
-        if let Some(value) = view.value(row) { pen.value(value, if open { usize::MAX } else { 2 }); }
+        if let Some(value) = view.value(row) { pen.beside(Face::Value, Tone::Ink, "e.g. ", &one_row(value), Some(Plate::Example), if open { usize::MAX } else { 2 }); }
         if self.asked(row) { pen.beside(Face::Tag, Tone::Ground, "", "You asked here", Some(Plate::Asked), usize::MAX); }
         let place = self.place(row).unwrap_or_default();
         let told = if end { vec![place] } else { vec![when, self.word(row), place] };
@@ -665,7 +629,6 @@ impl<'a> Page<'a> {
         let part = |pen: &mut Pen<'_>| { pen.end_row(); pen.y += s.part; };
         // The text of the stop the user is on stands at the right where there is a column for it.
         if let Some(text) = self.text(row).filter(|_| !here || self.side.is_none()) { part(pen); pen.paragraphs(Face::Reading, 0., Tone::Ink, text); }
-        if let Some(link) = view.stop(row).and_then(|s| s.link.as_ref()) { part(pen); pen.text(Face::Small, Tone::Soft, &one_row(link)); }
         if let Some(snippet) = view.snippets.iter().find(|s| s.row == row && !s.lines.is_empty()) {
             part(pen);
             if view.node(row).is_some_and(|n| n.code.is_some()) { pen.text(Face::Small, Tone::Soft, "Not written yet"); }
@@ -683,7 +646,7 @@ impl<'a> Page<'a> {
             part(pen);
             let label = "Go to Code";
             let w = (self.m.width(Face::Button, label) + s.icon + 2. * s.button).min(pen.w);
-            out.controls.push((CommandId::OpenResultCode, label, Area { x: pen.x, y: pen.y, w, h: s.row(Face::Button) }));
+            out.controls.push((CommandId::OpenCanvasCode, label, Area { x: pen.x, y: pen.y, w, h: s.row(Face::Button) }));
             pen.y += s.row(Face::Button);
         }
     }

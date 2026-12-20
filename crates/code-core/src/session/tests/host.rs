@@ -32,7 +32,7 @@ fn hidden_commands_leave_both_menus_and_their_keys_while_lenz_code_keeps_all() {
     let (mut s, _) = consoles(d.path());
     let all = s.command_menu().len();
     // Every command but the AI ones, off until AI Features is on (the setting itself is absent in a build without AI).
-    let every = CommandId::ALL.iter().filter(|id| !id.is_ai() && (cfg!(feature = "ai") || **id != CommandId::AiFeatures)).count();
+    let every = CommandId::ALL.iter().filter(|id| !id.is_ai() && (cfg!(all(feature = "ai", unix)) || **id != CommandId::AiFeatures)).count();
     assert_eq!(s.actions().len(), every, "Lenz Code lists every command");
     s.dispatch(Command::SetHost(Some(sql_host())));
     let host = sql_host();

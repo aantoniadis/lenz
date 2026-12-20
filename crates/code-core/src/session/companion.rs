@@ -4,12 +4,11 @@
 //! nothing of the folder for it: a `claude` that connects is told what the user selects, the places they ask about, the
 //! errors and which files have unsaved edits. With them off there is no listener, file or variable.
 use super::*;
-use crate::agent::canvas::{one_row, CanvasId, CanvasView, Drawn, Owner, MAX_CANVASES};
+use crate::agent::canvas::{one_row, CanvasView, Drawn, MAX_CANVASES};
 use crate::semantics::diagnostics::{FileDiagnostics, Severity};
-use crate::tabs::ResultOf;
 use crate::text::TextSnapshot;
 use lenz_agent::companion::{Event, FileProblems, Folders, Listener, Note, Problem, Reply};
-use lenz_agent::result::canvas;
+use lenz_agent::canvas;
 use std::ffi::OsString;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -108,12 +107,12 @@ impl State {
     /// Keeps what Claude Code drew: in the place of the one with its name, else of the one not used longest that neither a pane
     /// nor the Walkthrough shows.
     fn keep_drawn(&mut self, mut drawn: Drawn) {
-        if let Some(at) = self.drawn.iter().position(|c| c.name == drawn.name) {
+        if let Some(at) = self.drawn.iter().position(|c| c.id == drawn.id) {
             let mut old = self.drawn.remove(at);
             old.again(drawn);
             drawn = old;
         } else if self.drawn.len() >= MAX_CANVASES {
-            let shown = |c: &Drawn| (0..2).filter_map(|pane| self.shown(pane)?.result_of()).chain(self.walk.as_ref().map(|w| &w.of)).any(|of| matches!(of, ResultOf::Canvas(CanvasId { owner: Owner::Window, name }) if *name == c.name));
+            let shown = |c: &Drawn| (0..2).filter_map(|pane| self.shown(pane)?.canvas_id()).chain(self.walk.as_ref().map(|w| &w.of)).any(|id| *id == c.id);
             self.drawn.remove(self.drawn.iter().position(|c| !shown(c)).unwrap_or(0));
         }
         self.drawn.push(drawn);
@@ -140,6 +139,16 @@ impl Session {
     /// Whether a selection is kept as told.
     #[cfg(any(test, feature = "test-support"))]
     pub fn claude_told_for_test(&self) -> bool { self.companion.told.is_some() }
+
+    /// Turns the AI Features setting on or off and saves it. On is the permission, so the message says what Claude Code hears;
+    /// off takes away what it showed, and [`Self::companion_watch`] closes the connection.
+    pub(super) fn set_ai_features(&mut self, on: bool) -> Effect {
+        if self.state.settings.ai_features == on || self.disabled(CommandId::AiFeatures).is_some() { return Effect::default(); }
+        if !on { self.forget_canvases(); }
+        self.state.settings.ai_features = on;
+        self.save_settings();
+        self.notice(if on { "AI Features are on: a Claude Code in Lenz's terminal hears what you select, the errors and which files have unsaved edits" } else { "AI Features are off: Claude Code hears nothing from Lenz" })
+    }
 
     pub(super) fn claude_door(&self) -> Option<Arc<Door>> { self.companion.door.clone() }
 
@@ -208,7 +217,7 @@ impl Session {
         Some(match self.claude_status()? {
             ClaudeStatus::NotConnected => CommandId::StartClaudeCode,
             ClaudeStatus::NewWalkthrough => CommandId::ShowInFiles,
-            ClaudeStatus::NewCanvas => CommandId::FocusAgentPanel,
+            ClaudeStatus::NewCanvas => CommandId::GoToCanvas,
             ClaudeStatus::Ready | ClaudeStatus::Working if self.claude_tab().is_some() => CommandId::StartClaudeCode,
             ClaudeStatus::Ready | ClaudeStatus::Working => CommandId::FocusTerminal,
         })
@@ -291,7 +300,7 @@ impl Session {
         let tx = self.tx.clone();
         self.jobs.submit(Priority::Visible, move || {
             let drawn = code.saved(|saved| canvas::check(&drawing.to_string(), saved, saved))
-                .and_then(|drawing| Drawn::take(drawing, &[], &code, &code).map_err(canvas::refused));
+                .and_then(|drawing| Drawn::take(drawing, &code, &code).map_err(|why| canvas::Refusal(vec![why])));
             match drawn {
                 Ok(drawn) => { let _ = tx.send_blocking(Completion::Shown { project, drawn: Box::new(drawn), reply }); }
                 Err(refusal) => reply.send(Err(refusal.to_string())),
@@ -306,16 +315,15 @@ impl Session {
         if self.companion.door.is_none() { reply.send(Err(OFF.into())); return Effect::default(); }
         reply.send(Ok(drawn.shown()));
         let news = format!("Claude shows \"{}\": {}", one_row(&drawn.view.canvas().title), drawn.steps());
-        let id = CanvasId { owner: Owner::Window, name: drawn.name.clone() };
+        let id = drawn.id.clone();
         self.state.keep_drawn(drawn);
-        let of = ResultOf::Canvas(id.clone());
         // Edits since the worker read the files count when it opens.
-        if self.state.tabs().iter().any(|t| t.result_of() == Some(&of)) { self.open_canvas(id.clone(), false); }
-        let walks = self.state.walk.as_ref().is_some_and(|w| w.of == of);
-        let seen = walks || (0..2).any(|pane| self.state.shown(pane).and_then(Tab::result_of) == Some(&of));
-        if !seen { self.state.arrived = Some(id); }
-        if self.state.terminal.focused() && (walks || !seen) { let pane = self.walk_pane(); self.start_walk(of, pane); }
-        else if walks { self.canvas_check(&of, &|_| true, &mut None); }
+        if self.state.canvas_tab(&id).is_some() { self.open_canvas(id.clone(), false); }
+        let walks = self.state.walk.as_ref().is_some_and(|w| w.of == id);
+        let seen = walks || (0..2).any(|pane| self.state.shown(pane).and_then(Tab::canvas_id) == Some(&id));
+        if !seen { self.state.arrived = Some(id.clone()); }
+        if self.state.terminal.focused() && (walks || !seen) { let pane = self.walk_pane(); self.start_walk(id, pane); }
+        else if walks { self.canvas_check(&id, &|_| true, &mut None); }
         self.notice(news)
     }
 
@@ -350,7 +358,7 @@ impl Session {
         if entry { return Ok(Note::Mentioned { file: self.explorer_path().ok_or("Highlight a file or folder in the explorer")?, lines: None }); }
         if let Some(view) = self.state.walk_view().filter(|_| self.state.terminal.focused()) { return self.step_place(view); }
         let (project, tab) = self.state.project.as_ref().zip(self.state.active()).ok_or(NO_PROJECT_FILE)?;
-        if tab.is_result() { return self.step_place(self.state.canvas_of(tab.id()).ok_or("Nothing is drawn here yet")?); }
+        if tab.is_canvas() { return self.step_place(self.state.canvas_of(tab.id()).ok_or("Nothing is drawn here yet")?); }
         let view = self.state.view(tab.id()).filter(|view| tab.is_file() && tab.source().starts_with(project.root()) && !view.snapshot().source_meta().is_binary()).ok_or(NO_PROJECT_FILE)?;
         let (first, last) = tab.selection().map_or((tab.top_line(), tab.top_line()), |at| if at.range().is_empty() { let line = view.snapshot().line_of(at.head); (line, line) } else { view.snapshot().lines_of(at.range()) });
         Ok(Note::Mentioned { file: tab.source().to_owned(), lines: Some((first as u32, last as u32)) })

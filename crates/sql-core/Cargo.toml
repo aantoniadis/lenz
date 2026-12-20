@@ -8,7 +8,7 @@ publish.workspace = true
 
 [features]
 default = ["ai"]
-# AI commands (Lineage, Sketch, AI Agents…); off builds no agent code, HTTP or TLS.
+# AI Features: Claude Code in the terminal, the Walkthrough and canvases; off builds none of their code.
 ai = ["code-core/ai"]
 
 [dependencies]

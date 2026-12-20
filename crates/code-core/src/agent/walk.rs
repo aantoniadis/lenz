@@ -114,7 +114,7 @@ pub fn near(view: &CanvasView) -> Option<usize> { place(view, view.at()).map(|_|
 mod tests {
     use super::*;
     use crate::agent::canvas::{lines, marks};
-    use lenz_agent::result::canvas::{At, Canvas, Checked, Edge, Kind, Node};
+    use lenz_agent::canvas::{At, Canvas, Checked, Edge, Kind, Node};
 
     fn at(file: &str, line: u32) -> Option<At> { Some(At { file: file.into(), lines: [line, line], ..At::default() }) }
 

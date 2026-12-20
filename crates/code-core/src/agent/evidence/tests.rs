@@ -24,13 +24,12 @@ class CartsController
   end
 end
 ";
-const LISTENER: &str = "ActiveSupport::Notifications.subscribe('cart.added') do |event|\n  log(event)\nend\n";
 
 fn at(file: &str, line: u32, symbol: &str) -> Anchor { Anchor { file: file.into(), start: line, end: line, symbol: Some(symbol.into()) } }
 
 #[test]
 fn names_assignments_calls_and_returns_are_confirmed_from_the_lines() {
-    let (_d, ws) = project(&[("app/models/cart.rb", CART), ("app/controllers/carts_controller.rb", CONTROLLER), ("config/initializers/events.rb", LISTENER)]);
+    let (_d, ws) = project(&[("app/models/cart.rb", CART), ("app/controllers/carts_controller.rb", CONTROLLER)]);
     let (cart, controller) = ("app/models/cart.rb", "app/controllers/carts_controller.rb");
     assert!(ws.symbol(&at(cart, 3, "count"), "count"));
     assert!(ws.symbol(&at(cart, 2, "Cart::add"), "Cart::add"), "a qualified name is looked for by its last part");
@@ -54,11 +53,6 @@ fn names_assignments_calls_and_returns_are_confirmed_from_the_lines() {
     // Without symbols nothing is confirmed.
     let bare = Anchor { symbol: None, ..at(cart, 3, "") };
     assert!(!ws.edge(&bare, &at(cart, 4, "@total"), None, EdgeKind::Assigned));
-
-    // An event name links the instrument call and the subscriber, as a Claimed edge's evidence.
-    let link = ws.link(&at(controller, 6, "qty"), &at("config/initializers/events.rb", 1, "event"));
-    assert_eq!(link.as_deref(), Some("same event name \"cart.added\""));
-    assert_eq!(ws.link(&at(controller, 3, "qty"), &at(cart, 3, "count")), None);
 }
 
 #[test]
@@ -101,7 +95,7 @@ impl std::fmt::Display for Toolbox<'_> {
 
 #[test]
 fn a_place_belongs_to_the_declaration_around_it() {
-    use lenz_agent::result::canvas;
+    use lenz_agent::canvas;
     let (_d, ws) = project(&[("src/tools.rs", TOOLS), ("app/models/cart.rb", CART), ("notes.txt", "run the tools\n"), ("shop/cart.py", "LIMIT = 9\n\ndef add(qty):\n    return min(qty, LIMIT)\n")]);
     let declared = ws.declared("src/tools.rs").unwrap();
     let of = |name: &str| declared.iter().find(|d| d.name == name).map(|d| (d.lines.start, d.lines.end, d.constant));
@@ -112,7 +106,7 @@ fn a_place_belongs_to_the_declaration_around_it() {
 
     let refused = |file: &str, name: &str, lines: [u32; 2]| {
         let doc = serde_json::json!({ "id": "c", "canvas": { "title": "t", "nodes": [{ "id": "n", "title": "n", "at": { "file": file, "name": name, "lines": lines } }] } });
-        canvas::check(&doc.to_string(), &ws, &ws).err().map(|r| r.problems.join("; "))
+        canvas::check(&doc.to_string(), &ws, &ws).err().map(|r| r.0.join("; "))
     };
     for (name, lines) in [("Toolbox::call", [9, 12]), ("Toolbox::call", [7, 12]), ("call", [11, 11]), ("Toolbox", [4, 12]), ("Toolbox::fmt", [20, 20]), ("add", [10, 10]), ("Toolbox::call", [10, 10]), ("MAX", [1, 2]), ("tools::Toolbox::run", [13, 15]), ("render", [15, 15])] {
         assert_eq!(refused("src/tools.rs", name, lines), None, "{name} {lines:?}");
@@ -159,7 +153,7 @@ fn a_call_of_another_function_with_that_name_confirms_nothing() {
     let (_d, ws) = project(&[("two.py", two)]);
     let calls = |from, to, name: &str| ws.calls(&lines("two.py", from, from), &lines("two.py", to, to), name);
     assert!(calls(3, 4, "Cart.check") && calls(9, 10, "Order.check") && calls(3, 4, "check"), "its own check");
-    assert!(!calls(3, 10, "Order.check") && !calls(9, 4, "check"), "the other class's, whatever name the Agent gives it");
+    assert!(!calls(3, 10, "Order.check") && !calls(9, 4, "check"), "the other class's, whatever name Claude gives it");
     assert!(calls(3, 5, "two.check"), "a name with the module's in front");
     assert!(!calls(5, 4, "Cart.check") && !calls(6, 4, "Cart.check"), "called on what Lenz cannot read here");
 
@@ -167,26 +161,4 @@ fn a_call_of_another_function_with_that_name_confirms_nothing() {
     let (_d, ws) = project(&[("app/models/cart.rb", CART), ("app/models/set.rb", "class Bag\n  def add(item)\n  end\nend\n"), ("app/uses.rb", uses)]);
     let confirmed: Vec<u32> = (1..=7).filter(|line| ws.calls(&lines("app/uses.rb", *line, *line), &lines("app/models/cart.rb", 2, 6), "Cart::add")).collect();
     assert_eq!(confirmed, [2, 4, 5], "what is in a cart is none, and neither is what one is handed to");
-}
-
-/// The documents a model wrote about a tree of Lenz, checked against that tree: `LENZ_CANVAS_TREE` is its folder and
-/// `LENZ_CANVAS_DOCS` the documents'.
-#[test]
-#[ignore = "needs the folders of the canvas spike"]
-fn a_models_own_documents_are_refused_only_for_wrong_names() {
-    use lenz_agent::result::canvas;
-    let (tree, docs) = (std::env::var("LENZ_CANVAS_TREE").unwrap(), std::env::var("LENZ_CANVAS_DOCS").unwrap());
-    for doc in ["how-run", "how-read", "how-change", "map-limits"] {
-        let mut canvas: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(format!("{docs}/{doc}.json")).unwrap()).unwrap();
-        canvas.as_object_mut().unwrap().remove("states");
-        canvas["shape"] = "steps".into();
-        for node in canvas["nodes"].as_array_mut().unwrap() { node.as_object_mut().unwrap().remove("recorded"); }
-        let names: std::collections::BTreeSet<String> = canvas["nodes"].as_array().unwrap().iter().chain(canvas["edges"].as_array().unwrap()).filter_map(|x| x["at"]["file"].as_str()).map(str::to_owned).collect();
-        let files: Vec<(String, String)> = names.into_iter().map(|f| { let text = std::fs::read_to_string(format!("{tree}/{f}")).unwrap(); (f, text) }).collect();
-        let (_d, ws) = project(&files.iter().map(|(f, t)| (f.as_str(), t.as_str())).collect::<Vec<_>>());
-        match canvas::check(&serde_json::json!({ "id": doc, "canvas": canvas }).to_string(), &ws, &ws) {
-            Ok(drawing) => { let solid = drawing.canvas.checked(&ws, &ws).solid; eprintln!("{doc}: taken, {} of {} ways confirmed", solid.iter().filter(|s| **s).count(), solid.len()); }
-            Err(refusal) => eprintln!("{doc}: {:#?}", refusal.problems),
-        }
-    }
 }

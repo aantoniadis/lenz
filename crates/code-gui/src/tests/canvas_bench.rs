@@ -2,7 +2,7 @@
 //! Run with `LENZ_PERF_JSON=1 cargo test --release -p code-gui --features test-support canvas_perf -- --ignored --nocapture`.
 use super::*;
 use super::companion::{shows, with_claude};
-use code_core::agent::canvas::{CanvasId, Owner};
+use code_core::agent::canvas::CanvasId;
 use code_core::session::canvas_demo::{self, CART, ORDERS};
 
 /// Median and p95 of 300 draws, each with what comes before it, in milliseconds.
@@ -27,7 +27,7 @@ fn canvas_perf(cx: &mut TestAppContext) {
     let bare = frames(&mut v, |_, _| {});
     for canvas in [canvas_demo::canvas("usual", "How an item is added", 15, 18), canvas_demo::canvas("most", "All there can be", 120, 240)] { shows(&mut v, &f, &mut claude, &canvas); }
     let show = |v: &mut VisualTestContext, name: &str, stops: usize| {
-        f.view.update(v, |r, cx| r.dispatch(Command::ShowCanvas(CanvasId { owner: Owner::Window, name: name.into() }), cx));
+        f.view.update(v, |r, cx| r.dispatch(Command::ShowCanvas(CanvasId(name.into())), cx));
         draw(v);
         assert_eq!(f.view.read_with(v, |r, _| r.session().state().canvas().map(|c| c.rows())), Some(stops));
         f.view.update(v, |r, cx| r.canvas_layouts(cx)).remove(0).body.center()

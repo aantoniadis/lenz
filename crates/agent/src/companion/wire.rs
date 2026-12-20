@@ -62,7 +62,7 @@ pub(crate) fn answer(w: &mut impl Write, status: &str, body: &[u8]) -> io::Resul
 /// `Sec-WebSocket-Accept` for a client's key.
 pub(crate) fn accept_key(key: &str) -> String {
     // The standard fixes SHA-1 here; it proves that the other side speaks WebSocket and protects nothing.
-    let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes());
+    let digest = sha1_smol::Sha1::from(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")).digest().bytes();
     base64::engine::general_purpose::STANDARD.encode(digest)
 }
 

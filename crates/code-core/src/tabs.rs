@@ -34,18 +34,9 @@ type VisibleCache = (Option<Arc<lenz_content::highlight::Folds>>, u64, usize, Ar
 /// The identity prefix of untitled documents; never read, watched or persisted as a path.
 pub(crate) const UNTITLED: &str = "untitled://";
 
-/// Which of the Agent's results a tab shows. Without the AI features there is none.
+/// A canvas, by the name Claude Code gave it. Without the AI features there is none.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ResultOf {
-    /// The Lineage asked as that request.
-    #[cfg(feature = "ai")]
-    Trace(u64),
-    /// The Sketch with that id.
-    #[cfg(feature = "ai")]
-    Sketch(u64),
-    #[cfg(feature = "ai")]
-    Canvas(crate::agent::canvas::CanvasId),
-}
+pub struct CanvasId(pub String);
 
 /// One tab: a source and how it is being read. Its document may be released while inactive (reloadable content
 /// goes to the inactive cache); positions stay.
@@ -138,8 +129,8 @@ pub struct Tab {
     /// Source a language server returned for a target outside the file system: never read from disk, watched,
     /// released or sent to a server.
     pub(crate) retrieved: Option<crate::semantics::VirtualSource>,
-    /// What it shows of the Agent's work; it has no document then.
-    result: Option<ResultOf>,
+    /// The canvas it shows; it has no document then.
+    canvas: Option<CanvasId>,
     /// An SVG shown as its source text rather than rendered (a presentation state of the tab).
     pub(crate) image_source: bool,
     /// Open since before the current folder was opened: the folder's places do not record it.
@@ -297,7 +288,7 @@ impl Tab {
             changing: 0,
             stale_on_disk: false,
             retrieved: None,
-            result: None,
+            canvas: None,
             image_source: false,
             before_root: false,
             markdown_source: true,
@@ -310,9 +301,9 @@ impl Tab {
     }
 
     #[cfg(feature = "ai")]
-    pub(crate) fn result(id: TabId, source: PathBuf, title: PathBuf, of: ResultOf) -> Tab {
+    pub(crate) fn of_canvas(id: TabId, source: PathBuf, title: PathBuf, canvas: CanvasId) -> Tab {
         let mut tab = Tab::new(id, source, true);
-        (tab.display, tab.result) = (title, Some(of));
+        (tab.display, tab.canvas) = (title, Some(canvas));
         tab
     }
 
@@ -425,7 +416,7 @@ impl Tab {
             changing: 0,
             stale_on_disk: self.stale_on_disk,
             retrieved: self.retrieved.clone(),
-            result: self.result.clone(),
+            canvas: self.canvas.clone(),
             image_source: self.image_source,
             before_root: false,
             markdown_source: self.markdown_source,
@@ -453,16 +444,13 @@ impl Tab {
     /// A New File document with no path yet: its session buffer is the only copy until Save As succeeds.
     pub fn untitled(&self) -> bool { self.retrieved.is_none() && self.source.to_str().is_some_and(|s| s.starts_with(UNTITLED)) }
     /// A view of an actual disk file (not a read-only comparison side, retrieved source or untitled document).
-    pub fn is_file(&self) -> bool { self.read_only_side().is_none() && self.retrieved.is_none() && !self.untitled() && self.result.is_none() }
-    /// Shows an Agent's Lineage or Sketch ([`crate::session::State::lineage`]), drawn by the adapter in the pane's place.
-    pub fn is_result(&self) -> bool { self.result.is_some() }
-    /// Which result it shows.
-    pub fn result_of(&self) -> Option<&ResultOf> { self.result.as_ref() }
-    /// Shows another result in its place.
-    #[cfg(feature = "ai")]
-    pub(crate) fn show_result(&mut self, of: ResultOf) { self.result = Some(of); }
+    pub fn is_file(&self) -> bool { self.read_only_side().is_none() && self.retrieved.is_none() && !self.untitled() && self.canvas.is_none() }
+    /// Shows a canvas ([`crate::session::State::canvas_of`]), drawn by the adapter in the pane's place.
+    pub fn is_canvas(&self) -> bool { self.canvas.is_some() }
+    /// Which canvas it shows.
+    pub fn canvas_id(&self) -> Option<&CanvasId> { self.canvas.as_ref() }
     pub fn title(&self) -> String {
-        if self.result.is_some() { return self.display.display().to_string(); }
+        if self.canvas.is_some() { return self.display.display().to_string(); }
         if let Some(side) = self.comparison_side { return side.label().into(); }
         if let Some(location) = crate::archive::Location::from_uri(&self.source) {
             let leaf = location.member_name().and_then(|name| std::path::Path::new(name).file_name()).unwrap_or_default().to_string_lossy();

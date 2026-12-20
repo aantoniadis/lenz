@@ -143,8 +143,8 @@ fn what_arrived_waits_in_the_status_bar() {
     let idea = json!({ "id": "idea", "canvas": { "shape": "steps", "title": "An idea", "nodes": [{ "id": "a", "title": "Take the order" }, { "id": "b", "title": "Pay" }], "edges": [{ "from": "a", "to": "b" }] } });
     let (said, refused) = f.shows(idea);
     assert!(!refused, "{said}");
-    assert_eq!(says(&f.s), ("Claude: new canvas", Some(CommandId::FocusAgentPanel)));
-    f.s.dispatch(Command::ShowResult { next: false });
+    assert_eq!(says(&f.s), ("Claude: new canvas", Some(CommandId::GoToCanvas)));
+    f.s.dispatch(Command::GoToCanvas { next: false });
     assert_eq!(says(&f.s), ready);
 }
 
@@ -155,13 +155,13 @@ fn the_new_one_opens_over_the_canvas_in_front() {
     let _claude = f.claude(7);
     draws(&mut f);
     let front = |s: &Session| s.state().active().unwrap().title();
-    // The canvas's own keys are the only difference: Go to Canvas or Sketch then means the next one.
+    // The canvas's own keys are the only difference: Go to Canvas then means the next one.
     for (next, id, title) in [(false, "rate", "The rate"), (true, "price", "The price")] {
-        f.s.dispatch(Command::ShowResult { next: false });
+        f.s.dispatch(Command::GoToCanvas { next: false });
         let before = front(&f.s);
         assert!(!f.shows(steps(id, title, &[("rate", "pricing.py", 1)])).1);
-        assert_eq!((front(&f.s), f.s.claude_status(), f.s.claude_click()), (before, Some(ClaudeStatus::NewCanvas), Some(CommandId::FocusAgentPanel)));
-        f.s.dispatch(Command::ShowResult { next });
+        assert_eq!((front(&f.s), f.s.claude_status(), f.s.claude_click()), (before, Some(ClaudeStatus::NewCanvas), Some(CommandId::GoToCanvas)));
+        f.s.dispatch(Command::GoToCanvas { next });
         assert_eq!((&*front(&f.s), f.s.claude_status()), (title, Some(ClaudeStatus::Ready)));
     }
 }
@@ -239,7 +239,7 @@ fn claude_rewrites_a_steps_file_on_disk() {
     let mut f = in_terminal();
     draws(&mut f);
     settle(&mut f.s, |s| s.state().loading().is_none());
-    assert!(!f.s.state().tabs().iter().any(Tab::is_result), "its canvas has no tab");
+    assert!(!f.s.state().tabs().iter().any(Tab::is_canvas), "its canvas has no tab");
     let (file, other) = (f.root("shop/checkout.py"), f.root("shop/pricing.py"));
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, format!("# one\n{text}")).unwrap();
@@ -262,14 +262,14 @@ fn closing_and_coming_back_keeps_the_step() {
     f.s.dispatch(Command::Walk(WalkCommand::Close));
     assert!(head(&f.s).is_none() && marks(&f.s).is_empty() && at(&f.s).0 == "pricing.py", "the file stays");
 
-    // Go to Canvas or Sketch brings the canvas, at the same step; Show in Files the Walkthrough.
-    f.s.dispatch(Command::ShowResult { next: false });
+    // Go to Canvas brings the canvas, at the same step; Show in Files the Walkthrough.
+    f.s.dispatch(Command::GoToCanvas { next: false });
     let front = |s: &Session| (s.state().active().unwrap().title(), s.state().canvas().map(|v| v.at()));
     assert_eq!((front(&f.s), head(&f.s)), ((TITLE.into(), Some(1)), None));
     goes(&mut f.s, Command::Walk(WalkCommand::ShowInFiles), ("pricing.py", 4));
     assert_eq!(counted(&f.s), "Step 2 of 4");
     goes(&mut f.s, step(Step::Next), ("checkout.py", 4));
-    for back in [Command::Walk(WalkCommand::ShowAsCanvas), Command::ShowResult { next: false }] {
+    for back in [Command::Walk(WalkCommand::ShowAsCanvas), Command::GoToCanvas { next: false }] {
         f.s.dispatch(back);
         assert_eq!((front(&f.s), f.s.state().walk_head(0)), ((TITLE.into(), Some(2)), None));
         assert!(marks_of(&f.s, "checkout.py").is_empty());
@@ -279,7 +279,7 @@ fn closing_and_coming_back_keeps_the_step() {
     // Drawn again while the user is in the terminal, the same step opens where it is now.
     let mut more = FLOW.to_vec();
     more.insert(0, ("start", "checkout.py", 1));
-    let tab = f.s.state().tabs().iter().find(|t| t.is_result()).unwrap().id();
+    let tab = f.s.state().tabs().iter().find(|t| t.is_canvas()).unwrap().id();
     f.s.dispatch(Command::CloseTab(tab));
     assert_eq!(counted(&f.s), "Step 3 of 4", "a tab that closes takes nothing from the files");
     f.shows(steps("paid", TITLE, &more));
@@ -336,7 +336,7 @@ fn the_other_pane_keeps_its_file_and_its_keys() {
     settle(&mut f.s, |s| s.state().loading().is_none() && s.state().shown(0).is_some() && s.state().shown(1).is_some());
     let pane = f.s.state().focused_pane();
     draws(&mut f);
-    f.s.dispatch(Command::ShowResult { next: false });
+    f.s.dispatch(Command::GoToCanvas { next: false });
     // From a canvas the code goes into the other pane, so that both show.
     f.s.dispatch(Command::Walk(WalkCommand::ShowInFiles));
     let walks = 1 - pane;

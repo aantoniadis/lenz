@@ -11,8 +11,8 @@ use crate::session::{CanvasCommand, CommandId};
 #[derive(Default)]
 pub struct Page {
     scroll: f32,
-    /// The trace and the stop last shown, and whether that was open: the page follows when it is another one.
-    seen: Option<(u64, usize, bool)>,
+    /// The stop last shown, and whether that was open: the page follows when it is another one.
+    seen: Option<(usize, bool)>,
     /// How high that stop was, until the user scrolls: its code comes a moment after it opens.
     shown: Option<f32>,
     /// Where the pressed stop's top is on the page as it shows: there it stays when it opens.
@@ -53,12 +53,11 @@ impl Page {
         chart
     }
 
-    /// Where the page is in a body `high`, with `below` left free under it. It follows the user to another stop; `trace` tells one
-    /// trace from the next in the same tab.
-    pub fn place(&mut self, view: &CanvasView, trace: u64, chart: &Chart, high: f32, below: f32) -> Placed {
+    /// Where the page is in a body `high`, with `below` left free under it. It follows the user to another stop.
+    pub fn place(&mut self, view: &CanvasView, chart: &Chart, high: f32, below: f32) -> Placed {
         let at = view.at();
         let most = (chart.high.max(chart.side_high) + below - high).max(0.);
-        let seen = Some((trace, at, view.is_open(at)));
+        let seen = Some((at, view.is_open(at)));
         let held = self.hold.take();
         if let Some(stop) = chart.stops.iter().find(|s| s.row == at) && (self.seen != seen || self.shown.is_some_and(|high| high != stop.high)) {
             self.shown = Some(stop.high);
@@ -90,7 +89,7 @@ impl Page {
             self.hold = hold(row, self.scroll);
             let on = row == view.at();
             let open = !on || view.is_open(row);
-            let to = [(!on).then_some(Act::Do(CanvasCommand::Select(row))), (!open).then_some(Act::Do(CanvasCommand::Toggle)), Some(Act::Run(CommandId::OpenResultCode))];
+            let to = [(!on).then_some(Act::Do(CanvasCommand::Select(row))), (!open).then_some(Act::Do(CanvasCommand::Toggle)), Some(Act::Run(CommandId::OpenCanvasCode))];
             return to.into_iter().flatten().collect();
         }
         self.pressed = match hit { Some(Hit::Stop(row) | Hit::Inside(row)) => Some(row), _ => None };

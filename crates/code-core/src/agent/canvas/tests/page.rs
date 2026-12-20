@@ -10,7 +10,7 @@ const WIDE: f32 = 80.;
 /// The page in a body of `high` rows.
 fn placed(page: &mut Page, v: &CanvasView, high: f32) -> super::super::page::Placed {
     let chart = page.chart(v, [WIDE, 1., 1.], || chart(v, WIDE, &Sheet::cells(), &Columns));
-    page.place(v, 0, &chart, high, 0.)
+    page.place(v, &chart, high, 0.)
 }
 
 fn middle(a: &Area) -> (f32, f32) { (a.x + a.w / 2., a.y + 0.5) }
@@ -58,7 +58,7 @@ fn what_is_at_a_point_of_a_page() {
     for stop in &c.stops { assert_eq!(at(&stop.mark.area), Some(Hit::Stop(stop.row)), "on the lines"); }
     let open = &c.stops[0];
     assert_eq!(at(&open.pieces[0].area), Some(Hit::Stop(0)), "its title");
-    assert_eq!(at(&open.controls[0].2), Some(Hit::Control(CommandId::OpenResultCode)));
+    assert_eq!(at(&open.controls[0].2), Some(Hit::Control(CommandId::OpenCanvasCode)));
     for stop in &c.stops { for (area, to) in &stop.back { assert_eq!(at(area), Some(Hit::Back(*to))); } }
     assert!(c.hit(c.text[1] + 5., 0.5, 0).is_none() && c.hit(3., c.high + 5., 0).is_none());
 }
@@ -69,12 +69,12 @@ fn a_press_goes_to_a_stop_then_closes_it_and_a_second_one_at_once_opens_its_code
     v.select(0);
     placed(&mut page, &v, 8.);
     let press = |page: &mut Page, v: &CanvasView, hit, clicks| { let chart = page.chart(v, [WIDE, 1., 1.], || unreachable!()); page.press(hit, clicks, v, &chart) };
-    let code = Act::Run(CommandId::OpenResultCode);
+    let code = Act::Run(CommandId::OpenCanvasCode);
     assert_eq!(press(&mut page, &v, Some(Hit::Stop(2)), 1), [Act::Do(CanvasCommand::Select(2))]);
     assert_eq!(press(&mut page, &v, Some(Hit::Stop(0)), 1), [Act::Do(CanvasCommand::Toggle)]);
     assert_eq!(press(&mut page, &v, Some(Hit::Inside(0)), 1), [], "a press in its text does nothing");
     assert_eq!(press(&mut page, &v, Some(Hit::Back(1)), 1), [Act::Do(CanvasCommand::Select(1))]);
-    assert_eq!(press(&mut page, &v, Some(Hit::Control(CommandId::OpenResultCode)), 1), [code]);
+    assert_eq!(press(&mut page, &v, Some(Hit::Control(CommandId::OpenCanvasCode)), 1), [code]);
     assert_eq!(press(&mut page, &v, None, 1), []);
     // The first press opened the stop, which may have moved the page: the second is for the same one, wherever it lands.
     press(&mut page, &v, Some(Hit::Stop(2)), 1);
@@ -107,7 +107,7 @@ fn a_pressed_stop_stays_under_the_pointer() {
 fn a_stop_that_grows_still_shows_whole_until_the_user_scrolls() {
     let (mut v, mut page) = (view(shop()), Page::default());
     v.select(v.rows() - 1);
-    let show = |page: &mut Page, wide: f32| { let c = page.chart(&v, [wide, 1., 1.], || chart(&v, wide, &Sheet::cells(), &Columns)); let at = page.place(&v, 0, &c, 22., 0.); let stop = c.stops.last().unwrap(); (at, stop.top + stop.high - at.scroll) };
+    let show = |page: &mut Page, wide: f32| { let c = page.chart(&v, [wide, 1., 1.], || chart(&v, wide, &Sheet::cells(), &Columns)); let at = page.place(&v, &c, 22., 0.); let stop = c.stops.last().unwrap(); (at, stop.top + stop.high - at.scroll) };
     let (wide, end) = show(&mut page, WIDE);
     assert!(wide.scroll > 0. && end <= 22.);
     let (narrow, end) = show(&mut page, 34.);

@@ -1,17 +1,17 @@
-//! The Agent's canvas as Lenz shows it, for the window and the terminal alike: where its stops and lines go
+//! A canvas Claude Code drew as Lenz shows it, for the window and the terminal alike: where its stops and lines go
 //! ([`lines`]), what the user has opened, hidden and come to ([`CanvasView`]), and what stands where in a given width
-//! ([`chart`]). The document itself, and what the project confirms of it, are in [`lenz_agent::result::canvas`].
+//! ([`chart`]). The document itself, and what the project confirms of it, are in [`lenz_agent::canvas`].
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
-pub use lenz_agent::result::canvas::Canvas;
-use lenz_agent::result::canvas::{Checked, Drawing, Kind, Node};
-use lenz_agent::result::{Fresh, Snapshot, lineage::Evidence};
+pub use lenz_agent::canvas::Canvas;
+use lenz_agent::canvas::{Checked, Drawing, EdgeKind, Evidence, Kind, Node};
+use lenz_agent::anchor::{Fresh, Snapshot};
 use lenz_content::highlight::Capture;
+use lenz_content::wrap;
 
-use super::chat::rows::visible;
-use super::lineage::Chip;
+pub use crate::tabs::CanvasId;
 
 pub mod chart;
 pub mod hues;
@@ -31,80 +31,38 @@ pub enum Step {
     Last,
 }
 
-/// Canvases a chat keeps, and the window.
+/// Canvases a window keeps.
 pub const MAX_CANVASES: usize = 16;
-/// What the name of a trace from before a restart starts with: an Agent's own names have no colon.
-pub const TRACE: &str = "trace:";
 /// A name of so many letters tells less than the stop itself.
 const LONG: usize = 40;
 
-/// Who keeps a canvas.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Owner {
-    /// A chat, by its [`super::chat::ChatView::id`].
-    Chat(u64),
-    /// The window: Claude Code in its terminal drew it.
-    Window,
-}
-
-/// A canvas by its owner and the name the Agent gave it there.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CanvasId { pub owner: Owner, pub name: String }
-
-/// A drawing the Agent made, laid out and checked on the worker that took it, and what the user did with it.
+/// A drawing Claude made, laid out and checked on the worker that took it, and what the user did with it.
 #[derive(Clone, Debug)]
 pub struct Drawn {
-    pub name: String,
+    pub id: CanvasId,
     pub checked: Checked,
-    pub asks: Asks,
     pub view: CanvasView,
 }
 
-/// When the project is asked what it confirms of a canvas.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Asks {
-    /// It was: with the drawing, or since.
-    Done,
-    /// It was kept with its chat, and nothing is known of it yet.
-    Soon,
-    /// It was, but the project's functions were not all known.
-    Again,
-}
-
 impl Drawn {
-    /// A canvas that was kept with its chat, or None for one that cannot be drawn. What the project confirms of it is
-    /// asked when it opens.
-    pub(super) fn kept(name: String, canvas: Arc<Canvas>) -> Option<Drawn> {
-        if !canvas.sound() { return None; }
-        let (layout, checked) = (lines::layout(&canvas), Checked::default());
-        let marks = marks(&canvas, &checked);
-        Some(Drawn { name, checked, asks: Asks::Soon, view: CanvasView::new(canvas, layout, marks) })
-    }
-
-    /// Takes `drawing` into a chat that has the canvases `names`, or says why it cannot be shown.
-    pub fn take(drawing: Drawing, names: &[String], snapshot: &dyn Snapshot, evidence: &dyn Evidence) -> Result<Drawn, String> {
-        let Drawing { id: name, canvas } = drawing;
-        if names.len() >= MAX_CANVASES && !names.contains(&name) {
-            return Err(format!("this chat has {} canvases; draw again under one of their ids: {}", names.len(), names.join(", ")));
-        }
+    /// Takes `drawing`, or says why it cannot be shown.
+    pub fn take(drawing: Drawing, snapshot: &dyn Snapshot, evidence: &dyn Evidence) -> Result<Drawn, String> {
+        let Drawing { id, canvas } = drawing;
         let layout = lines::layout(&canvas);
         if layout.wide > MAX_LANES {
             return Err(format!("it needs {} lines side by side, and a reader can follow {MAX_LANES}; leave out side ways or draw two canvases", layout.wide));
         }
         let checked = canvas.checked(snapshot, evidence);
         let marks = marks(&canvas, &checked);
-        Ok(Drawn { name, checked, asks: Asks::Done, view: CanvasView::new(Arc::new(canvas), layout, marks) })
+        Ok(Drawn { id: CanvasId(id), checked, view: CanvasView::new(Arc::new(canvas), layout, marks) })
     }
 
     /// Drawn again under its name: what the user did with it stays.
     pub fn again(&mut self, new: Drawn) {
         let CanvasView { canvas, layout, marks, .. } = new.view;
         self.view.redraw(canvas, layout, marks);
-        (self.checked, self.asks) = (new.checked, new.asks);
+        self.checked = new.checked;
     }
-
-    /// What the Agent of its chat is told of it.
-    pub fn told(&self) -> String { format!("Shown to the user as \"{}\": {}.{} Draw again under the same id to change it.", self.view.canvas.title, self.stops(), self.confirmed()) }
 
     /// What Claude Code is told of it.
     pub fn shown(&self) -> String {
@@ -133,21 +91,6 @@ impl Drawn {
         let links = if linked * 2 < all { format!(" Only {linked} of {all} stops say where their code is: give the others `at`, so that the user can go there.") } else { String::new() };
         confirms + &links
     }
-
-    /// `15 stops`.
-    pub fn stops(&self) -> String { let n = self.view.canvas.nodes.len(); format!("{n} stop{}", if n == 1 { "" } else { "s" }) }
-}
-
-/// A stop's value as it shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Shown {
-    Example(String),
-    /// What Lenz saw in a real run, and what there is to say of it: which hit of a loop, what the Agent had said.
-    Recorded { text: String, hit: Option<String> },
-    /// The expression gives another one.
-    Wrong { text: String, gives: String },
-    /// The run did not come here.
-    Unreached,
 }
 
 /// Whether the code a stop points at is still there.
@@ -165,13 +108,10 @@ pub enum Here {
 /// What Lenz adds to a stop: nothing of it is in the document.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stop {
-    /// Where its value comes from, in words; empty when there is nothing to say.
-    pub word: &'static str,
     pub changes: bool,
-    pub value: Option<Shown>,
+    /// An example of its value.
+    pub value: Option<String>,
     pub here: Here,
-    /// What Lenz found about a way into it that it cannot confirm.
-    pub link: Option<String>,
 }
 
 /// What Lenz knows of a canvas beyond its document.
@@ -183,7 +123,7 @@ pub struct Marks {
     pub stops: Vec<Stop>,
 }
 
-/// The marks of a canvas that was drawn, or kept: its values are what the Agent says.
+/// The marks of a canvas that was drawn: its values are what Claude says.
 pub fn marks(canvas: &Canvas, checked: &Checked) -> Marks {
     let here = |(i, node): (usize, &Node)| match (&node.at, checked.fresh.get(i).copied().flatten()) {
         (None, _) => Here::Nowhere,
@@ -197,8 +137,18 @@ pub fn marks(canvas: &Canvas, checked: &Checked) -> Marks {
     };
     Marks {
         solid: (0..canvas.edges.len()).map(|i| checked.solid.get(i).copied().unwrap_or(false)).collect(),
-        stops: canvas.nodes.iter().enumerate().map(|(i, node)| Stop { word: "", changes: node.before.is_some() && node.after.is_some(), value: value(node).map(Shown::Example), here: here((i, node)), link: None }).collect(),
+        stops: canvas.nodes.iter().enumerate().map(|(i, node)| Stop { changes: node.before.is_some() && node.after.is_some(), value: value(node), here: here((i, node)) }).collect(),
     }
+}
+
+/// An example value at the end of a line of code.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chip {
+    /// From 1.
+    pub line: u32,
+    pub row: usize,
+    pub text: String,
+    pub changed: bool,
 }
 
 /// A line's colours, in bytes of the line.
@@ -354,12 +304,6 @@ impl CanvasView {
 
     pub fn paint(&mut self, painted: Painted) { self.wants |= self.paints.take(painted); }
 
-    /// Takes the stops' values, of a Recording; where their code is stays as it was found.
-    pub fn revalue(&mut self, mut marks: Marks) {
-        for (new, old) in marks.stops.iter_mut().zip(&self.marks.stops) { new.here = old.here; }
-        self.mark(marks);
-    }
-
     /// Takes what Lenz knows now; false when it is the same.
     pub fn mark(&mut self, marks: Marks) -> bool {
         if self.marks == marks { return false; }
@@ -477,19 +421,17 @@ impl CanvasView {
     pub fn title(&self, row: usize) -> String { self.node(row).map_or_else(String::new, named) }
 
     /// A stop's value, unless it is an example that is empty or only repeats the stop's name.
-    pub fn value(&self, row: usize) -> Option<&Shown> {
-        self.stop(row)?.value.as_ref().filter(|value| !matches!(value, Shown::Example(text) if bare(text).is_empty() || bare(text) == bare(&self.title(row))))
+    pub fn value(&self, row: usize) -> Option<&str> {
+        self.stop(row)?.value.as_deref().filter(|text| !bare(text).is_empty() && bare(text) != bare(&self.title(row)))
     }
 
     /// The values there are up to the stop the user is on: each one once, under the first name that has it. A long name tells
     /// less than the stop itself, and is left out.
-    pub fn so_far(&self) -> Vec<(String, Shown)> {
+    pub fn so_far(&self) -> Vec<(String, String)> {
         let mut seen = HashSet::new();
         (0..self.rows()).take(self.at + 1).filter_map(|row| {
-            let value = self.value(row)?;
-            let (Shown::Example(text) | Shown::Recorded { text, .. } | Shown::Wrong { text, .. }) = value else { return None };
-            let name = self.title(row);
-            (name.chars().count() < LONG && seen.insert(bare(text))).then(|| (name, value.clone()))
+            let (name, value) = (self.title(row), self.value(row)?);
+            (name.chars().count() < LONG && seen.insert(bare(value))).then(|| (name, value.to_owned()))
         }).collect()
     }
 
@@ -515,10 +457,10 @@ impl CanvasView {
         let mut chips: Vec<Chip> = Vec::new();
         for row in 0..most {
             let (Some(stop), Some((at, line, _))) = (self.stop(row), self.place(row)) else { continue };
-            let Some(Shown::Example(value)) = self.value(row).filter(|_| at == file && stop.here != Here::Changed) else { continue };
+            let Some(value) = self.value(row).filter(|_| at == file && stop.here != Here::Changed) else { continue };
             let (name, value) = (self.title(row), one_row(value));
             chips.retain(|c| c.line != line);
-            chips.push(Chip { line, node: row, text: if name.chars().count() < LONG { format!("{name} = {value}") } else { value }, recorded: false, changed: stop.changes, mismatch: None, note: None });
+            chips.push(Chip { line, row, text: if name.chars().count() < LONG { format!("{name} = {value}") } else { value }, changed: stop.changes });
         }
         chips.sort_by_key(|c| c.line);
         chips
@@ -531,8 +473,26 @@ pub(super) fn named(node: &Node) -> String { one_row(node.title.as_ref().or(node
 /// A value without what only makes it easier to read.
 fn bare(text: &str) -> String { text.chars().filter(|c| *c != '_' && !c.is_whitespace()).collect() }
 
-/// A step's text as it shows, in paragraphs. An Agent writes names in backticks.
+/// A step's text as it shows, in paragraphs. Claude writes names in backticks.
 pub fn flowed(text: &str) -> String { visible(text.trim()).replace('\t', " ").replace('`', "") }
 
 /// Text as it shows on one row: what would hide or reorder it as U+FFFD, a line break or a tab as a space.
 pub fn one_row(text: &str) -> String { visible(text.trim()).replace(['\n', '\t'], " ") }
+
+/// `text` with every character that hides or reorders text as U+FFFD.
+pub(crate) fn visible(text: &str) -> std::borrow::Cow<'_, str> {
+    let hidden = |c: char| !matches!(c, '\n' | '\t') && lenz_content::display::hides_text(c);
+    if !text.contains(hidden) { return text.into(); }
+    text.chars().filter(|&c| c != '\r').map(|c| if hidden(c) { '\u{FFFD}' } else { c }).collect::<String>().into()
+}
+
+/// The rows of `text` in `cols` columns.
+fn wrapped(text: &str, cols: usize) -> Vec<Range<usize>> {
+    let mut from = 0;
+    wrap::wrap_starts(text, cols.max(1)).into_iter().chain([text.len()]).map(|to| std::mem::replace(&mut from, to)..to).collect()
+}
+
+/// How a value came by a way, in words.
+fn edge_label(kind: EdgeKind) -> &'static str {
+    match kind { EdgeKind::Passed => "passed", EdgeKind::Returned => "returned", EdgeKind::Assigned => "assigned", EdgeKind::Renamed => "renamed", EdgeKind::Merged => "merged" }
+}

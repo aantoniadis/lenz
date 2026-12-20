@@ -2,14 +2,13 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use lenz_agent::result::canvas::{Canvas, Checked, Kind};
+use lenz_agent::canvas::{Canvas, Checked, Kind};
 use lenz_content::wrap::width;
 use serde_json::Value;
 
 use super::super::chart::{Area, Chart, Columns, Face, Measure, Piece, Plate, Sheet, Tone, chart};
-use super::super::{CanvasView, Snippet, lines, marks};
+use super::super::{CanvasView, Snippet, lines, marks, visible};
 use super::{STEPS, document};
-use crate::agent::chat::rows::visible;
 
 /// A window whose every column is 7.5 wide.
 struct Pixels;
@@ -138,9 +137,9 @@ fn what_is_known_so_far_stands_apart_from_its_head() {
     assert_eq!(pieces[head + 1].area.y - pieces[head].area.y - pieces[head].area.h, 6.);
 }
 
-/// The Agent may not draw that many lines side by side, but a trace can have them.
+/// More lines side by side than Claude may draw.
 #[test]
-fn a_trace_of_many_lines_stays_inside_its_pane() {
+fn a_canvas_of_many_lines_stays_inside_its_pane() {
     let nodes: Vec<Value> = (0..21).map(|n| serde_json::json!({"id": format!("n{n}"), "title": format!("value{n}")})).collect();
     let edges: Vec<Value> = (0..20).map(|n| serde_json::json!({"from": format!("n{n}"), "to": "n20"})).collect();
     let canvas: Canvas = serde_json::from_value(serde_json::json!({"shape": "steps", "title": "Where did it come from?", "nodes": nodes, "edges": edges})).unwrap();
@@ -149,7 +148,7 @@ fn a_trace_of_many_lines_stays_inside_its_pane() {
     for wide in [280., 560., 1180.] { sound(&view(&canvas, true), &canvas, wide, &Sheet::window(1.), &Pixels, &format!("{wide} pixels")); }
 }
 
-/// An Agent writes names in backticks, which are marks and not words.
+/// Claude writes names in backticks, which are marks and not words.
 #[test]
 fn the_backticks_around_names_in_a_text_are_not_shown() {
     let canvas: Canvas = serde_json::from_value(serde_json::json!({"shape": "steps", "title": "Cart", "nodes": [{"id": "a", "title": "`total` in a template", "text": "`limits(&agent)` builds the `Limits`."}]})).unwrap();

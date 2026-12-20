@@ -25,9 +25,8 @@ pub fn folders() -> Folders {
 }
 
 pub(super) fn random_hex(bytes: usize) -> io::Result<String> {
-    use ring::rand::SecureRandom;
     let mut buffer = vec![0u8; bytes];
-    ring::rand::SystemRandom::new().fill(&mut buffer).map_err(|_| io::Error::other("no system randomness"))?;
+    getrandom::fill(&mut buffer).map_err(|_| io::Error::other("no system randomness"))?;
     Ok(buffer.iter().map(|b| format!("{b:02x}")).collect())
 }
 

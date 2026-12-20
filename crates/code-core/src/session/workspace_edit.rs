@@ -35,21 +35,14 @@ pub struct WorkspacePlan {
     files: Vec<File>,
 }
 #[derive(Clone, Debug)]
-pub(super) struct File {
-    pub path: PathBuf,
-    pub doc: Arc<Document>,
-    pub snapshot: Option<Arc<TextSnapshot>>,
-    pub stamp: Option<Stamp>,
-    pub disk: Arc<Document>,
-    pub edits: Vec<TextEdit>,
-    pub selected: bool,
-}
-/// What [`Session::publish_drafts`] did.
-pub(super) struct Published {
-    count: usize,
-    first: Option<TabId>,
-    /// The shown file is one of them.
-    active: bool,
+struct File {
+    path: PathBuf,
+    doc: Arc<Document>,
+    snapshot: Option<Arc<TextSnapshot>>,
+    stamp: Option<Stamp>,
+    disk: Arc<Document>,
+    edits: Vec<TextEdit>,
+    selected: bool,
 }
 impl WorkspacePlan {
     pub fn files(&self) -> Vec<(String, bool)> { self.files.iter().map(|f| (f.path.strip_prefix(&self.root).unwrap_or(&f.path).to_string_lossy().escape_debug().to_string(), f.selected)).collect() }
@@ -194,45 +187,36 @@ impl Session {
             self.workspace_edit.plan = Some(plan);
             return Effect { repaint: true, ..Default::default() };
         }
-        let published = match self.publish_drafts(plan.files, "prepare a new preview") { Ok(p) => p, Err(why) => return self.workspace_notice(why) };
-        self.workspace_edit.plan = None;
-        if !published.active && let Some(tab) = published.first { self.activate(tab); }
-        self.workspace_notice(format!("Updated {} drafts. Save writes each file; Undo reverts its edits.", published.count))
-    }
-    /// Puts the selected `files`' edits in drafts, opening a tab for a file that has none, or refuses them all when one
-    /// reads differently than when they were worked out; `again` is what to do then. No tab is activated.
-    pub(super) fn publish_drafts(&mut self, files: Vec<File>, again: &str) -> Result<Published, String> {
         // Validate every buffer before publishing any edits. Aliases cannot create a second competing draft.
         let mut targets = Vec::new();
-        for file in files.iter().filter(|f| f.selected) {
-            if self.save_as_destination_reserved(&file.path) { return Err("An affected path is reserved by Save As; wait for it to finish".into()); }
+        for file in plan.files.iter().filter(|f| f.selected) {
+            if self.save_as_destination_reserved(&file.path) { return self.workspace_notice("An affected path is reserved by Save As; wait for it to finish"); }
             let canonical = file.doc.source_meta().canonical();
             let tab = self.state.tabs.iter().find(|t| t.read_only_side().is_none() && (t.source == file.path || canonical.is_some() && t.canonical.as_deref() == canonical)).map(|t| t.id);
             if let Some(tab) = tab {
-                let Some(t) = self.state.tabs.iter().find(|t|t.id == tab) else { return Err("An affected tab was closed".into()); };
-                let Some(buffer) = t.buffer else { return Err(format!("An affected file is loading; {again}")); };
-                let Some(entry) = self.state.sources.buffers.get(&buffer) else { return Err(format!("An affected source was released; {again}")); };
+                let Some(t) = self.state.tabs.iter().find(|t|t.id == tab) else { return self.workspace_notice("An affected tab was closed"); };
+                let Some(buffer) = t.buffer else { return self.workspace_notice("An affected file is loading; prepare a new preview"); };
+                let Some(entry) = self.state.sources.buffers.get(&buffer) else { return self.workspace_notice("An affected source was released; prepare a new preview"); };
                 // Inactive tabs release their view even when their dirty/undoable buffer is pinned.
                 // An evicted clean buffer can instead use the disk source just validated by the worker.
                 let reload = entry.snapshot.is_none();
                 if reload && (t.loaded || entry.pinned() || file.snapshot.is_some() || self.pending.is_some_and(|(id,_)|id == tab) || t.canonical.as_deref() != canonical) {
-                    return Err(format!("An affected file is loading or changed; {again}"));
+                    return self.workspace_notice("An affected file is loading or changed; prepare a new preview");
                 }
                 let snapshot = entry.snapshot.clone().unwrap_or_else(|| Arc::new(TextSnapshot::from_document(buffer, &file.doc)));
                 let view = self.state.view_of_snapshot(t, entry, &snapshot);
                 let current = view.snapshot();
-                if let Some(why) = view.edit_disabled() { return Err(format!("{}: {why}", file.path.display())); }
-                if file.snapshot.as_ref().map_or_else(|| !current.matches_document(&file.doc), |old| old.key() != current.key()) { return Err(format!("{} changed or is busy; {again}", file.path.display())); }
+                if view.edit_disabled().is_some() || file.snapshot.as_ref().map_or_else(|| !current.matches_document(&file.doc), |old| old.key() != current.key()) { return self.workspace_notice(format!("{} changed or is busy; prepare a new preview", file.path.display())); }
                 targets.push(Some((tab, snapshot, entry.stamp, reload)));
-            } else if file.snapshot.is_some() { return Err(format!("An affected draft was closed; {again}")); }
+            } else if file.snapshot.is_some() { return self.workspace_notice("An affected draft was closed; prepare a new preview"); }
             else { targets.push(None); }
         }
         let count = targets.len();
-        let active = targets.iter().flatten().any(|(_, snapshot, _, _)| {
+        let active_changed = targets.iter().flatten().any(|(_, snapshot, _, _)| {
             self.state.current_source().is_some_and(|active| snapshot.key().buffer == active.key().buffer)
         });
         let mut first = None;
-        for (file, existing) in files.into_iter().filter(|f| f.selected).zip(targets) {
+        for (file, existing) in plan.files.into_iter().filter(|f| f.selected).zip(targets) {
             let tab = if let Some((tab, snapshot, stamp, reload)) = existing {
                 if reload { self.show(tab, file.doc, file.stamp, false); }
                 else if self.state.view(tab).is_none() { self.show_snapshot(tab, snapshot, stamp, false); }
@@ -248,7 +232,9 @@ impl Session {
             first.get_or_insert(tab);
             if let Some(key) = self.state.source(tab).map(|s| s.key()) { self.edit(tab, key, file.edits, EditKind::Replace); }
         }
-        Ok(Published { count, first, active })
+        self.workspace_edit.plan = None;
+        if !active_changed && let Some(tab) = first { self.activate(tab); }
+        self.workspace_notice(format!("Updated {count} drafts. Save writes each file; Undo reverts its edits."))
     }
     pub(super) fn apply_workspace_edit(&mut self) -> Effect {
         if let Some(why) = self.workspace_disabled(CommandId::ApplyWorkspaceEdit) { return self.workspace_notice(why); }
@@ -272,7 +258,7 @@ impl Session {
         Effect { repaint: true, ..Default::default() }
     }
 }
-pub(super) fn load(path: &Path, snapshot: Option<&Arc<TextSnapshot>>, versions: &AtomicU64) -> Result<(Option<Stamp>, Arc<Document>), String> {
+fn load(path: &Path, snapshot: Option<&Arc<TextSnapshot>>, versions: &AtomicU64) -> Result<(Option<Stamp>, Arc<Document>), String> {
     if let Some(snapshot) = snapshot {
         if snapshot.source_meta().is_binary() || snapshot.source_meta().is_lossy() { return Err("Binary and lossy drafts cannot be replaced".into()); }
         if snapshot.len_bytes() > FILE_BYTES { return Err("An affected draft exceeds 4 MiB".into()); }

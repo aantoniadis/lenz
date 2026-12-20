@@ -9,10 +9,8 @@ const USAGE: &str = "Usage: lenz-code [file-or-folder]
 lenz takes the same arguments.";
 
 fn main() -> ExitCode {
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    // Started by a command-line agent during an AI run, with pipes for stdio: no console, no window.
-    if let Some(code) = code_core::mcp_command(&args) { return code; }
     lenz_content::console::attach_parent();
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     if lenz_content::about::wants_version(&args) {
         println!("{}", lenz_content::about::version_line("lenz-code"));
         return ExitCode::SUCCESS;

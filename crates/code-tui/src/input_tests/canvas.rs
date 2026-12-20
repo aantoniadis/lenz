@@ -5,7 +5,7 @@ use super::*;
 use super::companion::{opened, shows, with_claude};
 use crate::render::canvas::CanvasGeometry;
 use code_core::agent::canvas::chart::Face;
-use code_core::agent::canvas::{CanvasId, Owner};
+use code_core::agent::canvas::CanvasId;
 use code_core::session::canvas_demo::{total, way, CART, ORDERS};
 use code_core::session::{CanvasCommand, CommandId, StandInClaude};
 use ratatui::layout::{Position, Rect};
@@ -170,7 +170,7 @@ const THREE: &str = r##" What the total is made of    ‹  Stop 5 of 5  ›
         Go to Code
 
 
-       │ Lenz confirms it    ┊ Only the Agent says so"##;
+       │ Lenz confirms it    ┊ Only Claude says so"##;
 
 /// Lines that part and meet to both sides, a check that ends early, and a way back.
 const TURNS: &str = r##" Turns    ‹  Stop 1 of 7  ›
@@ -192,7 +192,7 @@ const TURNS: &str = r##" Turns    ‹  Stop 1 of 7  ›
  ○─────╯ Step g
          ↺ more: back to 2, Step b
 
-         ┊ Only the Agent says so"##;
+         ┊ Only Claude says so"##;
 
 #[test]
 fn a_canvas_draws_its_lanes_as_a_commit_graph() {
@@ -236,7 +236,7 @@ fn keys_and_presses_do_what_the_window_does() {
     draw(&mut a, 100, 40);
     assert!(a.layout.canvases.is_empty(), "nothing shows before Claude draws");
     shows(&mut a, &mut claude, &total());
-    a.run(CommandId::FocusAgentPanel);
+    a.run(CommandId::GoToCanvas);
     let rows = shown(&mut a, 120, 40);
     assert!(a.result_keys() && rows[0].contains("How the total comes to be") && rows[0].contains("Stop 4 of 4"), "{rows:#?}");
     let c = canvas(&a);
@@ -377,7 +377,7 @@ fn two_panes_show_two_canvases() {
     let dir = tempfile::tempdir().unwrap();
     let (mut a, root, mut claude) = cart(dir.path());
     for canvas in [way("how-add", "How an item is added", 12), way("how-pay", "How it is paid", 4)] { shows(&mut a, &mut claude, &canvas); }
-    let show = |a: &mut App, name: &str| a.dispatch(Command::ShowCanvas(CanvasId { owner: Owner::Window, name: name.into() }));
+    let show = |a: &mut App, name: &str| a.dispatch(Command::ShowCanvas(CanvasId(name.into())));
     // Both have a tab: one that is new opens where a canvas shows.
     for name in ["how-pay", "how-add"] { show(&mut a, name); }
     a.leave_panels();

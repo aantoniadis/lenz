@@ -1,7 +1,6 @@
 use std::collections::HashSet;
 
-use lenz_agent::result::canvas::{Canvas, Edge, Kind, Line, Node};
-use lenz_agent::result::lineage::EdgeKind;
+use lenz_agent::canvas::{Canvas, Edge, EdgeKind, Kind, Line, Node};
 use serde_json::Value;
 
 use super::lines::{Layout, layout};
@@ -209,7 +208,7 @@ fn the_colours_are_the_spikes() {
             let spikes = u32::from_str_radix(spikes, 16).unwrap();
             assert!(channels(ours).iter().zip(channels(spikes)).all(|(a, b)| (a - b).abs() <= 1), "{name}, colour {n}: {ours:06x} is not {spikes:06x}");
         }
-        for text in [h.ink, h.soft, h.yellow, h.red] { for ground in [h.ground, h.raised] { assert!(contrast(text, ground) >= 4.5, "{name}: {text:06x} on {ground:06x}"); } }
+        for text in [h.ink, h.soft, h.yellow] { for ground in [h.ground, h.raised] { assert!(contrast(text, ground) >= 4.5, "{name}: {text:06x} on {ground:06x}"); } }
         for hue in h.line { assert!(contrast(hue, h.ground) >= 3., "{name}: a line of {hue:06x}"); }
         assert!(contrast(h.lit, p.bg) >= 1.1, "{name}: the stop's own line shows");
         seen += 1;

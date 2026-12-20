@@ -54,22 +54,20 @@ impl TestRuns {
     /// The private folder, made when first needed.
     fn private_dir(&mut self) -> std::io::Result<PathBuf> {
         if let Some(dir) = &self.dir { return Ok(dir.0.clone()); }
-        Ok(self.dir.insert(PrivateDir::named("lenz-tests")?).0.clone())
+        Ok(self.dir.insert(PrivateDir::new()?).0.clone())
     }
 }
 
-/// A folder only this user can read, removed when Lenz exits: report files and Show Difference's values, or a
-/// Recording's scratch files.
-pub(super) struct PrivateDir(PathBuf);
+/// A folder only this user can read, removed when Lenz exits: report files and Show Difference's values.
+struct PrivateDir(PathBuf);
 
 impl PrivateDir {
-    /// A new folder in the temporary folder, named `{prefix}-{process}-…`.
-    pub(super) fn named(prefix: &str) -> std::io::Result<Self> {
+    fn new() -> std::io::Result<Self> {
         let base = std::env::temp_dir();
         let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
         let mut last = None;
         for attempt in 0..8u32 {
-            let dir = base.join(format!("{prefix}-{}-{nanos:x}-{attempt}", std::process::id()));
+            let dir = base.join(format!("lenz-tests-{}-{nanos:x}-{attempt}", std::process::id()));
             match lenz_content::write::private_dir_builder().create(&dir) {
                 Ok(()) => return Ok(PrivateDir(dir)),
                 Err(e) => last = Some(e),
@@ -77,11 +75,6 @@ impl PrivateDir {
         }
         Err(last.unwrap_or_else(|| std::io::Error::other("no private folder")))
     }
-}
-
-impl PrivateDir {
-    #[cfg(feature = "ai")]
-    pub(super) fn path(&self) -> &Path { &self.0 }
 }
 
 impl Drop for PrivateDir {

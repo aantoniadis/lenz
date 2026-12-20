@@ -2,10 +2,9 @@
 //! is off, the code and the marks of the one used last, and how their stops follow the project. Every folder is the test's own.
 use super::companion::{fixture, F};
 use super::*;
-use crate::agent::canvas::{mark_of, CanvasId, CanvasView, Here, Owner, Step, Text};
+use crate::agent::canvas::{mark_of, CanvasId, CanvasView, Here, Step, Text};
 use crate::session::canvas_demo::{way, CART, ORDERS};
 use crate::session::CanvasCommand;
-use crate::tabs::ResultOf;
 use lenz_content::field_edit::Key;
 use lenz_content::highlight::Capture;
 use serde_json::json;
@@ -46,7 +45,7 @@ fn drawn(all: Vec<serde_json::Value>) -> F {
     f
 }
 
-fn id(name: &str) -> CanvasId { CanvasId { owner: Owner::Window, name: name.into() } }
+fn id(name: &str) -> CanvasId { CanvasId(name.into()) }
 
 fn show(s: &mut Session, name: &str) { s.dispatch(Command::ShowCanvas(id(name))); }
 
@@ -80,14 +79,14 @@ fn edit(s: &mut Session, from: &str, to: &str) {
 }
 
 #[test]
-fn only_open_canvases_are_remembered_as_used() {
+fn a_command_means_an_open_canvas() {
     let mut f = cart();
     draw(&mut f, (0..4).map(|n| priced(&format!("c{n}"), PRICED)).collect());
     for n in 0..4 {
         show(&mut f.s, &format!("c{n}"));
-        if n < 3 { let tab = f.s.state().active().unwrap().id(); f.s.dispatch(Command::CloseTab(tab)); }
+        if n != 1 { let tab = f.s.state().active().unwrap().id(); f.s.dispatch(Command::CloseTab(tab)); }
     }
-    assert_eq!(f.s.state.used_results, [ResultOf::Canvas(id("c3"))]);
+    assert_eq!(f.s.state.canvas_meant(), Some(&id("c1")), "those used after it are closed");
 }
 
 #[test]
@@ -105,11 +104,11 @@ fn a_canvas_keeps_its_tab_and_what_the_user_did_when_it_is_drawn_again() {
     let mut f = drawn(vec![priced("price", PRICED)]);
     assert_eq!((tabs(&f.s), front(&f.s), on(&f.s)), (vec!["cart.rb".to_owned(), PRICED.into()], PRICED.into(), "add"), "at the stop asked about");
     let tab = f.s.state().active().unwrap().id();
-    assert!(f.s.state().canvas_of(tab).is_some() && f.s.state().result_active());
+    assert!(f.s.state().canvas_of(tab).is_some() && f.s.state().canvas_active());
     select(&mut f.s, "rate");
     run(&mut f.s, CanvasCommand::Hide);
     back(&mut f.s, "cart.rb");
-    assert!(!f.s.state().result_active() && on(&f.s) == "add", "the commands reach it where it is");
+    assert!(!f.s.state().canvas_active() && on(&f.s) == "add", "the commands reach it where it is");
     draw(&mut f, vec![priced("price", "The price")]);
     assert_eq!((tabs(&f.s), front(&f.s), seen(&f.s).hidden()), (vec!["cart.rb".to_owned(), "The price".into()], "cart.rb".into(), 1));
     f.s.dispatch(Command::CloseTab(tab));
@@ -131,7 +130,7 @@ fn canvases_go_with_ai_features_and_with_their_project() {
     let other = f.root("other");
     f.s.dispatch(Command::OpenRoot(other));
     settle(&mut f.s, |s| s.state().project.as_ref().is_some_and(|p| p.root().ends_with("other")));
-    assert!(!tabs(&f.s).contains(&PRICED.to_owned()) && f.s.disabled(CommandId::FocusAgentPanel).is_some(), "{:?}", tabs(&f.s));
+    assert!(!tabs(&f.s).contains(&PRICED.to_owned()) && f.s.disabled(CommandId::GoToCanvas).is_some(), "{:?}", tabs(&f.s));
 }
 
 /// The code beside a canvas stays when another one opens.
@@ -139,7 +138,7 @@ fn canvases_go_with_ai_features_and_with_their_project() {
 fn a_new_canvas_opens_in_the_pane_that_shows_one() {
     let mut f = drawn(vec![way("add", "How add works", 1)]);
     f.s.dispatch(Command::Split(Split::Columns));
-    settle(&mut f.s, |s| s.state().loading().is_none() && s.state().shown(0).is_some_and(|t| t.title() == "cart.rb") && s.state().shown(1).is_some_and(Tab::is_result));
+    settle(&mut f.s, |s| s.state().loading().is_none() && s.state().shown(0).is_some_and(|t| t.title() == "cart.rb") && s.state().shown(1).is_some_and(Tab::is_canvas));
     f.s.dispatch(Command::FocusPane(0));
     draw(&mut f, vec![priced("price", PRICED)]);
     show(&mut f.s, "price");
@@ -156,7 +155,7 @@ fn every_canvas_command_has_a_reason_when_it_is_off() {
     let (stays, one, all, bare) = (Some("The last stop stays"), Some("There is only one line"), Some("Nothing is hidden"), Some("This stop has no code"));
     let mut f = cart();
     assert_eq!(off(&f.s), [Some("Open a canvas first"); 8]);
-    assert_eq!([CommandId::FocusAgentPanel, CommandId::OpenResultCode].map(|id| f.s.disabled(id)), [Some("No canvas or Sketch is open"); 2]);
+    assert_eq!([CommandId::GoToCanvas, CommandId::OpenCanvasCode].map(|id| f.s.disabled(id)), [Some("Claude Code has not drawn a canvas yet"), Some("Open a canvas first")]);
     run(&mut f.s, CanvasCommand::Toggle);
     assert_eq!(f.s.state().messages.last().map(String::as_str), Some("Open a canvas first"), "a key says why too");
 
@@ -168,7 +167,7 @@ fn every_canvas_command_has_a_reason_when_it_is_off() {
     assert_eq!(off(&f.s), [first, first, None, None, None, None, None, None], "Show All Stops ends the stepping");
     run(&mut f.s, CanvasCommand::Step(Step::Last));
     assert_eq!((off(&f.s), on(&f.s)), (vec![None, None, end, end, None, None, None, None], "done"));
-    assert_eq!(f.s.disabled(CommandId::OpenResultCode), bare);
+    assert_eq!(f.s.disabled(CommandId::OpenCanvasCode), bare);
     let before = seen(&f.s).generation();
     assert!(!run(&mut f.s, CanvasCommand::Step(Step::Next)).repaint && seen(&f.s).generation() == before, "a step past the end is quiet");
     run(&mut f.s, CanvasCommand::OnlyLine);
@@ -188,7 +187,7 @@ fn every_canvas_command_has_a_reason_when_it_is_off() {
         ("right", CanvasCommand::Step(Step::Next)), ("space", CanvasCommand::Toggle), (" ", CanvasCommand::Toggle), ("h", CanvasCommand::Hide), ("l", CanvasCommand::OnlyLine), ("a", CanvasCommand::ShowAll)] {
         assert_eq!(key(&f.s, name), Some(Command::Canvas(command)), "{name}");
     }
-    assert_eq!((key(&f.s, "enter"), key(&f.s, "x")), (Some(Command::OpenResultCode), None));
+    assert_eq!((key(&f.s, "enter"), key(&f.s, "x")), (Some(Command::OpenCanvasCode), None));
     for held in [Key { name: "h", control: true, ..Default::default() }, Key { name: "a", command: true, ..Default::default() }, Key { name: "left", alt: true, ..Default::default() }, Key { name: "l", shift: true, ..Default::default() }] {
         assert_eq!(f.s.canvas_key(&held), None, "{}", held.name);
     }
@@ -207,7 +206,7 @@ fn go_to_code_opens_the_other_pane_and_the_stop() {
     let line = |s: &Session| s.state().selection().map(|c| s.state().current().unwrap().line_of(c.head) + 1);
     show(&mut f.s, "price");
     select(&mut f.s, "qty");
-    open(&mut f.s, Command::OpenResultCode, "orders.rb");
+    open(&mut f.s, Command::OpenCanvasCode, "orders.rb");
     assert_eq!((line(&f.s), f.s.state().settings.split), (Some(3), None));
     // Split, the canvas stays beside its code.
     show(&mut f.s, "price");
@@ -215,10 +214,10 @@ fn go_to_code_opens_the_other_pane_and_the_stop() {
     settle(&mut f.s, |s| s.state().loading().is_none() && s.state().shown(0).is_some_and(|t| s.state().view(t.id()).is_some()));
     assert_eq!((front(&f.s), f.s.state().focused_pane()), (PRICED.into(), 1));
     select(&mut f.s, "rate");
-    open(&mut f.s, Command::OpenResultCode, "tax.rb");
+    open(&mut f.s, Command::OpenCanvasCode, "tax.rb");
     assert_eq!((line(&f.s), f.s.state().focused_pane(), f.s.state().shown(1).map(Tab::title)), (Some(2), 0, Some(PRICED.into())));
     select(&mut f.s, "done");
-    f.s.dispatch(Command::OpenResultCode);
+    f.s.dispatch(Command::OpenCanvasCode);
     assert_eq!((front(&f.s).as_str(), f.s.state().messages.last().map(String::as_str)), ("tax.rb", Some("This stop has no code")));
 }
 
@@ -227,8 +226,8 @@ fn the_editor_shows_the_marks_of_the_canvas_used_last() {
     let mut f = drawn(vec![way("add", "How add works", 1), priced("price", PRICED)]);
     back(&mut f.s, "cart.rb");
     let cart = f.s.state().active().unwrap().id();
-    let marks = |s: &Session| { let m = s.state().agent_marks(cart); (m.step, m.chips.iter().map(|c| (c.line, c.lead, c.text.clone())).collect::<Vec<_>>()) };
-    let priced = (Some(1), vec![(1, "e.g. ", "Cart#add = 6".to_owned())]);
+    let marks = |s: &Session| { let m = s.state().agent_marks(cart); (m.step, m.chips.iter().map(|c| (c.line, c.text.clone())).collect::<Vec<_>>()) };
+    let priced = (Some(1), vec![(1, "Cart#add = 6".to_owned())]);
     assert_eq!(marks(&f.s), priced, "the one used last");
     assert!(f.s.state().agent_marks(cart).lit(1));
     show(&mut f.s, "add");
@@ -243,7 +242,7 @@ fn the_editor_shows_the_marks_of_the_canvas_used_last() {
     run(&mut f.s, CanvasCommand::ShowAll);
     back(&mut f.s, "cart.rb");
     assert_eq!(marks(&f.s), (None, priced.1));
-    for tab in f.s.state().tabs().iter().filter(|t| t.is_result()).map(Tab::id).collect::<Vec<_>>() { f.s.dispatch(Command::CloseTab(tab)); }
+    for tab in f.s.state().tabs().iter().filter(|t| t.is_canvas()).map(Tab::id).collect::<Vec<_>>() { f.s.dispatch(Command::CloseTab(tab)); }
     assert!(f.s.state().agent_marks(cart).is_empty());
 }
 
@@ -269,7 +268,7 @@ fn an_edit_a_deletion_and_a_rename_show_on_the_stop() {
     assert_eq!((here(&f.s, "add"), snippet(&f.s, "add")), (Here::Moved(3, 6), Some((3, add.clone()))));
     // Edited, it says so over what stands there now.
     edit(&mut f.s, "qty.to_i", "qty.to_f");
-    assert_eq!((here(&f.s, "add"), snippet(&f.s, "add").is_some(), f.s.disabled(CommandId::OpenResultCode)), (Here::Changed, true, None));
+    assert_eq!((here(&f.s, "add"), snippet(&f.s, "add").is_some(), f.s.disabled(CommandId::OpenCanvasCode)), (Here::Changed, true, None));
     assert!(f.s.state().agent_marks(cart.0).chips.is_empty(), "its value may not hold any more");
     f.s.dispatch(Command::Undo { tab: cart.0 });
     f.s.dispatch(Command::Undo { tab: cart.0 });
@@ -292,9 +291,9 @@ fn an_edit_a_deletion_and_a_rename_show_on_the_stop() {
     settle(&mut f.s, |s| here(s, "qty") == Here::Gone);
     assert_eq!(snippet(&f.s, "qty"), None);
     select(&mut f.s, "qty");
-    assert_eq!(f.s.disabled(CommandId::OpenResultCode), gone);
+    assert_eq!(f.s.disabled(CommandId::OpenCanvasCode), gone);
     let before = front(&f.s);
-    f.s.dispatch(Command::OpenResultCode);
+    f.s.dispatch(Command::OpenCanvasCode);
     assert_eq!((front(&f.s), f.s.state().messages.last().map(String::as_str)), (before, gone));
     std::fs::write(&orders, ORDERS).unwrap();
     settle(&mut f.s, |s| here(s, "qty") == Here::Same);
@@ -318,7 +317,7 @@ fn an_edit_a_deletion_and_a_rename_show_on_the_stop() {
 #[test]
 fn a_canvas_is_checked_again_when_its_tab_opens() {
     let mut f = drawn(vec![priced("price", PRICED)]);
-    let tab = f.s.state().tabs().iter().find(|t| t.is_result()).map(Tab::id).unwrap();
+    let tab = f.s.state().tabs().iter().find(|t| t.is_canvas()).map(Tab::id).unwrap();
     f.s.dispatch(Command::CloseTab(tab));
     back(&mut f.s, "cart.rb");
     edit(&mut f.s, "qty.to_i", "qty.to_f");
@@ -338,7 +337,7 @@ fn colours_of_an_older_canvas_are_dropped() {
     assert!(colours(&f.s, "total")[0].iter().any(|(at, c)| (at.clone(), *c) == (0..3, Capture::Keyword)), "{:?}", colours(&f.s, "total"));
     assert!(seen(&f.s).title_spans(row(seen(&f.s), "done")).is_empty(), "words are no code");
 
-    let price = ResultOf::Canvas(id("price"));
+    let price = id("price");
     let (before, was) = (colours(&f.s, "qty"), seen(&f.s).generation());
     let odd: std::collections::HashMap<u32, _> = (1..=6).map(|line| (line, vec![(0..1, Capture::Comment)])).collect();
     let stale = Completion::Canvas { of: price.clone(), painted: vec![(Text::File("orders.rb".into()), mark_of("what it was"), odd.clone())] };
@@ -349,26 +348,26 @@ fn colours_of_an_older_canvas_are_dropped() {
     assert!(colours(&f.s, "qty").iter().all(|l| l.iter().all(|(_, c)| *c == Capture::Comment)) && seen(&f.s).generation() > was);
     // Drawn again, what was asked for the old drawing is not taken either.
     draw(&mut f, vec![priced("price", PRICED)]);
-    f.s.dispatch(Completion::Canvas { of: ResultOf::Canvas(id("another")), painted: vec![(Text::Title(0), mark_of("x"), odd)] });
+    f.s.dispatch(Completion::Canvas { of: id("another"), painted: vec![(Text::Title(0), mark_of("x"), odd)] });
     settle(&mut f.s, |s| colours(s, "add").iter().any(|l| !l.is_empty()));
 }
 
 #[test]
 fn go_to_canvas_visits_every_one() {
     let mut f = cart();
-    let go = |s: &mut Session, next: bool| { s.dispatch(Command::ShowResult { next }); front(s) };
+    let go = |s: &mut Session, next: bool| { s.dispatch(Command::GoToCanvas { next }); front(s) };
     draw(&mut f, vec![priced("price", PRICED), way("add", "How add works", 1), way("sum", "The sum", 1)]);
     // From the code the one that is new, then the one used last; from there on each once, and round.
-    assert_eq!(f.s.disabled(CommandId::FocusAgentPanel), None);
+    assert_eq!(f.s.disabled(CommandId::GoToCanvas), None);
     assert_eq!(go(&mut f.s, false), "The sum");
     assert_eq!([0; 4].map(|_| go(&mut f.s, true)), [PRICED, "How add works", "The sum", PRICED]);
     back(&mut f.s, "cart.rb");
     assert_eq!(go(&mut f.s, false), PRICED);
     // Closed ones open again on the way, the last one first.
-    let all: Vec<TabId> = f.s.state().tabs().iter().filter(|t| t.is_result()).map(Tab::id).collect();
-    let last = f.s.state().tabs().iter().rfind(|t| t.is_result()).unwrap().title();
+    let all: Vec<TabId> = f.s.state().tabs().iter().filter(|t| t.is_canvas()).map(Tab::id).collect();
+    let last = f.s.state().tabs().iter().rfind(|t| t.is_canvas()).unwrap().title();
     for tab in all { f.s.dispatch(Command::CloseTab(tab)); }
-    assert_eq!((tabs(&f.s), f.s.disabled(CommandId::FocusAgentPanel)), (vec!["cart.rb".to_owned()], None));
+    assert_eq!((tabs(&f.s), f.s.disabled(CommandId::GoToCanvas)), (vec!["cart.rb".to_owned()], None));
     assert_eq!(go(&mut f.s, false), last);
     let round: std::collections::BTreeSet<String> = [0; 3].map(|_| go(&mut f.s, true)).into();
     assert_eq!(round.len(), 3, "{round:?}");

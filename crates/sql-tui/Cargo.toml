@@ -12,7 +12,7 @@ path = "src/main.rs"
 
 [features]
 default = ["ai"]
-# AI commands (Lineage, Sketch, AI Agents…); off builds no agent code, HTTP or TLS.
+# AI Features: Claude Code in the terminal, the Walkthrough and canvases; off builds none of their code.
 ai = ["sql-core/ai", "code-core/ai", "code-tui/ai", "sql-gui?/ai"]
 # Combined adapter replay only; the standalone TUI build does not link GPUI.
 gui-test = ["dep:sql-gui", "sql-gui/test-support", "dep:gpui"]

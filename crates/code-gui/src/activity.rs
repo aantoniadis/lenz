@@ -49,20 +49,11 @@ impl ReaderView {
         let width = ((lenz_content::wrap::width(label) + 1) as f32 * self.char_w).min((right / 4.0).max(0.0));
         Some((Bounds { origin: point(px(right - width), px(self.height - self.status_h())), size: size(px(width), px(self.status_h())) }, label.to_owned()))
     }
-    /// The active AI Agent ("AI: claude · remote") left of Restricted, once `agents.toml` has been read; a click opens
-    /// AI Agents…. Error-coloured when the Agent cannot run in this project.
-    pub(super) fn agent_button(&self) -> Option<(Bounds<Pixels>, String, bool)> {
-        let (label, unavailable) = self.session.agent_status()?;
-        let right = self.restricted_button().or_else(|| self.results_button()).or_else(|| self.details_button()).or_else(|| self.activity_button()).map(|(b, _)| f32::from(b.left()) - STATUS_PAD)?;
-        let width = ((lenz_content::wrap::width(&label) + 1) as f32 * self.char_w).min((right / 3.0).max(0.0));
-        let label = code_core::chrome::ellipsize(&label, (width / self.char_w + 0.01).floor() as usize);
-        (!label.is_empty()).then(|| (Bounds { origin: point(px(right - width), px(self.height - self.status_h())), size: size(px(width), px(self.status_h())) }, label, unavailable))
-    }
-    /// The Claude Code in Lenz's terminal ("Claude: ready") left of the Agent; a click does what it needs next. Cut short it
+    /// The Claude Code in Lenz's terminal ("Claude: ready") left of Restricted; a click does what it needs next. Cut short it
     /// would say nothing, so in a narrow window it is the first to make room; what waits for the user stays longer.
     pub(super) fn claude_button(&self) -> Option<(Bounds<Pixels>, code_core::session::ClaudeStatus)> {
         let status = self.session.claude_status()?;
-        let right = self.agent_button().map(|(b, ..)| b).or_else(|| self.restricted_button().map(|(b, _)| b)).or_else(|| self.results_button().map(|(b, _)| b))
+        let right = self.restricted_button().map(|(b, _)| b).or_else(|| self.results_button().map(|(b, _)| b))
             .or_else(|| self.details_button().map(|(b, _)| b)).or_else(|| self.activity_button().map(|(b, _)| b)).map(|b| f32::from(b.left()) - STATUS_PAD)?;
         let width = (lenz_content::wrap::width(status.label()) + 1) as f32 * self.char_w;
         (width <= right / if status.waits() { 2.0 } else { 3.0 }).then(|| (Bounds { origin: point(px(right - width), px(self.height - self.status_h())), size: size(px(width), px(self.status_h())) }, status))

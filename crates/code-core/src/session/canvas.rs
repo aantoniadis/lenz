@@ -1,18 +1,13 @@
 //! The canvases through the session, the same for both adapters: the tab each one shows in, which one a command means, the
 //! commands themselves with why one is off, the code and the colours of the open stops, and one watch that keeps every canvas
-//! with a tab true to the project. The trace's canvas is one of them, in the tab it shares with the Sketch.
-use super::result_tab::spaced;
+//! with a tab true to the project. Such a tab has no document: every command that needs a text is off in it by itself, and
+//! nothing about it is saved, watched, restored or sent to a server.
 use super::*;
 use crate::agent::canvas::chart::is_code;
-use crate::agent::canvas::{mark_of, marks, one_row, Asks, Canvas, CanvasId, CanvasView, Drawn, Here, LineSpans, Owner, Painted, Paints, Snippet, Step, Text};
-use crate::agent::chat::rows::visible;
-use crate::agent::chat::{CardKind, Reference};
-use crate::agent::lineage::{project_file, LineageView};
-use crate::agent::sketch::{retold_text, SketchView};
-use crate::tabs::ResultOf;
+use crate::agent::canvas::{mark_of, marks, one_row, visible, CanvasId, CanvasView, Here, LineSpans, Painted, Paints, Snippet, Step, Text};
 use crate::text::SnapshotKey;
-use lenz_agent::result::canvas::{Checked, Kind};
-use lenz_agent::result::Snapshot;
+use lenz_agent::canvas::Kind;
+use lenz_agent::anchor::Snapshot;
 use lenz_content::highlight::{detect, parse_while};
 use std::collections::HashMap;
 
@@ -31,20 +26,15 @@ pub enum CanvasCommand {
     Hide,
     OnlyLine,
     ShowAll,
-    /// Attaches the stop's lines to the chat.
-    Attach,
 }
 
-/// What a pane shows of canvases: the tab of one, of a trace that is to become one, or of a Sketch.
+/// The canvas in front in a pane.
 #[derive(Clone, Copy)]
-pub struct CanvasPane<'a> { pub tab: TabId, pub view: Option<&'a CanvasView>, pub trace: Option<&'a LineageView>, pub sketch: Option<&'a SketchView> }
+pub struct CanvasPane<'a> { pub tab: TabId, pub view: &'a CanvasView }
 
 impl CanvasPane<'_> {
     /// Its title, on one row.
-    pub fn title(&self) -> String { if let Some(sketch) = self.sketch { return one_row(&sketch.heading()); } one_row(&self.trace.map_or_else(|| self.view.map_or_else(String::new, |v| v.canvas().title.clone()), LineageView::title)) }
-
-    /// Tells one trace from the next in the tab they share.
-    pub fn request(&self) -> u64 { self.trace.map_or(0, |t| t.request) }
+    pub fn title(&self) -> String { one_row(&self.view.canvas().title) }
 }
 
 /// A tab's document as a watch last saw it: what it says, whether its file is gone, whether it has its colours.
@@ -85,7 +75,6 @@ fn command_of(id: CommandId) -> Option<CanvasCommand> {
         CommandId::CanvasHideStop => CanvasCommand::Hide,
         CommandId::CanvasOnlyLine => CanvasCommand::OnlyLine,
         CommandId::CanvasShowAll => CanvasCommand::ShowAll,
-        CommandId::CanvasAttachStop => CanvasCommand::Attach,
         _ => return None,
     })
 }
@@ -98,64 +87,43 @@ fn language_of(name: &str) -> Option<Language> {
 
 fn language_in(file: &str, text: &str) -> Option<Language> { detect(Path::new(file), text.lines().next().unwrap_or_default()) }
 
+/// `source` as a path inside the project folder `root`, with `/` separators.
+pub(super) fn project_file(root: &Path, source: &Path) -> Option<String> {
+    let relative = source.strip_prefix(root).ok()?;
+    let file = relative.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+    (!file.is_empty()).then_some(file)
+}
+
 impl State {
+    /// The tab that shows the canvas `id`.
+    pub(super) fn canvas_tab(&self, id: &CanvasId) -> Option<&Tab> { self.tabs.iter().find(|t| t.canvas_id() == Some(id)) }
+
     /// The canvas a command means, which the editor's marks follow too: the one on screen, else the one used last.
-    pub fn canvas(&self) -> Option<&CanvasView> { self.canvas_view(self.result_meant()?) }
+    pub fn canvas(&self) -> Option<&CanvasView> { self.canvas_view(self.canvas_meant()?) }
 
     /// The canvas tab `tab` shows.
-    pub fn canvas_of(&self, tab: TabId) -> Option<&CanvasView> { self.canvas_view(self.tabs.iter().find(|t| t.id == tab)?.result_of()?) }
+    pub fn canvas_of(&self, tab: TabId) -> Option<&CanvasView> { self.canvas_view(self.tabs.iter().find(|t| t.id == tab)?.canvas_id()?) }
 
-    /// The canvas in front in pane `pane`, the trace there that has no answer yet, or the Sketch.
+    /// The canvas in front in pane `pane`.
     pub fn canvas_in(&self, pane: u8) -> Option<CanvasPane<'_>> {
         let tab = self.shown(pane)?;
-        let trace = match tab.result_of() { Some(ResultOf::Trace(request)) => self.trace(*request), _ => None };
-        let sketch = match tab.result_of() { Some(ResultOf::Sketch(id)) => self.sketch_of(*id), _ => None };
-        let shown = CanvasPane { tab: tab.id(), view: self.canvas_of(tab.id()), trace, sketch };
-        (shown.view.is_some() || trace.is_some() || sketch.is_some()).then_some(shown)
+        Some(CanvasPane { tab: tab.id(), view: self.canvas_view(tab.canvas_id()?)? })
     }
 
-    /// Which result a command means.
-    pub(super) fn result_meant(&self) -> Option<&ResultOf> { self.results_used().next() }
-
-    pub(super) fn canvas_view(&self, of: &ResultOf) -> Option<&CanvasView> {
-        match of {
-            ResultOf::Trace(request) => self.trace(*request)?.canvas.as_ref(),
-            ResultOf::Sketch(_) => None,
-            ResultOf::Canvas(id) => self.drawn(id).map(|c| &c.view),
-        }
+    /// Which canvas a command means: the active tab's, the Walkthrough's, the other pane's, else of those with a tab the one
+    /// used last.
+    pub(super) fn canvas_meant(&self) -> Option<&CanvasId> {
+        let shown = |pane| self.shown(pane).and_then(Tab::canvas_id);
+        shown(self.focused).or_else(|| self.walk.as_ref().map(|w| &w.of)).or_else(|| shown(1 - self.focused))
+            .or_else(|| self.drawn.iter().rev().map(|c| &c.id).find(|id| self.canvas_tab(id).is_some()))
     }
 
-    pub(super) fn canvas_view_mut(&mut self, of: &ResultOf) -> Option<&mut CanvasView> {
-        match of {
-            ResultOf::Trace(request) => self.trace_mut(*request)?.canvas.as_mut(),
-            ResultOf::Sketch(_) => None,
-            ResultOf::Canvas(id) => self.drawn_mut(id).map(|c| &mut c.view),
-        }
-    }
+    /// Whether the keys of the files panel are a canvas's.
+    pub fn canvas_active(&self) -> bool { self.active().is_some_and(Tab::is_canvas) }
 
-    fn drawn(&self, id: &CanvasId) -> Option<&Drawn> {
-        let all = match id.owner { Owner::Chat(chat) => &self.chat_conversations().find(|v| v.id == chat)?.canvases, Owner::Window => &self.drawn };
-        all.iter().find(|c| c.name == id.name)
-    }
+    pub(super) fn canvas_view(&self, id: &CanvasId) -> Option<&CanvasView> { self.drawn.iter().find(|c| c.id == *id).map(|c| &c.view) }
 
-    fn drawn_mut(&mut self, id: &CanvasId) -> Option<&mut Drawn> {
-        let all = match id.owner { Owner::Chat(chat) => &mut self.chats_mut().find(|v| v.id == chat)?.canvases, Owner::Window => &mut self.drawn };
-        all.iter_mut().find(|c| c.name == id.name)
-    }
-
-    /// The shown chat's traces, Sketches and canvases that can be gone to, in the order of their cards, then Claude Code's.
-    pub(super) fn result_cards(&self) -> Vec<ResultOf> {
-        let mut cards = Vec::new();
-        for (chat, turn) in self.chat.iter().flat_map(|chat| chat.turns.iter().map(move |turn| (chat, turn))) {
-            if let Some(card) = turn.card.as_ref().filter(|c| self.chat_card_open(c.kind, c.view) || chat.kept.iter().any(|k| k.key() == (c.kind, c.view))) { cards.push(card.kind.result(card.view)); }
-            for name in turn.drawn.iter().filter(|name| chat.canvas(name).is_some()) {
-                let of = ResultOf::Canvas(CanvasId { owner: Owner::Chat(chat.id), name: name.clone() });
-                if !cards.contains(&of) { cards.push(of); }
-            }
-        }
-        cards.extend(self.drawn.iter().map(|c| ResultOf::Canvas(CanvasId { owner: Owner::Window, name: c.name.clone() })));
-        cards
-    }
+    pub(super) fn canvas_view_mut(&mut self, id: &CanvasId) -> Option<&mut CanvasView> { self.drawn.iter_mut().find(|c| c.id == *id).map(|c| &mut c.view) }
 }
 
 impl Session {
@@ -164,8 +132,8 @@ impl Session {
 
     pub(super) fn canvas_disabled(&self, id: CommandId) -> Option<&'static str> {
         match id {
-            CommandId::OpenResultCode => self.result_code_disabled(),
-            CommandId::FocusAgentPanel => (self.state.result_meant().is_none() && self.state.result_cards().is_empty() && self.state.chat_closed().is_none() && self.closed_canvas().is_none()).then_some(sketch_work::NO_PANEL),
+            CommandId::OpenCanvasCode => self.state.canvas().map_or(Some(NO_CANVAS), |view| view.code_off(view.at())),
+            CommandId::GoToCanvas => self.state.drawn.is_empty().then_some("Claude Code has not drawn a canvas yet"),
             _ => self.canvas_off(command_of(id)?),
         }
     }
@@ -179,10 +147,6 @@ impl Session {
             CanvasCommand::Hide => view.alone().then_some("The last stop stays"),
             CanvasCommand::OnlyLine => (!view.others()).then_some("There is only one line"),
             CanvasCommand::ShowAll => (view.hidden() == 0 && !view.stepping()).then_some("Nothing is hidden"),
-            CanvasCommand::Attach => view.code_off(view.at()).or_else(|| {
-                let claudes = matches!(self.state.result_meant(), Some(ResultOf::Canvas(CanvasId { owner: Owner::Window, .. })));
-                (claudes && self.state.chat.is_none()).then_some("Open AI Chat first")
-            }),
         }
     }
 
@@ -197,7 +161,7 @@ impl Session {
         let walks = self.state.walk.as_ref().filter(|_| self.state.walk_meant()).map(|w| w.of.clone());
         if let (Some(_), CanvasCommand::Step(step)) = (&walks, command) { return self.walk(WalkCommand::Step(step)); }
         let walking = walks.is_some();
-        let Some(of) = walks.or_else(|| self.state.result_meant().cloned()) else { return Effect::default() };
+        let Some(of) = walks.or_else(|| self.state.canvas_meant().cloned()) else { return Effect::default() };
         let Some(view) = self.state.canvas_view_mut(&of) else { return Effect::default() };
         match command {
             CanvasCommand::Step(step) => if !view.step(step) { return Effect::default(); },
@@ -206,11 +170,6 @@ impl Session {
             CanvasCommand::Hide => { view.hide(); if walking { return self.open_step(); } }
             CanvasCommand::OnlyLine => view.only_line(),
             CanvasCommand::ShowAll => view.show_all(),
-            CanvasCommand::Attach => {
-                let Some((file, start, end)) = view.place(view.at()) else { return Effect::default() };
-                let lines = Reference::Lines { file: file.to_owned(), start, end };
-                return self.chat_add(lines);
-            }
         }
         repaint
     }
@@ -228,8 +187,7 @@ impl Session {
             "h" => CanvasCommand::Hide,
             "l" => CanvasCommand::OnlyLine,
             "a" => CanvasCommand::ShowAll,
-            "c" => CanvasCommand::Attach,
-            "enter" => return Some(Command::OpenResultCode),
+            "enter" => return Some(Command::OpenCanvasCode),
             _ => return None,
         }))
     }
@@ -239,128 +197,123 @@ impl Session {
 
     /// Gives a canvas its tab: in front, or behind the active one.
     pub(super) fn open_canvas(&mut self, id: CanvasId, front: bool) -> Effect {
-        let of = ResultOf::Canvas(id);
-        let Some(title) = self.state.canvas_view(&of).map(|v| crate::agent::chat::rows::visible(&v.canvas().title).trim().to_owned()) else { return Effect::default() };
-        if front && self.state.arrived().as_ref() == Some(&of) { self.state.arrived = None; }
-        let effect = self.place_result(&of, title, front);
+        let Some(title) = self.state.canvas_view(&id).map(|v| visible(&v.canvas().title).trim().to_owned()) else { return Effect::default() };
+        if front && self.state.arrived.as_ref() == Some(&id) { self.state.arrived = None; }
+        let effect = self.place_canvas(&id, title, front);
         // What happened to the project while it had no tab, or while it was being drawn.
-        self.canvas_check(&of, &|_| true, &mut None);
-        self.used_result(of);
+        self.canvas_check(&id, &|_| true, &mut None);
+        self.used_canvas(&id);
         effect
     }
 
-    pub(super) fn used_result(&mut self, of: ResultOf) {
-        if self.state.used_results.last() == Some(&of) { return; }
-        if let ResultOf::Canvas(CanvasId { owner: Owner::Window, name }) = &of && let Some(at) = self.state.drawn.iter().position(|c| c.name == *name) { self.state.drawn[at..].rotate_left(1); }
-        // One whose tab was closed is not meant any more.
-        self.state.used_results.retain(|used| *used != of && self.state.tabs.iter().any(|t| t.result_of() == Some(used)));
-        self.state.used_results.push(of);
+    /// Titles the tab of `of`, or opens it, and brings it to the front. A new one opens in the pane that shows a canvas, so
+    /// that the code beside it stays, else beside the active tab. Not `front`: it stays behind the tab the user reads, where
+    /// there is one.
+    fn place_canvas(&mut self, of: &CanvasId, title: String, front: bool) -> Effect {
+        let front = front || self.state.active.is_none();
+        let id = match self.state.tabs.iter_mut().find(|t| t.canvas_id() == Some(of)) {
+            Some(tab) => {
+                tab.display = title.into();
+                let (id, pane) = (tab.id, tab.pane);
+                if front { self.focus_pane(pane); }
+                id
+            }
+            None => {
+                self.next_tab += 1;
+                let mut tab = Tab::of_canvas(TabId(self.next_tab), format!("lenz://canvas/{}", of.0).into(), title.into(), of.clone());
+                let here = self.state.focused;
+                tab.pane = [here, 1 - here].into_iter().find(|pane| self.state.shown(*pane).is_some_and(Tab::is_canvas)).unwrap_or(here);
+                let (id, pane) = (tab.id, tab.pane);
+                let beside = self.state.shown(pane).map(Tab::id);
+                let at = beside.and_then(|a| self.state.tabs.iter().position(|t| t.id == a)).map_or(self.state.tabs.len(), |i| i + 1);
+                self.state.tabs.insert(at, tab);
+                if front { self.focus_pane(pane); }
+                id
+            }
+        };
+        if front {
+            self.open_seq += 1;
+            self.activate(id);
+        }
+        self.rewatch();
+        Effect { repaint: true, ..Effect::default() }
     }
 
-    /// The canvas whose tab was closed last, while its chat has it.
-    pub(super) fn closed_canvas(&self) -> Option<CanvasId> { self.state.closed_canvas.clone().filter(|id| self.state.canvas_view(&ResultOf::Canvas(id.clone())).is_some()) }
-
-    /// Go to Canvas or Sketch: what Claude Code just showed, the Walkthrough's, the one used last, the one closed last, else the
-    /// chat's newest. `next`: a result has the
-    /// keys, and the chat's next one takes its place, if Claude Code showed nothing new.
-    pub(super) fn show_used(&mut self, next: bool) -> Effect {
-        if let Some(of) = self.state.arrived() { return self.show_card(of); }
-        let cards = self.state.result_cards();
-        let active = self.state.active().and_then(Tab::result_of).cloned();
-        if next && let Some(active) = active {
-            let from = cards.iter().position(|of| *of == active).map_or(0, |at| at + 1);
-            return cards.get(from).or(cards.first()).cloned().map_or_else(Effect::default, |of| self.show_card(of));
-        }
-        if self.state.walk_meant() { return self.walk(WalkCommand::ShowAsCanvas); }
-        if let Some(of) = self.state.result_meant().cloned() { return self.show_card(of); }
-        if let Some(id) = self.closed_canvas() { return self.show_canvas(id); }
-        if let Some((kind, view)) = self.state.chat_closed() { return self.chat_reopen(kind, view); }
-        cards.last().cloned().map_or_else(Effect::default, |card| self.show_card(card))
+    /// The user closes tab `id`: the canvas it shows can be opened again.
+    pub(super) fn canvas_closes(&mut self, id: TabId) {
+        if let Some(of) = self.state.tabs.iter().find(|t| t.id == id).and_then(Tab::canvas_id) { self.state.closed_canvas = Some(of.clone()); }
     }
 
-    pub(super) fn show_card(&mut self, of: ResultOf) -> Effect {
-        match of {
-            ResultOf::Trace(request) => self.chat_reopen(CardKind::Lineage, request),
-            ResultOf::Sketch(id) => self.chat_reopen(CardKind::Sketch, id),
-            ResultOf::Canvas(id) => self.show_canvas(id),
+    /// Takes away everything Claude Code showed.
+    pub(super) fn forget_canvases(&mut self) {
+        self.state.drawn.clear();
+        (self.state.walk, self.state.arrived) = (None, None);
+    }
+
+    /// The canvas used last is at the end.
+    pub(super) fn used_canvas(&mut self, id: &CanvasId) {
+        if let Some(at) = self.state.drawn.iter().position(|c| c.id == *id) { self.state.drawn[at..].rotate_left(1); }
+    }
+
+    /// The canvas whose tab was closed last, while Lenz keeps it.
+    pub(super) fn closed_canvas(&self) -> Option<CanvasId> { self.state.closed_canvas.clone().filter(|id| self.state.canvas_view(id).is_some()) }
+
+    /// Go to Canvas: what Claude Code just showed, the Walkthrough's, the one used last, the one closed last, else the newest.
+    /// `next`: a canvas has the keys, and the next one takes its place, if Claude Code showed nothing new.
+    pub(super) fn go_to_canvas(&mut self, next: bool) -> Effect {
+        let state = &self.state;
+        let id = if let Some(id) = state.arrived() { Some(id) }
+            // The one that was used longest ago comes next.
+            else if next && state.canvas_active() { state.drawn.first().map(|c| c.id.clone()) }
+            else if state.walk_meant() { return self.walk(WalkCommand::ShowAsCanvas); }
+            else { state.canvas_meant().cloned().or_else(|| self.closed_canvas()).or_else(|| state.drawn.last().map(|c| c.id.clone())) };
+        id.map_or_else(Effect::default, |id| self.show_canvas(id))
+    }
+
+    /// Opens the code of the stop the canvas is on: in the other pane of a split window, so the canvas stays beside it.
+    pub(super) fn open_canvas_code(&mut self) -> Effect {
+        if let Some(why) = self.canvas_disabled(CommandId::OpenCanvasCode) {
+            self.state.messages.push(why.into());
+            return Effect { repaint: true, ..Effect::default() };
         }
+        if self.state.walk.is_some() && !self.state.canvas_active() { return self.open_step(); }
+        let Some((path, line)) = self.state.canvas().and_then(|view| view.place(view.at())).and_then(|(file, line, _)| Some((self.step_path(file)?, line))) else { return Effect::default() };
+        if self.state.canvas_active() { self.focus_pane(1 - self.state.focused); }
+        let effect = self.command(Command::OpenAt { path, at: lenz_content::goto::LineColumn { line, column: None } });
+        Effect { repaint: true, ..effect }
     }
 
     /// Files or folders of the project changed on disk; `all`: any may have.
     pub(super) fn canvas_touched<'a>(&mut self, paths: impl IntoIterator<Item = &'a Path>, all: bool) {
-        let Some(root) = self.state.project.as_ref().map(|p| p.root()).filter(|_| self.state.walk.is_some() || self.state.tabs.iter().any(Tab::is_result)) else { return };
+        let Some(root) = self.state.project.as_ref().map(|p| p.root()).filter(|_| self.state.walk.is_some() || self.state.tabs.iter().any(Tab::is_canvas)) else { return };
         self.canvas_env.touched.extend(paths.into_iter().filter_map(|path| project_file(root, path)));
         self.canvas_env.all |= all;
     }
 
-    /// After each input: a tab goes with its result, the stops in files whose document or disk changed are checked again, and
-    /// the canvases on screen get the code they wait for. Nothing to do without a result.
+    /// After each input: a tab goes with its canvas, the stops in files whose document or disk changed are checked again, and
+    /// the canvases on screen get the code they wait for. Nothing to do without a canvas.
     pub(super) fn canvas_watch(&mut self) -> bool {
-        let gone: Vec<TabId> = self.state.tabs.iter().filter(|t| match t.result_of() {
-            None => false,
-            Some(ResultOf::Trace(request)) => self.state.trace(*request).is_none(),
-            Some(ResultOf::Sketch(id)) => self.state.sketch_of(*id).is_none(),
-            Some(of @ ResultOf::Canvas(_)) => self.state.canvas_view(of).is_none(),
-        }).map(|t| t.id).collect();
+        let gone: Vec<TabId> = self.state.tabs.iter().filter(|t| t.canvas_id().is_some_and(|id| self.state.canvas_view(id).is_none())).map(|t| t.id).collect();
         for tab in &gone { self.close_tab(*tab); }
         let walked = self.walk_watch();
-        if self.state.walk.is_none() && !self.state.tabs.iter().any(Tab::is_result) {
+        if self.state.walk.is_none() && !self.state.tabs.iter().any(Tab::is_canvas) {
             self.canvas_env = CanvasEnv::default();
-            self.state.used_results.clear();
             return walked || !gone.is_empty();
         }
-        if let Some(of) = self.state.active().and_then(Tab::result_of).cloned() { self.used_result(of); }
-        self.canvas_asks();
+        if let Some(id) = self.state.active().and_then(Tab::canvas_id).cloned() { self.used_canvas(&id); }
         let (mut repaint, mut code) = (walked || !gone.is_empty(), None);
         if let Some((files, all)) = self.canvas_news() {
             let touched = |file: &str| all || files.iter().any(|f| file.strip_prefix(f.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')));
-            let results = self.results_watched();
-            for of in &results {
-                repaint |= match of {
-                    ResultOf::Sketch(id) => self.state.sketch_of(*id).is_some_and(|v| touched(&v.unit.file)) && self.sketch_touched(*id),
-                    _ => self.canvas_check(of, &touched, &mut code),
-                };
-            }
+            for id in self.canvases_watched() { repaint |= self.canvas_check(&id, &touched, &mut code); }
         }
         repaint | self.canvas_fill(code)
     }
 
-    /// The results that follow the project: those with a tab, and the Walkthrough's.
-    fn results_watched(&self) -> Vec<ResultOf> {
-        let mut all: Vec<ResultOf> = self.state.tabs.iter().filter_map(|t| t.result_of().cloned()).collect();
+    /// The canvases that follow the project: those with a tab, and the Walkthrough's.
+    fn canvases_watched(&self) -> Vec<CanvasId> {
+        let mut all: Vec<CanvasId> = self.state.tabs.iter().filter_map(|t| t.canvas_id().cloned()).collect();
         if let Some(walk) = self.state.walk.as_ref().filter(|w| !all.contains(&w.of)) { all.push(walk.of.clone()); }
         all
-    }
-
-    /// Asks the project, on a worker, what it confirms of the canvases that were kept with their chat: at once, and
-    /// again when all its functions are known, if they were not.
-    fn canvas_asks(&mut self) {
-        let due: Vec<(CanvasId, Arc<Canvas>, Asks)> = self.results_watched().into_iter().filter_map(|of| {
-            let ResultOf::Canvas(id) = of else { return None };
-            let drawn = self.state.drawn(&id)?;
-            (drawn.asks != Asks::Done).then(|| (id, drawn.view.canvas().clone(), drawn.asks))
-        }).collect();
-        if due.is_empty() { return; }
-        let index = self.state.index.coverage();
-        let known = (index.pending == 0 || index.limited) && self.state.project.as_ref().is_some_and(|p| !matches!(p.coverage(), crate::project::Coverage::Scanning(_)));
-        for (id, canvas, asks) in due {
-            if asks == Asks::Again && !known { continue; }
-            let Some(workspace) = self.agent_workspace() else { return };
-            if let Some(drawn) = self.state.drawn_mut(&id) { drawn.asks = if known { Asks::Done } else { Asks::Again }; }
-            let tx = self.tx.clone();
-            self.jobs.submit(Priority::Visible, move || {
-                let checked = canvas.checked(&workspace, &workspace);
-                let _ = tx.send_blocking(Completion::CanvasChecked { id, canvas, checked, known });
-            });
-        }
-    }
-
-    /// What the project confirms of a canvas, unless it was drawn anew or asked about again since.
-    pub(super) fn canvas_checked(&mut self, id: CanvasId, canvas: &Arc<Canvas>, checked: Checked, known: bool) -> Effect {
-        let Some(drawn) = self.state.drawn_mut(&id).filter(|drawn| Arc::ptr_eq(drawn.view.canvas(), canvas) && (known || drawn.asks == Asks::Again)) else { return Effect::default() };
-        drawn.checked = checked;
-        // The code may have changed while it was read.
-        Effect { repaint: self.canvas_check(&ResultOf::Canvas(id), &|_| true, &mut None), ..Effect::default() }
     }
 
     /// The files that changed since the last input, in a document or on disk. None: nothing did.
@@ -389,81 +342,32 @@ impl Session {
     }
 
     /// Checks the stops in the files `touched` names against the code as it is now, which `code` keeps for the next one.
-    pub(super) fn canvas_check(&mut self, of: &ResultOf, touched: &dyn Fn(&str) -> bool, code: &mut Option<Once>) -> bool {
+    pub(super) fn canvas_check(&mut self, of: &CanvasId, touched: &dyn Fn(&str) -> bool, code: &mut Option<Once>) -> bool {
         let uses = self.state.canvas_view(of).is_some_and(|v| v.canvas().nodes.iter().filter_map(|n| n.at.as_ref()).any(|at| touched(&at.file)));
         if !uses { return false; }
         if code.is_none() { *code = self.code_now(); }
         let Some(code) = &*code else { return false };
-        let fresh = match of {
-            ResultOf::Sketch(_) => None,
-            ResultOf::Trace(request) => {
-                let Some(trace) = self.state.trace_mut(*request) else { return false };
-                let LineageView { graph: Some(graph), fresh: Some(fresh), .. } = trace else { return false };
-                graph.refresh(fresh, touched, code);
-                trace.marks()
-            }
-            ResultOf::Canvas(id) => self.state.drawn_mut(id).map(|drawn| {
-                drawn.view.canvas().refresh(&mut drawn.checked, touched, code);
-                marks(drawn.view.canvas(), &drawn.checked)
-            }),
-        };
-        let (Some(mut fresh), Some(view)) = (fresh, self.state.canvas_view_mut(of)) else { return false };
-        for (stop, node) in fresh.stops.iter_mut().zip(&view.canvas().nodes) {
+        let Some(drawn) = self.state.drawn.iter_mut().find(|c| c.id == *of) else { return false };
+        drawn.view.canvas().refresh(&mut drawn.checked, touched, code);
+        let mut fresh = marks(drawn.view.canvas(), &drawn.checked);
+        for (stop, node) in fresh.stops.iter_mut().zip(&drawn.view.canvas().nodes) {
             if node.at.as_ref().is_some_and(|at| stop.here == Here::Changed && code.text(&at.file).is_none()) { stop.here = Here::Gone; }
         }
-        let changed = view.mark(fresh);
-        view.want_code();
+        let changed = drawn.view.mark(fresh);
+        drawn.view.want_code();
         changed
     }
 
     /// Gives the canvases on screen the code of their open stops.
     fn canvas_fill(&mut self, code: Option<Once>) -> bool {
-        let shown: Vec<ResultOf> = (0..2).filter_map(|pane| self.state.shown(pane)?.result_of().cloned()).filter(|of| match of {
-            ResultOf::Sketch(id) => self.state.sketch_of(*id).is_some_and(|v| v.wants),
-            _ => self.state.canvas_view(of).is_some_and(CanvasView::wants_code),
-        }).collect();
+        let shown: Vec<CanvasId> = (0..2).filter_map(|pane| self.state.shown(pane)?.canvas_id().cloned()).filter(|id| self.state.canvas_view(id).is_some_and(CanvasView::wants_code)).collect();
         if shown.is_empty() { return false; }
         let Some(code) = code.or_else(|| self.code_now()) else { return false };
         // Not any(): each one is filled.
-        shown.iter().fold(false, |repaint, of| (if let ResultOf::Sketch(id) = of { self.sketch_fill(*id, &code) } else { self.canvas_fill_one(of, &code) }) | repaint)
+        shown.iter().fold(false, |repaint, id| self.canvas_fill_one(id, &code) | repaint)
     }
 
-    /// Gives a Sketch the colours of its method's lines and of the lines that run.
-    fn sketch_fill(&mut self, id: u64, code: &Once) -> bool {
-        let Some(view) = self.state.sketch_of(id) else { return false };
-        let mut asks: Vec<Paint> = Vec::new();
-        let (file, start, end) = (&view.unit.file, view.unit.start.max(1), view.unit.end);
-        let text = code.text(file).unwrap_or_default();
-        let language = language_in(file, &text);
-        let found: Vec<LineSpans> = match self.parsed(file) {
-            Some(Ok(parsed)) => parsed.spans(start as usize - 1..end as usize),
-            Some(Err(())) => Vec::new(),
-            None => {
-                let spans = self.colours(&view.paints, Text::File(file.clone()), &text, || (language, (start..=end).collect()), &mut asks);
-                (start..=end).map(|n| spans.get(&n).cloned().unwrap_or_default()).collect()
-            }
-        };
-        // The lines show as they were read; one that reads differently by now waits for its colours.
-        let same = |(i, line): (usize, &str)| {
-            let spans = found.get(i).filter(|_| view.original.as_ref().and_then(|o| o.get(i)).is_some_and(|shown| *shown == spaced(line) && visible(shown) == shown.as_str()));
-            spans.into_iter().flatten().map(|(at, capture)| { let place = |byte: usize| byte + 3 * line.bytes().take(byte).filter(|b| *b == b'\t').count(); (place(at.start)..place(at.end), *capture) }).collect()
-        };
-        let lines: Vec<LineSpans> = text.lines().skip(start as usize - 1).take((end + 1).saturating_sub(start) as usize).enumerate().map(same).collect();
-        let retold: Vec<Vec<LineSpans>> = view.runs.iter().enumerate().map(|(run, r)| {
-            let texts: Vec<String> = r.sketch.iter().flat_map(|s| &s.lines).map(|l| retold_text(&l.text)).collect();
-            if texts.is_empty() { return Vec::new(); }
-            let spans = self.colours(&view.paints, Text::Code(run), &texts.join("\n"), || (language, (1..=texts.len() as u32).collect()), &mut asks);
-            (1..=texts.len() as u32).map(|n| spans.get(&n).cloned().unwrap_or_default()).collect()
-        }).collect();
-
-        let Some(view) = self.state.sketch_mut(id) else { return false };
-        for ask in &asks { view.paints.ask(ask.text.clone(), ask.mark); }
-        let changed = view.paint(lines, retold);
-        self.find_colours(ResultOf::Sketch(id), asks);
-        changed
-    }
-
-    fn canvas_fill_one(&mut self, of: &ResultOf, code: &Once) -> bool {
+    fn canvas_fill_one(&mut self, of: &CanvasId, code: &Once) -> bool {
         let Some(view) = self.state.canvas_view(of) else { return false };
         let mut asks: Vec<Paint> = Vec::new();
         let wanted = |row: usize| view.place(row).map(|(file, start, end)| {
@@ -511,7 +415,7 @@ impl Session {
         changed
     }
 
-    fn find_colours(&self, of: ResultOf, asks: Vec<Paint>) {
+    fn find_colours(&self, of: CanvasId, asks: Vec<Paint>) {
         if asks.is_empty() { return; }
         let tx = self.tx.clone();
         // shortcut: the worker ends its parse when the canvas is closed meanwhile; stop it if files ever take long
@@ -544,10 +448,8 @@ impl Session {
     }
 
     /// A worker's colours for the canvas they were asked for, which may read differently by now.
-    pub(super) fn canvas_painted(&mut self, of: &ResultOf, painted: Vec<Painted>) -> Effect {
-        if let ResultOf::Sketch(id) = of {
-            if let Some(view) = self.state.sketch_mut(*id) { for text in painted { view.wants |= view.paints.take(text); } }
-        } else if let Some(view) = self.state.canvas_view_mut(of) { for text in painted { view.paint(text); } }
+    pub(super) fn canvas_painted(&mut self, of: &CanvasId, painted: Vec<Painted>) -> Effect {
+        if let Some(view) = self.state.canvas_view_mut(of) { for text in painted { view.paint(text); } }
         Effect::default()
     }
 }

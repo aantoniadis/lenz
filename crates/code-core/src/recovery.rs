@@ -706,7 +706,7 @@ fn digest(bytes: &[u8]) -> String {
 }
 
 /// Seconds since the epoch, for a record's age; a clock before it is zero.
-pub(crate) fn now() -> u64 {
+fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 

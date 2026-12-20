@@ -266,7 +266,7 @@ fn next_and_previous_by_key_and_by_mouse() {
     assert_eq!(at(a), is(4, 5, true));
 
     press(a, size, " Show as Canvas ");
-    assert!(a.session.state().result_active() && counted(a).is_empty());
+    assert!(a.session.state().canvas_active() && counted(a).is_empty());
     a.run(CommandId::ShowInFiles);
     settle(a, |a| shows(a, "checkout.py"));
     press(a, size, " Close ");

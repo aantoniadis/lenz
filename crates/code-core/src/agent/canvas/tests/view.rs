@@ -1,12 +1,12 @@
 //! What a canvas shows and how it answers the user, seen through its chart in the terminal's columns.
 use std::sync::Arc;
 
-use lenz_agent::result::Fresh;
-use lenz_agent::result::canvas::{Canvas, Checked, from_lineage};
+use lenz_agent::anchor::Fresh;
+use lenz_agent::canvas::{Canvas, Checked};
 use serde_json::json;
 
 use super::super::chart::{Chart, Columns, Plate, Sheet, StopBox, chart};
-use super::super::{CanvasView, Here, Shown, Snippet, Step, lines, marks};
+use super::super::{CanvasView, Here, Snippet, Step, lines, marks};
 
 /// An order on its way: rows cart, check, price, rate, total, charge; an early end and a way back.
 pub(super) fn shop() -> Canvas {
@@ -107,7 +107,7 @@ fn a_value_that_only_repeats_the_name_of_its_stop_is_not_told_again() {
     let chart = cells(&v, 80);
     assert!(chart.stops[0].plates.iter().all(|p| p.1 != Plate::Example), "{:?}", chart.stops[0].pieces);
     let file = v.node(0).unwrap().at.as_ref().unwrap().file.clone();
-    assert!(v.chips(&file).iter().all(|c| c.node != 0), "nor at the end of its line");
+    assert!(v.chips(&file).iter().all(|c| c.row != 0), "nor at the end of its line");
     // An empty one is none.
     let mut canvas = shop();
     canvas.nodes[0].value = Some(" ".into());
@@ -118,7 +118,7 @@ fn a_value_that_only_repeats_the_name_of_its_stop_is_not_told_again() {
 
 #[test]
 fn so_far_lists_each_value_once_under_its_first_name() {
-    let example = |name: &str, value: &str| (name.to_owned(), Shown::Example(value.into()));
+    let example = |name: &str, value: &str| (name.to_owned(), value.to_owned());
     let mut canvas = shop();
     canvas.nodes[6].value = Some("1_2".into());
     canvas.nodes[4].title = Some("the rate of the country the customer lives in".into());
@@ -154,7 +154,7 @@ fn it_says_which_stop_of_how_many_and_how_many_are_hidden() {
 #[test]
 fn what_solid_and_hollow_mean_stands_under_a_canvas_with_hollow_ways_only() {
     let key = |c: &Chart| c.key.iter().map(|(_, solid, text)| (*solid, text.text.clone())).collect::<Vec<_>>();
-    let (sure, says) = ((true, "Lenz confirms it".to_owned()), (false, "Only the Agent says so".to_owned()));
+    let (sure, says) = ((true, "Lenz confirms it".to_owned()), (false, "Only Claude says so".to_owned()));
     let mut c = Checked::default();
     c.solid = vec![true; 7];
     assert_eq!(key(&cells(&checked(shop(), &c), 120)), []);
@@ -231,7 +231,7 @@ fn a_drawn_value_is_always_an_example_and_the_code_behind_a_stop_is_watched() {
     c.fresh = canvas.nodes.iter().enumerate().map(|(i, n)| n.at.as_ref().map(|_| match i { 0 => Fresh::Moved { start: 9, end: 9 }, 1 => Fresh::Stale, _ => Fresh::Current })).collect();
     let m = marks(&canvas, &c);
     assert_eq!(m.stops.iter().map(|s| s.here).collect::<Vec<_>>(), [Here::Moved(9, 9), Here::Changed, Here::Nowhere, Here::Same, Here::Nowhere, Here::Same, Here::Same]);
-    assert!(m.stops.iter().all(|s| matches!(s.value, None | Some(Shown::Example(_)))) && m.stops[5].changes && !m.stops[0].changes);
+    assert!(m.stops[5].changes && !m.stops[0].changes);
     assert_eq!((m.solid.len(), m.solid.contains(&true)), (7, false), "what was not checked is not confirmed");
     let mut v = CanvasView::new(Arc::new(canvas.clone()), lines::layout(&canvas), m.clone());
     assert_eq!((v.place(0), v.place(3)), (Some(("shop/cart.py", 9, 9)), None));
@@ -285,7 +285,6 @@ fn a_redraw_keeps_what_the_user_did_by_id() {
     let last = chain(&["b"]);
     v.redraw(Arc::new(last.clone()), lines::layout(&last), marks(&last, &Checked::default()));
     assert_eq!((v.at(), v.hidden(), shown(&cells(&v, 80))), (0, 0, vec![0]));
-    let none = from_lineage(&lenz_agent::result::lineage::Lineage { nodes: vec![], edges: vec![], steps: vec![], focus: 0, format: 0, direction: lenz_agent::result::lineage::Direction::CameFrom }, String::new());
-    v.redraw(Arc::new(none), Default::default(), Default::default());
+    v.redraw(Arc::new(Canvas::default()), Default::default(), Default::default());
     assert_eq!((v.at(), v.rows()), (0, 0));
 }

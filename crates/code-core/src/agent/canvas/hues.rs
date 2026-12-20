@@ -24,9 +24,8 @@ pub struct Hues {
     pub soft: u32,
     /// The lines, by [`super::lines::Lane::hue`].
     pub line: [u32; HUES],
-    /// As text: what changed since, and what is wrong.
+    /// As text: what changed since.
     pub yellow: u32,
-    pub red: u32,
     /// The ground of the stop's own line in a snippet, on the editor's.
     pub lit: u32,
 }
@@ -39,7 +38,7 @@ impl Inks {
 
     pub fn tone(&self, tone: Tone) -> u32 {
         let h = &self.h;
-        match tone { Tone::Ink => h.ink, Tone::Soft => h.soft, Tone::Ground => h.ground, Tone::Yellow => h.yellow, Tone::Red => h.red, Tone::Code => self.p.fg, Tone::Number => legible(self.p.num_fg, self.p.bg, self.p.fg, 3.2) }
+        match tone { Tone::Ink => h.ink, Tone::Soft => h.soft, Tone::Ground => h.ground, Tone::Yellow => h.yellow, Tone::Code => self.p.fg, Tone::Number => legible(self.p.num_fg, self.p.bg, self.p.fg, 3.2) }
     }
 
     /// A tone as it reads on `ground`, where that is not the canvas's own. The ground's own tone stands on ink.
@@ -64,8 +63,8 @@ pub fn hues(p: &Palette) -> Hues {
     let ink = legible(ink, worst, if dark { 0xffffff } else { 0 }, 6.);
 
     let rule = Rule { ground, dark };
-    let bad = rule.readable(strong(red, 0.45));
-    let mut kept = vec![bad];
+    // No line has the colour of an error.
+    let mut kept = vec![rule.readable(strong(red, 0.45))];
     // The angle a colour takes when the theme's has none of its own.
     let line = [(blue, 4.45), (yellow, 1.5), (magenta, 5.6), (cyan, 3.4), (green, 2.45)].map(|(color, usual)| {
         let found = rule.apart(strong(color, usual), &kept);
@@ -75,8 +74,24 @@ pub fn hues(p: &Palette) -> Hues {
     let [blue, yellow, ..] = line;
     Hues {
         ground, ink, raised, edge: mix(ground, p.fg, if dark { 0.3 } else { 0.22 }), soft: legible(mix(ink, ground, 0.4), worst, ink, 4.8),
-        line, yellow: legible(yellow, worst, ink, 4.5), red: legible(bad, worst, ink, 4.5), lit: mix(p.bg, blue, if dark { 0.24 } else { 0.16 }),
+        line, yellow: legible(yellow, worst, ink, 4.5), lit: mix(p.bg, blue, if dark { 0.24 } else { 0.16 }),
     }
+}
+
+/// The ground of the line a step is at, on `on`.
+pub fn lit(p: &Palette, on: u32) -> u32 { if contrast(p.selected_bg, on) >= 1.1 { p.selected_bg } else { mix(on, p.terminal[4], 0.25) } }
+
+/// Text that stands back, on `fill`.
+pub(crate) fn quiet(p: &Palette, fill: u32) -> u32 { legible(p.dim, fill, p.fg, 4.5) }
+
+/// The pointer in the gutter, on `on`.
+pub(crate) fn pointer(p: &Palette, on: u32) -> u32 { legible(p.terminal[3], on, far(on), 3.) }
+
+/// The fill and the text of a value at the end of a line whose ground is `on`.
+pub(crate) fn value(p: &Palette, on: u32, changed: bool) -> (u32, u32) {
+    let hue = p.terminal[if changed { 3 } else { 4 }];
+    let fill = mix(on, hue, 0.2);
+    (fill, legible(hue, fill, far(fill), 4.5))
 }
 
 /// Black or white, whichever is further from `ground`.

@@ -86,13 +86,6 @@ impl ReaderView {
         Some(TerminalLayout { bounds, grid, find, buttons, tabs })
     }
 
-    /// Files dragged from outside and released at `at`: the chat attaches them, the terminal takes their paths.
-    pub(super) fn drop_paths(&mut self, paths: &[PathBuf], at: gpui::Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        #[cfg(feature = "ai")]
-        if self.chat_drop_paths(paths, at, cx) { return true; }
-        self.terminal_drop_paths(paths, at, cx)
-    }
-
     pub(super) fn terminal_drop_paths(&mut self, paths: &[PathBuf], at: gpui::Point<Pixels>, cx: &mut Context<Self>) -> bool {
         if self.modal.is_some() || paths.is_empty() || !self.terminal_layout().is_some_and(|l| l.grid.contains(&at)) { return false; }
         self.dispatch(Command::Terminal(TerminalCommand::Paths(paths.to_vec())),cx);
@@ -296,17 +289,8 @@ impl ReaderView {
 
     pub(super) fn terminal_drag_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) -> bool {
         if let Some((_,x,y,moved)) = &mut self.terminal_ui.explorer_drag {
-            if ev.pressed_button == Some(MouseButton::Left) {
-                *moved |= (f32::from(ev.position.x)-*x).hypot(f32::from(ev.position.y)-*y) > 6.0;
-                #[cfg(feature = "ai")]
-                { let at = moved.then_some(ev.position); self.chat_drag_over(at, cx); }
-                return true;
-            }
+            if ev.pressed_button == Some(MouseButton::Left) { *moved |= (f32::from(ev.position.x)-*x).hypot(f32::from(ev.position.y)-*y) > 6.0; return true; }
             self.terminal_ui.explorer_drag = None;
-        }
-        #[cfg(feature = "ai")]
-        if ev.pressed_button.is_none() && !cx.has_active_drag() {
-            self.chat_drag_over(None, cx);
         }
         if self.drag.is_some() { return false; }
         if cx.has_active_drag() { return true; }
@@ -334,17 +318,6 @@ impl ReaderView {
 
     pub(super) fn terminal_drag_end(&mut self, ev: &gpui::MouseUpEvent, cx: &mut Context<Self>) -> bool {
         let explorer = self.terminal_ui.explorer_drag.take();
-        // Onto the chat: the explorer's row, or the tab, is attached.
-        #[cfg(feature = "ai")]
-        {
-            self.chat_drop = false;
-            let dragged = match (&explorer, self.drag) {
-                (Some((path, _, _, true)), _) => self.session.state().project().map(|p| p.root().join(&**path)),
-                (_, Some(Drag::Tab { id, moved: true, .. })) => self.session.state().tabs().iter().find(|t| t.id() == id).map(|t| t.source().to_owned()),
-                _ => None,
-            };
-            if dragged.is_some_and(|path| self.chat_drop_paths(&[path], ev.position, cx)) { return true; }
-        }
         let over = self.terminal_layout().is_some_and(|l| l.grid.contains(&ev.position));
         if let Some((path,_,_,true)) = explorer && over {
             match self.session.terminal_path_command(Some(&path)) {
