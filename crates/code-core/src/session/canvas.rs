@@ -26,6 +26,8 @@ pub enum CanvasCommand {
     Hide,
     OnlyLine,
     ShowAll,
+    /// Opens every stop, or closes them all.
+    ExpandAll,
 }
 
 /// The canvas in front in a pane.
@@ -75,6 +77,7 @@ fn command_of(id: CommandId) -> Option<CanvasCommand> {
         CommandId::CanvasHideStop => CanvasCommand::Hide,
         CommandId::CanvasOnlyLine => CanvasCommand::OnlyLine,
         CommandId::CanvasShowAll => CanvasCommand::ShowAll,
+        CommandId::CanvasExpandAll => CanvasCommand::ExpandAll,
         _ => return None,
     })
 }
@@ -143,7 +146,7 @@ impl Session {
         let Some(view) = (if self.state.walk_meant() { self.state.walk_view() } else { self.state.canvas() }) else { return Some(NO_CANVAS) };
         match command {
             CanvasCommand::Step(step) => view.leads(step).is_none().then_some(match step { Step::First | Step::Back => "This is the first stop", Step::Next | Step::Last => "This is the last stop" }),
-            CanvasCommand::Select(_) | CanvasCommand::Toggle => None,
+            CanvasCommand::Select(_) | CanvasCommand::Toggle | CanvasCommand::ExpandAll => None,
             CanvasCommand::Hide => view.alone().then_some("The last stop stays"),
             CanvasCommand::OnlyLine => (!view.others()).then_some("There is only one line"),
             CanvasCommand::ShowAll => (view.hidden() == 0 && !view.stepping()).then_some("Nothing is hidden"),
@@ -170,6 +173,7 @@ impl Session {
             CanvasCommand::Hide => { view.hide(); if walking { return self.open_step(); } }
             CanvasCommand::OnlyLine => view.only_line(),
             CanvasCommand::ShowAll => view.show_all(),
+            CanvasCommand::ExpandAll => view.expand_all(),
         }
         repaint
     }
@@ -187,6 +191,8 @@ impl Session {
             "h" => CanvasCommand::Hide,
             "l" => CanvasCommand::OnlyLine,
             "a" => CanvasCommand::ShowAll,
+            "e" => CanvasCommand::ExpandAll,
+            "f" => return Some(Command::Walk(WalkCommand::ShowInFiles)),
             "enter" => return Some(Command::OpenCanvasCode),
             _ => return None,
         }))

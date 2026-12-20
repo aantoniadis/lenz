@@ -149,8 +149,8 @@ impl Sheet {
     /// The window, where the editor's font is `zoom` times its default size.
     pub fn window(zoom: f32) -> Sheet {
         Sheet { zoom, cells: false, lane: 60., step: 32., step_least: 12., text: 40., edge: 30., room: 240., room_least: 24., right: 32., most: 1180., two: 840., side: 320., side_gap: 40.,
-            mark: 18., start: 22., asked: 24., bar: [18., 8.], centre: 13., above: 2., below: 10., below_open: 16., least: 44., least_end: 30., gap: [10., 2.], part: 8., chip: [7., 1.], tag: 8.,
-            card: [14., 5., 12., 3.], code: 6., number: 38., number_gap: 14., code_end: 10., sign: 22., sign_gap: 8., button: 11., icon: 21., known: [16., 13.], known_row: 21. }
+            mark: 18., start: 22., asked: 24., bar: [18., 8.], centre: 13., above: 2., below: 10., below_open: 24., least: 44., least_end: 30., gap: [10., 2.], part: 8., chip: [7., 1.], tag: 8.,
+            card: [14., 5., 12., 13.], code: 6., number: 38., number_gap: 14., code_end: 10., sign: 22., sign_gap: 8., button: 11., icon: 21., known: [16., 13.], known_row: 21. }
     }
 
     /// The terminal: one row for a row of text, one free row between stops.

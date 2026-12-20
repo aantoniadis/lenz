@@ -149,12 +149,12 @@ fn a_new_canvas_opens_in_the_pane_that_shows_one() {
 #[test]
 fn every_canvas_command_has_a_reason_when_it_is_off() {
     let ids = [CommandId::CanvasFirst, CommandId::CanvasBack, CommandId::CanvasNext, CommandId::CanvasLast, CommandId::CanvasToggleStop, CommandId::CanvasHideStop,
-        CommandId::CanvasOnlyLine, CommandId::CanvasShowAll];
+        CommandId::CanvasOnlyLine, CommandId::CanvasShowAll, CommandId::CanvasExpandAll];
     let off = |s: &Session| ids.map(|id| s.disabled(id)).to_vec();
     let (first, end) = (Some("This is the first stop"), Some("This is the last stop"));
     let (stays, one, all, bare) = (Some("The last stop stays"), Some("There is only one line"), Some("Nothing is hidden"), Some("This stop has no code"));
     let mut f = cart();
-    assert_eq!(off(&f.s), [Some("Open a canvas first"); 8]);
+    assert_eq!(off(&f.s), [Some("Open a canvas first"); 9]);
     assert_eq!([CommandId::GoToCanvas, CommandId::OpenCanvasCode].map(|id| f.s.disabled(id)), [Some("Claude Code has not drawn a canvas yet"), Some("Open a canvas first")]);
     run(&mut f.s, CanvasCommand::Toggle);
     assert_eq!(f.s.state().messages.last().map(String::as_str), Some("Open a canvas first"), "a key says why too");
@@ -162,11 +162,11 @@ fn every_canvas_command_has_a_reason_when_it_is_off() {
     draw(&mut f, vec![priced("price", PRICED)]);
     show(&mut f.s, "price");
     back(&mut f.s, "cart.rb");
-    assert_eq!(off(&f.s), [None, None, None, None, None, None, None, all]);
+    assert_eq!(off(&f.s), [None, None, None, None, None, None, None, all, None]);
     run(&mut f.s, CanvasCommand::Step(Step::First));
-    assert_eq!(off(&f.s), [first, first, None, None, None, None, None, None], "Show All Stops ends the stepping");
+    assert_eq!(off(&f.s), [first, first, None, None, None, None, None, None, None], "Show All Stops ends the stepping");
     run(&mut f.s, CanvasCommand::Step(Step::Last));
-    assert_eq!((off(&f.s), on(&f.s)), (vec![None, None, end, end, None, None, None, None], "done"));
+    assert_eq!((off(&f.s), on(&f.s)), (vec![None, None, end, end, None, None, None, None, None], "done"));
     assert_eq!(f.s.disabled(CommandId::OpenCanvasCode), bare);
     let before = seen(&f.s).generation();
     assert!(!run(&mut f.s, CanvasCommand::Step(Step::Next)).repaint && seen(&f.s).generation() == before, "a step past the end is quiet");
@@ -184,17 +184,17 @@ fn every_canvas_command_has_a_reason_when_it_is_off() {
     assert_eq!(key(&f.s, "down"), None, "the file is in front");
     show(&mut f.s, "price");
     for (name, command) in [("home", CanvasCommand::Step(Step::First)), ("end", CanvasCommand::Step(Step::Last)), ("up", CanvasCommand::Step(Step::Back)), ("left", CanvasCommand::Step(Step::Back)), ("down", CanvasCommand::Step(Step::Next)),
-        ("right", CanvasCommand::Step(Step::Next)), ("space", CanvasCommand::Toggle), (" ", CanvasCommand::Toggle), ("h", CanvasCommand::Hide), ("l", CanvasCommand::OnlyLine), ("a", CanvasCommand::ShowAll)] {
+        ("right", CanvasCommand::Step(Step::Next)), ("space", CanvasCommand::Toggle), (" ", CanvasCommand::Toggle), ("h", CanvasCommand::Hide), ("l", CanvasCommand::OnlyLine), ("a", CanvasCommand::ShowAll), ("e", CanvasCommand::ExpandAll)] {
         assert_eq!(key(&f.s, name), Some(Command::Canvas(command)), "{name}");
     }
-    assert_eq!((key(&f.s, "enter"), key(&f.s, "x")), (Some(Command::OpenCanvasCode), None));
+    assert_eq!((key(&f.s, "enter"), key(&f.s, "f"), key(&f.s, "x")), (Some(Command::OpenCanvasCode), Some(Command::Walk(WalkCommand::ShowInFiles)), None));
     for held in [Key { name: "h", control: true, ..Default::default() }, Key { name: "a", command: true, ..Default::default() }, Key { name: "left", alt: true, ..Default::default() }, Key { name: "l", shift: true, ..Default::default() }] {
         assert_eq!(f.s.canvas_key(&held), None, "{}", held.name);
     }
     select(&mut f.s, "done");
     run(&mut f.s, CanvasCommand::Hide);
     select(&mut f.s, "add");
-    for (id, command) in ids.iter().zip([CanvasCommand::Step(Step::First), CanvasCommand::Step(Step::Back), CanvasCommand::Step(Step::Next), CanvasCommand::Step(Step::Last), CanvasCommand::Toggle, CanvasCommand::Hide, CanvasCommand::OnlyLine, CanvasCommand::ShowAll]) {
+    for (id, command) in ids.iter().zip([CanvasCommand::Step(Step::First), CanvasCommand::Step(Step::Back), CanvasCommand::Step(Step::Next), CanvasCommand::Step(Step::Last), CanvasCommand::Toggle, CanvasCommand::Hide, CanvasCommand::OnlyLine, CanvasCommand::ShowAll, CanvasCommand::ExpandAll]) {
         assert_eq!(f.s.action(*id), crate::actions::CatalogAction::Command(Command::Canvas(command)));
         assert!(id.is_ai(), "{id:?}");
     }

@@ -7,6 +7,7 @@ use code_core::agent::canvas::chart::{Area, Chart, Columns, Face, Measure, Piece
 use code_core::agent::canvas::hues::{Inks, legible};
 use code_core::agent::canvas::page::{Act, Hit, Placed};
 use code_core::agent::canvas::{CanvasView, Step};
+use code_core::agent::walk::near;
 use code_core::session::CanvasPane;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use lenz_content::theme::mix;
@@ -138,6 +139,8 @@ fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, t
         // The buttons stay where they are while the number grows.
         let wide = view.rows().to_string().len();
         groups.push(vec![Item::Button(CommandId::CanvasBack, "‹", view.leads(Step::Back).is_some()), Item::Said(format!("{:<1$}", view.counted(), "Stop  of ".len() + 2 * wide)), Item::Button(CommandId::CanvasNext, "›", view.leads(Step::Next).is_some())]);
+        groups.push(vec![Item::Button(CommandId::ShowInFiles, CommandId::ShowInFiles.label(), near(view).is_some())]);
+        groups.push(vec![Item::Button(CommandId::CanvasExpandAll, view.expand_label(), true)]);
         if let Some(hidden) = view.hides() { groups.push(vec![Item::Said(hidden), Item::Button(CommandId::CanvasShowAll, "Show All", true)]); }
     }
     let mut put = |buf: &mut Buffer, items: &[Item], mut from: usize, y: u16| for item in items {

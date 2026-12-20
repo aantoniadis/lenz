@@ -4,7 +4,7 @@
 use super::*;
 use super::companion::{opened, shows, with_claude};
 use crate::render::canvas::CanvasGeometry;
-use code_core::agent::canvas::chart::Face;
+use code_core::agent::canvas::chart::{Face, Plate};
 use code_core::agent::canvas::CanvasId;
 use code_core::session::canvas_demo::{total, way, CART, ORDERS};
 use code_core::session::{CanvasCommand, CommandId, StandInClaude};
@@ -136,7 +136,8 @@ fn three() -> serde_json::Value {
         {"from": "cart", "to": "total", "kind": "merged"}]}})
 }
 
-const THREE: &str = r##" What the total is made of    ‹  Stop 5 of 5  ›
+const THREE: &str = r##" What the total is made of
+  ‹  Stop 5 of 5  ›     Show in Files     Expand All
 
  ◉     qty  e.g. "3"
  │     starts here · orders.rb:3
@@ -173,7 +174,7 @@ const THREE: &str = r##" What the total is made of    ‹  Stop 5 of 5  ›
        │ Lenz confirms it    ┊ Only Claude says so"##;
 
 /// Lines that part and meet to both sides, a check that ends early, and a way back.
-const TURNS: &str = r##" Turns    ‹  Stop 1 of 7  ›
+const TURNS: &str = r##" Turns    ‹  Stop 1 of 7  ›     Show in Files     Expand All
 
  ●─┬───╮ Step a
  ┊ ┊   ┊ starts here
@@ -255,11 +256,35 @@ fn keys_and_presses_do_what_the_window_does() {
     assert_eq!(state(&a), (3, vec![], 0));
     for c in [' ', 'h'] { press(&mut a, KeyCode::Char(c)); }
     // Beside the explorer the buttons flow under the title where they do not fit.
-    let head = shown(&mut a, 100, 40)[..2].join("\n");
+    let head = shown(&mut a, 100, 40)[..3].join("\n");
     assert!(state(&a).2 == 1 && head.contains("Stop 3 of 4") && head.contains("1 hidden") && head.contains("Show All"), "{head}");
     push(&mut a, CommandId::CanvasShowAll);
     assert_eq!(state(&a).2, 0);
     for (id, at) in [(CommandId::CanvasBack, 1), (CommandId::CanvasNext, 2)] { push(&mut a, id); assert_eq!(state(&a).0, at, "{id:?}"); }
+
+    // Expand All opens every stop and Collapse All closes them, as E does; the stop the user is on stays in its place.
+    draw(&mut a, 120, 20);
+    let (before, all) = (mark(&a, 2), button(&a, CommandId::CanvasExpandAll));
+    click(&mut a, all.x + 1, all.y);
+    draw(&mut a, 120, 20);
+    assert_eq!((state(&a), mark(&a, 2)), ((2, vec![0, 1, 2, 3], 0), before));
+    assert!(canvas(&a).chart.stops.iter().all(|s| s.plates.iter().any(|p| p.1 == Plate::Code)), "each with its code");
+    push(&mut a, CommandId::CanvasExpandAll);
+    assert_eq!(state(&a), (2, vec![], 0));
+    for code in [KeyCode::Char('e'), KeyCode::Char('e'), KeyCode::Char(' '), KeyCode::End] { press(&mut a, code); }
+    assert_eq!(state(&a), (3, vec![2, 3], 0));
+    for code in [KeyCode::Char(' '), KeyCode::Char(' '), KeyCode::Up, KeyCode::Char(' ')] { press(&mut a, code); }
+
+    // Show in Files, or F, goes back to the code with the Walkthrough over it, at the same step.
+    for back in ["press", "f"] {
+        draw(&mut a, 120, 40);
+        if back == "f" { press(&mut a, KeyCode::Char('f')); } else { push(&mut a, CommandId::ShowInFiles); }
+        opened(&mut a, "cart.rb");
+        draw(&mut a, 120, 40);
+        assert!(a.layout.canvases.is_empty() && a.session.state().walk_head(0).is_some_and(|h| h.counted == "Step 3 of 4"), "{back}");
+        a.run(CommandId::ShowAsCanvas);
+        assert_eq!(state(&a).0, 2);
+    }
 
     // A press goes to a stop, another one closes it, the next opens it again; it stays under the pointer.
     draw(&mut a, 100, 40);
@@ -385,7 +410,7 @@ fn two_panes_show_two_canvases() {
     a.dispatch(Command::FocusPane(0));
     show(&mut a, "how-pay");
     draw(&mut a, 160, 24);
-    let head = |a: &mut App| { let rows = lines(&draw_screen(a, 160, 24), 160); a.layout.canvases.iter().map(|c| rows[usize::from(c.area.y)].chars().skip(usize::from(c.area.x)).take(usize::from(c.area.width)).collect::<String>()).collect::<Vec<_>>() };
+    let head = |a: &mut App| { let rows = lines(&draw_screen(a, 160, 24), 160); a.layout.canvases.iter().map(|c| rows[usize::from(c.area.y)..usize::from(c.body.y)].iter().map(|row| row.chars().skip(usize::from(c.area.x)).take(usize::from(c.area.width)).collect::<String>()).collect::<String>()).collect::<Vec<_>>() };
     let heads = head(&mut a);
     assert!(heads.len() == 2 && heads[0].contains("How it is paid") && heads[1].contains("How an item is added"), "{heads:#?}");
     assert_eq!((a.layout.canvases[0].pane, a.layout.canvases[1].pane, a.session.state().focused_pane()), (0, 1, 0));

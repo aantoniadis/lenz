@@ -449,7 +449,7 @@ has the step's number before its title instead; its line for a way Lenz does not
 over the code are reached by their commands or the mouse there, where the GUI also has Tab from the breadcrumbs.
 
 **A canvas** is the same drawing in a tab of its own: the steps as stops on a line, in the order they happen. **Show as Canvas**
-goes there from a Walkthrough and Show in Files back, at the same stop. Lenz checks each drawing (its places, names and ways)
+goes there from a Walkthrough and **Show in Files**, on the canvas, back, at the same stop. Lenz checks each drawing (its places, names and ways)
 and tells Claude what to fix, or takes it. One under the same name replaces the one there and keeps what you opened and hid. Lenz
 keeps up to 16 for the open folder, until another opens, AI Features go off or Lenz ends: they are not files yet. A new tab opens
 in the pane that already shows a canvas, so the code beside it stays, else beside the active tab; it moves, splits and closes as
@@ -473,10 +473,10 @@ any does, and **Go to Canvas** opens a closed one again as it was.
   precedence over inline blame. The marks follow edits: a line typed above moves them, a stop whose own line was edited loses
   its chip, and undo brings it back.
 - **Keys**, in both: Up/Down or Left/Right step, Home/End go to the first and last stop, Page keys scroll, Space opens or
-  closes the stop, Enter goes to its code, H hides it, L shows only its line and A shows all again. A
-  stop opened by a step closes with the next one; one opened by Space or a press stays open. Plain typing and pastes go
-  nowhere, and every other shortcut works as in any tab: Escape does not close it, Close Tab does. Each is also a
-  command in both menus.
+  closes the stop, E opens all of them or closes them all, as **Expand All** and **Collapse All** over the canvas do, Enter goes
+  to its code, F shows it in the files, H hides it, L shows only its line and A shows all again. A stop opened by a step closes
+  with the next one; one opened by Space, a press or Expand All stays open. Plain typing and pastes go nowhere, and every other
+  shortcut works as in any tab: Escape does not close it, Close Tab does. Each is also a command in both menus.
 - **The mouse.** A press on a stop goes to it and opens it, a second one closes it, and a double press goes to its code.
 - **Go to Canvas** brings what Claude just showed, else the one used last, to the front with the keys, and from there the next
   one. Go to Code opens the stop's file as Go to Definition opens one, in the other pane of a split window, and Back returns.

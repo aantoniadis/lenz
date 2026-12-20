@@ -390,6 +390,20 @@ impl CanvasView {
         self.generation += 1;
     }
 
+    /// Whether every stop that shows is open.
+    pub fn all_open(&self) -> bool { (0..self.rows()).all(|row| self.is_hidden(row) || self.is_open(row)) }
+
+    /// What [`Self::expand_all`] does now, for its button.
+    pub fn expand_label(&self) -> &'static str { if self.all_open() { "Collapse All" } else { "Expand All" } }
+
+    /// Opens every stop, none of which recedes then, or closes them all when they are open.
+    pub fn expand_all(&mut self) {
+        let opens = !self.all_open();
+        self.open = if opens { (0..self.rows()).collect() } else { HashSet::new() };
+        (self.closed, self.stepping, self.wants) = (!opens, self.stepping && !opens, true);
+        self.generation += 1;
+    }
+
     /// Hides the stop the user is on and goes to the next one, or the one before. The last one stays.
     pub fn hide(&mut self) {
         let [before, after] = self.around(self.at);

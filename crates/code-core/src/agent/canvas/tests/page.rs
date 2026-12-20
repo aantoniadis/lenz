@@ -2,7 +2,7 @@
 use super::super::chart::{Area, Columns, Sheet, chart};
 use super::super::page::{Act, Hit, Page};
 use super::view::{shop, view};
-use crate::agent::canvas::CanvasView;
+use crate::agent::canvas::{CanvasView, Snippet};
 use crate::session::{CanvasCommand, CommandId};
 
 const WIDE: f32 = 80.;
@@ -115,3 +115,26 @@ fn a_stop_that_grows_still_shows_whole_until_the_user_scrolls() {
     page.scroll(-5., narrow.most);
     assert_eq!(show(&mut page, WIDE).0.scroll, (narrow.scroll - 5.).min(wide.most), "then the page is where the user put it");
 }
+
+/// The code of every stop arrives a moment after they all opened.
+#[test]
+fn the_stop_the_user_is_on_stays_where_it_is_when_those_above_it_open() {
+    let (mut v, mut page) = (view(shop()), Page::default());
+    let top = |page: &mut Page, v: &CanvasView, row: usize| { let at = placed(page, v, 9.); page.chart(v, [WIDE, 1., 1.], || unreachable!()).stops[row].top - at.scroll };
+    v.select(3);
+    let before = top(&mut page, &v, 3);
+    v.expand_all();
+    assert_eq!(top(&mut page, &v, 3), before);
+    let lines = ["one".to_owned(), "two".to_owned()];
+    v.fill((0..3).map(|row| Snippet::new(row, 1, 0..0, &lines, &[])).collect(), Vec::new());
+    assert_eq!(top(&mut page, &v, 3), before);
+    // One that is out of sight moves nothing: what the user reads stays.
+    let at = placed(&mut page, &v, 9.);
+    page.scroll(-1e6, at.most);
+    assert_eq!(top(&mut page, &v, 0), v_top(&v));
+    v.expand_all();
+    v.expand_all();
+    assert_eq!(top(&mut page, &v, 0), v_top(&v));
+}
+
+fn v_top(v: &CanvasView) -> f32 { chart(v, WIDE, &Sheet::cells(), &Columns).stops[0].top }

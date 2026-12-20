@@ -209,7 +209,7 @@ fn canvas(s: &Session) -> Option<CanvasShown> {
         here: (0..v.rows()).filter_map(|row| v.stop(row)).map(|stop| stop.here).collect(),
         code: v.snippets().iter().map(|c| (c.row, c.first, c.lines.clone())).collect(),
         so_far: v.so_far().into_iter().map(|(name, value)| (name, format!("{value:?}"))).collect(),
-        off: [CanvasFirst, CanvasBack, CanvasNext, CanvasLast, CanvasToggleStop, CanvasHideStop, CanvasOnlyLine, CanvasShowAll, OpenCanvasCode].map(|id| s.disabled(id)).to_vec(),
+        off: [CanvasFirst, CanvasBack, CanvasNext, CanvasLast, CanvasToggleStop, CanvasHideStop, CanvasOnlyLine, CanvasShowAll, CanvasExpandAll, OpenCanvasCode].map(|id| s.disabled(id)).to_vec(),
         marks: s.state().active().filter(|t| !t.is_canvas()).map(|t| { let m = s.state().agent_marks(t.id()); (m.step, m.chips.into_iter().map(|c| (c.line, c.text)).collect()) }),
     })
 }
@@ -349,7 +349,7 @@ fn canvases_stress(cx: &mut TestAppContext) {
             let (w, h) = [(1440, 900), (900, 500), (520, 380), (240, 200)][(cycles + n) % 4];
             p.visual.simulate_resize(gpui::size(gpui::px(w as f32), gpui::px(h as f32)));
             p.terminal.backend_mut().resize(w / 8, h / 16);
-            for command in [CanvasCommand::Step(Step::First), CanvasCommand::Step(Step::Next), CanvasCommand::Toggle, CanvasCommand::Hide, CanvasCommand::OnlyLine, CanvasCommand::ShowAll, CanvasCommand::Step(Step::Last)] {
+            for command in [CanvasCommand::Step(Step::First), CanvasCommand::Step(Step::Next), CanvasCommand::Toggle, CanvasCommand::Hide, CanvasCommand::OnlyLine, CanvasCommand::ShowAll, CanvasCommand::ExpandAll, CanvasCommand::ExpandAll, CanvasCommand::Step(Step::Last)] {
                 p.dispatch(Command::Canvas(command));
                 p.draw();
             }
@@ -363,6 +363,6 @@ fn canvases_stress(cx: &mut TestAppContext) {
         if started.elapsed().as_secs_f64() >= samples.len() as f64 * seconds as f64 / 60.0 { samples.push((cycles, started.elapsed().as_secs_f64(), rss_mib())); }
     }
     assert_eq!(p.files(), before, "no file changed");
-    println!("{}", json!({"schema": 2, "probe": "canvases_stress", "seconds": started.elapsed().as_secs_f64(), "cycles": cycles, "canvases_drawn": cycles * 32,
+    println!("{}", json!({"schema": 3, "probe": "canvases_stress", "seconds": started.elapsed().as_secs_f64(), "cycles": cycles, "canvases_drawn": cycles * 32,
         "samples": samples.iter().map(|(cycle, seconds, rss)| json!({"cycle": cycle, "seconds": seconds, "rss_mib": rss})).collect::<Vec<_>>(), "memory_kind": "Linux VmRSS of one process with both apps"}));
 }

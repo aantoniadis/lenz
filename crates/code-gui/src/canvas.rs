@@ -7,6 +7,7 @@ use code_core::agent::canvas::chart::{Area, Chart, Columns, Face, Mark, Measure,
 use code_core::agent::canvas::hues::Inks;
 use code_core::agent::canvas::page::{Act, Hit, Page, Placed};
 use code_core::agent::canvas::{CanvasView, Step};
+use code_core::agent::walk::near;
 use code_core::session::CanvasPane;
 use gpui::{BorderStyle, PathBuilder, TextSystem, point, size};
 use lenz_content::theme::{Palette, mix};
@@ -272,6 +273,8 @@ impl CanvasLayout {
             let digits = "0".repeat(view.rows().to_string().len());
             let counter = m.wide(Set::Sans, LABEL.0, &format!("Stop {digits} of {digits}"));
             groups.push(vec![Item::Button(CommandId::CanvasBack, None, view.leads(Step::Back).is_some()), Item::Said(view.counted(), counter), Item::Button(CommandId::CanvasNext, None, view.leads(Step::Next).is_some())]);
+            groups.push(vec![Item::Button(CommandId::ShowInFiles, Some(CommandId::ShowInFiles.label()), near(view).is_some())]);
+            groups.push(vec![Item::Button(CommandId::CanvasExpandAll, Some(view.expand_label()), true)]);
             if let Some(hidden) = view.hides() { let w = m.wide(Set::Sans, LABEL.0, &hidden); groups.push(vec![Item::Said(hidden, w), Item::Button(CommandId::CanvasShowAll, Some("Show All"), true)]); }
         }
         let item = |i: &Item| match i { Item::Said(_, w) => *w, Item::Button(_, None, _) => (SIGN + 2. * PAD_SIGN) * z, Item::Button(id, Some(label), _) => m.wide(Set::Strong, LABEL.0, label) + (2. * PAD + if sign(*id).is_some() { SIGN_ROOM } else { 0. }) * z };

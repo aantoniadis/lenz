@@ -112,6 +112,30 @@ fn gui_a_canvas_steps_with_keys_and_mouse(cx: &mut TestAppContext) {
         assert_eq!(state(&v, &f).0, at, "{id:?}");
     }
 
+    // Expand All opens every stop and Collapse All closes them, as E does; the stop the user is on stays in its place.
+    v.simulate_resize(size(px(1100.0), px(500.0)));
+    let place = |v: &mut VisualTestContext| mark(&canvas(v, &f), 2);
+    let before = place(&mut v);
+    press(&mut v, &f, CommandId::CanvasExpandAll);
+    assert_eq!((state(&v, &f), place(&mut v)), ((2, vec![0, 1, 2, 3], 0), before));
+    let l = canvas(&mut v, &f);
+    assert!(l.chart.stops.iter().all(|s| s.plates.iter().any(|p| p.1 == Plate::Code)), "each with its code");
+    press(&mut v, &f, CommandId::CanvasExpandAll);
+    assert_eq!(state(&v, &f), (2, vec![], 0));
+    v.simulate_keystrokes("e e space end");
+    assert_eq!(state(&v, &f), (3, vec![2, 3], 0));
+    v.simulate_keystrokes("space space up space");
+    v.simulate_resize(size(px(1100.0), px(900.0)));
+
+    // Show in Files, or F, goes back to the code with the Walkthrough over it, at the same step.
+    for back in ["press", "f"] {
+        if back == "f" { v.simulate_keystrokes("f"); } else { press(&mut v, &f, CommandId::ShowInFiles); }
+        opened(cx, &f, "cart.rb");
+        assert!(canvases(&mut v, &f).is_empty() && f.view.read_with(&v, |r, _| r.session().state().walk_head(0).is_some_and(|h| h.counted == "Step 3 of 4")), "{back}");
+        choose_menu_command(&mut v, &f, CommandId::ShowAsCanvas);
+        assert_eq!(state(&v, &f).0, 2);
+    }
+
     // The pointer over a stop turns to a hand; a press goes there, another one closes it, the next opens it again.
     let l = canvas(&mut v, &f);
     let at = mark(&l, 0);
@@ -235,7 +259,7 @@ fn gui_the_wheel_stops_at_the_ends_of_a_canvas_after_a_resize(cx: &mut TestAppCo
     assert_eq!(canvas(&mut v, &f).placed.scroll, 3.0);
     v.simulate_keystrokes("pagedown");
     let l = canvas(&mut v, &f);
-    assert!(l.placed.scroll > 100.0 && state(&v, &f).0 == 0, "{}", l.placed.scroll);
+    assert!(l.placed.scroll > f32::from(l.body.size.height) / 2.0 && state(&v, &f).0 == 0, "{}", l.placed.scroll);
     // The stop a key goes to comes into sight, whole where the pane holds it.
     v.simulate_keystrokes("end");
     let l = canvas(&mut v, &f);

@@ -79,6 +79,41 @@ fn a_stop_opened_by_hand_stays_open_and_one_closed_by_hand_opens_again() {
     assert!(!v.select(3) && !v.select(99), "it is there already, or there is no such stop");
 }
 
+/// Their boxes do not touch, in either app.
+#[test]
+fn open_stops_stand_apart() {
+    let mut v = view(shop());
+    v.expand_all();
+    for (wide, sheet) in [(80., Sheet::cells()), (800., Sheet::window(1.))] {
+        let cards: Vec<_> = chart(&v, wide, &sheet, &Columns).stops.iter().map(|s| s.card.unwrap()).collect();
+        assert!(cards.windows(2).all(|c| c[1].y > c[0].y + c[0].h), "{cards:?}");
+    }
+}
+
+#[test]
+fn all_stops_open_at_once_and_close_again() {
+    let mut v = view(shop());
+    assert!(v.step(Step::Back));
+    assert_eq!((v.expand_label(), ahead(&v)), ("Expand All", vec![5]));
+    v.expand_all();
+    assert_eq!((open(&v), v.expand_label(), v.at()), (vec![0, 1, 2, 3, 4, 5], "Collapse All", 4));
+    assert!(ahead(&v).is_empty() && v.wants_code(), "none is grey, and all get their code");
+    assert!(v.step(Step::Back) && v.all_open(), "a step closes none of them");
+    v.toggle();
+    assert_eq!((open(&v), v.expand_label()), (vec![0, 1, 2, 4, 5], "Expand All"));
+    v.expand_all();
+    v.expand_all();
+    assert_eq!((open(&v), v.expand_label()), (vec![], "Expand All"), "the one the user is on closes too");
+    assert!(v.step(Step::Back));
+    assert_eq!(open(&v), [2], "then a step opens its stop as ever");
+    // A hidden stop is open when it shows again.
+    v.hide();
+    v.expand_all();
+    assert!(v.all_open());
+    v.show_all();
+    assert!(v.all_open());
+}
+
 #[test]
 fn nothing_recedes_before_the_first_step() {
     let mut canvas = shop();

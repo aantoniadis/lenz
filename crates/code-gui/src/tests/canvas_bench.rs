@@ -2,8 +2,9 @@
 //! Run with `LENZ_PERF_JSON=1 cargo test --release -p code-gui --features test-support canvas_perf -- --ignored --nocapture`.
 use super::*;
 use super::companion::{shows, with_claude};
-use code_core::agent::canvas::CanvasId;
+use code_core::agent::canvas::{CanvasId, Step};
 use code_core::session::canvas_demo::{self, CART, ORDERS};
+use code_core::session::CanvasCommand;
 
 /// Median and p95 of 300 draws, each with what comes before it, in milliseconds.
 fn frames(v: &mut VisualTestContext, mut before: impl FnMut(&mut VisualTestContext, usize)) -> [f64; 2] {
@@ -40,7 +41,14 @@ fn canvas_perf(cx: &mut TestAppContext) {
     let at = show(&mut v, "most", 120);
     let most = frames(&mut v, |_, _| {});
     let scroll = frames(&mut v, |v, n| v.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(if n / 100 % 2 == 0 { -40.0 } else { 40.0 }))), ..Default::default() }));
+    // Every stop open, with its code: still, and a step at each draw, which reads the code again.
+    let run = |v: &mut VisualTestContext, does: CanvasCommand| f.view.update(v, |r, cx| r.dispatch(Command::Canvas(does), cx));
+    run(&mut v, CanvasCommand::ExpandAll);
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.session().state().canvas().is_some_and(|c| c.all_open())));
+    let open = frames(&mut v, |_, _| {});
+    let step = frames(&mut v, |v, n| run(v, CanvasCommand::Step(if n / 100 % 2 == 0 { Step::Next } else { Step::Back })));
     if std::env::var_os("LENZ_PERF_JSON").is_some() {
-        println!("{}", serde_json::json!({"schema": 1, "probe": "gui_canvas", "window": "1440x900", "draws": 300, "bare_frame_ms": bare, "canvas_layout_us": layout, "canvas_frame_ms": usual, "canvas_most_frame_ms": most, "canvas_scroll_frame_ms": scroll}));
+        println!("{}", serde_json::json!({"schema": 2, "probe": "gui_canvas", "window": "1440x900", "draws": 300, "bare_frame_ms": bare, "canvas_layout_us": layout, "canvas_frame_ms": usual, "canvas_most_frame_ms": most, "canvas_open_frame_ms": open, "canvas_open_step_ms": step, "canvas_scroll_frame_ms": scroll}));
     }
 }
