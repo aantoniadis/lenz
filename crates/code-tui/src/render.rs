@@ -135,6 +135,8 @@ pub(crate) struct PaneGeometry {
     pub mark_x: Option<u16>,
     pub marks: Vec<(u16, code_core::index::Mark)>,
     pub hits: Vec<TextHit>,
+    /// The values drawn: their cells and their line from 0.
+    pub values: Vec<(Rect, usize)>,
     source: Option<SourceIdentity>,
     /// The rows of the sticky lines over the text's top.
     pinned: u16,
@@ -767,7 +769,7 @@ impl App {
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
                     .border_style(Style::default().fg(color(p.border)))
-                    .title(" Documentation · Esc closes ")
+                    .title(format!(" {} · Esc closes ", doc.title))
                     .title_style(style(p.fg, p.status_bg).add_modifier(Modifier::BOLD))
                     .style(style(p.fg, p.status_bg)),
                 popup,
@@ -1815,13 +1817,15 @@ impl App {
                 draw_about_logo(frame.buffer_mut(), Rect::new(content.right() - logo, content.y, logo, logo / 2), p.status_bg);
                 content.width -= logo + 2;
             }
-            let wrapped = wrap_text(body, content.width.max(1) as usize);
+            let wrapped: Vec<(usize, &str)> = wrap_rows(body, content.width.max(1) as usize).collect();
+            // A name's documentation or a value: its code in the code's colours.
+            let code = self.session.state().documentation().map(|d| &d.preview).filter(|preview| preview.doc.text == body);
             geometry.modal_content_rows = wrapped.len();
             geometry.modal_rows = content;
             modal.top = modal
                 .top
                 .min(wrapped.len().saturating_sub(content.height as usize));
-            for (n, text) in wrapped
+            for (n, &(from, text)) in wrapped
                 .iter()
                 .enumerate()
                 .skip(modal.top)
@@ -1829,7 +1833,15 @@ impl App {
             {
                 // As in the GUI: a section heading bold, a label dimmer than its value.
                 let at = row(content, (n - modal.top) as u16);
-                match code_core::chrome::detail_line(n.checked_sub(1).map(|i| wrapped[i].as_str()), text) {
+                if let Some(spans) = code.and_then(|preview| code_spans(preview, from)) {
+                    let mut x = at.x;
+                    for (part, capture) in cuts(spans, from..from + text.len()) {
+                        let fg = capture.map_or(p.fg, |capture| p.syntax_color(capture));
+                        (x, _) = frame.buffer_mut().set_stringn(x, at.y, body.get(part).unwrap_or_default(), (at.right() - x) as usize, style(fg, p.status_bg));
+                    }
+                    continue;
+                }
+                match code_core::chrome::detail_line(n.checked_sub(1).map(|i| wrapped[i].1), text) {
                     code_core::chrome::DetailLine::Heading => line(frame.buffer_mut(), at, text, style(p.fg, p.status_bg).add_modifier(Modifier::BOLD)),
                     code_core::chrome::DetailLine::Labelled(end) => {
                         let (label, value) = text.split_at(end.min(text.len()));
@@ -2832,7 +2844,7 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
             (hier, mark),
             rail,
             &agent,
-            &mut geometry.hits,
+            (&mut geometry.hits, &mut geometry.values),
             p,
         );
         geometry.rows.push((y, r.line, r.index));
@@ -2856,6 +2868,7 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
         geometry.rows.retain(|(cy, ..)| *cy != y);
         geometry.runs.retain(|(cy, _)| *cy != y);
         geometry.marks.retain(|(cy, _)| *cy != y);
+        geometry.values.retain(|(at, _)| at.y != y);
         let control = (run > 0 && r.index == 0).then(|| state.test_control(tab.id(), r.line)).flatten();
         if control.is_some() { geometry.runs.push((y, r.line)); }
         let mark = (hier > 0 && r.index == 0).then(|| state.hierarchy_marks(tab.id(), r.line..r.line + 1).first().copied()).flatten();
@@ -2878,7 +2891,7 @@ fn draw_source(buf: &mut Buffer, session: &code_core::session::Session, cache: &
             (hier, mark),
             rail,
             &agent,
-            &mut geometry.hits,
+            (&mut geometry.hits, &mut geometry.values),
             p,
         );
         geometry.rows.push((y, r.line, r.index));
@@ -2976,7 +2989,7 @@ fn draw_source_row(
     (hier, mark): (u16, Option<code_core::index::Mark>),
     rail: u16,
     agent: &code_core::agent_marks::AgentMarks,
-    hits: &mut Vec<TextHit>,
+    (hits, values): (&mut Vec<TextHit>, &mut Vec<(Rect, usize)>),
     p: &Palette,
 ) {
     if area.width == 0 || y >= area.bottom() {
@@ -3213,7 +3226,9 @@ fn draw_source_row(
         let x = end_x.saturating_add(if fold.is_some_and(|(_, shut)| shut) { 2 } else { 0 }).saturating_add(2);
         if x < area.right() {
             let room = area.right() - x;
-            line(buf, Rect::new(x, y, room, 1), &format!(" {}{} ", chip.lead, chip.text), style(chip.fg, chip.fill));
+            let text = format!(" {}{} ", chip.lead, chip.text);
+            line(buf, Rect::new(x, y, room, 1), &text, style(chip.fg, chip.fill));
+            values.push((Rect::new(x, y, room.min(u16::try_from(text.width()).unwrap_or(u16::MAX)), 1), r.line));
             buf.set_style(Rect::new(x, y, room.min(1 + chip.lead.len() as u16), 1), style(chip.quiet, chip.fill));
         }
     } else if r.last && !sticky && native.end.is_some() && !native.pending
@@ -3990,15 +4005,41 @@ fn wrap(text: &str, columns: usize, max: usize) -> Vec<String> {
 /// Dialog and list text in rows of `columns` cells, broken after spaces and punctuation as the editor wraps (a word
 /// longer than the row is cut at the edge).
 pub(crate) fn wrap_text(text: &str, columns: usize) -> Vec<String> {
-    let mut rows = Vec::new();
-    for line in text.split('\n') {
-        let mut at = 0;
-        for end in lenz_content::wrap::wrap_starts(line, columns).into_iter().chain([line.len()]) {
-            rows.push(line.get(at..end).unwrap_or_default().trim_end_matches(' ').to_owned());
+    wrap_rows(text, columns).map(|(_, row)| row.to_owned()).collect()
+}
+
+/// The rows of [`wrap_text`], each with the byte of the text it starts at.
+fn wrap_rows(text: &str, columns: usize) -> impl Iterator<Item = (usize, &str)> {
+    let mut start = 0;
+    text.split('\n').flat_map(move |line| {
+        let (from, mut at) = (start, 0);
+        start += line.len() + 1;
+        lenz_content::wrap::wrap_starts(line, columns).into_iter().chain([line.len()]).map(move |end| {
+            let row = (from + at, line.get(at..end).unwrap_or_default().trim_end_matches(' '));
             at = end;
-        }
+            row
+        })
+    })
+}
+
+/// The colours of the block of code that byte `at` of a preview's text is in; None outside of one.
+fn code_spans(preview: &code_core::markdown::Preview, at: usize) -> Option<&[(Range<usize>, lenz_content::highlight::Capture)]> {
+    let block = preview.doc.blocks.iter().position(|b| matches!(b.kind, BlockKind::Code { .. }) && b.text.start <= at && at <= b.text.end)?;
+    Some(preview.syntax.get(&block).map_or(&[], Vec::as_slice))
+}
+
+/// `row` in the parts that have one colour each.
+fn cuts(spans: &[(Range<usize>, lenz_content::highlight::Capture)], row: Range<usize>) -> Vec<(Range<usize>, Option<lenz_content::highlight::Capture>)> {
+    let (mut parts, mut at) = (Vec::new(), row.start);
+    for (span, capture) in spans {
+        let (from, to) = (span.start.max(at), span.end.min(row.end));
+        if from >= to { continue; }
+        if at < from { parts.push((at..from, None)); }
+        parts.push((from..to, Some(*capture)));
+        at = to;
     }
-    rows
+    if at < row.end { parts.push((at..row.end, None)); }
+    parts
 }
 
 const HELP: &str = "Lenz Code\n\nF10 opens every shared editor command, including its availability and disabled reason. Type to filter, use arrows to choose, Enter to run.\n\nCtrl+K / Double Shift  Search Everywhere\nCtrl+P / Ctrl+Shift+N  Find file (name:line:column)\nCtrl+Alt+Shift+N  Find symbol\nCtrl+Shift+A / Ctrl+Shift+P  Find action\nTab / Shift+Tab in Search Everywhere  Change scope\nCtrl+O  Open file\nF10 → Open folder  Browse folder\nCtrl+F  Find in file\nF3 / Shift+F3  Next / previous match (Up / Down in find: earlier searches)\nAlt+C / W / R / L  Find case / word / regex / in selection · Tab or Ctrl+Alt+R: replace\nCtrl+Shift+F  Search project\nCtrl+G  Go to line\nCtrl+Shift+E  Focus explorer\nTab / Shift+Tab  Indent / outdent in editable source; cycle controls outside source input mode\nArrows / PageUp / PageDown  Navigate\nShift+arrows  Extend selection\nCtrl+A / Ctrl+C  Select all / copy\nCtrl+S  Save draft\nCtrl+Z / Ctrl+Shift+Z  Undo / redo\nTyping / bracketed paste  Edit source on supported input backends\nClick or drag  Select source text (double: word, triple: its syntax group)\nAlt+B  Annotate with Git blame (click an annotation for its commit)\nCtrl+`  Git branches (or click the branch in the top bar)\nSpace in the explorer, then Ctrl+D  Compare two entries\nRight-click text  Shared context actions\nClick a fold mark  Fold or unfold\nClick a test's ▶ in the gutter  Run it (F10 → Run: rerun, stop, results)\nCtrl+F4  Close tab\nCtrl+W / Ctrl+Shift+W  Grow / shrink selection (VS Code keymap: Alt+Shift+Right / Left)\nCtrl+Alt+Down / Up  Add a cursor below / above (in both keymaps; the palette has both)\nAlt+Shift+Down / Up  Duplicate the line or selection below / above\nCtrl+Shift+Down / Up  Move the line or selection down / up (VS Code keymap: Alt+Down / Up)\nCtrl+/ or Alt+/  Comment or uncomment the selection\nAlt+J  Select the word, then the next occurrence, at every cursor\nEsc  Back to one cursor, then close a dialog or pending request\nCtrl+Q  Close this view (Ctrl+Shift+Q: all views)\nF2  Language server status and recovery\nShift+F2  Full status details (Ctrl+C copies)\nEsc  Close dialog, documentation or cancel a pending request\n\nThe Application group in F10 holds Keymap… (preset, rebinding, every chord). F10 also provides bookmarks, history, results, provider controls, themes, split panes, breadcrumbs, hints, sticky scroll, source/preview presentation and the Git comparisons in Lenz Diff.\n\nTerminal capabilities\nImages use true-color half-block cells; Markdown images fit within 20 terminal rows. Text uses terminal fonts and cell widths; italic, underline and strike depend on the terminal. Markdown is rendered from the same parsed document and local images as the GUI. Source selection keeps UTF-8 coordinates. Clipboard uses OSC 52 and requires terminal support. Double Shift needs modifier key reports from a terminal supporting the enhanced keyboard protocol; Ctrl+K always opens Search Everywhere. Modified arrows are reported as such only by terminals that send them, and Ctrl+/ often arrives as Ctrl+_, so Add Cursor Below / Above, Move Lines, Duplicate Lines and Toggle Comment stay in the Edit menu and the palette (F10). Independent windows retain their own views.\n\nEditing changes an unsaved draft; Ctrl+S writes it. Closing its last view asks Save, Discard or Cancel. Read-only mode blocks editing. Git checkouts and branches also change your repository.\n\nEsc closes this help.";

@@ -493,7 +493,7 @@ impl Canvas {
         });
         let holds = |a: &Declared, b: &Declared| a.lines.start <= b.lines.start && b.lines.end <= a.lines.end;
         let stop = |id: &str| self.nodes.iter().find(|n| n.id == id);
-        let said = |node: &Node| node.title.clone().or_else(|| Some(node.at.as_ref()?.name.clone()?)).unwrap_or_else(|| node.id.clone());
+        let said = |node: &Node| node.title.clone().or_else(|| node.at.as_ref()?.name.clone()).unwrap_or_else(|| node.id.clone());
         self.edges.iter().zip(&checked.solid).enumerate().filter(|(_, (_, solid))| !**solid).filter_map(|(i, (edge, _))| {
             let (from, to) = (stop(&edge.from)?, stop(&edge.to)?);
             let (leads, next) = (edge.at.as_ref().or(from.at.as_ref())?, to.at.as_ref()?);

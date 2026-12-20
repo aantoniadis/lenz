@@ -126,7 +126,7 @@ fn the_stop_the_user_is_on_stays_where_it_is_when_those_above_it_open() {
     v.expand_all();
     assert_eq!(top(&mut page, &v, 3), before);
     let lines = ["one".to_owned(), "two".to_owned()];
-    v.fill((0..3).map(|row| Snippet::new(row, 1, 0..0, &lines, &[])).collect(), Vec::new());
+    v.fill((0..3).map(|row| Snippet::new(row, 1, 0..0, &lines, &[])).collect(), Vec::new(), Vec::new());
     assert_eq!(top(&mut page, &v, 3), before);
     // One that is out of sight moves nothing: what the user reads stays.
     let at = placed(&mut page, &v, 9.);

@@ -305,6 +305,53 @@ fn the_files_show_the_step_and_the_values() {
     assert_eq!(marks.chips.iter().map(|c| (c.line, c.lead, c.text.as_str())).collect::<Vec<_>>(), [(2, "e.g. ", "Step call = [3]"), (3, "in a run: ", "Step pay = 6")]);
 }
 
+/// Two items that take more than a line to read, and how they read.
+const ITEMS: &str = r#"[{"sku": "tea", "price": 4.5}, {"sku": "cup", "price": 12}]"#;
+const IN_FULL: &str = "[\n  {\"sku\": \"tea\", \"price\": 4.5},\n  {\"sku\": \"cup\", \"price\": 12}\n]";
+
+#[test]
+fn a_value_opens_in_full() {
+    let mut f = paid();
+    assert_eq!(f.s.disabled(CommandId::ShowValue), Some("No value on this line"));
+    let mut drawing = steps("paid", TITLE, &FLOW);
+    let nodes = drawing["canvas"]["nodes"].as_array_mut().unwrap();
+    nodes[0]["value"] = json!(ITEMS);
+    (nodes[2]["before"], nodes[2]["after"], nodes[2]["from_run"]) = (json!("[]"), json!(ITEMS.replace("cup", "a ``` fence")), json!(true));
+    f.shows(drawing);
+    goes(&mut f.s, Command::Walk(WalkCommand::ShowInFiles), ("checkout.py", 3));
+    let tab = f.s.state().active().unwrap().id();
+    let told = |s: &mut Session, command: Command, at: std::ops::Range<usize>| {
+        s.dispatch(command);
+        settle(s, |s| s.state().documentation().is_some_and(|d| d.at == at));
+        let doc = s.state().documentation().unwrap();
+        assert_eq!((doc.title, doc.tab, doc.trigger), ("Value", tab, DocTrigger::Caret));
+        assert!(doc.preview.syntax.values().any(|spans| !spans.is_empty()), "in the file's colours");
+        doc.preview.doc.text.trim_end().to_owned()
+    };
+    // The command takes the caret's line, a press its own; the popup stands at the end of the line.
+    let end = |s: &Session, line: usize| { let end = s.state().current_source().unwrap().line_range(line).unwrap().end; end..end };
+    assert_eq!(f.s.disabled(CommandId::ShowValue), None);
+    let crate::actions::CatalogAction::Command(show) = f.s.action(CommandId::ShowValue) else { panic!("a command") };
+    let (first, third) = (end(&f.s, 2), end(&f.s, 3));
+    assert_eq!(told(&mut f.s, show, first.clone()), format!("For example\nStep call = {IN_FULL}"));
+    let caret = at(&f.s);
+    assert_eq!(told(&mut f.s, Command::ShowValue(Some((tab, 3))), third), format!("In a run, the agent says\nStep pay = []\n→ {}", IN_FULL.replace("cup", "a ``` fence")));
+    assert_eq!(at(&f.s), caret, "the caret stays");
+    assert!(!f.s.walk_escapes(), "Escape is the popup's first");
+    f.s.dispatch(Command::ShowValue(Some((tab, 3))));
+    assert!(f.s.state().documentation().is_none());
+    // A line without one says so; an edit closes what is open.
+    f.s.dispatch(Command::ShowValue(Some((tab, 0))));
+    assert_eq!(f.s.state.messages.last().map(|m| &**m), Some("No value on this line"));
+    told(&mut f.s, Command::ShowValue(None), first);
+    f.s.enable_text_input_for_test();
+    types(&mut f.s, "x");
+    assert!(f.s.state().documentation().is_none());
+    // Without AI Features there is none.
+    f.s.dispatch(Command::SetAiFeatures(false));
+    assert!(f.s.disabled(CommandId::ShowValue).is_some());
+}
+
 #[test]
 fn the_explorer_counts_steps() {
     let mut f = in_terminal();

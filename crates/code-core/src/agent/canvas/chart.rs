@@ -378,7 +378,8 @@ impl<'a> Pen<'a> {
         for (name, value) in known { self.rows(Face::Value, 0., self.s.known_row, &[(Tone::Soft, name), (Tone::Ink, &format!(" {}", one_row(value)))], &[]); }
     }
 
-    fn snippet(&mut self, snippet: &Snippet) {
+    /// Lines of code with their numbers, or with `lead` over them those of a value.
+    fn snippet(&mut self, snippet: &Snippet, lead: &str) {
         self.end_row();
         let (top, s) = (self.y, self.s);
         self.y += s.code;
@@ -386,8 +387,9 @@ impl<'a> Pen<'a> {
         let last = snippet.first as usize + snippet.lines.len();
         let number = s.number.max(self.m.width(Face::Code, &last.to_string()));
         // Beside many lanes in a narrow pane there is room for the code alone.
-        let numbers = number + s.number_gap + s.code_end + s.room_least <= self.w;
-        let indent = if numbers { number + s.number_gap } else { 0. };
+        let numbers = lead.is_empty() && number + s.number_gap + s.code_end + s.room_least <= self.w;
+        let indent = if numbers { number + s.number_gap } else if lead.is_empty() { 0. } else { s.number_gap };
+        if !lead.is_empty() { self.rows(Face::Small, indent, s.row(Face::Small), &[(Tone::Number, lead)], &[]); }
         for (i, line) in snippet.lines.iter().enumerate() {
             let (n, from) = (snippet.first + i as u32, self.y);
             let text = n.to_string();
@@ -580,7 +582,7 @@ impl<'a> Page<'a> {
                 piece.spans = cut(view.title_spans(row), &(start..at));
             }
         }
-        if let Some(value) = view.value(row) { pen.beside(Face::Value, Tone::Ink, crate::agent_marks::lead(stop.from_run), &one_row(value), Some(Plate::Example), if open { usize::MAX } else { 2 }); }
+        if let Some(value) = view.value(row).filter(|_| !open || self.spread(row).is_none()) { pen.beside(Face::Value, Tone::Ink, crate::agent_marks::lead(stop.from_run), &one_row(value), Some(Plate::Example), if open { usize::MAX } else { 2 }); }
         if self.asked(row) { pen.beside(Face::Tag, Tone::Ground, "", "You asked here", Some(Plate::Asked), usize::MAX); }
         let place = self.place(row).unwrap_or_default();
         let told = if end { vec![place] } else { vec![when, self.word(row), place] };
@@ -628,12 +630,13 @@ impl<'a> Page<'a> {
         let (view, s) = (self.view, self.s);
         let here = row == view.at;
         let part = |pen: &mut Pen<'_>| { pen.end_row(); pen.y += s.part; };
+        if let Some(value) = self.spread(row) { part(pen); pen.snippet(value, crate::agent_marks::lead(view.stop(row).is_some_and(|s| s.from_run)).trim_end()); }
         // The text of the stop the user is on stands at the right where there is a column for it.
         if let Some(text) = self.text(row).filter(|_| !here || self.side.is_none()) { part(pen); pen.paragraphs(Face::Reading, 0., Tone::Ink, text); }
         if let Some(snippet) = view.snippets.iter().find(|s| s.row == row && !s.lines.is_empty()) {
             part(pen);
             if view.node(row).is_some_and(|n| n.code.is_some()) { pen.text(Face::Small, Tone::Soft, "Not written yet"); }
-            pen.snippet(snippet);
+            pen.snippet(snippet, "");
         }
         if !here { return; }
         let known = if self.side.is_none() { view.so_far() } else { Vec::new() };
@@ -651,6 +654,9 @@ impl<'a> Page<'a> {
             pen.y += s.row(Face::Button);
         }
     }
+
+    /// The lines of an open stop's value that takes several.
+    fn spread(&self, row: usize) -> Option<&'a Snippet> { self.view.values().iter().find(|s| s.row == row) }
 
     /// A stop's own words, unless they are its title already.
     fn text(&self, row: usize) -> Option<&'a str> { let node = self.view.node(row)?; node.title.as_ref()?; node.text.as_deref().filter(|t| !t.trim().is_empty()) }

@@ -152,6 +152,19 @@ fn a_canvas_is_saved_as_a_file() {
 }
 
 #[test]
+fn an_open_stop_has_the_lines_of_its_value_in_colours() {
+    let mut canvas = priced("price", PRICED);
+    canvas["canvas"]["nodes"][2]["value"] = json!(r#"{items: [{sku: "tea", qty: 2}, {sku: "cup", qty: 1}], total: 16.5}"#);
+    let mut f = drawn(vec![canvas]);
+    let lines = ["{", "  items: [{sku: \"tea\", qty: 2}, {sku: \"cup\", qty: 1}],", "  total: 16.5", "}"];
+    settle(&mut f.s, |s| seen(s).values().first().is_some_and(|v| v.row == 2 && v.lines == lines && v.spans.iter().any(|row| !row.is_empty())));
+    let string = f.s.state().canvas().unwrap().values()[0].spans[1].iter().find(|(_, capture)| *capture == Capture::String).cloned().expect("a string");
+    assert_eq!(lines[1].get(string.0), Some("\"tea\""));
+    f.s.dispatch(Command::Canvas(CanvasCommand::Toggle));
+    assert!(seen(&f.s).values().is_empty(), "a closed stop has none");
+}
+
+#[test]
 fn a_canvas_is_saved_without_the_values_from_a_run() {
     let ran = |seen: usize| {
         let mut canvas = priced("price", PRICED);

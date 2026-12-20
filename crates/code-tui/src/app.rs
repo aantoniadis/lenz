@@ -723,7 +723,7 @@ impl App {
         if self.modal.is_none()
             && let Some(doc) = self.session.state().documentation()
         {
-            self.prompt(Prompt::Details { title: "Documentation", body: doc.preview.doc.text.clone(), logo: false, kind: Details::Text });
+            self.prompt(Prompt::Details { title: doc.title, body: doc.preview.doc.text.clone(), logo: false, kind: Details::Text });
         }
     }
     fn open_root(&mut self, path: PathBuf) {
@@ -4119,6 +4119,18 @@ impl App {
                         self.focus = Focus::Text;
                         return;
                     }
+                }
+                // A press on a value opens all of it.
+                #[cfg(feature = "ai")]
+                if !drag
+                    && let Some(&(_, line)) = pane.values.iter().find(|(at, _)| at.contains(point))
+                    && let Some(tab) = self.session.state().shown(pane.pane).map(|t| t.id())
+                {
+                    let pane = pane.pane;
+                    self.dispatch(Command::FocusPane(pane));
+                    self.dispatch(Command::ShowValue(Some((tab, line))));
+                    self.focus = Focus::Text;
+                    return;
                 }
                 // A click on an annotation opens its commit.
                 if !drag

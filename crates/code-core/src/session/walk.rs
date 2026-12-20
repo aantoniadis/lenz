@@ -6,6 +6,7 @@ use crate::agent::canvas::{one_row, visible, CanvasId, CanvasView, Step};
 use crate::agent::walk;
 
 const NO_WALK: &str = "No Walkthrough is open";
+const NO_VALUE: &str = "No value on this line";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WalkCommand {
@@ -64,6 +65,16 @@ impl State {
 
     pub(super) fn walk_view(&self) -> Option<&CanvasView> { self.canvas_view(&self.walk.as_ref()?.of) }
 
+    /// The canvas the lines of tab `tab` tell of, and whether as a Walkthrough: the files in its pane show that, whatever else a
+    /// command means.
+    pub(super) fn told_in(&self, tab: TabId) -> Option<(&CanvasView, bool)> {
+        let walk = self.walk.as_ref().filter(|w| self.tabs.iter().any(|t| t.id == tab && t.pane == w.pane));
+        Some((self.canvas_view(walk.map(|w| &w.of).or_else(|| self.canvas_meant())?)?, walk.is_some()))
+    }
+
+    /// The value of a line of tab `tab`, counted from 0, as its popup shows it.
+    fn value_told(&self, tab: TabId, line: usize) -> Option<String> { self.told_in(tab)?.0.told(&self.project_file_of(tab)?, line as u32 + 1) }
+
     /// Whether the canvas's commands mean the Walkthrough: no canvas is in front.
     pub(super) fn walk_meant(&self) -> bool { self.walk.is_some() && self.active().and_then(Tab::canvas_id).is_none_or(|of| self.canvas_view(of).is_none()) }
 
@@ -95,8 +106,38 @@ impl Session {
         match id {
             CommandId::ShowInFiles => self.to_files().err(),
             CommandId::ShowAsCanvas if self.state.canvas_source().is_some() => None,
+            CommandId::ShowValue => self.caret_value().is_none().then_some(NO_VALUE),
             _ => self.state.walk.is_none().then_some(NO_WALK),
         }
+    }
+
+    /// The tab and the line of the caret, where that line has a value.
+    fn caret_value(&self) -> Option<(TabId, usize)> {
+        let tab = self.state.active()?;
+        let (line, file) = (self.caret_line(tab)?, self.state.project_file_of(tab.id)?);
+        self.state.told_in(tab.id)?.0.chips(&file).iter().any(|c| c.line as usize == line + 1).then_some((tab.id, line))
+    }
+
+    /// Opens a line's value in full where the documentation of a name shows; a press on the one that is open closes it.
+    pub(super) fn show_value(&mut self, at: Option<(TabId, usize)>) -> Effect {
+        let open = self.state.documentation().filter(|d| d.session.is_none())
+            .and_then(|d| Some((d.tab, self.state.view(d.tab)?.snapshot().line_of(d.at.start))));
+        if at.is_some() && at == open { return self.dispatch(Command::CloseDocumentation); }
+        let found = at.or_else(|| self.caret_value()).and_then(|(tab, line)| {
+            let snapshot = self.state.view(tab)?.snapshot().clone();
+            let end = snapshot.line_range(line)?.end;
+            Some((self.state.value_told(tab, line)?, tab, snapshot, end..end))
+        });
+        let Some((text, tab, snapshot, at)) = found else {
+            self.state.messages.push(NO_VALUE.into());
+            return Effect { repaint: true, ..Effect::default() };
+        };
+        self.cancel_documentation();
+        self.semantic_seq += 1;
+        let request = self.semantic_seq;
+        self.doc_latest.store(request, Ordering::Release);
+        self.pending_doc = Some(DocumentationRequest { request, tab, source: SemanticSource::new(&snapshot), at, trigger: DocTrigger::Caret, title: "Value" });
+        self.render_documentation(snapshot, None, request, text)
     }
 
     /// Why the Walkthrough cannot go there.

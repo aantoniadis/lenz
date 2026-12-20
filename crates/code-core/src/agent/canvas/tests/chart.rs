@@ -65,7 +65,7 @@ fn view(canvas: &Canvas, open: bool) -> CanvasView {
         let at = v.at();
         for row in 0..v.rows() { v.select(row); v.toggle(); v.toggle(); }
         v.select(at);
-        v.fill((0..v.rows()).map(|row| Snippet::new(row, 98, 99..100, &["fn a() {".into(), "\tlet long = \"a line that is longer than any narrow pane could hold\";".into(), "}".into()], &[])).collect(), Vec::new());
+        v.fill((0..v.rows()).map(|row| Snippet::new(row, 98, 99..100, &["fn a() {".into(), "\tlet long = \"a line that is longer than any narrow pane could hold\";".into(), "}".into()], &[])).collect(), Vec::new(), Vec::new());
     }
     v
 }
@@ -114,7 +114,7 @@ fn code_stays_clear_of_the_border_of_its_box() {
     let canvas = document(&serde_json::from_str(STEPS.lines().next().unwrap()).unwrap());
     for wide in [560., 1060.] {
         let mut v = view(&canvas, true);
-        v.fill((0..v.rows()).map(|row| Snippet::new(row, 98, 99..100, &["a".repeat(300)], &[])).collect(), Vec::new());
+        v.fill((0..v.rows()).map(|row| Snippet::new(row, 98, 99..100, &["a".repeat(300)], &[])).collect(), Vec::new(), Vec::new());
         let c = chart(&v, wide, &Sheet::window(1.), &Pixels);
         for stop in &c.stops {
             for (plate, _) in stop.plates.iter().filter(|p| p.1 == Plate::Code) {

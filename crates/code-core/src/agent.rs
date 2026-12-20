@@ -12,6 +12,7 @@ use crate::text::TextSnapshot;
 
 pub mod canvas;
 mod evidence;
+pub mod value;
 pub mod walk;
 
 /// The largest file read from disk for a canvas.

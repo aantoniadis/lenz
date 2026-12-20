@@ -271,6 +271,26 @@ fn a_value_from_a_run_says_so() {
 }
 
 #[test]
+fn an_open_stop_lays_its_value_out() {
+    let mut canvas = shop();
+    let long = r#"[{"sku": "tea", "price": 4.5}, {"sku": "cup", "price": 12}]"#;
+    canvas.nodes.iter_mut().find(|n| n.id == "price").unwrap().value = Some(long.into());
+    let mut v = view(canvas);
+    assert_eq!((v.spread(0), v.in_full(0)), (None, Some("tea, mug".into())), "a short one needs no lines");
+    assert!(v.select(2));
+    assert_eq!(said(&v, 2)[0], format!("price  e.g. {long}"), "until its lines are there");
+    let lines: Vec<String> = v.spread(2).unwrap().lines().map(str::to_owned).collect();
+    v.fill(Vec::new(), vec![Snippet::new(2, 1, 0..0, &lines, &[])], Vec::new());
+    assert_eq!(said(&v, 2)[..6], ["price", "shop/price.py:3", "e.g.", "[", "{\"sku\": \"tea\", \"price\": 4.5},", "{\"sku\": \"cup\", \"price\": 12}"]);
+    assert!(stop(&cells(&v, 120), 2).pieces.iter().any(|p| p.text == lines[1]), "entries stand in");
+    // It stays in its pane where that is narrow, and a closed stop keeps to its row.
+    let narrow = cells(&v, 30);
+    assert!(stop(&narrow, 2).pieces.iter().all(|p| p.area.x + p.area.w <= 30.), "{:?}", stop(&narrow, 2).pieces);
+    v.toggle();
+    assert!(said(&v, 2)[0].starts_with("price  e.g. [{\"sku\"") && said(&v, 2).iter().all(|row| row != "["));
+}
+
+#[test]
 fn a_stop_says_when_only_where_the_way_parts() {
     let v = view(shop());
     assert_eq!(said(&v, 2), ["price  e.g. 12", "shop/price.py:3"], "the other way only ends: the label says nothing more");
@@ -307,7 +327,7 @@ fn a_drawn_value_is_always_an_example_and_the_code_behind_a_stop_is_watched() {
 fn a_narrow_canvas_says_it_all_in_the_open_stops_card() {
     let mut v = view(shop());
     assert!(v.select(1));
-    v.fill(vec![Snippet::new(1, 8, 8..13, &["    if not cart:".into(), "        stop()".into()], &[])], Vec::new());
+    v.fill(vec![Snippet::new(1, 8, 8..13, &["    if not cart:".into(), "        stop()".into()], &[])], Vec::new(), Vec::new());
     let c = cells(&v, 60);
     assert!(c.side.is_empty());
     assert_eq!(rows(&stop(&c, 1).pieces), ["check(cart)", "shop/cart.py:8", "empty: Nothing to pay", "The order stops here.", "Refuses what cannot be sold.", " 8 if not cart:", " 9     stop()", "So far", "cart tea, mug"]

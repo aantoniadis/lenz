@@ -589,6 +589,63 @@ fn valued() -> Value {
     drawn
 }
 
+/// A press on a value opens all of it, laid out, and the next one closes it; so do Escape and a press elsewhere.
+#[gpui::test]
+fn gui_a_value_opens_in_full(cx: &mut TestAppContext) {
+    let mut canvas = valued();
+    canvas["canvas"]["nodes"][1]["value"] = json!(r#"[{"sku": "tea", "price": 4.5}, {"sku": "cup", "price": 12}]"#);
+    let (shop, mut v) = shop(cx, canvas);
+    let f = &shop.f;
+    let told = |v: &mut VisualTestContext| { draw(v); f.view.read_with(v, |r, _| r.session().state().documentation().map(|d| d.preview.doc.text.trim_end().to_owned()).filter(|_| r.doc_popup_bounds().is_some())) };
+    let items = "For example\ntotal = [\n  {\"sku\": \"tea\", \"price\": 4.5},\n  {\"sku\": \"cup\", \"price\": 12}\n]";
+    let chip = |v: &mut VisualTestContext, line: usize| { draw(v); f.view.read_with(v, |r, _| r.value_hits.iter().find(|(_, _, l)| *l == line).unwrap_or_else(|| panic!("no value on line {}", line + 1)).0) };
+    let opens = |v: &mut VisualTestContext, at: gpui::Point<Pixels>| { click(v, at); settle(v, f, |r| r.session().state().documentation().is_some()); };
+    let (total, caret) = (chip(&mut v, 3), head(&v, f));
+    v.simulate_mouse_move(total.center(), None, Modifiers::default());
+    assert_eq!(f.view.read_with(&v, |r, _| r.pointer()), Some(gpui::CursorStyle::PointingHand));
+    opens(&mut v, total.center());
+    assert_eq!((told(&mut v).as_deref(), head(&v, f)), (Some(items), caret), "the caret stays");
+    let popup = f.view.read_with(&v, |r, _| r.doc_popup_bounds().unwrap());
+    assert!(popup.top() >= total.bottom() && popup.right() <= px(1440.0), "under its line, in the window: {popup:?}");
+    click(&mut v, total.center());
+    assert_eq!(told(&mut v), None);
+    // Another value takes its place; Escape closes it and leaves the Walkthrough's note.
+    opens(&mut v, total.center());
+    let paid = chip(&mut v, 4);
+    let free = point(paid.right() - px(2.0), paid.center().y);
+    if !popup.contains(&free) { click(&mut v, free); settle(&mut v, f, |r| r.session().state().documentation().is_some_and(|d| d.preview.doc.text.contains("paid"))); }
+    let open = walk(&mut v, f).card.is_some();
+    v.simulate_keystrokes("escape");
+    assert_eq!((told(&mut v), walk(&mut v, f).card.is_some()), (None, open));
+    opens(&mut v, total.center());
+    let at = letter(&v, f, 8, 6.0);
+    click(&mut v, at);
+    assert_eq!((told(&mut v), caret_line(&v, f)), (None, 9), "a press elsewhere closes it and goes on");
+    // The command menu has it for the caret's line; a dialog keeps every press from the code.
+    f.view.read_with(&v, |r, _| assert_eq!(r.session().disabled(CommandId::ShowValue), Some("No value on this line")));
+    let at = letter(&v, f, 3, 6.0);
+    click(&mut v, at);
+    run(&mut v, f, CommandId::ShowValue);
+    settle(&mut v, f, |r| r.session().state().documentation().is_some());
+    assert_eq!(told(&mut v).as_deref(), Some(items));
+    v.simulate_keystrokes("escape");
+    v.simulate_keystrokes("ctrl-shift-a");
+    draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_some()));
+    assert_eq!(f.view.read_with(&v, |r, _| r.pointer()), None);
+    click(&mut v, total.center());
+    f.view.update(&mut v, |r, cx| r.poll(cx));
+    assert_eq!(told(&mut v), None);
+    v.simulate_keystrokes("escape");
+    // At every width a value is pressed where it is drawn, and never under the Walkthrough's own buttons.
+    for w in (300..1400).step_by(100) {
+        v.simulate_resize(size(px(w as f32), px(700.0)));
+        draw(&mut v);
+        f.view.read_with(&v, |r, _| for (b, pane, _) in &r.value_hits { let text = r.panes[*pane as usize].text; assert!(b.left() >= text.left() && b.right() <= text.right() && b.size.width > px(0.0), "{w}: {b:?} in {text:?}"); });
+    }
+    shop.unchanged();
+}
+
 #[gpui::test]
 fn gui_a_value_from_a_run_says_so(cx: &mut TestAppContext) {
     let (shop, mut v) = shop(cx, valued());

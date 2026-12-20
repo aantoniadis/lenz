@@ -122,6 +122,18 @@ impl Pair {
         self.draw();
     }
 
+    /// A press on the value at a line's end, from 0, in each adapter where it is drawn.
+    fn press_value(&mut self, line: usize) {
+        self.draw();
+        let at = self.gui.read_with(&self.visual, |v, _| v.value_for_test(line)).expect("a value in the window");
+        self.visual.simulate_click(at, gpui::Modifiers::default());
+        let (at, _) = *self.tui.layout.panes[0].values.iter().find(|(_, l)| *l == line).expect("a value in the terminal");
+        for kind in [MouseEventKind::Down(MouseButton::Left), MouseEventKind::Up(MouseButton::Left)] {
+            self.tui.handle(Event::Mouse(MouseEvent { kind, column: at.x, row: at.y, modifiers: KeyModifiers::NONE }));
+        }
+        self.draw();
+    }
+
     /// `id` as a key or a button runs it, where the way through the menu is not under test.
     fn run(&mut self, id: CommandId) {
         let gui = self.gui.clone();
@@ -208,6 +220,8 @@ struct CanvasShown {
     here: Vec<Here>,
     /// The code behind each stop that has some.
     code: Vec<(usize, u32, Vec<String>)>,
+    /// The lines of the values that take several.
+    values: Vec<(usize, Vec<String>)>,
     so_far: Vec<(String, String)>,
     /// Why each of its commands is off.
     off: Vec<Option<&'static str>>,
@@ -223,18 +237,22 @@ fn canvas(s: &Session) -> Option<CanvasShown> {
         at: (v.counted(), v.title(v.at())), open: (0..v.rows()).filter(|row| v.is_open(*row)).collect(), hidden: v.hidden(),
         here: (0..v.rows()).filter_map(|row| v.stop(row)).map(|stop| stop.here).collect(),
         code: v.snippets().iter().map(|c| (c.row, c.first, c.lines.clone())).collect(),
+        values: v.values().iter().map(|c| (c.row, c.lines.clone())).collect(),
         so_far: v.so_far().into_iter().map(|(name, value)| (name, format!("{value:?}"))).collect(),
         off: [CanvasFirst, CanvasBack, CanvasNext, CanvasLast, CanvasToggleStop, CanvasHideStop, CanvasOnlyLine, CanvasShowAll, CanvasExpandAll, OpenCanvasCode].map(|id| s.disabled(id)).to_vec(),
         marks: s.state().active().filter(|t| !t.is_canvas()).map(|t| { let m = s.state().agent_marks(t.id()); (m.step, m.chips.into_iter().map(|c| (c.line, format!("{}{}", c.lead, c.text))).collect()) }),
     })
 }
 
+const VALUE: &str = r#"{"count": 3, "total": 6, "items": [1, 2]}"#;
+const IN_FULL: [&str; 5] = ["{", "  \"count\": 3,", "  \"total\": 6,", "  \"items\": [1, 2]", "}"];
+
 /// How an item is added: the quantity and the item meet in the cart, which then knows its total.
 fn added(title: &str, last: &str) -> Value {
     json!({"id": "how-add", "canvas": {"shape": "steps", "title": title, "asked": "add", "nodes": [
         {"id": "qty", "title": "params[:qty]", "value": "\"3\"", "text": "The quantity arrives with the request.", "at": {"file": "orders.rb", "lines": [3, 3]}},
         {"id": "item", "title": "item", "value": "nil", "at": {"file": "orders.rb", "lines": [4, 4]}},
-        {"id": "add", "title": "Cart#add", "value": "6", "from_run": true, "text": "It doubles the count.", "at": {"file": "cart.rb", "lines": [2, 5]}},
+        {"id": "add", "title": "Cart#add", "value": VALUE, "from_run": true, "text": "It doubles the count.", "at": {"file": "cart.rb", "lines": [2, 5]}},
         {"id": "done", "kind": "step", "title": last}],
         "edges": [{"from": "qty", "to": "add"}, {"from": "item", "to": "add"}, {"from": "add", "to": "done"}]}})
 }
@@ -258,6 +276,7 @@ fn a_canvas_is_drawn_opened_hidden_stepped_followed_and_reopened_alike_in_both_a
     assert_eq!((drawn.tabs, drawn.front, drawn.at), (vec!["cart.rb".to_owned(), "How an item is added".into()], "How an item is added".into(), ("Stop 3 of 4".into(), "Cart#add".into())));
     assert_eq!((drawn.open, drawn.here, drawn.so_far.len()), (vec![2], vec![Here::Same, Here::Same, Here::Same, Here::Nowhere], 3));
     assert_eq!(drawn.code, [(2, 2, ["def add(item, qty)", "  count = qty.to_i", "  @total = count * 2", "end"].map(str::to_owned).to_vec())]);
+    assert_eq!(drawn.values, [(2, IN_FULL.map(str::to_owned).to_vec())]);
 
     // Each key does the same in both: where the user is, what is open, what is hidden.
     for (gui, code, stop, open, hidden) in [("space", KeyCode::Char(' '), 3, vec![], 0), ("space", KeyCode::Char(' '), 3, vec![2], 0), ("home", KeyCode::Home, 1, vec![0, 2], 0), ("down", KeyCode::Down, 2, vec![1, 2], 0),
@@ -272,7 +291,16 @@ fn a_canvas_is_drawn_opened_hidden_stepped_followed_and_reopened_alike_in_both_a
     p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
     p.settle("the stop's file", |s| s.state().loading().is_none() && s.state().current_source().is_some_and(|d| d.source().ends_with("cart.rb")));
     let followed = p.both(canvas).unwrap();
-    assert_eq!((followed.front.as_str(), followed.marks), ("cart.rb", Some((Some(1), vec![(1, "in a run: Cart#add = 6".to_owned())]))));
+    assert_eq!((followed.front.as_str(), followed.marks), ("cart.rb", Some((Some(1), vec![(1, format!("in a run: Cart#add = {VALUE}"))]))));
+    // All of its value, from the menu and by a press on it, each time closed by Escape.
+    for press in [false, true] {
+        if press { p.press_value(1); } else { p.command(CommandId::ShowValue); }
+        p.settle("the value", |s| s.state().documentation().is_some());
+        let told = p.both(|s| s.state().documentation().map(|d| (d.title, d.preview.doc.text.trim_end().to_owned(), d.at.clone()))).unwrap();
+        assert_eq!((told.0, told.1), ("Value", format!("In a run, the agent says\nCart#add = {}", IN_FULL.join("\n"))), "pressed: {press}");
+        p.key("escape", KeyCode::Esc, KeyModifiers::NONE);
+        assert!(p.both(|s| s.state().documentation().is_none()) && p.tui.modal.is_none());
+    }
     p.typed("# ");
     let edited = |s: &Session| s.state().canvas().is_some_and(|v| (0..v.rows()).filter_map(|row| v.stop(row)).any(|stop| stop.here == Here::Changed));
     p.settle("the stop to change", edited);

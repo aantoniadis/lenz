@@ -540,6 +540,56 @@ fn valued() -> Value {
     drawn
 }
 
+/// A press on a value opens all of it, laid out and in the code's colours; Escape closes it.
+#[test]
+fn a_value_opens_in_full() {
+    let mut canvas = valued();
+    canvas["canvas"]["nodes"][1]["value"] = json!(r#"[{"sku": "tea", "price": 4.5}, {"sku": "cup", "price": 12}]"#);
+    let mut shop = Shop::new(canvas, "checkout.py");
+    let a = &mut shop.a;
+    let size = (140, 24);
+    let caret = head(a);
+    press(a, size, "e.g. total");
+    settle(a, |a| a.session.state().documentation().is_some());
+    let screen = rows(a, size.0, size.1).join("\n");
+    for row in ["Value", "For example", "total = [", "  {\"sku\": \"tea\", \"price\": 4.5},", "  {\"sku\": \"cup\", \"price\": 12}"] { assert!(screen.contains(row), "{row:?} in\n{screen}"); }
+    assert_eq!(head(a), caret, "the caret stays");
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(size.0, size.1)).unwrap();
+    terminal.draw(|f| a.draw(f)).unwrap();
+    let string = crate::render::color(a.session.state().palette().syntax_color(lenz_content::highlight::Capture::String));
+    let (x, y) = find(a, size, "  {\"sku\": \"tea\"").unwrap();
+    for x in x + 10..x + 15 { assert_eq!(terminal.backend().buffer()[(x, y)].fg, string, "cell {x}"); }
+    let (x, y) = find(a, size, "total = [").unwrap();
+    assert_ne!(terminal.backend().buffer()[(x, y)].fg, crate::render::color(a.session.state().palette().dim), "a name is no label");
+    // The dialog takes the press; Escape closes it.
+    click(a, 1, 22);
+    key(a, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(a.session.state().documentation().is_none() && a.modal.is_none());
+    // The command menu has it for the caret's line.
+    assert_eq!(a.session.disabled(CommandId::ShowValue), Some("No value on this line"));
+    press(a, size, "total = price");
+    a.run(CommandId::ShowValue);
+    settle(a, |a| a.session.state().documentation().is_some());
+    key(a, KeyCode::Esc, KeyModifiers::NONE);
+    assert!(a.modal.is_none());
+    // At every width a press on a value's cells opens it, and one beside them does not.
+    for width in 24..120 {
+        rows(a, width, 24);
+        let (values, text) = (a.layout.panes[0].values.clone(), a.layout.panes[0].text);
+        for (at, line) in values {
+            assert!(at.x >= text.x && at.right() <= text.right() && at.width > 0, "{width}: {at:?} in {text:?}");
+            if a.layout.panes[0].over_walk(ratatui::layout::Position::new(at.x, at.y)) { continue; }
+            click(a, at.x, at.y);
+            settle(a, |a| a.session.state().documentation().is_some());
+            let snapshot = a.session.state().view(a.session.state().active().unwrap().id()).unwrap().snapshot().clone();
+            assert_eq!(snapshot.line_of(a.session.state().documentation().unwrap().at.start), line, "{width}");
+            key(a, KeyCode::Esc, KeyModifiers::NONE);
+            assert!(a.modal.is_none());
+        }
+    }
+    shop.unchanged();
+}
+
 #[test]
 fn a_value_from_a_run_says_so() {
     let mut shop = Shop::new(valued(), "checkout.py");

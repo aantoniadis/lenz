@@ -163,9 +163,9 @@ pub struct Chip {
 /// A line's colours, in bytes of the line.
 pub type LineSpans = Vec<(Range<usize>, Capture)>;
 
-/// A text of a canvas that is coloured as code: a file of the project, or by their row a stop's title or the code it holds.
+/// A text of a canvas that is coloured as code: a file of the project, or by their row a stop's title, the code it holds or its value.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Text { File(String), Title(usize), Code(usize) }
+pub enum Text { File(String), Title(usize), Code(usize), Value(usize) }
 
 /// The colours of one text: which one, the [`mark_of`] it had then, and by line number the colours.
 pub type Painted = (Text, u64, HashMap<u32, LineSpans>);
@@ -231,6 +231,8 @@ pub struct CanvasView {
     layout: Layout,
     marks: Marks,
     snippets: Vec<Snippet>,
+    /// The values of open stops that take several lines.
+    values: Vec<Snippet>,
     /// By row, the colours of a title that is code.
     titles: Vec<LineSpans>,
     paints: Paints,
@@ -263,7 +265,7 @@ impl CanvasView {
     pub fn new(canvas: Arc<Canvas>, layout: Layout, marks: Marks) -> CanvasView {
         let asked = canvas.asked.as_ref().and_then(|id| layout.order.iter().position(|i| canvas.nodes.get(*i).is_some_and(|n| n.id == *id)));
         let kept = kept(&canvas, &marks, |i| canvas.nodes.get(i)?.at.as_ref().map(|at| at.lines));
-        CanvasView { kept, canvas, layout, marks, snippets: Vec::new(), titles: Vec::new(), paints: Paints::default(), wants: true, at: asked.unwrap_or(0), stepping: false, open: HashSet::new(), closed: false, hidden: HashSet::new(), generation: 0 }
+        CanvasView { kept, canvas, layout, marks, snippets: Vec::new(), values: Vec::new(), titles: Vec::new(), paints: Paints::default(), wants: true, at: asked.unwrap_or(0), stepping: false, open: HashSet::new(), closed: false, hidden: HashSet::new(), generation: 0 }
     }
 
     /// Shows the canvas as it is now. What is open and hidden and where the user is stays, by the stops' ids; from a stop that
@@ -278,12 +280,13 @@ impl CanvasView {
         near.sort_by_key(|row| (row.abs_diff(self.at), *row));
         let at = near.into_iter().filter_map(now).find(|row| !hidden.contains(row)).or_else(|| (0..layout.order.len()).find(|row| !hidden.contains(row)));
         let kept = kept(&canvas, &marks, |i| canvas.nodes.get(i)?.at.as_ref().map(|at| at.lines));
-        *self = CanvasView { kept, canvas, layout, marks, snippets: Vec::new(), titles: Vec::new(), paints: Paints::default(), wants: true, at: at.unwrap_or(0), stepping: self.stepping, open, closed: self.closed && stays, hidden, generation: self.generation + 1 };
+        *self = CanvasView { kept, canvas, layout, marks, snippets: Vec::new(), values: Vec::new(), titles: Vec::new(), paints: Paints::default(), wants: true, at: at.unwrap_or(0), stepping: self.stepping, open, closed: self.closed && stays, hidden, generation: self.generation + 1 };
     }
 
     pub fn canvas(&self) -> &Arc<Canvas> { &self.canvas }
     pub fn marks(&self) -> &Marks { &self.marks }
     pub fn snippets(&self) -> &[Snippet] { &self.snippets }
+    pub fn values(&self) -> &[Snippet] { &self.values }
 
     /// The colours of `row`'s title.
     pub fn title_spans(&self, row: usize) -> &[(Range<usize>, Capture)] { self.titles.get(row).map_or(&[], Vec::as_slice) }
@@ -293,15 +296,17 @@ impl CanvasView {
     /// The code of a stop may read differently now.
     pub fn want_code(&mut self) { self.wants = true; }
 
-    /// Gives the open stops their code and the titles their colours; false when that changes nothing. Until a worker has
-    /// coloured a text again, its lines keep the colours they had.
-    pub fn fill(&mut self, mut snippets: Vec<Snippet>, titles: Vec<LineSpans>) -> bool {
+    /// Gives the open stops their code and the lines of their values ([`Self::spread`]), and the titles their colours; false
+    /// when that changes nothing. Until a worker has coloured a text again, its lines keep the colours they had.
+    pub fn fill(&mut self, mut snippets: Vec<Snippet>, mut values: Vec<Snippet>, titles: Vec<LineSpans>) -> bool {
         self.wants = false;
-        for new in snippets.iter_mut().filter(|s| s.spans.iter().all(Vec::is_empty)) {
-            if let Some(old) = self.snippets.iter().find(|s| s.row == new.row && s.lines == new.lines) { new.spans.clone_from(&old.spans); }
+        for (had, now) in [(&self.snippets, &mut snippets), (&self.values, &mut values)] {
+            for new in now.iter_mut().filter(|s| s.spans.iter().all(Vec::is_empty)) {
+                if let Some(old) = had.iter().find(|s| s.row == new.row && s.lines == new.lines) { new.spans.clone_from(&old.spans); }
+            }
         }
-        if self.snippets == snippets && self.titles == titles { return false; }
-        (self.snippets, self.titles) = (snippets, titles);
+        if self.snippets == snippets && self.values == values && self.titles == titles { return false; }
+        (self.snippets, self.values, self.titles) = (snippets, values, titles);
         self.generation += 1;
         true
     }
@@ -448,6 +453,36 @@ impl CanvasView {
         self.stop(row)?.value.as_deref().filter(|text| !bare(text).is_empty() && bare(text) != bare(&self.title(row)))
     }
 
+    /// A stop's value as it is easiest to read, over as many lines as that takes.
+    pub fn in_full(&self, row: usize) -> Option<String> {
+        let (value, node) = (self.value(row)?, self.node(row)?);
+        let each = |text: &str| super::value::laid_out(&visible(text));
+        if let (Some(before), Some(after)) = (&node.before, &node.after) {
+            let (before, after) = (each(before), each(after));
+            if before.contains('\n') || after.contains('\n') { return Some(format!("{before}\n→ {after}")); }
+        }
+        Some(each(value))
+    }
+
+    /// [`Self::in_full`] where that is more than a line.
+    pub fn spread(&self, row: usize) -> Option<String> { self.in_full(row).filter(|text| text.contains('\n')) }
+
+    /// A stop's value under its name. A long name leaves the value alone.
+    fn named_value(&self, row: usize, value: &str) -> String {
+        let name = self.title(row);
+        if name.chars().count() < LONG { format!("{name} = {value}") } else { value.to_owned() }
+    }
+
+    /// The value of `line` in `file` ([`Self::chips`]) as a popup shows it: where it comes from, then all of it, in Markdown.
+    pub fn told(&self, file: &str, line: u32) -> Option<String> {
+        let chip = self.chips(file).into_iter().find(|c| c.line == line)?;
+        let text = self.named_value(chip.row, &self.in_full(chip.row)?);
+        // Longer than any the value has, so that it cannot end its own block.
+        let fence = "`".repeat(text.split(|c| c != '`').map(str::len).max().unwrap_or(0).max(2) + 1);
+        let language: String = std::path::Path::new(file).extension().and_then(|e| e.to_str()).unwrap_or_default().chars().filter(char::is_ascii_alphanumeric).collect();
+        Some(format!("{}\n\n{fence}{language}\n{text}\n{fence}", if chip.from_run { "In a run, the agent says" } else { "For example" }))
+    }
+
     /// The values there are up to the stop the user is on: each one once, under the first name that has it. A long name tells
     /// less than the stop itself, and is left out.
     pub fn so_far(&self) -> Vec<(String, String)> {
@@ -474,16 +509,16 @@ impl CanvasView {
     }
 
     /// The values of the stops in `file`, each at its line: while stepping those up to the stop the user is on. The last stop of
-    /// a line tells; one whose code changed tells nothing. A long name leaves the value alone.
+    /// a line tells; one whose code changed tells nothing.
     pub fn chips(&self, file: &str) -> Vec<Chip> {
         let most = if self.stepping { self.at + 1 } else { self.rows() };
         let mut chips: Vec<Chip> = Vec::new();
         for row in 0..most {
             let (Some(stop), Some((at, line, _))) = (self.stop(row), self.place(row)) else { continue };
             let Some(value) = self.value(row).filter(|_| at == file && stop.here != Here::Changed) else { continue };
-            let (name, value) = (self.title(row), one_row(value));
+            let text = self.named_value(row, &one_row(value));
             chips.retain(|c| c.line != line);
-            chips.push(Chip { line, row, text: if name.chars().count() < LONG { format!("{name} = {value}") } else { value }, changed: stop.changes, from_run: stop.from_run });
+            chips.push(Chip { line, row, text, changed: stop.changes, from_run: stop.from_run });
         }
         chips.sort_by_key(|c| c.line);
         chips

@@ -617,6 +617,9 @@ pub enum Command {
     /// The documentation of the name at byte `offset` of `tab` (the pointer rests there); the caret stays.
     DocumentationAt { tab: TabId, offset: usize },
     CloseDocumentation,
+    /// The value an agent gave a line of a tab, or with `None` the caret's line, in full, in a popup; the caret stays.
+    #[cfg(feature = "ai")]
+    ShowValue(Option<(TabId, usize)>),
     /// Whether resting the pointer on a name shows its documentation; remembered.
     SetDocumentationOnHover(bool),
     /// Ask for completion at the caret (the popup opens when suggestions arrive).
@@ -1067,6 +1070,8 @@ pub enum CommandId {
     ShowAsCanvas,
     /// End the Walkthrough; its canvas stays.
     CloseWalkthrough,
+    /// The value an agent gave the caret's line, in full.
+    ShowValue,
     /// A separate window with its own session (the adapter creates it).
     NewWindow,
     Definition,
@@ -1303,7 +1308,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 332] = [
+    pub const ALL: [CommandId; 333] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1480,6 +1485,7 @@ impl CommandId {
         Self::OpenCanvasCode,
         Self::ShowInFiles,
         Self::ShowAsCanvas,
+        Self::ShowValue,
         Self::CloseWalkthrough,
         Self::NewWindow,
         Self::Definition,
@@ -1807,6 +1813,7 @@ impl CommandId {
             Self::OpenCanvasCode => "Go to Code",
             Self::ShowInFiles => "Show in Files",
             Self::ShowAsCanvas => "Show as Canvas",
+            Self::ShowValue => "Show Value",
             Self::CloseWalkthrough => "Close Walkthrough",
             Self::NewWindow => "New Window",
             Self::Definition => "Go to Definition",
@@ -2160,7 +2167,7 @@ pub enum Completion {
     /// The located targets of definition request `request`.
     Targets { request: u64, session: u64, provider: &'static str, origin: String, indexing: bool, targets: semantics::Targets },
     /// Documentation made into a preview (or why it could not be).
-    DocumentationReady { session: u64, request: u64, preview: Result<crate::markdown::Preview, String> },
+    DocumentationReady { session: Option<u64>, request: u64, preview: Result<crate::markdown::Preview, String> },
     /// The browsed completion documentation, fenced to its popup and selected item.
     CompletionDocumentationReady { list: Arc<serde_json::Value>, at: usize, preview: Result<crate::markdown::Preview, String> },
     /// A call-hierarchy level, located: each function with its call site.
@@ -2494,17 +2501,20 @@ impl PartialEq for SemanticSource {
 }
 impl Eq for SemanticSource {}
 
-struct DocumentationRequest { request: u64, tab: TabId, source: SemanticSource, at: std::ops::Range<usize>, trigger: DocTrigger }
+struct DocumentationRequest { request: u64, tab: TabId, source: SemanticSource, at: std::ops::Range<usize>, trigger: DocTrigger, title: &'static str }
 struct HighlightRequest { request: u64, path: PathBuf, source: SemanticSource, caret: usize }
 
-/// A language server's documentation of a name in a tab's document version, ready to show.
+/// What a popup tells of a place in a tab's document version, ready to show: a language server's documentation of a name, or a
+/// value an agent gave a line.
 #[derive(Clone, Debug)]
 pub struct Documentation {
     source: SemanticSource,
-    session: u64,
+    /// The server's; a value needs none.
+    session: Option<u64>,
+    pub title: &'static str,
     pub tab: TabId,
     pub version: u64,
-    /// The name, as a range of the document.
+    /// The name, or the end of a value's line, as a range of the document.
     pub at: std::ops::Range<usize>,
     pub trigger: DocTrigger,
     pub preview: Arc<crate::markdown::Preview>,
@@ -3434,14 +3444,12 @@ impl State {
     pub fn agent_marks(&self, tab: TabId) -> crate::agent_marks::AgentMarks {
         use crate::agent::canvas::hues;
         let mut marks = crate::agent_marks::AgentMarks::default();
-        // The files in the Walkthrough's pane show its canvas, whatever else a command means.
-        let walk = self.walk.as_ref().filter(|w| self.tabs.iter().any(|t| t.id == tab && t.pane == w.pane));
-        let Some(view) = walk.map(|w| &w.of).or_else(|| self.canvas_meant()).and_then(|id| self.canvas_view(id)) else { return marks };
+        let Some((view, walk)) = self.told_in(tab) else { return marks };
         let p = self.palette();
         marks.ground = hues::lit(p, p.bg);
         marks.pointer = hues::pointer(p, marks.ground);
         let Some(file) = self.project_file_of(tab) else { return marks };
-        if walk.is_some() {
+        if walk {
             marks.walk = crate::agent::walk::file_walk(view, &file);
             if !marks.walk.is_empty() && let Some(shown) = self.presentation_view(tab).map(|view| view.visible()) { marks.walk = marks.walk.folded(|line| shown.shown(line)); }
         }
@@ -3478,7 +3486,7 @@ impl State {
         let d = self.documentation.as_ref()?;
         let shown = [self.active, self.other].contains(&Some(d.tab));
         let t = self.tabs.iter().find(|t| t.id == d.tab)?;
-        (shown && self.semantics.can_ask(d.session) && self.view(t.id).is_some_and(|v| d.source.matches(v.snapshot()))).then_some(d)
+        (shown && d.session.is_none_or(|s| self.semantics.can_ask(s)) && self.view(t.id).is_some_and(|v| d.source.matches(v.snapshot()))).then_some(d)
     }
 
     /// Whether resting the pointer on a name shows its documentation.
@@ -4008,6 +4016,7 @@ pub struct Session {
 }
 
 /// Why Compare Selected cannot run yet, in words for both frontends.
+const DOCUMENTATION: &str = "Documentation";
 const MARK_TWO: &str = "Mark two files or folders in the explorer (Ctrl+click, or Space)";
 
 /// Lenz Diff beside `exe` (the terminal app when `terminal`), or why not, for the command `what`. Installed, it is
@@ -4517,7 +4526,7 @@ impl Session {
             CommandId::StartClaudeCode | CommandId::StartPi | CommandId::StartAgent | CommandId::AskClaudeAboutThis | CommandId::AskClaudeAboutEntry => self.companion_disabled(id),
             CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
             | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasExpandAll | CommandId::OpenCanvasCode | CommandId::GoToCanvas => self.canvas_disabled(id),
-            CommandId::ShowInFiles | CommandId::ShowAsCanvas | CommandId::CloseWalkthrough => self.walk_disabled(id),
+            CommandId::ShowInFiles | CommandId::ShowAsCanvas | CommandId::CloseWalkthrough | CommandId::ShowValue => self.walk_disabled(id),
             CommandId::SplitRight => (self.state.settings.split == Some(Split::Columns)).then_some("Already split side by side"),
             CommandId::SplitDown => (self.state.settings.split == Some(Split::Rows)).then_some("Already split one above the other"),
             CommandId::Unsplit | CommandId::FocusOtherPane | CommandId::EnlargeFirstPane | CommandId::EnlargeSecondPane => self.state.settings.split.is_none().then_some("The file panel is not split"),
@@ -5952,7 +5961,7 @@ impl Session {
 
         // AI Features off: a canvas's command does nothing, however it was reached.
         #[cfg(feature = "ai")]
-        if !self.state.ai_on() && matches!(&command, Command::Canvas(_) | Command::ShowCanvas(_) | Command::GoToCanvas { .. } | Command::OpenCanvasCode | Command::Walk(_)) { return Effect::default(); }
+        if !self.state.ai_on() && matches!(&command, Command::Canvas(_) | Command::ShowCanvas(_) | Command::GoToCanvas { .. } | Command::OpenCanvasCode | Command::Walk(_) | Command::ShowValue(_)) { return Effect::default(); }
 
         let repaint = Effect { repaint: true, copy: None, ..Effect::default() };
         match command {
@@ -7349,6 +7358,8 @@ impl Session {
             Command::OpenCanvasCode => self.open_canvas_code(),
             #[cfg(feature = "ai")]
             Command::Walk(command) => self.walk(command),
+            #[cfg(feature = "ai")]
+            Command::ShowValue(at) => self.show_value(at),
             Command::SetServerRuntime(path) => {
                 if self.disabled(CommandId::ServerRuntime).is_some() { return Effect::default(); }
                 let Some(kind) = self.state.server_runtime.as_ref().map(|m| m.kind).filter(|k| Some(*k) == self.runtime_kind()) else { return Effect::default() };
@@ -7825,13 +7836,13 @@ impl Session {
         self.doc_latest.store(request, Ordering::Release);
         self.semantic_wait.remove(&semantics::Lane::Hover);
         let Some(doc) = self.admitted_document(tab, Priority::Visible) else {
-            self.pending_doc = Some(DocumentationRequest { request, tab, source: SemanticSource::new(&snapshot), at: name.clone(), trigger });
+            self.pending_doc = Some(DocumentationRequest { request, tab, source: SemanticSource::new(&snapshot), at: name.clone(), trigger, title: DOCUMENTATION });
             self.defer_semantic(tab, request, name.start, semantics::Question::Hover, None);
             return Effect::default();
         };
         self.send_admitted(&doc);
         match self.state.semantics.ask(&doc, name.start, request, semantics::Question::Hover) {
-            Ok(()) => self.pending_doc = Some(DocumentationRequest { request, tab, source: SemanticSource::new(&snapshot), at: name, trigger }),
+            Ok(()) => self.pending_doc = Some(DocumentationRequest { request, tab, source: SemanticSource::new(&snapshot), at: name, trigger, title: DOCUMENTATION }),
             Err(why) => {
                 self.cancel_documentation();
                 if trigger == DocTrigger::Caret {
@@ -7860,9 +7871,14 @@ impl Session {
             return Effect::default();
         };
         let Some(snapshot) = snapshot else { return Effect::default() };
+        self.render_documentation(snapshot, Some(reply.session), request, text)
+    }
+
+    /// Makes the latest request's Markdown into its popup, off the UI thread.
+    fn render_documentation(&mut self, snapshot: Arc<crate::text::TextSnapshot>, session: Option<u64>, request: u64, text: String) -> Effect {
         let loaded = self.state.sources.buffers.get(&snapshot.key().buffer).map(|e| e.document.clone()).unwrap_or_default();
         let input = crate::analysis::Input::new(snapshot, loaded, self.project_generation.load(Ordering::Acquire), true);
-        let (session, latest) = (reply.session, self.doc_latest.clone());
+        let latest = self.doc_latest.clone();
         self.analysis.request(input, crate::analysis::Consumer::Documentation, request, Priority::Visible, move |_, lease| {
             let current = lease.cancellation();
             let preview = crate::markdown::render(text.into(), move || current() && latest.load(Ordering::Acquire) == request);
@@ -9435,13 +9451,13 @@ impl Session {
             }
             Completion::CompletionDocumentationReady { list, at, preview } => self.completion_documentation_ready(list, at, preview),
             Completion::DocumentationReady { session, request, preview } => {
-                let Some(DocumentationRequest { tab, source, at, trigger, .. }) = self.pending_doc.take_if(|p| p.request == request) else { return Effect::default() };
+                let Some(DocumentationRequest { tab, source, at, trigger, title, .. }) = self.pending_doc.take_if(|p| p.request == request) else { return Effect::default() };
                 self.doc_latest.store(0, Ordering::Release);
-                if !self.state.semantics.can_ask(session) || !self.state.view(tab).is_some_and(|v| source.matches(v.snapshot())) { return Effect::default(); }
+                if session.is_some_and(|s| !self.state.semantics.can_ask(s)) || !self.state.view(tab).is_some_and(|v| source.matches(v.snapshot())) { return Effect::default(); }
                 let version = source.key.version;
                 match preview {
-                    Ok(preview) => self.state.documentation = Some(Documentation { source, session, tab, version, at, trigger, preview: Arc::new(preview) }),
-                    Err(why) if trigger == DocTrigger::Caret => self.state.messages.push(format!("Quick documentation: cannot be shown: {why}")),
+                    Ok(preview) => self.state.documentation = Some(Documentation { source, session, title, tab, version, at, trigger, preview: Arc::new(preview) }),
+                    Err(why) if trigger == DocTrigger::Caret => self.state.messages.push(format!("{title}: cannot be shown: {why}")),
                     Err(_) => {}
                 }
                 Effect { repaint: true, copy: None, ..Effect::default() }

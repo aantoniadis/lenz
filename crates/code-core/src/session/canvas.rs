@@ -407,13 +407,21 @@ impl Session {
             let (first, last) = if start >= end { (start.saturating_sub(AROUND).max(1), start + AROUND) } else { (start, end.min(start + MOST - 1)) };
             (file, start..end + 1, first, last)
         });
-        let mut snippets = Vec::new();
+        let its = |row: usize| { let (file, ..) = view.place(row)?; language_in(file, &code.text(file)?) };
+        let near = |row: usize| its(row).or_else(|| language_of(&view.node(row)?.code.as_ref()?.language)).or_else(|| (0..view.rows()).find_map(its));
+        // The lines of a text of the canvas itself.
+        let own = |row: usize, text: &str, of: Text, language: &dyn Fn() -> Option<Language>, asks: &mut Vec<Paint>| {
+            let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+            let all = 1..=lines.len() as u32;
+            let spans = self.colours(view.paints(), of, text, || (language(), all.clone().collect()), asks);
+            Snippet::new(row, 1, 0..0, &lines, &all.map(|n| spans.get(&n).cloned().unwrap_or_default()).collect::<Vec<_>>())
+        };
+        let (mut snippets, mut values) = (Vec::new(), Vec::new());
         for row in (0..view.rows()).filter(|row| view.is_open(*row) && !view.is_hidden(*row)) {
+            if let Some(text) = view.spread(row) { values.push(own(row, &text, Text::Value(row), &|| near(row), &mut asks)); }
             let drawn = view.node(row).and_then(|n| n.code.as_ref()).map(|c| (c.text.trim_end_matches('\n'), &c.language));
             if let Some((text, language)) = drawn {
-                let lines: Vec<String> = text.lines().map(str::to_owned).collect();
-                let spans = self.colours(view.paints(), Text::Code(row), text, || (language_of(language), (1..=lines.len() as u32).collect()), &mut asks);
-                snippets.push(Snippet::new(row, 1, 0..0, &lines, &(1..=lines.len() as u32).map(|n| spans.get(&n).cloned().unwrap_or_default()).collect::<Vec<_>>()));
+                snippets.push(own(row, text, Text::Code(row), &|| language_of(language), &mut asks));
             } else if let Some((file, own, first, last)) = wanted(row) && let Some(text) = code.text(file) {
                 let lines: Vec<String> = text.lines().skip(first as usize - 1).take((last + 1 - first) as usize).map(str::to_owned).collect();
                 // A file that ends before them now.
@@ -433,17 +441,15 @@ impl Session {
             }
         }
         // A title in the language of its own code, else of the canvas's first.
-        let its = |row: usize| { let (file, ..) = view.place(row)?; language_in(file, &code.text(file)?) };
         let titles: Vec<LineSpans> = (0..view.rows()).map(|row| {
             let (title, node) = (view.title(row), view.node(row));
             if node.is_none_or(|n| n.kind == Kind::Note) || !is_code(&title) { return LineSpans::new(); }
-            let language = || its(row).or_else(|| language_of(&node?.code.as_ref()?.language)).or_else(|| (0..view.rows()).find_map(its));
-            self.colours(view.paints(), Text::Title(row), &title, || (language(), [1].into()), &mut asks).get(&1).cloned().unwrap_or_default()
+            self.colours(view.paints(), Text::Title(row), &title, || (near(row), [1].into()), &mut asks).get(&1).cloned().unwrap_or_default()
         }).collect();
 
         let Some(view) = self.state.canvas_view_mut(of) else { return false };
         for ask in &asks { view.ask(ask.text.clone(), ask.mark); }
-        let changed = view.fill(snippets, titles);
+        let changed = view.fill(snippets, values, titles);
         self.find_colours(of.clone(), asks);
         changed
     }
