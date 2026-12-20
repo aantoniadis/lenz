@@ -113,8 +113,9 @@ impl ReaderView {
             if b > a {Some((Bounds { origin: point(px(left+a),px(top)), size: size(px(b-a),px(header)) },tab.id(),label,Some(tab.id()) == active))} else {None}
         }).collect();
         let starts: &[CommandId] = if panel == Panel::Agents && active.is_none() { &[CommandId::StartClaudeCode, CommandId::StartPi] } else { &[] };
+        let name = starts.iter().filter_map(|id| id.agent()).map(|(_, name)| lenz_content::wrap::width(name)).max().unwrap_or(0);
+        let wide = (name as f32 + 4.0) * self.char_w + super::icon_w(true);
         let start = starts.iter().enumerate().map(|(i, id)| {
-            let wide = (lenz_content::wrap::width(id.label()) as f32 + 4.0) * self.char_w;
             (Bounds { origin: grid.origin + point(px(2.0 * self.char_w), px(line_h() * (0.5 + 2.0 * i as f32))), size: size(px(wide), px(line_h() * 1.5)) }, *id)
         }).collect();
         Some(TerminalLayout { bounds, grid, find, buttons, tabs, start })
@@ -499,7 +500,8 @@ impl ReaderView {
     }
 }
 impl Paint {
-    pub(super) fn paint(&self, window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_content::theme::Palette, x0: f32, y0: f32) {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn paint(&self, window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_content::theme::Palette, x0: f32, y0: f32, nerd: Option<&gpui::Font>, logos: &super::Logos) {
         let offset = |b: Bounds<Pixels>| Bounds { origin: b.origin + point(px(x0),px(y0)),size:b.size };
         let bounds = offset(self.layout.bounds);
         window.with_content_mask(Some(gpui::ContentMask { bounds }),|window| {
@@ -512,7 +514,13 @@ impl Paint {
                 let b = offset(*b);
                 let (fill,edge) = (if self.hot == Some(*id) && off.is_none() {palette.selected_bg} else {palette.header_bg}, gpui::rgb(palette.border));
                 window.paint_quad(gpui::quad(b,px(6.0),gpui::rgb(fill),px(1.0),edge,Default::default()));
-                lenz_gpui::text(window,cx,m,f32::from(b.left())+2.0*self.char_w,f32::from(b.top())+line_h()*0.25,id.label(),if off.is_some() {palette.dim} else {palette.accent});
+                if let Some((icon,name)) = id.agent() {
+                    let (x,y) = (f32::from(b.left())+2.0*self.char_w,f32::from(b.top())+line_h()*0.25);
+                    super::paint_icon(window,cx,nerd,logos,b,palette,super::icons::adapt(icon),x,y);
+                    // One that cannot start has a faint icon too.
+                    if off.is_some() { window.paint_quad(gpui::fill(Bounds { origin: point(px(x),px(y)), size: size(px(super::icons::SIZE),px(line_h())) },gpui::rgba(palette.header_bg << 8 | 0x99))); }
+                    lenz_gpui::text(window,cx,m,x+super::icon_w(true),y,name,if off.is_some() {palette.dim} else {palette.fg});
+                }
                 if let Some(why) = off {
                     let (at,room) = (f32::from(b.right())+self.char_w,f32::from(bounds.right()-b.right())/self.char_w-2.0);
                     lenz_gpui::text(window,cx,m,at,f32::from(b.top())+line_h()*0.25,&code_core::chrome::ellipsize(why,room.max(0.0) as usize),palette.fg);

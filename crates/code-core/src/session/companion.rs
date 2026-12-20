@@ -203,7 +203,7 @@ impl Session {
     }
 
     fn close_door(&mut self) -> bool {
-        self.companion.connected.clear();
+        for Connected { tab, .. } in std::mem::take(&mut self.companion.connected) { self.name_model(tab, None); }
         self.companion.working.clear();
         self.companion.waiting.clear();
         self.companion.door.take().is_some()

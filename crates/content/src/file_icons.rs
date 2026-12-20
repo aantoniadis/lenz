@@ -53,6 +53,10 @@ pub fn color(rgb: u32, folder: bool, palette: &Palette) -> u32 {
     }
 }
 
+/// The agents Lenz starts: their logos, and where those cannot be drawn a sign that any font has.
+pub const CLAUDE_CODE: Icon = Icon { glyph: '✻', rgb: 0xd97757, folder: false, logo: Some(logo!("claude-code")) };
+pub const PI: Icon = Icon { glyph: 'π', rgb: 0xf09082, folder: false, logo: Some(logo!("pi-dev")) };
+
 const FOLDER: char = '\u{f07b}';
 const FOLDER_OPEN: char = '\u{f07c}';
 const FILE: char = '\u{f15b}';

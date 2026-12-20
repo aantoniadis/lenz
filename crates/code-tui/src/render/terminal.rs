@@ -104,9 +104,12 @@ impl App {
             }
         } else if panel == Panel::Agents {
             for (row,id) in (cells.y..cells.bottom()).zip([CommandId::StartClaudeCode, CommandId::StartPi]) {
-                let (label,off) = (format!("[ {} ]",id.label()),self.session.disabled(id));
+                let Some((icon,name)) = id.agent() else { continue };
+                let (label,off) = (format!("[ {} {name:<11} ]",icon.glyph),self.session.disabled(id));
                 let button = Rect::new(cells.x,row,label.width() as u16,1).intersection(cells);
-                line(frame.buffer_mut(),button,&label,style(if off.is_some() { p.dim } else { p.accent },p.bg));
+                line(frame.buffer_mut(),button,&label,style(if off.is_some() { p.dim } else { p.fg },p.bg));
+                let sign = Rect::new(cells.x + 2,row,1,1).intersection(button);
+                if off.is_none() && !sign.is_empty() { line(frame.buffer_mut(),sign,&icon.glyph.to_string(),style(icon.color_on(p,p.bg),p.bg)); }
                 if !button.is_empty() { geometry.controls.push((id,button)); }
                 let rest = Rect::new(button.right(),row,cells.right() - button.right(),1);
                 if let Some(why) = off { line(frame.buffer_mut(),rest,&code_core::chrome::ellipsize(&format!(" {why}"),rest.width as usize),style(p.fg,p.bg)); }

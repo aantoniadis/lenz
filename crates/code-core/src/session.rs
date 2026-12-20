@@ -1590,6 +1590,15 @@ impl CommandId {
         Self::ResetKeymap,
     ];
 
+    /// The agent it starts, as a button for that shows it: its icon and its name.
+    pub fn agent(self) -> Option<(lenz_content::file_icons::Icon, &'static str)> {
+        match self {
+            Self::StartClaudeCode => Some((lenz_content::file_icons::CLAUDE_CODE, "Claude Code")),
+            Self::StartPi => Some((lenz_content::file_icons::PI, "pi")),
+            _ => None,
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::CsvTable => "CSV: Table / Source",

@@ -1417,7 +1417,7 @@ impl App {
                 .iter()
                 .filter_map(|entry| match entry {
                     MenuEntry::Command(id) => Some(Choice {
-                        label: id.label().into(),
+                        label: id.agent().map_or_else(|| id.label().into(), |(icon, name)| format!("{} {name}", icon.glyph)),
                         detail: None,
                         section: None,
                         disabled: self.session.disabled(*id),

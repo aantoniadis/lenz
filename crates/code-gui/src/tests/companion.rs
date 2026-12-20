@@ -158,7 +158,8 @@ fn gui_pi_starts_from_its_button_and_from_the_menu(cx: &mut TestAppContext) {
     let names = |v: &VisualTestContext| f.view.read_with(v, |r, _| r.terminal_layout(Panel::Agents).unwrap().tabs.iter().map(|t| t.2.clone()).collect::<Vec<_>>());
     let [claude, pi] = f.view.read_with(&v, |r, _| { let l = r.terminal_layout(Panel::Agents).unwrap(); [0, 1].map(|at| l.start[at]) });
     assert_eq!((claude.1, pi.1), (CommandId::StartClaudeCode, CommandId::StartPi));
-    assert!(!claude.0.intersects(&pi.0));
+    assert!(!claude.0.intersects(&pi.0) && claude.0.size == pi.0.size);
+    assert!(f.view.read_with(&v, |r, _| ["claude-code", "pi-dev"].iter().all(|logo| r.logos.contains_key(logo))));
     v.simulate_click(claude.0.center(), Modifiers::default()); draw(&mut v);
     let why = f.view.read_with(&v, |r, _| r.session().status_message().to_owned());
     assert!(names(&v).is_empty() && why.starts_with("Claude Code was not found"), "{why}");

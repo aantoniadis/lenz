@@ -346,6 +346,11 @@ fn pi_names_its_model_on_its_tab() {
     assert_eq!(f.s.state().terminal().active().unwrap().label(), "pi");
     drop(pi);
     until(&mut f.s, |s| title(s) == "pi");
+    // With AI Features off nobody tells Lenz of another model, so it names none.
+    let _pi = Claude::start_pi(&f.s.claude_env_for_test(), pid, ("inkling", "127.0.0.1")).unwrap();
+    until(&mut f.s, |s| title(s) == "pi · inkling");
+    f.s.dispatch(Command::SetAiFeatures(false));
+    assert_eq!(title(&f.s), "pi");
 }
 
 #[test]

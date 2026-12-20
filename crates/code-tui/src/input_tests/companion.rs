@@ -90,7 +90,7 @@ fn the_agent_panel_stands_beside_the_terminal() {
     let item = a.layout.controls.iter().rfind(|(c, _)| *c == CommandId::FocusAgent).unwrap().1;
     click(&mut a, item.x, item.y);
     let screen = draw_screen(&mut a, 140, 30);
-    assert!(screen.contains("[ Start Claude Code ]"), "{screen}");
+    assert!(screen.contains("[ ✻ Claude Code ]") && screen.contains("[ π pi          ]"), "{screen}");
     assert_eq!((keys(&a), a.layout.terminal.area.width, a.layout.agents.area.width), (None, 0, 140));
     // With a shell beside it, its heading's buttons that are off do nothing to the shell.
     key(&mut a, KeyCode::Char('t'), KeyModifiers::CONTROL | KeyModifiers::ALT);
@@ -179,7 +179,7 @@ fn pi_starts_from_its_button_and_from_the_menu() {
     a.session.set_pi_program(program);
     a.run(CommandId::ShowAgentPanel);
     let screen = draw_screen(&mut a, 140, 30);
-    assert!(screen.contains("[ Start Claude Code ] Claude Code was not found. Install it, or start it in a terminal of Lenz") && screen.contains("[ Start pi ]  "), "{screen}");
+    assert!(screen.contains("[ ✻ Claude Code ] Claude Code was not found. Install it, or start it in a terminal of Lenz") && screen.contains("[ π pi          ]  "), "{screen}");
     let button = |a: &App, id| a.layout.controls.iter().find(|(c, r)| *c == id && a.layout.agents.area.contains((r.x, r.y).into())).unwrap().1;
     let claude = button(&a, CommandId::StartClaudeCode);
     click(&mut a, claude.x + 2, claude.y);
@@ -195,7 +195,7 @@ fn pi_starts_from_its_button_and_from_the_menu() {
     let plus = button(&a, CommandId::StartAgent);
     click(&mut a, plus.x + 1, plus.y);
     let screen = draw_screen(&mut a, 140, 30);
-    assert!(matches!(a.modal.as_ref().map(|m| &m.kind), Some(Prompt::Context { entries, .. }) if *entries == a.session.agent_menu()) && screen.contains("Start Claude Code") && screen.contains("Start pi"), "{screen}");
+    assert!(matches!(a.modal.as_ref().map(|m| &m.kind), Some(Prompt::Context { entries, .. }) if *entries == a.session.agent_menu()) && screen.contains("✻ Claude Code") && screen.contains("π pi"), "{screen}");
     press(&mut a, KeyCode::Esc);
     assert!(a.modal.is_none() && a.session.state().terminal().tabs().len() == 1);
     click(&mut a, plus.x + 1, plus.y);

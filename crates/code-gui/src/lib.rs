@@ -510,7 +510,7 @@ pub struct ReaderView {
     /// The installed Nerd Font for file icons (looked up once; `Some(None)`: none, shapes are drawn).
     icon_font: Option<Option<gpui::Font>>,
     /// The tree's and tabs' logos drawn so far, at `logo_px` device pixels, and their uploads.
-    logos: std::collections::HashMap<&'static str, Arc<gpui::RenderImage>>,
+    logos: Logos,
     logo_px: u32,
     logo_uploads: lenz_gpui::image::Uploads,
     /// About's logo texture while About is open.
@@ -4895,7 +4895,7 @@ impl ReaderView {
     fn context_layout(&self) -> Option<(Bounds<Pixels>, Vec<MenuRow>)> {
         let Some(Modal::Context { entries, x, y, scroll, .. }) = &self.modal else { return None };
         let label = |e: &MenuEntry| match e {
-            MenuEntry::Command(id) => id.label().chars().count() + self.key_hint(*id).map_or(0, |k| k.chars().count() + 4),
+            MenuEntry::Command(id) => id.agent().map_or(id.label().chars().count(), |(_, name)| name.chars().count() + (icon_w(true) / self.char_w).ceil() as usize) + self.key_hint(*id).map_or(0, |k| k.chars().count() + 4),
             MenuEntry::Separator => 0,
         };
         let w = ((entries.iter().map(label).max().unwrap_or(0) as f32 + 4.0) * self.char_w).min(self.width.max(0.0));
@@ -7272,7 +7272,11 @@ impl Render for ReaderView {
         };
         #[cfg(feature = "test-support")]
         { self.painted_modal_icons = scratch_icons.iter().flatten().map(|i| i.glyph).collect(); }
-        let shown = tree.iter().map(|l| l.icon).chain(bars.iter().flatten().map(|t| icons::file(&t.0))).chain(list.iter().filter_map(|r| r.node.map(|n| n.0))).chain(scratch_icons.iter().flatten().copied());
+        // The agents' logos, for the buttons of their empty panel and for the menu of its +.
+        let starts = self.terminal_layout(code_core::terminal::Panel::Agents).map_or_else(Vec::new, |l| l.start.into_iter().map(|(_, id)| id).collect());
+        let menu: &[MenuEntry] = match &self.modal { Some(Modal::Context { entries, .. }) => entries, _ => &[] };
+        let agents = menu.iter().filter_map(|e| match e { MenuEntry::Command(id) => Some(*id), MenuEntry::Separator => None }).chain(starts).filter_map(|id| id.agent()).map(|(icon, _)| icons::adapt(icon));
+        let shown = tree.iter().map(|l| l.icon).chain(bars.iter().flatten().map(|t| icons::file(&t.0))).chain(list.iter().filter_map(|r| r.node.map(|n| n.0))).chain(scratch_icons.iter().flatten().copied()).chain(agents);
         for logo in shown.filter_map(|i| i.logo) {
             if !self.logos.contains_key(logo.name)
                 && let Some(pixels) = logo.rasterize(logo_px)
@@ -7350,7 +7354,10 @@ impl Render for ReaderView {
                 .into_iter()
                 .enumerate()
                 .map(|(i, (top, h, e))| match e {
-                    MenuEntry::Command(id) => (top, h, Some((id.label(), self.key_hint(id), self.session.disabled(id).is_none(), i == at))),
+                    MenuEntry::Command(id) => {
+                        let (icon, label) = id.agent().map_or((None, id.label()), |(icon, name)| (Some(icons::adapt(icon)), name));
+                        (top, h, Some((icon, label, self.key_hint(id), self.session.disabled(id).is_none(), i == at)))
+                    }
                     MenuEntry::Separator => (top, h, None),
                 })
                 .collect();
@@ -7782,7 +7789,7 @@ impl Render for ReaderView {
                                 });
                             });
                         }
-                        for terminal in terminals.iter().flatten() { terminal.paint(window, cx, m, &palette, x0, y0); }
+                        for terminal in terminals.iter().flatten() { terminal.paint(window, cx, m, &palette, x0, y0, icon_font.as_ref(), &logos); }
                         if let Some(frame) = &navigation {
                             frame.paint(window, cx, m, &palette, x0, y0, icon_font.as_ref(), &logos);
                         }
@@ -8020,9 +8027,11 @@ impl Render for ReaderView {
                                     let y = y0 + top;
                                     match row {
                                         None => lenz_gpui::fill(window, mx + 8.0, y + h / 2.0, (mw - 16.0).max(0.0), 1.0, border),
-                                        Some((label, key, enabled, highlighted)) => {
+                                        Some((icon, label, key, enabled, highlighted)) => {
                                             if *highlighted { lenz_gpui::popup::row(window, mx, y, mw, *h, palette.menu_selected(bg)); }
-                                            lenz_gpui::text(window, cx, m, mx + 2.0 * char_w, y, label, if *enabled { palette.fg } else { palette.dim });
+                                            if let Some(icon) = icon { paint_icon(window, cx, icon_font.as_ref(), &logos, clip, &palette, *icon, mx + 2.0 * char_w, y); }
+                                            let indent = 2.0 * char_w + self::icon_w(icon.is_some());
+                                            lenz_gpui::text(window, cx, m, mx + indent, y, label, if *enabled { palette.fg } else { palette.dim });
                                             if let Some(key) = key {
                                                 lenz_gpui::text(window, cx, m, mx + mw - (key.chars().count() as f32 + 2.0) * char_w, y, key, palette.dim);
                                             }
@@ -8667,6 +8676,9 @@ fn tree_row<'a>(line: &'a TreeLine, palette: &lenz_content::theme::Palette) -> l
 /// Space between an icon and the name after it.
 const ICON_GAP: f32 = 6.0;
 
+/// The logos drawn so far, by name.
+type Logos = std::collections::HashMap<&'static str, Arc<gpui::RenderImage>>;
+
 /// The width a file-type icon and its gap take before a name (none with File Icons off).
 fn icon_w(file_icons: bool) -> f32 {
     if file_icons { icons::SIZE + ICON_GAP } else { 0.0 }
@@ -8675,7 +8687,7 @@ fn icon_w(file_icons: bool) -> f32 {
 /// A file or folder icon in the [`icons::SIZE`] square at `x` on the row at `y`: its logo, else its Nerd Font glyph,
 /// else a shape in its colour (a folder with a tab, a page for a file).
 #[allow(clippy::too_many_arguments)]
-fn paint_icon(window: &mut Window, cx: &mut App, nerd: Option<&gpui::Font>, logos: &std::collections::HashMap<&'static str, Arc<gpui::RenderImage>>, clip: Bounds<Pixels>, p: &lenz_content::theme::Palette, icon: icons::Icon, x: f32, y: f32) {
+fn paint_icon(window: &mut Window, cx: &mut App, nerd: Option<&gpui::Font>, logos: &Logos, clip: Bounds<Pixels>, p: &lenz_content::theme::Palette, icon: icons::Icon, x: f32, y: f32) {
     let top = y + (line_h() - icons::SIZE) / 2.0;
     if let Some(texture) = icon.logo.and_then(|l| logos.get(l.name)) {
         let at = Bounds { origin: gpui::point(px(x), px(top)), size: gpui::size(px(icons::SIZE), px(icons::SIZE)) };

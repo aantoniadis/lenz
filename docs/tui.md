@@ -406,7 +406,7 @@ permissions; Lenz changes none of them. The same in both adapters:
 
 - **The agent panel.** Agents run in a panel of their own, apart from the Terminal panel, which stays for shells, builds and
   tests. Each start opens it and runs a new one. The panel's `+` (**Start Agent…**) asks which, and while the panel is empty it
-  has a button for each. One that is not on the `PATH` is dimmed and says so. The tabs have the agent's name: `Claude Code`,
+  has a button for each, with the agent's icon and name (`✻` and `π` in the TUI, which draws no logos). One that is not on the `PATH` is dimmed and says so. The tabs have the agent's name: `Claude Code`,
   then `Claude Code 2`, and for pi its model too, `pi · <model>`. One that has ended makes room for the next. **Show / Hide Agent
   Panel** and **Focus Agent** are in both command menus. With both panels open they stand side by side at the bottom, half each
   and of one height; below 100 columns only the one you used last shows. Next, Previous, Close and Stop are about the panel
