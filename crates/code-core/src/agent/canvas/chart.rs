@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::ops::Range;
 
-use lenz_agent::canvas::Kind;
+use lenz_agent::canvas::{Change, Kind};
 use lenz_content::highlight::Capture;
 use lenz_content::wrap;
 
@@ -52,10 +52,29 @@ pub enum Plate {
     Lit,
     /// Raised, around what is known so far.
     Card,
+    /// An outline, around what becomes of a stop.
+    Tag,
 }
 
-/// What the two kinds of track say, and a value from a run.
-const KEY: [(Option<bool>, &str); 3] = [(Some(true), "Lenz confirms it"), (Some(false), "Only the agent says so"), (None, "in a run: the agent says so")];
+/// What is known of a way, the least first. A line is as sure as the least sure of its ways.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Sure {
+    /// It is in none of the code yet.
+    #[default]
+    Planned,
+    /// Only the agent says so.
+    Said,
+    /// Lenz finds it in the code.
+    Confirmed,
+}
+
+/// What the kinds of track say, and a value from a run.
+const KEY: [(Option<Sure>, &str); 4] = [(Some(Sure::Confirmed), "Lenz confirms it"), (Some(Sure::Said), "Only the agent says so"), (Some(Sure::Planned), "Planned"), (None, "in a run: the agent says so")];
+
+/// What a stop that is not the same in every state says of itself.
+fn tag(change: Change) -> Option<&'static str> {
+    match change { Change::Same => None, Change::New => Some("New"), Change::Changes => Some("Changes"), Change::Leaves => Some("Goes away") }
+}
 
 /// What a text takes, in the units of the one who draws it.
 pub trait Measure {
@@ -221,8 +240,8 @@ pub struct Track {
     /// None for the line of an end of its own, which is thinner.
     pub hue: Option<u8>,
     pub again: bool,
-    /// Lenz confirms every way on it.
-    pub solid: bool,
+    /// What is known of every way on it.
+    pub sure: Sure,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -239,9 +258,9 @@ pub struct Chart {
     pub side: Vec<Piece>,
     pub side_card: Option<Area>,
     pub side_high: f32,
-    /// Under the last stop, what the tracks mean: a piece of one, whether it is solid, and the words. Empty while every way is
+    /// Under the last stop, what the tracks mean: a piece of one, how sure it is, and the words. Empty while every way is
     /// confirmed.
-    pub key: Vec<(Area, Option<bool>, Piece)>,
+    pub key: Vec<(Area, Option<Sure>, Piece)>,
     pub high: f32,
 }
 
@@ -333,7 +352,7 @@ impl<'a> Pen<'a> {
     /// Goes on in the row under way where there is room for all of `text`, else in a new one, at most `most` rows of it. `lead`
     /// stands before it, small and soft.
     fn beside(&mut self, face: Face, tone: Tone, lead: &str, text: &str, plate: Option<Plate>, most: usize) {
-        let [pad, rise] = match plate { None => [0.; 2], Some(Plate::Asked) => [self.s.tag, 0.], Some(_) => self.s.chip };
+        let [pad, rise] = match plate { None => [0.; 2], Some(Plate::Asked | Plate::Tag) => [self.s.tag, 0.], Some(_) => self.s.chip };
         let lead_w = self.m.width(Face::Small, lead) + if self.s.cells || lead.is_empty() { 0. } else { self.s.chip[0] * 0.4 };
         let (mut before, line) = (lead_w, self.s.row(face));
         let one = self.m.width(face, text) + before + 2. * pad;
@@ -438,8 +457,8 @@ struct Page<'a> {
     left: f32,
     room: f32,
     side: Option<f32>,
-    /// By the rows they join: whether Lenz confirms the way, and all its labels.
-    ways: HashMap<(usize, usize), (bool, Vec<&'a str>)>,
+    /// By the rows they join: what is known of the way, and all its labels.
+    ways: HashMap<(usize, usize), (Sure, Vec<&'a str>)>,
 }
 
 impl<'a> Page<'a> {
@@ -451,11 +470,12 @@ impl<'a> Page<'a> {
         let step = if lanes * s.step > free { let step = (free / lanes).clamp(s.step_least, s.step); if s.cells { step.floor() } else { step } } else { s.step };
         let left = s.lane + lanes * step + s.text;
         let row: HashMap<&str, usize> = (0..view.rows()).filter_map(|row| Some((view.node(row)?.id.as_str(), row))).collect();
-        let mut ways: HashMap<(usize, usize), (bool, Vec<&str>)> = HashMap::new();
+        let mut ways: HashMap<(usize, usize), (Sure, Vec<&str>)> = HashMap::new();
         for (i, e) in view.canvas.edges.iter().enumerate() {
             let (Some(from), Some(to)) = (row.get(e.from.as_str()), row.get(e.to.as_str())) else { continue };
             let way = ways.entry((*from, *to)).or_default();
-            way.0 |= view.marks.solid.get(i).copied().unwrap_or(false);
+            let is = |all: &[bool]| all.get(i).copied().unwrap_or(false);
+            way.0 = way.0.max(if is(&view.marks.solid) { Sure::Confirmed } else if is(&view.marks.planned) { Sure::Planned } else { Sure::Said });
             if let Some(label) = e.label.as_deref().map(str::trim).filter(|l| !l.is_empty() && !way.1.contains(l)) { way.1.push(label); }
         }
         Page { view, s, m, step, left, room: (right - left).max(s.room_least), side, ways }
@@ -483,9 +503,9 @@ impl<'a> Page<'a> {
             for pair in shown.windows(2) {
                 let &[a, b] = pair else { continue };
                 let (Some(&from), Some(&to), Some(through)) = (path.get(a), path.get(b), path.get(a..=b)) else { continue };
-                let solid = through.windows(2).all(|w| matches!(w, [a, b] if self.ways.get(&(*a, *b)).is_some_and(|way| way.0)));
+                let sure = through.windows(2).map(|w| match w { [a, b] => self.ways.get(&(*a, *b)).map_or(Sure::Said, |way| way.0), _ => Sure::Said }).min().unwrap_or(Sure::Said);
                 let (Some(&top), Some(&end)) = (centre.get(&from), centre.get(&to)) else { continue };
-                tracks.push(Track { lane: line.lane, x: self.x(line.lane), top, end, hue: line.hue, again: line.again, solid });
+                tracks.push(Track { lane: line.lane, x: self.x(line.lane), top, end, hue: line.hue, again: line.again, sure });
                 for row in [from, to] { meets.entry(row).or_default().push(line.lane); }
             }
         }
@@ -496,18 +516,18 @@ impl<'a> Page<'a> {
         chart
     }
 
-    /// Says what solid and hollow mean, where a hollow track may ask for it.
+    /// Says what the kinds of track mean, where one that is not solid may ask for it.
     fn key(&self, chart: &mut Chart) {
-        let (hollow, ran) = (chart.tracks.iter().any(|t| !t.solid), chart.stops.iter().any(|s| self.view.value(s.row).is_some() && self.view.stop(s.row).is_some_and(|s| s.from_run)));
+        let (hollow, ran) = (chart.tracks.iter().any(|t| t.sure != Sure::Confirmed), chart.stops.iter().any(|s| self.view.value(s.row).is_some() && self.view.stop(s.row).is_some_and(|s| s.from_run)));
         if !hollow && !ran { return; }
         let (s, line) = (self.s, self.s.row(Face::Small));
         let (mut x, mut y) = (self.left, chart.high + if s.cells { 0. } else { s.part });
-        let there = |sign: Option<bool>| match sign { Some(solid) => hollow && chart.tracks.iter().any(|t| t.solid == solid), None => ran };
-        for (solid, words) in KEY.into_iter().filter(|(solid, _)| there(*solid)).collect::<Vec<_>>() {
-            let (lead, w) = (if solid.is_some() { s.sign + s.sign_gap } else { 0. }, self.m.width(Face::Small, words));
+        let there = |sign: Option<Sure>| match sign { Some(sure) => hollow && chart.tracks.iter().any(|t| t.sure == sure), None => ran };
+        for (sure, words) in KEY.into_iter().filter(|(sure, _)| there(*sure)).collect::<Vec<_>>() {
+            let (lead, w) = (if sure.is_some() { s.sign + s.sign_gap } else { 0. }, self.m.width(Face::Small, words));
             if x > self.left && x + lead + w > self.left + self.room { (x, y) = (self.left, y + line); }
             let text = Piece { area: Area { x: x + lead, y, w, h: line }, face: Face::Small, tone: Tone::Soft, text: words.to_owned(), spans: Vec::new() };
-            chart.key.push((Area { x, y, w: s.sign, h: line }, solid, text));
+            chart.key.push((Area { x, y, w: s.sign, h: line }, sure, text));
             x += lead + w + 2. * s.gap[0];
         }
         chart.high = y + line + s.below;
@@ -582,10 +602,12 @@ impl<'a> Page<'a> {
                 piece.spans = cut(view.title_spans(row), &(start..at));
             }
         }
+        let tag = tag(stop.change);
+        if let Some(tag) = tag.filter(|_| !end) { pen.beside(Face::Tag, Tone::Ink, "", tag, Some(Plate::Tag), usize::MAX); }
         if let Some(value) = view.value(row).filter(|_| !open || self.spread(row).is_none()) { pen.beside(Face::Value, Tone::Ink, crate::agent_marks::lead(stop.from_run), &one_row(value), Some(Plate::Example), if open { usize::MAX } else { 2 }); }
         if self.asked(row) { pen.beside(Face::Tag, Tone::Ground, "", "You asked here", Some(Plate::Asked), usize::MAX); }
         let place = self.place(row).unwrap_or_default();
-        let told = if end { vec![place] } else { vec![when, self.word(row), place] };
+        let told = if end { vec![tag.unwrap_or_default().to_owned(), place] } else { vec![when, self.word(row), place] };
         let told = told.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
         let lost = match stop.here { Here::Changed => "Changed since", Here::Gone => "Not found", _ => "" };
         let apart = if told.is_empty() || lost.is_empty() { "" } else { " · " };
@@ -609,14 +631,15 @@ impl<'a> Page<'a> {
         let (view, s) = (self.view, self.s);
         for end in view.layout.ends.iter().filter(|e| e.at == row) {
             let Some(edge) = view.canvas.edges.get(end.edge) else { continue };
-            let Some(to) = view.canvas.nodes.iter().find(|n| n.id == edge.to) else { continue };
+            let Some((i, to)) = view.canvas.nodes.iter().enumerate().find(|(_, n)| n.id == edge.to) else { continue };
             let label = edge.label.as_deref().map(one_row).filter(|l| !l.is_empty()).map_or_else(String::new, |l| format!("{l}: "));
             let title = match end.back { Some(back) => format!("back to {}, {}", back + 1, named(to)), None => named(to) };
             pen.end_row();
             if !s.cells { pen.y += 3.; }
             let (from, indent) = (pen.y, s.sign + s.sign_gap);
             out.signs.push((Area { x: pen.x, y: from, w: s.sign, h: s.row(Face::End) }, end.back.is_some()));
-            pen.rows(Face::End, indent, s.row(Face::End), &[(Tone::Soft, &label), (Tone::Ink, &title)], &[]);
+            let tag = view.marks.stops.get(i).filter(|_| end.back.is_none()).and_then(|stop| tag(stop.change)).map_or_else(String::new, |tag| format!(" · {tag}"));
+            pen.rows(Face::End, indent, s.row(Face::End), &[(Tone::Soft, &label), (Tone::Ink, &title), (Tone::Soft, &tag)], &[]);
             match (end.back, &to.text) {
                 (Some(back), _) => out.back.push((Area { x: pen.x, y: from, w: pen.w, h: pen.y - from }, back)),
                 (None, Some(text)) if open && to.title.is_some() => pen.paragraphs(Face::Small, indent, Tone::Soft, text),
@@ -633,9 +656,10 @@ impl<'a> Page<'a> {
         if let Some(value) = self.spread(row) { part(pen); pen.snippet(value, crate::agent_marks::lead(view.stop(row).is_some_and(|s| s.from_run)).trim_end()); }
         // The text of the stop the user is on stands at the right where there is a column for it.
         if let Some(text) = self.text(row).filter(|_| !here || self.side.is_none()) { part(pen); pen.paragraphs(Face::Reading, 0., Tone::Ink, text); }
-        if let Some(snippet) = view.snippets.iter().find(|s| s.row == row && !s.lines.is_empty()) {
+        for snippet in view.snippets.iter().filter(|s| s.row == row && !s.lines.is_empty()) {
             part(pen);
-            if view.node(row).is_some_and(|n| n.code.is_some()) { pen.text(Face::Small, Tone::Soft, "Not written yet"); }
+            // Lines that read differently by now may be these.
+            if snippet.drawn { pen.text(Face::Small, Tone::Soft, if view.stop(row).is_some_and(|s| s.here == Here::Changed) { "As planned" } else { "Not written yet" }); }
             pen.snippet(snippet, "");
         }
         if !here { return; }

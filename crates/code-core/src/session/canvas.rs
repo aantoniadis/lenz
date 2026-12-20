@@ -435,12 +435,11 @@ impl Session {
         for row in (0..view.rows()).filter(|row| view.is_open(*row) && !view.is_hidden(*row)) {
             if let Some(text) = view.spread(row) { values.push(own(row, &text, Text::Value(row), &|| near(row), &mut asks)); }
             let drawn = view.node(row).and_then(|n| n.code.as_ref()).map(|c| (c.text.trim_end_matches('\n'), &c.language));
-            if let Some((text, language)) = drawn {
-                snippets.push(own(row, text, Text::Code(row), &|| language_of(language), &mut asks));
-            } else if let Some((file, own, first, last)) = wanted(row) && let Some(text) = code.text(file) {
-                let lines: Vec<String> = text.lines().skip(first as usize - 1).take((last + 1 - first) as usize).map(str::to_owned).collect();
+            // What the file says, and then what the agent would write.
+            if let Some((file, own, first, last)) = wanted(row) && let Some(text) = code.text(file)
+                && let lines = text.lines().skip(first as usize - 1).take((last + 1 - first) as usize).map(str::to_owned).collect::<Vec<String>>()
                 // A file that ends before them now.
-                if lines.is_empty() { continue; }
+                && !lines.is_empty() {
                 let spans: Vec<LineSpans> = match self.parsed(file) {
                     Some(Ok(parsed)) => parsed.spans(first as usize - 1..last as usize),
                     // The editor beside it is about to have them.
@@ -454,6 +453,7 @@ impl Session {
                 };
                 snippets.push(Snippet::new(row, first, own, &lines, &spans));
             }
+            if let Some((text, language)) = drawn { snippets.push(Snippet { drawn: true, ..own(row, text, Text::Code(row), &|| language_of(language), &mut asks) }); }
         }
         // A title in the language of its own code, else of the canvas's first.
         let titles: Vec<LineSpans> = (0..view.rows()).map(|row| {
@@ -530,6 +530,17 @@ pub mod canvas_demo {
         let mut edges: Vec<_> = (1..=notes).map(|n| serde_json::json!({"from": format!("s{}", n - 1), "to": format!("s{n}")})).collect();
         if notes > 2 { edges.push(serde_json::json!({"from": format!("s{notes}"), "to": "s1", "label": "more items"})); }
         serde_json::json!({"id": id, "canvas": {"shape": "steps", "title": title, "nodes": nodes, "edges": edges}})
+    }
+
+    /// `Cart#add` split: `@total` goes, `Cart#price` is new, `Cart#add` changes.
+    pub fn split() -> serde_json::Value {
+        serde_json::json!({"id": "split", "canvas": {"title": "Split Cart#add", "states": [{"id": "now", "label": "Now"}, {"id": "after", "label": "After"}], "nodes": [
+            {"id": "create", "title": "Orders#create", "at": {"file": "orders.rb", "name": "Orders.create", "lines": [2, 5]}},
+            {"id": "add", "title": "Cart#add", "text": "Counts and prices.", "value": "6", "at": {"file": "cart.rb", "name": "Cart.add", "lines": [2, 5]},
+                "in": {"after": {"text": "Only counts.", "code": {"language": "ruby", "text": "def add(item, qty)\n  price(qty.to_i)\nend"}}}},
+            {"id": "total", "title": "@total", "value": "6", "at": {"file": "cart.rb", "lines": [4, 4]}, "states": ["now"]},
+            {"id": "price", "title": "Cart#price", "states": ["after"], "code": {"language": "ruby", "text": "def price(count)\n  @total = count * 2\nend"}}],
+            "edges": [{"from": "create", "to": "add"}, {"from": "add", "to": "total"}, {"from": "add", "to": "price"}]}})
     }
 
     /// `stops` stops and `ways` ways: from each stop to the next, then past one, then past two.

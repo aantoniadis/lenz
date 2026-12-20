@@ -5,7 +5,7 @@ use lenz_agent::anchor::Fresh;
 use lenz_agent::canvas::{Canvas, Checked};
 use serde_json::json;
 
-use super::super::chart::{Chart, Columns, Plate, Sheet, StopBox, chart};
+use super::super::chart::{Chart, Columns, Face, Plate, Sheet, StopBox, Sure, Tone, chart};
 use super::super::{CanvasView, Drawn, Here, Snippet, Step, lines, marks};
 
 #[test]
@@ -200,7 +200,7 @@ fn it_says_which_stop_of_how_many_and_how_many_are_hidden() {
 #[test]
 fn what_solid_and_hollow_mean_stands_under_a_canvas_with_hollow_ways_only() {
     let key = |c: &Chart| c.key.iter().map(|(_, solid, text)| (*solid, text.text.clone())).collect::<Vec<_>>();
-    let (sure, says) = ((Some(true), "Lenz confirms it".to_owned()), (Some(false), "Only the agent says so".to_owned()));
+    let (sure, says) = ((Some(Sure::Confirmed), "Lenz confirms it".to_owned()), (Some(Sure::Said), "Only the agent says so".to_owned()));
     let mut c = Checked::default();
     c.solid = vec![true; 7];
     assert_eq!(key(&cells(&checked(shop(), &c), 120)), []);
@@ -221,7 +221,7 @@ fn a_line_runs_through_a_hidden_stop_hollow_when_one_of_its_ways_is() {
     let mut c = Checked::default();
     c.solid = vec![true, false, true, false, true, true, true];
     let mut v = checked(shop(), &c);
-    let main = |v: &CanvasView| cells(v, 120).tracks.iter().filter(|t| t.lane == 0).map(|t| t.solid).collect::<Vec<_>>();
+    let main = |v: &CanvasView| cells(v, 120).tracks.iter().filter(|t| t.lane == 0).map(|t| t.sure == Sure::Confirmed).collect::<Vec<_>>();
     assert_eq!(main(&v), [true, true, false, true]);
     assert!(v.select(2));
     v.hide();
@@ -379,4 +379,86 @@ fn a_redraw_keeps_what_the_user_did_by_id() {
     assert_eq!((v.at(), v.hidden(), shown(&cells(&v, 80))), (0, 0, vec![0]));
     v.redraw(Arc::new(Canvas::default()), Default::default(), Default::default());
     assert_eq!((v.at(), v.rows()), (0, 0));
+}
+
+/// An order's total is split: `tax` goes, `Cart#price` is new, `Cart#add` changes and from then on can fail.
+pub(super) fn split() -> Drawn {
+    let canvas = serde_json::from_value(json!({ "title": "Split Cart#add", "asked": "add", "states": [{ "id": "now", "label": "Now" }, { "id": "after", "label": "After" }], "nodes": [
+        { "id": "create", "title": "Orders#create", "at": { "file": "orders.rb", "lines": [1, 1] }, "text": "Where an order starts." },
+        { "id": "tax", "title": "tax", "kind": "data", "at": { "file": "cart.rb", "lines": [2, 2] }, "states": ["now"] },
+        { "id": "add", "title": "Cart#add", "at": { "file": "cart.rb", "lines": [1, 3] }, "in": { "after": { "code": { "language": "ruby", "text": "price(qty)" } } } },
+        { "id": "full", "kind": "note", "title": "The cart is full", "states": ["after"] },
+        { "id": "price", "title": "Cart#price", "states": ["after"], "code": { "language": "ruby", "text": "count * 2" } }],
+        "edges": [{ "from": "create", "to": "tax" }, { "from": "tax", "to": "add" }, { "from": "create", "to": "add", "states": ["after"] }, { "from": "add", "to": "full", "label": "too many", "states": ["after"] }, { "from": "add", "to": "price" }] })).unwrap();
+    let (_d, code) = crate::agent::tests::project(&[("cart.rb", "def add\n  tax\nend\n"), ("orders.rb", "create\n")]);
+    Drawn::take(lenz_agent::canvas::Drawing { id: "split".into(), canvas }, &code, &code).unwrap()
+}
+
+#[test]
+fn a_stop_says_what_becomes_of_it() {
+    let mut d = split();
+    let told = |v: &CanvasView, sheet: &Sheet, wide: f32| chart(v, wide, sheet, &Columns).stops.iter().map(|s| {
+        let tags: Vec<_> = s.pieces.iter().filter(|p| p.face == Face::Tag && p.tone == Tone::Ink).collect();
+        let plates: Vec<_> = s.plates.iter().filter(|p| p.1 == Plate::Tag).map(|p| p.0).collect();
+        assert!(tags.len() == plates.len() && tags.iter().zip(&plates).all(|(t, p)| p.x <= t.area.x && p.x + p.w >= t.area.x + t.area.w), "each on its plate: {tags:?} on {plates:?} in {wide}");
+        assert!(s.pieces.iter().all(|p| p.area.x + p.area.w <= wide), "in its pane: {:?}", s.pieces);
+        (v.node(s.row).unwrap().id.clone(), tags.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join("|"))
+    }).collect::<Vec<_>>();
+    let is = |all: &[(&str, &str)]| all.iter().map(|(id, tag)| ((*id).to_owned(), (*tag).to_owned())).collect::<Vec<_>>();
+    for after in [false, true] {
+        if after { assert!(d.show(1)); }
+        for (sheet, wide) in [(Sheet::cells(), 120.), (Sheet::cells(), 26.), (Sheet::window(1.), 900.)] {
+            assert_eq!(told(&d.view, &sheet, wide), if after { is(&[("create", ""), ("add", "Changes"), ("price", "New")]) } else { is(&[("create", ""), ("tax", "Goes away"), ("add", "")]) });
+        }
+    }
+    assert_eq!(said(&d.view, 1)[0], "Cart#add   Changes    You asked here");
+    assert!(said(&d.view, 1).contains(&"too many: The cart is full · New".to_owned()), "{:?}", said(&d.view, 1));
+    assert!(said(&view(shop()), 0).iter().all(|row| !row.contains("New") && !row.contains("Changes")), "nothing of it without states");
+}
+
+#[test]
+fn a_planned_way_is_neither_confirmed_nor_told_as_fact() {
+    let key = |c: &Chart| c.key.iter().map(|(_, sure, text)| (*sure, text.text.clone())).collect::<Vec<_>>();
+    let sure = |c: &Chart| c.tracks.iter().map(|t| t.sure).collect::<Vec<_>>();
+    let (says, planned) = ((Some(Sure::Said), "Only the agent says so".to_owned()), (Some(Sure::Planned), "Planned".to_owned()));
+    let mut d = split();
+    let now = cells(&d.view, 120);
+    assert_eq!((sure(&now), key(&now)), (vec![Sure::Said; 2], vec![says]));
+    assert!(d.show(1));
+    let after = cells(&d.view, 120);
+    assert_eq!((sure(&after), key(&after)), (vec![Sure::Planned; 2], vec![planned]), "add to price is there only once price is");
+    // Through a hidden stop a line is as sure as the least sure of its ways.
+    let mut c = Checked::default();
+    c.solid = vec![true; 7];
+    let mut m = marks(&shop(), &c);
+    m.planned[2] = true;
+    m.solid[2] = false;
+    let canvas = shop();
+    let mut v = CanvasView::new(Arc::new(canvas.clone()), lines::layout(&canvas), m);
+    let main = |v: &CanvasView| cells(v, 120).tracks.iter().filter(|t| t.lane == 0).map(|t| t.sure).collect::<Vec<_>>();
+    assert_eq!(main(&v), [Sure::Confirmed, Sure::Planned, Sure::Confirmed, Sure::Confirmed]);
+    assert!(v.select(2));
+    v.hide();
+    assert_eq!(main(&v), [Sure::Confirmed, Sure::Planned, Sure::Confirmed]);
+}
+
+#[test]
+fn a_changed_stop_shows_its_lines_and_then_the_new_ones() {
+    let mut d = split();
+    assert!(d.show(1));
+    let fill = |v: &mut CanvasView| v.fill(vec![Snippet::new(1, 1, 1..4, &["def add".into(), "  tax".into(), "end".into()], &[]), Snippet { drawn: true, ..Snippet::new(1, 1, 0..0, &["price(qty)".into()], &[]) },
+        Snippet { drawn: true, ..Snippet::new(2, 1, 0..0, &["count * 2".into()], &[]) }], Vec::new(), Vec::new());
+    d.view.expand_all();
+    fill(&mut d.view);
+    let rows = |v: &CanvasView, row: usize| said(v, row).into_iter().skip_while(|r| !r.starts_with(['1', 'N'])).collect::<Vec<_>>();
+    assert_eq!(rows(&d.view, 1), ["1 def add", "2   tax", "3 end", "Not written yet", "1 price(qty)"]);
+    assert_eq!(rows(&d.view, 2), ["Not written yet", "1 count * 2"]);
+    // Once its lines read differently the plan may be what they say.
+    let (_d, code) = crate::agent::tests::project(&[("cart.rb", "def add\n  price(qty)\nend\n"), ("orders.rb", "create\n")]);
+    assert!(d.check(&|file| file == "cart.rb", &code));
+    d.view.expand_all();
+    d.view.expand_all();
+    fill(&mut d.view);
+    assert_eq!(rows(&d.view, 1)[3], "As planned");
+    assert_eq!(rows(&d.view, 2)[0], "Not written yet");
 }

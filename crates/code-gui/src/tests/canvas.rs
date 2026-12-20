@@ -4,10 +4,10 @@
 use super::*;
 use super::companion::{shows, with_claude};
 use crate::canvas::CanvasLayout;
-use code_core::agent::canvas::chart::{Face, Plate, StopBox};
+use code_core::agent::canvas::chart::{Face, Plate, StopBox, Sure};
 use code_core::agent::canvas::CanvasId;
 use code_core::agent::canvas::page::Hit;
-use code_core::session::canvas_demo::{total, way, CART, ORDERS};
+use code_core::session::canvas_demo::{split, total, way, CART, ORDERS};
 use code_core::session::{CanvasCommand, StandInClaude};
 
 pub(super) fn canvases(v: &mut VisualTestContext, f: &Fixture) -> Vec<CanvasLayout> {
@@ -88,7 +88,7 @@ fn gui_a_canvas_steps_with_keys_and_mouse(cx: &mut TestAppContext) {
     let told: Vec<_> = l.chart.stops.iter().map(|s| (texts(s, Face::Name), texts(s, Face::Value), texts(s, Face::Small))).collect();
     let stop = |name: &str, value: &str, small: &str| (name.to_owned(), value.to_owned(), small.to_owned());
     assert_eq!(told[..3], [stop("params[:qty]", "\"3\"", "e.g. |starts here · orders.rb:3"), stop("qty", "\"3\"", "e.g. |passed · cart.rb:2"), stop("count", "3", "e.g. |assigned · cart.rb:3")]);
-    assert_eq!(l.chart.tracks.iter().map(|t| t.solid).collect::<Vec<_>>(), [false, true, false], "solid where the project says it: `params[:qty]` is no name that line 4 passes on");
+    assert_eq!(l.chart.tracks.iter().map(|t| t.sure).collect::<Vec<_>>(), [Sure::Said, Sure::Confirmed, Sure::Said], "solid where the project says it: `params[:qty]` is no name that line 4 passes on");
     assert!(l.chart.stops[3].card.is_some() && l.chart.stops[3].plates.iter().any(|p| p.1 == Plate::Code), "the asked stop is open, with its code");
     assert_eq!(f.view.read_with(&v, |r, _| r.status_position().1), "", "no caret, no line");
 
@@ -393,4 +393,58 @@ fn gui_a_canvas_fits_narrow_and_tiny_windows_in_both_themes(cx: &mut TestAppCont
     let l = canvas(&mut v, &f);
     assert!(matches!(l.hit(mark(&l, 0)), Some((_, Hit::Stop(0)))) && l.hit(gpui::point(l.bounds.right() + px(9.0), l.body.center().y)).is_none());
     unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_the_switch_shows_the_code_as_it_will_be(cx: &mut TestAppContext) {
+    let (f, mut v, root) = shown(cx, split());
+    v.simulate_resize(size(px(1100.0), px(900.0)));
+    let names = |l: &CanvasLayout| l.states.iter().map(|s| (s.1.clone(), s.2)).collect::<Vec<_>>();
+    let is = |on: usize| ["Now", "After"].iter().enumerate().map(|(n, name)| ((*name).to_owned(), n == on)).collect::<Vec<_>>();
+    let tags = |l: &CanvasLayout| l.chart.stops.iter().map(|s| texts(s, Face::Tag)).collect::<Vec<_>>();
+    let press = |v: &mut VisualTestContext, n: usize| { let at = canvas(v, &f).states[n].0.center(); v.simulate_click(at, Modifiers::default()); };
+    let l = canvas(&mut v, &f);
+    assert_eq!((names(&l), tags(&l)), (is(0), vec!["".into(), "".into(), "Goes away".into()]));
+    assert!(l.states[0].0.right() == l.states[1].0.left() && l.states.iter().all(|s| l.buttons.iter().all(|b| !b.0.intersects(&s.0))), "one control, apart from the others");
+    // By a press and by S, there and back; a press on the one that shows does nothing.
+    v.simulate_keystrokes("down");
+    press(&mut v, 1);
+    let l = canvas(&mut v, &f);
+    assert_eq!((names(&l), tags(&l), state(&v, &f).0), (is(1), vec!["".into(), "Changes".into(), "New".into()], 1));
+    assert_eq!(l.chart.tracks.last().map(|t| t.sure), Some(Sure::Planned));
+    let open: Vec<_> = l.chart.stops[1].pieces.iter().filter(|p| p.text == "Not written yet").collect();
+    assert!(open.len() == 1 && l.chart.stops[1].plates.iter().filter(|p| p.1 == Plate::Code).count() == 2, "its code and the new one");
+    let chart = l.chart.clone();
+    press(&mut v, 1);
+    assert!(std::rc::Rc::ptr_eq(&chart, &canvas(&mut v, &f).chart));
+    v.simulate_keystrokes("s");
+    assert_eq!(names(&canvas(&mut v, &f)), is(0));
+    v.simulate_keystrokes("s s s");
+    assert_eq!(names(&canvas(&mut v, &f)), is(1));
+    choose_menu_command(&mut v, &f, CommandId::CanvasSwitchState);
+    assert_eq!(names(&canvas(&mut v, &f)), is(0));
+    // In narrow and tiny windows it is the last of the header to go, in both themes.
+    for theme in ["darcula", "github-light"] {
+        f.view.update(&mut v, |r, cx| r.dispatch(Command::Theme(ThemeCommand::Select(ThemeSelection::from_id(theme).unwrap())), cx));
+        for (w, h) in [(900.0, 600.0), (420.0, 420.0), (200.0, 420.0), (120.0, 300.0), (60.0, 90.0), (1.0, 1.0)] {
+            v.simulate_resize(size(px(w), px(h)));
+            v.simulate_keystrokes("s");
+            for l in canvases(&mut v, &f) {
+                for s in &l.states { assert!(s.0.left() >= l.bounds.left() && s.0.right() <= l.bounds.right() + px(0.1) && s.0.bottom() <= l.body.top(), "{w}x{h}: {:?} in {:?}", s.0, l.bounds); }
+                assert!(l.states.len() == 2 || w < 200.0, "{w}x{h}");
+            }
+        }
+    }
+    unchanged(cx, &f, &root);
+}
+
+#[test]
+fn a_planned_track_has_whole_holes_and_the_rest_at_its_ends() {
+    for (long, wide) in [(22.0, 8.0), (90.0, 8.0), (3.0, 8.0), (700.0, 5.0)] {
+        let all: Vec<_> = crate::canvas::holes(long, wide).collect();
+        assert!(all.iter().all(|(from, hole)| *from >= wide * 0.4 && from + hole <= long - wide * 0.4), "{long}: {all:?}");
+        assert!(all.windows(2).all(|w| w[0].0 + w[0].1 < w[1].0), "{long}: {all:?}");
+        if let (Some(first), Some(last)) = (all.first(), all.last()) { assert!((first.0 - (long - last.0 - last.1)).abs() < 0.01, "{long}: {all:?}"); }
+        assert_eq!(all.is_empty(), long < 10.0);
+    }
 }

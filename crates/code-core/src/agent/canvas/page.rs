@@ -12,14 +12,14 @@ use crate::session::{CanvasCommand, CommandId};
 pub struct Page {
     scroll: f32,
     /// The stop last shown, and whether that was open: the page follows when it is another one.
-    seen: Option<(usize, bool)>,
+    seen: Option<(String, bool)>,
     /// How high that stop was, until the user scrolls: its code comes a moment after it opens.
     shown: Option<f32>,
     /// Where the pressed stop's top is on the page as it shows: there it stays when it opens.
     hold: Option<f32>,
     /// A stop in sight and its top on the page: the stop the user is on, else the first. It stays there when those above it
-    /// grow or shrink.
-    still: Option<(usize, f32)>,
+    /// grow or shrink, or are others. By its id, as another state of the canvas has other rows.
+    still: Option<(String, f32)>,
     /// The stop the last press went to, for a second press on it.
     pressed: Option<usize>,
     kept: Option<(Kept, Rc<Chart>)>,
@@ -36,6 +36,8 @@ pub struct Placed { pub scroll: f32, pub most: f32, pub side: f32 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
     Control(CommandId),
+    /// That state, on the switch in the header.
+    State(usize),
     /// Goes to the stop a way leads back to.
     Back(usize),
     Stop(usize),
@@ -51,8 +53,8 @@ impl Page {
     /// The chart of `view`, from `lay` where the one there was is of something else.
     pub fn chart(&mut self, view: &CanvasView, size: [f32; 3], lay: impl FnOnce() -> Chart) -> Rc<Chart> {
         if let Some((k, chart)) = &self.kept && Arc::ptr_eq(&k.canvas, view.canvas()) && k.generation == view.generation() && k.size == size { return chart.clone(); }
-        // Another canvas has other rows, and another size other places.
-        if !self.kept.as_ref().is_some_and(|(k, _)| Arc::ptr_eq(&k.canvas, view.canvas()) && k.size == size) { self.still = None; }
+        // Another size has other places.
+        if !self.kept.as_ref().is_some_and(|(k, _)| k.size == size) { self.still = None; }
         let chart = Rc::new(lay());
         self.kept = Some((Kept { canvas: view.canvas().clone(), generation: view.generation(), size }, chart.clone()));
         chart
@@ -60,21 +62,22 @@ impl Page {
 
     /// Where the page is in a body `high`, with `below` left free under it. It follows the user to another stop.
     pub fn place(&mut self, view: &CanvasView, chart: &Chart, high: f32, below: f32) -> Placed {
-        let at = view.at();
+        let (at, id) = (view.at(), |row: usize| view.node(row).map(|n| n.id.as_str()));
         let most = (chart.high.max(chart.side_high) + below - high).max(0.);
-        let seen = Some((at, view.is_open(at)));
+        let same = self.seen.as_ref().is_some_and(|(was, _)| Some(was.as_str()) == id(at));
+        let seen = same && self.seen.as_ref().is_some_and(|(_, open)| *open == view.is_open(at));
         let held = self.hold.take();
-        if let Some((row, top)) = self.still && self.seen.is_some_and(|(was, _)| was == at) && let Some(stop) = chart.stops.iter().find(|s| s.row == row) { self.scroll += stop.top - top; }
-        if let Some(stop) = chart.stops.iter().find(|s| s.row == at) && (self.seen != seen || self.shown.is_some_and(|high| high != stop.high)) {
+        if same && let Some((still, top)) = &self.still && let Some(stop) = chart.stops.iter().find(|s| id(s.row) == Some(still)) { self.scroll += stop.top - top; }
+        if let Some(stop) = chart.stops.iter().find(|s| s.row == at) && (!seen || self.shown.is_some_and(|high| high != stop.high)) {
             self.shown = Some(stop.high);
             if let Some(held) = held { self.scroll = stop.top - held; }
             // As little as it takes to show the stop, and its top where the body does not hold it.
             self.scroll = self.scroll.max(stop.top + stop.high - high).min(stop.top - chart.lead);
         }
-        self.seen = seen;
+        if !seen { self.seen = id(at).map(|id| (id.to_owned(), view.is_open(at))); }
         self.scroll = self.scroll.clamp(0., most);
         let mut sight = chart.stops.iter().filter(|s| s.top < self.scroll + high && s.top + s.high > self.scroll);
-        self.still = sight.clone().find(|s| s.row == at).or_else(|| sight.next()).map(|s| (s.row, s.top));
+        self.still = sight.clone().find(|s| s.row == at).or_else(|| sight.next()).and_then(|s| Some((id(s.row)?.to_owned(), s.top)));
         Placed { scroll: self.scroll, most, side: self.scroll.min((chart.side_high + below - high).max(0.)) }
     }
 
@@ -103,6 +106,7 @@ impl Page {
         self.pressed = match hit { Some(Hit::Stop(row) | Hit::Inside(row)) => Some(row), _ => None };
         vec![match hit {
             Some(Hit::Control(id)) => Act::Run(id),
+            Some(Hit::State(state)) => Act::Do(CanvasCommand::State(state)),
             Some(Hit::Back(row)) => Act::Do(CanvasCommand::Select(row)),
             Some(Hit::Stop(row)) => {
                 self.hold = hold(row, self.scroll);

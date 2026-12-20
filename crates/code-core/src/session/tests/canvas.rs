@@ -66,7 +66,7 @@ pub(super) fn on(s: &Session) -> &str { let v = seen(s); &v.node(v.at()).expect(
 pub(super) fn here(s: &Session, id: &str) -> Here { let v = seen(s); v.stop(row(v, id)).expect("a stop").here }
 
 /// The code `id` shows: its first line and its lines.
-pub(super) fn snippet(s: &Session, id: &str) -> Option<(u32, Vec<String>)> { let v = seen(s); v.snippets().iter().find(|c| c.row == row(v, id)).map(|c| (c.first, c.lines.clone())) }
+fn snippet(s: &Session, id: &str) -> Option<(u32, Vec<String>)> { let v = seen(s); v.snippets().iter().find(|c| c.row == row(v, id)).map(|c| (c.first, c.lines.clone())) }
 
 pub(super) fn colours(s: &Session, id: &str) -> Vec<Vec<(std::ops::Range<usize>, Capture)>> { let v = seen(s); v.snippets().iter().find(|c| c.row == row(v, id)).map(|c| c.spans.clone()).unwrap_or_default() }
 

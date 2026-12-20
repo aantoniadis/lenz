@@ -138,3 +138,39 @@ fn the_stop_the_user_is_on_stays_where_it_is_when_those_above_it_open() {
 }
 
 fn v_top(v: &CanvasView) -> f32 { chart(v, WIDE, &Sheet::cells(), &Columns).stops[0].top }
+
+/// The stops above it are others in the other state, so it has another number and another place on the page.
+#[test]
+fn the_stop_the_user_is_on_stays_where_it_is_when_the_state_changes() {
+    let (mut d, mut page) = (super::view::split(), Page::default());
+    d.view.expand_all();
+    let top = |page: &mut Page, v: &CanvasView, id: &str| {
+        let at = placed(page, v, 5.);
+        let c = page.chart(v, [WIDE, 1., 1.], || unreachable!());
+        c.stops.iter().find(|s| v.node(s.row).unwrap().id == id).unwrap().top - at.scroll
+    };
+    assert_eq!(d.view.node(d.view.at()).unwrap().id, "add");
+    let before = top(&mut page, &d.view, "add");
+    for state in [1, 0, 1] {
+        assert!(d.show(state));
+        assert_eq!(top(&mut page, &d.view, "add"), before, "in state {state}");
+    }
+    // One the other state lacks: the page goes to the one the user is on instead.
+    assert!(d.view.select(2));
+    top(&mut page, &d.view, "price");
+    assert!(d.show(0));
+    let shown = top(&mut page, &d.view, "add");
+    assert!((0.0..5.).contains(&shown), "{shown}");
+}
+
+#[test]
+fn a_press_on_the_switch_shows_that_state() {
+    let (d, mut page) = (super::view::split(), Page::default());
+    placed(&mut page, &d.view, 8.);
+    let chart = page.chart(&d.view, [WIDE, 1., 1.], || unreachable!());
+    assert_eq!(page.press(Some(Hit::State(1)), 1, &d.view, &chart), [Act::Do(CanvasCommand::State(1))]);
+    // A second press at once is for the switch too, not for a stop pressed before.
+    page.press(Some(Hit::Stop(1)), 1, &d.view, &chart);
+    assert_eq!(page.press(Some(Hit::State(0)), 1, &d.view, &chart), [Act::Do(CanvasCommand::State(0))]);
+    assert_eq!(page.press(Some(Hit::State(0)), 2, &d.view, &chart), [Act::Do(CanvasCommand::State(0))]);
+}

@@ -6,7 +6,7 @@ use super::companion::{opened, shows, with_claude};
 use crate::render::canvas::CanvasGeometry;
 use code_core::agent::canvas::chart::{Face, Plate};
 use code_core::agent::canvas::CanvasId;
-use code_core::session::canvas_demo::{total, way, CART, ORDERS};
+use code_core::session::canvas_demo::{split, total, way, CART, ORDERS};
 use code_core::session::{CanvasCommand, CommandId, StandInClaude};
 use ratatui::layout::{Position, Rect};
 
@@ -70,7 +70,7 @@ fn shot_of(a: &mut App, width: u16, height: u16, name: &str, area: impl Fn(&App)
                 let cell = &buffer[(x, y)];
                 if cell.symbol().trim().is_empty() || ["─", "┃", "│"].contains(&cell.symbol()) { continue; }
                 let (Some(fg), Some(bg)) = (rgb(cell.fg), rgb(cell.bg)) else { panic!("{name} in {theme}: {:?} at {x},{y} has no theme colour", cell.symbol()) };
-                let least = if "◉○□●■━┊┼┤├┴┬╯╮╰╭╴↺".contains(cell.symbol()) { 3.0 } else { 4.5 };
+                let least = if "◉○□●■━┊╏┼┤├┴┬╯╮╰╭╴↺".contains(cell.symbol()) { 3.0 } else { 4.5 };
                 assert!(contrast(fg, bg) >= least, "{name} in {theme}: {:?} at {x},{y} is {:.2}:1 (#{fg:06x} on #{bg:06x})", cell.symbol(), contrast(fg, bg));
                 text += 1;
             }
@@ -522,4 +522,51 @@ fn canvases_are_readable_in_a_dark_and_a_light_theme() {
     shot_of(&mut a, 160, 40, "canvas-wide", area);
     a.focus = Focus::Tree;
     shot_of(&mut a, 100, 34, "canvas-unfocused", area);
+    // A plan, as it is and as it will be.
+    let plan = tempfile::tempdir().unwrap();
+    let (mut a, _) = one(plan.path(), split());
+    press(&mut a, KeyCode::Char('e'));
+    for name in ["canvas-now", "canvas-after"] {
+        coloured(&mut a);
+        shot_of(&mut a, 100, 44, name, area);
+        shot_of(&mut a, 40, 44, &format!("{name}-narrow"), area);
+        press(&mut a, KeyCode::Char('s'));
+    }
+}
+
+#[test]
+fn the_switch_shows_the_code_as_it_will_be() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root) = one(dir.path(), split());
+    let planned = |a: &App| a.session.state().canvas().unwrap().state();
+    let at = |a: &mut App, n: usize| { draw(a, 100, 40); let s = canvas(a).states[n]; click(a, s.x + 1, s.y); };
+    let now = shown(&mut a, 100, 40);
+    assert!(now[0] == " Split Cart#add" && now[1].starts_with("  Now  After     ‹  Stop 1 of 3  ›"), "{now:#?}");
+    assert!(now.iter().any(|r| r.contains("@total   Goes away   e.g. 6")) && !now.iter().any(|r| r.contains('╏')), "{now:#?}");
+    // By a press and by S, there and back; a press on the one that shows does nothing.
+    press(&mut a, KeyCode::Down);
+    at(&mut a, 1);
+    let after = shown(&mut a, 100, 40);
+    assert_eq!((planned(&a), state(&a).0), (1, 1));
+    for said in ["Cart#add   Changes   e.g. 6", "Not written yet", "price(qty.to_i)", "Cart#price   New", "╏ Planned"] { assert!(after.iter().any(|r| r.contains(said)), "{said}: {after:#?}"); }
+    assert!(after.iter().any(|r| r.trim_start().starts_with('╏') && !r.contains("Planned")), "the way to it: {after:#?}");
+    at(&mut a, 1);
+    assert_eq!(planned(&a), 1);
+    press(&mut a, KeyCode::Char('s'));
+    assert_eq!(planned(&a), 0);
+    a.run(CommandId::CanvasSwitchState);
+    assert_eq!(planned(&a), 1);
+    at(&mut a, 0);
+    assert_eq!(planned(&a), 0);
+    // In narrow and tiny terminals it is the last of the header to go.
+    for (w, h) in [(60, 20), (30, 12), (16, 9), (14, 5), (6, 3), (1, 1), (0, 0)] {
+        draw(&mut a, w, h);
+        press(&mut a, KeyCode::Char('s'));
+        draw(&mut a, w, h);
+        for c in a.layout.canvases.clone() {
+            for s in &c.states { assert!(s.x >= c.area.x && s.right() <= c.area.right() && s.bottom() <= c.body.y, "{w}x{h}: {s:?} in {:?}", c.area); }
+            assert!(c.states.len() == 2 || c.area.width < 16 || c.area.height < 5, "{w}x{h}: {:?}", c.states);
+        }
+    }
+    unchanged(&mut a, &root);
 }

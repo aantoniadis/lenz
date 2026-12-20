@@ -3,8 +3,9 @@
 //! comes from the core ([`code_core::agent_marks::FileWalk`]), and what a press does goes there. [`WalkLayout`] is worked out
 //! once a frame, from the rows as they are painted; the painting, the pointer and the tests read the same one.
 use super::*;
-use super::canvas::{Brush, Letters, Set, rect, sign, stroke, track};
+use super::canvas::{Brush, Flat, Letters, Set, rect, sign, stroke, track};
 use code_core::agent::canvas::Step;
+use code_core::agent::canvas::chart::Sure;
 use code_core::agent::canvas::hues::{Inks, Look, far, legible};
 use code_core::agent_marks::{FileWalk, Note, When, place_notes};
 use code_core::session::{State, WalkCommand, WalkHead};
@@ -432,8 +433,6 @@ impl WalkLayout {
     }
 }
 
-/// Moves what is painted to where the view is in its window.
-type Flat = (f32, f32, f32, f32);
 
 impl WalkLayout {
     /// Paints it over its pane, in a view whose corner is at `(x0, y0)`.
@@ -447,7 +446,7 @@ impl WalkLayout {
         window.with_content_mask(mask(self.body), |window| {
             for w in &self.ways {
                 let (thick, color) = match (w.past, w.solid) { (true, _) => (7. * z, look.accent), (_, true) => (2.5 * z, look.soft), _ => (5. * z, look.soft) };
-                track(window, (x0 + self.rail - thick / 2., y0 + w.top, thick, w.end - w.top), thick, color, w.solid, look.ground);
+                track(window, (x0 + self.rail - thick / 2., y0 + w.top, thick, w.end - w.top), thick, color, if w.solid { Sure::Confirmed } else { Sure::Said }, look.ground);
             }
             for &(from, to) in &self.exits { exit(window, x0 + self.rail, y0 + from, y0 + to, z, look.soft); }
             for s in &self.stops { self.stop(window, cx, &mut b, flat(s.at), s); }

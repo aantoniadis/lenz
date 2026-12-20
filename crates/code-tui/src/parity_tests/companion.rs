@@ -2,8 +2,8 @@
 //! opened, stepped, hidden, followed into the code and drawn again, and AI Features goes off and on. After each input both
 //! sessions hold the same state, and both projects end with the same bytes. A stand-in plays Claude Code in each.
 use super::*;
-use code_core::agent::canvas::{CanvasId, Here, Step};
-use code_core::session::canvas_demo::{self, CART, ORDERS};
+use code_core::agent::canvas::{CanvasId, Change, Here, Step};
+use code_core::session::canvas_demo::{self, split, CART, ORDERS};
 use code_core::session::{CanvasCommand, ClaudeFolders, ClaudeStatus, StandInClaude};
 use code_core::terminal::{Panel, Side};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -215,6 +215,8 @@ struct CanvasShown {
     front: String,
     /// `Stop 3 of 4`, and the stop's name.
     at: (String, String),
+    /// The switch, which of it shows, and what becomes of each stop.
+    states: (Vec<String>, usize, Vec<Change>),
     open: Vec<usize>,
     hidden: usize,
     here: Vec<Here>,
@@ -234,12 +236,12 @@ fn canvas(s: &Session) -> Option<CanvasShown> {
     let v = s.state().canvas()?;
     Some(CanvasShown {
         tabs: s.state().tabs().iter().map(|t| t.title()).collect(), front: s.state().active().map(|t| t.title()).unwrap_or_default(),
-        at: (v.counted(), v.title(v.at())), open: (0..v.rows()).filter(|row| v.is_open(*row)).collect(), hidden: v.hidden(),
+        at: (v.counted(), v.title(v.at())), states: (v.states(), v.state(), (0..v.rows()).filter_map(|row| v.stop(row)).map(|stop| stop.change).collect()), open: (0..v.rows()).filter(|row| v.is_open(*row)).collect(), hidden: v.hidden(),
         here: (0..v.rows()).filter_map(|row| v.stop(row)).map(|stop| stop.here).collect(),
         code: v.snippets().iter().map(|c| (c.row, c.first, c.lines.clone())).collect(),
         values: v.values().iter().map(|c| (c.row, c.lines.clone())).collect(),
         so_far: v.so_far().into_iter().map(|(name, value)| (name, format!("{value:?}"))).collect(),
-        off: [CanvasFirst, CanvasBack, CanvasNext, CanvasLast, CanvasToggleStop, CanvasHideStop, CanvasOnlyLine, CanvasShowAll, CanvasExpandAll, OpenCanvasCode].map(|id| s.disabled(id)).to_vec(),
+        off: [CanvasFirst, CanvasBack, CanvasNext, CanvasLast, CanvasToggleStop, CanvasHideStop, CanvasOnlyLine, CanvasShowAll, CanvasExpandAll, CanvasSwitchState, ShowInFiles, OpenCanvasCode].map(|id| s.disabled(id)).to_vec(),
         marks: s.state().active().filter(|t| !t.is_canvas()).map(|t| { let m = s.state().agent_marks(t.id()); (m.step, m.chips.into_iter().map(|c| (c.line, format!("{}{}", c.lead, c.text))).collect()) }),
     })
 }
@@ -335,6 +337,45 @@ fn a_canvas_is_drawn_opened_hidden_stepped_followed_and_reopened_alike_in_both_a
         assert_eq!(p.both(canvas), None);
     }
     assert_eq!(p.files(), saved, "only the edit changed a file");
+}
+
+#[gpui::test]
+fn a_plan_is_shown_switched_and_saved_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let mut p = pair(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], "cart.rb");
+    let before = p.files();
+    p.settle("the index", |s| s.state().index_coverage().indexed == 2);
+    let mut claudes = p.connect();
+    p.shows(&mut claudes, &split());
+    p.command(CommandId::GoToCanvas);
+    p.drain(50);
+    let now = p.both(canvas).unwrap();
+    assert_eq!(now.states, (vec!["Now".into(), "After".into()], 0, vec![Change::Same, Change::Same, Change::Leaves]));
+    p.key("down", KeyCode::Down, KeyModifiers::NONE);
+    p.key("s", KeyCode::Char('s'), KeyModifiers::NONE);
+    p.drain(50);
+    let after = p.both(canvas).unwrap();
+    assert_eq!((after.states.1, after.states.2.clone(), after.at.1.as_str()), (1, vec![Change::Same, Change::Changes, Change::New], "Cart#add"));
+    assert_eq!(after.code.iter().map(|c| (c.0, c.1, c.2.len())).collect::<Vec<_>>(), [(1, 2, 4), (1, 1, 3)], "its lines and the new ones");
+    assert!(after.off.contains(&Some("The planned code is in no file yet")));
+    p.key("down", KeyCode::Down, KeyModifiers::NONE);
+    assert!(p.both(canvas).unwrap().off.contains(&Some("This code is not written yet")));
+    p.command(CommandId::CanvasSwitchState);
+    p.command(CommandId::CanvasSwitchState);
+    assert_eq!(p.both(canvas).unwrap().at.1, "Cart#price", "a look at the other state changes nothing");
+    assert_eq!(p.files(), before);
+
+    // The file has both states, and opens on the code as it is.
+    p.command(CommandId::SaveAs);
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the file", |s| s.state().notices().iter().any(|m| m.starts_with("Saved the canvas as split-cart-add.canvas.json")));
+    let files = p.files();
+    let saved = String::from_utf8(files.iter().find(|f| f.0 == "split-cart-add.canvas.json").unwrap().1.clone()).unwrap();
+    for part in ["\"states\"", "@total", "Cart#price", "price(qty.to_i)"] { assert!(saved.contains(part), "{part} in {saved}"); }
+    let [gui, tui] = p.roots.clone();
+    p.gui.update(&mut p.visual, |v, cx| v.dispatch_for_test(Command::Open(gui.join("split-cart-add.canvas.json")), cx));
+    p.tui.dispatch(Command::Open(tui.join("split-cart-add.canvas.json")));
+    p.settle("the canvas of the file", |s| s.state().canvas().is_some_and(|v| v.state() == 0));
+    assert_eq!(p.both(canvas).unwrap().states, now.states);
 }
 
 #[gpui::test]

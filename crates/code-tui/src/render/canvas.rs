@@ -3,8 +3,8 @@
 //! the core. Here are the header, the lanes as lines of cells like a commit graph's, and the painting.
 use super::*;
 use crate::app::count_click;
-use code_core::agent::canvas::chart::{Area, Chart, Columns, Face, Measure, Piece, Plate, Sheet, StopBox, Tone, Track, chart};
-use code_core::agent::canvas::hues::{Inks, legible};
+use code_core::agent::canvas::chart::{Area, Chart, Columns, Face, Measure, Piece, Plate, Sheet, StopBox, Sure, Tone, Track, chart};
+use code_core::agent::canvas::hues::{Hues, Inks, legible};
 use code_core::agent::canvas::page::{Act, Hit, Placed};
 use code_core::agent::canvas::Step;
 use code_core::agent::walk::near;
@@ -28,6 +28,8 @@ pub struct CanvasGeometry {
     pub body: Rect,
     pub chart: Rc<Chart>,
     pub placed: Placed,
+    /// The switch between the canvas's states, by their number.
+    pub states: Vec<Rect>,
     /// The stop the user is on.
     pub at: usize,
 }
@@ -59,10 +61,10 @@ impl CanvasGeometry {
 }
 
 /// What stands in the header after the title: a button and whether it can run now, or words.
-enum Item { Button(CommandId, &'static str, bool), Said(String) }
+enum Item { Button(CommandId, &'static str, bool), Said(String), States(Vec<(String, bool)>) }
 
 impl Item {
-    fn wide(&self) -> usize { match self { Item::Button(_, label, _) => label.width() + 2, Item::Said(text) => text.width() } }
+    fn wide(&self) -> usize { match self { Item::Button(_, label, _) => label.width() + 2, Item::Said(text) => text.width(), Item::States(all) => all.iter().map(|s| s.0.width() + 2).sum() } }
 }
 
 /// The columns of a group, one free cell between its items.
@@ -85,8 +87,8 @@ impl App {
         for (pane, shown, area) in panes {
             let CanvasPane { tab, view, .. } = shown;
             fill(buf, area, style(inks.h.ink, inks.h.ground));
-            let body = header(buf, &mut geometry.controls, area, &shown, &inks);
-            let mut c = CanvasGeometry { pane, tab: Some(tab), area, body, at: view.at(), ..CanvasGeometry::default() };
+            let (body, states) = header(buf, &mut geometry.controls, area, &shown, &inks);
+            let mut c = CanvasGeometry { pane, tab: Some(tab), area, body, states, at: view.at(), ..CanvasGeometry::default() };
             let page = self.canvases.entry(tab).or_default();
             // The last column is the scrollbar's.
             let wide = f32::from(area.width - 1);
@@ -116,7 +118,8 @@ impl App {
                 self.leave_panels();
                 let clicks = count_click(&mut self.terminal_clicks, (at.x, at.y));
                 let button = self.layout.controls.iter().find(|(_, rect)| rect.contains(at)).map(|(id, _)| Hit::Control(*id));
-                let hit = button.or_else(|| c.hit(at));
+                let state = || c.states.iter().position(|s| s.contains(at)).map(Hit::State);
+                let hit = button.or_else(state).or_else(|| c.hit(at));
                 let Some((page, view)) = self.canvases.get_mut(&tab).zip(self.session.state().canvas_of(tab)) else { return true };
                 let acts = page.press(hit, usize::from(clicks), view, &c.chart);
                 for act in acts { match act { Act::Run(id) => self.run(id), Act::Do(command) => self.dispatch(Command::Canvas(command)) } }
@@ -129,12 +132,18 @@ impl App {
 }
 
 /// The title with the way through the stops beside it. Where they do not fit in one row, the title has rows of its own and the
-/// buttons flow under it. At most three fifths of the pane; what is left is the stops'.
-fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, shown: &CanvasPane<'_>, inks: &Inks) -> Rect {
+/// buttons flow under it. At most three fifths of the pane; what is left is the stops'. That, and where the switch has each state.
+fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, shown: &CanvasPane<'_>, inks: &Inks) -> (Rect, Vec<Rect>) {
     let (h, view, title) = (&inks.h, shown.view, &*shown.title());
     let (x, room) = (area.x + 1, usize::from(area.width - 2));
     let free = usize::from((area.height * 3 / 5).clamp(1, area.height - 1));
-    let mut groups = Vec::new();
+    let (mut groups, mut switch) = (Vec::new(), Vec::new());
+    // First of all, so that it is there in a pane with room for little else.
+    let states = view.states();
+    if !states.is_empty() {
+        let most = (room / states.len()).saturating_sub(2);
+        groups.push(vec![Item::States(states.iter().enumerate().map(|(n, name)| (code_core::chrome::ellipsize(name, most), n == view.state())).collect())]);
+    }
     if view.rows() > 0 {
         // The buttons stay where they are while the number grows.
         let wide = view.rows().to_string().len();
@@ -154,6 +163,15 @@ fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, s
                 controls.push((*id, at));
             }
             Item::Said(text) => line(buf, at, text, style(h.soft, h.ground)),
+            Item::States(all) => {
+                let mut x = at.x;
+                for (name, on) in all {
+                    let at = Rect { x, width: name.width() as u16 + 2, ..at };
+                    line(buf, at, &format!(" {name} "), bold(if *on { style(h.ground, h.ink) } else { style(h.ink, h.raised) }));
+                    switch.push(at);
+                    x = at.right();
+                }
+            }
         }
         from += item.wide() + 1;
     };
@@ -185,8 +203,12 @@ fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, s
         for row in flow { for (g, from) in row { put(buf, g, from, y); } y += 1; }
     }
     if area.height >= AIRY { y += 1; }
-    Rect::new(area.x, y, area.width, area.bottom().saturating_sub(y))
+    (Rect::new(area.x, y, area.width, area.bottom().saturating_sub(y)), switch)
 }
+
+/// A cell of a line: whole where Lenz confirms the way, with gaps where only the agent says so, and heavy with one gap where it
+/// is planned.
+fn track(sure: Sure) -> &'static str { match sure { Sure::Confirmed => "│", Sure::Said => "┊", Sure::Planned => "╏" } }
 
 fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
     let h = &inks.h;
@@ -194,7 +216,7 @@ fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
     let hue = |t: &Track| t.hue.filter(|_| !t.again).and_then(|hue| h.line.get(usize::from(hue)).copied()).unwrap_or(h.soft);
     for t in c.chart.tracks.iter().filter(|t| seen(t.top, t.end)) {
         let mut y = t.top.max(c.placed.scroll - 1.) + 1.;
-        while y < t.end.min(c.placed.scroll + f32::from(c.body.height)) { symbol(buf, c.cell(t.x, y), if t.solid { "│" } else { "┊" }, hue(t)); y += 1.; }
+        while y < t.end.min(c.placed.scroll + f32::from(c.body.height)) { symbol(buf, c.cell(t.x, y), track(t.sure), hue(t)); y += 1.; }
     }
     for stop in c.chart.stops.iter().filter(|s| seen(s.top, s.top + s.high)) {
         let ground = if let Some(card) = &stop.card { fill(buf, c.place(card), style(h.ink, h.raised)); h.raised } else { h.ground };
@@ -205,6 +227,7 @@ fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
                 // An outline does not fit in cells: the words before an example tell it.
                 Plate::Example => continue,
                 Plate::Asked => h.ink,
+                Plate::Tag => tagged(h),
                 Plate::Code => inks.p.bg,
                 Plate::Lit => { lit.push(area.y..area.y + area.h); h.lit }
                 Plate::Card => h.raised,
@@ -213,13 +236,13 @@ fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
         }
         for (area, back) in &stop.signs { symbol(buf, c.cell(area.x, area.y), if *back { "↺" } else { "╴" }, h.soft); }
         for piece in &stop.pieces {
-            let on = match piece.tone { Tone::Code | Tone::Number if lit.iter().any(|at| at.contains(&piece.area.y)) => h.lit, Tone::Code | Tone::Number => inks.p.bg, _ => ground };
+            let on = match piece.tone { _ if piece.face == Face::Tag && piece.tone == Tone::Ink => tagged(h), Tone::Code | Tone::Number if lit.iter().any(|at| at.contains(&piece.area.y)) => h.lit, Tone::Code | Tone::Number => inks.p.bg, _ => ground };
             write(buf, c.place(&piece.area), piece, on, inks);
         }
-        for (_, label, area) in &stop.controls { line(buf, c.place(area), &format!(" {label} "), bold(style(h.ink, mix(h.raised, h.ink, 0.16)))); }
+        for (_, label, area) in &stop.controls { line(buf, c.place(area), &format!(" {label} "), bold(style(h.ink, tagged(h)))); }
     }
-    for (area, solid, piece) in &c.chart.key {
-        if let Some(solid) = solid { symbol(buf, c.cell(area.x, area.y), if *solid { "│" } else { "┊" }, h.soft); }
+    for (area, sure, piece) in &c.chart.key {
+        if let Some(sure) = sure { symbol(buf, c.cell(area.x, area.y), track(*sure), h.soft); }
         write(buf, c.place(&piece.area), piece, h.ground, inks);
     }
     if let Some(card) = &c.chart.side_card { fill(buf, c.cells(card, c.placed.side), style(h.ink, h.raised)); }
@@ -229,6 +252,9 @@ fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
         lenz_terminal_ui::scroll_thumb(buf, c.area.right() - 1, c.body.y, c.body.height, (c.placed.most as usize + visible, c.placed.scroll as usize, visible), style(h.soft, h.ground));
     }
 }
+
+/// The ground of a tag and of a button in a stop, which shows on an open one too.
+fn tagged(h: &Hues) -> u32 { mix(h.raised, h.ink, 0.16) }
 
 fn symbol(buf: &mut Buffer, at: Option<Position>, symbol: &str, fg: u32) {
     if let Some(cell) = at.and_then(|at| buf.cell_mut(at)) { cell.set_symbol(symbol).set_style(ink(fg)); }

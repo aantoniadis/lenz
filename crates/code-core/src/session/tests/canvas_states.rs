@@ -1,27 +1,16 @@
 //! A canvas of a change that is planned, through the session: the code as it is, and how it will be. The switch between them,
 //! what the files show meanwhile, and that a saved canvas has both.
-use super::canvas::{cart, colours, draw, edit, here, on, run, save_as, seen, select, show, snippet};
+use super::canvas::{cart, colours, draw, edit, here, on, run, save_as, seen, select, show};
 use super::companion::{until, F};
 use super::*;
 use crate::agent::canvas::{CanvasView, Here, Step};
+use crate::session::canvas_demo::split;
 use crate::session::{CanvasCommand, ClaudeStatus, WalkCommand};
 use crate::terminal::Command as T;
 use lenz_agent::canvas::Change;
 use serde_json::{json, Value};
 
-const TITLE: &str = "Split Cart#add";
 const NEXT: CanvasCommand = CanvasCommand::NextState;
-
-/// `@total` goes, `Cart#price` is new, `Cart#add` changes.
-fn split() -> Value {
-    json!({"id": "split", "canvas": {"title": TITLE, "states": [{"id": "now", "label": "Now"}, {"id": "after", "label": "After"}], "nodes": [
-        {"id": "create", "title": "Orders#create", "at": {"file": "orders.rb", "name": "Orders.create", "lines": [2, 5]}},
-        {"id": "add", "title": "Cart#add", "text": "Counts and prices.", "value": "6", "at": {"file": "cart.rb", "name": "Cart.add", "lines": [2, 5]},
-            "in": {"after": {"text": "Only counts.", "code": {"language": "ruby", "text": "def add(item, qty)\n  price(qty.to_i)\nend"}}}},
-        {"id": "total", "title": "@total", "value": "6", "at": {"file": "cart.rb", "lines": [4, 4]}, "states": ["now"]},
-        {"id": "price", "title": "Cart#price", "states": ["after"], "code": {"language": "ruby", "text": "def price(count)\n  @total = count * 2\nend"}}],
-        "edges": [{"from": "create", "to": "add"}, {"from": "add", "to": "total"}, {"from": "add", "to": "price"}]}})
-}
 
 /// The project with that canvas in front.
 fn planned() -> F {
@@ -236,7 +225,10 @@ fn a_switch_back_has_its_colours_at_once() {
     settle(&mut f.s, |s| colours(s, "add").iter().any(|line| !line.is_empty()));
     run(&mut f.s, NEXT);
     settle(&mut f.s, |s| colours(s, "add").iter().any(|line| !line.is_empty()));
-    assert_eq!(snippet(&f.s, "add").unwrap().1[1], "  price(qty.to_i)");
+    // Both its lines and the new ones.
+    let v = seen(&f.s);
+    let of: Vec<_> = v.snippets().iter().filter(|c| v.node(c.row).unwrap().id == "add").map(|c| (c.drawn, c.first, c.lines[1].as_str())).collect();
+    assert_eq!(of, [(false, 2, "  count = qty.to_i"), (true, 1, "  price(qty.to_i)")]);
     for _ in 0..4 {
         run(&mut f.s, NEXT);
         assert!(colours(&f.s, "add").iter().any(|line| !line.is_empty()));
