@@ -50,7 +50,7 @@ impl Session {
         }
     }
     pub(crate) fn terminal_disabled(&self, id: CommandId) -> Option<&'static str> {
-        self.terminal_disabled_in(self.state.terminal.panel(), id)
+        self.terminal_disabled_in(self.state.terminal.current(), id)
     }
     /// Why a button in `panel`'s heading is off: it is about that panel's tab, which need not be the one with the keys.
     pub fn panel_disabled(&self, panel: Panel, id: CommandId) -> Option<&'static str> {
@@ -240,13 +240,12 @@ impl Session {
     pub(super) fn run_agent(&mut self, mut program: terminal::Program, key: &str) -> Effect {
         let tabs = &self.state.terminal.tabs;
         let ended = tabs.iter().find(|t| t.panel == Panel::Agents && t.reuse.as_deref() == Some(key) && !t.running && !t.starting && !self.terminal_awaiting(t.id));
-        let free = |name: &String| !tabs.iter().any(|t| t.label == *name);
         let name = match ended {
-            Some(tab) => Some(tab.label.clone()),
-            None => std::iter::once(program.label.clone()).chain((2..).map(|n| format!("{} {n}", program.label))).find(free),
+            Some(tab) => tab.label.clone(),
+            None => self.free_label(std::iter::once(program.label.clone()).chain((2..).map(|n| format!("{} {n}", program.label)))),
         };
         let ended = ended.map(|t| t.id);
-        program.label = name.unwrap_or_default();
+        program.label = name;
         self.run_program(program, ended, key, Panel::Agents).1
     }
 
@@ -278,6 +277,11 @@ impl Session {
         (id, effect)
     }
 
+    /// The first of `names` that no tab has.
+    fn free_label(&self, mut names: impl Iterator<Item = String>) -> String {
+        names.find(|name| !self.state.terminal.tabs.iter().any(|t| t.label == *name)).unwrap_or_default()
+    }
+
     /// The tab that has the keys.
     fn terminal_keys(&self) -> Option<Id> {
         self.state.terminal.focused().then(|| self.state.terminal.active_id()).flatten()
@@ -289,7 +293,7 @@ impl Session {
             repaint: true,
             ..Effect::default()
         };
-        let panel = self.state.terminal.panel();
+        let panel = self.state.terminal.current();
         if matches!(command, T::New | T::Focus(false) | T::Activate(_) | T::Next { .. } | T::Restart | T::Close | T::Stop)
             || matches!(command, T::Hide(of) if of == panel) || matches!(command, T::Show(of) if of != panel) {
             self.terminal_command(T::FindClose);
@@ -383,7 +387,8 @@ impl Session {
                     .unwrap_or_else(|| {
                         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
                     });
-                self.state.terminal.tabs.push(terminal::Tab::new(id, format!("Terminal {}", id.0), cwd));
+                let label = self.free_label((1..).map(|n| format!("Terminal {n}")));
+                self.state.terminal.tabs.push(terminal::Tab::new(id, label, cwd));
                 self.state.terminal.go_to(id);
                 self.start_terminal(id);
             }
@@ -1244,6 +1249,22 @@ mod tests {
         assert_eq!((visible(&s, true), visible(&s, false)), ([false, true], [false, true]));
         run(&mut s, CommandId::ShowAgentPanel);
         assert_eq!(visible(&s, true), [false, false]);
+    }
+
+    #[cfg(feature = "ai")]
+    #[test]
+    fn with_an_empty_agent_panel_open_the_commands_are_about_the_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path());
+        s.state.settings.ai_features = true;
+        let (shell, _) = s.run_in_terminal(sh(dir.path(), "exec cat", "shell"), "").unwrap();
+        settle(&mut s, |s| tab(s, shell).running() && tab(s, shell).frame().is_some());
+        s.dispatch(Command::Terminal(T::Show(Panel::Agents)));
+        for id in [CommandId::PasteTerminalPath, CommandId::StopTerminal, CommandId::FindTerminal] { assert_eq!(s.disabled(id), None, "{id:?}"); }
+        assert_eq!(s.panel_disabled(Panel::Agents, CommandId::StopTerminal), Some("The terminal is not running"), "its own heading's button is off");
+        s.dispatch(Command::Terminal(T::Paste("pasted".into())));
+        assert!(s.state.terminal.view(Panel::Shells).focused(), "what is pasted into takes the keys");
+        settle(&mut s, |s| text(s).contains("pasted"));
     }
 
     #[cfg(feature = "ai")]

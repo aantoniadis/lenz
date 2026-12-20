@@ -403,14 +403,14 @@ fn agents_run_in_a_panel_of_their_own_alike_in_both_adapters(cx: &mut TestAppCon
     p.run(CommandId::NewTerminal);
     p.settle("three programs", |s| s.state().terminal().tabs().len() == 3 && s.state().terminal().tabs().iter().all(|t| t.running()));
     let all = panels(&p);
-    assert_eq!(all.tabs, [vec!["Terminal 3".to_owned()], vec!["Claude Code".to_owned(), "Claude Code 2".to_owned()]]);
+    assert_eq!(all.tabs, [vec!["Terminal 1".to_owned()], vec!["Claude Code".to_owned(), "Claude Code 2".to_owned()]]);
     assert_eq!((all.shown, all.keys), ([true, true], Some(Panel::Shells)));
 
     // Next and Close are about the panel with the keys.
     p.command(CommandId::FocusAgent);
     assert_eq!(panels(&p).keys, Some(Panel::Agents));
     p.run(CommandId::NextTerminal);
-    assert_eq!(panels(&p).front, [Some("Terminal 3".into()), Some("Claude Code".into())]);
+    assert_eq!(panels(&p).front, [Some("Terminal 1".into()), Some("Claude Code".into())]);
     p.run(CommandId::CloseTerminal);
     p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
     assert_eq!(panels(&p).tabs[1], ["Claude Code 2"]);
@@ -423,7 +423,7 @@ fn agents_run_in_a_panel_of_their_own_alike_in_both_adapters(cx: &mut TestAppCon
     // AI Features off takes the panel, not the program that runs in it.
     p.run(CommandId::AiFeatures);
     let off = panels(&p);
-    assert_eq!((off.shown, &off.tabs[0], off.tabs[1].len()), ([true, false], &vec!["Claude Code 2".to_owned(), "Terminal 3".to_owned()], 0));
+    assert_eq!((off.shown, &off.tabs[0], off.tabs[1].len()), ([true, false], &vec!["Claude Code 2".to_owned(), "Terminal 1".to_owned()], 0));
     p.run(CommandId::AiFeatures);
     assert_eq!(panels(&p), off);
     assert_eq!(p.files(), before, "no file changed");

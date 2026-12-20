@@ -309,17 +309,21 @@ impl State {
     }
     /// Where there is no room beside the files, a panel takes it only while the user is in it, or opened it to start an agent.
     pub fn in_use(&self) -> bool {
-        self.focused() || (self.front(self.panel).shown && self.active_id().is_none())
+        self.focused() || (self.front(self.panel).shown && self.front(self.panel).active.is_none())
     }
     /// The tabs of both panels.
     pub fn tabs(&self) -> &[Tab] {
         &self.tabs
     }
+    /// The tab that commands are for: in front of the panel used last, or of the other while that one is empty.
     pub fn active(&self) -> Option<&Tab> {
-        self.view(self.panel).active()
+        self.view(self.current()).active()
     }
     pub(crate) fn active_id(&self) -> Option<Id> {
-        self.front(self.panel).active
+        self.front(self.current()).active
+    }
+    pub(crate) fn current(&self) -> Panel {
+        if self.front(self.panel).active.is_some() { self.panel } else { self.panel.other() }
     }
     /// Whether the tab is in front of a panel that shows.
     pub(crate) fn in_front(&self, id: Id) -> bool {

@@ -88,13 +88,17 @@ fn gui_the_agent_panel_stands_beside_the_terminal(cx: &mut TestAppContext) {
     v.simulate_click(item, Modifiers::default()); draw(&mut v);
     assert!(bounds(&v)[0].is_none() && bounds(&v)[1].unwrap().size.width == px(1200.0));
     assert_eq!(keys(&v), None);
+    // With a shell beside it, its heading's buttons that are off do nothing to the shell.
+    v.simulate_keystrokes("ctrl-alt-t"); draw(&mut v);
+    v.simulate_click(button(&v, Panel::Agents, CommandId::CloseTerminal), Modifiers::default()); draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.session().state().terminal().view(Panel::Shells).tabs().count() == 1));
     let start = f.view.read_with(&v, |r, _| r.terminal_layout(Panel::Agents).unwrap().start[0]);
     assert_eq!(start.1, CommandId::StartClaudeCode);
     v.simulate_mouse_move(start.0.center(), None, Modifiers::default());
     assert_eq!(f.view.read_with(&v, |r, _| r.terminal_ui.hot), Some(CommandId::StartClaudeCode));
     f.view.update(&mut v, |r, _| r.modal = Some(Modal::Commands { at: 0 }));
     v.simulate_click(start.0.center(), Modifiers::default());
-    assert!(f.view.read_with(&v, |r, _| r.session().state().terminal().tabs().is_empty()), "a dialog keeps the click");
+    assert!(f.view.read_with(&v, |r, _| r.session().state().terminal().view(Panel::Agents).active().is_none()), "a dialog keeps the click");
     f.view.update(&mut v, |r, _| r.modal = None);
     v.simulate_click(start.0.center(), Modifiers::default());
     v.simulate_keystrokes("ctrl-alt-t"); draw(&mut v);
@@ -105,7 +109,7 @@ fn gui_the_agent_panel_stands_beside_the_terminal(cx: &mut TestAppContext) {
     let [shells, agents] = bounds(&v).map(Option::unwrap);
     assert_eq!((shells.left(), shells.right(), agents.right(), shells.top()), (px(0.0), agents.left(), px(1200.0), agents.top()));
     let names = f.view.read_with(&v, |r, _| Panel::ALL.map(|p| r.terminal_layout(p).unwrap().tabs.iter().map(|t| t.2.clone()).collect::<Vec<_>>()));
-    assert_eq!(names, [vec!["Terminal 2".to_owned()], vec!["Claude Code".to_owned()]]);
+    assert_eq!(names, [vec!["Terminal 1".to_owned()], vec!["Claude Code".to_owned()]]);
 
     // The pointer over the agent leaves the keys in the shell; a click takes them there.
     assert_eq!(keys(&v), Some(Panel::Shells));

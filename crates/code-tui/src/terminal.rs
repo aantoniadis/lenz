@@ -92,7 +92,11 @@ impl App {
                 // A heading's button is for its own panel.
                 let (id, here) = (*id, terminal.panel() == panel);
                 if !here { self.terminal_command(T::Show(panel)); }
-                self.run(id); return true;
+                match self.session.panel_disabled(panel, id) {
+                    Some(why) => self.dispatch(Command::Notice(why.into())),
+                    None => self.run(id),
+                }
+                return true;
             }
         }
         // The wheel scrolls the history during Find or with Shift, as in the desktop; otherwise it is the program's.

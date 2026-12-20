@@ -308,7 +308,12 @@ impl ReaderView {
         self.dispatch(Command::Terminal(TerminalCommand::Show(panel)),cx);
         let buttons = layout.buttons.iter().map(|(b,id,_)| (b,id)).chain(layout.start.iter().map(|(b,id)| (b,id)));
         if let Some((_,id)) = buttons.into_iter().find(|(b,_)| b.size.width > px(0.0) && b.contains(&ev.position)) {
-            if ev.button == MouseButton::Left { self.run(*id,window,cx); }
+            if ev.button == MouseButton::Left {
+                match self.session.panel_disabled(panel,*id) {
+                    Some(why) => self.dispatch(Command::Notice(why.into()),cx),
+                    None => self.run(*id,window,cx),
+                }
+            }
         } else if let Some((_,id,_,_)) = layout.tabs.iter().find(|(b,_,_,_)| b.contains(&ev.position)) {
             if ev.button == MouseButton::Left { self.dispatch(Command::Terminal(TerminalCommand::Activate(*id)),cx); }
         } else if layout.grid.contains(&ev.position)

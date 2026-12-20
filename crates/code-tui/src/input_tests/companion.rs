@@ -92,11 +92,18 @@ fn the_agent_panel_stands_beside_the_terminal() {
     let screen = draw_screen(&mut a, 140, 30);
     assert!(screen.contains("[ Start Claude Code ]"), "{screen}");
     assert_eq!((keys(&a), a.layout.terminal.area.width, a.layout.agents.area.width), (None, 0, 140));
+    // With a shell beside it, its heading's buttons that are off do nothing to the shell.
+    key(&mut a, KeyCode::Char('t'), KeyModifiers::CONTROL | KeyModifiers::ALT);
+    draw(&mut a, 140, 30);
+    let close = control(&a, Panel::Agents, CommandId::CloseTerminal);
+    click(&mut a, close.x + 1, close.y);
+    assert!(a.modal.is_none() && a.session.state().terminal().view(Panel::Shells).tabs().count() == 1);
+    draw(&mut a, 140, 30);
     let start = a.layout.controls.iter().find(|(c, r)| *c == CommandId::StartClaudeCode && r.y == a.layout.agents.cells.y).unwrap().1;
     a.prompt(Prompt::Commands);
     draw(&mut a, 140, 30);
     click(&mut a, start.x + 2, start.y);
-    assert!(a.session.state().terminal().tabs().is_empty(), "a dialog keeps the click");
+    assert!(a.session.state().terminal().view(Panel::Agents).active().is_none(), "a dialog keeps the click");
     a.modal = None;
     draw(&mut a, 140, 30);
     click(&mut a, start.x + 2, start.y);
@@ -111,7 +118,7 @@ fn the_agent_panel_stands_beside_the_terminal() {
     let screen = draw_screen(&mut a, 140, 30);
     let part = |from: u16, width: u16| screen.chars().skip(shells.y as usize * 140 + from as usize).take(width as usize).collect::<String>();
     let headings = (part(0, shells.width), part(agents.x, agents.width));
-    assert!(headings.0.contains(" Terminal 2 ") && headings.1.starts_with(" Claude Code ") && !headings.0.contains("Claude"), "{headings:?}");
+    assert!(headings.0.contains(" Terminal 1 ") && headings.1.starts_with(" Claude Code ") && !headings.0.contains("Claude"), "{headings:?}");
 
     // The pointer over the agent leaves the keys in the shell; a click takes them there.
     let at = (a.layout.agents.cells.x + 3, a.layout.agents.cells.y + 2);
