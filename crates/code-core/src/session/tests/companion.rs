@@ -259,6 +259,28 @@ fn the_status_item_goes_to_the_agent_used_last_wherever_it_runs() {
 }
 
 #[test]
+fn an_agent_started_in_its_panel_connects_and_is_found_there() {
+    let mut f = shop();
+    let (program, pid) = (f.root("my-claude"), f.root("pid"));
+    std::fs::write(&program, format!("#!/bin/sh\nprintf '%s' $$ > '{0}.new'; mv '{0}.new' '{0}'\nexec sleep 1000\n", pid.display())).unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    f.s.set_claude_program(program);
+    f.s.dispatch(Command::StartClaudeCode);
+    let agent = f.s.state().terminal().active().unwrap().id();
+    until(&mut f.s, |s| pid.exists() && s.state().terminal().tabs()[0].running());
+    let _claude = Claude::start(&f.s.claude_env_for_test(), std::fs::read_to_string(&pid).unwrap().parse().unwrap()).unwrap();
+    until(&mut f.s, |s| s.claudes_for_test().iter().any(|c| c.1 == Some(agent)));
+
+    // A second one in front and a shell with the keys: the item still goes to the one that is connected.
+    f.s.dispatch(Command::StartClaudeCode);
+    f.s.dispatch(Command::Terminal(T::New));
+    assert_eq!(f.s.claude_click(), Some(CommandId::FocusAgent));
+    run(&mut f.s, CommandId::FocusAgent);
+    let terminal = f.s.state().terminal();
+    assert!(terminal.view(Panel::Agents).focused() && terminal.active().unwrap().id() == agent);
+}
+
+#[test]
 fn turning_ai_off_keeps_running_agents_in_the_terminal_panel() {
     let mut f = shop();
     let program = f.root("my-claude");

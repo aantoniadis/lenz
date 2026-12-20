@@ -408,7 +408,7 @@ of them. The same in both adapters:
   have the agent's name: `Claude Code`, then `Claude Code 2`. One that has ended makes room for the next. **Show / Hide Agent
   Panel** and **Focus Agent** are in both command menus. With both panels open they stand side by side at the bottom, half each
   and of one height; below 100 columns only the one you used last shows. Next, Previous, Close and Stop are about the panel
-  that has the keys, and the buttons of a heading about their own. A `claude` you type in a shell stays in the Terminal panel.
+  you used last, or the other while that one is empty, and the buttons of a heading about their own. A `claude` you type in a shell stays in the Terminal panel.
   When you turn AI Features off the panel goes, and the agents that run go on in the Terminal panel.
 
 - **The status bar** says `Claude: not connected`, `ready` or `working`, and `new Walkthrough` or `new canvas` until you have
