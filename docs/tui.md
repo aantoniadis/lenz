@@ -491,7 +491,8 @@ any does, and **Go to Canvas** opens a closed one again as it was.
   stand in a column at the right instead. **Changed since** marks a stop whose code was edited, **Not found** one whose code is
   gone. Of lines that stood twice in their file Lenz does not take the other for the edited one.
 - **A value** is the agent's example (`e.g. 18.00`), or one the agent says a run printed (`in a run: 18.00`). Lenz cannot check
-  that, and the key under the last stop says so. An open stop shows a list or map of more than 40 columns with a line for each
+  that, and the key under the last stop says so. Lenz tells the agent to ask you which of the two you want before it runs any of
+  your code, once in a conversation; say it in your question ("with real values", "without running it") and it need not ask. An open stop shows a list or map of more than 40 columns with a line for each
   entry, in the code's colours; where the stop changed it, what it was comes first, then `→` and what it is.
 - **In the code**, the line of the stop you are on is lit across its width, on every row when it wraps, with **▶** in the
   gutter, and a stop's value is a chip at the end of its line (`e.g. qty = 3`): blue, or yellow where the stop changed it. A

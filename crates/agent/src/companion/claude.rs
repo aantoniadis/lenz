@@ -33,6 +33,9 @@ Find out first, then draw.
 2. Change one condition of that case, say what should happen then, and check it in the code.
 3. Look for what would prove you wrong: a check before it that ends the case, a step after it that undoes it, another caller.
 4. Show only lines you have read. Where `text` says more than the code does, say how you know: read, seen in a run, or a guess. A comment or the name of a test says what was meant, not what happens.
+Values from a real run, or worked out from the code? The user chooses. Unless they have said which, ask before you run any of their code, once in a conversation, and wait for the answer. \
+Offer the two as choices to pick from where your tools can, and say what you would run and what it would touch, such as files, a database or a network. \
+If you cannot ask, work them out and run nothing. A drawing without values needs no question.
 Use the smallest form that answers:
 - One or two places: words only, no drawing.
 - A way through the code: steps, with `edges`.

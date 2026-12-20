@@ -342,6 +342,10 @@ fn the_tool_is_offered_as_claude_lists_it() {
     for text in [&tool["description"], &hello["result"]["instructions"]] { assert!(text.as_str().unwrap().contains(when), "{text}"); }
     let said = tool["description"].as_str().unwrap();
     assert!(said.chars().count() <= 4096, "Claude Code cuts the description of a tool that is always loaded there: {}", said.chars().count());
+    // Running the user's code is their choice, whichever way the agent came to it.
+    for said in [said, include_str!("lenz-sketch.md")] {
+        for part in ["ask before you run any of their code", "once in a conversation", "what it would touch", "If you cannot ask, work them out and run nothing"] { assert!(said.contains(part), "{part}: {said}"); }
+    }
     for part in ["Follow one real case", "words only, no drawing", "- nodes: 3 to 12 steps"] { assert!(said.contains(part), "{part}"); }
     assert_eq!(ask("tools/call", json!({ "name": "draw_canvas" }))["error"]["code"], -32602);
 }

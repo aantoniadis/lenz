@@ -11,7 +11,8 @@ Use the Lenz tool: `show`, in pi `lenz_show`.
 4. `text`: one sentence, only where the line does not show why.
 5. `edges`: from each node to the next. Lenz draws them hollow, since they are not calls. That is right here.
 6. Keep to 12 nodes. In a longer function leave out the lines that only pass a value on.
-7. Work the values out from the code. Run it when the user wants real values or you are not sure: from a scratch file or a test, in your own shell. Never put prints into the project's files. Set `from_run` on the nodes whose values you saw printed, and do not repeat those in `text` or `title`: a saved drawing leaves out only the values. Leave out secrets and personal data.
-8. `id`: `sketch-` and the function's name. Another case is another drawing with an id of its own.
+7. Values from a real run, or worked out from the code? The user chooses. Unless they have said which, ask before you run any of their code, once in a conversation, and wait for the answer. Offer the two as choices to pick from where your tools can, and say what you would run and what it would touch, such as files, a database or a network. If you cannot ask, work them out and run nothing. Where you are not sure of a value, say so in `text`.
+8. To run it, use a scratch file or a test, in your own shell. Never put prints into the project's files. Set `from_run` on the nodes whose values you saw printed, and do not repeat those in `text` or `title`: a saved drawing leaves out only the values. Leave out secrets and personal data.
+9. `id`: `sketch-` and the function's name. Another case is another drawing with an id of its own.
 
 Then say in one or two sentences which case it is and how it ends.
