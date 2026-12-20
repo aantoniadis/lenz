@@ -8,7 +8,6 @@ use lenz_agent::canvas::Kind;
 use lenz_content::highlight::Capture;
 use lenz_content::wrap;
 
-use super::lines::MAX_LANES;
 use super::{CanvasView, Here, Snippet, edge_label, flowed, named, one_row, wrapped};
 use crate::session::CommandId;
 
@@ -445,7 +444,7 @@ impl<'a> Page<'a> {
     fn new(view: &'a CanvasView, width: f32, s: &'a Sheet, m: &'a dyn Measure) -> Page<'a> {
         let side = (width >= s.two).then_some(width - s.right - s.side);
         let right = side.map_or(width - s.right, |side| side - s.side_gap);
-        let lanes = view.layout.wide.min(MAX_LANES).saturating_sub(1) as f32;
+        let lanes = view.layout.wide.saturating_sub(1) as f32;
         let free = right - s.lane - s.text - s.room;
         let step = if lanes * s.step > free { let step = (free / lanes).clamp(s.step_least, s.step); if s.cells { step.floor() } else { step } } else { s.step };
         let left = s.lane + lanes * step + s.text;
@@ -460,7 +459,7 @@ impl<'a> Page<'a> {
         Page { view, s, m, step, left, room: (right - left).max(s.room_least), side, ways }
     }
 
-    fn x(&self, lane: usize) -> f32 { self.s.lane + lane.min(MAX_LANES - 1) as f32 * self.step }
+    fn x(&self, lane: usize) -> f32 { self.s.lane + lane as f32 * self.step }
 
     fn draw(self) -> Chart {
         let (view, s) = (self.view, self.s);
