@@ -515,7 +515,7 @@ its sign-in, settings and permissions; Lenz changes none of them. The same in bo
   answer. No question opens by itself, so what you type in the terminal never answers one. **AI Agents…** takes the answer
   back, and Claude is told that nothing is selected any more. With **Local Agents Only** the project connects to none, and the commands say why.
 - **The status bar** says `Claude: not connected`, `asks to connect`, `ready` or `working`, and `new Walkthrough` or
-  `new canvas` until you have seen what Claude showed while you were in the editor. A press does what comes next: it starts
+  `new canvas` until you have opened what Claude showed while you were in the editor. A press does what comes next: it starts
   Claude Code, asks, opens what is new, or goes to its terminal tab.
 - **What Claude gets.** The lines you select, as you select them (over 64 KiB only where they are); with each prompt, the names
   of files with unsaved edits; and the errors Lenz finds in a file when Claude asks for them. **Ask Claude About This** (the

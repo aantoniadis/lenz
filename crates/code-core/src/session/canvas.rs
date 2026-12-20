@@ -262,15 +262,15 @@ impl Session {
 
     /// Go to Canvas or Sketch: what Claude Code just showed, the Walkthrough's, the one used last, the one closed last, else the
     /// chat's newest. `next`: a result has the
-    /// keys, and the chat's next one takes its place.
+    /// keys, and the chat's next one takes its place, if Claude Code showed nothing new.
     pub(super) fn show_used(&mut self, next: bool) -> Effect {
+        if let Some(of) = self.state.arrived() { return self.show_card(of); }
         let cards = self.state.result_cards();
         let active = self.state.active().and_then(Tab::result_of).cloned();
         if next && let Some(active) = active {
             let from = cards.iter().position(|of| *of == active).map_or(0, |at| at + 1);
             return cards.get(from).or(cards.first()).cloned().map_or_else(Effect::default, |of| self.show_card(of));
         }
-        if let Some(of) = self.state.arrived() { return self.show_card(of); }
         if self.state.walk_meant() { return self.walk(WalkCommand::ShowAsCanvas); }
         if let Some(of) = self.state.result_meant().cloned() { return self.show_card(of); }
         if let Some(id) = self.closed_canvas() { return self.show_canvas(id); }

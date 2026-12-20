@@ -6,7 +6,6 @@
 use super::*;
 use super::lineage_work::NO_PROJECT_FILE;
 use crate::agent::canvas::{one_row, CanvasId, CanvasView, Drawn, Owner, MAX_CANVASES};
-use crate::agent::walk;
 use crate::semantics::diagnostics::{FileDiagnostics, Severity};
 use crate::tabs::ResultOf;
 use crate::text::TextSnapshot;
@@ -218,9 +217,10 @@ impl Session {
         if connected.is_empty() { return self.state.project.is_some().then_some(ClaudeStatus::NotConnected); }
         if !agreed { return Some(ClaudeStatus::Asks); }
         if !working.is_empty() { return Some(ClaudeStatus::Working); }
-        Some(match self.state.arrived().as_ref().and_then(|of| self.state.canvas_view(of)) {
+        Some(match self.state.arrived() {
             None => ClaudeStatus::Ready,
-            Some(view) if walk::near(view).is_some() => ClaudeStatus::NewWalkthrough,
+            // With another canvas in front, Show in Files means that one.
+            Some(of) if self.to_files() == Ok(of.clone()) => ClaudeStatus::NewWalkthrough,
             Some(_) => ClaudeStatus::NewCanvas,
         })
     }

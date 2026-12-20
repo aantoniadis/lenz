@@ -150,6 +150,40 @@ fn what_arrived_waits_in_the_status_bar() {
 }
 
 #[test]
+fn the_new_one_opens_over_the_canvas_in_front() {
+    let mut f = paid();
+    opens(&mut f, "cart.py");
+    let _claude = f.claude(7);
+    draws(&mut f);
+    let front = |s: &Session| s.state().active().unwrap().title();
+    // The canvas's own keys are the only difference: Go to Canvas or Sketch then means the next one.
+    for (next, id, title) in [(false, "rate", "The rate"), (true, "price", "The price")] {
+        f.s.dispatch(Command::ShowResult { next: false });
+        let before = front(&f.s);
+        assert!(!f.shows(steps(id, title, &[("rate", "pricing.py", 1)])).1);
+        assert_eq!((front(&f.s), f.s.claude_status(), f.s.claude_click()), (before, Some(ClaudeStatus::NewCanvas), Some(CommandId::FocusAgentPanel)));
+        f.s.dispatch(Command::ShowResult { next });
+        assert_eq!((&*front(&f.s), f.s.claude_status()), (title, Some(ClaudeStatus::Ready)));
+    }
+}
+
+#[test]
+fn a_popup_has_escape_before_the_note() {
+    let mut f = paid();
+    let call = "SELECT jsonb_build_object('x', ";
+    f.opens("query.sql", call);
+    f.s.enable_text_input_for_test();
+    f.s.dispatch(Command::SetSqlDialect(Some(crate::sql_dialect::Dialect::PostgreSql)));
+    f.select(call.len(), call.len());
+    assert!(f.s.walk_escapes());
+    f.s.dispatch(Command::ParameterInfo);
+    settle(&mut f.s, |s| s.state().signature_help().is_some());
+    assert!(!f.s.walk_escapes());
+    f.s.dispatch(Command::CloseSignature);
+    assert!(f.s.walk_escapes());
+}
+
+#[test]
 fn the_terminal_keeps_its_keys() {
     let mut f = in_terminal();
     let key = |s: &Session, key: &str| s.key_command(&KeyPress::new(key, false, true, true).unwrap());

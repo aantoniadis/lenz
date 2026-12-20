@@ -82,7 +82,8 @@ impl Session {
     /// Whether Escape in the text may close a note that takes room from the code: a popup, a running request and Vim come first.
     pub fn walk_escapes(&self) -> bool {
         let state = &self.state;
-        (!state.vim_enabled() || state.vim.rests()) && state.completion().is_none() && state.code_actions().is_none() && state.documentation().is_none() && state.asking().is_none()
+        (!state.vim_enabled() || state.vim.rests()) && state.completion().is_none() && state.code_actions().is_none() && state.signature_help().is_none()
+            && state.documentation().is_none() && state.asking().is_none()
     }
 
     /// Whether an open note's Ask Claude About This can run now. None: this project or this system has no Claude Code in Lenz.
@@ -103,7 +104,7 @@ impl Session {
 
     /// The canvas Show in Files means: the one in front, the one Claude Code showed last, else the one used, closed or drawn
     /// last.
-    fn to_files(&self) -> Result<ResultOf, &'static str> {
+    pub(super) fn to_files(&self) -> Result<ResultOf, &'static str> {
         let state = &self.state;
         let drawn = |of: &ResultOf| state.canvas_view(of).is_some();
         let of = state.active().and_then(Tab::result_of).cloned().filter(drawn).or_else(|| state.arrived())

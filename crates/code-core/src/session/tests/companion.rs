@@ -405,6 +405,20 @@ fn a_selection_goes_out_once() {
     for claude in [&mut claude, &mut other] { assert_eq!(selected(claude.told(SOON)).1, "pass # x"); }
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_whose_name_is_not_text_opens_and_is_told() {
+    use std::os::unix::ffi::OsStrExt;
+    let mut f = shop(AGREED);
+    let path = f.root("shop").join(std::ffi::OsStr::from_bytes(b"caf\xe9.py"));
+    std::fs::write(&path, "pay()\n").unwrap();
+    f.s.dispatch(Command::OpenRetained(path.clone()));
+    settle(&mut f.s, |s| s.state().current_source().is_some_and(|d| d.source() == path));
+    let mut claude = f.claude(7);
+    f.select(0, 3);
+    assert_eq!(selected(claude.told(SOON)), ("caf\u{fffd}.py".into(), "pay".into(), [0, 0, 0, 3]));
+}
+
 #[test]
 fn a_file_outside_the_project_stays_here() {
     let mut f = shop(AGREED);
