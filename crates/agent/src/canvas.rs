@@ -252,6 +252,7 @@ impl Problems {
 }
 
 /// The JSON schema of [`Drawing`], every definition inlined: models follow a flat schema best.
+#[cfg(any(unix, test))]
 pub(crate) fn schema() -> serde_json::Value {
     let generator = schemars::generate::SchemaSettings::draft07().with(|s| { s.inline_subschemas = true; }).into_generator();
     let mut schema = generator.into_root_schema_for::<Drawing>().to_value();

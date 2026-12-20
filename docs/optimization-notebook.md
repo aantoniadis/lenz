@@ -20,8 +20,9 @@ which has no AI. Release builds of both on one Linux machine, in turns, on priva
 | Terminal app: first content, two runs | 18.9, 19.9 ms | 19.3, 19.6 ms |
 | Terminal app: input to first output, two runs | 0.69, 0.70 ms | 0.76, 0.72 ms |
 
-- **The removal took 8.5 MB out of `lenz-code` and 11.3 MB out of `lenz-code-tui`**, against `3c71adb7`. Most of it was what the chat's
-  agents needed: an HTTP client with TLS, a keyring and a settings writer. What is left adds no outside package to the lock file.
+- **The removal took 8.5 MB out of `lenz-code` and 11.3 MB out of `lenz-code-tui`**, against `3c71adb7`. The
+  desktop app is built from 686 crates where it was 724, the terminal app from 300 where it was 394. What is left adds no outside
+  package to the lock file. Which part of the size came from packages and which from Lenz's own code was not measured.
 - **Started in pairs**, the branch minus `main` is −1.6 ± 0.7 ms with AI Features off and +1.1 ± 1.0 ms with them on: no cost that
   these 40 starts can show.
 - **Frames**, two runs: in the window, 1440 × 900 (`canvas_perf`), 0.044 ms without a canvas, 0.066–0.067 ms with 15 stops, 0.070–0.071 ms
@@ -86,7 +87,7 @@ probes in the test binaries, no display, three runs each, medians:
 ## Removed: AI Chat, Agents, Trace, Sketch and Recording — 2026-12-18 to 2026-12-20
 
 Built on a branch, measured, and taken out before they reached `main`: Claude Code in Lenz's terminal does the asking. What the
-measurements said, for anyone who tries again; the full entries are in the branch's history, at `e8c4ea09`.
+measurements said, for anyone who tries again; the full entries and the code are in the commits of pull request 98, up to `e8c4ea09`.
 
 - **One running Claude Code is cheaper than one for each question.** Three related questions, Claude Haiku 5.5, five runs a side:
   41 s [34–54] against 59 s [53–61], and 29% less at Claude Opus 5.5's prices. The second question cost a third, since the code was

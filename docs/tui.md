@@ -396,7 +396,7 @@ terminal yet.
 
 **On is the permission.** With AI Features on, any Claude Code that connects to Lenz is told, in every project and without
 another question, the lines you select, the places you ask about, the errors Lenz finds and the names of files with unsaved
-edits; the message when you turn it on says so too. Claude Code sends what it uses to the model it is set up with. The folder
+edits. Lenz says what it hears when you turn the setting on. Claude Code sends what it uses to the model it is set up with. The folder
 need not be trusted for this, since Lenz runs nothing of it. Lenz itself asks no model and keeps no key or account.
 
 **Claude Code in Lenz's terminal** works together with Lenz. Start it with **Start Claude Code** in the Terminal menu, or type
@@ -438,7 +438,8 @@ menus, does it for the canvas in front, else for the one drawn last. Both adapte
 - **The notes.** Right of the code where the pane has room for both, each beside its line; a press opens one. Else only the
   open one shows: in the GUI over the code under its line, in the TUI in rows of its own at the pane's foot, at most two
   fifths of it, one row in a pane lower than eight. Longer ones scroll, by the wheel, or by PageUp and PageDown after Focus
-  Breadcrumbs (with Breadcrumbs off by the wheel only; Show as Canvas has the whole text too). **Ask Claude About This** puts the step into Claude's prompt without sending it.
+  Breadcrumbs (with Breadcrumbs off by the wheel only; Show as Canvas has the whole text too). **Ask Claude About This** puts
+  the step into Claude's prompt without sending it.
 - **The keys.** Next and Previous Step (Alt+Shift+N and Alt+Shift+P) work from the file and from the terminal, and leave the
   keys where they are, as a press on a number, a note or a button does. Escape in the file closes a note that takes room
   from the code; with Vim Editing, once Vim has no use for it.
@@ -497,8 +498,8 @@ the end:
   stop's code and edit it, draw it again under the same name, close it, open it again, and open another folder.
 
 Clicks, the wheel, tiny windows, a dialog over the canvas and both themes are covered by each adapter's own tests. No behaviour
-gap was found beyond the presentation differences named above. One ignored test runs the installed Claude Code against Lenz in a settings
-folder of its own, with a scripted model.
+gap was found beyond the presentation differences named above. One ignored test runs the installed Claude Code against Lenz
+in a settings folder of its own, with a scripted model.
 
 ## Draft marks, Find and the explorer
 
