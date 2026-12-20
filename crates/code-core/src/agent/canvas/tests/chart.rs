@@ -7,7 +7,7 @@ use lenz_content::wrap::width;
 use serde_json::Value;
 
 use super::super::chart::{Area, Chart, Columns, Face, Measure, Piece, Plate, Sheet, Tone, chart};
-use super::super::{CanvasView, Snippet, lines, marks, visible};
+use super::super::{CanvasView, Drawn, Snippet, lines, marks, visible};
 use super::{STEPS, document};
 
 /// A window whose every column is 7.5 wide.
@@ -137,15 +137,22 @@ fn what_is_known_so_far_stands_apart_from_its_head() {
     assert_eq!(pieces[head + 1].area.y - pieces[head].area.y - pieces[head].area.h, 6.);
 }
 
-/// More lines side by side than Claude may draw.
+/// The most lines side by side fit a narrow pane, and a drawing with one more is refused.
 #[test]
 fn a_canvas_of_many_lines_stays_inside_its_pane() {
-    let nodes: Vec<Value> = (0..21).map(|n| serde_json::json!({"id": format!("n{n}"), "title": format!("value{n}")})).collect();
-    let edges: Vec<Value> = (0..20).map(|n| serde_json::json!({"from": format!("n{n}"), "to": "n20"})).collect();
-    let canvas: Canvas = serde_json::from_value(serde_json::json!({"shape": "steps", "title": "Where did it come from?", "nodes": nodes, "edges": edges})).unwrap();
-    assert!(lines::layout(&canvas).wide > 12);
+    let many = |sources: usize| -> Canvas {
+        let nodes: Vec<Value> = (0..=sources).map(|n| serde_json::json!({"id": format!("n{n}"), "title": format!("value{n}")})).collect();
+        let edges: Vec<Value> = (0..sources).map(|n| serde_json::json!({"from": format!("n{n}"), "to": format!("n{sources}")})).collect();
+        serde_json::from_value(serde_json::json!({"shape": "steps", "title": "Where did it come from?", "nodes": nodes, "edges": edges})).unwrap()
+    };
+    let canvas = many(lines::MAX_LANES);
+    assert_eq!(lines::layout(&canvas).wide, lines::MAX_LANES);
     for wide in [20., 24., 40., 100.] { sound(&view(&canvas, true), &canvas, wide, &Sheet::cells(), &Columns, &format!("{wide} columns")); }
     for wide in [280., 560., 1180.] { sound(&view(&canvas, true), &canvas, wide, &Sheet::window(1.), &Pixels, &format!("{wide} pixels")); }
+
+    let (_d, code) = crate::agent::tests::project(&[("cart.rb", "class Cart\nend\n")]);
+    let refused = Drawn::take(lenz_agent::canvas::Drawing { id: "many".into(), canvas: many(lines::MAX_LANES + 1) }, &code, &code).unwrap_err();
+    assert!(refused.contains("13 lines side by side") && refused.contains("draw two canvases"), "{refused}");
 }
 
 /// Claude writes names in backticks, which are marks and not words.

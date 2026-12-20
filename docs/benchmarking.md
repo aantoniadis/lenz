@@ -326,19 +326,18 @@ cargo test --locked --release -p lenz --features gui-test gui_pr_reading_release
 
 The repository probe generates 5,001 branches and 25 worktrees, opens six shared sessions, and records the first branch batch, first comparison, full local inventory completion and process RSS. It asserts the history and worktree counts; it excludes frontend painting and network requests. The PR probe uses the native text system with a 35,255-byte description, separating render preparation, background native formatting completion and cached render preparation. It does not time the canvas paint callback or physical display. Retain its executable/source identity with the raw samples, and run equivalent before/after binaries on the same machine.
 
-Focused probes of Lenz Code's AI views (test binaries only, a scripted Agent, no network). Run each alone:
+Focused probes of what Claude Code shows in Lenz Code (test binaries only, with a stand-in for Claude Code, no network). Run each alone:
 
 ```sh
-cargo test --locked --release -p code-gui --features test-support --lib ai_panes_perf -- --ignored --nocapture
-cargo test --locked --release -p code-tui --features gui-test --lib tui_chat_pane_perf -- --ignored --nocapture
-cargo test --locked --release -p code-tui --features gui-test --lib tui_sketch_perf -- --ignored --nocapture
+cargo test --locked --release -p code-gui --features test-support --lib canvas_perf -- --ignored --nocapture
+cargo test --locked --release -p code-gui --features test-support --lib gui_walk_frames_perf -- --ignored --nocapture
+cargo test --locked --release -p code-tui --features gui-test --lib tui_walk_frames_perf -- --ignored --nocapture
 cargo test --locked --release -p code-core --lib canvas_layout_perf -- --ignored --nocapture
-cargo test --locked --release -p code-core --lib lineage_refresh_perf -- --ignored --nocapture
-LENZ_AI_PANES_CYCLES=4000 cargo test --locked --release -p code-core --lib ai_panes_release_probe -- --ignored --nocapture
+cargo test --locked --release -p code-core --lib walk_typing_perf -- --ignored --nocapture
 LENZ_CANVAS_STRESS_SECONDS=600 cargo test --locked --release -p code-tui --features gui-test --lib canvases_stress -- --ignored --nocapture
 ```
 
-The first two time one frame (layout and paint, no display) with the chat, a trace's canvas, a canvas of 15 stops and the largest there can be (120 stops, 240 ways), still and scrolled; `gui_ai_panes` is at schema 5: schema 4's canvas fields replaced schema 3's `diagram` and `replay`, and 5 adds a Sketch of a 180-line method, still and stepped, while its `sketch_layout_us` is what a kept layout costs to look up with its header. `tui_sketch_perf` times the same Sketch in the terminal app. `canvas_layout_perf` times the layout and the chart alone. `ai_panes_release_probe` opens, steps and closes traces and Sketches and reports resident memory for each phase; its `workload_version` 3 rests between cycles and drops what its test Agent keeps, so its memory does not compare with version 2. `canvases_stress` draws, walks, resizes and closes 16 canvases over and over in both apps in one process, and reports its memory once nothing is open.
+`LENZ_PERF_JSON=1` prints the samples of the first three. `canvas_perf` times one desktop frame (layout and paint, no display) without a canvas, with one of 15 stops and with the largest there can be (120 stops, 240 ways), still and scrolled; its probe `gui_canvas` takes over those fields from `gui_ai_panes`, which went with the chat. The two `walk_frames` probes time a frame with twelve steps open in the files, and `walk_typing_perf` a key in 10,000 lines below them. `canvas_layout_perf` times the layout and the chart alone. `canvases_stress` draws, walks, resizes and closes 16 canvases over and over in both apps in one process, and reports its memory once nothing is open; schema 2 shows them over the connection, where schema 1 drew them from a chat.
 
 ## Maintain the suite
 
