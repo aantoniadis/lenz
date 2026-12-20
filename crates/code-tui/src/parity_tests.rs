@@ -6908,9 +6908,9 @@ fn panels_resize_from_stretch_keys_and_menus_in_both_adapters(cx: &mut TestAppCo
         assert_eq!(tui.session.disabled(id), Some("The terminal is hidden"));
         assert_eq!(gui.read_with(&visual, |v, _| v.session().disabled(id)), Some("The terminal is hidden"));
     }
-    gui.update(&mut visual, |v, cx| v.dispatch_for_test(Command::Terminal(code_core::terminal::Command::Show), cx));
-    tui.dispatch(Command::Terminal(code_core::terminal::Command::Show));
-    settle(&mut visual, &mut tui, &|s| s.terminal().shown());
+    gui.update(&mut visual, |v, cx| v.dispatch_for_test(Command::Terminal(code_core::terminal::Command::Show(code_core::terminal::Panel::Shells)), cx));
+    tui.dispatch(Command::Terminal(code_core::terminal::Command::Show(code_core::terminal::Panel::Shells)));
+    settle(&mut visual, &mut tui, &|s| s.terminal().any_shown());
     visual.update(|w, cx| gui.update(cx, |v, cx| v.run(CommandId::TallerTerminal, w, cx))); tui.run(CommandId::TallerTerminal);
     settle(&mut visual, &mut tui, &|_| true);
     let (g, t) = layouts(&visual, &tui);
@@ -6918,8 +6918,8 @@ fn panels_resize_from_stretch_keys_and_menus_in_both_adapters(cx: &mut TestAppCo
     for _ in 0..2 { visual.update(|w, cx| gui.update(cx, |v, cx| v.run(CommandId::ShorterTerminal, w, cx))); tui.run(CommandId::ShorterTerminal); }
     let (g, t) = layouts(&visual, &tui);
     assert_eq!((g.terminal_permille, t.terminal_permille), (Some(g_up - 100), Some(t_up - 100)), "each terminal step is 50 thousandths");
-    gui.update(&mut visual, |v, cx| v.dispatch_for_test(Command::Terminal(code_core::terminal::Command::Hide), cx));
-    tui.dispatch(Command::Terminal(code_core::terminal::Command::Hide));
+    gui.update(&mut visual, |v, cx| v.dispatch_for_test(Command::Terminal(code_core::terminal::Command::Hide(code_core::terminal::Panel::Shells)), cx));
+    tui.dispatch(Command::Terminal(code_core::terminal::Command::Hide(code_core::terminal::Panel::Shells)));
     // The split: menu only, the same shared share in both, and unavailable without a split.
     assert_eq!(tui.session.disabled(CommandId::EnlargeFirstPane), Some("The file panel is not split"));
     gui.update(&mut visual, |v, cx| v.dispatch_for_test(Command::Open(root.join("b.rs")), cx)); tui.dispatch(Command::Open(root.join("b.rs")));

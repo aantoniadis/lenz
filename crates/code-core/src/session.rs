@@ -725,7 +725,7 @@ pub enum Command {
     CloseServerRuntime,
     /// Turn the AI Features setting on or off. Off, Claude Code is told nothing and what it showed goes.
     SetAiFeatures(bool),
-    /// Run Claude Code in Lenz's terminal, or go to the one that runs.
+    /// Run Claude Code in a tab of its own in the agents' panel.
     StartClaudeCode,
     /// Put a place into the prompt of the Claude Code in the terminal used last: the canvas's step, the selected lines or
     /// the caret's line, or with `entry` what the explorer highlights.
@@ -1016,8 +1016,12 @@ pub enum CommandId {
     About,
     /// The AI Features setting: off (the default), nothing about AI shows or runs. The one AI entry shown while off.
     AiFeatures,
-    /// Run Claude Code in Lenz's terminal, or go to the one that runs.
+    /// Run Claude Code in a tab of its own in the agents' panel.
     StartClaudeCode,
+    /// The panel the agents run in, apart from the Terminal panel.
+    ShowAgentPanel,
+    /// Give the keys to the agent used last, or show the panel to start one.
+    FocusAgent,
     /// Put the step, the selected lines or the caret's line into Claude Code's prompt.
     AskClaudeAboutThis,
     /// Put the explorer's entry into Claude Code's prompt.
@@ -1283,7 +1287,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 322] = [
+    pub const ALL: [CommandId; 324] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1435,6 +1439,8 @@ impl CommandId {
         Self::About,
         Self::AiFeatures,
         Self::StartClaudeCode,
+        Self::ShowAgentPanel,
+        Self::FocusAgent,
         Self::AskClaudeAboutThis,
         Self::AskClaudeAboutEntry,
         Self::CanvasFirst,
@@ -1743,6 +1749,8 @@ impl CommandId {
             Self::About => crate::chrome::ABOUT_TITLE,
             Self::AiFeatures => "AI Features",
             Self::StartClaudeCode => "Start Claude Code",
+            Self::ShowAgentPanel => "Show / Hide Agent Panel",
+            Self::FocusAgent => "Focus Agent",
             Self::AskClaudeAboutThis => "Ask Claude About This",
             Self::AskClaudeAboutEntry => "Ask Claude About This File or Folder",
             Self::CanvasFirst => "First Stop",
@@ -3420,7 +3428,8 @@ impl State {
     /// Setting `id`'s state, for the menus (`None`: `id` is not one of these settings).
     pub(crate) fn setting(&self, id: CommandId) -> Option<bool> {
         match id {
-            CommandId::ShowTerminal => Some(self.terminal.shown()),
+            CommandId::ShowTerminal => Some(self.terminal.view(crate::terminal::Panel::Shells).shown()),
+            CommandId::ShowAgentPanel => Some(self.terminal.view(crate::terminal::Panel::Agents).shown()),
             CommandId::ToggleResults => Some(self.results().is_some()),
             CommandId::CsvTable => Some(self.active().is_some_and(|tab| tab.csv.is_some())),
             CommandId::CsvHeader => self.active().and_then(|tab| tab.csv.as_ref()).map(|csv| csv.header),
@@ -4390,6 +4399,8 @@ impl Session {
     #[cfg(not(all(feature = "ai", unix)))]
     fn start_claude(&mut self) -> Effect { Effect::default() }
     #[cfg(not(all(feature = "ai", unix)))]
+    fn agent_used_last(&self) -> Option<crate::terminal::Id> { None }
+    #[cfg(not(all(feature = "ai", unix)))]
     fn ask_claude(&mut self, _: bool) -> Effect { Effect::default() }
 
     /// The status bar's Claude and what a click on it does; none without AI or Lenz's terminal.
@@ -4426,7 +4437,7 @@ impl Session {
         let open = current.is_some();
         let tabs = self.state.pane_tabs(self.state.focused).count();
         match id {
-            CommandId::ShowTerminal | CommandId::NewTerminal | CommandId::FocusTerminal | CommandId::FocusEditor | CommandId::SendSelectionToTerminal | CommandId::PasteTerminalPath | CommandId::CloseTerminal | CommandId::StopTerminal | CommandId::RenameTerminal | CommandId::RestartTerminal | CommandId::NextTerminal | CommandId::PreviousTerminal | CommandId::CopyTerminalSelection | CommandId::FindTerminal => self.terminal_disabled(id),
+            CommandId::ShowTerminal | CommandId::ShowAgentPanel | CommandId::FocusAgent | CommandId::NewTerminal | CommandId::FocusTerminal | CommandId::FocusEditor | CommandId::SendSelectionToTerminal | CommandId::PasteTerminalPath | CommandId::CloseTerminal | CommandId::StopTerminal | CommandId::RenameTerminal | CommandId::RestartTerminal | CommandId::NextTerminal | CommandId::PreviousTerminal | CommandId::CopyTerminalSelection | CommandId::FindTerminal => self.terminal_disabled(id),
 
             CommandId::CsvTable | CommandId::CsvHeader | CommandId::CsvFilter | CommandId::CsvSort | CommandId::CsvClearFilter | CommandId::CsvMoveLeft | CommandId::CsvMoveRight | CommandId::CsvDropColumn | CommandId::CsvEditCell => self.csv_disabled(id),
             CommandId::RelativeLineNumbers | CommandId::InlineBlame | CommandId::AlwaysSelectOpenedFile | CommandId::MacWordMotion | CommandId::SaveOnLeave | CommandId::NameLetterSearch | CommandId::RankNearbyFiles | CommandId::VimMode | CommandId::StatusDetails | CommandId::FindFile | CommandId::SearchEverywhere | CommandId::FindSymbol | CommandId::FindAction | CommandId::Open | CommandId::OpenFolder | CommandId::ChooseTheme | CommandId::About | CommandId::AiFeatures | CommandId::NewWindow | CommandId::CloseWindow | CommandId::QuitAll => None,
@@ -4439,7 +4450,7 @@ impl Session {
             CommandId::Unsplit | CommandId::FocusOtherPane | CommandId::EnlargeFirstPane | CommandId::EnlargeSecondPane => self.state.settings.split.is_none().then_some("The file panel is not split"),
             CommandId::WidenExplorer | CommandId::NarrowExplorer => (!self.state.shows_explorer()).then_some("No folder or library is open"),
             CommandId::TallerResults | CommandId::ShorterResults => self.state.results().is_none().then_some("No search results are shown"),
-            CommandId::TallerTerminal | CommandId::ShorterTerminal => (!self.state.terminal().shown()).then_some("The terminal is hidden"),
+            CommandId::TallerTerminal | CommandId::ShorterTerminal => (!self.state.terminal().any_shown()).then_some("The terminal is hidden"),
             CommandId::MoveTabToOtherPane => match (self.state.settings.split, self.state.active) {
                 (None, _) => Some("The file panel is not split"),
                 (_, None) => Some("No tab is open"),

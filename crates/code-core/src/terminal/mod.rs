@@ -40,8 +40,11 @@ pub enum MouseKind {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    Show,
-    Hide,
+    /// Shows a panel, which takes the keys when it has a tab for them; an empty Terminal panel gets a shell.
+    Show(Panel),
+    Hide(Panel),
+    /// Pointer and layout traffic for the tab it is over: the keys stay where they are.
+    At { id: Id, command: Box<Command> },
     New,
     Restart,
     Focus(bool),
@@ -166,8 +169,25 @@ impl std::fmt::Display for Exit {
     }
 }
 
+/// The two panels of terminal tabs: the Terminal panel's shells, builds and tests, and the agents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Panel {
+    #[default]
+    Shells,
+    Agents,
+}
+impl Panel {
+    pub const ALL: [Self; 2] = [Self::Shells, Self::Agents];
+    pub fn other(self) -> Self {
+        match self { Self::Shells => Self::Agents, Self::Agents => Self::Shells }
+    }
+}
+/// Both panels show side by side from this many columns on; with fewer only the one used last shows.
+pub const BOTH_COLUMNS: usize = 100;
+
 pub struct Tab {
     pub(crate) id: Id,
+    pub(crate) panel: Panel,
     pub(crate) generation: u64,
     pub(crate) label: String,
     pub(crate) cwd: PathBuf,
@@ -185,10 +205,13 @@ pub struct Tab {
 impl Tab {
     /// A new tab that has not started: a shell unless a program is set.
     pub(crate) fn new(id: Id, label: String, cwd: PathBuf) -> Self {
-        Tab { id, generation: 0, label, cwd, running: false, starting: false, status: String::new(), error: None, frame: None, program: None, reuse: None, exit: None }
+        Tab { id, panel: Panel::Shells, generation: 0, label, cwd, running: false, starting: false, status: String::new(), error: None, frame: None, program: None, reuse: None, exit: None }
     }
     pub fn id(&self) -> Id {
         self.id
+    }
+    pub fn panel(&self) -> Panel {
+        self.panel
     }
     /// Each start or restart has a new generation, so a caller can tell its run from a later one.
     pub fn generation(&self) -> u64 {
@@ -238,29 +261,112 @@ pub struct Prompt {
     /// The accepting button's label; the other button cancels.
     pub accept: &'static str,
 }
+/// What a panel shows.
+#[derive(Default)]
+struct Front {
+    active: Option<Id>,
+    shown: bool,
+}
+/// The tabs of both panels, which share one list of processes. Without a panel named, a question is about the one that has the
+/// keys, or had them last.
 #[derive(Default)]
 pub struct State {
     pub(crate) tabs: Vec<Tab>,
-    pub(crate) active: Option<Id>,
-    pub(crate) shown: bool,
-    pub(crate) focused: bool,
+    shells: Front,
+    agents: Front,
+    panel: Panel,
+    focused: bool,
     pub(crate) prompt: Option<Prompt>,
     pub(crate) find: Option<String>,
     pub(crate) find_cursor: lenz_content::field_edit::Cursor,
 }
 impl State {
     pub fn find_cursor(&self) -> lenz_content::field_edit::Cursor { self.find_cursor }
-    pub fn shown(&self) -> bool {
-        self.shown
+    fn front(&self, panel: Panel) -> &Front {
+        match panel { Panel::Shells => &self.shells, Panel::Agents => &self.agents }
     }
+    fn front_mut(&mut self, panel: Panel) -> &mut Front {
+        match panel { Panel::Shells => &mut self.shells, Panel::Agents => &mut self.agents }
+    }
+    /// The panel that has the keys, or had them last.
+    pub fn panel(&self) -> Panel {
+        self.panel
+    }
+    pub fn view(&self, panel: Panel) -> View<'_> {
+        View { state: self, panel }
+    }
+    /// Whether `panel` is on the screen: without room for both, only the one used last is.
+    pub fn visible(&self, panel: Panel, both: bool) -> bool {
+        self.front(panel).shown && (both || self.panel == panel || !self.front(panel.other()).shown)
+    }
+    pub fn any_shown(&self) -> bool {
+        self.shells.shown || self.agents.shown
+    }
+    /// A terminal has the keys.
     pub fn focused(&self) -> bool {
-        self.focused && self.shown
+        let front = self.front(self.panel);
+        self.focused && front.shown && front.active.is_some()
     }
+    /// Where there is no room beside the files, a panel takes it only while the user is in it, or opened it to start an agent.
+    pub fn in_use(&self) -> bool {
+        self.focused() || (self.front(self.panel).shown && self.active_id().is_none())
+    }
+    /// The tabs of both panels.
     pub fn tabs(&self) -> &[Tab] {
         &self.tabs
     }
     pub fn active(&self) -> Option<&Tab> {
-        self.tabs.iter().find(|t| Some(t.id) == self.active)
+        self.view(self.panel).active()
+    }
+    pub(crate) fn active_id(&self) -> Option<Id> {
+        self.front(self.panel).active
+    }
+    /// Whether the tab is in front of a panel that shows.
+    pub(crate) fn in_front(&self, id: Id) -> bool {
+        Panel::ALL.into_iter().any(|p| self.front(p).shown && self.front(p).active == Some(id))
+    }
+    pub(crate) fn show(&mut self, panel: Panel) {
+        self.front_mut(panel).shown = true;
+        self.panel = panel;
+        self.focused = self.front(panel).active.is_some();
+    }
+    /// Puts the tab in front of its panel, which shows and takes the keys.
+    pub(crate) fn go_to(&mut self, id: Id) {
+        let Some(panel) = self.tabs.iter().find(|t| t.id == id).map(|t| t.panel) else { return };
+        self.front_mut(panel).active = Some(id);
+        self.show(panel);
+    }
+    pub(crate) fn blur(&mut self) {
+        self.focused = false;
+    }
+    pub(crate) fn hide(&mut self, panel: Panel) {
+        self.front_mut(panel).shown = false;
+        let other = panel.other();
+        if self.panel == panel {
+            self.focused = false;
+            let empty = |p| self.front(p).active.is_none();
+            if self.front(other).shown || (empty(panel) && !empty(other)) { self.panel = other; }
+        }
+    }
+    /// Takes the tab away. The one after it comes to the front, or the last; a panel without tabs hides.
+    pub(crate) fn remove(&mut self, id: Id) {
+        let Some(at) = self.tabs.iter().position(|t| t.id == id) else { return };
+        let panel = self.tabs.remove(at).panel;
+        if self.front(panel).active != Some(id) { return; }
+        let next = self.tabs.iter().skip(at).chain(self.tabs.iter().take(at).rev()).find(|t| t.panel == panel).map(|t| t.id);
+        self.front_mut(panel).active = next;
+        if next.is_none() { self.hide(panel); }
+    }
+    /// There is no agents' panel any more: its tabs go on in the Terminal panel. Whether anything changed.
+    #[cfg(all(feature = "ai", unix))]
+    pub(crate) fn join(&mut self) -> bool {
+        if !self.agents.shown && self.agents.active.is_none() { return false; }
+        let Front { active, shown } = std::mem::take(&mut self.agents);
+        for tab in &mut self.tabs { tab.panel = Panel::Shells; }
+        // A shell the user looks at stays in front.
+        if active.is_some() && (self.panel == Panel::Agents || !self.shells.shown) { self.shells = Front { active, shown: shown || self.shells.shown }; }
+        self.panel = Panel::Shells;
+        true
     }
     pub fn find(&self) -> Option<&str> { self.find.as_deref() }
     pub fn find_status(&self) -> &'static str {
@@ -289,5 +395,31 @@ impl State {
     }
     pub fn prompt(&self) -> Option<&Prompt> {
         self.prompt.as_ref()
+    }
+}
+/// One panel as the adapters draw it.
+#[derive(Clone, Copy)]
+pub struct View<'a> {
+    state: &'a State,
+    panel: Panel,
+}
+impl<'a> View<'a> {
+    pub fn shown(self) -> bool {
+        self.state.front(self.panel).shown
+    }
+    /// It has the keys.
+    pub fn focused(self) -> bool {
+        self.state.panel == self.panel && self.state.focused()
+    }
+    pub fn tabs(self) -> impl Iterator<Item = &'a Tab> + Clone {
+        self.state.tabs.iter().filter(move |t| t.panel == self.panel)
+    }
+    pub fn active(self) -> Option<&'a Tab> {
+        let id = self.state.front(self.panel).active?;
+        self.state.tabs.iter().find(|t| t.id == id)
+    }
+    /// What is looked for in its front tab: one panel at a time has a find row, the one with the keys.
+    pub fn find(self) -> Option<&'a str> {
+        self.state.find().filter(|_| self.state.panel == self.panel)
     }
 }

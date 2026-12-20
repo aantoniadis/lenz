@@ -458,7 +458,7 @@ impl ReaderView {
             return Some(offset + snapshot.text.get(..at)?.encode_utf16().count());
         }
         if self.session.state().terminal().focused() {
-            return (self.terminal_active() && self.focus.is_focused(window) && self.terminal_layout().is_some_and(|l| l.grid.contains(&point))).then_some(0);
+            return (self.terminal_active() && self.focus.is_focused(window) && self.keyed_layout().is_some_and(|l| l.grid.contains(&point))).then_some(0);
         }
         if self.csv_active() {
             let (_, _, value) = self.csv_field()?;

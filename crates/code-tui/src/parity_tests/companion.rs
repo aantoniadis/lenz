@@ -5,6 +5,7 @@ use super::*;
 use code_core::agent::canvas::{CanvasId, Here, Step};
 use code_core::session::canvas_demo::{self, CART, ORDERS};
 use code_core::session::{CanvasCommand, ClaudeFolders, ClaudeStatus, StandInClaude};
+use code_core::terminal::Panel;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -30,6 +31,10 @@ fn pair(cx: &mut TestAppContext, files: &[(&str, &str)], open: &str) -> Pair {
         for (name, text) in files { std::fs::write(root.join(name), text).unwrap(); }
         let mut session = Session::new(config(&base.join("private")));
         session.set_claude_folders(ClaudeFolders { claude: None, runtime });
+        let program = base.join("my-claude");
+        std::fs::write(&program, "#!/bin/sh\nexec cat\n").unwrap();
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        session.set_claude_program(program);
         session.dispatch(Command::OpenRoot(root.clone()));
         (session, root)
     };
@@ -112,6 +117,14 @@ impl Pair {
         let at = self.tui.choices().iter().position(|c| matches!(c.target, crate::app::ChoiceTarget::Action(x) if x == id)).unwrap_or_else(|| panic!("no {id:?} in the TUI menu"));
         for _ in 0..at { self.tui.handle(Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))); }
         self.tui.handle(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+        self.draw();
+    }
+
+    /// `id` as a key or a button runs it, where the way through the menu is not under test.
+    fn run(&mut self, id: CommandId) {
+        let gui = self.gui.clone();
+        self.visual.update(|w, cx| gui.update(cx, |v, cx| v.run(id, w, cx)));
+        self.tui.run(id);
         self.draw();
     }
 
@@ -363,6 +376,56 @@ fn ai_features_turned_off_and_on_from_the_menu_alike_in_both_adapters(cx: &mut T
     p.command(CommandId::AiFeatures);
     let again = p.both(ai);
     assert_eq!((again.on, again.status, again.canvases, again.commands), (true, Some(ClaudeStatus::NotConnected), 0, on.commands));
+    assert_eq!(p.files(), before, "no file changed");
+}
+
+/// Both panels of terminals, in the terms both adapters present.
+#[derive(Debug, PartialEq)]
+struct Panels { shown: [bool; 2], tabs: [Vec<String>; 2], front: [Option<String>; 2], keys: Option<Panel> }
+
+fn panels(s: &Session) -> Panels {
+    let t = s.state().terminal();
+    let front = Panel::ALL.map(|p| t.view(p).active().map(|t| t.label().to_owned()));
+    Panels { shown: Panel::ALL.map(|p| t.view(p).shown()), tabs: Panel::ALL.map(|p| t.view(p).tabs().map(|t| t.label().to_owned()).collect()), front, keys: t.focused().then(|| t.panel()) }
+}
+
+#[gpui::test]
+fn agents_run_in_a_panel_of_their_own_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let mut p = pair(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], "cart.rb");
+    let before = p.files();
+    let panels = |p: &Pair| p.both(panels);
+    let shown = |p: &Pair| (panels(p).shown, panels(p).keys);
+
+    p.command(CommandId::ShowAgentPanel);
+    assert_eq!(shown(&p), ([false, true], None));
+    p.command(CommandId::StartClaudeCode);
+    p.run(CommandId::StartClaudeCode);
+    p.run(CommandId::NewTerminal);
+    p.settle("three programs", |s| s.state().terminal().tabs().len() == 3 && s.state().terminal().tabs().iter().all(|t| t.running()));
+    let all = panels(&p);
+    assert_eq!(all.tabs, [vec!["Terminal 3".to_owned()], vec!["Claude Code".to_owned(), "Claude Code 2".to_owned()]]);
+    assert_eq!((all.shown, all.keys), ([true, true], Some(Panel::Shells)));
+
+    // Next and Close are about the panel with the keys.
+    p.command(CommandId::FocusAgent);
+    assert_eq!(panels(&p).keys, Some(Panel::Agents));
+    p.run(CommandId::NextTerminal);
+    assert_eq!(panels(&p).front, [Some("Terminal 3".into()), Some("Claude Code".into())]);
+    p.run(CommandId::CloseTerminal);
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(panels(&p).tabs[1], ["Claude Code 2"]);
+
+    p.run(CommandId::ShowTerminal);
+    assert_eq!(shown(&p), ([true, true], Some(Panel::Shells)), "it was there: the first press goes to it");
+    p.run(CommandId::ShowTerminal);
+    assert_eq!(shown(&p).0, [false, true]);
+
+    // AI Features off takes the panel, not the program that runs in it.
+    p.run(CommandId::AiFeatures);
+    let off = panels(&p);
+    assert_eq!((off.shown, &off.tabs[0], off.tabs[1].len()), ([true, false], &vec!["Claude Code 2".to_owned(), "Terminal 3".to_owned()], 0));
+    p.run(CommandId::AiFeatures);
+    assert_eq!(panels(&p), off);
     assert_eq!(p.files(), before, "no file changed");
 }
 

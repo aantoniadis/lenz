@@ -2,6 +2,7 @@
 //! asks it about by the key and from both menus. No file changes.
 use super::*;
 use code_core::session::{ClaudeFolders, ClaudeStatus, StandInClaude};
+use code_core::terminal::Panel;
 use serde_json::Value;
 use std::path::PathBuf;
 
@@ -64,12 +65,100 @@ fn the_claude_item_says_how_it_stands_and_goes_to_the_terminal() {
     let _claude = connects(&mut a);
     assert!(a.modal.is_none(), "it connects without a question");
 
-    // A click goes to the terminal; in a narrow one the item makes room before any other.
+    // A click goes to the agents' panel; in a narrow terminal the item makes room before any other.
     let rect = item(&mut a, 80).unwrap();
     click(&mut a, rect.x + 1, rect.y);
-    assert!(a.session.state().terminal().focused());
+    assert!(a.session.state().terminal().view(Panel::Agents).shown());
     for (width, shown) in [(100, true), (40, false)] { assert_eq!(item(&mut a, width).is_some(), shown, "{width}"); }
     for (w, h) in [(20, 6), (8, 3), (1, 1)] { draw_screen(&mut a, w, h); }
+}
+
+/// The agents' panel beside the Terminal panel: started from its own button, each with its own grid, keys and buttons.
+#[test]
+fn the_agent_panel_stands_beside_the_terminal() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut a, root) = project_with(d.path(), &[("cart.txt", "one\n")], "cart.txt");
+    let program = root.with_file_name("my-claude");
+    std::fs::write(&program, "#!/bin/sh\nexec cat\n").unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    a.session.set_claude_program(program);
+    let keys = |a: &App| { let t = a.session.state().terminal(); t.focused().then(|| t.panel()) };
+    let control = |a: &App, panel, id| a.layout.controls.iter().find(|(c, r)| *c == id && a.layout.panel(panel).area.contains((r.x, r.y).into())).unwrap().1;
+
+    // The status item opens it, empty, with the button that starts one; the keys stay in the file.
+    draw(&mut a, 140, 30);
+    let item = a.layout.controls.iter().rfind(|(c, _)| *c == CommandId::FocusAgent).unwrap().1;
+    click(&mut a, item.x, item.y);
+    let screen = draw_screen(&mut a, 140, 30);
+    assert!(screen.contains("[ Start Claude Code ]"), "{screen}");
+    assert_eq!((keys(&a), a.layout.terminal.area.width, a.layout.agents.area.width), (None, 0, 140));
+    let start = a.layout.controls.iter().find(|(c, r)| *c == CommandId::StartClaudeCode && r.y == a.layout.agents.cells.y).unwrap().1;
+    a.prompt(Prompt::Commands);
+    draw(&mut a, 140, 30);
+    click(&mut a, start.x + 2, start.y);
+    assert!(a.session.state().terminal().tabs().is_empty(), "a dialog keeps the click");
+    a.modal = None;
+    draw(&mut a, 140, 30);
+    click(&mut a, start.x + 2, start.y);
+    key(&mut a, KeyCode::Char('t'), KeyModifiers::CONTROL | KeyModifiers::ALT);
+    let fits = |a: &App| Panel::ALL.iter().all(|p| a.session.state().terminal().view(*p).active().and_then(|t| t.frame())
+        .is_some_and(|f| (f.columns, f.rows) == (a.layout.panel(*p).cells.width as usize, a.layout.panel(*p).cells.height as usize)));
+    settle(&mut a, |a| Panel::ALL.iter().all(|p| a.session.state().terminal().view(*p).active().is_some_and(|t| t.running() && t.frame().is_some())));
+    draw(&mut a, 140, 30);
+    settle(&mut a, fits);
+    let (shells, agents) = (a.layout.terminal.area, a.layout.agents.area);
+    assert_eq!((shells.x, shells.right() + 1, agents.right(), shells.y, shells.height), (0, agents.x, 140, agents.y, agents.height));
+    let screen = draw_screen(&mut a, 140, 30);
+    let part = |from: u16, width: u16| screen.chars().skip(shells.y as usize * 140 + from as usize).take(width as usize).collect::<String>();
+    let headings = (part(0, shells.width), part(agents.x, agents.width));
+    assert!(headings.0.contains(" Terminal 2 ") && headings.1.starts_with(" Claude Code ") && !headings.0.contains("Claude"), "{headings:?}");
+
+    // The pointer over the agent leaves the keys in the shell; a click takes them there.
+    let at = (a.layout.agents.cells.x + 3, a.layout.agents.cells.y + 2);
+    assert_eq!(keys(&a), Some(Panel::Shells));
+    for kind in [MouseEventKind::Moved, MouseEventKind::ScrollUp] { a.handle(Event::Mouse(MouseEvent { kind, column: at.0, row: at.1, modifiers: KeyModifiers::SHIFT })); }
+    assert_eq!(keys(&a), Some(Panel::Shells));
+    click(&mut a, at.0, at.1);
+    assert_eq!(keys(&a), Some(Panel::Agents));
+    for c in ['h', 'i'] { key(&mut a, KeyCode::Char(c), KeyModifiers::NONE); }
+    settle(&mut a, |a| a.session.state().terminal().view(Panel::Agents).active().and_then(|t| t.frame()).is_some_and(|f| f.cells.iter().map(|c| c.text.as_str()).collect::<String>().contains("hi")));
+
+    // The free space of either heading drags the height of both.
+    let (y, height) = (agents.y, agents.height);
+    let free = a.layout.agents.tabs[0].1.right() + 2;
+    for (kind, row) in [(MouseEventKind::Down(MouseButton::Left), y), (MouseEventKind::Drag(MouseButton::Left), y - 4), (MouseEventKind::Up(MouseButton::Left), y - 4)] {
+        a.handle(Event::Mouse(MouseEvent { kind, column: free, row, modifiers: KeyModifiers::NONE }));
+    }
+    draw(&mut a, 140, 30);
+    assert_eq!((a.layout.agents.area.height, a.layout.terminal.area.height), (height + 4, height + 4));
+
+    // A narrow terminal shows the one used last; a wide one shows both again.
+    draw(&mut a, 80, 30);
+    assert_eq!((a.layout.terminal.area.width, a.layout.agents.area.width), (0, 80));
+    key(&mut a, KeyCode::Char('t'), KeyModifiers::CONTROL | KeyModifiers::ALT);
+    draw(&mut a, 80, 30);
+    assert_eq!((a.layout.terminal.area.width, a.layout.agents.area.width), (80, 0));
+    for (w, h) in [(140, 5), (140, 3), (20, 6), (8, 3), (1, 1), (140, 30)] { draw(&mut a, w, h); }
+    assert!(!a.layout.terminal.area.is_empty() && !a.layout.agents.area.is_empty());
+
+    // A heading's button is for its own panel, whoever has the keys.
+    assert_eq!(keys(&a), Some(Panel::Shells));
+    let stop = control(&a, Panel::Agents, CommandId::StopTerminal);
+    click(&mut a, stop.x + 1, stop.y);
+    assert!(a.session.state().terminal().prompt().unwrap().text.starts_with("Claude Code in "));
+    press(&mut a, KeyCode::Esc);
+    draw(&mut a, 140, 30);
+    let hide = control(&a, Panel::Shells, CommandId::ShowTerminal);
+    click(&mut a, hide.x + 1, hide.y);
+    draw(&mut a, 140, 30);
+    assert_eq!((a.layout.terminal.area.width, a.layout.agents.area.width), (0, 140));
+
+    // Without AI Features there is no such panel: the agent goes on in the Terminal panel.
+    a.dispatch(Command::SetAiFeatures(false));
+    draw(&mut a, 140, 30);
+    assert_eq!((a.layout.terminal.area.width, a.layout.agents.area.width), (140, 0));
+    assert_eq!(a.session.state().terminal().active().unwrap().label(), "Claude Code");
+    assert_eq!(std::fs::read(root.join("cart.txt")).unwrap(), b"one\n");
 }
 
 /// The place in the next question Lenz puts into Claude's prompt: the file's name and its lines, from 0.

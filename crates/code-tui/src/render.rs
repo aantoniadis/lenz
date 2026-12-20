@@ -24,6 +24,7 @@ use code_core::{
     navigation::{Kind, Scope},
     session::{Command, CommandId, MenuEntry, Rendering, Split, StartItem, State, View},
     tabs::{Tab, TabId},
+    terminal::Panel,
     text::SnapshotKey,
 };
 use std::{ops::Range, sync::Arc};
@@ -48,6 +49,7 @@ pub(crate) struct Geometry {
     #[cfg(feature = "ai")]
     pub canvases: Vec<canvas::CanvasGeometry>,
     pub terminal: crate::terminal::Geometry,
+    pub agents: crate::terminal::Geometry,
     pub panes: Vec<PaneGeometry>,
     pub modal: Rect,
     pub modal_rows: Rect,
@@ -86,6 +88,12 @@ pub(crate) struct Geometry {
 }
 
 impl Geometry {
+    pub(crate) fn panel(&self, panel: Panel) -> &crate::terminal::Geometry {
+        match panel { Panel::Shells => &self.terminal, Panel::Agents => &self.agents }
+    }
+    fn panel_mut(&mut self, panel: Panel) -> &mut crate::terminal::Geometry {
+        match panel { Panel::Shells => &mut self.terminal, Panel::Agents => &mut self.agents }
+    }
     pub(crate) fn invalidate_source(&mut self) {
         for pane in &mut self.panes {
             pane.source = None;
@@ -187,7 +195,7 @@ struct SourceIdentity {
     split: Option<Split>,
     explorer: bool,
     results: bool,
-    terminal: bool,
+    terminals: [bool; 2],
     rendering: SourceRendering,
     image_source: bool,
     hints: Option<Arc<code_core::decor::Hints>>,
@@ -195,6 +203,9 @@ struct SourceIdentity {
     sticky: bool,
     annotation_cols: usize,
 }
+
+/// Which panels of terminals take room from the files.
+fn panels(state: &code_core::session::State) -> [bool; 2] { Panel::ALL.map(|panel| state.terminal().view(panel).shown()) }
 
 fn same_arc<T>(held: Option<&Arc<T>>, current: Option<&Arc<T>>) -> bool {
     match (held, current) {
@@ -238,7 +249,7 @@ impl SourceIdentity {
             size: state.text_size(tab.pane()), visible: view.visible(),
             breadcrumbs: state.breadcrumbs(), split: state.split(),
             explorer: app.tree_shown && state.shows_explorer(), results: state.results().is_some(),
-            terminal: state.terminal().shown(),
+            terminals: panels(state),
             rendering: SourceRendering::new(view), image_source: tab.image_source(),
             hints: view.inlay_hints().cloned(), declarations: view.declarations_handle().cloned(),
             sticky: state.sticky_scroll(), annotation_cols: state.annotation_cols(tab),
@@ -256,7 +267,7 @@ impl SourceIdentity {
             && self.breadcrumbs == state.breadcrumbs() && self.split == state.split()
             && self.explorer == (app.tree_shown && state.shows_explorer())
             && self.results == state.results().is_some()
-            && self.terminal == state.terminal().shown()
+            && self.terminals == panels(state)
             && self.rendering.matches(view) && self.image_source == tab.image_source()
             && same_arc(self.hints.as_ref(), view.inlay_hints())
             && same_arc(self.declarations.as_ref(), view.declarations_handle())
@@ -562,7 +573,7 @@ impl App {
             area.height.saturating_sub(1 + u16::from(area.height >= 2)),
         );
         self.draw_activity(frame, &mut geometry, &mut body, p);
-        self.draw_terminal(frame, &mut geometry, &mut body, p);
+        self.draw_terminals(frame, &mut geometry, &mut body, p);
         // A browser with no document uses the available cells; a focused virtual tree also remains
         // usable below the usual split threshold. Opening a member returns narrow windows to text.
         let archive_browser = !self.session.state().archive_tree().rows().is_empty()
@@ -734,10 +745,11 @@ impl App {
             self.draw_status(frame, &mut geometry, p);
         }
         if self.session.state().terminal().focused() && self.modal.is_none()
-            && let Some(screen) = geometry.terminal.frame.as_ref()
+            && let panel = geometry.panel(self.session.state().terminal().panel())
+            && let Some(screen) = panel.frame.as_ref()
             && let Some((row, column)) = screen.cursor
-            && row < geometry.terminal.cells.height as usize && column < geometry.terminal.cells.width as usize {
-            frame.set_cursor_position((geometry.terminal.cells.x + column as u16, geometry.terminal.cells.y + row as u16));
+            && row < panel.cells.height as usize && column < panel.cells.width as usize {
+            frame.set_cursor_position((panel.cells.x + column as u16, panel.cells.y + row as u16));
         }
         if self.modal.is_some() {
             self.draw_modal(frame, &mut geometry, p);

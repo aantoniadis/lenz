@@ -4,7 +4,7 @@ use super::*;
 use crate::agent::canvas::{CanvasId, CanvasView, Here, Step};
 use crate::session::{CanvasCommand, ClaudeStatus};
 use crate::workspace::Explorer;
-use crate::terminal::Command as T;
+use crate::terminal::{Command as T, Panel};
 use lenz_agent::companion::{Folders, stand_in::{self, Claude}};
 use serde_json::{Value, json};
 
@@ -126,9 +126,9 @@ fn a_claude_that_connects_hears_the_selection_at_once() {
     let mut f = shop();
     f.opens("tune.py", "play()\n");
     f.select(0, 4);
-    assert_eq!((f.s.claude_status(), f.s.claude_click()), (Some(ClaudeStatus::NotConnected), Some(CommandId::StartClaudeCode)));
+    assert_eq!((f.s.claude_status(), f.s.claude_click()), (Some(ClaudeStatus::NotConnected), Some(CommandId::FocusAgent)));
     let mut claude = f.claude(7);
-    assert_eq!((f.s.claude_status(), f.s.claude_click()), (Some(ClaudeStatus::Ready), Some(CommandId::FocusTerminal)));
+    assert_eq!((f.s.claude_status(), f.s.claude_click()), (Some(ClaudeStatus::Ready), Some(CommandId::FocusAgent)));
     assert_eq!(selected(claude.told(SOON)).1, "play");
     assert!(f.s.state.messages.is_empty(), "{:?}", f.s.state.messages);
 }
@@ -196,34 +196,85 @@ fn a_terminal_started_at_once_has_the_variables() {
     Claude::open(port.parse().unwrap(), token).unwrap();
 }
 
+/// Runs `id` as a menu or a click does.
+fn run(s: &mut Session, id: CommandId) {
+    let crate::actions::CatalogAction::Command(command) = s.action(id) else { panic!("{id:?}") };
+    s.dispatch(command);
+}
+
 #[test]
-fn start_claude_code_runs_the_users_program_once() {
+fn start_claude_code_runs_the_users_program_in_a_tab_of_its_own() {
     let mut f = shop();
     let program = f.root("my-claude");
-    let tabs = |s: &Session| s.state().terminal().tabs().len();
-    assert_eq!(f.s.claude_click(), Some(CommandId::StartClaudeCode));
+    let agents = |s: &Session| s.state().terminal().view(Panel::Agents).tabs().map(|t| t.label().to_owned()).collect::<Vec<_>>();
     f.s.dispatch(Command::StartClaudeCode);
     assert_eq!(f.s.status_message(), "Claude Code was not found. Install it, or start it in a terminal of Lenz");
-    assert_eq!(tabs(&f.s), 0);
+    assert_eq!(f.s.state().terminal().tabs().len(), 0);
 
     std::fs::write(&program, format!("#!/bin/sh\nprintf '%s' \"$LENZ_TOKEN\" > '{0}.new'; mv '{0}.new' '{0}'\nexec sleep 1000\n", f.root("token").display())).unwrap();
     std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     f.s.set_claude_program(program);
     f.s.dispatch(Command::StartClaudeCode);
-    assert_eq!(tabs(&f.s), 1);
-    assert_eq!(f.s.state().terminal().active().unwrap().label(), "Claude Code");
+    assert_eq!(agents(&f.s), ["Claude Code"]);
     let token = f.root("token");
     until(&mut f.s, |_| token.exists());
     assert_eq!(std::fs::read_to_string(&token).unwrap(), stand_in::address(&f.s.claude_env_for_test()).unwrap().1);
 
-    // Once it runs the command goes to it, from another terminal too, and so does a click on its item.
-    let _claude = f.claude(7);
-    f.s.dispatch(Command::Terminal(T::New));
-    f.s.dispatch(Command::Terminal(T::Hide));
-    assert_eq!(f.s.claude_click(), Some(CommandId::StartClaudeCode));
+    // Again starts a second one beside it, and a shell stays out of their panel.
     f.s.dispatch(Command::StartClaudeCode);
-    assert_eq!((tabs(&f.s), f.s.state().terminal().active().unwrap().label()), (2, "Claude Code"));
-    assert!(f.s.state().terminal().focused());
+    f.s.dispatch(Command::Terminal(T::New));
+    assert_eq!(agents(&f.s), ["Claude Code", "Claude Code 2"]);
+    until(&mut f.s, |s| s.state().terminal().tabs().iter().all(|t| t.running()));
+
+    // One that has ended makes room for the next, under its name.
+    let first = f.s.state().terminal().tabs()[0].id();
+    f.s.dispatch(Command::Terminal(T::Activate(first)));
+    f.s.dispatch(Command::Terminal(T::Stop));
+    let ticket = f.s.state().terminal().prompt().unwrap().ticket;
+    f.s.dispatch(Command::Terminal(T::Confirm { ticket, accept: true }));
+    until(&mut f.s, |s| s.state().terminal().tabs()[0].exit().is_some());
+    f.s.dispatch(Command::Terminal(T::Show(Panel::Shells)));
+    f.s.dispatch(Command::StartClaudeCode);
+    assert_eq!(agents(&f.s), ["Claude Code", "Claude Code 2"]);
+    let terminal = f.s.state().terminal();
+    assert!(terminal.focused() && terminal.active().unwrap().id() == first && terminal.active().unwrap().starting());
+}
+
+#[test]
+fn the_status_item_goes_to_the_agent_used_last_wherever_it_runs() {
+    let mut f = shop();
+    assert_eq!(f.s.claude_click(), Some(CommandId::FocusAgent));
+    run(&mut f.s, CommandId::FocusAgent);
+    assert!(f.s.state().terminal().view(Panel::Agents).shown(), "with none it opens the panel, where one is started");
+
+    // A `claude` typed in a shell connects and stays there.
+    let pid = typed(&mut f, "sleep 1000 & printf '%s' $!").parse().unwrap();
+    let shell = f.s.state().terminal().active().unwrap().id();
+    let _claude = Claude::start(&f.s.claude_env_for_test(), pid).unwrap();
+    until(&mut f.s, |s| s.claudes_for_test().iter().any(|c| c.1 == Some(shell)));
+    f.s.dispatch(Command::Terminal(T::Hide(Panel::Shells)));
+    run(&mut f.s, CommandId::FocusAgent);
+    let terminal = f.s.state().terminal();
+    assert!(terminal.focused() && terminal.active().unwrap().id() == shell && terminal.active().unwrap().panel() == Panel::Shells);
+}
+
+#[test]
+fn turning_ai_off_keeps_running_agents_in_the_terminal_panel() {
+    let mut f = shop();
+    let program = f.root("my-claude");
+    std::fs::write(&program, "#!/bin/sh\nexec sleep 1000\n").unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    f.s.set_claude_program(program);
+    f.s.dispatch(Command::Terminal(T::New));
+    f.s.dispatch(Command::StartClaudeCode);
+    let agent = f.s.state().terminal().active().unwrap().id();
+    until(&mut f.s, |s| s.state().terminal().tabs().iter().all(|t| t.running()));
+    f.s.dispatch(Command::SetAiFeatures(false));
+    let terminal = f.s.state().terminal();
+    assert!(!terminal.view(Panel::Agents).shown() && terminal.view(Panel::Agents).tabs().next().is_none());
+    assert_eq!(terminal.view(Panel::Shells).tabs().count(), 2);
+    assert!(terminal.focused() && terminal.active().unwrap().id() == agent && terminal.active().unwrap().running(), "the user goes on there");
+    assert!(!f.s.command_menu().iter().any(|a| matches!(a.id, CommandId::ShowAgentPanel | CommandId::FocusAgent)));
 }
 
 /// What a note of a selection says: its file, the text, the start and the end.
@@ -401,7 +452,7 @@ fn the_question_goes_to_the_claude_of_the_last_terminal() {
         f.s.dispatch(Command::Terminal(T::Activate(claudes[used].1)));
         // A third terminal and one outside Lenz change nothing about it.
         f.s.dispatch(Command::Terminal(T::New));
-        f.s.dispatch(Command::Terminal(T::Hide));
+        f.s.dispatch(Command::Terminal(T::Hide(Panel::Shells)));
         f.s.dispatch(Command::AskClaude { entry: false });
         assert!(mentioned(claudes[used].0.told(SOON)).1.is_some());
         assert_eq!(claudes[1 - used].0.told(NOTHING), None);

@@ -351,7 +351,7 @@ fn lenz_codes_menu_and_status_under_the_host_show_no_hidden_command() {
     }
     // Lenz Code's keys for hidden commands do nothing: Ctrl+Alt+T would show its terminal.
     press(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL | KeyModifiers::ALT);
-    assert!(!app.editor.session().state().terminal().shown(), "the terminal stays hidden");
+    assert!(!app.editor.session().state().terminal().any_shown(), "the terminal stays hidden");
 }
 
 #[test]

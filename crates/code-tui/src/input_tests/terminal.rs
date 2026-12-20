@@ -39,7 +39,7 @@ fn terminal_empty_constructor_renders_and_terminal_focus_keeps_input_out_of_edit
     settle(&mut a, |a| a.session.state().current_source().is_some());
     draw(&mut a, 90, 30);
     assert!(a.layout.terminal.area.is_empty());
-    a.dispatch(Command::Terminal(terminal::Command::Show));
+    a.dispatch(Command::Terminal(terminal::Command::Show(code_core::terminal::Panel::Shells)));
     draw(&mut a, 90, 30);
     assert!(!a.layout.terminal.area.is_empty());
     assert!(a.session.state().terminal().focused());
@@ -67,7 +67,7 @@ fn terminal_small_layout_and_modals_are_safe() {
     for dark in [true, false] {
         let mut cfg = config(dir.path()); cfg.dark = dark;
         let mut a = App::new(cfg, None);
-        a.dispatch(Command::Terminal(terminal::Command::Show));
+        a.dispatch(Command::Terminal(terminal::Command::Show(code_core::terminal::Panel::Shells)));
         for (w,h) in [(0,0), (1,1), (2,3), (12,6), (90,30)] {
             draw(&mut a, w, h);
             assert!(a.layout.terminal.area.bottom() <= h);
@@ -84,7 +84,7 @@ fn terminal_small_layout_and_modals_are_safe() {
         let hide = a.layout.controls.iter().find(|(id, r)| *id == CommandId::ShowTerminal && a.layout.terminal.area.contains((r.x, r.y).into())).unwrap().1;
         mouse(&mut a, MouseButton::Left, hide.x, hide.y);
         draw(&mut a, 90, 30);
-        assert!(!a.session.state().terminal().shown());
+        assert!(!a.session.state().terminal().any_shown());
         assert!(a.layout.terminal.area.is_empty());
     }
 }
@@ -213,7 +213,7 @@ fn terminal_find_key_paste_render_and_dismiss_keep_shell_and_source_safe() {
                 let terminal = a.session.state().terminal();
                 let frame = terminal.active().and_then(|tab| tab.frame());
                 panic!("terminal stage {stage}: shown={} focused={} find={:?} find_status={} tab={:?} frame={:?} cells={:?} modal={:?}; source={:?}",
-                    terminal.shown(), terminal.focused(), terminal.find(), terminal.find_status(),
+                    terminal.any_shown(), terminal.focused(), terminal.find(), terminal.find_status(),
                     terminal.active().map(|tab| (tab.id(), tab.running(), tab.status())),
                     frame.map(|f| (f.columns, f.rows, f.cursor, f.scrollback, &f.search)),
                     frame.map(|f| f.cells.iter().flat_map(|c| c.text.chars()).take(4096).collect::<String>()),

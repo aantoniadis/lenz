@@ -399,12 +399,16 @@ impl Session {
         if let Some(what) = &what { plan.label = format!("{}: {what}", first.framework.label()); }
         let program = crate::terminal::Program { program: plan.program, args: plan.args, env: plan.env, cwd: plan.cwd.clone(), label: plan.label.clone() };
         // The run shows in the terminal panel; the keys stay where they were, as in other editors' test runners.
-        let editing = !self.state.terminal.focused();
+        let keys = self.state.terminal.focused().then(|| self.state.terminal.active().map(|t| (t.id(), t.panel()))).flatten();
         let (terminal, mut effect) = match self.run_in_terminal(program, REUSE) {
             Ok(started) => started,
             Err(why) => return self.run_refused(&why),
         };
-        if editing { self.terminal_command(crate::terminal::Command::Focus(false)); }
+        match keys {
+            None => { self.terminal_command(crate::terminal::Command::Focus(false)); }
+            Some((agent, crate::terminal::Panel::Agents)) => { self.terminal_command(crate::terminal::Command::Activate(agent)); }
+            Some(_) => {}
+        }
         let generation = self.state.terminal.tabs.iter().find(|t| t.id == terminal).map_or(0, |t| t.generation());
         let names = names.unwrap_or_else(|| targets.iter().map(|t| self.target_name(t)).collect());
         let marks = targets.iter().zip(names).map(|(t, name)| (t.file.clone(), name)).collect();

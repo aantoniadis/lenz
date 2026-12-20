@@ -60,13 +60,84 @@ fn gui_the_claude_item_says_how_it_stands_and_goes_to_the_terminal(cx: &mut Test
     let (button, status) = item(&mut v).unwrap();
     assert!(status == ClaudeStatus::Ready && f.view.read_with(&v, |r, _| r.modal.is_none()), "it connects without a question");
 
-    // A click goes to the terminal; in a narrow window the item makes room before any other.
+    // A click goes to the agents' panel; in a narrow window the item makes room before any other.
     v.simulate_click(point(button.left() + px(2.0), button.top() + px(2.0)), Modifiers::default());
-    assert!(f.view.read_with(&v, |r, _| r.session().state().terminal().focused()));
+    assert!(f.view.read_with(&v, |r, _| r.session().state().terminal().view(Panel::Agents).shown()));
     v.simulate_resize(size(px(320.0), px(400.0)));
     draw(&mut v);
     assert_eq!(item(&mut v), None);
     assert!(f.view.read_with(&v, |r, _| r.activity_button().is_some()));
+}
+
+/// The agents' panel beside the Terminal panel: started from its own button, each with its own grid, keys and buttons.
+#[gpui::test]
+fn gui_the_agent_panel_stands_beside_the_terminal(cx: &mut TestAppContext) {
+    let (f, root) = project_with(cx, &[("cart.txt", "one\n")], "cart.txt");
+    let program = root.with_file_name("my-claude");
+    std::fs::write(&program, "#!/bin/sh\nexec cat\n").unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    f.view.update(cx, |r, _| r.session.set_claude_program(program));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1200.0), px(700.0))); draw(&mut v);
+    let bounds = |v: &VisualTestContext| f.view.read_with(v, |r, _| Panel::ALL.map(|p| r.terminal_layout(p).map(|l| l.bounds)));
+    let keys = |v: &VisualTestContext| f.view.read_with(v, |r, _| { let t = r.session().state().terminal(); t.focused().then(|| t.panel()) });
+    let button = |v: &VisualTestContext, panel, id| f.view.read_with(v, |r, _| r.terminal_layout(panel).unwrap().buttons.iter().find(|b| b.1 == id).unwrap().0.center());
+
+    // The status item opens it, empty, with the button that starts one; the keys stay in the file.
+    let item = f.view.read_with(&v, |r, _| r.claude_button()).unwrap().0.center();
+    v.simulate_click(item, Modifiers::default()); draw(&mut v);
+    assert!(bounds(&v)[0].is_none() && bounds(&v)[1].unwrap().size.width == px(1200.0));
+    assert_eq!(keys(&v), None);
+    let start = f.view.read_with(&v, |r, _| r.terminal_layout(Panel::Agents).unwrap().start[0]);
+    assert_eq!(start.1, CommandId::StartClaudeCode);
+    v.simulate_mouse_move(start.0.center(), None, Modifiers::default());
+    assert_eq!(f.view.read_with(&v, |r, _| r.terminal_ui.hot), Some(CommandId::StartClaudeCode));
+    f.view.update(&mut v, |r, _| r.modal = Some(Modal::Commands { at: 0 }));
+    v.simulate_click(start.0.center(), Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| r.session().state().terminal().tabs().is_empty()), "a dialog keeps the click");
+    f.view.update(&mut v, |r, _| r.modal = None);
+    v.simulate_click(start.0.center(), Modifiers::default());
+    v.simulate_keystrokes("ctrl-alt-t"); draw(&mut v);
+    let fits = |r: &ReaderView| Panel::ALL.iter().all(|p| r.terminal_layout(*p).zip(r.session().state().terminal().view(*p).active().and_then(|t| t.frame()))
+        .is_some_and(|(l, frame)| frame.columns == r.columns(f32::from(l.grid.size.width)) && frame.rows == (f32::from(l.grid.size.height) / line_h()) as usize));
+    for _ in 0..200 { if f.view.read_with(&v, |r, _| fits(r)) { break; } std::thread::sleep(std::time::Duration::from_millis(10)); f.view.update(&mut v, |r, cx| r.poll(cx)); draw(&mut v); }
+    assert!(f.view.read_with(&v, |r, _| fits(r)), "each program has the size of its own panel");
+    let [shells, agents] = bounds(&v).map(Option::unwrap);
+    assert_eq!((shells.left(), shells.right(), agents.right(), shells.top()), (px(0.0), agents.left(), px(1200.0), agents.top()));
+    let names = f.view.read_with(&v, |r, _| Panel::ALL.map(|p| r.terminal_layout(p).unwrap().tabs.iter().map(|t| t.2.clone()).collect::<Vec<_>>()));
+    assert_eq!(names, [vec!["Terminal 2".to_owned()], vec!["Claude Code".to_owned()]]);
+
+    // The pointer over the agent leaves the keys in the shell; a click takes them there.
+    assert_eq!(keys(&v), Some(Panel::Shells));
+    v.simulate_mouse_move(agents.center(), None, Modifiers::default());
+    v.simulate_event(ScrollEvent { position: agents.center(), delta: ScrollDelta::Lines(point(0.0, 2.0)), ..Default::default() });
+    assert_eq!(keys(&v), Some(Panel::Shells));
+    v.simulate_click(agents.center(), Modifiers::default());
+    assert_eq!(keys(&v), Some(Panel::Agents));
+    v.simulate_keystrokes("h i");
+    drop(v);
+    settle(cx, &f, |r| r.session().state().terminal().view(Panel::Agents).active().and_then(|t| t.frame()).is_some_and(|f| f.cells.iter().map(|c| c.text.as_str()).collect::<String>().contains("hi")));
+
+    // A narrow window shows the one used last; a wide one shows both again.
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(500.0), px(700.0))); draw(&mut v);
+    assert!(bounds(&v)[0].is_none() && bounds(&v)[1].unwrap().size.width == px(500.0));
+    v.simulate_keystrokes("ctrl-alt-t"); draw(&mut v);
+    assert!(bounds(&v)[0].is_some() && bounds(&v)[1].is_none());
+    for (w, h) in [(180.0, 140.0), (1.0, 1.0), (1200.0, 700.0)] { v.simulate_resize(size(px(w), px(h))); draw(&mut v); }
+    assert!(bounds(&v).iter().all(Option::is_some));
+
+    // A heading's button is for its own panel, whoever has the keys.
+    v.simulate_click(button(&v, Panel::Agents, CommandId::StopTerminal), Modifiers::default()); draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.session().state().terminal().prompt().unwrap().text.starts_with("Claude Code in ")));
+    v.simulate_keystrokes("escape");
+    v.simulate_click(button(&v, Panel::Shells, CommandId::ShowTerminal), Modifiers::default()); draw(&mut v);
+    assert!(bounds(&v)[0].is_none() && bounds(&v)[1].unwrap().size.width == px(1200.0));
+
+    // Without AI Features there is no such panel: the agent goes on in the Terminal panel.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::SetAiFeatures(false), cx)); draw(&mut v);
+    assert!(bounds(&v)[0].is_some() && bounds(&v)[1].is_none());
+    assert!(f.view.read_with(&v, |r, _| r.session().state().terminal().active().unwrap().label() == "Claude Code" && super::terminal::source_text(r) == "one\n"));
 }
 
 /// The place in the next question Lenz puts into Claude's prompt: the file's name and its lines, from 0.

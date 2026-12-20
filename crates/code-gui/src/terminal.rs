@@ -1,7 +1,7 @@
 //! Native cell geometry and input translation; lifecycle and terminal content belong to the core.
 use super::*;
 use gpui::{point, size};
-use code_core::terminal::{self, Command as TerminalCommand};
+use code_core::terminal::{self, Command as TerminalCommand, Panel};
 
 #[derive(Default)]
 pub(super) struct Ui {
@@ -11,6 +11,8 @@ pub(super) struct Ui {
     pub path_context: Option<Result<Command,String>>,
     pub mouse_capture: Option<(terminal::Id,u8)>,
     pub hover: Option<(terminal::Id,usize,usize)>,
+    /// The start button under the pointer.
+    pub hot: Option<CommandId>,
     pub wheel: f32,
     pub external_paths: Option<Vec<PathBuf>>,
     pub explorer_drag: Option<(Arc<str>, f32, f32, bool)>,
@@ -22,20 +24,22 @@ pub(super) struct TerminalLayout {
     pub find: Option<Bounds<Pixels>>,
     pub buttons: Vec<(Bounds<Pixels>, CommandId, &'static str)>,
     pub tabs: Vec<(Bounds<Pixels>, terminal::Id, String, bool)>,
+    /// What an empty agents' panel offers.
+    pub start: Vec<(Bounds<Pixels>, CommandId)>,
 }
 
 impl ReaderView {
-    /// The terminal panel's height: a third of the room below the toolbar, or the share dragged or remembered
+    /// The height of the panels at the bottom, the Terminal panel and the agents': a third of the room below the toolbar, or the share dragged or remembered
     /// (shared with the terminal editor), in whole rows; the files keep three rows.
     pub(super) fn terminal_height(&self) -> f32 {
-        if !self.session.state().terminal().shown() { return 0.0; }
+        if !self.session.state().terminal().any_shown() { return 0.0; }
         let (bottom, available) = self.terminal_room();
-        if available >= line_h() * 6.0 {
+        if available >= ROOM * line_h() {
             let share = self.layout.terminal_permille.map_or(1.0 / 3.0, |k| k as f32 / 1000.0);
             let most = (available / line_h()).floor() - 3.0;
             (available * share / line_h()).floor().clamp(2.0, most.max(2.0)) * line_h()
         }
-        else if self.session.state().terminal().focused() { (bottom - toolbar_h().min(bottom)).max(line_h().min(bottom)).min(bottom) }
+        else if self.session.state().terminal().in_use() { (bottom - toolbar_h().min(bottom)).max(line_h().min(bottom)).min(bottom) }
         else { 0.0 }
     }
 
@@ -45,49 +49,81 @@ impl ReaderView {
         (bottom, (bottom - toolbar_h() - line_h()).max(0.0))
     }
 
-    /// The terminal panel's top edge and height (`None`: no panel), as [`ReaderView::terminal_layout`] places it.
+    /// The top edge and the height of the panels at the bottom (`None`: no panel), as [`ReaderView::terminal_layout`] places them.
     fn terminal_top(&self) -> Option<(f32, f32)> {
         let height = self.terminal_height();
         (height > 0.0).then(|| ((self.height - self.status_h() - self.activity_height() - height).max(0.0), height))
     }
 
-    /// Whether `at` is on the terminal panel's top edge, which drags its height. Asked on every pointer move, so it
+    /// Whether `at` is on the panels' top edge, which drags its height. Asked on every pointer move, so it
     /// places only the edge, not the panel's tabs and buttons.
     pub(super) fn on_terminal_edge(&self, at: gpui::Point<Pixels>) -> bool {
         let (x, y) = (f32::from(at.x), f32::from(at.y));
         self.terminal_top().is_some_and(|(top, _)| (y - top).abs() <= 3.0 && (0.0..self.width).contains(&x))
     }
 
-    pub(super) fn terminal_layout(&self) -> Option<TerminalLayout> {
+    /// Where `panel` is, if it is on the screen: both side by side, or the one used last where there is no room for two.
+    fn panel_bounds(&self, panel: Panel) -> Option<Bounds<Pixels>> {
         let (top, height) = self.terminal_top()?;
+        let (state, width) = (self.session.state().terminal(), self.width.max(0.0));
+        let both = self.columns(width) >= terminal::BOTH_COLUMNS && self.terminal_room().1 >= ROOM * line_h();
+        if !state.visible(panel, both) { return None; }
+        let half = (width / 2.0).round();
+        let (left, width) = match panel {
+            _ if !state.visible(panel.other(), both) => (0.0, width),
+            Panel::Shells => (0.0, half),
+            Panel::Agents => (half, width - half),
+        };
+        Some(Bounds { origin: point(px(left), px(top)), size: size(px(width), px(height)) })
+    }
+
+    /// The panel at a window point.
+    fn panel_at(&self, at: gpui::Point<Pixels>) -> Option<(Panel, TerminalLayout)> {
+        let panel = Panel::ALL.into_iter().find(|p| self.panel_bounds(*p).is_some_and(|b| b.contains(&at)))?;
+        Some((panel, self.terminal_layout(panel)?))
+    }
+
+    /// The panel the keys go to.
+    pub(super) fn keyed_layout(&self) -> Option<TerminalLayout> { self.terminal_layout(self.session.state().terminal().panel()) }
+
+    pub(super) fn terminal_layout(&self, panel: Panel) -> Option<TerminalLayout> {
+        let bounds = self.panel_bounds(panel)?;
+        let (left, top, height) = (f32::from(bounds.left()), f32::from(bounds.top()), f32::from(bounds.size.height));
         let header = line_h().min(height);
-        let bounds = Bounds { origin: point(px(0.0), px(top)), size: size(px(self.width.max(0.0)), px(height)) };
-        let find_h = if self.session.state().terminal().find().is_some() { line_h().min((height-header).max(0.0)) } else { 0.0 };
-        let find = (find_h > 0.0).then(|| Bounds { origin: point(px(0.0), px(top+header)), size: size(bounds.size.width, px(find_h)) });
-        let grid = Bounds { origin: point(px(0.0), px(top + header + find_h)), size: size(bounds.size.width, px((height - header - find_h).max(0.0))) };
-        let mut right = self.width.max(0.0);
-        let buttons = [(CommandId::ShowTerminal, "Hide"), (CommandId::CloseTerminal, "×"), (CommandId::StopTerminal, "Stop"), (CommandId::NewTerminal, "+"), (CommandId::NextTerminal, "›"), (CommandId::PreviousTerminal, "‹")].into_iter().map(|(id,label)| {
+        let state = self.session.state().terminal().view(panel);
+        let find_h = if state.find().is_some() { line_h().min((height-header).max(0.0)) } else { 0.0 };
+        let find = (find_h > 0.0).then(|| Bounds { origin: point(px(left), px(top+header)), size: size(bounds.size.width, px(find_h)) });
+        let grid = Bounds { origin: point(px(left), px(top + header + find_h)), size: size(bounds.size.width, px((height - header - find_h).max(0.0))) };
+        let mut right = f32::from(bounds.size.width);
+        let (hide, new) = match panel { Panel::Shells => (CommandId::ShowTerminal, CommandId::NewTerminal), Panel::Agents => (CommandId::ShowAgentPanel, CommandId::StartClaudeCode) };
+        let buttons = [(hide, "Hide"), (CommandId::CloseTerminal, "×"), (CommandId::StopTerminal, "Stop"), (new, "+"), (CommandId::NextTerminal, "›"), (CommandId::PreviousTerminal, "‹")].into_iter().map(|(id,label)| {
             let width = ((label.chars().count() + 2) as f32 * self.char_w).min(right);
             right -= width;
-            (Bounds { origin: point(px(right),px(top)), size: size(px(width),px(header)) }, id, label)
+            (Bounds { origin: point(px(left+right),px(top)), size: size(px(width),px(header)) }, id, label)
         }).collect();
-        let state = self.session.state().terminal();
         let active = state.active().map(|t| t.id());
-        let labels: Vec<_> = state.tabs().iter().map(|tab| if !tab.running() && !tab.status().is_empty() {format!("{} · {}",tab.label(),tab.status())} else {tab.label().to_owned()}).collect();
+        let labels: Vec<_> = state.tabs().map(|tab| if !tab.running() && !tab.status().is_empty() {format!("{} · {}",tab.label(),tab.status())} else {tab.label().to_owned()}).collect();
         let widths: Vec<_> = labels.iter().map(|label| ((lenz_content::wrap::width(label) + 2) as f32 * self.char_w).min(right.max(self.char_w))).collect();
-        let selected = state.tabs().iter().position(|t| Some(t.id()) == active).unwrap_or(0);
+        let selected = state.tabs().position(|t| Some(t.id()) == active).unwrap_or(0);
         let end: f32 = widths.iter().take(selected + 1).sum();
         let start: f32 = widths.iter().take(selected).sum();
         let mut x = -(end - right).max(0.0).min(start);
-        let tabs = state.tabs().iter().zip(widths).zip(labels).filter_map(|((tab,width),label)| {
+        let tabs = state.tabs().zip(widths).zip(labels).filter_map(|((tab,width),label)| {
             let a = x.max(0.0); let b = (x + width).min(right); x += width;
-            if b > a {Some((Bounds { origin: point(px(a),px(top)), size: size(px(b-a),px(header)) },tab.id(),label,Some(tab.id()) == active))} else {None}
+            if b > a {Some((Bounds { origin: point(px(left+a),px(top)), size: size(px(b-a),px(header)) },tab.id(),label,Some(tab.id()) == active))} else {None}
         }).collect();
-        Some(TerminalLayout { bounds, grid, find, buttons, tabs })
+        let starts: &[CommandId] = if panel == Panel::Agents && active.is_none() { &[CommandId::StartClaudeCode] } else { &[] };
+        let start = starts.iter().enumerate().map(|(i, id)| {
+            let wide = (lenz_content::wrap::width(id.label()) as f32 + 4.0) * self.char_w;
+            (Bounds { origin: grid.origin + point(px(2.0 * self.char_w), px(line_h() * (0.5 + 2.0 * i as f32))), size: size(px(wide), px(line_h() * 1.5)) }, *id)
+        }).collect();
+        Some(TerminalLayout { bounds, grid, find, buttons, tabs, start })
     }
 
     pub(super) fn terminal_drop_paths(&mut self, paths: &[PathBuf], at: gpui::Point<Pixels>, cx: &mut Context<Self>) -> bool {
-        if self.modal.is_some() || paths.is_empty() || !self.terminal_layout().is_some_and(|l| l.grid.contains(&at)) { return false; }
+        if self.modal.is_some() || paths.is_empty() { return false; }
+        let Some((panel, _)) = self.panel_at(at).filter(|(panel, l)| l.grid.contains(&at) && self.session.state().terminal().view(*panel).active().is_some()) else { return false };
+        self.dispatch(Command::Terminal(TerminalCommand::Show(panel)),cx);
         self.dispatch(Command::Terminal(TerminalCommand::Paths(paths.to_vec())),cx);
         true
     }
@@ -178,7 +214,7 @@ impl ReaderView {
             cx.stop_propagation(); return true;
         }
         if !finding && k.modifiers.shift && !command && !k.modifiers.alt {
-            let rows = self.terminal_layout().map_or(1,|layout| (f32::from(layout.grid.size.height)/line_h()).floor().max(1.0) as i32);
+            let rows = self.keyed_layout().map_or(1,|layout| (f32::from(layout.grid.size.height)/line_h()).floor().max(1.0) as i32);
             let command = match k.key.as_str() {
                 "pageup" => Some(TerminalCommand::Scroll {lines:rows,local:true}),
                 "pagedown" => Some(TerminalCommand::Scroll {lines:-rows,local:true}),
@@ -221,37 +257,47 @@ impl ReaderView {
     }
 
     pub(super) fn resize_terminal(&mut self, cx: &mut Context<Self>) {
-        let Some(frame) = self.session.state().terminal().active().filter(|t| t.running()).and_then(|t| t.frame()) else { return };
-        let Some(layout) = self.terminal_layout() else { return };
-        let columns = self.columns(f32::from(layout.grid.size.width)).clamp(2,512);
-        let rows = ((f32::from(layout.grid.size.height) / line_h()).floor() as usize).clamp(1,256);
-        if frame.columns != columns || frame.rows != rows {
-            self.dispatch(Command::Terminal(TerminalCommand::Resize { columns,rows }),cx);
+        for panel in Panel::ALL {
+            let Some((id, frame)) = self.session.state().terminal().view(panel).active().filter(|t| t.running()).and_then(|t| Some((t.id(), t.frame()?))) else { continue };
+            let Some(layout) = self.terminal_layout(panel) else { continue };
+            let columns = self.columns(f32::from(layout.grid.size.width)).clamp(2,512);
+            let rows = ((f32::from(layout.grid.size.height) / line_h()).floor() as usize).clamp(1,256);
+            if frame.columns != columns || frame.rows != rows {
+                self.tell_terminal(id, TerminalCommand::Resize { columns,rows }, cx);
+            }
         }
     }
 
-    fn terminal_cell(&self, at: gpui::Point<Pixels>, captured: bool) -> Option<(usize,usize)> {
-        let layout = self.terminal_layout()?;
+    /// Pointer and layout traffic goes to the tab it is over; the keys stay where they are.
+    fn tell_terminal(&mut self, id: terminal::Id, command: TerminalCommand, cx: &mut Context<Self>) {
+        self.dispatch(Command::Terminal(TerminalCommand::At { id, command: Box::new(command) }),cx);
+    }
+
+    /// The tab in front of `panel`, and the cell of it at a window point.
+    fn terminal_cell(&self, panel: Panel, at: gpui::Point<Pixels>, captured: bool) -> Option<(terminal::Id,usize,usize)> {
+        let layout = self.terminal_layout(panel)?;
         if layout.grid.size.width <= px(0.0) || layout.grid.size.height <= px(0.0) || (!captured && !layout.grid.contains(&at)) { return None; }
-        let frame = self.session.state().terminal().active()?.frame()?;
+        let tab = self.session.state().terminal().view(panel).active()?;
+        let frame = tab.frame()?;
         let column = ((f32::from(at.x-layout.grid.left()) / self.char_w).floor() as usize).min(frame.columns.saturating_sub(1));
         let row = ((f32::from(at.y-layout.grid.top()) / line_h()).floor() as usize).min(frame.rows.saturating_sub(1));
-        (frame.columns > 0 && frame.rows > 0).then_some((row,column))
+        (frame.columns > 0 && frame.rows > 0).then_some((tab.id(),row,column))
     }
 
-    fn terminal_mouse(&mut self, at: gpui::Point<Pixels>, kind: terminal::MouseKind, modifiers: gpui::Modifiers, captured: bool, cx: &mut Context<Self>) {
-        self.terminal_mouse_clicks(at, kind, modifiers, captured, 1, cx);
+    fn terminal_mouse(&mut self, panel: Panel, at: gpui::Point<Pixels>, kind: terminal::MouseKind, modifiers: gpui::Modifiers, captured: bool, cx: &mut Context<Self>) {
+        self.terminal_mouse_clicks(panel, at, kind, modifiers, captured, 1, cx);
     }
 
-    fn terminal_mouse_clicks(&mut self, at: gpui::Point<Pixels>, kind: terminal::MouseKind, modifiers: gpui::Modifiers, captured: bool, clicks: usize, cx: &mut Context<Self>) {
-        if self.session.state().terminal().find().is_some() { return; }
-        if let Some((row,column)) = self.terminal_cell(at,captured) {
-            self.dispatch(Command::Terminal(TerminalCommand::Mouse { row,column,kind,ctrl:modifiers.control,alt:modifiers.alt,shift:modifiers.shift,clicks:clicks.min(3) as u8 }),cx);
+    #[allow(clippy::too_many_arguments)]
+    fn terminal_mouse_clicks(&mut self, panel: Panel, at: gpui::Point<Pixels>, kind: terminal::MouseKind, modifiers: gpui::Modifiers, captured: bool, clicks: usize, cx: &mut Context<Self>) {
+        if self.session.state().terminal().view(panel).find().is_some() { return; }
+        if let Some((id,row,column)) = self.terminal_cell(panel,at,captured) {
+            self.tell_terminal(id, TerminalCommand::Mouse { row,column,kind,ctrl:modifiers.control,alt:modifiers.alt,shift:modifiers.shift,clicks:clicks.min(3) as u8 }, cx);
         }
     }
 
     pub(super) fn terminal_click(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(layout) = self.terminal_layout().filter(|l| l.bounds.contains(&ev.position)) else { return false };
+        let Some((panel, layout)) = self.panel_at(ev.position) else { return false };
         if self.modal.is_some() { return true; }
         // The top edge drags the panel's height, until the button is released.
         if ev.button == MouseButton::Left && self.on_terminal_edge(ev.position) {
@@ -259,30 +305,32 @@ impl ReaderView {
             cx.stop_propagation(); return true;
         }
         self.cancel_input(true,cx);
-        self.dispatch(Command::Terminal(TerminalCommand::Focus(true)),cx);
-        if let Some((_,id,_)) = layout.buttons.iter().find(|(b,_,_)| b.size.width > px(0.0) && b.contains(&ev.position)) {
+        self.dispatch(Command::Terminal(TerminalCommand::Show(panel)),cx);
+        let buttons = layout.buttons.iter().map(|(b,id,_)| (b,id)).chain(layout.start.iter().map(|(b,id)| (b,id)));
+        if let Some((_,id)) = buttons.into_iter().find(|(b,_)| b.size.width > px(0.0) && b.contains(&ev.position)) {
             if ev.button == MouseButton::Left { self.run(*id,window,cx); }
         } else if let Some((_,id,_,_)) = layout.tabs.iter().find(|(b,_,_,_)| b.contains(&ev.position)) {
             if ev.button == MouseButton::Left { self.dispatch(Command::Terminal(TerminalCommand::Activate(*id)),cx); }
         } else if layout.grid.contains(&ev.position)
             && let Some(button) = mouse_button(ev.button)
-            && self.terminal_cell(ev.position,false).is_some()
+            && let Some((id,..)) = self.terminal_cell(panel,ev.position,false)
         {
-            self.terminal_ui.mouse_capture = self.session.state().terminal().active().map(|tab| (tab.id(),button));
-            self.terminal_mouse_clicks(ev.position,terminal::MouseKind::Press(button),ev.modifiers,false,ev.click_count,cx);
+            self.terminal_ui.mouse_capture = Some((id,button));
+            self.terminal_mouse_clicks(panel,ev.position,terminal::MouseKind::Press(button),ev.modifiers,false,ev.click_count,cx);
         }
         cx.stop_propagation(); true
     }
 
     pub(super) fn terminal_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) -> bool {
-        if !self.terminal_layout().is_some_and(|l| l.bounds.contains(&ev.position)) { return false; }
+        let Some(panel) = Panel::ALL.into_iter().find(|p| self.panel_bounds(*p).is_some_and(|b| b.contains(&ev.position))) else { return false };
         self.terminal_ui.wheel += match ev.delta { ScrollDelta::Pixels(p) => f32::from(p.y)/(line_h()*3.0), ScrollDelta::Lines(p) => p.y };
         let lines = self.terminal_ui.wheel.trunc().clamp(-64.0,64.0) as i32;
         self.terminal_ui.wheel -= lines as f32;
-        if ev.modifiers.shift || self.session.state().terminal().find().is_some() {
-            if lines != 0 { self.dispatch(Command::Terminal(TerminalCommand::Scroll { lines:lines*3,local:true }),cx); }
+        let state = self.session.state().terminal().view(panel);
+        if ev.modifiers.shift || state.find().is_some() {
+            if lines != 0 && let Some(id) = state.active().map(|t| t.id()) { self.tell_terminal(id, TerminalCommand::Scroll { lines:lines*3,local:true }, cx); }
         } else {
-            for _ in 0..lines.unsigned_abs() { self.terminal_mouse(ev.position,terminal::MouseKind::Press(if lines > 0 {64} else {65}),ev.modifiers,false,cx); }
+            for _ in 0..lines.unsigned_abs() { self.terminal_mouse(panel,ev.position,terminal::MouseKind::Press(if lines > 0 {64} else {65}),ev.modifiers,false,cx); }
         }
         true
     }
@@ -294,22 +342,24 @@ impl ReaderView {
         }
         if self.drag.is_some() { return false; }
         if cx.has_active_drag() { return true; }
-        let active = self.session.state().terminal().active().map(|tab| tab.id());
-        let captured = self.terminal_ui.mouse_capture.is_some_and(|(id,_)| Some(id) == active);
+        let held = self.terminal_ui.mouse_capture.and_then(|(id,_)| self.panel_showing(id));
+        let captured = held.is_some();
         if !captured {self.terminal_ui.mouse_capture = None;}
-        let panel = self.terminal_layout().map(|layout| (layout.bounds, layout.grid));
-        let over = panel.is_some_and(|(_, grid)| grid.contains(&ev.position));
+        let under = self.panel_at(ev.position);
+        let hot = under.as_ref().and_then(|(_, l)| l.start.iter().find(|(b,_)| b.contains(&ev.position)).map(|(_,id)| *id)).filter(|_| !captured);
+        if hot != self.terminal_ui.hot { self.terminal_ui.hot = hot; cx.notify(); }
+        let over = under.as_ref().filter(|(_, l)| l.grid.contains(&ev.position)).map(|(panel,_)| *panel);
         if let Some(button) = ev.pressed_button.and_then(mouse_button) {
             self.terminal_ui.hover = None;
-            if captured {self.terminal_mouse(ev.position,terminal::MouseKind::Move(button),ev.modifiers,true,cx);}
+            if let Some(panel) = held {self.terminal_mouse(panel,ev.position,terminal::MouseKind::Move(button),ev.modifiers,true,cx);}
         } else {
             self.terminal_ui.mouse_capture = None;
             // Motion reports name cells; a move within the last reported cell sends nothing.
-            let cell = over.then(|| self.terminal_cell(ev.position,false)).flatten().zip(active).map(|((row,column),id)| (id,row,column));
-            if cell.is_some() && cell != self.terminal_ui.hover {self.terminal_mouse(ev.position,terminal::MouseKind::Move(3),ev.modifiers,false,cx);}
+            let cell = over.and_then(|panel| self.terminal_cell(panel,ev.position,false));
+            if let Some(panel) = over.filter(|_| cell.is_some() && cell != self.terminal_ui.hover) {self.terminal_mouse(panel,ev.position,terminal::MouseKind::Move(3),ev.modifiers,false,cx);}
             self.terminal_ui.hover = cell;
         }
-        let inside = captured || panel.is_some_and(|(bounds, _)| bounds.contains(&ev.position));
+        let inside = captured || under.is_some();
         // The panel's top edge shows the resize cursor, as the editor's dividers do.
         let edge = (inside && !captured && self.on_terminal_edge(ev.position)).then_some(super::Drag::Terminal);
         if inside && edge != self.hover_divider { self.hover_divider = edge; cx.notify(); }
@@ -318,14 +368,17 @@ impl ReaderView {
 
     pub(super) fn terminal_drag_end(&mut self, ev: &gpui::MouseUpEvent, cx: &mut Context<Self>) -> bool {
         let explorer = self.terminal_ui.explorer_drag.take();
-        let over = self.terminal_layout().is_some_and(|l| l.grid.contains(&ev.position));
-        if let Some((path,_,_,true)) = explorer && over {
+        // A path goes to the tab it is dropped on, which takes the keys.
+        let over = self.panel_at(ev.position).filter(|(_, l)| l.grid.contains(&ev.position)).map(|(panel,_)| panel);
+        if let Some((path,_,_,true)) = explorer && let Some(panel) = over {
+            self.dispatch(Command::Terminal(TerminalCommand::Show(panel)),cx);
             match self.session.terminal_path_command(Some(&path)) {
                 Ok(command) => self.dispatch(command,cx), Err(why) => self.dispatch(Command::Notice(why),cx),
             }
             return true;
         }
-        if let Some(Drag::Tab { id,moved:true,.. }) = self.drag && over {
+        if let Some(Drag::Tab { id,moved:true,.. }) = self.drag && let Some(panel) = over {
+            self.dispatch(Command::Terminal(TerminalCommand::Show(panel)),cx);
             if self.session.state().active().is_some_and(|t| t.id() == id) {
                 match self.session.terminal_path_command(None) {
                     Ok(command) => self.dispatch(command,cx), Err(why) => self.dispatch(Command::Notice(why),cx),
@@ -336,16 +389,20 @@ impl ReaderView {
         // A divider or tab drag released over the cells still commits through end_drag.
         if self.drag.is_some() { return false; }
         let capture = self.terminal_ui.mouse_capture.take();
-        let current = self.session.state().terminal().active().map(|tab| tab.id());
-        let captured = capture.is_some_and(|(id,button)| Some(id) == current && mouse_button(ev.button) == Some(button));
-        if captured && let Some(button) = mouse_button(ev.button) {
-            self.terminal_mouse(ev.position,terminal::MouseKind::Release(button),ev.modifiers,true,cx);
+        let held = capture.filter(|(_,button)| mouse_button(ev.button) == Some(*button)).and_then(|(id,_)| self.panel_showing(id));
+        if let Some(panel) = held && let Some(button) = mouse_button(ev.button) {
+            self.terminal_mouse(panel,ev.position,terminal::MouseKind::Release(button),ev.modifiers,true,cx);
         }
-        captured || over
+        held.is_some() || over.is_some()
+    }
+
+    /// The panel `id` is in front of.
+    fn panel_showing(&self, id: terminal::Id) -> Option<Panel> {
+        Panel::ALL.into_iter().find(|p| self.panel_bounds(*p).is_some() && self.session.state().terminal().view(*p).active().is_some_and(|t| t.id() == id))
     }
 
     pub(super) fn terminal_input_bounds(&self) -> Option<Bounds<Pixels>> {
-        let layout = self.terminal_layout()?;
+        let layout = self.keyed_layout()?;
         if let Some(find) = layout.find {
             return Some(Bounds { origin: find.origin + point(px(self.char_w*6.0), px(0.0)), size: size(px(self.char_w), find.size.height) });
         }
@@ -392,6 +449,9 @@ fn powerline_separator(window: &mut Window, c: char, x: f32, y: f32, w: f32, h: 
     true
 }
 
+/// The panels stand beside the files from this many lines on; with fewer one takes all of them.
+const ROOM: f32 = 6.0;
+
 fn mouse_button(button: MouseButton) -> Option<u8> {
     match button { MouseButton::Left => Some(0),MouseButton::Middle => Some(1),MouseButton::Right => Some(2),_ => None }
 }
@@ -403,26 +463,29 @@ pub(super) struct Paint {
     pub(super) error: bool,
     disabled: Vec<CommandId>,
     focused: bool,
+    hot: Option<CommandId>,
     marked: Option<String>,
     find: Option<(String, String)>,
     find_cursor:lenz_content::field_edit::Cursor,
     char_w: f32,
 }
 impl ReaderView {
-    pub(super) fn terminal_paint(&self) -> Option<Paint> {
-        let layout = self.terminal_layout()?;
-        let state = self.session.state().terminal();
+    pub(super) fn terminal_paint(&self, panel: Panel) -> Option<Paint> {
+        let layout = self.terminal_layout(panel)?;
+        let (all, state) = (self.session.state().terminal(), self.session.state().terminal().view(panel));
         let tab = state.active();
-        let disabled = layout.buttons.iter().filter(|(_,id,_)| self.session.disabled(*id).is_some()).map(|(_,id,_)| *id).collect();
+        let columns = (f32::from(layout.bounds.size.width)/self.char_w).floor().max(0.0) as usize;
+        let disabled = layout.buttons.iter().filter(|(_,id,_)| self.session.panel_disabled(panel,*id).is_some()).map(|(_,id,_)| *id).collect();
         Some(Paint {
             layout, frame: tab.and_then(|t| t.frame()).cloned(),
-            notice: tab.map_or_else(|| "New Terminal (+)".into(),|t| t.error().unwrap_or(t.status()).to_owned()),
+            notice: tab.map_or_else(|| match panel { Panel::Shells => "New Terminal (+)".into(), Panel::Agents => String::new() },|t| t.error().unwrap_or(t.status()).to_owned()),
             error: tab.is_some_and(|t| t.error().is_some()),
             disabled,
-            focused: self.terminal_active(),
+            focused: self.terminal_active() && state.focused(),
+            hot: self.terminal_ui.hot,
             marked: self.terminal_ui.marked.as_ref().filter(|(id,_)| tab.is_some_and(|t| t.id() == *id)).map(|(_,text)| text.clone()),
-            find_cursor:state.find_cursor(),
-            find: state.find().map(|query| (query.to_owned(),state.find_label((self.width/self.char_w).floor().max(0.0) as usize,self.terminal_marked().unwrap_or("")).unwrap_or_default())),
+            find_cursor:all.find_cursor(),
+            find: state.find().map(|query| (query.to_owned(),all.find_label(columns,self.terminal_marked().unwrap_or("")).unwrap_or_default())),
             char_w: self.char_w,
         })
     }
@@ -436,6 +499,13 @@ impl Paint {
             lenz_gpui::fill(window,x,y,w,h,palette.bg);
             lenz_gpui::fill(window,x,y,w,line_h().min(h),palette.header_bg);
             lenz_gpui::fill(window,x,y,w,1.0,if self.focused {palette.accent} else {palette.border});
+            if self.layout.bounds.left() > px(0.0) { lenz_gpui::fill(window,x,y+1.0,1.0,h,palette.border); }
+            for (b,id) in &self.layout.start {
+                let b = offset(*b);
+                let (fill,edge) = (if self.hot == Some(*id) {palette.selected_bg} else {palette.header_bg}, gpui::rgb(palette.border));
+                window.paint_quad(gpui::quad(b,px(6.0),gpui::rgb(fill),px(1.0),edge,Default::default()));
+                lenz_gpui::text(window,cx,m,f32::from(b.left())+2.0*self.char_w,f32::from(b.top())+line_h()*0.25,id.label(),palette.accent);
+            }
             for (b,_,label,active) in &self.layout.tabs {
                 let b = offset(*b);
                 window.with_content_mask(Some(gpui::ContentMask { bounds:b }),|window| {

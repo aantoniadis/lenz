@@ -403,9 +403,17 @@ need not be trusted for this, since Lenz runs nothing of it. Lenz itself asks no
 `claude` in any terminal tab of Lenz. It is your own Claude Code, with its sign-in, settings and permissions; Lenz changes none
 of them. The same in both adapters:
 
+- **The agent panel.** Agents run in a panel of their own, apart from the Terminal panel, which stays for shells, builds and
+  tests. Start Claude Code opens it and runs a new one; the panel's `+` does the same, and while it is empty a button. The tabs
+  have the agent's name: `Claude Code`, then `Claude Code 2`. One that has ended makes room for the next. **Show / Hide Agent
+  Panel** and **Focus Agent** are in both command menus. With both panels open they stand side by side at the bottom, half each
+  and of one height; below 100 columns only the one you used last shows. Next, Previous, Close and Stop are about the panel
+  that has the keys, and the buttons of a heading about their own. A `claude` you type in a shell stays in the Terminal panel.
+  When you turn AI Features off the panel goes, and the agents that run go on in the Terminal panel.
+
 - **The status bar** says `Claude: not connected`, `ready` or `working`, and `new Walkthrough` or `new canvas` until you have
-  opened what Claude showed while you were in the editor. A press does what comes next: it starts Claude Code, opens what is
-  new, or goes to its terminal tab.
+  opened what Claude showed while you were in the editor. A press opens what is new, else it goes to the agent you used last,
+  or with none to the agent panel, where you start one.
 - **What Claude gets.** The lines you select, as you select them (over 64 KiB only where they are); with each prompt, the names
   of files with unsaved edits; and the errors Lenz finds in a file when Claude asks for them. **Ask Claude About This** (the
   selection, else the caret's line) and **Ask Claude About This File or Folder** (the explorer) put a reference into Claude's

@@ -5223,7 +5223,7 @@ impl ReaderView {
             }
             Drag::ResultsList => self.layout.results_list_permille = permille((x / self.width.max(1.0)).clamp(0.15, 0.85)),
             Drag::Terminal => {
-                if !self.session.state().terminal().shown() { self.drag = None; return; }
+                if !self.session.state().terminal().any_shown() { self.drag = None; return; }
                 let (bottom, available) = self.terminal_room();
                 self.layout.terminal_permille = permille(((bottom - y) / available.max(1.0)).clamp(0.05, 0.95));
             }
@@ -7470,7 +7470,7 @@ impl Render for ReaderView {
         let activity_height = self.activity_height();
         let terminal_height = self.terminal_height();
         self.resize_terminal(cx);
-        let terminal = self.terminal_paint();
+        let terminals = code_core::terminal::Panel::ALL.map(|panel| self.terminal_paint(panel));
         let terminal_drop = cx.weak_entity();
         let text_input = {
             self.input_state.registered.set(false);
@@ -7777,7 +7777,7 @@ impl Render for ReaderView {
                                 });
                             });
                         }
-                        if let Some(terminal) = &terminal { terminal.paint(window, cx, m, &palette, x0, y0); }
+                        for terminal in terminals.iter().flatten() { terminal.paint(window, cx, m, &palette, x0, y0); }
                         if let Some(frame) = &navigation {
                             frame.paint(window, cx, m, &palette, x0, y0, icon_font.as_ref(), &logos);
                         }

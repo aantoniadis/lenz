@@ -538,7 +538,7 @@ impl App {
         let tree_revision = self.session.state().tree_revision();
         let terminal_focus = self.session.state().terminal().focused();
         let mut effect = self.session.dispatch(command);
-        if terminal_focus != self.session.state().terminal().focused() && self.layout.terminal.area.bottom() < 7 { self.layout.invalidate_source(); }
+        if terminal_focus != self.session.state().terminal().focused() && self.layout.terminal.area.bottom().max(self.layout.agents.area.bottom()) < 7 { self.layout.invalidate_source(); }
         if let Some(ticket) = self.session.external_ready() {
             let delivery = self.session.dispatch(Command::TakeExternal { ticket });
             effect.repaint |= delivery.repaint;
@@ -755,7 +755,8 @@ impl App {
             }
             return;
         }
-        if matches!(id, CommandId::ShowTerminal | CommandId::FocusTerminal | CommandId::NewTerminal | CommandId::NextTerminal | CommandId::PreviousTerminal) { self.log_focus = false; }
+        if matches!(id, CommandId::ShowTerminal | CommandId::FocusTerminal | CommandId::NewTerminal
+            | CommandId::ShowAgentPanel | CommandId::FocusAgent | CommandId::StartClaudeCode | CommandId::NextTerminal | CommandId::PreviousTerminal) { self.log_focus = false; }
         if id == CommandId::ToggleActivityLog {
             self.log_focus = !self.session.state().activity_log_shown();
             self.log_scroll = 0;
@@ -906,10 +907,10 @@ impl App {
     }
     /// One key or menu step of a panel's size, within the limits its drag keeps: two explorer columns, or a
     /// twentieth of the height (results) or the panel (split). A hidden explorer is shown first.
-    /// The terminal panel's share of its room, in thousandths: as remembered, else as laid out now.
+    /// The share the panels at the bottom have of their room, in thousandths: as remembered, else as laid out now.
     fn terminal_share(&self) -> u32 {
-        let terminal = &self.layout.terminal;
-        self.session.state().layout().terminal_permille.unwrap_or(u32::from(terminal.area.height) * 1000 / u32::from(terminal.room.height.max(1)))
+        let height = self.layout.terminal.area.height.max(self.layout.agents.area.height);
+        self.session.state().layout().terminal_permille.unwrap_or(u32::from(height) * 1000 / u32::from(self.layout.terminal.room.height.max(1)))
     }
 
     fn resize_panel(&mut self, panel: code_core::actions::Panel, grow: bool) {
@@ -1772,7 +1773,7 @@ impl App {
                 self.hover = None;
                 self.annotation_drag = None;
                 self.layout.invalidate_source();
-                self.layout.terminal = Default::default();
+                (self.layout.terminal, self.layout.agents) = Default::default();
                 self.terminal_drag = None;
                 self.clamp();
             }
@@ -3496,13 +3497,13 @@ impl App {
         if self.terminal_resize.is_some() {
             let room = self.layout.terminal.room;
             match event.kind {
-                MouseEventKind::Drag(MouseButton::Left) if self.session.state().terminal().shown() => {
+                MouseEventKind::Drag(MouseButton::Left) if self.session.state().terminal().any_shown() => {
                     self.terminal_resize = Some((u32::from(room.bottom().saturating_sub(y)) * 1000 / u32::from(room.height.max(1))).clamp(50, 950));
                     return;
                 }
                 MouseEventKind::Up(MouseButton::Left) => {
                     let share = self.terminal_resize.take();
-                    if share != Some(self.divider_from) && self.session.state().terminal().shown() {
+                    if share != Some(self.divider_from) && self.session.state().terminal().any_shown() {
                         self.dispatch(Command::SetLayout(code_core::session::Layout { terminal_permille: share, ..self.session.state().layout() }));
                     }
                     return;
@@ -3593,10 +3594,10 @@ impl App {
             self.drag = None;
             return;
         }
-        // The terminal heading's free space (not a tab or a button) drags the panel's height.
-        let terminal = &self.layout.terminal;
-        if self.modal.is_none() && event.kind == MouseEventKind::Down(MouseButton::Left) && self.session.state().terminal().shown()
-            && y == terminal.area.y && terminal.area.contains(point) && terminal.area.height > 0 && terminal.room.height >= 6
+        // The free space of a terminal panel's heading (not a tab or a button) drags the height of both.
+        if self.modal.is_none() && event.kind == MouseEventKind::Down(MouseButton::Left) && self.session.state().terminal().any_shown()
+            && let Some(terminal) = [&self.layout.terminal, &self.layout.agents].into_iter().find(|t| t.area.contains(point))
+            && y == terminal.area.y && terminal.room.height >= 6
             && !terminal.tabs.iter().any(|(_, r)| r.contains(point)) && !self.layout.controls.iter().any(|(_, r)| r.contains(point))
         {
             let share = self.terminal_share();

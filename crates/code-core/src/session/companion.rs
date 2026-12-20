@@ -13,8 +13,8 @@ use std::ffi::OsString;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-/// The terminal tab Start Claude Code runs in.
-pub(super) const TAB: &str = "claude";
+/// Which agent a tab of the agents' panel is for.
+const CLAUDE: &str = "claude";
 const NO_PROJECT_FILE: &str = "Open a file of the project";
 const OFF: &str = "The user turned AI Features off in Lenz, so this is not shown. Go on in the terminal.";
 const NO_FOLDER: &str = "No project folder is open in Lenz, so there is nothing to show. Go on in the terminal.";
@@ -145,7 +145,7 @@ impl Session {
     pub(super) fn companion_watch(&mut self) -> bool {
         let changed = self.watch_door();
         if self.companion.connected.is_empty() { self.companion.told = None; return changed; }
-        let front = self.state.terminal.active;
+        let front = self.state.terminal.active_id();
         if let Some(at) = self.companion.connected.iter().position(|c| c.tab.is_some() && c.tab == front) { self.companion.connected[at..].rotate_left(1); }
         self.tell_selection();
         self.answer_waiting();
@@ -155,7 +155,7 @@ impl Session {
     /// Opens the listener when there is something to listen for, names another project, and takes it away when AI
     /// Features are turned off or the window closes.
     fn watch_door(&mut self) -> bool {
-        if self.closed || self.state.plain() || self.state.hidden(CommandId::StartClaudeCode) { return self.close_door() | self.companion.project.take().is_some(); }
+        if self.closed || self.state.plain() || self.state.hidden(CommandId::StartClaudeCode) { return self.close_door() | self.companion.project.take().is_some() | self.state.terminal.join(); }
         let project = self.state.project.as_ref().map(Project::generation);
         if self.companion.project == Some(project) { return false; }
         self.companion.project = Some(project);
@@ -196,14 +196,12 @@ impl Session {
         })
     }
 
-    /// What a click on the status bar's Claude does: a start, what it showed, or the terminal it is in.
+    /// What a click on the status bar's Claude does: what it showed, or the terminal it is in, or else the agents' panel.
     pub fn claude_click(&self) -> Option<CommandId> {
         Some(match self.claude_status()? {
-            ClaudeStatus::NotConnected => CommandId::StartClaudeCode,
             ClaudeStatus::NewWalkthrough => CommandId::ShowInFiles,
             ClaudeStatus::NewCanvas => CommandId::GoToCanvas,
-            ClaudeStatus::Ready | ClaudeStatus::Working if self.claude_tab().is_some() => CommandId::StartClaudeCode,
-            ClaudeStatus::Ready | ClaudeStatus::Working => CommandId::FocusTerminal,
+            ClaudeStatus::NotConnected | ClaudeStatus::Ready | ClaudeStatus::Working => CommandId::FocusAgent,
         })
     }
 
@@ -215,11 +213,9 @@ impl Session {
         }
     }
 
-    /// The terminal tab of the Claude used last, or the one that Start Claude Code made for one that has yet to connect.
-    fn claude_tab(&self) -> Option<crate::terminal::Id> {
-        let running = || self.state.terminal.tabs().iter().filter(|t| t.running() || t.starting());
-        let used = self.companion.connected.iter().rev().filter_map(|c| c.tab).find(|id| running().any(|t| t.id() == *id));
-        used.or_else(|| running().find(|t| t.reuse() == Some(TAB)).map(|t| t.id()))
+    /// The terminal tab of the Claude used last, which may be a shell's the user typed `claude` in.
+    pub(super) fn agent_used_last(&self) -> Option<crate::terminal::Id> {
+        self.companion.connected.iter().rev().filter_map(|c| c.tab).find(|id| self.state.terminal.tabs().iter().any(|t| t.id() == *id && t.running()))
     }
 
     /// The user's `claude`; in a test only the one it gave.
@@ -228,18 +224,14 @@ impl Session {
         crate::semantics::provider::find_executable(Path::new("claude"), None)
     }
 
-    /// Runs the user's `claude` in a terminal tab of its own, or goes to the one that runs.
+    /// Runs the user's `claude` in a tab of its own in the agents' panel.
     pub(super) fn start_claude(&mut self) -> Effect {
         if self.disabled(CommandId::StartClaudeCode).is_some() { return Effect::default(); }
-        if let Some(id) = self.claude_tab() { return self.terminal_command(crate::terminal::Command::Activate(id)); }
         let Some(program) = self.claude_program() else {
             return self.notice("Claude Code was not found. Install it, or start it in a terminal of Lenz");
         };
         let cwd = self.state.project.as_ref().map(|p| p.root().to_owned()).or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("/"));
-        match self.run_in_terminal(crate::terminal::Program { program: program.into(), args: Vec::new(), env: Vec::new(), cwd, label: "Claude Code".into() }, TAB) {
-            Ok((_, effect)) => effect,
-            Err(why) => self.notice(why),
-        }
+        self.run_agent(crate::terminal::Program { program: program.into(), args: Vec::new(), env: Vec::new(), cwd, label: "Claude Code".into() }, CLAUDE)
     }
 
     fn notice(&mut self, text: impl Into<String>) -> Effect {

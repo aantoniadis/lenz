@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     actions::{CatalogAction, InterfaceAction},
-    terminal::{self, Command as T, Id},
+    terminal::{self, Command as T, Id, Panel},
 };
 use std::collections::HashMap;
 
@@ -50,10 +50,20 @@ impl Session {
         }
     }
     pub(crate) fn terminal_disabled(&self, id: CommandId) -> Option<&'static str> {
-        let state = &self.state.terminal;
-        let tab = state.active();
+        self.terminal_disabled_in(self.state.terminal.panel(), id)
+    }
+    /// Why a button in `panel`'s heading is off: it is about that panel's tab, which need not be the one with the keys.
+    pub fn panel_disabled(&self, panel: Panel, id: CommandId) -> Option<&'static str> {
         match id {
-            CommandId::ShowTerminal | CommandId::NewTerminal | CommandId::FocusTerminal => {
+            CommandId::CloseTerminal | CommandId::StopTerminal | CommandId::NextTerminal | CommandId::PreviousTerminal => self.terminal_disabled_in(panel, id),
+            _ => self.disabled(id),
+        }
+    }
+    fn terminal_disabled_in(&self, panel: Panel, id: CommandId) -> Option<&'static str> {
+        let view = self.state.terminal.view(panel);
+        let tab = view.active();
+        match id {
+            CommandId::ShowTerminal | CommandId::NewTerminal | CommandId::FocusTerminal | CommandId::ShowAgentPanel | CommandId::FocusAgent => {
                 (!cfg!(any(target_os = "linux", target_os = "macos")))
                     .then_some("Integrated terminals are currently supported on Linux and macOS")
             }
@@ -99,23 +109,21 @@ impl Session {
                 Some(_) => None,
             },
             CommandId::NextTerminal | CommandId::PreviousTerminal => {
-                (state.tabs.len() < 2).then_some("Open another terminal tab first")
+                (view.tabs().count() < 2).then_some(match panel { Panel::Shells => "Open another terminal tab first", Panel::Agents => "Start another agent first" })
             }
             _ => None,
         }
     }
 
     pub(crate) fn terminal_action(&self, id: CommandId) -> CatalogAction {
+        // Hidden only where the user was last: in a narrow window the other panel may lie over this one.
+        let toggle = |panel| if self.state.terminal.view(panel).shown() && self.state.terminal.panel() == panel { T::Hide(panel) } else { T::Show(panel) };
         let command = match id {
-            CommandId::ShowTerminal => {
-                if self.state.terminal.shown {
-                    T::Hide
-                } else {
-                    T::Show
-                }
-            }
+            CommandId::ShowTerminal => toggle(Panel::Shells),
+            CommandId::ShowAgentPanel => toggle(Panel::Agents),
             CommandId::NewTerminal => T::New,
-            CommandId::FocusTerminal => T::Show,
+            CommandId::FocusTerminal => T::Show(Panel::Shells),
+            CommandId::FocusAgent => self.agent_used_last().map_or(T::Show(Panel::Agents), T::Activate),
             CommandId::FocusEditor => T::Focus(false),
             CommandId::SendSelectionToTerminal => {
                 if let Some(why) = self.terminal_disabled(id) {
@@ -207,23 +215,47 @@ impl Session {
         if program.program.is_empty() {
             return Err("No program to run".into());
         }
-        let label = program_label(&program);
         let existing = self
             .state
             .terminal
             .tabs
             .iter()
-            .find(|t| !reuse.is_empty() && t.reuse.as_deref() == Some(reuse));
-        let id = match existing {
+            .find(|t| !reuse.is_empty() && t.panel == Panel::Shells && t.reuse.as_deref() == Some(reuse));
+        match existing {
             Some(tab) if tab.running || tab.starting => {
                 return Err(format!("{} is still running; stop it first", tab.label));
             }
             Some(tab) if self.terminal_awaiting(tab.id) => {
                 return Err(format!("{} is still stopping; run it again once it has stopped", tab.label));
             }
-            Some(tab) => {
-                let id = tab.id;
-                self.cancel_close();
+            _ => {}
+        }
+        let existing = existing.map(|t| t.id);
+        Ok(self.run_program(program, existing, reuse, Panel::Shells))
+    }
+
+    /// Runs an agent in the agents' panel: in a tab whose `key` agent has ended, or in a new one, named after it and numbered
+    /// from the second on.
+    #[cfg(all(feature = "ai", unix))]
+    pub(super) fn run_agent(&mut self, mut program: terminal::Program, key: &str) -> Effect {
+        let tabs = &self.state.terminal.tabs;
+        let ended = tabs.iter().find(|t| t.panel == Panel::Agents && t.reuse.as_deref() == Some(key) && !t.running && !t.starting && !self.terminal_awaiting(t.id));
+        let free = |name: &String| !tabs.iter().any(|t| t.label == *name);
+        let name = match ended {
+            Some(tab) => Some(tab.label.clone()),
+            None => std::iter::once(program.label.clone()).chain((2..).map(|n| format!("{} {n}", program.label))).find(free),
+        };
+        let ended = ended.map(|t| t.id);
+        program.label = name.unwrap_or_default();
+        self.run_program(program, ended, key, Panel::Agents).1
+    }
+
+    /// Runs `program` in the tab `existing`, whose process has ended, or in a new one of `panel`.
+    fn run_program(&mut self, program: terminal::Program, existing: Option<Id>, reuse: &str, panel: Panel) -> (Id, Effect) {
+        self.cancel_close();
+        let label = program_label(&program);
+        let id = match existing {
+            Some(id) => {
                 // Its worker has finished; dropping it releases the old screen and scrollback.
                 self.terminals.processes.remove(&id);
                 if let Some(tab) = self.state.terminal.tabs.iter_mut().find(|t| t.id == id) {
@@ -234,27 +266,32 @@ impl Session {
                 id
             }
             None => {
-                self.cancel_close();
                 self.terminals.next += 1;
                 let id = Id(self.terminals.next);
                 let tab = terminal::Tab::new(id, label, program.cwd.clone());
-                self.state.terminal.tabs.push(terminal::Tab { program: Some(program), reuse: (!reuse.is_empty()).then(|| reuse.to_owned()), ..tab });
+                self.state.terminal.tabs.push(terminal::Tab { program: Some(program), reuse: (!reuse.is_empty()).then(|| reuse.to_owned()), panel, ..tab });
                 id
             }
         };
         let effect = self.terminal_command(T::Activate(id));
         self.start_terminal(id);
-        Ok((id, effect))
+        (id, effect)
+    }
+
+    /// The tab that has the keys.
+    fn terminal_keys(&self) -> Option<Id> {
+        self.state.terminal.focused().then(|| self.state.terminal.active_id()).flatten()
     }
 
     pub(super) fn terminal_command(&mut self, command: T) -> Effect {
-        let previously_focused = self.state.terminal.focused();
-        let previous_terminal = self.state.terminal.active;
+        let keys = self.terminal_keys();
         let mut effect = Effect {
             repaint: true,
             ..Effect::default()
         };
-        if matches!(command, T::New | T::Hide | T::Focus(false) | T::Activate(_) | T::Next { .. } | T::Restart | T::Close | T::Stop) {
+        let panel = self.state.terminal.panel();
+        if matches!(command, T::New | T::Focus(false) | T::Activate(_) | T::Next { .. } | T::Restart | T::Close | T::Stop)
+            || matches!(command, T::Hide(of) if of == panel) || matches!(command, T::Show(of) if of != panel) {
             self.terminal_command(T::FindClose);
         }
         // Find owns input at the core boundary too: native commits and paste cannot reach the shell.
@@ -296,15 +333,14 @@ impl Session {
                     return self.command(Command::Notice(why.into()));
                 }
                 if self.state.terminal.active().is_some() {
-                    self.state.terminal.shown = true;
-                    self.state.terminal.focused = true;
+                    self.state.terminal.show(panel);
                     if self.state.terminal.find.is_none() { self.state.terminal.find_cursor=Default::default(); }
                     self.state.terminal.find.get_or_insert_default();
                 }
             }
             T::FindClose => {
                 if self.state.terminal.find.take().is_some()
-                    && let Some(process) = self.state.terminal.active.and_then(|id| self.terminals.processes.get(&id)) {
+                    && let Some(process) = self.state.terminal.active_id().and_then(|id| self.terminals.processes.get(&id)) {
                     let _ = process.send(T::Search { query: String::new(), backwards: false, advance: false });
                 }
             }
@@ -314,28 +350,16 @@ impl Session {
                     return self.command(Command::Notice("Terminal find accepts a single line up to 1024 bytes".into()));
                 }
                 self.state.terminal.find = Some(query.clone());
-                if let Some(process) = self.state.terminal.active.and_then(|id| self.terminals.processes.get(&id))
+                if let Some(process) = self.state.terminal.active_id().and_then(|id| self.terminals.processes.get(&id))
                     && let Err(why) = process.send(T::Search { query, backwards, advance }) {
                     return self.command(Command::Notice(why));
                 }
             }
-            T::Show => {
-                if self.state.terminal.tabs.is_empty() {
-                    return self.terminal_command(T::New);
-                }
-                self.state.terminal.shown = true;
-                self.state.terminal.focused = true;
-            }
-            T::Hide => {
-                if previously_focused
-                    && let Some(process) =
-                        previous_terminal.and_then(|id| self.terminals.processes.get(&id))
-                {
-                    let _ = process.send(T::Focus(false));
-                }
-                self.state.terminal.shown = false;
-                self.state.terminal.focused = false;
-            }
+            T::Show(Panel::Agents) if !self.state.ai_on() => {}
+            T::Show(Panel::Shells) if self.state.terminal.view(Panel::Shells).active().is_none() => return self.terminal_command(T::New),
+            T::Show(panel) => self.state.terminal.show(panel),
+            T::Hide(panel) => self.state.terminal.hide(panel),
+            T::At { id, command } => return self.send_terminal(id, *command),
             T::New => {
                 if !cfg!(any(target_os = "linux", target_os = "macos")) {
                     return self.command(Command::Notice(
@@ -360,9 +384,7 @@ impl Session {
                         std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"))
                     });
                 self.state.terminal.tabs.push(terminal::Tab::new(id, format!("Terminal {}", id.0), cwd));
-                self.state.terminal.active = Some(id);
-                self.state.terminal.shown = true;
-                self.state.terminal.focused = true;
+                self.state.terminal.go_to(id);
                 self.start_terminal(id);
             }
             T::Rename { id, label } => {
@@ -377,7 +399,7 @@ impl Session {
                 if self
                     .state
                     .terminal
-                    .active
+                    .active_id()
                     .is_some_and(|id| self.terminal_awaiting(id))
                 {
                     return effect;
@@ -394,52 +416,16 @@ impl Session {
                 self.cancel_close();
                 self.terminals.processes.remove(&id);
                 self.start_terminal(id);
-                self.state.terminal.shown = true;
-                self.state.terminal.focused = true;
+                self.state.terminal.show(panel);
             }
-            T::Focus(focused) => {
-                if focused {
-                    return self.terminal_command(T::Show);
-                }
-                self.state.terminal.focused = false;
-                if let Some(process) = self
-                    .state
-                    .terminal
-                    .active
-                    .and_then(|id| self.terminals.processes.get(&id))
-                {
-                    let _ = process.send(T::Focus(false));
-                }
-            }
-            T::Activate(id) => {
-                if self.state.terminal.tabs.iter().any(|t| t.id == id) {
-                    if let Some(process) = self
-                        .state
-                        .terminal
-                        .active
-                        .and_then(|id| self.terminals.processes.get(&id))
-                    {
-                        let _ = process.send(T::Focus(false));
-                    }
-                    self.state.terminal.active = Some(id);
-                    self.state.terminal.shown = true;
-                    self.state.terminal.focused = true;
-                }
-            }
+            T::Focus(true) => return self.terminal_command(T::Show(panel)),
+            T::Focus(false) => self.state.terminal.blur(),
+            T::Activate(id) => self.state.terminal.go_to(id),
             T::Next { backwards } => {
-                let tabs = &self.state.terminal.tabs;
-                if !tabs.is_empty() {
-                    let current = tabs
-                        .iter()
-                        .position(|t| Some(t.id) == self.state.terminal.active)
-                        .unwrap_or(0);
-                    let index = if backwards {
-                        (current + tabs.len() - 1) % tabs.len()
-                    } else {
-                        (current + 1) % tabs.len()
-                    };
-                    return self.terminal_command(T::Activate(tabs[index].id));
-                }
+                let tabs: Vec<_> = self.state.terminal.view(panel).tabs().map(|t| t.id).collect();
+                let at = tabs.iter().position(|id| Some(*id) == self.state.terminal.active_id()).unwrap_or(0);
+                let step = if backwards { tabs.len().saturating_sub(1) } else { 1 };
+                if let Some(id) = tabs.iter().cycle().nth(at + step) { return self.terminal_command(T::Activate(*id)); }
             }
             T::Close | T::Stop => {
                 let Some(tab) = self.state.terminal.active() else {
@@ -495,41 +481,40 @@ impl Session {
             | T::Select { .. }
             | T::Copy
             | T::Mouse { .. }) => {
-                let Some(id) = self.state.terminal.active else {
+                let Some(id) = self.state.terminal.active_id() else {
                     return effect;
                 };
-                if matches!(&command, T::Paste(_) | T::Paths(_)) {
-                    self.state.terminal.shown = true;
-                    self.state.terminal.focused = true;
-                }
-                let input = matches!(&command, T::Key(_) | T::Text(_) | T::Paste(_) | T::Paths(_));
-                // Resizing a just-starting terminal is repeated after its first frame by the adapter.
-                let result = match self.terminals.processes.get(&id) {
-                    Some(process) => process.send(command),
-                    None => Err("The terminal is still starting or has exited".into()),
-                };
-                if let Some(tab) = self.state.terminal.tabs.iter_mut().find(|t| t.id == id) {
-                    match result {
-                        Err(why) => tab.error = Some(why),
-                        Ok(()) if input => tab.error = None,
-                        // Pointer, scroll and resize traffic keeps a refusal visible; the worker's frame repaints.
-                        Ok(()) => return Effect::default(),
-                    }
-                }
+                if matches!(&command, T::Paste(_) | T::Paths(_)) { self.state.terminal.show(panel); }
+                let sent = self.send_terminal(id, command);
+                if !sent.repaint { return sent; }
             }
         }
-        if self.state.terminal.focused()
-            && (!previously_focused || previous_terminal != self.state.terminal.active)
-            && let Some(process) = self
-                .state
-                .terminal
-                .active
-                .and_then(|id| self.terminals.processes.get(&id))
-        {
-            let _ = process.send(T::Focus(true));
+        let now = self.terminal_keys();
+        if keys != now {
+            for (id, focused) in [(keys, false), (now, true)] {
+                if let Some(process) = id.and_then(|id| self.terminals.processes.get(&id)) { let _ = process.send(T::Focus(focused)); }
+            }
         }
         effect.repaint = true;
         effect
+    }
+
+    /// Sends input, pointer or layout traffic to the tab `id`.
+    fn send_terminal(&mut self, id: Id, command: T) -> Effect {
+        let input = matches!(&command, T::Key(_) | T::Text(_) | T::Paste(_) | T::Paths(_));
+        // Resizing a just-starting terminal is repeated after its first frame by the adapter.
+        let result = match self.terminals.processes.get(&id) {
+            Some(process) => process.send(command),
+            None => Err("The terminal is still starting or has exited".into()),
+        };
+        let Some(tab) = self.state.terminal.tabs.iter_mut().find(|t| t.id == id) else { return Effect::default() };
+        match result {
+            Err(why) => tab.error = Some(why),
+            Ok(()) if input => tab.error = None,
+            // Pointer, scroll and resize traffic keeps a refusal visible; the worker's frame repaints.
+            Ok(()) => return Effect::default(),
+        }
+        Effect { repaint: true, ..Effect::default() }
     }
 
     fn start_terminal(&mut self, id: Id) {
@@ -548,11 +533,11 @@ impl Session {
         let cwd = tab.cwd.clone();
         let program = tab.program.clone();
         #[cfg(all(feature = "ai", unix))]
-        let reuse = tab.reuse.clone();
+        let agent = tab.panel == Panel::Agents;
         let tx = self.tx.clone();
         let colors = terminal::Colors::of(&self.state.palette);
         #[cfg(all(feature = "ai", unix))]
-        let claude = self.claude_door().filter(|_| program.is_none() || reuse.as_deref() == Some(super::companion_work::TAB));
+        let claude = self.claude_door().filter(|_| program.is_none() || agent);
         #[cfg(any(test, feature = "test-support"))]
         let shell = std::ffi::OsString::from("/bin/sh");
         #[cfg(not(any(test, feature = "test-support")))]
@@ -567,7 +552,7 @@ impl Session {
             .name(format!("terminal-start-{}", id.0))
             .spawn(move || {
                 let program = program.unwrap_or_else(|| terminal::Program { program: shell, args: vec!["-i".into()], env: Vec::new(), cwd, label: String::new() });
-                // A shell and Claude Code itself find this window; a test run or another program is not told of it.
+                // A shell and an agent find this window; a test run or another program is not told of it.
                 #[cfg(all(feature = "ai", unix))]
                 let program = terminal::Program { env: claude.map(|c| c.env()).unwrap_or_default().into_iter().chain(program.env).collect(), ..program };
                 let result = if cancelled.load(Ordering::Acquire) {
@@ -617,7 +602,7 @@ impl Session {
             }
             self.terminal_cleanup_status(id, generation);
             return Effect {
-                repaint: self.state.terminal.shown,
+                repaint: self.state.terminal.any_shown(),
                 ..Effect::default()
             };
         }
@@ -629,7 +614,7 @@ impl Session {
             Ok(process) => {
                 tab.running = true;
                 tab.status = "Running".into();
-                if self.state.terminal.active == Some(id) && let Some(query) = &self.state.terminal.find {
+                if self.state.terminal.active_id() == Some(id) && let Some(query) = &self.state.terminal.find {
                     let _ = process.send(T::Search { query: query.clone(), backwards: false, advance: false });
                 }
                 self.terminals.processes.insert(id, process);
@@ -639,11 +624,11 @@ impl Session {
                 tab.running = false;
                 tab.status = "Failed to start".into();
                 tab.error = Some(error);
-                if self.state.terminal.active == Some(id) { self.state.terminal.find = None; }
+                if self.state.terminal.active_id() == Some(id) { self.state.terminal.find = None; }
             }
         }
         Effect {
-            repaint: self.state.terminal.shown,
+            repaint: self.state.terminal.any_shown(),
             ..Effect::default()
         }
     }
@@ -661,7 +646,7 @@ impl Session {
                 self.terminal_cleanup_status(id, generation);
             }
             return Effect {
-                repaint: self.state.terminal.shown && self.state.terminal.active == Some(id),
+                repaint: self.state.terminal.in_front(id),
                 ..Effect::default()
             };
         }
@@ -678,7 +663,7 @@ impl Session {
             return Effect::default();
         };
         let update = process.take();
-        if process.finished() && self.state.terminal.active == Some(id) { self.state.terminal.find = None; }
+        if process.finished() && self.state.terminal.active_id() == Some(id) { self.state.terminal.find = None; }
         let Some(tab) = self.state.terminal.tabs.iter_mut().find(|t| t.id == id) else {
             return Effect::default();
         };
@@ -692,7 +677,7 @@ impl Session {
             tab.error = Some(error);
         }
         Effect {
-            repaint: self.state.terminal.shown && self.state.terminal.active == Some(id),
+            repaint: self.state.terminal.in_front(id),
             copy: update.copy,
             ..Effect::default()
         }
@@ -723,19 +708,7 @@ impl Session {
                 };
                 self.stop_terminal_process(id, generation);
                 if matches!(decision, Decision::Close(_, _)) {
-                    self.state.terminal.tabs.remove(index);
-                    if self.state.terminal.active == Some(id) {
-                        self.state.terminal.active = self
-                            .state
-                            .terminal
-                            .tabs
-                            .get(index.min(self.state.terminal.tabs.len().saturating_sub(1)))
-                            .map(|t| t.id);
-                    }
-                    if self.state.terminal.tabs.is_empty() {
-                        self.state.terminal.shown = false;
-                        self.state.terminal.focused = false;
-                    }
+                    self.state.terminal.remove(id);
                 } else if let Some(tab) = self.state.terminal.tabs.get_mut(index) {
                     tab.running = false;
                     tab.starting = false;
@@ -1022,8 +995,8 @@ mod tests {
         assert_ne!(s.state().terminal().active().unwrap().id(), first);
         s.dispatch(Command::Terminal(T::Activate(first)));
         assert_eq!(s.state().terminal().active().unwrap().id(), first);
-        s.dispatch(Command::Terminal(T::Hide));
-        assert!(!s.state().terminal().shown() && !s.state().terminal().focused());
+        s.dispatch(Command::Terminal(T::Hide(Panel::Shells)));
+        assert!(!s.state().terminal().view(Panel::Shells).shown() && !s.state().terminal().focused());
     }
 
     #[test]
@@ -1110,7 +1083,7 @@ mod tests {
         assert_ne!(id, shell);
         let generation = tab(&s, id).generation();
         assert_eq!(s.state.terminal.active().unwrap().id, id);
-        assert!(s.state.terminal.shown() && s.state.terminal.focused());
+        assert!(s.state.terminal.view(Panel::Shells).shown() && s.state.terminal.focused());
         assert_eq!(tab(&s, id).label(), "Test: foo_test.rb");
         assert_eq!(tab(&s, id).reuse(), Some("tests"));
         assert!(tab(&s, id).exit().is_none());
@@ -1162,7 +1135,7 @@ mod tests {
         let mut empty = sh(dir.path(), "", "");
         empty.program = std::ffi::OsString::new();
         assert!(s.run_in_terminal(empty, "y").is_err());
-        assert_eq!(tab(&s, s.state.terminal.active.unwrap()).label(), "sh");
+        assert_eq!(tab(&s, s.state.terminal.active_id().unwrap()).label(), "sh");
 
         // Stop asks first, as for a shell, and ends the program.
         s.dispatch(Command::Terminal(T::Activate(id)));
@@ -1186,6 +1159,105 @@ mod tests {
         settle(&mut s, |s| tab(s, id).exit().is_some());
         assert!(text(&s).contains("second-run") && !text(&s).contains("first-run"), "{}", text(&s));
         assert!(tab(&s, id).exit().unwrap().success());
+    }
+
+    /// Two shells and two agents that wait, the second agent with the keys.
+    #[cfg(feature = "ai")]
+    fn two_panels(dir: &Path) -> (Session, [Id; 2], [Id; 2]) {
+        let mut s = session(dir);
+        s.state.settings.ai_features = true;
+        let shells = ["build", "serve"].map(|label| s.run_in_terminal(sh(dir, "exec cat", label), "").unwrap().0);
+        let agents = [(); 2].map(|()| { s.run_agent(sh(dir, "exec cat", "Claude Code"), "claude"); s.state.terminal.active_id().unwrap() });
+        settle(&mut s, |s| s.state.terminal.tabs.iter().all(|t| t.running && t.frame.is_some()));
+        (s, shells, agents)
+    }
+    #[cfg(feature = "ai")]
+    fn labels(s: &Session, panel: Panel) -> Vec<&str> { s.state.terminal.view(panel).tabs().map(|t| t.label()).collect() }
+
+    #[cfg(feature = "ai")]
+    #[test]
+    fn the_agents_have_a_panel_of_their_own_with_its_own_tab_in_front() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, shells, agents) = two_panels(dir.path());
+        let has_keys = |s: &Session| s.state.terminal.focused().then(|| s.state.terminal.active().unwrap().id());
+        let front = |s: &Session, panel| s.state.terminal.view(panel).active().map(|t| t.id());
+        assert_eq!((labels(&s, Panel::Shells), labels(&s, Panel::Agents)), (vec!["build", "serve"], vec!["Claude Code", "Claude Code 2"]));
+        assert_eq!(has_keys(&s), Some(agents[1]));
+        for wanted in [agents[0], agents[1]] {
+            s.dispatch(Command::Terminal(T::Next { backwards: false }));
+            assert_eq!((has_keys(&s), front(&s, Panel::Shells)), (Some(wanted), Some(shells[1])), "the next tab of the same panel");
+        }
+        s.dispatch(Command::Terminal(T::Show(Panel::Shells)));
+        s.dispatch(Command::Terminal(T::Next { backwards: true }));
+        assert_eq!((has_keys(&s), front(&s, Panel::Agents)), (Some(shells[0]), Some(agents[1])));
+        // A heading's buttons are about their own panel.
+        for panel in Panel::ALL { assert_eq!(s.panel_disabled(panel, CommandId::NextTerminal), None); }
+
+        // Its last tab closed, the agents' panel goes, and the keys are the editor's until the user takes them back.
+        for agent in [agents[1], agents[0]] {
+            s.dispatch(Command::Terminal(T::Activate(agent)));
+            s.dispatch(Command::Terminal(T::Close));
+            let ticket = s.state.terminal.prompt().unwrap().ticket;
+            s.dispatch(Command::Terminal(T::Confirm { ticket, accept: true }));
+        }
+        assert!(!s.state.terminal.view(Panel::Agents).shown() && s.state.terminal.view(Panel::Shells).shown());
+        assert_eq!((has_keys(&s), s.state.terminal.active().unwrap().id()), (None, shells[0]));
+        assert!(s.panel_disabled(Panel::Agents, CommandId::CloseTerminal).is_some() && s.disabled(CommandId::CloseTerminal).is_none());
+    }
+
+    #[cfg(feature = "ai")]
+    #[test]
+    fn the_pointer_and_the_layout_reach_a_tab_that_has_no_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, shells, agents) = two_panels(dir.path());
+        s.dispatch(Command::Terminal(T::Show(Panel::Shells)));
+        let columns = |s: &Session, id| tab(s, id).frame().unwrap().columns;
+        let before = columns(&s, shells[1]);
+        s.dispatch(Command::Terminal(T::At { id: agents[1], command: Box::new(T::Resize { columns: 47, rows: 9 }) }));
+        settle(&mut s, |s| columns(s, agents[1]) == 47);
+        assert_eq!((columns(&s, shells[1]), s.state.terminal.active_id()), (before, Some(shells[1])));
+        // What either panel shows repaints, whoever has the keys; a tab behind another or a hidden panel does not.
+        assert_eq!([shells[0], shells[1], agents[0], agents[1]].map(|id| s.state.terminal.in_front(id)), [false, true, false, true]);
+        s.dispatch(Command::Terminal(T::Hide(Panel::Agents)));
+        assert!(!s.state.terminal.in_front(agents[1]) && s.state.terminal.focused());
+        s.dispatch(Command::Terminal(T::At { id: Id(u64::MAX), command: Box::new(T::Scroll { lines: 1, local: true }) }));
+    }
+
+    #[cfg(feature = "ai")]
+    #[test]
+    fn an_empty_agent_panel_shows_without_taking_the_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = session(dir.path());
+        s.dispatch(Command::Terminal(T::Show(Panel::Agents)));
+        assert!(!s.state.terminal.any_shown(), "there is none while AI Features are off");
+        s.state.settings.ai_features = true;
+        s.dispatch(Command::Terminal(T::New));
+        let run = |s: &mut Session, id| match s.terminal_action(id) { CatalogAction::Command(command) => { s.dispatch(command); } _ => panic!("{id:?}") };
+        let visible = |s: &Session, both| Panel::ALL.map(|p| s.state.terminal.visible(p, both));
+        run(&mut s, CommandId::ShowAgentPanel);
+        assert!(!s.state.terminal.focused() && s.state.terminal.view(Panel::Agents).active().is_none());
+        assert_eq!((visible(&s, true), visible(&s, false)), ([true, true], [false, true]), "in a narrow window the one used last");
+        // The first press brings back the panel that another may cover, the next hides it.
+        run(&mut s, CommandId::ShowTerminal);
+        assert_eq!((visible(&s, true), visible(&s, false)), ([true, true], [true, false]));
+        run(&mut s, CommandId::ShowTerminal);
+        assert_eq!((visible(&s, true), visible(&s, false)), ([false, true], [false, true]));
+        run(&mut s, CommandId::ShowAgentPanel);
+        assert_eq!(visible(&s, true), [false, false]);
+    }
+
+    #[cfg(feature = "ai")]
+    #[test]
+    fn find_ends_when_the_keys_go_to_the_other_panel() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut s, ..) = two_panels(dir.path());
+        s.dispatch(Command::Terminal(T::Find));
+        s.dispatch(Command::Terminal(T::Text("abc".into())));
+        assert_eq!((s.state.terminal.view(Panel::Agents).find(), s.state.terminal.view(Panel::Shells).find()), (Some("abc"), None));
+        s.dispatch(Command::Terminal(T::Hide(Panel::Shells)));
+        assert_eq!(s.state.terminal.find(), Some("abc"), "the other panel's coming and going leaves it");
+        s.dispatch(Command::Terminal(T::Show(Panel::Shells)));
+        assert_eq!(s.state.terminal.find(), None);
     }
 
     #[test]
