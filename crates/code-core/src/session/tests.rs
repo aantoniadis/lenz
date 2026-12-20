@@ -43,6 +43,8 @@ mod problems;
 #[cfg(all(feature = "ai", unix))]
 mod canvas;
 #[cfg(all(feature = "ai", unix))]
+mod canvas_states;
+#[cfg(all(feature = "ai", unix))]
 mod companion;
 #[cfg(all(feature = "ai", unix))]
 mod walk;

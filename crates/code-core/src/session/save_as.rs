@@ -71,7 +71,7 @@ impl Session {
         let effect = Effect { repaint: true, copy: None, ..Effect::default() };
         if let Some(why) = self.save_as_disabled(tab) { self.state.messages.push(why.into()); return effect; }
         #[cfg(feature = "ai")]
-        let canvas = self.state.canvas_of(tab).map(|view| view.canvas().to_save()).map(|(canvas, without)| (canvas.text(), without));
+        let canvas = self.state.canvas_whole(tab).map(|canvas| canvas.to_save()).map(|(canvas, without)| (canvas.text(), without));
         #[cfg(feature = "ai")]
         let path = if canvas.is_some() { canvas_files::with_suffix(&path) } else { path };
         match self.save_as_target(tab, &path) {

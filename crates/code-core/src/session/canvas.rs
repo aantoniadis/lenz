@@ -4,7 +4,7 @@
 //! nothing about it is restored or sent to a server. Its file, where it has one, is the business of `canvas_files`.
 use super::*;
 use crate::agent::canvas::chart::is_code;
-use crate::agent::canvas::{mark_of, marks, one_row, visible, CanvasId, CanvasView, Drawn, Here, LineSpans, Painted, Paints, Snippet, Step, Text, MAX_CANVASES};
+use crate::agent::canvas::{mark_of, one_row, visible, CanvasId, CanvasView, Drawn, LineSpans, Painted, Paints, Snippet, Step, Text, MAX_CANVASES};
 use crate::text::SnapshotKey;
 use lenz_agent::canvas::Kind;
 use lenz_agent::anchor::Snapshot;
@@ -28,6 +28,10 @@ pub enum CanvasCommand {
     ShowAll,
     /// Opens every stop, or closes them all.
     ExpandAll,
+    /// Shows the state with that number: the code as it is, or as it will be.
+    State(usize),
+    /// Shows the next state, after the last one the first.
+    NextState,
 }
 
 /// The canvas in front in a pane.
@@ -83,6 +87,7 @@ fn command_of(id: CommandId) -> Option<CanvasCommand> {
         CommandId::CanvasOnlyLine => CanvasCommand::OnlyLine,
         CommandId::CanvasShowAll => CanvasCommand::ShowAll,
         CommandId::CanvasExpandAll => CanvasCommand::ExpandAll,
+        CommandId::CanvasSwitchState => CanvasCommand::NextState,
         _ => return None,
     })
 }
@@ -144,6 +149,12 @@ impl State {
     /// Whether the keys of the files panel are a canvas's.
     pub fn canvas_active(&self) -> bool { self.active().is_some_and(Tab::is_canvas) }
 
+    /// The document tab `tab` shows, with every state.
+    pub(super) fn canvas_whole(&self, tab: TabId) -> Option<&lenz_agent::canvas::Canvas> {
+        let id = self.tabs.iter().find(|t| t.id == tab)?.canvas_id()?;
+        self.drawn.iter().find(|c| c.id == *id).map(Drawn::whole)
+    }
+
     pub(super) fn canvas_view(&self, id: &CanvasId) -> Option<&CanvasView> { self.drawn.iter().find(|c| c.id == *id).map(|c| &c.view) }
 
     pub(super) fn canvas_view_mut(&mut self, id: &CanvasId) -> Option<&mut CanvasView> { self.drawn.iter_mut().find(|c| c.id == *id).map(|c| &mut c.view) }
@@ -170,6 +181,7 @@ impl Session {
             CanvasCommand::Hide => view.alone().then_some("The last stop stays"),
             CanvasCommand::OnlyLine => (!view.others()).then_some("There is only one line"),
             CanvasCommand::ShowAll => (view.hidden() == 0 && !view.stepping()).then_some("Nothing is hidden"),
+            CanvasCommand::State(_) | CanvasCommand::NextState => view.states().is_empty().then_some("This canvas shows the code only as it is"),
         }
     }
 
@@ -185,6 +197,14 @@ impl Session {
         if let (Some(_), CanvasCommand::Step(step)) = (&walks, command) { return self.walk(WalkCommand::Step(step)); }
         let walking = walks.is_some();
         let Some(of) = walks.or_else(|| self.state.canvas_meant().cloned()) else { return Effect::default() };
+        if let CanvasCommand::State(_) | CanvasCommand::NextState = command {
+            let Some(drawn) = self.state.drawn.iter_mut().find(|c| c.id == of) else { return Effect::default() };
+            let next = (drawn.view.state() + 1) % drawn.view.states().len().max(1);
+            if !drawn.show(if let CanvasCommand::State(state) = command { state } else { next }) { return Effect::default(); }
+            self.drop_value();
+            // What is planned is in no file.
+            return if walking { self.walk(WalkCommand::ShowAsCanvas) } else { repaint };
+        }
         let Some(view) = self.state.canvas_view_mut(&of) else { return Effect::default() };
         match command {
             CanvasCommand::Step(step) => if !view.step(step) { return Effect::default(); },
@@ -194,6 +214,7 @@ impl Session {
             CanvasCommand::OnlyLine => view.only_line(),
             CanvasCommand::ShowAll => view.show_all(),
             CanvasCommand::ExpandAll => view.expand_all(),
+            CanvasCommand::State(_) | CanvasCommand::NextState => {}
         }
         repaint
     }
@@ -212,6 +233,7 @@ impl Session {
             "l" => CanvasCommand::OnlyLine,
             "a" => CanvasCommand::ShowAll,
             "e" => CanvasCommand::ExpandAll,
+            "s" => CanvasCommand::NextState,
             "f" => return Some(Command::Walk(WalkCommand::ShowInFiles)),
             "enter" => return Some(Command::OpenCanvasCode),
             _ => return None,
@@ -377,19 +399,11 @@ impl Session {
 
     /// Checks the stops in the files `touched` names against the code as it is now, which `code` keeps for the next one.
     pub(super) fn canvas_check(&mut self, of: &CanvasId, touched: &dyn Fn(&str) -> bool, code: &mut Option<Once>) -> bool {
-        let uses = self.state.canvas_view(of).is_some_and(|v| v.canvas().nodes.iter().filter_map(|n| n.at.as_ref()).any(|at| touched(&at.file)));
+        let uses = self.state.drawn.iter().find(|c| c.id == *of).is_some_and(|c| c.whole().nodes.iter().filter_map(|n| n.at.as_ref()).any(|at| touched(&at.file)));
         if !uses { return false; }
         if code.is_none() { *code = self.code_now(); }
         let Some(code) = &*code else { return false };
-        let Some(drawn) = self.state.drawn.iter_mut().find(|c| c.id == *of) else { return false };
-        drawn.view.canvas().refresh(&mut drawn.checked, touched, code);
-        let mut fresh = marks(drawn.view.canvas(), &drawn.checked);
-        for (stop, node) in fresh.stops.iter_mut().zip(&drawn.view.canvas().nodes) {
-            if node.at.as_ref().is_some_and(|at| stop.here == Here::Changed && code.text(&at.file).is_none()) { stop.here = Here::Gone; }
-        }
-        let changed = drawn.view.mark(fresh);
-        drawn.view.want_code();
-        changed
+        self.state.drawn.iter_mut().find(|c| c.id == *of).is_some_and(|drawn| drawn.check(touched, code))
     }
 
     /// Gives the canvases on screen the code of their open stops.

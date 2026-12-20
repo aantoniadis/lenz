@@ -23,7 +23,7 @@ fn priced(id: &str, title: &str) -> serde_json::Value {
 }
 
 /// `shop` in Ruby, with cart.rb open.
-fn cart() -> F {
+pub(super) fn cart() -> F {
     let mut f = fixture();
     let root = f.root("shop");
     std::fs::create_dir_all(root.join("lib")).unwrap();
@@ -35,7 +35,7 @@ fn cart() -> F {
 }
 
 /// Draws `all`; nothing opens by itself.
-fn draw(f: &mut F, all: Vec<serde_json::Value>) { for drawing in all { let (said, refused) = f.shows(drawing); assert!(!refused, "{said}"); } }
+pub(super) fn draw(f: &mut F, all: Vec<serde_json::Value>) { for drawing in all { let (said, refused) = f.shows(drawing); assert!(!refused, "{said}"); } }
 
 /// The same project with `all` drawn and a tab for each, the last one in front.
 fn drawn(all: Vec<serde_json::Value>) -> F {
@@ -47,30 +47,30 @@ fn drawn(all: Vec<serde_json::Value>) -> F {
 
 fn id(name: &str) -> CanvasId { CanvasId(name.into()) }
 
-fn show(s: &mut Session, name: &str) { s.dispatch(Command::ShowCanvas(id(name))); }
+pub(super) fn show(s: &mut Session, name: &str) { s.dispatch(Command::ShowCanvas(id(name))); }
 
-fn run(s: &mut Session, command: CanvasCommand) -> Effect { s.dispatch(Command::Canvas(command)) }
+pub(super) fn run(s: &mut Session, command: CanvasCommand) -> Effect { s.dispatch(Command::Canvas(command)) }
 
 fn tabs(s: &Session) -> Vec<String> { s.state().tabs().iter().map(Tab::title).collect() }
 
 fn front(s: &Session) -> String { s.state().active().map(Tab::title).unwrap_or_default() }
 
-fn seen(s: &Session) -> &CanvasView { s.state().canvas().expect("a canvas is open") }
+pub(super) fn seen(s: &Session) -> &CanvasView { s.state().canvas().expect("a canvas is open") }
 
 fn row(v: &CanvasView, id: &str) -> usize { (0..v.rows()).find(|row| v.node(*row).is_some_and(|n| n.id == id)).unwrap_or_else(|| panic!("no stop {id}")) }
 
-fn select(s: &mut Session, id: &str) { let row = row(seen(s), id); run(s, CanvasCommand::Select(row)); }
+pub(super) fn select(s: &mut Session, id: &str) { let row = row(seen(s), id); run(s, CanvasCommand::Select(row)); }
 
-fn on(s: &Session) -> &str { let v = seen(s); &v.node(v.at()).expect("a stop").id }
+pub(super) fn on(s: &Session) -> &str { let v = seen(s); &v.node(v.at()).expect("a stop").id }
 
-fn here(s: &Session, id: &str) -> Here { let v = seen(s); v.stop(row(v, id)).expect("a stop").here }
+pub(super) fn here(s: &Session, id: &str) -> Here { let v = seen(s); v.stop(row(v, id)).expect("a stop").here }
 
 /// The code `id` shows: its first line and its lines.
-fn snippet(s: &Session, id: &str) -> Option<(u32, Vec<String>)> { let v = seen(s); v.snippets().iter().find(|c| c.row == row(v, id)).map(|c| (c.first, c.lines.clone())) }
+pub(super) fn snippet(s: &Session, id: &str) -> Option<(u32, Vec<String>)> { let v = seen(s); v.snippets().iter().find(|c| c.row == row(v, id)).map(|c| (c.first, c.lines.clone())) }
 
-fn colours(s: &Session, id: &str) -> Vec<Vec<(std::ops::Range<usize>, Capture)>> { let v = seen(s); v.snippets().iter().find(|c| c.row == row(v, id)).map(|c| c.spans.clone()).unwrap_or_default() }
+pub(super) fn colours(s: &Session, id: &str) -> Vec<Vec<(std::ops::Range<usize>, Capture)>> { let v = seen(s); v.snippets().iter().find(|c| c.row == row(v, id)).map(|c| c.spans.clone()).unwrap_or_default() }
 
-fn edit(s: &mut Session, from: &str, to: &str) {
+pub(super) fn edit(s: &mut Session, from: &str, to: &str) {
     let tab = s.state().active().unwrap().id();
     let source = s.state().source(tab).unwrap();
     let (text, expected) = (source.copy_range(0..source.len_bytes()).unwrap(), source.key());
@@ -122,7 +122,7 @@ fn a_canvas_keeps_its_tab_and_what_the_user_did_when_it_is_drawn_again() {
 fn said(s: &Session) -> &str { s.state().messages.last().map_or("", |m| m) }
 
 /// Save As, and what was said once it was done.
-fn save_as(f: &mut F, path: PathBuf) -> String {
+pub(super) fn save_as(f: &mut F, path: PathBuf) -> String {
     let tab = f.s.state().active().unwrap().id();
     f.s.dispatch(Command::SaveAs { tab, path });
     settle(&mut f.s, |s| s.canvas_saving.is_none());

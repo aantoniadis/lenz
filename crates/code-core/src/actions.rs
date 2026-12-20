@@ -278,13 +278,13 @@ impl Session {
             CommandId::ShowValue => Command::ShowValue(None),
             #[cfg(feature = "ai")]
             CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
-            | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasExpandAll => match crate::session::Session::canvas_command_of(id) {
+            | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasExpandAll | CommandId::CanvasSwitchState => match crate::session::Session::canvas_command_of(id) {
                 Some(command) => Command::Canvas(command),
                 None => return CatalogAction::Disabled("Not a canvas command"),
             },
             #[cfg(not(feature = "ai"))]
             CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
-            | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasExpandAll | CommandId::OpenCanvasCode | CommandId::ShowInFiles | CommandId::ShowAsCanvas | CommandId::CloseWalkthrough | CommandId::ShowValue => return CatalogAction::Disabled(crate::session::NO_AI),
+            | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasExpandAll | CommandId::CanvasSwitchState | CommandId::OpenCanvasCode | CommandId::ShowInFiles | CommandId::ShowAsCanvas | CommandId::CloseWalkthrough | CommandId::ShowValue => return CatalogAction::Disabled(crate::session::NO_AI),
             CommandId::CloseWindow => return CatalogAction::Interface(InterfaceAction::CloseWindow),
             CommandId::QuitAll => return CatalogAction::Interface(InterfaceAction::QuitAll),
             CommandId::NewWindow => return CatalogAction::Interface(InterfaceAction::NewWindow),
@@ -746,7 +746,7 @@ impl CommandId {
             Self::ConfigureSqlMetadata | Self::ConnectSqlMetadata | Self::RefreshSqlMetadata | Self::DisconnectSqlMetadata => return G::Metadata,
             Self::SqlDialect | Self::SqlDialectPostgreSql | Self::SqlDialectDuckDb | Self::SqlDialectSqlite | Self::SqlDialectFollowProject | Self::ProjectSqlDialectPostgreSql | Self::ProjectSqlDialectDuckDb | Self::ProjectSqlDialectSqlite | Self::ProjectSqlDialectUnset => return G::Dialect,
             Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => return G::Keybindings,
-            Self::GoToCanvas | Self::OpenCanvasCode | Self::ShowInFiles | Self::ShowAsCanvas | Self::CloseWalkthrough | Self::ShowValue | Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasExpandAll => return G::Canvas,
+            Self::GoToCanvas | Self::OpenCanvasCode | Self::ShowInFiles | Self::ShowAsCanvas | Self::CloseWalkthrough | Self::ShowValue | Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasExpandAll | Self::CanvasSwitchState => return G::Canvas,
             Self::AskClaudeAboutEntry => return G::Explorer,
             _ => {}
         }
@@ -793,7 +793,7 @@ impl CommandId {
             Self::RunTestAtCaret | Self::RunTestsInFile | Self::RunTestsInDirectory | Self::RerunTests | Self::RerunFailedTests | Self::StopTestRun | Self::ShowTestDifference
             | Self::ShowTestResults | Self::NextTestFailure | Self::PreviousTestFailure | Self::RunLocalChangesTests | Self::RunBranchChangesTests
             | Self::OpenDiffOnMismatch => G::Run,
-            Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasExpandAll
+            Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasExpandAll | Self::CanvasSwitchState
             | Self::GoToCanvas | Self::OpenCanvasCode | Self::ShowInFiles | Self::ShowAsCanvas | Self::CloseWalkthrough | Self::ShowValue => G::Navigate,
             Self::ChooseTheme | Self::About | Self::AiFeatures | Self::CloseWindow | Self::QuitAll
             | Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => G::Application,
@@ -807,7 +807,7 @@ impl CommandId {
     /// without the `ai` feature. The setting's own command is not one: it is how they are turned on.
     pub fn is_ai(self) -> bool {
         matches!(self, Self::StartClaudeCode | Self::StartPi | Self::StartAgent | Self::ShowAgentPanel | Self::MoveAgentPanel | Self::AgentPanelLeft | Self::AgentPanelRight | Self::AgentPanelBottom | Self::WidenAgentPanel | Self::NarrowAgentPanel | Self::FocusAgent | Self::AskClaudeAboutThis | Self::AskClaudeAboutEntry
-            | Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasExpandAll
+            | Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasExpandAll | Self::CanvasSwitchState
             | Self::GoToCanvas | Self::OpenCanvasCode | Self::ShowInFiles | Self::ShowAsCanvas | Self::CloseWalkthrough | Self::ShowValue)
     }
 

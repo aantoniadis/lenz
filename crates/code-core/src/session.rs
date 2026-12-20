@@ -1060,6 +1060,8 @@ pub enum CommandId {
     CanvasShowAll,
     /// Open every stop of the canvas, or close them all.
     CanvasExpandAll,
+    /// Show the canvas's code as it will be, or as it is.
+    CanvasSwitchState,
     /// Brings the canvas used last to the front with the keys; from a canvas, the next one.
     GoToCanvas,
     /// Open the code of the canvas's stop.
@@ -1308,7 +1310,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 333] = [
+    pub const ALL: [CommandId; 334] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1481,6 +1483,7 @@ impl CommandId {
         Self::CanvasOnlyLine,
         Self::CanvasShowAll,
         Self::CanvasExpandAll,
+        Self::CanvasSwitchState,
         Self::GoToCanvas,
         Self::OpenCanvasCode,
         Self::ShowInFiles,
@@ -1809,6 +1812,7 @@ impl CommandId {
             Self::CanvasOnlyLine => "Show Only This Line",
             Self::CanvasShowAll => "Show All Stops",
             Self::CanvasExpandAll => "Expand or Collapse All Stops",
+            Self::CanvasSwitchState => "Switch Between Now and After",
             Self::GoToCanvas => "Go to Canvas",
             Self::OpenCanvasCode => "Go to Code",
             Self::ShowInFiles => "Show in Files",
@@ -4525,7 +4529,7 @@ impl Session {
             CommandId::RelativeLineNumbers | CommandId::InlineBlame | CommandId::AlwaysSelectOpenedFile | CommandId::MacWordMotion | CommandId::SaveOnLeave | CommandId::NameLetterSearch | CommandId::RankNearbyFiles | CommandId::VimMode | CommandId::StatusDetails | CommandId::FindFile | CommandId::SearchEverywhere | CommandId::FindSymbol | CommandId::FindAction | CommandId::Open | CommandId::OpenFolder | CommandId::ChooseTheme | CommandId::About | CommandId::AiFeatures | CommandId::NewWindow | CommandId::CloseWindow | CommandId::QuitAll => None,
             CommandId::StartClaudeCode | CommandId::StartPi | CommandId::StartAgent | CommandId::AskClaudeAboutThis | CommandId::AskClaudeAboutEntry => self.companion_disabled(id),
             CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
-            | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasExpandAll | CommandId::OpenCanvasCode | CommandId::GoToCanvas => self.canvas_disabled(id),
+            | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasExpandAll | CommandId::CanvasSwitchState | CommandId::OpenCanvasCode | CommandId::GoToCanvas => self.canvas_disabled(id),
             CommandId::ShowInFiles | CommandId::ShowAsCanvas | CommandId::CloseWalkthrough | CommandId::ShowValue => self.walk_disabled(id),
             CommandId::SplitRight => (self.state.settings.split == Some(Split::Columns)).then_some("Already split side by side"),
             CommandId::SplitDown => (self.state.settings.split == Some(Split::Rows)).then_some("Already split one above the other"),

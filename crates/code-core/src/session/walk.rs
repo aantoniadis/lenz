@@ -162,7 +162,9 @@ impl Session {
             .or_else(|| state.canvas_meant().cloned())
             .or_else(|| self.closed_canvas())
             .or_else(|| state.drawn.last().map(|c| c.id.clone())).ok_or(canvas_work::NO_CANVAS)?;
-        state.canvas_view(&of).and_then(walk::near).map(|_| of).ok_or("No step of this canvas is in a file")
+        let view = state.canvas_view(&of);
+        if view.is_some_and(CanvasView::planned) { return Err("The planned code is in no file yet"); }
+        view.and_then(walk::near).map(|_| of).ok_or("No step of this canvas is in a file")
     }
 
     /// The pane a canvas's steps show in: not over the canvas in front when the window is split.
@@ -242,11 +244,11 @@ impl Session {
 
     pub(super) fn step_path(&self, file: &str) -> Option<PathBuf> { lenz_agent::anchor::project_path(self.state.project.as_ref()?.root(), file).ok() }
 
-    /// After each input: the Walkthrough ends with its canvas, stays in a pane there is, and comes to its line in a file that
+    /// After each input: the Walkthrough ends with its canvas and where that shows what is planned, stays in a pane there is, and comes to its line in a file that
     /// was read late.
     pub(super) fn walk_watch(&mut self) -> bool {
         let Some(walk) = &self.state.walk else { return false };
-        if self.state.canvas_view(&walk.of).is_none() { self.state.walk = None; return true; }
+        if self.state.canvas_view(&walk.of).is_none_or(CanvasView::planned) { self.state.walk = None; return true; }
         let pane = if self.state.settings.split.is_some() { walk.pane } else { self.state.focused };
         let (moved, late) = (pane != walk.pane, walk.late);
         let path = late.then(|| self.state.walk_view().and_then(|v| v.place(v.at())).and_then(|(file, ..)| self.step_path(file))).flatten();

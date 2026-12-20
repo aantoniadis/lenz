@@ -5,9 +5,9 @@ use std::collections::{BTreeMap, HashSet};
 use super::canvas::{flowed, named, one_row, CanvasView, Here, Step};
 use crate::agent_marks::{Exit, FileWalk, Jump, Mark, Note, Segment, When};
 
-/// Where step `row` is, unless it is hidden or has no code: its file and its first line, from 0.
+/// Where step `row` is, unless it is hidden or has no code: its file and its first line, from 0. What is planned is in no file.
 fn place(view: &CanvasView, row: usize) -> Option<(&str, usize)> {
-    if view.is_hidden(row) { return None; }
+    if view.planned() || view.is_hidden(row) { return None; }
     view.place(row).map(|(file, first, _)| (file, first.saturating_sub(1) as usize))
 }
 

@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 pub use lenz_agent::canvas::Canvas;
-use lenz_agent::canvas::{Checked, Drawing, EdgeKind, Evidence, Kind, Node};
+use lenz_agent::canvas::{Change, Checked, Drawing, EdgeKind, Evidence, Kind, Node, Stage};
 use lenz_agent::anchor::{Fresh, Snapshot};
 use lenz_content::highlight::Capture;
 use lenz_content::wrap;
@@ -40,50 +40,143 @@ const LONG: usize = 40;
 /// No line of code has room for more letters of a value at its end.
 const WIDEST: usize = 1000;
 
-/// A drawing Claude made, laid out and checked on the worker that took it, and what the user did with it.
+/// A drawing Claude made, laid out in each of its states and checked on the worker that took it, and what the user did with it.
 #[derive(Clone, Debug)]
 pub struct Drawn {
     pub id: CanvasId,
-    pub checked: Checked,
+    /// The document, with every state.
+    whole: Arc<Canvas>,
+    checked: Checked,
+    /// By node of the document: the files of these are gone.
+    gone: HashSet<usize>,
+    /// By node of the document, where its changed lines were when another state took the place of the one it shows in.
+    kept: HashMap<usize, [u32; 2]>,
+    stages: Vec<Staged>,
     pub view: CanvasView,
+}
+
+/// One state of a drawing, ready to show.
+#[derive(Clone, Debug)]
+struct Staged {
+    canvas: Arc<Canvas>,
+    layout: Layout,
+    nodes: Vec<usize>,
+    changes: Vec<Change>,
+    ways: Vec<Option<usize>>,
+    /// The colours it had when it showed last.
+    paints: Paints,
+}
+
+impl Staged {
+    fn of(whole: &Canvas, state: usize) -> Result<Staged, String> {
+        let Stage { canvas, nodes, changes, ways } = whole.stage(state);
+        let layout = lines::layout(&canvas);
+        if layout.wide > MAX_LANES {
+            let place = if whole.states.len() < 2 { String::new() } else { format!(" in {}", whole.states.get(state).map_or("", |s| &s.id)) };
+            return Err(format!("it needs {} lines side by side{place}, and a reader can follow {MAX_LANES}; leave out side ways or draw two canvases", layout.wide));
+        }
+        Ok(Staged { canvas: Arc::new(canvas), layout, nodes, changes, ways, paints: Paints::default() })
+    }
+
+    /// Its marks, from what is known of the document.
+    fn marks(&self, checked: &Checked, gone: &HashSet<usize>) -> Marks {
+        let mut marks = marks(&self.canvas, &checked.part(&self.nodes, &self.ways));
+        marks.planned = self.ways.iter().map(Option::is_none).collect();
+        for (stop, (change, node)) in marks.stops.iter_mut().zip(self.changes.iter().zip(&self.nodes)) {
+            stop.change = *change;
+            if stop.here == Here::Changed && gone.contains(node) { stop.here = Here::Gone; }
+        }
+        marks
+    }
 }
 
 impl Drawn {
     /// Takes `drawing`, or says why it cannot be shown.
     pub fn take(drawing: Drawing, snapshot: &dyn Snapshot, evidence: &dyn Evidence) -> Result<Drawn, String> {
-        let Drawing { id, canvas } = drawing;
-        let layout = lines::layout(&canvas);
-        if layout.wide > MAX_LANES {
-            return Err(format!("it needs {} lines side by side, and a reader can follow {MAX_LANES}; leave out side ways or draw two canvases", layout.wide));
-        }
-        let checked = canvas.checked(snapshot, evidence);
-        let marks = marks(&canvas, &checked);
-        Ok(Drawn { id: CanvasId(id), checked, view: CanvasView::new(Arc::new(canvas), layout, marks) })
+        let Drawing { id, canvas: whole } = drawing;
+        let now = Staged::of(&whole, 0)?;
+        let checked = whole.checked(snapshot, evidence);
+        let view = CanvasView::new(now.canvas.clone(), now.layout.clone(), now.marks(&checked, &HashSet::new()));
+        let mut stages = vec![now];
+        for state in 1..whole.states.len() { stages.push(Staged::of(&whole, state)?); }
+        let mut drawn = Drawn { id: CanvasId(id), whole: Arc::new(whole), checked, gone: HashSet::new(), kept: HashMap::new(), stages, view };
+        drawn.view.elsewhere = drawn.elsewhere(0);
+        Ok(drawn)
     }
 
-    /// Drawn again under its name: what the user did with it stays.
+    /// The document, with every state.
+    pub fn whole(&self) -> &Canvas { &self.whole }
+
+    /// Drawn again under its name: what the user did with it stays, in the state they are in where there still is one.
     pub fn again(&mut self, new: Drawn) {
-        let CanvasView { canvas, layout, marks, .. } = new.view;
-        self.view.redraw(canvas, layout, marks);
-        self.checked = new.checked;
+        let was = self.whole.states.get(self.view.state).map(|s| &s.id);
+        let state = new.whole.states.iter().take(new.stages.len()).position(|s| Some(&s.id) == was).unwrap_or(0);
+        Drawn { whole: self.whole, checked: self.checked, gone: self.gone, kept: self.kept, stages: self.stages, .. } = new;
+        self.enter(state);
+        let there = |id: &String| self.whole.nodes.iter().any(|n| n.id == *id);
+        self.view.away.open.retain(there);
+        self.view.away.hidden.retain(there);
+    }
+
+    /// Shows another state: the user stays on their stop, and what they opened and hid stays so. False when that one shows, or
+    /// there is none.
+    pub fn show(&mut self, state: usize) -> bool {
+        if state == self.view.state || state >= self.stages.len() { return false; }
+        if let Some(left) = self.stages.get_mut(self.view.state) {
+            left.paints = std::mem::take(&mut self.view.paints).found();
+            self.kept.extend(self.view.kept.iter().filter_map(|(i, at)| Some((*left.nodes.get(*i)?, *at))));
+        }
+        self.enter(state);
+        true
+    }
+
+    fn enter(&mut self, state: usize) {
+        let elsewhere = self.elsewhere(state);
+        let Some(stage) = self.stages.get_mut(state) else { return };
+        let marks = stage.marks(&self.checked, &self.gone);
+        self.view.redraw(stage.canvas.clone(), stage.layout.clone(), marks);
+        (self.view.state, self.view.elsewhere, self.view.paints) = (state, elsewhere, std::mem::take(&mut stage.paints));
+        for (i, at) in &mut self.view.kept { if let Some(was) = stage.nodes.get(*i).and_then(|node| self.kept.get(node)) { *at = *was; } }
+    }
+
+    /// The stops that are not in that state, by their ids.
+    fn elsewhere(&self, state: usize) -> Vec<String> {
+        let here = self.stages.get(state).map_or(&[][..], |stage| &stage.nodes);
+        self.whole.nodes.iter().enumerate().filter(|(i, _)| !here.contains(i)).map(|(_, n)| n.id.clone()).collect()
+    }
+
+    /// Checks the stops in the files `touched` names against the code as it is now. False when that changes nothing of what shows.
+    pub fn check(&mut self, touched: &dyn Fn(&str) -> bool, code: &dyn Snapshot) -> bool {
+        self.whole.refresh(&mut self.checked, touched, code);
+        let stale = |i: usize| self.checked.fresh.get(i).copied().flatten() == Some(Fresh::Stale);
+        self.gone = self.whole.nodes.iter().enumerate().filter(|(i, n)| stale(*i) && n.at.as_ref().is_some_and(|at| code.text(&at.file).is_none())).map(|(i, _)| i).collect();
+        let Some(stage) = self.stages.get(self.view.state) else { return false };
+        let changed = self.view.mark(stage.marks(&self.checked, &self.gone));
+        self.view.want_code();
+        changed
     }
 
     /// What the agent is told of it; `doubts` are the ways to look at again ([`Canvas::doubts`]).
     pub fn shown(&self, doubts: &[String]) -> String {
         let files: HashSet<&str> = self.view.canvas.nodes.iter().filter_map(|n| n.at.as_ref()).map(|at| at.file.as_str()).collect();
         let of = match files.len() { 0 => String::new(), 1 => " in 1 file".into(), n => format!(" in {n} files") };
-        format!("Shown in Lenz: {}{of}.{}Show again under the same id to change it.", self.steps(), self.confirmed(doubts))
+        let states = match self.view.states().as_slice() { [] => String::new(), all @ [first, ..] => format!(", in the states {}; the user sees {first} first", all.join(" and ")) };
+        format!("Shown in Lenz: {}{of}{states}.{}Show again under the same id to change it.", self.count(), self.confirmed(doubts))
     }
 
-    /// `6 steps`, without those that only say how another one ends; with no way between them they are notes.
-    pub fn steps(&self) -> String {
+    /// `6 steps`, without those that only say how another one ends, and the states there are.
+    pub fn steps(&self) -> String { [self.count(), self.view.states().join(" and ")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ") }
+
+    /// With no way between them they are notes.
+    fn count(&self) -> String {
         let (n, what) = (self.view.rows(), if self.view.canvas.edges.is_empty() { "note" } else { "step" });
         format!("{n} {what}{}", if n == 1 { "" } else { "s" })
     }
 
-    /// What the project confirms of it, and what it lacks, with a space or a line's end around it.
+    /// What the project confirms of it, and what it lacks, with a space or a line's end around it: of the code as it is.
     fn confirmed(&self, doubts: &[String]) -> String {
-        let (solid, ways) = (self.checked.solid.iter().filter(|solid| **solid).count(), self.checked.solid.len());
+        let now = self.stages.first().map_or_else(Marks::default, |now| now.marks(&self.checked, &self.gone)).solid;
+        let (solid, ways) = (now.iter().filter(|solid| **solid).count(), now.len());
         let confirms = match ways {
             0 => String::new(),
             _ if solid == ways => " Lenz confirms every way.".into(),
@@ -122,6 +215,8 @@ pub struct Stop {
     /// The agent says that a run printed the value; else it is an example.
     pub from_run: bool,
     pub here: Here,
+    /// What the state that shows makes of it.
+    pub change: Change,
 }
 
 /// What Lenz knows of a canvas beyond its document.
@@ -129,6 +224,8 @@ pub struct Stop {
 pub struct Marks {
     /// By edge: the project confirms it.
     pub solid: Vec<bool>,
+    /// By edge: it is in none of the code yet.
+    pub planned: Vec<bool>,
     /// By node.
     pub stops: Vec<Stop>,
 }
@@ -147,7 +244,8 @@ pub fn marks(canvas: &Canvas, checked: &Checked) -> Marks {
     };
     Marks {
         solid: (0..canvas.edges.len()).map(|i| checked.solid.get(i).copied().unwrap_or(false)).collect(),
-        stops: canvas.nodes.iter().enumerate().map(|(i, node)| Stop { changes: node.before.is_some() && node.after.is_some(), value: value(node), from_run: node.from_run, here: here((i, node)) }).collect(),
+        planned: vec![false; canvas.edges.len()],
+        stops: canvas.nodes.iter().enumerate().map(|(i, node)| Stop { changes: node.before.is_some() && node.after.is_some(), value: value(node), from_run: node.from_run, here: here((i, node)), change: Change::Same }).collect(),
     }
 }
 
@@ -189,6 +287,12 @@ impl Paints {
         asked.1 = lines;
         true
     }
+
+    /// Those a worker has found: the others have to be asked for again.
+    fn found(mut self) -> Paints {
+        self.0.retain(|_, (_, lines)| !lines.is_empty());
+        self
+    }
 }
 
 /// What tells a text from another one.
@@ -225,6 +329,15 @@ impl Snippet {
     }
 }
 
+/// What the user did with stops that are not in the state that shows, by their ids.
+#[derive(Clone, Debug, Default)]
+struct Away {
+    open: HashSet<String>,
+    hidden: HashSet<String>,
+    /// The stop they were on, and whether they had closed it: there they come back to, unless they go on to another one.
+    at: Option<(String, bool)>,
+}
+
 /// One canvas and what the user did with it. Stops are told by their row, the one numbering there is: hiding or opening one
 /// changes no other's.
 #[derive(Clone, Debug)]
@@ -250,6 +363,11 @@ pub struct CanvasView {
     hidden: HashSet<usize>,
     /// By node, where the lines are that read differently now.
     kept: HashMap<usize, [u32; 2]>,
+    /// Which of its states shows.
+    state: usize,
+    /// The stops that are only in others, by their ids.
+    elsewhere: Vec<String>,
+    away: Away,
     generation: u64,
 }
 
@@ -267,25 +385,48 @@ impl CanvasView {
     pub fn new(canvas: Arc<Canvas>, layout: Layout, marks: Marks) -> CanvasView {
         let asked = canvas.asked.as_ref().and_then(|id| layout.order.iter().position(|i| canvas.nodes.get(*i).is_some_and(|n| n.id == *id)));
         let kept = kept(&canvas, &marks, |i| canvas.nodes.get(i)?.at.as_ref().map(|at| at.lines));
-        CanvasView { kept, canvas, layout, marks, snippets: Vec::new(), values: Vec::new(), titles: Vec::new(), paints: Paints::default(), wants: true, at: asked.unwrap_or(0), stepping: false, open: HashSet::new(), closed: false, hidden: HashSet::new(), generation: 0 }
+        CanvasView { kept, canvas, layout, marks, snippets: Vec::new(), values: Vec::new(), titles: Vec::new(), paints: Paints::default(), wants: true, at: asked.unwrap_or(0), stepping: false, open: HashSet::new(), closed: false, hidden: HashSet::new(), state: 0, elsewhere: Vec::new(), away: Away::default(), generation: 0 }
     }
 
     /// Shows the canvas as it is now. What is open and hidden and where the user is stays, by the stops' ids; from a stop that
     /// is gone the user comes to the nearest one left.
     pub fn redraw(&mut self, canvas: Arc<Canvas>, layout: Layout, marks: Marks) {
-        let now = |row: usize| { let id = &self.node(row)?.id; layout.order.iter().position(|i| canvas.nodes.get(*i).is_some_and(|n| n.id == *id)) };
-        let open = self.open.iter().filter_map(|row| now(*row)).collect();
-        let mut hidden: HashSet<usize> = self.hidden.iter().filter_map(|row| now(*row)).collect();
+        let row_of = |id: &str| layout.order.iter().position(|i| canvas.nodes.get(*i).is_some_and(|n| n.id == id));
+        let now = |row: usize| row_of(&self.node(row)?.id);
+        // Those that show now by their row, and the others by their id.
+        let sort = |rows: &HashSet<usize>, away: &HashSet<String>| {
+            let (mut here, mut gone) = (HashSet::new(), HashSet::new());
+            for id in rows.iter().filter_map(|row| Some(&self.node(*row)?.id)).chain(away) { match row_of(id) { Some(row) => { here.insert(row); } None => { gone.insert(id.clone()); } } }
+            (here, gone)
+        };
+        let ((open, away_open), (mut hidden, away_hidden)) = (sort(&self.open, &self.away.open), sort(&self.hidden, &self.away.hidden));
         if hidden.len() >= layout.order.len() { hidden.clear(); }
         let stays = now(self.at).is_some();
         let mut near: Vec<usize> = (0..self.rows()).collect();
         near.sort_by_key(|row| (row.abs_diff(self.at), *row));
         let at = near.into_iter().filter_map(now).find(|row| !hidden.contains(row)).or_else(|| (0..layout.order.len()).find(|row| !hidden.contains(row)));
+        let back = self.away.at.as_ref().and_then(|(id, closed)| Some((row_of(id).filter(|row| !hidden.contains(row))?, *closed)));
+        let (at, closed, left) = match back {
+            Some((row, closed)) => (Some(row), closed, None),
+            None => (at, self.closed && stays, self.away.at.clone().or_else(|| self.node(self.at).filter(|_| !stays).map(|n| (n.id.clone(), self.closed)))),
+        };
+        let away = Away { open: away_open, hidden: away_hidden, at: left };
         let kept = kept(&canvas, &marks, |i| canvas.nodes.get(i)?.at.as_ref().map(|at| at.lines));
-        *self = CanvasView { kept, canvas, layout, marks, snippets: Vec::new(), values: Vec::new(), titles: Vec::new(), paints: Paints::default(), wants: true, at: at.unwrap_or(0), stepping: self.stepping, open, closed: self.closed && stays, hidden, generation: self.generation + 1 };
+        *self = CanvasView { kept, canvas, layout, marks, snippets: Vec::new(), values: Vec::new(), titles: Vec::new(), paints: Paints::default(), wants: true, at: at.unwrap_or(0), stepping: self.stepping, open, closed, hidden, state: 0, elsewhere: Vec::new(), away, generation: self.generation + 1 };
     }
 
+    /// The canvas as it is in the state that shows.
     pub fn canvas(&self) -> &Arc<Canvas> { &self.canvas }
+
+    /// What the switch says for each state; nothing for a canvas of the code as it is.
+    pub fn states(&self) -> Vec<String> {
+        if self.canvas.states.len() < 2 { return Vec::new(); }
+        self.canvas.states.iter().map(|s| one_row(s.label.as_ref().unwrap_or(&s.id))).collect()
+    }
+    pub fn state(&self) -> usize { self.state }
+    /// Whether it shows code as it will be.
+    pub fn planned(&self) -> bool { self.state > 0 }
+
     pub fn marks(&self) -> &Marks { &self.marks }
     pub fn snippets(&self) -> &[Snippet] { &self.snippets }
     pub fn values(&self) -> &[Snippet] { &self.values }
@@ -393,7 +534,7 @@ impl CanvasView {
     }
 
     fn go(&mut self, row: usize) {
-        (self.at, self.closed, self.wants) = (row, false, true);
+        (self.at, self.closed, self.away.at, self.wants) = (row, false, None, true);
         self.generation += 1;
     }
 
@@ -416,6 +557,8 @@ impl CanvasView {
     pub fn expand_all(&mut self) {
         let opens = !self.all_open();
         self.open = if opens { (0..self.rows()).collect() } else { HashSet::new() };
+        self.away.open = if opens { self.elsewhere.iter().cloned().collect() } else { HashSet::new() };
+        if let Some((_, closed)) = &mut self.away.at { *closed = !opens; }
         (self.closed, self.stepping, self.wants) = (!opens, self.stepping && !opens, true);
         self.generation += 1;
     }
@@ -438,6 +581,7 @@ impl CanvasView {
     /// Shows every stop again, and none recedes.
     pub fn show_all(&mut self) {
         self.hidden.clear();
+        self.away.hidden.clear();
         (self.stepping, self.wants) = (false, true);
         self.generation += 1;
     }
@@ -507,12 +651,14 @@ impl CanvasView {
 
     /// Why a stop has no code to go to.
     pub fn code_off(&self, row: usize) -> Option<&'static str> {
-        match self.stop(row).map_or(Here::Nowhere, |s| s.here) { Here::Nowhere => Some("This stop has no code"), Here::Gone => Some("The code of this stop is gone"), _ => None }
+        let stop = self.stop(row);
+        match stop.map_or(Here::Nowhere, |s| s.here) { Here::Nowhere if stop.is_some_and(|s| s.change == Change::New) => Some("This code is not written yet"), Here::Nowhere => Some("This stop has no code"), Here::Gone => Some("The code of this stop is gone"), _ => None }
     }
 
     /// The values of the stops in `file`, each at its line: while stepping those up to the stop the user is on. The last stop of
-    /// a line tells; one whose code changed tells nothing.
+    /// a line tells; one whose code changed tells nothing, and neither does code that is planned.
     pub fn chips(&self, file: &str) -> Vec<Chip> {
+        if self.planned() { return Vec::new(); }
         let most = if self.stepping { self.at + 1 } else { self.rows() };
         let mut chips: Vec<Chip> = Vec::new();
         for row in 0..most {

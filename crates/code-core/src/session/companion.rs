@@ -222,7 +222,7 @@ impl Session {
         Some(match self.state.arrived() {
             None => ClaudeStatus::Ready(last.agent.name()),
             // With another canvas in front, Show in Files means that one.
-            Some(of) if self.to_files() == Ok(of.clone()) => ClaudeStatus::NewWalkthrough(who),
+            Some(of) if self.to_files() == Ok(of.clone()) && self.state.canvas_view(&of).is_some_and(|v| v.states().is_empty()) => ClaudeStatus::NewWalkthrough(who),
             Some(_) => ClaudeStatus::NewCanvas(who),
         })
     }
@@ -362,8 +362,8 @@ impl Session {
         });
     }
 
-    /// Keeps what an agent shows, and says so. While the user is in the terminal its first step opens; one who is in the editor
-    /// keeps their place.
+    /// Keeps what an agent shows, and says so. While the user is in the terminal its first step opens, or the canvas itself when
+    /// it shows what is planned: that is in no file. One who is in the editor keeps their place.
     pub(super) fn claude_shows(&mut self, project: u64, by: Agent, drawn: Drawn, said: String, reply: Reply<Result<String, String>>) -> Effect {
         if self.state.project.as_ref().map(Project::generation) != Some(project) { reply.send(Err(ANOTHER.into())); return Effect::default(); }
         if self.companion.door.is_none() { reply.send(Err(OFF.into())); return Effect::default(); }
@@ -375,9 +375,14 @@ impl Session {
         // Edits since the worker read the files count when it opens.
         if self.state.canvas_tab(&id).is_some() { self.open_canvas(id.clone(), false); }
         let walks = self.state.walk.as_ref().is_some_and(|w| w.of == id);
-        let seen = walks || (0..2).any(|pane| self.state.shown(pane).and_then(Tab::canvas_id) == Some(&id));
+        let plan = self.state.canvas_view(&id).is_some_and(|v| !v.states().is_empty());
+        let seen = walks && !plan || (0..2).any(|pane| self.state.shown(pane).and_then(Tab::canvas_id) == Some(&id));
         if !seen { (self.state.arrived, self.companion.showed) = (Some(id.clone()), Some(by)); }
-        if self.state.terminal.focused() && (walks || !seen) { let pane = self.walk_pane(); self.start_walk(id, pane); }
+        if self.state.terminal.focused() && plan && !seen {
+            if walks { self.state.walk = None; }
+            self.open_canvas(id, true);
+        }
+        else if self.state.terminal.focused() && (walks || !seen) { let pane = self.walk_pane(); self.start_walk(id, pane); }
         else if walks { self.canvas_check(&id, &|_| true, &mut None); }
         self.notice(news)
     }
