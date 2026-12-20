@@ -1,6 +1,6 @@
 //! A canvas: what Claude draws to show how code works, as a document of meaning only. Lenz lays it out, colours it and
 //! works out each time it opens one which parts the project confirms, so a canvas cannot claim that itself.
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -8,6 +8,9 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::anchor::{Anchor, Check, Fresh, Lines, Pinned, Snapshot, kept_hash, mentions, not_there, outside, project_relative, short_name, span, written};
+
+mod states;
+pub use states::{Change, MAX_STATES, Stage};
 
 const VERSION: u32 = 1;
 pub const MAX_BYTES: usize = 1 << 20;
@@ -49,7 +52,7 @@ pub struct Canvas {
     #[serde(default)]
     pub shape: Shape,
     pub title: String,
-    #[schemars(skip)]
+    /// For a change that is planned: first the code as it is now, then as it will be. The user switches between them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub states: Vec<State>,
     /// What travels, when it is more than one thing; the main one first.
@@ -63,13 +66,12 @@ pub struct Canvas {
     pub edges: Vec<Edge>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct State {
     pub id: String,
+    /// What its switch says: Now, After.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    #[serde(default)]
-    pub planned: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -102,6 +104,23 @@ pub struct Node {
     /// `value`, or `before` and `after`, were printed by a run of this code. Without it Lenz calls them an example.
     #[serde(default, skip_serializing_if = "std::ops::Not::not", deserialize_with = "truth")]
     pub from_run: bool,
+    /// The states this stop is in, when not in all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "names")]
+    pub states: Vec<String>,
+    /// By the id of a later state, what is different there.
+    #[serde(default, rename = "in", skip_serializing_if = "BTreeMap::is_empty")]
+    pub differs: BTreeMap<String, Differs>,
+}
+
+/// What a planned state changes about a stop that is there already.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Differs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<Code>,
 }
 
 impl Node {
@@ -121,6 +140,9 @@ pub struct Edge {
     pub kind: Option<EdgeKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<At>,
+    /// The states this way is in, when not in all that have both its stops.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "names")]
+    pub states: Vec<String>,
 }
 
 /// What happens to a value on a way.
@@ -207,6 +229,14 @@ fn said<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
 /// `true` or `false`, in quotes too.
 fn truth<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
     match said(d)?.as_deref() { Some("true") => Ok(true), None | Some("false") => Ok(false), Some(other) => Err(D::Error::custom(format!("from_run is true or false, not {other}"))) }
+}
+
+/// Ids, or one alone.
+fn names<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Given { One(String), Many(Vec<String>) }
+    Ok(match Option::<Given>::deserialize(d)? { None => Vec::new(), Some(Given::One(name)) => vec![name], Some(Given::Many(names)) => names })
 }
 
 /// `[8, 21]`, or the one line as `[8]` or `8`.
@@ -307,7 +337,6 @@ fn examine(canvas: &mut Canvas, problems: &mut Problems, mut places: Option<Plac
         Shape::Map => problems.add("shape", "map is not drawn yet; draw it as steps"),
         Shape::Code => problems.add("shape", "code is not drawn yet; draw it as steps"),
     }
-    if canvas.states.len() > 1 { problems.add("states", "a canvas shows one state for now; draw the code as it is, and as it will be under a second id"); }
     problems.text("title", &canvas.title, usize::MAX);
     if canvas.nodes.is_empty() { problems.add("nodes", "a canvas needs at least one stop"); }
     let crowded = problems.0.len();
@@ -323,7 +352,7 @@ fn examine(canvas: &mut Canvas, problems: &mut Problems, mut places: Option<Plac
         if ids.insert(node.id.clone(), i).is_some() { problems.add(&format!("{place}.id"), format!("{} is used by another node", node.id)); }
         if node.kind == Kind::Group { problems.add(&format!("{place}.kind"), "groups are not drawn yet; give each stop a node of its own"); }
         if [&node.title, &node.text].into_iter().flatten().all(|t| t.trim().is_empty()) { problems.add(&place, "a stop needs a title or a text"); }
-        if let Some(code) = &mut node.code && !code.text.contains('\n') { code.text = code.text.replace("\\n", "\n"); }
+        for code in node.code.iter_mut().chain(node.differs.values_mut().filter_map(|d| d.code.as_mut())) { if !code.text.contains('\n') { code.text = code.text.replace("\\n", "\n"); } }
         if let Some(at) = &mut node.at { pin(at, format!("{place}.at"), problems); }
     }
     if let Some(asked) = &canvas.asked && !ids.contains_key(asked) { problems.add("asked", format!("{asked} is not a node's id")); }
@@ -344,6 +373,7 @@ fn examine(canvas: &mut Canvas, problems: &mut Problems, mut places: Option<Plac
         }
         if let Some(at) = &mut edge.at { pin(at, format!("{place}.at"), problems); }
     }
+    states::examine(canvas, problems);
 }
 
 /// Whether `at` can be a place of the project at all.
@@ -470,6 +500,7 @@ impl Canvas {
         let now = |anchor: Anchor, fresh: Option<Fresh>| match fresh { Some(Fresh::Moved { start, end }) => Anchor { start, end, ..anchor }, _ => anchor };
         let stop = |id: &str| self.nodes.iter().zip(&fresh).find(|(n, _)| n.id == id);
         let solid = self.edges.iter().map(|edge| {
+            if !self.holds(edge, 0) { return false; }
             let (Some((from, its)), Some((to, theirs))) = (stop(&edge.from), stop(&edge.to)) else { return false };
             let (Some(a), Some(b)) = (&from.at, &to.at) else { return false };
             let place = edge.at.as_ref().map(|at| now(at.anchor(None), check.adopt(&at.anchor(None), at.hash.as_deref()).map(|found| found.1)));
@@ -494,7 +525,7 @@ impl Canvas {
         let holds = |a: &Declared, b: &Declared| a.lines.start <= b.lines.start && b.lines.end <= a.lines.end;
         let stop = |id: &str| self.nodes.iter().find(|n| n.id == id);
         let said = |node: &Node| node.title.clone().or_else(|| node.at.as_ref()?.name.clone()).unwrap_or_else(|| node.id.clone());
-        self.edges.iter().zip(&checked.solid).enumerate().filter(|(_, (_, solid))| !**solid).filter_map(|(i, (edge, _))| {
+        self.edges.iter().zip(&checked.solid).enumerate().filter(|(_, (edge, solid))| !**solid && self.holds(edge, 0)).filter_map(|(i, (edge, _))| {
             let (from, to) = (stop(&edge.from)?, stop(&edge.to)?);
             let (leads, next) = (edge.at.as_ref().or(from.at.as_ref())?, to.at.as_ref()?);
             from.at.as_ref()?;
@@ -546,10 +577,10 @@ def checkout(cart):
     return amount
 ";
 
-    fn files() -> Files { Files::new(&[("shop/cart.py", CART), ("shop/checkout.py", CHECKOUT), (".git/config", "[core]\n")]) }
+    pub(super) fn files() -> Files { Files::new(&[("shop/cart.py", CART), ("shop/checkout.py", CHECKOUT), (".git/config", "[core]\n")]) }
 
     /// What an index of the two files above knows, and calls as they are written.
-    struct Index(Files);
+    pub(super) struct Index(pub(super) Files);
     impl Evidence for Index {
         fn edge(&self, from: &Anchor, to: &Anchor, at: Option<&Anchor>, kind: EdgeKind) -> bool {
             kind == EdgeKind::Assigned && from.symbol.as_deref() == Some("qty") && to.symbol.as_deref() == Some("capped") && at.is_none()
@@ -582,8 +613,8 @@ def checkout(cart):
 
     /// `good()` with `change` made to its canvas.
     fn with(change: impl FnOnce(&mut Json)) -> Json { let mut doc = good(); change(&mut doc["canvas"]); doc }
-    fn checked(doc: &Json) -> Result<Drawing, Refusal> { check(&doc.to_string(), &files(), &Index(files())) }
-    fn refused(doc: &Json) -> Vec<String> { checked(doc).expect_err(&doc.to_string()).0 }
+    pub(super) fn checked(doc: &Json) -> Result<Drawing, Refusal> { check(&doc.to_string(), &files(), &Index(files())) }
+    pub(super) fn refused(doc: &Json) -> Vec<String> { checked(doc).expect_err(&doc.to_string()).0 }
 
     #[test]
     fn a_canvas_of_steps_is_taken_and_its_lines_are_pinned() {
@@ -654,8 +685,6 @@ def checkout(cart):
             (with(|c| c["version"] = json!(2)), "version: this Lenz draws version 1, not 2"),
             (with(|c| c["shape"] = json!("map")), "shape: map is not drawn yet; draw it as steps"),
             (with(|c| c["shape"] = json!("code")), "shape: code is not drawn yet; draw it as steps"),
-            (with(|c| c["states"] = json!([{ "id": "now" }, { "id": "after", "planned": true }])),
-                "states: a canvas shows one state for now; draw the code as it is, and as it will be under a second id"),
             (node(2, json!({ "id": "charged", "kind": "group", "title": "Paying" })), "nodes[2].kind: groups are not drawn yet; give each stop a node of its own"),
             (node(2, json!({ "id": "charged", "title": " " })), "nodes[2]: a stop needs a title or a text"),
             (place("price", [4, 6]), "nodes[1].at: lines 4-6 are in Cart::add, not price"),
@@ -851,7 +880,7 @@ def checkout(cart):
     #[test]
     fn the_schema_offers_only_what_is_drawn() {
         let schema = schema().to_string();
-        for absent in ["\"hash\"", "\"states\"", "\"map\"", "\"group\""] { assert!(!schema.contains(absent), "{absent} in {schema}"); }
-        for there in ["\"steps\"", "\"note\"", "\"lines\"", "\"asked\"", "\"before\"", "\"merged\""] { assert!(schema.contains(there), "{there}"); }
+        for absent in ["\"hash\"", "\"map\"", "\"group\""] { assert!(!schema.contains(absent), "{absent} in {schema}"); }
+        for there in ["\"steps\"", "\"note\"", "\"lines\"", "\"asked\"", "\"before\"", "\"merged\"", "\"states\"", "\"in\""] { assert!(schema.contains(there), "{there}"); }
     }
 }
