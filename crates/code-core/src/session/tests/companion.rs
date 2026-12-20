@@ -359,7 +359,7 @@ fn selected(note: Option<Value>) -> (String, String, [u64; 4]) {
     (name, of["text"].as_str().unwrap().into(), [&start["line"], &start["character"], &end["line"], &end["character"]].map(|n| n.as_u64().unwrap()))
 }
 
-fn mentioned(note: Option<Value>) -> (PathBuf, Option<(u64, u64)>) {
+pub(super) fn mentioned(note: Option<Value>) -> (PathBuf, Option<(u64, u64)>) {
     let note = note.expect("a note");
     assert_eq!(note["method"], "at_mentioned");
     let of = &note["params"];
@@ -367,7 +367,7 @@ fn mentioned(note: Option<Value>) -> (PathBuf, Option<(u64, u64)>) {
 }
 
 /// Types over a range of the file in front.
-fn type_over(s: &mut Session, range: std::ops::Range<usize>, text: &str) {
+pub(super) fn type_over(s: &mut Session, range: std::ops::Range<usize>, text: &str) {
     let (tab, expected) = (s.state().active().unwrap().id(), s.state().current_source().unwrap().key());
     s.dispatch(Command::Edit { tab, expected, edits: vec![crate::text::TextEdit { range, text: text.into() }], kind: crate::text::EditKind::Replace });
 }
@@ -609,15 +609,11 @@ fn unsaved_files_are_named_with_a_prompt() {
     let outside = f.root("other/cart.py");
     open(&mut f.s, Command::OpenRetained(outside), "cart.py");
     type_over(&mut f.s, 0..0, "y = 2\n");
-    let (claude, two) = asked(&mut f, claude);
+    let (_, two) = asked(&mut f, claude);
     let said = |answer: &Value| answer["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_owned();
     assert_eq!(said(&two), "These files have unsaved edits in Lenz, so the saved text you read differs from what the user sees: a.py, b.py.");
-    for n in 0..21 {
-        f.opens(&format!("n{n}.txt"), "one\n");
-        type_over(&mut f.s, 0..0, "two\n");
-    }
-    let (_, many) = asked(&mut f, claude);
-    assert!(said(&many).ends_with("n16.txt, n17.txt and 3 more."), "{}", said(&many));
+    let many = crate::session::companion_work::said_unsaved((0..23).map(|n| format!("n{n}.txt")).collect());
+    assert!(many.ends_with("n18.txt, n19.txt and 3 more."), "{many}");
 }
 
 #[test]

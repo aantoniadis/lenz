@@ -133,7 +133,12 @@ mod result_tab;
 #[path = "session/canvas.rs"]
 mod canvas_work;
 #[cfg(feature = "ai")]
+#[path = "session/walk.rs"]
+mod walk_work;
+#[cfg(feature = "ai")]
 pub use canvas_work::{CanvasCommand, CanvasPane};
+#[cfg(feature = "ai")]
+pub use walk_work::{Walk, WalkCommand, WalkHead};
 #[cfg(all(feature = "ai", any(test, feature = "test-support")))]
 pub use canvas_work::canvas_demo;
 #[cfg(feature = "ai")]
@@ -810,6 +815,9 @@ pub enum Command {
     /// Opens the code of the canvas's stop, or of the Sketch's selected line.
     #[cfg(feature = "ai")]
     OpenResultCode,
+    /// The Walkthrough: a canvas's steps in the files themselves.
+    #[cfg(feature = "ai")]
+    Walk(WalkCommand),
     /// Sketch for Case…: the Case picker, a Case's run, Compare and the panel's actions ([`State::sketch`]).
     #[cfg(feature = "ai")]
     Sketch(SketchCommand),
@@ -1139,6 +1147,12 @@ pub enum CommandId {
     FocusAgentPanel,
     /// Open the code of the canvas's stop, or of what the Sketch's selected line came from.
     OpenResultCode,
+    /// Show the canvas's steps in the files themselves, as a Walkthrough.
+    ShowInFiles,
+    /// Show the Walkthrough's steps as a canvas.
+    ShowAsCanvas,
+    /// End the Walkthrough; its canvas stays.
+    CloseWalkthrough,
     /// Sketch the method at the caret for a Case: Lenz proposes Cases, the user picks or types one.
     SketchCase,
     /// Sketch the class (module, Bash file) at the caret for one state of its fields.
@@ -1424,7 +1438,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 354] = [
+    pub const ALL: [CommandId; 357] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1598,6 +1612,9 @@ impl CommandId {
         Self::CloseLineage,
         Self::FocusAgentPanel,
         Self::OpenResultCode,
+        Self::ShowInFiles,
+        Self::ShowAsCanvas,
+        Self::CloseWalkthrough,
         Self::SketchCase,
         Self::SketchClass,
         Self::SketchCompare,
@@ -1938,6 +1955,9 @@ impl CommandId {
             Self::CloseLineage => "Close Lineage",
             Self::FocusAgentPanel => "Go to Canvas or Sketch",
             Self::OpenResultCode => "Go to Code",
+            Self::ShowInFiles => "Show in Files",
+            Self::ShowAsCanvas => "Show as Canvas",
+            Self::CloseWalkthrough => "Close Walkthrough",
             Self::SketchCase => "Sketch for Case…",
             Self::SketchClass => "Sketch Class for State…",
             Self::SketchCompare => "Compare Cases…",
@@ -2645,6 +2665,12 @@ pub struct State {
     used_results: Vec<crate::tabs::ResultOf>,
     #[cfg(feature = "ai")]
     closed_canvas: Option<crate::agent::canvas::CanvasId>,
+    /// What Claude Code showed last, until the user has seen it.
+    #[cfg(feature = "ai")]
+    arrived: Option<crate::agent::canvas::CanvasId>,
+    /// The canvas whose steps the files show.
+    #[cfg(feature = "ai")]
+    walk: Option<Walk>,
     /// What Claude Code in the terminal showed, the one used last at the end.
     #[cfg(feature = "ai")]
     drawn: Vec<crate::agent::canvas::Drawn>,
@@ -3684,12 +3710,15 @@ impl State {
         use crate::agent::chat::rows::{lit, quiet, Value};
         use crate::tabs::ResultOf;
         let mut marks = crate::agent_marks::AgentMarks::default();
-        let Some(meant) = self.result_meant() else { return marks };
+        // The files in the Walkthrough's pane show its canvas, whatever else a command means.
+        let walk = self.walk.as_ref().filter(|w| self.tabs.iter().any(|t| t.id == tab && t.pane == w.pane));
+        let Some(meant) = walk.map(|w| &w.of).or_else(|| self.result_meant()) else { return marks };
         let p = self.palette();
         marks.ground = lit(p, p.bg);
         // The marks are those of the result a command means: a canvas's stop and values, or the trace's, or the Sketch's.
-        let drawn = match meant { ResultOf::Canvas(_) => self.canvas().zip(self.project_file_of(tab)), ResultOf::Trace(_) | ResultOf::Sketch(_) => None };
+        let drawn = match meant { ResultOf::Canvas(_) => self.canvas_view(meant).zip(self.project_file_of(tab)), ResultOf::Trace(_) | ResultOf::Sketch(_) => None };
         let (traced, sketched) = (matches!(meant, ResultOf::Trace(_)), matches!(meant, ResultOf::Sketch(_)));
+        if walk.is_some() && let Some((view, file)) = self.canvas_view(meant).zip(self.project_file_of(tab)) { marks.walk = crate::agent::walk::file_walk(view, &file); }
         marks.step = match &drawn {
             Some((view, file)) => view.place(view.at()).filter(|(at, ..)| at == file).map(|(_, line, _)| line.saturating_sub(1) as usize),
             None if traced => self.lineage_pointer(tab),
@@ -4458,6 +4487,10 @@ impl Session {
                 #[cfg(feature = "ai")]
                 closed_canvas: None,
                 #[cfg(feature = "ai")]
+                arrived: None,
+                #[cfg(feature = "ai")]
+                walk: None,
+                #[cfg(feature = "ai")]
                 drawn: Vec::new(),
                 #[cfg(feature = "ai")]
                 chat_list: None,
@@ -4804,6 +4837,13 @@ impl Session {
     /// Without Lenz's terminal there is no Claude Code in it.
     #[cfg(not(all(feature = "ai", unix)))]
     fn companion_disabled(&self, _: CommandId) -> Option<&'static str> { Some(if cfg!(feature = "ai") { "Lenz's terminal does not run on Windows yet" } else { NO_AI }) }
+    #[cfg(all(feature = "ai", not(unix)))]
+    fn ask_claude_step(&mut self) -> Effect { Effect::default() }
+    #[cfg(not(feature = "ai"))]
+    fn walk_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
+    /// Whether a command's keys are Lenz's while the terminal has them; every other key goes to its program.
+    #[cfg(not(feature = "ai"))]
+    pub fn passes_terminal(&self, id: CommandId) -> bool { id.passes_terminal_focus() }
     #[cfg(not(all(feature = "ai", unix)))]
     fn start_claude(&mut self) -> Effect { Effect::default() }
     #[cfg(not(all(feature = "ai", unix)))]
@@ -4886,6 +4926,7 @@ impl Session {
             | CommandId::CancelLineage | CommandId::CloseLineage => self.lineage_disabled(id),
             CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
             | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasAttachStop | CommandId::OpenResultCode | CommandId::FocusAgentPanel => self.canvas_disabled(id),
+            CommandId::ShowInFiles | CommandId::ShowAsCanvas | CommandId::CloseWalkthrough => self.walk_disabled(id),
             CommandId::SketchCase | CommandId::SketchClass | CommandId::SketchCompare | CommandId::SketchEndCompare | CommandId::SketchFold | CommandId::CancelSketch | CommandId::CloseSketch => self.sketch_disabled(id),
             CommandId::RecordValues | CommandId::CancelRecording | CommandId::RecordingPreviousHit | CommandId::RecordingNextHit => self.recording_disabled(id),
             CommandId::AiChat | CommandId::ChatAddSelection | CommandId::ChatAddExplorerEntry | CommandId::ChatNew | CommandId::ChatList | CommandId::ChatDelete | CommandId::ChatDeleteAll | CommandId::CancelChat | CommandId::ChatCopyAnswer | CommandId::ChatCopySelection | CommandId::ChatApplyChanges | CommandId::ChatUndoChanges | CommandId::ChatAtOnce
@@ -7727,6 +7768,8 @@ impl Session {
             Command::ShowResult { next } => self.show_used(next),
             #[cfg(feature = "ai")]
             Command::OpenResultCode => self.open_result_code(),
+            #[cfg(feature = "ai")]
+            Command::Walk(command) => self.walk(command),
             #[cfg(feature = "ai")]
             Command::Sketch(command) => self.sketch(command),
             #[cfg(feature = "ai")]

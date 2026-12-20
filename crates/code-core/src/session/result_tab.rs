@@ -13,9 +13,11 @@ pub(super) fn spaced(line: &str) -> String { line.replace('\t', "    ") }
 const NO_STEP: &str = "Select a stop or a line first";
 
 impl State {
-    /// The results with a tab, the one a command means first: the active tab's, then the other pane's, then the one used last.
+    /// The results on hand, the one a command means first: the active tab's, the Walkthrough's, the other pane's, then those
+    /// with a tab from the one used last.
     pub(super) fn results_used(&self) -> impl Iterator<Item = &ResultOf> {
-        let shown = [self.focused, 1 - self.focused].into_iter().filter_map(|pane| self.shown(pane)?.result_of());
+        let shown = |pane| self.shown(pane).and_then(Tab::result_of);
+        let shown = [shown(self.focused), self.walk.as_ref().map(|w| &w.of), shown(1 - self.focused)].into_iter().flatten();
         let open = |of: &&ResultOf| self.tabs.iter().any(|t| t.result_of() == Some(*of));
         shown.chain(self.used_results.iter().rev().filter(open)).chain(self.tabs.iter().filter_map(Tab::result_of))
     }
@@ -82,6 +84,7 @@ impl Session {
     /// Closes every Lineage and Sketch, with what runs for them, and takes away what Claude Code showed.
     pub(super) fn close_results(&mut self) {
         self.state.drawn.clear();
+        (self.state.walk, self.state.arrived) = (None, None);
         for of in self.state.agent_results() { self.close_result(of); }
     }
 
@@ -155,6 +158,7 @@ impl Session {
             self.state.messages.push(why.into());
             return Effect { repaint: true, ..Effect::default() };
         }
+        if self.state.walk.is_some() && !self.state.result_active() { return self.open_step(); }
         let Some((file, line)) = self.result_code() else { return Effect::default() };
         let Some(root) = self.state.project.as_ref().map(|p| p.root().to_path_buf()) else { return Effect::default() };
         let Ok(path) = lenz_agent::tools::project_path(&root, &file) else { return Effect::default() };

@@ -5,7 +5,7 @@
 //! ([`Session::consent_text`]); a `claude` that connects never opens that by itself.
 use super::*;
 use super::lineage_work::NO_PROJECT_FILE;
-use crate::agent::canvas::{one_row, CanvasId, Drawn, Owner, MAX_CANVASES};
+use crate::agent::canvas::{one_row, CanvasId, CanvasView, Drawn, Owner, MAX_CANVASES};
 use crate::semantics::diagnostics::{FileDiagnostics, Severity};
 use crate::tabs::ResultOf;
 use crate::text::TextSnapshot;
@@ -102,15 +102,24 @@ fn point(text: &TextSnapshot, byte: usize) -> (u32, u32) {
     (line as u32, (units(byte) - units(text.line_range(line).map_or(byte, |r| r.start))) as u32)
 }
 
+pub(super) fn said_unsaved(mut names: Vec<String>) -> String {
+    if names.is_empty() { return String::new(); }
+    let more = names.len().saturating_sub(NAMED);
+    names.truncate(NAMED);
+    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    format!("These files have unsaved edits in Lenz, so the saved text you read differs from what the user sees: {}{more}.", names.join(", "))
+}
+
 impl State {
-    /// Keeps what Claude Code drew: in the place of the one with its name, else of the one not used longest that no pane shows.
+    /// Keeps what Claude Code drew: in the place of the one with its name, else of the one not used longest that neither a pane
+    /// nor the Walkthrough shows.
     fn keep_drawn(&mut self, mut drawn: Drawn) {
         if let Some(at) = self.drawn.iter().position(|c| c.name == drawn.name) {
             let mut old = self.drawn.remove(at);
             old.again(drawn);
             drawn = old;
         } else if self.drawn.len() >= MAX_CANVASES {
-            let shown = |c: &Drawn| (0..2).filter_map(|pane| self.shown(pane)?.result_of()).any(|of| matches!(of, ResultOf::Canvas(CanvasId { owner: Owner::Window, name }) if *name == c.name));
+            let shown = |c: &Drawn| (0..2).filter_map(|pane| self.shown(pane)?.result_of()).chain(self.walk.as_ref().map(|w| &w.of)).any(|of| matches!(of, ResultOf::Canvas(CanvasId { owner: Owner::Window, name }) if *name == c.name));
             self.drawn.remove(self.drawn.iter().position(|c| !shown(c)).unwrap_or(0));
         }
         self.drawn.push(drawn);
@@ -329,7 +338,8 @@ impl Session {
         });
     }
 
-    /// Keeps what Claude shows, and says so: nothing opens by itself.
+    /// Keeps what Claude shows, and says so. While the user is in the terminal its first step opens; one who is in the editor
+    /// keeps their place.
     pub(super) fn claude_shows(&mut self, project: u64, drawn: Drawn, reply: Reply<Result<String, String>>) -> Effect {
         if self.state.project.as_ref().map(Project::generation) != Some(project) { reply.send(Err(ANOTHER.into())); return Effect::default(); }
         if self.companion.door.is_none() || !self.companion.agreed { reply.send(Err(NOT_YET.into())); return Effect::default(); }
@@ -339,7 +349,12 @@ impl Session {
         self.state.keep_drawn(drawn);
         let of = ResultOf::Canvas(id.clone());
         // Edits since the worker read the files count when it opens.
-        if self.state.tabs().iter().any(|t| t.result_of() == Some(&of)) { self.open_canvas(id, false); }
+        if self.state.tabs().iter().any(|t| t.result_of() == Some(&of)) { self.open_canvas(id.clone(), false); }
+        let walks = self.state.walk.as_ref().is_some_and(|w| w.of == of);
+        let seen = walks || (0..2).any(|pane| self.state.shown(pane).and_then(Tab::result_of) == Some(&of));
+        if !seen { self.state.arrived = Some(id); }
+        if self.state.terminal.focused() && (walks || !seen) { let pane = self.walk_pane(); self.start_walk(of, pane); }
+        else if walks { self.canvas_check(&of, &|_| true, &mut None); }
         self.notice(news)
     }
 
@@ -363,24 +378,40 @@ impl Session {
         self.companion.told = Some(told);
     }
 
-    /// What Ask Claude is about: the explorer's entry, the step the canvas in front is on, the selected lines, or the
-    /// caret's line.
+    /// What Ask Claude is about: the explorer's entry, from the terminal the Walkthrough's step, the step the canvas in front
+    /// is on, the selected lines, or the caret's line.
     fn claude_place(&self, entry: bool) -> Result<Note, &'static str> {
         if entry { return Ok(Note::Mentioned { file: self.explorer_path().ok_or("Highlight a file or folder in the explorer")?, lines: None }); }
+        if let Some(view) = self.state.walk_view().filter(|_| self.state.terminal.focused()) { return self.step_place(view); }
         let (project, tab) = self.state.project.as_ref().zip(self.state.active()).ok_or(NO_PROJECT_FILE)?;
-        if tab.is_result() {
-            let canvas = self.state.canvas_of(tab.id()).ok_or("Nothing is drawn here yet")?;
-            let (file, first, last) = canvas.place(canvas.at()).ok_or_else(|| canvas.code_off(canvas.at()).unwrap_or("This stop has no code"))?;
-            return Ok(Note::Mentioned { file: project.root().join(file), lines: Some((first.saturating_sub(1), last.saturating_sub(1))) });
-        }
+        if tab.is_result() { return self.step_place(self.state.canvas_of(tab.id()).ok_or("Nothing is drawn here yet")?); }
         let view = self.state.view(tab.id()).filter(|view| tab.is_file() && tab.source().starts_with(project.root()) && !view.snapshot().source_meta().is_binary()).ok_or(NO_PROJECT_FILE)?;
         let (first, last) = tab.selection().map_or((tab.top_line(), tab.top_line()), |at| if at.range().is_empty() { let line = view.snapshot().line_of(at.head); (line, line) } else { view.snapshot().lines_of(at.range()) });
         Ok(Note::Mentioned { file: tab.source().to_owned(), lines: Some((first as u32, last as u32)) })
     }
 
+    /// The lines of the step a canvas is on.
+    fn step_place(&self, canvas: &CanvasView) -> Result<Note, &'static str> {
+        let project = self.state.project.as_ref().ok_or(NO_PROJECT_FILE)?;
+        let (file, first, last) = canvas.place(canvas.at()).ok_or_else(|| canvas.code_off(canvas.at()).unwrap_or("This stop has no code"))?;
+        Ok(Note::Mentioned { file: project.root().join(file), lines: Some((first.saturating_sub(1), last.saturating_sub(1))) })
+    }
+
+    /// Ask Claude About This on a note of the Walkthrough.
+    pub(super) fn ask_claude_step(&mut self) -> Effect {
+        if self.companion.connected.is_empty() { return self.notice(if self.companion.local_only { lenz_agent::policy::LOCAL_ONLY } else { NOT_CONNECTED }); }
+        let place = self.state.walk_view().map_or(Err("No Walkthrough is open"), |view| self.step_place(view));
+        self.ask_about(place)
+    }
+
     pub(super) fn ask_claude(&mut self, entry: bool) -> Effect {
         if let Some(why) = self.disabled(if entry { CommandId::AskClaudeAboutEntry } else { CommandId::AskClaudeAboutThis }) { return self.notice(why); }
-        match self.claude_place(entry) {
+        let place = self.claude_place(entry);
+        self.ask_about(place)
+    }
+
+    fn ask_about(&mut self, place: Result<Note, &'static str>) -> Effect {
+        match place {
             Ok(place) if self.companion.agreed => self.point_claude(place),
             Ok(place) => self.ask_for_claude(move |s| s.point_claude(place)),
             Err(why) => self.notice(why),
@@ -405,11 +436,7 @@ impl Session {
             let name = lenz_content::display::field_text(&name).into_owned();
             if !names.contains(&name) { names.push(name); }
         }
-        if names.is_empty() { return String::new(); }
-        let more = names.len().saturating_sub(NAMED);
-        names.truncate(NAMED);
-        let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-        format!("These files have unsaved edits in Lenz, so the saved text you read differs from what the user sees: {}{more}.", names.join(", "))
+        said_unsaved(names)
     }
 
     fn claude_problems(&mut self, file: PathBuf, disk: Option<Stamp>, reply: Reply<Vec<FileProblems>>) {

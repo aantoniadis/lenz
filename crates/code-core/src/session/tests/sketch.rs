@@ -32,8 +32,9 @@ fn project(d: &Path, files: &[(&str, &str)], line: u32, answers: Vec<String>) ->
     std::fs::create_dir_all(&root).unwrap();
     for (name, text) in files { std::fs::write(root.join(name), text).unwrap(); }
     s.dispatch(Command::OpenRoot(root.clone()));
-    // Callers are found in the files listed so far.
-    settle(&mut s, |s| s.state().project().is_some_and(|p| !p.refreshing() && matches!(p.coverage(), crate::project::Coverage::Complete(_))));
+    // Callers are found in the files listed so far, and methods once their file is in the index: until then the command is on
+    // for a method it does not know by name.
+    settle(&mut s, |s| s.state().project().is_some_and(|p| !p.refreshing() && matches!(p.coverage(), crate::project::Coverage::Complete(_))) && s.state().index_coverage().indexed >= files.len());
     let agent = scripted(answers);
     s.set_sketch_env(agent.clone(), None);
     open(&mut s, Command::Open(root.join(files[0].0)), files[0].0);

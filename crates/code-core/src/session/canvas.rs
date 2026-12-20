@@ -16,7 +16,7 @@ use lenz_agent::result::Snapshot;
 use lenz_content::highlight::{detect, parse_while};
 use std::collections::HashMap;
 
-const NO_CANVAS: &str = "Open a canvas first";
+pub(super) const NO_CANVAS: &str = "Open a canvas first";
 /// A snippet shows at most so many lines of its stop, and around a stop of one line so many before and after it.
 const MOST: u32 = 9;
 const AROUND: u32 = 2;
@@ -117,7 +117,7 @@ impl State {
     /// Which result a command means.
     pub(super) fn result_meant(&self) -> Option<&ResultOf> { self.results_used().next() }
 
-    fn canvas_view(&self, of: &ResultOf) -> Option<&CanvasView> {
+    pub(super) fn canvas_view(&self, of: &ResultOf) -> Option<&CanvasView> {
         match of {
             ResultOf::Trace(request) => self.trace(*request)?.canvas.as_ref(),
             ResultOf::Sketch(_) => None,
@@ -125,7 +125,7 @@ impl State {
         }
     }
 
-    fn canvas_view_mut(&mut self, of: &ResultOf) -> Option<&mut CanvasView> {
+    pub(super) fn canvas_view_mut(&mut self, of: &ResultOf) -> Option<&mut CanvasView> {
         match of {
             ResultOf::Trace(request) => self.trace_mut(*request)?.canvas.as_mut(),
             ResultOf::Sketch(_) => None,
@@ -144,7 +144,7 @@ impl State {
     }
 
     /// The shown chat's traces, Sketches and canvases that can be gone to, in the order of their cards, then Claude Code's.
-    fn result_cards(&self) -> Vec<ResultOf> {
+    pub(super) fn result_cards(&self) -> Vec<ResultOf> {
         let mut cards = Vec::new();
         for (chat, turn) in self.chat.iter().flat_map(|chat| chat.turns.iter().map(move |turn| (chat, turn))) {
             if let Some(card) = turn.card.as_ref().filter(|c| self.chat_card_open(c.kind, c.view) || chat.kept.iter().any(|k| k.key() == (c.kind, c.view))) { cards.push(card.kind.result(card.view)); }
@@ -171,7 +171,8 @@ impl Session {
     }
 
     fn canvas_off(&self, command: CanvasCommand) -> Option<&'static str> {
-        let Some(view) = self.state.canvas() else { return Some(NO_CANVAS) };
+        if let CanvasCommand::Step(step) = command && self.state.walk_meant() { return self.walk_step_off(step); }
+        let Some(view) = (if self.state.walk_meant() { self.state.walk_view() } else { self.state.canvas() }) else { return Some(NO_CANVAS) };
         match command {
             CanvasCommand::Step(step) => view.leads(step).is_none().then_some(match step { Step::First | Step::Back => "This is the first stop", Step::Next | Step::Last => "This is the last stop" }),
             CanvasCommand::Select(_) | CanvasCommand::Toggle => None,
@@ -189,17 +190,20 @@ impl Session {
         let repaint = Effect { repaint: true, ..Effect::default() };
         if let Some(why) = self.canvas_off(command) {
             // A held arrow key says nothing at the end of the way.
-            if matches!(command, CanvasCommand::Step(_)) && self.state.canvas().is_some() { return Effect::default(); }
+            if matches!(command, CanvasCommand::Step(_)) && (self.state.walk_meant() || self.state.canvas().is_some()) { return Effect::default(); }
             self.state.messages.push(why.into());
             return repaint;
         }
-        let Some(of) = self.state.result_meant().cloned() else { return Effect::default() };
+        let walks = self.state.walk.as_ref().filter(|_| self.state.walk_meant()).map(|w| w.of.clone());
+        if let (Some(_), CanvasCommand::Step(step)) = (&walks, command) { return self.walk(WalkCommand::Step(step)); }
+        let walking = walks.is_some();
+        let Some(of) = walks.or_else(|| self.state.result_meant().cloned()) else { return Effect::default() };
         let Some(view) = self.state.canvas_view_mut(&of) else { return Effect::default() };
         match command {
             CanvasCommand::Step(step) => if !view.step(step) { return Effect::default(); },
             CanvasCommand::Select(row) => if !view.select(row) { return Effect::default(); },
             CanvasCommand::Toggle => view.toggle(),
-            CanvasCommand::Hide => view.hide(),
+            CanvasCommand::Hide => { view.hide(); if walking { return self.open_step(); } }
             CanvasCommand::OnlyLine => view.only_line(),
             CanvasCommand::ShowAll => view.show_all(),
             CanvasCommand::Attach => {
@@ -237,6 +241,7 @@ impl Session {
     pub(super) fn open_canvas(&mut self, id: CanvasId, front: bool) -> Effect {
         let of = ResultOf::Canvas(id);
         let Some(title) = self.state.canvas_view(&of).map(|v| crate::agent::chat::rows::visible(&v.canvas().title).trim().to_owned()) else { return Effect::default() };
+        if front && self.state.arrived().as_ref() == Some(&of) { self.state.arrived = None; }
         let effect = self.place_result(&of, title, front);
         // What happened to the project while it had no tab, or while it was being drawn.
         self.canvas_check(&of, &|_| true, &mut None);
@@ -244,7 +249,7 @@ impl Session {
         effect
     }
 
-    fn used_result(&mut self, of: ResultOf) {
+    pub(super) fn used_result(&mut self, of: ResultOf) {
         if self.state.used_results.last() == Some(&of) { return; }
         if let ResultOf::Canvas(CanvasId { owner: Owner::Window, name }) = &of && let Some(at) = self.state.drawn.iter().position(|c| c.name == *name) { self.state.drawn[at..].rotate_left(1); }
         // One whose tab was closed is not meant any more.
@@ -253,9 +258,10 @@ impl Session {
     }
 
     /// The canvas whose tab was closed last, while its chat has it.
-    fn closed_canvas(&self) -> Option<CanvasId> { self.state.closed_canvas.clone().filter(|id| self.state.canvas_view(&ResultOf::Canvas(id.clone())).is_some()) }
+    pub(super) fn closed_canvas(&self) -> Option<CanvasId> { self.state.closed_canvas.clone().filter(|id| self.state.canvas_view(&ResultOf::Canvas(id.clone())).is_some()) }
 
-    /// Go to Canvas or Sketch: the one used last, else the one closed last, else the chat's newest. `next`: a result has the
+    /// Go to Canvas or Sketch: what Claude Code just showed, the Walkthrough's, the one used last, the one closed last, else the
+    /// chat's newest. `next`: a result has the
     /// keys, and the chat's next one takes its place.
     pub(super) fn show_used(&mut self, next: bool) -> Effect {
         let cards = self.state.result_cards();
@@ -264,13 +270,15 @@ impl Session {
             let from = cards.iter().position(|of| *of == active).map_or(0, |at| at + 1);
             return cards.get(from).or(cards.first()).cloned().map_or_else(Effect::default, |of| self.show_card(of));
         }
+        if let Some(of) = self.state.arrived() { return self.show_card(of); }
+        if self.state.walk_meant() { return self.walk(WalkCommand::ShowAsCanvas); }
         if let Some(of) = self.state.result_meant().cloned() { return self.show_card(of); }
         if let Some(id) = self.closed_canvas() { return self.show_canvas(id); }
         if let Some((kind, view)) = self.state.chat_closed() { return self.chat_reopen(kind, view); }
         cards.last().cloned().map_or_else(Effect::default, |card| self.show_card(card))
     }
 
-    fn show_card(&mut self, of: ResultOf) -> Effect {
+    pub(super) fn show_card(&mut self, of: ResultOf) -> Effect {
         match of {
             ResultOf::Trace(request) => self.chat_reopen(CardKind::Lineage, request),
             ResultOf::Sketch(id) => self.chat_reopen(CardKind::Sketch, id),
@@ -280,7 +288,7 @@ impl Session {
 
     /// Files or folders of the project changed on disk; `all`: any may have.
     pub(super) fn canvas_touched<'a>(&mut self, paths: impl IntoIterator<Item = &'a Path>, all: bool) {
-        let Some(root) = self.state.project.as_ref().map(|p| p.root()).filter(|_| self.state.tabs.iter().any(Tab::is_result)) else { return };
+        let Some(root) = self.state.project.as_ref().map(|p| p.root()).filter(|_| self.state.walk.is_some() || self.state.tabs.iter().any(Tab::is_result)) else { return };
         self.canvas_env.touched.extend(paths.into_iter().filter_map(|path| project_file(root, path)));
         self.canvas_env.all |= all;
     }
@@ -295,17 +303,18 @@ impl Session {
             Some(of @ ResultOf::Canvas(_)) => self.state.canvas_view(of).is_none(),
         }).map(|t| t.id).collect();
         for tab in &gone { self.close_tab(*tab); }
-        if !self.state.tabs.iter().any(Tab::is_result) {
+        let walked = self.walk_watch();
+        if self.state.walk.is_none() && !self.state.tabs.iter().any(Tab::is_result) {
             self.canvas_env = CanvasEnv::default();
             self.state.used_results.clear();
-            return !gone.is_empty();
+            return walked || !gone.is_empty();
         }
         if let Some(of) = self.state.active().and_then(Tab::result_of).cloned() { self.used_result(of); }
         self.canvas_asks();
-        let (mut repaint, mut code) = (!gone.is_empty(), None);
+        let (mut repaint, mut code) = (walked || !gone.is_empty(), None);
         if let Some((files, all)) = self.canvas_news() {
             let touched = |file: &str| all || files.iter().any(|f| file.strip_prefix(f.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')));
-            let results: Vec<ResultOf> = self.state.tabs.iter().filter_map(|t| t.result_of().cloned()).collect();
+            let results = self.results_watched();
             for of in &results {
                 repaint |= match of {
                     ResultOf::Sketch(id) => self.state.sketch_of(*id).is_some_and(|v| touched(&v.unit.file)) && self.sketch_touched(*id),
@@ -316,13 +325,20 @@ impl Session {
         repaint | self.canvas_fill(code)
     }
 
-    /// Asks the project, on a worker, what it confirms of the canvases with a tab that were kept with their chat: at once, and
+    /// The results that follow the project: those with a tab, and the Walkthrough's.
+    fn results_watched(&self) -> Vec<ResultOf> {
+        let mut all: Vec<ResultOf> = self.state.tabs.iter().filter_map(|t| t.result_of().cloned()).collect();
+        if let Some(walk) = self.state.walk.as_ref().filter(|w| !all.contains(&w.of)) { all.push(walk.of.clone()); }
+        all
+    }
+
+    /// Asks the project, on a worker, what it confirms of the canvases that were kept with their chat: at once, and
     /// again when all its functions are known, if they were not.
     fn canvas_asks(&mut self) {
-        let due: Vec<(CanvasId, Arc<Canvas>, Asks)> = self.state.tabs.iter().filter_map(|t| {
-            let Some(ResultOf::Canvas(id)) = t.result_of() else { return None };
-            let drawn = self.state.drawn(id)?;
-            (drawn.asks != Asks::Done).then(|| (id.clone(), drawn.view.canvas().clone(), drawn.asks))
+        let due: Vec<(CanvasId, Arc<Canvas>, Asks)> = self.results_watched().into_iter().filter_map(|of| {
+            let ResultOf::Canvas(id) = of else { return None };
+            let drawn = self.state.drawn(&id)?;
+            (drawn.asks != Asks::Done).then(|| (id, drawn.view.canvas().clone(), drawn.asks))
         }).collect();
         if due.is_empty() { return; }
         let index = self.state.index.coverage();

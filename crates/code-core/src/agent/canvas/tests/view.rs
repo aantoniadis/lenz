@@ -236,7 +236,7 @@ fn a_drawn_value_is_always_an_example_and_the_code_behind_a_stop_is_watched() {
     let mut v = CanvasView::new(Arc::new(canvas.clone()), lines::layout(&canvas), m.clone());
     assert_eq!((v.place(0), v.place(3)), (Some(("shop/cart.py", 9, 9)), None));
     assert_eq!(said(&v, 0)[1], "starts here · shop/cart.py:9");
-    assert_eq!(said(&v, 1)[1], "shop/cart.py:8 · Changed since");
+    assert_eq!(said(&v, 1)[1], "shop/cart.py:13 · Changed since", "beside the stop above it, which moved by five lines");
     let mut gone = m;
     gone.stops[6].here = Here::Gone;
     v.redraw(Arc::new(canvas.clone()), lines::layout(&canvas), gone);

@@ -29,6 +29,7 @@ pub(crate) mod cases;
 pub mod sketch;
 mod sites;
 pub mod wait;
+pub mod walk;
 
 /// Locations an answer collects before it stops looking (rendering shows fewer).
 const MAX_LOCATIONS: usize = 200;

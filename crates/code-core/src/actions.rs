@@ -5,6 +5,8 @@ use crate::{
     semantics::hierarchy::Direction,
     session::{Action, Command, CommandId, Session, Split},
 };
+#[cfg(feature = "ai")]
+use crate::session::WalkCommand;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CatalogAction {
@@ -279,6 +281,12 @@ impl Session {
             #[cfg(feature = "ai")]
             CommandId::OpenResultCode => Command::OpenResultCode,
             #[cfg(feature = "ai")]
+            CommandId::ShowInFiles => Command::Walk(WalkCommand::ShowInFiles),
+            #[cfg(feature = "ai")]
+            CommandId::ShowAsCanvas => Command::Walk(WalkCommand::ShowAsCanvas),
+            #[cfg(feature = "ai")]
+            CommandId::CloseWalkthrough => Command::Walk(WalkCommand::Close),
+            #[cfg(feature = "ai")]
             CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
             | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasAttachStop => match crate::session::Session::canvas_command_of(id) {
                 Some(command) => Command::Canvas(command),
@@ -288,7 +296,7 @@ impl Session {
             CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
             | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasAttachStop => return CatalogAction::Disabled(crate::session::NO_AI),
             #[cfg(not(feature = "ai"))]
-            CommandId::ReloadAgents | CommandId::OpenResultCode => return CatalogAction::Disabled(crate::session::NO_AI),
+            CommandId::ReloadAgents | CommandId::OpenResultCode | CommandId::ShowInFiles | CommandId::ShowAsCanvas | CommandId::CloseWalkthrough => return CatalogAction::Disabled(crate::session::NO_AI),
             CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore
             | CommandId::CancelLineage | CommandId::CloseLineage => {
                 #[cfg(feature = "ai")]
@@ -792,7 +800,7 @@ impl CommandId {
             Self::Keymap | Self::KeymapIntelliJ | Self::KeymapVsCode | Self::ResetKeymap => return G::Keybindings,
             Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::CancelLineage | Self::CloseLineage
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => return G::Lineage,
-            Self::FocusAgentPanel | Self::OpenResultCode | Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasAttachStop => return G::Canvas,
+            Self::FocusAgentPanel | Self::OpenResultCode | Self::ShowInFiles | Self::ShowAsCanvas | Self::CloseWalkthrough | Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasAttachStop => return G::Canvas,
             Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::SketchFold | Self::CancelSketch | Self::CloseSketch => return G::Sketch,
             Self::AiChat | Self::ChatAddSelection | Self::ChatNew | Self::ChatList | Self::ChatDelete | Self::ChatDeleteAll | Self::CancelChat | Self::ChatCopyAnswer | Self::ChatCopySelection | Self::ChatApplyChanges | Self::ChatUndoChanges | Self::ChatAtOnce | Self::WidenChat | Self::NarrowChat => return G::Chat,
             Self::ChatAddExplorerEntry | Self::AskClaudeAboutEntry => return G::Explorer,
@@ -843,7 +851,7 @@ impl CommandId {
             | Self::OpenDiffOnMismatch => G::Run,
             Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore | Self::CancelLineage | Self::CloseLineage
             | Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasAttachStop
-            | Self::FocusAgentPanel | Self::OpenResultCode | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::SketchFold | Self::CancelSketch | Self::CloseSketch
+            | Self::FocusAgentPanel | Self::OpenResultCode | Self::ShowInFiles | Self::ShowAsCanvas | Self::CloseWalkthrough | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::SketchFold | Self::CancelSketch | Self::CloseSketch
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit => G::Navigate,
             Self::AiChat | Self::ChatAddSelection | Self::ChatNew | Self::ChatList | Self::ChatDelete | Self::ChatDeleteAll | Self::CancelChat | Self::ChatCopyAnswer | Self::ChatCopySelection | Self::ChatApplyChanges | Self::ChatUndoChanges | Self::ChatAtOnce | Self::WidenChat | Self::NarrowChat => G::View,
             Self::ChatAddExplorerEntry => G::File,
@@ -861,7 +869,7 @@ impl CommandId {
         matches!(self, Self::AiAgents | Self::ReloadAgents | Self::StartClaudeCode | Self::ConnectClaudeCode | Self::AskClaudeAboutThis | Self::AskClaudeAboutEntry | Self::LineageCameFrom | Self::LineageGoesTo | Self::LineageWhyNil | Self::LineageWritesBefore
             | Self::CancelLineage | Self::CloseLineage
             | Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasAttachStop
-            | Self::FocusAgentPanel | Self::OpenResultCode | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::SketchFold | Self::CancelSketch | Self::CloseSketch
+            | Self::FocusAgentPanel | Self::OpenResultCode | Self::ShowInFiles | Self::ShowAsCanvas | Self::CloseWalkthrough | Self::SketchCase | Self::SketchClass | Self::SketchCompare | Self::SketchEndCompare | Self::SketchFold | Self::CancelSketch | Self::CloseSketch
             | Self::RecordValues | Self::CancelRecording | Self::RecordingPreviousHit | Self::RecordingNextHit
             | Self::AiChat | Self::ChatAddSelection | Self::ChatAddExplorerEntry | Self::ChatNew | Self::ChatList | Self::ChatDelete | Self::ChatDeleteAll | Self::CancelChat | Self::ChatCopyAnswer | Self::ChatCopySelection | Self::ChatApplyChanges | Self::ChatUndoChanges | Self::ChatAtOnce | Self::WidenChat | Self::NarrowChat)
     }

@@ -160,7 +160,7 @@ impl ReaderView {
             self.modal = Some(Modal::Commands { at: 0 });
             cx.stop_propagation(); cx.notify(); return true;
         }
-        if let Some(id) = self.key_command(ev).filter(|id| id.passes_terminal_focus()) {
+        if let Some(id) = self.key_command(ev).filter(|id| self.session.passes_terminal(*id)) {
             self.run(id, window, cx); cx.stop_propagation(); return true;
         }
         if self.session.state().terminal().find().is_some() && command && !k.modifiers.alt && matches!(k.key.as_str(),"v"|"V") {

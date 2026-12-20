@@ -20,7 +20,7 @@ pub mod page;
 #[cfg(test)]
 mod tests;
 
-use lines::{Layout, MAX_LANES, Way};
+use lines::{End, Layout, MAX_LANES, Way};
 
 /// The moves along a canvas's stops.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,9 +113,9 @@ impl Drawn {
         format!("Shown in Lenz: {}{of}.{} Show again under the same id to change it.", self.steps(), self.confirmed())
     }
 
-    /// `6 steps`; with no way between them they are notes.
+    /// `6 steps`, without those that only say how another one ends; with no way between them they are notes.
     pub fn steps(&self) -> String {
-        let (n, what) = (self.view.canvas.nodes.len(), if self.view.canvas.edges.is_empty() { "note" } else { "step" });
+        let (n, what) = (self.view.rows(), if self.view.canvas.edges.is_empty() { "note" } else { "step" });
         format!("{n} {what}{}", if n == 1 { "" } else { "s" })
     }
 
@@ -285,13 +285,26 @@ pub struct CanvasView {
     /// The stop the user is on was closed by hand.
     closed: bool,
     hidden: HashSet<usize>,
+    /// By node, where the lines are that read differently now.
+    kept: HashMap<usize, [u32; 2]>,
     generation: u64,
+}
+
+/// Where the changed stops of `marks` are: each where it `was`, moved as far as the nearest one of its file that reads as before.
+fn kept(canvas: &Canvas, marks: &Marks, was: impl Fn(usize) -> Option<[u32; 2]>) -> HashMap<usize, [u32; 2]> {
+    let places = || canvas.nodes.iter().zip(&marks.stops).enumerate().filter_map(|(i, (node, stop))| Some((i, node.at.as_ref()?, stop.here, was(i)?)));
+    places().filter(|(_, _, here, _)| *here == Here::Changed).map(|(i, at, _, was)| {
+        let still = places().filter(|(_, other, ..)| other.file == at.file).filter_map(|(_, other, here, was)| Some((was[0], match here { Here::Same => other.lines[0], Here::Moved(start, _) => start, _ => return None })));
+        let by = still.min_by_key(|(from, _)| from.abs_diff(was[0])).map_or(0, |(from, to)| i64::from(to) - i64::from(from));
+        (i, was.map(|line| u32::try_from(i64::from(line) + by).unwrap_or(1).max(1)))
+    }).collect()
 }
 
 impl CanvasView {
     pub fn new(canvas: Arc<Canvas>, layout: Layout, marks: Marks) -> CanvasView {
         let asked = canvas.asked.as_ref().and_then(|id| layout.order.iter().position(|i| canvas.nodes.get(*i).is_some_and(|n| n.id == *id)));
-        CanvasView { canvas, layout, marks, snippets: Vec::new(), titles: Vec::new(), paints: Paints::default(), wants: true, at: asked.unwrap_or(0), stepping: false, open: HashSet::new(), closed: false, hidden: HashSet::new(), generation: 0 }
+        let kept = kept(&canvas, &marks, |i| canvas.nodes.get(i)?.at.as_ref().map(|at| at.lines));
+        CanvasView { kept, canvas, layout, marks, snippets: Vec::new(), titles: Vec::new(), paints: Paints::default(), wants: true, at: asked.unwrap_or(0), stepping: false, open: HashSet::new(), closed: false, hidden: HashSet::new(), generation: 0 }
     }
 
     /// Shows the canvas as it is now. What is open and hidden and where the user is stays, by the stops' ids; from a stop that
@@ -305,7 +318,8 @@ impl CanvasView {
         let mut near: Vec<usize> = (0..self.rows()).collect();
         near.sort_by_key(|row| (row.abs_diff(self.at), *row));
         let at = near.into_iter().filter_map(now).find(|row| !hidden.contains(row)).or_else(|| (0..layout.order.len()).find(|row| !hidden.contains(row)));
-        *self = CanvasView { canvas, layout, marks, snippets: Vec::new(), titles: Vec::new(), paints: Paints::default(), wants: true, at: at.unwrap_or(0), stepping: self.stepping, open, closed: self.closed && stays, hidden, generation: self.generation + 1 };
+        let kept = kept(&canvas, &marks, |i| canvas.nodes.get(i)?.at.as_ref().map(|at| at.lines));
+        *self = CanvasView { kept, canvas, layout, marks, snippets: Vec::new(), titles: Vec::new(), paints: Paints::default(), wants: true, at: at.unwrap_or(0), stepping: self.stepping, open, closed: self.closed && stays, hidden, generation: self.generation + 1 };
     }
 
     pub fn canvas(&self) -> &Arc<Canvas> { &self.canvas }
@@ -349,6 +363,7 @@ impl CanvasView {
     /// Takes what Lenz knows now; false when it is the same.
     pub fn mark(&mut self, marks: Marks) -> bool {
         if self.marks == marks { return false; }
+        self.kept = kept(&self.canvas, &marks, |i| self.place_of(i).map(|(_, start, end)| [start, end]).or_else(|| self.canvas.nodes.get(i)?.at.as_ref().map(|at| at.lines)));
         (self.marks, self.wants) = (marks, true);
         self.generation += 1;
         true
@@ -362,6 +377,7 @@ impl CanvasView {
     /// By row, the stop's index in the document.
     pub fn order(&self) -> &[usize] { &self.layout.order }
     pub fn ways(&self) -> &[Way] { &self.layout.ways }
+    pub fn ends(&self) -> &[End] { &self.layout.ends }
     pub fn at(&self) -> usize { self.at }
     pub fn stepping(&self) -> bool { self.stepping }
     pub fn hidden(&self) -> usize { self.hidden.len() }
@@ -399,9 +415,14 @@ impl CanvasView {
     /// Goes on to another shown stop, from which on those after it recede. False at the end of the way.
     pub fn step(&mut self, step: Step) -> bool {
         let Some(to) = self.leads(step) else { return false };
-        self.stepping = true;
-        self.go(to);
+        self.step_to(to);
         true
+    }
+
+    /// Goes on to a stop: from then on only the values so far show.
+    pub fn step_to(&mut self, row: usize) {
+        self.stepping = true;
+        self.go(row);
     }
 
     /// Goes to a stop. False where the user is already, or when it does not show.
@@ -473,9 +494,12 @@ impl CanvasView {
     }
 
     /// Where a stop's code is now: its file, and the first and the last line.
-    pub fn place(&self, row: usize) -> Option<(&str, u32, u32)> {
-        let (at, here) = (self.node(row)?.at.as_ref()?, self.stop(row)?.here);
-        let [start, end] = match here { Here::Moved(start, end) => [start, end], Here::Gone | Here::Nowhere => return None, _ => at.lines };
+    pub fn place(&self, row: usize) -> Option<(&str, u32, u32)> { self.place_of(*self.layout.order.get(row)?) }
+
+    /// The same for the node at `index` in the document, which may have no row.
+    pub fn place_of(&self, index: usize) -> Option<(&str, u32, u32)> {
+        let (at, here) = (self.canvas.nodes.get(index)?.at.as_ref()?, self.marks.stops.get(index)?.here);
+        let [start, end] = match here { Here::Moved(start, end) => [start, end], Here::Gone | Here::Nowhere => return None, Here::Changed => self.kept.get(&index).copied().unwrap_or(at.lines), Here::Same => at.lines };
         Some((at.file.as_str(), start, end))
     }
 
@@ -502,7 +526,7 @@ impl CanvasView {
 }
 
 /// A node's name on one row.
-fn named(node: &Node) -> String { one_row(node.title.as_ref().or(node.text.as_ref()).unwrap_or(&node.id)) }
+pub(super) fn named(node: &Node) -> String { one_row(node.title.as_ref().or(node.text.as_ref()).unwrap_or(&node.id)) }
 
 /// A value without what only makes it easier to read.
 fn bare(text: &str) -> String { text.chars().filter(|c| *c != '_' && !c.is_whitespace()).collect() }

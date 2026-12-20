@@ -1,0 +1,356 @@
+//! A Walkthrough through the session: how it arrives while the user types in the editor or in the terminal, how it goes from
+//! file to file, and that its marks stay with their code. A stand-in for Claude Code draws over the real port.
+use super::companion::{mentioned, paid, steps, type_over, until, F};
+use super::*;
+use crate::agent::canvas::Step;
+use crate::agent_marks::{FileWalk, When};
+use crate::keymap::KeyPress;
+use crate::session::{CanvasCommand, WalkCommand};
+use crate::tabs::ResultOf;
+use crate::terminal::Command as T;
+use serde_json::json;
+
+/// Into the other file and back, then into the next function.
+const FLOW: [(&str, &str, u32); 4] = [("call", "checkout.py", 3), ("price", "pricing.py", 4), ("pay", "checkout.py", 4), ("sure", "checkout.py", 7)];
+const TITLE: &str = "How a cart is paid";
+
+fn draws(f: &mut F) { assert!(!f.shows(steps("paid", TITLE, &FLOW)).1); }
+
+/// `shop` with its terminal in front, where Claude Code has the keys, and a file in the editor.
+fn in_terminal() -> F {
+    let mut f = paid();
+    opens(&mut f, "cart.py");
+    f.s.dispatch(Command::Terminal(T::New));
+    until(&mut f.s, |s| s.state().terminal().active().is_some_and(|t| t.running()));
+    assert!(f.s.state().terminal().focused());
+    f
+}
+
+fn opens(f: &mut F, name: &str) { let path = f.root("shop").join(name); open(&mut f.s, Command::OpenRetained(path), name); }
+
+/// The file in front and the caret's line, from 1.
+fn at(s: &Session) -> (String, usize) { (s.state().active().unwrap().title(), caret_line(s) + 1) }
+
+/// Runs a command and waits for the line it goes to.
+fn goes(s: &mut Session, command: Command, to: (&str, usize)) {
+    s.dispatch(command);
+    settle(s, |s| s.state().current_source().is_some() && s.state().loading().is_none() && s.state().selection().is_some() && at(s) == (to.0.to_owned(), to.1));
+}
+
+/// A key of the editor, where the caret is.
+fn types(s: &mut Session, text: &str) { s.dispatch(Command::InsertText { text: text.into(), kind: crate::text::EditKind::Typing }); }
+
+fn step(step: Step) -> Command { Command::Canvas(CanvasCommand::Step(step)) }
+
+fn head(s: &Session) -> Option<(String, String)> { s.state().walk_head(0).map(|h| (h.title, h.counted)) }
+
+fn counted(s: &Session) -> String { head(s).map(|h| h.1).unwrap_or_default() }
+
+/// What the file in front shows of the Walkthrough.
+fn marks(s: &Session) -> FileWalk { s.state().agent_marks(s.state().active().unwrap().id()).walk }
+
+fn lines(s: &Session) -> Vec<(usize, String, When)> { marks(s).stops.into_iter().map(|m| (m.line, m.label, m.when)).collect() }
+
+#[test]
+fn next_goes_into_the_other_file_and_back() {
+    let mut f = in_terminal();
+    draws(&mut f);
+    settle(&mut f.s, |s| s.state().loading().is_none());
+    assert_eq!(at(&f.s), ("checkout.py".into(), 3), "the first step opens");
+    assert_eq!((head(&f.s), f.s.state.messages.last().map(|m| &**m)), (Some((TITLE.into(), "Step 1 of 4".into())), Some("Claude shows \"How a cart is paid\": 4 steps")));
+    assert_eq!(lines(&f.s), [(2, "1".into(), When::Now), (3, "3".into(), When::Next), (6, "4".into(), When::Next)]);
+    assert_eq!(marks(&f.s).jumps.iter().map(|j| j.label.as_str()).collect::<Vec<_>>(), ["2 in pricing.py"]);
+    assert_eq!(f.s.disabled(CommandId::CanvasBack), Some("This is the first step"));
+
+    goes(&mut f.s, step(Step::Next), ("pricing.py", 4));
+    assert_eq!((counted(&f.s), lines(&f.s)), ("Step 2 of 4".into(), vec![(3, "2".into(), When::Now)]));
+    goes(&mut f.s, step(Step::Next), ("checkout.py", 4));
+    goes(&mut f.s, step(Step::Back), ("pricing.py", 4));
+    // A click goes to any step, and one on a closed function opens it.
+    opens(&mut f, "checkout.py");
+    settle(&mut f.s, |s| s.state().view(s.state().active().unwrap().id()).is_some_and(|v| v.folds().is_some()));
+    f.s.dispatch(Command::CollapseAll);
+    assert!(!shown(&f.s, 20).contains(&6));
+    goes(&mut f.s, Command::Walk(WalkCommand::Select(3)), ("checkout.py", 7));
+    assert!(shown(&f.s, 20).contains(&6));
+    assert_eq!((f.s.disabled(CommandId::CanvasNext), counted(&f.s)), (Some("This is the last step"), "Step 4 of 4".into()));
+    f.s.dispatch(step(Step::Next));
+    assert_eq!(at(&f.s), ("checkout.py".into(), 7));
+
+    // The note of the step closes and opens.
+    assert!(marks(&f.s).notes.iter().any(|n| n.open));
+    f.s.dispatch(Command::Walk(WalkCommand::Toggle));
+    assert!(marks(&f.s).notes.iter().all(|n| !n.open));
+    f.s.dispatch(Command::Walk(WalkCommand::Select(3)));
+    assert!(marks(&f.s).notes.iter().any(|n| n.open && n.row == 3), "a click on a closed one opens it");
+}
+
+#[test]
+fn a_walkthrough_does_not_take_the_caret() {
+    let mut f = paid();
+    let long = "# a line\n".repeat(200);
+    f.opens("long.py", &long);
+    f.s.dispatch(Command::SetTextSize { pane: 0, cols: 80, rows: 10 });
+    f.select(900, 900);
+    f.s.dispatch(Command::Scroll(95));
+    let before = |s: &Session| (s.state().active().unwrap().id(), s.state().selection(), s.state().active().unwrap().top_line(), s.state().tabs().len());
+    let was = before(&f.s);
+    draws(&mut f);
+    assert_eq!(before(&f.s), was);
+    f.s.enable_text_input_for_test();
+    assert_eq!((head(&f.s), marks(&f.s).is_empty(), f.s.state.messages.last().map(|m| &**m)), (None, true, Some("Claude shows \"How a cart is paid\": 4 steps")));
+    types(&mut f.s, "x");
+    assert_eq!(f.s.state().current_source().unwrap().copy_range(899..902).as_deref(), Some("\nx#"));
+
+    // Show in Files opens it when the user has the time.
+    assert_eq!(f.s.disabled(CommandId::ShowInFiles), None);
+    goes(&mut f.s, Command::Walk(WalkCommand::ShowInFiles), ("checkout.py", 3));
+    assert_eq!(counted(&f.s), "Step 1 of 4");
+
+    // Another one that arrives now takes nothing away either, and is the one Show in Files means.
+    f.shows(steps("rate", "The rate", &[("rate", "pricing.py", 1), ("price", "pricing.py", 4)]));
+    assert_eq!((at(&f.s), head(&f.s)), (("checkout.py".into(), 3), Some((TITLE.into(), "Step 1 of 4".into()))));
+    goes(&mut f.s, Command::Walk(WalkCommand::ShowInFiles), ("pricing.py", 1));
+    assert_eq!(head(&f.s), Some(("The rate".into(), "Step 1 of 2".into())));
+}
+
+#[test]
+fn the_terminal_keeps_its_keys() {
+    let mut f = in_terminal();
+    let key = |s: &Session, key: &str| s.key_command(&KeyPress::new(key, false, true, true).unwrap());
+    assert_eq!(["p", "n", "a"].map(|k| key(&f.s, k)), [Some(CommandId::CanvasBack), Some(CommandId::CanvasNext), Some(CommandId::AskClaudeAboutThis)]);
+    let walks = [CommandId::CanvasBack, CommandId::CanvasNext, CommandId::AskClaudeAboutThis];
+    assert_eq!(walks.map(|id| f.s.passes_terminal(id)), [false; 3], "without a Walkthrough they are the program's");
+    assert!(f.s.passes_terminal(CommandId::FocusEditor));
+    draws(&mut f);
+    assert_eq!(walks.map(|id| f.s.passes_terminal(id)), [true; 3]);
+    assert!([CommandId::CanvasToggleStop, CommandId::CloseWalkthrough, CommandId::Copy].iter().all(|id| !f.s.passes_terminal(*id)));
+    f.s.dispatch(Command::Walk(WalkCommand::Close));
+    assert_eq!(walks.map(|id| f.s.passes_terminal(id)), [false; 3]);
+}
+
+#[test]
+fn next_works_from_the_terminal_while_a_walkthrough_is_open() {
+    let mut f = in_terminal();
+    let mut claude = f.claude(7);
+    draws(&mut f);
+    goes(&mut f.s, step(Step::Next), ("pricing.py", 4));
+    assert!(f.s.state().terminal().focused(), "the keys stay in the terminal");
+    // Ask Claude About This means the step, from the terminal and from its note; in the editor it is the caret's line.
+    goes(&mut f.s, Command::GoToLine(lenz_content::goto::LineColumn { line: 1, column: None }), ("pricing.py", 1));
+    let file = f.root("shop/pricing.py");
+    f.s.dispatch(Command::AskClaude { entry: false });
+    assert_eq!(mentioned(claude.told(Duration::from_secs(5))), (file.clone(), Some((3, 3))));
+    f.s.dispatch(Command::Terminal(T::Focus(false)));
+    f.s.dispatch(Command::AskClaude { entry: false });
+    assert_eq!(mentioned(claude.told(Duration::from_secs(5))), (file.clone(), Some((0, 0))));
+    f.s.dispatch(Command::Terminal(T::Focus(false)));
+    f.s.dispatch(Command::Walk(WalkCommand::Ask));
+    assert_eq!(mentioned(claude.told(Duration::from_secs(5))), (file, Some((3, 3))));
+}
+
+#[test]
+fn marks_go_with_their_lines() {
+    let mut f = in_terminal();
+    draws(&mut f);
+    settle(&mut f.s, |s| s.state().loading().is_none());
+    let lines = |s: &Session| marks(s).stops.iter().map(|m| (m.line, m.changed)).collect::<Vec<_>>();
+    assert_eq!(lines(&f.s), [(2, false), (3, false), (6, false)]);
+    type_over(&mut f.s, 0..0, "# one\n# two\n");
+    assert_eq!(lines(&f.s), [(4, false), (5, false), (8, false)], "at once");
+    let call = f.s.state().current_source().unwrap().copy_range(0..80).unwrap().find("price").unwrap();
+    type_over(&mut f.s, call..call + 5, "cost");
+    assert_eq!(lines(&f.s), [(4, true), (5, false), (8, false)]);
+    let tab = f.s.state().active().unwrap().id();
+    for _ in 0..2 { f.s.dispatch(Command::Undo { tab }); }
+    assert_eq!(lines(&f.s), [(2, false), (3, false), (6, false)]);
+}
+
+#[test]
+fn claude_rewrites_a_steps_file_on_disk() {
+    let mut f = in_terminal();
+    draws(&mut f);
+    settle(&mut f.s, |s| s.state().loading().is_none());
+    assert!(!f.s.state().tabs().iter().any(Tab::is_result), "its canvas has no tab");
+    let (file, other) = (f.root("shop/checkout.py"), f.root("shop/pricing.py"));
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("# one\n{text}")).unwrap();
+    until(&mut f.s, |s| marks(s).stops.iter().map(|m| (m.line, m.changed)).eq([(3, false), (4, false), (7, false)]));
+    std::fs::write(&file, text.replace("price(items)", "cost(items)")).unwrap();
+    until(&mut f.s, |s| marks(s).stops.iter().map(|m| (m.line, m.changed)).eq([(2, true), (3, false), (6, false)]));
+    // Nor has the other file one.
+    std::fs::write(&other, format!("# one\n{}", std::fs::read_to_string(&other).unwrap())).unwrap();
+    until(&mut f.s, |s| s.state().canvas().and_then(|v| v.place(1)).is_some_and(|at| at.1 == 5));
+    goes(&mut f.s, step(Step::Next), ("pricing.py", 5));
+}
+
+#[test]
+fn closing_and_coming_back_keeps_the_step() {
+    let mut f = in_terminal();
+    assert_eq!([CommandId::CloseWalkthrough, CommandId::ShowAsCanvas].map(|id| f.s.disabled(id)), [Some("No Walkthrough is open"); 2]);
+    draws(&mut f);
+    goes(&mut f.s, step(Step::Next), ("pricing.py", 4));
+    assert_eq!([CommandId::CloseWalkthrough, CommandId::ShowAsCanvas, CommandId::ShowInFiles].map(|id| f.s.disabled(id)), [None; 3]);
+    f.s.dispatch(Command::Walk(WalkCommand::Close));
+    assert!(head(&f.s).is_none() && marks(&f.s).is_empty() && at(&f.s).0 == "pricing.py", "the file stays");
+
+    // Go to Canvas or Sketch brings the canvas, at the same step; Show in Files the Walkthrough.
+    f.s.dispatch(Command::ShowResult { next: false });
+    let front = |s: &Session| (s.state().active().unwrap().title(), s.state().canvas().map(|v| v.at()));
+    assert_eq!((front(&f.s), head(&f.s)), ((TITLE.into(), Some(1)), None));
+    goes(&mut f.s, Command::Walk(WalkCommand::ShowInFiles), ("pricing.py", 4));
+    assert_eq!(counted(&f.s), "Step 2 of 4");
+    goes(&mut f.s, step(Step::Next), ("checkout.py", 4));
+    for back in [Command::Walk(WalkCommand::ShowAsCanvas), Command::ShowResult { next: false }] {
+        f.s.dispatch(back);
+        assert_eq!((front(&f.s), f.s.state().walk_head(0)), ((TITLE.into(), Some(2)), None));
+        assert!(marks_of(&f.s, "checkout.py").is_empty());
+        goes(&mut f.s, Command::Walk(WalkCommand::ShowInFiles), ("checkout.py", 4));
+    }
+
+    // Drawn again while the user is in the terminal, the same step opens where it is now.
+    let mut more = FLOW.to_vec();
+    more.insert(0, ("start", "checkout.py", 1));
+    let tab = f.s.state().tabs().iter().find(|t| t.is_result()).unwrap().id();
+    f.s.dispatch(Command::CloseTab(tab));
+    assert_eq!(counted(&f.s), "Step 3 of 4", "a tab that closes takes nothing from the files");
+    f.shows(steps("paid", TITLE, &more));
+    assert_eq!((at(&f.s), counted(&f.s)), (("checkout.py".into(), 4), "Step 4 of 5".into()));
+    // Another project, or no AI Features, has none of it.
+    let other = f.root("other");
+    f.s.dispatch(Command::OpenRoot(other));
+    assert_eq!((f.s.state().walk_head(0), f.s.disabled(CommandId::ShowInFiles)), (None, Some("Open a canvas first")));
+}
+
+fn marks_of(s: &Session, name: &str) -> FileWalk { s.state().agent_marks(s.state().tabs().iter().find(|t| t.title() == name).unwrap().id()).walk }
+
+#[test]
+fn a_trace_shows_in_files_from_the_same_code() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = super::chat::fixture(d.path(), crate::session::lineage_demo::LOCAL, vec![]);
+    super::canvas::trace(&mut f);
+    f.s.dispatch(Command::ShowResult { next: false });
+    let view = f.s.state().canvas().unwrap();
+    let (title, rows, (file, line, _)) = (view.canvas().title.clone(), view.rows(), view.place(view.at()).map(|(f, a, b)| (f.to_owned(), a, b)).unwrap());
+    assert_eq!(f.s.disabled(CommandId::ShowInFiles), None);
+    goes(&mut f.s, Command::Walk(WalkCommand::ShowInFiles), (file.rsplit('/').next().unwrap(), line as usize));
+    assert_eq!(head(&f.s).unwrap().0, title);
+    assert!(counted(&f.s).ends_with(&format!(" of {rows}")));
+    let tab = f.s.state().active().unwrap().id();
+    let marks = f.s.state().agent_marks(tab);
+    assert!(marks.walk.mark(line as usize - 1).is_some_and(|m| m.when == When::Now) && marks.step == Some(line as usize - 1) && !marks.chips.is_empty(), "with the values it has");
+    // A trace goes with its tab, and the Walkthrough with the trace.
+    let trace = f.s.state().tabs().iter().find(|t| matches!(t.result_of(), Some(ResultOf::Trace(_)))).unwrap().id();
+    f.s.dispatch(Command::CloseTab(trace));
+    assert!(f.s.state().walk_head(0).is_none() && f.s.state().agent_marks(tab).walk.is_empty());
+}
+
+#[test]
+fn the_explorer_counts_steps() {
+    let mut f = in_terminal();
+    let count = |s: &Session| ["checkout.py", "pricing.py", "cart.py", "shop"].map(|file| s.state().walk_steps(file));
+    assert_eq!(count(&f.s), [0; 4]);
+    draws(&mut f);
+    assert_eq!(count(&f.s), [3, 1, 0, 0]);
+    goes(&mut f.s, Command::Canvas(CanvasCommand::Hide), ("pricing.py", 4));
+    assert_eq!(count(&f.s), [2, 1, 0, 0], "the next step opens in the place of a hidden one");
+    f.s.dispatch(Command::Walk(WalkCommand::Close));
+    assert_eq!(count(&f.s), [0; 4]);
+}
+
+#[test]
+fn ends_are_not_steps() {
+    let mut f = paid();
+    let mut drawing = steps("paid", TITLE, &FLOW);
+    drawing["canvas"]["nodes"].as_array_mut().unwrap().push(json!({ "id": "none", "kind": "note", "title": "Nothing is bought" }));
+    drawing["canvas"]["edges"].as_array_mut().unwrap().push(json!({ "from": "call", "to": "none" }));
+    let (said, refused) = f.shows(drawing);
+    assert!(!refused && said.starts_with("Shown in Lenz: 4 steps in 2 files."), "{said}");
+    assert_eq!(f.s.state.messages.last().map(|m| &**m), Some("Claude shows \"How a cart is paid\": 4 steps"));
+}
+
+#[test]
+fn the_other_pane_keeps_its_file_and_its_keys() {
+    let mut f = paid();
+    opens(&mut f, "cart.py");
+    f.s.dispatch(Command::Split(Split::Columns));
+    settle(&mut f.s, |s| s.state().loading().is_none() && s.state().shown(0).is_some() && s.state().shown(1).is_some());
+    let pane = f.s.state().focused_pane();
+    draws(&mut f);
+    f.s.dispatch(Command::ShowResult { next: false });
+    // From a canvas the code goes into the other pane, so that both show.
+    f.s.dispatch(Command::Walk(WalkCommand::ShowInFiles));
+    let walks = 1 - pane;
+    let there = |s: &Session, name: &str, line: usize| s.state().shown(walks).is_some_and(|t| t.title() == name && s.state().view(t.id()).is_some_and(|v| v.tab().selection().is_some_and(|at| v.snapshot().line_of(at.head) + 1 == line)));
+    settle(&mut f.s, |s| there(s, "checkout.py", 3));
+    assert!(f.s.state().walk_head(walks).is_some() && f.s.state().walk_head(pane).is_none());
+
+    // The user types in the first pane; Next changes only the other one, also when its file has yet to be read.
+    f.s.dispatch(Command::FocusPane(pane));
+    opens(&mut f, "cart.py");
+    f.select(4, 4);
+    f.s.enable_text_input_for_test();
+    f.s.dispatch(step(Step::Next));
+    assert_eq!((f.s.state().focused_pane(), f.s.state().active().unwrap().title()), (pane, "cart.py".into()));
+    types(&mut f.s, "x");
+    settle(&mut f.s, |s| there(s, "pricing.py", 4));
+    assert_eq!((f.s.state().focused_pane(), f.s.state().active().unwrap().title(), f.s.state().selection().map(|at| at.head)), (pane, "cart.py".into(), Some(5)));
+    // The same file in the first pane has no marks: they belong to the Walkthrough's.
+    opens(&mut f, "pricing.py");
+    let tab = |s: &Session, pane: u8| s.state().shown(pane).unwrap().id();
+    assert_eq!([pane, walks].map(|p| f.s.state().agent_marks(tab(&f.s, p)).walk.is_empty()), [true, false]);
+
+    // One pane again, it goes on there.
+    f.s.dispatch(Command::Unsplit);
+    assert!(f.s.state().walk_head(f.s.state().focused_pane()).is_some());
+    goes(&mut f.s, step(Step::Next), ("checkout.py", 4));
+}
+
+#[test]
+fn a_walkthrough_stays_when_others_take_the_places() {
+    let mut f = in_terminal();
+    draws(&mut f);
+    f.s.dispatch(Command::Terminal(T::Focus(false)));
+    for n in 0..20 { f.shows(steps(&format!("c{n}"), "Another", &[("rate", "pricing.py", 1)])); }
+    assert_eq!(head(&f.s), Some((TITLE.into(), "Step 1 of 4".into())), "sixteen are kept, and the one in use among them");
+    f.s.dispatch(Command::SetAiFeatures(false));
+    assert_eq!((head(&f.s), marks(&f.s).is_empty()), (None, true));
+}
+
+/// What a key costs in a file of 10,000 lines with the twelve steps of a Walkthrough, and without one: the key itself with all
+/// that follows from it on the UI thread, then the marks a frame asks for. Prints the median and the 95th percentile in ms.
+#[test]
+#[ignore = "explicit release probe: typing with a Walkthrough open"]
+fn walk_typing_perf() {
+    let mut f = paid();
+    let text: String = (0..5000).map(|n| format!("def step_{n}(cart):\n    return cart.total({n})\n")).collect();
+    f.opens("large.py", &text);
+    f.s.enable_text_input_for_test();
+    f.s.dispatch(Command::SetTextSize { pane: 0, cols: 120, rows: 50 });
+    settle(&mut f.s, |s| s.state().view(s.state().active().unwrap().id()).is_some_and(|v| v.folds().is_some()));
+    let names: Vec<String> = (0..12).map(|n| format!("s{n}")).collect();
+    let flow: Vec<(&str, &str, u32)> = names.iter().enumerate().map(|(n, id)| (id.as_str(), "large.py", n as u32 * 800 + 101)).collect();
+    let round = |f: &mut F, newline: bool| {
+        let (mut keys, mut frames) = (Vec::new(), Vec::new());
+        for n in 0..200 {
+            let now = std::time::Instant::now();
+            types(&mut f.s, if newline && n % 2 == 0 { "\n" } else { "x" });
+            keys.push(now.elapsed().as_secs_f64() * 1000.0);
+            let now = std::time::Instant::now();
+            std::hint::black_box(marks(&f.s));
+            frames.push(now.elapsed().as_secs_f64() * 1000.0);
+            while let Ok(c) = f.s.completions().try_recv() { f.s.dispatch(c); }
+        }
+        [&mut keys, &mut frames].map(|all| { all.sort_by(f64::total_cmp); (all[all.len() / 2], all[all.len() * 19 / 20]) })
+    };
+    for walk in [false, true, false, true] {
+        if walk { assert!(!f.shows(steps("large", "Twelve", &flow)).1); f.s.dispatch(Command::Walk(WalkCommand::ShowInFiles)); }
+        else { f.s.dispatch(Command::Walk(WalkCommand::Close)); }
+        settle(&mut f.s, |s| s.state().loading().is_none());
+        f.select(0, 0);
+        for newline in [false, true] {
+            let [key, frame] = round(&mut f, newline);
+            eprintln!("{} {}: key {:.3} / {:.3} ms, marks {:.3} / {:.3} ms, {} steps", if walk { "walkthrough" } else { "none       " }, if newline { "lines" } else { "keys " }, key.0, key.1, frame.0, frame.1, marks(&f.s).stops.len());
+        }
+    }
+}
