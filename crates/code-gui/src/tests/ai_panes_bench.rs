@@ -3,7 +3,7 @@
 //! of a method of 180 lines (still, and from line to line) in the text's place in turn.
 //! Run with `LENZ_PERF_JSON=1 cargo test --release -p code-gui --features test-support ai_panes_perf -- --ignored --nocapture`.
 use super::*;
-use code_core::agent::canvas::CanvasId;
+use code_core::agent::canvas::{CanvasId, Owner};
 use code_core::agent::sketch::{Case, Status};
 use code_core::session::canvas_demo;
 use code_core::session::lineage_demo::{answer as lineage, CART};
@@ -101,7 +101,7 @@ fn ai_panes_perf(cx: &mut TestAppContext) {
     for command in [ChatCommand::Edit(lenz_content::field_edit::Command::Insert("Draw it".into())), ChatCommand::Send] { f.view.update(&mut v, |r, cx| r.dispatch(Command::Chat(command), cx)); }
     settle(cx, &f, move |r| r.session().state().chat().is_some_and(|c| c.turns.len() > turns && c.running().is_none()));
     let show = |v: &mut VisualTestContext, name: &str, stops: usize| {
-        let id = CanvasId { chat: f.view.read_with(v, |r, _| r.session().state().chat().unwrap().id), name: name.into() };
+        let id = CanvasId { owner: Owner::Chat(f.view.read_with(v, |r, _| r.session().state().chat().unwrap().id)), name: name.into() };
         f.view.update(v, |r, cx| r.dispatch(Command::ShowCanvas(id), cx));
         draw(v);
         assert_eq!(f.view.read_with(v, |r, _| r.session().state().canvas().map(|c| c.rows())), Some(stops), "{:?}", asked.replies.lock().unwrap());

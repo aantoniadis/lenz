@@ -1081,7 +1081,7 @@ fn a_canvas_is_drawn_opened_hidden_stepped_followed_and_reopened_alike_in_both_a
 #[gpui::test]
 #[ignore = "release-mode stress probe of ten minutes; LENZ_CANVAS_STRESS_SECONDS sets another length"]
 fn canvases_stress(cx: &mut TestAppContext) {
-    use code_core::agent::canvas::{CanvasId, Step};
+    use code_core::agent::canvas::{CanvasId, Owner, Step};
     use code_core::agent::chat::list::Target;
     use code_core::session::{canvas_demo, CanvasCommand, ChatCommand};
     let seconds = std::env::var("LENZ_CANVAS_STRESS_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(600);
@@ -1102,7 +1102,7 @@ fn canvases_stress(cx: &mut TestAppContext) {
         }
         let chat = p.both(|s| s.state().chat().map(|c| c.id)).unwrap();
         for n in 0..16 {
-            p.dispatch(Command::ShowCanvas(CanvasId { chat, name: format!("c{n}") }));
+            p.dispatch(Command::ShowCanvas(CanvasId { owner: Owner::Chat(chat), name: format!("c{n}") }));
             let (w, h) = [(1440, 900), (900, 500), (520, 380), (240, 200)][(cycles + n) % 4];
             p.visual.simulate_resize(gpui::size(gpui::px(w as f32), gpui::px(h as f32)));
             p.terminal.backend_mut().resize(w / 8, h / 16);

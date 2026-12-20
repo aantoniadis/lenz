@@ -5,10 +5,13 @@
 //! ([`Session::consent_text`]); a `claude` that connects never opens that by itself.
 use super::*;
 use super::lineage_work::NO_PROJECT_FILE;
+use crate::agent::canvas::{one_row, CanvasId, Drawn, Owner, MAX_CANVASES};
 use crate::semantics::diagnostics::{FileDiagnostics, Severity};
+use crate::tabs::ResultOf;
 use crate::text::TextSnapshot;
 use lenz_agent::companion::{Event, FileProblems, Folders, Listener, Note, Problem, Reply};
 use lenz_agent::config::{Agent, Config, Kind};
+use lenz_agent::result::canvas;
 use std::ffi::OsString;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
@@ -17,6 +20,8 @@ use std::time::{Duration, Instant};
 pub(super) const TAB: &str = "claude";
 const SENDS: &str = "the lines you select, the places you ask about, the errors it finds and which files have unsaved edits";
 const NOT_YET: &str = "The user has not let Lenz and Claude Code work together in this project yet. Tell them to choose \"Claude\" in Lenz's status bar, then try again.";
+const NO_FOLDER: &str = "No project folder is open in Lenz, so there is nothing to show. Go on in the terminal.";
+const ANOTHER: &str = "The user opened another project in Lenz, so this is not shown. Go on in the terminal.";
 const NOT_CONNECTED: &str = "Claude Code is not connected: choose Start Claude Code";
 /// A longer selection goes out as its lines only: Claude reads them in the file.
 const TEXT: usize = 64 * 1024;
@@ -95,6 +100,21 @@ fn point(text: &TextSnapshot, byte: usize) -> (u32, u32) {
     let (byte, line) = (text.floor_char_boundary(byte), text.line_of(byte));
     let units = |byte| text.byte_to_utf16(byte).unwrap_or_default();
     (line as u32, (units(byte) - units(text.line_range(line).map_or(byte, |r| r.start))) as u32)
+}
+
+impl State {
+    /// Keeps what Claude Code drew: in the place of the one with its name, else of the one not used longest that no pane shows.
+    fn keep_drawn(&mut self, mut drawn: Drawn) {
+        if let Some(at) = self.drawn.iter().position(|c| c.name == drawn.name) {
+            let mut old = self.drawn.remove(at);
+            old.again(drawn);
+            drawn = old;
+        } else if self.drawn.len() >= MAX_CANVASES {
+            let shown = |c: &Drawn| (0..2).filter_map(|pane| self.shown(pane)?.result_of()).any(|of| matches!(of, ResultOf::Canvas(CanvasId { owner: Owner::Window, name }) if *name == c.name));
+            self.drawn.remove(self.drawn.iter().position(|c| !shown(c)).unwrap_or(0));
+        }
+        self.drawn.push(drawn);
+    }
 }
 
 impl Session {
@@ -284,14 +304,43 @@ impl Session {
             Event::Working(session) => if !self.companion.working.contains(&session) { self.companion.working.push(session); },
             Event::Rested(session) => self.companion.working.retain(|s| *s != session),
             Event::Show(_, reply) if !self.companion.agreed => reply.send(Err(NOT_YET.into())),
+            Event::Show(drawing, reply) => self.read_drawing(drawing, reply),
             // Unanswered, Claude goes on as if Lenz had nothing to say.
-            Event::Show(..) => {}
             Event::Prompt(_) | Event::Problems(..) if !self.companion.agreed => {}
             Event::Prompt(reply) => reply.send(self.unsaved()),
             Event::Problems(None, reply) => reply.send(self.all_problems()),
             Event::Problems(Some(file), reply) => self.claude_problems(file, disk, reply),
         }
         Effect { repaint: self.claude_status() != before, ..Effect::default() }
+    }
+
+    /// Has a worker read what Claude wants to show: its places in the saved files, which are all Claude knows, and then what
+    /// became of them in the editor.
+    fn read_drawing(&self, drawing: serde_json::Value, reply: Reply<Result<String, String>>) {
+        let Some((project, mut code)) = self.state.project.as_ref().map(Project::generation).zip(self.agent_workspace()) else { return reply.send(Err(NO_FOLDER.into())) };
+        let tx = self.tx.clone();
+        self.jobs.submit(Priority::Visible, move || {
+            let drawn = code.saved(|saved| canvas::check(&drawing.to_string(), saved, saved))
+                .and_then(|drawing| Drawn::take(drawing, &[], &code, &code).map_err(canvas::refused));
+            match drawn {
+                Ok(drawn) => { let _ = tx.send_blocking(Completion::Shown { project, drawn: Box::new(drawn), reply }); }
+                Err(refusal) => reply.send(Err(refusal.to_string())),
+            }
+        });
+    }
+
+    /// Keeps what Claude shows, and says so: nothing opens by itself.
+    pub(super) fn claude_shows(&mut self, project: u64, drawn: Drawn, reply: Reply<Result<String, String>>) -> Effect {
+        if self.state.project.as_ref().map(Project::generation) != Some(project) { reply.send(Err(ANOTHER.into())); return Effect::default(); }
+        if self.companion.door.is_none() || !self.companion.agreed { reply.send(Err(NOT_YET.into())); return Effect::default(); }
+        reply.send(Ok(drawn.shown()));
+        let news = format!("Claude shows \"{}\": {}", one_row(&drawn.view.canvas().title), drawn.steps());
+        let id = CanvasId { owner: Owner::Window, name: drawn.name.clone() };
+        self.state.keep_drawn(drawn);
+        let of = ResultOf::Canvas(id.clone());
+        // Edits since the worker read the files count when it opens.
+        if self.state.tabs().iter().any(|t| t.result_of() == Some(&of)) { self.open_canvas(id, false); }
+        self.notice(news)
     }
 
     fn tell_claude(&self, to: Option<u64>, note: Note) {

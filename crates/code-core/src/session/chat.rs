@@ -9,7 +9,7 @@
 //! cancelled or older question is dropped. A question that ends without an answer returns to an empty composer.
 use super::*;
 use super::lineage_work::{NO_PROJECT, NO_PROJECT_FILE};
-use crate::agent::canvas::{CanvasId, Drawn, TRACE};
+use crate::agent::canvas::{CanvasId, Drawn, Owner, TRACE};
 use crate::agent::chat::{changes::{self, Change}, list::{self, ChatList, Entry, Target}, mention::{self, Mention}, rows, store::{Disk, DiskEvent, Job, Loaded, Past, Saved, SavedTurn}, Attached, Card, CardKind, ChatView, Kept, Reference, Turn, MAX_MESSAGE_BYTES, MAX_REFERENCES};
 use crate::agent::lineage::Status;
 use crate::agent::chat::select::Selection;
@@ -501,7 +501,7 @@ impl State {
     fn card_canvas(&self, kind: CardKind, view: u64) -> Option<CanvasId> {
         let chat = self.chat.as_ref()?;
         let turn = chat.turns.iter().find(|t| t.card.as_ref().is_some_and(|c| (c.kind, c.view) == (kind, view)))?;
-        Some(CanvasId { chat: chat.id, name: turn.drawn.first()?.clone() })
+        Some(CanvasId { owner: Owner::Chat(chat.id), name: turn.drawn.first()?.clone() })
     }
 
     /// Whether what that card opens is in front.
@@ -897,7 +897,7 @@ impl Session {
                 self.chat_open_lines(&file, line)
             }
             ChatCommand::OpenCanvas { turn, drawn } => {
-                let drew = self.state.chat.as_ref().and_then(|v| Some(CanvasId { chat: v.id, name: v.turns.get(turn)?.drawn.get(drawn)?.clone() }));
+                let drew = self.state.chat.as_ref().and_then(|v| Some(CanvasId { owner: Owner::Chat(v.id), name: v.turns.get(turn)?.drawn.get(drawn)?.clone() }));
                 drew.map_or_else(Effect::default, |id| self.show_canvas(id))
             }
             ChatCommand::Change { turn, change, undo } => {
@@ -1397,11 +1397,11 @@ impl Session {
             ChatEvent::Progress(p) => { turn.progress(&p); repaint }
             ChatEvent::Drew(drawn) => {
                 let Some(view) = self.state.chats_mut().find(|v| v.turn(request).is_some()) else { return repaint };
-                let id = CanvasId { chat: view.id, name: drawn.name.clone() };
+                let (chat, id) = (view.id, CanvasId { owner: Owner::Chat(view.id), name: drawn.name.clone() });
                 view.draw(request, *drawn);
                 // Should Lenz end before the answer, the canvas is kept.
-                self.chat_save(id.chat);
-                let shown = self.state.chat.as_ref().is_some_and(|v| v.id == id.chat);
+                self.chat_save(chat);
+                let shown = self.state.chat.as_ref().is_some_and(|v| v.id == chat);
                 let of = crate::tabs::ResultOf::Canvas(id.clone());
                 // Behind what the user reads. Another chat's shows in its card, and in its tab where it has one.
                 if shown || self.state.tabs.iter().any(|t| t.result_of() == Some(&of)) { self.open_canvas(id.clone(), false); }

@@ -6,7 +6,7 @@ use super::chat::{chat_app, draft, lines, mouse, opened, palette, press_control,
 use super::lineage::{lineage_app, with_answer};
 use crate::render::canvas::CanvasGeometry;
 use code_core::agent::canvas::chart::Face;
-use code_core::agent::canvas::CanvasId;
+use code_core::agent::canvas::{CanvasId, Owner};
 use code_core::session::lineage_demo::LOCAL;
 use code_core::session::{CanvasCommand, ChatCommand, CommandId, ScriptedAgent};
 use ratatui::layout::{Position, Rect};
@@ -390,7 +390,7 @@ fn two_panes_show_two_canvases() {
     let (mut a, root, _) = drawn_app(dir.path(), vec![drawing("how-add", "How an item is added", 12), drawing("how-pay", "How it is paid", 4)]);
     ask(&mut a, "Draw both");
     let chat = a.session.state().chat().unwrap().id;
-    let show = |a: &mut App, name: &str| a.dispatch(Command::ShowCanvas(CanvasId { chat, name: name.into() }));
+    let show = |a: &mut App, name: &str| a.dispatch(Command::ShowCanvas(CanvasId { owner: Owner::Chat(chat), name: name.into() }));
     show(&mut a, "how-add");
     a.leave_panels();
     a.dispatch(Command::Chat(ChatCommand::Close));

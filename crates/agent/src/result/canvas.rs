@@ -202,7 +202,7 @@ fn document<'de, D: Deserializer<'de>>(d: D) -> Result<Canvas, D::Error> {
 }
 
 /// The refusal of a canvas that is sound but cannot be shown.
-pub(crate) fn refused(why: String) -> Refusal { Refusal { what: WHAT, problems: vec![why] } }
+pub fn refused(why: String) -> Refusal { Refusal { what: WHAT, problems: vec![why] } }
 
 /// Reads and checks `draw_canvas`'s arguments, and pins what they link to. Every problem is listed at once.
 pub fn check(arguments: &str, snapshot: &dyn Snapshot, evidence: &dyn Evidence) -> Result<Drawing, Refusal> {

@@ -1,7 +1,9 @@
 //! Claude Code in Lenz's terminal, through the session: when there is a connection, what the user is asked, and that
 //! nothing goes out before the answer. A stand-in speaks over the real port; every folder is the test's own.
 use super::*;
-use crate::session::{AgentsPaths, ClaudeStatus, ConsentChoice, TestAgentsHost};
+use crate::agent::canvas::{CanvasId, CanvasView, Here, Owner, Step};
+use crate::session::{AgentsPaths, CanvasCommand, ChatCommand, ClaudeStatus, ConsentChoice, TestAgentsHost};
+use crate::tabs::ResultOf;
 use crate::workspace::Explorer;
 use crate::terminal::Command as T;
 use lenz_agent::companion::{Folders, stand_in::{self, Claude}};
@@ -636,4 +638,183 @@ fn nobody_connected_means_no_work() {
     drop(claude);
     until(&mut f.s, |s| s.claude_status() == Some(ClaudeStatus::NotConnected));
     f.s.dispatch(Command::Open(file));
+}
+
+impl F {
+    /// Shows a drawing as Claude's tool does: what Lenz tells it, and whether that is a refusal.
+    pub fn shows(&mut self, drawing: Value) -> (String, bool) {
+        let (port, token) = stand_in::address(&self.s.claude_env_for_test()).unwrap();
+        meanwhile(&mut self.s, move || stand_in::show(port, &token, &drawing)).unwrap()
+    }
+}
+
+/// `shop` agreed to, with a call from one file into another and back.
+pub(super) fn paid() -> F {
+    let f = shop(AGREED);
+    std::fs::write(f.root("shop").join("checkout.py"), CHECKOUT).unwrap();
+    std::fs::write(f.root("shop").join("pricing.py"), "RATE = 2\n\ndef price(items):\n    return len(items) * RATE\n").unwrap();
+    f
+}
+
+const CHECKOUT: &str = "def checkout(cart):\n    items = cart.items\n    total = price(items)\n    return pay(total)\n\ndef pay(total):\n    return total > 0\n";
+
+/// Steps as `(id, file, line)`, each leading to the next.
+pub(super) fn steps(id: &str, title: &str, of: &[(&str, &str, u32)]) -> Value {
+    let nodes: Vec<Value> = of.iter().map(|(id, file, line)| json!({ "id": id, "title": format!("Step {id}"), "at": { "file": file, "lines": [line, line] } })).collect();
+    let edges: Vec<Value> = of.windows(2).map(|w| json!({ "from": w[0].0, "to": w[1].0 })).collect();
+    json!({ "id": id, "canvas": { "shape": "steps", "title": title, "nodes": nodes, "edges": edges } })
+}
+
+const FLOW: [(&str, &str, u32); 3] = [("call", "checkout.py", 3), ("price", "pricing.py", 4), ("pay", "checkout.py", 4)];
+
+fn canvas_id(name: &str) -> CanvasId { CanvasId { owner: Owner::Window, name: name.into() } }
+
+/// The canvas of that name as its tab shows it.
+fn opened<'a>(s: &'a mut Session, name: &str) -> &'a CanvasView {
+    s.dispatch(Command::ShowCanvas(canvas_id(name)));
+    let tab = s.state().tabs().iter().find(|t| t.result_of() == Some(&ResultOf::Canvas(canvas_id(name)))).unwrap_or_else(|| panic!("no canvas {name}")).id();
+    s.state().canvas_of(tab).unwrap()
+}
+
+fn results(s: &Session) -> Vec<String> { s.state().tabs().iter().filter(|t| t.is_result()).map(Tab::title).collect() }
+
+#[test]
+fn claudes_drawing_shows_as_a_canvas() {
+    let mut f = paid();
+    assert!(f.s.disabled(CommandId::FocusAgentPanel).is_some());
+    let (said, refused) = f.shows(steps("paid", "How a cart is paid", &FLOW));
+    assert!(!refused && said.starts_with("Shown in Lenz: 3 steps in 2 files. Lenz confirms ") && said.ends_with(" Show again under the same id to change it."), "{said}");
+    assert_eq!((results(&f.s), f.s.state.messages.last().map(|m| &**m)), (vec![], Some("Claude shows \"How a cart is paid\": 3 steps")), "nothing opens by itself");
+
+    // Go to Canvas or Sketch opens it, and its commands work without a chat.
+    f.s.dispatch(Command::ShowResult { next: false });
+    assert_eq!(results(&f.s), ["How a cart is paid"]);
+    f.s.dispatch(Command::Canvas(CanvasCommand::Step(Step::Next)));
+    let view = f.s.state().canvas().unwrap();
+    assert_eq!((view.counted(), view.place(1)), ("Stop 2 of 3".into(), Some(("pricing.py", 4, 4))));
+    assert_eq!(f.s.disabled(CommandId::CanvasAttachStop), Some("Open AI Chat first"));
+    f.s.dispatch(Command::Chat(ChatCommand::Open));
+    assert_eq!(f.s.disabled(CommandId::CanvasAttachStop), None);
+
+    // Its tab closed, it is still there; places without a way between them are notes.
+    let tab = f.s.state().tabs().iter().find(|t| t.is_result()).unwrap().id();
+    f.s.dispatch(Command::CloseTab(tab));
+    f.s.dispatch(Command::ShowResult { next: false });
+    assert_eq!((results(&f.s), f.s.state().canvas().unwrap().at()), (vec!["How a cart is paid".to_owned()], 1));
+    let mut notes = steps("notes", "Places to look at", &FLOW);
+    notes["canvas"]["edges"] = json!([]);
+    assert_eq!(f.shows(notes), ("Shown in Lenz: 3 notes in 2 files. Show again under the same id to change it.".into(), false));
+    assert_eq!(f.s.state.messages.last().map(|m| &**m), Some("Claude shows \"Places to look at\": 3 notes"));
+
+    // It is about this project.
+    let other = f.root("other");
+    f.s.dispatch(Command::OpenRoot(other));
+    assert_eq!((results(&f.s), f.s.disabled(CommandId::FocusAgentPanel).is_some()), (vec![], true));
+}
+
+#[test]
+fn the_same_id_draws_it_again_in_place() {
+    let mut f = paid();
+    f.shows(steps("paid", "How a cart is paid", &FLOW));
+    f.shows(steps("rate", "The rate", &[("rate", "pricing.py", 1)]));
+    opened(&mut f.s, "paid");
+    for _ in 0..2 { f.s.dispatch(Command::Canvas(CanvasCommand::Step(Step::Next))); }
+    f.s.dispatch(Command::Canvas(CanvasCommand::Toggle));
+    let file = f.root("shop").join("cart.py");
+    open(&mut f.s, Command::Open(file), "cart.py");
+    let (tab, opens) = (f.s.state().active().unwrap().id(), opened_stops(&f.s, "paid"));
+
+    let mut more = FLOW.to_vec();
+    more.insert(0, ("start", "checkout.py", 1));
+    let said = f.shows(steps("paid", "What paying a cart does", &more));
+    assert!(said.0.starts_with("Shown in Lenz: 4 steps in 2 files."), "{said:?}");
+    assert_eq!((results(&f.s), f.s.state().active().unwrap().id()), (vec!["What paying a cart does".to_owned()], tab), "its tab, behind the file the user reads");
+    assert_eq!(opened_stops(&f.s, "paid"), opens, "the user is on the same step, and it is as open as it was");
+    assert_eq!(opened(&mut f.s, "rate").rows(), 1);
+}
+
+/// The step the user is on in a canvas with a tab, and the open ones.
+fn opened_stops(s: &Session, name: &str) -> (String, Vec<String>) {
+    let tab = s.state().tabs().iter().find(|t| t.result_of() == Some(&ResultOf::Canvas(canvas_id(name)))).unwrap().id();
+    let view = s.state().canvas_of(tab).unwrap();
+    (view.title(view.at()), (0..view.rows()).filter(|row| view.is_open(*row)).map(|row| view.title(row)).collect())
+}
+
+#[test]
+fn steps_are_read_in_the_saved_text_and_marked_in_the_edited_one() {
+    let mut f = paid();
+    let file = f.root("shop").join("checkout.py");
+    open(&mut f.s, Command::OpenRetained(file), "checkout.py");
+    // Two lines more above, and another line 3; Claude reads the file as it is saved.
+    type_over(&mut f.s, CHECKOUT.find("price").unwrap()..CHECKOUT.find("price").unwrap() + 5, "priced");
+    type_over(&mut f.s, 0..0, "# one\n# two\n");
+    let said = f.shows(steps("paid", "How a cart is paid", &FLOW));
+    assert!(said.0.starts_with("Shown in Lenz: 3 steps in 2 files."), "{said:?}");
+    let places = |view: &CanvasView| (0..view.rows()).map(|row| view.stop(row).unwrap().here).collect::<Vec<_>>();
+    assert_eq!(places(opened(&mut f.s, "paid")), [Here::Changed, Here::Same, Here::Moved(6, 6)]);
+    // A line only the editor has is not there for Claude.
+    let (said, refused) = f.shows(steps("more", "More", &[("end", "checkout.py", 9)]));
+    assert!(refused && said.contains("checkout.py has 7 lines"), "{said}");
+
+    // Undone, its step is found again.
+    let tab = f.s.state().tabs().iter().find(|t| t.is_file()).unwrap().id();
+    f.s.dispatch(Command::ActivateTab(tab));
+    for _ in 0..2 { f.s.dispatch(Command::Undo { tab }); }
+    assert_eq!(places(opened(&mut f.s, "paid")), [Here::Same; 3]);
+
+    // What another program just saved counts, before the editor has it.
+    std::fs::write(f.root("shop").join("checkout.py"), format!("{CHECKOUT}\ndef refund(total):\n    return -total\n")).unwrap();
+    assert!(!f.shows(steps("refund", "Refund", &[("refund", "checkout.py", 10)])).1);
+}
+
+#[test]
+fn a_wrong_place_tells_claude_what_to_fix() {
+    let mut f = paid();
+    let (said, refused) = f.shows(steps("paid", "How a cart is paid", &[("call", "checkout.py", 30), ("price", "prices.py", 4)]));
+    assert!(refused && said.contains("checkout.py has 7 lines") && said.contains("prices.py"), "{said}");
+    let (said, refused) = f.shows(json!({ "title": "How a cart is paid" }));
+    assert!(refused && !said.is_empty(), "{said}");
+    assert!(f.s.disabled(CommandId::FocusAgentPanel).is_some() && f.s.state.messages.is_empty(), "nothing is shown");
+
+    // Without a folder there is nothing to point at.
+    let mut none = fixture("", TestAgentsHost::default());
+    none.s.dispatch(Command::Terminal(T::New));
+    let _claude = none.claude(7);
+    none.answer(ConsentChoice::Send);
+    assert_eq!(none.shows(steps("a", "A", &FLOW)), ("No project folder is open in Lenz, so there is nothing to show. Go on in the terminal.".into(), true));
+}
+
+#[test]
+fn a_drawing_of_a_project_since_closed_is_not_shown() {
+    let mut f = paid();
+    let (port, token) = stand_in::address(&f.s.claude_env_for_test()).unwrap();
+    let asks = std::thread::spawn(move || stand_in::show(port, &token, &steps("paid", "How a cart is paid", &FLOW)).unwrap());
+    let end = std::time::Instant::now() + SOON;
+    let drawn = loop {
+        assert!(std::time::Instant::now() < end, "no drawing");
+        match f.s.completions().try_recv() { Ok(c @ crate::session::Completion::Shown { .. }) => break c, Ok(c) => { f.s.dispatch(c); } Err(_) => std::thread::sleep(Duration::from_millis(2)) }
+    };
+    let other = f.root("other");
+    f.s.dispatch(Command::OpenRoot(other));
+    f.s.dispatch(drawn);
+    assert_eq!(asks.join().unwrap(), ("The user opened another project in Lenz, so this is not shown. Go on in the terminal.".into(), true));
+    assert!(f.s.disabled(CommandId::FocusAgentPanel).is_some());
+}
+
+#[test]
+fn a_seventeenth_takes_the_place_of_the_oldest() {
+    let mut f = paid();
+    let one = [("rate", "pricing.py", 1)];
+    for n in 0..16 { f.shows(steps(&format!("c{n}"), &format!("Canvas {n}"), &one)); }
+    // Looked at, the first one is used later than the second; the third is drawn again.
+    opened(&mut f.s, "c0");
+    f.shows(steps("c2", "Canvas 2, again", &one));
+    for n in 16..18 { assert!(!f.shows(steps(&format!("c{n}"), &format!("Canvas {n}"), &one)).1); }
+    let there = |f: &mut F, n: usize| { f.s.dispatch(Command::ShowCanvas(canvas_id(&format!("c{n}")))); f.s.state().canvas().is_some_and(|v| v.canvas().title.starts_with(&format!("Canvas {n}"))) };
+    assert_eq!((0..18).filter(|n| !there(&mut f, *n)).collect::<Vec<_>>(), [1, 3]);
+
+    // One that is on the screen stays, however old.
+    opened(&mut f.s, "c0");
+    for n in 18..40 { f.shows(steps(&format!("c{n}"), "Another", &one)); }
+    assert_eq!(f.s.state().active().unwrap().title(), "Canvas 0");
 }

@@ -31,18 +31,27 @@ pub enum Step {
     Last,
 }
 
-/// Canvases a chat keeps.
+/// Canvases a chat keeps, and the window.
 pub const MAX_CANVASES: usize = 16;
 /// What the name of a trace from before a restart starts with: an Agent's own names have no colon.
 pub const TRACE: &str = "trace:";
 /// A name of so many letters tells less than the stop itself.
 const LONG: usize = 40;
 
-/// A canvas by its chat ([`super::chat::ChatView::id`]) and the name the Agent gave it there.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CanvasId { pub chat: u64, pub name: String }
+/// Who keeps a canvas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Owner {
+    /// A chat, by its [`super::chat::ChatView::id`].
+    Chat(u64),
+    /// The window: Claude Code in its terminal drew it.
+    Window,
+}
 
-/// A drawing the Agent made in a chat, laid out and checked on the worker that took it, and what the user did with it.
+/// A canvas by its owner and the name the Agent gave it there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CanvasId { pub owner: Owner, pub name: String }
+
+/// A drawing the Agent made, laid out and checked on the worker that took it, and what the user did with it.
 #[derive(Clone, Debug)]
 pub struct Drawn {
     pub name: String,
@@ -94,8 +103,24 @@ impl Drawn {
         (self.checked, self.asks) = (new.checked, new.asks);
     }
 
-    /// What the Agent is told of it.
-    pub fn told(&self) -> String {
+    /// What the Agent of its chat is told of it.
+    pub fn told(&self) -> String { format!("Shown to the user as \"{}\": {}.{} Draw again under the same id to change it.", self.view.canvas.title, self.stops(), self.confirmed()) }
+
+    /// What Claude Code is told of it.
+    pub fn shown(&self) -> String {
+        let files: HashSet<&str> = self.view.canvas.nodes.iter().filter_map(|n| n.at.as_ref()).map(|at| at.file.as_str()).collect();
+        let of = match files.len() { 0 => String::new(), 1 => " in 1 file".into(), n => format!(" in {n} files") };
+        format!("Shown in Lenz: {}{of}.{} Show again under the same id to change it.", self.steps(), self.confirmed())
+    }
+
+    /// `6 steps`; with no way between them they are notes.
+    pub fn steps(&self) -> String {
+        let (n, what) = (self.view.canvas.nodes.len(), if self.view.canvas.edges.is_empty() { "note" } else { "step" });
+        format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+    }
+
+    /// What the project confirms of it, and what it lacks, each with a space before it.
+    fn confirmed(&self) -> String {
         let (solid, ways) = (self.checked.solid.iter().filter(|solid| **solid).count(), self.checked.solid.len());
         let confirms = match ways {
             0 => String::new(),
@@ -106,7 +131,7 @@ impl Drawn {
         let stops = || self.view.canvas.nodes.iter().filter(|n| n.kind != Kind::Note);
         let (all, linked) = (stops().count(), stops().filter(|n| n.at.is_some() || n.code.is_some()).count());
         let links = if linked * 2 < all { format!(" Only {linked} of {all} stops say where their code is: give the others `at`, so that the user can go there.") } else { String::new() };
-        format!("Shown to the user as \"{}\": {}.{confirms}{links} Draw again under the same id to change it.", self.view.canvas.title, self.stops())
+        confirms + &links
     }
 
     /// `15 stops`.

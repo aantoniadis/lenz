@@ -6,7 +6,7 @@ use super::chat::{chat_fixture_with, chat_project, control, draft, open_chat};
 use super::lineage::{lineage_fixture, opened};
 use crate::canvas::CanvasLayout;
 use code_core::agent::canvas::chart::{Face, Plate, StopBox};
-use code_core::agent::canvas::CanvasId;
+use code_core::agent::canvas::{CanvasId, Owner};
 use code_core::agent::canvas::page::Hit;
 use code_core::session::lineage_demo::LOCAL;
 use code_core::session::{CanvasCommand, ChatCommand, ScriptedAgent};
@@ -244,7 +244,7 @@ fn gui_two_panes_show_two_canvases(cx: &mut TestAppContext) {
     v.simulate_resize(size(px(1700.0), px(600.0)));
     ask(cx, &mut v, &f, "Draw both");
     let chat = f.view.read_with(&v, |r, _| r.session().state().chat().unwrap().id);
-    let show = |v: &mut VisualTestContext, name: &str| f.view.update(v, |r, cx| r.dispatch(Command::ShowCanvas(CanvasId { chat, name: name.into() }), cx));
+    let show = |v: &mut VisualTestContext, name: &str| f.view.update(v, |r, cx| r.dispatch(Command::ShowCanvas(CanvasId { owner: Owner::Chat(chat), name: name.into() }), cx));
     show(&mut v, "how-add");
     f.view.update(&mut v, |r, cx| { r.leave_panels(cx); r.dispatch(Command::Split(Split::Columns), cx); r.dispatch(Command::FocusPane(0), cx); });
     show(&mut v, "how-pay");

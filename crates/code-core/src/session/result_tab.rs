@@ -2,6 +2,7 @@
 //! its answer, and one for each open canvas of a chat. They have no document: every command that needs a text is off in them
 //! by itself, and nothing about them is saved, watched, restored or sent to a server.
 use super::*;
+use crate::agent::canvas::{CanvasId, Owner};
 use crate::agent::lineage::LineageView;
 use crate::agent::sketch::{Run, SketchView};
 use crate::tabs::ResultOf;
@@ -78,8 +79,9 @@ impl Session {
         title.map_or_else(Effect::default, |title| self.place_result(of, title, true))
     }
 
-    /// Closes every Lineage and Sketch, with what runs for them.
+    /// Closes every Lineage and Sketch, with what runs for them, and takes away what Claude Code showed.
     pub(super) fn close_results(&mut self) {
+        self.state.drawn.clear();
         for of in self.state.agent_results() { self.close_result(of); }
     }
 
@@ -97,7 +99,7 @@ impl Session {
             }
             None => {
                 self.next_tab += 1;
-                let source = match of { ResultOf::Trace(request) => format!("lenz://trace/{request}"), ResultOf::Sketch(id) => format!("lenz://sketch/{id}"), ResultOf::Canvas(id) => format!("lenz://canvas/{}/{}", id.chat, id.name) };
+                let source = match of { ResultOf::Trace(request) => format!("lenz://trace/{request}"), ResultOf::Sketch(id) => format!("lenz://sketch/{id}"), ResultOf::Canvas(CanvasId { owner: Owner::Chat(chat), name }) => format!("lenz://canvas/{chat}/{name}"), ResultOf::Canvas(CanvasId { owner: Owner::Window, name }) => format!("lenz://canvas/{name}") };
                 let mut tab = Tab::result(TabId(self.next_tab), source.into(), title.into(), of.clone());
                 let here = self.state.focused;
                 tab.pane = [here, 1 - here].into_iter().find(|pane| self.state.shown(*pane).is_some_and(Tab::is_result)).unwrap_or(here);

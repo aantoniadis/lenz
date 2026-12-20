@@ -4,7 +4,7 @@
 use super::result_tab::spaced;
 use super::*;
 use crate::agent::canvas::chart::is_code;
-use crate::agent::canvas::{mark_of, marks, one_row, Asks, Canvas, CanvasId, CanvasView, Drawn, Here, LineSpans, Painted, Paints, Snippet, Step, Text};
+use crate::agent::canvas::{mark_of, marks, one_row, Asks, Canvas, CanvasId, CanvasView, Drawn, Here, LineSpans, Owner, Painted, Paints, Snippet, Step, Text};
 use crate::agent::chat::rows::visible;
 use crate::agent::chat::{CardKind, Reference};
 use crate::agent::lineage::{project_file, LineageView};
@@ -121,7 +121,7 @@ impl State {
         match of {
             ResultOf::Trace(request) => self.trace(*request)?.canvas.as_ref(),
             ResultOf::Sketch(_) => None,
-            ResultOf::Canvas(id) => self.chat_conversations().find(|v| v.id == id.chat)?.canvas(&id.name).map(|c| &c.view),
+            ResultOf::Canvas(id) => self.drawn(id).map(|c| &c.view),
         }
     }
 
@@ -133,19 +133,27 @@ impl State {
         }
     }
 
-    fn drawn_mut(&mut self, id: &CanvasId) -> Option<&mut Drawn> { self.chats_mut().find(|v| v.id == id.chat)?.canvases.iter_mut().find(|c| c.name == id.name) }
+    fn drawn(&self, id: &CanvasId) -> Option<&Drawn> {
+        let all = match id.owner { Owner::Chat(chat) => &self.chat_conversations().find(|v| v.id == chat)?.canvases, Owner::Window => &self.drawn };
+        all.iter().find(|c| c.name == id.name)
+    }
 
-    /// The shown chat's traces, Sketches and canvases that can be gone to, in the order of their cards.
+    fn drawn_mut(&mut self, id: &CanvasId) -> Option<&mut Drawn> {
+        let all = match id.owner { Owner::Chat(chat) => &mut self.chats_mut().find(|v| v.id == chat)?.canvases, Owner::Window => &mut self.drawn };
+        all.iter_mut().find(|c| c.name == id.name)
+    }
+
+    /// The shown chat's traces, Sketches and canvases that can be gone to, in the order of their cards, then Claude Code's.
     fn result_cards(&self) -> Vec<ResultOf> {
-        let Some(chat) = &self.chat else { return Vec::new() };
         let mut cards = Vec::new();
-        for turn in &chat.turns {
+        for (chat, turn) in self.chat.iter().flat_map(|chat| chat.turns.iter().map(move |turn| (chat, turn))) {
             if let Some(card) = turn.card.as_ref().filter(|c| self.chat_card_open(c.kind, c.view) || chat.kept.iter().any(|k| k.key() == (c.kind, c.view))) { cards.push(card.kind.result(card.view)); }
             for name in turn.drawn.iter().filter(|name| chat.canvas(name).is_some()) {
-                let of = ResultOf::Canvas(CanvasId { chat: chat.id, name: name.clone() });
+                let of = ResultOf::Canvas(CanvasId { owner: Owner::Chat(chat.id), name: name.clone() });
                 if !cards.contains(&of) { cards.push(of); }
             }
         }
+        cards.extend(self.drawn.iter().map(|c| ResultOf::Canvas(CanvasId { owner: Owner::Window, name: c.name.clone() })));
         cards
     }
 }
@@ -170,7 +178,10 @@ impl Session {
             CanvasCommand::Hide => view.alone().then_some("The last stop stays"),
             CanvasCommand::OnlyLine => (!view.others()).then_some("There is only one line"),
             CanvasCommand::ShowAll => (view.hidden() == 0 && !view.stepping()).then_some("Nothing is hidden"),
-            CanvasCommand::Attach => view.code_off(view.at()),
+            CanvasCommand::Attach => view.code_off(view.at()).or_else(|| {
+                let claudes = matches!(self.state.result_meant(), Some(ResultOf::Canvas(CanvasId { owner: Owner::Window, .. })));
+                (claudes && self.state.chat.is_none()).then_some("Open AI Chat first")
+            }),
         }
     }
 
@@ -235,6 +246,7 @@ impl Session {
 
     fn used_result(&mut self, of: ResultOf) {
         if self.state.used_results.last() == Some(&of) { return; }
+        if let ResultOf::Canvas(CanvasId { owner: Owner::Window, name }) = &of && let Some(at) = self.state.drawn.iter().position(|c| c.name == *name) { self.state.drawn[at..].rotate_left(1); }
         // One whose tab was closed is not meant any more.
         self.state.used_results.retain(|used| *used != of && self.state.tabs.iter().any(|t| t.result_of() == Some(used)));
         self.state.used_results.push(of);
@@ -309,7 +321,7 @@ impl Session {
     fn canvas_asks(&mut self) {
         let due: Vec<(CanvasId, Arc<Canvas>, Asks)> = self.state.tabs.iter().filter_map(|t| {
             let Some(ResultOf::Canvas(id)) = t.result_of() else { return None };
-            let drawn = self.state.chat_conversations().find(|v| v.id == id.chat)?.canvas(&id.name)?;
+            let drawn = self.state.drawn(id)?;
             (drawn.asks != Asks::Done).then(|| (id.clone(), drawn.view.canvas().clone(), drawn.asks))
         }).collect();
         if due.is_empty() { return; }

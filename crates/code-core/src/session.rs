@@ -2204,6 +2204,9 @@ pub enum Completion {
     /// taken long enough. `disk` is what the disk has of a file it asks about.
     #[cfg(all(feature = "ai", unix))]
     Companion { door: u64, event: Option<lenz_agent::companion::Event>, disk: Option<Stamp> },
+    /// What that Claude Code shows, read in the project of this generation; it waits for what Lenz says of it.
+    #[cfg(all(feature = "ai", unix))]
+    Shown { project: u64, drawn: Box<crate::agent::canvas::Drawn>, reply: lenz_agent::companion::Reply<Result<String, String>> },
     /// A Lineage question's work reported, for request `request`.
     #[cfg(feature = "ai")]
     Lineage { request: u64, event: LineageEvent },
@@ -2410,7 +2413,7 @@ impl Input {
                 #[cfg(feature = "ai")]
                 Completion::Agents { .. } => "agents",
                 #[cfg(all(feature = "ai", unix))]
-                Completion::Companion { .. } => "companion",
+                Completion::Companion { .. } | Completion::Shown { .. } => "companion",
                 #[cfg(feature = "ai")]
                 Completion::Lineage { .. } => "lineage",
                 #[cfg(feature = "ai")]
@@ -2642,6 +2645,9 @@ pub struct State {
     used_results: Vec<crate::tabs::ResultOf>,
     #[cfg(feature = "ai")]
     closed_canvas: Option<crate::agent::canvas::CanvasId>,
+    /// What Claude Code in the terminal showed, the one used last at the end.
+    #[cfg(feature = "ai")]
+    drawn: Vec<crate::agent::canvas::Drawn>,
     /// The list of them, while it takes the transcript's place in the pane.
     #[cfg(feature = "ai")]
     chat_list: Option<crate::agent::chat::list::ChatList>,
@@ -4451,6 +4457,8 @@ impl Session {
                 used_results: Vec::new(),
                 #[cfg(feature = "ai")]
                 closed_canvas: None,
+                #[cfg(feature = "ai")]
+                drawn: Vec::new(),
                 #[cfg(feature = "ai")]
                 chat_list: None,
                 results: None,
@@ -8827,6 +8835,8 @@ impl Session {
             Completion::Agents { dialog, done } => self.agents_done(dialog, done),
             #[cfg(all(feature = "ai", unix))]
             Completion::Companion { door, event, disk } => self.companion_event(door, event, disk),
+            #[cfg(all(feature = "ai", unix))]
+            Completion::Shown { project, drawn, reply } => self.claude_shows(project, *drawn, reply),
             #[cfg(feature = "ai")]
             Completion::Lineage { request, event } => {
                 let progress = matches!(event, LineageEvent::Progress(_));

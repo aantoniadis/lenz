@@ -130,6 +130,14 @@ impl Workspace {
     pub fn with_open(mut self, file: Arc<str>, text: Arc<TextSnapshot>) -> Self { self.open.insert(file, text); self }
     pub fn with_problems(mut self, file: Arc<str>, problems: Vec<Diagnostic>) -> Self { self.problems.insert(file, problems); self }
     pub fn with_semantic(mut self, semantic: Arc<dyn Semantic>) -> Self { self.semantic = Some(semantic); self }
+    /// Reads the project as it is on the disk, which is what a program outside Lenz knows of it.
+    #[cfg(unix)]
+    pub(crate) fn saved<R>(&mut self, read: impl FnOnce(&Self) -> R) -> R {
+        let open = std::mem::take(&mut self.open);
+        let found = read(self);
+        self.open = open;
+        found
+    }
     pub fn root(&self) -> &Path { &self.root }
     pub fn files(&self) -> &[Arc<str>] { &self.files }
 

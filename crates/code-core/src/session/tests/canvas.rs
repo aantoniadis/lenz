@@ -3,7 +3,7 @@
 //! an in-memory keyring.
 use super::chat::{answer, ask, chat, draws, drawing, fixture, last, replies, sent, view, Fixture};
 use super::*;
-use crate::agent::canvas::{mark_of, CanvasId, CanvasView, Here, Step, Text};
+use crate::agent::canvas::{mark_of, CanvasId, CanvasView, Here, Owner, Step, Text};
 use crate::agent::chat::list::Target;
 use crate::agent::chat::{Reference, Status};
 use crate::session::lineage_demo::{self, LOCAL};
@@ -50,7 +50,7 @@ pub(super) fn trace(f: &mut Fixture) {
     settle(&mut f.s, |s| s.state().lineage().is_some_and(|v| v.graph.is_some()));
 }
 
-fn id(s: &Session, name: &str) -> CanvasId { CanvasId { chat: view(s).id, name: name.into() } }
+fn id(s: &Session, name: &str) -> CanvasId { CanvasId { owner: Owner::Chat(view(s).id), name: name.into() } }
 
 fn show(s: &mut Session, name: &str) { let id = id(s, name); s.dispatch(Command::ShowCanvas(id)); }
 
@@ -473,7 +473,7 @@ fn colours_of_an_older_canvas_are_dropped() {
     assert!(colours(&f.s, "qty").iter().all(|l| l.iter().all(|(_, c)| *c == Capture::Comment)) && seen(&f.s).generation() > was);
     // Drawn again, what was asked for the old drawing is not taken either.
     draw(&mut f, vec![shop("price", PRICED)]);
-    f.s.dispatch(Completion::Canvas { of: ResultOf::Canvas(CanvasId { chat: 99, name: "price".into() }), painted: vec![(Text::Title(0), mark_of("x"), odd)] });
+    f.s.dispatch(Completion::Canvas { of: ResultOf::Canvas(CanvasId { owner: Owner::Chat(99), name: "price".into() }), painted: vec![(Text::Title(0), mark_of("x"), odd)] });
     settle(&mut f.s, |s| colours(s, "add").iter().any(|l| !l.is_empty()));
 }
 

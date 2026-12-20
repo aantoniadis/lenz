@@ -757,7 +757,7 @@ fn tui_chat_pane_perf() {
     for command in [code_core::session::ChatCommand::Edit(lenz_content::field_edit::Command::Insert("Draw it".into())), code_core::session::ChatCommand::Send] { a.dispatch(Command::Chat(command)); }
     settle(&mut a, |a| a.session.state().chat().is_some_and(|c| c.canvases.len() == 2 && c.running().is_none()));
     let show = |a: &mut App, name: &str, stops: usize| {
-        let id = code_core::agent::canvas::CanvasId { chat: a.session.state().chat().unwrap().id, name: name.into() };
+        let id = code_core::agent::canvas::CanvasId { owner: code_core::agent::canvas::Owner::Chat(a.session.state().chat().unwrap().id), name: name.into() };
         a.dispatch(Command::ShowCanvas(id));
         draw(a, 160, 48);
         assert_eq!(a.session.state().canvas().map(|c| c.rows()), Some(stops), "{:?}", agent.replies.lock().unwrap());
