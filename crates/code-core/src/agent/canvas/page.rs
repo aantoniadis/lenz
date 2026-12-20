@@ -30,7 +30,18 @@ struct Kept { canvas: Arc<Canvas>, generation: u64, size: [f32; 3] }
 
 /// How far the stops are scrolled, how far they can be, and how far the column at the right has moved with them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Placed { pub scroll: f32, pub most: f32, pub side: f32 }
+pub struct Placed {
+    pub scroll: f32,
+    pub most: f32,
+    pub side: f32,
+    /// The height the stops scroll in, and where the key starts below the top of that: at its foot, where it stays, or after
+    /// the last stop.
+    pub high: f32,
+    pub key: f32,
+}
+
+/// The part of the pane the key may take for good.
+pub(super) const KEY: f32 = 0.15;
 
 /// What is at a point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +74,9 @@ impl Page {
     /// Where the page is in a body `high`, with `below` left free under it. It follows the user to another stop.
     pub fn place(&mut self, view: &CanvasView, chart: &Chart, high: f32, below: f32) -> Placed {
         let (at, id) = (view.at(), |row: usize| view.node(row).map(|n| n.id.as_str()));
-        let most = (chart.high.max(chart.side_high) + below - high).max(0.);
+        let stays = chart.key_high <= high * KEY;
+        let (high, after) = if stays { (high - chart.key_high, 0.) } else { (high, chart.key_high) };
+        let most = ((chart.high + after).max(chart.side_high) + below - high).max(0.);
         let same = self.seen.as_ref().is_some_and(|(was, _)| Some(was.as_str()) == id(at));
         let seen = same && self.seen.as_ref().is_some_and(|(_, open)| *open == view.is_open(at));
         let held = self.hold.take();
@@ -78,7 +91,7 @@ impl Page {
         self.scroll = self.scroll.clamp(0., most);
         let mut sight = chart.stops.iter().filter(|s| s.top < self.scroll + high && s.top + s.high > self.scroll);
         self.still = sight.clone().find(|s| s.row == at).or_else(|| sight.next()).and_then(|s| Some((id(s.row)?.to_owned(), s.top)));
-        Placed { scroll: self.scroll, most, side: self.scroll.min((chart.side_high + below - high).max(0.)) }
+        Placed { scroll: self.scroll, most, side: self.scroll.min((chart.side_high + below - high).max(0.)), high, key: if stays { high } else { chart.high - self.scroll } }
     }
 
     /// Scrolls by so much, at most to `most`. Whether that moved it.

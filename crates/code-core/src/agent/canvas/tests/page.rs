@@ -1,6 +1,6 @@
 //! What both apps do with a page: when it is laid out again, how it follows the user, what is at a point, what a press does.
 use super::super::chart::{Area, Columns, Sheet, chart};
-use super::super::page::{Act, Hit, Page};
+use super::super::page::{Act, Hit, KEY, Page};
 use super::view::{shop, view};
 use crate::agent::canvas::{CanvasView, Snippet};
 use crate::session::{CanvasCommand, CommandId};
@@ -47,6 +47,29 @@ fn a_page_follows_the_stop_the_user_goes_to_and_keeps_to_its_ends() {
     assert_eq!(placed(&mut page, &v, 6.).scroll, at.most);
     let all = placed(&mut page, &v, 1e4);
     assert_eq!((all.scroll, all.most, all.side), (0., 0., 0.), "where all of it shows nothing scrolls");
+}
+
+#[test]
+fn the_key_stays_in_sight_and_comes_after_the_last_stop_where_the_pane_is_low() {
+    let (mut v, mut page) = (view(shop()), Page::default());
+    v.select(0);
+    const WIDE: f32 = 140.;
+    let placed = |page: &mut Page, v: &CanvasView, high: f32| { let chart = page.chart(v, [WIDE, 1., 1.], || chart(v, WIDE, &Sheet::cells(), &Columns)); page.place(v, &chart, high, 0.) };
+    let key = chart(&v, WIDE, &Sheet::cells(), &Columns).key_high;
+    assert!(key >= 2., "a free row above it");
+    let high = (key / KEY).ceil();
+    let at = placed(&mut page, &v, high);
+    assert_eq!((at.high, at.key), (high - key, high - key), "at the foot of the pane");
+    page.scroll(1e6, at.most);
+    let end = placed(&mut page, &v, high);
+    let chart = page.chart(&v, [WIDE, 1., 1.], || unreachable!());
+    assert_eq!((end.key, end.scroll + end.high), (high - key, chart.high), "the last stop ends above it");
+    // It may take that part of the pane and no more.
+    let low = placed(&mut page, &v, high - 1.);
+    assert_eq!((low.high, low.key), (high - 1., chart.high - low.scroll));
+    page.scroll(1e6, low.most);
+    let low = placed(&mut page, &v, high - 1.);
+    assert_eq!(low.key + key, high - 1., "scrolled to the end the key shows whole");
 }
 
 #[test]
@@ -109,9 +132,9 @@ fn a_stop_that_grows_still_shows_whole_until_the_user_scrolls() {
     v.select(v.rows() - 1);
     let show = |page: &mut Page, wide: f32| { let c = page.chart(&v, [wide, 1., 1.], || chart(&v, wide, &Sheet::cells(), &Columns)); let at = page.place(&v, &c, 22., 0.); let stop = c.stops.last().unwrap(); (at, stop.top + stop.high - at.scroll) };
     let (wide, end) = show(&mut page, WIDE);
-    assert!(wide.scroll > 0. && end <= 22.);
-    let (narrow, end) = show(&mut page, 34.);
-    assert!(narrow.scroll > wide.scroll && end <= 22., "{end} in {narrow:?}");
+    assert!(wide.scroll > 0. && end <= wide.high);
+    let (narrow, end) = show(&mut page, 26.);
+    assert!(narrow.scroll > wide.scroll && end <= narrow.high, "{end} in {narrow:?}");
     page.scroll(-5., narrow.most);
     assert_eq!(show(&mut page, WIDE).0.scroll, (narrow.scroll - 5.).min(wide.most), "then the page is where the user put it");
 }

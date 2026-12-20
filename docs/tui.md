@@ -433,7 +433,10 @@ permissions; Lenz changes none of them. The same in both adapters:
   here that passes your requests on to the cloud looks the same.
 - **What an agent can do in Lenz.** One thing: show code, as the Walkthrough or the canvas below. Ask "how does checkout work?
   show me", or "where does this value come from? show me". Ask for one function with the values of one case, "sketch checkout
-  for an empty cart", and each of its lines that runs gets its value. Where the next step's function is not named on the line its way starts at, Lenz tells
+  for an empty cart", and each of its lines that runs gets its value. Before a change, "before you change anything, show me how
+  you would split Cart.total" draws the code as it is and as it would be, and Lenz tells the agent to edit nothing until you agree.
+  Asking is enough; by name they are the skills `/lenz:lenz-sketch` and `/lenz:lenz-plan` in Claude Code, `/skill:lenz-sketch` and
+  `/skill:lenz-plan` in pi. Where the next step's function is not named on the line its way starts at, Lenz tells
   the agent, which can look again. It reads and changes files with its own tools, as in any terminal.
   Lenz does not show its changes yet: in manual mode Claude Code asks about an edit in the terminal, although it also prints
   `Opened changes in Lenz Code`.
@@ -480,18 +483,22 @@ in the pane that already shows a canvas, so the code beside it stays, else besid
 any does, and **Go to Canvas** opens a closed one again as it was.
 
 - **The lines.** The longest way is the trunk at the left, the others run beside it, at most 12. A way is solid where Lenz finds
-  the hand-off in the code and hollow (`┊` in the TUI) where only the agent says so; a key under the last stop says which is which. A
+  the hand-off in the code and hollow (`┊` in the TUI) where only the agent says so. A
   call counts when it is written on something named after the type or file of the function it goes to, within them, or when that
   is the only function of its name in Lenz's index. It is a check of the text: a variable named after one type that holds another
   can still mislead it. Steps inside one function are not calls, so ways between them stay hollow. A check that can end early is
   closed into one row under its stop, and a loop says which stop it goes back to.
+- **The key** names the signs the drawing uses, and no others: where you are, a stop, one where a path starts, one that changes a
+  value, one where paths part or meet, where a way ends or goes back, how sure a line is, that each path has a colour of its own,
+  and what `e.g.` and `in a run` say. It stays at the foot of the pane; where it would take more than about a seventh of it, it
+  comes after the last stop instead. Separate findings without values have none.
 - **A stop** has its name, its value and its file and line. Opened, it shows the lines of code around it in their syntax
   colours with its own lit, the agent's words, **So far** (each name's value at this point, `5.00 → 7.00` where a stop
   changed it) and **Go to Code**. In a pane from 840 pixels or 100 columns on, the words and So far of the stop you are on
   stand in a column at the right instead. **Changed since** marks a stop whose code was edited, **Not found** one whose code is
   gone. Of lines that stood twice in their file Lenz does not take the other for the edited one.
 - **A value** is the agent's example (`e.g. 18.00`), or one the agent says a run printed (`in a run: 18.00`). Lenz cannot check
-  that, and the key under the last stop says so. Lenz tells the agent to ask you which of the two you want before it runs any of
+  that, and the key says so. Lenz tells the agent to ask you which of the two you want before it runs any of
   your code, once in a conversation; say it in your question ("with real values", "without running it") and it need not ask. An open stop shows a list or map of more than 40 columns with a line for each
   entry, in the code's colours; where the stop changed it, what it was comes first, then `→` and what it is.
 - **In the code**, the line of the stop you are on is lit across its width, on every row when it wraps, with **▶** in the
@@ -504,12 +511,23 @@ any does, and **Go to Canvas** opens a closed one again as it was.
   its chip, and undo brings it back.
 - **Keys**, in both: Up/Down or Left/Right step, Home/End go to the first and last stop, Page keys scroll, Space opens or
   closes the stop, E opens all of them or closes them all, as **Expand All** and **Collapse All** over the canvas do, Enter goes
-  to its code, F shows it in the files, H hides it, L shows only its line and A shows all again. A stop opened by a step closes
+  to its code, F shows it in the files, H hides it, L shows only its line, A shows all again and S switches between Now and After. A stop opened by a step closes
   with the next one; one opened by Space, a press or Expand All stays open. Plain typing and pastes go nowhere, and every other
   shortcut works as in any tab: Escape does not close it, Close Tab does. Each is also a command in both menus.
 - **The mouse.** A press on a stop goes to it and opens it, a second one closes it, and a double press goes to its code.
 - **Go to Canvas** brings what an agent just showed, else the one used last, to the front with the keys, and from there the next
   one. Go to Code opens the stop's file as Go to Definition opens one, in the other pane of a split window, and Back returns.
+
+**Now and After.** A canvas of a planned change has a switch over it; a press on a name, S, or **Switch Between Now and After** in
+both menus shows the other. It opens with Now, and as a canvas, not as a Walkthrough: planned code is in no file yet.
+
+- **Now** is the code as it is. A stop that will not be there after the change says **Goes away**.
+- **After** marks what differs: **New** for a stop that comes, **Changes** for one that stays. Opened, the latter shows its lines as
+  they are and under them the new ones, marked **Not written yet**; once its lines have changed they say **As planned** instead, and
+  the stop says **Changed since**, so the drawing shows how far the change has come.
+- **A planned way** has holes (`╏` in the TUI), since no code holds it. Lenz never shows one as confirmed.
+- The stop you are on stays where it is on the screen when both have it, and what you opened and hid stays too. Drawn again by the
+  agent, the canvas stays in the one you are in. Expand All, Collapse All and Show All act on both, and a saved file holds both.
 
 **Save As…** over the canvas, or Ctrl+S on one from an agent, writes it as a file to keep, to commit or to send: `<name>.canvas.json`, in the project
 folder unless you say otherwise. Lenz adds that ending where it is missing, for by it Lenz knows a canvas, and asks before it
@@ -528,11 +546,11 @@ whether they repeat such a value before you pass the file on.
 - **Limits.** With AI Features off, with no folder open and on Windows the file opens as text. Canvases do not open again by
   themselves when Lenz starts. A field Lenz does not know is left out of a copy saved from the canvas.
 
-An agent can draw only stops in an order: maps, states before and after a change, and one method's cases are refused for now.
+An agent can draw only stops in an order: maps and one method's cases are refused for now.
 
 Parity gaps of the canvas, none of them in what it says or does: the TUI draws everything in the terminal's own font,
 where the GUI sets titles in IBM Plex Sans and the agent's words in Literata; it has no rounded cards and no outline
-around a value, which `e.g.` tells instead; a second line of the same hue is grey; and nothing shows the pointer over a stop or
+around a value, which `e.g.` tells instead, or around New, Changes and Goes away, which have a ground; a second line of the same hue is grey; and nothing shows the pointer over a stop or
 a control. Neither adapter has motion.
 
 The AI features are replayed through both adapters with the same keys and command-menu choices (`parity_tests` with
@@ -544,6 +562,7 @@ the end:
 - A canvas: it lands while the editor has the keys, then open it, step, open, hide and show only a line with each key, go to a
   stop's code, open the value there from the menu and by a press, edit the code, draw the canvas again under the same name, close
   it, open it again, and open another folder.
+- A plan: show it, go to the stop that changes, switch to After and back by the key and the menu, save it and open its file.
 - A canvas as a file: save it from the command menu, open the file, change it on disk, go to its text and back, and open one
   that Lenz cannot show.
 - The agent panel: start, switch and close agents beside a shell; move the panel to each side and the bottom, drag its edge, step

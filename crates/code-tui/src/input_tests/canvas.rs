@@ -171,7 +171,12 @@ const THREE: &str = r##" What the total is made of
         Go to Code
 
 
-       │ Lenz confirms it    ┊ Only the agent says so"##;
+
+
+
+ ● You are here    ○ Stop    ◉ Starts here    ○─╮ Paths part or meet
+ ── Lenz confirms it    ┈┈ Only the agent says so
+ ── A colour for each path    e.g.: the agent's example"##;
 
 /// Lines that part and meet to both sides, a check that ends early, and a way back.
 const TURNS: &str = r##" Turns    ‹  Stop 1 of 7  ›     Show in Files     Expand All     Save As…
@@ -193,7 +198,28 @@ const TURNS: &str = r##" Turns    ‹  Stop 1 of 7  ›     Show in Files     Ex
  ○─────╯ Step g
          ↺ more: back to 2, Step b
 
-         ┊ Only the agent says so"##;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ ● You are here    ○ Stop    ◉ Starts here    ○─╮ Paths part or meet
+ ╴ Ends here    ↺ Goes back    ┈┈ Only the agent says so
+ ── A colour for each path"##;
 
 #[test]
 fn a_canvas_draws_its_lanes_as_a_commit_graph() {
@@ -354,6 +380,31 @@ fn a_canvas_lands_while_the_user_types_in_the_editor() {
     let rows = shown(&mut a, 140, 40);
     assert!(a.result_keys() && rows[0].contains("How an item is added now") && state(&a).0 == 1, "{rows:#?}");
     unchanged(&mut a, &root);
+}
+
+#[test]
+fn the_key_stays_at_the_foot_of_the_pane() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = one(dir.path(), three());
+    let foot = |a: &mut App, h: u16| shown(a, 160, h).last().unwrap().trim().to_owned();
+    let key = "● You are here    ○ Stop    ◉ Starts here    ○─╮ Paths part or meet";
+    press(&mut a, KeyCode::Char('e'));
+    assert!(foot(&mut a, 30).contains("e.g.: the agent's example"));
+    for code in [KeyCode::Home, KeyCode::PageDown, KeyCode::End, KeyCode::PageUp] {
+        press(&mut a, code);
+        let rows = shown(&mut a, 160, 30);
+        let c = canvas(&a);
+        assert!(c.placed.most > 0. && rows.iter().filter(|row| row.contains(key)).count() == 1 && rows[rows.len() - 2].contains(key), "{rows:#?}");
+        // A press on it goes nowhere.
+        let before = state(&a);
+        mouse(&mut a, MouseEventKind::Down(MouseButton::Left), c.area.x + 2, c.area.bottom() - 2);
+        assert_eq!(state(&a), before);
+    }
+    // A low pane gives all its rows to the stops; the key comes after the last one.
+    press(&mut a, KeyCode::Home);
+    assert!(!shown(&mut a, 160, 12).iter().any(|row| row.contains("You are here")));
+    for _ in 0..40 { press(&mut a, KeyCode::PageDown); draw(&mut a, 160, 12); }
+    assert!(foot(&mut a, 12).contains("e.g.: the agent's example"));
 }
 
 #[test]
@@ -548,7 +599,7 @@ fn the_switch_shows_the_code_as_it_will_be() {
     at(&mut a, 1);
     let after = shown(&mut a, 100, 40);
     assert_eq!((planned(&a), state(&a).0), (1, 1));
-    for said in ["Cart#add   Changes   e.g. 6", "Not written yet", "price(qty.to_i)", "Cart#price   New", "╏ Planned"] { assert!(after.iter().any(|r| r.contains(said)), "{said}: {after:#?}"); }
+    for said in ["Cart#add   Changes   e.g. 6", "Not written yet", "price(qty.to_i)", "Cart#price   New", "╍╍ Planned"] { assert!(after.iter().any(|r| r.contains(said)), "{said}: {after:#?}"); }
     assert!(after.iter().any(|r| r.trim_start().starts_with('╏') && !r.contains("Planned")), "the way to it: {after:#?}");
     at(&mut a, 1);
     assert_eq!(planned(&a), 1);

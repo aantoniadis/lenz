@@ -4,7 +4,7 @@
 use super::*;
 use super::companion::{shows, with_claude};
 use crate::canvas::CanvasLayout;
-use code_core::agent::canvas::chart::{Face, Plate, StopBox, Sure};
+use code_core::agent::canvas::chart::{Face, Plate, Sign, StopBox, Sure};
 use code_core::agent::canvas::CanvasId;
 use code_core::agent::canvas::page::Hit;
 use code_core::session::canvas_demo::{split, total, way, CART, ORDERS};
@@ -393,6 +393,31 @@ fn gui_a_canvas_fits_narrow_and_tiny_windows_in_both_themes(cx: &mut TestAppCont
     let l = canvas(&mut v, &f);
     assert!(matches!(l.hit(mark(&l, 0)), Some((_, Hit::Stop(0)))) && l.hit(gpui::point(l.bounds.right() + px(9.0), l.body.center().y)).is_none());
     unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_the_key_stays_at_the_foot_of_the_pane(cx: &mut TestAppContext) {
+    let (f, mut v, root) = shown(cx, total());
+    v.simulate_resize(size(px(1100.0), px(600.0)));
+    v.simulate_keystrokes("e end");
+    let l = canvas(&mut v, &f);
+    assert!(l.placed.most > 0.0 && l.chart.key.iter().any(|k| k.sign == Sign::Here) && l.chart.key.iter().any(|k| k.sign == Sign::Track(Sure::Confirmed)), "{:?}", l.chart.key);
+    assert_eq!((l.body.bottom(), l.placed.key), (l.bounds.bottom() - px(l.chart.key_high), l.placed.high), "the stops end where it starts");
+    for wheel in [2000.0, -2000.0] {
+        v.simulate_event(ScrollEvent { position: l.body.center(), delta: ScrollDelta::Pixels(point(px(0.0), px(wheel))), ..Default::default() });
+        assert_eq!(canvas(&mut v, &f).placed.key, l.placed.key, "it does not scroll");
+    }
+    // A press on it goes nowhere, though a stop would lie there.
+    let before = state(&v, &f);
+    for k in &l.chart.key { v.simulate_click(point(l.bounds.left() + px(k.at.x + 4.0), l.body.bottom() + px(k.text.area.y + 4.0)), Modifiers::default()); }
+    assert_eq!(state(&v, &f), before);
+    // A low pane gives all its room to the stops; the key comes after the last one.
+    v.simulate_resize(size(px(1100.0), px(330.0)));
+    let position = canvas(&mut v, &f).body.center();
+    v.simulate_event(ScrollEvent { position, delta: ScrollDelta::Pixels(point(px(0.0), px(-9000.0))), ..Default::default() });
+    let l = canvas(&mut v, &f);
+    assert!(l.body.bottom() == l.bounds.bottom() && l.placed.key >= 0.0 && l.placed.key + l.chart.key_high <= l.placed.high, "{:?}", l.placed);
+    unchanged(&mut v, &f, &root);
 }
 
 #[gpui::test]

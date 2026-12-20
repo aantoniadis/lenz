@@ -68,8 +68,59 @@ pub enum Sure {
     Confirmed,
 }
 
-/// What the kinds of track say, and a value from a run.
-const KEY: [(Option<Sure>, &str); 4] = [(Some(Sure::Confirmed), "Lenz confirms it"), (Some(Sure::Said), "Only the agent says so"), (Some(Sure::Planned), "Planned"), (None, "in a run: the agent says so")];
+/// What the key explains, in its order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sign {
+    Here,
+    Stop,
+    Start,
+    Changes,
+    /// Its mark reaches across every path that parts or meets there.
+    Several,
+    End,
+    Back,
+    Track(Sure),
+    Paths,
+    /// Words beside a value, which have no sign.
+    Example,
+    Ran,
+}
+
+impl Sign {
+    pub const fn words(self) -> &'static str {
+        match self {
+            Sign::Here => "You are here",
+            Sign::Stop => "Stop",
+            Sign::Start => "Starts here",
+            Sign::Changes => "Changes a value",
+            Sign::Several => "Paths part or meet",
+            Sign::End => "Ends here",
+            Sign::Back => "Goes back",
+            Sign::Track(Sure::Confirmed) => "Lenz confirms it",
+            Sign::Track(Sure::Said) => "Only the agent says so",
+            Sign::Track(Sure::Planned) => "Planned",
+            Sign::Paths => "A colour for each path",
+            Sign::Example => "e.g.: the agent's example",
+            Sign::Ran => "in a run: the agent says so",
+        }
+    }
+
+    /// A stop's mark as the drawing has it, in `area`.
+    pub fn mark(self, area: Area) -> Option<Mark> {
+        let mark = Mark { area, lane: area.x, hue: Some(0), ..Mark::default() };
+        match self {
+            Sign::Here => Some(Mark { filled: true, ring: true, ..mark }),
+            Sign::Stop | Sign::Several => Some(mark),
+            Sign::Start => Some(Mark { dot: true, ..mark }),
+            Sign::Changes => Some(Mark { square: true, ..mark }),
+            _ => None,
+        }
+    }
+}
+
+/// A part of the key: a sign at its place, and what it says.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyPart { pub sign: Sign, pub at: Area, pub text: Piece }
 
 /// What a stop that is not the same in every state says of itself.
 fn tag(change: Change) -> Option<&'static str> {
@@ -156,6 +207,10 @@ pub struct Sheet {
     /// A sign under a stop, with the space after it.
     sign: f32,
     sign_gap: f32,
+    /// Of the key: a stop's mark, the space above and below, and between two rows.
+    key: f32,
+    key_edge: [f32; 2],
+    key_gap: f32,
     button: f32,
     /// The sign before a button's words, with the space after it.
     icon: f32,
@@ -169,14 +224,14 @@ impl Sheet {
     pub fn window(zoom: f32) -> Sheet {
         Sheet { zoom, cells: false, lane: 60., step: 32., step_least: 12., text: 40., edge: 30., room: 240., room_least: 24., right: 32., most: 1180., two: 840., side: 320., side_gap: 40.,
             mark: 18., start: 22., asked: 24., bar: [18., 8.], centre: 13., above: 2., below: 10., below_open: 24., least: 44., least_end: 30., gap: [10., 2.], part: 8., chip: [7., 1.], tag: 8.,
-            card: [14., 5., 12., 13.], code: 6., number: 38., number_gap: 14., code_end: 10., sign: 22., sign_gap: 8., button: 11., icon: 21., known: [16., 13.], known_row: 21. }
+            card: [14., 5., 12., 13.], code: 6., number: 38., number_gap: 14., code_end: 10., sign: 22., sign_gap: 8., key: 14., key_edge: [11., 11.], key_gap: 5., button: 11., icon: 21., known: [16., 13.], known_row: 21. }
     }
 
     /// The terminal: one row for a row of text, one free row between stops.
     pub fn cells() -> Sheet {
         Sheet { zoom: 1., cells: true, lane: 1., step: 2., step_least: 1., text: 2., edge: 1., room: 24., room_least: 2., right: 1., most: 150., two: 100., side: 34., side_gap: 3.,
             mark: 1., start: 1., asked: 1., bar: [1., 1.], centre: 0.5, above: 0., below: 1., below_open: 2., least: 2., least_end: 2., gap: [2., 0.], part: 1., chip: [0., 0.], tag: 1.,
-            card: [1., 0., 1., 1.], code: 0., number: 4., number_gap: 1., code_end: 0., sign: 1., sign_gap: 1., button: 1., icon: 0., known: [1., 0.], known_row: 1. }
+            card: [1., 0., 1., 1.], code: 0., number: 4., number_gap: 1., code_end: 0., sign: 1., sign_gap: 1., key: 1., key_edge: [1., 0.], key_gap: 0., button: 1., icon: 0., known: [1., 0.], known_row: 1. }
     }
 
     fn row(&self, face: Face) -> f32 { if self.cells { 1. } else { face.size().1 } }
@@ -258,9 +313,9 @@ pub struct Chart {
     pub side: Vec<Piece>,
     pub side_card: Option<Area>,
     pub side_high: f32,
-    /// Under the last stop, what the tracks mean: a piece of one, how sure it is, and the words. Empty while every way is
-    /// confirmed.
-    pub key: Vec<(Area, Option<Sure>, Piece)>,
+    /// What the signs on the page mean, of those that are there, from its own top; [`super::page::Page`] says where that is.
+    pub key: Vec<KeyPart>,
+    pub key_high: f32,
     pub high: f32,
 }
 
@@ -296,8 +351,8 @@ impl Chart {
         }
         for t in &mut self.tracks { for v in [&mut t.x, &mut t.top, &mut t.end] { *v *= zoom; } }
         self.side.iter_mut().map(|p| &mut p.area).chain(&mut self.side_card).for_each(|a| a.grow(zoom));
-        for (sign, _, text) in &mut self.key { sign.grow(zoom); text.area.grow(zoom); }
-        for v in self.text.iter_mut().chain(&mut self.ground).chain([&mut self.lead, &mut self.side_high, &mut self.high]) { *v *= zoom; }
+        for k in &mut self.key { k.at.grow(zoom); k.text.area.grow(zoom); }
+        for v in self.text.iter_mut().chain(&mut self.ground).chain([&mut self.lead, &mut self.side_high, &mut self.key_high, &mut self.high]) { *v *= zoom; }
     }
 }
 
@@ -457,6 +512,8 @@ struct Page<'a> {
     left: f32,
     room: f32,
     side: Option<f32>,
+    /// Where the page's room ends.
+    end: f32,
     /// By the rows they join: what is known of the way, and all its labels.
     ways: HashMap<(usize, usize), (Sure, Vec<&'a str>)>,
 }
@@ -478,7 +535,7 @@ impl<'a> Page<'a> {
             way.0 = way.0.max(if is(&view.marks.solid) { Sure::Confirmed } else if is(&view.marks.planned) { Sure::Planned } else { Sure::Said });
             if let Some(label) = e.label.as_deref().map(str::trim).filter(|l| !l.is_empty() && !way.1.contains(l)) { way.1.push(label); }
         }
-        Page { view, s, m, step, left, room: (right - left).max(s.room_least), side, ways }
+        Page { view, s, m, step, left, room: (right - left).max(s.room_least), side, end: width - s.right, ways }
     }
 
     fn x(&self, lane: usize) -> f32 { self.s.lane + lane as f32 * self.step }
@@ -516,34 +573,49 @@ impl<'a> Page<'a> {
         chart
     }
 
-    /// Says what the kinds of track mean, where one that is not solid may ask for it.
+    /// The signs on the page, of which the stops' alone need no words.
+    fn signs(&self, chart: &Chart) -> Vec<Sign> {
+        let stops = |is: &dyn Fn(&StopBox) -> bool| chart.stops.iter().any(is);
+        let track = |sure: Sure| (Sign::Track(sure), chart.tracks.iter().any(|t| t.sure == sure));
+        let mut hues = chart.tracks.iter().filter_map(|t| t.hue);
+        let first = hues.next();
+        let value = |ran: bool| stops(&|s| self.view.value(s.row).is_some() && self.view.stop(s.row).is_some_and(|s| s.from_run == ran));
+        let all = [(Sign::Here, true), (Sign::Stop, stops(&|s| !s.mark.bar && !s.mark.dot && !s.mark.square)), (Sign::Start, stops(&|s| s.mark.dot)), (Sign::Changes, stops(&|s| s.mark.square)), (Sign::Several, stops(&|s| !s.mark.bar && s.mark.area.w > s.mark.area.h)),
+            (Sign::End, stops(&|s| s.mark.bar || s.signs.iter().any(|s| !s.1))), (Sign::Back, stops(&|s| s.signs.iter().any(|s| s.1))),
+            track(Sure::Confirmed), track(Sure::Said), track(Sure::Planned), (Sign::Paths, hues.any(|hue| Some(hue) != first)), (Sign::Example, value(false)), (Sign::Ran, value(true))];
+        let there: Vec<Sign> = all.into_iter().filter(|s| s.1).map(|s| s.0).collect();
+        if there.iter().all(|s| matches!(s, Sign::Here | Sign::Stop)) { Vec::new() } else { there }
+    }
+
     fn key(&self, chart: &mut Chart) {
-        let (hollow, ran) = (chart.tracks.iter().any(|t| t.sure != Sure::Confirmed), chart.stops.iter().any(|s| self.view.value(s.row).is_some() && self.view.stop(s.row).is_some_and(|s| s.from_run)));
-        if !hollow && !ran { return; }
         let (s, line) = (self.s, self.s.row(Face::Small));
-        let (mut x, mut y) = (self.left, chart.high + if s.cells { 0. } else { s.part });
-        let there = |sign: Option<Sure>| match sign { Some(sure) => hollow && chart.tracks.iter().any(|t| t.sure == sure), None => ran };
-        for (sure, words) in KEY.into_iter().filter(|(sure, _)| there(*sure)).collect::<Vec<_>>() {
-            let (lead, w) = (if sure.is_some() { s.sign + s.sign_gap } else { 0. }, self.m.width(Face::Small, words));
-            if x > self.left && x + lead + w > self.left + self.room { (x, y) = (self.left, y + line); }
-            let text = Piece { area: Area { x: x + lead, y, w, h: line }, face: Face::Small, tone: Tone::Soft, text: words.to_owned(), spans: Vec::new() };
-            chart.key.push((Area { x, y, w: s.sign, h: line }, sure, text));
+        let left = if s.cells { s.lane } else { s.lane - s.edge };
+        let (mut x, mut y) = (left, s.key_edge[0]);
+        for sign in self.signs(chart) {
+            let wide = match sign { Sign::Example | Sign::Ran => 0., Sign::Track(_) | Sign::Paths if s.cells => 2., Sign::Several if s.cells => 3., Sign::Several | Sign::End | Sign::Back | Sign::Track(_) | Sign::Paths => s.sign, _ => s.key };
+            let lead = if wide > 0. { wide + s.sign_gap } else { 0. };
+            let w = self.m.width(Face::Small, sign.words());
+            if x > left && x + lead + w > self.end { (x, y) = (left, y + line + s.key_gap); }
+            let high = if sign.mark(Area::default()).is_some() { s.key } else { line };
+            let text = Piece { area: Area { x: x + lead, y, w: w.min((self.end - x - lead).max(0.)), h: line }, face: Face::Small, tone: Tone::Soft, text: sign.words().to_owned(), spans: Vec::new() };
+            chart.key.push(KeyPart { sign, at: Area { x, y: y + (line - high) / 2., w: wide, h: high }, text });
             x += lead + w + 2. * s.gap[0];
         }
-        chart.high = y + line + s.below;
+        if !chart.key.is_empty() { chart.key_high = y + line + s.key_edge[1]; }
     }
 
     /// Whether a stop is an end of its own: a check that ends there, on a line of its own.
-    fn is_end(&self, row: usize) -> bool { self.view.layout.of.get(row).and_then(|line| self.view.layout.lines.get(*line)).is_some_and(|line| line.hue.is_none()) }
+    fn is_end(&self, row: usize) -> bool { self.view.layout.of.get(row).and_then(|line| self.view.layout.lines.get(*line)).is_some_and(|line| line.hue.is_none() && line.from.is_some()) }
 
     fn starts(&self, row: usize) -> bool { !self.view.layout.ways.iter().any(|w| w.to == row) }
+    fn leads(&self, row: usize) -> bool { self.view.layout.ways.iter().any(|w| w.from == row) || self.view.layout.ends.iter().any(|e| e.at == row) }
 
     /// Across every lane that meets there.
     fn mark(&self, stop: &StopBox, meets: &[usize]) -> Mark {
         let (view, s, row) = (self.view, self.s, stop.row);
         let Some(line) = view.layout.of.get(row).and_then(|line| view.layout.lines.get(*line)) else { return Mark::default() };
         let (asked, here) = (self.asked(row), row == view.at);
-        let (dot, bar) = (self.starts(row), line.hue.is_none());
+        let (dot, bar) = (self.starts(row) && self.leads(row), self.is_end(row));
         let y = stop.top + s.centre;
         if bar { let [w, h] = s.bar; return Mark { area: Area { x: self.x(line.lane) - w / 2., y: y - h / 2., w, h }, lane: self.x(line.lane), bar, ring: here, ..Mark::default() }; }
         let (a, b) = meets.iter().fold((line.lane, line.lane), |(a, b), lane| (a.min(*lane), b.max(*lane)));
@@ -570,8 +642,7 @@ impl<'a> Page<'a> {
     fn word(&self, row: usize) -> String {
         let layout = &self.view.layout;
         let mut words: Vec<&str> = Vec::new();
-        let leads = layout.ways.iter().any(|w| w.from == row) || layout.ends.iter().any(|e| e.at == row);
-        if self.starts(row) && leads { words.push("starts here"); }
+        if self.starts(row) && self.leads(row) { words.push("starts here"); }
         for kind in layout.ways.iter().filter(|w| w.to == row).filter_map(|w| self.view.canvas.edges.get(w.edge)?.kind) { if !words.contains(&edge_label(kind)) { words.push(edge_label(kind)); } }
         words.join(", ")
     }

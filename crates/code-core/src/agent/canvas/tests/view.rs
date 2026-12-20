@@ -197,23 +197,49 @@ fn it_says_which_stop_of_how_many_and_how_many_are_hidden() {
     assert_eq!(v.hides(), None);
 }
 
+/// What the key says, without the signs.
+fn key(c: &Chart) -> Vec<&'static str> { c.key.iter().map(|k| k.sign.words()).collect() }
+
 #[test]
-fn what_solid_and_hollow_mean_stands_under_a_canvas_with_hollow_ways_only() {
-    let key = |c: &Chart| c.key.iter().map(|(_, solid, text)| (*solid, text.text.clone())).collect::<Vec<_>>();
-    let (sure, says) = ((Some(Sure::Confirmed), "Lenz confirms it".to_owned()), (Some(Sure::Said), "Only the agent says so".to_owned()));
+fn the_key_names_what_the_drawing_shows_and_nothing_else() {
     let mut c = Checked::default();
     c.solid = vec![true; 7];
-    assert_eq!(key(&cells(&checked(shop(), &c), 120)), []);
+    let stops = ["You are here", "Stop", "Starts here", "Changes a value", "Paths part or meet", "Ends here", "Goes back"];
+    let says = |c: &Checked| { let drawn = cells(&checked(shop(), c), 120); key(&drawn) };
+    let all = |ways: &[&'static str]| [&stops[..], ways, &["A colour for each path", "e.g.: the agent's example"]].concat();
+    assert_eq!(says(&c), all(&["Lenz confirms it"]));
     c.solid[2] = false;
-    let drawn = cells(&checked(shop(), &c), 120);
-    assert_eq!(key(&drawn), [sure, says.clone()]);
-    // Under the last stop, side by side, and under each other where the pane is narrow.
-    let last = drawn.stops.last().unwrap();
-    assert!(drawn.key.iter().all(|(sign, _, text)| sign.y >= last.top + last.high && text.area.y == sign.y && text.area.y + 1. <= drawn.high));
-    assert_eq!(drawn.key[0].0.y, drawn.key[1].0.y);
-    let narrow = cells(&checked(shop(), &c), 30);
-    assert_eq!(narrow.key[0].0.y + 1., narrow.key[1].0.y);
-    assert_eq!(key(&cells(&view(shop()), 120)), [says], "none of them confirmed");
+    assert_eq!(says(&c), all(&["Lenz confirms it", "Only the agent says so"]));
+    assert_eq!(key(&cells(&view(shop()), 120)), all(&["Only the agent says so"]), "none of them confirmed");
+    // Every sign is as the drawing has it, and a step on the way changes nothing of the key.
+    let mut v = checked(shop(), &c);
+    let before = cells(&v, 120).key;
+    while v.step(Step::Back) { assert_eq!(cells(&v, 120).key, before, "at {}", v.at()); }
+    let mut canvas = shop();
+    let total = canvas.nodes.iter_mut().find(|n| n.id == "total").unwrap();
+    (total.value, total.before) = (total.after.take(), None);
+    assert!(!key(&cells(&view(canvas), 120)).contains(&"Changes a value"));
+}
+
+#[test]
+fn separate_findings_need_no_key_for_their_stops() {
+    let mut canvas = shop();
+    canvas.edges.clear();
+    for n in &mut canvas.nodes { (n.value, n.before, n.after) = (None, None, None); }
+    let c = cells(&view(canvas), 120);
+    assert_eq!((key(&c), c.key_high), (vec![], 0.));
+    assert!(c.stops.iter().all(|s| !s.mark.dot), "a place that leads nowhere is no start");
+}
+
+#[test]
+fn the_parts_of_the_key_stand_side_by_side_and_flow_where_the_pane_is_narrow() {
+    for (sheet, wide, row) in [(Sheet::cells(), 120., 1.), (Sheet::cells(), 30., 1.), (Sheet::window(1.), 1100., 18.), (Sheet::window(1.), 340., 18.)] {
+        let c = chart(&view(shop()), wide, &sheet, &Columns);
+        for (a, b) in c.key.iter().zip(c.key.iter().skip(1)) {
+            assert!(b.text.area.y > a.text.area.y && b.at.x == c.key[0].at.x || b.text.area.y == a.text.area.y && b.at.x > a.text.area.x + a.text.area.w, "{a:?} {b:?}");
+        }
+        assert!(c.key.iter().all(|k| k.text.area.x + k.text.area.w <= wide && k.text.area.y + row <= c.key_high), "{:?} in {wide}", c.key);
+    }
 }
 
 #[test]
@@ -262,12 +288,12 @@ fn a_value_from_a_run_says_so() {
     for id in ["total", "empty"] { canvas.nodes.iter_mut().find(|n| n.id == id).unwrap().from_run = true; }
     let mut c = Checked::default();
     c.solid = vec![true; 7];
-    let key = |canvas: Canvas| cells(&checked(canvas, &c), 120).key.iter().map(|(_, sign, text)| (*sign, text.text.clone())).collect::<Vec<_>>();
+    let key = |canvas: Canvas| key(&cells(&checked(canvas, &c), 120)).into_iter().filter(|words| words.contains(':')).collect::<Vec<_>>();
     let v = view(canvas.clone());
     assert_eq!((said(&v, 4)[0].as_str(), said(&v, 2)[0].as_str()), ("total  in a run: 0 → 14.4", "price  e.g. 12"));
     assert_eq!(v.chips("shop/cart.py").iter().map(|c| (c.row, c.from_run)).collect::<Vec<_>>(), [(0, false), (4, true)]);
-    assert_eq!(key(canvas), [(None, "in a run: the agent says so".to_owned())], "also where Lenz confirms every way");
-    assert_eq!(key(shop()), []);
+    assert_eq!(key(canvas), ["e.g.: the agent's example", "in a run: the agent says so"]);
+    assert_eq!(key(shop()), ["e.g.: the agent's example"]);
 }
 
 /// A line has room for a few hundred columns: the rest of a long value costs no frame anything. It still opens in full.
@@ -418,9 +444,9 @@ fn a_stop_says_what_becomes_of_it() {
 
 #[test]
 fn a_planned_way_is_neither_confirmed_nor_told_as_fact() {
-    let key = |c: &Chart| c.key.iter().map(|(_, sure, text)| (*sure, text.text.clone())).collect::<Vec<_>>();
+    let key = |c: &Chart| key(c).into_iter().filter(|w| ["Lenz confirms it", "Only the agent says so", "Planned"].contains(w)).collect::<Vec<_>>();
     let sure = |c: &Chart| c.tracks.iter().map(|t| t.sure).collect::<Vec<_>>();
-    let (says, planned) = ((Some(Sure::Said), "Only the agent says so".to_owned()), (Some(Sure::Planned), "Planned".to_owned()));
+    let (says, planned) = ("Only the agent says so", "Planned");
     let mut d = split();
     let now = cells(&d.view, 120);
     assert_eq!((sure(&now), key(&now)), (vec![Sure::Said; 2], vec![says]));
