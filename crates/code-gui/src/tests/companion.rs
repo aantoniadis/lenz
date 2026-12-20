@@ -36,6 +36,42 @@ pub(super) fn with_claude(cx: &mut TestAppContext, files: &[(&str, &str)], open:
     (f, root, claude)
 }
 
+/// A program that waits for what it is given, to start in the place of an installed agent.
+fn program(root: &std::path::Path, name: &str) -> PathBuf {
+    let program = root.with_file_name(name);
+    std::fs::write(&program, "#!/bin/sh\nexec cat\n").unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    program
+}
+
+/// The agents' panel where the Terminal panel is.
+fn at_the_bottom(cx: &mut TestAppContext, f: &Fixture) {
+    f.view.update(cx, |r, cx| r.dispatch(Command::SetLayout(code_core::session::Layout { agent_side: Side::Bottom, ..r.session.state().layout() }), cx));
+}
+
+/// Draws until `done`, as what the terminals' programs do arrives.
+#[track_caller]
+fn draw_until(v: &mut VisualTestContext, f: &Fixture, done: impl Fn(&ReaderView) -> bool) {
+    for _ in 0..1000 {
+        v.run_until_parked();
+        f.view.update(v, |r, cx| r.poll(cx));
+        draw(v);
+        if f.view.read_with(v, |r, _| done(r)) { return; }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    panic!("timed out: {}", f.view.read_with(v, |r, _| r.status()));
+}
+
+/// Each program has the size of its own panel.
+fn fits(r: &ReaderView) -> bool {
+    Panel::ALL.iter().all(|p| r.session().state().terminal().view(*p).active().is_none_or(|t| t.frame().zip(r.terminal_layout(*p))
+        .is_some_and(|(frame, l)| frame.columns == r.columns(f32::from(l.grid.size.width)) && frame.rows == (f32::from(l.grid.size.height) / line_h()) as usize)))
+}
+
+fn agent_says(r: &ReaderView, text: &str) -> bool {
+    r.session().state().terminal().view(Panel::Agents).active().and_then(|t| t.frame()).is_some_and(|f| f.cells.iter().map(|c| c.text.as_str()).collect::<String>().contains(text))
+}
+
 /// What Claude draws, while the window goes on working.
 pub(super) fn shows(cx: &mut TestAppContext, f: &Fixture, claude: &mut StandInClaude, canvas: &Value) {
     let (said, refused) = std::thread::scope(|threads| {
@@ -73,10 +109,8 @@ fn gui_the_claude_item_says_how_it_stands_and_goes_to_the_terminal(cx: &mut Test
 #[gpui::test]
 fn gui_the_agent_panel_stands_beside_the_terminal(cx: &mut TestAppContext) {
     let (f, root) = project_with(cx, &[("cart.txt", "one\n")], "cart.txt");
-    let program = root.with_file_name("my-claude");
-    std::fs::write(&program, "#!/bin/sh\nexec cat\n").unwrap();
-    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    f.view.update(cx, |r, _| r.session.set_claude_program(program));
+    f.view.update(cx, |r, _| r.session.set_claude_program(program(&root, "my-claude")));
+    at_the_bottom(cx, &f);
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(1200.0), px(700.0))); draw(&mut v);
     let bounds = |v: &VisualTestContext| f.view.read_with(v, |r, _| Panel::ALL.map(|p| r.terminal_layout(p).map(|l| l.bounds)));
@@ -102,10 +136,7 @@ fn gui_the_agent_panel_stands_beside_the_terminal(cx: &mut TestAppContext) {
     f.view.update(&mut v, |r, _| r.modal = None);
     v.simulate_click(start.0.center(), Modifiers::default());
     v.simulate_keystrokes("ctrl-alt-t"); draw(&mut v);
-    let fits = |r: &ReaderView| Panel::ALL.iter().all(|p| r.terminal_layout(*p).zip(r.session().state().terminal().view(*p).active().and_then(|t| t.frame()))
-        .is_some_and(|(l, frame)| frame.columns == r.columns(f32::from(l.grid.size.width)) && frame.rows == (f32::from(l.grid.size.height) / line_h()) as usize));
-    for _ in 0..200 { if f.view.read_with(&v, |r, _| fits(r)) { break; } std::thread::sleep(std::time::Duration::from_millis(10)); f.view.update(&mut v, |r, cx| r.poll(cx)); draw(&mut v); }
-    assert!(f.view.read_with(&v, |r, _| fits(r)), "each program has the size of its own panel");
+    draw_until(&mut v, &f, |r| Panel::ALL.iter().all(|p| r.session().state().terminal().view(*p).active().is_some()) && fits(r));
     let [shells, agents] = bounds(&v).map(Option::unwrap);
     assert_eq!((shells.left(), shells.right(), agents.right(), shells.top()), (px(0.0), agents.left(), px(1200.0), agents.top()));
     let names = f.view.read_with(&v, |r, _| Panel::ALL.map(|p| r.terminal_layout(p).unwrap().tabs.iter().map(|t| t.2.clone()).collect::<Vec<_>>()));
@@ -120,7 +151,7 @@ fn gui_the_agent_panel_stands_beside_the_terminal(cx: &mut TestAppContext) {
     assert_eq!(keys(&v), Some(Panel::Agents));
     v.simulate_keystrokes("h i");
     drop(v);
-    settle(cx, &f, |r| r.session().state().terminal().view(Panel::Agents).active().and_then(|t| t.frame()).is_some_and(|f| f.cells.iter().map(|c| c.text.as_str()).collect::<String>().contains("hi")));
+    settle(cx, &f, |r| agent_says(r, "hi"));
 
     // A narrow window shows the one used last; a wide one shows both again.
     let mut v = visual(cx, &f);
@@ -144,6 +175,208 @@ fn gui_the_agent_panel_stands_beside_the_terminal(cx: &mut TestAppContext) {
     assert!(f.view.read_with(&v, |r, _| r.session().state().terminal().active().unwrap().label() == "Claude Code" && super::terminal::source_text(r) == "one\n"));
 }
 
+/// The agents' panel at the right, at the left and back at the bottom: the files, their bars and the Terminal panel get the rest.
+#[gpui::test]
+fn gui_the_agent_panel_stands_at_the_side_it_is_moved_to(cx: &mut TestAppContext) {
+    use gpui::InputEvent;
+    let many: Vec<String> = (0..60).map(|n| format!("item{n:02}.txt")).collect();
+    let files: Vec<(&str, &str)> = std::iter::once(("cart.txt", "one\ntwo\nthree\nfour\n")).chain(many.iter().map(|name| (name.as_str(), "x\n"))).collect();
+    let (f, root) = project_with(cx, &files, "cart.txt");
+    f.view.update(cx, |r, _| r.session.set_claude_program(program(&root, "my-claude")));
+    let mut v = visual(cx, &f);
+    let (w, h) = (1500.0, 700.0);
+    v.simulate_resize(size(px(w), px(h))); draw(&mut v);
+    let run = |v: &mut VisualTestContext, id| { f.view.update_in(v, |r, window, cx| r.run(id, window, cx)); draw(v); };
+    // Everything here is in the window's own coordinates, as the pointer is.
+    let bounds = |v: &VisualTestContext, p| f.view.read_with(v, |r, _| r.terminal_layout(p).map(|l| r.global(l.bounds)));
+    let grid = |v: &VisualTestContext, p| f.view.read_with(v, |r, _| r.global(r.terminal_layout(p).unwrap().grid));
+    let text = |v: &VisualTestContext| f.view.read_with(v, |r, _| r.global(r.panes[0].text));
+    let button = |v: &VisualTestContext, id| f.view.read_with(v, |r, _| r.global(r.terminal_layout(Panel::Agents).unwrap().buttons.iter().find(|b| b.1 == id).unwrap().0).center());
+    let keys = |v: &VisualTestContext| f.view.read_with(v, |r, _| { let t = r.session().state().terminal(); t.focused().then(|| t.panel()) });
+    let columns = |v: &VisualTestContext| f.view.read_with(v, |r, _| r.columns(f32::from(r.terminal_layout(Panel::Agents).unwrap().grid.size.width)));
+    let saved = |v: &VisualTestContext| f.view.read_with(v, |r, _| r.session().state().layout());
+
+    // At the right at first, a third of the width and the whole height; the file reaches the status bar.
+    run(&mut v, CommandId::StartClaudeCode);
+    draw_until(&mut v, &f, |r| r.session().state().terminal().view(Panel::Agents).active().is_some_and(|t| t.frame().is_some()) && fits(r));
+    let window = f.view.read_with(&v, |r, _| r.columns(w));
+    let before = bounds(&v, Panel::Agents).unwrap();
+    assert_eq!((before.top(), before.right(), before.bottom(), columns(&v)), (px(0.0), px(w), px(h), window / 3));
+    let files = |r: &ReaderView| (r.width, r.body_bottom(), r.terminal_height());
+    assert_eq!(f.view.read_with(&v, |r, _| files(r)), (f32::from(before.left()), h - f.view.read_with(&v, |r, _| r.status_h()), 0.0));
+    assert!(f.view.read_with(&v, |r, _| r.session().disabled(CommandId::TallerTerminal).is_some()));
+
+    // Its heading is as high as the toolbar beside it.
+    assert!(f.view.read_with(&v, |r, _| { let l = r.terminal_layout(Panel::Agents).unwrap(); f32::from(l.grid.top()) == toolbar_h() && l.buttons.iter().all(|b| f32::from(b.0.bottom()) == toolbar_h()) }));
+
+    // The Terminal panel has the bottom for itself, and its edge drags only its own height.
+    v.simulate_keystrokes("ctrl-alt-t");
+    draw_until(&mut v, &f, |r| r.session().state().terminal().view(Panel::Shells).active().is_some_and(|t| t.frame().is_some()) && fits(r));
+    let shells = bounds(&v, Panel::Shells).unwrap();
+    assert_eq!((shells.left(), shells.right(), bounds(&v, Panel::Agents)), (px(0.0), before.left(), Some(before)));
+    drag(&mut v, (300.0, f32::from(shells.top()) + 1.0), (300.0, f32::from(shells.top()) - 80.0));
+    assert!(bounds(&v, Panel::Shells).unwrap().size.height > shells.size.height && bounds(&v, Panel::Agents) == Some(before));
+    assert_eq!(saved(&v).agent_side, Side::Right);
+
+    // The button of its heading opens the three places under it, inside the window; left is one of them.
+    let at = button(&v, CommandId::MoveAgentPanel);
+    v.simulate_click(at, Modifiers::default()); draw(&mut v);
+    let (menu, row) = f.view.read_with(&v, |r, _| (r.global(r.context_bounds().unwrap()), r.context_row_y("Move Agent Panel Left").unwrap()));
+    assert!(menu.left() >= px(0.0) && menu.right() <= px(w) && menu.left() > before.left() && (menu.right() - at.x).abs() < px(40.0), "{menu:?} for {at:?}");
+    assert!(f.view.read_with(&v, |r, _| matches!(&r.modal, Some(Modal::Context { entries, .. }) if *entries == r.session().agent_side_menu())));
+    // The menu keeps a click from the panel behind it.
+    assert_eq!(keys(&v), Some(Panel::Agents));
+    run(&mut v, CommandId::FocusEditor);
+    f.view.update(&mut v, |r, _| r.modal = Some(Modal::Commands { at: 0 })); draw(&mut v);
+    v.simulate_click(before.bottom_right() - point(px(20.0), px(20.0)), Modifiers::default()); draw(&mut v);
+    assert!(keys(&v).is_none() && f.view.read_with(&v, |r, _| r.modal.is_none()));
+    v.simulate_click(at, Modifiers::default()); draw(&mut v);
+    v.simulate_click(point(menu.center().x, px(row + 3.0)), Modifiers::default());
+    draw_until(&mut v, &f, fits);
+    let left = bounds(&v, Panel::Agents).unwrap();
+    assert_eq!((left.left(), left.top(), left.size), (px(0.0), px(0.0), before.size));
+    let shells = bounds(&v, Panel::Shells).unwrap();
+    assert_eq!((shells.left(), shells.right()), (left.right(), px(w)));
+
+    // There, the text, the explorer's edge, the menu button and the wheel are where they are drawn.
+    let of = text(&v);
+    assert!(of.left() > left.right() && of.right() <= px(w));
+    let gutter = f.view.read_with(&v, |r, _| r.panes[0].gutter());
+    v.simulate_click(point(of.left() + px(gutter + 5.0), of.top() + px(line_h() * 2.5)), Modifiers::default()); draw(&mut v);
+    assert_eq!((keys(&v), f.view.read_with(&v, |r, _| r.session().status_position())), (None, "3:1".into()));
+    // A letter and its undo: the input method asks about the caret after typing.
+    f.view.update(&mut v, |r, _| r.enable_draft_input_for_test());
+    v.simulate_keystrokes("z ctrl-z"); draw(&mut v);
+    let caret = ime_handler(&f, &mut v).bounds_for_range(8..8).unwrap();
+    assert!(of.contains(&caret.origin) && caret.left() > left.right(), "{caret:?}");
+    let sidebar = f.view.read_with(&v, |r, _| r.sidebar_w);
+    let edge = f32::from(left.right()) + sidebar;
+    drag(&mut v, (edge, 200.0), (edge + 40.0, 200.0));
+    assert_eq!((f.view.read_with(&v, |r, _| r.sidebar_w), saved(&v).agent_side), (sidebar + 40.0, Side::Left));
+    let scroll = |v: &mut VisualTestContext, position| { v.simulate_event(ScrollEvent { position, delta: ScrollDelta::Lines(point(0.0, -3.0)), ..Default::default() }); draw(v); f.view.read_with(v, |r, _| r.tree_scroll) };
+    assert_eq!(scroll(&mut v, point(px(60.0), px(200.0))), 0);
+    assert!(scroll(&mut v, point(left.right() + px(60.0), px(200.0))) > 0);
+    let menu = f.view.read_with(&v, |r, _| r.global(r.app_menu_button()));
+    assert!(menu.left() >= left.right());
+    v.simulate_click(menu.center(), Modifiers::default()); draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::AppMenu { .. }))));
+    v.simulate_keystrokes("escape");
+
+    // Keys, the input method's place and a dropped file go to the agent there.
+    let cells = grid(&v, Panel::Agents);
+    v.simulate_click(cells.center(), Modifiers::default());
+    v.simulate_keystrokes("h i");
+    draw_until(&mut v, &f, |r| agent_says(r, "hi"));
+    let caret = ime_handler(&f, &mut v).bounds_for_range(0..0).unwrap();
+    assert!(cells.contains(&caret.origin) && caret.left() > cells.left(), "{caret:?}");
+    run(&mut v, CommandId::FocusEditor);
+    let (file, at) = (root.join("item07.txt"), cells.center());
+    v.update(|window, cx| {
+        window.dispatch_event(gpui::FileDropEvent::Entered { position: at, paths: gpui::ExternalPaths([file].into_iter().collect()) }.to_platform_input(), cx);
+        window.dispatch_event(gpui::FileDropEvent::Submit { position: at }.to_platform_input(), cx);
+    });
+    draw_until(&mut v, &f, |r| agent_says(r, "item07.txt"));
+    assert_eq!(keys(&v), Some(Panel::Agents));
+
+    // Its edge drags, as far as both parts keep room; a press that moves nothing remembers nothing.
+    let edge = |v: &VisualTestContext| f32::from(bounds(v, Panel::Agents).unwrap().right()) - 2.0;
+    let share = saved(&v).agent_permille;
+    let (x, char_w) = (edge(&v), f.view.read_with(&v, |r, _| r.char_w));
+    v.simulate_mouse_move(point(px(x), px(300.0)), None, Modifiers::default());
+    assert_eq!(f.view.read_with(&v, |r, _| r.pointer()), Some(gpui::CursorStyle::ResizeLeftRight));
+    v.simulate_click(point(px(x), px(300.0)), Modifiers::default()); draw(&mut v);
+    assert_eq!((saved(&v).agent_permille, share), (None, None));
+    for (to, wanted) in [(x + 10.0 * char_w, window / 3 + 10), (2.0, 30), (w - 1.0, window - 40), (50.0 * char_w, 50)] {
+        let from = edge(&v);
+        drag(&mut v, (from, 300.0), (to, 300.0));
+        assert!(columns(&v).abs_diff(wanted) <= 1, "to {to}: {} for {wanted}", columns(&v));
+    }
+    assert!(saved(&v).agent_permille.is_some() && f.view.read_with(&v, |r, _| r.drag.is_none() && r.agent_drag.is_none()));
+    draw_until(&mut v, &f, fits);
+    let kept = columns(&v);
+    run(&mut v, CommandId::AgentPanelRight);
+    let right = bounds(&v, Panel::Agents).unwrap();
+    assert_eq!((columns(&v), right.right()), (kept, px(w)));
+    drag(&mut v, (f32::from(right.left()) + 2.0, 300.0), (f32::from(right.left()) + 2.0 - 10.0 * char_w, 300.0));
+    assert_eq!(columns(&v), kept + 10);
+    run(&mut v, CommandId::NarrowAgentPanel);
+    assert_eq!(columns(&v), kept + 6);
+    // A dialog that opens while the edge is held ends the drag.
+    let from = f32::from(bounds(&v, Panel::Agents).unwrap().left()) + 2.0;
+    let hold = |v: &mut VisualTestContext, to: f32| {
+        v.simulate_mouse_down(point(px(from), px(300.0)), MouseButton::Left, Modifiers::default());
+        v.simulate_mouse_move(point(px(to), px(300.0)), MouseButton::Left, Modifiers::default());
+    };
+    hold(&mut v, from - 100.0);
+    f.view.update(&mut v, |r, _| r.modal = Some(Modal::Commands { at: 0 }));
+    v.simulate_mouse_move(point(px(from - 120.0), px(300.0)), MouseButton::Left, Modifiers::default());
+    v.simulate_mouse_up(point(px(from - 120.0), px(300.0)), MouseButton::Left, Modifiers::default());
+    f.view.update(&mut v, |r, _| r.modal = None); draw(&mut v);
+    assert_eq!(columns(&v), kept + 6);
+
+    // Too narrow for a side: the bottom, where the one used last shows. A window made smaller while the edge is held too.
+    hold(&mut v, from - 100.0);
+    let narrow = 90.0 * char_w;
+    v.simulate_resize(size(px(narrow), px(h))); draw(&mut v);
+    v.simulate_mouse_move(point(px(200.0), px(300.0)), MouseButton::Left, Modifiers::default());
+    v.simulate_mouse_up(point(px(200.0), px(300.0)), MouseButton::Left, Modifiers::default()); draw(&mut v);
+    let low = bounds(&v, Panel::Agents).unwrap();
+    assert!((low.left(), low.right()) == (px(0.0), px(narrow)) && low.top() > px(100.0) && bounds(&v, Panel::Shells).is_none(), "{low:?}");
+    for side in [CommandId::AgentPanelLeft, CommandId::AgentPanelRight] {
+        run(&mut v, side);
+        for (w, h) in [(w, 60.0), (w, 20.0), (w, 1.0), (101.0 * char_w, 80.0), (180.0, 140.0), (1.0, 1.0), (w, h)] { v.simulate_resize(size(px(w), px(h))); draw(&mut v); }
+        assert_eq!((bounds(&v, Panel::Agents).unwrap().size.height, columns(&v)), (px(h), kept + 6));
+    }
+    run(&mut v, CommandId::AgentPanelBottom);
+    let (shells, agents) = (bounds(&v, Panel::Shells).unwrap(), bounds(&v, Panel::Agents).unwrap());
+    assert_eq!((shells.left(), shells.right(), agents.right(), shells.top(), shells.bottom()), (px(0.0), agents.left(), px(w), agents.top(), agents.bottom()));
+    draw_until(&mut v, &f, fits);
+    run(&mut v, CommandId::AgentPanelLeft);
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::SetAiFeatures(false), cx)); draw(&mut v);
+    assert_eq!((bounds(&v, Panel::Agents), bounds(&v, Panel::Shells).unwrap().size.width, f.view.read_with(&v, |r, _| r.width)), (None, px(w), w));
+    assert_eq!(std::fs::read_to_string(root.join("cart.txt")).unwrap(), "one\ntwo\nthree\nfour\n");
+}
+
+/// At its narrowest the panel's heading still names the agent in front, and why one cannot start stands below its button.
+#[gpui::test]
+fn gui_the_narrowest_agent_panel_can_be_read(cx: &mut TestAppContext) {
+    let (f, root) = project_with(cx, &[("cart.txt", "one\n")], "cart.txt");
+    f.view.update(cx, |r, _| r.session.set_pi_program(program(&root, "my-pi")));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1200.0), px(700.0))); draw(&mut v);
+    let run = |v: &mut VisualTestContext, id| { f.view.update_in(v, |r, window, cx| r.run(id, window, cx)); draw(v); };
+    // Over the whole width the reason stands beside its button.
+    run(&mut v, CommandId::AgentPanelBottom);
+    f.view.read_with(&v, |r, _| {
+        let l = r.terminal_layout(Panel::Agents).unwrap();
+        let [(at, line)] = &l.reasons[..] else { panic!("{:?}", l.reasons) };
+        assert!(Some(line.as_str()) == r.session().disabled(CommandId::StartClaudeCode) && at.x > l.start[0].0.right() && at.y > l.start[0].0.top() && at.y < l.start[0].0.bottom());
+    });
+    run(&mut v, CommandId::AgentPanelRight);
+    let x = f.view.read_with(&v, |r, _| f32::from(r.terminal_layout(Panel::Agents).unwrap().bounds.left()) + 2.0);
+    drag(&mut v, (x, 300.0), (1190.0, 300.0));
+    f.view.read_with(&v, |r, _| {
+        let (l, why) = (r.terminal_layout(Panel::Agents).unwrap(), r.session().disabled(CommandId::StartClaudeCode).unwrap());
+        assert_eq!(r.columns(f32::from(l.grid.size.width)), 30);
+        assert!(l.reasons.len() > 1 && l.reasons.iter().map(|(_, line)| line.trim()).collect::<Vec<_>>().join(" ") == why, "{:?}", l.reasons);
+        // Each line inside the panel, below its own button and above the next.
+        let [claude, pi] = [0, 1].map(|at| l.start[at].0);
+        for (at, line) in &l.reasons {
+            assert!(at.x > l.grid.left() && at.x + px(line.chars().count() as f32 * r.char_w) <= l.grid.right() && at.y >= claude.bottom() && at.y + px(line_h()) <= pi.top(), "{line} at {at:?}");
+        }
+        assert!(pi.right() <= l.grid.right());
+    });
+    run(&mut v, CommandId::StartPi);
+    f.view.read_with(&v, |r, _| {
+        let l = r.terminal_layout(Panel::Agents).unwrap();
+        let first = l.buttons.iter().map(|(b, ..)| f32::from(b.left())).fold(f32::MAX, f32::min);
+        assert!(first - f32::from(l.bounds.left()) >= "Claude Code".len() as f32 * r.char_w + 2.0 * r.char_w, "a tab named Claude Code fits: {first}");
+        assert!(l.buttons.len() == 7 && l.buttons.iter().all(|(b, ..)| f32::from(b.size.width) >= 2.0 * r.char_w));
+    });
+    // Lower than what it says: no line outside it.
+    for (w, h) in [(1200.0, 70.0), (1200.0, 30.0), (1200.0, 1.0)] { v.simulate_resize(size(px(w), px(h))); draw(&mut v); }
+}
+
 /// pi from its own button and from the menu of `+`; Claude Code, which is not installed, says so in both places.
 #[gpui::test]
 fn gui_pi_starts_from_its_button_and_from_the_menu(cx: &mut TestAppContext) {
@@ -152,6 +385,7 @@ fn gui_pi_starts_from_its_button_and_from_the_menu(cx: &mut TestAppContext) {
     std::fs::write(&program, format!("#!/bin/sh\nprintf '%s' $$ > '{0}.new'; mv '{0}.new' '{0}'\nexec cat\n", pid.display())).unwrap();
     std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     f.view.update(cx, |r, _| r.session.set_pi_program(program));
+    at_the_bottom(cx, &f);
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(1200.0), px(700.0))); draw(&mut v);
     f.view.update_in(&mut v, |r, window, cx| r.run(CommandId::ShowAgentPanel, window, cx)); draw(&mut v);

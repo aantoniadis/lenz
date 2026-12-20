@@ -1,6 +1,6 @@
 //! Real input through GPUI's test platform: keys, clicks, drags, wheel and resizes reach the session only as
 //! commands, and the file on disk never changes.
-use code_core::terminal::Panel;
+use code_core::terminal::{Panel, Side};
 use super::*;
 mod create;
 mod branches;

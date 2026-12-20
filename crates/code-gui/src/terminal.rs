@@ -1,7 +1,7 @@
 //! Native cell geometry and input translation; lifecycle and terminal content belong to the core.
 use super::*;
 use gpui::{point, size};
-use code_core::terminal::{self, Command as TerminalCommand, Panel};
+use code_core::terminal::{self, Command as TerminalCommand, Panel, Side};
 
 #[derive(Default)]
 pub(super) struct Ui {
@@ -20,26 +20,47 @@ pub(super) struct Ui {
 
 pub(super) struct TerminalLayout {
     pub bounds: Bounds<Pixels>,
+    /// The height of the heading with the tabs and the buttons.
+    pub header: f32,
     pub grid: Bounds<Pixels>,
     pub find: Option<Bounds<Pixels>>,
     pub buttons: Vec<(Bounds<Pixels>, CommandId, &'static str)>,
     pub tabs: Vec<(Bounds<Pixels>, terminal::Id, String, bool)>,
     /// What an empty agents' panel offers.
     pub start: Vec<(Bounds<Pixels>, CommandId)>,
+    /// Why one of them cannot start: its lines, beside the button or below it.
+    pub reasons: Vec<(gpui::Point<Pixels>, String)>,
 }
 
 impl ReaderView {
-    /// The height of the panels at the bottom, the Terminal panel and the agents': a third of the room below the toolbar, or the share dragged or remembered
+    /// Gives the agents' panel its part of a view `full` wide when it stands at a side. [`ReaderView::width`] is the rest, from x 0 on: the
+    /// panel lies left or right of it, and the files and their bars know nothing of it.
+    pub(super) fn place_agents(&mut self, full: f32) {
+        let window = self.columns(full);
+        if self.session.state().terminal().columns() != window { self.session.dispatch(Command::Terminal(TerminalCommand::Room(window))); }
+        if !matches!(self.drag, Some(super::Drag::Agents { .. })) { self.agent_drag = None; }
+        self.dock = self.session.state().agent_dock().map(|(side, columns)| {
+            let columns = self.agent_drag.map_or(columns, |dragged| terminal::side_columns(dragged, window));
+            (side, (columns as f32 * self.char_w).ceil() + EDGE)
+        });
+        self.width = full - self.dock.map_or(0.0, |(_, width)| width);
+    }
+
+    /// The panels at the bottom, in the order of [`Panel::ALL`].
+    fn at_the_bottom(&self) -> [bool; 2] { self.session.state().bottom_panels(self.terminal_room().1 >= ROOM * line_h()) }
+
+    /// The height of the panels at the bottom, the Terminal panel and the agents' unless it stands at a side: a third of the room below the toolbar, or the share dragged or remembered
     /// (shared with the terminal editor), in whole rows; the files keep three rows.
     pub(super) fn terminal_height(&self) -> f32 {
-        if !self.session.state().terminal().any_shown() { return 0.0; }
+        let shown = self.at_the_bottom();
+        if shown == [false; 2] { return 0.0; }
         let (bottom, available) = self.terminal_room();
         if available >= ROOM * line_h() {
             let share = self.layout.terminal_permille.map_or(1.0 / 3.0, |k| k as f32 / 1000.0);
             let most = (available / line_h()).floor() - 3.0;
             (available * share / line_h()).floor().clamp(2.0, most.max(2.0)) * line_h()
         }
-        else if self.session.state().terminal().in_use() { (bottom - toolbar_h().min(bottom)).max(line_h().min(bottom)).min(bottom) }
+        else if self.session.state().terminal().in_use() && shown[self.session.state().terminal().panel() as usize] { (bottom - toolbar_h().min(bottom)).max(line_h().min(bottom)).min(bottom) }
         else { 0.0 }
     }
 
@@ -62,15 +83,28 @@ impl ReaderView {
         self.terminal_top().is_some_and(|(top, _)| (y - top).abs() <= 3.0 && (0.0..self.width).contains(&x))
     }
 
-    /// Where `panel` is, if it is on the screen: both side by side, or the one used last where there is no room for two.
+    /// The side the agents' panel stands at and its width, while it is open there.
+    fn docked(&self) -> Option<(Side, f32)> { self.dock.filter(|_| self.session.state().terminal().view(Panel::Agents).shown()) }
+
+    /// Whether `at` is on the edge of the agents' panel at a side, which drags its width: the strip its cells leave free.
+    fn on_agent_edge(&self, at: gpui::Point<Pixels>) -> bool {
+        let x = f32::from(at.x);
+        self.docked().is_some_and(|(side, _)| match side { Side::Left => (-EDGE..0.0).contains(&x), _ => (self.width..self.width + EDGE).contains(&x) })
+    }
+
+    /// Where `panel` is, if it is on the screen: the agents' at its side with the whole height; at the bottom both side by side, or
+    /// the one used last where there is no room for two.
     fn panel_bounds(&self, panel: Panel) -> Option<Bounds<Pixels>> {
+        if panel == Panel::Agents && let Some((side, width)) = self.docked() {
+            let left = if side == Side::Left { -width } else { self.width };
+            return Some(Bounds { origin: point(px(left), px(0.0)), size: size(px(width), px(self.height.max(0.0))) });
+        }
         let (top, height) = self.terminal_top()?;
-        let (state, width) = (self.session.state().terminal(), self.width.max(0.0));
-        let both = self.columns(width) >= terminal::BOTH_COLUMNS && self.terminal_room().1 >= ROOM * line_h();
-        if !state.visible(panel, both) { return None; }
+        let (shown, width) = (self.at_the_bottom(), self.width.max(0.0));
+        if !shown[panel as usize] { return None; }
         let half = (width / 2.0).round();
         let (left, width) = match panel {
-            _ if !state.visible(panel.other(), both) => (0.0, width),
+            _ if !shown[panel.other() as usize] => (0.0, width),
             Panel::Shells => (0.0, half),
             Panel::Agents => (half, width - half),
         };
@@ -89,15 +123,23 @@ impl ReaderView {
     pub(super) fn terminal_layout(&self, panel: Panel) -> Option<TerminalLayout> {
         let bounds = self.panel_bounds(panel)?;
         let (left, top, height) = (f32::from(bounds.left()), f32::from(bounds.top()), f32::from(bounds.size.height));
-        let header = line_h().min(height);
+        let edge = self.docked().filter(|_| panel == Panel::Agents).map(|(side, _)| side);
+        // At a side the heading continues the toolbar.
+        let header = if edge.is_some() { super::toolbar_h() } else { line_h() }.min(height);
         let state = self.session.state().terminal().view(panel);
         let find_h = if state.find().is_some() { line_h().min((height-header).max(0.0)) } else { 0.0 };
         let find = (find_h > 0.0).then(|| Bounds { origin: point(px(left), px(top+header)), size: size(bounds.size.width, px(find_h)) });
-        let grid = Bounds { origin: point(px(left), px(top + header + find_h)), size: size(bounds.size.width, px((height - header - find_h).max(0.0))) };
+        // At a side the cells leave the edge that drags free.
+        let (inset, free) = match edge { Some(Side::Left) => (0.0, EDGE), Some(_) => (EDGE, EDGE), None => (0.0, 0.0) };
+        let grid = Bounds { origin: point(px(left + inset), px(top + header + find_h)), size: size(bounds.size.width - px(free), px((height - header - find_h).max(0.0))) };
         let mut right = f32::from(bounds.size.width);
+        // A narrow heading has signs for its buttons, so that the name in front stays readable.
+        let words = self.columns(right) >= WORDS;
         let (hide, new) = match panel { Panel::Shells => (CommandId::ShowTerminal, CommandId::NewTerminal), Panel::Agents => (CommandId::ShowAgentPanel, CommandId::StartAgent) };
-        let buttons = [(hide, "Hide"), (CommandId::CloseTerminal, "×"), (CommandId::StopTerminal, "Stop"), (new, "+"), (CommandId::NextTerminal, "›"), (CommandId::PreviousTerminal, "‹")].into_iter().map(|(id,label)| {
-            let width = ((label.chars().count() + 2) as f32 * self.char_w).min(right);
+        let dock = (panel == Panel::Agents).then_some((CommandId::MoveAgentPanel, "Move", "⇄"));
+        let buttons = [(hide, "Hide", "–"), (CommandId::CloseTerminal, "×", "×"), (CommandId::StopTerminal, "Stop", "■")].into_iter().chain(dock).chain([(new, "+", "+"), (CommandId::NextTerminal, "›", "›"), (CommandId::PreviousTerminal, "‹", "‹")]).map(|(id,word,sign)| {
+            let (label, pad) = if words { (word, 2) } else { (sign, 1) };
+            let width = ((label.chars().count() + pad) as f32 * self.char_w).min(right);
             right -= width;
             (Bounds { origin: point(px(left+right),px(top)), size: size(px(width),px(header)) }, id, label)
         }).collect();
@@ -115,10 +157,23 @@ impl ReaderView {
         let starts: &[CommandId] = if panel == Panel::Agents && active.is_none() { &[CommandId::StartClaudeCode, CommandId::StartPi] } else { &[] };
         let name = starts.iter().filter_map(|id| id.agent()).map(|(_, name)| lenz_content::wrap::width(name)).max().unwrap_or(0);
         let wide = (name as f32 + 4.0) * self.char_w + super::icon_w(true);
-        let start = starts.iter().enumerate().map(|(i, id)| {
-            (Bounds { origin: grid.origin + point(px(2.0 * self.char_w), px(line_h() * (0.5 + 2.0 * i as f32))), size: size(px(wide), px(line_h() * 1.5)) }, *id)
-        }).collect();
-        Some(TerminalLayout { bounds, grid, find, buttons, tabs, start })
+        let (mut start, mut reasons, mut y) = (Vec::new(), Vec::new(), line_h() * 0.5);
+        for id in starts {
+            let button = Bounds { origin: grid.origin + point(px(2.0 * self.char_w), px(y)), size: size(px(wide), px(line_h() * 1.5)) };
+            start.push((button, *id));
+            y += line_h() * 2.0;
+            let Some(why) = self.session.disabled(*id) else { continue };
+            // Why not: beside the button or, where it does not fit there, below it.
+            let beside = button.origin + point(px(wide + self.char_w), px(line_h() * 0.25));
+            if beside.x + px(lenz_content::wrap::width(why) as f32 * self.char_w) <= grid.right() { reasons.push((beside, why.to_owned())); continue; }
+            let columns = self.columns(f32::from(grid.size.width)).saturating_sub(4);
+            for line in super::wrap_text(why, columns, usize::MAX) {
+                reasons.push((point(button.origin.x, grid.origin.y + px(y)), line));
+                y += line_h();
+            }
+            y += line_h() * 0.5;
+        }
+        Some(TerminalLayout { bounds, header, grid, find, buttons, tabs, start, reasons })
     }
 
     pub(super) fn terminal_drop_paths(&mut self, paths: &[PathBuf], at: gpui::Point<Pixels>, cx: &mut Context<Self>) -> bool {
@@ -300,9 +355,10 @@ impl ReaderView {
     pub(super) fn terminal_click(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some((panel, layout)) = self.panel_at(ev.position) else { return false };
         if self.modal.is_some() { return true; }
-        // The top edge drags the panel's height, until the button is released.
-        if ev.button == MouseButton::Left && self.on_terminal_edge(ev.position) {
-            self.drag = Some(super::Drag::Terminal);
+        // The top edge drags the panels' height, the one beside the files the width of the agents', until the button is released.
+        let edge = if self.on_agent_edge(ev.position) { Some(super::Drag::Agents { grab: self.agent_reach(f32::from(ev.position.x)) }) } else { self.on_terminal_edge(ev.position).then_some(super::Drag::Terminal) };
+        if ev.button == MouseButton::Left && edge.is_some() {
+            self.drag = edge;
             cx.stop_propagation(); return true;
         }
         self.cancel_input(true,cx);
@@ -325,6 +381,11 @@ impl ReaderView {
             self.terminal_mouse_clicks(panel,ev.position,terminal::MouseKind::Press(button),ev.modifiers,false,ev.click_count,cx);
         }
         cx.stop_propagation(); true
+    }
+
+    /// How much wider the agents' panel at a side is than it would be with its edge at `x`.
+    pub(super) fn agent_reach(&self, x: f32) -> f32 {
+        match self.dock { Some((Side::Left, _)) => -x, _ => x - self.width }
     }
 
     pub(super) fn terminal_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) -> bool {
@@ -366,8 +427,8 @@ impl ReaderView {
             self.terminal_ui.hover = cell;
         }
         let inside = captured || under.is_some();
-        // The panel's top edge shows the resize cursor, as the editor's dividers do.
-        let edge = (inside && !captured && self.on_terminal_edge(ev.position)).then_some(super::Drag::Terminal);
+        // The panels' edges show the resize cursor, as the editor's dividers do.
+        let edge = if !inside || captured { None } else if self.on_agent_edge(ev.position) { Some(super::Drag::Agents { grab: 0.0 }) } else { self.on_terminal_edge(ev.position).then_some(super::Drag::Terminal) };
         if inside && edge != self.hover_divider { self.hover_divider = edge; cx.notify(); }
         inside
     }
@@ -457,6 +518,10 @@ fn powerline_separator(window: &mut Window, c: char, x: f32, y: f32, w: f32, h: 
 
 /// The panels stand beside the files from this many lines on; with fewer one takes all of them.
 const ROOM: f32 = 6.0;
+/// The strip beside the files that drags the width of the agents' panel at a side.
+pub(super) const EDGE: f32 = 6.0;
+/// A heading has words on its buttons from this many columns on.
+const WORDS: usize = 44;
 
 fn mouse_button(button: MouseButton) -> Option<u8> {
     match button { MouseButton::Left => Some(0),MouseButton::Middle => Some(1),MouseButton::Right => Some(2),_ => None }
@@ -468,8 +533,8 @@ pub(super) struct Paint {
     pub(super) notice: String,
     pub(super) error: bool,
     disabled: Vec<CommandId>,
-    /// Why each agent of an empty panel cannot be started.
-    starts: Vec<Option<&'static str>>,
+    /// Whether each agent of an empty panel can be started.
+    starts: Vec<bool>,
     focused: bool,
     hot: Option<CommandId>,
     marked: Option<String>,
@@ -484,7 +549,7 @@ impl ReaderView {
         let tab = state.active();
         let columns = (f32::from(layout.bounds.size.width)/self.char_w).floor().max(0.0) as usize;
         let disabled = layout.buttons.iter().filter(|(_,id,_)| self.session.panel_disabled(panel,*id).is_some()).map(|(_,id,_)| *id).collect();
-        let starts = layout.start.iter().map(|(_,id)| self.session.disabled(*id)).collect();
+        let starts = layout.start.iter().map(|(_,id)| self.session.disabled(*id).is_none()).collect();
         Some(Paint {
             layout, frame: tab.and_then(|t| t.frame()).cloned(),
             notice: tab.map_or_else(|| match panel { Panel::Shells => "New Terminal (+)".into(), Panel::Agents => String::new() },|t| t.error().unwrap_or(t.status()).to_owned()),
@@ -507,38 +572,41 @@ impl Paint {
         window.with_content_mask(Some(gpui::ContentMask { bounds }),|window| {
             let (x,y,w,h) = (f32::from(bounds.left()),f32::from(bounds.top()),f32::from(bounds.size.width),f32::from(bounds.size.height));
             lenz_gpui::fill(window,x,y,w,h,palette.bg);
-            lenz_gpui::fill(window,x,y,w,line_h().min(h),palette.header_bg);
+            let header = self.layout.header;
+            // A line of the heading in the middle of its height, which is the line's own at the bottom.
+            let middle = ((header-line_h())/2.0).max(0.0);
+            lenz_gpui::fill(window,x,y,w,header,palette.header_bg);
+            if header > line_h() { lenz_gpui::fill(window,x,y+header-1.0,w,1.0,palette.border); }
             lenz_gpui::fill(window,x,y,w,1.0,if self.focused {palette.accent} else {palette.border});
             if self.layout.bounds.left() > px(0.0) { lenz_gpui::fill(window,x,y+1.0,1.0,h,palette.border); }
-            for ((b,id),off) in self.layout.start.iter().zip(&self.starts) {
+            if self.layout.bounds.left() < px(0.0) { lenz_gpui::fill(window,x+w-1.0,y+1.0,1.0,h,palette.border); }
+            for ((b,id),on) in self.layout.start.iter().zip(&self.starts) {
                 let b = offset(*b);
-                let (fill,edge) = (if self.hot == Some(*id) && off.is_none() {palette.selected_bg} else {palette.header_bg}, gpui::rgb(palette.border));
+                let (fill,edge) = (if self.hot == Some(*id) && *on {palette.selected_bg} else {palette.header_bg}, gpui::rgb(palette.border));
                 window.paint_quad(gpui::quad(b,px(6.0),gpui::rgb(fill),px(1.0),edge,Default::default()));
                 if let Some((icon,name)) = id.agent() {
                     let (x,y) = (f32::from(b.left())+2.0*self.char_w,f32::from(b.top())+line_h()*0.25);
                     super::paint_icon(window,cx,nerd,logos,b,palette,super::icons::adapt(icon),x,y);
                     // One that cannot start has a faint icon too.
-                    if off.is_some() { window.paint_quad(gpui::fill(Bounds { origin: point(px(x),px(y)), size: size(px(super::icons::SIZE),px(line_h())) },gpui::rgba(palette.header_bg << 8 | 0x99))); }
-                    lenz_gpui::text(window,cx,m,x+super::icon_w(true),y,name,if off.is_some() {palette.dim} else {palette.fg});
-                }
-                if let Some(why) = off {
-                    let (at,room) = (f32::from(b.right())+self.char_w,f32::from(bounds.right()-b.right())/self.char_w-2.0);
-                    lenz_gpui::text(window,cx,m,at,f32::from(b.top())+line_h()*0.25,&code_core::chrome::ellipsize(why,room.max(0.0) as usize),palette.fg);
+                    if !on { window.paint_quad(gpui::fill(Bounds { origin: point(px(x),px(y)), size: size(px(super::icons::SIZE),px(line_h())) },gpui::rgba(palette.header_bg << 8 | 0x99))); }
+                    lenz_gpui::text(window,cx,m,x+super::icon_w(true),y,name,if *on {palette.fg} else {palette.dim});
                 }
             }
+            for (at,line) in &self.layout.reasons { lenz_gpui::text(window,cx,m,x0+f32::from(at.x),y0+f32::from(at.y),line,palette.fg); }
             for (b,_,label,active) in &self.layout.tabs {
                 let b = offset(*b);
                 window.with_content_mask(Some(gpui::ContentMask { bounds:b }),|window| {
                     let (x,y,w) = (f32::from(b.left()),f32::from(b.top()),f32::from(b.size.width));
-                    if *active { lenz_gpui::fill(window,x,y+1.0,w,(line_h()-1.0).min(h),palette.selected_bg); }
-                    lenz_gpui::text(window,cx,m,x+self.char_w,y,label,if *active {palette.accent} else {palette.fg});
+                    if *active { lenz_gpui::fill(window,x,y+1.0,w,(header-if middle > 0.0 {2.0} else {1.0}).min(h),palette.selected_bg); }
+                    lenz_gpui::text(window,cx,m,x+self.char_w,y+middle,label,if *active {palette.accent} else {palette.fg});
                 });
             }
             for (b,id,label) in &self.layout.buttons {
                 let b = offset(*b);
                 if b.size.width <= px(0.0) { continue; }
                 window.with_content_mask(Some(gpui::ContentMask { bounds:b }),|window| {
-                    lenz_gpui::text(window,cx,m,f32::from(b.left())+self.char_w,f32::from(b.top()),label,if self.disabled.contains(id) {palette.dim} else {palette.accent});
+                    let free = f32::from(b.size.width)-label.chars().count() as f32*self.char_w;
+                    lenz_gpui::text(window,cx,m,f32::from(b.left())+(free/2.0).max(0.0),f32::from(b.top())+middle,label,if self.disabled.contains(id) {palette.dim} else {palette.accent});
                 });
             }
             if let Some((query,label)) = &self.find && let Some(find) = self.layout.find {
