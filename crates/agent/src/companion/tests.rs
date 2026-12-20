@@ -217,7 +217,8 @@ fn the_extension_for_pi_is_private_and_holds_no_secret() {
     assert_eq!(first["tool"]["name"], "lenz_show");
     assert!(first["tool"]["promptGuidelines"][0].as_str().unwrap().contains("Use lenz_show when the user asks"));
     let skills: Vec<&str> = first["skills"].as_array().unwrap().iter().map(|s| s.as_str().unwrap()).collect();
-    assert!(matches!(skills[..], [only] if only.ends_with("/skills/lenz-sketch") && std::path::Path::new(only).join("SKILL.md").is_file()), "the one for `show` speaks of Claude Code's tool: {skills:?}");
+    assert!(matches!(skills[..], [sketch, plan] if sketch.ends_with("/skills/lenz-sketch") && plan.ends_with("/skills/lenz-plan")), "the one for `show` speaks of Claude Code's tool: {skills:?}");
+    assert!(skills.iter().all(|s| std::path::Path::new(s).join("SKILL.md").is_file()), "{skills:?}");
     drop(lenz.listener.take());
     assert!(!file.exists());
 }
@@ -346,7 +347,7 @@ fn the_tool_is_offered_as_claude_lists_it() {
     for said in [said, include_str!("lenz-sketch.md")] {
         for part in ["ask before you run any of their code", "once in a conversation", "what it would touch", "If you cannot ask, work them out and run nothing"] { assert!(said.contains(part), "{part}: {said}"); }
     }
-    for part in ["Follow one real case", "words only, no drawing", "- nodes: 3 to 12 steps"] { assert!(said.contains(part), "{part}"); }
+    for part in ["Follow one real case", "words only, no drawing", "- nodes: 3 to 12 steps", "`states`, Now and After", "no edit before the user agrees"] { assert!(said.contains(part), "{part}"); }
     assert_eq!(ask("tools/call", json!({ "name": "draw_canvas" }))["error"]["code"], -32602);
 }
 
@@ -391,9 +392,17 @@ mod on_disk {
         assert_eq!(hooks["Stop"][0]["hooks"][0]["url"], format!("http://127.0.0.1:{port}/hook"));
         let show = read("skills/show/SKILL.md");
         assert!(show.contains("Use it when the user asks how something works") && !show.contains("- edges:"), "the tool's description says how, and the model has that already");
-        let skill = read("skills/lenz-sketch/SKILL.md");
-        let described = skill.strip_prefix("---\nname: lenz-sketch\ndescription: ").expect("it begins as every skill does").lines().next().unwrap();
-        assert!(described.chars().count() <= 1024 && !described.contains(": "), "pi takes no more, and a colon would end the YAML string: {described}");
+        for name in ["lenz-sketch", "lenz-plan"] {
+            let skill = read(&format!("skills/{name}/SKILL.md"));
+            let described = skill.strip_prefix(&format!("---\nname: {name}\ndescription: ")).expect("it begins as every skill does").lines().next().unwrap();
+            assert!(described.chars().count() <= 1024 && !described.contains(": "), "pi takes no more, and a colon would end the YAML string: {described}");
+        }
+        // What the skill gives as an example is a plan Lenz takes.
+        let plan = read("skills/lenz-plan/SKILL.md");
+        let example: serde_json::Value = serde_json::from_str(plan.split("```json\n").nth(1).unwrap().split("```").next().unwrap()).unwrap();
+        let drawing = crate::canvas::read(&example["canvas"].to_string()).unwrap();
+        assert_eq!(drawing.states.iter().map(|s| s.label.as_deref().unwrap()).collect::<Vec<_>>(), ["Now", "After"]);
+        assert!(plan.contains("Edit no file before they agree"));
     }
 
     #[test]
@@ -491,7 +500,7 @@ fn the_installed_claude_code_speaks_with_lenz() {
     let report = std::fs::read_to_string(folder.path().join("report.json")).unwrap();
     println!("{report}\n{heard:?}");
     let report: serde_json::Value = serde_json::from_str(&report).unwrap();
-    for said in ["@cart.txt#L1-2", "toy: cart.txt has unsaved edits in Lenz", "toy: qty is unknown", "Shown in Lenz: 1 step in 1 file.", "lenz:lenz-sketch: Shows one function", "without repeating them.", "Make one node for each line that runs"] {
+    for said in ["@cart.txt#L1-2", "toy: cart.txt has unsaved edits in Lenz", "toy: qty is unknown", "Shown in Lenz: 1 step in 1 file.", "lenz:lenz-sketch: Shows one function", "lenz:lenz-plan: Shows how code is now", "without repeating them.", "Make one node for each line that runs"] {
         assert!(report["model"].as_str().unwrap().contains(said), "the model did not read: {said}");
     }
     assert!(std::fs::read_to_string(&file).unwrap().contains("l.qty"), "the edit was accepted in the terminal");
@@ -545,7 +554,7 @@ fn the_installed_pi_speaks_with_lenz() {
     let report: serde_json::Value = serde_json::from_str(&report).unwrap();
     let (model, asked) = (report["model"].as_str().unwrap(), report["asked"].as_str().unwrap());
     for said in ["The user has selected this in Lenz: cart.txt, lines 1-2.", "toy: cart.txt has unsaved edits in Lenz", "line 2: Error: toy: qty is unknown", "Shown in Lenz: 1 step in 1 file.",
-        "<name>lenz-sketch</name>", "Make one node for each line that runs"] {
+        "<name>lenz-sketch</name>", "<name>lenz-plan</name>", "Make one node for each line that runs"] {
         assert!(model.contains(said), "the model did not read: {said}");
     }
     assert!(!model.contains("toy: never sent") && !model.contains("toy: an old problem"));

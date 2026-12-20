@@ -1,5 +1,5 @@
 //! The files an agent in Lenz's terminal finds Lenz by: for Claude Code a lock file where it looks for editors, and a plugin
-//! folder with the reports, the tool and the skill, named by a variable of that terminal only; for pi an extension, named
+//! folder with the reports, the tool and the skills, named by a variable of that terminal only; for pi an extension, named
 //! when Lenz starts it. Their own settings stay as they are. All are private to the user and go with the window.
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -12,8 +12,8 @@ use super::{Folders, claude, pi};
 
 const NAME: &str = "Lenz Code";
 const PREFIX: &str = "lenz-claude-";
-/// The skill both agents get: one function with the values of one case.
-const SKETCH: &str = "skills/lenz-sketch";
+/// The skills both agents get: one function with the values of one case, and a change before it is made.
+const SKILLS: [(&str, &str); 2] = [("skills/lenz-sketch", include_str!("lenz-sketch.md")), ("skills/lenz-plan", include_str!("lenz-plan.md"))];
 /// Seconds Claude Code waits for an answer to a report; Lenz answers within less.
 const PATIENCE: u32 = 2;
 
@@ -45,16 +45,16 @@ impl Files {
         // From here on dropping it removes the folder.
         let files = Files { folder, claude: folders.claude.clone(), lock: Default::default() };
         let plugin = files.plugin();
-        for new in ["", ".claude-plugin", "hooks", "skills", "skills/show", SKETCH] { private_folder(&plugin.join(new))?; }
+        for new in ["", ".claude-plugin", "hooks", "skills", "skills/show"].into_iter().chain(SKILLS.map(|(folder, _)| folder)) { private_folder(&plugin.join(new))?; }
         let write = |name: &str, text: String| private_file(&plugin.join(name)).and_then(|mut f| f.write_all(text.as_bytes()));
         write(".claude-plugin/plugin.json", json!({ "name": "lenz", "version": env!("CARGO_PKG_VERSION"), "description": "Shows code in Lenz Code" }).to_string())?;
         write(".mcp.json", json!({ "mcpServers": { "lenz": { "type": "http", "url": format!("http://127.0.0.1:{port}/mcp"), "headers": { "Authorization": "Bearer ${LENZ_TOKEN}" } } } }).to_string())?;
         write("hooks/hooks.json", hooks(port).to_string())?;
         // A JSON string is a YAML one too.
         write("skills/show/SKILL.md", format!("---\nname: show\ndescription: {}\n---\n\nAnswer with the tool `{}` of the server `lenz`. Its description says how.\n", json!(claude::WHEN), claude::TOOL))?;
-        write(&format!("{SKETCH}/SKILL.md"), include_str!("lenz-sketch.md").into())?;
+        for (folder, text) in SKILLS { write(&format!("{folder}/SKILL.md"), text.into())?; }
         // Not the skill `show`: its words are about Claude Code's tool, and pi has no names by plugin.
-        private_file(&files.extension()).and_then(|mut f| f.write_all(pi::extension(port, &plugin.join(SKETCH)).as_bytes()))?;
+        private_file(&files.extension()).and_then(|mut f| f.write_all(pi::extension(port, &SKILLS.map(|(folder, _)| plugin.join(folder))).as_bytes()))?;
         Ok(files)
     }
 
