@@ -95,6 +95,7 @@ export default function (pi) {
     return answer ? JSON.parse(answer.content[0].text).flatMap((found) => found.diagnostics) : [];
   };
 
+  pi.on("resources_discover", () => ({ skillPaths: LENZ.skills }));
   pi.on("session_start", (_, ctx) => open(ctx));
   // Also before a reload and before another session, which start this anew.
   pi.on("session_shutdown", () => {

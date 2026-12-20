@@ -1,15 +1,16 @@
 //! pi's side: the extension Lenz starts it with (`pi.js`), and what that says over the editor connection beyond what Claude
 //! Code does there. It has one connection for everything, so its reports name theirs.
 use std::net::IpAddr;
+use std::path::Path;
 
 use serde_json::{Value, json};
 
 use super::{Agent, Event, Shared, claude};
 use crate::canvas;
 
-/// The extension, which finds Lenz by `port` and the token in its terminal's variables.
-pub(super) fn extension(port: u16) -> String {
-    let lenz = json!({ "port": port, "tool": {
+/// The extension, which finds Lenz by `port` and the token in its terminal's variables, and offers the skill in the folder `skill`.
+pub(super) fn extension(port: u16, skill: &Path) -> String {
+    let lenz = json!({ "port": port, "skills": [skill.to_string_lossy()], "tool": {
         "name": TOOL, "label": "Show in Lenz", "description": format!("{}\n{}", claude::WHEN, claude::HOW), "parameters": canvas::schema(),
         // Without it pi leaves the tool out of the list in its prompt.
         "promptSnippet": "Show code, a flow or findings inside the user's own files in Lenz, their editor",

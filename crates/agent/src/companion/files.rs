@@ -12,6 +12,8 @@ use super::{Folders, claude, pi};
 
 const NAME: &str = "Lenz Code";
 const PREFIX: &str = "lenz-claude-";
+/// The skill both agents get: one function with the values of one case.
+const SKETCH: &str = "skills/lenz-sketch";
 /// Seconds Claude Code waits for an answer to a report; Lenz answers within less.
 const PATIENCE: u32 = 2;
 
@@ -43,14 +45,16 @@ impl Files {
         // From here on dropping it removes the folder.
         let files = Files { folder, claude: folders.claude.clone(), lock: Default::default() };
         let plugin = files.plugin();
-        for new in ["", ".claude-plugin", "hooks", "skills", "skills/show"] { private_folder(&plugin.join(new))?; }
+        for new in ["", ".claude-plugin", "hooks", "skills", "skills/show", SKETCH] { private_folder(&plugin.join(new))?; }
         let write = |name: &str, text: String| private_file(&plugin.join(name)).and_then(|mut f| f.write_all(text.as_bytes()));
         write(".claude-plugin/plugin.json", json!({ "name": "lenz", "version": env!("CARGO_PKG_VERSION"), "description": "Shows code in Lenz Code" }).to_string())?;
         write(".mcp.json", json!({ "mcpServers": { "lenz": { "type": "http", "url": format!("http://127.0.0.1:{port}/mcp"), "headers": { "Authorization": "Bearer ${LENZ_TOKEN}" } } } }).to_string())?;
         write("hooks/hooks.json", hooks(port).to_string())?;
         // A JSON string is a YAML one too.
         write("skills/show/SKILL.md", format!("---\nname: show\ndescription: {}\n---\n\nCall the tool `{}` of the server `lenz`.\n\n{}\n", json!(claude::WHEN), claude::TOOL, claude::HOW))?;
-        private_file(&files.extension()).and_then(|mut f| f.write_all(pi::extension(port).as_bytes()))?;
+        write(&format!("{SKETCH}/SKILL.md"), include_str!("lenz-sketch.md").into())?;
+        // Not the skill `show`: its words are about Claude Code's tool, and pi has no names by plugin.
+        private_file(&files.extension()).and_then(|mut f| f.write_all(pi::extension(port, &plugin.join(SKETCH)).as_bytes()))?;
         Ok(files)
     }
 

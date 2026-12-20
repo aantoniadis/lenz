@@ -216,6 +216,8 @@ fn the_extension_for_pi_is_private_and_holds_no_secret() {
     let first: serde_json::Value = serde_json::from_str(text.lines().next().unwrap().strip_prefix("const LENZ = ").unwrap().strip_suffix(';').unwrap()).unwrap();
     assert_eq!(first["tool"]["name"], "lenz_show");
     assert!(first["tool"]["promptGuidelines"][0].as_str().unwrap().contains("Use lenz_show when the user asks"));
+    let skills: Vec<&str> = first["skills"].as_array().unwrap().iter().map(|s| s.as_str().unwrap()).collect();
+    assert!(matches!(skills[..], [only] if only.ends_with("/skills/lenz-sketch") && std::path::Path::new(only).join("SKILL.md").is_file()), "the one for `show` speaks of Claude Code's tool: {skills:?}");
     drop(lenz.listener.take());
     assert!(!file.exists());
 }
@@ -381,6 +383,9 @@ mod on_disk {
             ["Interrupt", "PreToolUse", "SessionEnd", "Stop", "StopFailure", "UserPromptSubmit"]);
         assert_eq!(hooks["Stop"][0]["hooks"][0]["url"], format!("http://127.0.0.1:{port}/hook"));
         assert!(read("skills/show/SKILL.md").contains("Use it when the user asks how something works"));
+        let skill = read("skills/lenz-sketch/SKILL.md");
+        let described = skill.strip_prefix("---\nname: lenz-sketch\ndescription: ").expect("it begins as every skill does").lines().next().unwrap();
+        assert!(described.chars().count() <= 1024 && !described.contains(": "), "pi takes no more, and a colon would end the YAML string: {described}");
     }
 
     #[test]
@@ -478,12 +483,12 @@ fn the_installed_claude_code_speaks_with_lenz() {
     let report = std::fs::read_to_string(folder.path().join("report.json")).unwrap();
     println!("{report}\n{heard:?}");
     let report: serde_json::Value = serde_json::from_str(&report).unwrap();
-    for said in ["@cart.txt#L1-2", "toy: cart.txt has unsaved edits in Lenz", "toy: qty is unknown", "Shown in Lenz: 1 step in 1 file."] {
+    for said in ["@cart.txt#L1-2", "toy: cart.txt has unsaved edits in Lenz", "toy: qty is unknown", "Shown in Lenz: 1 step in 1 file.", "lenz:lenz-sketch: Shows one function", "Make one node for each line that runs"] {
         assert!(report["model"].as_str().unwrap().contains(said), "the model did not read: {said}");
     }
     assert!(std::fs::read_to_string(&file).unwrap().contains("l.qty"), "the edit was accepted in the terminal");
-    // One end for the finished answer, one for Escape, one for the session.
-    assert_eq!(heard.iter().filter(|h| *h == "Rested").count(), 3);
+    // One end for each finished answer, one for Escape, one for the session.
+    assert_eq!(heard.iter().filter(|h| *h == "Rested").count(), 4);
     assert!(heard[heard.len() - 2..].iter().any(|h| h == "Gone"), "{heard:?}");
 }
 
@@ -531,7 +536,8 @@ fn the_installed_pi_speaks_with_lenz() {
     println!("{report}\n{heard:?}");
     let report: serde_json::Value = serde_json::from_str(&report).unwrap();
     let (model, asked) = (report["model"].as_str().unwrap(), report["asked"].as_str().unwrap());
-    for said in ["The user has selected this in Lenz: cart.txt, lines 1-2.", "toy: cart.txt has unsaved edits in Lenz", "line 2: Error: toy: qty is unknown", "Shown in Lenz: 1 step in 1 file."] {
+    for said in ["The user has selected this in Lenz: cart.txt, lines 1-2.", "toy: cart.txt has unsaved edits in Lenz", "line 2: Error: toy: qty is unknown", "Shown in Lenz: 1 step in 1 file.",
+        "<name>lenz-sketch</name>", "Make one node for each line that runs"] {
         assert!(model.contains(said), "the model did not read: {said}");
     }
     assert!(!model.contains("toy: never sent") && !model.contains("toy: an old problem"));
@@ -539,7 +545,7 @@ fn the_installed_pi_speaks_with_lenz() {
     assert!(asked.contains("b.txt") && !asked.contains("\\u001b"), "{asked}");
     assert_eq!(report["elsewhere"], json!([]), "only the model is asked through the proxy");
     assert!(std::fs::read_to_string(&file).unwrap().contains("l.qty"));
-    // One end for the finished answer, one for the one stopped with Escape.
-    assert_eq!(heard.iter().filter(|h| *h == "Rested").count(), 2, "{heard:?}");
+    // One end for each finished answer, one for the one stopped with Escape.
+    assert_eq!(heard.iter().filter(|h| *h == "Rested").count(), 3, "{heard:?}");
     assert_eq!(heard.last().map(String::as_str), Some("Gone"), "{heard:?}");
 }

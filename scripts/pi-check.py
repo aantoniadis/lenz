@@ -97,10 +97,12 @@ def main():
         until(lambda: any('(lines 1-2)' in line for line in said))
         tell(type='prompt', message='change it')
         until(lambda: settled() == 1)
+        tell(type='prompt', message='/skill:lenz-sketch total')
+        until(lambda: settled() == 2)
         tell(type='prompt', message='wait for me')
         until(waits.is_set)
         tell(type='abort')
-        until(lambda: settled() == 2)
+        until(lambda: settled() == 3)
         pi.stdin.close()
         pi.wait(10)
     finally:
