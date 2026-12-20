@@ -10,7 +10,6 @@ mod result;
 #[cfg(feature = "ai")]
 mod walk;
 use crate::app::{App, Focus, Prompt};
-use code_core::agent_marks::LEAD;
 use lenz_content::find::FindOption;
 use lenz_content::icons::Icon;
 use lenz_content::{markdown::BlockKind, scrollbar::Scrollbar, theme::Palette};
@@ -3214,9 +3213,8 @@ fn draw_source_row(
         let x = end_x.saturating_add(if fold.is_some_and(|(_, shut)| shut) { 2 } else { 0 }).saturating_add(2);
         if x < area.right() {
             let room = area.right() - x;
-            line(buf, Rect::new(x, y, room, 1), &format!(" {LEAD}{} ", chip.text), style(chip.fg, chip.fill));
-            let lead = 1 + LEAD.len() as u16;
-            if lead < room { buf.set_style(Rect::new(x, y, lead, 1), style(chip.quiet, chip.fill)); }
+            line(buf, Rect::new(x, y, room, 1), &format!(" {}{} ", chip.lead, chip.text), style(chip.fg, chip.fill));
+            buf.set_style(Rect::new(x, y, room.min(1 + chip.lead.len() as u16), 1), style(chip.quiet, chip.fill));
         }
     } else if r.last && !sticky && native.end.is_some() && !native.pending
         && let Some((_, commit)) = state.caret_blame(tab.id()).filter(|(line, _)| *line == r.line) {

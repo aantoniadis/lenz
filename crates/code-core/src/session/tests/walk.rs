@@ -297,11 +297,12 @@ fn the_files_show_the_step_and_the_values() {
     let mut f = paid();
     let mut drawing = steps("paid", TITLE, &FLOW);
     for (node, value) in drawing["canvas"]["nodes"].as_array_mut().unwrap().iter_mut().zip(["[3]", "2", "6"]) { node["value"] = json!(value); }
+    drawing["canvas"]["nodes"][2]["from_run"] = json!(true);
     f.shows(drawing);
     goes(&mut f.s, Command::Walk(WalkCommand::ShowInFiles), ("checkout.py", 3));
     let marks = f.s.state().agent_marks(f.s.state().active().unwrap().id());
     assert!(marks.walk.mark(2).is_some_and(|m| m.when == When::Now) && marks.step == Some(2));
-    assert_eq!(marks.chips.iter().map(|c| (c.line, c.text.as_str())).collect::<Vec<_>>(), [(2, "Step call = [3]"), (3, "Step pay = 6")]);
+    assert_eq!(marks.chips.iter().map(|c| (c.line, c.lead, c.text.as_str())).collect::<Vec<_>>(), [(2, "e.g. ", "Step call = [3]"), (3, "in a run: ", "Step pay = 6")]);
 }
 
 #[test]

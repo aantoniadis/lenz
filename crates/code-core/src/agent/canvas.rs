@@ -116,8 +116,9 @@ pub enum Here {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Stop {
     pub changes: bool,
-    /// An example of its value.
     pub value: Option<String>,
+    /// The agent says that a run printed the value; else it is an example.
+    pub from_run: bool,
     pub here: Here,
 }
 
@@ -144,7 +145,7 @@ pub fn marks(canvas: &Canvas, checked: &Checked) -> Marks {
     };
     Marks {
         solid: (0..canvas.edges.len()).map(|i| checked.solid.get(i).copied().unwrap_or(false)).collect(),
-        stops: canvas.nodes.iter().enumerate().map(|(i, node)| Stop { changes: node.before.is_some() && node.after.is_some(), value: value(node), here: here((i, node)) }).collect(),
+        stops: canvas.nodes.iter().enumerate().map(|(i, node)| Stop { changes: node.before.is_some() && node.after.is_some(), value: value(node), from_run: node.from_run, here: here((i, node)) }).collect(),
     }
 }
 
@@ -156,6 +157,7 @@ pub struct Chip {
     pub row: usize,
     pub text: String,
     pub changed: bool,
+    pub from_run: bool,
 }
 
 /// A line's colours, in bytes of the line.
@@ -481,7 +483,7 @@ impl CanvasView {
             let Some(value) = self.value(row).filter(|_| at == file && stop.here != Here::Changed) else { continue };
             let (name, value) = (self.title(row), one_row(value));
             chips.retain(|c| c.line != line);
-            chips.push(Chip { line, row, text: if name.chars().count() < LONG { format!("{name} = {value}") } else { value }, changed: stop.changes });
+            chips.push(Chip { line, row, text: if name.chars().count() < LONG { format!("{name} = {value}") } else { value }, changed: stop.changes, from_run: stop.from_run });
         }
         chips.sort_by_key(|c| c.line);
         chips

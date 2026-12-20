@@ -530,3 +530,41 @@ fn tui_walk_frames_perf() {
         println!("{}", json!({ "schema": 1, "probe": "tui_walk_frames", "screen": "160x56", "draws": 400, "steps": 12, "frame_ms": { "without": bare[0], "with": walked[0] }, "scroll_frame_ms": { "without": bare[1], "with": walked[1] } }));
     }
 }
+
+/// `checkout` whose second step has an example, and the fourth a value from a run.
+fn valued() -> Value {
+    let mut drawn = checkout("What happens here.");
+    let nodes = drawn["canvas"]["nodes"].as_array_mut().unwrap();
+    for (node, title, value) in [(1, "total", "18.00"), (3, "paid", "True")] { (nodes[node]["title"], nodes[node]["value"]) = (json!(title), json!(value)); }
+    nodes[3]["from_run"] = json!(true);
+    drawn
+}
+
+#[test]
+fn a_value_from_a_run_says_so() {
+    let mut shop = Shop::new(valued(), "checkout.py");
+    let a = &mut shop.a;
+    let screen = rows(a, 140, 24).join("\n");
+    assert!(screen.contains("total = price(cart.items)   e.g. total = 18.00") && screen.contains("total)   in a run: paid = True"), "{screen}");
+    let tab = a.session.state().active().unwrap().id();
+    let chip = a.session.state().agent_marks(tab).chips[1].clone();
+    let (ink, quiet) = (crate::render::color(chip.fg), crate::render::color(chip.quiet));
+    assert_ne!(ink, quiet);
+    // Cut anywhere, the words before the value keep their own colour, so that they are not taken for it.
+    let mut cut = false;
+    for width in 24..90 {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, 24)).unwrap();
+        terminal.draw(|f| a.draw(f)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let fill = crate::render::color(chip.fill);
+        for y in 0..24 {
+            let cells: Vec<_> = (0..width).map(|x| &buffer[(x, y)]).filter(|c| c.bg == fill).collect();
+            let text: String = cells.iter().map(|c| c.symbol()).collect();
+            if !text.trim_start().starts_with("in a") { continue; }
+            cut |= !text.contains(chip.lead);
+            for (at, cell) in cells.iter().enumerate().filter(|(_, c)| c.symbol() != " ") { assert_eq!(cell.fg == quiet, at <= chip.lead.len(), "{width}: cell {at} of {text:?}"); }
+        }
+    }
+    assert!(cut, "one width cut it inside its lead");
+    shop.unchanged();
+}

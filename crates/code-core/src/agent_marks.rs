@@ -2,19 +2,21 @@
 //! gutter, the notes, the values after the text and the line of the stop the user is on. It is empty without one, and in a
 //! build without AI, so adapters draw it with no condition of their own.
 
-/// A value after a line's text. Adapters draw `text` on `fill`, [`LEAD`] before it in the quiet colour.
+/// A value after a line's text. Adapters draw `text` on `fill`, `lead` before it in the quiet colour.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ValueChip {
     /// The line, counted from 0.
     pub line: usize,
+    /// [`lead`].
+    pub lead: &'static str,
     pub text: String,
     pub fill: u32,
     pub fg: u32,
     pub quiet: u32,
 }
 
-/// What stands before a value: it is an example.
-pub const LEAD: &str = "e.g. ";
+/// What stands before a value: where the agent has it from, as it says itself.
+pub fn lead(from_run: bool) -> &'static str { if from_run { "in a run: " } else { "e.g. " } }
 
 /// The marks of one tab, lines counted from 0.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

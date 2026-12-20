@@ -121,7 +121,7 @@ impl Session {
     }
 
     /// Writes a canvas on a worker: to a new file, or over the one the user agreed to replace.
-    pub(super) fn write_canvas(&mut self, path: PathBuf, text: String, replace: Option<FileIdentity>) {
+    pub(super) fn write_canvas(&mut self, path: PathBuf, (text, without): (String, usize), replace: Option<FileIdentity>) {
         self.canvas_saving = Some(path.clone());
         let tx = self.tx.clone();
         self.jobs.submit(Priority::Visible, move || {
@@ -129,15 +129,16 @@ impl Session {
                 None => create_exact(&path, "UTF-8", false, &text),
                 Some(file) => replace_existing(&path, file, "UTF-8", false, &text),
             };
-            let _ = tx.send_blocking(Completion::CanvasSaved { path, outcome });
+            let _ = tx.send_blocking(Completion::CanvasSaved { path, without, outcome });
         });
     }
 
-    pub(super) fn canvas_saved(&mut self, path: &Path, outcome: WriteOutcome) -> Effect {
+    pub(super) fn canvas_saved(&mut self, path: &Path, without: usize, outcome: WriteOutcome) -> Effect {
         self.canvas_saving = None;
         let path = self.state.project.as_ref().and_then(|p| canvas_work::project_file(p.root(), path)).unwrap_or_else(|| path.display().to_string());
         self.state.messages.push(match outcome {
-            WriteOutcome::Saved { .. } => format!("Saved the canvas as {path}"),
+            WriteOutcome::Saved { .. } if without == 0 => format!("Saved the canvas as {path}"),
+            WriteOutcome::Saved { .. } => format!("Saved the canvas as {path}, without {without} value{} from a run", if without == 1 { "" } else { "s" }),
             WriteOutcome::Rejected(why) => format!("Save As rejected: {why}. Nothing was written."),
             WriteOutcome::Uncertain(why) => format!("Save As outcome uncertain: {why}. Inspect {path} before choosing it again."),
         });

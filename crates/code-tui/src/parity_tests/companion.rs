@@ -225,7 +225,7 @@ fn canvas(s: &Session) -> Option<CanvasShown> {
         code: v.snippets().iter().map(|c| (c.row, c.first, c.lines.clone())).collect(),
         so_far: v.so_far().into_iter().map(|(name, value)| (name, format!("{value:?}"))).collect(),
         off: [CanvasFirst, CanvasBack, CanvasNext, CanvasLast, CanvasToggleStop, CanvasHideStop, CanvasOnlyLine, CanvasShowAll, CanvasExpandAll, OpenCanvasCode].map(|id| s.disabled(id)).to_vec(),
-        marks: s.state().active().filter(|t| !t.is_canvas()).map(|t| { let m = s.state().agent_marks(t.id()); (m.step, m.chips.into_iter().map(|c| (c.line, c.text)).collect()) }),
+        marks: s.state().active().filter(|t| !t.is_canvas()).map(|t| { let m = s.state().agent_marks(t.id()); (m.step, m.chips.into_iter().map(|c| (c.line, format!("{}{}", c.lead, c.text))).collect()) }),
     })
 }
 
@@ -234,7 +234,7 @@ fn added(title: &str, last: &str) -> Value {
     json!({"id": "how-add", "canvas": {"shape": "steps", "title": title, "asked": "add", "nodes": [
         {"id": "qty", "title": "params[:qty]", "value": "\"3\"", "text": "The quantity arrives with the request.", "at": {"file": "orders.rb", "lines": [3, 3]}},
         {"id": "item", "title": "item", "value": "nil", "at": {"file": "orders.rb", "lines": [4, 4]}},
-        {"id": "add", "title": "Cart#add", "value": "6", "text": "It doubles the count.", "at": {"file": "cart.rb", "lines": [2, 5]}},
+        {"id": "add", "title": "Cart#add", "value": "6", "from_run": true, "text": "It doubles the count.", "at": {"file": "cart.rb", "lines": [2, 5]}},
         {"id": "done", "kind": "step", "title": last}],
         "edges": [{"from": "qty", "to": "add"}, {"from": "item", "to": "add"}, {"from": "add", "to": "done"}]}})
 }
@@ -272,7 +272,7 @@ fn a_canvas_is_drawn_opened_hidden_stepped_followed_and_reopened_alike_in_both_a
     p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
     p.settle("the stop's file", |s| s.state().loading().is_none() && s.state().current_source().is_some_and(|d| d.source().ends_with("cart.rb")));
     let followed = p.both(canvas).unwrap();
-    assert_eq!((followed.front.as_str(), followed.marks), ("cart.rb", Some((Some(1), vec![(1, "Cart#add = 6".to_owned())]))));
+    assert_eq!((followed.front.as_str(), followed.marks), ("cart.rb", Some((Some(1), vec![(1, "in a run: Cart#add = 6".to_owned())]))));
     p.typed("# ");
     let edited = |s: &Session| s.state().canvas().is_some_and(|v| (0..v.rows()).filter_map(|row| v.stop(row)).any(|stop| stop.here == Here::Changed));
     p.settle("the stop to change", edited);
@@ -318,7 +318,7 @@ fn a_canvas_is_saved_opened_and_followed_alike_in_both_adapters(cx: &mut TestApp
     p.command(CommandId::GoToCanvas);
     p.command(CommandId::SaveAs);
     p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
-    p.settle("the file", |s| s.state().notices().iter().any(|m| m.starts_with("Saved the canvas as ")));
+    p.settle("the file", |s| s.state().notices().iter().any(|m| m == "Saved the canvas as how-an-item-is-added.canvas.json, without 1 value from a run"));
     let name = "how-an-item-is-added.canvas.json";
     let files = p.files();
     assert_eq!(files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["cart.rb", name, "orders.rb"]);

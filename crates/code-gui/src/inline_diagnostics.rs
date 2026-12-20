@@ -1,7 +1,6 @@
 //! Viewport-only diagnostic labels, value chips and inline blame, painted separately from source text and its
 //! input geometry.
 use super::*;
-use code_core::agent_marks::LEAD;
 use unicode_segmentation::UnicodeSegmentation;
 
 /// The room between a value chip's edges and its text, and from the line's text to the chip.
@@ -47,7 +46,7 @@ impl ReaderView {
                     let color = match problem.severity { Severity::Error => palette.error, Severity::Warning => palette.accent, Severity::Information | Severity::Hint => palette.dim };
                     (format!("{}: {}{count}", problem.severity.label(), problem.message), color, None)
                 }
-                (None, Some(chip)) => (format!("{LEAD}{}", chip.text), chip.fg, Some(chip)),
+                (None, Some(chip)) => (format!("{}{}", chip.lead, chip.text), chip.fg, Some(chip)),
                 (None, None) => (blame.as_ref().filter(|(line, _)| *line == logical.line)?.1.clone(), palette.dim, None),
             };
             if !self.source_row(tab, logical)?.complete() { return None; }
@@ -59,8 +58,8 @@ impl ReaderView {
             let label = display::show_bidi(&label);
             let text = fit(window, if chip.is_some() { chip_metrics(self.metrics()) } else { self.metrics() }, &label, width);
             if text.is_empty() { return None; }
-            // A chip cut inside its lead has no value left to tell from it.
-            let chip = chip.map(|c| (c.fill, if text.starts_with(LEAD) { LEAD.len() } else { 0 }, c.quiet));
+            // Cut inside its lead, nothing of it is the value.
+            let chip = chip.map(|c| (c.fill, if text.starts_with(c.lead) { c.lead.len() } else { text.len() }, c.quiet));
             Some(Annotation { #[cfg(feature = "test-support")] line: logical.line, row: row.y, x, width, text, color, chip, sticky })
         };
         let mut annotations = Vec::new();

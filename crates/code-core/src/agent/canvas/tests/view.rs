@@ -200,7 +200,7 @@ fn it_says_which_stop_of_how_many_and_how_many_are_hidden() {
 #[test]
 fn what_solid_and_hollow_mean_stands_under_a_canvas_with_hollow_ways_only() {
     let key = |c: &Chart| c.key.iter().map(|(_, solid, text)| (*solid, text.text.clone())).collect::<Vec<_>>();
-    let (sure, says) = ((true, "Lenz confirms it".to_owned()), (false, "Only the agent says so".to_owned()));
+    let (sure, says) = ((Some(true), "Lenz confirms it".to_owned()), (Some(false), "Only the agent says so".to_owned()));
     let mut c = Checked::default();
     c.solid = vec![true; 7];
     assert_eq!(key(&cells(&checked(shop(), &c), 120)), []);
@@ -254,6 +254,20 @@ fn an_open_stop_shows_its_text_and_its_ends_in_full() {
     let c = cells(&v, 120);
     assert_eq!(stop(&c, 5).back.iter().map(|(_, row)| *row).collect::<Vec<_>>(), [1], "a press on the way back goes there");
     assert!(stop(&c, 1).card.is_some() && stop(&c, 2).card.is_none());
+}
+
+#[test]
+fn a_value_from_a_run_says_so() {
+    let mut canvas = shop();
+    for id in ["total", "empty"] { canvas.nodes.iter_mut().find(|n| n.id == id).unwrap().from_run = true; }
+    let mut c = Checked::default();
+    c.solid = vec![true; 7];
+    let key = |canvas: Canvas| cells(&checked(canvas, &c), 120).key.iter().map(|(_, sign, text)| (*sign, text.text.clone())).collect::<Vec<_>>();
+    let v = view(canvas.clone());
+    assert_eq!((said(&v, 4)[0].as_str(), said(&v, 2)[0].as_str()), ("total  in a run: 0 → 14.4", "price  e.g. 12"));
+    assert_eq!(v.chips("shop/cart.py").iter().map(|c| (c.row, c.from_run)).collect::<Vec<_>>(), [(0, false), (4, true)]);
+    assert_eq!(key(canvas), [(None, "in a run: the agent says so".to_owned())], "also where Lenz confirms every way");
+    assert_eq!(key(shop()), []);
 }
 
 #[test]

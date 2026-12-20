@@ -54,8 +54,8 @@ pub enum Plate {
     Card,
 }
 
-/// What the two kinds of track say.
-const KEY: [(bool, &str); 2] = [(true, "Lenz confirms it"), (false, "Only the agent says so")];
+/// What the two kinds of track say, and a value from a run.
+const KEY: [(Option<bool>, &str); 3] = [(Some(true), "Lenz confirms it"), (Some(false), "Only the agent says so"), (None, "in a run: the agent says so")];
 
 /// What a text takes, in the units of the one who draws it.
 pub trait Measure {
@@ -241,7 +241,7 @@ pub struct Chart {
     pub side_high: f32,
     /// Under the last stop, what the tracks mean: a piece of one, whether it is solid, and the words. Empty while every way is
     /// confirmed.
-    pub key: Vec<(Area, bool, Piece)>,
+    pub key: Vec<(Area, Option<bool>, Piece)>,
     pub high: f32,
 }
 
@@ -496,11 +496,13 @@ impl<'a> Page<'a> {
 
     /// Says what solid and hollow mean, where a hollow track may ask for it.
     fn key(&self, chart: &mut Chart) {
-        if chart.tracks.iter().all(|t| t.solid) { return; }
+        let (hollow, ran) = (chart.tracks.iter().any(|t| !t.solid), chart.stops.iter().any(|s| self.view.value(s.row).is_some() && self.view.stop(s.row).is_some_and(|s| s.from_run)));
+        if !hollow && !ran { return; }
         let (s, line) = (self.s, self.s.row(Face::Small));
         let (mut x, mut y) = (self.left, chart.high + if s.cells { 0. } else { s.part });
-        for (solid, words) in KEY.into_iter().filter(|(solid, _)| chart.tracks.iter().any(|t| t.solid == *solid)) {
-            let (lead, w) = (s.sign + s.sign_gap, self.m.width(Face::Small, words));
+        let there = |sign: Option<bool>| match sign { Some(solid) => hollow && chart.tracks.iter().any(|t| t.solid == solid), None => ran };
+        for (solid, words) in KEY.into_iter().filter(|(solid, _)| there(*solid)).collect::<Vec<_>>() {
+            let (lead, w) = (if solid.is_some() { s.sign + s.sign_gap } else { 0. }, self.m.width(Face::Small, words));
             if x > self.left && x + lead + w > self.left + self.room { (x, y) = (self.left, y + line); }
             let text = Piece { area: Area { x: x + lead, y, w, h: line }, face: Face::Small, tone: Tone::Soft, text: words.to_owned(), spans: Vec::new() };
             chart.key.push((Area { x, y, w: s.sign, h: line }, solid, text));
@@ -578,7 +580,7 @@ impl<'a> Page<'a> {
                 piece.spans = cut(view.title_spans(row), &(start..at));
             }
         }
-        if let Some(value) = view.value(row) { pen.beside(Face::Value, Tone::Ink, "e.g. ", &one_row(value), Some(Plate::Example), if open { usize::MAX } else { 2 }); }
+        if let Some(value) = view.value(row) { pen.beside(Face::Value, Tone::Ink, crate::agent_marks::lead(stop.from_run), &one_row(value), Some(Plate::Example), if open { usize::MAX } else { 2 }); }
         if self.asked(row) { pen.beside(Face::Tag, Tone::Ground, "", "You asked here", Some(Plate::Asked), usize::MAX); }
         let place = self.place(row).unwrap_or_default();
         let told = if end { vec![place] } else { vec![when, self.word(row), place] };

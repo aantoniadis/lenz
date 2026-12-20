@@ -424,7 +424,7 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, mono: &Font, inks: &Inks,
         }
         for stop in l.chart.stops.iter().filter(|s| shown(s.top, s.top + s.high)) { stop_at(window, cx, &mut b, page, l, stop, hot); }
         for (at, solid, text) in &l.chart.key {
-            track(window, (page.0 + at.x, page.1 + at.y + (at.h - 8. * z) / 2., at.w, 8. * z), 8. * z, h.soft, *solid, h.ground);
+            if let Some(solid) = solid { track(window, (page.0 + at.x, page.1 + at.y + (at.h - 8. * z) / 2., at.w, 8. * z), 8. * z, h.soft, *solid, h.ground); }
             b.piece(window, cx, (page.0 + text.area.x, page.1 + text.area.y), text, h.ground);
         }
         let side = body.1 - l.placed.side + 5. * z;

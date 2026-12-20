@@ -152,6 +152,29 @@ fn a_canvas_is_saved_as_a_file() {
 }
 
 #[test]
+fn a_canvas_is_saved_without_the_values_from_a_run() {
+    let ran = |seen: usize| {
+        let mut canvas = priced("price", PRICED);
+        for node in canvas["canvas"]["nodes"].as_array_mut().unwrap().iter_mut().take(seen) { (node["value"], node["from_run"]) = (json!("card 4242"), json!(true)); }
+        canvas
+    };
+    let mut f = drawn(vec![ran(2)]);
+    let file = f.root("shop/price.canvas.json");
+    let now = |f: &F| std::fs::read_to_string(f.root("shop/price.canvas.json")).unwrap();
+    assert_eq!(save_as(&mut f, file.clone()), "Saved the canvas as price.canvas.json, without 2 values from a run");
+    assert!(!now(&f).contains("4242") && !now(&f).contains("from_run"));
+    assert!(seen(&f.s).canvas().nodes[0].from_run, "the canvas itself keeps them");
+    // The same when a file is replaced.
+    draw(&mut f, vec![ran(1)]);
+    save_as(&mut f, file);
+    let prompt = f.s.save_as_prompt().expect("it asks");
+    f.s.dispatch(Command::ChooseReplace { ticket: prompt.ticket, choice: crate::save::ReplaceChoice::Replace });
+    settle(&mut f.s, |s| s.canvas_saving.is_none());
+    assert_eq!(said(&f.s), "Saved the canvas as price.canvas.json, without 1 value from a run");
+    assert!(!now(&f).contains("4242"));
+}
+
+#[test]
 fn a_title_gives_a_file_its_name() {
     for (title, name) in [("How  Cart#add works?", "how-cart-add-works"), ("../../etc/passwd", "etc-passwd"), ("Τιμή", "τιμή"), ("\u{202e}?!", "canvas"), (&"long ".repeat(60), &"long-".repeat(12)[..59])] {
         assert_eq!(crate::session::canvas_files::name_for(title), format!("{name}.canvas.json"));

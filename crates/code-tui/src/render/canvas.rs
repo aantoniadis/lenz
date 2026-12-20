@@ -219,7 +219,7 @@ fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
         for (_, label, area) in &stop.controls { line(buf, c.place(area), &format!(" {label} "), bold(style(h.ink, mix(h.raised, h.ink, 0.16)))); }
     }
     for (area, solid, piece) in &c.chart.key {
-        symbol(buf, c.cell(area.x, area.y), if *solid { "│" } else { "┊" }, h.soft);
+        if let Some(solid) = solid { symbol(buf, c.cell(area.x, area.y), if *solid { "│" } else { "┊" }, h.soft); }
         write(buf, c.place(&piece.area), piece, h.ground, inks);
     }
     if let Some(card) = &c.chart.side_card { fill(buf, c.cells(card, c.placed.side), style(h.ink, h.raised)); }

@@ -2133,7 +2133,8 @@ pub enum Completion {
     #[cfg(feature = "ai")]
     Canvas { of: crate::tabs::CanvasId, painted: Vec<crate::agent::canvas::Painted> },
     #[cfg(feature = "ai")]
-    CanvasSaved { path: PathBuf, outcome: lenz_content::write::WriteOutcome },
+    /// With how many stops whose value from a run was left out.
+    CanvasSaved { path: PathBuf, without: usize, outcome: lenz_content::write::WriteOutcome },
     /// The canvas in the file of that name, read for the project as it was in that generation, or why there is none.
     #[cfg(feature = "ai")]
     CanvasRead { id: crate::tabs::CanvasId, project: u64, read: Result<Box<crate::agent::canvas::Drawn>, String> },
@@ -3448,7 +3449,7 @@ impl State {
         marks.chips = view.chips(&file).into_iter().map(|chip| {
             let line = (chip.line as usize).saturating_sub(1);
             let (fill, fg) = hues::value(p, if marks.lit(line) { marks.ground } else { p.bg }, chip.changed);
-            crate::agent_marks::ValueChip { line, text: chip.text, fill, fg, quiet: hues::quiet(p, fill) }
+            crate::agent_marks::ValueChip { line, lead: crate::agent_marks::lead(chip.from_run), text: chip.text, fill, fg, quiet: hues::quiet(p, fill) }
         }).collect();
         marks
     }
@@ -8439,7 +8440,7 @@ impl Session {
             #[cfg(feature = "ai")]
             Completion::Canvas { of, painted } => self.canvas_painted(&of, painted),
             #[cfg(feature = "ai")]
-            Completion::CanvasSaved { path, outcome } => self.canvas_saved(&path, outcome),
+            Completion::CanvasSaved { path, without, outcome } => self.canvas_saved(&path, without, outcome),
             #[cfg(feature = "ai")]
             Completion::CanvasRead { id, project, read } => self.canvas_read(id, project, read),
             Completion::ArchiveListed(listed) => self.archive_listed(listed),

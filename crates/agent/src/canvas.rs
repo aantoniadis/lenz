@@ -99,6 +99,13 @@ pub struct Node {
     pub before: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "said")]
     pub after: Option<String>,
+    /// `value`, or `before` and `after`, were printed by a run of this code. Without it Lenz calls them an example.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not", deserialize_with = "truth")]
+    pub from_run: bool,
+}
+
+impl Node {
+    fn valued(&self) -> bool { self.value.is_some() || self.before.is_some() || self.after.is_some() }
 }
 
 /// A way from one stop to the next.
@@ -197,6 +204,11 @@ fn said<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     })
 }
 
+/// `true` or `false`, in quotes too.
+fn truth<'de, D: Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    match said(d)?.as_deref() { Some("true") => Ok(true), None | Some("false") => Ok(false), Some(other) => Err(D::Error::custom(format!("from_run is true or false, not {other}"))) }
+}
+
 /// `[8, 21]`, or the one line as `[8]` or `8`.
 fn lines<'de, D: Deserializer<'de>>(d: D) -> Result<[u32; 2], D::Error> {
     #[derive(Deserialize)]
@@ -279,10 +291,11 @@ pub fn check(arguments: &str, snapshot: &dyn Snapshot, evidence: &dyn Evidence) 
 }
 
 /// Reads a canvas's file, which may come from anyone. The code it links to may have changed or be gone since it was saved, which
-/// [`Canvas::checked`] finds; a place outside the project refuses it.
+/// [`Canvas::checked`] finds; a place outside the project refuses it. Its values are examples, whatever it says: nobody saw a run.
 pub fn read(text: &str) -> Result<Canvas, Refusal> {
     let (mut canvas, mut problems) = (parse(text.trim_start_matches('\u{feff}'))?, Problems::default());
     examine(&mut canvas, &mut problems, None);
+    for node in &mut canvas.nodes { node.from_run = false; }
     problems.finish(canvas)
 }
 
@@ -436,6 +449,16 @@ impl Node {
 impl Canvas {
     /// What its file says: [`read`] gives the same canvas back.
     pub fn text(&self) -> String { serde_json::to_string_pretty(self).map(|text| text + "\n").unwrap_or_default() }
+
+    /// What Save As writes: without the values from a run, which may be real data, and how many stops lose theirs.
+    pub fn to_save(&self) -> (Canvas, usize) {
+        let (mut canvas, mut without) = (self.clone(), 0);
+        for node in canvas.nodes.iter_mut().filter(|n| n.from_run) {
+            without += usize::from(node.valued());
+            (node.value, node.before, node.after, node.from_run) = (None, None, None, false);
+        }
+        (canvas, without)
+    }
 
     /// What the project confirms of this canvas now. Lines that moved since it was drawn are read where they are.
     pub fn checked(&self, snapshot: &dyn Snapshot, evidence: &dyn Evidence) -> Checked {
@@ -799,6 +822,30 @@ def checkout(cart):
                 assert!(problems.len() == 1 && problems[0].contains(".at.file: ") && problems[0].contains(says), "{file}: {problems:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_value_says_that_a_run_printed_it() {
+        let from = |said: Json| checked(&with(|c| c["nodes"][1]["from_run"] = said)).map(|d| d.canvas.nodes[1].from_run);
+        for (said, means) in [(json!(true), true), (json!("true"), true), (json!(false), false), (json!("false"), false), (json!(null), false)] { assert_eq!(from(said.clone()).unwrap(), means, "{said}"); }
+        assert!(from(json!("yes")).unwrap_err().0[0].contains("from_run is true or false"));
+        assert!(!checked(&good()).unwrap().canvas.text().contains("from_run"), "nothing is written of an example");
+        assert!(schema().to_string().contains("were printed by a run of this code"));
+    }
+
+    #[test]
+    fn what_a_run_printed_is_neither_saved_nor_believed_of_a_file() {
+        let canvas = checked(&with(|c| {
+            (c["nodes"][0]["before"], c["nodes"][0]["after"], c["nodes"][0]["from_run"]) = (json!("1"), json!("2"), json!(true));
+            c["nodes"][2]["from_run"] = json!(true);
+        })).unwrap().canvas;
+        let (saved, without) = canvas.to_save();
+        assert_eq!(without, 1, "the note has no value to leave out");
+        assert!(!saved.text().contains("from_run") && saved.nodes[0].before.is_none() && saved.nodes[0].after.is_none());
+        assert_eq!((saved.nodes[1].value.as_deref(), saved.nodes[0].at == canvas.nodes[0].at), (Some("36"), true), "an example stays, and so does the place");
+        // Whoever wrote a file was not seen running anything.
+        assert!(canvas.text().contains("from_run"));
+        assert!(read(&canvas.text()).unwrap().nodes.iter().all(|n| !n.from_run));
     }
 
     #[test]

@@ -63,7 +63,7 @@ pub(crate) enum Content {
     Document(crate::session::SemanticSource),
     /// The text of a canvas, as it was when its destination was chosen.
     #[cfg(feature = "ai")]
-    Canvas(String),
+    Canvas((String, usize)),
 }
 /// The existing target as observed when it was offered for replacement.
 pub(crate) struct Replacing {

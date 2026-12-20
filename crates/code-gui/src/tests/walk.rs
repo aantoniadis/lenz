@@ -579,3 +579,31 @@ fn gui_walk_frames_perf(cx: &mut TestAppContext) {
         println!("{}", json!({ "schema": 1, "probe": "gui_walk_frames", "window": "1440x1200", "draws": 300, "steps": 12, "frame_ms": { "without": bare[0], "with": walked[0] }, "scroll_frame_ms": { "without": bare[1], "with": walked[1] } }));
     }
 }
+
+/// `checkout` whose second step has an example, and the fourth a value from a run.
+fn valued() -> Value {
+    let mut drawn = checkout("What happens here.");
+    let nodes = drawn["canvas"]["nodes"].as_array_mut().unwrap();
+    for (node, title, value) in [(1, "total", "18.00"), (3, "paid", "True")] { (nodes[node]["title"], nodes[node]["value"]) = (json!(title), json!(value)); }
+    nodes[3]["from_run"] = json!(true);
+    drawn
+}
+
+#[gpui::test]
+fn gui_a_value_from_a_run_says_so(cx: &mut TestAppContext) {
+    let (shop, mut v) = shop(cx, valued());
+    let f = &shop.f;
+    let chips = |v: &mut VisualTestContext| { draw(v); f.view.read_with(v, |r, _| r.painted_inline.iter().filter_map(|(_, a)| Some((a.text.clone(), a.chip?.1))).collect::<Vec<_>>()) };
+    assert_eq!(chips(&mut v), [("e.g. total = 18.00".to_owned(), 5), ("in a run: paid = True".to_owned(), 10)]);
+    // Cut anywhere, the words before the value keep their own colour, so that they are not taken for it.
+    let mut cut = false;
+    for w in (300..1000).step_by(12) {
+        v.simulate_resize(size(px(w as f32), px(700.0)));
+        for (text, lead) in chips(&mut v).into_iter().filter(|(text, _)| text.starts_with("in")) {
+            assert_eq!(lead, text.len().min(if text.starts_with("in a run: ") { 10 } else { usize::MAX }), "{w}: {text:?}");
+            cut |= !text.starts_with("in a run: ");
+        }
+    }
+    assert!(cut, "one width cut it inside its lead");
+    shop.unchanged();
+}
