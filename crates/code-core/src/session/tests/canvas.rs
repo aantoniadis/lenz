@@ -1,6 +1,6 @@
 //! Canvases through the session, drawn by a stand-in for Claude Code over the real port: their tabs, their commands and why one
 //! is off, the code and the marks of the one used last, and how their stops follow the project. Every folder is the test's own.
-use super::companion::{fixture, F};
+use super::companion::{fixture, until, F};
 use super::*;
 use crate::agent::canvas::{mark_of, CanvasId, CanvasView, Here, Step, Text};
 use crate::session::canvas_demo::{way, CART, ORDERS};
@@ -119,6 +119,222 @@ fn a_canvas_keeps_its_tab_and_what_the_user_did_when_it_is_drawn_again() {
     assert_eq!(tabs(&f.s).len(), 2);
 }
 
+fn said(s: &Session) -> &str { s.state().messages.last().map_or("", |m| m) }
+
+/// Save As, and what was said once it was done.
+fn save_as(f: &mut F, path: PathBuf) -> String {
+    let tab = f.s.state().active().unwrap().id();
+    f.s.dispatch(Command::SaveAs { tab, path });
+    settle(&mut f.s, |s| s.canvas_saving.is_none());
+    said(&f.s).to_owned()
+}
+
+#[test]
+fn a_canvas_is_saved_as_a_file() {
+    let mut f = drawn(vec![priced("price", PRICED)]);
+    let (root, file) = (f.root("shop"), f.root("shop/price.canvas.json"));
+    assert_eq!(f.s.save_as_start(), (root.clone(), Some("how-an-item-is-priced.canvas.json".into())));
+    assert!(f.s.form_text(crate::chrome::forms::Form::SaveAs).description.contains("canvas"));
+    for id in [CommandId::Save, CommandId::SaveAs] {
+        assert_eq!(f.s.disabled(id), None);
+        assert!(matches!(f.s.action(id), crate::actions::CatalogAction::Interface(crate::actions::InterfaceAction::SaveAs)), "{id:?}");
+    }
+    assert_eq!(save_as(&mut f, root.join("price")), "Saved the canvas as price.canvas.json");
+    let saved = lenz_agent::canvas::read(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    assert_eq!(saved, **seen(&f.s).canvas());
+    assert!(saved.nodes[0].at.as_ref().unwrap().hash.is_some(), "it knows its lines again after edits");
+    assert_eq!((front(&f.s), tabs(&f.s).len()), (PRICED.into(), 2), "the canvas stays as it is");
+    for (typed, name) in [("a.json", "a.canvas.json"), ("b.canvas.json", "b.canvas.json"), ("v1.2", "v1.2.canvas.json")] {
+        save_as(&mut f, root.join(typed));
+        assert!(root.join(name).is_file(), "{typed}");
+    }
+    assert_eq!(save_as(&mut f, root.join("no/such/x")), "Save As: its folder does not exist. Nothing was written.");
+}
+
+#[test]
+fn a_title_gives_a_file_its_name() {
+    for (title, name) in [("How  Cart#add works?", "how-cart-add-works"), ("../../etc/passwd", "etc-passwd"), ("Τιμή", "τιμή"), ("\u{202e}?!", "canvas"), (&"long ".repeat(60), &"long-".repeat(12)[..59])] {
+        assert_eq!(crate::session::canvas_files::name_for(title), format!("{name}.canvas.json"));
+    }
+}
+
+#[test]
+fn a_canvas_replaces_a_file_only_when_told_to() {
+    let mut f = drawn(vec![priced("price", PRICED)]);
+    let file = f.root("shop/price.canvas.json");
+    std::fs::write(&file, "mine").unwrap();
+    let now = |f: &F| std::fs::read_to_string(f.root("shop/price.canvas.json")).unwrap();
+    let answer = |f: &mut F, choice| {
+        save_as(f, f.root("shop/price.canvas.json"));
+        let prompt = f.s.save_as_prompt().expect("it asks");
+        assert_eq!((prompt.path.as_path(), now(f).as_str()), (file.as_path(), "mine"));
+        assert_eq!(f.s.disabled(CommandId::SaveAs), Some("Choose whether to replace the existing file first"));
+        // Claude Code goes on drawing meanwhile.
+        draw(f, vec![priced("price", "Another title")]);
+        f.s.dispatch(Command::ChooseReplace { ticket: prompt.ticket, choice });
+        settle(&mut f.s, |s| s.canvas_saving.is_none());
+        assert!(f.s.save_as_prompt().is_none());
+    };
+    answer(&mut f, crate::save::ReplaceChoice::Cancel);
+    assert_eq!(now(&f), "mine");
+    draw(&mut f, vec![priced("price", PRICED)]);
+    answer(&mut f, crate::save::ReplaceChoice::Replace);
+    assert_eq!(lenz_agent::canvas::read(&now(&f)).unwrap().title, PRICED, "the one the user was asked about");
+}
+
+/// A canvas's file in the test's folder, as Lenz would have saved it.
+fn write_canvas(f: &F, name: &str, canvas: &serde_json::Value) -> PathBuf {
+    let path = f.root(name);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, canvas["canvas"].to_string()).unwrap();
+    path
+}
+
+/// Opens it and waits for what comes.
+fn open_file(f: &mut F, path: &Path) {
+    f.s.dispatch(Command::Open(path.to_owned()));
+    settle(&mut f.s, |s| s.canvas_reading.is_empty() && s.state().loading().is_none() && s.state().active().is_some_and(|t| t.loaded || t.is_canvas()));
+}
+
+#[test]
+fn a_file_opens_as_its_canvas() {
+    let mut f = cart();
+    for name in ["shop/docs/price.canvas.json", "sent/price.canvas.json"] {
+        let path = write_canvas(&f, name, &priced("price", PRICED));
+        let before = tabs(&f.s).len();
+        open_file(&mut f, &path);
+        assert_eq!((front(&f.s), tabs(&f.s).len(), seen(&f.s).rows()), (PRICED.into(), before + 1, 5), "{name}");
+        assert_eq!((here(&f.s, "add"), f.s.save_as_start()), (Here::Same, (path.parent().unwrap().to_owned(), Some("price.canvas.json".into()))));
+        back(&mut f.s, "cart.rb");
+        f.s.dispatch(Command::OpenRetained(path.clone()));
+        settle(&mut f.s, |s| s.canvas_reading.is_empty());
+        assert_eq!((front(&f.s), tabs(&f.s).len()), (PRICED.into(), before + 1), "it has one tab");
+        assert_eq!(save_as(&mut f, path), "Save As: this is the canvas's own file; choose another name. Nothing was written.");
+        assert_eq!(f.s.disabled(CommandId::Save), Some("The canvas shows its file as it is"));
+    }
+    // Claude Code names its canvases itself, and never a file's.
+    draw(&mut f, vec![priced("price", "Drawn now")]);
+    show(&mut f.s, "price");
+    assert_eq!(tabs(&f.s).len(), 4);
+}
+
+#[test]
+fn a_saved_canvas_says_what_changed_since() {
+    let mut f = drawn(vec![priced("price", PRICED)]);
+    let path = f.root("shop/price.canvas.json");
+    save_as(&mut f, path.clone());
+    let mut f2 = cart();
+    let root = f2.root("shop");
+    std::fs::copy(&path, root.join("price.canvas.json")).unwrap();
+    std::fs::write(root.join("orders.rb"), format!("# one more line\n{ORDERS}")).unwrap();
+    std::fs::write(root.join("lib/tax.rb"), "module Tax\n  RATE = 0.19\nend\n").unwrap();
+    open_file(&mut f2, &root.join("price.canvas.json"));
+    assert_eq!(["qty", "rate", "add"].map(|id| here(&f2.s, id)), [Here::Moved(4, 4), Here::Changed, Here::Same]);
+    std::fs::remove_file(root.join("cart.rb")).unwrap();
+    let mut f3 = cart();
+    std::fs::remove_file(f3.root("shop/lib/tax.rb")).unwrap();
+    std::fs::copy(&path, f3.root("shop/price.canvas.json")).unwrap();
+    let file = f3.root("shop/price.canvas.json");
+    open_file(&mut f3, &file);
+    assert_eq!(here(&f3.s, "rate"), Here::Gone);
+}
+
+#[test]
+fn a_file_that_is_no_canvas_opens_as_text_and_says_why() {
+    let mut f = cart();
+    let mut outside = priced("price", PRICED);
+    outside["canvas"]["nodes"][0]["at"]["file"] = json!("../../secrets.txt");
+    for (name, text, why) in [("a.canvas.json", "{ \"title\": ".to_owned(), "the JSON does not match the schema: "), ("b.canvas.json", outside["canvas"].to_string(), "nodes[0].at.file: "), ("c.canvas.json", String::new(), "the JSON ")] {
+        let path = f.root("shop").join(name);
+        std::fs::write(&path, &text).unwrap();
+        open_file(&mut f, &path);
+        assert_eq!(front(&f.s), name);
+        assert!(said(&f.s).starts_with(&format!("{name} is not a canvas Lenz can show: {why}")), "{}", said(&f.s));
+        assert!(f.s.state().canvas().is_none());
+    }
+    let path = f.root("shop/gone.canvas.json");
+    f.s.dispatch(Command::Open(path));
+    settle(&mut f.s, |s| s.canvas_reading.is_empty());
+    assert!(!said(&f.s).is_empty());
+}
+
+#[test]
+fn without_ai_features_or_a_folder_it_is_a_text() {
+    let mut f = cart();
+    let path = write_canvas(&f, "shop/price.canvas.json", &priced("price", PRICED));
+    f.s.dispatch(Command::SetAiFeatures(false));
+    open_file(&mut f, &path);
+    assert_eq!((front(&f.s).as_str(), f.s.state().view(f.s.state().active().unwrap().id()).is_some()), ("price.canvas.json", true));
+    let mut f = fixture();
+    open_file(&mut f, &path);
+    assert_eq!((front(&f.s).as_str(), said(&f.s)), ("price.canvas.json", "Open the project's folder to see this canvas"));
+    assert!(f.s.disabled(CommandId::ShowAsCanvas).is_some());
+}
+
+#[test]
+fn a_canvas_shows_its_source_and_comes_back() {
+    let mut f = drawn(vec![priced("price", PRICED)]);
+    assert_eq!(f.s.disabled(CommandId::ShowInSource), Some("Save this canvas as a file first"));
+    let path = write_canvas(&f, "shop/price.canvas.json", &priced("price", "From a file"));
+    open_file(&mut f, &path);
+    assert_eq!(f.s.disabled(CommandId::ShowInSource), None);
+    let text = |s: &Session| s.state().active().is_some_and(|t| t.loaded && t.title() == "price.canvas.json");
+    f.s.dispatch(Command::ShowInSource);
+    settle(&mut f.s, text);
+    let open = tabs(&f.s).len();
+    assert_eq!(f.s.disabled(CommandId::ShowAsCanvas), None);
+    let crate::actions::CatalogAction::Command(back) = f.s.action(CommandId::ShowAsCanvas) else { panic!("a command") };
+    f.s.dispatch(back);
+    settle(&mut f.s, |s| s.canvas_reading.is_empty());
+    assert_eq!((front(&f.s), tabs(&f.s).len()), ("From a file".into(), open));
+    // A place in the file is a place in its text.
+    f.s.dispatch(Command::OpenAt { path: path.clone(), at: lenz_content::goto::LineColumn { line: 1, column: None } });
+    settle(&mut f.s, text);
+    edit(&mut f.s, "From a file", "Not saved yet");
+    open_file(&mut f, &path);
+    assert_eq!((front(&f.s).as_str(), said(&f.s)), ("From a file", "The canvas shows the saved file, without your unsaved edits"));
+}
+
+#[test]
+fn a_canvas_follows_its_file() {
+    let mut f = cart();
+    for name in ["shop/price.canvas.json", "sent/price.canvas.json"] {
+        let path = write_canvas(&f, name, &priced("price", PRICED));
+        open_file(&mut f, &path);
+        select(&mut f.s, "rate");
+        run(&mut f.s, CanvasCommand::Hide);
+        back(&mut f.s, "cart.rb");
+        write_canvas(&f, name, &priced("price", "Another title"));
+        settle(&mut f.s, |s| tabs(s).last().is_some_and(|t| t == "Another title"));
+        assert_eq!((front(&f.s).as_str(), seen(&f.s).hidden()), ("cart.rb", 1), "{name}");
+        std::fs::write(&path, "{").unwrap();
+        settle(&mut f.s, |s| said(s).starts_with("price.canvas.json cannot be shown as it is now, so its canvas stays as it was: "));
+        assert_eq!(tabs(&f.s).last().unwrap(), "Another title");
+    }
+}
+
+#[test]
+fn a_canvas_that_comes_late_leaves_the_user_alone() {
+    let mut f = cart();
+    let path = write_canvas(&f, "shop/price.canvas.json", &priced("price", PRICED));
+    f.s.dispatch(Command::Open(path.clone()));
+    let cart = f.root("shop/orders.rb");
+    f.s.dispatch(Command::Open(cart));
+    settle(&mut f.s, |s| s.canvas_reading.is_empty() && s.state().loading().is_none());
+    assert_eq!(front(&f.s), "orders.rb");
+    assert!(tabs(&f.s).contains(&PRICED.to_owned()));
+    f.s.dispatch(Command::Open(path.clone()));
+    f.s.dispatch(Command::SetAiFeatures(false));
+    f.s.dispatch(Command::SetAiFeatures(true));
+    assert!(f.s.canvas_reading.is_empty());
+    f.s.dispatch(Command::Open(path));
+    let other = f.root("other");
+    f.s.dispatch(Command::OpenRoot(other));
+    settle(&mut f.s, |s| scanned(s) && s.state().project.as_ref().is_some_and(|p| p.root().ends_with("other")));
+    until(&mut f.s, |s| s.completions().is_empty());
+    assert!(!tabs(&f.s).contains(&PRICED.to_owned()), "{:?}", tabs(&f.s));
+}
+
 #[test]
 fn canvases_go_with_ai_features_and_with_their_project() {
     let mut f = drawn(vec![priced("price", PRICED), way("add", "How add works", 2)]);
@@ -155,7 +371,7 @@ fn every_canvas_command_has_a_reason_when_it_is_off() {
     let (stays, one, all, bare) = (Some("The last stop stays"), Some("There is only one line"), Some("Nothing is hidden"), Some("This stop has no code"));
     let mut f = cart();
     assert_eq!(off(&f.s), [Some("Open a canvas first"); 9]);
-    assert_eq!([CommandId::GoToCanvas, CommandId::OpenCanvasCode].map(|id| f.s.disabled(id)), [Some("Claude Code has not drawn a canvas yet"), Some("Open a canvas first")]);
+    assert_eq!([CommandId::GoToCanvas, CommandId::OpenCanvasCode].map(|id| f.s.disabled(id)), [Some("No canvas yet: ask Claude Code for one, or open a .canvas.json file"), Some("Open a canvas first")]);
     run(&mut f.s, CanvasCommand::Toggle);
     assert_eq!(f.s.state().messages.last().map(String::as_str), Some("Open a canvas first"), "a key says why too");
 

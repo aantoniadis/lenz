@@ -113,6 +113,9 @@ pub use lenz_agent::companion::{Folders as ClaudeFolders, stand_in::Claude as St
 #[path = "session/canvas.rs"]
 mod canvas_work;
 #[cfg(feature = "ai")]
+#[path = "session/canvas_files.rs"]
+mod canvas_files;
+#[cfg(feature = "ai")]
 #[path = "session/walk.rs"]
 mod walk_work;
 #[cfg(feature = "ai")]
@@ -2077,6 +2080,11 @@ pub enum Completion {
     /// The colours of texts the canvas `of` shows.
     #[cfg(feature = "ai")]
     Canvas { of: crate::tabs::CanvasId, painted: Vec<crate::agent::canvas::Painted> },
+    #[cfg(feature = "ai")]
+    CanvasSaved { path: PathBuf, outcome: lenz_content::write::WriteOutcome },
+    /// The canvas in the file of that name, read for the project as it was in that generation, or why there is none.
+    #[cfg(feature = "ai")]
+    CanvasRead { id: crate::tabs::CanvasId, project: u64, read: Result<Box<crate::agent::canvas::Drawn>, String> },
     /// Syntax colours of the previewed snapshot `version`.
     PreviewHighlighted { request: u64, version: u64, parsed: Option<Parsed> },
     /// The document for previewing result `index` of search `id`.
@@ -2173,7 +2181,7 @@ impl Input {
                 #[cfg(all(feature = "ai", unix))]
                 Completion::Companion { .. } | Completion::Shown { .. } => "companion",
                 #[cfg(feature = "ai")]
-                Completion::Canvas { .. } => "canvas",
+                Completion::Canvas { .. } | Completion::CanvasSaved { .. } | Completion::CanvasRead { .. } => "canvas",
                 Completion::ExplorerCopied { .. } => "explorer copy",
                 Completion::FileClipboard { .. } => "file clipboard",
                 Completion::ClipboardTextReady { .. } => "text clipboard",
@@ -3728,6 +3736,11 @@ pub struct Session {
     /// The last untitled document's number (Untitled-N), and a Save As waiting for a Replace decision.
     untitled_seq: u64,
     replacing: Option<crate::save::Replacing>,
+    /// The canvas files workers are reading.
+    #[cfg(feature = "ai")]
+    canvas_reading: Vec<canvas_files::Reading>,
+    /// The file a canvas is being written to.
+    canvas_saving: Option<PathBuf>,
     semantic_wait: std::collections::HashMap<semantics::Lane, SemanticWait>,
     themes: ThemeService,
     theme_preview: Option<String>,
@@ -4107,7 +4120,9 @@ impl Session {
             archive_browser: Default::default(),
             recovery,
             recovery_token: format!("{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())),
-            untitled_seq: 0, replacing: None,
+            untitled_seq: 0, replacing: None, canvas_saving: None,
+            #[cfg(feature = "ai")]
+            canvas_reading: Vec::new(),
             semantic_wait: Default::default(),
             projections: Default::default(),
             layouts: Default::default(),
@@ -4625,7 +4640,8 @@ impl Session {
                 None => Some("No file is open"),
                 Some(tab) => self.save_as_disabled(tab.id),
             },
-            CommandId::Save if self.state.active().is_some_and(Tab::untitled) => self.state.active().and_then(|tab| self.save_as_disabled(tab.id)),
+            CommandId::Save if self.state.active().and_then(Tab::canvas_id).is_some_and(|of| of.file().is_some()) => Some("The canvas shows its file as it is"),
+            CommandId::Save if self.state.active().is_some_and(|tab| tab.untitled() || tab.is_canvas()) => self.state.active().and_then(|tab| self.save_as_disabled(tab.id)),
             CommandId::SaveWithoutFormatting => match self.state.active() {
                 None => Some("No file is open"),
                 Some(tab) => self.save_disabled(tab.id),
@@ -5215,6 +5231,8 @@ impl Session {
             entries.retain(|e| *e != ask);
             entries.splice(0..0, [ask, Separator]);
         }
+        #[cfg(feature = "ai")]
+        if self.state.canvas_source().is_some() { entries.splice(0..0, [C(CommandId::ShowAsCanvas), Separator]); }
         entries.extend([Separator, C(CommandId::SplitRight), C(CommandId::SplitDown)]);
         if matches!(self.state.rendering(), Some(Rendering::Source)) {
             entries.push(C(CommandId::PreviewBeside));
@@ -5978,11 +5996,11 @@ impl Session {
             }
             Command::Open(path) => {
                 if self.state.project.is_none() && !is_virtual(&path) { self.remember_alone(normalized(&path)); }
-                self.navigate(path, false, None, true)
+                self.open_file(path, false)
             }
             Command::OpenArchiveEntry(location) => if location.members.is_empty() { self.browse_archive(location) } else { self.navigate(location.to_uri(), true, None, true) },
             Command::ArchiveTreeParent { path } => self.archive_tree_parent(&path).unwrap_or_default(),
-            Command::OpenRetained(path) => self.navigate(path, true, None, true),
+            Command::OpenRetained(path) => self.open_file(path, true),
             Command::ActivateTab(id) => {
                 let Some(pane) = self.state.tabs.iter().find(|t| t.id == id).map(|t| t.pane) else { return Effect::default() };
                 let focused = self.focus_pane(pane);
@@ -6033,7 +6051,7 @@ impl Session {
                 }
             }
             Command::GoToPlace(place) => match place {
-                Place::File(path) => self.navigate(path, false, None, true),
+                Place::File(path) => self.open_file(path, false),
                 Place::Bookmark(source, line) => match self.state.places.bookmark(&source, line).cloned() {
                     Some(m) => self.jump_to_mark(m),
                     None => Effect::default(),
@@ -8327,6 +8345,10 @@ impl Session {
             Completion::Shown { project, drawn, reply } => self.claude_shows(project, *drawn, reply),
             #[cfg(feature = "ai")]
             Completion::Canvas { of, painted } => self.canvas_painted(&of, painted),
+            #[cfg(feature = "ai")]
+            Completion::CanvasSaved { path, outcome } => self.canvas_saved(&path, outcome),
+            #[cfg(feature = "ai")]
+            Completion::CanvasRead { id, project, read } => self.canvas_read(id, project, read),
             Completion::ArchiveListed(listed) => self.archive_listed(listed),
             Completion::ArchiveLoaded(loaded) => self.archive_loaded(*loaded),
             Completion::ArchiveSaved(saved) => self.archive_saved(*saved),
@@ -10018,7 +10040,14 @@ impl Session {
         let file = if Path::new(path.as_ref()).is_absolute() || is_virtual(Path::new(path.as_ref())) {
             PathBuf::from(path.as_ref())
         } else if let Some(p) = &self.state.project { p.root().join(path.as_ref()) } else { return Effect::default() };
-        self.navigate(file, retain, None, true)
+        self.open_file(file, retain)
+    }
+
+    /// Opens a file the user picked: a canvas's shows the canvas, and every other one, or a place in one, its text.
+    fn open_file(&mut self, path: PathBuf, retain: bool) -> Effect {
+        #[cfg(feature = "ai")]
+        if let Some(effect) = self.open_canvas_file(&path) { return effect; }
+        self.navigate(path, retain, None, true)
     }
 
     fn read_libraries(&self, requests: Vec<crate::libraries::Request>) {
@@ -10524,13 +10553,13 @@ impl Session {
     /// navigation must not pay for them.
     fn rewatch(&mut self) {
         // An opened file cannot wait for inventory discovery or delivery, even in an already-known folder.
-        let mut immediate: std::collections::BTreeSet<_> = self.state.tabs.iter().filter(|t| t.is_file()).filter_map(|t| crate::archive::physical_path(&t.source).parent().map(Path::to_path_buf)).collect();
+        let mut immediate: std::collections::BTreeSet<_> = self.state.tabs.iter().filter_map(|t| t.on_disk()?.parent().map(Path::to_path_buf)).collect();
         if let Some(p) = &self.state.project { immediate.insert(p.root().to_owned()); }
         let _ = self.watcher.include(immediate);
         let project = self.state.project.as_ref().map(|p| (p.root().to_owned(), p.walk, p.files(), !p.refreshing() && !matches!(p.coverage(), project::Coverage::Scanning(_))));
         // Tabs inside the inventory's folders add nothing: opening one of the project's files costs no rebuild.
         let inside = |d: &Path| self.state.project.as_ref().is_some_and(|p| d == p.root() || d.strip_prefix(p.root()).is_ok_and(|r| p.has_dir(&r.to_string_lossy())));
-        let extra: std::collections::BTreeSet<PathBuf> = self.state.tabs.iter().filter(|t| t.is_file()).filter_map(|t| crate::archive::physical_path(&t.source).parent().map(Path::to_path_buf)).filter(|d| !inside(d)).collect();
+        let extra: std::collections::BTreeSet<PathBuf> = self.state.tabs.iter().filter_map(|t| t.on_disk()?.parent().map(Path::to_path_buf)).filter(|d| !inside(d)).collect();
         let key: WatchKey = (project, extra);
         if self.watching.as_ref() == Some(&key) {
             return;

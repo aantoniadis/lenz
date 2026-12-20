@@ -137,7 +137,7 @@ fn three() -> serde_json::Value {
 }
 
 const THREE: &str = r##" What the total is made of
-  ‹  Stop 5 of 5  ›     Show in Files     Expand All
+  ‹  Stop 5 of 5  ›     Show in Files     Expand All     Save As…
 
  ◉     qty  e.g. "3"
  │     starts here · orders.rb:3
@@ -174,7 +174,7 @@ const THREE: &str = r##" What the total is made of
        │ Lenz confirms it    ┊ Only Claude says so"##;
 
 /// Lines that part and meet to both sides, a check that ends early, and a way back.
-const TURNS: &str = r##" Turns    ‹  Stop 1 of 7  ›     Show in Files     Expand All
+const TURNS: &str = r##" Turns    ‹  Stop 1 of 7  ›     Show in Files     Expand All     Save As…
 
  ●─┬───╮ Step a
  ┊ ┊   ┊ starts here
@@ -239,7 +239,7 @@ fn keys_and_presses_do_what_the_window_does() {
     shows(&mut a, &mut claude, &total());
     a.run(CommandId::GoToCanvas);
     let rows = shown(&mut a, 120, 40);
-    assert!(a.result_keys() && rows[0].contains("How the total comes to be") && rows[0].contains("Stop 4 of 4"), "{rows:#?}");
+    assert!(a.result_keys() && rows[0].contains("How the total comes to be") && rows[1].contains("Stop 4 of 4"), "{rows:#?}");
     let c = canvas(&a);
     let of = |row: usize, face: Face| c.chart.stops[row].pieces.iter().filter(|p| p.face == face).map(|p| p.text.as_str()).collect::<Vec<_>>().join("|");
     assert_eq!((of(1, Face::Name), of(1, Face::Value), of(1, Face::Small)), ("qty".into(), "\"3\"".into(), "e.g. |passed · cart.rb:2".into()), "what the window says");
@@ -394,6 +394,45 @@ fn a_canvas_survives_tiny_terminals() {
     a.run(CommandId::Close);
     draw(&mut a, 100, 40);
     assert!(a.layout.canvases.is_empty() && a.canvases.is_empty());
+    unchanged(&mut a, &root);
+}
+
+/// Save As writes the canvas, its file opens as a canvas again, and that one goes to its text and back.
+#[test]
+fn a_canvas_is_saved_and_opened_from_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root) = one(dir.path(), total());
+    let path = root.join("how-the-total-comes-to-be.canvas.json");
+    let asks = |a: &App| matches!(a.modal.as_ref().map(|m| (&m.kind, m.input.as_str())), Some((Prompt::SaveAs(_), input)) if input == path.display().to_string());
+    assert!(!a.layout.controls.iter().any(|(id, _)| *id == CommandId::ShowInSource), "it has no file yet");
+    push(&mut a, CommandId::SaveAs);
+    assert!(asks(&a));
+    press(&mut a, KeyCode::Esc);
+    key(&mut a, KeyCode::Char('s'), KeyModifiers::CONTROL);
+    assert!(asks(&a));
+    press(&mut a, KeyCode::Enter);
+    let said = "Saved the canvas as how-the-total-comes-to-be.canvas.json".to_owned();
+    settle(&mut a, |a| a.session.state().notices().contains(&said));
+
+    // A second time it asks; Escape leaves the file.
+    let saved = std::fs::read(&path).unwrap();
+    push(&mut a, CommandId::SaveAs);
+    press(&mut a, KeyCode::Enter);
+    assert!(a.session.save_as_prompt().is_some());
+    assert!(draw_screen(&mut a, 100, 40).contains("already exists"));
+    press(&mut a, KeyCode::Esc);
+    assert!(a.session.save_as_prompt().is_none());
+
+    let from_file = |a: &App| a.session.state().canvas_in(0).is_some_and(|c| c.file);
+    a.dispatch(Command::Open(path.clone()));
+    settle(&mut a, from_file);
+    push(&mut a, CommandId::ShowInSource);
+    opened(&mut a, "how-the-total-comes-to-be.canvas.json");
+    draw(&mut a, 100, 40);
+    assert!(a.layout.canvases.is_empty());
+    a.run(CommandId::ShowAsCanvas);
+    settle(&mut a, from_file);
+    assert_eq!(std::fs::read(&path).unwrap(), saved);
     unchanged(&mut a, &root);
 }
 

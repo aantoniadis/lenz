@@ -294,6 +294,46 @@ fn a_canvas_is_drawn_opened_hidden_stepped_followed_and_reopened_alike_in_both_a
     assert_eq!(p.files(), saved, "only the edit changed a file");
 }
 
+#[gpui::test]
+fn a_canvas_is_saved_opened_and_followed_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let mut p = pair(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], "cart.rb");
+    p.settle("the index", |s| s.state().index_coverage().indexed == 2);
+    let mut claudes = p.connect();
+    p.shows(&mut claudes, &added("How an item is added", "The total is known"));
+    p.command(CommandId::GoToCanvas);
+    p.command(CommandId::SaveAs);
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the file", |s| s.state().notices().iter().any(|m| m.starts_with("Saved the canvas as ")));
+    let name = "how-an-item-is-added.canvas.json";
+    let files = p.files();
+    assert_eq!(files.iter().map(|f| f.0.as_str()).collect::<Vec<_>>(), ["cart.rb", name, "orders.rb"]);
+
+    let drawn = p.both(canvas).unwrap();
+    let open = |p: &mut Pair, name: &str| {
+        let [gui, tui] = p.roots.clone();
+        p.gui.update(&mut p.visual, |v, cx| v.dispatch_for_test(Command::Open(gui.join(name)), cx));
+        p.tui.dispatch(Command::Open(tui.join(name)));
+    };
+    open(&mut p, name);
+    p.settle("the canvas of the file", |s| s.state().canvas_in(0).is_some_and(|c| c.file));
+    p.drain(50);
+    let read = p.both(canvas).unwrap();
+    assert_eq!((read.tabs.len(), &read.front, &read.here, &read.code), (3, &drawn.front, &drawn.here, &drawn.code));
+    for root in p.roots.clone() { let text = std::fs::read_to_string(root.join(name)).unwrap(); std::fs::write(root.join(name), text.replace("How an item is added", "As written since")).unwrap(); }
+    p.settle("its new title", |s| s.state().active().is_some_and(|t| t.title() == "As written since"));
+    p.command(CommandId::ShowInSource);
+    p.settle("its text", |s| s.state().active().is_some_and(|t| t.title() == name) && s.state().current_source().is_some());
+    p.command(CommandId::ShowAsCanvas);
+    p.settle("the canvas", |s| s.state().canvas_in(0).is_some());
+    p.both(canvas);
+
+    // One that Lenz cannot show is a text, with the same reason.
+    for root in &p.roots { std::fs::write(root.join("broken.canvas.json"), "{}").unwrap(); }
+    open(&mut p, "broken.canvas.json");
+    p.settle("its text", |s| s.state().active().is_some_and(|t| t.title() == "broken.canvas.json") && s.state().current_source().is_some());
+    assert!(p.both(|s| s.state().notices()).iter().any(|n| n.starts_with("broken.canvas.json is not a canvas Lenz can show: ")));
+}
+
 /// What of AI each adapter's session offers and shows.
 #[derive(Debug, PartialEq)]
 struct AiShown { on: bool, commands: Vec<CommandId>, status: Option<ClaudeStatus>, canvases: usize }

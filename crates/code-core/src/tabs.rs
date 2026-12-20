@@ -34,9 +34,14 @@ type VisibleCache = (Option<Arc<lenz_content::highlight::Folds>>, u64, usize, Ar
 /// The identity prefix of untitled documents; never read, watched or persisted as a path.
 pub(crate) const UNTITLED: &str = "untitled://";
 
-/// A canvas, by the name Claude Code gave it. Without the AI features there is none.
+/// A canvas, by the name Claude Code gave it or by its file. Without the AI features there is none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CanvasId(pub String);
+
+impl CanvasId {
+    /// The file it was read from. One by Claude Code has no `/` in its name.
+    pub fn file(&self) -> Option<&std::path::Path> { Some(std::path::Path::new(&self.0)).filter(|path| path.is_absolute()) }
+}
 
 /// One tab: a source and how it is being read. Its document may be released while inactive (reloadable content
 /// goes to the inactive cache); positions stay.
@@ -447,6 +452,8 @@ impl Tab {
     pub fn is_file(&self) -> bool { self.read_only_side().is_none() && self.retrieved.is_none() && !self.untitled() && self.canvas.is_none() }
     /// Shows a canvas ([`crate::session::State::canvas_of`]), drawn by the adapter in the pane's place.
     pub fn is_canvas(&self) -> bool { self.canvas.is_some() }
+    /// The file on disk behind it: its own, its archive's or its canvas's.
+    pub(crate) fn on_disk(&self) -> Option<std::borrow::Cow<'_, std::path::Path>> { if self.is_file() { Some(crate::archive::physical_path(&self.source)) } else { self.canvas.as_ref()?.file().map(Into::into) } }
     /// Which canvas it shows.
     pub fn canvas_id(&self) -> Option<&CanvasId> { self.canvas.as_ref() }
     pub fn title(&self) -> String {

@@ -256,7 +256,7 @@ impl Session {
             #[cfg(feature = "ai")]
             CommandId::ShowInFiles => Command::Walk(WalkCommand::ShowInFiles),
             #[cfg(feature = "ai")]
-            CommandId::ShowAsCanvas => Command::Walk(WalkCommand::ShowAsCanvas),
+            CommandId::ShowAsCanvas => state.canvas_source().map_or(Command::Walk(WalkCommand::ShowAsCanvas), |path| Command::Open(path.to_owned())),
             #[cfg(feature = "ai")]
             CommandId::CloseWalkthrough => Command::Walk(WalkCommand::Close),
             #[cfg(feature = "ai")]
@@ -334,8 +334,8 @@ impl Session {
             CommandId::Delete => Command::Delete { backward: false, word: false },
             CommandId::ReadOnlyMode => Command::SetReadOnly(!state.active().and_then(|t| state.view(t.id())).is_some_and(|view| view.read_only())),
             CommandId::SaveAs => return CatalogAction::Interface(InterfaceAction::SaveAs),
-            // An untitled document has no file yet: Save chooses one.
-            CommandId::Save if state.active().is_some_and(crate::tabs::Tab::untitled) => return CatalogAction::Interface(InterfaceAction::SaveAs),
+            // An untitled document has no file yet, nor has a canvas: Save chooses one.
+            CommandId::Save if state.active().is_some_and(|tab| tab.untitled() || tab.is_canvas()) => return CatalogAction::Interface(InterfaceAction::SaveAs),
             CommandId::NewDocument if state.project().is_some() => return CatalogAction::Interface(InterfaceAction::Create(crate::create::Kind::File)),
             CommandId::NewDocument => Command::NewDocument,
             CommandId::NewScratch => return CatalogAction::Interface(InterfaceAction::NewScratch),

@@ -451,7 +451,7 @@ over the code are reached by their commands or the mouse there, where the GUI al
 **A canvas** is the same drawing in a tab of its own: the steps as stops on a line, in the order they happen. **Show as Canvas**
 goes there from a Walkthrough and **Show in Files**, on the canvas, back, at the same stop. Lenz checks each drawing (its places, names and ways)
 and tells Claude what to fix, or takes it. One under the same name replaces the one there and keeps what you opened and hid. Lenz
-keeps up to 16 for the open folder, until another opens, AI Features go off or Lenz ends: they are not files yet. A new tab opens
+keeps up to 16 for the open folder, until another opens, AI Features go off or Lenz ends; save one to keep it. A new tab opens
 in the pane that already shows a canvas, so the code beside it stays, else beside the active tab; it moves, splits and closes as
 any does, and **Go to Canvas** opens a closed one again as it was.
 
@@ -481,6 +481,21 @@ any does, and **Go to Canvas** opens a closed one again as it was.
 - **Go to Canvas** brings what Claude just showed, else the one used last, to the front with the keys, and from there the next
   one. Go to Code opens the stop's file as Go to Definition opens one, in the other pane of a split window, and Back returns.
 
+**Save As…** over the canvas, or Ctrl+S, writes it as a file to keep, to commit or to send: `<name>.canvas.json`, in the project
+folder unless you say otherwise. Lenz adds that ending where it is missing, for by it Lenz knows a canvas, and asks before it
+replaces a file. The canvas in front stays Claude's own.
+
+- **Opening such a file** from anywhere shows the canvas, over the code of the folder that is open. Each stop remembers its lines
+  as they were when it was saved, so it finds them again where they moved, and says **Changed since** or **Not found** where it
+  cannot. A jump to a line of the file, from a search for example, opens its text instead.
+- **Show in Source** over the canvas opens the file's text, and **Show as Canvas** in that text's context menu, or opening the
+  file again, goes back. The canvas follows the file as it is saved, by you or by another program, and not your unsaved edits.
+  When the file says something Lenz cannot show, the last drawing stays and a message says why.
+- **A file from someone else** is only data: it runs nothing, fetches nothing and asks Claude nothing, and one that links to a
+  place outside the project or into `.git` is refused. One Lenz cannot show opens as text, with the reason.
+- **Limits.** With AI Features off, with no folder open and on Windows the file opens as text. Canvases do not open again by
+  themselves when Lenz starts. A field Lenz does not know is left out of a copy saved from the canvas.
+
 Claude can draw only stops in an order: maps, states before and after a change, and one method's cases are refused for now.
 
 Parity gaps of the canvas, none of them in what it says or does: the TUI draws everything in the terminal's own font,
@@ -496,6 +511,8 @@ the end:
   line, name the unsaved file, read its errors, go to the canvas and back, close it and disconnect.
 - A canvas: it lands while the editor has the keys, then open it, step, open, hide and show only a line with each key, go to a
   stop's code and edit it, draw it again under the same name, close it, open it again, and open another folder.
+- A canvas as a file: save it from the command menu, open the file, change it on disk, go to its text and back, and open one
+  that Lenz cannot show.
 
 Clicks, the wheel, tiny windows, a dialog over the canvas and both themes are covered by each adapter's own tests. No behaviour
 gap was found beyond the presentation differences named above. One ignored test runs the installed Claude Code against Lenz

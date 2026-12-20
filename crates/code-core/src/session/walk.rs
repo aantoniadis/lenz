@@ -90,6 +90,7 @@ impl Session {
     pub(super) fn walk_disabled(&self, id: CommandId) -> Option<&'static str> {
         match id {
             CommandId::ShowInFiles => self.to_files().err(),
+            CommandId::ShowAsCanvas if self.state.canvas_source().is_some() => None,
             _ => self.state.walk.is_none().then_some(NO_WALK),
         }
     }

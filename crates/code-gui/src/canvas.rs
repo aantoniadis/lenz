@@ -252,7 +252,7 @@ impl CanvasLayout {
     fn new(m: &Letters, page: &mut Page, (pane, shown, bounds): (u8, CanvasPane<'_>, Bounds<Pixels>), focused: bool) -> CanvasLayout {
         let (view, wide) = (shown.view, f32::from(bounds.size.width));
         let mut l = CanvasLayout { pane, tab: shown.tab, bounds, focused, zoom: m.zoom, title: Vec::new(), said: Vec::new(), buttons: Vec::new(), body: bounds, chart: Rc::default(), placed: Placed::default(), at: view.at() };
-        l.header(m, &shown.title(), view);
+        l.header(m, &shown.title(), view, shown.file);
         l.chart = page.chart(view, [wide, m.zoom, m.char_w], || chart(view, wide, &Sheet::window(m.zoom), m));
         l.placed = page.place(view, &l.chart, f32::from(l.body.size.height), LEFT * m.zoom);
         l
@@ -260,7 +260,7 @@ impl CanvasLayout {
 
     /// The title with the way through the stops beside it. Where they do not fit in one row, the title has rows of its own and
     /// the buttons flow under it. At most two thirds of the pane.
-    fn header(&mut self, m: &Letters, title: &str, view: &CanvasView) {
+    fn header(&mut self, m: &Letters, title: &str, view: &CanvasView, file: bool) {
         let z = m.zoom;
         let (x, top) = (f32::from(self.bounds.left()) + LEFT * z, f32::from(self.bounds.top()));
         let (wide, high) = (f32::from(self.bounds.size.width), f32::from(self.bounds.size.height));
@@ -275,6 +275,8 @@ impl CanvasLayout {
             groups.push(vec![Item::Button(CommandId::CanvasBack, None, view.leads(Step::Back).is_some()), Item::Said(view.counted(), counter), Item::Button(CommandId::CanvasNext, None, view.leads(Step::Next).is_some())]);
             groups.push(vec![Item::Button(CommandId::ShowInFiles, Some(CommandId::ShowInFiles.label()), near(view).is_some())]);
             groups.push(vec![Item::Button(CommandId::CanvasExpandAll, Some(view.expand_label()), true)]);
+            groups.push(vec![Item::Button(CommandId::SaveAs, Some(CommandId::SaveAs.label()), true)]);
+            if file { groups.push(vec![Item::Button(CommandId::ShowInSource, Some(CommandId::ShowInSource.label()), true)]); }
             if let Some(hidden) = view.hides() { let w = m.wide(Set::Sans, LABEL.0, &hidden); groups.push(vec![Item::Said(hidden, w), Item::Button(CommandId::CanvasShowAll, Some("Show All"), true)]); }
         }
         let item = |i: &Item| match i { Item::Said(_, w) => *w, Item::Button(_, None, _) => (SIGN + 2. * PAD_SIGN) * z, Item::Button(id, Some(label), _) => m.wide(Set::Strong, LABEL.0, label) + (2. * PAD + if sign(*id).is_some() { SIGN_ROOM } else { 0. }) * z };

@@ -57,11 +57,19 @@ impl ReplacePrompt {
             self.path.display(), ReplaceChoice::Replace.label(), ReplaceChoice::Cancel.label())
     }
 }
+/// What replaces it.
+pub(crate) enum Content {
+    /// The tab's document, while it is this one.
+    Document(crate::session::SemanticSource),
+    /// The text of a canvas, as it was when its destination was chosen.
+    #[cfg(feature = "ai")]
+    Canvas(String),
+}
 /// The existing target as observed when it was offered for replacement.
 pub(crate) struct Replacing {
     pub ticket: u64,
     pub tab: crate::tabs::TabId,
-    pub source: crate::session::SemanticSource,
+    pub content: Content,
     pub path: std::path::PathBuf,
     pub file: (u64, u64, u64, Option<std::time::SystemTime>),
 }

@@ -14,6 +14,8 @@ pub const MAX_BYTES: usize = 1 << 20;
 pub const MAX_NODES: usize = 120;
 pub const MAX_EDGES: usize = 240;
 const ID: usize = 40;
+/// Past any file, and far from where counting lines ends.
+const MAX_LINE: u32 = 1 << 30;
 /// The most problems one refusal lists; Claude fixes those first.
 const MAX_PROBLEMS: usize = 20;
 
@@ -248,7 +250,7 @@ impl Problems {
         else if text.contains('\n') { self.add(place, "keep it to one line"); }
     }
 
-    fn finish(self, drawing: Drawing) -> Result<Drawing, Refusal> { if self.0.is_empty() { Ok(drawing) } else { Err(Refusal(self.0)) } }
+    fn finish<T>(self, what: T) -> Result<T, Refusal> { if self.0.is_empty() { Ok(what) } else { Err(Refusal(self.0)) } }
 }
 
 /// The JSON schema of [`Drawing`], every definition inlined: models follow a flat schema best.
@@ -260,14 +262,32 @@ pub(crate) fn schema() -> serde_json::Value {
     schema
 }
 
+fn parse<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, Refusal> {
+    if text.len() > MAX_BYTES { return Err(Refusal(vec![format!("the canvas is {} KiB; keep it under {} KiB", text.len() / 1024, MAX_BYTES / 1024)])); }
+    serde_json::from_str(text).map_err(|e| Refusal(vec![format!("the JSON does not match the schema: {e}")]))
+}
+
 /// Reads and checks the arguments of `show`, and pins what they link to. Every problem is listed at once.
 pub fn check(arguments: &str, snapshot: &dyn Snapshot, evidence: &dyn Evidence) -> Result<Drawing, Refusal> {
-    if arguments.len() > MAX_BYTES { return Err(Refusal(vec![format!("the canvas is {} KiB; keep it under {} KiB", arguments.len() / 1024, MAX_BYTES / 1024)])); }
-    let mut drawing: Drawing = serde_json::from_str(arguments).map_err(|e| Refusal(vec![format!("the JSON does not match the schema: {e}")]))?;
-    let (canvas, mut problems) = (&mut drawing.canvas, Problems::default());
+    let mut drawing: Drawing = parse(arguments)?;
+    let mut problems = Problems::default();
     if drawing.id.is_empty() || drawing.id.len() > ID || !drawing.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
         problems.add("id", format!("use 1 to {ID} letters, digits, - or _"));
     }
+    examine(&mut drawing.canvas, &mut problems, Some(Places { snapshot, evidence, files: HashMap::new() }));
+    problems.finish(drawing)
+}
+
+/// Reads a canvas's file, which may come from anyone. The code it links to may have changed or be gone since it was saved, which
+/// [`Canvas::checked`] finds; a place outside the project refuses it.
+pub fn read(text: &str) -> Result<Canvas, Refusal> {
+    let (mut canvas, mut problems) = (parse(text.trim_start_matches('\u{feff}'))?, Problems::default());
+    examine(&mut canvas, &mut problems, None);
+    problems.finish(canvas)
+}
+
+/// Every problem of the document itself, and with `places` of what it links to, which then has to be there.
+fn examine(canvas: &mut Canvas, problems: &mut Problems, mut places: Option<Places>) {
     if canvas.version != VERSION { problems.add("version", format!("this Lenz draws version {VERSION}, not {}", canvas.version)); }
     match canvas.shape {
         Shape::Steps => {}
@@ -280,9 +300,9 @@ pub fn check(arguments: &str, snapshot: &dyn Snapshot, evidence: &dyn Evidence) 
     let crowded = problems.0.len();
     if canvas.nodes.len() > MAX_NODES { problems.add("nodes", format!("{} stops; a canvas holds at most {MAX_NODES} and reads well up to 25", canvas.nodes.len())); }
     if canvas.edges.len() > MAX_EDGES { problems.add("edges", format!("{} ways; a canvas holds at most {MAX_EDGES}", canvas.edges.len())); }
-    if problems.0.len() > crowded { return problems.finish(drawing); }
+    if problems.0.len() > crowded { return; }
 
-    let mut places = Places { snapshot, evidence, files: HashMap::new() };
+    let mut pin = |at: &mut At, place: String, problems: &mut Problems| if inside(at, &place, problems) && let Some(places) = &mut places { places.pin(at, &place, problems); };
     let mut ids: HashMap<String, usize> = HashMap::new();
     for (i, node) in canvas.nodes.iter_mut().enumerate() {
         let place = format!("nodes[{i}]");
@@ -291,7 +311,7 @@ pub fn check(arguments: &str, snapshot: &dyn Snapshot, evidence: &dyn Evidence) 
         if node.kind == Kind::Group { problems.add(&format!("{place}.kind"), "groups are not drawn yet; give each stop a node of its own"); }
         if [&node.title, &node.text].into_iter().flatten().all(|t| t.trim().is_empty()) { problems.add(&place, "a stop needs a title or a text"); }
         if let Some(code) = &mut node.code && !code.text.contains('\n') { code.text = code.text.replace("\\n", "\n"); }
-        if let Some(at) = &mut node.at { places.pin(at, &format!("{place}.at"), &mut problems); }
+        if let Some(at) = &mut node.at { pin(at, format!("{place}.at"), problems); }
     }
     if let Some(asked) = &canvas.asked && !ids.contains_key(asked) { problems.add("asked", format!("{asked} is not a node's id")); }
     let lines: Vec<&str> = canvas.lines.iter().map(|l| l.id.as_str()).collect();
@@ -309,9 +329,20 @@ pub fn check(arguments: &str, snapshot: &dyn Snapshot, evidence: &dyn Evidence) 
             Some(line) if !lines.is_empty() && !lines.contains(&line.as_str()) => problems.add(&format!("{place}.line"), format!("{line} is not one of the lines: {}", lines.join(", "))),
             _ => {}
         }
-        if let Some(at) = &mut edge.at { places.pin(at, &format!("{place}.at"), &mut problems); }
+        if let Some(at) = &mut edge.at { pin(at, format!("{place}.at"), problems); }
     }
-    problems.finish(drawing)
+}
+
+/// Whether `at` can be a place of the project at all.
+fn inside(at: &At, place: &str, problems: &mut Problems) -> bool {
+    let (file, [start, end], before) = (&at.file, at.lines, problems.0.len());
+    let in_file = format!("{place}.file");
+    if !project_relative(file) { problems.add(&in_file, outside(file)); }
+    else if file.split('/').any(|part| part.eq_ignore_ascii_case(".git")) { problems.add(&in_file, format!("{file} belongs to Git; link the project's own files")); }
+    else if start == 0 { problems.add(place, "lines count from 1"); }
+    else if end < start { problems.add(place, "the last line comes before the first"); }
+    else if end > MAX_LINE { problems.add(place, format!("no file has {end} lines")); }
+    problems.0.len() == before
 }
 
 /// The files the places of one canvas are in, each read and asked about once.
@@ -334,20 +365,17 @@ pub struct Declared {
 }
 
 impl Places<'_> {
-    /// Checks that `at` is in the project and in what it names, and writes the hash of its lines.
+    /// Checks that `at` is there and in what it names, and writes the hash of its lines.
     fn pin(&mut self, at: &mut At, place: &str, problems: &mut Problems) {
         let file = &at.file;
-        let in_file = format!("{place}.file");
-        if !project_relative(file) { return problems.add(&in_file, outside(file)); }
-        if file.split('/').any(|part| part.eq_ignore_ascii_case(".git")) { return problems.add(&in_file, format!("{file} belongs to Git; link the project's own files")); }
         let (snapshot, evidence) = (self.snapshot, self.evidence);
         let Some(Read { text, declared }) = self.files.entry(file.clone()).or_insert_with(|| snapshot.text(file).map(|text| Read { text, declared: evidence.declared(file) })) else {
-            return problems.add(&in_file, not_there(file));
+            return problems.add(&format!("{place}.file"), not_there(file));
         };
         let lines: Vec<&str> = text.lines().collect();
         let [start, end] = at.lines;
         let Some(held) = span(&lines, start, end) else {
-            return problems.add(place, if start == 0 { "lines count from 1".into() } else if end < start { "the last line comes before the first".into() } else { format!("{file} has {} lines", lines.len()) });
+            return problems.add(place, format!("{file} has {} lines", lines.len()));
         };
         at.hash = Some(kept_hash(&lines, held));
         if let (Some(name), Some(declared)) = (&at.name, declared) && let Some((field, problem)) = misplaced(name, at.lines, &lines, declared, file) { problems.add(&format!("{place}{field}"), problem); }
@@ -406,6 +434,9 @@ impl Node {
 }
 
 impl Canvas {
+    /// What its file says: [`read`] gives the same canvas back.
+    pub fn text(&self) -> String { serde_json::to_string_pretty(self).map(|text| text + "\n").unwrap_or_default() }
+
     /// What the project confirms of this canvas now. Lines that moved since it was drawn are read where they are.
     pub fn checked(&self, snapshot: &dyn Snapshot, evidence: &dyn Evidence) -> Checked {
         let mut check = Check::new(snapshot);
@@ -512,6 +543,54 @@ def checkout(cart):
         assert!(drawing.canvas.edges[0].at.as_ref().unwrap().hash.is_some());
         let again: Canvas = serde_json::from_str(&serde_json::to_string(&drawing.canvas).unwrap()).unwrap();
         assert_eq!(again, drawing.canvas, "written as JSON and read back it is the same");
+    }
+
+    #[test]
+    fn a_canvas_comes_back_from_its_file() {
+        let canvas = checked(&good()).unwrap().canvas;
+        let text = canvas.text();
+        assert!(text.contains("\"version\": 1") && text.ends_with("}\n"), "{text}");
+        assert_eq!(read(&text).unwrap(), canvas);
+        assert_eq!(read(&format!("\u{feff}{text}")).unwrap(), canvas, "with a byte order mark");
+    }
+
+    /// Code goes on changing after a canvas is saved: that refuses nothing, and what was saved says that it changed.
+    #[test]
+    fn a_file_may_lead_to_code_that_changed_or_is_gone() {
+        let mut doc = good()["canvas"].clone();
+        (doc["nodes"][0]["at"]["hash"], doc["nodes"][1]["at"]) = (json!("0123456789abcdef"), json!({ "file": "shop/gone.py", "name": "x", "lines": [90, 95] }));
+        doc["later"] = json!({ "a field": "of a newer Lenz" });
+        let canvas = read(&doc.to_string()).unwrap();
+        assert_eq!(canvas.nodes[0].at.as_ref().unwrap().hash.as_deref(), Some("0123456789abcdef"), "it stays as it was saved");
+        assert_eq!(canvas.checked(&files(), &Index(files())).fresh, [Some(Fresh::Stale), Some(Fresh::Stale), None]);
+    }
+
+    /// The code of a branch comes back with the branch.
+    #[test]
+    fn a_stop_without_its_code_finds_it_again() {
+        let canvas = checked(&good()).unwrap().canvas;
+        let mut known = canvas.checked(&Files::default(), &Index(files()));
+        assert_eq!(known.fresh, [Some(Fresh::Stale), Some(Fresh::Stale), None]);
+        canvas.refresh(&mut known, &|file| file == "shop/cart.py", &files());
+        assert_eq!(known.fresh, [Some(Fresh::Stale), Some(Fresh::Current), None]);
+    }
+
+    #[test]
+    fn a_file_leads_nowhere_outside_the_project() {
+        let refused = |change: &dyn Fn(&mut Json)| { let mut doc = good()["canvas"].clone(); change(&mut doc); read(&doc.to_string()).expect_err(&doc.to_string()).0.join("; ") };
+        for file in ["../secrets.txt", "/etc/passwd", "a/../../b", ".git/config", "lib/.GIT/hooks/x", ""] {
+            for place in ["nodes", "edges"] {
+                let why = refused(&|c| c[place][0]["at"]["file"] = json!(file));
+                assert!(why.starts_with(&format!("{place}[0].at.file: ")), "{file}: {why}");
+            }
+        }
+        for (lines, why) in [([0, 2], "lines count from 1"), ([5, 2], "the last line comes before the first"), ([1, u32::MAX], "no file has 4294967295 lines")] {
+            assert_eq!(refused(&|c| c["nodes"][0]["at"]["lines"] = json!(lines)), format!("nodes[0].at: {why}"));
+        }
+        assert_eq!(refused(&|c| c["version"] = json!(2)), "version: this Lenz draws version 1, not 2");
+        assert!(refused(&|c| c["edges"][0]["to"] = json!("nobody")).contains("nobody is not a node's id"));
+        assert!(read("not a canvas").is_err() && read("").is_err());
+        assert!(read(&" ".repeat(MAX_BYTES + 1)).unwrap_err().0[0].contains("keep it under"));
     }
 
     #[test]

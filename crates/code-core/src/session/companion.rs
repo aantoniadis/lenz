@@ -106,7 +106,7 @@ pub(super) fn said_unsaved(mut names: Vec<String>) -> String {
 impl State {
     /// Keeps what Claude Code drew: in the place of the one with its name, else of the one not used longest that neither a pane
     /// nor the Walkthrough shows.
-    fn keep_drawn(&mut self, mut drawn: Drawn) {
+    pub(super) fn keep_drawn(&mut self, mut drawn: Drawn) {
         if let Some(at) = self.drawn.iter().position(|c| c.id == drawn.id) {
             let mut old = self.drawn.remove(at);
             old.again(drawn);

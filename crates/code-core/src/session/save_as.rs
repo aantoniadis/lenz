@@ -3,7 +3,7 @@ use super::*;
 use crate::save::{self, Outcome, ReplaceChoice, ReplacePrompt, Status};
 use lenz_content::write::{WriteError, WriteOutcome};
 
-type FileIdentity = (u64, u64, u64, Option<std::time::SystemTime>);
+pub(super) type FileIdentity = (u64, u64, u64, Option<std::time::SystemTime>);
 
 impl Session {
     pub(super) fn new_document(&mut self) -> Effect {
@@ -50,9 +50,19 @@ impl Session {
     }
 
     pub(super) fn save_as_disabled(&self, tab: TabId) -> Option<&'static str> {
-        let Some(view) = self.state.view(tab) else { return Some("No loaded file is open") };
-        if let Some(why) = view.intrinsic_export_disabled() { return Some(why); }
-        if view.save.status.busy() { return Some("A save operation is running"); }
+        #[cfg(feature = "ai")]
+        let canvas = self.state.canvas_of(tab).map(|_| self.canvas_saving.is_some());
+        #[cfg(not(feature = "ai"))]
+        let canvas = None;
+        let busy = match canvas {
+            Some(busy) => busy,
+            None => {
+                let Some(view) = self.state.view(tab) else { return Some("No loaded file is open") };
+                if let Some(why) = view.intrinsic_export_disabled() { return Some(why); }
+                view.save.status.busy()
+            }
+        };
+        if busy { return Some("A save operation is running"); }
         if self.save_as_prompt().is_some() { return Some("Choose whether to replace the existing file first"); }
         None
     }
@@ -60,16 +70,38 @@ impl Session {
     pub(super) fn save_as(&mut self, tab: TabId, path: PathBuf) -> Effect {
         let effect = Effect { repaint: true, copy: None, ..Effect::default() };
         if let Some(why) = self.save_as_disabled(tab) { self.state.messages.push(why.into()); return effect; }
+        #[cfg(feature = "ai")]
+        let canvas = self.state.canvas_of(tab).map(|view| view.canvas().text());
+        #[cfg(feature = "ai")]
+        let path = if canvas.is_some() { canvas_files::with_suffix(&path) } else { path };
         match self.save_as_target(tab, &path) {
             Err(why) => self.state.messages.push(format!("Save As: {why}. Nothing was written.")),
+            #[cfg(feature = "ai")]
+            Ok((path, file)) if let Some(text) = canvas => match file {
+                None => self.write_canvas(path, text, None),
+                Some(file) => self.ask_to_replace(tab, save::Content::Canvas(text), path, file),
+            },
             Ok((path, None)) => { self.close_saved_comparison(); self.submit_save_as(tab, path, None) }
             Ok((path, Some(file))) => {
                 let Some(source) = self.state.source(tab).map(|s| SemanticSource::new(s)) else { return effect };
-                self.save_seq += 1;
-                self.replacing = Some(save::Replacing { ticket: self.save_seq, tab, source, path, file });
+                self.ask_to_replace(tab, save::Content::Document(source), path, file);
             }
         }
         effect
+    }
+
+    fn ask_to_replace(&mut self, tab: TabId, content: save::Content, path: PathBuf, file: FileIdentity) {
+        self.save_seq += 1;
+        self.replacing = Some(save::Replacing { ticket: self.save_seq, tab, content, path, file });
+    }
+
+    /// Whether what a pending Replace would write is still what the user was asked about.
+    fn replace_stands(&self, pending: &save::Replacing) -> bool {
+        match &pending.content {
+            save::Content::Document(of) => self.state.source(pending.tab).is_some_and(|source| of.matches(source)),
+            #[cfg(feature = "ai")]
+            save::Content::Canvas(_) => self.state.canvas_of(pending.tab).is_some(),
+        }
     }
 
     /// Validated before any write: an absolute path in an existing folder that no other open view holds.
@@ -81,7 +113,9 @@ impl Session {
         let identity = destination_identity(&path);
         let names = |o: &Tab| names_destination(o, &path, &identity);
         if names(t) { return Err("this is the document's current file; use Save".into()); }
-        if let Some(other) = self.state.tabs.iter().find(|o| o.buffer != t.buffer && o.read_only_side().is_none() && names(o)) {
+        if t.canvas_id().and_then(|of| of.file()).is_some_and(|own| own == path || destination_identity(own) == identity) { return Err("this is the canvas's own file; choose another name".into()); }
+        // A canvas has no buffer, as a tab that is not loaded yet.
+        if let Some(other) = self.state.tabs.iter().find(|o| (o.buffer != t.buffer || t.is_canvas()) && o.read_only_side().is_none() && names(o)) {
             return Err(format!("{} is open in another tab; close it first", other.display.display()));
         }
         if !path.parent().is_some_and(Path::is_dir) { return Err("its folder does not exist".into()); }
@@ -108,8 +142,8 @@ impl Session {
     /// spellings through symlinks. Navigation must not admit a second independent buffer there.
     pub(super) fn save_as_destination_reserved(&self, path: &Path) -> bool {
         let mut pending = self.replacing.as_ref()
-            .filter(|pending| self.state.source(pending.tab).is_some_and(|source| pending.source.matches(source)))
-            .map(|pending| pending.path.as_path()).into_iter().chain(
+            .filter(|pending| self.replace_stands(pending))
+            .map(|pending| pending.path.as_path()).into_iter().chain(self.canvas_saving.as_deref()).chain(
             self.state.sources.buffers.values().filter_map(|entry| entry.save.captured.as_ref()
                 .and_then(|captured| captured.save_as.as_ref()).map(|save_as| save_as.path.as_path()))).peekable();
         if pending.peek().is_none() { return false; }
@@ -119,8 +153,7 @@ impl Session {
 
     /// The pending Replace decision, while its document is unchanged.
     pub fn save_as_prompt(&self) -> Option<ReplacePrompt> {
-        let pending = self.replacing.as_ref()?;
-        self.state.source(pending.tab).filter(|s| pending.source.matches(s))?;
+        let pending = self.replacing.as_ref().filter(|pending| self.replace_stands(pending))?;
         Some(ReplacePrompt { ticket: pending.ticket, path: pending.path.clone() })
     }
 
@@ -134,7 +167,11 @@ impl Session {
             ReplaceChoice::Replace => match self.save_as_disabled(pending.tab) {
                 Some(why) => self.state.messages.push(why.into()),
                 None => match self.save_as_target(pending.tab, &pending.path) {
-                    Ok(_) => { self.close_saved_comparison(); self.submit_save_as(pending.tab, pending.path, Some(pending.file)) }
+                    Ok(_) => match pending.content {
+                        save::Content::Document(_) => { self.close_saved_comparison(); self.submit_save_as(pending.tab, pending.path, Some(pending.file)) }
+                        #[cfg(feature = "ai")]
+                        save::Content::Canvas(text) => self.write_canvas(pending.path, text, Some(pending.file)),
+                    },
                     Err(why) => self.state.messages.push(format!("Save As: {why}. Nothing was written.")),
                 }
             },
@@ -264,7 +301,7 @@ fn names_destination(tab: &Tab, path: &Path, identity: &Path) -> bool {
 }
 
 /// Replace only the file that was offered for replacement, through the exact identity-checked writer.
-fn replace_existing(path: &Path, file: FileIdentity, encoding: &'static str, bom: bool, text: &str) -> WriteOutcome {
+pub(super) fn replace_existing(path: &Path, file: FileIdentity, encoding: &'static str, bom: bool, text: &str) -> WriteOutcome {
     let raw = match lenz_content::write::read_exact_bytes(path) { Ok(raw) => raw, Err(e) => return WriteOutcome::Rejected(e) };
     let meta = raw.metadata();
     if (raw.target.device, raw.target.inode, meta.len(), meta.modified().ok()) != file { return WriteOutcome::Rejected(WriteError::ChangedOnDisk); }
@@ -282,6 +319,8 @@ impl Session {
             let name = location.member_name().and_then(|name| Path::new(name).file_name()).map(|name| name.to_string_lossy().into_owned());
             return (dir, name);
         }
+        #[cfg(feature = "ai")]
+        if let Some(start) = self.canvas_start() { return start; }
         let dir = file.and_then(|t| t.source.parent().map(Path::to_path_buf))
             .or_else(|| self.state.project.as_ref().map(|p| p.root().to_owned()))
             .unwrap_or_else(|| std::env::current_dir().unwrap_or_default());

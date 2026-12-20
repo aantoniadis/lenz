@@ -270,6 +270,7 @@ impl Session {
     pub(super) fn markdown_action_disabled(&self, id: CommandId) -> Option<&'static str> {
         if self.state.comparison.is_some() { return Some("Not in a saved comparison"); }
         let Some(tab) = self.state.active() else { return Some("No file is open") };
+        if let (CommandId::ShowInSource, Some(of)) = (id, tab.canvas_id()) { return of.file().is_none().then_some("Save this canvas as a file first"); }
         let Some(view) = self.state.view(tab.id) else { return Some("No loaded file is open") };
         let Some(rendering) = view.rendering() else { return Some("Not a Markdown file") };
         match (id, rendering) {
@@ -339,6 +340,7 @@ impl Session {
     /// Show the preview's chosen position (else its reading line) in its source, with the caret there.
     pub(super) fn show_in_source(&mut self) -> Effect {
         if self.markdown_action_disabled(CommandId::ShowInSource).is_some() { return Effect::default(); }
+        if let Some(file) = self.state.active().and_then(Tab::canvas_id).and_then(|of| of.file()).map(Path::to_path_buf) { return self.navigate(file, true, None, true); }
         let Some((tab, byte)) = self.state.active().and_then(|t| {
             let view = self.state.view(t.id)?;
             let Some(Rendering::Preview(p)) = view.rendering() else { return None };

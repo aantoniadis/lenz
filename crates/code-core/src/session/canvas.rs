@@ -1,7 +1,7 @@
 //! The canvases through the session, the same for both adapters: the tab each one shows in, which one a command means, the
 //! commands themselves with why one is off, the code and the colours of the open stops, and one watch that keeps every canvas
 //! with a tab true to the project. Such a tab has no document: every command that needs a text is off in it by itself, and
-//! nothing about it is saved, watched, restored or sent to a server.
+//! nothing about it is restored or sent to a server. Its file, where it has one, is the business of `canvas_files`.
 use super::*;
 use crate::agent::canvas::chart::is_code;
 use crate::agent::canvas::{mark_of, marks, one_row, visible, CanvasId, CanvasView, Here, LineSpans, Painted, Paints, Snippet, Step, Text};
@@ -32,7 +32,12 @@ pub enum CanvasCommand {
 
 /// The canvas in front in a pane.
 #[derive(Clone, Copy)]
-pub struct CanvasPane<'a> { pub tab: TabId, pub view: &'a CanvasView }
+pub struct CanvasPane<'a> {
+    pub tab: TabId,
+    pub view: &'a CanvasView,
+    /// Whether it comes from a file, whose text Show in Source opens.
+    pub file: bool,
+}
 
 impl CanvasPane<'_> {
     /// Its title, on one row.
@@ -110,7 +115,8 @@ impl State {
     /// The canvas in front in pane `pane`.
     pub fn canvas_in(&self, pane: u8) -> Option<CanvasPane<'_>> {
         let tab = self.shown(pane)?;
-        Some(CanvasPane { tab: tab.id(), view: self.canvas_view(tab.canvas_id()?)? })
+        let of = tab.canvas_id()?;
+        Some(CanvasPane { tab: tab.id(), view: self.canvas_view(of)?, file: of.file().is_some() })
     }
 
     /// Which canvas a command means: the active tab's, the Walkthrough's, the other pane's, else of those with a tab the one
@@ -136,7 +142,7 @@ impl Session {
     pub(super) fn canvas_disabled(&self, id: CommandId) -> Option<&'static str> {
         match id {
             CommandId::OpenCanvasCode => self.state.canvas().map_or(Some(NO_CANVAS), |view| view.code_off(view.at())),
-            CommandId::GoToCanvas => self.state.drawn.is_empty().then_some("Claude Code has not drawn a canvas yet"),
+            CommandId::GoToCanvas => self.state.drawn.is_empty().then_some("No canvas yet: ask Claude Code for one, or open a .canvas.json file"),
             _ => self.canvas_off(command_of(id)?),
         }
     }
@@ -199,7 +205,11 @@ impl Session {
     }
 
     /// Brings the tab of a canvas to the front, opening it when there is none.
-    pub(super) fn show_canvas(&mut self, id: CanvasId) -> Effect { self.open_canvas(id, true) }
+    pub(super) fn show_canvas(&mut self, id: CanvasId) -> Effect {
+        // Its file may have changed while it had no tab.
+        if id.file().is_some() && self.state.canvas_tab(&id).is_none() { self.read_canvas(id.clone(), None); }
+        self.open_canvas(id, true)
+    }
 
     /// Gives a canvas its tab: in front, or behind the active one.
     pub(super) fn open_canvas(&mut self, id: CanvasId, front: bool) -> Effect {
@@ -250,9 +260,10 @@ impl Session {
         if let Some(of) = self.state.tabs.iter().find(|t| t.id == id).and_then(Tab::canvas_id) { self.state.closed_canvas = Some(of.clone()); }
     }
 
-    /// Takes away everything Claude Code showed.
+    /// Takes away every canvas.
     pub(super) fn forget_canvases(&mut self) {
         self.state.drawn.clear();
+        self.canvas_reading.clear();
         (self.state.walk, self.state.arrived) = (None, None);
     }
 
@@ -292,8 +303,10 @@ impl Session {
     /// Files or folders of the project changed on disk; `all`: any may have.
     pub(super) fn canvas_touched<'a>(&mut self, paths: impl IntoIterator<Item = &'a Path>, all: bool) {
         let Some(root) = self.state.project.as_ref().map(|p| p.root()).filter(|_| self.state.walk.is_some() || self.state.tabs.iter().any(Tab::is_canvas)) else { return };
-        self.canvas_env.touched.extend(paths.into_iter().filter_map(|path| project_file(root, path)));
+        let paths: Vec<&Path> = paths.into_iter().collect();
+        self.canvas_env.touched.extend(paths.iter().filter_map(|path| project_file(root, path)));
         self.canvas_env.all |= all;
+        for id in self.canvases_watched() { if id.file().is_some_and(|file| all || paths.contains(&file)) { self.read_canvas(id, None); } }
     }
 
     /// After each input: a tab goes with its canvas, the stops in files whose document or disk changed are checked again, and

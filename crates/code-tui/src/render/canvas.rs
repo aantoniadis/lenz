@@ -6,7 +6,7 @@ use crate::app::count_click;
 use code_core::agent::canvas::chart::{Area, Chart, Columns, Face, Measure, Piece, Plate, Sheet, StopBox, Tone, Track, chart};
 use code_core::agent::canvas::hues::{Inks, legible};
 use code_core::agent::canvas::page::{Act, Hit, Placed};
-use code_core::agent::canvas::{CanvasView, Step};
+use code_core::agent::canvas::Step;
 use code_core::agent::walk::near;
 use code_core::session::CanvasPane;
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -83,9 +83,9 @@ impl App {
         let keys = self.result_keys();
         let buf = frame.buffer_mut();
         for (pane, shown, area) in panes {
-            let CanvasPane { tab, view } = shown;
+            let CanvasPane { tab, view, .. } = shown;
             fill(buf, area, style(inks.h.ink, inks.h.ground));
-            let body = header(buf, &mut geometry.controls, area, &shown.title(), view, &inks);
+            let body = header(buf, &mut geometry.controls, area, &shown, &inks);
             let mut c = CanvasGeometry { pane, tab: Some(tab), area, body, at: view.at(), ..CanvasGeometry::default() };
             let page = self.canvases.entry(tab).or_default();
             // The last column is the scrollbar's.
@@ -130,8 +130,8 @@ impl App {
 
 /// The title with the way through the stops beside it. Where they do not fit in one row, the title has rows of its own and the
 /// buttons flow under it. At most three fifths of the pane; what is left is the stops'.
-fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, title: &str, view: &CanvasView, inks: &Inks) -> Rect {
-    let h = &inks.h;
+fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, shown: &CanvasPane<'_>, inks: &Inks) -> Rect {
+    let (h, view, title) = (&inks.h, shown.view, &*shown.title());
     let (x, room) = (area.x + 1, usize::from(area.width - 2));
     let free = usize::from((area.height * 3 / 5).clamp(1, area.height - 1));
     let mut groups = Vec::new();
@@ -141,6 +141,8 @@ fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, t
         groups.push(vec![Item::Button(CommandId::CanvasBack, "‹", view.leads(Step::Back).is_some()), Item::Said(format!("{:<1$}", view.counted(), "Stop  of ".len() + 2 * wide)), Item::Button(CommandId::CanvasNext, "›", view.leads(Step::Next).is_some())]);
         groups.push(vec![Item::Button(CommandId::ShowInFiles, CommandId::ShowInFiles.label(), near(view).is_some())]);
         groups.push(vec![Item::Button(CommandId::CanvasExpandAll, view.expand_label(), true)]);
+        groups.push(vec![Item::Button(CommandId::SaveAs, CommandId::SaveAs.label(), true)]);
+        if shown.file { groups.push(vec![Item::Button(CommandId::ShowInSource, CommandId::ShowInSource.label(), true)]); }
         if let Some(hidden) = view.hides() { groups.push(vec![Item::Said(hidden), Item::Button(CommandId::CanvasShowAll, "Show All", true)]); }
     }
     let mut put = |buf: &mut Buffer, items: &[Item], mut from: usize, y: u16| for item in items {

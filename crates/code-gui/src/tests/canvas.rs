@@ -201,6 +201,44 @@ fn gui_a_canvas_lands_while_the_user_types_in_the_editor(cx: &mut TestAppContext
     unchanged(cx, &f, &root);
 }
 
+/// Save As writes the canvas, its file opens as a canvas again, and that one goes to its text and back.
+#[gpui::test]
+fn gui_a_canvas_is_saved_and_opened_from_its_file(cx: &mut TestAppContext) {
+    let (f, mut v, root) = shown(cx, total());
+    let name = "how-the-total-comes-to-be.canvas.json";
+    assert!(canvas(&mut v, &f).button(CommandId::ShowInSource).is_none(), "it has no file yet");
+    for (over, keys) in [("the button", ""), ("the key", "ctrl-s")] {
+        if keys.is_empty() { press(&mut v, &f, CommandId::SaveAs); } else { v.simulate_keystrokes(keys); }
+        draw(&mut v);
+        f.view.read_with(&v, |r, _| assert!(matches!(&r.modal, Some(Modal::SaveAs { input, .. }) if *input == root.join(name).display().to_string()), "{over}"));
+        v.simulate_keystrokes("escape");
+    }
+    press(&mut v, &f, CommandId::SaveAs);
+    v.simulate_keystrokes("enter");
+    let said = format!("Saved the canvas as {name}");
+    settle(cx, &f, |r| r.session().state().notices().contains(&said));
+
+    // A second time it asks; Escape leaves the file.
+    let saved = std::fs::read(root.join(name)).unwrap();
+    press(&mut v, &f, CommandId::SaveAs);
+    v.simulate_keystrokes("enter");
+    draw(&mut v);
+    f.view.read_with(&v, |r, _| assert!(matches!(r.modal, Some(Modal::StatusDetails { kind: Details::Replace, .. }))));
+    v.simulate_keystrokes("escape");
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.session().save_as_prompt().is_none()));
+
+    let path = root.join(name);
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Open(path), cx));
+    settle(cx, &f, |r| r.session().state().canvas_in(0).is_some_and(|c| c.file));
+    press(&mut v, &f, CommandId::ShowInSource);
+    opened(cx, &f, name);
+    assert!(canvases(&mut v, &f).is_empty() && f.view.read_with(&v, |r, _| r.session().context_menu().contains(&MenuEntry::Command(CommandId::ShowAsCanvas))));
+    choose_menu_command(&mut v, &f, CommandId::ShowAsCanvas);
+    settle(cx, &f, |r| r.session().state().canvas_in(0).is_some_and(|c| c.file));
+    assert_eq!(std::fs::read(root.join(name)).unwrap(), saved);
+    unchanged(cx, &f, &root);
+}
+
 #[gpui::test]
 fn gui_two_panes_show_two_canvases(cx: &mut TestAppContext) {
     let (f, root, mut claude) = cart(cx);

@@ -38,7 +38,7 @@ impl Session {
             Form::CreateTest => ("Create Test", Some("Test path"), "Where the new test goes, relative to the project. It starts as Rails' and RSpec's generators would write it; an existing file is never replaced.".into(), "Create", false),
             Form::RenameTerminal => ("Rename Terminal Tab", Some("Name"), "Change this tab's label. Its shell and history stay running.".into(), "Rename", false),
             Form::Create(kind, dir) => (kind.label(), Some("Name"), format!("Create in {}", folder(dir)), "Create", false),
-            Form::SaveAs => ("Save As", Some("File path"), "Save the current draft to a new location.".into(), "Save", false),
+            Form::SaveAs => ("Save As", Some("File path"), if self.state().active().is_some_and(crate::tabs::Tab::is_canvas) { "Save this canvas as a file. Lenz shows the canvas again when you open it." } else { "Save the current draft to a new location." }.into(), "Save", false),
             Form::Scratch => ("New Scratch File", Some("Name"), "A personal file outside your project. Include an extension to choose its language.".into(), "Create", false),
             Form::Relocate(kind, from) => (kind.label(), Some(match kind { relocate::Kind::Rename => "Name", relocate::Kind::Move => "Destination folder" }), format!("{from}\n{}References in other files will not be changed.", if kind == relocate::Kind::Move { "Use a project-relative folder; leave empty for the root.\n" } else { "" }), kind.label(), false),
             Form::Paste(request) => ("Paste File / Folder", Some("Name"), format!("Copy {} into {}.\nCopies saved contents.", request.source().display(), folder(request.folder())), "Copy", false),
