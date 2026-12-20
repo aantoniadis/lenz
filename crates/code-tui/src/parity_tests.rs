@@ -1699,6 +1699,8 @@ fn workspace_reopens_from_tui_to_gui_and_back_with_real_input(cx: &mut TestAppCo
                     .state()
                     .shown(0)
                     .is_some_and(|t| t.loaded())
+                // The explorer's keys are remembered once the folder is listed.
+                && r.session().state().project().is_some_and(|p| matches!(p.coverage(), code_core::project::Coverage::Complete(_)))
         }) {
             break;
         }
