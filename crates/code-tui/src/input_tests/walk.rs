@@ -484,3 +484,35 @@ fn the_open_note_has_a_ground_of_its_own_in_every_theme() {
     near.sort();
     assert!(near[0].0.parse::<f32>().unwrap() >= 1.08, "{:?}", &near[..6]);
 }
+
+/// What a frame of a file costs, still and while the wheel turns, without a Walkthrough and with twelve of its steps on the
+/// screen. Run with `LENZ_PERF_JSON=1 cargo test --release -p code-tui --features gui-test walk_frames_perf -- --ignored
+/// --nocapture`.
+#[test]
+#[ignore = "release-mode performance probe; LENZ_PERF_JSON=1 prints its samples"]
+fn tui_walk_frames_perf() {
+    let mut shop = Shop::drawn(steps(&(0..12).map(|n| (format!("Step {n} of the way"), "What happens here, in a sentence of a usual length.", "long.py", 4 * n + 1)).collect::<Vec<_>>()));
+    let path = shop.root.join("long.py");
+    let a = &mut shop.a;
+    a.dispatch(Command::OpenRetained(path));
+    settle(a, |a| shows(a, "long.py"));
+    let timed = |a: &mut App, turns: bool| {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(160, 56)).unwrap();
+        let mut ms: Vec<f64> = (0..400).map(|n| {
+            let started = Instant::now();
+            if turns { wheel(a, n / 30 % 2 == 0, (60, 20)); }
+            terminal.draw(|f| a.draw(f)).unwrap();
+            started.elapsed().as_secs_f64() * 1e3
+        }).collect();
+        ms.sort_by(f64::total_cmp);
+        [ms[200], ms[380]]
+    };
+    let bare = [timed(a, false), timed(a, true)];
+    a.run(CommandId::ShowInFiles);
+    rows(a, 160, 56);
+    assert_eq!(a.session.state().agent_marks(a.session.state().active().unwrap().id()).walk.stops.len(), 12);
+    let walked = [timed(a, false), timed(a, true)];
+    if std::env::var_os("LENZ_PERF_JSON").is_some() {
+        println!("{}", json!({ "schema": 1, "probe": "tui_walk_frames", "screen": "160x56", "draws": 400, "steps": 12, "frame_ms": { "without": bare[0], "with": walked[0] }, "scroll_frame_ms": { "without": bare[1], "with": walked[1] } }));
+    }
+}

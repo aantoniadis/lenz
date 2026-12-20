@@ -505,6 +505,32 @@ Canvases are kept with their chat and open again after a restart, checked agains
 Lenz wrote into one, this one leaves as it is, whether or not it can draw it. They are not files yet, and an Agent can draw only stops in an order: maps, states before and after a change, and one method's cases
 are refused for now.
 
+**Claude Code in Lenz's terminal** works together with Lenz (with AI Features on, on Linux and macOS). Start it with
+**Start Claude Code** in the Terminal menu, or type `claude` in any terminal tab of Lenz. It is your own Claude Code, with
+its sign-in, settings and permissions; Lenz changes none of them. The same in both adapters:
+
+- **It asks first.** Once for each project Lenz asks whether the two may work together, and says what goes out: the lines you
+  select, the places you ask about, the errors it finds and which files have unsaved edits. Start Claude Code asks before it
+  starts. For a `claude` you typed, the status bar says `Claude: asks to connect`; choose it, or **Connect Claude Code…**, to
+  answer. No question opens by itself, so what you type in the terminal never answers one. **AI Agents…** takes the answer
+  back. With **Local Agents Only** the project connects to none, and the commands say why.
+- **The status bar** says `Claude: not connected`, `asks to connect`, `ready` or `working`. A press does what comes next: it
+  starts Claude Code, asks, or goes to its terminal tab.
+- **What Claude gets.** The lines you select, as you select them (over 64 KiB only where they are); with each prompt, the names
+  of files with unsaved edits; and the errors Lenz finds in a file when Claude asks for them. **Ask Claude About This** (the
+  selection, else the caret's line) and **Ask Claude About This File or Folder** (the explorer) put a reference into Claude's
+  prompt and go there; you write the question and send it.
+- **What Claude can do in Lenz.** One thing: show code, as the Walkthrough below. Ask "how does checkout work? show me". It
+  reads and changes files with its own tools, as in any terminal. Lenz does not show its changes yet: in manual mode Claude
+  Code asks about an edit in the terminal, although it also prints `Opened changes in Lenz Code`.
+- **How they find each other.** Lenz listens on a port of this machine only, and takes no request without its secret. Its own
+  terminals have the secret, and so does a lock file that only you can read, in Claude Code's `ide` folder, as other editors
+  keep one. That file and a private folder are there for as long as the window is open. What a killed Lenz leaves there, the next one removes. A `claude` in another terminal can connect with
+  `/ide`; it hears of selections and errors, but has no Walkthrough. With AI Features off none of this exists.
+
+Tested with Claude Code 2.1.351. Part of the connection is not in its documents, so another version may not connect; it then
+works as in any terminal. Not on Windows, where Lenz has no terminal yet.
+
 **A Walkthrough** is a canvas shown in the files it tells of. One that Claude Code draws from Lenz's terminal opens so while the
 terminal has the keys; an edit under way is left alone. **Show in Files**, in both command menus, does it for the canvas in
 front, else for the one Claude Code or the Agent drew last. Both adapters show the same, from the same core:

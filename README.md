@@ -115,7 +115,8 @@ medians were **2.33/10.45 ms**; see [validation results and frontend measurement
   (or, in a chat where you say so, applies them at once). A project's chats run side by side and are kept. Ask how something works and the
   agent draws a **canvas**: the stops the code goes through, each opening to its lines, with a way solid where Lenz finds
   it in the code and hollow where only the agent says so. **Lineage** shows on one where a value came from or goes;
-  **Sketch** retells a method for one case beside the original. See the [guide](docs/tui.md#ai-features), which covers both apps.
+  **Sketch** retells a method for one case beside the original. Run **Claude Code in Lenz's terminal** and ask it to show you
+  how something works: the steps appear in your files, with a note beside each. See the [guide](docs/tui.md#ai-features), which covers both apps.
 - **Share appearance** with Diff: theme selection, custom themes and desktop font
   preferences. Each app keeps its own documents and navigation state.
 
@@ -512,7 +513,10 @@ related questions took **41 s** against 59 s with a new process for each, at abo
 a side with Claude Haiku 5.5), and the resting `claude` process holds about 150 MiB of its own until the chat ends or an hour passes. A leaner repository map is **pending agreement**: it saves
 about 9 MiB and is 5–10% slower. A desktop frame with a canvas or Sketch open takes **0.11–0.13 ms** against 0.08 ms
 without (0.24 ms while the largest canvas scrolls, 0.15 ms with a Sketch of 180 lines and 0.38 ms for a step in it), and a terminal frame with the chat open **0.26 ms** against 0.22 ms,
-or **0.28–0.32 ms** with a canvas beside it. See the notebook entries for
+or **0.28–0.32 ms** with a canvas beside it. Listening for a Claude Code in the terminal adds nothing measurable to start, memory
+or idle wake-ups. With a Walkthrough of twelve steps open a desktop frame takes **0.39 ms** against 0.19 ms, and a key
+typed in 10,000 lines about **0.4 ms** more. See the notebook entries for
+[Claude Code in the terminal](docs/optimization-notebook.md#claude-code-in-the-terminal-and-the-walkthrough--2026-12-20),
 [Sketches](docs/optimization-notebook.md#the-sketch-as-a-canvas--2026-12-19),
 [canvases](docs/optimization-notebook.md#canvases--2026-12-19),
 [the chat and views](docs/optimization-notebook.md#ai-chat-pane-and-reworked-views--2026-12-18),

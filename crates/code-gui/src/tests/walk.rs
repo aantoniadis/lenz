@@ -537,3 +537,35 @@ fn gui_many_steps_keep_apart(cx: &mut TestAppContext) {
     }
     shop.unchanged();
 }
+
+/// What a frame of a file costs, still and while the wheel turns, without a Walkthrough and with twelve of its steps on the
+/// screen. Run with `LENZ_PERF_JSON=1 cargo test --release -p code-gui --features test-support walk_frames_perf -- --ignored
+/// --nocapture`.
+#[gpui::test]
+#[ignore = "release-mode performance probe; LENZ_PERF_JSON=1 prints its samples"]
+fn gui_walk_frames_perf(cx: &mut TestAppContext) {
+    let (shop, mut v) = drawn(cx, steps(&(0..12).map(|n| (format!("Step {n} of the way"), "What happens here, in a sentence of a usual length.", "long.py", 4 * n + 1)).collect::<Vec<_>>()));
+    let f = &shop.f;
+    v.simulate_resize(size(px(1440.0), px(1200.0)));
+    let path = shop.root.join("long.py");
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::OpenRetained(path), cx));
+    settle(&mut v, f, active_is("long.py"));
+    let timed = |v: &mut VisualTestContext, turns: bool| {
+        let at = f.view.read_with(v, |r, _| r.panes[0].text.center());
+        let mut ms: Vec<f64> = (0..300).map(|n| {
+            let started = std::time::Instant::now();
+            if turns { wheel(v, at, if n / 30 % 2 == 0 { 3.0 } else { -3.0 }); }
+            draw(v);
+            started.elapsed().as_secs_f64() * 1e3
+        }).collect();
+        ms.sort_by(f64::total_cmp);
+        [ms[150], ms[285]]
+    };
+    let bare = [timed(&mut v, false), timed(&mut v, true)];
+    run(&mut v, f, CommandId::ShowInFiles);
+    assert_eq!(walk(&mut v, f).stops.len(), 12);
+    let walked = [timed(&mut v, false), timed(&mut v, true)];
+    if std::env::var_os("LENZ_PERF_JSON").is_some() {
+        println!("{}", json!({ "schema": 1, "probe": "gui_walk_frames", "window": "1440x1200", "draws": 300, "steps": 12, "frame_ms": { "without": bare[0], "with": walked[0] }, "scroll_frame_ms": { "without": bare[1], "with": walked[1] } }));
+    }
+}

@@ -11,6 +11,9 @@ use lenz_content::goto::LineColumn;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 
+#[cfg(unix)]
+mod walk;
+
 /// Both adapters over their own copy of one project: the GUI in a test window, the TUI drawn to a test terminal.
 struct Pair {
     gui: gpui::Entity<ReaderView>,
@@ -37,6 +40,12 @@ fn pair(cx: &mut TestAppContext, files: &[(&str, &str)], lineage: &[String], ske
 
 /// As [`pair`], with `chat` answering the chat's questions.
 fn pair_with(cx: &mut TestAppContext, files: &[(&str, &str)], lineage: &[String], sketch: &[String], chat: &[String], recipe: Option<Recipe>, open: &str) -> (Pair, Agents) {
+    pair_for(cx, files, lineage, sketch, chat, recipe, open, |_, _| ())
+}
+
+/// As [`pair_with`]; `more` sets up each session in its own folder before the project opens.
+#[allow(clippy::too_many_arguments)]
+fn pair_for(cx: &mut TestAppContext, files: &[(&str, &str)], lineage: &[String], sketch: &[String], chat: &[String], recipe: Option<Recipe>, open: &str, more: impl Fn(&mut Session, &Path)) -> (Pair, Agents) {
     let dir = tempfile::tempdir().unwrap();
     let scripted = |answers: &[String]| Arc::new(ScriptedAgent { answers: answers.to_vec(), ..Default::default() });
     let agents = Agents { lineage: [scripted(lineage), scripted(lineage)], sketch: [scripted(sketch), scripted(sketch)], chat: [scripted(chat), scripted(chat)] };
@@ -63,6 +72,7 @@ fn pair_with(cx: &mut TestAppContext, files: &[(&str, &str)], lineage: &[String]
         session.set_sketch_env(agents.sketch[side].clone(), None);
         session.set_chat_env(agents.chat[side].clone());
         if let Some(recipe) = recipe { session.set_recording_env(agents.lineage[side].clone(), vec![recipe]); }
+        more(&mut session, &base);
         session.dispatch(Command::OpenRoot(root.clone()));
         (session, root)
     };

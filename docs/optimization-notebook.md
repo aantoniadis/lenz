@@ -4,6 +4,35 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## Claude Code in the terminal, and the Walkthrough — 2026-12-20
+
+Lenz Code at `3d6ed6d0` against `2412b9e5`, the last commit without the connection. Release builds of both on one Linux
+machine, in turns, on private displays with disposable settings folders. With AI Features on, a window listens on a local port
+and writes Claude Code's plugin folder and lock file, off the UI thread.
+
+| | Before | Now |
+| --- | ---: | ---: |
+| Start until a file can be read, AI Features off, median of 80 | 184.0 ms | 183.9 ms |
+| The same, AI Features on, median of 80 | 184.4 ms | 183.3 ms |
+| Ten tabs, settled memory, AI Features off; on (one run) | 248.5; 251.1 MiB | 248.8; 251.9 MiB |
+| One idle minute, wake-ups of the whole process, off; on | 4,034; 4,036 | 4,034; 4,032 |
+| Terminal app, first content, two runs | 18.1, 18.7 ms | 18.4, 19.7 ms |
+| Terminal app, input to first output, median, two runs | 0.77, 0.78 ms | 0.66, 0.86 ms |
+| Editor workload, edit and save median, two runs | 15.9 and 13.3–13.4 ms | 15.9 and 13.3 ms |
+
+- **The listener does not wake.** Its one thread had no wake-up in the minute. The others are the display's and the clock's, as before.
+- **A first series misled.** With 24 starts a side in a fixed order, the new build looked 2–4 ms slower. With the order rotated,
+  80 starts and a copy of the old build as a third side, the difference in pairs is −0.01 ± 0.67 ms, and −0.20 ± 0.58 ms for
+  the old build against itself. With AI Features on it is −0.82 ± 0.67 ms.
+- **Twelve steps open** (`gui_walk_frames_perf`, `tui_walk_frames_perf`, three runs; `walk_typing_perf`, one run), median without and with them:
+  a desktop frame at 1440 × 1200 0.19 and 0.39 ms, while scrolling 0.41 and 0.47–0.50 ms (p95 0.42 and 0.77–0.79 ms); a terminal
+  frame at 160 × 56 0.20 and 0.24 ms, while scrolling 0.24–0.25 and 0.26 ms; a key typed in 10,000 lines 0.05–0.17 and
+  0.48–0.56 ms. The key pays for finding the steps' lines again. Kept: all of it is far under a frame, and only while a Walkthrough is open.
+- The desktop program's code and read-only data grow by 0.27 MB.
+
+Not measured: GPU memory and frames on a physical display, memory over a long session with Claude Code, macOS. Claude Code's
+own memory is its own, as in any terminal.
+
 ## The Sketch as a canvas — 2026-12-19
 
 The Sketch tab at `55c4436f` against `3978e072`, its last commit with the old panel. `ai_panes_perf`, three release runs a
