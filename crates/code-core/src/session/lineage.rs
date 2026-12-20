@@ -477,8 +477,7 @@ pub mod lineage_demo {
     /// `agents.toml` with one local Agent: no first-send confirmation.
     pub const LOCAL: &str = "default = \"local\"\n[agents.local]\nkind = \"openai-compatible\"\nbase_url = \"http://127.0.0.1:9/v1\"\nmodel = \"qwen\"\n";
 
-    pub const CART: &str = "class Cart\n  def add(item, qty)\n    count = qty.to_i\n    @total = count * 2\n  end\nend\n";
-    pub const ORDERS: &str = "class Orders\n  def create(params)\n    qty = params[:qty]\n    Cart.new.add(nil, qty)\n  end\nend\n";
+    pub use super::super::canvas_demo::{CART, ORDERS};
 
     /// Where `count` at line 4 of cart.rb came from: the request's qty, passed to add, converted, used.
     pub fn answer() -> String {

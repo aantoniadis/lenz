@@ -9,7 +9,6 @@
 //! Answers come from a [`Backend`] that code-core implements over its language servers, symbol index, search,
 //! tests and git.
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -430,17 +429,7 @@ pub trait Backend {
     fn answer(&self, request: &Request, cancel: &Cancel) -> Result<Answer, String>;
 }
 
-/// `file` under `root`, refused when it is not inside the project once links are resolved. A missing file is
-/// resolved through its nearest existing folder.
-pub fn project_path(root: &Path, file: &str) -> Result<PathBuf, String> {
-    if !result::project_relative(file) { return Err(outside(file)); }
-    let root = std::fs::canonicalize(root).map_err(|e| format!("The project folder cannot be read: {e}"))?;
-    let path = root.join(file);
-    let mut existing = path.as_path();
-    while !existing.exists() { existing = existing.parent().ok_or_else(|| outside(file))?; }
-    let real = std::fs::canonicalize(existing).map_err(|_| outside(file))?;
-    if real.starts_with(&root) { Ok(path) } else { Err(outside(file)) }
-}
+pub use crate::result::project_path;
 
 /// What the run is for, which decides its submit tool and how a submission is checked.
 #[derive(Clone, Debug)]
@@ -1065,23 +1054,6 @@ mod tests {
         assert!(text.starts_with("a.rb:250–449\n") && text.ends_with("[Lenz: one read shows at most 200 lines. Read on from line 450 if you need more.]"), "{text}");
         assert!(read(250, 450).contains("from line 450"));
         for (start, end) in [(250, 449), (301, 500), (400, 900)] { assert!(!read(start, end).contains("Read on"), "{start}–{end}: nothing was left out"); }
-    }
-
-    #[test]
-    fn project_path_refuses_links_that_leave_the_project() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().join("proj");
-        std::fs::create_dir_all(root.join("src")).unwrap();
-        std::fs::write(dir.path().join("secret.txt"), "x").unwrap();
-        assert_eq!(project_path(&root, "src/new.rs").unwrap(), std::fs::canonicalize(&root).unwrap().join("src/new.rs"));
-        assert!(project_path(&root, "../secret.txt").is_err());
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(dir.path(), root.join("out")).unwrap();
-            assert!(project_path(&root, "out/secret.txt").unwrap_err().contains("not a path inside the project"));
-            std::os::unix::fs::symlink(root.join("src"), root.join("inside")).unwrap();
-            assert!(project_path(&root, "inside/new.rs").is_ok());
-        }
     }
 
     #[test]

@@ -6,7 +6,6 @@ use crate::agent::canvas::Step;
 use crate::agent_marks::{FileWalk, When};
 use crate::keymap::KeyPress;
 use crate::session::{CanvasCommand, ClaudeStatus, WalkCommand};
-use crate::tabs::ResultOf;
 use crate::terminal::Command as T;
 use serde_json::json;
 
@@ -294,24 +293,15 @@ fn closing_and_coming_back_keeps_the_step() {
 fn marks_of(s: &Session, name: &str) -> FileWalk { s.state().agent_marks(s.state().tabs().iter().find(|t| t.title() == name).unwrap().id()).walk }
 
 #[test]
-fn a_trace_shows_in_files_from_the_same_code() {
-    let d = tempfile::tempdir().unwrap();
-    let mut f = super::chat::fixture(d.path(), crate::session::lineage_demo::LOCAL, vec![]);
-    super::canvas::trace(&mut f);
-    f.s.dispatch(Command::ShowResult { next: false });
-    let view = f.s.state().canvas().unwrap();
-    let (title, rows, (file, line, _)) = (view.canvas().title.clone(), view.rows(), view.place(view.at()).map(|(f, a, b)| (f.to_owned(), a, b)).unwrap());
-    assert_eq!(f.s.disabled(CommandId::ShowInFiles), None);
-    goes(&mut f.s, Command::Walk(WalkCommand::ShowInFiles), (file.rsplit('/').next().unwrap(), line as usize));
-    assert_eq!(head(&f.s).unwrap().0, title);
-    assert!(counted(&f.s).ends_with(&format!(" of {rows}")));
-    let tab = f.s.state().active().unwrap().id();
-    let marks = f.s.state().agent_marks(tab);
-    assert!(marks.walk.mark(line as usize - 1).is_some_and(|m| m.when == When::Now) && marks.step == Some(line as usize - 1) && !marks.chips.is_empty(), "with the values it has");
-    // A trace goes with its tab, and the Walkthrough with the trace.
-    let trace = f.s.state().tabs().iter().find(|t| matches!(t.result_of(), Some(ResultOf::Trace(_)))).unwrap().id();
-    f.s.dispatch(Command::CloseTab(trace));
-    assert!(f.s.state().walk_head(0).is_none() && f.s.state().agent_marks(tab).walk.is_empty());
+fn the_files_show_the_step_and_the_values() {
+    let mut f = paid();
+    let mut drawing = steps("paid", TITLE, &FLOW);
+    for (node, value) in drawing["canvas"]["nodes"].as_array_mut().unwrap().iter_mut().zip(["[3]", "2", "6"]) { node["value"] = json!(value); }
+    f.shows(drawing);
+    goes(&mut f.s, Command::Walk(WalkCommand::ShowInFiles), ("checkout.py", 3));
+    let marks = f.s.state().agent_marks(f.s.state().active().unwrap().id());
+    assert!(marks.walk.mark(2).is_some_and(|m| m.when == When::Now) && marks.step == Some(2));
+    assert_eq!(marks.chips.iter().map(|c| (c.line, c.text.as_str())).collect::<Vec<_>>(), [(2, "Step call = [3]"), (3, "Step pay = 6")]);
 }
 
 #[test]

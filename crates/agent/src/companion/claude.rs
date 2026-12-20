@@ -7,8 +7,10 @@ use serde_json::{Value, json};
 
 use super::wire::Request;
 use super::{Event, FileProblems, Note, Shared};
-use crate::mcp::{VERSIONS, respond};
-use crate::tools::Tool;
+use crate::result::{canvas, schema_of};
+
+/// MCP versions Lenz answers, newest first; a client asking for another gets the newest.
+const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// The name of Lenz's one tool.
 pub const TOOL: &str = "show";
@@ -35,15 +37,15 @@ fn tool() -> Value {
     json!({
         "name": TOOL,
         "description": format!("{WHEN}\n{HOW}"),
-        "inputSchema": Tool::DrawCanvas.schema(),
+        "inputSchema": schema_of::<canvas::Drawing>(),
         "annotations": { "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false },
         // Claude Code otherwise lists only the tool's name, and the model has to look for it first.
         "_meta": { "anthropic/alwaysLoad": true },
     })
 }
 
-fn result(id: &Value, result: Value) -> Option<String> { respond(id, Ok(result)).response }
-fn refuse(id: &Value, code: i64, why: impl Into<String>) -> Option<String> { respond(id, Err((code, why.into()))).response }
+fn result(id: &Value, result: Value) -> Option<String> { Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string()) }
+fn refuse(id: &Value, code: i64, why: impl Into<String>) -> Option<String> { Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": why.into() } }).to_string()) }
 fn text(text: impl Into<String>, is_error: bool) -> Value { json!({ "content": [{ "type": "text", "text": text.into() }], "isError": is_error }) }
 
 fn hello(params: &Value) -> Value {

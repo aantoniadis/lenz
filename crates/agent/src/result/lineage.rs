@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::canvas::Declared;
+pub use super::canvas::{EdgeKind, Evidence, NoEvidence};
 use super::{Anchor, Check, FORMAT, Fresh, Pinned, Problems, Refusal, Snapshot, Support, Value, pin};
 
 mod arith;
@@ -34,31 +34,6 @@ pub enum Direction {
     CameFrom,
     /// The asked value, the focus, leads to every step.
     GoesTo,
-}
-
-/// What the language server and Lenz's indexes confirm. Lenz asks; the agent's word is never evidence.
-pub trait Evidence {
-    /// `symbol` is defined or referenced on `anchor`'s lines.
-    fn symbol(&self, anchor: &Anchor, symbol: &str) -> bool;
-    /// The hand-off `kind` from `from` to `to` happens, at `at` when given: a call passing an argument, a return,
-    /// an assignment.
-    fn edge(&self, from: &Anchor, to: &Anchor, at: Option<&Anchor>, kind: EdgeKind) -> bool;
-    /// For a hand-off the evidence does not confirm: why `from` and `to` may still be linked, from Lenz's
-    /// string-keyed links ([`crate::markers::Rules::link_between`]): `same event name "order.paid"`. The edge
-    /// stays Claimed.
-    fn link(&self, from: &Anchor, to: &Anchor) -> Option<String> { let _ = (from, to); None }
-    /// What `file` declares, in its order; None when Lenz has no index of it.
-    fn declared(&self, file: &str) -> Option<Vec<Declared>> { let _ = file; None }
-    /// The lines of `from` call `name`, or name it as a value, and mean the one at `to`.
-    fn calls(&self, from: &Anchor, to: &Anchor, name: &str) -> bool { let _ = (from, to, name); false }
-}
-
-/// No evidence: everything stays Claimed.
-pub struct NoEvidence;
-
-impl Evidence for NoEvidence {
-    fn symbol(&self, _: &Anchor, _: &str) -> bool { false }
-    fn edge(&self, _: &Anchor, _: &Anchor, _: Option<&Anchor>, _: EdgeKind) -> bool { false }
 }
 
 /// A Lineage: the steps a value takes through the code, each anchored to the lines where it happens, and the
@@ -143,16 +118,6 @@ pub struct EdgeIn {
     /// Where the hand-off is written, such as the call passing the argument, when it is not at either step.
     #[serde(default)]
     pub at: Option<Anchor>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum EdgeKind {
-    Passed,
-    Returned,
-    Assigned,
-    Renamed,
-    Merged,
 }
 
 /// A checked Lineage.

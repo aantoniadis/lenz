@@ -552,10 +552,22 @@ impl Session {
     }
 }
 
-/// Canvases of any size for both apps' probes, over the files of [`super::lineage_demo`].
+/// A project of two files and canvases over it, for the tests and probes of both apps.
 #[cfg(any(test, feature = "test-support"))]
 pub mod canvas_demo {
-    /// `stops` stops and `ways` ways, as `draw_canvas` takes them: from each stop to the next, then past one, then past two.
+    pub const CART: &str = "class Cart\n  def add(item, qty)\n    count = qty.to_i\n    @total = count * 2\n  end\nend\n";
+    pub const ORDERS: &str = "class Orders\n  def create(params)\n    qty = params[:qty]\n    Cart.new.add(nil, qty)\n  end\nend\n";
+
+    /// A way of `notes` steps from `Cart#add`, and from its last one back to the second.
+    pub fn way(id: &str, title: &str, notes: usize) -> serde_json::Value {
+        let mut nodes = vec![serde_json::json!({"id": "s0", "title": "Cart#add", "at": {"file": "cart.rb", "name": "Cart.add", "lines": [2, 5]}})];
+        nodes.extend((1..=notes).map(|n| serde_json::json!({"id": format!("s{n}"), "kind": "step", "title": format!("Step {n}"), "text": format!("What step {n} does, in a few words.")})));
+        let mut edges: Vec<_> = (1..=notes).map(|n| serde_json::json!({"from": format!("s{}", n - 1), "to": format!("s{n}")})).collect();
+        if notes > 2 { edges.push(serde_json::json!({"from": format!("s{notes}"), "to": "s1", "label": "more items"})); }
+        serde_json::json!({"id": id, "canvas": {"shape": "steps", "title": title, "nodes": nodes, "edges": edges}})
+    }
+
+    /// `stops` stops and `ways` ways: from each stop to the next, then past one, then past two.
     /// Every third stop has its code in cart.rb, the others say what they do.
     pub fn canvas(id: &str, title: &str, stops: usize, ways: usize) -> serde_json::Value {
         let nodes: Vec<_> = (0..stops).map(|n| if n % 3 == 0 {

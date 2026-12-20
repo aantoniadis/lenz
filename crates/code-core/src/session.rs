@@ -241,8 +241,6 @@ pub enum ConsentChoice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaudeStatus {
     NotConnected,
-    /// One waits for the user's answer for this project.
-    Asks,
     Ready,
     /// It answers a prompt.
     Working,
@@ -252,11 +250,10 @@ pub enum ClaudeStatus {
 }
 impl ClaudeStatus {
     /// Whether it waits for the user: it stands out, and keeps its place longer in a narrow window.
-    pub fn waits(self) -> bool { matches!(self, Self::Asks | Self::NewWalkthrough | Self::NewCanvas) }
+    pub fn waits(self) -> bool { matches!(self, Self::NewWalkthrough | Self::NewCanvas) }
     pub fn label(self) -> &'static str {
         match self {
             Self::NotConnected => "Claude: not connected",
-            Self::Asks => "Claude: asks to connect",
             Self::Ready => "Claude: ready",
             Self::Working => "Claude: working",
             Self::NewWalkthrough => "Claude: new Walkthrough",
@@ -787,7 +784,6 @@ pub enum Command {
     /// Run Claude Code in Lenz's terminal, or go to the one that runs; asks first in a project that has not agreed to it.
     StartClaudeCode,
     /// Ask whether Lenz and the Claude Code in its terminal may work together in this project.
-    ConnectClaudeCode,
     /// Put a place into the prompt of the Claude Code in the terminal used last: the canvas's step, the selected lines or
     /// the caret's line, or with `entry` what the explorer highlights.
     AskClaude { entry: bool },
@@ -1115,7 +1111,6 @@ pub enum CommandId {
     /// Run Claude Code in Lenz's terminal, or go to the one that runs.
     StartClaudeCode,
     /// Answer the Claude Code in Lenz's terminal that asks to connect.
-    ConnectClaudeCode,
     /// Put the step, the selected lines or the caret's line into Claude Code's prompt.
     AskClaudeAboutThis,
     /// Put the explorer's entry into Claude Code's prompt.
@@ -1445,7 +1440,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 357] = [
+    pub const ALL: [CommandId; 356] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1599,7 +1594,6 @@ impl CommandId {
         Self::AiAgents,
         Self::ReloadAgents,
         Self::StartClaudeCode,
-        Self::ConnectClaudeCode,
         Self::AskClaudeAboutThis,
         Self::AskClaudeAboutEntry,
         Self::LineageCameFrom,
@@ -1942,7 +1936,6 @@ impl CommandId {
             Self::AiAgents => "AI Agents…",
             Self::ReloadAgents => "Reload Agents",
             Self::StartClaudeCode => "Start Claude Code",
-            Self::ConnectClaudeCode => "Connect Claude Code…",
             Self::AskClaudeAboutThis => "Ask Claude About This",
             Self::AskClaudeAboutEntry => "Ask Claude About This File or Folder",
             Self::LineageCameFrom => "Where Did This Come From?",
@@ -4857,11 +4850,7 @@ impl Session {
     #[cfg(not(all(feature = "ai", unix)))]
     fn start_claude(&mut self) -> Effect { Effect::default() }
     #[cfg(not(all(feature = "ai", unix)))]
-    fn connect_claude(&mut self) -> Effect { Effect::default() }
-    #[cfg(not(all(feature = "ai", unix)))]
     fn ask_claude(&mut self, _: bool) -> Effect { Effect::default() }
-    #[cfg(all(feature = "ai", not(unix)))]
-    fn companion_config(&mut self, _: &lenz_agent::config::Config) {}
 
     /// The status bar's Claude and what a click on it does; none without AI or Lenz's terminal.
     #[cfg(not(all(feature = "ai", unix)))]
@@ -4931,7 +4920,7 @@ impl Session {
             CommandId::RelativeLineNumbers | CommandId::InlineBlame | CommandId::AlwaysSelectOpenedFile | CommandId::MacWordMotion | CommandId::SaveOnLeave | CommandId::NameLetterSearch | CommandId::RankNearbyFiles | CommandId::VimMode | CommandId::StatusDetails | CommandId::FindFile | CommandId::SearchEverywhere | CommandId::FindSymbol | CommandId::FindAction | CommandId::Open | CommandId::OpenFolder | CommandId::ChooseTheme | CommandId::About | CommandId::NewWindow | CommandId::CloseWindow | CommandId::QuitAll => None,
             CommandId::AiFeatures => self.ai_features_disabled(),
             CommandId::AiAgents | CommandId::ReloadAgents => self.agents_disabled(id),
-            CommandId::StartClaudeCode | CommandId::ConnectClaudeCode | CommandId::AskClaudeAboutThis | CommandId::AskClaudeAboutEntry => self.companion_disabled(id),
+            CommandId::StartClaudeCode | CommandId::AskClaudeAboutThis | CommandId::AskClaudeAboutEntry => self.companion_disabled(id),
             CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore
             | CommandId::CancelLineage | CommandId::CloseLineage => self.lineage_disabled(id),
             CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
@@ -7756,7 +7745,6 @@ impl Session {
             Command::CloseServerRuntime => { self.state.server_runtime = None; repaint }
             Command::SetAiFeatures(on) => self.set_ai_features(on),
             Command::StartClaudeCode => self.start_claude(),
-            Command::ConnectClaudeCode => self.connect_claude(),
             Command::AskClaude { entry } => self.ask_claude(entry),
             #[cfg(feature = "ai")]
             Command::OpenAgents => self.open_agents(),

@@ -106,7 +106,7 @@ impl Listener {
     /// connections' threads.
     pub fn open(folders: &Folders, events: impl Fn(Event) + Send + Sync + 'static) -> io::Result<Listener> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let (port, token) = (listener.local_addr()?.port(), crate::mcp::random_hex(32)?);
+        let (port, token) = (listener.local_addr()?.port(), files::random_hex(32)?);
         let files = files::Files::write(folders, port)?;
         let shared = Arc::new(Shared { port, token, events: Box::new(events), closed: AtomicBool::new(false), open: Mutex::default() });
         let accepting = shared.clone();
@@ -154,9 +154,12 @@ impl Shared {
     /// Whether a request comes from a program that knows the token. A web page cannot, and names itself besides.
     fn allows(&self, request: &wire::Request) -> bool {
         let token = request.header("authorization").and_then(|v| v.strip_prefix("Bearer ")).or_else(|| request.header("x-claude-code-ide-authorization"));
-        request.header("origin").is_none() && token.is_some_and(|t| crate::mcp::same(t.as_bytes(), self.token.as_bytes()))
+        request.header("origin").is_none() && token.is_some_and(|t| same(t.as_bytes(), self.token.as_bytes()))
     }
 }
+
+/// Compares in time independent of where they differ.
+fn same(a: &[u8], b: &[u8]) -> bool { a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0 }
 
 fn accept(shared: &Arc<Shared>, listener: &TcpListener) {
     loop {

@@ -50,16 +50,12 @@ mod sketch;
 mod sketch_class;
 #[cfg(feature = "ai")]
 mod chat;
-#[cfg(feature = "ai")]
+#[cfg(all(feature = "ai", unix))]
 mod canvas;
-#[cfg(feature = "ai")]
-mod result_tabs;
 #[cfg(feature = "ai")]
 mod chat_changes;
 #[cfg(feature = "ai")]
 mod chats;
-#[cfg(feature = "ai")]
-mod chats_kept;
 #[cfg(feature = "ai")]
 mod recording;
 #[cfg(all(feature = "ai", unix))]

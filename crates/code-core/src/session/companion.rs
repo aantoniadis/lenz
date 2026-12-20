@@ -1,16 +1,14 @@
 //! Claude Code in Lenz's terminal, as the session knows it. One listener per window ([`lenz_agent::companion`]) opens off
 //! the UI thread, for the open project or for the first terminal, whichever comes first, and what a `claude` says
-//! arrives as a [`Completion`]. It is there while AI Features are on and the project allows Agents elsewhere. Nothing of
-//! the project goes out before the user agreed to Claude Code for it, in the confirmation every Agent shares
-//! ([`Session::consent_text`]); a `claude` that connects never opens that by itself.
+//! arrives as a [`Completion`]. AI Features on is the permission, in every project and trusted or not, for Lenz runs
+//! nothing of the folder for it: a `claude` that connects is told what the user selects, the places they ask about, the
+//! errors and which files have unsaved edits. With them off there is no listener, file or variable.
 use super::*;
-use super::lineage_work::NO_PROJECT_FILE;
 use crate::agent::canvas::{one_row, CanvasId, CanvasView, Drawn, Owner, MAX_CANVASES};
 use crate::semantics::diagnostics::{FileDiagnostics, Severity};
 use crate::tabs::ResultOf;
 use crate::text::TextSnapshot;
 use lenz_agent::companion::{Event, FileProblems, Folders, Listener, Note, Problem, Reply};
-use lenz_agent::config::{Agent, Config, Kind};
 use lenz_agent::result::canvas;
 use std::ffi::OsString;
 use std::sync::{Mutex, OnceLock, PoisonError};
@@ -18,8 +16,8 @@ use std::time::{Duration, Instant};
 
 /// The terminal tab Start Claude Code runs in.
 pub(super) const TAB: &str = "claude";
-const SENDS: &str = "the lines you select, the places you ask about, the errors it finds and which files have unsaved edits";
-const NOT_YET: &str = "The user has not let Lenz and Claude Code work together in this project yet. Tell them to choose \"Claude\" in Lenz's status bar, then try again.";
+const NO_PROJECT_FILE: &str = "Open a file of the project";
+const OFF: &str = "The user turned AI Features off in Lenz, so this is not shown. Go on in the terminal.";
 const NO_FOLDER: &str = "No project folder is open in Lenz, so there is nothing to show. Go on in the terminal.";
 const ANOTHER: &str = "The user opened another project in Lenz, so this is not shown. Go on in the terminal.";
 const NOT_CONNECTED: &str = "Claude Code is not connected: choose Start Claude Code";
@@ -34,13 +32,13 @@ const NAMED: usize = 20;
 pub(super) struct Companion {
     /// A test's own folders; a test that gives none has no listener.
     folders: Option<Folders>,
+    /// A test's own program in place of the user's `claude`.
+    program: Option<PathBuf>,
     door: Option<Arc<Door>>,
     /// Counts doors: a word that came through one since closed changes nothing.
     doors: u64,
-    /// The project the two answers below are for; the outer None: they are for none yet.
-    asked_for: Option<Option<u64>>,
-    agreed: bool,
-    local_only: bool,
+    /// The project the listener is for, which may be none; the outer None: it was not looked at yet.
+    project: Option<Option<u64>>,
     /// The one in the terminal tab used last is at the end.
     connected: Vec<Connected>,
     /// The selection they heard of.
@@ -48,8 +46,6 @@ pub(super) struct Companion {
     waiting: Vec<Waiting>,
     /// Sessions that answer a prompt.
     working: Vec<String>,
-    /// Whether the user was told, for this project, that a Claude wants to connect.
-    announced: bool,
 }
 
 struct Connected {
@@ -93,8 +89,6 @@ impl Door {
     pub(super) fn env(&self) -> Vec<(OsString, OsString)> { self.listener().map(Listener::env).unwrap_or_default() }
 }
 
-fn claude() -> Agent { Agent::new("claude", Kind::ClaudeCode) }
-
 /// A place in a text as editors tell it: the line and the UTF-16 column, from 0.
 fn point(text: &TextSnapshot, byte: usize) -> (u32, u32) {
     let (byte, line) = (text.floor_char_boundary(byte), text.line_of(byte));
@@ -127,9 +121,13 @@ impl State {
 }
 
 impl Session {
-    /// Keeps the listener's files in these folders, in place of the user's.
+    /// Turns AI Features on, with the listener's files in these folders in place of the user's.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn set_claude_folders(&mut self, folders: Folders) { self.companion.folders = Some(folders); }
+    pub fn set_claude_folders(&mut self, folders: Folders) { (self.companion.folders, self.state.settings.ai_features) = (Some(folders), true); }
+
+    /// Start Claude Code runs this program; a test that gives none finds none.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_claude_program(&mut self, program: PathBuf) { self.companion.program = Some(program); }
 
     /// The variables a terminal started now would have.
     #[cfg(any(test, feature = "test-support"))]
@@ -154,8 +152,6 @@ impl Session {
     pub(super) fn companion_watch(&mut self) -> bool {
         let changed = self.watch_door();
         if self.companion.connected.is_empty() { self.companion.told = None; return changed; }
-        // What it was told before goes with the agreement: Claude Code would send it with the next prompt.
-        if !self.companion.agreed { self.untell_selection(); return changed; }
         let front = self.state.terminal.active;
         if let Some(at) = self.companion.connected.iter().position(|c| c.tab.is_some() && c.tab == front) { self.companion.connected[at..].rotate_left(1); }
         self.tell_selection();
@@ -166,35 +162,18 @@ impl Session {
     /// Opens the listener when there is something to listen for, names another project, and takes it away when AI
     /// Features are turned off or the window closes.
     fn watch_door(&mut self) -> bool {
-        if self.closed || self.state.plain() || self.state.hidden(CommandId::StartClaudeCode) { return self.close_door() | (self.companion.asked_for.take().is_some()); }
+        if self.closed || self.state.plain() || self.state.hidden(CommandId::StartClaudeCode) { return self.close_door() | self.companion.project.take().is_some(); }
         let project = self.state.project.as_ref().map(Project::generation);
-        if self.companion.asked_for == Some(project) { return false; }
-        (self.companion.asked_for, self.companion.agreed, self.companion.announced) = (Some(project), false, false);
-        let config = self.agents_config();
-        self.companion_config(&config);
+        if self.companion.project == Some(project) { return false; }
+        self.companion.project = Some(project);
         let folder = self.state.project.as_ref().map(|p| p.root().to_owned());
         if let Some(door) = &self.companion.door { *door.folder.lock().unwrap_or_else(PoisonError::into_inner) = (folder, false); }
-        self.name_folder();
-        self.announce_claude();
-        true
-    }
-
-    /// What `agents.toml` says of Claude Code in this project takes effect: the answer, and Local Agents Only.
-    pub(super) fn companion_config(&mut self, config: &Config) {
-        // Not looked at yet: [`Self::companion_watch`] comes first.
-        if self.companion.asked_for.is_none() { return; }
-        let folder = self.agents_folder();
-        let (agent, place) = (claude(), lenz_agent::policy::Place { folder: folder.as_deref(), trusted: self.agents_trusted() });
-        self.companion.local_only = config.unavailable(&agent, place).is_some();
-        // Outside a project nothing is kept: the answer holds for this window.
-        self.companion.agreed = config.agreed(&agent, folder.as_deref()) || (folder.is_none() && self.companion.agreed);
-        if self.companion.local_only { self.close_door(); }
-        else if self.companion.door.is_none() && let Some(folders) = self.claude_folders() {
+        else if let Some(folders) = self.claude_folders() {
             self.companion.doors += 1;
-            let folder = self.state.project.as_ref().map(|p| p.root().to_owned());
             self.companion.door = Some(Arc::new(Door { folders, number: self.companion.doors, tx: self.tx.clone(), listener: OnceLock::new(), folder: Mutex::new((folder, false)) }));
-            self.name_folder();
         }
+        self.name_folder();
+        true
     }
 
     /// Has a worker open the listener, or name the folder that is open now. Without a project the first terminal does.
@@ -212,10 +191,9 @@ impl Session {
 
     /// What the status bar says of Claude Code; None while it cannot connect here, and before there is a project for it.
     pub fn claude_status(&self) -> Option<ClaudeStatus> {
-        let Companion { door, connected, agreed, working, .. } = &self.companion;
+        let Companion { door, connected, working, .. } = &self.companion;
         door.as_ref()?;
         if connected.is_empty() { return self.state.project.is_some().then_some(ClaudeStatus::NotConnected); }
-        if !agreed { return Some(ClaudeStatus::Asks); }
         if !working.is_empty() { return Some(ClaudeStatus::Working); }
         Some(match self.state.arrived() {
             None => ClaudeStatus::Ready,
@@ -225,10 +203,9 @@ impl Session {
         })
     }
 
-    /// What a click on the status bar's Claude does: the question, a start, what it showed, or the terminal it is in.
+    /// What a click on the status bar's Claude does: a start, what it showed, or the terminal it is in.
     pub fn claude_click(&self) -> Option<CommandId> {
         Some(match self.claude_status()? {
-            ClaudeStatus::Asks => CommandId::ConnectClaudeCode,
             ClaudeStatus::NotConnected => CommandId::StartClaudeCode,
             ClaudeStatus::NewWalkthrough => CommandId::ShowInFiles,
             ClaudeStatus::NewCanvas => CommandId::FocusAgentPanel,
@@ -238,17 +215,10 @@ impl Session {
     }
 
     pub(super) fn companion_disabled(&self, id: CommandId) -> Option<&'static str> {
-        if self.companion.local_only { return Some(lenz_agent::policy::LOCAL_ONLY); }
         match id {
-            CommandId::StartClaudeCode => return None,
-            CommandId::AskClaudeAboutThis | CommandId::AskClaudeAboutEntry if self.companion.connected.is_empty() => return Some(NOT_CONNECTED),
-            CommandId::AskClaudeAboutThis | CommandId::AskClaudeAboutEntry => return self.claude_place(id == CommandId::AskClaudeAboutEntry).err(),
-            _ => {}
-        }
-        match self.claude_status() {
-            Some(ClaudeStatus::Asks) => None,
-            Some(ClaudeStatus::Ready | ClaudeStatus::Working | ClaudeStatus::NewWalkthrough | ClaudeStatus::NewCanvas) => Some("Claude Code is connected"),
-            Some(ClaudeStatus::NotConnected) | None => Some("Claude Code is not connected: start it first"),
+            CommandId::AskClaudeAboutThis | CommandId::AskClaudeAboutEntry if self.companion.connected.is_empty() => Some(NOT_CONNECTED),
+            CommandId::AskClaudeAboutThis | CommandId::AskClaudeAboutEntry => self.claude_place(id == CommandId::AskClaudeAboutEntry).err(),
+            _ => None,
         }
     }
 
@@ -259,27 +229,17 @@ impl Session {
         used.or_else(|| running().find(|t| t.reuse() == Some(TAB)).map(|t| t.id()))
     }
 
-    pub(super) fn connect_claude(&mut self) -> Effect {
-        if self.disabled(CommandId::ConnectClaudeCode).is_some() { return Effect::default(); }
-        self.ask_for_claude(|s| s.notice("Claude Code is connected"))
-    }
-
-    pub(super) fn start_claude(&mut self) -> Effect {
-        if self.disabled(CommandId::StartClaudeCode).is_some() { return Effect::default(); }
-        if self.companion.agreed { return self.run_claude(); }
-        self.ask_for_claude(Session::run_claude)
-    }
-
-    fn ask_for_claude(&mut self, then: impl FnOnce(&mut Session) -> Effect + Send + 'static) -> Effect {
-        self.ask_consent("Lenz Code", claude(), SENDS, |_| {}, move |s, _| { s.companion.agreed = true; then(s) })
+    /// The user's `claude`; in a test only the one it gave.
+    fn claude_program(&self) -> Option<PathBuf> {
+        if cfg!(any(test, feature = "test-support")) { return self.companion.program.clone(); }
+        crate::semantics::provider::find_executable(Path::new("claude"), None)
     }
 
     /// Runs the user's `claude` in a terminal tab of its own, or goes to the one that runs.
-    fn run_claude(&mut self) -> Effect {
+    pub(super) fn start_claude(&mut self) -> Effect {
+        if self.disabled(CommandId::StartClaudeCode).is_some() { return Effect::default(); }
         if let Some(id) = self.claude_tab() { return self.terminal_command(crate::terminal::Command::Activate(id)); }
-        let config = self.agents_config();
-        let set = config.agents.iter().filter(|a| a.kind == Kind::ClaudeCode).find_map(Agent::program);
-        let Some(program) = self.agents_host().and_then(|host| host.program(set.unwrap_or("claude"))) else {
+        let Some(program) = self.claude_program() else {
             return self.notice("Claude Code was not found. Install it, or start it in a terminal of Lenz");
         };
         let cwd = self.state.project.as_ref().map(|p| p.root().to_owned()).or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("/"));
@@ -292,12 +252,6 @@ impl Session {
     fn notice(&mut self, text: impl Into<String>) -> Effect {
         self.state.messages.push(text.into());
         Effect { repaint: true, ..Effect::default() }
-    }
-
-    /// Says once for a project that a Claude waits for the user's answer.
-    fn announce_claude(&mut self) {
-        if self.claude_status() != Some(ClaudeStatus::Asks) || std::mem::replace(&mut self.companion.announced, true) { return; }
-        self.notice("Claude Code wants to connect: choose it in the status bar");
     }
 
     pub(super) fn companion_event(&mut self, door: u64, event: Option<Event>, disk: Option<Stamp>) -> Effect {
@@ -314,7 +268,6 @@ impl Session {
                         self.companion.connected.push(Connected { id, tab });
                         // The newcomer hears the selection too.
                         self.companion.told = None;
-                        self.announce_claude();
                     }
                 }
             }
@@ -323,10 +276,7 @@ impl Session {
             Event::Gone(id) => { self.companion.connected.retain(|c| c.id != id); self.companion.working.clear(); }
             Event::Working(session) => if !self.companion.working.contains(&session) { self.companion.working.push(session); },
             Event::Rested(session) => self.companion.working.retain(|s| *s != session),
-            Event::Show(_, reply) if !self.companion.agreed => reply.send(Err(NOT_YET.into())),
             Event::Show(drawing, reply) => self.read_drawing(drawing, reply),
-            // Unanswered, Claude goes on as if Lenz had nothing to say.
-            Event::Prompt(_) | Event::Problems(..) if !self.companion.agreed => {}
             Event::Prompt(reply) => reply.send(self.unsaved()),
             Event::Problems(None, reply) => reply.send(self.all_problems()),
             Event::Problems(Some(file), reply) => self.claude_problems(file, disk, reply),
@@ -353,7 +303,7 @@ impl Session {
     /// keeps their place.
     pub(super) fn claude_shows(&mut self, project: u64, drawn: Drawn, reply: Reply<Result<String, String>>) -> Effect {
         if self.state.project.as_ref().map(Project::generation) != Some(project) { reply.send(Err(ANOTHER.into())); return Effect::default(); }
-        if self.companion.door.is_none() || !self.companion.agreed { reply.send(Err(NOT_YET.into())); return Effect::default(); }
+        if self.companion.door.is_none() { reply.send(Err(OFF.into())); return Effect::default(); }
         reply.send(Ok(drawn.shown()));
         let news = format!("Claude shows \"{}\": {}", one_row(&drawn.view.canvas().title), drawn.steps());
         let id = CanvasId { owner: Owner::Window, name: drawn.name.clone() };
@@ -415,7 +365,7 @@ impl Session {
 
     /// Ask Claude About This on a note of the Walkthrough.
     pub(super) fn ask_claude_step(&mut self) -> Effect {
-        if self.companion.connected.is_empty() { return self.notice(if self.companion.local_only { lenz_agent::policy::LOCAL_ONLY } else { NOT_CONNECTED }); }
+        if self.companion.connected.is_empty() { return self.notice(NOT_CONNECTED); }
         let place = self.state.walk_view().map_or(Err("No Walkthrough is open"), |view| self.step_place(view));
         self.ask_about(place)
     }
@@ -428,8 +378,7 @@ impl Session {
 
     fn ask_about(&mut self, place: Result<Note, &'static str>) -> Effect {
         match place {
-            Ok(place) if self.companion.agreed => self.point_claude(place),
-            Ok(place) => self.ask_for_claude(move |s| s.point_claude(place)),
+            Ok(place) => self.point_claude(place),
             Err(why) => self.notice(why),
         }
     }

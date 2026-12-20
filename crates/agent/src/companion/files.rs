@@ -3,12 +3,12 @@
 //! Claude Code's own settings stay as they are. Both are private to the user and go with the window.
 use std::ffi::OsString;
 use std::io::{self, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
 use super::{Folders, claude};
-use crate::mcp::{private_file, private_folder, random_hex};
 
 const NAME: &str = "Lenz Code";
 const PREFIX: &str = "lenz-claude-";
@@ -23,6 +23,16 @@ pub fn folders() -> Folders {
         runtime: of("XDG_RUNTIME_DIR").filter(|p| p.is_dir()).unwrap_or_else(std::env::temp_dir),
     }
 }
+
+pub(super) fn random_hex(bytes: usize) -> io::Result<String> {
+    use ring::rand::SecureRandom;
+    let mut buffer = vec![0u8; bytes];
+    ring::rand::SystemRandom::new().fill(&mut buffer).map_err(|_| io::Error::other("no system randomness"))?;
+    Ok(buffer.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn private_folder(folder: &Path) -> io::Result<()> { std::fs::DirBuilder::new().mode(0o700).create(folder) }
+fn private_file(file: &Path) -> io::Result<std::fs::File> { std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file) }
 
 pub(super) struct Files { folder: PathBuf, claude: Option<PathBuf>, lock: std::sync::Mutex<Option<PathBuf>> }
 

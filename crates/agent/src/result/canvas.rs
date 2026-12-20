@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::lineage::{EdgeKind, Evidence, Lineage};
+use super::lineage::Lineage;
 use super::{Anchor, Check, Fresh, Lines, Pinned, Problems, Refusal, Snapshot, Value, mentions, project_relative, short_name, written};
 
 pub(super) const WHAT: &str = "canvas";
@@ -118,6 +118,17 @@ pub struct Edge {
     pub at: Option<At>,
 }
 
+/// What happens to a value on a way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EdgeKind {
+    Passed,
+    Returned,
+    Assigned,
+    Renamed,
+    Merged,
+}
+
 /// A place in the project.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct At {
@@ -154,6 +165,24 @@ pub struct Drawing {
     #[serde(deserialize_with = "document")]
     pub canvas: Canvas,
 }
+
+/// What the project's own text confirms. Lenz looks; the Agent's word is never evidence.
+pub trait Evidence {
+    /// `symbol` is defined or referenced on `anchor`'s lines.
+    fn symbol(&self, anchor: &Anchor, symbol: &str) -> bool { let _ = (anchor, symbol); false }
+    /// The hand-off `kind` from `from` to `to` happens, at `at` when given: a call passing an argument, a return,
+    /// an assignment.
+    fn edge(&self, from: &Anchor, to: &Anchor, at: Option<&Anchor>, kind: EdgeKind) -> bool { let _ = (from, to, at, kind); false }
+    fn link(&self, from: &Anchor, to: &Anchor) -> Option<String> { let _ = (from, to); None }
+    /// What `file` declares, in its order; None when Lenz has no index of it.
+    fn declared(&self, file: &str) -> Option<Vec<Declared>> { let _ = file; None }
+    /// The lines of `from` call `name`, or name it as a value, and mean the one at `to`.
+    fn calls(&self, from: &Anchor, to: &Anchor, name: &str) -> bool { let _ = (from, to, name); false }
+}
+
+/// No evidence: no way is confirmed.
+pub struct NoEvidence;
+impl Evidence for NoEvidence {}
 
 /// What Lenz itself knows of a canvas, worked out from the project's text and never from the document's word.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -412,7 +441,7 @@ pub fn from_lineage(lineage: &Lineage, title: String) -> Canvas {
 mod tests {
     use super::*;
     use crate::result::Support;
-    use crate::result::lineage::{Direction, NoEvidence, Question, submit};
+    use crate::result::lineage::{Direction, Question, submit};
     use crate::result::tests::{Files, at};
     use serde_json::{Value as Json, json};
 

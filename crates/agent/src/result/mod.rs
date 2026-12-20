@@ -15,6 +15,7 @@ pub mod sketch;
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -293,6 +294,18 @@ pub(crate) fn project_relative(file: &str) -> bool {
         || file.chars().nth(1) == Some(':'))
 }
 
+/// `file` under `root`, refused when it is not inside the project once links are resolved. A missing file is
+/// resolved through its nearest existing folder.
+pub fn project_path(root: &Path, file: &str) -> Result<PathBuf, String> {
+    if !project_relative(file) { return Err(outside(file)); }
+    let root = std::fs::canonicalize(root).map_err(|e| format!("The project folder cannot be read: {e}"))?;
+    let path = root.join(file);
+    let mut existing = path.as_path();
+    while !existing.exists() { existing = existing.parent().ok_or_else(|| outside(file))?; }
+    let real = std::fs::canonicalize(existing).map_err(|_| outside(file))?;
+    if real.starts_with(&root) { Ok(path) } else { Err(outside(file)) }
+}
+
 /// Lines `start..=end` (from 1) of `lines`.
 fn span<'a, 'b>(lines: &'b [&'a str], start: u32, end: u32) -> Option<&'b [&'a str]> {
     if start == 0 || end < start { return None; }
@@ -437,6 +450,23 @@ pub(crate) mod tests {
         assert_eq!(hash(&["a", "b"]), hash(&["a", "b"]));
         assert_ne!(hash(&["a", "b"]), hash(&["ab"]));
         assert_eq!(hash(&["Lenz"]), "a5a87fb4bb5f35a2", "FNV-1a, stable across versions: saved results keep it");
+    }
+
+    #[test]
+    fn project_path_refuses_links_that_leave_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("proj");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(dir.path().join("secret.txt"), "x").unwrap();
+        assert_eq!(project_path(&root, "src/new.rs").unwrap(), std::fs::canonicalize(&root).unwrap().join("src/new.rs"));
+        assert!(project_path(&root, "../secret.txt").is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.path(), root.join("out")).unwrap();
+            assert!(project_path(&root, "out/secret.txt").unwrap_err().contains("not a path inside the project"));
+            std::os::unix::fs::symlink(root.join("src"), root.join("inside")).unwrap();
+            assert!(project_path(&root, "inside/new.rs").is_ok());
+        }
     }
 
     #[test]
