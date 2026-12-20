@@ -7,6 +7,8 @@ use crate::agent::walk;
 
 const NO_WALK: &str = "No Walkthrough is open";
 const NO_VALUE: &str = "No value on this line";
+/// The title of the popup that shows one.
+const VALUE: &str = "Value";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WalkCommand {
@@ -136,8 +138,14 @@ impl Session {
         self.semantic_seq += 1;
         let request = self.semantic_seq;
         self.doc_latest.store(request, Ordering::Release);
-        self.pending_doc = Some(DocumentationRequest { request, tab, source: SemanticSource::new(&snapshot), at, trigger: DocTrigger::Caret, title: "Value" });
+        self.pending_doc = Some(DocumentationRequest { request, tab, source: SemanticSource::new(&snapshot), at, trigger: DocTrigger::Caret, title: VALUE });
         self.render_documentation(snapshot, None, request, text)
+    }
+
+    /// Closes a value that is open or about to be: the canvas it is of, or the step, is another one now.
+    pub(super) fn drop_value(&mut self) {
+        if self.pending_doc.as_ref().is_some_and(|p| p.title == VALUE) { self.cancel_documentation(); }
+        self.state.documentation.take_if(|d| d.session.is_none());
     }
 
     /// Why the Walkthrough cannot go there.
@@ -204,6 +212,7 @@ impl Session {
             }
             WalkCommand::Close => {
                 self.state.walk = None;
+                self.drop_value();
                 if self.state.canvas_tab(&of).is_none() { self.state.closed_canvas = Some(of); }
                 repaint
             }
@@ -213,6 +222,7 @@ impl Session {
 
     /// Opens the file of the step the user is on at its line, in the Walkthrough's pane; the pane they are in keeps the keys.
     pub(super) fn open_step(&mut self) -> Effect {
+        self.drop_value();
         let repaint = Effect { repaint: true, ..Effect::default() };
         let Some(Walk { of, pane, .. }) = self.state.walk.clone() else { return Effect::default() };
         let Some(view) = self.state.canvas_view_mut(&of) else { return Effect::default() };

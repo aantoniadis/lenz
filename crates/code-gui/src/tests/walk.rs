@@ -610,10 +610,22 @@ fn gui_a_value_opens_in_full(cx: &mut TestAppContext) {
     click(&mut v, total.center());
     assert_eq!(told(&mut v), None);
     // Another value takes its place; Escape closes it and leaves the Walkthrough's note.
+    let paid = chip(&mut v, 4).center();
+    opens(&mut v, paid);
+    assert_eq!(told(&mut v).as_deref(), Some("In a run, the agent says\npaid = True"));
+    click(&mut v, total.center());
+    settle(&mut v, f, |r| r.session().state().documentation().is_some_and(|d| d.preview.doc.text.contains("total")));
+    // What the popup covers is not under the pointer: no hand for a value there.
+    draw(&mut v);
+    let popup = f.view.read_with(&v, |r, _| r.doc_popup_bounds().unwrap());
+    assert!(popup.contains(&paid));
+    v.simulate_mouse_move(paid, None, Modifiers::default());
+    assert!(!f.view.read_with(&v, |r, _| r.value_hover));
+    // With Shift the press is the selection's, as everywhere past the end of a line.
+    v.simulate_click(total.center(), Modifiers::shift());
+    assert_eq!(told(&mut v), None);
+    assert_ne!(head(&v, f), caret);
     opens(&mut v, total.center());
-    let paid = chip(&mut v, 4);
-    let free = point(paid.right() - px(2.0), paid.center().y);
-    if !popup.contains(&free) { click(&mut v, free); settle(&mut v, f, |r| r.session().state().documentation().is_some_and(|d| d.preview.doc.text.contains("paid"))); }
     let open = walk(&mut v, f).card.is_some();
     v.simulate_keystrokes("escape");
     assert_eq!((told(&mut v), walk(&mut v, f).card.is_some()), (None, open));
@@ -637,12 +649,34 @@ fn gui_a_value_opens_in_full(cx: &mut TestAppContext) {
     f.view.update(&mut v, |r, cx| r.poll(cx));
     assert_eq!(told(&mut v), None);
     v.simulate_keystrokes("escape");
-    // At every width a value is pressed where it is drawn, and never under the Walkthrough's own buttons.
+    // At every width a value is pressed where it is drawn, beside the code.
     for w in (300..1400).step_by(100) {
         v.simulate_resize(size(px(w as f32), px(700.0)));
         draw(&mut v);
         f.view.read_with(&v, |r, _| for (b, pane, _) in &r.value_hits { let text = r.panes[*pane as usize].text; assert!(b.left() >= text.left() && b.right() <= text.right() && b.size.width > px(0.0), "{w}: {b:?} in {text:?}"); });
     }
+    shop.unchanged();
+}
+
+/// The line pinned at the top of the pane keeps its value, and a press there opens it as it does below.
+#[gpui::test]
+fn gui_a_value_opens_on_a_sticky_line(cx: &mut TestAppContext) {
+    let mut canvas = steps(&[("The cart comes in".into(), "Here.", "checkout.py", 1), ("The card is charged".into(), "There.", "checkout.py", 5)]);
+    (canvas["canvas"]["nodes"][0]["title"], canvas["canvas"]["nodes"][0]["value"]) = (json!("cart"), json!("3"));
+    let (shop, mut v) = shop(cx, canvas);
+    let f = &shop.f;
+    v.simulate_resize(size(px(1440.0), px(320.0)));
+    draw(&mut v);
+    let pinned = |v: &mut VisualTestContext| { draw(v); f.view.read_with(v, |r, _| r.sticky_hits.iter().find(|h| h.2 == 0).and_then(|h| Some((h.0, r.value_hits.iter().find(|(b, ..)| h.0.contains(&b.center()))?.0)))) };
+    let text = f.view.read_with(&v, |r, _| r.panes[0].text.center());
+    for _ in 0..8 { if pinned(&mut v).is_some() { break; } wheel(&mut v, text, 1.0); }
+    let (_, chip) = pinned(&mut v).expect("the line is pinned, with its value");
+    let caret = head(&v, f);
+    click(&mut v, chip.center());
+    settle(&mut v, f, |r| r.session().state().documentation().is_some());
+    assert_eq!(head(&v, f), caret, "it goes nowhere");
+    click(&mut v, chip.center());
+    assert!(f.view.read_with(&v, |r, _| r.session().state().documentation().is_none()));
     shop.unchanged();
 }
 

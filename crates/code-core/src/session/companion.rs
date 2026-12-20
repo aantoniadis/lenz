@@ -370,6 +370,7 @@ impl Session {
         reply.send(Ok(said));
         let news = format!("{} shows \"{}\": {}", by.name(), one_row(&drawn.view.canvas().title), drawn.steps());
         let id = drawn.id.clone();
+        self.drop_value();
         self.state.keep_drawn(drawn);
         // Edits since the worker read the files count when it opens.
         if self.state.canvas_tab(&id).is_some() { self.open_canvas(id.clone(), false); }

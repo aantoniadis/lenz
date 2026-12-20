@@ -276,6 +276,7 @@ impl Session {
 
     /// Takes away every canvas.
     pub(super) fn forget_canvases(&mut self) {
+        self.drop_value();
         self.state.drawn.clear();
         self.canvas_reading.clear();
         (self.state.walk, self.state.arrived) = (None, None);

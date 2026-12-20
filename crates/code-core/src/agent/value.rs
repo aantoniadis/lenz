@@ -5,6 +5,8 @@
 const SHORT: usize = 40;
 /// So does an entry of one that does not, where its line has no more than this.
 const LINE: usize = 70;
+/// A longer value, in bytes, stays as it is: it would be thousands of lines, and a file from someone else can hold one.
+const LONGEST: usize = 64 * 1024;
 /// What is nested deeper stays on one line too.
 const DEEPEST: usize = 12;
 
@@ -16,7 +18,7 @@ enum Is { Open(usize), Close, Comma }
 /// whose brackets do not match.
 pub fn laid_out(value: &str) -> String {
     let value = value.trim();
-    let Some(marks) = (if value.contains('\n') { None } else { marks(value) }) else { return value.to_owned() };
+    let Some(marks) = (if value.len() > LONGEST || value.contains('\n') { None } else { marks(value) }) else { return value.to_owned() };
     let (mut out, mut from, mut column, mut depth, mut next) = (String::new(), 0, 0, 0, 0);
     let part = |from: usize, to: usize| value.get(from..to).unwrap_or_default();
     // Past `at`, without the space that separated the entries.
@@ -77,7 +79,7 @@ fn marks(value: &str) -> Option<Vec<Mark>> {
 
 #[cfg(test)]
 mod tests {
-    use super::laid_out;
+    use super::*;
 
     #[test]
     fn a_long_list_or_map_has_a_line_for_each_entry() {
@@ -125,10 +127,14 @@ mod tests {
     #[test]
     fn the_worst_a_file_can_hold_is_laid_out_at_once() {
         let began = std::time::Instant::now();
-        let many = 200_000;
-        for value in [format!("{}{}", "[".repeat(many), "]".repeat(many)), "'\\".repeat(many), "[1,".repeat(many), format!("[{}]", "\"a\",".repeat(many)), "\"`'".repeat(many)] {
-            assert!(laid_out(&value).len() <= 8 * value.len());
+        let much = |piece: &str, beside: usize| piece.repeat((LONGEST - beside) / piece.len());
+        let half = LONGEST / 2;
+        for value in [format!("{}{}", "[".repeat(half), "]".repeat(half)), much("'\\", 0), much("[1,", 0), format!("[{}]", much("\"a\",", 2)), much("\"`'", 0),
+            format!("{}{}{}", "[".repeat(DEEPEST), much(",", 2 * DEEPEST), "]".repeat(DEEPEST))] {
+            assert!(value.len() <= LONGEST && laid_out(&value).len() <= (2 * DEEPEST + 2) * value.len());
         }
-        assert!(began.elapsed() < std::time::Duration::from_secs(5), "{:?}", began.elapsed());
+        assert!(began.elapsed() < std::time::Duration::from_secs(1), "{:?}", began.elapsed());
+        let more = format!("[{}]", "0,".repeat(half));
+        assert_eq!(laid_out(&more), more, "nobody reads so many lines");
     }
 }

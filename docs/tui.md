@@ -433,8 +433,8 @@ permissions; Lenz changes none of them. The same in both adapters:
   here that passes your requests on to the cloud looks the same.
 - **What an agent can do in Lenz.** One thing: show code, as the Walkthrough or the canvas below. Ask "how does checkout work?
   show me", or "where does this value come from? show me". Ask for one function with the values of one case, "sketch checkout
-  for an empty cart", and each of its lines that runs gets its value. Where Lenz does not find a call the agent drew, it names the
-  line to the agent, which can look again. It reads and changes files with its own tools, as in any terminal.
+  for an empty cart", and each of its lines that runs gets its value. Where the next step's function is not named on the line its way starts at, Lenz tells
+  the agent, which can look again. It reads and changes files with its own tools, as in any terminal.
   Lenz does not show its changes yet: in manual mode Claude Code asks about an edit in the terminal, although it also prints
   `Opened changes in Lenz Code`.
 - **How they find each other.** Lenz listens on a port of this machine only, and takes no request without its secret. Its own
@@ -496,8 +496,8 @@ any does, and **Go to Canvas** opens a closed one again as it was.
 - **In the code**, the line of the stop you are on is lit across its width, on every row when it wraps, with **▶** in the
   gutter, and a stop's value is a chip at the end of its line (`e.g. qty = 3`): blue, or yellow where the stop changed it. A
   press on it, or **Show Value** for the caret's line, opens all of it as an open stop shows it: in the GUI in a popup beside the line,
-  which Escape, another press on the value or one elsewhere closes, in the TUI in a dialog. All
-  of them show until the first step is taken, then those so far. A problem on that line takes precedence, and the chip takes
+  which Escape, another press on the value, one elsewhere or another step closes, in the TUI in a dialog. A value over 64 KiB
+  stays as it was written. All the chips show until the first step is taken, then those so far. A problem on that line takes precedence, and the chip takes
   precedence over inline blame. The marks follow edits: a line typed above moves them, a stop whose own line was edited loses
   its chip, and undo brings it back.
 - **Keys**, in both: Up/Down or Left/Right step, Home/End go to the first and last stop, Page keys scroll, Space opens or
@@ -512,7 +512,8 @@ any does, and **Go to Canvas** opens a closed one again as it was.
 **Save As…** over the canvas, or Ctrl+S on one from an agent, writes it as a file to keep, to commit or to send: `<name>.canvas.json`, in the project
 folder unless you say otherwise. Lenz adds that ending where it is missing, for by it Lenz knows a canvas, and asks before it
 replaces a file. The canvas in front stays the agent's own. Values from a run stay out of the file, since they may be real data
-and the file is made to be passed on; the message says how many. Examples are kept.
+and the file is made to be passed on; the message says how many. Examples are kept, and so are the agent's own words: look
+whether they repeat such a value before you pass the file on.
 
 - **Opening such a file** from anywhere shows the canvas, over the code of the folder that is open. Each stop remembers its lines
   as they were when it was saved, so it finds them again where they moved, and says **Changed since** or **Not found** where it

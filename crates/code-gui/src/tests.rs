@@ -4097,6 +4097,11 @@ fn documentation_opens_on_ctrl_q_and_on_rest_closes_and_lets_go(cx: &mut TestApp
     assert_eq!(std::fs::read(pkg.join("src/main.rs")).unwrap(), text.as_bytes());
     let b = f.view.read_with(&v, |r, _| r.doc_popup_bounds()).expect("a popup is drawn");
     assert!(b.origin.y >= tb.origin.y + px(line_h()), "below the name: {b:?}");
+    // The pointer comes into it to read or scroll: the name it covers there is not asked about, which would replace it.
+    let covered = at(4.5) + point(px(0.0), px(line_h()));
+    assert!(b.contains(&covered));
+    v.simulate_mouse_move(covered, None, Modifiers::default());
+    assert!(f.view.read_with(&v, |r, _| r.doc_rest.1.is_none()));
     v.simulate_keystrokes("escape");
     draw(&mut v);
     assert!(!shown(&mut v) && f.view.read_with(&v, |r, _| r.doc_popup_bounds().is_none()));

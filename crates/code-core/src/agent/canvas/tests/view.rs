@@ -270,6 +270,18 @@ fn a_value_from_a_run_says_so() {
     assert_eq!(key(shop()), []);
 }
 
+/// A line has room for a few hundred columns: the rest of a long value costs no frame anything. It still opens in full.
+#[test]
+fn a_long_value_is_cut_at_the_end_of_its_line() {
+    let long = "é".repeat(5000);
+    let mut canvas = shop();
+    canvas.nodes.iter_mut().find(|n| n.id == "price").unwrap().value = Some(long.clone());
+    let v = view(canvas);
+    let chip = v.chips("shop/price.py").into_iter().find(|c| c.line == 3).unwrap();
+    assert_eq!((chip.text.chars().count(), chip.text.ends_with("é…")), ("price = ".len() + 1001, true));
+    assert!(v.told("shop/price.py", 3).unwrap().contains(&long));
+}
+
 #[test]
 fn an_open_stop_lays_its_value_out() {
     let mut canvas = shop();

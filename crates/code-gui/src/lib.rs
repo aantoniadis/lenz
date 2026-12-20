@@ -3997,8 +3997,12 @@ impl ReaderView {
     fn value_at(&self, at: gpui::Point<Pixels>) -> Option<(u8, usize)> {
         #[cfg(feature = "ai")]
         if self.over_walk(at) { return None; }
+        if self.over_documentation(at) { return None; }
         self.value_hits.iter().find(|(b, ..)| b.contains(&at)).map(|&(_, pane, line)| (pane, line))
     }
+
+    /// Whether the documentation popup covers a window point: what is under it there is not the pointer's.
+    fn over_documentation(&self, at: gpui::Point<Pixels>) -> bool { self.doc_popup.as_ref().is_some_and(|d| d.bounds.contains(&at)) }
 
     /// The test run control under the pointer, as laid out now (none while a dialog is open).
     pub(crate) fn run_hovered(&self) -> Option<(u8, code_core::test_results::Control)> {
@@ -4125,6 +4129,7 @@ impl ReaderView {
         }
         #[cfg(feature = "ai")]
         if self.over_walk(gpui::point(px(x), px(y))) { return None; }
+        if self.over_documentation(gpui::point(px(x), px(y))) { return None; }
         let g = self.panes.iter().find(|g| g.text.contains(&gpui::point(px(x), px(y))))?;
         let state = self.session.state();
         let tab = state.presentation_shown(g.pane)?;
@@ -4548,11 +4553,12 @@ impl ReaderView {
             self.dispatch(Command::CloseCompletion, cx);
         }
         // The documentation popup keeps a click inside it; one elsewhere closes it (and goes on).
-        if self.doc_popup.as_ref().is_some_and(|d| d.bounds.contains(&ev.position)) {
+        if self.over_documentation(ev.position) {
             return;
         }
-        // (a press on a value shows that one, or closes it: below)
-        if self.session.state().documentation().is_some() && self.value_at(ev.position).is_none() {
+        // A press on a value shows that one, or closes it (below). With a key held it is the text's.
+        let value = self.value_at(ev.position).filter(|_| !ev.modifiers.modified());
+        if self.session.state().documentation().is_some() && value.is_none() {
             self.dispatch(Command::CloseDocumentation, cx);
         }
         let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
@@ -4598,6 +4604,13 @@ impl ReaderView {
         // A start screen row: its command, or its recent folder opened.
         if let Some(&(_, i)) = self.start_hits.iter().find(|h| h.0.contains(&ev.position)) {
             return self.run_start_item(i, window, cx);
+        }
+        // A press on a value opens all of it, or closes it, on a sticky line too; the second one of a double click is no press of its own.
+        #[cfg(feature = "ai")]
+        if let Some((pane, line)) = value && let Some(tab) = self.session.state().shown(pane).map(|t| t.id()) {
+            if pane != self.session.state().focused_pane() { self.dispatch(Command::FocusPane(pane), cx); }
+            if ev.click_count < 2 { self.dispatch(Command::ShowValue(Some((tab, line))), cx); }
+            return;
         }
         // A sticky line: its pane gets the keys and the caret goes to the line (Back returns).
         if let Some(&(_, pane, line)) = self.sticky_hits.iter().find(|h| h.0.contains(&ev.position) && self.session.state().presentation_shown(h.1).is_some_and(|tab| self.current_source_geometry(tab))) {
@@ -4738,13 +4751,6 @@ impl ReaderView {
                 self.dispatch(Command::FocusPane(pane), cx);
             }
             return self.dispatch(Command::RunTests(code_core::session::RunScope::Line(control.line)), cx);
-        }
-        // A press on a value opens all of it, or closes it; the second one of a double click is no press of its own.
-        #[cfg(feature = "ai")]
-        if let Some((pane, line)) = self.value_at(ev.position) && let Some(tab) = self.session.state().shown(pane).map(|t| t.id()) {
-            if pane != self.session.state().focused_pane() { self.dispatch(Command::FocusPane(pane), cx); }
-            if ev.click_count < 2 { self.dispatch(Command::ShowValue(Some((tab, line))), cx); }
-            return;
         }
         // A click on an annotation opens its commit.
         if let Some((pane, tab, line)) = self.annotation_at(ev.position) {

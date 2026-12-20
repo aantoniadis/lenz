@@ -352,6 +352,37 @@ fn a_value_opens_in_full() {
     assert!(f.s.disabled(CommandId::ShowValue).is_some());
 }
 
+/// It goes with what it tells of: at a step, when the Walkthrough ends, when the agent draws again and with AI Features.
+#[test]
+fn a_value_closes_when_the_walkthrough_goes_on() {
+    let mut f = paid();
+    // Both steps are on the screen in one file, so that no change of tab closes it.
+    let of = [("call", "checkout.py", 3), ("pay", "checkout.py", 4)];
+    let drawing = |value: &str| { let mut d = steps("paid", TITLE, &of); d["canvas"]["nodes"][0]["value"] = json!(value); d };
+    f.shows(drawing("3"));
+    goes(&mut f.s, Command::Walk(WalkCommand::ShowInFiles), ("checkout.py", 3));
+    let tab = f.s.state().active().unwrap().id();
+    let open = |s: &mut Session| { s.dispatch(Command::ShowValue(Some((tab, 2)))); settle(s, |s| s.state().documentation().is_some()); };
+    open(&mut f.s);
+    goes(&mut f.s, Command::Walk(WalkCommand::Step(Step::Next)), ("checkout.py", 4));
+    assert!(f.s.state().documentation().is_none(), "the next step");
+    // One that is not there yet does not come after the step.
+    f.s.dispatch(Command::ShowValue(Some((tab, 2))));
+    f.s.dispatch(Command::Walk(WalkCommand::Step(Step::Back)));
+    assert!(f.s.pending_doc.is_none() && f.s.state().documentation().is_none());
+    open(&mut f.s);
+    f.shows(drawing("4"));
+    assert!(f.s.state().documentation().is_none(), "drawn again");
+    open(&mut f.s);
+    assert!(f.s.state().documentation().unwrap().preview.doc.text.contains("= 4"));
+    f.s.dispatch(Command::Walk(WalkCommand::Close));
+    assert!(f.s.state().documentation().is_none(), "the Walkthrough ends");
+    goes(&mut f.s, Command::Walk(WalkCommand::ShowInFiles), ("checkout.py", 3));
+    open(&mut f.s);
+    f.s.dispatch(Command::SetAiFeatures(false));
+    assert!(f.s.state().documentation().is_none(), "AI Features go off");
+}
+
 #[test]
 fn the_explorer_counts_steps() {
     let mut f = in_terminal();

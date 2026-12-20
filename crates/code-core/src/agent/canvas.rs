@@ -37,6 +37,8 @@ const MAX_DOUBTS: usize = 5;
 pub const MAX_CANVASES: usize = 16;
 /// A name of so many letters tells less than the stop itself.
 const LONG: usize = 40;
+/// No line of code has room for more letters of a value at its end.
+const WIDEST: usize = 1000;
 
 /// A drawing Claude made, laid out and checked on the worker that took it, and what the user did with it.
 #[derive(Clone, Debug)]
@@ -516,7 +518,8 @@ impl CanvasView {
         for row in 0..most {
             let (Some(stop), Some((at, line, _))) = (self.stop(row), self.place(row)) else { continue };
             let Some(value) = self.value(row).filter(|_| at == file && stop.here != Here::Changed) else { continue };
-            let text = self.named_value(row, &one_row(value));
+            let shown = match value.char_indices().nth(WIDEST) { Some((end, _)) => format!("{}…", one_row(value.get(..end).unwrap_or_default())), None => one_row(value) };
+            let text = self.named_value(row, &shown);
             chips.retain(|c| c.line != line);
             chips.push(Chip { line, row, text, changed: stop.changes, from_run: stop.from_run });
         }

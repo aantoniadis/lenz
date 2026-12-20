@@ -96,6 +96,7 @@ impl Session {
         match read {
             Ok(drawn) => {
                 if open.is_none() && self.state.canvas_view(&id).is_none() { return Effect::default(); }
+                self.drop_value();
                 self.state.keep_drawn(*drawn);
                 if open.is_some() || self.state.canvas_tab(&id).is_some() { self.open_canvas(id, front); }
                 if front && self.state.tabs.iter().any(|t| t.source == path && self.state.tab_dirty(t.id)) { self.state.messages.push("The canvas shows the saved file, without your unsaved edits".into()); }
