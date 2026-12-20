@@ -432,7 +432,9 @@ permissions; Lenz changes none of them. The same in both adapters:
   change it: `pi uses <model> on this machine`, else `from <provider>`. It is on this machine when its address is: a program
   here that passes your requests on to the cloud looks the same.
 - **What an agent can do in Lenz.** One thing: show code, as the Walkthrough or the canvas below. Ask "how does checkout work?
-  show me", or "where does this value come from? show me". It reads and changes files with its own tools, as in any terminal.
+  show me", or "where does this value come from? show me". Ask for one function with the values of one case, "sketch checkout
+  for an empty cart", and each of its lines that runs gets its value. Where Lenz does not find a call the agent drew, it names the
+  line to the agent, which can look again. It reads and changes files with its own tools, as in any terminal.
   Lenz does not show its changes yet: in manual mode Claude Code asks about an edit in the terminal, although it also prints
   `Opened changes in Lenz Code`.
 - **How they find each other.** Lenz listens on a port of this machine only, and takes no request without its secret. Its own
@@ -486,11 +488,15 @@ any does, and **Go to Canvas** opens a closed one again as it was.
 - **A stop** has its name, its value and its file and line. Opened, it shows the lines of code around it in their syntax
   colours with its own lit, the agent's words, **So far** (each name's value at this point, `5.00 → 7.00` where a stop
   changed it) and **Go to Code**. In a pane from 840 pixels or 100 columns on, the words and So far of the stop you are on
-  stand in a column at the right instead. `e.g.` marks every value: it is the agent's example, not one from a run. **Changed
-  since** marks a stop whose code was edited, **Not found** one whose code is gone. Of lines that stood twice in their file Lenz
-  does not take the other for the edited one.
+  stand in a column at the right instead. **Changed since** marks a stop whose code was edited, **Not found** one whose code is
+  gone. Of lines that stood twice in their file Lenz does not take the other for the edited one.
+- **A value** is the agent's example (`e.g. 18.00`), or one the agent says a run printed (`in a run: 18.00`). Lenz cannot check
+  that, and the key under the last stop says so. An open stop shows a list or map of more than 40 columns with a line for each
+  entry, in the code's colours; where the stop changed it, what it was comes first, then `→` and what it is.
 - **In the code**, the line of the stop you are on is lit across its width, on every row when it wraps, with **▶** in the
-  gutter, and a stop's value is a chip at the end of its line (`e.g. qty = 3`): blue, or yellow where the stop changed it. All
+  gutter, and a stop's value is a chip at the end of its line (`e.g. qty = 3`): blue, or yellow where the stop changed it. A
+  press on it, or **Show Value** for the caret's line, opens all of it as an open stop shows it: in the GUI in a popup beside the line,
+  which Escape, another press on the value or one elsewhere closes, in the TUI in a dialog. All
   of them show until the first step is taken, then those so far. A problem on that line takes precedence, and the chip takes
   precedence over inline blame. The marks follow edits: a line typed above moves them, a stop whose own line was edited loses
   its chip, and undo brings it back.
@@ -505,7 +511,8 @@ any does, and **Go to Canvas** opens a closed one again as it was.
 
 **Save As…** over the canvas, or Ctrl+S on one from an agent, writes it as a file to keep, to commit or to send: `<name>.canvas.json`, in the project
 folder unless you say otherwise. Lenz adds that ending where it is missing, for by it Lenz knows a canvas, and asks before it
-replaces a file. The canvas in front stays the agent's own.
+replaces a file. The canvas in front stays the agent's own. Values from a run stay out of the file, since they may be real data
+and the file is made to be passed on; the message says how many. Examples are kept.
 
 - **Opening such a file** from anywhere shows the canvas, over the code of the folder that is open. Each stop remembers its lines
   as they were when it was saved, so it finds them again where they moved, and says **Changed since** or **Not found** where it
@@ -532,7 +539,8 @@ the end:
 - A Walkthrough: connect, hear a selection, show six steps over two files, step through them and back, edit and save a step's
   line, name the unsaved file, read its errors, go to the canvas and back, close it and disconnect.
 - A canvas: it lands while the editor has the keys, then open it, step, open, hide and show only a line with each key, go to a
-  stop's code and edit it, draw it again under the same name, close it, open it again, and open another folder.
+  stop's code, open the value there from the menu and by a press, edit the code, draw the canvas again under the same name, close
+  it, open it again, and open another folder.
 - A canvas as a file: save it from the command menu, open the file, change it on disk, go to its text and back, and open one
   that Lenz cannot show.
 - The agent panel: start, switch and close agents beside a shell; move the panel to each side and the bottom, drag its edge, step

@@ -112,7 +112,7 @@ medians were **2.33/10.45 ms**; see [validation results and frontend measurement
 - **See how code works, shown by Claude Code or pi**, off until you turn on **AI Features** in the application menu: run your own
   Claude Code or pi in a panel at the left, the right or the bottom of the window, ask "how does checkout work? show me", and the steps appear in your files, with a note beside
   each, or as a canvas in a tab of its own, which you can save as a file and open again. A way between two steps is solid where Lenz finds it in the code and hollow where
-  only the agent says so. The agent hears what you select, the errors and which files have unsaved edits. See the
+  only the agent says so. Values stand at the end of their lines; a press opens a long list or map with a line for each entry. The agent hears what you select, the errors and which files have unsaved edits. See the
   [guide](docs/tui.md#ai-features), which covers both apps.
 - **Share appearance** with Diff: theme selection, custom themes and desktop font
   preferences. Each app keeps its own documents and navigation state.
