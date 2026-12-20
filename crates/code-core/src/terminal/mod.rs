@@ -101,6 +101,13 @@ pub enum Command {
     },
 }
 
+impl Command {
+    /// Whether the adapter tells a size it laid out, which no user asked for: such a command ends nothing the user is doing.
+    pub(crate) fn measures(&self) -> bool {
+        match self { Self::Room(_) | Self::Resize { .. } => true, Self::At { command, .. } => command.measures(), _ => false }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Cell {
     pub text: String,
@@ -198,7 +205,7 @@ pub enum Side {
 /// the one used last shows.
 pub const BOTH_COLUMNS: usize = 100;
 /// The columns the agents' panel gets at a side of a `window` that wide: it keeps 30, and the rest of the window 40.
-pub(crate) fn side_columns(wanted: usize, window: usize) -> usize {
+pub fn side_columns(wanted: usize, window: usize) -> usize {
     wanted.clamp(30, window.saturating_sub(40).max(30))
 }
 
@@ -323,6 +330,10 @@ impl State {
     /// Whether `panel` is on the screen: without room for both, only the one used last is.
     pub fn visible(&self, panel: Panel, both: bool) -> bool {
         self.front(panel).shown && (both || self.panel == panel || !self.front(panel.other()).shown)
+    }
+    /// The width of the window, as the adapter told it last ([`Command::Room`]).
+    pub fn columns(&self) -> usize {
+        self.columns
     }
     pub fn any_shown(&self) -> bool {
         self.shells.shown || self.agents.shown

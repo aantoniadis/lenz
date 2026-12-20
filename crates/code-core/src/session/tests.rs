@@ -70,6 +70,21 @@ fn close_fixture(dir: &Path, name: &str) -> (Session, PathBuf, TabId) {
     s.dispatch(Command::Edit { tab, expected, edits: vec![crate::text::TextEdit { range: 0..5, text: "draft λ".into() }], kind: crate::text::EditKind::Replace });
     (s, path, tab)
 }
+/// A size the adapter tells between two key presses is nothing the user did.
+#[test]
+fn a_told_terminal_size_ends_no_undo_group() {
+    use crate::terminal::{Command as T, Id};
+    let d = tempfile::tempdir().unwrap(); write(d.path(), "type.txt", b""); let now = std::time::Instant::now();
+    let mut s = session_clock(d.path(), Arc::new(move || now)); open(&mut s, Command::OpenRetained(d.path().join("type.txt")), "type.txt"); s.enable_text_input_for_test();
+    let types = |s: &mut Session, text: &str| { s.dispatch(Command::InsertText { text: text.into(), kind: crate::text::EditKind::Typing }); };
+    types(&mut s, "a");
+    s.dispatch(Command::Terminal(T::Room(140)));
+    types(&mut s, "b");
+    s.dispatch(Command::Terminal(T::At { id: Id(1), command: Box::new(T::Resize { columns: 80, rows: 9 }) }));
+    types(&mut s, "c");
+    let tab = s.state().active().unwrap().id(); s.dispatch(Command::Undo { tab });
+    assert_eq!(source_text(s.state().current_source().unwrap()), "");
+}
 #[test]
 fn text_input_adjacent_deletion_is_one_undo_group() {
     let d = tempfile::tempdir().unwrap(); let path = write(d.path(), "delete.txt", b"abc"); let now = std::time::Instant::now();

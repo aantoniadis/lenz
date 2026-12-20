@@ -280,6 +280,8 @@ pub(crate) struct App {
     pub(crate) results_list_drag: Option<u32>,
     /// The terminal panel's share of the height while its heading is dragged.
     pub(crate) terminal_resize: Option<u32>,
+    /// The columns of the agents' panel at a side while its edge is dragged.
+    pub(crate) agent_drag: Option<u16>,
     /// The scrollbar thumb being dragged, fenced to the tab its pane showed.
     pub(crate) scrollbar_drag: Option<ScrollbarDrag>,
     /// The dragged size when the button went down: a click that does not move it remembers nothing.
@@ -359,6 +361,7 @@ impl App {
             results_drag: None,
             results_list_drag: None,
             terminal_resize: None,
+            agent_drag: None,
             scrollbar_drag: None,
             divider_from: 0,
             clicks: None,
@@ -909,8 +912,13 @@ impl App {
     /// twentieth of the height (results) or the panel (split). A hidden explorer is shown first.
     /// The share the panels at the bottom have of their room, in thousandths: as remembered, else as laid out now.
     fn terminal_share(&self) -> u32 {
-        let height = self.layout.terminal.area.height.max(self.layout.agents.area.height);
-        self.session.state().layout().terminal_permille.unwrap_or(u32::from(height) * 1000 / u32::from(self.layout.terminal.room.height.max(1)))
+        let shown = self.bottom_panel().map_or(0, |t| u32::from(t.area.height) * 1000 / u32::from(t.room.height));
+        self.session.state().layout().terminal_permille.unwrap_or(shown)
+    }
+
+    /// A panel of terminals at the bottom: only there it has a room.
+    fn bottom_panel(&self) -> Option<&crate::terminal::Geometry> {
+        [&self.layout.terminal, &self.layout.agents].into_iter().find(|t| !t.room.is_empty())
     }
 
     fn resize_panel(&mut self, panel: code_core::actions::Panel, grow: bool) {
@@ -920,7 +928,7 @@ impl App {
         match panel {
             Panel::Explorer if !self.tree_shown => { self.tree_shown = true; self.remember_explorer(); return; }
             Panel::Explorer if self.layout.tree.width == 0 => return,
-            Panel::Explorer => layout.explorer_columns = Some(step(u32::from(self.layout.tree.width), 2, 12, u32::from(self.layout.reading.right()).saturating_sub(24))),
+            Panel::Explorer => layout.explorer_columns = Some(step(u32::from(self.layout.tree.width), 2, 12, u32::from(self.layout.reading.right().saturating_sub(self.layout.tree.x)).saturating_sub(24))),
             Panel::Results => {
                 let main = self.layout.reading.union(self.layout.results);
                 let now = layout.results_permille.unwrap_or(u32::from(self.layout.results.height) * 1000 / u32::from(main.height.max(1)));
@@ -3483,7 +3491,7 @@ impl App {
             }
         }
         // A dialog opened mid-drag ends it, keeping the size from before.
-        if self.modal.is_some() { self.explorer_drag = None; self.split_drag = None; self.results_drag = None; self.results_list_drag = None; self.terminal_resize = None; self.scrollbar_drag = None; }
+        if self.modal.is_some() { self.explorer_drag = None; self.split_drag = None; self.results_drag = None; self.results_list_drag = None; self.terminal_resize = None; self.agent_drag = None; self.scrollbar_drag = None; }
         // The results heading drags the panel's share of the height.
         if self.results_drag.is_some() {
             let main = self.layout.reading.union(self.layout.results);
@@ -3504,20 +3512,39 @@ impl App {
         }
         // The terminal's heading drags its share of the height.
         if self.terminal_resize.is_some() {
-            let room = self.layout.terminal.room;
+            let room = self.bottom_panel().map(|t| t.room).unwrap_or_default();
             match event.kind {
-                MouseEventKind::Drag(MouseButton::Left) if self.session.state().terminal().any_shown() => {
+                MouseEventKind::Drag(MouseButton::Left) if !room.is_empty() => {
                     self.terminal_resize = Some((u32::from(room.bottom().saturating_sub(y)) * 1000 / u32::from(room.height.max(1))).clamp(50, 950));
                     return;
                 }
                 MouseEventKind::Up(MouseButton::Left) => {
                     let share = self.terminal_resize.take();
-                    if share != Some(self.divider_from) && self.session.state().terminal().any_shown() {
+                    if share != Some(self.divider_from) && !room.is_empty() {
                         self.dispatch(Command::SetLayout(code_core::session::Layout { terminal_permille: share, ..self.session.state().layout() }));
                     }
                     return;
                 }
                 _ => self.terminal_resize = None,
+            }
+        }
+        // The line beside the agents' panel drags its width, for as long as the panel stands at a side.
+        if self.agent_drag.is_some() {
+            match event.kind {
+                MouseEventKind::Drag(MouseButton::Left) if let Some((side, _)) = self.session.state().agent_dock() => {
+                    let area = self.layout.agents.area;
+                    self.agent_drag = Some(if side == code_core::terminal::Side::Left { x.saturating_sub(area.x) } else { area.right().saturating_sub(x + 1) });
+                    return;
+                }
+                MouseEventKind::Up(MouseButton::Left) => {
+                    let width = self.agent_drag.take().map_or(0, u32::from);
+                    if width != self.divider_from && self.session.state().agent_dock().is_some() {
+                        let agent_permille = self.session.state().agent_share(width as usize);
+                        self.dispatch(Command::SetLayout(code_core::session::Layout { agent_permille, ..self.session.state().layout() }));
+                    }
+                    return;
+                }
+                _ => self.agent_drag = None,
             }
         }
         // The boundary between split panes drags the first pane's share.
@@ -3600,6 +3627,12 @@ impl App {
         if self.modal.is_none() && event.kind == MouseEventKind::Down(MouseButton::Left) && self.on_split_boundary(x, y) {
             self.split_drag = Some(self.session.state().layout().split_permille.unwrap_or(500));
             self.divider_from = self.split_drag.unwrap_or(500);
+            self.drag = None;
+            return;
+        }
+        if self.modal.is_none() && event.kind == MouseEventKind::Down(MouseButton::Left) && self.layout.agent_edge.contains(point) {
+            self.agent_drag = Some(self.layout.agents.area.width);
+            self.divider_from = u32::from(self.layout.agents.area.width);
             self.drag = None;
             return;
         }

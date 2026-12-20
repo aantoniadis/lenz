@@ -45,6 +45,8 @@ pub(crate) struct Geometry {
     pub results_panel: Rect,
     pub results_divider: Option<u16>,
     pub activity: Rect,
+    /// The line between the agents' panel at a side and the rest of the window.
+    pub agent_edge: Rect,
     /// The canvases on screen, one for each pane that shows one.
     #[cfg(feature = "ai")]
     pub canvases: Vec<canvas::CanvasGeometry>,
@@ -553,19 +555,20 @@ impl App {
         self.show_documentation();
         for pane in 0..2 { self.session.dispatch(Command::SetNativeContext { pane, context: 1 }); }
         self.source_cache.borrow_mut().begin(self.session.state());
-        let area = frame.area();
+        let screen = frame.area();
         let palette = **self.session.state().palette();
         let p = &palette;
         let mut geometry = Geometry::default();
-        fill(frame.buffer_mut(), area, style(p.fg, p.bg));
-        if area.is_empty() {
+        fill(frame.buffer_mut(), screen, style(p.fg, p.bg));
+        if screen.is_empty() {
             self.layout = geometry;
             if let Some(modal) = &mut self.modal { modal.top = 0; }
             for command in self.source_cache.borrow_mut().finish() { self.source_redraw |= self.session.dispatch(command).repaint; }
             self.sync_prompts();
             return;
         }
-        self.draw_toolbar(frame, &mut geometry, p);
+        let area = self.draw_agents(frame, &mut geometry, screen, p);
+        self.draw_toolbar(frame, &mut geometry, row(area, 0), p);
         let mut body = Rect::new(
             area.x,
             area.y.saturating_add(1),
@@ -742,7 +745,7 @@ impl App {
             .saturating_add(u16::from(geometry.results.height > 0));
         geometry.results.height = geometry.results.height.saturating_sub(1);
         if area.height >= 2 {
-            self.draw_status(frame, &mut geometry, p);
+            self.draw_status(frame, &mut geometry, row(area, area.height - 1), p);
         }
         if self.session.state().terminal().focused() && self.modal.is_none()
             && let panel = geometry.panel(self.session.state().terminal().panel())
@@ -755,9 +758,9 @@ impl App {
             self.draw_modal(frame, &mut geometry, p);
         } else if let Some(doc) = self.session.state().documentation() {
             let popup = centered(
-                area,
-                area.width.saturating_sub(4).min(88),
-                area.height.saturating_sub(4).min(24),
+                screen,
+                screen.width.saturating_sub(4).min(88),
+                screen.height.saturating_sub(4).min(24),
             );
             frame.render_widget(Clear, popup);
             frame.render_widget(
@@ -786,8 +789,7 @@ impl App {
         self.sync_prompts();
     }
 
-    fn draw_toolbar(&self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
-        let area = row(frame.area(), 0);
+    fn draw_toolbar(&self, frame: &mut ratatui::Frame, geometry: &mut Geometry, area: Rect, p: &Palette) {
         fill(frame.buffer_mut(), area, style(p.fg, p.header_bg));
         let menu = " ☰ Menu ";
         let width = (menu.width() as u16).min(area.width);
@@ -831,8 +833,7 @@ impl App {
         }
     }
 
-    fn draw_status(&self, frame: &mut ratatui::Frame, geometry: &mut Geometry, p: &Palette) {
-        let area = row(frame.area(), frame.area().height - 1);
+    fn draw_status(&self, frame: &mut ratatui::Frame, geometry: &mut Geometry, area: Rect, p: &Palette) {
         fill(frame.buffer_mut(), area, style(p.fg, p.status_bg));
         let commands = if area.width >= 120 { " F10 Commands " } else { " F10 " };
         let commands_width = (commands.width() as u16).min(area.width);
@@ -1737,7 +1738,7 @@ impl App {
                 .min(frame.area().width as usize) as u16;
             // Above the status bar; a long group scrolls.
             let height = (choices.len() as u16 + 3).min(frame.area().height.saturating_sub(2));
-            Rect::new(frame.area().x, frame.area().y + 1.min(frame.area().height), width, height)
+            Rect::new(geometry.app_menu.x.min(frame.area().right().saturating_sub(width)), frame.area().y + 1.min(frame.area().height), width, height)
         } else if let Prompt::Context { x, y, ref entries } = modal.kind {
             // Wide enough for each row's shortcut where the terminal leaves room around it; otherwise as wide as the
             // longest label, and rows whose shortcut no longer fits drop it rather than wrap.

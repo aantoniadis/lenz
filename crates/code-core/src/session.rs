@@ -5637,14 +5637,14 @@ impl Session {
         if matches!(&input,Input::Command(Command::Save {..}|Command::SaveAs {..}|Command::ChooseReplace {..}|Command::RecheckSave {..}|Command::ConfirmRecheckedSave {..}|Command::SaveWithoutFormatting {..})) { self.cancel_close(); self.replacements.clear(); self.checkout_sources.clear(); }
         // A later semantic input supersedes a cold navigation even if it leaves the visible state unchanged
         // (Home while an End seek is pending, for example). Adapter layout/metric feedback is not user input.
-        if matches!(&input, Input::Command(command) if !matches!(command, Command::PrepareLayout { .. } | Command::PrepareProjection(_) | Command::CancelProjection { .. } | Command::ClampColumn { .. } | Command::SetTextSize { .. } | Command::SetNativeContext { .. } | Command::MeasuredReveal { .. } | Command::TakeExternal { .. })) {
+        if matches!(&input, Input::Command(command) if !matches!(command, Command::PrepareLayout { .. } | Command::PrepareProjection(_) | Command::CancelProjection { .. } | Command::ClampColumn { .. } | Command::SetTextSize { .. } | Command::SetNativeContext { .. } | Command::MeasuredReveal { .. } | Command::TakeExternal { .. }) && !matches!(command, Command::Terminal(terminal) if terminal.measures())) {
             self.layout_intents = Default::default();
             self.band_goal = None;
             self.native.cancel();
         }
         if !self.vim_group_edit && matches!(&input, Input::Command(command) if !matches!(command, Command::Edit { .. } | Command::Delete { .. } | Command::InsertText { .. }
             | Command::PrepareLayout { .. } | Command::PrepareProjection(_) | Command::CancelProjection { .. }
-            | Command::ClampColumn { .. } | Command::SetTextSize { .. } | Command::SetNativeContext { .. } | Command::MeasuredReveal { .. } | Command::TakeExternal { .. })) {
+            | Command::ClampColumn { .. } | Command::SetTextSize { .. } | Command::SetNativeContext { .. } | Command::MeasuredReveal { .. } | Command::TakeExternal { .. }) && !matches!(command, Command::Terminal(terminal) if terminal.measures())) {
             for entry in self.state.sources.buffers.values_mut() {
                 if let Some(draft) = &mut entry.draft { draft.end_group(); }
             }

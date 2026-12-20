@@ -383,7 +383,12 @@ impl Session {
                     self.state.settings.layout.agent_side = side;
                     self.save_settings();
                 }
-                return self.terminal_command(T::Show(Panel::Agents));
+                let effect = self.terminal_command(T::Show(Panel::Agents));
+                // Nothing would seem to happen there.
+                if side != Side::Bottom && self.state.terminal.columns < terminal::BOTH_COLUMNS {
+                    self.command(Command::Notice(format!("The agent panel stands there once the window is {} columns wide", terminal::BOTH_COLUMNS)));
+                }
+                return effect;
             }
             T::At { id, command } => return self.send_terminal(id, *command),
             T::New => {
@@ -1290,6 +1295,11 @@ mod tests {
         }
         assert_eq!(room(&mut s, 99), None);
         assert_eq!((s.state.bottom_panels(true), s.disabled(CommandId::WidenAgentPanel)), ([false, true], Some("The window is too narrow for a panel at its side")));
+        for (id, says) in [(CommandId::AgentPanelBottom, false), (CommandId::AgentPanelRight, true)] {
+            s.state.messages.clear();
+            run(&mut s, id);
+            assert_eq!(s.status_message().contains("once the window is 100 columns wide"), says);
+        }
         // What is dragged to is what comes back.
         for columns in [100, 137, 180, 333] {
             room(&mut s, columns);

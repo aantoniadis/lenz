@@ -2,22 +2,38 @@ use super::*;
 use code_core::terminal::{self, Command as T, Panel};
 
 impl App {
-    /// The Terminal panel and the agents', side by side at the bottom or, where there is no room for two, the one used last.
+    /// The agents' panel at the side it is moved to, with the whole height of the `screen`; returns what is left of it for the rest.
+    pub(super) fn draw_agents(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, screen: Rect, p: &Palette) -> Rect {
+        let columns = usize::from(screen.width);
+        if self.session.state().terminal().columns() != columns { self.session.dispatch(Command::Terminal(T::Room(columns))); }
+        let Some((side, width)) = self.session.state().agent_dock() else { return screen };
+        let width = self.agent_drag.map_or(width, |dragged| terminal::side_columns(dragged.into(), columns)) as u16;
+        let left = side == terminal::Side::Left;
+        let area = Rect { x: if left { screen.x } else { screen.right() - width }, width, ..screen };
+        // The line between belongs to the rest: the cell to drag.
+        let edge = Rect { x: if left { area.right() } else { area.x - 1 }, width: 1, ..screen };
+        for y in edge.top()..edge.bottom() { frame.buffer_mut()[(edge.x, y)].set_symbol("│").set_style(style(p.border, p.bg)); }
+        geometry.agent_edge = edge;
+        if let Some(resized) = self.draw_terminal(frame, geometry, Panel::Agents, area, p) { self.session.dispatch(Command::Terminal(resized)); }
+        Rect { x: if left { edge.right() } else { screen.x }, width: screen.width - width - 1, ..screen }
+    }
+
+    /// The panels at the bottom: the Terminal panel and, unless it stands at a side, the agents', side by side or the one used last.
     pub(super) fn draw_terminals(&mut self, frame: &mut ratatui::Frame, geometry: &mut Geometry, body: &mut Rect, p: &Palette) {
         let terminal = self.session.state().terminal();
-        if !terminal.any_shown() { return; }
+        let shown = self.session.state().bottom_panels(body.height >= 6);
+        if shown == [false; 2] { return; }
+        let used = terminal.in_use() && Panel::ALL.into_iter().zip(shown).any(|(panel, shown)| shown && panel == terminal.panel());
         // A third of the room, or the share dragged or remembered (shared with the GUI); the files keep 3 rows.
-        let height = if body.height < 6 { if terminal.in_use() { body.height } else { 0 } } else {
+        let height = if body.height < 6 { if used { body.height } else { 0 } } else {
             match self.terminal_resize.or(self.session.state().layout().terminal_permille) {
                 Some(k) => (((u32::from(body.height) * k + 500) / 1000) as u16).clamp(3, body.height - 3),
                 None => (body.height / 3).max(3),
             }
         };
-        (geometry.terminal.room, geometry.agents.room) = (*body, *body);
-        let both = usize::from(body.width) >= terminal::BOTH_COLUMNS && body.height >= 6;
+        for (panel, shown) in Panel::ALL.into_iter().zip(shown) { if shown { geometry.panel_mut(panel).room = *body; } }
         let area = Rect::new(body.x, body.bottom().saturating_sub(height), body.width, height);
         body.height = body.height.saturating_sub(height);
-        let shown = Panel::ALL.map(|panel| terminal.visible(panel, both));
         let left = if shown == [true, true] { area.width / 2 } else { 0 };
         if left > 0 {
             for y in area.y..area.bottom() { frame.buffer_mut()[(area.x + left, y)].set_symbol("│").set_style(style(p.border, p.bg)); }
@@ -42,7 +58,8 @@ impl App {
         fill(frame.buffer_mut(), area, style(p.fg, p.bg));
         let (hide, new) = match panel { Panel::Shells => (CommandId::ShowTerminal, CommandId::NewTerminal), Panel::Agents => (CommandId::ShowAgentPanel, CommandId::StartAgent) };
         let mut x = area.right();
-        for (id,short,long) in [(CommandId::StopTerminal,"!","Stop"), (CommandId::CloseTerminal,"×","Close"), (hide,"_","Hide"), (new,"+","+ New"), (CommandId::NextTerminal,">",">"), (CommandId::PreviousTerminal,"<","<")] {
+        let dock = (panel == Panel::Agents).then_some((CommandId::MoveAgentPanel,"⇄","Move"));
+        for (id,short,long) in [(CommandId::StopTerminal,"!","Stop"), (CommandId::CloseTerminal,"×","Close"), (hide,"_","Hide")].into_iter().chain(dock).chain([(new,"+","+ New"), (CommandId::NextTerminal,">",">"), (CommandId::PreviousTerminal,"<","<")]) {
             let label = if area.width >= 64 { long } else { short };
             let width = (label.width() as u16 + 1).min(x.saturating_sub(area.x));
             if width == 0 { break; }
@@ -103,7 +120,9 @@ impl App {
                 line(frame.buffer_mut(),cells,tab.error().unwrap_or(tab.status()),style(if tab.error().is_some() { p.error } else { p.dim },p.bg));
             }
         } else if panel == Panel::Agents {
-            for (row,id) in (cells.y..cells.bottom()).zip([CommandId::StartClaudeCode, CommandId::StartPi]) {
+            let (agents,mut row) = ([CommandId::StartClaudeCode, CommandId::StartPi],cells.y);
+            for (n,id) in agents.into_iter().enumerate() {
+                if row >= cells.bottom() { break; }
                 let Some((icon,name)) = id.agent() else { continue };
                 let (label,off) = (format!("[ {} {name:<11} ]",icon.glyph),self.session.disabled(id));
                 let button = Rect::new(cells.x,row,label.width() as u16,1).intersection(cells);
@@ -112,7 +131,15 @@ impl App {
                 if off.is_none() && !sign.is_empty() { line(frame.buffer_mut(),sign,&icon.glyph.to_string(),style(icon.color_on(p,p.bg),p.bg)); }
                 if !button.is_empty() { geometry.controls.push((id,button)); }
                 let rest = Rect::new(button.right(),row,cells.right() - button.right(),1);
-                if let Some(why) = off { line(frame.buffer_mut(),rest,&code_core::chrome::ellipsize(&format!(" {why}"),rest.width as usize),style(p.fg,p.bg)); }
+                row += 1;
+                let Some(why) = off else { continue };
+                // Why not, beside the button or, where it does not fit there, below it while the next agents keep their rows.
+                let below = if why.width() < rest.width as usize { Vec::new() } else { wrap_text(why,cells.width.saturating_sub(2).into()) };
+                if below.is_empty() || below.len() + agents.len() - n - 1 > usize::from(cells.bottom() - row) {
+                    line(frame.buffer_mut(),rest,&code_core::chrome::ellipsize(&format!(" {why}"),rest.width as usize),style(p.fg,p.bg));
+                } else {
+                    for text in below { line(frame.buffer_mut(),Rect::new(cells.x,row,cells.width,1),&format!("  {text}"),style(p.fg,p.bg)); row += 1; }
+                }
             }
         } else { line(frame.buffer_mut(),cells,"Terminal · + New · F10 commands",style(p.dim,p.bg)); }
         let columns = (cells.width as usize).clamp(2, 512);
