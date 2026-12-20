@@ -464,6 +464,75 @@ fn gui_the_switch_shows_the_code_as_it_will_be(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn gui_a_switch_moves_the_stops_and_ends_as_a_still_canvas(cx: &mut TestAppContext) {
+    // The frame that was asked for, if any: whether it asks for another, and how far the canvas is on its way.
+    let next = |v: &mut VisualTestContext| v.update(|window, cx| window.simulate_next_frame(cx)) > 0;
+    let frame = |v: &mut VisualTestContext, f: &Fixture| { next(v); let l = canvas(v, f); (next(v), l.moving.map(|m| m.done())) };
+    let after = |cx: &mut TestAppContext, ms: u64| cx.executor().advance_clock(std::time::Duration::from_millis(ms));
+    for drawing in [split(), checkout()] {
+        let (f, mut v, root) = shown(cx, drawing);
+        v.simulate_resize(size(px(900.0), px(700.0)));
+        frame(&mut v, &f);
+        assert_eq!(frame(&mut v, &f), (false, None), "still before");
+        v.simulate_keystrokes("down s");
+        let (asks, done) = frame(&mut v, &f);
+        assert!(asks && done == Some(0.0), "{done:?}");
+        after(cx, 60);
+        let first = canvas(&mut v, &f);
+        let (asks, done) = frame(&mut v, &f);
+        assert!(asks && done.is_some_and(|d| (0.3..0.4).contains(&d)), "{done:?}");
+        after(cx, 60);
+        // A stop in both comes nearer to its place, one that is new is in it from the start.
+        let second = canvas(&mut v, &f);
+        let far = |l: &CanvasLayout| (0..l.chart.stops.len() + l.chart.cards.len()).map(|n| l.moving.as_ref().unwrap().from(n)).collect::<Vec<_>>();
+        let (a, b) = (far(&first), far(&second));
+        assert!(a.iter().any(Option::is_some) && a.iter().any(Option::is_none) && a.len() == b.len());
+        for (a, b) in a.iter().zip(&b) {
+            assert_eq!(a.is_some(), b.is_some());
+            if let (Some(a), Some(b)) = (a, b) { assert!(b.0.abs() <= a.0.abs() && b.1.abs() <= a.1.abs() && (b.0 != a.0 || a.0 == 0.0) && (b.1 != a.1 || a.1 == 0.0), "{a:?} {b:?}"); }
+        }
+        assert!(a.iter().flatten().any(|a| *a != (0.0, 0.0)), "something moves: {a:?}");
+        // The end is the still canvas, and no frame comes after it.
+        after(cx, 61);
+        assert_eq!(frame(&mut v, &f), (false, None));
+        assert_eq!(frame(&mut v, &f), (false, None));
+
+        // Another input ends it at once: a key, the wheel, a press, which goes where the stop will be.
+        for end in 0..3 {
+            v.simulate_keystrokes("s");
+            assert!(frame(&mut v, &f).0);
+            let l = canvas(&mut v, &f);
+            match end {
+                0 => v.simulate_keystrokes("down"),
+                1 => v.simulate_event(gpui::ScrollEvent { position: l.body.center(), delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-5.0))), ..Default::default() }),
+                _ => { let at = l.place(l.chart.stops[0].mark.area).center(); v.simulate_click(at - gpui::point(px(l.chart.stops[0].side.map_or(0.0, |_| l.placed.across)), px(0.0)), Modifiers::default()); assert_eq!(state(&v, &f).0, l.chart.stops[0].row); }
+            }
+            assert_eq!(frame(&mut v, &f), (false, None), "{end}");
+        }
+        // A new switch starts from where the last one led to.
+        v.simulate_keystrokes("s");
+        frame(&mut v, &f);
+        after(cx, 100);
+        v.simulate_keystrokes("s");
+        assert_eq!(frame(&mut v, &f), (true, Some(0.0)));
+
+        // Off, the switch is one frame.
+        after(cx, 200);
+        assert_eq!(frame(&mut v, &f), (false, None));
+        f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::Animations, w, cx));
+        v.simulate_keystrokes("s");
+        assert_eq!(frame(&mut v, &f), (false, None));
+        // On again, what the user turned to meanwhile does not move: only a switch does.
+        f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::Animations, w, cx));
+        assert_eq!(frame(&mut v, &f), (false, None));
+        v.simulate_keystrokes("home end space");
+        v.simulate_resize(size(px(700.0), px(500.0)));
+        assert_eq!(frame(&mut v, &f), (false, None));
+        unchanged(cx, &f, &root);
+    }
+}
+
+#[gpui::test]
 fn gui_a_map_is_walked_pressed_and_scrolled_to_both_sides(cx: &mut TestAppContext) {
     let (f, mut v, root) = shown(cx, checkout());
     let on = |v: &VisualTestContext| f.view.read_with(v, |r, _| { let c = r.session().state().canvas().unwrap(); c.node(c.at()).unwrap().id.clone() });

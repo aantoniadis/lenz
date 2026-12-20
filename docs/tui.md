@@ -528,6 +528,9 @@ both menus shows the other. It opens with Now, and as a canvas, not as a Walkthr
 - **A planned way** has holes (`╏` in the TUI), since no code holds it. Lenz never shows one as confirmed.
 - The stop you are on stays where it is on the screen when both have it, and what you opened and hid stays too. Drawn again by the
   agent, the canvas stays in the one you are in. Expand All, Collapse All and Show All act on both, and a saved file holds both.
+- **In the GUI** the switch takes 180 ms: what goes away fades, what is new comes out, and the stops in both move to their places. The
+  next key, press or turn of the wheel ends that at once. **Animations** in the View menu turns it off; Lenz cannot read a desktop's
+  own setting for less motion. The TUI shows the other state at once and has no such setting.
 
 **Save As…** over the canvas, or Ctrl+S on one from an agent, writes it as a file to keep, to commit or to send: `<name>.canvas.json`, in the project
 folder unless you say otherwise. Lenz adds that ending where it is missing, for by it Lenz knows a canvas, and asks before it

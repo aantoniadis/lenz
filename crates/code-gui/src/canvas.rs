@@ -18,6 +18,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+pub(super) mod motion;
+
 /// The page's measures that the core's do not have, at the editor's default font size: its left, right and top padding, the
 /// header's rows and what stands between them.
 const LEFT: f32 = 30.;
@@ -153,6 +155,8 @@ pub(super) struct CanvasLayout {
     pub placed: Placed,
     /// The stop the user is on.
     at: usize,
+    /// On its way here from another of its states. Everything above is as at the end of that.
+    pub(super) moving: Option<motion::Moving>,
 }
 
 impl CanvasLayout {
@@ -198,15 +202,25 @@ impl ReaderView {
 
     /// The canvases on screen. Of one that shows no more only its scroll is kept, and of a closed one nothing.
     pub(super) fn canvas_layouts(&mut self, cx: &mut Context<Self>) -> Vec<CanvasLayout> {
-        let (mut kept, widths) = (std::mem::take(&mut self.canvases), std::mem::take(&mut self.canvas_widths));
+        let (mut kept, widths, mut motions) = (std::mem::take(&mut self.canvases), std::mem::take(&mut self.canvas_widths), std::mem::take(&mut self.canvas_motions));
+        let now = self.session.state().animations().then(|| cx.background_executor().now());
         let panes = self.canvas_panes();
+        motions.retain(|id, _| panes.iter().any(|(_, shown, _)| shown.tab == *id));
         kept.retain(|id, page| { if panes.iter().all(|(_, shown, _)| shown.tab != *id) { page.rest(); } self.session.state().tabs().iter().any(|t| t.id() == *id) });
         let m = Letters::new(cx.text_system().clone(), self.font.clone(), self.char_w, font_size() / 13., widths);
         let keys = self.result_keys();
-        let out = panes.into_iter().map(|(pane, shown, bounds)| CanvasLayout::new(&m, kept.entry(shown.tab).or_default(), (pane, shown, bounds), keys && pane == self.session.state().focused_pane())).collect();
-        (self.canvases, self.canvas_widths) = (kept, m.into_widths());
+        let out = panes.into_iter().map(|(pane, shown, bounds)| {
+            let (view, focused) = (shown.view, keys && pane == self.session.state().focused_pane());
+            let mut l = CanvasLayout::new(&m, kept.entry(shown.tab).or_default(), (pane, shown, bounds), focused);
+            if !l.states.is_empty() { l.moving = motions.entry(l.tab).or_default().step(&l, view, now); }
+            l
+        }).collect();
+        (self.canvases, self.canvas_widths, self.canvas_motions) = (kept, m.into_widths(), motions);
         out
     }
+
+    /// Ends every way of a canvas to another state: what the user does next is done on what shows then.
+    pub(super) fn canvas_rest(&mut self) { for motion in self.canvas_motions.values_mut() { motion.rest(); } }
 
     /// A key while a canvas has them that only moves the page; the others are the core's.
     pub(super) fn canvas_page(&mut self, name: &str, cx: &mut Context<Self>) -> bool {
@@ -224,6 +238,7 @@ impl ReaderView {
     /// The wheel over a canvas scrolls it, to its ends. `false` outside of all of them.
     pub(super) fn canvas_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) -> bool {
         let Some(l) = self.canvas_layouts(cx).into_iter().find(|l| l.bounds.contains(&ev.position)) else { return false };
+        self.canvas_rest();
         let (across, by) = match ev.delta { ScrollDelta::Pixels(p) => (-f32::from(p.x), -f32::from(p.y)), ScrollDelta::Lines(p) => (-p.x * 3. * line_h(), -p.y * 3. * line_h()) };
         self.canvas_scroll(&l, by, cx);
         if self.canvases.get_mut(&l.tab).is_some_and(|page| page.scroll_across(across, l.placed.most_across)) { cx.notify(); }
@@ -236,6 +251,7 @@ impl ReaderView {
         let Some(l) = self.canvas_layouts(cx).into_iter().find(|l| l.bounds.contains(&ev.position)) else { return false };
         if l.pane != self.session.state().focused_pane() { self.dispatch(Command::FocusPane(l.pane), cx); }
         cx.notify();
+        self.canvas_rest();
         let hit = l.hit(ev.position).map(|h| h.1);
         let Some((page, view)) = self.canvases.get_mut(&l.tab).zip(self.session.state().canvas_of(l.tab)) else { return true };
         let acts = page.press(hit, ev.click_count, view, &l.chart);
@@ -264,7 +280,7 @@ impl ReaderView {
 impl CanvasLayout {
     fn new(m: &Letters, page: &mut Page, (pane, shown, bounds): (u8, CanvasPane<'_>, Bounds<Pixels>), focused: bool) -> CanvasLayout {
         let (view, wide) = (shown.view, f32::from(bounds.size.width));
-        let mut l = CanvasLayout { pane, tab: shown.tab, bounds, focused, zoom: m.zoom, title: Vec::new(), said: Vec::new(), buttons: Vec::new(), states: Vec::new(), body: bounds, chart: Rc::default(), placed: Placed::default(), at: view.at() };
+        let mut l = CanvasLayout { pane, tab: shown.tab, bounds, focused, zoom: m.zoom, title: Vec::new(), said: Vec::new(), buttons: Vec::new(), states: Vec::new(), body: bounds, chart: Rc::default(), placed: Placed::default(), at: view.at(), moving: None };
         l.header(m, &shown.title(), view, shown.file);
         l.chart = page.chart(view, [wide, m.zoom, m.char_w], || chart(view, wide, &Sheet::window(m.zoom), m));
         l.placed = page.place(view, &l.chart, f32::from(l.body.size.height), LEFT * m.zoom);
@@ -501,21 +517,18 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, mono: &Font, inks: &Inks,
     let body = flat(l.body);
     if l.placed.scroll > 0. { lenz_gpui::fill(window, x, body.1, w, 1., h.edge); }
     window.with_content_mask(Some(gpui::ContentMask { bounds: rect(body.0, body.1, body.2, body.3) }), |window| {
-        let page = (body.0, body.1 - l.placed.scroll);
-        let shown = |top: f32, end: f32| end >= l.placed.scroll - 8. * z && top <= l.placed.scroll + body.3 + 8. * z;
-        for t in l.chart.tracks.iter().filter(|t| shown(t.top, t.end)) {
-            let (wide, color) = match t.hue.and_then(|hue| h.line.get(usize::from(hue))) { Some(color) => (8. * z, *color), None => (5. * z, h.soft) };
-            track(window, (page.0 + t.x - wide / 2., page.1 + t.top - wide / 2., wide, t.end - t.top + wide), wide, color, t.sure, h.ground);
+        if let Some(moving) = &l.moving {
+            let (chart, placed, rests, cover) = moving.under(l);
+            ways(window, body, &h, chart, placed, z);
+            stops(window, cx, &mut b, body, l, (chart, placed), None, &|n| rests(n).then_some((0., 0.)));
+            window.paint_quad(gpui::fill(rect(body.0, body.1, body.2, body.3), gpui::Hsla { a: cover, ..lenz_gpui::color(h.ground) }));
+            stops(window, cx, &mut b, body, l, (&l.chart, &l.placed), None, &|n| moving.from(n));
+        } else {
+            // A map's stop lies on its ways, so what the pointer raises comes before them.
+            for stop in l.chart.stops.iter().filter(|s| s.side.is_some() && hot == Some(l.ground(s))) { let (x, y, w, high) = flat(l.ground(stop)); rounded(window, x, y, w, high, 10. * z, raised(&h)); }
+            ways(window, body, &h, &l.chart, &l.placed, z);
+            stops(window, cx, &mut b, body, l, (&l.chart, &l.placed), hot, &|_| Some((0., 0.)));
         }
-        // A map's stop lies on its ways, so what the pointer raises comes before them.
-        let map = (page.0 - l.placed.across, page.1);
-        for stop in l.chart.stops.iter().filter(|s| s.side.is_some() && hot == Some(l.ground(s))) { let (x, y, w, high) = flat(l.ground(stop)); rounded(window, x, y, w, high, 10. * z, raised(&h)); }
-        for of in l.chart.routes.chunk_by(|a, b| (a.hue, a.again, a.sure) == (b.hue, b.again, b.sure)) {
-            let Some(first) = of.first() else { continue };
-            let (wide, color) = line_of(&h, first.hue, first.again);
-            routes(window, map, of, (wide * z, color), h.ground, z);
-        }
-        for stop in l.chart.stops.iter().chain(&l.chart.cards).filter(|s| shown(s.top, s.top + s.high)) { stop_at(window, cx, &mut b, if stop.side.is_some() { map } else { page }, l, stop, hot); }
         let side = body.1 - l.placed.side + 5. * z;
         if let Some(a) = l.chart.side_card { panel(window, body.0 + a.x, side + a.y, a.w, a.h, 12. * z, h.raised, Some(h.edge)); }
         for p in &l.chart.side { b.piece(window, cx, (body.0 + p.area.x, side + p.area.y), p, h.ground); }
@@ -526,6 +539,31 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, mono: &Font, inks: &Inks,
     if l.placed.key == l.placed.high && l.placed.most > 0. { lenz_gpui::fill(window, x, foot, w, 1., h.edge); }
     window.with_content_mask(Some(gpui::ContentMask { bounds: rect(body.0, body.1, body.2, y + high - body.1) }), |window| for k in &l.chart.key { key(window, cx, &mut b, (body.0, foot), k); });
     if l.placed.most > 0. { lenz_gpui::popup::scrollbar(window, body.0, body.1, body.2, body.3, lenz_gpui::popup::Scrolled { total: (l.placed.most + body.3) as usize, first: l.placed.scroll as usize, visible: body.3 as usize }, &inks.p); }
+}
+
+/// The lines of a chart in `body`.
+fn ways(window: &mut Window, body: Flat, h: &Hues, chart: &Chart, placed: &Placed, z: f32) {
+    let page = (body.0, body.1 - placed.scroll);
+    for t in chart.tracks.iter().filter(|t| t.end >= placed.scroll - 8. * z && t.top <= placed.scroll + body.3 + 8. * z) {
+        let (wide, color) = match t.hue.and_then(|hue| h.line.get(usize::from(hue))) { Some(color) => (8. * z, *color), None => (5. * z, h.soft) };
+        track(window, (page.0 + t.x - wide / 2., page.1 + t.top - wide / 2., wide, t.end - t.top + wide), wide, color, t.sure, h.ground);
+    }
+    for of in chart.routes.chunk_by(|a, b| (a.hue, a.again, a.sure) == (b.hue, b.again, b.sure)) {
+        let Some(first) = of.first() else { continue };
+        let (wide, color) = line_of(h, first.hue, first.again);
+        routes(window, (page.0 - placed.across, page.1), of, (wide * z, color), h.ground, z);
+    }
+}
+
+/// The stops of a chart in `body`, then its cards: those that `by` says how far from their places to paint.
+#[allow(clippy::too_many_arguments)]
+fn stops(window: &mut Window, cx: &mut App, b: &mut Brush<'_>, body: Flat, l: &CanvasLayout, (chart, placed): (&Chart, &Placed), hot: Option<Bounds<Pixels>>, by: &dyn Fn(usize) -> Option<(f32, f32)>) {
+    for (n, stop) in chart.stops.iter().chain(&chart.cards).enumerate() {
+        let Some((x, y)) = by(n) else { continue };
+        let top = stop.top + y - placed.scroll;
+        if top + stop.high < -8. * b.zoom || top > body.3 + 8. * b.zoom { continue; }
+        stop_at(window, cx, b, (body.0 + x - if stop.side.is_some() { placed.across } else { 0. }, body.1 + y - placed.scroll), l, stop, hot);
+    }
 }
 
 /// The ground of a stop under the pointer.

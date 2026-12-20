@@ -124,6 +124,27 @@ fn a_walkthrough_beside_its_canvas_ends_with_the_switch() {
 }
 
 #[test]
+fn animations_are_a_setting_of_the_app_that_has_them() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = session(d.path());
+    let (id, set) = (CommandId::Animations, |s: &mut Session, on: bool| { s.dispatch(Command::SetAnimations(on)); });
+    assert!(s.state().hidden(id), "without AI Features nothing moves");
+    s.state.settings.ai_features = true;
+    assert_eq!((id.group(), s.disabled(id), s.state().animations()), (crate::actions::CommandGroup::Appearance, Some("The terminal has no animations"), false));
+    s.can_animate();
+    assert_eq!((s.disabled(id), s.state().animations(), s.actions().iter().find(|a| a.id == id).and_then(|a| a.on)), (None, true, Some(true)), "on until it is turned off");
+    assert_eq!(s.action(id), crate::actions::CatalogAction::Command(Command::SetAnimations(false)));
+    set(&mut s, false);
+    assert!(!s.state().animations());
+    let saved = d.path().join("state/lenz-code/settings.json");
+    settle(&mut s, |_| std::fs::read_to_string(&saved).is_ok_and(|text| text.contains("\"animations\": false") || text.contains("\"animations\":false")));
+    drop(s);
+    let mut again = session(d.path());
+    again.can_animate();
+    assert!(!again.state().animations());
+}
+
+#[test]
 fn a_map_opens_as_a_canvas_and_stays_where_the_user_walks_it() {
     let mut f = cart();
     f.s.dispatch(Command::Terminal(T::New));

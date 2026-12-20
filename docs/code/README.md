@@ -660,6 +660,9 @@ Choose **Change theme** from ☰ (or Find Action). The chooser works like Diff: 
 
 **File Icons** in the View menu shows or hides file-type icons beside file names in the explorer, tabs and results; the choice is remembered and shared with the terminal editor, where the icons are Nerd Font glyphs.
 
+**Animations**, beside it while AI Features are on, says whether a canvas moves when it switches between
+[Now and After](../tui.md#ai-features). It is on at first and remembered; the terminal editor has no animations.
+
 Text edits stay in drafts until Save; explicit file operations and Git checkout can change files on disk. Lenz Code shares Diff's theme choice in
 `$XDG_CONFIG_HOME/lenz/appearance.json`, user themes in `lenz/themes`, and font preferences
 (`[gui] font_family`, `font_size`, `reading_font`) in `lenz/settings.toml`.

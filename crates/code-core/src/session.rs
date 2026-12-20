@@ -668,6 +668,7 @@ pub enum Command {
     SetAutoCompletion(bool),
     /// Whether files show their file-type icons (Nerd Font glyphs in a terminal); remembered.
     SetFileIcons(bool),
+    SetAnimations(bool),
     /// Copy the active file's path (relative to the open folder), with `:line` of the caret when `line`.
     CopyPath { line: bool },
     /// Copy the qualified name of the declaration at the caret (`Foo::Bar::Baz#foo_method`), else `path:line`.
@@ -1122,6 +1123,7 @@ pub enum CommandId {
     AutoCompletion,
     /// File-type icons beside file names; remembered.
     FileIcons,
+    Animations,
     /// Inlay hints naming types; remembered.
     InlayTypes,
     /// Inlay hints naming parameters; remembered.
@@ -1310,7 +1312,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 334] = [
+    pub const ALL: [CommandId; 335] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1522,6 +1524,7 @@ impl CommandId {
         Self::SaveWithoutFormatting,
         Self::AutoCompletion,
         Self::FileIcons,
+        Self::Animations,
         Self::InlayTypes,
         Self::InlayParameters,
         Self::SemanticHighlighting,
@@ -1885,6 +1888,7 @@ impl CommandId {
             Self::ShowCommitDiff => "Show Diff",
             Self::CopyRevision => "Copy Revision",
             Self::FileIcons => "File Icons",
+            Self::Animations => "Animations",
             Self::InlayTypes => "Inlay Hints: Types",
             Self::InlayParameters => "Inlay Hints: Parameter Names",
             Self::SemanticHighlighting => "Semantic Highlighting",
@@ -2362,6 +2366,8 @@ pub struct Effect {
 pub struct State {
     /// A host app's view of the session (Lenz SQL); `None` for Lenz Code's own.
     host: Option<crate::host::Host>,
+    /// The app can animate: it is the window.
+    animates: bool,
     /// The SQL context the host supplies per file.
     host_sql: std::collections::HashMap<PathBuf, HostSql>,
     /// The host's marked range (the running statement) and its file.
@@ -3529,6 +3535,7 @@ impl State {
             CommandId::DocumentationOnHover => Some(self.settings.documentation_on_hover),
             CommandId::AutoCompletion => Some(self.settings.auto_completion),
             CommandId::FileIcons => Some(self.settings.file_icons),
+            CommandId::Animations => Some(self.animations()),
             CommandId::AnnotateBlame => Some(self.active().is_some_and(|t| t.annotating())),
             CommandId::InlineBlame => Some(self.settings.inline_blame),
             CommandId::AiFeatures => Some(self.settings.ai_features),
@@ -3652,6 +3659,8 @@ impl State {
     }
 
     /// Whether files show their file-type icons (the setting; a terminal may override it at startup).
+    /// Whether a canvas moves when it shows another of its states.
+    pub fn animations(&self) -> bool { self.animates && self.settings.animations }
     pub fn file_icons(&self) -> bool {
         self.settings.file_icons
     }
@@ -4061,6 +4070,8 @@ impl Session {
         self.projections.ready(pane).filter(|b| projection_current(&self.state, &b.request))
     }
     pub fn new(config: Config) -> Self { Self::with_text_input(config, false) }
+    /// Says that the app can animate; the terminal cannot.
+    pub fn can_animate(&mut self) { self.state.animates = true; }
     /// The adapter supplies its validated native input capability once at construction.
     pub fn with_text_input(config: Config, text_input_enabled: bool) -> Self {
         // tests and other configurations keep their state apart, this store too
@@ -4113,6 +4124,7 @@ impl Session {
             canvas_env: Default::default(),
             state: State {
                 host: None,
+                animates: false,
                 host_sql: Default::default(),
                 host_mark: None,
                 host_status: String::new(),
@@ -4658,6 +4670,7 @@ impl Session {
             CommandId::CallHierarchyCallers | CommandId::CallHierarchyCallees if self.state.results.as_ref().and_then(|r| r.hierarchy.as_ref()).is_some_and(|h| !h.direction.is_type()) => None,
             CommandId::TypeHierarchySupertypes | CommandId::TypeHierarchySubtypes if self.state.results.as_ref().and_then(|r| r.hierarchy.as_ref()).is_some_and(|h| h.direction.is_type()) => None,
             CommandId::DocumentationOnHover | CommandId::FileIcons | CommandId::AutoCompletion => None,
+            CommandId::Animations => (!self.state.animates).then_some("The terminal has no animations"),
             CommandId::InlayTypes | CommandId::InlayParameters | CommandId::SemanticHighlighting => None,
             CommandId::CopyExplorerName | CommandId::CopyExplorerFullPath | CommandId::CopyExplorerRelativePath => self.explorer_path().is_none().then_some("Highlight a file or folder in the explorer"),
             CommandId::CopyExplorerEntry => self.relocate_target().is_none().then_some("Highlight a file or folder in the explorer"),
@@ -7274,6 +7287,11 @@ impl Session {
             Command::SetAutoCompletion(on) => self.set_auto_completion(on),
             Command::SetDocumentationOnHover(on) => {
                 self.state.settings.documentation_on_hover = on;
+                self.save_settings();
+                Effect { repaint: true, copy: None, ..Effect::default() }
+            }
+            Command::SetAnimations(on) => {
+                self.state.settings.animations = on;
                 self.save_settings();
                 Effect { repaint: true, copy: None, ..Effect::default() }
             }
@@ -12766,6 +12784,8 @@ struct Settings {
     auto_completion: bool,
     /// File-type icons beside file names (Nerd Font glyphs in a terminal).
     file_icons: bool,
+    /// In the window, a canvas moves from one of its states to the other.
+    animations: bool,
     /// Long lines wrap at the pane's width.
     soft_wrap: bool,
     relative_line_numbers: bool,
@@ -12821,7 +12841,7 @@ struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, keymap: KeymapPreset::IntelliJ, keybindings: Default::default(), ai_features: false }
+        Self { favorite_branches: Default::default(), persistent_index: true, folders_first: true, documentation_on_hover: true, auto_completion: true, file_icons: true, animations: true, soft_wrap: false, relative_line_numbers: false, always_select_opened_file: false, inline_blame: false, mac_word_motion: false, save_on_leave: false, name_letter_search: false, rank_nearby_files: false, open_diff_on_mismatch: true, vim_enabled: false, sticky_scroll: true, breadcrumbs: true, hierarchy_markers: true, inlay_types: true, inlay_parameters: true, semantic_highlighting: true, split: None, layout: Layout::default(), projects: Default::default(), sql_dialects: Default::default(), duckdb_executable: None, keymap: KeymapPreset::IntelliJ, keybindings: Default::default(), ai_features: false }
     }
 }
 
