@@ -392,7 +392,8 @@ impl CanvasView {
     pub fn new(canvas: Arc<Canvas>, layout: Layout, marks: Marks) -> CanvasView {
         let asked = canvas.asked.as_ref().and_then(|id| layout.order.iter().position(|i| canvas.nodes.get(*i).is_some_and(|n| n.id == *id)));
         let kept = kept(&canvas, &marks, |i| canvas.nodes.get(i)?.at.as_ref().map(|at| at.lines));
-        CanvasView { kept, canvas, layout, marks, snippets: Vec::new(), values: Vec::new(), titles: Vec::new(), paints: Paints::default(), wants: true, at: asked.unwrap_or(0), stepping: false, open: HashSet::new(), closed: false, hidden: HashSet::new(), state: 0, elsewhere: Vec::new(), away: Away::default(), generation: 0 }
+        let at = asked.or_else(|| (0..layout.order.len()).min_by_key(|row| layout.turn(*row))).unwrap_or(0);
+        CanvasView { kept, canvas, layout, marks, snippets: Vec::new(), values: Vec::new(), titles: Vec::new(), paints: Paints::default(), wants: true, at, stepping: false, open: HashSet::new(), closed: false, hidden: HashSet::new(), state: 0, elsewhere: Vec::new(), away: Away::default(), generation: 0 }
     }
 
     /// Shows the canvas as it is now. What is open and hidden and where the user is stays, by the stops' ids; from a stop that
@@ -497,20 +498,26 @@ impl CanvasView {
     pub fn node(&self, row: usize) -> Option<&Node> { self.canvas.nodes.get(*self.layout.order.get(row)?) }
     pub fn stop(&self, row: usize) -> Option<&Stop> { self.marks.stops.get(*self.layout.order.get(row)?) }
 
-    /// The shown rows before `row`, the nearest first, and those after it.
+    /// The stops that show before `row` on the way through all of them, or with `after` those that come after it.
+    fn beside(&self, row: usize, after: bool) -> impl Iterator<Item = usize> {
+        let at = self.layout.turn(row);
+        (0..self.rows()).filter(move |other| !self.hidden.contains(other) && if after { self.layout.turn(*other) > at } else { self.layout.turn(*other) < at })
+    }
+
+    /// The nearest stop that shows before `row` and the nearest one after it.
     fn around(&self, row: usize) -> [Option<usize>; 2] {
-        let shows = |row: &usize| !self.hidden.contains(row);
-        [(0..row).rev().find(shows), (row + 1..self.rows()).find(shows)]
+        let turn = |row: &usize| self.layout.turn(*row);
+        [self.beside(row, false).max_by_key(turn), self.beside(row, true).min_by_key(turn)]
     }
 
     /// Where `step` goes; None at the end of the way.
     pub fn leads(&self, step: Step) -> Option<usize> {
-        let shows = |row: &usize| !self.hidden.contains(row);
+        let turn = |row: &usize| self.layout.turn(*row);
         match step {
-            Step::First => (0..self.at).find(shows),
+            Step::First => self.beside(self.at, false).min_by_key(turn),
             Step::Back => self.around(self.at)[0],
             Step::Next => self.around(self.at)[1],
-            Step::Last => (self.at + 1..self.rows()).rev().find(shows),
+            Step::Last => self.beside(self.at, true).max_by_key(turn),
         }
     }
 
@@ -593,7 +600,7 @@ impl CanvasView {
     }
 
     /// Which stop the user is on, of how many.
-    pub fn counted(&self) -> String { format!("Stop {} of {}", self.at + 1, self.rows()) }
+    pub fn counted(&self) -> String { format!("Stop {} of {}", (0..self.rows()).filter(|row| self.layout.turn(*row) <= self.layout.turn(self.at)).count(), self.rows()) }
     /// How many stops are hidden, in words.
     pub fn hides(&self) -> Option<String> { (!self.hidden.is_empty()).then(|| format!("{} hidden", self.hidden.len())) }
 

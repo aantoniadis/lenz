@@ -162,7 +162,7 @@ impl Chart {
     pub fn hit(&self, x: f32, y: f32, across: f32, at: usize) -> Option<(Area, Hit)> {
         let over = |a: &Area| x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h;
         let ground = |stop: &StopBox| { let a = self.ground(stop); Area { x: a.x - if stop.side.is_some() { across } else { 0. }, ..a } };
-        let stop = self.stops.iter().chain(&self.cards).find(|s| over(&ground(s)))?;
+        let stop = self.stops.iter().chain(&self.cards).chain(&self.again).find(|s| over(&ground(s)))?;
         let control = stop.controls.iter().find(|c| over(&c.2)).map(|c| (c.2, Hit::Control(c.0)));
         if let Some(hit) = control.or_else(|| stop.back.iter().find(|b| over(&b.0)).map(|b| (b.0, Hit::Back(b.1)))) { return Some(hit); }
         let code = stop.plates.iter().filter(|p| p.1 == Plate::Code).map(|p| p.0.y);

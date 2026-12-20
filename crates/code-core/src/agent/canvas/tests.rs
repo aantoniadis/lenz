@@ -7,6 +7,7 @@ use super::lines::{Layout, layout};
 
 mod chart;
 mod map;
+mod map_list;
 mod map_page;
 mod page;
 mod view;

@@ -302,6 +302,8 @@ pub struct StopBox {
     pub side: Option<[f32; 2]>,
     /// The colours of the lines beside the ways that an open stop of a map lists.
     pub lines: Vec<Route>,
+    /// In the list of a map, over the first stop of a block: the line it is of.
+    pub head: Option<KeyPart>,
 }
 
 /// A way on a map, through `points` with round corners.
@@ -341,6 +343,8 @@ pub struct Chart {
     /// The ways of a map, in the order they are painted, and under it what its open stops say, the one the user is on first.
     pub routes: Vec<Route>,
     pub cards: Vec<StopBox>,
+    /// In the list of a map, which the terminal has: the stops by their names alone, in the blocks of their other lines.
+    pub again: Vec<StopBox>,
     /// The page's width, and what is there to see sideways: a map may be wider. Only its stops and ways move then.
     pub wide: f32,
     pub across: f32,
@@ -360,8 +364,14 @@ pub fn chart(view: &CanvasView, width: f32, sheet: &Sheet, m: &dyn Measure) -> C
     let zoom = sheet.zoom;
     if view.rows() == 0 { return Chart { wide: width, across: width, ..Chart::default() }; }
     let m = Zoomed { m, zoom };
-    let page = Page::new(view, (width / zoom).min(sheet.most), sheet, &m);
-    let mut chart = match &view.layout.map { Some(map) if !sheet.cells => page.map(map, width / zoom), _ => Chart { wide: width / zoom, across: width / zoom, ..page.draw() } };
+    let (map, wide) = (view.layout.map.as_ref(), width / zoom);
+    // A list has no column at the right.
+    let page = Page::new(view, wide.min(if map.is_some() && sheet.cells { sheet.two - 1. } else { sheet.most }), sheet, &m);
+    let mut chart = match map {
+        Some(map) if !sheet.cells => page.map(map, wide),
+        Some(map) => Chart { wide, across: wide, ..page.list(map) },
+        None => Chart { wide, across: wide, ..page.draw() },
+    };
     if zoom != 1. { chart.grow(zoom); }
     chart
 }
@@ -729,14 +739,12 @@ impl<'a> Page<'a> {
         } else { self.heading(row, &mut pen); }
         let tag = tag(stop.change);
         if let Some(tag) = tag.filter(|_| !end) { pen.beside(Face::Tag, Tone::Ink, "", tag, Some(Plate::Tag), usize::MAX); }
-        if let Some(value) = view.value(row).filter(|_| !open || self.spread(row).is_none()) { pen.beside(Face::Value, Tone::Ink, crate::agent_marks::lead(stop.from_run), &one_row(value), Some(Plate::Example), if open { usize::MAX } else { 2 }); }
+        self.chip(row, open, &mut pen);
         if self.asked(row) { pen.beside(Face::Tag, Tone::Ground, "", "You asked here", Some(Plate::Asked), usize::MAX); }
         let place = self.place(row).unwrap_or_default();
         let told = if end { vec![tag.unwrap_or_default().to_owned(), place] } else { vec![when, self.word(row), place] };
         let told = told.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
-        let lost = lost(stop.here).unwrap_or_default();
-        let apart = if told.is_empty() || lost.is_empty() { "" } else { " · " };
-        if !told.is_empty() || !lost.is_empty() { pen.rows(Face::Small, 0., s.row(Face::Small), &[(Tone::Soft, &told), (Tone::Soft, apart), (Tone::Yellow, lost)], &[]); }
+        self.told(row, &told, &mut pen);
         self.ends(row, open, &mut pen, &mut out);
         if open { self.inside(row, &mut pen, &mut out); }
 
@@ -762,6 +770,19 @@ impl<'a> Page<'a> {
             at = start + piece.text.len();
             piece.spans = cut(self.view.title_spans(row), &(start..at));
         }
+    }
+
+    /// A stop's value beside its name, unless it is open and has lines of its own for it.
+    fn chip(&self, row: usize, open: bool, pen: &mut Pen<'_>) {
+        let from_run = self.view.stop(row).is_some_and(|stop| stop.from_run);
+        if let Some(value) = self.view.value(row).filter(|_| !open || self.spread(row).is_none()) { pen.beside(Face::Value, Tone::Ink, crate::agent_marks::lead(from_run), &one_row(value), Some(Plate::Example), if open { usize::MAX } else { 2 }); }
+    }
+
+    /// What is `told` of a stop under its name, and what is wrong with its place.
+    fn told(&self, row: usize, told: &str, pen: &mut Pen<'_>) {
+        let lost = self.view.stop(row).and_then(|stop| lost(stop.here)).unwrap_or_default();
+        let apart = if told.is_empty() || lost.is_empty() { "" } else { " · " };
+        if !told.is_empty() || !lost.is_empty() { pen.rows(Face::Small, 0., self.s.row(Face::Small), &[(Tone::Soft, told), (Tone::Soft, apart), (Tone::Yellow, lost)], &[]); }
     }
 
     /// The ways that end early or go back, under the stop they leave.

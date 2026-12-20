@@ -1,7 +1,8 @@
 //! What stands where on a map in the window: the stops in their columns with their names under them, the ways between them, the
 //! stops on no way, and under all of it what the open stops say. Columns and rows are as far apart as the names need, also those
-//! of hidden stops, so that nothing moves when one is hidden or opens.
-use std::collections::{BTreeMap, HashSet};
+//! of hidden stops, so that nothing moves when one is hidden or opens. The terminal has a list of the same instead: a block for
+//! each line, with its stops one under the other.
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use super::super::lines::HUES;
 use super::super::map::{Map, Spot};
@@ -38,6 +39,10 @@ const LIST: (f32, f32) = (32., 21.);
 /// What stands under a mark, each text in a row of its own.
 struct Name { rows: Vec<(Face, Tone, String, Option<Plate>)>, wide: f32, high: f32 }
 
+/// A way as a stop lists it: to or from which other stop, on which line, and with `back` against the order of the stops. Past a
+/// hidden stop it is none of the document's.
+struct Join { lead: &'static str, edge: Option<usize>, line: usize, sure: Sure, other: usize, back: bool }
+
 impl Page<'_> {
     pub(super) fn map(self, map: &Map, wide: f32) -> Chart {
         let (view, s) = (self.view, self.s);
@@ -64,7 +69,7 @@ impl Page<'_> {
         // Where each row is: as far down as what stands over it needs.
         let named = view.canvas.lines.len();
         let off = |line: usize| map.off.get(line).copied().unwrap_or(0) as f32 * APART;
-        let line_of: Vec<usize> = view.canvas.edges.iter().map(|e| view.canvas.lines.iter().position(|l| Some(&l.id) == e.line.as_ref()).unwrap_or(named)).collect();
+        let line_of = self.line_of();
         let line = |edge: usize| line_of.get(edge).copied().unwrap_or(named);
         // How far a stop's lines are from its row's middle, the first and the last one.
         let reach = |row: usize| map.on.get(row).into_iter().flatten().map(|l| off(*l)).fold(None, |r: Option<[f32; 2]>, y| Some(r.map_or([y, y], |[a, b]| [a.min(y), b.max(y)]))).unwrap_or_default();
@@ -121,8 +126,125 @@ impl Page<'_> {
         let order: Vec<usize> = open().filter(|row| *row == view.at).chain(open().filter(|row| *row != view.at)).collect();
         for row in order { let card = self.card(row, foot, page, &line_of); foot += card.high; chart.cards.push(card); }
         chart.high = foot;
-        self.map_key(&shown, &line_of, &mut chart);
+        let lines = shown.iter().filter_map(|n| view.layout.ways.get(*n)).map(|way| line(way.edge)).collect();
+        self.map_key(&lines, &mut chart);
         chart
+    }
+
+    /// The terminal's map: a block for each line with its stops in their order. A stop on more than one line has its place in the
+    /// first, and is there by its name in the others. Each way is the line down to the next stop, or named under its stop.
+    pub(super) fn list(self, map: &Map) -> Chart {
+        let (view, s, named) = (self.view, self.s, self.view.canvas.lines.len());
+        let line_of = self.line_of();
+        let on = |row: usize| map.on.get(row).map_or(&[][..], Vec::as_slice);
+        let shown = || (0..view.rows()).filter(|row| !view.is_hidden(*row));
+        let mut chart = Chart { text: [self.left, self.left + self.room], ground: [s.lane - s.edge, self.left + self.room + s.card[2]], lead: s.card[1], high: s.card[1], ..Chart::default() };
+        let mut lines = BTreeSet::new();
+        for line in 0..=named {
+            let stops: Vec<usize> = shown().filter(|row| on(*row).contains(&line)).collect();
+            let leads: Vec<Vec<Join>> = stops.iter().map(|row| self.onward(*row, line, &line_of)).collect();
+            let own = |row: usize| on(row).first() == Some(&line);
+            if leads.iter().any(|leads| !leads.is_empty()) { lines.insert(line); } else if !stops.iter().any(|row| own(*row)) { continue; }
+            let (hue, again) = hue(line, named);
+            let mut over: Option<(f32, Join)> = None;
+            for (n, (&row, mut joins)) in stops.iter().zip(leads).enumerate() {
+                let mut out = StopBox { row, top: chart.high, ..StopBox::default() };
+                let mut pen = Pen::new(s, self.m, self.left, self.room, out.top);
+                if n == 0 && named > 0 {
+                    let (x, w) = (s.lane + 2. + s.sign_gap, self.m.width(Face::Title, &self.label(line)));
+                    let most = self.left + self.room - x;
+                    let text = if w > most { shorten(self.m, Face::Title, &self.label(line), most) } else { self.label(line) };
+                    let h = s.row(Face::Title);
+                    out.head = Some(KeyPart { sign: Sign::Line { hue, again }, at: Area { x: s.lane, y: pen.y, w: 2., h }, text: Piece { area: Area { x, y: pen.y, w: self.m.width(Face::Title, &text), h }, face: Face::Title, tone: Tone::Ink, text, spans: Vec::new() } });
+                    pen.y += h;
+                }
+                let centre = pen.y + s.centre;
+                let mut told = Vec::new();
+                if let Some((top, join)) = over.take() {
+                    chart.tracks.push(Track { lane: 0, x: self.x(0), top, end: centre, hue, again, sure: join.sure });
+                    told.extend(join.edge.map(|edge| self.says(edge)));
+                }
+                // To the next stop the line itself leads.
+                if let Some(at) = stops.get(n + 1).and_then(|next| joins.iter().position(|join| join.other == *next)) { over = Some((centre, joins.remove(at))); }
+                out.mark = self.sign(row, Area { x: self.x(0) - s.mark / 2., y: centre - s.mark / 2., w: s.mark, h: s.mark }, hue.filter(|_| !again));
+                if own(row) {
+                    joins.extend(self.joins(row, &line_of).into_iter().filter(|join| join.back));
+                    let also: Vec<String> = on(row).iter().skip(1).filter(|line| **line < named).map(|line| self.label(*line)).collect();
+                    told.extend(self.place(row));
+                    if !also.is_empty() { told.push(format!("also on {}", also.join(", "))); }
+                    self.entry(row, &told, &joins, &line_of, &mut pen, &mut out);
+                    chart.high = out.top + out.high;
+                    chart.stops.push(out);
+                    continue;
+                }
+                (out.mark.filled, out.mark.ring) = (false, false);
+                self.heading(row, &mut pen);
+                for piece in &mut pen.pieces { piece.tone = Tone::Soft; piece.spans.clear(); }
+                self.told(row, &told.join(" · "), &mut pen);
+                // Open, it names them all in its own place.
+                if !view.is_open(row) { self.ways(&joins, &mut pen, &mut out); }
+                pen.end_row();
+                pen.y += s.below;
+                out.high = pen.y - out.top;
+                out.back.push((Area { x: s.lane - s.edge, y: out.top, w: self.left + self.room, h: out.high }, row));
+                (out.pieces, out.plates) = (pen.pieces, pen.plates);
+                chart.high = pen.y;
+                chart.again.push(out);
+            }
+        }
+        for (n, row) in shown().filter(|row| on(*row).is_empty()).enumerate() {
+            let mut out = StopBox { row, top: chart.high, ..StopBox::default() };
+            let mut pen = Pen::new(s, self.m, self.left, self.room, out.top);
+            if n == 0 && map.cols > 0 { pen.text(Face::Small, Tone::Soft, "On no line here"); }
+            out.mark = self.sign(row, Area { x: self.x(0) - s.mark / 2., y: pen.y + s.centre - s.mark / 2., w: s.mark, h: s.mark }, None);
+            self.entry(row, &self.place(row).into_iter().collect::<Vec<_>>(), &[], &line_of, &mut pen, &mut out);
+            chart.high = out.top + out.high;
+            chart.stops.push(out);
+        }
+        self.map_key(&lines, &mut chart);
+        chart
+    }
+
+    /// A stop of the list in its own place, from where `pen` is: with all it says where it is open, else with `joins`.
+    fn entry(&self, row: usize, told: &[String], joins: &[Join], line_of: &[usize], pen: &mut Pen<'_>, out: &mut StopBox) {
+        let (view, s, top) = (self.view, self.s, pen.y);
+        let open = view.is_open(row);
+        self.heading(row, pen);
+        if let Some(tag) = view.stop(row).and_then(|stop| tag(stop.change)) { pen.beside(Face::Tag, Tone::Ink, "", tag, Some(Plate::Tag), usize::MAX); }
+        self.chip(row, open, pen);
+        if self.asked(row) { pen.beside(Face::Tag, Tone::Ground, "", "You asked here", Some(Plate::Asked), usize::MAX); }
+        self.told(row, &told.iter().filter(|told| !told.is_empty()).map(String::as_str).collect::<Vec<_>>().join(" · "), pen);
+        if open { self.body(row, false, line_of, pen, out); } else { self.ways(joins, pen, out); }
+        pen.end_row();
+        pen.y += if open { s.below_open } else { s.below };
+        if open { let [left, _, right, below] = s.card; out.card = Some(Area { x: self.left - left, y: top, w: self.room + left + right, h: pen.y - top - below }); }
+        out.high = pen.y - out.top;
+        (out.pieces, out.plates) = (std::mem::take(&mut pen.pieces), std::mem::take(&mut pen.plates));
+    }
+
+    /// Where the ways on `line` lead from a stop, past those that are hidden: to each stop in sight once.
+    fn onward(&self, row: usize, line: usize, line_of: &[usize]) -> Vec<Join> {
+        let mut ways: Vec<_> = self.view.layout.ways.iter().filter(|w| line_of.get(w.edge) == Some(&line)).collect();
+        // Every way into a stop comes before those out of it.
+        ways.sort_by_key(|w| w.from);
+        let (mut past, mut to) = (HashMap::from([(row, Sure::Confirmed)]), Vec::<Join>::new());
+        for way in ways {
+            let Some(sure) = past.get(&way.from).map(|sure| self.sure(way.edge).min(*sure)) else { continue };
+            if self.view.is_hidden(way.to) { past.entry(way.to).and_modify(|was| *was = sure.max(*was)).or_insert(sure); }
+            else if to.iter().all(|join| join.other != way.to) { to.push(Join { lead: "to ", edge: (way.from == row).then_some(way.edge), line, sure, other: way.to, back: false }); }
+        }
+        to
+    }
+
+    /// By way of the document, its line's number; after the last one for a way on none of them.
+    fn line_of(&self) -> Vec<usize> {
+        let lines = &self.view.canvas.lines;
+        self.view.canvas.edges.iter().map(|e| lines.iter().position(|l| Some(&l.id) == e.line.as_ref()).unwrap_or(lines.len())).collect()
+    }
+
+    /// What a line is called.
+    fn label(&self, line: usize) -> String {
+        self.view.canvas.lines.get(line).map_or_else(|| Sign::Line { hue: None, again: false }.words().to_owned(), |l| one_row(l.label.as_deref().filter(|l| !l.trim().is_empty()).unwrap_or(&l.id)))
     }
 
     /// The ways that show, by their number: those with a stop in sight at each end, or further on along their line.
@@ -233,24 +355,17 @@ impl Page<'_> {
         let w = if wide { ((full - GUTTER) * 0.6).round() } else { full };
         let mut pen = Pen::new(s, self.m, LEFT + left, w - left - right, top + below);
         self.heading(row, &mut pen);
-        let (tag, stop) = (view.stop(row).and_then(|stop| tag(stop.change)), view.stop(row));
-        if let Some(tag) = tag { pen.beside(Face::Tag, Tone::Ink, "", tag, Some(Plate::Tag), usize::MAX); }
-        if let Some(value) = view.value(row).filter(|_| self.spread(row).is_none()) { pen.beside(Face::Value, Tone::Ink, crate::agent_marks::lead(stop.is_some_and(|s| s.from_run)), &one_row(value), Some(Plate::Example), usize::MAX); }
-        let (place, lost) = (self.place(row).unwrap_or_default(), stop.and_then(|stop| lost(stop.here)).unwrap_or_default());
-        let apart = if place.is_empty() || lost.is_empty() { "" } else { " · " };
-        if !place.is_empty() || !lost.is_empty() { pen.rows(Face::Small, 0., s.row(Face::Small), &[(Tone::Soft, &place), (Tone::Soft, apart), (Tone::Yellow, lost)], &[]); }
-        if !beside { self.words(row, &mut pen); }
-        self.value_in_full(row, &mut pen);
-        self.snippets(row, &mut pen);
-        if row == view.at { self.go_to_code(row, &mut pen, &mut out); }
-        if !beside { self.ways(row, line_of, &mut pen, &mut out); }
+        if let Some(tag) = view.stop(row).and_then(|stop| tag(stop.change)) { pen.beside(Face::Tag, Tone::Ink, "", tag, Some(Plate::Tag), usize::MAX); }
+        self.chip(row, true, &mut pen);
+        self.told(row, &self.place(row).unwrap_or_default(), &mut pen);
+        self.body(row, beside, line_of, &mut pen, &mut out);
         pen.end_row();
         let mut end = pen.y + below;
         out.card = Some(Area { x: LEFT, y: top, w, h: end - top });
         if beside {
             let mut words = Pen::new(s, self.m, LEFT + w + GUTTER, full - w - GUTTER, top + below - s.part);
             self.words(row, &mut words);
-            self.ways(row, line_of, &mut words, &mut out);
+            self.all_ways(row, line_of, &mut words, &mut out);
             words.end_row();
             end = end.max(words.y);
             pen.pieces.append(&mut words.pieces);
@@ -260,48 +375,65 @@ impl Page<'_> {
         out
     }
 
-    /// The ways to and from a stop, each in the colour of its line; a press on one goes to the stop at its other end.
-    fn ways(&self, row: usize, line_of: &[usize], pen: &mut Pen<'_>, out: &mut StopBox) {
+    /// What only an open stop says: its words, its code and its ways, or where the words and the ways are `beside` that, the code.
+    fn body(&self, row: usize, beside: bool, line_of: &[usize], pen: &mut Pen<'_>, out: &mut StopBox) {
+        if !beside { self.words(row, pen); }
+        self.value_in_full(row, pen);
+        self.snippets(row, pen);
+        if row == self.view.at { self.go_to_code(row, pen, out); }
+        if !beside { self.all_ways(row, line_of, pen, out); }
+    }
+
+    fn all_ways(&self, row: usize, line_of: &[usize], pen: &mut Pen<'_>, out: &mut StopBox) {
+        let joins = self.joins(row, line_of);
+        if !joins.is_empty() { pen.part(); self.ways(&joins, pen, out); }
+    }
+
+    /// The ways to a stop and those from it.
+    fn joins(&self, row: usize, line_of: &[usize]) -> Vec<Join> {
+        let (ways, ends) = (&self.view.layout.ways, &self.view.layout.ends);
+        let join = |lead, edge: usize, other, back| Join { lead, edge: Some(edge), line: line_of.get(edge).copied().unwrap_or_default(), sure: self.sure(edge), other, back };
+        let from = ways.iter().filter(|w| w.to == row).map(|w| join("from ", w.edge, w.from, false)).chain(ends.iter().filter(|e| e.back == Some(row)).map(|e| join("from ", e.edge, e.at, false)));
+        let to = ways.iter().filter(|w| w.from == row).map(|w| join("to ", w.edge, w.to, false)).chain(ends.iter().filter(|e| e.at == row).filter_map(|e| Some(join("back to ", e.edge, e.back?, true))));
+        from.chain(to).collect()
+    }
+
+    /// What a way says, and how the value goes along it.
+    fn says(&self, edge: usize) -> String {
+        let Some(e) = self.view.canvas.edges.get(edge) else { return String::new() };
+        e.label.as_deref().map(one_row).into_iter().chain(e.kind.map(|kind| edge_label(kind).to_owned())).filter(|said| !said.is_empty()).collect::<Vec<_>>().join(", ")
+    }
+
+    /// Ways under their stop, each in the colour of its line; a press on one goes to the stop at its other end.
+    fn ways(&self, joins: &[Join], pen: &mut Pen<'_>, out: &mut StopBox) {
         let (view, s) = (self.view, self.s);
-        let (ways, ends) = (&view.layout.ways, &view.layout.ends);
-        let from = ways.iter().filter(|w| w.to == row).map(|w| ("from ", w.edge, Some(w.from), false)).chain(ends.iter().filter(|e| e.back == Some(row)).map(|e| ("from ", e.edge, Some(e.at), false)));
-        let to = ways.iter().filter(|w| w.from == row).map(|w| ("to ", w.edge, Some(w.to), false)).chain(ends.iter().filter(|e| e.at == row).map(|e| ("back to ", e.edge, e.back, true)));
-        let mut first = true;
-        for (lead, edge, other, back) in from.chain(to) {
-            let (Some(other), Some(e)) = (other, view.canvas.edges.get(edge)) else { continue };
+        let (line, (indent, high)) = if s.cells { (2., (3., 1.)) } else { (LINE, LIST) };
+        for join in joins {
             pen.end_row();
-            if std::mem::take(&mut first) { pen.part(); }
             let (top, middle) = (pen.y, pen.y + s.row(Face::End) / 2.);
-            if back { out.signs.push((Area { x: pen.x, y: top, w: s.sign, h: s.row(Face::End) }, true)); } else {
-                let (hue, again) = hue(line_of.get(edge).copied().unwrap_or_default(), view.canvas.lines.len());
-                out.lines.push(Route { points: vec![(pen.x, middle), (pen.x + LINE, middle)], hue, again, sure: self.sure(edge) });
+            if join.back { out.signs.push((Area { x: pen.x, y: top, w: s.sign, h: s.row(Face::End) }, true)); } else {
+                let (hue, again) = hue(join.line, view.canvas.lines.len());
+                out.lines.push(Route { points: vec![(pen.x, middle), (pen.x + line, middle)], hue, again, sure: join.sure });
             }
-            let said: Vec<String> = e.label.as_deref().map(one_row).into_iter().chain(e.kind.map(|kind| edge_label(kind).to_owned())).filter(|said| !said.is_empty()).collect();
-            let said = if said.is_empty() { String::new() } else { format!(": {}", said.join(", ")) };
-            pen.rows(Face::End, LIST.0, LIST.1, &[(Tone::Soft, lead), (Tone::Ink, &view.title(other)), (Tone::Soft, &said)], &[]);
-            if !view.is_hidden(other) { out.back.push((Area { x: pen.x, y: top, w: pen.w, h: pen.y - top }, other)); }
+            let said = join.edge.map(|edge| self.says(edge)).filter(|said| !said.is_empty()).map_or_else(String::new, |said| format!(": {said}"));
+            pen.rows(Face::End, indent, high, &[(Tone::Soft, join.lead), (Tone::Ink, &view.title(join.other)), (Tone::Soft, &said)], &[]);
+            if !view.is_hidden(join.other) { out.back.push((Area { x: pen.x, y: top, w: pen.w, h: pen.y - top }, join.other)); }
         }
     }
 
-    /// The map's lines by their names, then the signs that are on it.
-    fn map_key(&self, shown: &HashSet<usize>, line_of: &[usize], chart: &mut Chart) {
+    /// The map's `lines` by their names, then the signs that are on it.
+    fn map_key(&self, lines: &BTreeSet<usize>, chart: &mut Chart) {
         let (view, named) = (self.view, self.view.canvas.lines.len());
-        let mut signs: BTreeMap<usize, (Sign, String)> = BTreeMap::new();
-        if named > 0 {
-            for n in shown {
-                let line = view.layout.ways.get(*n).and_then(|way| line_of.get(way.edge)).copied().unwrap_or(named);
-                let (hue, again) = hue(line, named);
-                let label = view.canvas.lines.get(line).map(|l| one_row(l.label.as_deref().filter(|l| !l.trim().is_empty()).unwrap_or(&l.id)));
-                let sign = Sign::Line { hue, again };
-                signs.entry(line).or_insert_with(|| (sign, label.unwrap_or_else(|| sign.words().to_owned())));
-            }
-        }
+        let lines = lines.iter().filter(|_| named > 0).map(|line| { let (hue, again) = hue(*line, named); (Sign::Line { hue, again }, self.label(*line)) });
+        let boxes = || chart.stops.iter().chain(&chart.cards).chain(&chart.again);
         let stops = |is: &dyn Fn(&StopBox) -> bool| chart.stops.iter().any(is);
-        let track = |sure: Sure| (Sign::Track(sure), chart.routes.iter().any(|r| r.sure == sure));
-        let value = |ran: bool| chart.cards.iter().any(|c| view.value(c.row).is_some() && view.stop(c.row).is_some_and(|s| s.from_run == ran));
-        let others = [(Sign::Here, !chart.stops.is_empty()), (Sign::Stop, stops(&|s| !s.mark.square)), (Sign::Data, stops(&|s| s.mark.square)), (Sign::Meet, stops(&|s| s.mark.area.h > s.mark.area.w)),
+        let track = |sure: Sure| (Sign::Track(sure), chart.routes.iter().chain(boxes().flat_map(|s| &s.lines)).map(|r| r.sure).chain(chart.tracks.iter().map(|t| t.sure)).any(|s| s == sure));
+        // On a map only what stands under it says a value.
+        let say = if self.s.cells { &chart.stops } else { &chart.cards };
+        let value = |ran: bool| say.iter().any(|c| view.value(c.row).is_some() && view.stop(c.row).is_some_and(|s| s.from_run == ran));
+        let others = [(Sign::Here, !chart.stops.is_empty()), (Sign::Stop, stops(&|s| !s.mark.square)), (Sign::Data, stops(&|s| s.mark.square)), (Sign::Meet, stops(&|s| s.mark.area.h > s.mark.area.w)), (Sign::Back, boxes().any(|s| !s.signs.is_empty())),
             track(Sure::Confirmed), track(Sure::Said), track(Sure::Planned), (Sign::Example, value(false)), (Sign::Ran, value(true))];
-        let all: Vec<(Sign, String)> = signs.into_values().chain(others.into_iter().filter(|s| s.1).map(|(sign, _)| (sign, sign.words().to_owned()))).collect();
+        let all: Vec<(Sign, String)> = lines.chain(others.into_iter().filter(|s| s.1).map(|(sign, _)| (sign, sign.words().to_owned()))).collect();
         self.key(all, chart);
     }
 }

@@ -34,6 +34,10 @@ impl Layout {
         match canvas.shape { Shape::Map => super::map::layout(canvas), Shape::Steps | Shape::Code => layout(canvas) }
     }
 
+    /// Where a row comes on the way through all of them: a map is gone through line by line, each to its end, and then come the
+    /// stops on no line.
+    pub fn turn(&self, row: usize) -> (usize, usize) { (self.map.as_ref().map_or(0, |map| map.on.get(row).and_then(|on| on.first()).copied().unwrap_or(usize::MAX)), row) }
+
     /// Whether two stops, by their rows, are on one line.
     pub fn together(&self, a: usize, b: usize) -> bool {
         match &self.map { Some(map) => a == b || map.on.get(a).zip(map.on.get(b)).is_some_and(|(a, b)| a.iter().any(|line| b.contains(line))), None => self.of.get(a) == self.of.get(b) }

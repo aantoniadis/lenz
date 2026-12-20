@@ -3,7 +3,7 @@
 //! the core. Here are the header, the lanes as lines of cells like a commit graph's, and the painting.
 use super::*;
 use crate::app::count_click;
-use code_core::agent::canvas::chart::{Area, Chart, Columns, Face, Mark, Measure, Piece, Plate, Sheet, Sign, StopBox, Sure, Tone, Track, chart};
+use code_core::agent::canvas::chart::{Area, Chart, Columns, Face, KeyPart, Mark, Measure, Piece, Plate, Sheet, Sign, StopBox, Sure, Tone, Track, chart};
 use code_core::agent::canvas::hues::{Hues, Inks, legible};
 use code_core::agent::canvas::page::{Act, Hit, Placed};
 use code_core::agent::canvas::Step;
@@ -211,6 +211,9 @@ fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, s
 /// is planned.
 fn track(sure: Sure) -> &'static str { match sure { Sure::Confirmed => "│", Sure::Said => "┊", Sure::Planned => "╏" } }
 
+/// The same lying down, in the key and before a way that is named: upright, those of two rows would meet.
+fn lying(sure: Sure) -> &'static str { match sure { Sure::Confirmed => "─", Sure::Said => "┈", Sure::Planned => "╍" } }
+
 fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
     let h = &inks.h;
     let seen = |top: f32, end: f32| end >= c.placed.scroll && top <= c.placed.scroll + f32::from(c.body.height);
@@ -219,7 +222,11 @@ fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
         let mut y = t.top.max(c.placed.scroll - 1.) + 1.;
         while y < t.end.min(c.placed.scroll + f32::from(c.body.height)) { symbol(buf, c.cell(t.x, y), track(t.sure), hue(t)); y += 1.; }
     }
-    for stop in c.chart.stops.iter().filter(|s| seen(s.top, s.top + s.high)) {
+    for stop in c.chart.stops.iter().chain(&c.chart.again).filter(|s| seen(s.top, s.top + s.high)) {
+        if let Some(k) = &stop.head {
+            key_sign(buf, c.cell(k.at.x, k.at.y), c.area, k, h);
+            write(buf, c.place(&k.text.area), &k.text, h.ground, inks);
+        }
         let ground = if let Some(card) = &stop.card { fill(buf, c.place(card), style(h.ink, h.raised)); h.raised } else { h.ground };
         lanes(buf, c, stop, inks, focused, &hue);
         let mut lit = Vec::new();
@@ -236,6 +243,10 @@ fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
             buf.set_style(c.place(area), Style::default().bg(color(on)));
         }
         for (area, back) in &stop.signs { symbol(buf, c.cell(area.x, area.y), under(*back), h.soft); }
+        for way in &stop.lines {
+            let Some((x, y)) = way.points.first() else { continue };
+            for x in [*x, x + 1.] { symbol(buf, c.cell(x, *y), lying(way.sure), line_color(h, way.hue, way.again)); }
+        }
         for piece in &stop.pieces {
             let on = match piece.tone { _ if piece.face == Face::Tag && piece.tone == Tone::Ink => tagged(h), Tone::Code | Tone::Number if lit.iter().any(|at| at.contains(&piece.area.y)) => h.lit, Tone::Code | Tone::Number => inks.p.bg, _ => ground };
             write(buf, c.place(&piece.area), piece, on, inks);
@@ -245,19 +256,8 @@ fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
     for k in &c.chart.key {
         let y = f32::from(c.body.y) + c.placed.key + k.at.y;
         if y < f32::from(c.body.y) || y >= f32::from(c.area.bottom()) { continue; }
-        let (x, y) = (c.body.x + k.at.x as u16, y as u16);
-        let (text, own) = (Rect::new(c.body.x + k.text.area.x as u16, y, k.text.area.w as u16, 1), h.line.first().copied().unwrap_or(h.soft));
-        let at = Some(Position::new(x, y)).filter(|at| c.area.contains(*at));
-        match k.sign {
-            Sign::Here | Sign::Stop | Sign::Data | Sign::Start | Sign::Changes | Sign::Meet => if let Some(m) = k.sign.mark(k.at) { stop_sign(buf, at, &m, own, false, true, h); },
-            Sign::Several => for (x, sign) in (x..).zip(["○", "─", "╮"]) { symbol(buf, at.map(|at| Position { x, ..at }), sign, if sign == "○" { h.ink } else { own }); },
-            Sign::End | Sign::Back => symbol(buf, at, under(k.sign == Sign::Back), h.soft),
-            // Lying down: upright, those of two rows would meet.
-            Sign::Track(sure) => for x in x..x + 2 { symbol(buf, at.map(|at| Position { x, ..at }), match sure { Sure::Confirmed => "─", Sure::Said => "┈", Sure::Planned => "╍" }, h.soft); },
-            Sign::Line { hue, again } => for x in x..x + 2 { symbol(buf, at.map(|at| Position { x, ..at }), "━", line_color(h, hue, again)); },
-            Sign::Paths => for (x, hue) in (x..).zip(h.line.iter().take(2)) { symbol(buf, at.map(|at| Position { x, ..at }), "─", *hue); },
-            Sign::Example | Sign::Ran => {}
-        }
+        let text = Rect::new(c.body.x + k.text.area.x as u16, y as u16, k.text.area.w as u16, 1);
+        key_sign(buf, Some(Position::new(c.body.x + k.at.x as u16, y as u16)), c.area, k, h);
         write(buf, text.intersection(c.area), &k.text, h.ground, inks);
     }
     if let Some(card) = &c.chart.side_card { fill(buf, c.cells(card, c.placed.side), style(h.ink, h.raised)); }
@@ -265,6 +265,22 @@ fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
     if c.placed.most > 0. {
         let visible = usize::from(c.body.height);
         lenz_terminal_ui::scroll_thumb(buf, c.area.right() - 1, c.body.y, c.body.height, (c.placed.most as usize + visible, c.placed.scroll as usize, visible), style(h.soft, h.ground));
+    }
+}
+
+/// A sign of the key from the cell `at` on, where that is in `area`.
+fn key_sign(buf: &mut Buffer, at: Option<Position>, area: Rect, k: &KeyPart, h: &Hues) {
+    let Some(at) = at else { return };
+    let own = h.line.first().copied().unwrap_or(h.soft);
+    let mut cells = |signs: &[(&str, u32)]| for (x, (sign, fg)) in (at.x..).zip(signs) { symbol(buf, Some(Position { x, ..at }).filter(|at| area.contains(*at)), sign, *fg); };
+    match k.sign {
+        Sign::Here | Sign::Stop | Sign::Data | Sign::Start | Sign::Changes | Sign::Meet => if let Some(m) = k.sign.mark(k.at) { stop_sign(buf, Some(at).filter(|at| area.contains(*at)), &m, own, false, true, h); },
+        Sign::Several => cells(&[("○", h.ink), ("─", own), ("╮", own)]),
+        Sign::End | Sign::Back => cells(&[(under(k.sign == Sign::Back), h.soft)]),
+        Sign::Track(sure) => cells(&[(lying(sure), h.soft); 2]),
+        Sign::Line { hue, again } => cells(&[("━", line_color(h, hue, again)); 2]),
+        Sign::Paths => cells(&h.line.iter().take(2).map(|hue| ("─", *hue)).collect::<Vec<_>>()),
+        Sign::Example | Sign::Ran => {}
     }
 }
 

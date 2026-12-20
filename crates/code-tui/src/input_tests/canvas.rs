@@ -6,7 +6,7 @@ use super::companion::{opened, shows, with_claude};
 use crate::render::canvas::CanvasGeometry;
 use code_core::agent::canvas::chart::{Face, Plate};
 use code_core::agent::canvas::CanvasId;
-use code_core::session::canvas_demo::{split, total, way, CART, ORDERS};
+use code_core::session::canvas_demo::{checkout, split, total, way, CART, ORDERS};
 use code_core::session::{CanvasCommand, CommandId, StandInClaude};
 use ratatui::layout::{Position, Rect};
 
@@ -70,7 +70,7 @@ fn shot_of(a: &mut App, width: u16, height: u16, name: &str, area: impl Fn(&App)
                 let cell = &buffer[(x, y)];
                 if cell.symbol().trim().is_empty() || ["─", "┃", "│"].contains(&cell.symbol()) { continue; }
                 let (Some(fg), Some(bg)) = (rgb(cell.fg), rgb(cell.bg)) else { panic!("{name} in {theme}: {:?} at {x},{y} has no theme colour", cell.symbol()) };
-                let least = if "◉○□●■━┊╏┼┤├┴┬╯╮╰╭╴↺".contains(cell.symbol()) { 3.0 } else { 4.5 };
+                let least = if "◉○□●■━┊╏┈╍┼┤├┴┬╯╮╰╭╴↺".contains(cell.symbol()) { 3.0 } else { 4.5 };
                 assert!(contrast(fg, bg) >= least, "{name} in {theme}: {:?} at {x},{y} is {:.2}:1 (#{fg:06x} on #{bg:06x})", cell.symbol(), contrast(fg, bg));
                 text += 1;
             }
@@ -244,6 +244,175 @@ fn a_drawing_turns_its_lines_where_they_part_and_meet() {
     press(&mut a, KeyCode::Char(' '));
     let rows = shown(&mut a, 100, 44);
     assert_eq!(rows.join("\n").trim_end(), TURNS, "\n{}", rows.join("\n"));
+    unchanged(&mut a, &root);
+}
+
+/// A plan of three lines as a list, as it is now, with the first stop open.
+const NOW: &str = r##" ━━ Order
+ ● POST /checkout
+ ┊
+ ┊ ┈┈ to Orders#create
+ ┊
+ ┊
+ ○ Orders#create
+ ┊ orders.rb:2
+ ┊
+ ○ check the cart   Goes away
+ ┊
+ ○ add up the price   Goes away   e.g. 6
+ ┊ cart.rb:2
+ ┊
+ ○ charge the card   Goes away
+ ┊ also on Money
+ ┊
+ ○ send the receipt   Goes away
+ ┊ also on Receipt
+ ┊
+ ○ save the order   Goes away
+ ┊
+ □ orders
+
+ ━━ Money
+ ○ charge the card
+ ┊
+ □ Stripe
+   the total
+
+ ━━ Receipt
+ ○ send the receipt
+ ┊
+ □ Mail server
+
+
+ ━━ Order    ━━ Money    ━━ Receipt    ● You are here    ○ Stop    □ Data
+ ┈┈ Only the agent says so    e.g.: the agent's example"##;
+
+/// Ways that leave a line and come back to it, which the list names, over code that Lenz can confirm one of them in.
+const FORK: &str = r##" Fork    ‹  Stop 1 of 5  ›     Show in Files     Expand All     Save As…
+
+ ━━ Order
+ ● Step a
+ ┊ ┈┈ to Step c: when it is empty
+ ┊
+ ○ Step b
+   ┈┈ to Step d
+
+ ○ Step c
+ ┊
+ ○ Step d
+   ↺  back to Step a: once more
+
+   On no line here
+ ○ Step e"##;
+
+#[test]
+fn a_map_is_a_list_with_a_block_for_each_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root) = one(dir.path(), checkout());
+    let rows = shown(&mut a, 100, 45);
+    let from = usize::from(canvas(&a).body.y - canvas(&a).area.y);
+    assert_eq!(rows[from..].join("\n").trim_end(), NOW, "\n{}", rows.join("\n"));
+    // The colour of its line is on a block's heading, its marks' lines and the key.
+    let c = canvas(&a);
+    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 45)).unwrap();
+    terminal.draw(|f| a.draw(f)).unwrap();
+    let fg = |x: u16, y: u16| terminal.backend().buffer()[(x, y)].fg;
+    let line = |text: &str| c.area.y + rows.iter().position(|r| r.contains(text)).unwrap() as u16;
+    let x = c.body.x + 1;
+    let hues = ["━━ Order", "━━ Money", "━━ Receipt"].map(|head| fg(x, line(head)));
+    assert!(hues[0] != hues[1] && hues[1] != hues[2] && hues[0] != hues[2], "{hues:?}");
+    assert_eq!([line("□ Stripe") - 1, line("□ Mail server") - 1].map(|y| fg(x, y)), [hues[1], hues[2]]);
+    unchanged(&mut a, &root);
+
+    let node = |id: &str| serde_json::json!({"id": id, "title": format!("Step {id}")});
+    let way = |from: &str, to: &str, label: Option<&str>| serde_json::json!({"from": from, "to": to, "line": "order", "label": label});
+    let fork = serde_json::json!({"id": "fork", "canvas": {"shape": "map", "title": "Fork", "lines": [{"id": "order", "label": "Order"}], "nodes": (["a", "b", "c", "d", "e"].map(node)),
+        "edges": [way("a", "b", None), way("a", "c", Some("when it is empty")), way("b", "d", None), way("c", "d", None), way("d", "a", Some("once more"))]}});
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, _) = one(dir.path(), fork);
+    press(&mut a, KeyCode::Char(' '));
+    let rows = shown(&mut a, 100, 40);
+    assert_eq!(rows[..17].join("\n").trim_end(), FORK, "\n{}", rows.join("\n"));
+}
+
+#[test]
+fn a_map_is_walked_pressed_hidden_and_switched() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root) = one(dir.path(), checkout());
+    let on = |a: &App| { let c = a.session.state().canvas().unwrap(); c.node(c.at()).unwrap().id.clone() };
+    let find = |a: &App, id: &str| { let c = a.session.state().canvas().unwrap(); (0..c.rows()).find(|row| c.node(*row).unwrap().id == id).unwrap() };
+    // Down goes from row to row of the list, through every block to its end.
+    let mut last = 0;
+    for id in ["create", "check", "price", "charge", "send", "save", "orders", "stripe", "mail", "mail"] {
+        press(&mut a, KeyCode::Down);
+        draw(&mut a, 100, 30);
+        let (row, c) = (find(&a, id), canvas(&a));
+        let top = c.chart.stops.iter().find(|s| s.row == row).unwrap().top as usize;
+        assert!(on(&a) == id && (top > last || id == "mail") && c.mark(row).is_some(), "{id}: {} at {top}", on(&a));
+        last = top;
+    }
+    // A press on a stop's name in another block goes to its own place, one on a way it names goes there too.
+    let again = |a: &mut App, n: usize| { draw(a, 100, 60); let c = canvas(a); let at = c.place(&c.chart.again[n].pieces[0].area); click(a, at.x + 2, at.y); };
+    again(&mut a, 0);
+    assert_eq!(on(&a), "charge");
+    draw(&mut a, 100, 60);
+    let c = canvas(&a);
+    let way = c.chart.stops.iter().find(|s| s.row == c.at).unwrap().back.last().unwrap().0;
+    let at = c.place(&way);
+    click(&mut a, at.x + 4, at.y);
+    assert_eq!(on(&a), "stripe");
+    // Its own name closes and opens it, and a second press goes to its code.
+    press(&mut a, KeyCode::Home);
+    press(&mut a, KeyCode::Down);
+    draw(&mut a, 100, 60);
+    let (create, at) = (find(&a, "create"), mark(&a, find(&a, "create")));
+    for open in [false, true] {
+        a.terminal_clicks = None;
+        click(&mut a, at.0, at.1);
+        draw(&mut a, 100, 60);
+        assert_eq!((a.session.state().canvas().unwrap().is_open(create), mark(&a, create)), (open, at));
+    }
+    press(&mut a, KeyCode::Enter);
+    opened(&mut a, "orders.rb");
+    a.show_result();
+    // Hidden, a stop is gone from every block; its line goes on.
+    press(&mut a, KeyCode::Down);
+    for _ in 0..3 { press(&mut a, KeyCode::Char('h')); }
+    let rows = shown(&mut a, 100, 60);
+    assert!(state(&a).2 == 3 && on(&a) == "send" && !rows.iter().any(|r| r.contains("○ charge the card")) && rows.iter().any(|r| r.contains("━━ Money")), "{rows:#?}");
+    press(&mut a, KeyCode::Char('a'));
+    press(&mut a, KeyCode::Char('l'));
+    let rows = shown(&mut a, 100, 60);
+    assert!(!rows.iter().any(|r| r.contains("Stripe")) && rows.iter().any(|r| r.contains("Mail server")), "its own lines: {rows:#?}");
+    press(&mut a, KeyCode::Char('a'));
+
+    // The switch shows the plan on the same stop: what is new, planned ways with their own line, and code that is in no file yet.
+    for code in [KeyCode::Home, KeyCode::Down, KeyCode::Char('s')] { press(&mut a, code); }
+    let rows = shown(&mut a, 100, 60);
+    assert!(on(&a) == "create" && state(&a).0 == create);
+    for said in ["Orders#create   Changes", "Not written yet", "╍╍ to Pricing.quote", "Orders.save   New", "□ order.placed   New", "╍╍ Planned"] { assert!(rows.iter().any(|r| r.contains(said)), "{said}: {rows:#?}"); }
+    unchanged(&mut a, &root);
+}
+
+#[test]
+fn a_map_survives_tiny_terminals() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root) = one(dir.path(), checkout());
+    press(&mut a, KeyCode::Char('e'));
+    for (w, h) in [(20, 6), (10, 3), (1, 1), (40, 10), (8, 3), (0, 0), (3, 30), (4, 8), (100, 40), (160, 12)] {
+        for code in [KeyCode::End, KeyCode::Up, KeyCode::PageDown, KeyCode::PageUp, KeyCode::Char('s'), KeyCode::Home, KeyCode::End] {
+            draw(&mut a, w, h);
+            press(&mut a, code);
+        }
+        draw(&mut a, w, h);
+        for c in a.layout.canvases.clone() {
+            assert!(c.area.right() <= w && c.area.bottom() <= h && !c.body.is_empty() && c.body.bottom() <= c.area.bottom(), "{w}x{h}: {:?} {:?}", c.area, c.body);
+            assert!((0.0..=c.placed.most).contains(&c.placed.scroll) && c.placed.most_across == 0.0, "{w}x{h}: {:?}", c.placed);
+            assert!(c.mark(c.at).is_some(), "{w}x{h}: the stop the user is on is in sight");
+            // Wherever it is pressed it goes on working.
+            for y in c.body.y..c.body.bottom() { a.terminal_clicks = None; click(&mut a, c.body.x + c.body.width / 2, y); draw(&mut a, w, h); }
+        }
+    }
     unchanged(&mut a, &root);
 }
 
@@ -573,15 +742,18 @@ fn canvases_are_readable_in_a_dark_and_a_light_theme() {
     shot_of(&mut a, 160, 40, "canvas-wide", area);
     a.focus = Focus::Tree;
     shot_of(&mut a, 100, 34, "canvas-unfocused", area);
-    // A plan, as it is and as it will be.
-    let plan = tempfile::tempdir().unwrap();
-    let (mut a, _) = one(plan.path(), split());
-    press(&mut a, KeyCode::Char('e'));
-    for name in ["canvas-now", "canvas-after"] {
-        coloured(&mut a);
-        shot_of(&mut a, 100, 44, name, area);
-        shot_of(&mut a, 40, 44, &format!("{name}-narrow"), area);
-        press(&mut a, KeyCode::Char('s'));
+    // A plan, as it is and as it will be: in the order it happens, and as a map.
+    for (drawn, kind, keys) in [(split(), "canvas", "e"), (checkout(), "map", "")] {
+        let plan = tempfile::tempdir().unwrap();
+        let (mut a, _) = one(plan.path(), drawn);
+        press(&mut a, KeyCode::Down);
+        for key in keys.chars() { press(&mut a, KeyCode::Char(key)); }
+        for name in ["now", "after"] {
+            coloured(&mut a);
+            shot_of(&mut a, 100, 44, &format!("{kind}-{name}"), area);
+            shot_of(&mut a, 40, 44, &format!("{kind}-{name}-narrow"), area);
+            press(&mut a, KeyCode::Char('s'));
+        }
     }
 }
 

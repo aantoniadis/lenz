@@ -546,9 +546,22 @@ whether they repeat such a value before you pass the file on.
 - **Limits.** With AI Features off, with no folder open and on Windows the file opens as text. Canvases do not open again by
   themselves when Lenz starts. A field Lenz does not know is left out of a copy saved from the canvas.
 
-An agent can draw only stops in an order: maps and one method's cases are refused for now.
+**A map** is a canvas of several things that travel through the code, an order and its money for example, each on a line of its own
+colour. It has the same switch, commands, keys and key, which names its lines too, and holds up to 40 stops in each state.
 
-Parity gaps of the canvas, none of them in what it says or does: the TUI draws everything in the terminal's own font,
+- **In the GUI** the stops stand from left to right with their names under them. A stop where lines meet reaches across all of them, and
+  one that is data, not code, has corners. What an open stop says stands under the map: its code, the agent's words, and each way to
+  and from it in its line's colour with what it says. A map wider than the pane scrolls sideways, by a touchpad, by Shift and
+  the wheel, or with the stop the keys go to.
+- **In the TUI** it is a list: a block for each line, with the line's stops one under the other. A stop on more lines has its
+  place in the first block and says which others it is **also on**; there it stands by its name alone, and a press on that goes to its
+  place. A way to a stop that is not the next one is named under the stop it leaves.
+- **Next and Previous** go along the first line to its end, then along the next one, in both. A stop on no line comes last.
+- **A hidden stop** leaves its place free in the GUI and closes up in the TUI; a line goes on past it where it leads on to another stop.
+
+An agent cannot draw a map yet, nor one method's cases; a file may hold a map.
+
+Parity gaps of the canvas, none of them in what it can do: the TUI has a map as a list, as above; it draws everything in the terminal's own font,
 where the GUI sets titles in IBM Plex Sans and the agent's words in Literata; it has no rounded cards and no outline
 around a value, which `e.g.` tells instead, or around New, Changes and Goes away, which have a ground; a second line of the same hue is grey; and nothing shows the pointer over a stop or
 a control. Neither adapter has motion.
@@ -563,6 +576,7 @@ the end:
   stop's code, open the value there from the menu and by a press, edit the code, draw the canvas again under the same name, close
   it, open it again, and open another folder.
 - A plan: show it, go to the stop that changes, switch to After and back by the key and the menu, save it and open its file.
+- A map: step along its lines, hide a stop, show only a line, open and close all stops, switch to After, save it.
 - A canvas as a file: save it from the command menu, open the file, change it on disk, go to its text and back, and open one
   that Lenz cannot show.
 - The agent panel: start, switch and close agents beside a shell; move the panel to each side and the bottom, drag its edge, step

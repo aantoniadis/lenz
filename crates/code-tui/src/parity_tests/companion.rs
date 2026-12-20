@@ -3,7 +3,7 @@
 //! sessions hold the same state, and both projects end with the same bytes. A stand-in plays Claude Code in each.
 use super::*;
 use code_core::agent::canvas::{CanvasId, Change, Here, Step};
-use code_core::session::canvas_demo::{self, split, CART, ORDERS};
+use code_core::session::canvas_demo::{self, checkout, split, CART, ORDERS};
 use code_core::session::{CanvasCommand, ClaudeFolders, ClaudeStatus, StandInClaude};
 use code_core::terminal::{Panel, Side};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
@@ -337,6 +337,53 @@ fn a_canvas_is_drawn_opened_hidden_stepped_followed_and_reopened_alike_in_both_a
         assert_eq!(p.both(canvas), None);
     }
     assert_eq!(p.files(), saved, "only the edit changed a file");
+}
+
+#[gpui::test]
+fn a_map_is_walked_hidden_switched_and_saved_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let mut p = pair(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], "cart.rb");
+    let before = p.files();
+    p.settle("the index", |s| s.state().index_coverage().indexed == 2);
+    let mut claudes = p.connect();
+    p.shows(&mut claudes, &checkout());
+    p.command(CommandId::GoToCanvas);
+    p.drain(50);
+    let on = |p: &mut Pair| p.both(canvas).unwrap().at;
+    let said = |count: &str, title: &str| (count.to_owned(), title.to_owned());
+    assert_eq!(on(&mut p), said("Stop 1 of 10", "POST /checkout"));
+    // Along the first line to its end, then along the others: side by side in the window, one under the other in the terminal.
+    for (n, title) in ["Orders#create", "check the cart", "add up the price", "charge the card", "send the receipt", "save the order", "orders", "Stripe", "Mail server"].iter().enumerate() {
+        p.key("down", KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(on(&mut p), said(&format!("Stop {} of 10", n + 2), title));
+    }
+    p.key("left", KeyCode::Left, KeyModifiers::NONE);
+    p.key("h", KeyCode::Char('h'), KeyModifiers::NONE);
+    assert_eq!((on(&mut p).1.as_str(), p.both(canvas).unwrap().hidden), ("Mail server", 1));
+    p.key("l", KeyCode::Char('l'), KeyModifiers::NONE);
+    assert_eq!(p.both(canvas).unwrap().hidden, 8, "its line has two stops");
+    p.key("home", KeyCode::Home, KeyModifiers::NONE);
+    assert_eq!(on(&mut p).1, "send the receipt");
+    p.key("a", KeyCode::Char('a'), KeyModifiers::NONE);
+    for _ in 0..2 { p.key("e", KeyCode::Char('e'), KeyModifiers::NONE); p.drain(50); }
+    assert_eq!(p.both(canvas).unwrap().open, Vec::<usize>::new());
+
+    p.key("home", KeyCode::Home, KeyModifiers::NONE);
+    p.key("down", KeyCode::Down, KeyModifiers::NONE);
+    p.key("s", KeyCode::Char('s'), KeyModifiers::NONE);
+    p.drain(50);
+    let after = p.both(canvas).unwrap();
+    assert_eq!((after.states.1, after.at, after.code.len()), (1, said("Stop 2 of 11", "Orders#create"), 2), "its lines and the new ones");
+    p.command(CommandId::CanvasLast);
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(on(&mut p).1, "Mail server", "it has no code to go to");
+    assert_eq!(p.files(), before);
+
+    p.command(CommandId::SaveAs);
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the file", |s| s.state().notices().iter().any(|m| m.starts_with("Saved the canvas as splitting-orders-create.canvas.json")));
+    let files = p.files();
+    let saved = String::from_utf8(files.iter().find(|f| f.0 == "splitting-orders-create.canvas.json").unwrap().1.clone()).unwrap();
+    for part in ["\"map\"", "\"Receipt\"", "check the cart", "Pricing.quote"] { assert!(saved.contains(part), "{part} in {saved}"); }
 }
 
 #[gpui::test]

@@ -15,20 +15,20 @@ use crate::session::canvas_demo::{CART, ORDERS, checkout};
 use crate::session::{CanvasCommand, CommandId};
 
 /// The plan of the approved picture, as it is now.
-fn plan() -> Drawn {
+pub(super) fn plan() -> Drawn {
     let (_d, code) = crate::agent::tests::project(&[("cart.rb", CART), ("orders.rb", ORDERS)]);
     let canvas = serde_json::from_value(checkout()["canvas"].clone()).unwrap();
     Drawn::take(Drawing { id: "checkout".into(), canvas }, &code, &code).unwrap()
 }
 
-fn view(canvas: &Canvas) -> CanvasView { CanvasView::new(Arc::new(canvas.clone()), Layout::of(canvas), marks(canvas, &Checked::default())) }
+pub(super) fn view(canvas: &Canvas) -> CanvasView { CanvasView::new(Arc::new(canvas.clone()), Layout::of(canvas), marks(canvas, &Checked::default())) }
 fn laid(v: &CanvasView, wide: f32) -> Chart { chart(v, wide, &Sheet::window(1.), &Pixels) }
-fn row(v: &CanvasView, id: &str) -> usize { (0..v.rows()).find(|row| v.node(*row).unwrap().id == id).unwrap_or_else(|| panic!("no {id}")) }
+pub(super) fn row(v: &CanvasView, id: &str) -> usize { (0..v.rows()).find(|row| v.node(*row).unwrap().id == id).unwrap_or_else(|| panic!("no {id}")) }
 fn stop<'a>(c: &'a Chart, v: &CanvasView, id: &str) -> &'a StopBox { let row = row(v, id); c.stops.iter().find(|s| s.row == row).unwrap() }
 fn middle(a: &Area) -> (f32, f32) { (a.x + a.w / 2., a.y + a.h / 2.) }
 fn names(v: &CanvasView, c: &Chart) -> Vec<String> { c.stops.iter().map(|s| v.node(s.row).unwrap().id.clone()).collect() }
 /// The rows of an open stop's ways: `from `, the stop's name and what the way says.
-fn ways(card: &StopBox) -> Vec<String> { card.back.iter().map(|(at, _)| card.pieces.iter().filter(|p| p.face == Face::End && p.area.y >= at.y && p.area.y < at.y + at.h).map(|p| p.text.as_str()).collect()).collect() }
+pub(super) fn ways(card: &StopBox) -> Vec<String> { card.back.iter().map(|(at, _)| card.pieces.iter().filter(|p| p.face == Face::End && p.area.y >= at.y && p.area.y < at.y + at.h).map(|p| p.text.as_str()).collect()).collect() }
 
 /// What must hold for any map in any width.
 fn sound(v: &CanvasView, wide: f32, zoom: f32, name: &str) -> Chart {
