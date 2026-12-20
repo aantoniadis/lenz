@@ -105,10 +105,11 @@ impl Session {
             Err(why) => {
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
                 let effect = if front { self.navigate(path, false, None, true) } else { Effect::default() };
-                self.state.messages.push(match open {
+                // The name and the reason quote the file, which may come from anyone.
+                self.state.messages.push(crate::agent::canvas::one_row(&match open {
                     Some(_) => format!("{name} is not a canvas Lenz can show: {why}"),
                     None => format!("{name} cannot be shown as it is now, so its canvas stays as it was: {why}"),
-                });
+                }));
                 Effect { repaint: true, ..effect }
             }
         }

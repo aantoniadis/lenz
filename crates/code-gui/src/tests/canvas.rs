@@ -516,10 +516,24 @@ fn gui_a_switch_moves_the_stops_and_ends_as_a_still_canvas(cx: &mut TestAppConte
         v.simulate_keystrokes("s");
         assert_eq!(frame(&mut v, &f), (true, Some(0.0)));
 
-        // Off, the switch is one frame.
+        // Off, the switch is one frame. The setting is in View, Editor Appearance.
         after(cx, 200);
         assert_eq!(frame(&mut v, &f), (false, None));
-        f.view.update_in(&mut v, |r, w, cx| r.run(CommandId::Animations, w, cx));
+        let menu = f.view.read_with(&v, |r, _| r.app_menu_button().center());
+        v.simulate_click(menu, Modifiers::default());
+        for (label, open) in [("View ›", "enter"), ("Editor Appearance ›", "right")] {
+            let at = f.view.read_with(&v, |r, _| r.modal_rows().iter().position(|(l, _)| l == label)).unwrap_or_else(|| panic!("no {label}"));
+            v.simulate_keystrokes("home");
+            for _ in 0..at { v.simulate_keystrokes("down"); }
+            v.simulate_keystrokes(open);
+        }
+        let rows = f.view.read_with(&v, |r, _| r.modal_rows());
+        let at = rows.iter().position(|(l, _)| l.starts_with("Animations")).unwrap_or_else(|| panic!("{rows:?}"));
+        assert_eq!(rows[at], ("Animations (on)".to_owned(), None));
+        v.simulate_keystrokes("home");
+        for _ in 0..at { v.simulate_keystrokes("down"); }
+        v.simulate_keystrokes("enter");
+        assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && !r.session().state().animations()));
         v.simulate_keystrokes("s");
         assert_eq!(frame(&mut v, &f), (false, None));
         // On again, what the user turned to meanwhile does not move: only a switch does.

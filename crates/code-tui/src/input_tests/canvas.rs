@@ -781,6 +781,23 @@ fn the_switch_shows_the_code_as_it_will_be() {
     assert_eq!(planned(&a), 1);
     at(&mut a, 0);
     assert_eq!(planned(&a), 0);
+    // The menus list the setting for motion, and say why it does nothing here.
+    draw(&mut a, 100, 40);
+    click(&mut a, 2, 0);
+    for label in ["View ›", "Editor Appearance ›"] {
+        let at = a.choices().iter().position(|c| c.label == label).unwrap_or_else(|| panic!("no {label} in {:?}", a.choices().iter().map(|c| c.label.clone()).collect::<Vec<_>>()));
+        a.modal.as_mut().unwrap().at = at;
+        press(&mut a, KeyCode::Right);
+    }
+    let at = a.choices().iter().position(|c| c.label.starts_with("Animations")).unwrap_or_else(|| panic!("{:?}", a.choices().iter().map(|c| c.label.clone()).collect::<Vec<_>>()));
+    assert_eq!(a.choices()[at].disabled, Some("The terminal has no animations"));
+    a.modal.as_mut().unwrap().at = at;
+    press(&mut a, KeyCode::Enter);
+    assert!(a.modal.is_some() && !a.session.state().animations());
+    press(&mut a, KeyCode::Esc);
+    press(&mut a, KeyCode::Esc);
+    press(&mut a, KeyCode::Esc);
+    assert!(a.modal.is_none());
     // In narrow and tiny terminals it is the last of the header to go.
     for (w, h) in [(60, 20), (30, 12), (16, 9), (14, 5), (6, 3), (1, 1), (0, 0)] {
         draw(&mut a, w, h);

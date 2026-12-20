@@ -529,8 +529,8 @@ both menus shows the other. It opens with Now, and as a canvas, not as a Walkthr
 - The stop you are on stays where it is on the screen when both have it, and what you opened and hid stays too. Drawn again by the
   agent, the canvas stays in the one you are in. Expand All, Collapse All and Show All act on both, and a saved file holds both.
 - **In the GUI** the switch takes 180 ms: what goes away fades, what is new comes out, and the stops in both move to their places. The
-  next key, press or turn of the wheel ends that at once. **Animations** in the View menu turns it off; Lenz cannot read a desktop's
-  own setting for less motion. The TUI shows the other state at once and has no such setting.
+  next key, press or turn of the wheel ends that at once. **Animations** (View, Editor Appearance) turns it off; Lenz cannot read a
+  desktop's own setting for less motion. The TUI shows the other state at once; its menus list Animations as unavailable there.
 
 **Save As…** over the canvas, or Ctrl+S on one from an agent, writes it as a file to keep, to commit or to send: `<name>.canvas.json`, in the project
 folder unless you say otherwise. Lenz adds that ending where it is missing, for by it Lenz knows a canvas, and asks before it
@@ -565,7 +565,7 @@ colour. It has the same switch, commands, keys and key, which names its lines to
 An agent draws a map where several things travel; it opens as a canvas, not as a Walkthrough, since side by side is the point
 of it. Show in Files walks it all the same. One method's cases are refused for now.
 
-Parity gaps of the canvas, none of them in what it can do: the TUI has a map as a list, as above; it draws everything in the terminal's own font,
+Parity gaps of the canvas, none of them in what it can do: the TUI has a map as a list, as above; it switches between Now and After without motion; it draws everything in the terminal's own font,
 where the GUI sets titles in IBM Plex Sans and the agent's words in Literata; it has no rounded cards and no outline
 around a value, which `e.g.` tells instead, or around New, Changes and Goes away, which have a ground; a second line of the same hue is grey; and nothing shows the pointer over a stop or
 a control.

@@ -288,6 +288,13 @@ fn a_file_that_is_no_canvas_opens_as_text_and_says_why() {
         assert!(said(&f.s).starts_with(&format!("{name} is not a canvas Lenz can show: {why}")), "{}", said(&f.s));
         assert!(f.s.state().canvas().is_none());
     }
+    // The file's own words are shown, but nothing in them hides or turns around what is said.
+    let mut hiding = priced("price", PRICED);
+    hiding["canvas"]["asked"] = json!("x\u{202e}\u{1b}[2J");
+    let path = f.root("shop").join("d\u{202e}.canvas.json");
+    std::fs::write(&path, hiding["canvas"].to_string()).unwrap();
+    open_file(&mut f, &path);
+    assert!(said(&f.s).starts_with("d\u{fffd}.canvas.json is not a canvas Lenz can show: asked: x\u{fffd}\u{fffd}[2J is not a node's id"), "{:?}", said(&f.s));
     let path = f.root("shop/gone.canvas.json");
     f.s.dispatch(Command::Open(path));
     settle(&mut f.s, |s| s.canvas_reading.is_empty());
