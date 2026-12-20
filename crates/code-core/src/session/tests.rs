@@ -7381,6 +7381,21 @@ fn navigation_lands_below_the_sticky_band() {
     assert!(row_of(&s, 10).is_some_and(|r| r >= band), "row {:?} under a band of {band}", row_of(&s, 10));
 }
 
+/// The sticky headers are known only once the file is parsed, which may be after the jump.
+#[test]
+fn navigation_into_a_file_not_parsed_yet_ends_below_the_sticky_band() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = banded(d.path());
+    let id = s.state.active.unwrap();
+    let parsed = s.tab_mut(id).unwrap().declarations.take();
+    s.dispatch(Command::GoToLine(LineColumn { line: 11, column: None }));
+    assert_eq!(row_of(&s, 10), Some(0), "no headers yet");
+    s.tab_mut(id).unwrap().declarations = parsed;
+    s.dispatch(Command::SetTextSize { pane: 0, cols: 80, rows: 20 });
+    let band = sticky_of(&s).len();
+    assert!(band > 0 && row_of(&s, 10).is_some_and(|r| r >= band), "row {:?} under a band of {band}", row_of(&s, 10));
+}
+
 #[test]
 fn moving_the_caret_up_scrolls_it_clear_of_the_band() {
     let d = tempfile::tempdir().unwrap();

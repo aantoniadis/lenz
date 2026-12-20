@@ -11324,7 +11324,11 @@ impl Session {
             })
         };
         if let Some(top) = top && let Some(tab) = self.state.display_tab_mut(tab) { tab.set_top(top.0, top.1); }
-        if !self.state.presentation.as_ref().is_some_and(|p| p.current(&self.state)) { self.clear_of_band(tab, line, position.row); }
+        if !self.state.presentation.as_ref().is_some_and(|p| p.current(&self.state)) {
+            self.clear_of_band(tab, line, position.row);
+            // Before its first parse the headers that may cover it are not known.
+            if self.state.view(tab).is_some_and(|v| v.declarations().is_none()) { self.band_goal = Some(tab); }
+        }
         self.native.issue(&self.state, tab, source);
     }
 
