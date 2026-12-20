@@ -1211,7 +1211,7 @@ fn gui_and_terminal_index_settings_and_rebuild_are_accessible_through_f2(cx: &mu
             loop {
                 gui.update(&mut visual, |v, cx| v.poll(cx));
                 while let Ok(c) = tui.session.completions().try_recv() { tui.apply(c); }
-                let done = |s: &Session| s.state().index_coverage().indexed == 1 && s.state().index_coverage().complete()
+                let done = |s: &Session| s.state().current_source().is_some() && s.state().index_coverage().indexed == 1 && s.state().index_coverage().complete()
                     && s.actions().iter().find(|a| a.id == CommandId::PersistentIndex).and_then(|a| a.on) == Some(enabled)
                     && s.disabled(CommandId::RebuildIndex).is_none()
                     && (id != Some(CommandId::RebuildIndex) || s.state().notices().iter().any(|n| n.contains("Saved declarations cleared")));
