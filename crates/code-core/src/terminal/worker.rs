@@ -38,7 +38,7 @@ impl Process {
     pub(crate) fn finished(&self) -> bool {
         true
     }
-    #[cfg(feature = "ai")]
+    #[cfg(all(feature = "ai", unix))]
     pub(crate) fn holds(&self, _pid: u32) -> bool {
         false
     }

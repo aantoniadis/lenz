@@ -139,6 +139,7 @@ pub(crate) fn random_hex(bytes: usize) -> io::Result<String> {
 }
 
 pub(crate) fn private_folder(folder: &Path) -> io::Result<()> {
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);

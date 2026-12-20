@@ -129,14 +129,8 @@ impl Drop for TestFolder {
 }
 
 fn tempdir() -> std::io::Result<TestFolder> {
-    let mut bytes = [0u8; 8];
-    ring::rand::SecureRandom::fill(&ring::rand::SystemRandom::new(), &mut bytes).map_err(|_| std::io::Error::other("no randomness"))?;
-    let name: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    let path = std::env::temp_dir().join(format!("lenz-test-{name}"));
-    let mut builder = std::fs::DirBuilder::new();
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(&path)?;
+    let path = std::env::temp_dir().join(format!("lenz-test-{}", crate::mcp::random_hex(8)?));
+    crate::mcp::private_folder(&path)?;
     Ok(TestFolder(path))
 }
 

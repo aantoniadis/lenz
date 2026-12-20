@@ -119,6 +119,7 @@ impl Session {
     }
 
     /// `agents.toml` as it is now; empty when there is none.
+    #[cfg(unix)]
     pub(super) fn agents_config(&self) -> Config { self.agents_env.paths().map(|paths| setup::load(&paths.agents).0).unwrap_or_default() }
 
     /// The folder's trust changed: the status bar's Agent may run here now, or no longer (Codex).
