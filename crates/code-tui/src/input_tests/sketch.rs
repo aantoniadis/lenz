@@ -431,7 +431,8 @@ fn long_app(dir: &Path, rule: &str) -> App {
     a.dispatch(Command::OpenRetained(root.join("pricing.ts")));
     settle(&mut a, |a| a.session.state().loading().is_none() && a.session.state().current_source().is_some_and(|d| d.source().ends_with("pricing.ts")));
     a.dispatch(Command::GoToLine(LineColumn { line: 12, column: Some(5) }));
-    settle(&mut a, |a| a.session.disabled(CommandId::SketchCase).is_none());
+    // Before the index knows the two new files the command is on too: the caret may be in a function without a name.
+    settle(&mut a, |a| a.session.state().index_coverage().indexed == 4 && a.session.disabled(CommandId::SketchCase).is_none());
     open_panel(&mut a, "Sketch for Case");
     a
 }
@@ -467,7 +468,7 @@ fn tui_sketch_picker_shows_a_long_case_whole_and_a_press_on_any_of_its_rows_pick
     let screen = rows(&draw_screen(&mut a, 80, 24), 80);
     let of = |a: &App, i: usize| a.layout.picker_rows.iter().filter(|(_, at)| *at == Some(i)).map(|(r, _)| *r).collect::<Vec<_>>();
     let whole = |i: usize| of(&a, i).iter().map(|r| screen[r.y as usize].chars().skip(r.x as usize).take(r.width as usize).collect::<String>().trim().to_owned()).collect::<Vec<_>>().join(" ");
-    assert!(whole(0).contains("tier is gold") && whole(1).contains("tier is silver") && whole(1).ends_with("no caller passes it"), "{screen:#?}");
+    assert!(whole(0).contains("tier is gold") && whole(1).contains("tier is silver") && whole(1).ends_with("1 caller"), "{screen:#?}");
     // The second row of a name stands for it as the first does: one press picks it, the next asks it.
     let last = *of(&a, 1).last().unwrap();
     assert!(of(&a, 1).len() > 1);
