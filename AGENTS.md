@@ -103,6 +103,9 @@ or benchmark definitions also change.
 - `target/` is disposable: `cargo clean` is always safe. Write benchmark and
   validation evidence to the ignored `perf-results/`, and keep clones and extra
   worktrees outside `target/`.
+- Cargo never removes old output, so `target/` grows with every change. `scripts/clean-target.py` removes
+  what no build has written for a day (dependencies: two weeks). The gate runs it at its end; run it yourself
+  at each milestone that skips the gate. It leaves running builds and the programs in `target/` alone.
 - Build each worktree into its own on-disk `target/`. Cargo keys workspace
   crates by relative path and mtime, so a target shared between worktrees reports
   another worktree's binaries as fresh. Session scratchpads and a tmpfs `/tmp`

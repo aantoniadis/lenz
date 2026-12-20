@@ -82,4 +82,6 @@ if [[ ${1:-} == --old-git ]]; then
             | tar -x -C /work
         cd /work && "$HOME/.cargo/bin/cargo" test -p lenz --locked'
 fi
+step "old build output"
+python3 scripts/clean-target.py
 printf '\nAll local CI checks passed.\n'
