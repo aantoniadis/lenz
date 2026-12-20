@@ -30,6 +30,13 @@ impl Drop for Terminals {
         }
     }
 }
+impl Terminals {
+    /// The tab in which process `pid` runs.
+    #[cfg(all(feature = "ai", unix))]
+    pub(super) fn holding(&self, pid: u32) -> Option<Id> {
+        self.processes.iter().find(|(_, process)| process.holds(pid)).map(|(id, _)| *id)
+    }
+}
 impl State {
     pub fn terminal(&self) -> &terminal::State {
         &self.terminal

@@ -256,3 +256,64 @@ fn gui_the_claude_item_opens_the_question(cx: &mut TestAppContext) {
     assert_eq!(item(&mut v), None);
     assert!(f.view.read_with(&v, |r, _| r.activity_button().is_some()));
 }
+
+/// The place in the next question Lenz puts into Claude's prompt: the file's name and its lines, from 0.
+#[cfg(unix)]
+fn asked_about(claude: &mut code_core::session::StandInClaude) -> Option<(String, Option<u64>, Option<u64>)> {
+    loop {
+        let note = claude.told(std::time::Duration::from_millis(900))?;
+        if note["method"] != "at_mentioned" { continue; }
+        let of = &note["params"];
+        return Some((of["filePath"].as_str().unwrap().rsplit('/').next().unwrap().to_owned(), of["lineStart"].as_u64(), of["lineEnd"].as_u64()));
+    }
+}
+
+#[cfg(unix)]
+#[gpui::test]
+fn gui_ask_claude_by_the_key_and_from_both_menus(cx: &mut TestAppContext) {
+    use code_core::session::{ClaudeFolders, ClaudeStatus, StandInClaude};
+    let (f, _, _) = agents_fixture(cx, TestAgentsHost::default());
+    let (root, run) = (f.dir.path().join("project"), f.dir.path().join("run"));
+    for dir in [&root, &run] { std::fs::create_dir_all(dir).unwrap(); }
+    let file = root.join("cart.txt");
+    std::fs::write(&file, "one\ntwo\nthree\nfour\n").unwrap();
+    std::fs::write(root.join("tax.txt"), "rate\n").unwrap();
+    let (opened, shown) = (root.clone(), file.clone());
+    cx.update(|cx| f.view.update(cx, |r, cx| { r.session.set_claude_folders(ClaudeFolders { claude: None, runtime: run }); r.dispatch(Command::OpenRoot(opened), cx); r.dispatch(Command::OpenRetained(shown), cx); }));
+    settle(cx, &f, active_is("cart.txt"));
+    settle(cx, &f, scanned);
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1000.0), px(700.0)));
+    draw(&mut v);
+    let mut claude = StandInClaude::start(&f.view.read_with(&v, |r, _| r.session().claude_env_for_test()), 7).unwrap();
+    settle(&mut v, &f, |r| r.session().claude_status() == Some(ClaudeStatus::Asks));
+
+    // The key, before the answer: the question first, then the place.
+    let text = f.view.read_with(&v, |r, _| r.panes[0].text);
+    v.simulate_click(point(text.left() + px(4.0), text.top() + px(line_h() * 1.5)), Modifiers::default());
+    v.simulate_keystrokes("shift-down alt-shift-a");
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_some() && r.session().consent_text().is_some()));
+    v.simulate_keystrokes("enter");
+    assert_eq!(asked_about(&mut claude), Some(("cart.txt".into(), Some(1), Some(1))));
+    v.simulate_keystrokes("shift-down shift-end alt-shift-a");
+    assert_eq!(asked_about(&mut claude), Some(("cart.txt".into(), Some(1), Some(3))));
+
+    // The editor's menu, for the lines that are selected where it opens.
+    let press = |v: &mut VisualTestContext, position| v.simulate_event(gpui::MouseDownEvent { button: MouseButton::Right, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false });
+    let choose = |v: &mut VisualTestContext, id: CommandId| {
+        let at = f.view.read_with(v, |r, _| r.modal_rows().iter().filter(|row| row.0 != "—").position(|row| row.0 == id.label()).unwrap());
+        for _ in 0..at { v.simulate_keystrokes("down"); }
+        v.simulate_keystrokes("enter");
+    };
+    press(&mut v, point(text.left() + px(4.0), text.top() + px(line_h() * 2.5)));
+    choose(&mut v, CommandId::AskClaudeAboutThis);
+    assert_eq!(asked_about(&mut claude), Some(("cart.txt".into(), Some(1), Some(3))));
+
+    // The explorer's, for the entry under the pointer and not the file in the editor.
+    let row = f.view.read_with(&v, |r, _| r.session.state().tree_rows().position(|row| &*row.path == "tax.txt").unwrap() - r.tree_scroll);
+    press(&mut v, point(px(90.0), px(toolbar_h() + line_h() * (row as f32 + 1.5))));
+    choose(&mut v, CommandId::AskClaudeAboutEntry);
+    assert_eq!(asked_about(&mut claude), Some(("tax.txt".into(), None, None)));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\ntwo\nthree\nfour\n");
+    assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.session().state().tabs().iter().all(|t| !r.session().state().tab_dirty(t.id()))));
+}

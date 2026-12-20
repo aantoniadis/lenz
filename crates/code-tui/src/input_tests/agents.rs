@@ -288,3 +288,68 @@ fn the_claude_item_opens_the_question() {
     for (width, shown) in [(100, true), (40, false)] { assert_eq!(item(&mut a, width).is_some(), shown, "{width}"); }
     for (w, h) in [(20, 6), (8, 3), (1, 1)] { draw_screen(&mut a, w, h); }
 }
+
+/// The place in the next question Lenz puts into Claude's prompt: the file's name and its lines, from 0.
+#[cfg(unix)]
+fn asked_about(claude: &mut code_core::session::StandInClaude) -> Option<(String, Option<u64>, Option<u64>)> {
+    loop {
+        let note = claude.told(std::time::Duration::from_millis(900))?;
+        if note["method"] != "at_mentioned" { continue; }
+        let of = &note["params"];
+        return Some((of["filePath"].as_str().unwrap().rsplit('/').next().unwrap().to_owned(), of["lineStart"].as_u64(), of["lineEnd"].as_u64()));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn ask_claude_by_the_key_and_from_both_menus() {
+    use code_core::session::{ClaudeFolders, ClaudeStatus, StandInClaude};
+    let d = tempfile::tempdir().unwrap();
+    let (mut a, _, _, main) = agents_app(d.path(), TestAgentsHost::default());
+    let (root, run) = (main.parent().unwrap().to_owned(), d.path().join("run"));
+    std::fs::create_dir_all(&run).unwrap();
+    let file = root.join("cart.txt");
+    std::fs::write(&file, "one\ntwo\nthree\nfour\n").unwrap();
+    std::fs::write(root.join("tax.txt"), "rate\n").unwrap();
+    a.session.set_claude_folders(ClaudeFolders { claude: None, runtime: run });
+    a.dispatch(Command::OpenRoot(root));
+    a.dispatch(Command::OpenRetained(file.clone()));
+    settle(&mut a, |a| a.session.state().current_source().is_some_and(|s| s.source().ends_with("cart.txt")) && a.session.state().project().is_some_and(|p| !p.refreshing() && p.rows().iter().any(|r| &*r.name == "tax.txt")));
+    let mut claude = StandInClaude::start(&a.session.claude_env_for_test(), 7).unwrap();
+    settle(&mut a, |a| a.session.claude_status() == Some(ClaudeStatus::Asks));
+    draw_screen(&mut a, 110, 30);
+
+    // The key, before the answer: the question first, then the place.
+    let text = a.layout.panes[0].text;
+    click(&mut a, text.x, text.y + 1);
+    key(&mut a, KeyCode::Down, KeyModifiers::SHIFT);
+    let ask = |a: &mut App| { key(a, KeyCode::Char('A'), KeyModifiers::ALT | KeyModifiers::SHIFT); draw_screen(a, 110, 30); };
+    ask(&mut a);
+    assert!(consent_open(&a));
+    press(&mut a, KeyCode::Enter);
+    assert_eq!(asked_about(&mut claude), Some(("cart.txt".into(), Some(1), Some(1))));
+    key(&mut a, KeyCode::Down, KeyModifiers::SHIFT);
+    key(&mut a, KeyCode::End, KeyModifiers::SHIFT);
+    ask(&mut a);
+    assert_eq!(asked_about(&mut claude), Some(("cart.txt".into(), Some(1), Some(3))));
+
+    // The editor's menu, for the lines that are selected where it opens.
+    let choose = |a: &mut App, id: CommandId| {
+        let at = a.choices().iter().position(|c| c.label == id.label()).unwrap();
+        for _ in 0..at { press(a, KeyCode::Down); }
+        press(a, KeyCode::Enter);
+        draw_screen(a, 110, 30);
+    };
+    mouse(&mut a, MouseButton::Right, text.x, text.y + 2);
+    choose(&mut a, CommandId::AskClaudeAboutThis);
+    assert_eq!(asked_about(&mut claude), Some(("cart.txt".into(), Some(1), Some(3))));
+
+    // The explorer's, for the entry under the pointer and not the file in the editor.
+    if a.layout.tree.width == 0 { a.run(CommandId::ToggleExplorer); draw_screen(&mut a, 110, 30); }
+    let (row, area) = (a.session.state().tree_rows().position(|r| &*r.path == "tax.txt").unwrap() - a.tree_top, a.layout.tree);
+    mouse(&mut a, MouseButton::Right, area.x + 1, area.y + row as u16);
+    choose(&mut a, CommandId::AskClaudeAboutEntry);
+    assert_eq!(asked_about(&mut claude), Some(("tax.txt".into(), None, None)));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "one\ntwo\nthree\nfour\n");
+    assert!(a.modal.is_none() && a.session.state().tabs().iter().all(|t| !a.session.state().tab_dirty(t.id())));
+}

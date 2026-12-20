@@ -776,6 +776,9 @@ pub enum Command {
     StartClaudeCode,
     /// Ask whether Lenz and the Claude Code in its terminal may work together in this project.
     ConnectClaudeCode,
+    /// Put a place into the prompt of the Claude Code in the terminal used last: the canvas's step, the selected lines or
+    /// the caret's line, or with `entry` what the explorer highlights.
+    AskClaude { entry: bool },
     /// Open the AI Agents dialog: reads `agents.toml` ([`State::agents`]).
     #[cfg(feature = "ai")]
     OpenAgents,
@@ -1098,6 +1101,10 @@ pub enum CommandId {
     StartClaudeCode,
     /// Answer the Claude Code in Lenz's terminal that asks to connect.
     ConnectClaudeCode,
+    /// Put the step, the selected lines or the caret's line into Claude Code's prompt.
+    AskClaudeAboutThis,
+    /// Put the explorer's entry into Claude Code's prompt.
+    AskClaudeAboutEntry,
     /// Lineage of the name at the caret: where its value came from.
     LineageCameFrom,
     /// Lineage of the name at the caret: where its value goes.
@@ -1417,7 +1424,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 352] = [
+    pub const ALL: [CommandId; 354] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1572,6 +1579,8 @@ impl CommandId {
         Self::ReloadAgents,
         Self::StartClaudeCode,
         Self::ConnectClaudeCode,
+        Self::AskClaudeAboutThis,
+        Self::AskClaudeAboutEntry,
         Self::LineageCameFrom,
         Self::LineageGoesTo,
         Self::LineageWhyNil,
@@ -1910,6 +1919,8 @@ impl CommandId {
             Self::ReloadAgents => "Reload Agents",
             Self::StartClaudeCode => "Start Claude Code",
             Self::ConnectClaudeCode => "Connect Claude Code…",
+            Self::AskClaudeAboutThis => "Ask Claude About This",
+            Self::AskClaudeAboutEntry => "Ask Claude About This File or Folder",
             Self::LineageCameFrom => "Where Did This Come From?",
             Self::LineageGoesTo => "Where Does This Go?",
             Self::LineageWhyNil => "Why Can This Be Nil?",
@@ -2189,9 +2200,10 @@ pub enum Completion {
     /// The AI Agents dialog's background work finished (a Test, a model list, a look for local servers).
     #[cfg(feature = "ai")]
     Agents { dialog: u64, done: lenz_agent::setup::Done },
-    /// The Claude Code in Lenz's terminal said something, through the listener of this number.
+    /// The Claude Code in Lenz's terminal said something, through the listener of this number; none: what it waits for has
+    /// taken long enough. `disk` is what the disk has of a file it asks about.
     #[cfg(all(feature = "ai", unix))]
-    Companion { door: u64, event: lenz_agent::companion::Event },
+    Companion { door: u64, event: Option<lenz_agent::companion::Event>, disk: Option<Stamp> },
     /// A Lineage question's work reported, for request `request`.
     #[cfg(feature = "ai")]
     Lineage { request: u64, event: LineageEvent },
@@ -4788,6 +4800,8 @@ impl Session {
     fn start_claude(&mut self) -> Effect { Effect::default() }
     #[cfg(not(all(feature = "ai", unix)))]
     fn connect_claude(&mut self) -> Effect { Effect::default() }
+    #[cfg(not(all(feature = "ai", unix)))]
+    fn ask_claude(&mut self, _: bool) -> Effect { Effect::default() }
     #[cfg(all(feature = "ai", not(unix)))]
     fn companion_config(&mut self, _: &lenz_agent::config::Config) {}
 
@@ -4859,7 +4873,7 @@ impl Session {
             CommandId::RelativeLineNumbers | CommandId::InlineBlame | CommandId::AlwaysSelectOpenedFile | CommandId::MacWordMotion | CommandId::SaveOnLeave | CommandId::NameLetterSearch | CommandId::RankNearbyFiles | CommandId::VimMode | CommandId::StatusDetails | CommandId::FindFile | CommandId::SearchEverywhere | CommandId::FindSymbol | CommandId::FindAction | CommandId::Open | CommandId::OpenFolder | CommandId::ChooseTheme | CommandId::About | CommandId::NewWindow | CommandId::CloseWindow | CommandId::QuitAll => None,
             CommandId::AiFeatures => self.ai_features_disabled(),
             CommandId::AiAgents | CommandId::ReloadAgents => self.agents_disabled(id),
-            CommandId::StartClaudeCode | CommandId::ConnectClaudeCode => self.companion_disabled(id),
+            CommandId::StartClaudeCode | CommandId::ConnectClaudeCode | CommandId::AskClaudeAboutThis | CommandId::AskClaudeAboutEntry => self.companion_disabled(id),
             CommandId::LineageCameFrom | CommandId::LineageGoesTo | CommandId::LineageWhyNil | CommandId::LineageWritesBefore
             | CommandId::CancelLineage | CommandId::CloseLineage => self.lineage_disabled(id),
             CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
@@ -5633,7 +5647,7 @@ impl Session {
         if text {
             entries.extend([CommandId::Definition, CommandId::PeekDefinition, CommandId::TypeDefinition, CommandId::Implementation, CommandId::GoToSuper, CommandId::Usages, CommandId::CallHierarchy, CommandId::TypeHierarchy, CommandId::Documentation, CommandId::RenameSymbol].map(C));
             entries.extend([Separator, C(CommandId::Collapse), C(CommandId::Expand), C(CommandId::CollapseAll), C(CommandId::ExpandAll)]);
-            entries.extend([Separator, C(CommandId::Copy), C(CommandId::SendSelectionToTerminal), C(CommandId::Cut), C(CommandId::Paste), C(CommandId::Delete), C(CommandId::ReadOnlyMode), C(CommandId::CopyPath), C(CommandId::CopyPathLine), C(CommandId::CopyReference), C(CommandId::ChatAddSelection)]);
+            entries.extend([Separator, C(CommandId::Copy), C(CommandId::SendSelectionToTerminal), C(CommandId::Cut), C(CommandId::Paste), C(CommandId::Delete), C(CommandId::ReadOnlyMode), C(CommandId::CopyPath), C(CommandId::CopyPathLine), C(CommandId::CopyReference), C(CommandId::ChatAddSelection), C(CommandId::AskClaudeAboutThis)]);
         } else {
             if matches!(self.state.rendering(), Some(Rendering::Preview(_))) {
                 entries.extend([C(CommandId::Copy), C(CommandId::CopyCodeBlock), Separator, C(CommandId::ShowInSource), C(CommandId::FollowLink), Separator]);
@@ -5658,11 +5672,11 @@ impl Session {
             }
         }
         entries.extend([Separator, C(CommandId::OpenInEditor), C(CommandId::OpenWithDefaultApp), C(CommandId::ResolveExternalChange), C(CommandId::CompareWith), C(CommandId::CompareSaved), C(CommandId::CloseSavedComparison)]);
-        // Selected code leads with the chat: the entry is near the end otherwise. Hidden with AI off, its separator too.
-        let chat = C(CommandId::ChatAddSelection);
+        // Selected code leads with the Agents: their entries are near the end otherwise. Hidden with AI off, the separator too.
+        let agents = [C(CommandId::ChatAddSelection), C(CommandId::AskClaudeAboutThis)];
         if text && !self.state.hidden(CommandId::ChatAddSelection) && self.state.selection().is_some_and(|s| !s.range().is_empty()) {
-            entries.retain(|e| *e != chat);
-            entries.splice(0..0, [chat, Separator]);
+            entries.retain(|e| !agents.contains(e));
+            entries.splice(0..0, agents.into_iter().chain([Separator]));
         }
         entries.extend([Separator, C(CommandId::SplitRight), C(CommandId::SplitDown)]);
         if matches!(self.state.rendering(), Some(Rendering::Source)) {
@@ -5680,7 +5694,7 @@ impl Session {
     fn tree_menu_entries(&self) -> Vec<MenuEntry> {
         use MenuEntry::{Command as C, Separator};
         vec![C(CommandId::NewExplorerFile), C(CommandId::NewExplorerFolder), Separator,
-            C(CommandId::CopyExplorerName), C(CommandId::CopyExplorerFullPath), C(CommandId::CopyExplorerRelativePath), C(CommandId::PasteTerminalPath), C(CommandId::ChatAddExplorerEntry), Separator,
+            C(CommandId::CopyExplorerName), C(CommandId::CopyExplorerFullPath), C(CommandId::CopyExplorerRelativePath), C(CommandId::PasteTerminalPath), C(CommandId::ChatAddExplorerEntry), C(CommandId::AskClaudeAboutEntry), Separator,
             C(CommandId::CopyExplorerEntry), C(CommandId::PasteExplorerEntry), C(CommandId::CancelExplorerCopy), Separator,
             C(CommandId::RunExplorerTests), Separator,
             C(CommandId::RenameExplorerEntry), C(CommandId::MoveExplorerEntry), Separator,
@@ -7684,6 +7698,7 @@ impl Session {
             Command::SetAiFeatures(on) => self.set_ai_features(on),
             Command::StartClaudeCode => self.start_claude(),
             Command::ConnectClaudeCode => self.connect_claude(),
+            Command::AskClaude { entry } => self.ask_claude(entry),
             #[cfg(feature = "ai")]
             Command::OpenAgents => self.open_agents(),
             #[cfg(feature = "ai")]
@@ -8811,7 +8826,7 @@ impl Session {
             #[cfg(feature = "ai")]
             Completion::Agents { dialog, done } => self.agents_done(dialog, done),
             #[cfg(all(feature = "ai", unix))]
-            Completion::Companion { door, event } => self.companion_event(door, event),
+            Completion::Companion { door, event, disk } => self.companion_event(door, event, disk),
             #[cfg(feature = "ai")]
             Completion::Lineage { request, event } => {
                 let progress = matches!(event, LineageEvent::Progress(_));

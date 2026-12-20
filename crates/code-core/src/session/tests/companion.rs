@@ -2,12 +2,19 @@
 //! nothing goes out before the answer. A stand-in speaks over the real port; every folder is the test's own.
 use super::*;
 use crate::session::{AgentsPaths, ClaudeStatus, ConsentChoice, TestAgentsHost};
+use crate::workspace::Explorer;
 use crate::terminal::Command as T;
 use lenz_agent::companion::{Folders, stand_in::{self, Claude}};
 use lenz_agent::setup;
-use serde_json::json;
+use serde_json::{Value, json};
 
 const NOT_YET: &str = "The user has not let Lenz and Claude Code work together in this project yet. Tell them to choose \"Claude\" in Lenz's status bar, then try again.";
+
+/// `shop` agreed to Claude Code before.
+pub(super) const AGREED: &str = "[projects.\"ROOT/shop\"]\nsend_to = [\"claude-code\"]\n";
+/// Longer than a note waits after a Claude connected, and shorter.
+const SOON: Duration = Duration::from_secs(5);
+const NOTHING: Duration = Duration::from_millis(700);
 
 pub(super) struct F { pub d: tempfile::TempDir, pub s: Session, pub paths: AgentsPaths, pub folders: Folders }
 
@@ -29,10 +36,21 @@ impl F {
     }
 
     pub fn claude(&mut self, pid: u32) -> Claude {
+        let before: Vec<u64> = self.s.claudes_for_test().iter().map(|c| c.0).collect();
         let claude = Claude::start(&self.s.claude_env_for_test(), pid).unwrap();
-        until(&mut self.s, |s| !matches!(s.claude_status(), None | Some(ClaudeStatus::NotConnected)));
+        until(&mut self.s, |s| s.claudes_for_test().iter().any(|c| !before.contains(&c.0)));
         claude
     }
+
+    /// Opens a file of `shop`, written with this text.
+    pub fn opens(&mut self, name: &str, text: &str) -> PathBuf {
+        let path = self.root("shop").join(name);
+        std::fs::write(&path, text).unwrap();
+        open(&mut self.s, Command::OpenRetained(path.clone()), name);
+        path
+    }
+
+    pub fn select(&mut self, anchor: usize, head: usize) { self.s.dispatch(Command::Select(Selection { anchor, head })); }
 
     pub fn answer(&mut self, choice: ConsentChoice) {
         self.s.dispatch(Command::ConnectClaudeCode);
@@ -195,7 +213,7 @@ fn an_answer_is_kept_for_the_project_only() {
     let _claude = f.claude(7);
     f.s.dispatch(Command::ConnectClaudeCode);
     let text = f.s.consent_text().unwrap();
-    assert!(text.starts_with("Lenz Code sends the lines you select, the places you ask about and the errors it finds to claude, Claude Code, which sends it to Anthropic."), "{text}");
+    assert!(text.starts_with("Lenz Code sends the lines you select, the places you ask about, the errors it finds and which files have unsaved edits to claude, Claude Code, which sends it to Anthropic."), "{text}");
     f.s.dispatch(Command::ConsentChoice(ConsentChoice::Send));
     assert_eq!((f.s.claude_status(), f.s.claude_click()), (Some(ClaudeStatus::Ready), Some(CommandId::FocusTerminal)));
     let written = std::fs::read_to_string(&f.paths.agents).unwrap();
@@ -326,4 +344,296 @@ fn start_claude_code_asks_first_then_runs_the_users_program_once() {
     f.s.dispatch(Command::StartClaudeCode);
     assert_eq!((tabs(&f.s), f.s.state().terminal().active().unwrap().label()), (2, "Claude Code"));
     assert!(f.s.state().terminal().focused());
+}
+
+/// What a note of a selection says: its file, the text, the start and the end.
+fn selected(note: Option<Value>) -> (String, String, [u64; 4]) {
+    let note = note.expect("a note");
+    assert_eq!(note["method"], "selection_changed");
+    let (of, at) = (&note["params"], &note["params"]["selection"]);
+    let [start, end] = [&at["start"], &at["end"]];
+    assert_eq!(at["isEmpty"], start == end);
+    let name = Path::new(of["filePath"].as_str().unwrap()).file_name().unwrap().to_str().unwrap().to_owned();
+    (name, of["text"].as_str().unwrap().into(), [&start["line"], &start["character"], &end["line"], &end["character"]].map(|n| n.as_u64().unwrap()))
+}
+
+fn mentioned(note: Option<Value>) -> (PathBuf, Option<(u64, u64)>) {
+    let note = note.expect("a note");
+    assert_eq!(note["method"], "at_mentioned");
+    let of = &note["params"];
+    (of["filePath"].as_str().unwrap().into(), of["lineStart"].as_u64().zip(of["lineEnd"].as_u64()))
+}
+
+/// Types over a range of the file in front.
+fn type_over(s: &mut Session, range: std::ops::Range<usize>, text: &str) {
+    let (tab, expected) = (s.state().active().unwrap().id(), s.state().current_source().unwrap().key());
+    s.dispatch(Command::Edit { tab, expected, edits: vec![crate::text::TextEdit { range, text: text.into() }], kind: crate::text::EditKind::Replace });
+}
+
+#[test]
+fn a_selection_goes_out_once() {
+    let mut f = shop(AGREED);
+    f.opens("tune.py", "# \u{1d11e} tune\nplay()\n");
+    let mut claude = f.claude(7);
+    f.select(2, 11);
+    assert_eq!(selected(claude.told(SOON)), ("tune.py".into(), "\u{1d11e} tune".into(), [0, 2, 0, 9]), "columns count as Claude Code counts them");
+    f.select(2, 11);
+    f.s.dispatch(Command::Notice("something else".into()));
+    assert_eq!(claude.told(NOTHING), None, "nothing moved");
+
+    // Nothing selected is said once; where the caret goes then stays here, and so does which file is open.
+    f.select(14, 14);
+    assert_eq!(selected(claude.told(SOON)).1, "");
+    f.select(15, 15);
+    f.opens("other.py", "pass\n");
+    assert_eq!(claude.told(NOTHING), None);
+
+    // Typed text is another selection of another text; one who comes later hears what is selected now.
+    f.select(0, 4);
+    assert_eq!(selected(claude.told(SOON)), ("other.py".into(), "pass".into(), [0, 0, 0, 4]));
+    type_over(&mut f.s, 4..4, " # x");
+    f.select(0, 8);
+    let mut other = f.claude(8);
+    for claude in [&mut claude, &mut other] { assert_eq!(selected(claude.told(SOON)).1, "pass # x"); }
+}
+
+#[test]
+fn a_file_outside_the_project_stays_here() {
+    let mut f = shop(AGREED);
+    let file = f.opens("tune.py", "play()\n");
+    let outside = f.root("other/cart.py");
+    let mut claude = f.claude(7);
+    f.select(0, 4);
+    assert_eq!(selected(claude.told(SOON)).1, "play");
+    open(&mut f.s, Command::OpenRetained(outside.clone()), "cart.py");
+    f.select(0, 9);
+    assert_eq!(selected(claude.told(SOON)), ("tune.py".into(), String::new(), [0, 0, 0, 0]), "what was selected before is not meant any more");
+    assert_eq!(f.s.disabled(CommandId::AskClaudeAboutThis), Some("Open a file of the project"));
+    f.s.dispatch(Command::AskClaude { entry: false });
+    let (mut claude, found) = meanwhile(&mut f.s, move || { let found = claude.problems(outside.to_str()).unwrap(); (claude, found) });
+    assert_eq!((found, claude.told(NOTHING)), (json!([]), None));
+    f.s.dispatch(Command::Open(file));
+}
+
+#[test]
+fn a_huge_selection_sends_its_lines_only() {
+    let mut f = shop(AGREED);
+    let text = "a line\n".repeat(10_000);
+    f.opens("long.txt", &text);
+    let mut claude = f.claude(7);
+    f.select(0, 64 * 1024);
+    assert_eq!(selected(claude.told(SOON)).1.len(), 64 * 1024);
+    f.select(0, text.len());
+    assert_eq!(selected(claude.told(SOON)), ("long.txt".into(), String::new(), [0, 0, 10_000, 0]));
+}
+
+#[test]
+fn ask_claude_points_at_the_lines() {
+    let mut f = shop(AGREED);
+    let file = f.opens("cart.py", "def total(cart):\n    a = 1\n    b = 2\n    return a + b\n\nend = 0\n");
+    assert_eq!(f.s.disabled(CommandId::AskClaudeAboutThis), Some("Claude Code is not connected: choose Start Claude Code"));
+    let mut claude = f.claude(7);
+    let text = f.s.state().current_source().unwrap().copy_range(0..60).unwrap();
+    // From the second line to the start of the fifth, which the selection does not hold.
+    let (from, to) = (text.find("    a").unwrap(), text.find("\n\n").unwrap() + 1);
+    f.select(from, to);
+    selected(claude.told(SOON));
+    f.s.dispatch(Command::AskClaude { entry: false });
+    assert_eq!(mentioned(claude.told(SOON)), (file.clone(), Some((1, 3))));
+
+    // Without a selection it is the caret's line; in the explorer the entry, whatever the editor shows.
+    f.select(from + 2, from + 2);
+    selected(claude.told(SOON));
+    f.s.dispatch(Command::AskClaude { entry: false });
+    assert_eq!(mentioned(claude.told(SOON)), (file, Some((1, 1))));
+    for (entry, path) in [(Some("cart.py"), f.root("shop/cart.py")), (None, f.root("shop"))] {
+        f.s.dispatch(Command::SetExplorer(Explorer { visible: true, selected: entry.map(str::to_owned), top: None }));
+        assert_eq!(f.s.disabled(CommandId::AskClaudeAboutEntry), None);
+        f.s.dispatch(Command::AskClaude { entry: true });
+        assert_eq!(mentioned(claude.told(SOON)), (path, None));
+    }
+}
+
+#[test]
+fn asking_before_the_answer_opens_the_question_and_then_asks() {
+    let mut f = shop("");
+    let file = f.opens("tune.py", "play()\n");
+    let mut claude = f.claude(7);
+    assert_eq!(f.s.disabled(CommandId::AskClaudeAboutThis), None);
+    f.s.dispatch(Command::AskClaude { entry: false });
+    assert!(f.s.consent_text().is_some());
+    assert_eq!(claude.told(NOTHING), None);
+    f.s.dispatch(Command::ConsentChoice(ConsentChoice::Send));
+    assert_eq!(mentioned(claude.told(SOON)).0, file);
+}
+
+#[test]
+fn ask_claude_on_a_step_points_where_its_code_is_now() {
+    let d = tempfile::tempdir().unwrap();
+    let mut f = super::chat::fixture(d.path(), crate::session::lineage_demo::LOCAL, Vec::new());
+    super::canvas::trace(&mut f);
+    let folders = Folders { claude: None, runtime: d.path().join("run") };
+    std::fs::create_dir_all(&folders.runtime).unwrap();
+    f.s.set_claude_folders(folders);
+    f.s.dispatch(Command::ReloadAgents);
+    let mut claude = Claude::start(&f.s.claude_env_for_test(), 7).unwrap();
+    until(&mut f.s, |s| s.claude_status() == Some(ClaudeStatus::Asks));
+    f.s.dispatch(Command::ConnectClaudeCode);
+    f.s.dispatch(Command::ConsentChoice(ConsentChoice::Send));
+
+    let result = f.s.state().tabs().iter().find(|t| t.is_result()).unwrap().id();
+    let place = |s: &Session| { let v = s.state().canvas().unwrap(); v.place(v.at()).map(|(file, first, last)| (f.root.join(file), Some((u64::from(first) - 1, u64::from(last) - 1)))).unwrap() };
+    open(&mut f.s, Command::Open(f.root.join("cart.rb")), "cart.rb");
+    f.s.dispatch(Command::ActivateTab(result));
+    let before = place(&f.s);
+    f.s.dispatch(Command::AskClaude { entry: false });
+    assert_eq!(mentioned(claude.told(SOON)), before);
+
+    // Two lines typed above it move it, and the question with it.
+    open(&mut f.s, Command::Open(before.0.clone()), before.0.file_name().unwrap().to_str().unwrap());
+    type_over(&mut f.s, 0..0, "# one\n# two\n");
+    f.s.dispatch(Command::ActivateTab(result));
+    f.s.dispatch(Command::AskClaude { entry: false });
+    let (file, lines) = before;
+    assert_eq!(mentioned(claude.told(SOON)), (file.clone(), lines.map(|(first, last)| (first + 2, last + 2))));
+    assert_eq!(place(&f.s), (file.clone(), lines.map(|(first, last)| (first + 2, last + 2))));
+
+    // Its code gone, the command says so.
+    open(&mut f.s, Command::Open(file.clone()), file.file_name().unwrap().to_str().unwrap());
+    let tab = f.s.state().active().unwrap().id();
+    f.s.dispatch(Command::Undo { tab });
+    f.s.dispatch(Command::CloseTab(tab));
+    std::fs::remove_file(&file).unwrap();
+    f.s.dispatch(Command::ActivateTab(result));
+    settle(&mut f.s, |s| s.disabled(CommandId::AskClaudeAboutThis) == Some("The code of this stop is gone"));
+}
+
+#[test]
+fn the_question_goes_to_the_claude_of_the_last_terminal() {
+    let mut f = shop(AGREED);
+    f.opens("tune.py", "play()\n");
+    // Two shells, and in each a program that stands for its Claude.
+    let mut claudes = Vec::new();
+    for _ in 0..2 {
+        let pid = typed(&mut f, "sleep 1000 & printf '%s' $!").parse().unwrap();
+        std::fs::remove_file(f.root("typed")).unwrap();
+        let tab = f.s.state().terminal().active().unwrap().id();
+        let claude = Claude::start(&f.s.claude_env_for_test(), pid).unwrap();
+        until(&mut f.s, |s| s.claudes_for_test().iter().any(|c| c.1 == Some(tab)));
+        claudes.push((claude, tab));
+    }
+    for used in [0, 1, 0] {
+        f.s.dispatch(Command::Terminal(T::Activate(claudes[used].1)));
+        // A third terminal and one outside Lenz change nothing about it.
+        f.s.dispatch(Command::Terminal(T::New));
+        f.s.dispatch(Command::Terminal(T::Hide));
+        f.s.dispatch(Command::AskClaude { entry: false });
+        assert!(mentioned(claudes[used].0.told(SOON)).1.is_some());
+        assert_eq!(claudes[1 - used].0.told(NOTHING), None);
+        let terminal = f.s.state().terminal();
+        assert_eq!((terminal.active().unwrap().id(), terminal.focused()), (claudes[used].1, true), "the user goes on writing there");
+        f.s.dispatch(Command::Terminal(T::Focus(false)));
+    }
+
+    // One that does not run in Lenz gets the question without a change of focus.
+    drop(claudes);
+    until(&mut f.s, |s| s.claude_status() == Some(ClaudeStatus::NotConnected));
+    let mut outside = f.claude(std::process::id());
+    f.s.dispatch(Command::AskClaude { entry: false });
+    assert!(mentioned(outside.told(SOON)).1.is_some());
+    assert!(!f.s.state().terminal().focused());
+}
+
+#[test]
+fn errors_after_an_edit_are_those_of_the_new_text() {
+    let mut f = shop(AGREED);
+    let file = f.opens("cart.py", "def total(cart:\n    return sum(cart)\n");
+    settle(&mut f.s, |s| s.state().diagnostics(s.state().active().unwrap().id()).is_some_and(|d| !d.items.is_empty()));
+    let mut claude = f.claude(7);
+    let lines = |found: &Value| -> Vec<u64> {
+        assert_eq!(found[0]["uri"], format!("file://{}", file.display()));
+        found[0]["diagnostics"].as_array().unwrap().iter().map(|d| { assert_eq!(d["severity"], "Error"); d["range"]["start"]["line"].as_u64().unwrap() }).collect()
+    };
+    // It writes the file and asks at once, before anything told Lenz of it.
+    let mut after = |f: &mut F, text: Option<String>| {
+        let (mut asking, path) = (std::mem::replace(&mut claude, f.claude(8)), file.clone());
+        meanwhile(&mut f.s, move || {
+            if let Some(text) = text { std::fs::write(&path, text).unwrap(); }
+            (asking.problems(path.to_str()).unwrap(), asking.problems(None).unwrap())
+        })
+    };
+    assert_eq!(lines(&after(&mut f, None).0), [0]);
+    for above in 3..8 {
+        let (found, all) = after(&mut f, Some(format!("{}def total(cart):\n    return sum(cart\n", "\n".repeat(above))));
+        assert!(!lines(&found).is_empty() && lines(&found).iter().all(|line| *line >= above as u64), "{found}");
+        assert_eq!(all, found, "without a file it asks for all");
+    }
+    let (found, all) = after(&mut f, Some("x = 1\n".into()));
+    assert_eq!((lines(&found), all), (vec![], json!([])));
+}
+
+#[test]
+fn errors_after_an_edit_wait_for_the_language_server() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut s, _) = fake_semantic_session(d.path());
+    s.set_agents_env(AgentsPaths { agents: d.path().join("agents.toml"), secrets: d.path().join("secrets.toml") }, Arc::new(TestAgentsHost::default()));
+    s.set_claude_folders(Folders { claude: None, runtime: d.path().to_owned() });
+    write(d.path(), "Cargo.toml", b"[package]\nname = \"shop\"\nversion = \"0.1.0\"\n");
+    let file = write(d.path(), "main.rs", b"fn main() { bad_name(); }\n");
+    s.dispatch(Command::OpenRoot(d.path().to_owned()));
+    settle(&mut s, scanned);
+    open(&mut s, Command::OpenRetained(file.clone()), "main.rs");
+    settle(&mut s, |s| s.state().diagnostics(s.state().active().unwrap().id()).is_some_and(|d| !d.items.is_empty()));
+    let mut claude = Claude::start(&s.claude_env_for_test(), 7).unwrap();
+    until(&mut s, |s| s.claude_status() == Some(ClaudeStatus::Asks));
+    s.dispatch(Command::ConnectClaudeCode);
+    s.dispatch(Command::ConsentChoice(ConsentChoice::Send));
+    let found = meanwhile(&mut s, move || { std::fs::write(&file, "fn main() {\n    let unused_x = 1;\n    bad_name();\n}\n").unwrap(); claude.problems(file.to_str()).unwrap() });
+    let found: Vec<(&str, u64)> = found[0]["diagnostics"].as_array().unwrap().iter().map(|d| (d["severity"].as_str().unwrap(), d["range"]["start"]["line"].as_u64().unwrap())).collect();
+    assert_eq!(found, [("Warning", 1), ("Error", 2)]);
+}
+
+#[test]
+fn unsaved_files_are_named_with_a_prompt() {
+    let mut f = shop(AGREED);
+    let claude = f.claude(7);
+    let asked = |f: &mut F, claude: Claude| meanwhile(&mut f.s, move || { let answer = claude.report("UserPromptSubmit", json!({ "prompt": "why?" })).unwrap(); (claude, answer) });
+    f.opens("a.py", "x = 1\n");
+    let (claude, saved) = asked(&mut f, claude);
+    assert_eq!(saved, json!({}));
+    type_over(&mut f.s, 0..0, "y = 2\n");
+    f.opens("b.py", "x = 1\n");
+    type_over(&mut f.s, 0..0, "y = 2\n");
+    let outside = f.root("other/cart.py");
+    open(&mut f.s, Command::OpenRetained(outside), "cart.py");
+    type_over(&mut f.s, 0..0, "y = 2\n");
+    let (claude, two) = asked(&mut f, claude);
+    let said = |answer: &Value| answer["hookSpecificOutput"]["additionalContext"].as_str().unwrap().to_owned();
+    assert_eq!(said(&two), "These files have unsaved edits in Lenz, so the saved text you read differs from what the user sees: a.py, b.py.");
+    for n in 0..21 {
+        f.opens(&format!("n{n}.txt"), "one\n");
+        type_over(&mut f.s, 0..0, "two\n");
+    }
+    let (_, many) = asked(&mut f, claude);
+    assert!(said(&many).ends_with("n16.txt, n17.txt and 3 more."), "{}", said(&many));
+}
+
+#[test]
+fn nobody_connected_means_no_work() {
+    let mut f = shop(AGREED);
+    let file = f.opens("tune.py", "play()\n");
+    f.select(0, 4);
+    assert!(!f.s.companion_watch());
+    f.s.dispatch(Command::AskClaude { entry: false });
+    assert_eq!(f.s.status_message(), "Claude Code is not connected: choose Start Claude Code");
+    assert!(f.s.claudes_for_test().is_empty() && !f.s.claude_told_for_test(), "nothing is kept for one who may come");
+
+    // The one who comes hears only what is selected then.
+    f.select(0, 6);
+    let mut claude = f.claude(7);
+    assert_eq!(selected(claude.told(SOON)).1, "play()");
+    assert_eq!(claude.told(NOTHING), None);
+    drop(claude);
+    until(&mut f.s, |s| s.claude_status() == Some(ClaudeStatus::NotConnected));
+    f.s.dispatch(Command::Open(file));
 }

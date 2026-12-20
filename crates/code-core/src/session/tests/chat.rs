@@ -213,25 +213,26 @@ fn references_follow_the_selection_and_are_added_removed_and_started_over() {
 }
 
 #[test]
-fn the_context_menus_offer_the_chat_only_while_ai_features_are_on() {
+fn the_context_menus_offer_the_agents_only_while_ai_features_are_on() {
     let d = tempfile::tempdir().unwrap();
     let mut f = fixture(d.path(), LOCAL, Vec::new());
-    let (editor, explorer) = (MenuEntry::Command(CommandId::ChatAddSelection), MenuEntry::Command(CommandId::ChatAddExplorerEntry));
-    assert!(f.s.context_menu().contains(&editor) && f.s.tree_menu().contains(&explorer));
+    let editor = [CommandId::ChatAddSelection, CommandId::AskClaudeAboutThis].map(MenuEntry::Command);
+    let explorer = [CommandId::ChatAddExplorerEntry, CommandId::AskClaudeAboutEntry].map(MenuEntry::Command);
+    assert!(editor.iter().all(|e| f.s.context_menu().contains(e)) && explorer.iter().all(|e| f.s.tree_menu().contains(e)));
     let (with_chat, tree_with_chat) = (f.s.context_menu(), f.s.tree_menu());
     f.s.dispatch(Command::SetAiFeatures(false));
-    let without = |menu: Vec<MenuEntry>, entry: &MenuEntry| menu.into_iter().filter(|e| e != entry).collect::<Vec<_>>();
-    assert_eq!(f.s.context_menu(), without(with_chat, &editor), "only the chat's entry goes, and no separator is left over");
+    let without = |menu: Vec<MenuEntry>, agents: &[MenuEntry]| menu.into_iter().filter(|e| !agents.contains(e)).collect::<Vec<_>>();
+    assert_eq!(f.s.context_menu(), without(with_chat, &editor), "only the Agents' entries go, and no separator is left over");
     assert_eq!(f.s.tree_menu(), without(tree_with_chat, &explorer));
 
-    // With code selected the chat's entry leads the menu, once; with AI Features off nothing of it is left.
+    // With code selected their entries lead the menu, once; with AI Features off nothing of them is left.
     let off = f.s.context_menu();
     f.s.dispatch(Command::Select(Selection { anchor: 0, head: 20 }));
     assert_eq!(f.s.context_menu(), off, "no entry and no separator of its own while AI is off");
     f.s.dispatch(Command::SetAiFeatures(true));
     let menu = f.s.context_menu();
-    assert_eq!(menu[..2], [editor, MenuEntry::Separator]);
-    assert_eq!(menu.iter().filter(|e| **e == editor).count(), 1);
+    assert_eq!(menu[..3], [&editor[..], &[MenuEntry::Separator]].concat());
+    assert_eq!(menu.iter().filter(|e| editor.contains(e)).count(), 2);
 }
 
 #[test]

@@ -622,9 +622,7 @@ impl State {
         let caret = snapshot.line_of(selection.head) as u32 + 1;
         let range = selection.range();
         if range.is_empty() { return Some((Reference::File(file), caret)); }
-        let (first, mut last) = (snapshot.line_of(range.start), snapshot.line_of(range.end));
-        // A selection that ends at a line's start does not hold that line.
-        if last > first && snapshot.line_range(last).is_some_and(|r| r.start == range.end) { last -= 1; }
+        let (first, last) = snapshot.lines_of(range);
         Some((Reference::Lines { file, start: first as u32 + 1, end: last as u32 + 1 }, caret))
     }
 

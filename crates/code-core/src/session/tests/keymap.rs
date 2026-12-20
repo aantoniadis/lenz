@@ -34,10 +34,10 @@ fn the_default_keymap_is_intellij_and_menus_and_keys_share_its_chords() {
     assert_eq!(hint(&s, CommandId::Reload).as_deref(), Some("Ctrl+R"));
     assert_eq!(hint(&s, CommandId::Save).as_deref(), Some("Ctrl+S"));
     assert_eq!(hint(&s, CommandId::Copy).as_deref(), Some("Ctrl+C"), "editing keys stay where adapters map them");
-    // The label of an action never disagrees with what its key runs.
+    // The label of an action never disagrees with what its key runs; those of AI have no key while AI Features are off.
     for id in CommandId::ALL {
         if let Some(chord) = s.keymap().chords(id).first() {
-            assert_eq!(s.key_command(&KeyPress::new(&chord.key, chord.ctrl, chord.shift, chord.alt).unwrap()), Some(id), "{id:?}");
+            assert_eq!(s.key_command(&KeyPress::new(&chord.key, chord.ctrl, chord.shift, chord.alt).unwrap()), (!id.is_ai()).then_some(id), "{id:?}");
         }
     }
     assert_eq!(s.action(CommandId::Keymap), CatalogAction::Interface(InterfaceAction::Keymap));

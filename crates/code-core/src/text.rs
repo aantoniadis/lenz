@@ -360,6 +360,13 @@ impl TextSnapshot {
             e.chunk.text().get(start.saturating_sub(e.byte)..(byte - e.byte).min(e.chunk.text().len())).unwrap_or_default().chars().count()
         }).sum()
     }
+    /// The first and the last line a selection holds; it does not hold the one at whose start it ends.
+    pub fn lines_of(&self, bytes: Range<usize>) -> (usize, usize) {
+        let (first, last) = (self.line_of(bytes.start), self.line_of(bytes.end));
+        let before = last > first && self.line_range(last).is_some_and(|r| r.start == bytes.end);
+        (first, last - usize::from(before))
+    }
+
     pub fn copy_range(&self, bytes: Range<usize>) -> Option<String> { self.range(bytes).map(Cow::into_owned) }
 
     /// `from` is an absolute byte offset, clamped to this line and rounded down to a character boundary.
