@@ -26,8 +26,19 @@ const SHOW: Duration = Duration::from_secs(10);
 pub(super) const WHEN: &str = "Shows code, a flow or findings inside the user's own files in Lenz. Use it when the user asks how something works, \
 where something is used or what a change affects, when they say \"show me\", and when an answer is about more than two places in the code.";
 
+/// How to find out, which form fits and what the fields hold. With `WHEN` at most 4,096 characters: Claude Code cuts the rest.
 pub(super) const HOW: &str = "\
-Find the places yourself first, and show only lines you have read. `canvas` has the shape `steps`.
+Find out first, then draw.
+1. Follow one real case from where it starts to what the user would notice. Do not stop at a return: go on to what the caller does with it.
+2. Change one condition of that case, say what should happen then, and check it in the code.
+3. Look for what would prove you wrong: a check before it that ends the case, a step after it that undoes it, another caller.
+4. Show only lines you have read. Where `text` says more than the code does, say how you know: read, seen in a run, or a guess. A comment or the name of a test says what was meant, not what happens.
+Use the smallest form that answers:
+- One or two places: words only, no drawing.
+- A way through the code: steps, with `edges`.
+- Separate findings: notes, without `edges`.
+- One function with the values of one case: a sketch, one node for each line that runs, with its `value`.
+`canvas` has the shape `steps`.
 - nodes: 3 to 12 steps in the order the user should read them. `at`: the file, `name` (the function or type the lines define or lie in), and `lines` [first, last] as saved: the 1 to 9 lines that matter. `title`: at most 8 words. `text`: one or two plain sentences that say what the code cannot. `value`: one example as the language prints it, where it helps.
 - edges: `from`, `to` in the order it runs, with a short `label` where the way has a condition. `at`: the line that leads on to the next step, such as the call, the branch or the assignment. Lenz draws a way solid when it finds the next step called there, else hollow. A check that can end the path early has an edge to its outcome, a node of `kind` note without `at`.
 - Separate findings, such as places with the same mistake, have no edges.

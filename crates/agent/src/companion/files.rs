@@ -51,7 +51,7 @@ impl Files {
         write(".mcp.json", json!({ "mcpServers": { "lenz": { "type": "http", "url": format!("http://127.0.0.1:{port}/mcp"), "headers": { "Authorization": "Bearer ${LENZ_TOKEN}" } } } }).to_string())?;
         write("hooks/hooks.json", hooks(port).to_string())?;
         // A JSON string is a YAML one too.
-        write("skills/show/SKILL.md", format!("---\nname: show\ndescription: {}\n---\n\nCall the tool `{}` of the server `lenz`.\n\n{}\n", json!(claude::WHEN), claude::TOOL, claude::HOW))?;
+        write("skills/show/SKILL.md", format!("---\nname: show\ndescription: {}\n---\n\nAnswer with the tool `{}` of the server `lenz`. Its description says how.\n", json!(claude::WHEN), claude::TOOL))?;
         write(&format!("{SKETCH}/SKILL.md"), include_str!("lenz-sketch.md").into())?;
         // Not the skill `show`: its words are about Claude Code's tool, and pi has no names by plugin.
         private_file(&files.extension()).and_then(|mut f| f.write_all(pi::extension(port, &plugin.join(SKETCH)).as_bytes()))?;

@@ -66,6 +66,7 @@ class Model(http.server.BaseHTTPRequestHandler):
         if any(t.get('name') == 'Edit' for t in body.get('tools', [])):
             text = json.dumps(body['messages'], ensure_ascii=False)
             sent.append(text)
+            sent.extend(t['description'] for t in body['tools'] if t['name'] == PART[2]['name'])
             parts = [p for m in body['messages'] if isinstance(m['content'], list) for p in m['content']]
             used = sum(p.get('type') == 'tool_use' for p in parts)
             if 'wait for me' in text:

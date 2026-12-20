@@ -340,6 +340,9 @@ fn the_tool_is_offered_as_claude_lists_it() {
     assert!(tool["inputSchema"]["properties"]["canvas"].is_object());
     let when = "Use it when the user asks how something works";
     for text in [&tool["description"], &hello["result"]["instructions"]] { assert!(text.as_str().unwrap().contains(when), "{text}"); }
+    let said = tool["description"].as_str().unwrap();
+    assert!(said.chars().count() <= 4096, "Claude Code cuts the description of a tool that is always loaded there: {}", said.chars().count());
+    for part in ["Follow one real case", "words only, no drawing", "- nodes: 3 to 12 steps"] { assert!(said.contains(part), "{part}"); }
     assert_eq!(ask("tools/call", json!({ "name": "draw_canvas" }))["error"]["code"], -32602);
 }
 
@@ -382,7 +385,8 @@ mod on_disk {
         assert_eq!(hooks.as_object().unwrap().keys().collect::<std::collections::BTreeSet<_>>().into_iter().map(String::as_str).collect::<Vec<_>>(),
             ["Interrupt", "PreToolUse", "SessionEnd", "Stop", "StopFailure", "UserPromptSubmit"]);
         assert_eq!(hooks["Stop"][0]["hooks"][0]["url"], format!("http://127.0.0.1:{port}/hook"));
-        assert!(read("skills/show/SKILL.md").contains("Use it when the user asks how something works"));
+        let show = read("skills/show/SKILL.md");
+        assert!(show.contains("Use it when the user asks how something works") && !show.contains("- edges:"), "the tool's description says how, and the model has that already");
         let skill = read("skills/lenz-sketch/SKILL.md");
         let described = skill.strip_prefix("---\nname: lenz-sketch\ndescription: ").expect("it begins as every skill does").lines().next().unwrap();
         assert!(described.chars().count() <= 1024 && !described.contains(": "), "pi takes no more, and a colon would end the YAML string: {described}");
@@ -483,7 +487,7 @@ fn the_installed_claude_code_speaks_with_lenz() {
     let report = std::fs::read_to_string(folder.path().join("report.json")).unwrap();
     println!("{report}\n{heard:?}");
     let report: serde_json::Value = serde_json::from_str(&report).unwrap();
-    for said in ["@cart.txt#L1-2", "toy: cart.txt has unsaved edits in Lenz", "toy: qty is unknown", "Shown in Lenz: 1 step in 1 file.", "lenz:lenz-sketch: Shows one function", "Make one node for each line that runs"] {
+    for said in ["@cart.txt#L1-2", "toy: cart.txt has unsaved edits in Lenz", "toy: qty is unknown", "Shown in Lenz: 1 step in 1 file.", "lenz:lenz-sketch: Shows one function", "without repeating them.", "Make one node for each line that runs"] {
         assert!(report["model"].as_str().unwrap().contains(said), "the model did not read: {said}");
     }
     assert!(std::fs::read_to_string(&file).unwrap().contains("l.qty"), "the edit was accepted in the terminal");
