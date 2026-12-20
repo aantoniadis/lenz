@@ -601,12 +601,11 @@ impl ReaderView {
         true
     }
 
-    /// Escape in the text closes the note that lies over the code, before it does anything else there.
+    /// Escape in the text closes the note that lies over the code, before it does anything else in the code.
     pub(super) fn walk_escape(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        let (k, state) = (&ev.keystroke, self.session.state());
-        let elsewhere = self.panel_focus() || self.tree_focus || self.results_focus || self.find_focus.is_some() || self.crumb_focus.is_some() || self.input_state.capture.is_some()
-            || state.completion().is_some() || state.code_actions().is_some() || state.documentation().is_some();
-        if k.key != "escape" || k.modifiers.modified() || elsewhere || !self.walk_card_over() { return false; }
+        let k = &ev.keystroke;
+        let elsewhere = self.panel_focus() || self.tree_focus || self.results_focus || self.find_focus.is_some() || self.crumb_focus.is_some() || self.input_state.capture.is_some();
+        if k.key != "escape" || k.modifiers.modified() || elsewhere || !self.session.walk_escapes() || !self.walk_card_over() { return false; }
         self.dispatch(Command::Walk(WalkCommand::Toggle), cx);
         true
     }

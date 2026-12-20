@@ -969,14 +969,14 @@ impl App {
             geometry.controls.push((CommandId::AiAgents, agent_rect));
         }
         // The Claude Code in Lenz's terminal: a click does what it needs next. Cut short it would say nothing, so in a
-        // narrow terminal it is the first to make room, and only its question comes before the message.
+        // narrow terminal it is the first to make room, and only what waits for the user comes before the message.
         let room = agent_rect.x.saturating_sub(sql_rect.right());
-        let claude = self.session.claude_status().zip(self.session.claude_click()).filter(|(status, _)| status.label().width() as u16 + 2 <= if *status == code_core::session::ClaudeStatus::Asks { room } else { room / 2 });
+        let claude = self.session.claude_status().zip(self.session.claude_click()).filter(|(status, _)| status.label().width() as u16 + 2 <= if status.waits() { room } else { room / 2 });
         let claude_width = claude.map_or(0, |(status, _)| status.label().width() as u16 + 2);
         let claude_rect = Rect::new(agent_rect.x.saturating_sub(claude_width), area.y, claude_width, 1);
         if let Some((status, id)) = claude {
             line(frame.buffer_mut(), claude_rect, &format!(" {} ", status.label()),
-                style(if status == code_core::session::ClaudeStatus::Asks { p.accent } else { p.fg }, p.status_bg).add_modifier(Modifier::UNDERLINED));
+                style(if status.waits() { p.accent } else { p.fg }, p.status_bg).add_modifier(Modifier::UNDERLINED));
             geometry.controls.push((id, claude_rect));
         }
         let message_rect = Rect::new(

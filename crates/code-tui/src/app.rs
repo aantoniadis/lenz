@@ -3093,6 +3093,8 @@ impl App {
         if self.result_key(key) { return; }
         #[cfg(feature = "ai")]
         if self.chat_key(key) { return; }
+        // The Walkthrough's note at the pane's foot is closed first.
+        if self.modal.is_none() && key.code == KeyCode::Esc && key.modifiers.is_empty() && self.walk_escape() { return; }
         if self.modal.is_none() && self.focus == Focus::Text {
             let press = key_press(key).map(|mut press| {
                 if let KeyCode::Char(c) = key.code { press.key = c.to_string(); press.shift = false; }
@@ -3264,8 +3266,6 @@ impl App {
                 self.dispatch(Command::ClearTreeMarks);
             } else if let Some(path) = archive_parent {
                 self.dispatch(Command::ArchiveTreeParent { path });
-            } else if self.walk_escape() {
-                // The Walkthrough's note at the pane's foot is closed first.
             } else if self.focus == Focus::Text && self.session.disabled(CommandId::CollapseSelections).is_none() {
                 // Several cursors go back to one before Esc means leaving the text.
                 self.run(CommandId::CollapseSelections);

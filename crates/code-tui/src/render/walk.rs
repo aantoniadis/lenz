@@ -192,7 +192,7 @@ impl App {
 
     /// Escape closes the note at the foot, which takes rows of the code; that beside the code stays.
     pub(crate) fn walk_escape(&mut self) -> bool {
-        let open = self.focus == Focus::Text && self.layout.panes.iter().any(|g| g.room.foot > 0);
+        let open = self.focus == Focus::Text && self.session.walk_escapes() && self.layout.panes.iter().any(|g| g.room.foot > 0);
         if open { self.dispatch(Command::Walk(WalkCommand::Toggle)); }
         open
     }

@@ -513,9 +513,10 @@ its sign-in, settings and permissions; Lenz changes none of them. The same in bo
   select, the places you ask about, the errors it finds and which files have unsaved edits. Start Claude Code asks before it
   starts. For a `claude` you typed, the status bar says `Claude: asks to connect`; choose it, or **Connect Claude Code…**, to
   answer. No question opens by itself, so what you type in the terminal never answers one. **AI Agents…** takes the answer
-  back. With **Local Agents Only** the project connects to none, and the commands say why.
-- **The status bar** says `Claude: not connected`, `asks to connect`, `ready` or `working`. A press does what comes next: it
-  starts Claude Code, asks, or goes to its terminal tab.
+  back, and Claude is told that nothing is selected any more. With **Local Agents Only** the project connects to none, and the commands say why.
+- **The status bar** says `Claude: not connected`, `asks to connect`, `ready` or `working`, and `new Walkthrough` or
+  `new canvas` until you have seen what Claude showed while you were in the editor. A press does what comes next: it starts
+  Claude Code, asks, opens what is new, or goes to its terminal tab.
 - **What Claude gets.** The lines you select, as you select them (over 64 KiB only where they are); with each prompt, the names
   of files with unsaved edits; and the errors Lenz finds in a file when Claude asks for them. **Ask Claude About This** (the
   selection, else the caret's line) and **Ask Claude About This File or Folder** (the explorer) put a reference into Claude's
@@ -526,13 +527,14 @@ its sign-in, settings and permissions; Lenz changes none of them. The same in bo
 - **How they find each other.** Lenz listens on a port of this machine only, and takes no request without its secret. Its own
   terminals have the secret, and so does a lock file that only you can read, in Claude Code's `ide` folder, as other editors
   keep one. That file and a private folder are there for as long as the window is open. What a killed Lenz leaves there, the next one removes. A `claude` in another terminal can connect with
-  `/ide`; it hears of selections and errors, but has no Walkthrough. With AI Features off none of this exists.
+  `/ide`; it hears of selections and errors, but has no Walkthrough. With AI Features off none of this exists. A terminal tab
+  keeps the secret it started with: after AI Features or Local Agents Only went off and on again, open a new one for `claude`.
 
 Tested with Claude Code 2.1.351. Part of the connection is not in its documents, so another version may not connect; it then
 works as in any terminal. Not on Windows, where Lenz has no terminal yet.
 
 **A Walkthrough** is a canvas shown in the files it tells of. One that Claude Code draws from Lenz's terminal opens so while the
-terminal has the keys; an edit under way is left alone. **Show in Files**, in both command menus, does it for the canvas in
+terminal has the keys; an edit under way is left alone, and the status bar keeps `Claude: new Walkthrough` until you open it. **Show in Files**, in both command menus, does it for the canvas in
 front, else for the one Claude Code or the Agent drew last. Both adapters show the same, from the same core:
 
 - **At the code.** Each step's number stands beside its line, the one you are on filled; the line down to the next step is
@@ -545,10 +547,10 @@ front, else for the one Claude Code or the Agent drew last. Both adapters show t
 - **The notes.** Right of the code where the pane has room for both, each beside its line; a press opens one. Else only the
   open one shows: in the GUI over the code under its line, in the TUI in rows of its own at the pane's foot, at most two
   fifths of it, one row in a pane lower than eight. Longer ones scroll, by the wheel, or by PageUp and PageDown after Focus
-  Breadcrumbs. **Ask Claude About This** puts the step into Claude's prompt without sending it.
+  Breadcrumbs (with Breadcrumbs off by the wheel only; Show as Canvas has the whole text too). **Ask Claude About This** puts the step into Claude's prompt without sending it.
 - **The keys.** Next and Previous Step (Alt+Shift+N and Alt+Shift+P) work from the file and from the terminal, and leave the
   keys where they are, as a press on a number, a note or a button does. Escape in the file closes a note that takes room
-  from the code.
+  from the code; with Vim Editing, once Vim has no use for it.
 
 Parity gaps of the Walkthrough: the TUI has no circles around the numbers and no dotted line from a step to its note, which
 has the step's number before its title instead; its line for a way Lenz does not confirm is broken, not hollow; the buttons

@@ -79,6 +79,12 @@ impl Session {
         id.passes_terminal_focus() || self.state.walk.is_some() && matches!(id, CommandId::CanvasBack | CommandId::CanvasNext | CommandId::AskClaudeAboutThis)
     }
 
+    /// Whether Escape in the text may close a note that takes room from the code: a popup, a running request and Vim come first.
+    pub fn walk_escapes(&self) -> bool {
+        let state = &self.state;
+        (!state.vim_enabled() || state.vim.rests()) && state.completion().is_none() && state.code_actions().is_none() && state.documentation().is_none() && state.asking().is_none()
+    }
+
     /// Whether an open note's Ask Claude About This can run now. None: this project or this system has no Claude Code in Lenz.
     pub fn walk_ask(&self) -> Option<bool> { self.claude_status().map(|status| status != ClaudeStatus::NotConnected) }
 

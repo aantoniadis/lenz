@@ -1,11 +1,11 @@
 //! A Walkthrough through the session: how it arrives while the user types in the editor or in the terminal, how it goes from
 //! file to file, and that its marks stay with their code. A stand-in for Claude Code draws over the real port.
-use super::companion::{mentioned, paid, steps, type_over, until, F};
+use super::companion::{meanwhile, mentioned, paid, steps, type_over, until, F};
 use super::*;
 use crate::agent::canvas::Step;
 use crate::agent_marks::{FileWalk, When};
 use crate::keymap::KeyPress;
-use crate::session::{CanvasCommand, WalkCommand};
+use crate::session::{CanvasCommand, ClaudeStatus, WalkCommand};
 use crate::tabs::ResultOf;
 use crate::terminal::Command as T;
 use serde_json::json;
@@ -117,6 +117,36 @@ fn a_walkthrough_does_not_take_the_caret() {
     assert_eq!((at(&f.s), head(&f.s)), (("checkout.py".into(), 3), Some((TITLE.into(), "Step 1 of 4".into()))));
     goes(&mut f.s, Command::Walk(WalkCommand::ShowInFiles), ("pricing.py", 1));
     assert_eq!(head(&f.s), Some(("The rate".into(), "Step 1 of 2".into())));
+}
+
+#[test]
+fn what_arrived_waits_in_the_status_bar() {
+    let mut f = paid();
+    opens(&mut f, "cart.py");
+    f.s.enable_text_input_for_test();
+    let claude = f.claude(7);
+    let says = |s: &Session| (s.claude_status().unwrap().label(), s.claude_click());
+    let ready = says(&f.s);
+    assert_eq!(ready.0, "Claude: ready");
+    draws(&mut f);
+    types(&mut f.s, "x");
+    let walkthrough = ("Claude: new Walkthrough", Some(CommandId::ShowInFiles));
+    assert_eq!((says(&f.s), f.s.state.messages.len()), (walkthrough, 0), "the message goes with the next key, this stays");
+    let claude = meanwhile(&mut f.s, move || { claude.report("UserPromptSubmit", json!({ "prompt": "why?" })).unwrap(); claude });
+    assert_eq!(says(&f.s).0, "Claude: working");
+    let _claude = meanwhile(&mut f.s, move || { claude.report("Stop", json!({})).unwrap(); claude });
+    until(&mut f.s, |s| s.claude_status() != Some(ClaudeStatus::Working));
+    assert_eq!(says(&f.s), walkthrough);
+    goes(&mut f.s, Command::Walk(WalkCommand::ShowInFiles), ("checkout.py", 3));
+    assert_eq!(says(&f.s), ready, "seen");
+
+    // One without a place in a file is seen as a canvas.
+    let idea = json!({ "id": "idea", "canvas": { "shape": "steps", "title": "An idea", "nodes": [{ "id": "a", "title": "Take the order" }, { "id": "b", "title": "Pay" }], "edges": [{ "from": "a", "to": "b" }] } });
+    let (said, refused) = f.shows(idea);
+    assert!(!refused, "{said}");
+    assert_eq!(says(&f.s), ("Claude: new canvas", Some(CommandId::FocusAgentPanel)));
+    f.s.dispatch(Command::ShowResult { next: false });
+    assert_eq!(says(&f.s), ready);
 }
 
 #[test]

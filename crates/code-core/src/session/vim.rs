@@ -32,6 +32,9 @@ impl Vim {
         self.operator = None;
         self.prefix = None;
     }
+    /// Nothing is left for Escape: no other mode, no half-typed command.
+    #[cfg(feature = "ai")]
+    pub(super) fn rests(&self) -> bool { self.mode == VimMode::Normal && self.count == 0 && self.operator.is_none() && self.prefix.is_none() }
     pub(super) fn normal(&mut self) {
         self.mode = VimMode::Normal;
         self.clear();

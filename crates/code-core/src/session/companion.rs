@@ -6,6 +6,7 @@
 use super::*;
 use super::lineage_work::NO_PROJECT_FILE;
 use crate::agent::canvas::{one_row, CanvasId, CanvasView, Drawn, Owner, MAX_CANVASES};
+use crate::agent::walk;
 use crate::semantics::diagnostics::{FileDiagnostics, Severity};
 use crate::tabs::ResultOf;
 use crate::text::TextSnapshot;
@@ -153,7 +154,9 @@ impl Session {
     /// After every input: what a Claude wants to know of it.
     pub(super) fn companion_watch(&mut self) -> bool {
         let changed = self.watch_door();
-        if self.companion.connected.is_empty() || !self.companion.agreed { self.companion.told = None; return changed; }
+        if self.companion.connected.is_empty() { self.companion.told = None; return changed; }
+        // What it was told before goes with the agreement: Claude Code would send it with the next prompt.
+        if !self.companion.agreed { self.untell_selection(); return changed; }
         let front = self.state.terminal.active;
         if let Some(at) = self.companion.connected.iter().position(|c| c.tab.is_some() && c.tab == front) { self.companion.connected[at..].rotate_left(1); }
         self.tell_selection();
@@ -213,14 +216,22 @@ impl Session {
         let Companion { door, connected, agreed, working, .. } = &self.companion;
         door.as_ref()?;
         if connected.is_empty() { return self.state.project.is_some().then_some(ClaudeStatus::NotConnected); }
-        Some(if !agreed { ClaudeStatus::Asks } else if working.is_empty() { ClaudeStatus::Ready } else { ClaudeStatus::Working })
+        if !agreed { return Some(ClaudeStatus::Asks); }
+        if !working.is_empty() { return Some(ClaudeStatus::Working); }
+        Some(match self.state.arrived().as_ref().and_then(|of| self.state.canvas_view(of)) {
+            None => ClaudeStatus::Ready,
+            Some(view) if walk::near(view).is_some() => ClaudeStatus::NewWalkthrough,
+            Some(_) => ClaudeStatus::NewCanvas,
+        })
     }
 
-    /// What a click on the status bar's Claude does: the question, a start, or the terminal it is in.
+    /// What a click on the status bar's Claude does: the question, a start, what it showed, or the terminal it is in.
     pub fn claude_click(&self) -> Option<CommandId> {
         Some(match self.claude_status()? {
             ClaudeStatus::Asks => CommandId::ConnectClaudeCode,
             ClaudeStatus::NotConnected => CommandId::StartClaudeCode,
+            ClaudeStatus::NewWalkthrough => CommandId::ShowInFiles,
+            ClaudeStatus::NewCanvas => CommandId::FocusAgentPanel,
             ClaudeStatus::Ready | ClaudeStatus::Working if self.claude_tab().is_some() => CommandId::StartClaudeCode,
             ClaudeStatus::Ready | ClaudeStatus::Working => CommandId::FocusTerminal,
         })
@@ -236,7 +247,7 @@ impl Session {
         }
         match self.claude_status() {
             Some(ClaudeStatus::Asks) => None,
-            Some(ClaudeStatus::Ready | ClaudeStatus::Working) => Some("Claude Code is connected"),
+            Some(ClaudeStatus::Ready | ClaudeStatus::Working | ClaudeStatus::NewWalkthrough | ClaudeStatus::NewCanvas) => Some("Claude Code is connected"),
             Some(ClaudeStatus::NotConnected) | None => Some("Claude Code is not connected: start it first"),
         }
     }
@@ -368,7 +379,7 @@ impl Session {
             .and_then(|(_, tab)| self.state.view(tab.id())).filter(|view| !view.snapshot().source_meta().is_binary());
         let selected = view.as_ref().and_then(|view| Some((view.tab(), view.snapshot(), view.tab().selection()?.range()))).filter(|(.., range)| !range.is_empty());
         let Some((tab, text, range)) = selected else {
-            if let Some(told) = self.companion.told.take() { self.tell_claude(None, Note::Selected { file: told.file, text: String::new(), start: (0, 0), end: (0, 0) }); }
+            self.untell_selection();
             return;
         };
         if self.companion.told.as_ref().is_some_and(|told| told.tab == tab.id() && told.text == text.key() && told.range == range) { return; }
@@ -376,6 +387,11 @@ impl Session {
         let told = Told { tab: tab.id(), text: text.key(), range: range.clone(), file: file.clone() };
         self.tell_claude(None, Note::Selected { file, text: words.unwrap_or_default(), start: point(text, range.start), end: point(text, range.end) });
         self.companion.told = Some(told);
+    }
+
+    /// Says that nothing is selected any more, to a Claude that was told of a selection.
+    fn untell_selection(&mut self) {
+        if let Some(told) = self.companion.told.take() { self.tell_claude(None, Note::Selected { file: told.file, text: String::new(), start: (0, 0), end: (0, 0) }); }
     }
 
     /// What Ask Claude is about: the explorer's entry, from the terminal the Walkthrough's step, the step the canvas in front

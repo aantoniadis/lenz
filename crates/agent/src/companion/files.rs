@@ -65,7 +65,7 @@ impl Files {
         let ide = claude.join("ide");
         if !ide.is_dir() { private_folder(&ide)?; }
         let (file, new) = (ide.join(format!("{port}.lock")), ide.join(format!("{port}.lock.{}", random_hex(4)?)));
-        let text = json!({ "pid": std::process::id(), "workspaceFolders": [root], "ideName": NAME, "transport": "ws", "authToken": token }).to_string();
+        let text = json!({ "pid": std::process::id(), "workspaceFolders": [root.to_string_lossy()], "ideName": NAME, "transport": "ws", "authToken": token }).to_string();
         private_file(&new).and_then(|mut f| f.write_all(text.as_bytes())).and_then(|()| std::fs::rename(&new, &file)).inspect_err(|_| { let _ = std::fs::remove_file(&new); })?;
         *lock = Some(file);
         Ok(())

@@ -273,11 +273,17 @@ fn turning_ai_off_ends_the_connection_and_takes_the_files_away() {
 #[test]
 fn forgetting_consent_silences_it() {
     let mut f = shop("");
-    let claude = f.claude(7);
+    let mut claude = f.claude(7);
     f.answer(ConsentChoice::Send);
+    f.opens("tune.py", "play()\n");
+    f.select(0, 4);
+    assert_eq!(selected(claude.told(SOON)).1, "play");
     f.s.dispatch(Command::OpenAgents);
     f.s.dispatch(Command::Agents(setup::Command::ForgetConsent));
     assert_eq!(f.s.claude_status(), Some(ClaudeStatus::Asks));
+    assert_eq!(selected(claude.told(SOON)), ("tune.py".into(), String::new(), [0, 0, 0, 0]), "Claude Code would send the lines with the next prompt");
+    f.select(0, 6);
+    assert_eq!(claude.told(NOTHING), None);
     assert_eq!(meanwhile(&mut f.s, move || claude.show(&json!({})).unwrap()), (NOT_YET.into(), true));
 }
 

@@ -7940,7 +7940,7 @@ impl Render for ReaderView {
                             lenz_gpui::text(window, cx, m, x0 + f32::from(b.left()), y0 + f32::from(b.top()) + 2.0, label, if *unavailable { palette.error } else { palette.accent });
                         }
                         if let Some((b, status)) = &claude_button {
-                            let color = if *status == code_core::session::ClaudeStatus::Asks { palette.accent } else { palette.fg };
+                            let color = if status.waits() { palette.accent } else { palette.fg };
                             lenz_gpui::text(window, cx, m, x0 + f32::from(b.left()), y0 + f32::from(b.top()) + 2.0, status.label(), color);
                         }
                         if let Some(log) = &activity {

@@ -6,7 +6,7 @@ use super::agents::asked_about;
 use crate::walk::{Card, WalkLayout, size_for_test};
 use code_core::agent::canvas::Step;
 use code_core::agent_marks::When;
-use code_core::session::{AgentsPaths, ClaudeFolders, ClaudeStatus, StandInClaude, TestAgentsHost, WalkCommand};
+use code_core::session::{AgentsPaths, ClaudeFolders, ClaudeStatus, StandInClaude, TestAgentsHost, VimMode, WalkCommand};
 use serde_json::{json, Value};
 use std::rc::Rc;
 
@@ -351,6 +351,35 @@ fn gui_the_first_step_is_on_the_screen(cx: &mut TestAppContext) {
             assert!(now.at.top() >= text.top() && now.at.bottom() <= text.bottom(), "{w}x{h}, line {line}: {:?} in {text:?}", now.at);
         }
     }
+}
+
+#[gpui::test]
+fn gui_the_claude_item_opens_what_arrived(cx: &mut TestAppContext) {
+    let (shop, mut v) = drawn(cx, checkout("What happens here."));
+    let f = &shop.f;
+    v.simulate_resize(size(px(760.0), px(500.0)));
+    assert!(on(&mut v, f).is_none(), "nothing opens over the user's work");
+    let (button, status) = f.view.read_with(&v, |r, _| r.claude_button()).expect("it keeps its place longer, as the question does");
+    assert_eq!(status, ClaudeStatus::NewWalkthrough);
+    click(&mut v, button.center());
+    settle(&mut v, f, active_is("checkout.py"));
+    assert!(on(&mut v, f).is_some() && f.view.read_with(&v, |r, _| r.session().claude_status()) == Some(ClaudeStatus::Ready));
+}
+
+#[gpui::test]
+fn gui_vim_has_escape_before_the_card(cx: &mut TestAppContext) {
+    let (shop, mut v) = shop(cx, checkout("What happens here."));
+    let f = &shop.f;
+    v.simulate_resize(size(px(760.0), px(700.0)));
+    v.update(|_, cx| f.view.update(cx, |r, cx| r.dispatch(Command::SetVimEnabled(true), cx)));
+    let mut after = |keys: &str| { v.simulate_keystrokes(keys); (f.view.read_with(&v, |r, _| r.session().state().vim_mode()), walk(&mut v, f).card.is_some()) };
+    assert_eq!(after("i"), (VimMode::Insert, true));
+    assert_eq!(after("escape"), (VimMode::Normal, true), "it leaves the insert mode");
+    assert_eq!(after("v"), (VimMode::Visual, true));
+    assert_eq!(after("escape"), (VimMode::Normal, true));
+    assert_eq!(after("d escape"), (VimMode::Normal, true), "it drops a half-typed command");
+    assert_eq!(after("escape"), (VimMode::Normal, false), "with nothing left to do for Vim it closes the note");
+    assert_eq!(std::fs::read_to_string(shop.root.join("checkout.py")).unwrap(), CHECKOUT);
 }
 
 #[gpui::test]

@@ -246,14 +246,21 @@ pub enum ClaudeStatus {
     Ready,
     /// It answers a prompt.
     Working,
+    /// Ready, and the user has yet to see what it showed while they were in the editor.
+    NewWalkthrough,
+    NewCanvas,
 }
 impl ClaudeStatus {
+    /// Whether it waits for the user: it stands out, and keeps its place longer in a narrow window.
+    pub fn waits(self) -> bool { matches!(self, Self::Asks | Self::NewWalkthrough | Self::NewCanvas) }
     pub fn label(self) -> &'static str {
         match self {
             Self::NotConnected => "Claude: not connected",
             Self::Asks => "Claude: asks to connect",
             Self::Ready => "Claude: ready",
             Self::Working => "Claude: working",
+            Self::NewWalkthrough => "Claude: new Walkthrough",
+            Self::NewCanvas => "Claude: new canvas",
         }
     }
 }

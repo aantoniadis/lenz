@@ -3,7 +3,7 @@
 //! stand-in for Claude Code draws it over the real port; no file changes.
 use super::*;
 use super::agents::asked_about;
-use code_core::session::{AgentsPaths, ClaudeFolders, ClaudeStatus, StandInClaude, TestAgentsHost};
+use code_core::session::{AgentsPaths, ClaudeFolders, ClaudeStatus, StandInClaude, TestAgentsHost, VimMode};
 use serde_json::{json, Value};
 
 const CHECKOUT: &str = "\
@@ -348,6 +348,35 @@ fn the_note_at_the_foot_scrolls_to_its_end() {
     wheel(a, true, over);
     rows(a, 140, 120);
     assert!(rows(a, 140, 120).join("\n").contains("1 An empty cart leaves here"));
+    shop.unchanged();
+}
+
+#[test]
+fn the_claude_item_opens_what_arrived() {
+    let mut shop = Shop::drawn(checkout("What happens here."));
+    let (a, size) = (&mut shop.a, (80, 24));
+    assert!(a.session.state().walk_head(0).is_none(), "nothing opens over the user's work");
+    press(a, size, "Claude: new Walkthrough");
+    settle(a, |a| a.session.state().walk_head(0).is_some());
+    let screen = rows(a, 80, 24).join("\n");
+    assert!(screen.contains("What happens here.") && !screen.contains("new Walkthrough"), "{screen}");
+    assert_eq!(a.session.claude_status(), Some(ClaudeStatus::Ready));
+}
+
+#[test]
+fn vim_has_escape_before_the_note_at_the_foot() {
+    let mut shop = Shop::new(checkout("What happens here."), "checkout.py");
+    shop.a.dispatch(Command::SetVimEnabled(true));
+    let mut after = |keys: &[KeyCode]| {
+        for code in keys { key(&mut shop.a, *code, KeyModifiers::NONE); }
+        (shop.a.session.state().vim_mode(), rows(&mut shop.a, 80, 24).join("\n").contains("What happens here."))
+    };
+    assert_eq!(after(&[KeyCode::Char('i')]), (VimMode::Insert, true));
+    assert_eq!(after(&[KeyCode::Esc]), (VimMode::Normal, true), "it leaves the insert mode");
+    assert_eq!(after(&[KeyCode::Char('v')]), (VimMode::Visual, true));
+    assert_eq!(after(&[KeyCode::Esc]), (VimMode::Normal, true));
+    assert_eq!(after(&[KeyCode::Char('d'), KeyCode::Esc]), (VimMode::Normal, true), "it drops a half-typed command");
+    assert_eq!(after(&[KeyCode::Esc]), (VimMode::Normal, false), "with nothing left to do for Vim it closes the note");
     shop.unchanged();
 }
 

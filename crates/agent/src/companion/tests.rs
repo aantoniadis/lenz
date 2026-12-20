@@ -205,6 +205,23 @@ fn a_selection_and_a_mention_read_as_claude_expects() {
     assert!(two.told(Duration::from_millis(50)).is_none(), "a question goes to one");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_name_that_is_not_text_stops_nothing() {
+    use std::os::unix::ffi::OsStrExt;
+    let odd = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/shop/caf\xe9.py"));
+    let lenz = lenz();
+    let (mut claude, id) = lenz.claude();
+    lenz.listener().tell(None, Note::Selected { file: odd.into(), text: "pay".into(), start: (0, 0), end: (0, 3) });
+    assert_eq!(claude.told(Duration::from_secs(5)).expect("the selection")["params"]["filePath"], "/shop/caf\u{fffd}.py");
+    for lines in [None, Some((0, 1))] {
+        lenz.listener().tell(Some(id), Note::Mentioned { file: odd.into(), lines });
+        assert_eq!(claude.told(Duration::from_secs(5)).expect("the place")["params"]["filePath"], "/shop/caf\u{fffd}.py");
+    }
+    lenz.listener().project(Some(odd)).unwrap();
+    assert!(std::fs::read_to_string(lenz.folder.path().join(format!("claude/ide/{}.lock", lenz.port()))).unwrap().contains("/shop/caf\u{fffd}.py"));
+}
+
 #[test]
 fn a_note_waits_until_a_new_claude_listens() {
     // Claude Code 2.1.351 takes a note from about 150 ms after it connects; an earlier one is lost.

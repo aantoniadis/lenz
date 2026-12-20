@@ -105,14 +105,15 @@ fn problems(of: &FileProblems) -> Value {
 }
 
 pub(super) fn note(note: &Note) -> String {
+    // A path as it is cannot go into JSON when its name is not UTF-8: `json!` panics.
     let (method, params) = match note {
         Note::Selected { file, text, start, end } => {
             let mut selection = range(*start, *end);
             selection["isEmpty"] = (start == end).into();
-            ("selection_changed", json!({ "text": text, "filePath": file, "fileUrl": address(file), "selection": selection }))
+            ("selection_changed", json!({ "text": text, "filePath": file.to_string_lossy(), "fileUrl": address(file), "selection": selection }))
         }
-        Note::Mentioned { file, lines: None } => ("at_mentioned", json!({ "filePath": file })),
-        Note::Mentioned { file, lines: Some((first, last)) } => ("at_mentioned", json!({ "filePath": file, "lineStart": first, "lineEnd": last })),
+        Note::Mentioned { file, lines: None } => ("at_mentioned", json!({ "filePath": file.to_string_lossy() })),
+        Note::Mentioned { file, lines: Some((first, last)) } => ("at_mentioned", json!({ "filePath": file.to_string_lossy(), "lineStart": first, "lineEnd": last })),
     };
     json!({ "jsonrpc": "2.0", "method": method, "params": params }).to_string()
 }
