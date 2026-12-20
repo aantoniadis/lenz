@@ -4,6 +4,37 @@
 
 Evidence and decisions from the 2026-10-03 Linux performance work. Keep unsuccessful and superseded approaches here so a later platform, renderer or workload can justify another trial. Results are specific to the machine and measurement method; they are not universal performance claims.
 
+## Now and After, the map and the way between them — 2026-12-20
+
+Lenz Code at `08abf8b8` against `b5792d12`, the commit before a canvas had states, maps and a key to its signs. Release test builds on one
+Linux machine, no display, two runs each; medians of 300 draws at 1440 × 900 (`canvas_perf`):
+
+| A desktop frame | Before | Now |
+| --- | ---: | ---: |
+| without a canvas | 0.045–0.050 ms | 0.046–0.047 ms |
+| 15 stops | 0.070–0.073 ms | 0.075–0.076 ms |
+| 120 stops, 240 ways | 0.073 ms | 0.080 ms |
+| the same while it scrolls | 0.145 ms | 0.164 ms |
+| the same, every stop open | 0.075–0.076 ms | 0.083 ms |
+| the same, a step in each draw | 0.657 ms | 0.672–0.694 ms |
+| a map of 40 stops, 80 ways | | 0.32 ms |
+| the same while it scrolls both ways | | 0.62–0.65 ms |
+| the same on its way to its other state | | 0.46 ms |
+
+- **The key under the canvas** is what a canvas of steps costs more: its signs and words are painted in each frame.
+- **The way from one state to the other** lasts 180 ms, at most 11 frames at 60 Hz, and asks for none after its end. GPUI keeps the
+  opacity of an element to itself, so what goes and what comes is covered by the ground's colour instead.
+- **Placing a map's stops and lines** (`canvas_layout_perf`): 24 ms for 20 stops with 40 ways, 40 ms for 40 with 80, 29 ms for 40 with
+  240. It is done once for each state of a drawing, on the worker that checks it. A canvas of steps takes as long as before: 2.4 ms for 15
+  stops with 18 ways, 0.5 ms for 120 with 240.
+- **The Walkthrough and the terminal** (`gui_walk_frames_perf`, `tui_walk_frames_perf`): twelve steps open cost a desktop frame 0.40 ms in both, a
+  terminal frame 0.24 ms before and 0.24–0.25 ms now. While scrolling, a desktop frame took 0.47–0.48 ms before and 0.47–0.53 ms in seven runs
+  now; they fall into two groups, and the lower one is where it was.
+- **Stress** (`canvases_stress`, 60 s each): memory once nothing is open settles at 43.4–44.6 MiB before and 45.5–47.0 MiB now, and does not
+  rise over the minute. The longer run was not repeated.
+
+Not measured: program sizes, start, GPU memory and frames on a physical display, macOS and Windows.
+
 ## Long values at the end of a line — 2026-12-20
 
 Lenz Code at `5bcd8c1c`. A value an agent gives a line stands at the line's end, cut to the room there. The window shaped all

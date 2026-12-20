@@ -503,7 +503,8 @@ The AI features, built in by default and off until turned on in the application 
 **1.2 MB** to the terminal one. In alternating Linux release runs against a build without them, start, memory with ten tabs,
 editing and idle wake-ups stay within the spread between runs, with the setting off or on. With a Walkthrough of twelve steps open
 a desktop frame takes **0.40 ms** against 0.20 ms, a terminal frame **0.24 ms** against 0.20 ms, and a key typed in 10,000 lines about
-**0.4 ms** more. A canvas adds **0.02–0.03 ms** to a desktop frame. An agent's own memory is its own, as in any terminal. See the
+**0.4 ms** more. A canvas adds **0.03 ms** to a desktop frame and a map of 40 stops **0.3 ms**. An agent's own memory is its own, as in any
+terminal. See the
 [notebook](docs/optimization-notebook.md#what-the-ai-features-cost-once-the-chat-was-gone--2026-12-20).
 
 Running Ruby tests leaves ordinary files unchanged. A test file's background parse takes **2–10%** longer, after its text
