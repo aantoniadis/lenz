@@ -1,0 +1,368 @@
+//! A Claude Code in the terminal, with the same keys and the same command-menu choices in both adapters: what it draws is
+//! opened, stepped, hidden, followed into the code and drawn again, and AI Features goes off and on. After each input both
+//! sessions hold the same state, and both projects end with the same bytes. A stand-in plays Claude Code in each.
+use super::*;
+use code_core::agent::canvas::{CanvasId, Here, Owner, Step};
+use code_core::session::canvas_demo::{self, CART, ORDERS};
+use code_core::session::{CanvasCommand, ClaudeFolders, ClaudeStatus, StandInClaude};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+
+mod walk;
+
+/// Both adapters over their own copy of one project: the GUI in a test window, the TUI drawn to a test terminal.
+struct Pair {
+    gui: gpui::Entity<ReaderView>,
+    visual: VisualTestContext,
+    tui: App,
+    terminal: ratatui::Terminal<ratatui::backend::TestBackend>,
+    roots: [PathBuf; 2],
+    _dir: tempfile::TempDir,
+}
+
+/// `files` in a project for each adapter, AI Features on, `open` showing.
+fn pair(cx: &mut TestAppContext, files: &[(&str, &str)], open: &str) -> Pair {
+    let dir = tempfile::tempdir().unwrap();
+    let make = |side: &str| -> (Session, PathBuf) {
+        let base = dir.path().canonicalize().unwrap().join(side);
+        let (root, runtime) = (base.join("project"), base.join("run"));
+        for dir in [&root, &runtime] { std::fs::create_dir_all(dir).unwrap(); }
+        for (name, text) in files { std::fs::write(root.join(name), text).unwrap(); }
+        let mut session = Session::new(config(&base.join("private")));
+        session.set_claude_folders(ClaudeFolders { claude: None, runtime });
+        session.dispatch(Command::OpenRoot(root.clone()));
+        (session, root)
+    };
+    let ((gs, groot), (ts, troot)) = (make("gui"), make("tui"));
+    let gui = cx.new(|cx| ReaderView::new(gs, None, cx));
+    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| gui.clone())).unwrap();
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(gpui::size(gpui::px(1100.0), gpui::px(640.0)));
+    let focus = gui.read_with(&visual, |v, _| v.focus_handle());
+    visual.update(|w, cx| focus.focus(w, cx));
+    let mut tui = App::new(config(&dir.path().join("tui-app")), None);
+    tui.session = ts;
+    let terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 32)).unwrap();
+    let mut p = Pair { gui, visual, tui, terminal, roots: [groot, troot], _dir: dir };
+    p.settle("the project", |s| s.state().project().is_some());
+    p.open(open);
+    p
+}
+
+impl Pair {
+    /// Works both sessions' completions until `done` holds in both.
+    fn settle(&mut self, what: &str, done: impl Fn(&Session) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            self.gui.update(&mut self.visual, |v, cx| v.poll(cx));
+            while let Ok(c) = self.tui.session.completions().try_recv() { self.tui.apply(c); }
+            if self.gui.read_with(&self.visual, |v, _| done(v.session())) && done(&self.tui.session) { break; }
+            assert!(Instant::now() < deadline, "both adapters did not reach {what}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.draw();
+    }
+
+    /// Works both sessions' completions for `ms` milliseconds, for late work that must change nothing.
+    fn drain(&mut self, ms: u64) {
+        let until = Instant::now() + Duration::from_millis(ms);
+        while Instant::now() < until {
+            self.gui.update(&mut self.visual, |v, cx| v.poll(cx));
+            while let Ok(c) = self.tui.session.completions().try_recv() { self.tui.apply(c); }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.draw();
+    }
+
+    fn draw(&mut self) {
+        self.visual.update(|w, cx| { let _ = w.draw(cx); });
+        let tui = &mut self.tui;
+        self.terminal.draw(|f| tui.draw(f)).unwrap();
+    }
+
+    /// A command as the core runs it in both, for setup that is not under test.
+    fn dispatch(&mut self, command: Command) {
+        let c = command.clone();
+        self.gui.update(&mut self.visual, |v, cx| v.dispatch_for_test(c, cx));
+        self.tui.dispatch(command);
+    }
+
+    fn open(&mut self, name: &str) {
+        let [g, t] = self.roots.clone();
+        self.gui.update(&mut self.visual, |v, cx| v.dispatch_for_test(Command::Open(g.join(name)), cx));
+        self.tui.dispatch(Command::Open(t.join(name)));
+        let name = name.to_owned();
+        self.settle(&format!("{name} open"), move |s| s.state().loading().is_none() && s.state().current_source().is_some_and(|d| d.source().ends_with(&name)));
+    }
+
+    /// The same key in both: `gui` as GPUI names it, `code` and `modifiers` as the terminal sends it.
+    fn key(&mut self, gui: &str, code: KeyCode, modifiers: KeyModifiers) {
+        self.visual.simulate_keystrokes(gui);
+        self.tui.handle(Event::Key(KeyEvent::new(code, modifiers)));
+        self.draw();
+    }
+
+    /// `id` chosen from each adapter's command menu (F10) with Down and Enter.
+    fn command(&mut self, id: CommandId) {
+        self.visual.simulate_keystrokes("f10");
+        let at = self.gui.read_with(&self.visual, |v, _| v.session().command_menu().iter().position(|a| a.id == id)).unwrap_or_else(|| panic!("no {id:?} in the GUI menu"));
+        for _ in 0..at { self.visual.simulate_keystrokes("down"); }
+        self.visual.simulate_keystrokes("enter");
+        self.tui.handle(Event::Key(KeyEvent::new(KeyCode::F(10), KeyModifiers::NONE)));
+        let at = self.tui.choices().iter().position(|c| matches!(c.target, crate::app::ChoiceTarget::Action(x) if x == id)).unwrap_or_else(|| panic!("no {id:?} in the TUI menu"));
+        for _ in 0..at { self.tui.handle(Event::Key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))); }
+        self.tui.handle(Event::Key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)));
+        self.draw();
+    }
+
+    /// Both sessions' view of one thing, with each project's own root written as ROOT.
+    fn both<T: std::fmt::Debug + PartialEq>(&self, of: impl Fn(&Session) -> T) -> T {
+        let g = self.gui.read_with(&self.visual, |v, _| of(v.session()));
+        let t = of(&self.tui.session);
+        assert_eq!(g, t, "the GUI and the TUI differ");
+        t
+    }
+
+    /// Each project's files and their bytes, by path from its root.
+    fn files(&self) -> Vec<(String, Vec<u8>)> {
+        let list = |root: &Path| {
+            let mut out = Vec::new();
+            let mut stack = vec![root.to_path_buf()];
+            while let Some(dir) = stack.pop() {
+                for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+                    let path = entry.path();
+                    if path.file_name().is_some_and(|n| n == ".git") { continue; }
+                    if path.is_dir() { stack.push(path); continue; }
+                    out.push((path.strip_prefix(root).unwrap().display().to_string(), std::fs::read(&path).unwrap()));
+                }
+            }
+            out.sort();
+            out
+        };
+        let (g, t) = (list(&self.roots[0]), list(&self.roots[1]));
+        assert_eq!(g, t, "both projects hold the same files");
+        t
+    }
+    fn typed(&mut self, text: &str) {
+        self.visual.simulate_input(text);
+        self.tui.handle(Event::Paste(text.into()));
+        self.draw();
+    }
+
+    /// A Claude Code in the terminal of each.
+    fn connect(&mut self) -> [StandInClaude; 2] {
+        let envs = [self.gui.read_with(&self.visual, |v, _| v.session().claude_env_for_test()), self.tui.session.claude_env_for_test()];
+        let claudes = envs.map(|env| StandInClaude::start(&env, 7).unwrap());
+        self.settle("the connection", |s| s.claude_status() == Some(ClaudeStatus::Ready));
+        claudes
+    }
+
+    /// What each stand-in does while the sessions go on answering; `work` gets the root of its project. Both results with that
+    /// written as ROOT.
+    fn claudes(&mut self, claudes: &mut [StandInClaude; 2], work: impl Fn(&mut StandInClaude, &Path) -> Value + Sync) -> Value {
+        let roots = self.roots.clone();
+        let said = std::thread::scope(|threads| {
+            let working: Vec<_> = claudes.iter_mut().zip(&roots).map(|(claude, root)| { let work = &work; threads.spawn(move || work(claude, root)) }).collect();
+            self.settle("what Claude does", |_| working.iter().all(|w| w.is_finished()));
+            working.into_iter().zip(&roots).map(|(w, root)| w.join().unwrap().to_string().replace(root.to_str().unwrap(), "ROOT")).collect::<Vec<_>>()
+        });
+        assert_eq!(said[0], said[1], "the two heard something else");
+        serde_json::from_str(&said[0]).unwrap()
+    }
+
+    /// Each Claude draws `canvas`.
+    fn shows(&mut self, claudes: &mut [StandInClaude; 2], canvas: &Value) {
+        let answer = self.claudes(claudes, |claude, _| { let (said, refused) = claude.show(canvas).unwrap(); json!([said, refused]) });
+        assert_eq!(answer[1], false, "{answer}");
+    }
+}
+
+/// The lit line in the code in front, and the values at the ends of lines.
+type EditorMarks = (Option<usize>, Vec<(usize, String)>);
+
+/// What the canvas used last shows and what can be done with it, in the terms both adapters present.
+#[derive(Debug, PartialEq)]
+struct CanvasShown {
+    tabs: Vec<String>,
+    /// The tab in front.
+    front: String,
+    /// `Stop 3 of 4`, and the stop's name.
+    at: (String, String),
+    open: Vec<usize>,
+    hidden: usize,
+    here: Vec<Here>,
+    /// The code behind each stop that has some.
+    code: Vec<(usize, u32, Vec<String>)>,
+    so_far: Vec<(String, String)>,
+    /// Why each of its commands is off.
+    off: Vec<Option<&'static str>>,
+    /// The line pointed at and the values in the file that shows.
+    marks: Option<EditorMarks>,
+}
+
+fn canvas(s: &Session) -> Option<CanvasShown> {
+    use CommandId::*;
+    let v = s.state().canvas()?;
+    Some(CanvasShown {
+        tabs: s.state().tabs().iter().map(|t| t.title()).collect(), front: s.state().active().map(|t| t.title()).unwrap_or_default(),
+        at: (v.counted(), v.title(v.at())), open: (0..v.rows()).filter(|row| v.is_open(*row)).collect(), hidden: v.hidden(),
+        here: (0..v.rows()).filter_map(|row| v.stop(row)).map(|stop| stop.here).collect(),
+        code: v.snippets().iter().map(|c| (c.row, c.first, c.lines.clone())).collect(),
+        so_far: v.so_far().into_iter().map(|(name, value)| (name, format!("{value:?}"))).collect(),
+        off: [CanvasFirst, CanvasBack, CanvasNext, CanvasLast, CanvasToggleStop, CanvasHideStop, CanvasOnlyLine, CanvasShowAll, OpenResultCode].map(|id| s.disabled(id)).to_vec(),
+        marks: s.state().active().filter(|t| !t.is_result()).map(|t| { let m = s.state().agent_marks(t.id()); (m.step, m.chips.into_iter().map(|c| (c.line, c.text)).collect()) }),
+    })
+}
+
+/// How an item is added: the quantity and the item meet in the cart, which then knows its total.
+fn added(title: &str, last: &str) -> Value {
+    json!({"id": "how-add", "canvas": {"shape": "steps", "title": title, "asked": "add", "nodes": [
+        {"id": "qty", "title": "params[:qty]", "value": "\"3\"", "text": "The quantity arrives with the request.", "at": {"file": "orders.rb", "lines": [3, 3]}},
+        {"id": "item", "title": "item", "value": "nil", "at": {"file": "orders.rb", "lines": [4, 4]}},
+        {"id": "add", "title": "Cart#add", "value": "6", "text": "It doubles the count.", "at": {"file": "cart.rb", "lines": [2, 5]}},
+        {"id": "done", "kind": "step", "title": last}],
+        "edges": [{"from": "qty", "to": "add"}, {"from": "item", "to": "add"}, {"from": "add", "to": "done"}]}})
+}
+
+#[gpui::test]
+fn a_canvas_is_drawn_opened_hidden_stepped_followed_and_reopened_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let mut p = pair(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], "cart.rb");
+    p.gui.update(&mut p.visual, |v, _| v.enable_draft_input_for_test());
+    p.tui.enable_draft_input_for_test();
+    let before = p.files();
+    p.settle("the index", |s| s.state().index_coverage().indexed == 2);
+    let mut claudes = p.connect();
+    assert_eq!(p.both(canvas), None);
+
+    // Drawn while the keys are in the editor, it waits; the command brings it to the front with the keys.
+    p.shows(&mut claudes, &added("How an item is added", "The total is known"));
+    assert_eq!(p.both(|s| s.state().active().map(|t| t.title())), Some("cart.rb".into()));
+    p.command(CommandId::FocusAgentPanel);
+    p.drain(50);
+    let drawn = p.both(canvas).expect("a canvas");
+    assert_eq!((drawn.tabs, drawn.front, drawn.at), (vec!["cart.rb".to_owned(), "How an item is added".into()], "How an item is added".into(), ("Stop 3 of 4".into(), "Cart#add".into())));
+    assert_eq!((drawn.open, drawn.here, drawn.so_far.len()), (vec![2], vec![Here::Same, Here::Same, Here::Same, Here::Nowhere], 3));
+    assert_eq!(drawn.code, [(2, 2, ["def add(item, qty)", "  count = qty.to_i", "  @total = count * 2", "end"].map(str::to_owned).to_vec())]);
+
+    // Each key does the same in both: where the user is, what is open, what is hidden.
+    for (gui, code, stop, open, hidden) in [("space", KeyCode::Char(' '), 3, vec![], 0), ("space", KeyCode::Char(' '), 3, vec![2], 0), ("home", KeyCode::Home, 1, vec![0, 2], 0), ("down", KeyCode::Down, 2, vec![1, 2], 0),
+        ("space", KeyCode::Char(' '), 2, vec![2], 0), ("l", KeyCode::Char('l'), 2, vec![2], 3), ("a", KeyCode::Char('a'), 2, vec![2], 0), ("h", KeyCode::Char('h'), 3, vec![2], 1), ("up", KeyCode::Up, 1, vec![0, 2], 1),
+        ("a", KeyCode::Char('a'), 1, vec![0, 2], 0), ("end", KeyCode::End, 4, vec![2, 3], 0), ("down", KeyCode::Down, 4, vec![2, 3], 0), ("up", KeyCode::Up, 3, vec![2], 0)] {
+        p.key(gui, code, KeyModifiers::NONE);
+        let now = p.both(canvas).unwrap();
+        assert_eq!((now.at.0, now.open, now.hidden), (format!("Stop {stop} of 4"), open, hidden), "{gui}");
+    }
+
+    // To the code behind the stop, and an edit there; the stop says so.
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("the stop's file", |s| s.state().loading().is_none() && s.state().current_source().is_some_and(|d| d.source().ends_with("cart.rb")));
+    let followed = p.both(canvas).unwrap();
+    assert_eq!((followed.front.as_str(), followed.marks), ("cart.rb", Some((Some(1), vec![(1, "Cart#add = 6".to_owned())]))));
+    p.typed("# ");
+    let edited = |s: &Session| s.state().canvas().is_some_and(|v| (0..v.rows()).filter_map(|row| v.stop(row)).any(|stop| stop.here == Here::Changed));
+    p.settle("the stop to change", edited);
+    let changed = p.both(canvas).unwrap();
+    assert_eq!((changed.here, changed.marks), (vec![Here::Same, Here::Same, Here::Changed, Here::Nowhere], Some((Some(1), vec![]))), "its value is no longer told in the code");
+    p.command(CommandId::Save);
+    p.settle("saved", |s| !s.state().tab_dirty(s.state().active().unwrap().id()));
+    let saved = p.files();
+    assert_ne!(saved, before);
+
+    // Drawn again: in its place, checked against the code as it is now, with what the user did.
+    p.shows(&mut claudes, &added("How an item is added now", "The total is kept"));
+    p.command(CommandId::FocusAgentPanel);
+    p.drain(50);
+    let again = p.both(canvas).unwrap();
+    assert_eq!((again.tabs, again.front.as_str(), again.at.0.as_str()), (vec!["cart.rb".to_owned(), "How an item is added now".into()], "How an item is added now", "Stop 3 of 4"));
+    assert_eq!((&again.open, again.here), (&vec![2], vec![Here::Same, Here::Same, Here::Same, Here::Nowhere]));
+    assert_eq!(again.code.first().and_then(|c| c.2.first()).map(String::as_str), Some("#   def add(item, qty)"));
+
+    // Closed, it opens again as it was left. Another folder has none, nor has this one after it.
+    p.command(CommandId::Close);
+    assert_eq!(p.both(|s| s.state().tabs().iter().map(|t| t.title()).collect::<Vec<_>>()), ["cart.rb"]);
+    p.command(CommandId::FocusAgentPanel);
+    let reopened = p.both(canvas).unwrap();
+    assert_eq!((reopened.front, reopened.at, reopened.open, reopened.code), (again.front, again.at, again.open, again.code));
+    let [gui, tui] = p.roots.clone();
+    let others = [gui.with_file_name("other"), tui.with_file_name("other")];
+    for other in &others { std::fs::create_dir_all(other).unwrap(); }
+    for [g, t] in [others, [gui, tui]] {
+        p.gui.update(&mut p.visual, |v, cx| v.dispatch_for_test(Command::OpenRoot(g), cx));
+        p.tui.dispatch(Command::OpenRoot(t));
+        assert_eq!(p.both(canvas), None);
+    }
+    assert_eq!(p.files(), saved, "only the edit changed a file");
+}
+
+/// What of AI each adapter's session offers and shows.
+#[derive(Debug, PartialEq)]
+struct AiShown { on: bool, commands: Vec<CommandId>, status: Option<ClaudeStatus>, canvases: usize }
+
+fn ai(s: &Session) -> AiShown {
+    AiShown { on: s.state().ai_on(), commands: s.command_menu().iter().map(|a| a.id).filter(|id| id.is_ai()).collect(), status: s.claude_status(), canvases: s.state().tabs().iter().filter(|t| t.is_result()).count() }
+}
+
+#[gpui::test]
+fn ai_features_turned_off_and_on_from_the_menu_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let mut p = pair(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], "cart.rb");
+    let before = p.files();
+    let mut claudes = p.connect();
+    p.shows(&mut claudes, &added("How an item is added", "The total is known"));
+    p.command(CommandId::FocusAgentPanel);
+    let on = p.both(ai);
+    assert_eq!((on.on, on.status, on.canvases), (true, Some(ClaudeStatus::Ready), 1));
+    assert!([CommandId::StartClaudeCode, CommandId::AskClaudeAboutThis, CommandId::ShowInFiles].iter().all(|id| on.commands.contains(id)), "{:?}", on.commands);
+
+    // Off: the canvas goes, every command but the setting itself, the item, and the connection.
+    p.command(CommandId::AiFeatures);
+    let off = p.both(ai);
+    assert_eq!((off.on, off.status, off.canvases), (false, None, 0));
+    assert!(off.commands.is_empty() && p.both(|s| s.command_menu().iter().any(|a| a.id == CommandId::AiFeatures)), "{:?}", off.commands);
+    assert_eq!(p.claudes(&mut claudes, |claude, _| json!(claude.show(&added("Again", "Again")).is_ok_and(|(_, refused)| !refused))), false);
+
+    p.command(CommandId::AiFeatures);
+    let again = p.both(ai);
+    assert_eq!((again.on, again.status, again.canvases, again.commands), (true, Some(ClaudeStatus::NotConnected), 0, on.commands));
+    assert_eq!(p.files(), before, "no file changed");
+}
+
+/// Sixteen canvases drawn, drawn again, walked, hidden, shown in windows of many sizes and closed, over and over in both apps at
+/// once. Memory is sampled after a cycle, when no tab shows one, and must settle; both apps hold the same state throughout. Run
+/// it in release, alone:
+/// `cargo test --release -p code-tui --features gui-test --lib canvases_stress -- --ignored --nocapture`.
+#[gpui::test]
+#[ignore = "release-mode stress probe of ten minutes; LENZ_CANVAS_STRESS_SECONDS sets another length"]
+fn canvases_stress(cx: &mut TestAppContext) {
+    let seconds = std::env::var("LENZ_CANVAS_STRESS_SECONDS").ok().and_then(|s| s.parse().ok()).unwrap_or(600);
+    let rss_mib = || std::fs::read_to_string("/proc/self/status").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("VmRSS:"))?.split_whitespace().next()?.parse::<f64>().ok()).map(|kib| kib / 1024.0);
+    let mut p = pair(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], "cart.rb");
+    let before = p.files();
+    p.settle("the index", |s| s.state().index_coverage().indexed == 2);
+    let mut claudes = p.connect();
+    let (started, mut cycles, mut samples) = (Instant::now(), 0usize, vec![(0, 0.0, rss_mib())]);
+    while started.elapsed() < Duration::from_secs(seconds) {
+        for (turn, title) in ["How it runs", "How it runs now"].into_iter().enumerate() {
+            for n in 0..16 { let stops = 3 + (cycles * 7 + n * 5 + turn) % 40; p.shows(&mut claudes, &canvas_demo::canvas(&format!("c{n}"), &format!("{title} {n}"), stops, stops * 2)); }
+        }
+        for n in 0..16 {
+            p.dispatch(Command::ShowCanvas(CanvasId { owner: Owner::Window, name: format!("c{n}") }));
+            let (w, h) = [(1440, 900), (900, 500), (520, 380), (240, 200)][(cycles + n) % 4];
+            p.visual.simulate_resize(gpui::size(gpui::px(w as f32), gpui::px(h as f32)));
+            p.terminal.backend_mut().resize(w / 8, h / 16);
+            for command in [CanvasCommand::Step(Step::First), CanvasCommand::Step(Step::Next), CanvasCommand::Toggle, CanvasCommand::Hide, CanvasCommand::OnlyLine, CanvasCommand::ShowAll, CanvasCommand::Step(Step::Last)] {
+                p.dispatch(Command::Canvas(command));
+                p.draw();
+            }
+            assert!(p.both(canvas).is_some_and(|c| c.front == format!("How it runs now {n}")));
+            let tab = p.both(|s| s.state().active().map(|t| t.id())).unwrap();
+            p.dispatch(Command::CloseTab(tab));
+        }
+        p.draw();
+        assert_eq!(p.both(|s| s.state().tabs().iter().filter(|t| t.is_result()).count()), 0);
+        cycles += 1;
+        if started.elapsed().as_secs_f64() >= samples.len() as f64 * seconds as f64 / 60.0 { samples.push((cycles, started.elapsed().as_secs_f64(), rss_mib())); }
+    }
+    assert_eq!(p.files(), before, "no file changed");
+    println!("{}", json!({"schema": 2, "probe": "canvases_stress", "seconds": started.elapsed().as_secs_f64(), "cycles": cycles, "canvases_drawn": cycles * 32,
+        "samples": samples.iter().map(|(cycle, seconds, rss)| json!({"cycle": cycle, "seconds": seconds, "rss_mib": rss})).collect::<Vec<_>>(), "memory_kind": "Linux VmRSS of one process with both apps"}));
+}

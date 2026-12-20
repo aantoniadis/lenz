@@ -1,15 +1,14 @@
-//! Canvases through real keys, clicks and the wheel: a trace's and the ones an Agent draws in the chat. The way through one with
-//! the arrows, the header and presses; one that lands while the user types; two beside each other; the ends of the scroll; a
-//! dialog over it; narrow and tiny windows in both theme kinds. A scripted Agent answers; no file changes.
+//! Canvases through real keys, clicks and the wheel: the way through one with the arrows, the header and presses; one that lands
+//! while the user types; two beside each other; the ends of the scroll; a dialog over it; narrow and tiny windows in both theme
+//! kinds. A stand-in for Claude Code draws them over the real port; no file changes.
 use super::*;
-use super::chat::{chat_fixture_with, chat_project, control, draft, open_chat};
-use super::lineage::{lineage_fixture, opened};
+use super::companion::{shows, with_claude};
 use crate::canvas::CanvasLayout;
 use code_core::agent::canvas::chart::{Face, Plate, StopBox};
 use code_core::agent::canvas::{CanvasId, Owner};
 use code_core::agent::canvas::page::Hit;
-use code_core::session::lineage_demo::LOCAL;
-use code_core::session::{CanvasCommand, ChatCommand, ScriptedAgent};
+use code_core::session::canvas_demo::{total, way, CART, ORDERS};
+use code_core::session::{CanvasCommand, StandInClaude};
 
 pub(super) fn canvases(v: &mut VisualTestContext, f: &Fixture) -> Vec<CanvasLayout> {
     draw(v);
@@ -38,91 +37,58 @@ fn state(v: &VisualTestContext, f: &Fixture) -> (usize, Vec<usize>, usize) {
     f.view.read_with(v, |r, _| { let c = r.session().state().canvas().unwrap(); (c.at(), (0..c.rows()).filter(|row| c.is_open(*row)).collect(), c.hidden()) })
 }
 
-/// A drawing as `draw_canvas` takes it: a way of `notes` steps from Cart#add, and from its last one back to the second.
-fn drawing(id: &str, title: &str, notes: usize) -> serde_json::Value {
-    let mut nodes = vec![serde_json::json!({"id": "s0", "title": "Cart#add", "at": {"file": "cart.rb", "name": "Cart.add", "lines": [2, 5]}})];
-    nodes.extend((1..=notes).map(|n| serde_json::json!({"id": format!("s{n}"), "kind": "step", "title": format!("Step {n}"), "text": format!("What step {n} does, in a few words.")})));
-    let mut edges: Vec<_> = (1..=notes).map(|n| serde_json::json!({"from": format!("s{}", n - 1), "to": format!("s{n}")})).collect();
-    if notes > 2 { edges.push(serde_json::json!({"from": format!("s{notes}"), "to": "s1", "label": "more items"})); }
-    serde_json::json!({"id": id, "canvas": {"shape": "steps", "title": title, "nodes": nodes, "edges": edges}})
+/// cart.rb in front, orders.rb beside it, both indexed: what Lenz confirms of a canvas depends on it.
+fn cart(cx: &mut TestAppContext) -> (Fixture, std::path::PathBuf, StandInClaude) {
+    let all = with_claude(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], "cart.rb");
+    settle(cx, &all.0, |r| r.session().state().index_coverage().indexed == 2);
+    all
 }
 
-/// A chat whose Agent makes `draws` for each question, then answers it.
-fn drawn_fixture(cx: &mut TestAppContext, draws: Vec<serde_json::Value>) -> (Fixture, std::path::PathBuf, std::sync::Arc<ScriptedAgent>) {
-    let agent = std::sync::Arc::new(ScriptedAgent { answers: vec![serde_json::json!({"answer": "Look at the canvas.", "cites": []}).to_string()], draws: std::sync::Mutex::new(draws), ..Default::default() });
-    let (f, root) = chat_fixture_with(cx, LOCAL, agent.clone());
-    (f, root, agent)
-}
-
-fn ask(cx: &mut TestAppContext, v: &mut VisualTestContext, f: &Fixture, text: &str) {
-    open_chat(v, f);
-    v.simulate_input(text);
-    v.simulate_keystrokes("enter");
-    settle(cx, f, |r| r.session().state().chat().is_some_and(|c| !c.canvases.is_empty() && c.running().is_none()));
-}
-
-/// A window with one canvas of `notes` steps in front, with the keys.
-fn shown(cx: &mut TestAppContext, notes: usize) -> (Fixture, VisualTestContext, std::path::PathBuf) {
-    let (f, root, _) = drawn_fixture(cx, vec![drawing("how-add", "How an item is added", notes)]);
+/// A window with one canvas in front, with the keys.
+fn shown(cx: &mut TestAppContext, canvas: serde_json::Value) -> (Fixture, VisualTestContext, std::path::PathBuf) {
+    let (f, root, mut claude) = cart(cx);
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(1400.0), px(800.0)));
-    ask(cx, &mut v, &f, "Draw how add works");
+    shows(&mut v, &f, &mut claude, &canvas);
     f.view.update(&mut v, |r, cx| r.show_result(cx));
     draw(&mut v);
     assert!(f.view.read_with(&v, |r, _| r.result_keys()));
     (f, v, root)
 }
 
-#[gpui::test]
-fn gui_a_trace_from_before_a_restart_opens_from_its_card_and_takes_the_keys(cx: &mut TestAppContext) {
-    use code_core::agent::chat::CardKind;
-    let (f, _) = lineage_fixture(cx);
-    let mut v = visual(cx, &f);
-    f.view.update(&mut v, |r, cx| r.dispatch(Command::Chat(ChatCommand::Open), cx));
-    choose_menu_command(&mut v, &f, CommandId::LineageCameFrom);
-    settle(cx, &f, |r| r.session().state().lineage().is_some_and(|l| l.graph.is_some()));
-    f.view.update(&mut v, |r, _| r.session.chat_flush_for_test());
+/// A window with a canvas of `notes` steps.
+fn steps(cx: &mut TestAppContext, notes: usize) -> (Fixture, VisualTestContext, std::path::PathBuf) { shown(cx, way("how-add", "How an item is added", notes)) }
 
-    let view = cx.new(|cx| ReaderView::new(Session::new((f.make)(true)), None, cx));
-    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| view.clone())).unwrap();
-    let f = Fixture { view, window: window.into(), ..f };
-    let root = chat_project(cx, &f, LOCAL, std::sync::Arc::new(ScriptedAgent::default()));
-    let mut v = visual(cx, &f);
-    v.simulate_resize(size(px(1400.0), px(800.0)));
-    open_chat(&mut v, &f);
-    f.view.update(&mut v, |r, cx| r.dispatch(Command::Chat(ChatCommand::List), cx));
-    settle(cx, &f, |r| r.session().state().chats_read_for_test());
-    v.simulate_keystrokes("enter");
-    settle(cx, &f, |r| !r.session().state().chat_listed());
-    let card = f.view.read_with(&v, |r, _| r.session().state().card_control_for_test(CardKind::Lineage));
-    let at = control(&mut v, &f, card);
-    v.simulate_click(at, Modifiers::default());
-    let l = canvas(&mut v, &f);
-    assert!(l.focused && f.view.read_with(&v, |r, _| r.result_keys()));
-    assert_eq!((l.title(), l.said(), l.button(CommandId::RecordValues)), ("Where did count come from?".to_owned(), vec!["Stop 4 of 4".to_owned()], None));
-    v.simulate_keystrokes("up");
-    assert_eq!(state(&v, &f).0, 2);
-    back(cx, &f, "cart.rb");
-    super::chat::unchanged(cx, &f, &root);
+/// Until `name` is in front; a step's file takes the place of a tab that is only a preview, so ask for it by its path.
+fn opened(cx: &mut TestAppContext, f: &Fixture, name: &'static str) { settle(cx, f, active_is(name)); }
+
+/// No file changed, on disk or open.
+fn unchanged(cx: &mut TestAppContext, f: &Fixture, root: &Path) {
+    let cart = root.join("cart.rb");
+    f.view.update(cx, |r, cx| r.dispatch(Command::Open(cart), cx));
+    opened(cx, f, "cart.rb");
+    assert_eq!([("cart.rb", CART), ("orders.rb", ORDERS)].map(|(name, text)| std::fs::read_to_string(root.join(name)).unwrap() == text), [true; 2]);
+    let text = f.view.read_with(cx, |r, _| { let s = r.session().state().current_source().unwrap(); s.copy_range(0..s.len_bytes()).unwrap() });
+    assert_eq!(text, CART, "the open document is unedited");
 }
 
 #[gpui::test]
-fn gui_a_trace_shows_as_a_canvas_and_steps_with_keys_and_mouse(cx: &mut TestAppContext) {
-    let (f, root) = lineage_fixture(cx);
+fn gui_a_canvas_steps_with_keys_and_mouse(cx: &mut TestAppContext) {
+    let (f, root, mut claude) = cart(cx);
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(1100.0), px(900.0)));
-    assert!(canvases(&mut v, &f).is_empty(), "nothing shows before a question");
-    choose_menu_command(&mut v, &f, CommandId::LineageCameFrom);
-    settle(cx, &f, |r| r.session().state().lineage().is_some_and(|l| l.graph.is_some()));
+    assert!(canvases(&mut v, &f).is_empty(), "nothing shows before Claude draws");
+    shows(&mut v, &f, &mut claude, &total());
+    choose_menu_command(&mut v, &f, CommandId::FocusAgentPanel);
     let l = canvas(&mut v, &f);
     assert!(f.view.read_with(&v, |r, _| r.result_keys() && r.tab_hits.len() == 2 && r.crumb_hits.is_empty()), "a tab beside cart.rb's takes the keys");
     let pane = f.view.read_with(&v, |r, _| r.panes[0].text);
     assert!(l.bounds.origin == pane.origin && l.bounds.right() == pane.right() && l.bounds.bottom() >= pane.bottom(), "the whole pane: {:?} in {pane:?}", l.bounds);
-    assert_eq!((l.title(), l.said(), l.focused), ("Where did count come from?".to_owned(), vec!["Stop 4 of 4".to_owned()], true));
+    assert_eq!((l.title(), l.said(), l.focused), ("How the total comes to be".to_owned(), vec!["Stop 4 of 4".to_owned()], true));
     let told: Vec<_> = l.chart.stops.iter().map(|s| (texts(s, Face::Name), texts(s, Face::Value), texts(s, Face::Small))).collect();
     let stop = |name: &str, value: &str, small: &str| (name.to_owned(), value.to_owned(), small.to_owned());
-    assert_eq!(told[..3], [stop("params[:qty]", "\"3\"", "e.g. |from the request · orders.rb:3"), stop("qty", "\"3\"", "e.g. |passed · cart.rb:2"), stop("count", "3", "e.g. |assigned · cart.rb:3")]);
-    assert_eq!(l.chart.tracks.iter().map(|t| t.solid).collect::<Vec<_>>(), [true, true, false], "hollow where only the Agent says so");
+    assert_eq!(told[..3], [stop("params[:qty]", "\"3\"", "e.g. |starts here · orders.rb:3"), stop("qty", "\"3\"", "e.g. |passed · cart.rb:2"), stop("count", "3", "e.g. |assigned · cart.rb:3")]);
+    assert_eq!(l.chart.tracks.iter().map(|t| t.solid).collect::<Vec<_>>(), [false, true, false], "solid where the project says it: `params[:qty]` is no name that line 4 passes on");
     assert!(l.chart.stops[3].card.is_some() && l.chart.stops[3].plates.iter().any(|p| p.1 == Plate::Code), "the asked stop is open, with its code");
     assert_eq!(f.view.read_with(&v, |r, _| r.status_position().1), "", "no caret, no line");
 
@@ -171,81 +137,55 @@ fn gui_a_trace_shows_as_a_canvas_and_steps_with_keys_and_mouse(cx: &mut TestAppC
     f.view.update(&mut v, |r, cx| r.show_result(cx));
     draw(&mut v);
 
-    // Escape keeps the tab, as any other; closing it closes the trace.
+    // Escape keeps the tab, as any other; Close closes it.
     v.simulate_keystrokes("escape");
     assert!(f.view.read_with(&v, |r, _| r.result_keys()));
     choose_menu_command(&mut v, &f, CommandId::Close);
     settle(cx, &f, |r| r.session().state().loading().is_none());
-    assert!(canvases(&mut v, &f).is_empty() && f.view.read_with(&v, |r, _| r.session().state().lineage().is_none() && !r.result_keys()));
-    super::lineage::unchanged(cx, &f, &root);
+    assert!(canvases(&mut v, &f).is_empty() && f.view.read_with(&v, |r, _| !r.result_keys() && r.session().state().tabs().iter().all(|t| !t.is_result())));
+    unchanged(cx, &f, &root);
 }
 
 #[gpui::test]
-fn gui_a_canvas_lands_while_the_user_types_in_the_chat(cx: &mut TestAppContext) {
-    let (f, root, agent) = drawn_fixture(cx, vec![drawing("how-add", "How an item is added", 3)]);
+fn gui_a_canvas_lands_while_the_user_types_in_the_editor(cx: &mut TestAppContext) {
+    let (f, root, mut claude) = cart(cx);
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(1300.0), px(700.0)));
-    let land = |cx: &mut TestAppContext, f: &Fixture, names: usize| settle(cx, f, move |r| r.session().state().chat().is_some_and(|c| c.canvases.len() == names));
-    open_chat(&mut v, &f);
-    agent.hold.store(true, std::sync::atomic::Ordering::Relaxed);
-    v.simulate_input("Draw how add works");
-    v.simulate_keystrokes("enter");
-    v.simulate_input("ab");
-    land(cx, &f, 1);
+    f.view.update(&mut v, |r, _| r.enable_draft_input_for_test());
+    draw(&mut v);
+    let text = |v: &VisualTestContext| f.view.read_with(v, |r, _| { let s = r.session().state().current_source().unwrap(); s.copy_range(0..s.len_bytes()).unwrap() });
+    v.simulate_input("a");
+    shows(&mut v, &f, &mut claude, &way("how-add", "How an item is added", 3));
+    v.simulate_input("h");
+    assert!(canvases(&mut v, &f).is_empty() && f.view.read_with(&v, |r, _| !r.result_keys()), "the file stays in front");
+    assert_eq!(text(&v), format!("ah{CART}"), "every letter is the editor's");
+    v.simulate_keystrokes("ctrl-z");
+    settle(&mut v, &f, |r| r.session().state().tabs().iter().all(|t| !r.session().state().tab_dirty(t.id())));
+
+    // Asked for, it comes to the front with the keys; its way back leads to the stop it names.
+    f.view.update(&mut v, |r, cx| { r.show_result(cx); r.dispatch(Command::Canvas(CanvasCommand::Select(3)), cx); });
     let l = canvas(&mut v, &f);
-    assert_eq!((l.title(), l.focused), ("How an item is added".to_owned(), false), "it comes to the front, without the keys");
-    v.simulate_input("cd h");
-    assert_eq!((draft(&mut v, &f), state(&v, &f)), ("abcd h".to_owned(), (0, vec![0], 0)), "every letter is the composer's");
-    // Its way back leads to the stop it names.
-    f.view.update(&mut v, |r, cx| r.dispatch(Command::Canvas(CanvasCommand::Select(3)), cx));
-    let l = canvas(&mut v, &f);
+    assert_eq!((l.title(), l.focused), ("How an item is added".to_owned(), true));
     let back = l.chart.stops[3].back[0];
     assert_eq!(back.1, 1);
     v.simulate_click(l.place(back.0).center(), Modifiers::default());
     assert_eq!(state(&v, &f).0, 1);
-    agent.hold.store(false, std::sync::atomic::Ordering::Relaxed);
-    settle(cx, &f, |r| r.session().state().chat().is_some_and(|c| c.running().is_none()));
-
-    // With the keys in the editor the file stays in front and the letters are its own.
-    back_to_code(cx, &mut v, &f);
-    f.view.update(&mut v, |r, _| r.enable_draft_input_for_test());
-    agent.hold.store(true, std::sync::atomic::Ordering::Relaxed);
-    *agent.draws.lock().unwrap() = vec![drawing("other", "Another one", 2)];
-    f.view.update(&mut v, |r, cx| { r.dispatch(Command::Chat(ChatCommand::Edit(lenz_content::field_edit::Command::SelectAll)), cx); r.dispatch(Command::Chat(ChatCommand::Edit(lenz_content::field_edit::Command::Insert("And another".into()))), cx); r.dispatch(Command::Chat(ChatCommand::Send), cx); });
-    land(cx, &f, 2);
-    draw(&mut v);
-    assert!(canvases(&mut v, &f).is_empty() && f.view.read_with(&v, |r, _| !r.chat_focus && !r.result_keys() && r.session().state().tabs().iter().any(|t| t.title() == "Another one")), "its tab waits behind the file");
-    v.simulate_input("z");
-    let text = f.view.read_with(&v, |r, _| { let s = r.session().state().current_source().unwrap(); s.copy_range(0..s.len_bytes()).unwrap() });
-    assert!(text.contains('z'), "{text}");
-    v.simulate_keystrokes("ctrl-z");
-    agent.hold.store(false, std::sync::atomic::Ordering::Relaxed);
-    settle(cx, &f, |r| r.session().state().chat().is_some_and(|c| c.running().is_none()));
+    // Drawn again while the user is on it, it changes in its place and they stay where they are.
+    shows(&mut v, &f, &mut claude, &way("how-add", "How an item is added now", 4));
+    let l = canvas(&mut v, &f);
+    assert_eq!((l.title(), l.focused, state(&v, &f).0), ("How an item is added now".to_owned(), true, 1));
     unchanged(cx, &f, &root);
-}
-
-/// No file changed, on disk or open.
-fn unchanged(cx: &mut TestAppContext, f: &Fixture, root: &Path) {
-    back(cx, f, "cart.rb");
-    super::chat::unchanged(cx, f, root);
-}
-
-/// Shows cart.rb with the keys.
-fn back_to_code(cx: &mut TestAppContext, v: &mut VisualTestContext, f: &Fixture) {
-    back(cx, f, "cart.rb");
-    f.view.update(v, |r, cx| r.leave_panels(cx));
-    draw(v);
 }
 
 #[gpui::test]
 fn gui_two_panes_show_two_canvases(cx: &mut TestAppContext) {
-    let (f, root, _) = drawn_fixture(cx, vec![drawing("how-add", "How an item is added", 12), drawing("how-pay", "How it is paid", 4)]);
+    let (f, root, mut claude) = cart(cx);
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(1700.0), px(600.0)));
-    ask(cx, &mut v, &f, "Draw both");
-    let chat = f.view.read_with(&v, |r, _| r.session().state().chat().unwrap().id);
-    let show = |v: &mut VisualTestContext, name: &str| f.view.update(v, |r, cx| r.dispatch(Command::ShowCanvas(CanvasId { owner: Owner::Chat(chat), name: name.into() }), cx));
-    show(&mut v, "how-add");
+    for canvas in [way("how-add", "How an item is added", 12), way("how-pay", "How it is paid", 4)] { shows(&mut v, &f, &mut claude, &canvas); }
+    let show = |v: &mut VisualTestContext, name: &str| f.view.update(v, |r, cx| r.dispatch(Command::ShowCanvas(CanvasId { owner: Owner::Window, name: name.into() }), cx));
+    // Both have a tab: one that is new opens where a canvas shows.
+    for name in ["how-pay", "how-add"] { show(&mut v, name); }
     f.view.update(&mut v, |r, cx| { r.leave_panels(cx); r.dispatch(Command::Split(Split::Columns), cx); r.dispatch(Command::FocusPane(0), cx); });
     show(&mut v, "how-pay");
     let both = canvases(&mut v, &f);
@@ -270,8 +210,7 @@ fn gui_two_panes_show_two_canvases(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn gui_the_wheel_stops_at_the_ends_of_a_canvas_after_a_resize(cx: &mut TestAppContext) {
-    let (f, mut v, root) = shown(cx, 20);
-    f.view.update(&mut v, |r, cx| r.dispatch(Command::Chat(ChatCommand::Close), cx));
+    let (f, mut v, root) = steps(cx, 20);
     let wheel = |v: &mut VisualTestContext, f: &Fixture, delta: gpui::ScrollDelta| { let at = canvas(v, f).body.center(); for _ in 0..60 { v.simulate_event(gpui::ScrollEvent { position: at, delta, ..Default::default() }); } };
     let lines = |y: f32| gpui::ScrollDelta::Lines(gpui::point(0.0, y));
     for (w, h) in [(1400.0, 800.0), (560.0, 500.0), (900.0, 300.0)] {
@@ -307,7 +246,7 @@ fn gui_the_wheel_stops_at_the_ends_of_a_canvas_after_a_resize(cx: &mut TestAppCo
 
 #[gpui::test]
 fn gui_a_modal_over_a_canvas_keeps_its_keys(cx: &mut TestAppContext) {
-    let (f, mut v, root) = shown(cx, 8);
+    let (f, mut v, root) = steps(cx, 8);
     let before = state(&v, &f);
     let l = canvas(&mut v, &f);
     v.simulate_keystrokes("f10");
@@ -327,7 +266,7 @@ fn gui_a_modal_over_a_canvas_keeps_its_keys(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn gui_a_canvas_paints_nothing_while_nothing_moves(cx: &mut TestAppContext) {
-    let (f, mut v, _) = shown(cx, 8);
+    let (f, mut v, _) = steps(cx, 8);
     let frames = std::rc::Rc::new(std::cell::Cell::new(0));
     let count = frames.clone();
     v.update(|_, cx| cx.observe(&f.view, move |_, _| count.set(count.get() + 1)).detach());
@@ -349,7 +288,7 @@ fn gui_a_canvas_paints_nothing_while_nothing_moves(cx: &mut TestAppContext) {
 /// What was laid out once is kept until something changes it.
 #[gpui::test]
 fn gui_a_canvas_is_laid_out_once_and_again_when_it_changes(cx: &mut TestAppContext) {
-    let (f, mut v, _) = shown(cx, 20);
+    let (f, mut v, _) = steps(cx, 20);
     let first = canvas(&mut v, &f).chart;
     let at = canvas(&mut v, &f).body.center();
     v.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Lines(gpui::point(0.0, -3.0)), ..Default::default() });
@@ -367,8 +306,7 @@ fn gui_a_canvas_is_laid_out_once_and_again_when_it_changes(cx: &mut TestAppConte
 
 #[gpui::test]
 fn gui_a_canvas_fits_narrow_and_tiny_windows_in_both_themes(cx: &mut TestAppContext) {
-    let (f, mut v, root) = shown(cx, 5);
-    f.view.update(&mut v, |r, cx| r.dispatch(Command::Chat(ChatCommand::Close), cx));
+    let (f, mut v, root) = steps(cx, 5);
     for theme in ["darcula", "github-light"] {
         f.view.update(&mut v, |r, cx| r.dispatch(Command::Theme(ThemeCommand::Select(ThemeSelection::from_id(theme).unwrap())), cx));
         for (w, h) in [(1100.0, 640.0), (420.0, 420.0), (180.0, 140.0), (60.0, 90.0), (1.0, 1.0), (900.0, 500.0)] {

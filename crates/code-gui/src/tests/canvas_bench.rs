@@ -1,0 +1,46 @@
+//! Frame cost of a canvas: the window drawn without one, then with one of 15 stops and one at the limits, still and scrolled.
+//! Run with `LENZ_PERF_JSON=1 cargo test --release -p code-gui --features test-support canvas_perf -- --ignored --nocapture`.
+use super::*;
+use super::companion::{shows, with_claude};
+use code_core::agent::canvas::{CanvasId, Owner};
+use code_core::session::canvas_demo::{self, CART, ORDERS};
+
+/// Median and p95 of 300 draws, each with what comes before it, in milliseconds.
+fn frames(v: &mut VisualTestContext, mut before: impl FnMut(&mut VisualTestContext, usize)) -> [f64; 2] {
+    let mut ms: Vec<f64> = (0..300).map(|n| {
+        let started = std::time::Instant::now();
+        before(v, n);
+        draw(v);
+        started.elapsed().as_secs_f64() * 1000.0
+    }).collect();
+    ms.sort_by(f64::total_cmp);
+    [ms[ms.len() / 2], ms[ms.len() * 95 / 100]]
+}
+
+#[gpui::test]
+#[ignore = "release-mode performance probe; LENZ_PERF_JSON=1 prints its samples"]
+fn canvas_perf(cx: &mut TestAppContext) {
+    let (f, _, mut claude) = with_claude(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], "cart.rb");
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1440.0), px(900.0)));
+    draw(&mut v);
+    let bare = frames(&mut v, |_, _| {});
+    for canvas in [canvas_demo::canvas("usual", "How an item is added", 15, 18), canvas_demo::canvas("most", "All there can be", 120, 240)] { shows(&mut v, &f, &mut claude, &canvas); }
+    let show = |v: &mut VisualTestContext, name: &str, stops: usize| {
+        f.view.update(v, |r, cx| r.dispatch(Command::ShowCanvas(CanvasId { owner: Owner::Window, name: name.into() }), cx));
+        draw(v);
+        assert_eq!(f.view.read_with(v, |r, _| r.session().state().canvas().map(|c| c.rows())), Some(stops));
+        f.view.update(v, |r, cx| r.canvas_layouts(cx)).remove(0).body.center()
+    };
+    show(&mut v, "usual", 15);
+    let started = std::time::Instant::now();
+    for _ in 0..1000 { f.view.update(&mut v, |r, cx| { std::hint::black_box(r.canvas_layouts(cx)); }); }
+    let layout = started.elapsed().as_secs_f64() * 1000.0;
+    let usual = frames(&mut v, |_, _| {});
+    let at = show(&mut v, "most", 120);
+    let most = frames(&mut v, |_, _| {});
+    let scroll = frames(&mut v, |v, n| v.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(if n / 100 % 2 == 0 { -40.0 } else { 40.0 }))), ..Default::default() }));
+    if std::env::var_os("LENZ_PERF_JSON").is_some() {
+        println!("{}", serde_json::json!({"schema": 1, "probe": "gui_canvas", "window": "1440x900", "draws": 300, "bare_frame_ms": bare, "canvas_layout_us": layout, "canvas_frame_ms": usual, "canvas_most_frame_ms": most, "canvas_scroll_frame_ms": scroll}));
+    }
+}

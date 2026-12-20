@@ -2,11 +2,11 @@
 //! the terminal; its notes beside the code and over it; a press in the code with everything open; every step at each width and
 //! font size. A stand-in for Claude Code draws it over the real port; no file changes.
 use super::*;
-use super::agents::asked_about;
+use super::companion::{asked_about, shows, with_claude};
 use crate::walk::{Card, WalkLayout, size_for_test};
 use code_core::agent::canvas::Step;
 use code_core::agent_marks::When;
-use code_core::session::{AgentsPaths, ClaudeFolders, ClaudeStatus, StandInClaude, TestAgentsHost, VimMode, WalkCommand};
+use code_core::session::{ClaudeStatus, StandInClaude, VimMode, WalkCommand};
 use serde_json::{json, Value};
 use std::rc::Rc;
 
@@ -54,32 +54,13 @@ impl Shop {
     }
 }
 
-/// `shop`, which the user lets Claude Code see, with the canvas it drew and `checkout.py` in front.
+/// `shop` with the canvas Claude drew and `checkout.py` in front.
 fn drawn(cx: &mut TestAppContext, canvas: Value) -> (Shop, VisualTestContext) {
-    let f = fixture(cx, None);
-    let dir = f.dir.path().canonicalize().unwrap();
-    let (root, run, paths) = (dir.join("shop"), dir.join("run"), AgentsPaths { agents: dir.join("config/lenz/agents.toml"), secrets: dir.join("config/lenz/secrets.toml") });
-    for dir in [&root, &run, paths.agents.parent().unwrap()] { std::fs::create_dir_all(dir).unwrap(); }
-    std::fs::write(&paths.agents, format!("[projects.\"{}\"]\nsend_to = [\"claude-code\"]\n", root.display())).unwrap();
-    for (name, text) in [("checkout.py", CHECKOUT.to_owned()), ("pricing.py", PRICING.to_owned()), ("long.py", long())] { std::fs::write(root.join(name), text).unwrap(); }
-    let (opened, file) = (root.clone(), root.join("checkout.py"));
-    cx.update(|cx| f.view.update(cx, |r, cx| {
-        r.session.set_agents_env(paths, std::sync::Arc::new(TestAgentsHost::default()));
-        r.session.set_claude_folders(ClaudeFolders { claude: None, runtime: run });
-        r.dispatch(Command::OpenRoot(opened), cx);
-        r.dispatch(Command::OpenRetained(file), cx);
-    }));
-    settle(cx, &f, active_is("checkout.py"));
-    settle(cx, &f, scanned);
+    let (f, root, mut claude) = with_claude(cx, &[("checkout.py", CHECKOUT), ("pricing.py", PRICING), ("long.py", &long())], "checkout.py");
     let mut v = visual(cx, &f);
     v.simulate_resize(size(px(1440.0), px(900.0)));
     draw(&mut v);
-    let claude = StandInClaude::start(&f.view.read_with(&v, |r, _| r.session().claude_env_for_test()), 7).unwrap();
-    settle(&mut v, &f, |r| r.session().claude_status() == Some(ClaudeStatus::Ready));
-    let showing = std::thread::spawn(move || { let answer = claude.show(&canvas).unwrap(); (claude, answer) });
-    settle(&mut v, &f, |_| showing.is_finished());
-    let (claude, (said, refused)) = showing.join().unwrap();
-    assert!(!refused, "{said}");
+    shows(&mut v, &f, &mut claude, &canvas);
     (Shop { f, root, claude }, v)
 }
 

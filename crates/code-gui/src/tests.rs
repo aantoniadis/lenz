@@ -29,22 +29,14 @@ mod problems;
 mod host;
 mod inline_diagnostics;
 mod project_syntax;
-#[cfg(feature = "ai")]
-mod agents;
-#[cfg(feature = "ai")]
-mod lineage;
-#[cfg(feature = "ai")]
+#[cfg(all(feature = "ai", unix))]
 mod canvas;
-#[cfg(feature = "ai")]
-mod sketch;
+#[cfg(all(feature = "ai", unix))]
+mod companion;
 #[cfg(all(feature = "ai", unix))]
 mod walk;
-#[cfg(feature = "ai")]
-mod chat;
-#[cfg(feature = "ai")]
-mod ai_panes_bench;
-#[cfg(feature = "ai")]
-mod recording;
+#[cfg(all(feature = "ai", unix))]
+mod canvas_bench;
 #[cfg(target_os = "linux")]
 mod composition_probe;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point, size};
@@ -147,14 +139,6 @@ fn fixture_trusting(cx: &mut TestAppContext, file: Option<(&str, &[u8])>, server
         let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| view.clone())).unwrap();(view,window.into())
     };
     Fixture { dir, view, window, make }
-}
-
-/// Goes to the open tab of the file `name`, and waits for its text.
-#[cfg(feature = "ai")]
-fn back(cx: &mut TestAppContext, f: &Fixture, name: &'static str) {
-    let tab = f.view.read_with(cx, |r, _| r.session().state().tabs().iter().find(|t| t.title() == name).map(|t| t.id())).unwrap();
-    f.view.update(cx, |r, cx| r.dispatch(Command::ActivateTab(tab), cx));
-    settle(cx, f, move |v| v.session().state().loading().is_none() && v.session().state().current_source().is_some_and(|d| d.source().ends_with(name)));
 }
 
 /// Run the executor until `done` for up to `seconds` (real language servers), letting worker threads finish.

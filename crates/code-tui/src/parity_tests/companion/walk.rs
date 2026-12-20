@@ -1,11 +1,10 @@
 //! A Claude Code in the terminal, from its first word to its last, with the same keys and the same command-menu choices in both
-//! adapters: it asks to connect, the user agrees, selects, asks, gets a Walkthrough, follows it to its end, edits a step, looks
+//! adapters: it connects, the user selects, asks, gets a Walkthrough, follows it to its end, edits a step, looks
 //! at it as a canvas, closes it. After each both sessions hold the same state, both stand-ins hear the same, both projects end
 //! with the same bytes.
 use super::*;
 use code_core::agent_marks::AgentMarks;
-use code_core::session::{ClaudeFolders, ClaudeStatus, StandInClaude, WalkHead};
-use serde_json::{json, Value};
+use code_core::session::WalkHead;
 
 const CHECKOUT: &str = "\
 def checkout(cart):
@@ -49,24 +48,6 @@ fn walk(s: &Session) -> WalkShown {
 }
 
 impl Pair {
-    /// What each stand-in does while the sessions go on answering; `work` gets the root of its project. Both results with that
-    /// written as ROOT.
-    fn claudes(&mut self, claudes: &mut [Option<StandInClaude>; 2], work: fn(&mut StandInClaude, &Path) -> Value) -> Value {
-        let working: Vec<_> = claudes.iter_mut().zip(&self.roots).map(|(claude, root)| {
-            let (mut claude, root) = (claude.take().unwrap(), root.clone());
-            std::thread::spawn(move || { let said = work(&mut claude, &root); (claude, said) })
-        }).collect();
-        self.settle("what Claude does", |_| working.iter().all(|w| w.is_finished()));
-        let mut said = Vec::new();
-        for (working, (claude, root)) in working.into_iter().zip(claudes.iter_mut().zip(&self.roots)) {
-            let (back, answer) = working.join().unwrap();
-            *claude = Some(back);
-            said.push(answer.to_string().replace(root.to_str().unwrap(), "ROOT"));
-        }
-        assert_eq!(said[0], said[1], "the two heard something else");
-        serde_json::from_str(&said[0]).unwrap()
-    }
-
     fn step(&mut self, gui: &str, letter: char, file: &'static str) -> WalkShown {
         self.key(gui, KeyCode::Char(letter), KeyModifiers::ALT | KeyModifiers::SHIFT);
         self.settle("the step's file", |s| s.state().loading().is_none() && s.state().current_source().is_some_and(|d| d.source().ends_with(file)));
@@ -76,25 +57,14 @@ impl Pair {
 
 #[gpui::test]
 fn a_claude_in_the_terminal_shows_a_walkthrough_alike_in_both_adapters(cx: &mut TestAppContext) {
-    let (mut p, _) = pair_for(cx, &[("checkout.py", CHECKOUT), ("pricing.py", PRICING)], &[], &[], &[], None, "checkout.py", |session, base| {
-        std::fs::create_dir_all(base.join("run")).unwrap();
-        session.set_claude_folders(ClaudeFolders { claude: None, runtime: base.join("run") });
-    });
+    let mut p = pair(cx, &[("checkout.py", CHECKOUT), ("pricing.py", PRICING)], "checkout.py");
     p.gui.update(&mut p.visual, |v, _| v.enable_draft_input_for_test());
     p.tui.enable_draft_input_for_test();
     let before = p.files();
     let status = |p: &Pair| p.both(|s| s.claude_status());
 
-    // It asks; nothing goes out, nothing opens before the user says yes.
     assert_eq!(status(&p), Some(ClaudeStatus::NotConnected));
-    let envs = [p.gui.read_with(&p.visual, |v, _| v.session().claude_env_for_test()), p.tui.session.claude_env_for_test()];
-    let mut claudes = envs.map(|env| Some(StandInClaude::start(&env, 7).unwrap()));
-    p.settle("the question", |s| s.claude_status() == Some(ClaudeStatus::Asks));
-    assert_eq!(p.both(|s| s.consent_text()), None);
-    p.command(CommandId::ConnectClaudeCode);
-    assert!(p.both(|s| s.consent_text().is_some()));
-    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
-    assert_eq!(status(&p), Some(ClaudeStatus::Ready));
+    let mut claudes = p.connect();
 
     // The selected line goes to it; a prompt sets it to work, and it has no errors to read yet.
     for _ in 0..3 { p.key("down", KeyCode::Down, KeyModifiers::NONE); }

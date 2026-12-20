@@ -6,10 +6,8 @@ mod vim;
 mod setup_and_feedback;
 mod test_runs;
 mod hierarchy_marks;
-#[cfg(feature = "ai")]
-mod agents;
-#[cfg(feature = "ai")]
-mod ai_panes;
+#[cfg(all(feature = "ai", unix))]
+mod companion;
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use gpui::{AppContext, TestAppContext, VisualTestContext};

@@ -2,8 +2,8 @@
 //! files with the keys in the file and in the terminal, the note at the foot, a press in the code, every step at each size. A
 //! stand-in for Claude Code draws it over the real port; no file changes.
 use super::*;
-use super::agents::asked_about;
-use code_core::session::{AgentsPaths, ClaudeFolders, ClaudeStatus, StandInClaude, TestAgentsHost, VimMode};
+use super::companion::{asked_about, shows as shows_canvas, with_claude};
+use code_core::session::{ClaudeStatus, StandInClaude, VimMode};
 use serde_json::{json, Value};
 
 const CHECKOUT: &str = "\
@@ -45,27 +45,12 @@ fn long() -> String { (0..60).map(|n| format!("def step_{n:02}(cart):\n    cart.
 struct Shop { a: App, root: std::path::PathBuf, claude: StandInClaude, _dir: tempfile::TempDir }
 
 impl Shop {
-    /// `shop`, which the user lets Claude Code see, with the canvas it drew and `checkout.py` in front.
+    /// `shop` with the canvas Claude drew and `checkout.py` in front.
     fn drawn(canvas: Value) -> Shop {
         let dir = tempfile::tempdir().unwrap();
-        let at = dir.path().canonicalize().unwrap();
-        let (root, run, paths) = (at.join("shop"), at.join("run"), AgentsPaths { agents: at.join("config/lenz/agents.toml"), secrets: at.join("config/lenz/secrets.toml") });
-        for dir in [&root, &run, paths.agents.parent().unwrap()] { std::fs::create_dir_all(dir).unwrap(); }
-        std::fs::write(&paths.agents, format!("[projects.\"{}\"]\nsend_to = [\"claude-code\"]\n", root.display())).unwrap();
-        for (name, text) in [("checkout.py", CHECKOUT.to_owned()), ("pricing.py", PRICING.to_owned()), ("long.py", long())] { std::fs::write(root.join(name), text).unwrap(); }
-        let mut a = app(&at);
+        let (mut a, root, mut claude) = with_claude(dir.path(), &[("checkout.py", CHECKOUT), ("pricing.py", PRICING), ("long.py", &long())], "checkout.py");
         a.enable_draft_input_for_test();
-        a.session.set_agents_env(paths, Arc::new(TestAgentsHost::default()));
-        a.session.set_claude_folders(ClaudeFolders { claude: None, runtime: run });
-        a.dispatch(Command::OpenRoot(root.clone()));
-        a.dispatch(Command::OpenRetained(root.join("checkout.py")));
-        settle(&mut a, |a| shows(a, "checkout.py") && a.session.state().project().is_some_and(|p| !p.refreshing() && p.rows().iter().any(|r| &*r.name == "pricing.py")));
-        let claude = StandInClaude::start(&a.session.claude_env_for_test(), 7).unwrap();
-        settle(&mut a, |a| a.session.claude_status() == Some(ClaudeStatus::Ready));
-        let showing = std::thread::spawn(move || { let answer = claude.show(&canvas).unwrap(); (claude, answer) });
-        settle(&mut a, |_| showing.is_finished());
-        let (claude, (said, refused)) = showing.join().unwrap();
-        assert!(!refused, "{said}");
+        shows_canvas(&mut a, &mut claude, &canvas);
         Shop { a, root, claude, _dir: dir }
     }
 

@@ -1,14 +1,13 @@
-//! Canvases through the terminal's real keys, clicks and the wheel: a trace's and the ones an Agent draws in the chat. Its
-//! lanes cell by cell; the way through one with the arrows, the header and presses; one that lands while the user types; two
-//! beside each other; a dialog over it; tiny terminals and both theme kinds. A scripted Agent answers; no file changes.
+//! Canvases through the terminal's real keys, clicks and the wheel: their lanes cell by cell; the way through one with the
+//! arrows, the header and presses; one that lands while the user types; two beside each other; a dialog over it; tiny terminals
+//! and both theme kinds. A stand-in for Claude Code draws them over the real port; no file changes.
 use super::*;
-use super::chat::{chat_app, draft, lines, mouse, opened, palette, press_control, scripted, shot_of, typed, unchanged};
-use super::lineage::{lineage_app, with_answer};
+use super::companion::{opened, shows, with_claude};
 use crate::render::canvas::CanvasGeometry;
 use code_core::agent::canvas::chart::Face;
 use code_core::agent::canvas::{CanvasId, Owner};
-use code_core::session::lineage_demo::LOCAL;
-use code_core::session::{CanvasCommand, ChatCommand, CommandId, ScriptedAgent};
+use code_core::session::canvas_demo::{total, way, CART, ORDERS};
+use code_core::session::{CanvasCommand, CommandId, StandInClaude};
 use ratatui::layout::{Position, Rect};
 
 /// The one canvas on screen.
@@ -46,107 +45,110 @@ fn state(a: &App) -> (usize, Vec<usize>, usize) {
     (c.at(), (0..c.rows()).filter(|row| c.is_open(*row)).collect(), c.hidden())
 }
 
-/// A drawing as `draw_canvas` takes it: a way of `notes` steps from Cart#add, and from its last one back to the second.
-fn drawing(id: &str, title: &str, notes: usize) -> serde_json::Value {
-    let mut nodes = vec![serde_json::json!({"id": "s0", "title": "Cart#add", "at": {"file": "cart.rb", "name": "Cart.add", "lines": [2, 5]}})];
-    nodes.extend((1..=notes).map(|n| serde_json::json!({"id": format!("s{n}"), "kind": "step", "title": format!("Step {n}"), "text": format!("What step {n} does, in a few words.")})));
-    let mut edges: Vec<_> = (1..=notes).map(|n| serde_json::json!({"from": format!("s{}", n - 1), "to": format!("s{n}")})).collect();
-    if notes > 2 { edges.push(serde_json::json!({"from": format!("s{notes}"), "to": "s1", "label": "more items"})); }
-    serde_json::json!({"id": id, "canvas": {"shape": "steps", "title": title, "nodes": nodes, "edges": edges}})
+fn mouse(a: &mut App, kind: MouseEventKind, x: u16, y: u16) {
+    a.handle(Event::Mouse(MouseEvent { kind, column: x, row: y, modifiers: KeyModifiers::NONE }));
 }
 
-/// A terminal whose chat has an Agent that makes `draws` for each question, then answers it.
-fn drawn_app(dir: &Path, draws: Vec<serde_json::Value>) -> (App, std::path::PathBuf, Arc<ScriptedAgent>) {
-    let agent = Arc::new(ScriptedAgent { answers: vec![serde_json::json!({"answer": "Look at the canvas.", "cites": []}).to_string()], draws: std::sync::Mutex::new(draws), ..Default::default() });
-    let (a, root) = chat_app(dir, LOCAL, agent.clone());
-    (a, root, agent)
+fn lines(screen: &str, width: usize) -> Vec<String> { screen.chars().collect::<Vec<_>>().chunks(width).map(|r| r.iter().collect()).collect() }
+
+/// `area` as drawn in a dark and a light theme: every text cell is at least 4.5:1 on its ground, a canvas's marks and the
+/// turns of its lines 3:1 (the borders, the rules and the scrollbar's thumb are not text). With `LENZ_SHOT_DIR` set, each screen is also written there as
+/// `name`-theme.html (cells, colours, weights), to look at.
+fn shot_of(a: &mut App, width: u16, height: u16, name: &str, area: impl Fn(&App) -> ratatui::layout::Rect) {
+    use lenz_content::theme::{contrast, ThemeCommand, ThemeSelection};
+    use ratatui::style::{Color, Modifier};
+    let rgb = |c: Color| if let Color::Rgb(r, g, b) = c { Some(u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)) } else { None };
+    for theme in ["github-light", "darcula"] {
+        a.dispatch(Command::Theme(ThemeCommand::Select(ThemeSelection::from_id(theme).unwrap())));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| a.draw(f)).unwrap();
+        let (buffer, area) = (terminal.backend().buffer(), area(a));
+        assert!(!area.is_empty(), "{name}: it is drawn");
+        let mut text = 0;
+        for y in area.y..area.bottom() {
+            for x in area.x..area.right() {
+                let cell = &buffer[(x, y)];
+                if cell.symbol().trim().is_empty() || ["─", "┃", "│"].contains(&cell.symbol()) { continue; }
+                let (Some(fg), Some(bg)) = (rgb(cell.fg), rgb(cell.bg)) else { panic!("{name} in {theme}: {:?} at {x},{y} has no theme colour", cell.symbol()) };
+                let least = if "◉○□●■━┊┼┤├┴┬╯╮╰╭╴↺".contains(cell.symbol()) { 3.0 } else { 4.5 };
+                assert!(contrast(fg, bg) >= least, "{name} in {theme}: {:?} at {x},{y} is {:.2}:1 (#{fg:06x} on #{bg:06x})", cell.symbol(), contrast(fg, bg));
+                text += 1;
+            }
+        }
+        assert!(text > 20, "{name} in {theme}: its text was looked at");
+        let Some(dir) = std::env::var_os("LENZ_SHOT_DIR") else { continue };
+        let mut html = String::from("<meta charset=utf-8><pre style=\"font:16px/1.25 'JetBrains Mono',monospace;margin:0;display:inline-block\">");
+        for (n, cell) in buffer.content.iter().enumerate() {
+            let m = cell.modifier;
+            let more = format!("{}{}{}", if m.contains(Modifier::BOLD) { ";font-weight:bold" } else { "" }, if m.contains(Modifier::ITALIC) { ";font-style:italic" } else { "" }, if m.contains(Modifier::UNDERLINED) { ";text-decoration:underline" } else { "" });
+            let symbol = cell.symbol().replace('&', "&amp;").replace('<', "&lt;");
+            html.push_str(&format!("<span style=\"color:#{:06x};background:#{:06x}{more}\">{symbol}</span>", rgb(cell.fg).unwrap_or(0xcccccc), rgb(cell.bg).unwrap_or(0x222222)));
+            if (n + 1) % usize::from(width) == 0 { html.push('\n'); }
+        }
+        std::fs::write(Path::new(&dir).join(format!("{name}-{theme}.html")), html).unwrap();
+    }
 }
 
-fn ask(a: &mut App, text: &str) {
-    if a.session.state().chat().is_none() { palette(a, "AI Chat"); }
-    typed(a, text);
-    press(a, KeyCode::Enter);
-    settle(a, |a| a.session.state().chat().is_some_and(|c| !c.canvases.is_empty() && c.running().is_none()));
+/// cart.rb in front, orders.rb beside it, both indexed: what Lenz confirms of a canvas depends on it.
+fn cart(dir: &Path) -> (App, std::path::PathBuf, StandInClaude) {
+    let mut all = with_claude(dir, &[("cart.rb", CART), ("orders.rb", ORDERS)], "cart.rb");
+    settle(&mut all.0, |a| a.session.state().index_coverage().indexed == 2);
+    all
 }
 
-/// A terminal with one canvas of `notes` steps in front, with the keys and without the chat.
-fn one(dir: &Path, notes: usize) -> (App, std::path::PathBuf) {
-    let (mut a, root, _) = drawn_app(dir, vec![drawing("how-add", "How an item is added", notes)]);
-    ask(&mut a, "Draw how add works");
+/// A terminal with `canvas` in front, with the keys.
+fn one(dir: &Path, canvas: serde_json::Value) -> (App, std::path::PathBuf) {
+    let (mut a, root, mut claude) = cart(dir);
+    shows(&mut a, &mut claude, &canvas);
     a.show_result();
-    a.dispatch(Command::Chat(ChatCommand::Close));
     draw(&mut a, 100, 40);
     assert!(a.result_keys());
     (a, root)
 }
 
-#[test]
-fn a_trace_from_before_a_restart_opens_from_its_card_and_takes_the_keys() {
-    use code_core::agent::chat::CardKind;
-    let dir = tempfile::tempdir().unwrap();
-    let (mut a, _) = lineage_app(dir.path());
-    a.dispatch(Command::Chat(ChatCommand::Open));
-    trace(&mut a);
-    drop(a);
+/// A terminal with a canvas of `notes` steps.
+fn steps(dir: &Path, notes: usize) -> (App, std::path::PathBuf) { one(dir, way("how-add", "How an item is added", notes)) }
 
-    let (mut a, root) = chat_app(dir.path(), LOCAL, scripted(vec![]));
-    palette(&mut a, "AI Chat");
-    a.dispatch(Command::Chat(ChatCommand::List));
-    settle(&mut a, |a| a.session.state().chats_read_for_test());
-    press(&mut a, KeyCode::Enter);
-    settle(&mut a, |a| !a.session.state().chat_listed());
-    assert!(a.chat_has_keys() && !a.result_keys());
-    let card = a.session.state().card_control_for_test(CardKind::Lineage);
-    press_control(&mut a, card);
-    let screen = shown(&mut a, 120, 30).join("\n");
-    assert!(a.result_keys() && !a.chat_has_keys(), "{screen}");
-    assert!(screen.contains("Where did count come from?") && screen.contains("Stop 4 of 4") && !screen.contains("Record"), "{screen}");
-    press(&mut a, KeyCode::Up);
-    assert_eq!(state(&a).0, 2);
-    super::back(&mut a, "cart.rb");
-    unchanged(&mut a, &root);
+/// Until the code of the canvas in front has its colours.
+fn coloured(a: &mut App) { settle(a, |a| a.session.state().canvas().is_some_and(|c| c.snippets().iter().any(|s| s.spans.iter().any(|row| !row.is_empty())))); }
+
+/// No file changed, on disk or open.
+fn unchanged(a: &mut App, root: &Path) {
+    a.dispatch(Command::Open(root.join("cart.rb")));
+    opened(a, "cart.rb");
+    assert_eq!([("cart.rb", CART), ("orders.rb", ORDERS)].map(|(name, text)| std::fs::read_to_string(root.join(name)).unwrap() == text), [true; 2]);
+    let s = a.session.state().current_source().unwrap();
+    assert_eq!(s.copy_range(0..s.len_bytes()).unwrap(), CART, "the open document is unedited");
 }
 
-/// What `count` is made of: three values that meet at the asked one. Lenz can confirm one of the ways.
-fn three() -> String {
-    let at = |file: &str, line: u32, symbol: &str| serde_json::json!({"file": file, "start": line, "end": line, "symbol": symbol});
-    serde_json::json!({
-        "focus": "total",
-        "nodes": [
-            {"id": "param", "kind": "source", "source": "request", "anchor": at("orders.rb", 3, "qty"), "label": "params[:qty]", "explanation": "Arrives with the request.", "value": "\"3\""},
-            {"id": "qty", "kind": "transform", "anchor": at("cart.rb", 2, "qty"), "label": "qty", "explanation": "add receives it.", "value": "\"3\""},
-            {"id": "item", "kind": "source", "source": "request", "anchor": at("orders.rb", 4, "nil"), "label": "item", "explanation": "Nothing is passed.", "value": "nil"},
-            {"id": "cart", "kind": "source", "source": "literal", "anchor": at("orders.rb", 4, "Cart"), "label": "Cart.new", "explanation": "A new cart for each order.", "value": "#<Cart>"},
-            {"id": "total", "kind": "target", "anchor": at("cart.rb", 4, "total"), "label": "@total", "explanation": "Twice the count.", "value": "6"}
-        ],
-        "edges": [
-            {"from": "param", "to": "qty", "kind": "passed", "explanation": "Passed to add.", "at": at("orders.rb", 4, "add")},
-            {"from": "qty", "to": "total", "kind": "assigned", "explanation": "Doubled."},
-            {"from": "item", "to": "total", "kind": "merged", "explanation": "Not used."},
-            {"from": "cart", "to": "total", "kind": "merged", "explanation": "Keeps it."}
-        ]
-    }).to_string()
+/// What a total is made of: three values that meet at the asked one. Lenz can confirm one of the ways.
+fn three() -> serde_json::Value {
+    let stop = |id: &str, title: &str, value: &str, text: &str, file: &str, line: u32| serde_json::json!({"id": id, "kind": "data", "title": title, "value": value, "text": text, "at": {"file": file, "lines": [line, line]}});
+    serde_json::json!({"id": "three", "canvas": {"shape": "steps", "title": "What the total is made of", "asked": "total", "nodes": [
+        stop("param", "qty", "\"3\"", "Arrives with the request.", "orders.rb", 3),
+        stop("qty", "qty", "\"3\"", "add receives it.", "cart.rb", 2),
+        stop("item", "item", "nil", "Nothing is passed.", "orders.rb", 4),
+        stop("cart", "Cart.new", "#<Cart>", "A new cart for each order.", "orders.rb", 4),
+        stop("total", "@total", "6", "Twice the count.", "cart.rb", 4)], "edges": [
+        {"from": "param", "to": "qty", "kind": "passed", "at": {"file": "orders.rb", "lines": [4, 4]}},
+        {"from": "qty", "to": "total", "kind": "assigned"},
+        {"from": "item", "to": "total", "kind": "merged"},
+        {"from": "cart", "to": "total", "kind": "merged"}]}})
 }
 
-/// Asks for the trace and waits for it, with the colours of its code.
-fn trace(a: &mut App) {
-    palette(a, "Where Did This Come From");
-    settle(a, |a| a.session.state().canvas().is_some_and(|c| c.snippets().iter().any(|s| s.spans.iter().any(|row| !row.is_empty()))));
-}
+const THREE: &str = r##" What the total is made of    ‹  Stop 5 of 5  ›
 
-const THREE: &str = r##" Where did count come from?    ‹  Stop 5 of 5  ›                   Record
-
- ◉     params[:qty]  e.g. "3"
- │     from the request · orders.rb:3
+ ◉     qty  e.g. "3"
+ │     starts here · orders.rb:3
  │
  ○     qty  e.g. "3"
  ┊     passed · cart.rb:2
  ┊
  ┊ ◉   item  e.g. nil
- ┊ ┊   from the request · orders.rb:4
+ ┊ ┊   starts here · orders.rb:4
  ┊ ┊
  ┊ ┊ ◉ Cart.new  e.g. #<Cart>
- ┊ ┊ ┊ written in the code · orders.rb:4
+ ┊ ┊ ┊ starts here · orders.rb:4
  ┊ ┊ ┊
  ●─┴─╯ @total  e.g. 6   You asked here
        assigned, merged · cart.rb:4
@@ -160,7 +162,7 @@ const THREE: &str = r##" Where did count come from?    ‹  Stop 5 of 5  ›    
           6 end
 
        So far
-       params[:qty] "3"
+       qty "3"
        item nil
        Cart.new #<Cart>
        @total 6
@@ -193,13 +195,12 @@ const TURNS: &str = r##" Turns    ‹  Stop 1 of 7  ›
          ┊ Only the Agent says so"##;
 
 #[test]
-fn a_trace_draws_its_lanes_as_a_commit_graph() {
+fn a_canvas_draws_its_lanes_as_a_commit_graph() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut a, root) = with_answer(dir.path(), three());
-    trace(&mut a);
+    let (mut a, root) = one(dir.path(), three());
     let rows = shown(&mut a, 100, 44);
     assert_eq!(rows.join("\n").trim_end(), THREE, "\n{}", rows.join("\n"));
-    unchanged_files(&root);
+    unchanged(&mut a, &root);
 }
 
 #[test]
@@ -212,14 +213,10 @@ fn a_drawing_turns_its_lines_where_they_part_and_meet() {
     let mut edges: Vec<_> = [("a", "b"), ("a", "c"), ("a", "d"), ("b", "e"), ("c", "f"), ("d", "e"), ("d", "f"), ("e", "g"), ("f", "g")].iter().map(|(from, to)| way(from, to)).collect();
     edges.push(serde_json::json!({"from": "c", "to": "x", "label": "empty"}));
     edges.push(serde_json::json!({"from": "g", "to": "b", "label": "more"}));
-    let (mut a, root, _) = drawn_app(dir.path(), vec![serde_json::json!({"id": "turns", "canvas": {"shape": "steps", "title": "Turns", "nodes": nodes, "edges": edges}})]);
-    ask(&mut a, "Draw");
-    a.show_result();
-    a.dispatch(Command::Chat(ChatCommand::Close));
+    let (mut a, root) = one(dir.path(), serde_json::json!({"id": "turns", "canvas": {"shape": "steps", "title": "Turns", "nodes": nodes, "edges": edges}}));
     press(&mut a, KeyCode::Char(' '));
     let rows = shown(&mut a, 100, 44);
     assert_eq!(rows.join("\n").trim_end(), TURNS, "\n{}", rows.join("\n"));
-    super::back(&mut a, "cart.rb");
     unchanged(&mut a, &root);
 }
 
@@ -232,20 +229,16 @@ fn a_line_turns_to_where_it_goes() {
     assert_eq!(signs((false, true)), ["├", "╰", "╭", "─"], "at the left end");
 }
 
-fn unchanged_files(root: &Path) {
-    use code_core::session::lineage_demo::{CART, ORDERS};
-    assert_eq!((std::fs::read_to_string(root.join("cart.rb")).unwrap(), std::fs::read_to_string(root.join("orders.rb")).unwrap()), (CART.to_owned(), ORDERS.to_owned()));
-}
-
 #[test]
 fn keys_and_presses_do_what_the_window_does() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut a, root) = lineage_app(dir.path());
+    let (mut a, root, mut claude) = cart(dir.path());
     draw(&mut a, 100, 40);
-    assert!(a.layout.canvases.is_empty(), "nothing shows before a question");
-    trace(&mut a);
+    assert!(a.layout.canvases.is_empty(), "nothing shows before Claude draws");
+    shows(&mut a, &mut claude, &total());
+    a.run(CommandId::FocusAgentPanel);
     let rows = shown(&mut a, 120, 40);
-    assert!(a.result_keys() && rows[0].contains("Where did count come from?") && rows[0].contains("Stop 4 of 4") && rows[0].ends_with("Record"), "{rows:#?}");
+    assert!(a.result_keys() && rows[0].contains("How the total comes to be") && rows[0].contains("Stop 4 of 4"), "{rows:#?}");
     let c = canvas(&a);
     let of = |row: usize, face: Face| c.chart.stops[row].pieces.iter().filter(|p| p.face == face).map(|p| p.text.as_str()).collect::<Vec<_>>().join("|");
     assert_eq!((of(1, Face::Name), of(1, Face::Value), of(1, Face::Small)), ("qty".into(), "\"3\"".into(), "e.g. |passed · cart.rb:2".into()), "what the window says");
@@ -261,8 +254,8 @@ fn keys_and_presses_do_what_the_window_does() {
     press(&mut a, KeyCode::Char(' '));
     assert_eq!(state(&a), (3, vec![], 0));
     for c in [' ', 'h'] { press(&mut a, KeyCode::Char(c)); }
-    // Beside the explorer the title has a row of its own and the buttons flow under it.
-    let head = shown(&mut a, 100, 40)[1].clone();
+    // Beside the explorer the buttons flow under the title where they do not fit.
+    let head = shown(&mut a, 100, 40)[..2].join("\n");
     assert!(state(&a).2 == 1 && head.contains("Stop 3 of 4") && head.contains("1 hidden") && head.contains("Show All"), "{head}");
     push(&mut a, CommandId::CanvasShowAll);
     assert_eq!(state(&a).2, 0);
@@ -296,57 +289,52 @@ fn keys_and_presses_do_what_the_window_does() {
     click(&mut a, code.x + 1, code.y);
     opened(&mut a, "orders.rb");
     a.show_result();
-    // Escape keeps the tab, as any other; closing it closes the trace.
+    // Escape keeps the tab, as any other; Close closes it.
     press(&mut a, KeyCode::Esc);
     assert!(a.result_keys());
     a.run(CommandId::Close);
     settle(&mut a, |a| a.session.state().loading().is_none());
     draw(&mut a, 100, 40);
-    assert!(a.layout.canvases.is_empty() && a.canvases.is_empty() && a.session.state().lineage().is_none());
-    unchanged_files(&root);
+    assert!(a.layout.canvases.is_empty() && a.canvases.is_empty());
+    unchanged(&mut a, &root);
 }
 
 #[test]
-fn a_canvas_lands_while_the_user_types_in_the_chat() {
+fn a_canvas_lands_while_the_user_types_in_the_editor() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut a, root, agent) = drawn_app(dir.path(), vec![drawing("how-add", "How an item is added", 3)]);
-    let held = |on: bool| agent.hold.store(on, std::sync::atomic::Ordering::Relaxed);
-    palette(&mut a, "AI Chat");
-    held(true);
-    typed(&mut a, "Draw how add works");
-    press(&mut a, KeyCode::Enter);
-    typed(&mut a, "ab");
-    settle(&mut a, |a| a.session.state().chat().is_some_and(|c| c.canvases.len() == 1));
-    let rows = shown(&mut a, 140, 40);
-    assert!(rows[0].contains("How an item is added") && !a.result_keys() && a.chat_has_keys(), "it comes to the front, without the keys:\n{rows:#?}");
-    typed(&mut a, "cd h");
-    assert_eq!((draft(&a), state(&a)), ("abcd h".to_owned(), (0, vec![0], 0)), "every letter is the composer's");
-    // Its way back leads to the stop it names.
+    let (mut a, root, mut claude) = cart(dir.path());
+    a.enable_draft_input_for_test();
+    draw(&mut a, 140, 40);
+    let text = |a: &App| { let s = a.session.state().current_source().unwrap(); s.copy_range(0..s.len_bytes()).unwrap() };
+    press(&mut a, KeyCode::Char('a'));
+    shows(&mut a, &mut claude, &way("how-add", "How an item is added", 3));
+    press(&mut a, KeyCode::Char('h'));
+    draw(&mut a, 140, 40);
+    assert!(a.layout.canvases.is_empty() && !a.result_keys(), "the file stays in front");
+    assert_eq!(text(&a), format!("ah{CART}"), "every letter is the editor's");
+    key(&mut a, KeyCode::Char('z'), KeyModifiers::CONTROL);
+    settle(&mut a, |a| a.session.state().tabs().iter().all(|t| !a.session.state().tab_dirty(t.id())));
+
+    // Asked for, it comes to the front with the keys; its way back leads to the stop it names.
+    a.show_result();
     a.dispatch(Command::Canvas(CanvasCommand::Select(3)));
     let rows = shown(&mut a, 140, 40);
-    assert!(rows.iter().any(|r| r.contains("↺ more items: back to 2, Step 1")), "{rows:#?}");
+    assert!(a.result_keys() && rows[0].contains("How an item is added") && rows.iter().any(|r| r.contains("↺ more items: back to 2, Step 1")), "{rows:#?}");
     let c = canvas(&a);
     let back = c.place(&c.chart.stops[3].back[0].0);
     click(&mut a, back.x, back.y);
     assert_eq!(state(&a).0, 1);
-    held(false);
-    settle(&mut a, |a| a.session.state().chat().is_some_and(|c| c.running().is_none()));
-
-    // With the keys in the editor the file stays in front, and so it does under a dialog.
-    super::back(&mut a, "cart.rb");
-    *agent.draws.lock().unwrap() = vec![drawing("other", "Another one", 2)];
-    for edit in [lenz_content::field_edit::Command::SelectAll, lenz_content::field_edit::Command::Insert("And another".into())] { a.dispatch(Command::Chat(ChatCommand::Edit(edit))); }
-    a.dispatch(Command::Chat(ChatCommand::Send));
-    settle(&mut a, |a| a.session.state().chat().is_some_and(|c| c.canvases.len() == 2 && c.running().is_none()));
-    draw(&mut a, 140, 40);
-    assert!(a.layout.canvases.is_empty() && !a.result_keys() && a.session.state().tabs().iter().any(|t| t.title() == "Another one"), "its tab waits behind the file");
+    // Drawn again while the user is on it, it changes in its place and they stay where they are.
+    shows(&mut a, &mut claude, &way("how-add", "How an item is added now", 4));
+    let rows = shown(&mut a, 140, 40);
+    assert!(a.result_keys() && rows[0].contains("How an item is added now") && state(&a).0 == 1, "{rows:#?}");
     unchanged(&mut a, &root);
 }
 
 #[test]
 fn a_canvas_survives_tiny_terminals() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut a, root) = one(dir.path(), 20);
+    let (mut a, root) = steps(dir.path(), 20);
     for (w, h) in [(20, 6), (10, 3), (1, 1), (40, 10), (8, 3), (0, 0), (3, 30), (100, 40), (160, 12)] {
         for code in [KeyCode::End, KeyCode::Up, KeyCode::PageDown, KeyCode::PageUp, KeyCode::Home, KeyCode::End] {
             draw(&mut a, w, h);
@@ -387,13 +375,12 @@ fn a_canvas_survives_tiny_terminals() {
 #[test]
 fn two_panes_show_two_canvases() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut a, root, _) = drawn_app(dir.path(), vec![drawing("how-add", "How an item is added", 12), drawing("how-pay", "How it is paid", 4)]);
-    ask(&mut a, "Draw both");
-    let chat = a.session.state().chat().unwrap().id;
-    let show = |a: &mut App, name: &str| a.dispatch(Command::ShowCanvas(CanvasId { owner: Owner::Chat(chat), name: name.into() }));
-    show(&mut a, "how-add");
+    let (mut a, root, mut claude) = cart(dir.path());
+    for canvas in [way("how-add", "How an item is added", 12), way("how-pay", "How it is paid", 4)] { shows(&mut a, &mut claude, &canvas); }
+    let show = |a: &mut App, name: &str| a.dispatch(Command::ShowCanvas(CanvasId { owner: Owner::Window, name: name.into() }));
+    // Both have a tab: one that is new opens where a canvas shows.
+    for name in ["how-pay", "how-add"] { show(&mut a, name); }
     a.leave_panels();
-    a.dispatch(Command::Chat(ChatCommand::Close));
     a.dispatch(Command::Split(code_core::session::Split::Columns));
     a.dispatch(Command::FocusPane(0));
     show(&mut a, "how-pay");
@@ -416,14 +403,13 @@ fn two_panes_show_two_canvases() {
     click(&mut a, next.x + 1, next.y);
     let heads = head(&mut a);
     assert!(a.session.state().focused_pane() == 1 && heads[0].contains("Stop 2 of 5") && heads[1].contains("Stop 2 of 13"), "{heads:#?}");
-    super::back(&mut a, "cart.rb");
     unchanged(&mut a, &root);
 }
 
 #[test]
 fn a_dialog_over_a_canvas_keeps_its_keys() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut a, root) = one(dir.path(), 8);
+    let (mut a, root) = steps(dir.path(), 8);
     let before = state(&a);
     let body = canvas(&a).body;
     press(&mut a, KeyCode::F(10));
@@ -436,41 +422,19 @@ fn a_dialog_over_a_canvas_keeps_its_keys() {
     while a.modal.is_some() { press(&mut a, KeyCode::Esc); }
     press(&mut a, KeyCode::Char('h'));
     assert_eq!(state(&a).2, 1, "then the keys are the canvas's again");
-    super::back(&mut a, "cart.rb");
     unchanged(&mut a, &root);
-}
-
-#[test]
-fn a_trace_at_work_says_so_and_can_be_cancelled() {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut a, root) = lineage_app(dir.path());
-    let agent = scripted(vec![three()]);
-    agent.hold.store(true, std::sync::atomic::Ordering::Relaxed);
-    a.session.set_lineage_env(agent, None);
-    palette(&mut a, "Where Did This Come From");
-    settle(&mut a, |a| a.session.state().lineage().is_some_and(|v| matches!(v.status, code_core::agent::lineage::Status::Asking { .. })));
-    let rows = shown(&mut a, 100, 24);
-    assert!(rows[0].contains("Where did count come from?") && rows.iter().any(|r| r.contains("Asking local…")) && a.agent_light.is_some(), "a light moves over it:\n{rows:#?}");
-    for (w, h) in [(20, 6), (10, 3), (1, 1), (100, 24)] { draw(&mut a, w, h); }
-    let cancel = button(&a, CommandId::CancelLineage);
-    click(&mut a, cancel.x + 1, cancel.y);
-    let rows = shown(&mut a, 100, 24);
-    assert!(rows.iter().any(|r| r.contains("Cancelled")) && a.agent_light.is_none(), "{rows:#?}");
-    assert!(!a.layout.controls.iter().any(|(id, _)| *id == CommandId::CancelLineage), "Cancel goes once nothing runs");
-    super::back(&mut a, "cart.rb");
-    unchanged_files(&root);
 }
 
 #[test]
 fn canvases_are_readable_in_a_dark_and_a_light_theme() {
     let dir = tempfile::tempdir().unwrap();
-    let (mut a, _) = with_answer(dir.path(), three());
-    trace(&mut a);
+    let (mut a, _) = one(dir.path(), three());
+    coloured(&mut a);
     let area = |a: &App| a.layout.canvases[0].area;
-    shot_of(&mut a, 100, 34, "trace", area);
-    shot_of(&mut a, 48, 34, "trace-narrow", area);
+    shot_of(&mut a, 100, 34, "canvas", area);
+    shot_of(&mut a, 48, 34, "canvas-narrow", area);
     for code in [KeyCode::Home, KeyCode::Right] { press(&mut a, code); }
-    shot_of(&mut a, 160, 40, "trace-wide", area);
+    shot_of(&mut a, 160, 40, "canvas-wide", area);
     a.focus = Focus::Tree;
-    shot_of(&mut a, 100, 34, "trace-unfocused", area);
+    shot_of(&mut a, 100, 34, "canvas-unfocused", area);
 }

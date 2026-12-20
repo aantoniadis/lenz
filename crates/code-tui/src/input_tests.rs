@@ -44,24 +44,12 @@ mod trust;
 mod test_runs;
 #[path = "input_tests/hierarchy_marks.rs"]
 mod hierarchy_marks;
-#[cfg(feature = "ai")]
-#[path = "input_tests/agents.rs"]
-mod agents;
-#[cfg(feature = "ai")]
-#[path = "input_tests/lineage.rs"]
-mod lineage;
-#[cfg(feature = "ai")]
-#[path = "input_tests/sketch.rs"]
-mod sketch;
-#[cfg(feature = "ai")]
-#[path = "input_tests/recording.rs"]
-mod recording;
-#[cfg(feature = "ai")]
-#[path = "input_tests/chat.rs"]
-mod chat;
-#[cfg(feature = "ai")]
+#[cfg(all(feature = "ai", unix))]
 #[path = "input_tests/canvas.rs"]
 mod canvas;
+#[cfg(all(feature = "ai", unix))]
+#[path = "input_tests/companion.rs"]
+mod companion;
 #[cfg(all(feature = "ai", unix))]
 #[path = "input_tests/walk.rs"]
 mod walk;
@@ -127,45 +115,6 @@ fn open_prompt_keeps_exact_path_whitespace_and_first_pasted_line() {
         assert_eq!(source.copy_range(0..source.len_bytes()).unwrap(), name);
     }
     assert_eq!(std::fs::read(dir.path().join("file")).unwrap(), b"file");
-}
-
-#[test]
-fn alt_home_and_end_jump_picker_rows_without_editing_query() {
-    let dir = tempfile::tempdir().unwrap();
-    for name in ["a_item.txt", "b_item.txt"] {
-        std::fs::write(dir.path().join(name), name).unwrap();
-    }
-    let mut a = app(dir.path());
-    settle(&mut a, |a| a.session.state().project().is_some_and(|p| matches!(p.coverage(), code_core::project::Coverage::Complete(_))));
-    key(&mut a, KeyCode::Char('p'), KeyModifiers::CONTROL);
-    a.handle(Event::Paste("item".into()));
-    navigation_ready(&mut a);
-    assert_eq!(a.session.state().navigation().unwrap().rows.len(), 2);
-    draw(&mut a, 32, 8);
-    key(&mut a, KeyCode::End, KeyModifiers::ALT);
-    assert_eq!(a.modal.as_ref().unwrap().at, 1);
-    assert_eq!(a.modal.as_ref().unwrap().input, "item");
-    draw(&mut a, 32, 8);
-    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
-    settle(&mut a, |a| a.session.state().active().is_some_and(|t| t.loaded() && t.source() == dir.path().join("b_item.txt")));
-    key(&mut a, KeyCode::Char('p'), KeyModifiers::CONTROL);
-    a.handle(Event::Paste("item".into()));
-    navigation_ready(&mut a);
-    key(&mut a, KeyCode::Down, KeyModifiers::NONE);
-    key(&mut a, KeyCode::Home, KeyModifiers::ALT);
-    assert_eq!(a.modal.as_ref().unwrap().at, 0);
-    assert_eq!(a.modal.as_ref().unwrap().input, "item");
-    draw(&mut a, 32, 8);
-    key(&mut a, KeyCode::Enter, KeyModifiers::NONE);
-    settle(&mut a, |a| a.session.state().active().is_some_and(|t| t.loaded() && t.source() == dir.path().join("a_item.txt")));
-}
-/// Goes to the open tab of the file `name`, and waits for its text.
-#[cfg(feature = "ai")]
-fn back(a: &mut App, name: &str) {
-    let tab = a.session.state().tabs().iter().find(|t| t.title() == name).map(|t| t.id()).unwrap_or_else(|| panic!("no tab {name}"));
-    a.dispatch(Command::ActivateTab(tab));
-    a.leave_panels();
-    settle(a, |a| a.session.state().loading().is_none() && a.session.state().current_source().is_some_and(|d| d.source().ends_with(name)));
 }
 
 pub(crate) fn settle(app: &mut App, done: impl Fn(&App) -> bool) {

@@ -558,6 +558,15 @@ pub mod canvas_demo {
     pub const CART: &str = "class Cart\n  def add(item, qty)\n    count = qty.to_i\n    @total = count * 2\n  end\nend\n";
     pub const ORDERS: &str = "class Orders\n  def create(params)\n    qty = params[:qty]\n    Cart.new.add(nil, qty)\n  end\nend\n";
 
+    /// How `@total` comes to be, with its value at each stop: over both files, the question at the last.
+    pub fn total() -> serde_json::Value {
+        let stop = |id: &str, title: &str, value: &str, text: &str, file: &str, line: u32| serde_json::json!({"id": id, "kind": "data", "title": title, "value": value, "text": text, "at": {"file": file, "lines": [line, line]}});
+        serde_json::json!({"id": "total", "canvas": {"shape": "steps", "title": "How the total comes to be", "asked": "total", "nodes": [
+            stop("param", "params[:qty]", "\"3\"", "Arrives with the request.", "orders.rb", 3), stop("qty", "qty", "\"3\"", "add receives it.", "cart.rb", 2),
+            stop("count", "count", "3", "A number from here on.", "cart.rb", 3), stop("total", "@total", "6", "Twice the count.", "cart.rb", 4)], "edges": [
+            {"from": "param", "to": "qty", "kind": "passed", "at": {"file": "orders.rb", "lines": [4, 4]}}, {"from": "qty", "to": "count", "kind": "assigned"}, {"from": "count", "to": "total"}]}})
+    }
+
     /// A way of `notes` steps from `Cart#add`, and from its last one back to the second.
     pub fn way(id: &str, title: &str, notes: usize) -> serde_json::Value {
         let mut nodes = vec![serde_json::json!({"id": "s0", "title": "Cart#add", "at": {"file": "cart.rb", "name": "Cart.add", "lines": [2, 5]}})];
