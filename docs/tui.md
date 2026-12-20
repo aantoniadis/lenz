@@ -495,7 +495,8 @@ any does, and **Go to Canvas** opens a closed one again as it was.
   your code, once in a conversation; say it in your question ("with real values", "without running it") and it need not ask. An open stop shows a list or map of more than 40 columns with a line for each
   entry, in the code's colours; where the stop changed it, what it was comes first, then `→` and what it is.
 - **In the code**, the line of the stop you are on is lit across its width, on every row when it wraps, with **▶** in the
-  gutter, and a stop's value is a chip at the end of its line (`e.g. qty = 3`): blue, or yellow where the stop changed it. A
+  gutter, and a stop's value is a chip at the end of its line (`e.g. qty = 3`, or `e.g. 3` where the stop's title is words and no name): blue,
+  or yellow where the stop changed it. It ends before the buttons to other files. A
   press on it, or **Show Value** for the caret's line, opens all of it as an open stop shows it: in the GUI in a popup beside the line,
   which Escape, another press on the value, one elsewhere or another step closes, in the TUI in a dialog. A value over 64 KiB
   stays as it was written. All the chips show until the first step is taken, then those so far. A problem on that line takes precedence, and the chip takes

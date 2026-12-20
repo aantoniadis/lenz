@@ -298,11 +298,17 @@ fn the_files_show_the_step_and_the_values() {
     let mut drawing = steps("paid", TITLE, &FLOW);
     for (node, value) in drawing["canvas"]["nodes"].as_array_mut().unwrap().iter_mut().zip(["[3]", "2", "6"]) { node["value"] = json!(value); }
     drawing["canvas"]["nodes"][2]["from_run"] = json!(true);
-    f.shows(drawing);
+    f.shows(drawing.clone());
     goes(&mut f.s, Command::Walk(WalkCommand::ShowInFiles), ("checkout.py", 3));
     let marks = f.s.state().agent_marks(f.s.state().active().unwrap().id());
     assert!(marks.walk.mark(2).is_some_and(|m| m.when == When::Now) && marks.step == Some(2));
-    assert_eq!(marks.chips.iter().map(|c| (c.line, c.lead, c.text.as_str())).collect::<Vec<_>>(), [(2, "e.g. ", "Step call = [3]"), (3, "in a run: ", "Step pay = 6")]);
+    assert_eq!(marks.chips.iter().map(|c| (c.line, c.lead, c.text.as_str())).collect::<Vec<_>>(), [(2, "e.g. ", "[3]"), (3, "in a run: ", "6")], "words are no name of a value");
+    for (title, text) in [("cart", "cart = [3]"), ("cart[sku]", "cart[sku] = [3]"), ("sku, _, count", "sku, _, count = [3]"), ("return cart", "[3]"), ("wanted > MOST", "[3]"), ("The order becomes a cart", "[3]")] {
+        drawing["canvas"]["nodes"][0]["title"] = json!(title);
+        f.shows(drawing.clone());
+        let marks = f.s.state().agent_marks(f.s.state().active().unwrap().id());
+        assert_eq!(marks.chips[0].text, text, "{title}");
+    }
 }
 
 /// Two items that take more than a line to read, and how they read.
@@ -333,9 +339,9 @@ fn a_value_opens_in_full() {
     assert_eq!(f.s.disabled(CommandId::ShowValue), None);
     let crate::actions::CatalogAction::Command(show) = f.s.action(CommandId::ShowValue) else { panic!("a command") };
     let (first, third) = (end(&f.s, 2), end(&f.s, 3));
-    assert_eq!(told(&mut f.s, show, first.clone()), format!("For example\nStep call = {IN_FULL}"));
+    assert_eq!(told(&mut f.s, show, first.clone()), format!("For example\n{IN_FULL}"));
     let caret = at(&f.s);
-    assert_eq!(told(&mut f.s, Command::ShowValue(Some((tab, 3))), third), format!("In a run, the agent says\nStep pay = []\n→ {}", IN_FULL.replace("cup", "a ``` fence")));
+    assert_eq!(told(&mut f.s, Command::ShowValue(Some((tab, 3))), third), format!("In a run, the agent says\n[]\n→ {}", IN_FULL.replace("cup", "a ``` fence")));
     assert_eq!(at(&f.s), caret, "the caret stays");
     assert!(!f.s.walk_escapes(), "Escape is the popup's first");
     f.s.dispatch(Command::ShowValue(Some((tab, 3))));
@@ -374,7 +380,7 @@ fn a_value_closes_when_the_walkthrough_goes_on() {
     f.shows(drawing("4"));
     assert!(f.s.state().documentation().is_none(), "drawn again");
     open(&mut f.s);
-    assert!(f.s.state().documentation().unwrap().preview.doc.text.contains("= 4"));
+    assert!(f.s.state().documentation().unwrap().preview.doc.text.contains("\n4"));
     f.s.dispatch(Command::Walk(WalkCommand::Close));
     assert!(f.s.state().documentation().is_none(), "the Walkthrough ends");
     goes(&mut f.s, Command::Walk(WalkCommand::ShowInFiles), ("checkout.py", 3));

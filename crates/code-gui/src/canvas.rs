@@ -54,7 +54,7 @@ impl Set {
         }
     }
 
-    fn font(self, mono: &Font) -> Font {
+    pub fn font(self, mono: &Font) -> Font {
         let strong = |font: Font| Font { weight: gpui::FontWeight::SEMIBOLD, ..font };
         match self {
             Set::Sans => gpui::font(READING_SANS),

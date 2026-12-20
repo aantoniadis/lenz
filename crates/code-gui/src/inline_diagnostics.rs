@@ -52,7 +52,11 @@ impl ReaderView {
             let x = (lenz_gpui::text_x(frame.geom.metrics(&self.font), 0.0, frame.hscroll)
                 + native_x(window, self.metrics(), row, parts, row.text.len()) + if chip.is_some() { CHIP_GAP + CHIP_PAD } else { 2.0 * self.char_w })
                 .max(frame.geom.gutter() + 8.0);
-            let width = (f32::from(frame.geom.text.size.width) - x - if chip.is_some() { 4.0 + CHIP_PAD } else { 4.0 }).max(0.0);
+            #[cfg(feature = "ai")]
+            let buttons = if sticky { 0.0 } else { walk::buttons_room(window, &frame.geom, &self.font, &frame.agent.walk, logical.line) };
+            #[cfg(not(feature = "ai"))]
+            let buttons = 0.0;
+            let width = (f32::from(frame.geom.text.size.width) - buttons - x - if chip.is_some() { 4.0 + CHIP_PAD } else { 4.0 }).max(0.0);
             let label = display::cap_marks(&label);
             let label = display::show_bidi(&label);
             let text = fit(window, if chip.is_some() { chip_metrics(self.metrics()) } else { self.metrics() }, &label, width);

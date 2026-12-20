@@ -2974,6 +2974,13 @@ fn source_cells(
     cells
 }
 
+/// The cells the buttons after `line` need at the pane's edge with the gap before them; none where they would hide most of the
+/// line, as they do not show there.
+fn buttons_room(walk: &code_core::agent_marks::FileWalk, line: usize, text: Rect) -> u16 {
+    let all: u16 = walk.jumps.iter().filter(|j| j.line == line).map(|j| j.label.width() as u16 + 3).sum();
+    if all == 0 || text.width.saturating_sub(all - 1) < text.width / 2 { 0 } else { all + 1 }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_source_row(
     buf: &mut Buffer,
@@ -3199,6 +3206,8 @@ fn draw_source_row(
             );
         }
     }
+    // What stands after the text ends before the line's buttons.
+    let right = area.right() - if sticky { 0 } else { buttons_room(&agent.walk, r.line, area) };
     if r.last && native.end.is_some() && !native.pending && let Some(problem) = state.inline_problem(tab.id(), r.line) {
         use code_core::semantics::diagnostics::Severity;
         let fg = match problem.severity { Severity::Error => p.error, Severity::Warning => p.accent, Severity::Information | Severity::Hint => p.dim };
@@ -3216,17 +3225,17 @@ fn draw_source_row(
         }
         let after = end_x.saturating_add(if fold.is_some_and(|(_, shut)| shut) { 2 } else { 0 });
         let x = after.saturating_add(2);
-        if x < area.right() {
+        if x < right {
             let extra = if problem.other_count > 0 { format!(" (+{})", problem.other_count) } else { String::new() };
             let message = format!("{}: {}{extra}", problem.severity.label(), problem.message);
-            line(buf, Rect::new(x, y, area.right() - x, 1), &message, style(fg, base));
+            line(buf, Rect::new(x, y, right - x, 1), &lenz_content::display::field_clip(&message, usize::from(right - x)), style(fg, base));
         }
     } else if r.last && native.end.is_some() && !native.pending && let Some(chip) = agent.chip(r.line) {
         // An example value, where no problem is labelled on that line.
         let x = end_x.saturating_add(if fold.is_some_and(|(_, shut)| shut) { 2 } else { 0 }).saturating_add(2);
-        if x < area.right() {
-            let room = area.right() - x;
-            let text = format!(" {}{} ", chip.lead, chip.text);
+        if x + 2 < right {
+            let room = right - x;
+            let text = format!(" {} ", lenz_content::display::field_clip(&format!("{}{}", chip.lead, chip.text), usize::from(room - 2)));
             line(buf, Rect::new(x, y, room, 1), &text, style(chip.fg, chip.fill));
             values.push((Rect::new(x, y, room.min(u16::try_from(text.width()).unwrap_or(u16::MAX)), 1), r.line));
             buf.set_style(Rect::new(x, y, room.min(1 + chip.lead.len() as u16), 1), style(chip.quiet, chip.fill));
@@ -3235,8 +3244,8 @@ fn draw_source_row(
         && let Some((_, commit)) = state.caret_blame(tab.id()).filter(|(line, _)| *line == r.line) {
         // Inline blame: the caret line's commit, faint, where no problem is labelled on that line.
         let x = end_x.saturating_add(if fold.is_some_and(|(_, shut)| shut) { 2 } else { 0 }).saturating_add(2);
-        if x < area.right() {
-            line(buf, Rect::new(x, y, area.right() - x, 1), &commit, style(p.dim, base));
+        if x < right {
+            line(buf, Rect::new(x, y, right - x, 1), &lenz_content::display::field_clip(&commit, usize::from(right - x)), style(p.dim, base));
         }
     }
 

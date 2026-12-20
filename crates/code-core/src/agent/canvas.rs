@@ -469,10 +469,10 @@ impl CanvasView {
     /// [`Self::in_full`] where that is more than a line.
     pub fn spread(&self, row: usize) -> Option<String> { self.in_full(row).filter(|text| text.contains('\n')) }
 
-    /// A stop's value under its name. A long name leaves the value alone.
+    /// A stop's value under its name. A long name leaves the value alone, and so does a title in words: it is no name of a value.
     fn named_value(&self, row: usize, value: &str) -> String {
         let name = self.title(row);
-        if name.chars().count() < LONG { format!("{name} = {value}") } else { value.to_owned() }
+        if name.chars().count() < LONG && (chart::is_code(&name) || !name.contains(char::is_whitespace)) { format!("{name} = {value}") } else { value.to_owned() }
     }
 
     /// The value of `line` in `file` ([`Self::chips`]) as a popup shows it: where it comes from, then all of it, in Markdown.

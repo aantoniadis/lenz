@@ -589,6 +589,22 @@ fn valued() -> Value {
     drawn
 }
 
+/// The buttons to other files follow a value, which is cut for them, and lie over none of it.
+#[gpui::test]
+fn gui_a_value_leaves_room_for_the_buttons_after_it(cx: &mut TestAppContext) {
+    let mut canvas = valued();
+    canvas["canvas"]["nodes"][1]["value"] = json!("[4.5, 12.0, 4.5, 12.0, 4.5, 12.0, 4.5, 12.0, 4.5, 12.0, 4.5, 12.0, 4.5, 12.0, 4.5, 12.0, 4.5, 12.0, 4.5, 12.0, 4.5, 12.0, 4.5, 12.0]");
+    let (shop, mut v) = shop(cx, canvas);
+    let f = &shop.f;
+    for w in [1440.0, 1100.0, 900.0] {
+        v.simulate_resize(size(px(w), px(700.0)));
+        let l = walk(&mut v, f);
+        let (chip, text) = f.view.read_with(&v, |r, _| (r.value_hits.iter().find(|(_, _, l)| *l == 3).unwrap().0, r.panes[0].text));
+        let jump = l.jumps.first().unwrap_or_else(|| panic!("{w}: no button"));
+        assert!(chip.right() <= jump.at.left() && jump.at.right() <= text.right(), "{w}: {chip:?} and {:?} in {text:?}", jump.at);
+    }
+}
+
 /// A press on a value opens all of it, laid out, and the next one closes it; so do Escape and a press elsewhere.
 #[gpui::test]
 fn gui_a_value_opens_in_full(cx: &mut TestAppContext) {

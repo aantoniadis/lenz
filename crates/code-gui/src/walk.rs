@@ -10,7 +10,7 @@ use code_core::agent_marks::{FileWalk, Note, When, place_notes};
 use code_core::session::{State, WalkCommand, WalkHead};
 use gpui::{BorderStyle, PathBuilder, Point, point};
 use lenz_content::theme::mix;
-use lenz_gpui::markdown::{outline, panel, rounded};
+use lenz_gpui::markdown::{READING_SANS, outline, panel, register_reading_font, rounded};
 use std::rc::Rc;
 
 /// Every measure is that of an editor font of 14 pixels and grows with it. A text's size and the height of its row:
@@ -255,6 +255,21 @@ impl Rows<'_> {
     }
 }
 
+/// Whether a button at `x` at the pane's edge would lie over most of a line.
+fn hides_most(x: f32, code: f32, wide: f32) -> bool { x < code + (wide - code) / 2. }
+
+/// What the buttons after `line` need at the pane's edge: what stands after the line's text ends before them.
+pub(super) fn buttons_room(window: &Window, g: &PaneGeom, mono: &Font, walk: &FileWalk, line: usize) -> f32 {
+    let z = zoom();
+    let all: f32 = walk.jumps.iter().filter(|j| j.line == line).map(|j| {
+        register_reading_font(READING_SANS, window.text_system());
+        let run = gpui::TextRun { len: j.label.len(), font: Set::Strong.font(mono), color: gpui::Hsla::default(), background_color: None, underline: None, strikethrough: None };
+        f32::from(window.text_system().shape_line(j.label.clone().into(), px(JUMP.0 * z), &[run], None).width) + 24. * z
+    }).sum();
+    let wide = f32::from(g.text.size.width);
+    if all == 0. || hides_most(wide + 4. * z - all, g.gutter() + 8., wide) { 0. } else { all + 8. * z }
+}
+
 /// The header takes two rows from a pane that keeps four.
 pub(super) fn take_head(state: &State, g: &mut PaneGeom) {
     if g.rows < 6 || state.walk_head(g.pane).is_none() { return; }
@@ -361,7 +376,7 @@ impl WalkLayout {
             // Where the line goes on past the pane they stay at its edge, over the text, unless they would hide most of it: the
             // next step is there by the header too.
             let mut x = (end + 12. * z).min(wide - 4. * z - all);
-            if x < code + (wide - code) / 2. && x < end { continue; }
+            if hides_most(x, code, wide) && x < end { continue; }
             for (row, w, label) in shown {
                 if x + w > wide { break; }
                 self.jumps.push(JumpButton { at: rect(left + x, top + y - tall / 2., w, tall), row, label });

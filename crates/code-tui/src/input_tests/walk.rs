@@ -540,6 +540,19 @@ fn valued() -> Value {
     drawn
 }
 
+/// The buttons to other files follow a value, which says that it is cut for them.
+#[test]
+fn a_value_leaves_room_for_the_buttons_after_it() {
+    let mut canvas = valued();
+    canvas["canvas"]["nodes"][1]["value"] = json!("[4.5, 12.0, 4.5, 12.0, 4.5, 12.0, 4.5, 12.0, 4.5, 12.0, 4.5, 12.0, 4.5, 12.0, 4.5, 12.0, 4.5, 12.0, 4.5, 12.0, 4.5, 12.0, 4.5, 12.0]");
+    let mut shop = Shop::new(canvas, "checkout.py");
+    for width in [140, 120] {
+        let screen = rows(&mut shop.a, width, 24);
+        let row = screen.iter().find(|r| r.contains("price(cart.items)")).unwrap();
+        assert!(row.contains("e.g. total = [4.5, ") && row.contains("…   3 in pricing.py"), "{width}: {row}");
+    }
+}
+
 /// A press on a value opens all of it, laid out and in the code's colours; Escape closes it.
 #[test]
 fn a_value_opens_in_full() {
