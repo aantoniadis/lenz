@@ -2,7 +2,7 @@
 //! through them, and the lane of each. It depends on the document alone: a stop that opens or is hidden moves no line.
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use lenz_agent::canvas::{Canvas, EdgeKind, Kind};
+use lenz_agent::canvas::{Canvas, EdgeKind, Kind, Shape};
 
 /// The most lines side by side that a reader can follow.
 pub const MAX_LANES: usize = 12;
@@ -25,6 +25,19 @@ pub struct Layout {
     /// Lanes in use.
     pub wide: usize,
     pub crossings: usize,
+    /// Where they are when the canvas is a map, which has no lanes.
+    pub map: Option<super::map::Map>,
+}
+
+impl Layout {
+    pub fn of(canvas: &Canvas) -> Layout {
+        match canvas.shape { Shape::Map => super::map::layout(canvas), Shape::Steps | Shape::Code => layout(canvas) }
+    }
+
+    /// Whether two stops, by their rows, are on one line.
+    pub fn together(&self, a: usize, b: usize) -> bool {
+        match &self.map { Some(map) => a == b || map.on.get(a).zip(map.on.get(b)).is_some_and(|(a, b)| a.iter().any(|line| b.contains(line))), None => self.of.get(a) == self.of.get(b) }
+    }
 }
 
 /// A way between two rows, always down; `edge` is its index in the document.
@@ -51,7 +64,7 @@ pub struct Lane {
 }
 
 /// Stops by row and the ways between rows, no way twice and each one down.
-struct Graph { order: Vec<usize>, ways: Vec<Way>, loops: Vec<usize> }
+pub(super) struct Graph { pub order: Vec<usize>, pub ways: Vec<Way>, pub loops: Vec<usize> }
 
 struct Run { from: Option<usize>, stops: Vec<usize>, to: Option<usize> }
 
@@ -70,7 +83,7 @@ pub fn layout(canvas: &Canvas) -> Layout {
     for w in &ways { out[w.from] += 1; into[w.to] += 1; }
     let ended = |i: usize| canvas.nodes[i].kind == Kind::Note && out[i] == 0 && into[i] == 1 && asked != Some(i);
     let (early, ways): (Vec<Way>, Vec<Way>) = ways.into_iter().partition(|w| ended(w.to));
-    let graph = Graph::new((0..canvas.nodes.len()).filter(|i| !ended(*i)).collect(), ways);
+    let graph = Graph::new((0..canvas.nodes.len()).filter(|i| !ended(*i)).collect(), ways, &|_| 0);
 
     // The line the document names first is the main one; between two ways of equal length, the one that is not merged in goes on.
     let main = canvas.lines.first().map(|l| l.id.as_str());
@@ -90,13 +103,13 @@ pub fn layout(canvas: &Canvas) -> Layout {
     let own_end = |run: &Run| run.to.is_none() && matches!(run.stops[..], [only] if canvas.nodes[graph.order[only]].kind == Kind::Note);
     let hues = hues(&runs, &own_end);
     let lines = runs.into_iter().zip(&lane).zip(hues).map(|((run, lane), (hue, again))| Lane { top: run.top(), end: run.end(), from: run.from, stops: run.stops, to: run.to, lane: *lane, hue, again }).collect();
-    Layout { order: graph.order, ends, lines, of, ways: graph.ways, wide: lane.iter().max().map_or(0, |l| l + 1), crossings }
+    Layout { order: graph.order, ends, lines, of, ways: graph.ways, wide: lane.iter().max().map_or(0, |l| l + 1), crossings, map: None }
 }
 
 impl Graph {
     /// `stops` in an order in which each follows those it comes from, the document's order where that leaves a choice.
-    /// A way back to a stop it came through is left out, as a loop.
-    fn new(stops: Vec<usize>, mut ways: Vec<Way>) -> Graph {
+    /// A way back to a stop it came through is left out, as a loop. Of two ways between the same stops on one `line`, the first stays.
+    pub fn new(stops: Vec<usize>, mut ways: Vec<Way>, line: &dyn Fn(usize) -> usize) -> Graph {
         let place: HashMap<usize, usize> = stops.iter().enumerate().map(|(k, i)| (*i, k)).collect();
         for w in &mut ways { (w.from, w.to) = (place[&w.from], place[&w.to]); }
         let mut into = vec![0usize; stops.len()];
@@ -112,7 +125,7 @@ impl Graph {
             for w in ways.iter().filter(|w| w.from == next) { into[w.to] -= 1; }
         }
         let mut seen = HashSet::new();
-        ways.retain(|w| seen.insert((w.from, w.to)));
+        ways.retain(|w| seen.insert((w.from, w.to, line(w.edge))));
         Graph { order: stops, ways, loops }.sorted(&order)
     }
 

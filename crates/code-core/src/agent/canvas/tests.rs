@@ -6,6 +6,7 @@ use serde_json::Value;
 use super::lines::{Layout, layout};
 
 mod chart;
+mod map;
 mod page;
 mod view;
 
@@ -18,7 +19,7 @@ fn numbers(v: &Value) -> Vec<Option<usize>> { v.as_array().unwrap().iter().map(n
 
 /// The document of one golden, its stops named by their numbers.
 pub(crate) fn document(golden: &Value) -> Canvas {
-    let notes = numbers(&golden["notes"]);
+    let notes = golden["notes"].as_array().map_or_else(Vec::new, |_| numbers(&golden["notes"]));
     Canvas {
         version: 1, asked: number(&golden["asked"]).map(|i| format!("n{i}")),
         lines: (0..number(&golden["named"]).unwrap()).map(|i| Line { id: format!("l{i}"), label: None }).collect(),
@@ -161,6 +162,10 @@ fn canvas_layout_perf() {
     for edge in &mut sides.edges[..27] { edge.line = Some("main".into()); }
     let cases: Vec<(&str, Vec<Canvas>)> = vec![("nine side lines", vec![sides]), ("12 stops, 15 ways", (0..400).map(|_| tangle(12, 15)).collect()),
         ("15 stops, 18 ways", (0..400).map(|_| tangle(15, 18)).collect()), ("120 stops, 240 ways", (0..10).map(|_| tangle(120, 240)).collect())];
+    for (name, canvas) in [("20 stops, 40 ways", map::dense(20, 40, 4)), ("40 stops, 80 ways", map::dense(40, 80, 8)), ("40 stops, 240 ways", map::dense(40, 240, 8))] {
+        let slowest = (0..5).map(|_| { let t = std::time::Instant::now(); std::hint::black_box(super::map::layout(&canvas)); t.elapsed() }).min().unwrap();
+        println!("canvas_map {name}: {:.3} ms", slowest.as_secs_f64() * 1e3);
+    }
     for (name, canvases) in cases {
         let slowest = canvases.iter().map(|c| (0..3).map(|_| { let t = std::time::Instant::now(); std::hint::black_box(layout(c)); t.elapsed() }).min().unwrap()).max().unwrap();
         println!("canvas_layout {name}: slowest {:.3} ms", slowest.as_secs_f64() * 1e3);

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 pub use lenz_agent::canvas::Canvas;
 pub use lenz_agent::canvas::Change;
-use lenz_agent::canvas::{Checked, Drawing, EdgeKind, Evidence, Kind, Node, Stage};
+use lenz_agent::canvas::{Checked, Drawing, EdgeKind, Evidence, Kind, Node, Shape, Stage};
 use lenz_agent::anchor::{Fresh, Snapshot};
 use lenz_content::highlight::Capture;
 use lenz_content::wrap;
@@ -17,6 +17,7 @@ pub use crate::tabs::CanvasId;
 pub mod chart;
 pub mod hues;
 pub mod lines;
+pub mod map;
 pub mod page;
 #[cfg(test)]
 mod tests;
@@ -71,10 +72,13 @@ struct Staged {
 impl Staged {
     fn of(whole: &Canvas, state: usize) -> Result<Staged, String> {
         let Stage { canvas, nodes, changes, ways } = whole.stage(state);
-        let layout = lines::layout(&canvas);
+        let place = || if whole.states.len() < 2 { String::new() } else { format!(" in {}", whole.states.get(state).map_or("", |s| &s.id)) };
+        if canvas.shape == Shape::Map && canvas.nodes.len() > map::MAX_STOPS {
+            return Err(format!("it has {} stops{}, and a map holds at most {}; draw what belongs together as one stop, or two canvases", canvas.nodes.len(), place(), map::MAX_STOPS));
+        }
+        let layout = Layout::of(&canvas);
         if layout.wide > MAX_LANES {
-            let place = if whole.states.len() < 2 { String::new() } else { format!(" in {}", whole.states.get(state).map_or("", |s| &s.id)) };
-            return Err(format!("it needs {} lines side by side{place}, and a reader can follow {MAX_LANES}; leave out side ways or draw two canvases", layout.wide));
+            return Err(format!("it needs {} lines side by side{}, and a reader can follow {MAX_LANES}; leave out side ways or draw two canvases", layout.wide, place()));
         }
         Ok(Staged { canvas: Arc::new(canvas), layout, nodes, changes, ways, paints: Paints::default() })
     }
@@ -514,7 +518,7 @@ impl CanvasView {
     pub fn alone(&self) -> bool { self.around(self.at) == [None, None] }
 
     /// Whether a stop shows that is not on the line of the one the user is on.
-    pub fn others(&self) -> bool { let line = self.layout.of.get(self.at); self.layout.of.iter().enumerate().any(|(row, of)| Some(of) != line && !self.hidden.contains(&row)) }
+    pub fn others(&self) -> bool { (0..self.rows()).any(|row| !self.layout.together(row, self.at) && !self.hidden.contains(&row)) }
 
     /// Goes on to another shown stop, from which on those after it recede. False at the end of the way.
     pub fn step(&mut self, step: Step) -> bool {
@@ -576,8 +580,7 @@ impl CanvasView {
 
     /// Hides every stop that is not on the line of the one the user is on.
     pub fn only_line(&mut self) {
-        let Some(line) = self.layout.of.get(self.at) else { return };
-        self.hidden.extend(self.layout.of.iter().enumerate().filter(|(_, of)| *of != line).map(|(row, _)| row));
+        self.hidden.extend((0..self.rows()).filter(|row| !self.layout.together(*row, self.at)));
         self.generation += 1;
     }
 
