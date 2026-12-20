@@ -433,6 +433,10 @@ mod on_disk {
         assert_eq!(files::plugins(Path::new("/run/lenz"), None), "/run/lenz");
         assert_eq!(files::plugins(Path::new("/run/lenz"), Some("".into())), "/run/lenz");
         assert_eq!(files::plugins(Path::new("/run/lenz"), Some("/home/a/one:/home/a/two".into())), "/run/lenz:/home/a/one:/home/a/two");
+        // Lenz is asked directly; what the user excepts stays, by whichever of the two names they gave it.
+        for (own, other, all) in [(None, None, "127.0.0.1"), (Some(""), Some("corp"), "corp,127.0.0.1"), (Some("corp, .test"), Some("else"), "corp, .test,127.0.0.1"), (Some("a, 127.0.0.1"), None, "a, 127.0.0.1"), (Some("*"), None, "*")] {
+            assert_eq!(files::direct([own, other].map(|v| v.map(Into::into))), all);
+        }
     }
 }
 

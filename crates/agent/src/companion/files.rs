@@ -58,7 +58,11 @@ impl Files {
     fn plugin(&self) -> PathBuf { self.folder.join("lenz") }
 
     pub fn env(&self, port: u16, token: &str) -> Vec<(OsString, OsString)> {
+        let excepted = ["NO_PROXY", "no_proxy"].map(std::env::var_os);
+        let [upper, lower] = excepted.clone();
         vec![
+            ("NO_PROXY".into(), direct(excepted)),
+            ("no_proxy".into(), direct([lower, upper])),
             ("CLAUDE_CODE_SSE_PORT".into(), port.to_string().into()),
             ("ENABLE_IDE_INTEGRATION".into(), "true".into()),
             ("LENZ_TOKEN".into(), token.into()),
@@ -94,6 +98,15 @@ impl Drop for Files {
 pub(super) fn plugins(ours: &Path, theirs: Option<OsString>) -> OsString {
     let mut all = ours.as_os_str().to_owned();
     if let Some(theirs) = theirs.filter(|t| !t.is_empty()) { all.push(":"); all.push(theirs); }
+    all
+}
+
+/// What a program asks without a proxy: what the user excepts, by the variable itself or else by its twin, and Lenz.
+pub(super) fn direct(theirs: [Option<OsString>; 2]) -> OsString {
+    let mut all = theirs.into_iter().flatten().find(|t| !t.is_empty()).unwrap_or_default();
+    if all.to_string_lossy().split(',').any(|of| matches!(of.trim(), "*" | "127.0.0.1")) { return all; }
+    if !all.is_empty() { all.push(","); }
+    all.push("127.0.0.1");
     all
 }
 
