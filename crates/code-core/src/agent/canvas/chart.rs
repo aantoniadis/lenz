@@ -11,19 +11,22 @@ use lenz_content::wrap;
 use super::{CanvasView, Here, Snippet, edge_label, flowed, named, one_row, wrapped};
 use crate::session::CommandId;
 
+mod map;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Area { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
 
 /// A font and its size. Title to Small, Tag, Head and Button are Plex Sans, 600 but for End and Small; Name, Value and Code
-/// are the editor's font, Name at 600; Reading is Literata.
+/// are the editor's font, Name at 600; Reading is Literata. Stop is a name on a map, as Title in rows that are nearer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Face { Title, Name, EndTitle, End, Small, Tag, Head, Button, Value, Code, Reading }
+pub enum Face { Title, Name, Stop, EndTitle, End, Small, Tag, Head, Button, Value, Code, Reading }
 
 impl Face {
     /// The size of the letters and the height of a row, in the window.
     pub const fn size(self) -> (f32, f32) {
         match self {
             Face::Title | Face::Name => (13.5, 22.),
+            Face::Stop => (13.5, 17.),
             Face::EndTitle => (13., 22.),
             Face::End => (13., 18.),
             Face::Small | Face::Value => (12.5, 18.),
@@ -73,12 +76,18 @@ pub enum Sure {
 pub enum Sign {
     Here,
     Stop,
+    /// On a map, which says with corners that a stop is data.
+    Data,
     Start,
     Changes,
     /// Its mark reaches across every path that parts or meets there.
     Several,
+    /// The same on a map.
+    Meet,
     End,
     Back,
+    /// A line of a map, called by its own name, or with no hue the ways on none of them.
+    Line { hue: Option<u8>, again: bool },
     Track(Sure),
     Paths,
     /// Words beside a value, which have no sign.
@@ -91,9 +100,12 @@ impl Sign {
         match self {
             Sign::Here => "You are here",
             Sign::Stop => "Stop",
+            Sign::Data => "Data",
             Sign::Start => "Starts here",
             Sign::Changes => "Changes a value",
             Sign::Several => "Paths part or meet",
+            Sign::Meet => "Lines meet",
+            Sign::Line { .. } => "On no named line",
             Sign::End => "Ends here",
             Sign::Back => "Goes back",
             Sign::Track(Sure::Confirmed) => "Lenz confirms it",
@@ -110,9 +122,9 @@ impl Sign {
         let mark = Mark { area, lane: area.x, hue: Some(0), ..Mark::default() };
         match self {
             Sign::Here => Some(Mark { filled: true, ring: true, ..mark }),
-            Sign::Stop | Sign::Several => Some(mark),
+            Sign::Stop | Sign::Several | Sign::Meet => Some(mark),
             Sign::Start => Some(Mark { dot: true, ..mark }),
-            Sign::Changes => Some(Mark { square: true, ..mark }),
+            Sign::Changes | Sign::Data => Some(Mark { square: true, ..mark }),
             _ => None,
         }
     }
@@ -126,6 +138,9 @@ pub struct KeyPart { pub sign: Sign, pub at: Area, pub text: Piece }
 fn tag(change: Change) -> Option<&'static str> {
     match change { Change::Same => None, Change::New => Some("New"), Change::Changes => Some("Changes"), Change::Leaves => Some("Goes away") }
 }
+
+/// What is wrong with a stop's place.
+fn lost(here: Here) -> Option<&'static str> { match here { Here::Changed => Some("Changed since"), Here::Gone => Some("Not found"), _ => None } }
 
 /// What a text takes, in the units of the one who draws it.
 pub trait Measure {
@@ -258,7 +273,7 @@ pub struct Mark {
     pub filled: bool,
     /// The user is on it.
     pub ring: bool,
-    /// The value changes here.
+    /// The value changes here; on a map the stop is data.
     pub square: bool,
     /// A value starts here.
     pub dot: bool,
@@ -283,6 +298,21 @@ pub struct StopBox {
     pub back: Vec<(Area, usize)>,
     /// The user has not come to it yet: it recedes.
     pub ahead: bool,
+    /// On a map, from where to where it reaches there. None for what has the page's whole width.
+    pub side: Option<[f32; 2]>,
+    /// The colours of the lines beside the ways that an open stop of a map lists.
+    pub lines: Vec<Route>,
+}
+
+/// A way on a map, through `points` with round corners.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Route {
+    pub points: Vec<(f32, f32)>,
+    /// None for a way on none of the named lines, which is thinner.
+    pub hue: Option<u8>,
+    /// Another line before it has that colour: this one is narrower.
+    pub again: bool,
+    pub sure: Sure,
 }
 
 /// A line between two shown stops that follow each other on it.
@@ -308,6 +338,12 @@ pub struct Chart {
     pub lead: f32,
     pub stops: Vec<StopBox>,
     pub tracks: Vec<Track>,
+    /// The ways of a map, in the order they are painted, and under it what its open stops say, the one the user is on first.
+    pub routes: Vec<Route>,
+    pub cards: Vec<StopBox>,
+    /// The page's width, and what is there to see sideways: a map may be wider. Only its stops and ways move then.
+    pub wide: f32,
+    pub across: f32,
     /// The column at the right: what is known so far, and the text of the stop the user is on. It starts at the page's top,
     /// wherever the stops are scrolled to.
     pub side: Vec<Piece>,
@@ -322,8 +358,10 @@ pub struct Chart {
 /// `view` in `width`: the same for the same two.
 pub fn chart(view: &CanvasView, width: f32, sheet: &Sheet, m: &dyn Measure) -> Chart {
     let zoom = sheet.zoom;
-    if view.rows() == 0 { return Chart::default(); }
-    let mut chart = Page::new(view, (width / zoom).min(sheet.most), sheet, &Zoomed { m, zoom }).draw();
+    if view.rows() == 0 { return Chart { wide: width, across: width, ..Chart::default() }; }
+    let m = Zoomed { m, zoom };
+    let page = Page::new(view, (width / zoom).min(sheet.most), sheet, &m);
+    let mut chart = match &view.layout.map { Some(map) if !sheet.cells => page.map(map, width / zoom), _ => Chart { wide: width / zoom, across: width / zoom, ..page.draw() } };
     if zoom != 1. { chart.grow(zoom); }
     chart
 }
@@ -341,7 +379,10 @@ impl Area {
 
 impl Chart {
     fn grow(&mut self, zoom: f32) {
-        for stop in &mut self.stops {
+        let route = |r: &mut Route| for (x, y) in &mut r.points { (*x, *y) = (*x * zoom, *y * zoom); };
+        for stop in self.stops.iter_mut().chain(&mut self.cards) {
+            stop.lines.iter_mut().for_each(route);
+            for v in stop.side.iter_mut().flatten() { *v *= zoom; }
             stop.top *= zoom;
             stop.high *= zoom;
             stop.mark.area.grow(zoom);
@@ -349,10 +390,11 @@ impl Chart {
             let areas = stop.card.iter_mut().chain(stop.plates.iter_mut().map(|p| &mut p.0)).chain(stop.pieces.iter_mut().map(|p| &mut p.area));
             areas.chain(stop.signs.iter_mut().map(|s| &mut s.0)).chain(stop.controls.iter_mut().map(|c| &mut c.2)).chain(stop.back.iter_mut().map(|b| &mut b.0)).for_each(|a| a.grow(zoom));
         }
+        self.routes.iter_mut().for_each(route);
         for t in &mut self.tracks { for v in [&mut t.x, &mut t.top, &mut t.end] { *v *= zoom; } }
         self.side.iter_mut().map(|p| &mut p.area).chain(&mut self.side_card).for_each(|a| a.grow(zoom));
         for k in &mut self.key { k.at.grow(zoom); k.text.area.grow(zoom); }
-        for v in self.text.iter_mut().chain(&mut self.ground).chain([&mut self.lead, &mut self.side_high, &mut self.key_high, &mut self.high]) { *v *= zoom; }
+        for v in self.text.iter_mut().chain(&mut self.ground).chain([&mut self.lead, &mut self.wide, &mut self.across, &mut self.side_high, &mut self.key_high, &mut self.high]) { *v *= zoom; }
     }
 }
 
@@ -374,6 +416,9 @@ impl<'a> Pen<'a> {
     fn new(s: &'a Sheet, m: &'a dyn Measure, x: f32, w: f32, y: f32) -> Pen<'a> { Pen { s, m, x, w: w.max(s.room_least), y, used: 0., high: 0., pieces: Vec::new(), plates: Vec::new() } }
 
     fn end_row(&mut self) { (self.y, self.used, self.high) = (self.y + self.high, 0., 0.); }
+
+    /// Begins the next part of an open stop.
+    fn part(&mut self) { self.end_row(); self.y += self.s.part; }
 
     fn piece(&mut self, x: f32, y: f32, face: Face, tone: Tone, text: &str, spans: Vec<(Range<usize>, Capture)>) -> f32 {
         let w = self.m.width(face, text);
@@ -431,20 +476,13 @@ impl<'a> Pen<'a> {
         let (count, mut widest) = (rows.len(), 0f32);
         for (n, row) in rows.into_iter().enumerate() {
             let shown = text.get(row).unwrap_or_default().trim_end();
-            let shown = if n + 1 == count && !whole { self.shorten(face, shown, room) } else { shown.to_owned() };
+            let shown = if n + 1 == count && !whole { shorten(self.m, face, shown, room) } else { shown.to_owned() };
             widest = widest.max(self.piece(left + pad + before, y, face, tone, &shown, Vec::new()));
             y += line;
         }
         let w = if fits { one } else { widest.max(lead_w - before) + before + 2. * pad };
         if let Some(plate) = plate { self.plates.push((Area { x: left, y: top, w, h: y + rise - top }, plate)); }
         (self.used, self.high) = (if fits { self.used + one } else { self.w }, self.high.max(y + rise - self.y));
-    }
-
-    /// `text` with an ellipsis after as much of it as fits.
-    fn shorten(&self, face: Face, text: &str, room: f32) -> String {
-        let mut text = format!("{text}…");
-        while self.m.width(face, &text) > room && text.len() > '…'.len_utf8() { text.truncate(text.len() - '…'.len_utf8()); text.pop(); text.push('…'); }
-        text
     }
 
     /// What is known at the stop the user is on.
@@ -480,6 +518,13 @@ impl<'a> Pen<'a> {
     }
 }
 
+/// `text` with an ellipsis after as much of it as fits.
+fn shorten(m: &dyn Measure, face: Face, text: &str, room: f32) -> String {
+    let mut text = format!("{text}…");
+    while m.width(face, &text) > room && text.len() > '…'.len_utf8() { text.truncate(text.len() - '…'.len_utf8()); text.pop(); text.push('…'); }
+    text
+}
+
 /// The part of `spans` within `at`, counted from its start.
 fn cut(spans: &[(Range<usize>, Capture)], at: &Range<usize>) -> Vec<(Range<usize>, Capture)> {
     spans.iter().map(|(span, capture)| (span.start.max(at.start)..span.end.min(at.end), *capture)).filter(|(span, _)| span.start < span.end).map(|(span, capture)| (span.start - at.start..span.end - at.start, capture)).collect()
@@ -500,6 +545,11 @@ pub fn is_code(title: &str) -> bool {
     let prose = letters.windows(4).any(|w| matches!(w, [a, ':' | ',', ' ', b] if a.is_ascii_alphanumeric() && b.is_ascii_alphabetic()));
     let name = || title.starts_with(|c: char| c.is_ascii_lowercase()) && title.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
     !words && !prose && (title.contains(['.', '_', '(', ':']) || name())
+}
+
+fn sure(view: &CanvasView, edge: usize) -> Sure {
+    let is = |all: &[bool]| all.get(edge).copied().unwrap_or(false);
+    if is(&view.marks.solid) { Sure::Confirmed } else if is(&view.marks.planned) { Sure::Planned } else { Sure::Said }
 }
 
 /// A chart in the making.
@@ -531,12 +581,14 @@ impl<'a> Page<'a> {
         for (i, e) in view.canvas.edges.iter().enumerate() {
             let (Some(from), Some(to)) = (row.get(e.from.as_str()), row.get(e.to.as_str())) else { continue };
             let way = ways.entry((*from, *to)).or_default();
-            let is = |all: &[bool]| all.get(i).copied().unwrap_or(false);
-            way.0 = way.0.max(if is(&view.marks.solid) { Sure::Confirmed } else if is(&view.marks.planned) { Sure::Planned } else { Sure::Said });
+            way.0 = way.0.max(sure(view, i));
             if let Some(label) = e.label.as_deref().map(str::trim).filter(|l| !l.is_empty() && !way.1.contains(l)) { way.1.push(label); }
         }
         Page { view, s, m, step, left, room: (right - left).max(s.room_least), side, end: width - s.right, ways }
     }
+
+    /// What is known of the way that is edge `edge` of the document.
+    fn sure(&self, edge: usize) -> Sure { sure(self.view, edge) }
 
     fn x(&self, lane: usize) -> f32 { self.s.lane + lane as f32 * self.step }
 
@@ -568,7 +620,8 @@ impl<'a> Page<'a> {
         }
         for stop in &mut stops { stop.mark = self.mark(stop, meets.get(&stop.row).map_or(&[], Vec::as_slice)); }
         let mut chart = Chart { text: [self.left, self.left + self.room], ground: [s.lane - s.edge, self.left + self.room + s.card[2]], lead: s.card[1], stops, tracks, high: y, ..Chart::default() };
-        self.key(&mut chart);
+        let signs = self.signs(&chart).into_iter().map(|sign| (sign, sign.words().to_owned())).collect();
+        self.key(signs, &mut chart);
         if let Some(x) = self.side { self.side(x, &mut chart); }
         chart
     }
@@ -587,17 +640,27 @@ impl<'a> Page<'a> {
         if there.iter().all(|s| matches!(s, Sign::Here | Sign::Stop)) { Vec::new() } else { there }
     }
 
-    fn key(&self, chart: &mut Chart) {
+    /// Sets the key: each sign with its words beside it, in as many rows as that takes.
+    fn key(&self, signs: Vec<(Sign, String)>, chart: &mut Chart) {
         let (s, line) = (self.s, self.s.row(Face::Small));
         let left = if s.cells { s.lane } else { s.lane - s.edge };
         let (mut x, mut y) = (left, s.key_edge[0]);
-        for sign in self.signs(chart) {
-            let wide = match sign { Sign::Example | Sign::Ran => 0., Sign::Track(_) | Sign::Paths if s.cells => 2., Sign::Several if s.cells => 3., Sign::Several | Sign::End | Sign::Back | Sign::Track(_) | Sign::Paths => s.sign, _ => s.key };
+        for (sign, words) in signs {
+            let wide = match sign {
+                Sign::Example | Sign::Ran => 0.,
+                Sign::Track(_) | Sign::Paths | Sign::Line { .. } if s.cells => 2.,
+                Sign::Several if s.cells => 3.,
+                Sign::Several | Sign::End | Sign::Back | Sign::Track(_) | Sign::Paths | Sign::Line { .. } => s.sign,
+                Sign::Meet if !s.cells => s.key * 0.8,
+                Sign::Here | Sign::Stop | Sign::Data | Sign::Start | Sign::Changes | Sign::Meet => s.key,
+            };
             let lead = if wide > 0. { wide + s.sign_gap } else { 0. };
-            let w = self.m.width(Face::Small, sign.words());
+            let most = (self.end - left - lead).max(0.);
+            let words = if self.m.width(Face::Small, &words) > most { shorten(self.m, Face::Small, &words, most) } else { words };
+            let w = self.m.width(Face::Small, &words);
             if x > left && x + lead + w > self.end { (x, y) = (left, y + line + s.key_gap); }
-            let high = if sign.mark(Area::default()).is_some() { s.key } else { line };
-            let text = Piece { area: Area { x: x + lead, y, w: w.min((self.end - x - lead).max(0.)), h: line }, face: Face::Small, tone: Tone::Soft, text: sign.words().to_owned(), spans: Vec::new() };
+            let high = if sign != Sign::Meet && sign.mark(Area::default()).is_some() { s.key } else { line };
+            let text = Piece { area: Area { x: x + lead, y, w, h: line }, face: Face::Small, tone: Tone::Soft, text: words, spans: Vec::new() };
             chart.key.push(KeyPart { sign, at: Area { x, y: y + (line - high) / 2., w: wide, h: high }, text });
             x += lead + w + 2. * s.gap[0];
         }
@@ -655,24 +718,15 @@ impl<'a> Page<'a> {
     fn stop(&self, row: usize, top: f32) -> StopBox {
         let (view, s) = (self.view, self.s);
         let mut out = StopBox { row, top, ahead: view.stepping && row > view.at, ..StopBox::default() };
-        let (Some(node), Some(stop)) = (view.node(row), view.stop(row)) else { return out };
+        let Some(stop) = view.stop(row) else { return out };
         let (open, end) = (view.is_open(row), self.is_end(row));
         let mut pen = Pen::new(s, self.m, self.left, self.room, top + s.above);
 
-        let (title, when) = (view.title(row), one_row(&self.when(row, if end { "" } else { "when " })));
+        let when = one_row(&self.when(row, if end { "" } else { "when " }));
         if end {
             let when = if when.is_empty() { String::new() } else { format!("{when}: ") };
-            pen.rows(Face::EndTitle, 0., s.row(Face::EndTitle), &[(Tone::Soft, &when), (Tone::Soft, &title)], &[]);
-        } else {
-            let face = if node.kind != Kind::Note && is_code(&title) { Face::Name } else { Face::Title };
-            let (from, mut at) = (pen.pieces.len(), 0);
-            pen.beside(face, Tone::Ink, "", &title, None, usize::MAX);
-            for piece in pen.pieces.iter_mut().skip(from) {
-                let start = at + title.get(at..).and_then(|rest| rest.find(&piece.text)).unwrap_or(0);
-                at = start + piece.text.len();
-                piece.spans = cut(view.title_spans(row), &(start..at));
-            }
-        }
+            pen.rows(Face::EndTitle, 0., s.row(Face::EndTitle), &[(Tone::Soft, &when), (Tone::Soft, &view.title(row))], &[]);
+        } else { self.heading(row, &mut pen); }
         let tag = tag(stop.change);
         if let Some(tag) = tag.filter(|_| !end) { pen.beside(Face::Tag, Tone::Ink, "", tag, Some(Plate::Tag), usize::MAX); }
         if let Some(value) = view.value(row).filter(|_| !open || self.spread(row).is_none()) { pen.beside(Face::Value, Tone::Ink, crate::agent_marks::lead(stop.from_run), &one_row(value), Some(Plate::Example), if open { usize::MAX } else { 2 }); }
@@ -680,7 +734,7 @@ impl<'a> Page<'a> {
         let place = self.place(row).unwrap_or_default();
         let told = if end { vec![tag.unwrap_or_default().to_owned(), place] } else { vec![when, self.word(row), place] };
         let told = told.into_iter().filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" · ");
-        let lost = match stop.here { Here::Changed => "Changed since", Here::Gone => "Not found", _ => "" };
+        let lost = lost(stop.here).unwrap_or_default();
         let apart = if told.is_empty() || lost.is_empty() { "" } else { " · " };
         if !told.is_empty() || !lost.is_empty() { pen.rows(Face::Small, 0., s.row(Face::Small), &[(Tone::Soft, &told), (Tone::Soft, apart), (Tone::Yellow, lost)], &[]); }
         self.ends(row, open, &mut pen, &mut out);
@@ -695,6 +749,19 @@ impl<'a> Page<'a> {
         (out.pieces, out.plates) = (pen.pieces, pen.plates);
         if out.ahead { for p in &mut out.pieces { if matches!(p.tone, Tone::Ink | Tone::Code) { p.tone = Tone::Soft; } p.spans.clear(); } }
         out
+    }
+
+    /// A stop's name, in the editor's font and colours where it is code.
+    fn heading(&self, row: usize, pen: &mut Pen<'_>) {
+        let title = self.view.title(row);
+        let face = if self.view.node(row).is_some_and(|node| node.kind != Kind::Note) && is_code(&title) { Face::Name } else { Face::Title };
+        let (from, mut at) = (pen.pieces.len(), 0);
+        pen.beside(face, Tone::Ink, "", &title, None, usize::MAX);
+        for piece in pen.pieces.iter_mut().skip(from) {
+            let start = at + title.get(at..).and_then(|rest| rest.find(&piece.text)).unwrap_or(0);
+            at = start + piece.text.len();
+            piece.spans = cut(self.view.title_spans(row), &(start..at));
+        }
     }
 
     /// The ways that end early or go back, under the stop they leave.
@@ -721,33 +788,44 @@ impl<'a> Page<'a> {
 
     /// What only an open stop shows.
     fn inside(&self, row: usize, pen: &mut Pen<'_>, out: &mut StopBox) {
-        let (view, s) = (self.view, self.s);
-        let here = row == view.at;
-        let part = |pen: &mut Pen<'_>| { pen.end_row(); pen.y += s.part; };
-        if let Some(value) = self.spread(row) { part(pen); pen.snippet(value, crate::agent_marks::lead(view.stop(row).is_some_and(|s| s.from_run)).trim_end()); }
+        let here = row == self.view.at;
+        self.value_in_full(row, pen);
         // The text of the stop the user is on stands at the right where there is a column for it.
-        if let Some(text) = self.text(row).filter(|_| !here || self.side.is_none()) { part(pen); pen.paragraphs(Face::Reading, 0., Tone::Ink, text); }
-        for snippet in view.snippets.iter().filter(|s| s.row == row && !s.lines.is_empty()) {
-            part(pen);
-            // Lines that read differently by now may be these.
-            if snippet.drawn { pen.text(Face::Small, Tone::Soft, if view.stop(row).is_some_and(|s| s.here == Here::Changed) { "As planned" } else { "Not written yet" }); }
-            pen.snippet(snippet, "");
-        }
+        if !here || self.side.is_none() { self.words(row, pen); }
+        self.snippets(row, pen);
         if !here { return; }
-        let known = if self.side.is_none() { view.so_far() } else { Vec::new() };
+        let known = if self.side.is_none() { self.view.so_far() } else { Vec::new() };
         if !known.is_empty() {
-            part(pen);
+            pen.part();
             pen.text(Face::Head, Tone::Ink, "So far");
-            if !s.cells { pen.y += 6.; }
+            if !self.s.cells { pen.y += 6.; }
             pen.so_far(&known);
         }
-        if view.place(row).is_some() {
-            part(pen);
-            let label = "Go to Code";
-            let w = (self.m.width(Face::Button, label) + s.icon + 2. * s.button).min(pen.w);
-            out.controls.push((CommandId::OpenCanvasCode, label, Area { x: pen.x, y: pen.y, w, h: s.row(Face::Button) }));
-            pen.y += s.row(Face::Button);
+        self.go_to_code(row, pen, out);
+    }
+
+    fn value_in_full(&self, row: usize, pen: &mut Pen<'_>) {
+        if let Some(value) = self.spread(row) { pen.part(); pen.snippet(value, crate::agent_marks::lead(self.view.stop(row).is_some_and(|s| s.from_run)).trim_end()); }
+    }
+
+    fn words(&self, row: usize, pen: &mut Pen<'_>) { if let Some(text) = self.text(row) { pen.part(); pen.paragraphs(Face::Reading, 0., Tone::Ink, text); } }
+
+    fn snippets(&self, row: usize, pen: &mut Pen<'_>) {
+        for snippet in self.view.snippets.iter().filter(|s| s.row == row && !s.lines.is_empty()) {
+            pen.part();
+            // Lines that read differently by now may be these.
+            if snippet.drawn { pen.text(Face::Small, Tone::Soft, if self.view.stop(row).is_some_and(|s| s.here == Here::Changed) { "As planned" } else { "Not written yet" }); }
+            pen.snippet(snippet, "");
         }
+    }
+
+    fn go_to_code(&self, row: usize, pen: &mut Pen<'_>, out: &mut StopBox) {
+        if self.view.place(row).is_none() { return; }
+        pen.part();
+        let (s, label) = (self.s, "Go to Code");
+        let w = (self.m.width(Face::Button, label) + s.icon + 2. * s.button).min(pen.w);
+        out.controls.push((CommandId::OpenCanvasCode, label, Area { x: pen.x, y: pen.y, w, h: s.row(Face::Button) }));
+        pen.y += s.row(Face::Button);
     }
 
     /// The lines of an open stop's value that takes several.

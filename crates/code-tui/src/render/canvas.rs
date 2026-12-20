@@ -56,7 +56,7 @@ impl CanvasGeometry {
 
     fn hit(&self, at: Position) -> Option<Hit> {
         if !self.body.contains(at) { return None; }
-        self.chart.hit(f32::from(at.x - self.body.x) + 0.5, f32::from(at.y - self.body.y) + 0.5 + self.placed.scroll, self.at).map(|h| h.1)
+        self.chart.hit(f32::from(at.x - self.body.x) + 0.5, f32::from(at.y - self.body.y) + 0.5 + self.placed.scroll, 0., self.at).map(|h| h.1)
     }
 }
 
@@ -214,7 +214,7 @@ fn track(sure: Sure) -> &'static str { match sure { Sure::Confirmed => "│", Su
 fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
     let h = &inks.h;
     let seen = |top: f32, end: f32| end >= c.placed.scroll && top <= c.placed.scroll + f32::from(c.body.height);
-    let hue = |t: &Track| t.hue.filter(|_| !t.again).and_then(|hue| h.line.get(usize::from(hue)).copied()).unwrap_or(h.soft);
+    let hue = |t: &Track| line_color(h, t.hue, t.again);
     for t in c.chart.tracks.iter().filter(|t| seen(t.top, t.end)) {
         let mut y = t.top.max(c.placed.scroll - 1.) + 1.;
         while y < t.end.min(c.placed.scroll + f32::from(c.body.height)) { symbol(buf, c.cell(t.x, y), track(t.sure), hue(t)); y += 1.; }
@@ -249,11 +249,12 @@ fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
         let (text, own) = (Rect::new(c.body.x + k.text.area.x as u16, y, k.text.area.w as u16, 1), h.line.first().copied().unwrap_or(h.soft));
         let at = Some(Position::new(x, y)).filter(|at| c.area.contains(*at));
         match k.sign {
-            Sign::Here | Sign::Stop | Sign::Start | Sign::Changes => if let Some(m) = k.sign.mark(k.at) { stop_sign(buf, at, &m, own, false, true, h); },
+            Sign::Here | Sign::Stop | Sign::Data | Sign::Start | Sign::Changes | Sign::Meet => if let Some(m) = k.sign.mark(k.at) { stop_sign(buf, at, &m, own, false, true, h); },
             Sign::Several => for (x, sign) in (x..).zip(["○", "─", "╮"]) { symbol(buf, at.map(|at| Position { x, ..at }), sign, if sign == "○" { h.ink } else { own }); },
             Sign::End | Sign::Back => symbol(buf, at, under(k.sign == Sign::Back), h.soft),
             // Lying down: upright, those of two rows would meet.
             Sign::Track(sure) => for x in x..x + 2 { symbol(buf, at.map(|at| Position { x, ..at }), match sure { Sure::Confirmed => "─", Sure::Said => "┈", Sure::Planned => "╍" }, h.soft); },
+            Sign::Line { hue, again } => for x in x..x + 2 { symbol(buf, at.map(|at| Position { x, ..at }), "━", line_color(h, hue, again)); },
             Sign::Paths => for (x, hue) in (x..).zip(h.line.iter().take(2)) { symbol(buf, at.map(|at| Position { x, ..at }), "─", *hue); },
             Sign::Example | Sign::Ran => {}
         }
@@ -266,6 +267,9 @@ fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
         lenz_terminal_ui::scroll_thumb(buf, c.area.right() - 1, c.body.y, c.body.height, (c.placed.most as usize + visible, c.placed.scroll as usize, visible), style(h.soft, h.ground));
     }
 }
+
+/// The colour of a line; one that would have the colour of another has none.
+fn line_color(h: &Hues, hue: Option<u8>, again: bool) -> u32 { hue.filter(|_| !again).and_then(|hue| h.line.get(usize::from(hue)).copied()).unwrap_or(h.soft) }
 
 /// The sign before a way that ends early, or with `back` goes back.
 fn under(back: bool) -> &'static str { if back { "↺" } else { "╴" } }
@@ -287,7 +291,7 @@ fn symbol(buf: &mut Buffer, at: Option<Position>, symbol: &str, fg: u32) {
 
 /// A text of the page in `at`, which has the colour `on`.
 fn write(buf: &mut Buffer, at: Rect, piece: &Piece, on: u32, inks: &Inks) {
-    let strong = matches!(piece.face, Face::Title | Face::Name | Face::EndTitle | Face::Tag | Face::Head | Face::Button);
+    let strong = matches!(piece.face, Face::Title | Face::Name | Face::Stop | Face::EndTitle | Face::Tag | Face::Head | Face::Button);
     let of = |fg: u32| if strong { bold(ink(fg)) } else { ink(fg) };
     let tone = if piece.tone == Tone::Number { legible(inks.p.num_fg, on, inks.p.fg, 4.5) } else { inks.on(piece.tone, on) };
     line(buf, at, &piece.text, of(tone));

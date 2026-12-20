@@ -9,7 +9,7 @@ use super::super::{Drawn, Layout};
 use super::{document, graph, number, numbers};
 
 /// The layouts of the approved pictures as their script worked them out, and of generated maps.
-const MAPS: &str = include_str!("../goldens/maps.jsonl");
+pub(super) const MAPS: &str = include_str!("../goldens/maps.jsonl");
 
 pub(super) fn map(stops: usize, lines: usize, ways: &[(usize, usize, usize)]) -> Canvas {
     let mut canvas = graph(stops, &ways.iter().map(|w| (w.0, w.1)).collect::<Vec<_>>());

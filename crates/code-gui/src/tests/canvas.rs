@@ -7,7 +7,7 @@ use crate::canvas::CanvasLayout;
 use code_core::agent::canvas::chart::{Face, Plate, Sign, StopBox, Sure};
 use code_core::agent::canvas::CanvasId;
 use code_core::agent::canvas::page::Hit;
-use code_core::session::canvas_demo::{split, total, way, CART, ORDERS};
+use code_core::session::canvas_demo::{checkout, split, total, way, CART, ORDERS};
 use code_core::session::{CanvasCommand, StandInClaude};
 
 pub(super) fn canvases(v: &mut VisualTestContext, f: &Fixture) -> Vec<CanvasLayout> {
@@ -457,6 +457,98 @@ fn gui_the_switch_shows_the_code_as_it_will_be(cx: &mut TestAppContext) {
             for l in canvases(&mut v, &f) {
                 for s in &l.states { assert!(s.0.left() >= l.bounds.left() && s.0.right() <= l.bounds.right() + px(0.1) && s.0.bottom() <= l.body.top(), "{w}x{h}: {:?} in {:?}", s.0, l.bounds); }
                 assert!(l.states.len() == 2 || w < 200.0, "{w}x{h}");
+            }
+        }
+    }
+    unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_a_map_is_walked_pressed_and_scrolled_to_both_sides(cx: &mut TestAppContext) {
+    let (f, mut v, root) = shown(cx, checkout());
+    let on = |v: &VisualTestContext| f.view.read_with(v, |r, _| { let c = r.session().state().canvas().unwrap(); c.node(c.at()).unwrap().id.clone() });
+    let row = |v: &VisualTestContext, id: &str| f.view.read_with(v, |r, _| { let c = r.session().state().canvas().unwrap(); (0..c.rows()).find(|row| c.node(*row).unwrap().id == id).unwrap() });
+    // A stop's mark where it shows: the map may be scrolled.
+    let spot = |v: &mut VisualTestContext, id: &str| { let row = row(v, id); let l = canvas(v, &f); mark(&l, row) - point(px(l.placed.across), px(0.0)) };
+    let l = canvas(&mut v, &f);
+    assert_eq!((l.title(), l.said(), l.chart.routes.len(), l.placed.most_across), ("Splitting Orders#create".to_owned(), vec!["Stop 1 of 10".to_owned()], 9, 0.0));
+    assert!(l.chart.tracks.is_empty() && l.chart.stops.iter().all(|s| s.side.is_some()) && l.chart.cards.len() == 1);
+
+    // With the arrows from stop to stop; a press on one goes there, and one on a way it names goes on to that.
+    v.simulate_keystrokes("right down");
+    assert_eq!(on(&v), "check");
+    v.simulate_keystrokes("left");
+    assert_eq!(on(&v), "create");
+    let l = canvas(&mut v, &f);
+    assert!(l.chart.cards[0].plates.iter().any(|p| p.1 == Plate::Code), "its code stands under the map");
+    press(&mut v, &f, CommandId::OpenCanvasCode);
+    opened(cx, &f, "orders.rb");
+    f.view.update(&mut v, |r, cx| r.show_result(cx));
+    let charge = spot(&mut v, "charge");
+    v.simulate_click(charge, Modifiers::default());
+    assert_eq!(on(&v), "charge");
+    let l = canvas(&mut v, &f);
+    let (way, to) = *l.chart.cards[0].back.last().unwrap();
+    v.simulate_click(l.place(way).center(), Modifiers::default());
+    assert_eq!((on(&v), state(&v, &f).0), ("stripe".to_owned(), to));
+    // A press on the one the user is on closes what stands under the map, and another opens it again; nothing on it moves.
+    for cards in [0, 1] {
+        let stripe = spot(&mut v, "stripe");
+        v.simulate_click(stripe, Modifiers::default());
+        assert_eq!((canvas(&mut v, &f).chart.cards.len(), spot(&mut v, "stripe")), (cards, stripe));
+    }
+
+    // In a narrow pane the wheel goes sideways too, to both ends and not past them; what is said stays in its place.
+    v.simulate_resize(size(px(520.0), px(800.0)));
+    v.simulate_keystrokes("home");
+    let l = canvas(&mut v, &f);
+    assert!(l.placed.across == 0.0 && l.placed.most_across > 300.0, "{:?}", l.placed);
+    let wheel = |v: &mut VisualTestContext, delta: ScrollDelta| { let position = canvas(v, &f).body.center(); v.simulate_event(ScrollEvent { position, delta, ..Default::default() }); };
+    wheel(&mut v, ScrollDelta::Pixels(point(px(-70.0), px(0.0))));
+    assert_eq!(canvas(&mut v, &f).placed.across, 70.0);
+    for (lines, end) in [(-60.0, l.placed.most_across), (60.0, 0.0)] {
+        wheel(&mut v, ScrollDelta::Lines(point(lines, 0.0)));
+        assert_eq!(canvas(&mut v, &f).placed.across, end);
+    }
+    wheel(&mut v, ScrollDelta::Lines(point(-60.0, 0.0)));
+    let (orders, at) = (spot(&mut v, "orders"), canvas(&mut v, &f).body);
+    assert!(at.contains(&orders), "{orders:?} in {at:?}");
+    v.simulate_mouse_move(orders, None, Modifiers::default());
+    assert_eq!(f.view.read_with(&v, |r, _| r.pointer()), Some(gpui::CursorStyle::PointingHand));
+    v.simulate_click(orders, Modifiers::default());
+    assert_eq!(on(&v), "orders");
+    // Every stop the keys go to comes into sight.
+    for _ in 0..9 {
+        v.simulate_keystrokes("up");
+        let (id, at) = (on(&v), canvas(&mut v, &f).body);
+        assert!(at.contains(&spot(&mut v, &id)), "{id}");
+    }
+
+    // The switch shows the plan on the same stop, with what is new told by its ways and its tags.
+    v.simulate_resize(size(px(1400.0), px(900.0)));
+    v.simulate_keystrokes("home down s");
+    let l = canvas(&mut v, &f);
+    assert_eq!((on(&v), l.placed.scroll, l.chart.routes.iter().filter(|r| r.sure == Sure::Planned).count()), ("create".to_owned(), 0.0, 9));
+    let planned: Vec<_> = l.chart.cards[0].lines.iter().filter(|r| r.sure == Sure::Planned).collect();
+    assert!(planned.len() == 2 && planned.iter().all(|r| crate::canvas::holes(r.points[1].0 - r.points[0].0, 7.0).count() > 0), "also in the list: {planned:?}");
+    assert!(l.chart.key.iter().any(|k| k.text.text == "Receipt"));
+    unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_a_map_fits_any_window_in_both_themes(cx: &mut TestAppContext) {
+    let (f, mut v, root) = shown(cx, checkout());
+    for theme in ["darcula", "github-light"] {
+        f.view.update(&mut v, |r, cx| r.dispatch(Command::Theme(ThemeCommand::Select(ThemeSelection::from_id(theme).unwrap())), cx));
+        for (w, h) in [(1900.0, 900.0), (840.0, 500.0), (420.0, 420.0), (180.0, 140.0), (60.0, 90.0), (1.0, 1.0), (900.0, 500.0)] {
+            v.simulate_resize(size(px(w), px(h)));
+            v.simulate_keystrokes("end up e pagedown pageup s e home h a space s");
+            for delta in [(-9000.0, -9000.0), (9000.0, 9000.0), (-35.0, -20.0)] {
+                for l in canvases(&mut v, &f) { v.simulate_event(ScrollEvent { position: l.body.center(), delta: ScrollDelta::Pixels(point(px(delta.0), px(delta.1))), ..Default::default() }); }
+                for l in canvases(&mut v, &f) {
+                    assert!(l.bounds.bottom() <= px(h) && l.bounds.right() <= px(w) && l.body.bottom() <= l.bounds.bottom(), "{w}x{h}: {:?} {:?}", l.bounds, l.body);
+                    assert!((0.0..=l.placed.most).contains(&l.placed.scroll) && (0.0..=l.placed.most_across).contains(&l.placed.across), "{w}x{h}: {:?}", l.placed);
+                }
             }
         }
     }

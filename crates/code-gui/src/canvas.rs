@@ -3,7 +3,7 @@
 //! ([`code_core::agent::canvas::hues`]) and what the keys do. Here are the measure of the fonts, the header, the scroll, the
 //! presses and the painting. A page is laid out once for a width and kept until the canvas changes.
 use super::*;
-use code_core::agent::canvas::chart::{Area, Chart, Columns, Face, KeyPart, Mark, Measure, Piece, Plate, Sheet, Sign, StopBox, Sure, Tone, chart};
+use code_core::agent::canvas::chart::{Area, Chart, Columns, Face, KeyPart, Mark, Measure, Piece, Plate, Route, Sheet, Sign, StopBox, Sure, Tone, chart};
 use code_core::agent::canvas::hues::{Hues, Inks};
 use code_core::agent::canvas::page::{Act, Hit, Page, Placed};
 use code_core::agent::canvas::{CanvasView, Step};
@@ -46,7 +46,7 @@ pub(super) enum Set { Sans, Strong, Serif, Mono, Bold }
 impl Set {
     fn of(face: Face) -> Set {
         match face {
-            Face::Title | Face::EndTitle | Face::Tag | Face::Head | Face::Button => Set::Strong,
+            Face::Title | Face::Stop | Face::EndTitle | Face::Tag | Face::Head | Face::Button => Set::Strong,
             Face::End | Face::Small => Set::Sans,
             Face::Name => Set::Bold,
             Face::Value | Face::Code => Set::Mono,
@@ -162,7 +162,7 @@ impl CanvasLayout {
     pub fn said(&self) -> Vec<String> { self.said.iter().map(|l| l.text.clone()).collect() }
     #[cfg(test)]
     pub fn button(&self, id: CommandId) -> Option<Bounds<Pixels>> {
-        let inside = self.chart.stops.iter().flat_map(|s| &s.controls).filter(|c| c.0 == id).map(|c| self.place(c.2));
+        let inside = self.chart.stops.iter().chain(&self.chart.cards).flat_map(|s| &s.controls).filter(|c| c.0 == id).map(|c| self.place(c.2));
         self.buttons.iter().filter(|b| b.1 == id).map(|b| b.0).chain(inside).next()
     }
 
@@ -175,7 +175,13 @@ impl CanvasLayout {
         if let Some((n, s)) = self.states.iter().enumerate().find(|(_, s)| s.0.contains(&at)) { return Some((s.0, Hit::State(n))); }
         if !self.body.contains(&at) { return None; }
         let (x, y) = (at.x - self.bounds.left(), at.y - self.body.top());
-        self.chart.hit(f32::from(x), f32::from(y) + self.placed.scroll, self.at).map(|(area, hit)| (self.place(area), hit))
+        self.chart.hit(f32::from(x), f32::from(y) + self.placed.scroll, self.placed.across, self.at).map(|(area, hit)| (self.place(area), hit))
+    }
+
+    /// The ground of a stop in the window, as [`Self::hit`] has it.
+    fn ground(&self, stop: &StopBox) -> Bounds<Pixels> {
+        let a = self.chart.ground(stop);
+        self.place(Area { x: a.x - if stop.side.is_some() { self.placed.across } else { 0. }, ..a })
     }
 }
 
@@ -218,8 +224,9 @@ impl ReaderView {
     /// The wheel over a canvas scrolls it, to its ends. `false` outside of all of them.
     pub(super) fn canvas_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) -> bool {
         let Some(l) = self.canvas_layouts(cx).into_iter().find(|l| l.bounds.contains(&ev.position)) else { return false };
-        let by = match ev.delta { ScrollDelta::Pixels(p) => -f32::from(p.y), ScrollDelta::Lines(p) => -p.y * 3. * line_h() };
+        let (across, by) = match ev.delta { ScrollDelta::Pixels(p) => (-f32::from(p.x), -f32::from(p.y)), ScrollDelta::Lines(p) => (-p.x * 3. * line_h(), -p.y * 3. * line_h()) };
         self.canvas_scroll(&l, by, cx);
+        if self.canvases.get_mut(&l.tab).is_some_and(|page| page.scroll_across(across, l.placed.most_across)) { cx.notify(); }
         self.result_move(ev.position, cx);
         true
     }
@@ -443,6 +450,43 @@ pub(super) fn holes(long: f32, wide: f32) -> impl Iterator<Item = (f32, f32)> {
     (0..count as usize).map(move |n| (from + n as f32 * (hole + apart), hole))
 }
 
+/// The ways of one line of a map that are equally sure, round where they turn: filled, open or with holes as [`track`] is.
+/// First all in the line's colour, then what is open in them, so that they are one where they part.
+fn routes(window: &mut Window, at: (f32, f32), routes: &[Route], (wide, color): (f32, u32), ground: u32, z: f32) {
+    for r in routes { route(window, at, r, wide, color, None, z); }
+    for r in routes {
+        match r.sure {
+            Sure::Confirmed => {}
+            Sure::Said => route(window, at, r, wide / 2., ground, None, z),
+            Sure::Planned => route(window, at, r, wide * 0.4, ground, Some([px(wide * 0.9), px(wide * 0.7)]), z),
+        }
+    }
+}
+
+fn route(window: &mut Window, (x, y): (f32, f32), route: &Route, wide: f32, color: u32, holes: Option<[Pixels; 2]>, z: f32) {
+    let points: Vec<(f32, f32)> = route.points.iter().map(|p| (x + p.0, y + p.1)).collect();
+    let (Some(first), Some(last)) = (points.first(), points.last()) else { return };
+    let at = |(x, y): (f32, f32)| point(px(x), px(y));
+    let mut path = PathBuilder::stroke(px(wide));
+    if let Some(holes) = holes { path = path.dash_array(&holes); }
+    path.move_to(at(*first));
+    for corner in points.windows(3) {
+        let &[a, b, c] = corner else { continue };
+        let long = |p: (f32, f32)| (p.0 - b.0).abs() + (p.1 - b.1).abs();
+        let round = (20. * z).min(long(a) / 2.).min(long(c) / 2.);
+        let from = |p: (f32, f32)| (b.0 + (p.0 - b.0).clamp(-round, round), b.1 + (p.1 - b.1).clamp(-round, round));
+        path.line_to(at(from(a)));
+        path.curve_to(at(from(c)), at(b));
+    }
+    path.line_to(at(*last));
+    if let Ok(path) = path.build() { window.paint_path(path, rgb(color)); }
+}
+
+/// How wide a line of a map is and its colour: one that has the colour of another is narrower, one without a name thin.
+fn line_of(h: &Hues, hue: Option<u8>, again: bool) -> (f32, u32) {
+    match hue.and_then(|hue| h.line.get(usize::from(hue))) { Some(color) if again => (6., *color), Some(color) => (10., *color), None => (4., h.soft) }
+}
+
 /// Paints a canvas at the window's origin `(x0, y0)`; `hot` is what the pointer raises.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn paint(window: &mut Window, cx: &mut App, mono: &Font, inks: &Inks, (x0, y0): (f32, f32), l: &CanvasLayout, hot: Option<Bounds<Pixels>>) {
@@ -463,16 +507,36 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, mono: &Font, inks: &Inks,
             let (wide, color) = match t.hue.and_then(|hue| h.line.get(usize::from(hue))) { Some(color) => (8. * z, *color), None => (5. * z, h.soft) };
             track(window, (page.0 + t.x - wide / 2., page.1 + t.top - wide / 2., wide, t.end - t.top + wide), wide, color, t.sure, h.ground);
         }
-        for stop in l.chart.stops.iter().filter(|s| shown(s.top, s.top + s.high)) { stop_at(window, cx, &mut b, page, l, stop, hot); }
+        // A map's stop lies on its ways, so what the pointer raises comes before them.
+        let map = (page.0 - l.placed.across, page.1);
+        for stop in l.chart.stops.iter().filter(|s| s.side.is_some() && hot == Some(l.ground(s))) { let (x, y, w, high) = flat(l.ground(stop)); rounded(window, x, y, w, high, 10. * z, raised(&h)); }
+        for of in l.chart.routes.chunk_by(|a, b| (a.hue, a.again, a.sure) == (b.hue, b.again, b.sure)) {
+            let Some(first) = of.first() else { continue };
+            let (wide, color) = line_of(&h, first.hue, first.again);
+            routes(window, map, of, (wide * z, color), h.ground, z);
+        }
+        for stop in l.chart.stops.iter().chain(&l.chart.cards).filter(|s| shown(s.top, s.top + s.high)) { stop_at(window, cx, &mut b, if stop.side.is_some() { map } else { page }, l, stop, hot); }
         let side = body.1 - l.placed.side + 5. * z;
         if let Some(a) = l.chart.side_card { panel(window, body.0 + a.x, side + a.y, a.w, a.h, 12. * z, h.raised, Some(h.edge)); }
         for p in &l.chart.side { b.piece(window, cx, (body.0 + p.area.x, side + p.area.y), p, h.ground); }
     });
+    if l.placed.most_across > 0. { sideways(window, body, &l.placed, l.chart.wide, &inks.p, z); }
     // At the pane's foot it has a line over it, as the header has one under it once the stops scroll.
     let foot = body.1 + l.placed.key;
     if l.placed.key == l.placed.high && l.placed.most > 0. { lenz_gpui::fill(window, x, foot, w, 1., h.edge); }
     window.with_content_mask(Some(gpui::ContentMask { bounds: rect(body.0, body.1, body.2, y + high - body.1) }), |window| for k in &l.chart.key { key(window, cx, &mut b, (body.0, foot), k); });
     if l.placed.most > 0. { lenz_gpui::popup::scrollbar(window, body.0, body.1, body.2, body.3, lenz_gpui::popup::Scrolled { total: (l.placed.most + body.3) as usize, first: l.placed.scroll as usize, visible: body.3 as usize }, &inks.p); }
+}
+
+/// The ground of a stop under the pointer.
+fn raised(h: &Hues) -> u32 { mix(h.ground, h.raised, 0.6) }
+
+/// How far a map is scrolled sideways, at the foot of the stops' part of the pane.
+fn sideways(window: &mut Window, (x, y, w, high): Flat, placed: &Placed, wide: f32, p: &Palette, z: f32) {
+    let bar = lenz_content::scrollbar::Scrollbar { total: f64::from(wide + placed.most_across), top: f64::from(placed.across), visible: f64::from(wide) };
+    let Some((start, long)) = bar.thumb(w, (24. * z).min(w)) else { return };
+    let thick = 5. * z;
+    rounded(window, x + start, y + high - thick - 2. * z, long, thick, thick / 2., mix(lenz_gpui::popup::colors(p).0, p.fg, 0.38));
 }
 
 /// A part of the key, whose top left is `from`: the sign as the drawing has it, and its words.
@@ -481,9 +545,10 @@ fn key(window: &mut Window, cx: &mut App, b: &mut Brush<'_>, from: (f32, f32), k
     let (x, y, wide) = (from.0 + k.at.x, from.1 + k.at.y, 8. * z);
     let line = |window: &mut Window, x: f32, w: f32, color: u32, sure: Sure| track(window, (x, y + (k.at.h - wide) / 2., w, wide), wide, color, sure, h.ground);
     match k.sign {
-        Sign::Here | Sign::Stop | Sign::Start | Sign::Changes | Sign::Several => if let Some(m) = k.sign.mark(k.at) { mark(window, b.inks, from, &m, false, true, z); },
+        Sign::Here | Sign::Stop | Sign::Data | Sign::Start | Sign::Changes | Sign::Several | Sign::Meet => if let Some(m) = k.sign.mark(k.at) { mark(window, b.inks, from, &m, false, true, z); },
         Sign::End | Sign::Back => under(window, &h, (x, y + k.at.h / 2.), k.sign == Sign::Back, z),
         Sign::Track(sure) => line(window, x, k.at.w, h.soft, sure),
+        Sign::Line { hue, again } => { let (wide, color) = line_of(&h, hue, again); let wide = wide * 0.8 * z; track(window, (x, y + (k.at.h - wide) / 2., k.at.w, wide), wide, color, Sure::Confirmed, h.ground); }
         Sign::Paths => for (n, color) in h.line.iter().take(2).enumerate() { line(window, x + n as f32 * k.at.w * 0.55, k.at.w * 0.45, *color, Sure::Confirmed); },
         Sign::Example | Sign::Ran => {}
     }
@@ -512,13 +577,21 @@ fn stop_at(window: &mut Window, cx: &mut App, b: &mut Brush<'_>, page: (f32, f32
         let (x, y, w, high) = at(card);
         panel(window, x, y, w, high, 12. * z, h.raised, Some(h.edge));
         h.raised
-    } else if hot == Some(l.place(l.chart.ground(stop))) {
+    } else if hot == Some(l.ground(stop)) {
         let [left, right] = l.chart.text;
-        let ground = mix(h.ground, h.raised, 0.6);
-        rounded(window, page.0 + left - 14. * z, page.1 + stop.top - 5. * z, right - left + 26. * z, stop.high + 2. * z, 12. * z, ground);
+        let ground = raised(&h);
+        if stop.side.is_none() {
+            rounded(window, page.0 + left - 14. * z, page.1 + stop.top - 5. * z, right - left + 26. * z, stop.high + 2. * z, 12. * z, ground);
+        }
         ground
     } else { h.ground };
-    mark(window, b.inks, page, &stop.mark, stop.ahead, l.focused, z);
+    if stop.mark.area.w > 0. { mark(window, b.inks, page, &stop.mark, stop.ahead, l.focused, z); }
+    for r in &stop.lines {
+        let (Some(&(x, y)), Some(&(end, _))) = (r.points.first(), r.points.last()) else { continue };
+        let (wide, color) = line_of(&h, r.hue, r.again);
+        let wide = wide * 0.7 * z;
+        track(window, (page.0 + x, page.1 + y - wide / 2., end - x, wide), wide, color, r.sure, ground);
+    }
     let mut lit = Vec::new();
     for (area, plate) in &stop.plates {
         let (x, y, w, high) = at(area);
@@ -543,7 +616,7 @@ pub(super) fn mark(window: &mut Window, inks: &Inks, page: (f32, f32), m: &Mark,
     let (h, a) = (&inks.h, m.area);
     let (x, y) = (page.0 + a.x, page.1 + a.y);
     let hue = m.hue.and_then(|hue| h.line.get(usize::from(hue))).copied().unwrap_or(h.soft);
-    let radius = if m.bar { 2. * z } else if m.square { 4. * z } else { a.h / 2. };
+    let radius = if m.bar { 2. * z } else if m.square { 4. * z } else { a.w.min(a.h) / 2. };
     if m.ring {
         let ring = (a.h * 0.28).min(5. * z);
         let color = gpui::Hsla { a: if focused { 0.36 } else { 0.18 }, ..lenz_gpui::color(hue) };
@@ -551,6 +624,6 @@ pub(super) fn mark(window: &mut Window, inks: &Inks, page: (f32, f32), m: &Mark,
     }
     if m.bar { return rounded(window, x, y, a.w, a.h, radius, h.soft); }
     let line = if ahead { h.soft } else { h.ink };
-    window.paint_quad(gpui::quad(rect(x, y, a.w, a.h), px(radius), rgb(if m.filled { hue } else { h.ground }), px((a.h * 0.23).min(4. * z)), rgb(line), BorderStyle::Solid));
+    window.paint_quad(gpui::quad(rect(x, y, a.w, a.h), px(radius), rgb(if m.filled { hue } else { h.ground }), px((a.w.min(a.h) * 0.23).min(4. * z)), rgb(line), BorderStyle::Solid));
     if m.dot { let dot = (a.h * 0.28).min(6. * z); rounded(window, x + (a.w - dot) / 2., y + (a.h - dot) / 2., dot, dot, dot / 2., line); }
 }

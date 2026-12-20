@@ -333,8 +333,7 @@ pub fn read(text: &str) -> Result<Canvas, Refusal> {
 fn examine(canvas: &mut Canvas, problems: &mut Problems, mut places: Option<Places>) {
     if canvas.version != VERSION { problems.add("version", format!("this Lenz draws version {VERSION}, not {}", canvas.version)); }
     match canvas.shape {
-        Shape::Steps => {}
-        Shape::Map => problems.add("shape", "map is not drawn yet; draw it as steps"),
+        Shape::Steps | Shape::Map => {}
         Shape::Code => problems.add("shape", "code is not drawn yet; draw it as steps"),
     }
     problems.text("title", &canvas.title, usize::MAX);
@@ -683,7 +682,6 @@ def checkout(cart):
         let place = |name: &str, lines: [u32; 2]| node(1, json!({ "id": "total", "title": "t", "at": { "file": "shop/cart.py", "name": name, "lines": lines } }));
         let table: Vec<(Json, &str)> = vec![
             (with(|c| c["version"] = json!(2)), "version: this Lenz draws version 1, not 2"),
-            (with(|c| c["shape"] = json!("map")), "shape: map is not drawn yet; draw it as steps"),
             (with(|c| c["shape"] = json!("code")), "shape: code is not drawn yet; draw it as steps"),
             (node(2, json!({ "id": "charged", "kind": "group", "title": "Paying" })), "nodes[2].kind: groups are not drawn yet; give each stop a node of its own"),
             (node(2, json!({ "id": "charged", "title": " " })), "nodes[2]: a stop needs a title or a text"),
@@ -719,7 +717,7 @@ def checkout(cart):
             let problems = refused(&doc);
             assert!(problems.iter().any(|p| p == sentence), "{sentence}\n got {problems:?}");
         }
-        let all = refused(&with(|c| { c["shape"] = json!("map"); c["asked"] = json!("totl"); }));
+        let all = refused(&with(|c| { c["shape"] = json!("code"); c["asked"] = json!("totl"); }));
         assert_eq!(all.len(), 2, "everything there is to fix is said at once: {all:?}");
         let big = with(|c| c["nodes"][0]["text"] = json!("x".repeat(MAX_BYTES)));
         assert_eq!(refused(&big), ["the canvas is 1024 KiB; keep it under 1024 KiB"]);

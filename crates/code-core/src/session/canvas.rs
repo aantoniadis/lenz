@@ -543,6 +543,28 @@ pub mod canvas_demo {
             "edges": [{"from": "create", "to": "add"}, {"from": "add", "to": "total"}, {"from": "add", "to": "price"}]}})
     }
 
+    /// `Orders#create` taken apart, as a map: the order, the money and the receipt go through it, each on a line of its own.
+    pub fn checkout() -> serde_json::Value {
+        let stop = |id: &str, title: &str, states: &[&str]| serde_json::json!({"id": id, "title": title, "states": states});
+        let data = |id: &str, title: &str, states: &[&str]| serde_json::json!({"id": id, "kind": "data", "title": title, "states": states});
+        let way = |from: &str, to: &str, line: &str, states: &[&str]| serde_json::json!({"from": from, "to": to, "line": line, "states": states});
+        let (now, after) = (&["now"][..], &["after"][..]);
+        serde_json::json!({"id": "checkout", "canvas": {"shape": "map", "title": "Splitting Orders#create", "states": [{"id": "now", "label": "Now"}, {"id": "after", "label": "After"}],
+            "lines": [{"id": "order", "label": "Order"}, {"id": "money", "label": "Money"}, {"id": "receipt", "label": "Receipt"}], "nodes": [
+                stop("route", "POST /checkout", &[]),
+                {"id": "create", "title": "Orders#create", "text": "Does all of it, one thing after another.", "at": {"file": "orders.rb", "name": "Orders.create", "lines": [2, 5]},
+                    "in": {"after": {"text": "Only says who does what.", "code": {"language": "ruby", "text": "def create(params)\n  quote = Pricing.quote(params)\n  Orders.save(params, quote)\nend"}}}},
+                stop("check", "check the cart", now), {"id": "price", "title": "add up the price", "states": ["now"], "value": "6", "at": {"file": "cart.rb", "name": "Cart.add", "lines": [2, 5]}},
+                stop("charge", "charge the card", now), stop("send", "send the receipt", now), stop("save", "save the order", now),
+                {"id": "quote", "title": "Pricing.quote", "states": ["after"], "text": "Knows the prices and nothing else.", "code": {"language": "ruby", "text": "def self.quote(params)\n  Cart.new.add(nil, params[:qty])\nend"}},
+                stop("best", "Discounts.applyBest", after), stop("pay", "Payments.charge", after), stop("keep", "Orders.save", after), data("event", "order.placed", after), stop("mailer", "ReceiptMailer.onPlaced", after),
+                data("stripe", "Stripe", &[]), data("orders", "orders", &[]), data("mail", "Mail server", &[])], "edges": [
+                way("route", "create", "order", &[]), way("create", "check", "order", now), way("check", "price", "order", now), way("price", "charge", "order", now), way("charge", "send", "order", now),
+                way("send", "save", "order", now), way("save", "orders", "order", now), {"from": "charge", "to": "stripe", "line": "money", "label": "the total", "states": ["now"]}, way("send", "mail", "receipt", now),
+                way("create", "quote", "money", after), way("quote", "best", "money", after), way("best", "pay", "money", after), way("pay", "stripe", "money", after), way("create", "keep", "order", after), way("keep", "orders", "order", after),
+                way("keep", "event", "receipt", after), way("event", "mailer", "receipt", after), way("mailer", "mail", "receipt", after)]}})
+    }
+
     /// `stops` stops and `ways` ways: from each stop to the next, then past one, then past two.
     /// Every third stop has its code in cart.rb, the others say what they do.
     pub fn canvas(id: &str, title: &str, stops: usize, ways: usize) -> serde_json::Value {

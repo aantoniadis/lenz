@@ -71,7 +71,7 @@ fn it_begins_on_the_asked_stop_which_alone_is_open() {
     none.hide();
     none.only_line();
     none.show_all();
-    assert_eq!(cells(&none, 80), Chart::default());
+    assert_eq!(cells(&none, 80), Chart { wide: 80., across: 80., ..Chart::default() });
 }
 
 #[test]

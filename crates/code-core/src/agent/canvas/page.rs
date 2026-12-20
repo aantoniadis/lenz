@@ -11,15 +11,17 @@ use crate::session::{CanvasCommand, CommandId};
 #[derive(Default)]
 pub struct Page {
     scroll: f32,
+    /// How far a map that is wider than the page is scrolled sideways.
+    across: f32,
     /// The stop last shown, and whether that was open: the page follows when it is another one.
     seen: Option<(String, bool)>,
-    /// How high that stop was, until the user scrolls: its code comes a moment after it opens.
+    /// How high that stop was with what it says, until the user scrolls: its code comes a moment after it opens.
     shown: Option<f32>,
     /// Where the pressed stop's top is on the page as it shows: there it stays when it opens.
     hold: Option<f32>,
-    /// A stop in sight and its top on the page: the stop the user is on, else the first. It stays there when those above it
-    /// grow or shrink, or are others. By its id, as another state of the canvas has other rows.
-    still: Option<(String, f32)>,
+    /// A stop in sight and its left and top on the page: the stop the user is on, else the first. It stays there when those
+    /// above it grow or shrink, or are others. By its id, as another state of the canvas has other rows.
+    still: Option<(String, [f32; 2])>,
     /// The stop the last press went to, for a second press on it.
     pressed: Option<usize>,
     kept: Option<(Kept, Rc<Chart>)>,
@@ -38,10 +40,17 @@ pub struct Placed {
     /// the last stop.
     pub high: f32,
     pub key: f32,
+    /// How far a map's stops and ways are scrolled sideways, and how far they can be.
+    pub across: f32,
+    pub most_across: f32,
 }
 
 /// The part of the pane the key may take for good.
 pub(super) const KEY: f32 = 0.15;
+/// The part of the pane where what a map's stop says begins to show; a map moves up for no more than that. And what shows
+/// of the map beside the stop the user goes to.
+const SAYS: f32 = 0.25;
+const FREE: f32 = 95.;
 
 /// What is at a point.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,24 +83,32 @@ impl Page {
     /// Where the page is in a body `high`, with `below` left free under it. It follows the user to another stop.
     pub fn place(&mut self, view: &CanvasView, chart: &Chart, high: f32, below: f32) -> Placed {
         let (at, id) = (view.at(), |row: usize| view.node(row).map(|n| n.id.as_str()));
+        let left = |stop: &StopBox| stop.side.map_or(0., |side| side[0]);
         let stays = chart.key_high <= high * KEY;
         let (high, after) = if stays { (high - chart.key_high, 0.) } else { (high, chart.key_high) };
         let most = ((chart.high + after).max(chart.side_high) + below - high).max(0.);
         let same = self.seen.as_ref().is_some_and(|(was, _)| Some(was.as_str()) == id(at));
         let seen = same && self.seen.as_ref().is_some_and(|(_, open)| *open == view.is_open(at));
         let held = self.hold.take();
-        if same && let Some((still, top)) = &self.still && let Some(stop) = chart.stops.iter().find(|s| id(s.row) == Some(still)) { self.scroll += stop.top - top; }
-        if let Some(stop) = chart.stops.iter().find(|s| s.row == at) && (!seen || self.shown.is_some_and(|high| high != stop.high)) {
-            self.shown = Some(stop.high);
+        if same && let Some((still, [was, top])) = &self.still && let Some(stop) = chart.stops.iter().find(|s| id(s.row) == Some(still)) {
+            self.across += left(stop) - was;
+            // A map that shows from its top goes on doing so.
+            if stop.side.is_none() || self.scroll > 0. { self.scroll += stop.top - top; }
+        }
+        let says = |stop: &StopBox| chart.cards.iter().find(|c| c.row == stop.row).map_or(stop.high, |card| card.top + card.high.min(high * SAYS) - stop.top);
+        if let Some(stop) = chart.stops.iter().find(|s| s.row == at) && (!seen || self.shown.is_some_and(|high| high != says(stop))) {
+            self.shown = Some(says(stop));
             if let Some(held) = held { self.scroll = stop.top - held; }
             // As little as it takes to show the stop, and its top where the body does not hold it.
-            self.scroll = self.scroll.max(stop.top + stop.high - high).min(stop.top - chart.lead);
+            self.scroll = self.scroll.max(stop.top + says(stop) - high).min(stop.top - chart.lead);
+            if let Some([left, right]) = stop.side { self.across = self.across.max(right + FREE - chart.wide).min(left - FREE); }
         }
         if !seen { self.seen = id(at).map(|id| (id.to_owned(), view.is_open(at))); }
-        self.scroll = self.scroll.clamp(0., most);
+        let most_across = (chart.across - chart.wide).max(0.);
+        (self.scroll, self.across) = (self.scroll.clamp(0., most), self.across.clamp(0., most_across));
         let mut sight = chart.stops.iter().filter(|s| s.top < self.scroll + high && s.top + s.high > self.scroll);
-        self.still = sight.clone().find(|s| s.row == at).or_else(|| sight.next()).and_then(|s| Some((id(s.row)?.to_owned(), s.top)));
-        Placed { scroll: self.scroll, most, side: self.scroll.min((chart.side_high + below - high).max(0.)), high, key: if stays { high } else { chart.high - self.scroll } }
+        self.still = sight.clone().find(|s| s.row == at).or_else(|| sight.next()).and_then(|s| Some((id(s.row)?.to_owned(), [left(s), s.top])));
+        Placed { scroll: self.scroll, most, side: self.scroll.min((chart.side_high + below - high).max(0.)), high, key: if stays { high } else { chart.high - self.scroll }, across: self.across, most_across }
     }
 
     /// Scrolls by so much, at most to `most`. Whether that moved it.
@@ -99,6 +116,12 @@ impl Page {
         let to = (self.scroll + by).clamp(0., most);
         self.shown = None;
         std::mem::replace(&mut self.scroll, to) != to
+    }
+
+    /// The same sideways, for a map.
+    pub fn scroll_across(&mut self, by: f32, most: f32) -> bool {
+        let to = (self.across + by).clamp(0., most);
+        std::mem::replace(&mut self.across, to) != to
     }
 
     /// Keeps only how far it is scrolled, while it does not show.
@@ -131,18 +154,20 @@ impl Page {
 }
 
 impl Chart {
-    /// The ground of a stop, from the lines to the end of its text's room.
-    pub fn ground(&self, stop: &StopBox) -> Area { let [left, right] = self.ground; Area { x: left, y: stop.top, w: right - left, h: stop.high } }
+    /// The ground of a stop, from the lines to the end of its text's room, or on a map its mark and its name.
+    pub fn ground(&self, stop: &StopBox) -> Area { let [left, right] = stop.side.unwrap_or(self.ground); Area { x: left, y: stop.top, w: right - left, h: stop.high } }
 
-    /// What is at a point and where that is, while the user is on stop `at`.
-    pub fn hit(&self, x: f32, y: f32, at: usize) -> Option<(Area, Hit)> {
+    /// What is at a point and where that is, while the user is on stop `at`. Of a map the stops are scrolled `across`, and what
+    /// they say under it is not: the place is then the page's.
+    pub fn hit(&self, x: f32, y: f32, across: f32, at: usize) -> Option<(Area, Hit)> {
         let over = |a: &Area| x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h;
-        let stop = self.stops.iter().find(|s| over(&self.ground(s)))?;
+        let ground = |stop: &StopBox| { let a = self.ground(stop); Area { x: a.x - if stop.side.is_some() { across } else { 0. }, ..a } };
+        let stop = self.stops.iter().chain(&self.cards).find(|s| over(&ground(s)))?;
         let control = stop.controls.iter().find(|c| over(&c.2)).map(|c| (c.2, Hit::Control(c.0)));
         if let Some(hit) = control.or_else(|| stop.back.iter().find(|b| over(&b.0)).map(|b| (b.0, Hit::Back(b.1)))) { return Some(hit); }
         let code = stop.plates.iter().filter(|p| p.1 == Plate::Code).map(|p| p.0.y);
         let said = stop.pieces.iter().filter(|p| matches!(p.face, Face::Reading | Face::Head)).map(|p| p.area.y);
         let text = code.chain(said).chain(stop.controls.iter().map(|c| c.2.y)).fold(f32::MAX, f32::min);
-        Some((self.ground(stop), if stop.row == at && y >= text { Hit::Inside(stop.row) } else { Hit::Stop(stop.row) }))
+        Some((ground(stop), if stop.row == at && y >= text { Hit::Inside(stop.row) } else { Hit::Stop(stop.row) }))
     }
 }

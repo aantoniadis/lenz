@@ -11,16 +11,23 @@ use super::super::{CanvasView, Drawn, Snippet, lines, marks, visible};
 use super::{STEPS, document};
 
 /// A window whose every column is 7.5 wide.
-struct Pixels;
+pub(super) struct Pixels;
 impl Measure for Pixels {
     fn width(&self, _: Face, text: &str) -> f32 { width(text) as f32 * 7.5 }
     fn wrap(&self, face: Face, text: &str, room: f32) -> Vec<Range<usize>> { Columns.wrap(face, text, (room / 7.5).floor()) }
 }
 
+/// The same window with its letters twice as large.
+pub(super) struct Wide;
+impl Measure for Wide {
+    fn width(&self, face: Face, text: &str) -> f32 { 2. * Pixels.width(face, text) }
+    fn wrap(&self, face: Face, text: &str, room: f32) -> Vec<Range<usize>> { Pixels.wrap(face, text, room / 2.) }
+}
+
 /// What a reader sees of `text`, without the spaces that a wrapped row may lose.
-fn bare(text: &str) -> String { visible(text).chars().filter(|c| !c.is_whitespace()).collect() }
-fn glued(pieces: &[Piece]) -> String { pieces.iter().map(|p| bare(&p.text)).collect() }
-fn over(a: &Area, b: &Area) -> bool { a.x + 0.01 < b.x + b.w && b.x + 0.01 < a.x + a.w && a.y + 0.01 < b.y + b.h && b.y + 0.01 < a.y + a.h }
+pub(super) fn bare(text: &str) -> String { visible(text).chars().filter(|c| !c.is_whitespace()).collect() }
+pub(super) fn glued(pieces: &[Piece]) -> String { pieces.iter().map(|p| bare(&p.text)).collect() }
+pub(super) fn over(a: &Area, b: &Area) -> bool { a.x + 0.01 < b.x + b.w && b.x + 0.01 < a.x + a.w && a.y + 0.01 < b.y + b.h && b.y + 0.01 < a.y + a.h }
 
 fn sound(v: &CanvasView, canvas: &Canvas, wide: f32, sheet: &Sheet, m: &dyn Measure, name: &str) -> Chart {
     let c = chart(v, wide, sheet, m);

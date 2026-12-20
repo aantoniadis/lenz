@@ -77,13 +77,13 @@ fn what_is_at_a_point_of_a_page() {
     let mut v = view(shop());
     v.select(0);
     let c = chart(&v, WIDE, &Sheet::cells(), &Columns);
-    let at = |a: &Area| { let (x, y) = middle(a); c.hit(x, y, v.at()).map(|h| h.1) };
+    let at = |a: &Area| { let (x, y) = middle(a); c.hit(x, y, 0., v.at()).map(|h| h.1) };
     for stop in &c.stops { assert_eq!(at(&stop.mark.area), Some(Hit::Stop(stop.row)), "on the lines"); }
     let open = &c.stops[0];
     assert_eq!(at(&open.pieces[0].area), Some(Hit::Stop(0)), "its title");
     assert_eq!(at(&open.controls[0].2), Some(Hit::Control(CommandId::OpenCanvasCode)));
     for stop in &c.stops { for (area, to) in &stop.back { assert_eq!(at(area), Some(Hit::Back(*to))); } }
-    assert!(c.hit(c.text[1] + 5., 0.5, 0).is_none() && c.hit(3., c.high + 5., 0).is_none());
+    assert!(c.hit(c.text[1] + 5., 0.5, 0., 0).is_none() && c.hit(3., c.high + 5., 0., 0).is_none());
 }
 
 #[test]

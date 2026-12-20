@@ -1,4 +1,5 @@
-//! Frame cost of a canvas: the window drawn without one, then with one of 15 stops and one at the limits, still and scrolled.
+//! Frame cost of a canvas: the window drawn without one, then with one of 15 stops, one at the limits and a map at its limit,
+//! still and scrolled.
 //! Run with `LENZ_PERF_JSON=1 cargo test --release -p code-gui --features test-support canvas_perf -- --ignored --nocapture`.
 use super::*;
 use super::companion::{shows, with_claude};
@@ -27,6 +28,11 @@ fn canvas_perf(cx: &mut TestAppContext) {
     draw(&mut v);
     let bare = frames(&mut v, |_, _| {});
     for canvas in [canvas_demo::canvas("usual", "How an item is added", 15, 18), canvas_demo::canvas("most", "All there can be", 120, 240)] { shows(&mut v, &f, &mut claude, &canvas); }
+    let mut map = canvas_demo::canvas("map", "A map of all there can be", 40, 80);
+    map["canvas"]["shape"] = "map".into();
+    map["canvas"]["lines"] = (0..7).map(|n| serde_json::json!({"id": format!("l{n}")})).collect();
+    for (n, way) in map["canvas"]["edges"].as_array_mut().unwrap().iter_mut().enumerate() { way["line"] = format!("l{}", n % 7).into(); }
+    shows(&mut v, &f, &mut claude, &map);
     let show = |v: &mut VisualTestContext, name: &str, stops: usize| {
         f.view.update(v, |r, cx| r.dispatch(Command::ShowCanvas(CanvasId(name.into())), cx));
         draw(v);
@@ -48,7 +54,11 @@ fn canvas_perf(cx: &mut TestAppContext) {
     assert!(f.view.read_with(&v, |r, _| r.session().state().canvas().is_some_and(|c| c.all_open())));
     let open = frames(&mut v, |_, _| {});
     let step = frames(&mut v, |v, n| run(v, CanvasCommand::Step(if n / 100 % 2 == 0 { Step::Next } else { Step::Back })));
+    let at = show(&mut v, "map", 40);
+    let map = frames(&mut v, |_, _| {});
+    let map_scroll = frames(&mut v, |v, n| { let by = px(if n / 100 % 2 == 0 { -40.0 } else { 40.0 }); v.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Pixels(gpui::point(by, by)), ..Default::default() }) });
+    let map_step = frames(&mut v, |v, n| run(v, CanvasCommand::Step(if n / 100 % 2 == 0 { Step::Next } else { Step::Back })));
     if std::env::var_os("LENZ_PERF_JSON").is_some() {
-        println!("{}", serde_json::json!({"schema": 2, "probe": "gui_canvas", "window": "1440x900", "draws": 300, "bare_frame_ms": bare, "canvas_layout_us": layout, "canvas_frame_ms": usual, "canvas_most_frame_ms": most, "canvas_open_frame_ms": open, "canvas_open_step_ms": step, "canvas_scroll_frame_ms": scroll}));
+        println!("{}", serde_json::json!({"schema": 3, "probe": "gui_canvas", "window": "1440x900", "draws": 300, "bare_frame_ms": bare, "canvas_layout_us": layout, "canvas_frame_ms": usual, "canvas_most_frame_ms": most, "canvas_open_frame_ms": open, "canvas_open_step_ms": step, "canvas_scroll_frame_ms": scroll, "canvas_map_frame_ms": map, "canvas_map_scroll_frame_ms": map_scroll, "canvas_map_step_ms": map_step}));
     }
 }
