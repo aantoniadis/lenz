@@ -113,7 +113,7 @@ fn a_map_holds_so_many_stops_in_each_of_its_states() {
     let (_d, code) = crate::agent::tests::project(&[("cart.rb", "class Cart\nend\n")]);
     let chain = |stops: usize| map(stops, 0, &(1..stops).map(|i| (i - 1, i, 0)).collect::<Vec<_>>());
     let take = |canvas: Canvas| Drawn::take(Drawing { id: "map".into(), canvas }, &code, &code).map(|d| d.steps());
-    assert_eq!(take(chain(MAX_STOPS)), Ok("40 steps".into()));
+    assert_eq!(take(chain(MAX_STOPS)), Ok("40 stops".into()));
     assert_eq!(take(chain(47)), Err("it has 47 stops, and a map holds at most 40; draw what belongs together as one stop, or two canvases".into()));
     let mut plan = chain(41);
     plan.states = serde_json::from_value(json!([{ "id": "now" }, { "id": "after" }])).unwrap();

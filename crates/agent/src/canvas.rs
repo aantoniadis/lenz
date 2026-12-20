@@ -25,7 +25,6 @@ const MAX_PROBLEMS: usize = 20;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Shape {
-    #[schemars(skip)]
     Map,
     #[default]
     Steps,
@@ -49,13 +48,14 @@ pub enum Kind {
 pub struct Canvas {
     #[serde(default = "version")]
     pub version: u32,
+    /// `steps`: one way through the code. `map`: several things that travel, side by side, each a line of its own.
     #[serde(default)]
     pub shape: Shape,
     pub title: String,
     /// For a change that is planned: first the code as it is now, then as it will be. The user switches between them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub states: Vec<State>,
-    /// What travels, when it is more than one thing; the main one first.
+    /// On a map: what travels, the main one first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lines: Vec<Line>,
     /// The id of the stop the question is about.
@@ -134,6 +134,7 @@ pub struct Edge {
     pub to: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// On a map: the id of the line it belongs to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -878,7 +879,7 @@ def checkout(cart):
     #[test]
     fn the_schema_offers_only_what_is_drawn() {
         let schema = schema().to_string();
-        for absent in ["\"hash\"", "\"map\"", "\"group\""] { assert!(!schema.contains(absent), "{absent} in {schema}"); }
-        for there in ["\"steps\"", "\"note\"", "\"lines\"", "\"asked\"", "\"before\"", "\"merged\"", "\"states\"", "\"in\""] { assert!(schema.contains(there), "{there}"); }
+        for absent in ["\"hash\"", "\"group\""] { assert!(!schema.contains(absent), "{absent} in {schema}"); }
+        for there in ["\"steps\"", "\"map\"", "\"data\"", "one way through the code", "several things that travel", "\"note\"", "\"lines\"", "\"asked\"", "\"before\"", "\"merged\"", "\"states\"", "\"in\""] { assert!(schema.contains(there), "{there}"); }
     }
 }

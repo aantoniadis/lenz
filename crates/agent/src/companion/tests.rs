@@ -347,7 +347,7 @@ fn the_tool_is_offered_as_claude_lists_it() {
     for said in [said, include_str!("lenz-sketch.md")] {
         for part in ["ask before you run any of their code", "once in a conversation", "what it would touch", "If you cannot ask, work them out and run nothing"] { assert!(said.contains(part), "{part}: {said}"); }
     }
-    for part in ["Follow one real case", "words only, no drawing", "- nodes: 3 to 12 steps", "`states`, Now and After", "no edit before the user agrees"] { assert!(said.contains(part), "{part}"); }
+    for part in ["Follow one real case", "words only, no drawing", "- nodes: 3 to 12 steps", "where they meet: a map", "- lines, on a map only", "every edge says its `line`", "`states`, Now and After", "no edit before the user agrees"] { assert!(said.contains(part), "{part}"); }
     assert_eq!(ask("tools/call", json!({ "name": "draw_canvas" }))["error"]["code"], -32602);
 }
 
@@ -402,7 +402,7 @@ mod on_disk {
         let example: serde_json::Value = serde_json::from_str(plan.split("```json\n").nth(1).unwrap().split("```").next().unwrap()).unwrap();
         let drawing = crate::canvas::read(&example["canvas"].to_string()).unwrap();
         assert_eq!(drawing.states.iter().map(|s| s.label.as_deref().unwrap()).collect::<Vec<_>>(), ["Now", "After"]);
-        assert!(plan.contains("Edit no file before they agree"));
+        assert!(plan.contains("Edit no file before they agree") && plan.contains("`shape` `map`"));
     }
 
     #[test]

@@ -559,7 +559,8 @@ colour. It has the same switch, commands, keys and key, which names its lines to
 - **Next and Previous** go along the first line to its end, then along the next one, in both. A stop on no line comes last.
 - **A hidden stop** leaves its place free in the GUI and closes up in the TUI; a line goes on past it where it leads on to another stop.
 
-An agent cannot draw a map yet, nor one method's cases; a file may hold a map.
+An agent draws a map where several things travel; it opens as a canvas, not as a Walkthrough, since side by side is the point
+of it. Show in Files walks it all the same. One method's cases are refused for now.
 
 Parity gaps of the canvas, none of them in what it can do: the TUI has a map as a list, as above; it draws everything in the terminal's own font,
 where the GUI sets titles in IBM Plex Sans and the agent's words in Literata; it has no rounded cards and no outline

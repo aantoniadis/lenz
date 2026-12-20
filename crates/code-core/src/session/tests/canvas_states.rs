@@ -3,8 +3,8 @@
 use super::canvas::{cart, colours, draw, edit, here, on, run, save_as, seen, select, show};
 use super::companion::{until, F};
 use super::*;
-use crate::agent::canvas::{CanvasView, Here, Step};
-use crate::session::canvas_demo::split;
+use crate::agent::canvas::{CanvasId, CanvasView, Here, Step};
+use crate::session::canvas_demo::{checkout, split};
 use crate::session::{CanvasCommand, ClaudeStatus, WalkCommand};
 use crate::terminal::Command as T;
 use lenz_agent::canvas::Change;
@@ -121,6 +121,35 @@ fn a_walkthrough_beside_its_canvas_ends_with_the_switch() {
     assert!(walks(&f.s));
     run(&mut f.s, NEXT);
     assert!(!walks(&f.s));
+}
+
+#[test]
+fn a_map_opens_as_a_canvas_and_stays_where_the_user_walks_it() {
+    let mut f = cart();
+    f.s.dispatch(Command::Terminal(T::New));
+    until(&mut f.s, |s| s.state().terminal().active().is_some_and(|t| t.running()));
+    let (said, refused) = f.shows(checkout());
+    assert!(!refused && said.starts_with("Shown in Lenz: 10 stops in 2 files, in the states Now and After; the user sees Now first."), "{said}");
+    assert_eq!(f.s.state.messages.last().map(|m| &**m), Some("Claude shows \"Splitting Orders#create\": 10 stops, Now and After"));
+
+    // Without a plan too: side by side is the point of it.
+    let mut plain = checkout();
+    plain["id"] = json!("plain");
+    plain["canvas"].as_object_mut().unwrap().remove("states");
+    for (part, keep) in [("nodes", "after"), ("edges", "after")] {
+        let all = plain["canvas"][part].as_array_mut().unwrap();
+        all.retain(|one| one["states"][0] != keep);
+        for one in all { let one = one.as_object_mut().unwrap(); one.remove("states"); one.remove("in"); }
+    }
+    let (said, refused) = f.shows(plain.clone());
+    assert!(!refused && said.starts_with("Shown in Lenz: 10 stops in 2 files."), "{said}");
+    let opened = |s: &Session| s.state().canvas_active() && s.state().canvas_view(&CanvasId("plain".into())).is_some() && s.state().walk_head(0).is_none() && s.state().terminal().focused();
+    assert!(opened(&f.s) && seen(&f.s).canvas().title == "Splitting Orders#create" && seen(&f.s).states().is_empty());
+    // Who walks it in the files goes on there when it is drawn again.
+    f.s.dispatch(Command::Walk(WalkCommand::ShowInFiles));
+    settle(&mut f.s, |s| s.state().loading().is_none() && s.state().walk_head(0).is_some());
+    f.shows(plain);
+    assert!(f.s.state().walk_head(0).is_some());
 }
 
 #[test]

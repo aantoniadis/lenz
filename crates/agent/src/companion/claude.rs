@@ -39,12 +39,14 @@ If you cannot ask, work them out and run nothing. A drawing without values needs
 Use the smallest form that answers:
 - One or two places: words only, no drawing.
 - A way through the code: steps, with `edges`.
+- Several things that travel, such as an order and its money, and where they meet: a map.
 - Separate findings: notes, without `edges`.
 - One function with the values of one case: a sketch, one node for each line that runs, with its `value`.
-- A change that is not made yet: steps with two `states`, Now and After, and no edit before the user agrees.
-`canvas` has the shape `steps`.
+- A change that is not made yet: steps or a map with two `states`, Now and After, and no edit before the user agrees.
+`canvas` has the `shape` `steps` or `map`.
 - nodes: 3 to 12 steps in the order the user should read them. `at`: the file, `name` (the function or type the lines define or lie in), and `lines` [first, last] as saved: the 1 to 9 lines that matter. `title`: at most 8 words. `text`: one or two plain sentences that say what the code cannot. `value`: one example as the language prints it, where it helps.
 - edges: `from`, `to` in the order it runs, with a short `label` where the way has a condition. `at`: the line that leads on to the next step, such as the call, the branch or the assignment. Lenz draws a way solid when it finds the next step called there, else hollow. A check that can end the path early has an edge to its outcome, a node of `kind` note without `at`.
+- lines, on a map only: what travels, 2 to 5 of them, the main one first, each with `id` and `label`. Then every edge says its `line`. A map takes up to 25 nodes. A table, a queue or another service is a node of `kind` data without `at`.
 - Separate findings, such as places with the same mistake, have no edges.
 - states: the first is the code as it is. A node that changes says in `in`, by the id of the later state, its new `text` and `code`; a new one has `states` and `code` but no `at`; one that goes away has `states` with the first only.
 Show again under the same `id` to change it. Lenz checks every place and answers with what to fix. The steps hold the explanation: afterwards answer in a few sentences, without repeating them.";

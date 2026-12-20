@@ -169,12 +169,12 @@ impl Drawn {
         format!("Shown in Lenz: {}{of}{states}.{}Show again under the same id to change it.", self.count(), self.confirmed(doubts))
     }
 
-    /// `6 steps`, without those that only say how another one ends, and the states there are.
+    /// `6 steps`, or stops on a map, without those that only say how another one ends, and the states there are.
     pub fn steps(&self) -> String { [self.count(), self.view.states().join(" and ")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ") }
 
     /// With no way between them they are notes.
     fn count(&self) -> String {
-        let (n, what) = (self.view.rows(), if self.view.canvas.edges.is_empty() { "note" } else { "step" });
+        let (n, what) = (self.view.rows(), if self.view.canvas.edges.is_empty() { "note" } else if self.view.canvas.shape == Shape::Map { "stop" } else { "step" });
         format!("{n} {what}{}", if n == 1 { "" } else { "s" })
     }
 
