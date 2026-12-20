@@ -5,7 +5,8 @@ use super::*;
 use code_core::agent::canvas::{CanvasId, Here, Step};
 use code_core::session::canvas_demo::{self, CART, ORDERS};
 use code_core::session::{CanvasCommand, ClaudeFolders, ClaudeStatus, StandInClaude};
-use code_core::terminal::Panel;
+use code_core::terminal::{Panel, Side};
+use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
@@ -439,6 +440,64 @@ fn agents_run_in_a_panel_of_their_own_alike_in_both_adapters(cx: &mut TestAppCon
     assert_eq!((off.shown, &off.tabs[0], off.tabs[1].len()), ([true, false], &vec!["Claude Code 2".to_owned(), "Terminal 1".to_owned()], 0));
     p.run(CommandId::AiFeatures);
     assert_eq!(panels(&p), off);
+    assert_eq!(p.files(), before, "no file changed");
+}
+
+/// The agents' panel moved and dragged in both: the same side and the same columns, with the agent still typed to there.
+#[gpui::test]
+fn the_agent_panel_moves_and_drags_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let mut p = pair(cx, &[("cart.rb", CART), ("orders.rb", ORDERS)], "cart.rb");
+    let before = p.files();
+    p.command(CommandId::StartClaudeCode);
+    // As many columns in the window as in the terminal.
+    let char_w = p.gui.read_with(&p.visual, |v, _| v.agent_panel_for_test().unwrap().1);
+    p.visual.simulate_resize(gpui::size(gpui::px(120.0 * char_w + 1.0), gpui::px(640.0)));
+    p.draw();
+    let dock = |p: &Pair| p.both(|s| s.state().agent_dock());
+    let says = |text: &'static str| move |s: &Session| s.state().terminal().view(Panel::Agents).active().and_then(|t| t.frame()).is_some_and(|f| f.cells.iter().map(|c| c.text.as_str()).collect::<String>().contains(text));
+    assert_eq!(dock(&p), Some((Side::Right, 40)));
+    p.settle("Claude Code", |s| s.state().terminal().view(Panel::Agents).active().is_some_and(|t| t.frame().is_some()));
+
+    // Its edge dragged `by` columns; every panel starts where it is painted.
+    let drag = |p: &mut Pair, by: i16| {
+        let (b, char_w) = p.gui.read_with(&p.visual, |v, _| v.agent_panel_for_test().unwrap());
+        let (area, left) = (p.tui.layout.agents.area, f32::from(b.left()) <= 0.0);
+        assert_eq!(left, area.x == 0);
+        let from = gpui::point(if left { b.right() - gpui::px(2.0) } else { b.left() + gpui::px(2.0) }, gpui::px(300.0));
+        let to = from + gpui::point(gpui::px(f32::from(by) * char_w), gpui::px(0.0));
+        p.visual.simulate_mouse_down(from, gpui::MouseButton::Left, Default::default());
+        p.visual.simulate_mouse_move(to, gpui::MouseButton::Left, Default::default());
+        p.visual.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
+        let x = if left { area.right() } else { area.x - 1 };
+        for (kind, column) in [(MouseEventKind::Down(MouseButton::Left), x), (MouseEventKind::Drag(MouseButton::Left), x.saturating_add_signed(by)), (MouseEventKind::Up(MouseButton::Left), x.saturating_add_signed(by))] {
+            p.tui.handle(Event::Mouse(MouseEvent { kind, column, row: 15, modifiers: KeyModifiers::NONE }));
+        }
+        p.draw();
+    };
+    drag(&mut p, -8);
+    assert_eq!(dock(&p), Some((Side::Right, 48)));
+
+    // Left from the button's own menu, and further there.
+    p.run(CommandId::MoveAgentPanel);
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(dock(&p), Some((Side::Left, 48)));
+    drag(&mut p, 6);
+    assert_eq!(dock(&p), Some((Side::Left, 54)));
+    p.command(CommandId::NarrowAgentPanel);
+    assert_eq!(dock(&p), Some((Side::Left, 50)));
+    p.run(CommandId::FocusAgent);
+    p.typed("hello");
+    p.settle("the agent's answer", says("hello"));
+
+    // Closed and opened again it stands where it stood; at the bottom it has no side.
+    p.run(CommandId::ShowAgentPanel);
+    assert_eq!(dock(&p), None);
+    p.run(CommandId::ShowAgentPanel);
+    assert_eq!(dock(&p), Some((Side::Left, 50)));
+    p.command(CommandId::AgentPanelBottom);
+    assert_eq!((dock(&p), p.both(|s| s.state().layout().agent_side)), (None, Side::Bottom));
+    p.command(CommandId::AgentPanelRight);
+    assert_eq!(dock(&p), Some((Side::Right, 50)));
     assert_eq!(p.files(), before, "no file changed");
 }
 

@@ -89,7 +89,8 @@ the reason, and **Status details…** in F10 shows the full message.
 ## Claude Code and pi
 
 With **AI Features** on, Claude Code or pi in Lenz's terminal and Lenz work together: choose **Start Claude Code** or **Start
-pi**, which run it in the agent panel beside this one, or type `claude` in a shell. It hears of the lines you select, in every project and without another question, and can show code in your files, step
+pi**, which run it in the agent panel, or type `claude` in a shell. That panel stands at the right of the window at first; **Move** in its
+heading places it left, right or at the bottom beside this one. The agent hears of the lines you select, in every project and without another question, and can show code in your files, step
 by step. See [AI features](../tui.md#ai-features). Other programs, Codex and a `pi` you type yourself among them, run as in any terminal.
 
 ## Paste a file path

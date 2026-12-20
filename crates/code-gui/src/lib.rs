@@ -5108,9 +5108,10 @@ impl ReaderView {
         if ev.pressed_button != Some(MouseButton::Left) {
             self.dragging = false; // released (perhaps outside the window)
         }
-        if self.terminal_drag_move(ev, cx) { return; }
+        // Before the terminals' panels take the pointer: what it left in the text goes out.
         self.hover_link(window, x, y, ev.modifiers.control || ev.modifiers.platform, cx);
         self.rest_pointer(window, ev, cx);
+        if self.terminal_drag_move(ev, cx) { return; }
         #[cfg(feature = "ai")]
         let walk = self.over_walk(ev.position);
         #[cfg(not(feature = "ai"))]
@@ -6236,6 +6237,10 @@ impl ReaderView {
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub fn status_message_for_test(&self) -> (Bounds<Pixels>, String) { self.status_segments().1 }
+    /// Where the agents' panel is in the window, and the width of a column.
+    #[cfg(all(feature = "test-support", feature = "ai"))]
+    #[doc(hidden)]
+    pub fn agent_panel_for_test(&self) -> Option<(Bounds<Pixels>, f32)> { Some((self.global(self.terminal_layout(code_core::terminal::Panel::Agents)?.bounds), self.char_w)) }
     /// Where the status bar's Commands button is painted, in the view's own coordinates.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]

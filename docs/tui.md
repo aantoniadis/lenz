@@ -408,10 +408,15 @@ permissions; Lenz changes none of them. The same in both adapters:
   tests. Each start opens it and runs a new one. The panel's `+` (**Start Agent…**) asks which, and while the panel is empty it
   has a button for each, with the agent's icon and name (`✻` and `π` in the TUI, which draws no logos). One that is not on the `PATH` is dimmed and says so. The tabs have the agent's name: `Claude Code`,
   then `Claude Code 2`, and for pi its model too, `pi · <model>`. One that has ended makes room for the next. **Show / Hide Agent
-  Panel** and **Focus Agent** are in both command menus. With both panels open they stand side by side at the bottom, half each
-  and of one height; below 100 columns only the one you used last shows. Next, Previous, Close and Stop are about the panel
+  Panel** and **Focus Agent** are in both command menus. Next, Previous, Close and Stop are about the panel
   you used last, or the other while that one is empty, and the buttons of a heading about their own. A `claude` you type in a shell stays in the Terminal panel.
   When you turn AI Features off the panel goes, and the agents that run go on in the Terminal panel.
+- **Where the panel stands.** At the right at first, a third of the window wide and as high as the window; the files, the
+  results and the Terminal panel share the rest. **Move** in its heading (`⇄` where the heading is narrow) and **Move Agent
+  Panel Left**, **Right** and **to the Bottom** place it. At a side you drag its edge, or use **Make Agent Panel Wider** and
+  **Narrower**, four columns a step; it keeps at least 30 columns and leaves 40 to the rest. Lenz Code remembers the place and the
+  width. At the bottom it stands beside the Terminal panel, half each and of one height. In a window below 100 columns it is at the
+  bottom wherever you put it, and there only the panel you used last shows.
 
 - **The status bar** says `Agent: not connected`, or of the one you used last `Claude: ready` or `pi: working`, and `new
   Walkthrough` or `new canvas` with the name of the one that drew it until you have opened what it showed while you were in the editor. A press opens what is new, else it goes to the agent you used last,
@@ -529,6 +534,8 @@ the end:
   stop's code and edit it, draw it again under the same name, close it, open it again, and open another folder.
 - A canvas as a file: save it from the command menu, open the file, change it on disk, go to its text and back, and open one
   that Lenz cannot show.
+- The agent panel: start, switch and close agents beside a shell; move the panel to each side and the bottom, drag its edge, step
+  its width, type to the agent there, hide it and show it again.
 
 Clicks, the wheel, tiny windows, a dialog over the canvas and both themes are covered by each adapter's own tests. No behaviour
 gap was found beyond the presentation differences named above. Two ignored tests run the installed Claude Code and the installed

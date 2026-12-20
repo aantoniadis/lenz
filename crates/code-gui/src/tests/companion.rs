@@ -337,6 +337,59 @@ fn gui_the_agent_panel_stands_at_the_side_it_is_moved_to(cx: &mut TestAppContext
     assert_eq!(std::fs::read_to_string(root.join("cart.txt")).unwrap(), "one\ntwo\nthree\nfour\n");
 }
 
+/// Two projects side by side in one window, with the panel at the left of one and at the right of the other: each within its own
+/// column, and a click goes where it is painted.
+#[gpui::test]
+fn gui_the_agent_panel_stands_in_its_own_project(cx: &mut TestAppContext) {
+    let f = fixture_setup(cx, Some(("alpha.txt", b"one\ntwo\nthree\n")), &[], true);
+    settle(cx, &f, active_is("alpha.txt"));
+    let host = f.window.downcast::<ProjectsWindow>().unwrap();
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(2600.0), px(600.0))); draw(&mut v);
+    choose_menu_command(&mut v, &f, CommandId::NewProjectTab);
+    cx.run_until_parked();
+    let mut v = VisualTestContext::from_window(f.window, cx); draw(&mut v);
+    let views = host.update(&mut v, |h, _, _| h.views().to_vec()).unwrap();
+    let toggle = v.debug_bounds("project-layout").unwrap();
+    v.simulate_click(toggle.center(), Modifiers::default()); draw(&mut v);
+    for (at, (view, side)) in views.iter().zip([CommandId::AgentPanelLeft, CommandId::AgentPanelRight]).enumerate() {
+        let runtime = f.dir.path().join(format!("run{at}"));
+        std::fs::create_dir_all(&runtime).unwrap();
+        view.update_in(&mut v, |r, window, cx| {
+            r.session.set_claude_folders(ClaudeFolders { claude: None, runtime });
+            r.dispatch(Command::SetAiFeatures(true), cx);
+            for id in [CommandId::ShowAgentPanel, side] { r.run(id, window, cx); }
+        });
+        draw(&mut v);
+    }
+    let columns = host.update(&mut v, |h, _, _| h.columns.clone()).unwrap();
+    let panel = |v: &VisualTestContext, at: usize| views[at].read_with(v, |r, _| r.terminal_layout(Panel::Agents).map(|l| r.global(l.bounds)));
+    let [left, right] = [0, 1].map(|at| panel(&v, at).unwrap());
+    assert_eq!((left.origin, left.bottom(), right.origin.y, right.bottom_right()), (columns[0].1.origin, columns[0].1.bottom(), columns[1].1.top(), columns[1].1.bottom_right()));
+    assert!(left.right() < columns[0].1.right() && right.left() > columns[1].1.left());
+
+    let text = views[0].read_with(&v, |r, _| r.global(r.panes[0].text).origin + point(px(r.panes[0].gutter() + 5.0), px(line_h() * 1.5)));
+    v.simulate_click(text, Modifiers::default()); draw(&mut v);
+    assert_eq!(views[0].read_with(&v, |r, _| r.session().status_position()), "2:1");
+    let hide = views[1].read_with(&v, |r, _| r.global(r.terminal_layout(Panel::Agents).unwrap().buttons[0].0).center());
+    v.simulate_click(hide, Modifiers::default()); draw(&mut v);
+    assert_eq!((panel(&v, 0), panel(&v, 1)), (Some(left), None));
+}
+
+/// A name lit as a link goes out when the pointer leaves it for the panel beside the text.
+#[gpui::test]
+fn gui_a_link_does_not_stay_lit_behind_the_agent_panel(cx: &mut TestAppContext) {
+    let (f, _) = project_with(cx, &[("cart.rs", "fn cart() {}\n")], "cart.rs");
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1200.0), px(700.0))); draw(&mut v);
+    f.view.update_in(&mut v, |r, window, cx| r.run(CommandId::ShowAgentPanel, window, cx)); draw(&mut v);
+    // Lit as a language server's answer lights it.
+    f.view.update(&mut v, |r, _| r.link = Some((0, 3..7)));
+    let panel = f.view.read_with(&v, |r, _| r.terminal_layout(Panel::Agents).unwrap().bounds.center());
+    v.simulate_mouse_move(panel, None, Modifiers::control());
+    assert!(f.view.read_with(&v, |r, _| r.link.is_none()));
+}
+
 /// At its narrowest the panel's heading still names the agent in front, and why one cannot start stands below its button.
 #[gpui::test]
 fn gui_the_narrowest_agent_panel_can_be_read(cx: &mut TestAppContext) {

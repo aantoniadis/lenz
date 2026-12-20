@@ -110,7 +110,7 @@ medians were **2.33/10.45 ms**; see [validation results and frontend measurement
 - **Read** syntax-highlighted text, images and rendered Markdown. Toggle source/preview
   with `Ctrl+Shift+V`, soft wrap with `Alt+Z`, and search with `Ctrl+F`.
 - **See how code works, shown by Claude Code or pi**, off until you turn on **AI Features** in the application menu: run your own
-  Claude Code or pi in Lenz's terminal, ask "how does checkout work? show me", and the steps appear in your files, with a note beside
+  Claude Code or pi in a panel at the left, the right or the bottom of the window, ask "how does checkout work? show me", and the steps appear in your files, with a note beside
   each, or as a canvas in a tab of its own, which you can save as a file and open again. A way between two steps is solid where Lenz finds it in the code and hollow where
   only the agent says so. The agent hears what you select, the errors and which files have unsaved edits. See the
   [guide](docs/tui.md#ai-features), which covers both apps.
