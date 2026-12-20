@@ -456,6 +456,36 @@ impl Canvas {
         Checked { solid, fresh, pins }
     }
 
+    /// The ways to look at again, each with what is missing: those that lead from one function into another one that is not
+    /// named on their line, nor its type, by whose name a constructor is called. Not a way back to the function that called, and
+    /// none where Lenz cannot tell the functions. What is named there is no doubt, even if Lenz cannot tell which one is meant.
+    pub fn doubts(&self, checked: &Checked, snapshot: &dyn Snapshot, evidence: &dyn Evidence) -> Vec<String> {
+        let mut files: HashMap<&str, Option<Vec<Declared>>> = HashMap::new();
+        for at in self.nodes.iter().filter_map(|n| n.at.as_ref()).chain(self.edges.iter().filter_map(|e| e.at.as_ref())) {
+            files.entry(&at.file).or_insert_with(|| evidence.declared(&at.file));
+        }
+        // The function or type around the last line of a place, which may begin with the comment above it.
+        let around = |at: &At| files.get(at.file.as_str())?.as_ref().map(|all| {
+            all.iter().filter(|d| !d.constant && d.lines.start <= at.lines[1] && at.lines[1] <= d.lines.end).min_by_key(|d| d.lines.end - d.lines.start)
+        });
+        let holds = |a: &Declared, b: &Declared| a.lines.start <= b.lines.start && b.lines.end <= a.lines.end;
+        let stop = |id: &str| self.nodes.iter().find(|n| n.id == id);
+        let said = |node: &Node| node.title.clone().or_else(|| Some(node.at.as_ref()?.name.clone()?)).unwrap_or_else(|| node.id.clone());
+        self.edges.iter().zip(&checked.solid).enumerate().filter(|(_, (_, solid))| !**solid).filter_map(|(i, (edge, _))| {
+            let (from, to) = (stop(&edge.from)?, stop(&edge.to)?);
+            let (leads, next) = (edge.at.as_ref().or(from.at.as_ref())?, to.at.as_ref()?);
+            from.at.as_ref()?;
+            let (here, there) = (around(leads)?, around(next)??);
+            if leads.file == next.file && here.is_some_and(|here| holds(here, there) || holds(there, here)) { return None; }
+            let names = |file: &str, [start, end]: [u32; 2], name: &str| Some(span(&snapshot.text(file)?.lines().collect::<Vec<_>>(), start, end)?.iter().any(|l| parts(name).iter().any(|part| mentions(l, part))));
+            let [start, end] = leads.lines;
+            if names(&leads.file, leads.lines, &there.name)? { return None; }
+            if let Some(here) = here && names(&next.file, [there.lines.start, there.lines.end], &here.name)? { return None; }
+            let which = if start == end { format!("line {start}") } else { format!("lines {start}-{end}") };
+            Some(format!("edges[{i}], {} to {}: no call of {} on {which} of {}", said(from), said(to), short_name(&there.name), leads.file))
+        }).collect()
+    }
+
     /// Brings what `known` says of the stops up to date with edits to the files `of` names.
     pub fn refresh(&self, known: &mut Checked, of: &dyn Fn(&str) -> bool, snapshot: &dyn Snapshot) {
         let mut check = Check::new(snapshot);
@@ -692,6 +722,45 @@ def checkout(cart):
         });
         assert_eq!(solid(&handed), [true, false], "the value is assigned there, and not passed");
         assert_eq!(checked(&good()).unwrap().canvas.checked(&files(), &NoEvidence).solid, [false, false]);
+    }
+
+    #[test]
+    fn a_way_into_another_function_without_its_call_is_in_doubt() {
+        /// Knows what the files declare; of the calls it finds only those it is told to.
+        struct Known(bool);
+        impl Evidence for Known {
+            fn declared(&self, file: &str) -> Option<Vec<Declared>> {
+                Index(files()).declared(file).or_else(|| (file == "shop/checkout.py").then(|| vec![Declared { name: "checkout".into(), lines: Lines { start: 1, end: 4 }, constant: false }]))
+            }
+            fn calls(&self, from: &Anchor, to: &Anchor, name: &str) -> bool { self.0 && Index(files()).calls(from, to, name) }
+        }
+        let doubts_by = |doc: &Json, evidence: &dyn Evidence| { let canvas = checked(doc).unwrap().canvas; canvas.doubts(&canvas.checked(&files(), evidence), &files(), evidence) };
+        let doubts = |doc: &Json| doubts_by(doc, &Known(true));
+        let none: [String; 0] = [];
+        assert_eq!(doubts(&good()), none, "the call is there, and the note has no code");
+        let wrong = |line: u32| with(|c| c["edges"][0]["at"]["lines"] = json!([line, line]));
+        assert_eq!(doubts(&wrong(3)), ["edges[0], checkout to Cart.total: no call of total on line 3 of shop/checkout.py"]);
+        let without = with(|c| { c["nodes"][0]["at"]["lines"] = json!([3, 4]); c["edges"][0].as_object_mut().unwrap().remove("at"); });
+        assert_eq!(doubts(&without), ["edges[0], checkout to Cart.total: no call of total on lines 3-4 of shop/checkout.py"], "without `at`, the first stop's own lines");
+        assert_eq!(doubts_by(&good(), &NoEvidence), none, "Lenz cannot tell in which function a line is");
+        assert_eq!(doubts_by(&good(), &Known(false)), none, "the call is written there, and Lenz cannot tell which total it means");
+        let (canvas, mut project) = (checked(&wrong(3)).unwrap().canvas, files());
+        project.edit("shop/checkout.py", "charge(amount)", "Cart(amount)");
+        assert_eq!(canvas.doubts(&canvas.checked(&project, &NoEvidence), &project, &Known(false)), none, "a constructor is called by its type's name");
+
+        // Two stops, on those lines of those files.
+        let way = |from: (&str, [u32; 2]), to: (&str, [u32; 2])| with(|c| {
+            c["nodes"] = json!([{ "id": "a", "title": "First", "at": { "file": from.0, "lines": from.1 } }, { "id": "b", "title": "Second", "at": { "file": to.0, "lines": to.1 } }]);
+            c["edges"] = json!([{ "from": "a", "to": "b" }]);
+        });
+        let (cart, checkout) = ("shop/cart.py", "shop/checkout.py");
+        assert_eq!(doubts(&way((cart, [5, 5]), (cart, [6, 6]))), none, "inside one function nothing is called");
+        assert_eq!(doubts(&way((cart, [3, 3]), (cart, [8, 10]))), none, "a class and its method");
+        assert_eq!(doubts(&way((cart, [5, 5]), (cart, [13, 13]))), ["edges[0], First to Second: no call of price on line 5 of shop/cart.py"]);
+        assert_eq!(doubts(&way((cart, [10, 10]), (cart, [12, 13]))), none, "line 10 calls price, though the stop does not name it");
+        assert_eq!(doubts(&way((cart, [13, 13]), (cart, [10, 10]))), none, "back to the function that called");
+        assert_eq!(doubts(&way((cart, [10, 10]), (cart, [1, 1]))), none, "a constant is no function");
+        assert_eq!(doubts_by(&way((cart, [10, 10]), (checkout, [3, 3])), &Index(files())), none, "nothing is known of that file");
     }
 
     #[test]

@@ -31,6 +31,8 @@ pub enum Step {
     Last,
 }
 
+/// Doubtful ways an agent is told of at once.
+const MAX_DOUBTS: usize = 5;
 /// Canvases a window keeps.
 pub const MAX_CANVASES: usize = 16;
 /// A name of so many letters tells less than the stop itself.
@@ -64,11 +66,11 @@ impl Drawn {
         self.checked = new.checked;
     }
 
-    /// What Claude Code is told of it.
-    pub fn shown(&self) -> String {
+    /// What the agent is told of it; `doubts` are the ways to look at again ([`Canvas::doubts`]).
+    pub fn shown(&self, doubts: &[String]) -> String {
         let files: HashSet<&str> = self.view.canvas.nodes.iter().filter_map(|n| n.at.as_ref()).map(|at| at.file.as_str()).collect();
         let of = match files.len() { 0 => String::new(), 1 => " in 1 file".into(), n => format!(" in {n} files") };
-        format!("Shown in Lenz: {}{of}.{} Show again under the same id to change it.", self.steps(), self.confirmed())
+        format!("Shown in Lenz: {}{of}.{}Show again under the same id to change it.", self.steps(), self.confirmed(doubts))
     }
 
     /// `6 steps`, without those that only say how another one ends; with no way between them they are notes.
@@ -77,19 +79,24 @@ impl Drawn {
         format!("{n} {what}{}", if n == 1 { "" } else { "s" })
     }
 
-    /// What the project confirms of it, and what it lacks, each with a space before it.
-    fn confirmed(&self) -> String {
+    /// What the project confirms of it, and what it lacks, with a space or a line's end around it.
+    fn confirmed(&self, doubts: &[String]) -> String {
         let (solid, ways) = (self.checked.solid.iter().filter(|solid| **solid).count(), self.checked.solid.len());
         let confirms = match ways {
             0 => String::new(),
             _ if solid == ways => " Lenz confirms every way.".into(),
-            _ => format!(" Lenz confirms {solid} of {ways} ways; the others are drawn hollow."),
+            _ if doubts.is_empty() => format!(" Lenz confirms {solid} of {ways} ways; the others are drawn hollow. That is right where no call leads on, as between lines of one function."),
+            _ => format!(" Lenz confirms {solid} of {ways} ways. It finds no call for these. Look at each line once more, then correct it or leave it: \
+Lenz cannot see a call through a variable, an event or a framework."),
         };
         // An outcome has no code; of the other stops most should lead to theirs.
         let stops = || self.view.canvas.nodes.iter().filter(|n| n.kind != Kind::Note);
         let (all, linked) = (stops().count(), stops().filter(|n| n.at.is_some() || n.code.is_some()).count());
         let links = if linked * 2 < all { format!(" Only {linked} of {all} stops say where their code is: give the others `at`, so that the user can go there.") } else { String::new() };
-        confirms + &links
+        let mut named: Vec<String> = if solid == ways { Vec::new() } else { doubts.iter().take(MAX_DOUBTS).map(|way| format!("- {way}\n")).collect() };
+        if !named.is_empty() && doubts.len() > MAX_DOUBTS { named.push(format!("- and {} more\n", doubts.len() - MAX_DOUBTS)); }
+        let list = if named.is_empty() { " ".into() } else { format!("\n{}", named.concat()) };
+        confirms + &links + &list
     }
 }
 

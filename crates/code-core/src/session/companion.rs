@@ -351,10 +351,12 @@ impl Session {
         let Some((project, mut code)) = self.state.project.as_ref().map(Project::generation).zip(self.agent_workspace()) else { return reply.send(Err(NO_FOLDER.into())) };
         let tx = self.tx.clone();
         self.jobs.submit(Priority::Visible, move || {
-            let drawn = code.saved(|saved| canvas::check(&drawing.to_string(), saved, saved))
-                .and_then(|drawing| Drawn::take(drawing, &code, &code).map_err(|why| canvas::Refusal(vec![why])));
+            let drawn = code.saved(|saved| canvas::check(&drawing.to_string(), saved, saved).map(|drawing| {
+                let doubts = drawing.canvas.doubts(&drawing.canvas.checked(saved, saved), saved, saved);
+                (drawing, doubts)
+            })).and_then(|(drawing, doubts)| Ok((Drawn::take(drawing, &code, &code).map_err(|why| canvas::Refusal(vec![why]))?, doubts)));
             match drawn {
-                Ok(drawn) => { let _ = tx.send_blocking(Completion::Shown { project, by, drawn: Box::new(drawn), reply }); }
+                Ok((drawn, doubts)) => { let _ = tx.send_blocking(Completion::Shown { project, by, said: drawn.shown(&doubts), drawn: Box::new(drawn), reply }); }
                 Err(refusal) => reply.send(Err(refusal.to_string())),
             }
         });
@@ -362,10 +364,10 @@ impl Session {
 
     /// Keeps what an agent shows, and says so. While the user is in the terminal its first step opens; one who is in the editor
     /// keeps their place.
-    pub(super) fn claude_shows(&mut self, project: u64, by: Agent, drawn: Drawn, reply: Reply<Result<String, String>>) -> Effect {
+    pub(super) fn claude_shows(&mut self, project: u64, by: Agent, drawn: Drawn, said: String, reply: Reply<Result<String, String>>) -> Effect {
         if self.state.project.as_ref().map(Project::generation) != Some(project) { reply.send(Err(ANOTHER.into())); return Effect::default(); }
         if self.companion.door.is_none() { reply.send(Err(OFF.into())); return Effect::default(); }
-        reply.send(Ok(drawn.shown()));
+        reply.send(Ok(said));
         let news = format!("{} shows \"{}\": {}", by.name(), one_row(&drawn.view.canvas().title), drawn.steps());
         let id = drawn.id.clone();
         self.state.keep_drawn(drawn);

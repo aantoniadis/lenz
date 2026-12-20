@@ -756,6 +756,25 @@ fn claudes_drawing_shows_as_a_canvas() {
 }
 
 #[test]
+fn the_answer_names_the_ways_to_look_at_again() {
+    let mut f = paid();
+    let (said, _) = f.shows(steps("paid", "How a cart is paid", &FLOW));
+    assert!(said.contains("Lenz confirms 0 of 2 ways; the others are drawn hollow. That is right where no call leads on, as between lines of one function. Show again"), "a call the steps do not name, and the way back: {said}");
+    let wrong = || steps("wrong", "Not how it is paid", &[("items", "checkout.py", 2), ("done", "checkout.py", 7), ("price", "pricing.py", 4)]);
+    let named = "Shown in Lenz: 3 steps in 2 files. Lenz confirms 0 of 2 ways. It finds no call for these. Look at each line once more, then correct it or leave it: \
+Lenz cannot see a call through a variable, an event or a framework.\n\
+- edges[0], Step items to Step done: no call of pay on line 2 of checkout.py\n\
+- edges[1], Step done to Step price: no call of price on line 7 of checkout.py\n\
+Show again under the same id to change it.";
+    assert_eq!(f.shows(wrong()), (named.into(), false));
+    // The agent knows the lines as they are saved.
+    let file = f.root("shop").join("checkout.py");
+    open(&mut f.s, Command::OpenRetained(file), "checkout.py");
+    type_over(&mut f.s, 0..0, "# one\n# two\n");
+    assert_eq!(f.shows(wrong()).0, named);
+}
+
+#[test]
 fn the_same_id_draws_it_again_in_place() {
     let mut f = paid();
     f.shows(steps("paid", "How a cart is paid", &FLOW));

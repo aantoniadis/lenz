@@ -6,7 +6,18 @@ use lenz_agent::canvas::{Canvas, Checked};
 use serde_json::json;
 
 use super::super::chart::{Chart, Columns, Plate, Sheet, StopBox, chart};
-use super::super::{CanvasView, Here, Snippet, Step, lines, marks};
+use super::super::{CanvasView, Drawn, Here, Snippet, Step, lines, marks};
+
+#[test]
+fn the_answer_names_five_doubts_at_most() {
+    let (_d, code) = crate::agent::tests::project(&[("cart.rb", "class Cart\nend\n")]);
+    let drawn = Drawn::take(lenz_agent::canvas::Drawing { id: "order".into(), canvas: shop() }, &code, &code).unwrap();
+    let doubts = |n: usize| (0..n).map(|n| format!("way {n}")).collect::<Vec<_>>();
+    let said = |n: usize| drawn.shown(&doubts(n)).lines().filter(|l| l.starts_with("- ")).map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(said(0).len(), 0);
+    assert_eq!(said(5), ["- way 0", "- way 1", "- way 2", "- way 3", "- way 4"]);
+    assert_eq!(said(7), ["- way 0", "- way 1", "- way 2", "- way 3", "- way 4", "- and 2 more"]);
+}
 
 /// An order on its way: rows cart, check, price, rate, total, charge; an early end and a way back.
 pub(super) fn shop() -> Canvas {

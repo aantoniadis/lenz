@@ -2047,7 +2047,7 @@ pub enum Completion {
     AgentsMissing([bool; 2]),
     /// What that agent shows, read in the project of this generation; it waits for what Lenz says of it.
     #[cfg(all(feature = "ai", unix))]
-    Shown { project: u64, by: lenz_agent::companion::Agent, drawn: Box<crate::agent::canvas::Drawn>, reply: lenz_agent::companion::Reply<Result<String, String>> },
+    Shown { project: u64, by: lenz_agent::companion::Agent, drawn: Box<crate::agent::canvas::Drawn>, said: String, reply: lenz_agent::companion::Reply<Result<String, String>> },
     TerminalStarted { id: crate::terminal::Id, generation: u64, result: Result<crate::terminal::Process, String> },
     TerminalWake { id: crate::terminal::Id, generation: u64 },
     /// The files Run Tests for Local (or Branch) Changes found changed in the project at `root`, for `request`.
@@ -8433,7 +8433,7 @@ impl Session {
             #[cfg(all(feature = "ai", unix))]
             Completion::Companion { door, event, disk } => self.companion_event(door, event, disk),
             #[cfg(all(feature = "ai", unix))]
-            Completion::Shown { project, by, drawn, reply } => self.claude_shows(project, by, *drawn, reply),
+            Completion::Shown { project, by, drawn, said, reply } => self.claude_shows(project, by, *drawn, said, reply),
             #[cfg(all(feature = "ai", unix))]
             Completion::AgentsMissing(missing) => self.agents_missing(missing),
             #[cfg(feature = "ai")]
