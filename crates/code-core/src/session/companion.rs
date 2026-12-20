@@ -4,7 +4,7 @@
 //! nothing of the folder for it: a `claude` that connects is told what the user selects, the places they ask about, the
 //! errors and which files have unsaved edits. With them off there is no listener, file or variable.
 use super::*;
-use crate::agent::canvas::{one_row, CanvasView, Drawn, MAX_CANVASES};
+use crate::agent::canvas::{one_row, CanvasView, Drawn};
 use crate::semantics::diagnostics::{FileDiagnostics, Severity};
 use crate::text::TextSnapshot;
 use lenz_agent::companion::{Event, FileProblems, Folders, Listener, Note, Problem, Reply};
@@ -101,22 +101,6 @@ pub(super) fn said_unsaved(mut names: Vec<String>) -> String {
     names.truncate(NAMED);
     let more = if more > 0 { format!(" and {more} more") } else { String::new() };
     format!("These files have unsaved edits in Lenz, so the saved text you read differs from what the user sees: {}{more}.", names.join(", "))
-}
-
-impl State {
-    /// Keeps what Claude Code drew: in the place of the one with its name, else of the one not used longest that neither a pane
-    /// nor the Walkthrough shows.
-    pub(super) fn keep_drawn(&mut self, mut drawn: Drawn) {
-        if let Some(at) = self.drawn.iter().position(|c| c.id == drawn.id) {
-            let mut old = self.drawn.remove(at);
-            old.again(drawn);
-            drawn = old;
-        } else if self.drawn.len() >= MAX_CANVASES {
-            let shown = |c: &Drawn| (0..2).filter_map(|pane| self.shown(pane)?.canvas_id()).chain(self.walk.as_ref().map(|w| &w.of)).any(|id| *id == c.id);
-            self.drawn.remove(self.drawn.iter().position(|c| !shown(c)).unwrap_or(0));
-        }
-        self.drawn.push(drawn);
-    }
 }
 
 impl Session {

@@ -4,7 +4,7 @@
 //! nothing about it is restored or sent to a server. Its file, where it has one, is the business of `canvas_files`.
 use super::*;
 use crate::agent::canvas::chart::is_code;
-use crate::agent::canvas::{mark_of, marks, one_row, visible, CanvasId, CanvasView, Here, LineSpans, Painted, Paints, Snippet, Step, Text};
+use crate::agent::canvas::{mark_of, marks, one_row, visible, CanvasId, CanvasView, Drawn, Here, LineSpans, Painted, Paints, Snippet, Step, Text, MAX_CANVASES};
 use crate::text::SnapshotKey;
 use lenz_agent::canvas::Kind;
 use lenz_agent::anchor::Snapshot;
@@ -103,6 +103,20 @@ pub(super) fn project_file(root: &Path, source: &Path) -> Option<String> {
 }
 
 impl State {
+    /// Keeps a canvas, from Claude Code or a file: in the place of the one with its name, else of the one not used longest that
+    /// neither a pane nor the Walkthrough shows.
+    pub(super) fn keep_drawn(&mut self, mut drawn: Drawn) {
+        if let Some(at) = self.drawn.iter().position(|c| c.id == drawn.id) {
+            let mut old = self.drawn.remove(at);
+            old.again(drawn);
+            drawn = old;
+        } else if self.drawn.len() >= MAX_CANVASES {
+            let shown = |c: &Drawn| (0..2).filter_map(|pane| self.shown(pane)?.canvas_id()).chain(self.walk.as_ref().map(|w| &w.of)).any(|id| *id == c.id);
+            self.drawn.remove(self.drawn.iter().position(|c| !shown(c)).unwrap_or(0));
+        }
+        self.drawn.push(drawn);
+    }
+
     /// The tab that shows the canvas `id`.
     pub(super) fn canvas_tab(&self, id: &CanvasId) -> Option<&Tab> { self.tabs.iter().find(|t| t.canvas_id() == Some(id)) }
 
