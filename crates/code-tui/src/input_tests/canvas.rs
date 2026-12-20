@@ -171,7 +171,7 @@ const THREE: &str = r##" What the total is made of
         Go to Code
 
 
-       │ Lenz confirms it    ┊ Only Claude says so"##;
+       │ Lenz confirms it    ┊ Only the agent says so"##;
 
 /// Lines that part and meet to both sides, a check that ends early, and a way back.
 const TURNS: &str = r##" Turns    ‹  Stop 1 of 7  ›     Show in Files     Expand All     Save As…
@@ -193,7 +193,7 @@ const TURNS: &str = r##" Turns    ‹  Stop 1 of 7  ›     Show in Files     Ex
  ○─────╯ Step g
          ↺ more: back to 2, Step b
 
-         ┊ Only Claude says so"##;
+         ┊ Only the agent says so"##;
 
 #[test]
 fn a_canvas_draws_its_lanes_as_a_commit_graph() {

@@ -199,7 +199,7 @@ impl WalkLayout {
     }
 
     /// The open note in `w`, at most `high` high, at the origin: its text gives way first, then Ask, then its title's rows.
-    fn open(&self, m: &Letters, note: &Note, (w, high): (f32, f32), ask: Option<bool>, over: bool) -> (Card, Option<Button>) {
+    fn open(&self, m: &Letters, note: &Note, (w, high): (f32, f32), ask: Option<(bool, &str)>, over: bool) -> (Card, Option<Button>) {
         let z = m.zoom;
         let (side, top, foot) = (CARD.0 * z, CARD.1 * z, CARD.2 * z);
         let room = (w - 2. * side).max(24. * z);
@@ -207,7 +207,7 @@ impl WalkLayout {
         let text = note.text.as_deref().map_or_else(Vec::new, |text| wrap(Set::Serif, READING.0, text));
         let whole = text.len() as f32 * READING.1 * z;
         let all = wrap(Set::Strong, HEADING.0, &note.title);
-        let (mut titles, mut ask) = (all.len().min(3), ask.map(|on| (on, m.cut(Set::Strong, LABEL.0, CommandId::AskClaudeAboutThis.label(), room - 2. * PAD * z))).filter(|(_, label)| !label.is_empty()));
+        let (mut titles, mut ask) = (all.len().min(3), ask.map(|(on, label)| (on, m.cut(Set::Strong, LABEL.0, label, room - 2. * PAD * z))).filter(|(_, label)| !label.is_empty()));
         // Everything but the text: above it and below.
         let around = |titles: usize, ask: bool| (
             top + titles as f32 * HEADING.1 * z + if note.changed { SMALL.1 * z } else { 0. } + if text.is_empty() { 0. } else { 6. * z },
@@ -347,7 +347,7 @@ impl WalkLayout {
     }
 
     /// What says something: the buttons after the lines, the notes and the lines to them.
-    fn words(&mut self, m: &Letters, walk: &FileWalk, rows: &Rows, ask: Option<bool>) {
+    fn words(&mut self, m: &Letters, walk: &FileWalk, rows: &Rows, ask: Option<(bool, &str)>) {
         let (z, g) = (m.zoom, &rows.frame.geom);
         let (left, top, wide, high) = (f32::from(g.text.left()), f32::from(g.text.top()), f32::from(g.text.size.width), f32::from(g.text.size.height));
         let code = g.gutter() + 8.;

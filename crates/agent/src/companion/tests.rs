@@ -26,8 +26,8 @@ impl Lenz {
     /// A connected stand-in, its arrival taken from the events.
     fn claude(&self) -> (Claude, u64) {
         let claude = Claude::start(&self.listener().env(), 41).unwrap();
-        let Event::Connected { id, pid: None } = self.event() else { panic!("a connection") };
-        let Event::Connected { id: again, pid: Some(41) } = self.event() else { panic!("its process") };
+        let Event::Connected { id, agent: Agent::Claude, pid: None } = self.event() else { panic!("a connection") };
+        let Event::Connected { id: again, pid: Some(41), .. } = self.event() else { panic!("its process") };
         assert_eq!(id, again);
         (claude, id)
     }
@@ -135,7 +135,7 @@ fn a_session_is_heard_from_its_start_to_its_end() {
             assert_eq!(claude.report("Stop", json!({})).unwrap(), json!({}));
             (prompt, problems, shown, refused)
         });
-        assert!(matches!(lenz.event(), Event::Working(session) if session == "e860179c"));
+        assert!(matches!(lenz.event(), Event::Working(Agent::Claude, session) if session == "e860179c"));
         let Event::Prompt(reply) = lenz.event() else { panic!("a prompt") };
         reply.send("These files have unsaved edits in Lenz: cart.ts.".into());
         let Event::Problems(Some(file), reply) = lenz.event() else { panic!("a file's errors") };
@@ -144,12 +144,12 @@ fn a_session_is_heard_from_its_start_to_its_end() {
         reply.send(vec![FileProblems { file: file.clone(), problems: vec![wrong] }]);
         let Event::Problems(None, reply) = lenz.event() else { panic!("all errors") };
         reply.send(Vec::new());
-        let Event::Show(drawing, reply) = lenz.event() else { panic!("a drawing") };
+        let Event::Show(_, drawing, reply) = lenz.event() else { panic!("a drawing") };
         assert_eq!(drawing, json!({ "id": "checkout" }));
         reply.send(Ok("Shown in Lenz: 6 steps in 2 files.".into()));
-        let Event::Show(_, reply) = lenz.event() else { panic!("a drawing") };
+        let Event::Show(_, _, reply) = lenz.event() else { panic!("a drawing") };
         reply.send(Err("nodes: a canvas needs at least one stop".into()));
-        assert!(matches!(lenz.event(), Event::Rested(session) if session == "e860179c"));
+        assert!(matches!(lenz.event(), Event::Rested(Agent::Claude, session) if session == "e860179c"));
         let (prompt, (one, all), shown, refused) = said.join().unwrap();
         assert_eq!(prompt, json!({ "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": "These files have unsaved edits in Lenz: cart.ts." } }));
         assert_eq!(one, json!([{ "uri": "file:///shop/cart.ts", "diagnostics": [{ "message": "qty is unknown", "severity": "Error", "source": "Lenz",
@@ -162,11 +162,70 @@ fn a_session_is_heard_from_its_start_to_its_end() {
 }
 
 #[test]
+fn pi_says_everything_over_its_one_connection() {
+    let lenz = lenz();
+    let mut pi = Claude::start_pi(&lenz.listener().env(), 43, ("inkling", "127.0.0.1")).unwrap();
+    let Event::Connected { id, agent: Agent::Pi, pid: None } = lenz.event() else { panic!("a connection") };
+    assert!(matches!(lenz.event(), Event::Connected { id: again, agent: Agent::Pi, pid: Some(43) } if again == id));
+    assert!(matches!(lenz.event(), Event::Model { id: of, name, provider, local: true } if of == id && name == "inkling" && provider == "somewhere"));
+    std::thread::scope(|scope| {
+        let said = scope.spawn(move || {
+            let prompt = pi.ask("lenz/report", json!({ "working": true })).unwrap();
+            let problems = pi.problems(Some("/shop/cart.ts")).unwrap();
+            let shown = pi.call("show", json!({ "id": "checkout" })).unwrap();
+            pi.send(&json!({ "jsonrpc": "2.0", "method": "lenz/report", "params": { "working": false } })).unwrap();
+            pi.model("big-one", "api.example.com").unwrap();
+            assert!(pi.told(Duration::from_millis(50)).is_none(), "a message that asks nothing has no answer");
+            (prompt, problems, shown)
+        });
+        assert!(matches!(lenz.event(), Event::Working(Agent::Pi, session) if session == id.to_string()));
+        let Event::Prompt(reply) = lenz.event() else { panic!("a prompt") };
+        reply.send("cart.ts has unsaved edits".into());
+        let Event::Problems(Some(_), reply) = lenz.event() else { panic!("a file's errors") };
+        reply.send(Vec::new());
+        let Event::Show(Agent::Pi, drawing, reply) = lenz.event() else { panic!("a drawing") };
+        assert_eq!(drawing, json!({ "id": "checkout" }));
+        reply.send(Err("nodes: a canvas needs at least one stop".into()));
+        assert!(matches!(lenz.event(), Event::Rested(Agent::Pi, session) if session == id.to_string()));
+        assert!(matches!(lenz.event(), Event::Model { name, local: false, .. } if name == "big-one"));
+        let (prompt, problems, shown) = said.join().unwrap();
+        assert_eq!(prompt["result"], json!({ "unsaved": "cart.ts has unsaved edits" }));
+        assert_eq!(problems, json!([]));
+        assert_eq!(shown["result"], json!({ "content": [{ "type": "text", "text": "nodes: a canvas needs at least one stop" }], "isError": true }));
+    });
+    assert!(matches!(lenz.event(), Event::Gone(gone) if gone == id));
+}
+
+#[test]
+fn what_only_pi_says_is_refused_from_claude() {
+    let lenz = lenz();
+    let (mut claude, _) = lenz.claude();
+    assert_eq!(claude.ask("lenz/report", json!({ "working": true })).unwrap()["error"]["code"], -32601);
+    assert_eq!(claude.call("show", json!({})).unwrap()["error"]["code"], -32601);
+    assert!(lenz.quiet());
+}
+
+#[test]
+fn the_extension_for_pi_is_private_and_holds_no_secret() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut lenz = lenz();
+    let (file, token) = (lenz.listener().extension(), lenz.token());
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(text.contains(&format!("\"port\":{}", lenz.port())) && !text.contains(&token));
+    let first: serde_json::Value = serde_json::from_str(text.lines().next().unwrap().strip_prefix("const LENZ = ").unwrap().strip_suffix(';').unwrap()).unwrap();
+    assert_eq!(first["tool"]["name"], "lenz_show");
+    assert!(first["tool"]["promptGuidelines"][0].as_str().unwrap().contains("Use lenz_show when the user asks"));
+    drop(lenz.listener.take());
+    assert!(!file.exists());
+}
+
+#[test]
 fn every_end_of_an_answer_is_heard() {
     let lenz = lenz();
     for event in ["Stop", "StopFailure", "Interrupt", "SessionEnd"] {
         assert_eq!(stand_in::report(lenz.port(), &lenz.token(), event, json!({})).unwrap(), json!({}));
-        assert!(matches!(lenz.event(), Event::Rested(_)), "{event}");
+        assert!(matches!(lenz.event(), Event::Rested(..)), "{event}");
     }
 }
 
@@ -400,7 +459,7 @@ fn the_installed_claude_code_speaks_with_lenz() {
         let Ok(event) = events.recv_timeout(Duration::from_millis(100)) else { continue };
         heard.push(format!("{event:?}").split(['(', ' ']).next().unwrap().to_owned());
         match event {
-            Event::Connected { id, pid: Some(_) } if !told => {
+            Event::Connected { id, pid: Some(_), .. } if !told => {
                 told = true;
                 listener.tell(Some(id), Note::Mentioned { file: file.clone(), lines: Some((0, 1)) });
             }
@@ -408,7 +467,7 @@ fn the_installed_claude_code_speaks_with_lenz() {
             Event::Problems(_, reply) => reply.send(if std::fs::read_to_string(&file).unwrap().contains("qty") {
                 vec![FileProblems { file: file.clone(), problems: vec![Problem { message: "toy: qty is unknown".into(), error: true, start: (1, 4), end: (1, 9) }] }]
             } else { Vec::new() }),
-            Event::Show(drawing, reply) => { assert_eq!(drawing["id"], "total"); reply.send(Ok("Shown in Lenz: 1 step in 1 file.".into())); }
+            Event::Show(_, drawing, reply) => { assert_eq!(drawing["id"], "total"); reply.send(Ok("Shown in Lenz: 1 step in 1 file.".into())); }
             _ => {}
         }
     }
@@ -422,4 +481,61 @@ fn the_installed_claude_code_speaks_with_lenz() {
     // One end for the finished answer, one for Escape, one for the session.
     assert_eq!(heard.iter().filter(|h| *h == "Rested").count(), 3);
     assert!(heard[heard.len() - 2..].iter().any(|h| h == "Gone"), "{heard:?}");
+}
+
+/// Runs the installed pi, with settings of its own and a model that plays a part, against a listening Lenz
+/// (`scripts/pi-check.py`). Run it when pi changes: `cargo test -p lenz-agent --lib -- --ignored --nocapture the_installed_pi`.
+#[test]
+#[ignore = "needs pi and Python"]
+fn the_installed_pi_speaks_with_lenz() {
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path().join("shop");
+    std::fs::create_dir(&project).unwrap();
+    // The name must not end the paste it comes in.
+    let (file, odd) = (project.join("cart.txt"), project.join("a\u{1b}[201~\rb.txt"));
+    std::fs::write(&file, "def total(lines):\n    return sum(l.price for l in lines)\n").unwrap();
+    let (tx, events) = mpsc::channel();
+    let listener = Listener::open(&Folders { claude: None, runtime: folder.path().into() }, move |event| { let _ = tx.send(event); }).unwrap();
+    let mut python = std::process::Command::new("python3").arg(concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/pi-check.py")).arg(folder.path()).arg(listener.extension())
+        .env_clear().env("PATH", std::env::var_os("PATH").unwrap()).envs(listener.env()).spawn().unwrap();
+    let (mut told, mut heard) = (false, Vec::new());
+    let end = Instant::now() + Duration::from_secs(90);
+    while python.try_wait().unwrap().is_none() {
+        if Instant::now() > end { let _ = python.kill(); panic!("too long; heard {heard:?}"); }
+        let Ok(event) = events.recv_timeout(Duration::from_millis(100)) else { continue };
+        heard.push(format!("{event:?}").split(['(', ' ']).next().unwrap().to_owned());
+        match event {
+            Event::Connected { id, agent, pid: Some(_) } if !told => {
+                told = true;
+                assert_eq!(agent, Agent::Pi);
+                listener.tell(None, Note::Selected { file: file.clone(), text: "toy: never sent".into(), start: (0, 4), end: (1, 11) });
+                for (file, lines) in [(&odd, None), (&file, Some((0, 1)))] { listener.tell(Some(id), Note::Mentioned { file: file.clone(), lines }); }
+            }
+            Event::Model { name, provider, local, .. } => assert_eq!((name.as_str(), provider.as_str(), local), ("toy-model", "toy", true)),
+            Event::Prompt(reply) => reply.send("toy: cart.txt has unsaved edits in Lenz".into()),
+            Event::Problems(_, reply) => reply.send({
+                let old = Problem { message: "toy: an old problem".into(), error: false, start: (0, 0), end: (0, 1) };
+                let new = Problem { message: "toy: qty is unknown".into(), error: true, start: (1, 4), end: (1, 9) };
+                let problems = if std::fs::read_to_string(&file).unwrap().contains("qty") { vec![old, new] } else { vec![old] };
+                vec![FileProblems { file: file.clone(), problems }]
+            }),
+            Event::Show(Agent::Pi, drawing, reply) => { assert_eq!(drawing["id"], "total"); reply.send(Ok("Shown in Lenz: 1 step in 1 file.".into())); }
+            _ => {}
+        }
+    }
+    let report = std::fs::read_to_string(folder.path().join("report.json")).unwrap();
+    println!("{report}\n{heard:?}");
+    let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+    let (model, asked) = (report["model"].as_str().unwrap(), report["asked"].as_str().unwrap());
+    for said in ["The user has selected this in Lenz: cart.txt, lines 1-2.", "toy: cart.txt has unsaved edits in Lenz", "line 2: Error: toy: qty is unknown", "Shown in Lenz: 1 step in 1 file."] {
+        assert!(model.contains(said), "the model did not read: {said}");
+    }
+    assert!(!model.contains("toy: never sent") && !model.contains("toy: an old problem"));
+    assert!(asked.contains("@cart.txt (lines 1-2) ") && asked.contains("Lenz: cart.txt, lines 1-2"), "{asked}");
+    assert!(asked.contains("b.txt") && !asked.contains("\\u001b"), "{asked}");
+    assert_eq!(report["elsewhere"], json!([]), "only the model is asked through the proxy");
+    assert!(std::fs::read_to_string(&file).unwrap().contains("l.qty"));
+    // One end for the finished answer, one for the one stopped with Escape.
+    assert_eq!(heard.iter().filter(|h| *h == "Rested").count(), 2, "{heard:?}");
+    assert_eq!(heard.last().map(String::as_str), Some("Gone"), "{heard:?}");
 }

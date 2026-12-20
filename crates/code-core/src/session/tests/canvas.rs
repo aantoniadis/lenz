@@ -371,7 +371,7 @@ fn every_canvas_command_has_a_reason_when_it_is_off() {
     let (stays, one, all, bare) = (Some("The last stop stays"), Some("There is only one line"), Some("Nothing is hidden"), Some("This stop has no code"));
     let mut f = cart();
     assert_eq!(off(&f.s), [Some("Open a canvas first"); 9]);
-    assert_eq!([CommandId::GoToCanvas, CommandId::OpenCanvasCode].map(|id| f.s.disabled(id)), [Some("No canvas yet: ask Claude Code for one, or open a .canvas.json file"), Some("Open a canvas first")]);
+    assert_eq!([CommandId::GoToCanvas, CommandId::OpenCanvasCode].map(|id| f.s.disabled(id)), [Some("No canvas yet: ask an agent for one, or open a .canvas.json file"), Some("Open a canvas first")]);
     run(&mut f.s, CanvasCommand::Toggle);
     assert_eq!(f.s.state().messages.last().map(String::as_str), Some("Open a canvas first"), "a key says why too");
 

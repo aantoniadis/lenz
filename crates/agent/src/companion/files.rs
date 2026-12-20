@@ -1,6 +1,6 @@
-//! The files a `claude` in Lenz's terminal finds Lenz by: a lock file where Claude Code looks for editors, and a plugin
-//! folder with the reports, the tool and the skill. The plugin folder is named by a variable of that terminal only, so
-//! Claude Code's own settings stay as they are. Both are private to the user and go with the window.
+//! The files an agent in Lenz's terminal finds Lenz by: for Claude Code a lock file where it looks for editors, and a plugin
+//! folder with the reports, the tool and the skill, named by a variable of that terminal only; for pi an extension, named
+//! when Lenz starts it. Their own settings stay as they are. All are private to the user and go with the window.
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
-use super::{Folders, claude};
+use super::{Folders, claude, pi};
 
 const NAME: &str = "Lenz Code";
 const PREFIX: &str = "lenz-claude-";
@@ -50,9 +50,11 @@ impl Files {
         write("hooks/hooks.json", hooks(port).to_string())?;
         // A JSON string is a YAML one too.
         write("skills/show/SKILL.md", format!("---\nname: show\ndescription: {}\n---\n\nCall the tool `{}` of the server `lenz`.\n\n{}\n", json!(claude::WHEN), claude::TOOL, claude::HOW))?;
+        private_file(&files.extension()).and_then(|mut f| f.write_all(pi::extension(port).as_bytes()))?;
         Ok(files)
     }
 
+    pub fn extension(&self) -> PathBuf { self.folder.join("lenz.js") }
     fn plugin(&self) -> PathBuf { self.folder.join("lenz") }
 
     pub fn env(&self, port: u16, token: &str) -> Vec<(OsString, OsString)> {

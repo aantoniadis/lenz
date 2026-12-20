@@ -944,7 +944,7 @@ impl App {
             line(frame.buffer_mut(), restricted_rect, &code_core::chrome::ellipsize(&restricted, restricted_width as usize), style(p.error, p.status_bg).add_modifier(Modifier::BOLD));
             geometry.controls.push((CommandId::FolderTrust, restricted_rect));
         }
-        // The Claude Code in Lenz's terminal: a click does what it needs next. Cut short it would say nothing, so in a
+        // The agent in Lenz's terminal: a click does what it needs next. Cut short it would say nothing, so in a
         // narrow terminal it is the first to make room, and only what waits for the user comes before the message.
         let room = restricted_rect.x.saturating_sub(sql_rect.right());
         let claude = self.session.claude_status().zip(self.session.claude_click()).filter(|(status, _)| status.label().width() as u16 + 2 <= if status.waits() { room } else { room / 2 });

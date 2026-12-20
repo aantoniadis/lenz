@@ -117,7 +117,7 @@ fn with_ai_off_there_is_no_listener_file_variable_command_or_status() {
     f.s.dispatch(Command::SetAiFeatures(true));
     until(&mut f.s, |_| f.folders.claude.as_ref().unwrap().join("ide").exists());
     assert_eq!(f.s.claude_status(), Some(ClaudeStatus::NotConnected));
-    assert!(f.s.command_menu().iter().any(|a| a.id == CommandId::StartClaudeCode && a.disabled.is_none()));
+    assert!(f.s.command_menu().iter().any(|a| a.id == CommandId::StartClaudeCode));
 }
 
 /// AI Features on is the permission: nobody is asked anything.
@@ -128,7 +128,7 @@ fn a_claude_that_connects_hears_the_selection_at_once() {
     f.select(0, 4);
     assert_eq!((f.s.claude_status(), f.s.claude_click()), (Some(ClaudeStatus::NotConnected), Some(CommandId::FocusAgent)));
     let mut claude = f.claude(7);
-    assert_eq!((f.s.claude_status(), f.s.claude_click()), (Some(ClaudeStatus::Ready), Some(CommandId::FocusAgent)));
+    assert_eq!((f.s.claude_status(), f.s.claude_click()), (Some(ClaudeStatus::Ready("Claude")), Some(CommandId::FocusAgent)));
     assert_eq!(selected(claude.told(SOON)).1, "play");
     assert!(f.s.state.messages.is_empty(), "{:?}", f.s.state.messages);
 }
@@ -140,7 +140,7 @@ fn a_claude_stays_connected_in_another_project_and_is_told_which() {
     for name in ["other", "shop"] {
         let root = f.root(name);
         f.s.dispatch(Command::OpenRoot(root.clone()));
-        assert_eq!(f.s.claude_status(), Some(ClaudeStatus::Ready), "{name}");
+        assert_eq!(f.s.claude_status(), Some(ClaudeStatus::Ready("Claude")), "{name}");
         let end = std::time::Instant::now() + Duration::from_secs(10);
         while f.named().as_ref() != Some(&root) {
             assert!(std::time::Instant::now() < end, "a claude is told which folder is open");
@@ -163,7 +163,7 @@ fn turning_ai_off_ends_the_connection_and_takes_the_files_away() {
     until(&mut f.s, |s| s.claude_status() == Some(ClaudeStatus::NotConnected));
     let _claude = f.claude(8);
     assert!(f.listens());
-    assert_eq!(f.s.claude_status(), Some(ClaudeStatus::Ready));
+    assert_eq!(f.s.claude_status(), Some(ClaudeStatus::Ready("Claude")));
     let F { d: _d, s, folders, .. } = f;
     drop(s);
     assert_eq!(folders.runtime.read_dir().unwrap().count(), 0, "they go with the window, too");
@@ -174,13 +174,13 @@ fn a_killed_claude_does_not_stay_working() {
     let mut f = shop();
     let claude = f.claude(7);
     let claude = meanwhile(&mut f.s, move || { claude.report("UserPromptSubmit", json!({ "prompt": "why?" })).unwrap(); claude });
-    assert_eq!(f.s.claude_status(), Some(ClaudeStatus::Working));
+    assert_eq!(f.s.claude_status(), Some(ClaudeStatus::Working("Claude")));
     drop(claude);
     until(&mut f.s, |s| s.claude_status() == Some(ClaudeStatus::NotConnected));
     let claude = f.claude(8);
-    assert_eq!(f.s.claude_status(), Some(ClaudeStatus::Ready));
+    assert_eq!(f.s.claude_status(), Some(ClaudeStatus::Ready("Claude")));
     let claude = meanwhile(&mut f.s, move || { claude.report("UserPromptSubmit", json!({ "prompt": "why?" })).unwrap(); claude });
-    assert_eq!(f.s.claude_status(), Some(ClaudeStatus::Working));
+    assert_eq!(f.s.claude_status(), Some(ClaudeStatus::Working("Claude")));
     meanwhile(&mut f.s, move || { claude.report("Stop", json!({})).unwrap(); claude });
 }
 
@@ -207,6 +207,7 @@ fn start_claude_code_runs_the_users_program_in_a_tab_of_its_own() {
     let mut f = shop();
     let program = f.root("my-claude");
     let agents = |s: &Session| s.state().terminal().view(Panel::Agents).tabs().map(|t| t.label().to_owned()).collect::<Vec<_>>();
+    assert_eq!(f.s.disabled(CommandId::StartClaudeCode), Some("Claude Code was not found. Install it, or start it in a terminal of Lenz"));
     f.s.dispatch(Command::StartClaudeCode);
     assert_eq!(f.s.status_message(), "Claude Code was not found. Install it, or start it in a terminal of Lenz");
     assert_eq!(f.s.state().terminal().tabs().len(), 0);
@@ -278,6 +279,107 @@ fn an_agent_started_in_its_panel_connects_and_is_found_there() {
     run(&mut f.s, CommandId::FocusAgent);
     let terminal = f.s.state().terminal();
     assert!(terminal.view(Panel::Agents).focused() && terminal.active().unwrap().id() == agent);
+}
+
+/// A program that stands for an agent: it writes its process, Lenz's token and its arguments into `out`, a line each.
+fn stands_for_an_agent(f: &F, name: &str) -> (PathBuf, PathBuf) {
+    let (program, out) = (f.root(name), f.root(&format!("{name}.out")));
+    std::fs::write(&program, format!("#!/bin/sh\nprintf '%s\\n' $$ \"$LENZ_TOKEN\" \"$@\" > '{0}.new'; mv '{0}.new' '{0}'\nexec sleep 1000\n", out.display())).unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    (program, out)
+}
+
+/// What it wrote; the file goes, for the next one.
+fn wrote(s: &mut Session, out: &Path) -> Vec<String> {
+    until(s, |s| out.exists() && s.state().terminal().active().unwrap().running());
+    let said = std::fs::read_to_string(out).unwrap();
+    std::fs::remove_file(out).unwrap();
+    said.lines().map(str::to_owned).collect()
+}
+
+#[test]
+fn start_pi_runs_it_with_lenzs_extension() {
+    let mut f = shop();
+    assert_eq!(f.s.disabled(CommandId::StartPi), Some("pi was not found on the PATH. Install it, then try again"));
+    assert_eq!(f.s.disabled(CommandId::StartAgent), Some("Neither Claude Code nor pi was found on the PATH. Install one, then try again"));
+    let (program, out) = stands_for_an_agent(&f, "my-pi");
+    f.s.set_pi_program(program);
+    assert_eq!((f.s.disabled(CommandId::StartPi), f.s.disabled(CommandId::StartAgent)), (None, None));
+    assert_eq!(f.s.agent_menu().iter().map(|e| matches!(e, MenuEntry::Command(id) if f.s.disabled(*id).is_none())).collect::<Vec<_>>(), [false, true]);
+    run(&mut f.s, CommandId::StartPi);
+    let tab = f.s.state().terminal().active().unwrap();
+    assert_eq!((tab.title().as_ref(), tab.panel()), ("pi", Panel::Agents));
+    let said = wrote(&mut f.s, &out);
+    let private = f.left().1.remove(0);
+    assert_eq!(said[1..], [stand_in::address(&f.s.claude_env_for_test()).unwrap().1, "-e".into(), private.join("lenz.js").display().to_string()]);
+
+    // Off and on again there is another file, and the tab is in the Terminal panel: Restart finds it.
+    f.s.dispatch(Command::SetAiFeatures(false));
+    f.s.dispatch(Command::SetAiFeatures(true));
+    f.s.dispatch(Command::Terminal(T::Stop));
+    let ticket = f.s.state().terminal().prompt().unwrap().ticket;
+    f.s.dispatch(Command::Terminal(T::Confirm { ticket, accept: true }));
+    until(&mut f.s, |s| s.disabled(CommandId::RestartTerminal).is_none());
+    f.s.dispatch(Command::Terminal(T::Restart));
+    let said = wrote(&mut f.s, &out);
+    assert_eq!(said[1..], [stand_in::address(&f.s.claude_env_for_test()).unwrap().1, "-e".into(), f.left().1.remove(0).join("lenz.js").display().to_string()]);
+    assert!(!private.exists());
+}
+
+#[test]
+fn pi_names_its_model_on_its_tab() {
+    let mut f = shop();
+    let (program, out) = stands_for_an_agent(&f, "my-pi");
+    f.s.set_pi_program(program);
+    run(&mut f.s, CommandId::StartPi);
+    let pid = wrote(&mut f.s, &out)[0].parse().unwrap();
+    let title = |s: &Session| s.state().terminal().active().unwrap().title().into_owned();
+    let mut pi = Claude::start_pi(&f.s.claude_env_for_test(), pid, ("inkling", "127.0.0.1")).unwrap();
+    until(&mut f.s, |s| title(s) == "pi · inkling");
+    assert_eq!(f.s.status_message(), "pi uses inkling on this machine");
+    assert_eq!(f.s.claude_status().unwrap().label(), "pi: ready");
+    // Another model, with a name nobody should trust; the tab's own name stays as it is.
+    pi.model("big\u{202e}\none/of-a-name-that-goes-on-and-on", "api.example.com").unwrap();
+    until(&mut f.s, |s| title(s).starts_with("pi · big\u{fffd} one/of-a"));
+    assert!(title(&f.s).chars().count() <= 35 && title(&f.s).ends_with('…'), "{}", title(&f.s));
+    assert!(f.s.status_message().starts_with("pi uses big\u{fffd} one/of-a") && f.s.status_message().ends_with("… from somewhere"), "{}", f.s.status_message());
+    assert_eq!(f.s.state().terminal().active().unwrap().label(), "pi");
+    drop(pi);
+    until(&mut f.s, |s| title(s) == "pi");
+}
+
+#[test]
+fn each_agent_is_named_and_works_for_itself() {
+    let mut f = shop();
+    let mut pi = Claude::start_pi(&f.s.claude_env_for_test(), 1, ("inkling", "localhost")).unwrap();
+    until(&mut f.s, |s| s.claude_status() == Some(ClaudeStatus::Ready("pi")));
+    assert_eq!(f.s.walk_ask(), Some((true, "Ask pi About This")));
+    let claude = f.claude(2);
+    assert_eq!((f.s.claude_status(), f.s.walk_ask()), (Some(ClaudeStatus::Ready("Claude")), Some((true, "Ask Claude About This"))));
+    let _claude = meanwhile(&mut f.s, move || { claude.report("UserPromptSubmit", json!({ "prompt": "go" })).unwrap(); claude });
+    assert_eq!(f.s.claude_status(), Some(ClaudeStatus::Working("Claude")));
+    // What pi says of its own work changes nothing about Claude's, and neither does its end.
+    for working in [true, false] { pi.send(&json!({ "jsonrpc": "2.0", "method": "lenz/report", "params": { "working": working } })).unwrap(); }
+    pi.model("another", "localhost").unwrap();
+    until(&mut f.s, |s| s.status_message() == "pi uses another on this machine");
+    assert_eq!(f.s.claude_status(), Some(ClaudeStatus::Working("Claude")));
+    drop(pi);
+    until(&mut f.s, |s| s.claudes_for_test().len() == 1);
+    assert_eq!(f.s.claude_status(), Some(ClaudeStatus::Working("Claude")));
+}
+
+#[test]
+fn what_pi_shows_says_pi() {
+    let mut f = paid();
+    let mut pi = Claude::start_pi(&f.s.claude_env_for_test(), 1, ("inkling", "localhost")).unwrap();
+    until(&mut f.s, |s| s.claude_status() == Some(ClaudeStatus::Ready("pi")));
+    // Claude came later, and so is the one used last.
+    let _claude = f.claude(2);
+    let shown = std::thread::spawn(move || pi.call("show", steps("paid", "How a cart is paid", &FLOW)).unwrap());
+    until(&mut f.s, |_| shown.is_finished());
+    assert_eq!(shown.join().unwrap()["result"]["isError"], false);
+    assert_eq!(f.s.status_message(), "pi shows \"How a cart is paid\": 3 steps");
+    assert_eq!(f.s.claude_status(), Some(ClaudeStatus::NewWalkthrough("pi")));
 }
 
 #[test]
@@ -398,7 +500,7 @@ fn a_huge_selection_sends_its_lines_only() {
 fn ask_claude_points_at_the_lines() {
     let mut f = shop();
     let file = f.opens("cart.py", "def total(cart):\n    a = 1\n    b = 2\n    return a + b\n\nend = 0\n");
-    assert_eq!(f.s.disabled(CommandId::AskClaudeAboutThis), Some("Claude Code is not connected: choose Start Claude Code"));
+    assert_eq!(f.s.disabled(CommandId::AskClaudeAboutThis), Some("No agent is connected: choose Start Claude Code or Start pi"));
     let mut claude = f.claude(7);
     let text = f.s.state().current_source().unwrap().copy_range(0..60).unwrap();
     // From the second line to the start of the fifth, which the selection does not hold.
@@ -532,7 +634,7 @@ fn errors_after_an_edit_wait_for_the_language_server() {
     open(&mut s, Command::OpenRetained(file.clone()), "main.rs");
     settle(&mut s, |s| s.state().diagnostics(s.state().active().unwrap().id()).is_some_and(|d| !d.items.is_empty()));
     let mut claude = Claude::start(&s.claude_env_for_test(), 7).unwrap();
-    until(&mut s, |s| s.claude_status() == Some(ClaudeStatus::Ready));
+    until(&mut s, |s| s.claude_status() == Some(ClaudeStatus::Ready("Claude")));
     let found = meanwhile(&mut s, move || { std::fs::write(&file, "fn main() {\n    let unused_x = 1;\n    bad_name();\n}\n").unwrap(); claude.problems(file.to_str()).unwrap() });
     let found: Vec<(&str, u64)> = found[0]["diagnostics"].as_array().unwrap().iter().map(|d| (d["severity"].as_str().unwrap(), d["range"]["start"]["line"].as_u64().unwrap())).collect();
     assert_eq!(found, [("Warning", 1), ("Error", 2)]);
@@ -566,7 +668,7 @@ fn nobody_connected_means_no_work() {
     f.select(0, 4);
     assert!(!f.s.companion_watch());
     f.s.dispatch(Command::AskClaude { entry: false });
-    assert_eq!(f.s.status_message(), "Claude Code is not connected: choose Start Claude Code");
+    assert_eq!(f.s.status_message(), "No agent is connected: choose Start Claude Code or Start pi");
     assert!(f.s.claudes_for_test().is_empty() && !f.s.claude_told_for_test(), "nothing is kept for one who may come");
 
     // The one who comes hears only what is selected then.

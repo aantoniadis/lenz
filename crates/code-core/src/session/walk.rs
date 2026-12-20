@@ -84,8 +84,12 @@ impl Session {
             && state.documentation().is_none() && state.asking().is_none()
     }
 
-    /// Whether an open note's Ask Claude About This can run now. None: this project or this system has no Claude Code in Lenz.
-    pub fn walk_ask(&self) -> Option<bool> { self.claude_status().map(|status| status != ClaudeStatus::NotConnected) }
+    /// Whether an open note's button to ask about it can run now, and its label, which names the agent used last. None: this
+    /// project or this system has no agent in Lenz.
+    pub fn walk_ask(&self) -> Option<(bool, &'static str)> {
+        let status = self.claude_status()?;
+        Some((status != ClaudeStatus::NotConnected, self.ask_label()))
+    }
 
     pub(super) fn walk_disabled(&self, id: CommandId) -> Option<&'static str> {
         match id {

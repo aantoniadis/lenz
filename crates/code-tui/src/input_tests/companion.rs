@@ -23,7 +23,7 @@ fn project_with(dir: &Path, files: &[(&str, &str)], open: &str) -> (App, PathBuf
 
 fn connects(a: &mut App) -> StandInClaude {
     let claude = StandInClaude::start(&a.session.claude_env_for_test(), 7).unwrap();
-    settle(a, |a| a.session.claude_status() == Some(ClaudeStatus::Ready));
+    settle(a, |a| a.session.claude_status() == Some(ClaudeStatus::Ready("Claude")));
     claude
 }
 
@@ -58,7 +58,7 @@ fn the_claude_item_says_how_it_stands_and_goes_to_the_terminal() {
         let screen = draw_screen(a, width, 26);
         let label = a.session.claude_status().unwrap().label();
         let at = a.session.claude_click().and_then(|id| a.layout.controls.iter().rfind(|(c, _)| *c == id).map(|(_, r)| *r));
-        assert_eq!(at.is_some(), screen.contains(label), "{screen}");
+        assert_eq!(at.is_some(), screen.contains(&label), "{screen}");
         at
     };
     assert!(item(&mut a, 120).is_some());
@@ -166,6 +166,43 @@ fn the_agent_panel_stands_beside_the_terminal() {
     assert_eq!((a.layout.terminal.area.width, a.layout.agents.area.width), (140, 0));
     assert_eq!(a.session.state().terminal().active().unwrap().label(), "Claude Code");
     assert_eq!(std::fs::read(root.join("cart.txt")).unwrap(), b"one\n");
+}
+
+/// pi from its own button and from the menu of `+`; Claude Code, which is not installed, says so in both places.
+#[test]
+fn pi_starts_from_its_button_and_from_the_menu() {
+    let d = tempfile::tempdir().unwrap();
+    let (mut a, root) = project_with(d.path(), &[("cart.txt", "one\n")], "cart.txt");
+    let (program, pid) = (root.with_file_name("my-pi"), root.with_file_name("pid"));
+    std::fs::write(&program, format!("#!/bin/sh\nprintf '%s' $$ > '{0}.new'; mv '{0}.new' '{0}'\nexec cat\n", pid.display())).unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    a.session.set_pi_program(program);
+    a.run(CommandId::ShowAgentPanel);
+    let screen = draw_screen(&mut a, 140, 30);
+    assert!(screen.contains("[ Start Claude Code ] Claude Code was not found. Install it, or start it in a terminal of Lenz") && screen.contains("[ Start pi ]  "), "{screen}");
+    let button = |a: &App, id| a.layout.controls.iter().find(|(c, r)| *c == id && a.layout.agents.area.contains((r.x, r.y).into())).unwrap().1;
+    let claude = button(&a, CommandId::StartClaudeCode);
+    click(&mut a, claude.x + 2, claude.y);
+    assert!(a.session.state().terminal().tabs().is_empty() && a.session.status_message().starts_with("Claude Code was not found"));
+    let pi = button(&a, CommandId::StartPi);
+    click(&mut a, pi.x + 2, pi.y);
+    settle(&mut a, |a| pid.exists() && a.session.state().terminal().tabs().first().is_some_and(|t| t.running()));
+    let _pi = StandInClaude::start_pi(&a.session.claude_env_for_test(), std::fs::read_to_string(&pid).unwrap().parse().unwrap(), ("inkling", "localhost")).unwrap();
+    settle(&mut a, |a| a.session.state().terminal().tabs()[0].title() == "pi · inkling");
+    assert!(draw_screen(&mut a, 140, 30).contains(" pi · inkling "));
+
+    // The menu of `+`, by the pointer and the keys; the agent behind it hears none of them.
+    let plus = button(&a, CommandId::StartAgent);
+    click(&mut a, plus.x + 1, plus.y);
+    let screen = draw_screen(&mut a, 140, 30);
+    assert!(matches!(a.modal.as_ref().map(|m| &m.kind), Some(Prompt::Context { entries, .. }) if *entries == a.session.agent_menu()) && screen.contains("Start Claude Code") && screen.contains("Start pi"), "{screen}");
+    press(&mut a, KeyCode::Esc);
+    assert!(a.modal.is_none() && a.session.state().terminal().tabs().len() == 1);
+    click(&mut a, plus.x + 1, plus.y);
+    press(&mut a, KeyCode::Down);
+    press(&mut a, KeyCode::Enter);
+    assert_eq!(a.session.state().terminal().tabs().iter().map(|t| t.label()).collect::<Vec<_>>(), ["pi", "pi 2"]);
+    for (w, h) in [(20, 6), (8, 3), (1, 1)] { draw_screen(&mut a, w, h); a.run(CommandId::StartAgent); draw_screen(&mut a, w, h); a.modal = None; }
 }
 
 /// The place in the next question Lenz puts into Claude's prompt: the file's name and its lines, from 0.

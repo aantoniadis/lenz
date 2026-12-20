@@ -72,7 +72,7 @@ fn a_claude_in_the_terminal_shows_a_walkthrough_alike_in_both_adapters(cx: &mut 
     let told = p.claudes(&mut claudes, |claude, _| claude.told(Duration::from_secs(5)).unwrap_or_default());
     assert_eq!((told["method"].as_str(), told["params"]["text"].as_str(), told["params"]["filePath"].as_str()), (Some("selection_changed"), Some("    total = price(cart.items)"), Some("ROOT/checkout.py")));
     let heard = p.claudes(&mut claudes, |claude, _| json!([claude.report("UserPromptSubmit", json!({ "prompt": "how does checkout work? show me" })).unwrap(), claude.problems(None).unwrap()]));
-    assert_eq!((heard, status(&p)), (json!([{}, []]), Some(ClaudeStatus::Working)));
+    assert_eq!((heard, status(&p)), (json!([{}, []]), Some(ClaudeStatus::Working("Claude"))));
 
     // Six steps. The user is in the file, so nothing moves until they ask for it.
     let was = p.both(walk);
@@ -128,8 +128,50 @@ fn a_claude_in_the_terminal_shows_a_walkthrough_alike_in_both_adapters(cx: &mut 
 
     // It rests, then goes.
     p.claudes(&mut claudes, |claude, _| claude.report("Stop", json!({})).unwrap());
-    p.settle("the rest", |s| s.claude_status() == Some(ClaudeStatus::Ready));
+    p.settle("the rest", |s| s.claude_status() == Some(ClaudeStatus::Ready("Claude")));
     drop(claudes);
     p.settle("the end", |s| s.claude_status() == Some(ClaudeStatus::NotConnected));
     assert_eq!(p.files(), saved, "only the edit changed a file");
+}
+
+/// A pi that Lenz started, from its button's command to its end: its model on its tab, what it hears and what it shows.
+#[gpui::test]
+fn pi_works_with_lenz_alike_in_both_adapters(cx: &mut TestAppContext) {
+    let mut p = pair(cx, &[("checkout.py", CHECKOUT), ("pricing.py", PRICING)], "checkout.py");
+    let before = p.files();
+    let pids = p.roots.clone().map(|root| root.with_file_name("pid"));
+    for (root, pid) in p.roots.iter().zip(&pids) {
+        // It says its process by a name that is there only when it is whole.
+        std::fs::write(root.with_file_name("my-claude"), format!("#!/bin/sh\nprintf '%s' $$ > '{0}.new'; mv '{0}.new' '{0}'\nexec cat\n", pid.display())).unwrap();
+    }
+    p.command(CommandId::StartPi);
+    let written = pids.clone();
+    p.settle("pi", move |s| written.iter().all(|pid| pid.exists()) && s.state().terminal().tabs().first().is_some_and(|t| t.running()));
+    let envs = [p.gui.read_with(&p.visual, |v, _| v.session().claude_env_for_test()), p.tui.session.claude_env_for_test()];
+    let mut n = 0;
+    let mut pis = envs.map(|env| { n += 1; StandInClaude::start_pi(&env, std::fs::read_to_string(&pids[n - 1]).unwrap().parse().unwrap(), ("inkling", "localhost")).unwrap() });
+    let said = |p: &Pair| p.both(|s| (s.claude_status(), s.status_message().to_owned(), s.state().terminal().tabs().iter().map(|t| t.title().into_owned()).collect::<Vec<_>>()));
+    p.settle("its model", |s| s.state().terminal().tabs()[0].title() == "pi · inkling");
+    assert_eq!(said(&p), (Some(ClaudeStatus::Ready("pi")), "pi uses inkling on this machine".into(), vec!["pi · inkling".to_owned()]));
+
+    // It has the keys; from the file, Ask puts the line into its prompt and goes back to it.
+    p.run(CommandId::ShowTerminal);
+    p.run(CommandId::ShowTerminal);
+    p.key("down", KeyCode::Down, KeyModifiers::NONE);
+    p.run(CommandId::AskClaudeAboutThis);
+    let asked = p.claudes(&mut pis, |pi, _| loop { let told = pi.told(Duration::from_secs(5)).unwrap(); if told["method"] == "at_mentioned" { break told; } });
+    assert_eq!((asked["params"]["filePath"].as_str(), asked["params"]["lineStart"].as_u64()), (Some("ROOT/checkout.py"), Some(1)), "{asked}");
+
+    let step = |n: u32, line: u32| json!({ "id": format!("s{n}"), "title": format!("Step {n}"), "text": "What happens here.", "at": { "file": "checkout.py", "lines": [line, line] } });
+    let canvas = json!({ "id": "checkout", "canvas": { "shape": "steps", "title": TITLE, "nodes": [step(1, 4), step(2, 5)], "edges": [{ "from": "s1", "to": "s2" }] } });
+    let shown = p.claudes(&mut pis, |pi, _| pi.call("show", canvas.clone()).unwrap()["result"]["isError"].clone());
+    assert_eq!(shown, false);
+    p.run(CommandId::ShowInFiles);
+    assert_eq!(p.both(|s| s.walk_ask()), Some((true, "Ask pi About This")));
+    assert_eq!(said(&p).1, format!("pi shows \"{TITLE}\": 2 steps"));
+
+    drop(pis);
+    p.settle("its end", |s| s.claude_status() == Some(ClaudeStatus::NotConnected));
+    assert_eq!(p.both(|s| s.walk_ask().map(|(on, _)| on)), Some(false));
+    assert_eq!(p.files(), before, "no file changed");
 }

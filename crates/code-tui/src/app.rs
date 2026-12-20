@@ -756,7 +756,7 @@ impl App {
             return;
         }
         if matches!(id, CommandId::ShowTerminal | CommandId::FocusTerminal | CommandId::NewTerminal
-            | CommandId::ShowAgentPanel | CommandId::FocusAgent | CommandId::StartClaudeCode | CommandId::NextTerminal | CommandId::PreviousTerminal) { self.log_focus = false; }
+            | CommandId::ShowAgentPanel | CommandId::FocusAgent | CommandId::StartClaudeCode | CommandId::StartPi | CommandId::NextTerminal | CommandId::PreviousTerminal) { self.log_focus = false; }
         if id == CommandId::ToggleActivityLog {
             self.log_focus = !self.session.state().activity_log_shown();
             self.log_scroll = 0;
@@ -946,6 +946,10 @@ impl App {
             }
             InterfaceAction::PasteTerminalPath => Prompt::TerminalPath,
             InterfaceAction::WorkspaceInput { rename } => Prompt::WorkspaceInput { rename },
+            InterfaceAction::StartAgent => {
+                let (x, y) = self.layout.controls.iter().find(|(id, _)| *id == CommandId::StartAgent).map_or((0, 1), |(_, r)| (r.x, r.y + 1));
+                Prompt::Context { x, y, entries: self.session.agent_menu() }
+            }
             InterfaceAction::RenameTerminal(id) => Prompt::RenameTerminal { id },
             InterfaceAction::CreateTest => Prompt::CreateTest,
             InterfaceAction::NewScratch => Prompt::NewScratch,

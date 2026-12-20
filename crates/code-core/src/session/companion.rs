@@ -1,26 +1,34 @@
-//! Claude Code in Lenz's terminal, as the session knows it. One listener per window ([`lenz_agent::companion`]) opens off
-//! the UI thread, for the open project or for the first terminal, whichever comes first, and what a `claude` says
+//! Claude Code and pi in Lenz's terminal, as the session knows them. One listener per window ([`lenz_agent::companion`])
+//! opens off the UI thread, for the open project or for the first terminal, whichever comes first, and what an agent says
 //! arrives as a [`Completion`]. AI Features on is the permission, in every project and trusted or not, for Lenz runs
-//! nothing of the folder for it: a `claude` that connects is told what the user selects, the places they ask about, the
+//! nothing of the folder for it: an agent that connects is told what the user selects, the places they ask about, the
 //! errors and which files have unsaved edits. With them off there is no listener, file or variable.
 use super::*;
 use crate::agent::canvas::{one_row, CanvasView, Drawn};
 use crate::semantics::diagnostics::{FileDiagnostics, Severity};
 use crate::text::TextSnapshot;
-use lenz_agent::companion::{Event, FileProblems, Folders, Listener, Note, Problem, Reply};
+use lenz_agent::companion::{Agent, Event, FileProblems, Folders, Listener, Note, Problem, Reply};
 use lenz_agent::canvas;
 use std::ffi::OsString;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
-/// Which agent a tab of the agents' panel is for.
-const CLAUDE: &str = "claude";
+/// Which agent a tab was made for, by the key it is used again for. It stays an agent's tab wherever it stands.
+fn agent_key(agent: Agent) -> &'static str { match agent { Agent::Claude => "agent: claude", Agent::Pi => "agent: pi" } }
+pub(super) fn agent_of(key: &str) -> Option<Agent> { Agent::ALL.into_iter().find(|agent| agent_key(*agent) == key) }
+/// The command that starts it.
+fn start_of(id: CommandId) -> Option<Agent> { match id { CommandId::StartClaudeCode => Some(Agent::Claude), CommandId::StartPi => Some(Agent::Pi), _ => None } }
+
 const NO_PROJECT_FILE: &str = "Open a file of the project";
 const OFF: &str = "The user turned AI Features off in Lenz, so this is not shown. Go on in the terminal.";
 const NO_FOLDER: &str = "No project folder is open in Lenz, so there is nothing to show. Go on in the terminal.";
 const ANOTHER: &str = "The user opened another project in Lenz, so this is not shown. Go on in the terminal.";
-const NOT_CONNECTED: &str = "Claude Code is not connected: choose Start Claude Code";
-/// A longer selection goes out as its lines only: Claude reads them in the file.
+const NOT_CONNECTED: &str = "No agent is connected: choose Start Claude Code or Start pi";
+/// The longest model name a tab shows, in columns.
+const MODEL: usize = 28;
+/// How long what was found on the PATH holds.
+const FOUND: Duration = Duration::from_secs(5);
+/// A longer selection goes out as its lines only: the agent reads them in the file.
 const TEXT: usize = 64 * 1024;
 /// How long a question about a file's errors waits for those of its newest text, a little less than its asker does.
 const ERRORS: Duration = Duration::from_millis(900);
@@ -31,8 +39,11 @@ const NAMED: usize = 20;
 pub(super) struct Companion {
     /// A test's own folders; a test that gives none has no listener.
     folders: Option<Folders>,
-    /// A test's own program in place of the user's `claude`.
-    program: Option<PathBuf>,
+    /// A test's own programs in place of the user's, in the order of [`Agent::ALL`].
+    programs: [Option<PathBuf>; 2],
+    /// The agents that are not on the PATH, and when a worker was sent to look.
+    missing: [bool; 2],
+    looked: Option<Instant>,
     door: Option<Arc<Door>>,
     /// Counts doors: a word that came through one since closed changes nothing.
     doors: u64,
@@ -44,11 +55,14 @@ pub(super) struct Companion {
     told: Option<Told>,
     waiting: Vec<Waiting>,
     /// Sessions that answer a prompt.
-    working: Vec<String>,
+    working: Vec<(Agent, String)>,
+    /// Who drew what the user has yet to see.
+    showed: Option<Agent>,
 }
 
 struct Connected {
     id: u64,
+    agent: Agent,
     /// The terminal tab it runs in; none for one outside Lenz.
     tab: Option<crate::terminal::Id>,
 }
@@ -84,8 +98,13 @@ impl Door {
         Ok(listener)
     }
 
-    /// The variables by which a `claude` in a terminal finds this window.
+    /// The variables by which an agent in a terminal finds this window.
     pub(super) fn env(&self) -> Vec<(OsString, OsString)> { self.listener().map(Listener::env).unwrap_or_default() }
+
+    /// What Lenz starts it with: pi knows Lenz by an extension only, whose file is another one after AI Features were off.
+    pub(super) fn args(&self, agent: Agent) -> Vec<OsString> {
+        match (agent, self.listener()) { (Agent::Pi, Ok(listener)) => vec!["-e".into(), listener.extension().into()], _ => Vec::new() }
+    }
 }
 
 /// A place in a text as editors tell it: the line and the UTF-16 column, from 0.
@@ -103,6 +122,9 @@ pub(super) fn said_unsaved(mut names: Vec<String>) -> String {
     format!("These files have unsaved edits in Lenz, so the saved text you read differs from what the user sees: {}{more}.", names.join(", "))
 }
 
+/// The user's program of an agent.
+fn found(agent: Agent) -> Option<PathBuf> { crate::semantics::provider::find_executable(Path::new(agent.program()), None) }
+
 impl Session {
     /// Turns AI Features on, with the listener's files in these folders in place of the user's.
     #[cfg(any(test, feature = "test-support"))]
@@ -110,13 +132,17 @@ impl Session {
 
     /// Start Claude Code runs this program; a test that gives none finds none.
     #[cfg(any(test, feature = "test-support"))]
-    pub fn set_claude_program(&mut self, program: PathBuf) { self.companion.program = Some(program); }
+    pub fn set_claude_program(&mut self, program: PathBuf) { self.companion.programs[0] = Some(program); }
+
+    /// The same for Start pi.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_pi_program(&mut self, program: PathBuf) { self.companion.programs[1] = Some(program); }
 
     /// The variables a terminal started now would have.
     #[cfg(any(test, feature = "test-support"))]
     pub fn claude_env_for_test(&self) -> Vec<(OsString, OsString)> { self.claude_door().map(|door| door.env()).unwrap_or_default() }
 
-    /// Each Claude that is connected, and its terminal tab.
+    /// Each agent that is connected, and its terminal tab.
     #[cfg(any(test, feature = "test-support"))]
     pub fn claudes_for_test(&self) -> Vec<(u64, Option<crate::terminal::Id>)> { self.companion.connected.iter().map(|c| (c.id, c.tab)).collect() }
 
@@ -124,14 +150,14 @@ impl Session {
     #[cfg(any(test, feature = "test-support"))]
     pub fn claude_told_for_test(&self) -> bool { self.companion.told.is_some() }
 
-    /// Turns the AI Features setting on or off and saves it. On is the permission, so the message says what Claude Code hears;
+    /// Turns the AI Features setting on or off and saves it. On is the permission, so the message says who hears what;
     /// off takes away what it showed, and [`Self::companion_watch`] closes the connection.
     pub(super) fn set_ai_features(&mut self, on: bool) -> Effect {
         if self.state.settings.ai_features == on || self.disabled(CommandId::AiFeatures).is_some() { return Effect::default(); }
         if !on { self.forget_canvases(); }
         self.state.settings.ai_features = on;
         self.save_settings();
-        self.notice(if on { "AI Features are on: a Claude Code in Lenz's terminal hears what you select, the errors and which files have unsaved edits" } else { "AI Features are off: Claude Code hears nothing from Lenz" })
+        self.notice(if on { "AI Features are on: Claude Code in Lenz's terminal, and pi when Lenz starts it, hear what you select, the errors and which files have unsaved edits. Either may send it to a model in the cloud" } else { "AI Features are off: Claude Code and pi hear nothing from Lenz" })
     }
 
     pub(super) fn claude_door(&self) -> Option<Arc<Door>> { self.companion.door.clone() }
@@ -141,9 +167,10 @@ impl Session {
         Some(lenz_agent::companion::folders())
     }
 
-    /// After every input: what a Claude wants to know of it.
+    /// After every input: what an agent wants to know of it.
     pub(super) fn companion_watch(&mut self) -> bool {
         let changed = self.watch_door();
+        self.look_for_agents();
         if self.companion.connected.is_empty() { self.companion.told = None; return changed; }
         let front = self.state.terminal.active_id();
         if let Some(at) = self.companion.connected.iter().position(|c| c.tab.is_some() && c.tab == front) { self.companion.connected[at..].rotate_left(1); }
@@ -182,56 +209,87 @@ impl Session {
         self.companion.door.take().is_some()
     }
 
-    /// What the status bar says of Claude Code; None while it cannot connect here, and before there is a project for it.
+    /// What the status bar says of the agent used last; None while none can connect here, and before there is a project for one.
     pub fn claude_status(&self) -> Option<ClaudeStatus> {
-        let Companion { door, connected, working, .. } = &self.companion;
+        let Companion { door, connected, working, showed, .. } = &self.companion;
         door.as_ref()?;
-        if connected.is_empty() { return self.state.project.is_some().then_some(ClaudeStatus::NotConnected); }
-        if !working.is_empty() { return Some(ClaudeStatus::Working); }
+        let Some(last) = connected.last() else { return self.state.project.is_some().then_some(ClaudeStatus::NotConnected) };
+        // shortcut: Claude Code's reports do not name their connection, so with two of them the work of either shows; tell
+        // them apart once it says which session a connection has.
+        let busy = working.iter().any(|(agent, session)| *agent == last.agent && (*agent == Agent::Claude || *session == last.id.to_string()));
+        if busy { return Some(ClaudeStatus::Working(last.agent.name())); }
+        let who = showed.unwrap_or(last.agent).name();
         Some(match self.state.arrived() {
-            None => ClaudeStatus::Ready,
+            None => ClaudeStatus::Ready(last.agent.name()),
             // With another canvas in front, Show in Files means that one.
-            Some(of) if self.to_files() == Ok(of.clone()) => ClaudeStatus::NewWalkthrough,
-            Some(_) => ClaudeStatus::NewCanvas,
+            Some(of) if self.to_files() == Ok(of.clone()) => ClaudeStatus::NewWalkthrough(who),
+            Some(_) => ClaudeStatus::NewCanvas(who),
         })
     }
 
-    /// What a click on the status bar's Claude does: what it showed, or the terminal it is in, or else the agents' panel.
+    /// The button of a note that asks the agent used last about it.
+    pub(super) fn ask_label(&self) -> &'static str {
+        match self.companion.connected.last().map(|last| last.agent) {
+            None => CommandId::AskClaudeAboutThis.label(),
+            Some(Agent::Claude) => "Ask Claude About This",
+            Some(Agent::Pi) => "Ask pi About This",
+        }
+    }
+
+    /// What a click on the status bar's agent does: what it showed, or the terminal it is in, or else the agents' panel.
     pub fn claude_click(&self) -> Option<CommandId> {
         Some(match self.claude_status()? {
-            ClaudeStatus::NewWalkthrough => CommandId::ShowInFiles,
-            ClaudeStatus::NewCanvas => CommandId::GoToCanvas,
-            ClaudeStatus::NotConnected | ClaudeStatus::Ready | ClaudeStatus::Working => CommandId::FocusAgent,
+            ClaudeStatus::NewWalkthrough(_) => CommandId::ShowInFiles,
+            ClaudeStatus::NewCanvas(_) => CommandId::GoToCanvas,
+            ClaudeStatus::NotConnected | ClaudeStatus::Ready(_) | ClaudeStatus::Working(_) => CommandId::FocusAgent,
         })
     }
 
     pub(super) fn companion_disabled(&self, id: CommandId) -> Option<&'static str> {
         match id {
+            CommandId::StartClaudeCode if self.missing(Agent::Claude) => Some("Claude Code was not found. Install it, or start it in a terminal of Lenz"),
+            CommandId::StartPi if self.missing(Agent::Pi) => Some("pi was not found on the PATH. Install it, then try again"),
+            CommandId::StartAgent if Agent::ALL.into_iter().all(|agent| self.missing(agent)) => Some("Neither Claude Code nor pi was found on the PATH. Install one, then try again"),
             CommandId::AskClaudeAboutThis | CommandId::AskClaudeAboutEntry if self.companion.connected.is_empty() => Some(NOT_CONNECTED),
             CommandId::AskClaudeAboutThis | CommandId::AskClaudeAboutEntry => self.claude_place(id == CommandId::AskClaudeAboutEntry).err(),
             _ => None,
         }
     }
 
-    /// The terminal tab of the Claude used last, which may be a shell's the user typed `claude` in.
+    /// The terminal tab of the agent used last, which may be a shell's the user typed `claude` in.
     pub(super) fn agent_used_last(&self) -> Option<crate::terminal::Id> {
         self.companion.connected.iter().rev().filter_map(|c| c.tab).find(|id| self.state.terminal.tabs().iter().any(|t| t.id() == *id && t.running()))
     }
 
-    /// The user's `claude`; in a test only the one it gave.
-    fn claude_program(&self) -> Option<PathBuf> {
-        if cfg!(any(test, feature = "test-support")) { return self.companion.program.clone(); }
-        crate::semantics::provider::find_executable(Path::new("claude"), None)
+    fn missing(&self, agent: Agent) -> bool {
+        if cfg!(any(test, feature = "test-support")) { return self.companion.programs[agent as usize].is_none(); }
+        self.companion.missing[agent as usize]
     }
 
-    /// Runs the user's `claude` in a tab of its own in the agents' panel.
-    pub(super) fn start_claude(&mut self) -> Effect {
-        if self.disabled(CommandId::StartClaudeCode).is_some() { return Effect::default(); }
-        let Some(program) = self.claude_program() else {
-            return self.notice("Claude Code was not found. Install it, or start it in a terminal of Lenz");
+    /// Has a worker look which agents are installed, now and then, so that one installed meanwhile can be started.
+    fn look_for_agents(&mut self) {
+        if cfg!(any(test, feature = "test-support")) || self.companion.door.is_none() || self.companion.looked.is_some_and(|at| at.elapsed() < FOUND) { return; }
+        self.companion.looked = Some(Instant::now());
+        let tx = self.tx.clone();
+        self.jobs.submit(Priority::Background, move || { let _ = tx.send_blocking(Completion::AgentsMissing(Agent::ALL.map(|agent| found(agent).is_none()))); });
+    }
+
+    pub(super) fn agents_missing(&mut self, missing: [bool; 2]) -> Effect {
+        Effect { repaint: std::mem::replace(&mut self.companion.missing, missing) != missing, ..Effect::default() }
+    }
+
+    /// Runs the user's agent in a tab of its own in the agents' panel; in a test only the one it gave.
+    pub(super) fn start_agent(&mut self, id: CommandId) -> Effect {
+        let Some(agent) = start_of(id) else { return Effect::default() };
+        if let Some(why) = self.disabled(id) { return self.notice(why); }
+        let program = if cfg!(any(test, feature = "test-support")) { self.companion.programs[agent as usize].clone() } else { found(agent) };
+        let Some(program) = program else {
+            self.companion.missing[agent as usize] = true;
+            let why = self.companion_disabled(id).unwrap_or_default();
+            return self.notice(why);
         };
         let cwd = self.state.project.as_ref().map(|p| p.root().to_owned()).or_else(|| std::env::current_dir().ok()).unwrap_or_else(|| PathBuf::from("/"));
-        self.run_agent(crate::terminal::Program { program: program.into(), args: Vec::new(), env: Vec::new(), cwd, label: "Claude Code".into() }, CLAUDE)
+        self.run_agent(crate::terminal::Program { program: program.into(), args: Vec::new(), env: Vec::new(), cwd, label: agent.title().into() }, agent_key(agent))
     }
 
     fn notice(&mut self, text: impl Into<String>) -> Effect {
@@ -245,23 +303,35 @@ impl Session {
         let Some(event) = event else { return Effect::default() };
         let before = self.claude_status();
         match event {
-            Event::Connected { id, pid } => {
+            Event::Connected { id, agent, pid } => {
                 let tab = pid.and_then(|pid| self.terminals.holding(pid));
                 match self.companion.connected.iter_mut().find(|c| c.id == id) {
                     Some(known) => known.tab = known.tab.or(tab),
                     None => {
-                        self.companion.connected.push(Connected { id, tab });
+                        self.companion.connected.push(Connected { id, agent, tab });
                         // The newcomer hears the selection too.
                         self.companion.told = None;
                     }
                 }
             }
-            // shortcut: no report names its connection, so a second Claude that still works shows as ready until its
-            // next prompt; join them once Claude Code says which session a connection has.
-            Event::Gone(id) => { self.companion.connected.retain(|c| c.id != id); self.companion.working.clear(); }
-            Event::Working(session) => if !self.companion.working.contains(&session) { self.companion.working.push(session); },
-            Event::Rested(session) => self.companion.working.retain(|s| *s != session),
-            Event::Show(drawing, reply) => self.read_drawing(drawing, reply),
+            Event::Gone(id) => {
+                let Some(at) = self.companion.connected.iter().position(|c| c.id == id) else { return Effect::default() };
+                let Connected { agent, tab, .. } = self.companion.connected.remove(at);
+                // shortcut: a second Claude that still works shows as ready until its next prompt, for the same reason as above.
+                self.companion.working.retain(|(by, session)| *by != agent || agent == Agent::Pi && *session != id.to_string());
+                if self.name_model(tab, None) { return Effect { repaint: true, ..Effect::default() }; }
+            }
+            Event::Model { id, name, provider, local } => {
+                let Some(Connected { agent, tab, .. }) = self.companion.connected.iter().find(|c| c.id == id) else { return Effect::default() };
+                let (who, tab, shown) = (agent.name(), *tab, |text: &str| crate::chrome::ellipsize(&one_row(text), MODEL));
+                let name = shown(&name);
+                let place = if local { "on this machine".into() } else { format!("from {}", shown(&provider)) };
+                self.name_model(tab, Some(name.clone()));
+                return self.notice(format!("{who} uses {name} {place}"));
+            }
+            Event::Working(agent, session) => if !self.companion.working.contains(&(agent, session.clone())) { self.companion.working.push((agent, session)); },
+            Event::Rested(agent, session) => self.companion.working.retain(|(by, of)| *by != agent || *of != session),
+            Event::Show(agent, drawing, reply) => self.read_drawing(agent, drawing, reply),
             Event::Prompt(reply) => reply.send(self.unsaved()),
             Event::Problems(None, reply) => reply.send(self.all_problems()),
             Event::Problems(Some(file), reply) => self.claude_problems(file, disk, reply),
@@ -269,35 +339,41 @@ impl Session {
         Effect { repaint: self.claude_status() != before, ..Effect::default() }
     }
 
-    /// Has a worker read what Claude wants to show: its places in the saved files, which are all Claude knows, and then what
+    /// Puts the model of the agent in `tab` into its title, or takes it out.
+    fn name_model(&mut self, tab: Option<crate::terminal::Id>, model: Option<String>) -> bool {
+        let Some(tab) = self.state.terminal.tabs.iter_mut().find(|t| Some(t.id) == tab) else { return false };
+        std::mem::replace(&mut tab.model, model.clone()) != model
+    }
+
+    /// Has a worker read what an agent wants to show: its places in the saved files, which are all it knows, and then what
     /// became of them in the editor.
-    fn read_drawing(&self, drawing: serde_json::Value, reply: Reply<Result<String, String>>) {
+    fn read_drawing(&self, by: Agent, drawing: serde_json::Value, reply: Reply<Result<String, String>>) {
         let Some((project, mut code)) = self.state.project.as_ref().map(Project::generation).zip(self.agent_workspace()) else { return reply.send(Err(NO_FOLDER.into())) };
         let tx = self.tx.clone();
         self.jobs.submit(Priority::Visible, move || {
             let drawn = code.saved(|saved| canvas::check(&drawing.to_string(), saved, saved))
                 .and_then(|drawing| Drawn::take(drawing, &code, &code).map_err(|why| canvas::Refusal(vec![why])));
             match drawn {
-                Ok(drawn) => { let _ = tx.send_blocking(Completion::Shown { project, drawn: Box::new(drawn), reply }); }
+                Ok(drawn) => { let _ = tx.send_blocking(Completion::Shown { project, by, drawn: Box::new(drawn), reply }); }
                 Err(refusal) => reply.send(Err(refusal.to_string())),
             }
         });
     }
 
-    /// Keeps what Claude shows, and says so. While the user is in the terminal its first step opens; one who is in the editor
+    /// Keeps what an agent shows, and says so. While the user is in the terminal its first step opens; one who is in the editor
     /// keeps their place.
-    pub(super) fn claude_shows(&mut self, project: u64, drawn: Drawn, reply: Reply<Result<String, String>>) -> Effect {
+    pub(super) fn claude_shows(&mut self, project: u64, by: Agent, drawn: Drawn, reply: Reply<Result<String, String>>) -> Effect {
         if self.state.project.as_ref().map(Project::generation) != Some(project) { reply.send(Err(ANOTHER.into())); return Effect::default(); }
         if self.companion.door.is_none() { reply.send(Err(OFF.into())); return Effect::default(); }
         reply.send(Ok(drawn.shown()));
-        let news = format!("Claude shows \"{}\": {}", one_row(&drawn.view.canvas().title), drawn.steps());
+        let news = format!("{} shows \"{}\": {}", by.name(), one_row(&drawn.view.canvas().title), drawn.steps());
         let id = drawn.id.clone();
         self.state.keep_drawn(drawn);
         // Edits since the worker read the files count when it opens.
         if self.state.canvas_tab(&id).is_some() { self.open_canvas(id.clone(), false); }
         let walks = self.state.walk.as_ref().is_some_and(|w| w.of == id);
         let seen = walks || (0..2).any(|pane| self.state.shown(pane).and_then(Tab::canvas_id) == Some(&id));
-        if !seen { self.state.arrived = Some(id.clone()); }
+        if !seen { (self.state.arrived, self.companion.showed) = (Some(id.clone()), Some(by)); }
         if self.state.terminal.focused() && (walks || !seen) { let pane = self.walk_pane(); self.start_walk(id, pane); }
         else if walks { self.canvas_check(&id, &|_| true, &mut None); }
         self.notice(news)
@@ -307,7 +383,7 @@ impl Session {
         if let Some(Ok(listener)) = self.companion.door.as_ref().and_then(|door| door.listener.get()) { listener.tell(to, note); }
     }
 
-    /// Tells every Claude what is selected in a file of the project, once, and once that nothing is any more.
+    /// Tells every agent what is selected in a file of the project, once, and once that nothing is any more.
     fn tell_selection(&mut self) {
         let view = self.state.project.as_ref().zip(self.state.active()).filter(|(project, tab)| tab.is_file() && tab.source().starts_with(project.root()))
             .and_then(|(_, tab)| self.state.view(tab.id())).filter(|view| !view.snapshot().source_meta().is_binary());
@@ -323,12 +399,12 @@ impl Session {
         self.companion.told = Some(told);
     }
 
-    /// Says that nothing is selected any more, to a Claude that was told of a selection.
+    /// Says that nothing is selected any more, to an agent that was told of a selection.
     fn untell_selection(&mut self) {
         if let Some(told) = self.companion.told.take() { self.tell_claude(None, Note::Selected { file: told.file, text: String::new(), start: (0, 0), end: (0, 0) }); }
     }
 
-    /// What Ask Claude is about: the explorer's entry, from the terminal the Walkthrough's step, the step the canvas in front
+    /// What Ask Agent is about: the explorer's entry, from the terminal the Walkthrough's step, the step the canvas in front
     /// is on, the selected lines, or the caret's line.
     fn claude_place(&self, entry: bool) -> Result<Note, &'static str> {
         if entry { return Ok(Note::Mentioned { file: self.explorer_path().ok_or("Highlight a file or folder in the explorer")?, lines: None }); }
@@ -347,7 +423,7 @@ impl Session {
         Ok(Note::Mentioned { file: project.root().join(file), lines: Some((first.saturating_sub(1), last.saturating_sub(1))) })
     }
 
-    /// Ask Claude About This on a note of the Walkthrough.
+    /// The button on a note of the Walkthrough ([`Self::ask_label`]).
     pub(super) fn ask_claude_step(&mut self) -> Effect {
         if self.companion.connected.is_empty() { return self.notice(NOT_CONNECTED); }
         let place = self.state.walk_view().map_or(Err("No Walkthrough is open"), |view| self.step_place(view));
@@ -367,17 +443,17 @@ impl Session {
         }
     }
 
-    /// Puts a place into the prompt of the Claude used last, and the user where that prompt is.
+    /// Puts a place into the prompt of the agent used last, and the user where that prompt is.
     fn point_claude(&mut self, place: Note) -> Effect {
-        let Some((id, tab)) = self.companion.connected.last().map(|c| (c.id, c.tab)) else { return self.notice(NOT_CONNECTED) };
+        let Some((id, agent, tab)) = self.companion.connected.last().map(|c| (c.id, c.agent, c.tab)) else { return self.notice(NOT_CONNECTED) };
         self.tell_claude(Some(id), place);
         match tab {
             Some(tab) => self.terminal_command(crate::terminal::Command::Activate(tab)),
-            None => self.notice("Claude Code has it in its prompt"),
+            None => self.notice(format!("{} has it in its prompt", agent.title())),
         }
     }
 
-    /// What Claude is told with a prompt: the files whose text on the disk is not what the user sees.
+    /// What an agent is told with a prompt: the files whose text on the disk is not what the user sees.
     fn unsaved(&self) -> String {
         let mut names: Vec<String> = Vec::new();
         for tab in self.state.tabs().iter().filter(|t| t.is_file() && self.state.tab_dirty(t.id())) {

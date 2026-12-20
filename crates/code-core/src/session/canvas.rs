@@ -156,7 +156,7 @@ impl Session {
     pub(super) fn canvas_disabled(&self, id: CommandId) -> Option<&'static str> {
         match id {
             CommandId::OpenCanvasCode => self.state.canvas().map_or(Some(NO_CANVAS), |view| view.code_off(view.at())),
-            CommandId::GoToCanvas => self.state.drawn.is_empty().then_some("No canvas yet: ask Claude Code for one, or open a .canvas.json file"),
+            CommandId::GoToCanvas => self.state.drawn.is_empty().then_some("No canvas yet: ask an agent for one, or open a .canvas.json file"),
             _ => self.canvas_off(command_of(id)?),
         }
     }

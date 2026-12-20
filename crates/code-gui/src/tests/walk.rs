@@ -341,10 +341,10 @@ fn gui_the_claude_item_opens_what_arrived(cx: &mut TestAppContext) {
     v.simulate_resize(size(px(760.0), px(500.0)));
     assert!(on(&mut v, f).is_none(), "nothing opens over the user's work");
     let (button, status) = f.view.read_with(&v, |r, _| r.claude_button()).expect("it keeps its place longer, as the question does");
-    assert_eq!(status, ClaudeStatus::NewWalkthrough);
+    assert_eq!(status, ClaudeStatus::NewWalkthrough("Claude"));
     click(&mut v, button.center());
     settle(&mut v, f, active_is("checkout.py"));
-    assert!(on(&mut v, f).is_some() && f.view.read_with(&v, |r, _| r.session().claude_status()) == Some(ClaudeStatus::Ready));
+    assert!(on(&mut v, f).is_some() && f.view.read_with(&v, |r, _| r.session().claude_status()) == Some(ClaudeStatus::Ready("Claude")));
 }
 
 #[gpui::test]

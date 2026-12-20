@@ -1570,6 +1570,11 @@ impl ReaderView {
             }
             CatalogAction::Interface(action) => match action {
                 InterfaceAction::Resize { panel, grow } => self.resize_panel(panel, grow, cx),
+                InterfaceAction::StartAgent => {
+                    let button = self.terminal_layout(code_core::terminal::Panel::Agents).and_then(|l| l.buttons.into_iter().find(|(b, id, _)| *id == CommandId::StartAgent && b.size.width > px(0.0)));
+                    let at = button.map_or(gpui::point(px(self.width / 3.0), px(self.height / 3.0)), |(b, ..)| b.bottom_left());
+                    self.modal = Some(Modal::Context { entries: self.session.agent_menu(), at: 0, x: at.x.into(), y: at.y.into(), scroll: 0.0 });
+                }
                 InterfaceAction::RenameTerminal(id) => {
                     if let Some(tab) = self.session.state().terminal().tabs().iter().find(|tab| tab.id() == id) {
                         self.modal_scroll.set(0);
@@ -7633,7 +7638,7 @@ impl Render for ReaderView {
                         }
                         if let Some((b, status)) = &claude_button {
                             let color = if status.waits() { palette.accent } else { palette.fg };
-                            lenz_gpui::text(window, cx, m, x0 + f32::from(b.left()), y0 + f32::from(b.top()) + 2.0, status.label(), color);
+                            lenz_gpui::text(window, cx, m, x0 + f32::from(b.left()), y0 + f32::from(b.top()) + 2.0, &status.label(), color);
                         }
                         if let Some(log) = &activity {
                             let top = y0 + f32::from(log.bounds.top());

@@ -1,5 +1,5 @@
 //! A Claude Code for tests: it finds Lenz by the variables of a terminal, opens the editor connection, sends reports and
-//! calls the tool as the installed one does (recorded from Claude Code 2.1.351).
+//! calls the tool as the installed one does (recorded from Claude Code 2.1.351). Its connection can also be a pi's.
 use std::ffi::OsString;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -46,12 +46,28 @@ impl Claude {
     }
 
     /// Only the WebSocket, with nothing said yet.
-    pub fn open(port: u16, token: &str) -> io::Result<Claude> {
+    pub fn open(port: u16, token: &str) -> io::Result<Claude> { Claude::open_with(port, token, "") }
+
+    /// Connects as Lenz's extension in pi does, with the model it uses and that model's host.
+    pub fn start_pi(env: &[(OsString, OsString)], pid: u32, (model, host): (&str, &str)) -> io::Result<Claude> {
+        let (port, token) = address(env).ok_or_else(|| io::Error::other("no Lenz in the variables"))?;
+        let mut pi = Claude::open_with(port, &token, "X-Lenz-Agent: pi\r\n")?;
+        pi.send(&json!({ "jsonrpc": "2.0", "method": "ide_connected", "params": { "pid": pid } }))?;
+        pi.model(model, host)?;
+        Ok(pi)
+    }
+
+    /// Says which model pi uses now.
+    pub fn model(&mut self, name: &str, host: &str) -> io::Result<()> {
+        self.send(&json!({ "jsonrpc": "2.0", "method": "lenz/model", "params": { "name": name, "provider": "somewhere", "host": host } }))
+    }
+
+    fn open_with(port: u16, token: &str, more: &str) -> io::Result<Claude> {
         let mut stream = BufReader::new(TcpStream::connect(("127.0.0.1", port))?);
         stream.get_ref().set_read_timeout(Some(Duration::from_secs(15)))?;
         write!(stream.get_mut(), "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
             Sec-WebSocket-Extensions: permessage-deflate; client_max_window_bits\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Protocol: mcp\r\n\
-            X-Claude-Code-Ide-Authorization: {token}\r\n\r\n")?;
+            X-Claude-Code-Ide-Authorization: {token}\r\n{more}\r\n")?;
         let mut head = String::new();
         while !head.ends_with("\r\n\r\n") { if stream.read_line(&mut head)? == 0 { break; } }
         if !head.starts_with("HTTP/1.1 101 ") || !head.contains("s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") || head.to_lowercase().contains("extensions") { return Err(io::Error::other(head)); }

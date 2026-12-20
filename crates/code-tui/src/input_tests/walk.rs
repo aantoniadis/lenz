@@ -345,7 +345,7 @@ fn the_claude_item_opens_what_arrived() {
     settle(a, |a| a.session.state().walk_head(0).is_some());
     let screen = rows(a, 80, 24).join("\n");
     assert!(screen.contains("What happens here.") && !screen.contains("new Walkthrough"), "{screen}");
-    assert_eq!(a.session.claude_status(), Some(ClaudeStatus::Ready));
+    assert_eq!(a.session.claude_status(), Some(ClaudeStatus::Ready("Claude")));
 }
 
 #[test]

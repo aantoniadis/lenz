@@ -190,6 +190,8 @@ pub struct Tab {
     pub(crate) panel: Panel,
     pub(crate) generation: u64,
     pub(crate) label: String,
+    /// The model the agent in this tab said it uses, as shown.
+    pub(crate) model: Option<String>,
     pub(crate) cwd: PathBuf,
     pub(crate) running: bool,
     pub(crate) starting: bool,
@@ -205,7 +207,7 @@ pub struct Tab {
 impl Tab {
     /// A new tab that has not started: a shell unless a program is set.
     pub(crate) fn new(id: Id, label: String, cwd: PathBuf) -> Self {
-        Tab { id, panel: Panel::Shells, generation: 0, label, cwd, running: false, starting: false, status: String::new(), error: None, frame: None, program: None, reuse: None, exit: None }
+        Tab { id, panel: Panel::Shells, generation: 0, label, model: None, cwd, running: false, starting: false, status: String::new(), error: None, frame: None, program: None, reuse: None, exit: None }
     }
     pub fn id(&self) -> Id {
         self.id
@@ -232,6 +234,10 @@ impl Tab {
     }
     pub fn label(&self) -> &str {
         &self.label
+    }
+    /// The label as a heading shows it: with the model of the agent that runs here.
+    pub fn title(&self) -> std::borrow::Cow<'_, str> {
+        self.model.as_ref().map_or_else(|| (&*self.label).into(), |model| format!("{} · {model}", self.label).into())
     }
     pub fn cwd(&self) -> &Path {
         &self.cwd

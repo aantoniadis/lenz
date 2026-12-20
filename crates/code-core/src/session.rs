@@ -189,27 +189,27 @@ pub const NO_AI: &str = "This build of Lenz Code has no AI features";
 /// Why an AI command does not run while the AI Features setting is off.
 pub const AI_OFF: &str = "AI Features are off: turn them on in the application menu";
 
-/// What the status bar says of the Claude Code in Lenz's terminal ([`Session::claude_status`]).
+/// What the status bar says of the agent in Lenz's terminal used last, by its name ([`Session::claude_status`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClaudeStatus {
     NotConnected,
-    Ready,
+    Ready(&'static str),
     /// It answers a prompt.
-    Working,
-    /// Ready, and the user has yet to see what it showed while they were in the editor.
-    NewWalkthrough,
-    NewCanvas,
+    Working(&'static str),
+    /// The user has yet to see what this one showed while they were in the editor.
+    NewWalkthrough(&'static str),
+    NewCanvas(&'static str),
 }
 impl ClaudeStatus {
     /// Whether it waits for the user: it stands out, and keeps its place longer in a narrow window.
-    pub fn waits(self) -> bool { matches!(self, Self::NewWalkthrough | Self::NewCanvas) }
-    pub fn label(self) -> &'static str {
+    pub fn waits(self) -> bool { matches!(self, Self::NewWalkthrough(_) | Self::NewCanvas(_)) }
+    pub fn label(self) -> String {
         match self {
-            Self::NotConnected => "Claude: not connected",
-            Self::Ready => "Claude: ready",
-            Self::Working => "Claude: working",
-            Self::NewWalkthrough => "Claude: new Walkthrough",
-            Self::NewCanvas => "Claude: new canvas",
+            Self::NotConnected => "Agent: not connected".into(),
+            Self::Ready(who) => format!("{who}: ready"),
+            Self::Working(who) => format!("{who}: working"),
+            Self::NewWalkthrough(who) => format!("{who}: new Walkthrough"),
+            Self::NewCanvas(who) => format!("{who}: new canvas"),
         }
     }
 }
@@ -727,7 +727,9 @@ pub enum Command {
     SetAiFeatures(bool),
     /// Run Claude Code in a tab of its own in the agents' panel.
     StartClaudeCode,
-    /// Put a place into the prompt of the Claude Code in the terminal used last: the canvas's step, the selected lines or
+    /// Run pi there, with Lenz's extension.
+    StartPi,
+    /// Put a place into the prompt of the agent in the terminal used last: the canvas's step, the selected lines or
     /// the caret's line, or with `entry` what the explorer highlights.
     AskClaude { entry: bool },
     /// What a canvas does, the one in front or the one used last ([`State::canvas`]).
@@ -1018,13 +1020,17 @@ pub enum CommandId {
     AiFeatures,
     /// Run Claude Code in a tab of its own in the agents' panel.
     StartClaudeCode,
+    /// Run pi there, with Lenz's extension.
+    StartPi,
+    /// Choose which agent to start ([`Session::agent_menu`]).
+    StartAgent,
     /// The panel the agents run in, apart from the Terminal panel.
     ShowAgentPanel,
     /// Give the keys to the agent used last, or show the panel to start one.
     FocusAgent,
-    /// Put the step, the selected lines or the caret's line into Claude Code's prompt.
+    /// Put the step, the selected lines or the caret's line into the agent's prompt.
     AskClaudeAboutThis,
-    /// Put the explorer's entry into Claude Code's prompt.
+    /// Put the explorer's entry into the agent's prompt.
     AskClaudeAboutEntry,
     /// The canvas goes to its first stop.
     CanvasFirst,
@@ -1287,7 +1293,7 @@ impl Layout {
 }
 
 impl CommandId {
-    pub const ALL: [CommandId; 324] = [
+    pub const ALL: [CommandId; 326] = [
         Self::ShowTerminal, Self::NewTerminal, Self::FocusTerminal, Self::FocusEditor, Self::SendSelectionToTerminal, Self::PasteTerminalPath, Self::CloseTerminal, Self::StopTerminal, Self::RenameTerminal, Self::RestartTerminal, Self::NextTerminal, Self::PreviousTerminal, Self::CopyTerminalSelection, Self::FindTerminal,
         Self::Open,
         Self::OpenFolder,
@@ -1439,6 +1445,8 @@ impl CommandId {
         Self::About,
         Self::AiFeatures,
         Self::StartClaudeCode,
+        Self::StartPi,
+        Self::StartAgent,
         Self::ShowAgentPanel,
         Self::FocusAgent,
         Self::AskClaudeAboutThis,
@@ -1749,10 +1757,12 @@ impl CommandId {
             Self::About => crate::chrome::ABOUT_TITLE,
             Self::AiFeatures => "AI Features",
             Self::StartClaudeCode => "Start Claude Code",
+            Self::StartPi => "Start pi",
+            Self::StartAgent => "Start Agent…",
             Self::ShowAgentPanel => "Show / Hide Agent Panel",
             Self::FocusAgent => "Focus Agent",
-            Self::AskClaudeAboutThis => "Ask Claude About This",
-            Self::AskClaudeAboutEntry => "Ask Claude About This File or Folder",
+            Self::AskClaudeAboutThis => "Ask Agent About This",
+            Self::AskClaudeAboutEntry => "Ask Agent About This File or Folder",
             Self::CanvasFirst => "First Stop",
             Self::CanvasBack => "Previous Stop",
             Self::CanvasNext => "Next Stop",
@@ -1997,13 +2007,16 @@ pub enum Completion {
     ArchiveRecovered { ticket: u64, result: Result<Document, String> },
     /// The recent projects' git branches, read off the UI thread.
     RecentBranches(Vec<(PathBuf, Option<String>)>),
-    /// The Claude Code in Lenz's terminal said something, through the listener of this number; none: what it waits for has
+    /// An agent in Lenz's terminal said something, through the listener of this number; none: what it waits for has
     /// taken long enough. `disk` is what the disk has of a file it asks about.
     #[cfg(all(feature = "ai", unix))]
     Companion { door: u64, event: Option<lenz_agent::companion::Event>, disk: Option<Stamp> },
-    /// What that Claude Code shows, read in the project of this generation; it waits for what Lenz says of it.
+    /// Which agents were not found, as [`Session::disabled`] says of their start.
     #[cfg(all(feature = "ai", unix))]
-    Shown { project: u64, drawn: Box<crate::agent::canvas::Drawn>, reply: lenz_agent::companion::Reply<Result<String, String>> },
+    AgentsMissing([bool; 2]),
+    /// What that agent shows, read in the project of this generation; it waits for what Lenz says of it.
+    #[cfg(all(feature = "ai", unix))]
+    Shown { project: u64, by: lenz_agent::companion::Agent, drawn: Box<crate::agent::canvas::Drawn>, reply: lenz_agent::companion::Reply<Result<String, String>> },
     TerminalStarted { id: crate::terminal::Id, generation: u64, result: Result<crate::terminal::Process, String> },
     TerminalWake { id: crate::terminal::Id, generation: u64 },
     /// The files Run Tests for Local (or Branch) Changes found changed in the project at `root`, for `request`.
@@ -2187,7 +2200,7 @@ impl Input {
                 Completion::TerminalStarted { .. } | Completion::TerminalWake { .. } => "terminal",
                 Completion::RecentBranches(_) => "recent branches",
                 #[cfg(all(feature = "ai", unix))]
-                Completion::Companion { .. } | Completion::Shown { .. } => "companion",
+                Completion::Companion { .. } | Completion::AgentsMissing(_) | Completion::Shown { .. } => "companion",
                 #[cfg(feature = "ai")]
                 Completion::Canvas { .. } | Completion::CanvasSaved { .. } | Completion::CanvasRead { .. } => "canvas",
                 Completion::ExplorerCopied { .. } => "explorer copy",
@@ -4391,19 +4404,21 @@ impl Session {
     fn companion_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
     #[cfg(all(feature = "ai", not(unix)))]
     fn ask_claude_step(&mut self) -> Effect { Effect::default() }
+    #[cfg(all(feature = "ai", not(unix)))]
+    fn ask_label(&self) -> &'static str { CommandId::AskClaudeAboutThis.label() }
     #[cfg(not(feature = "ai"))]
     fn walk_disabled(&self, _: CommandId) -> Option<&'static str> { Some(NO_AI) }
     /// Whether a command's keys are Lenz's while the terminal has them; every other key goes to its program.
     #[cfg(not(feature = "ai"))]
     pub fn passes_terminal(&self, id: CommandId) -> bool { id.passes_terminal_focus() }
     #[cfg(not(all(feature = "ai", unix)))]
-    fn start_claude(&mut self) -> Effect { Effect::default() }
+    fn start_agent(&mut self, _: CommandId) -> Effect { Effect::default() }
     #[cfg(not(all(feature = "ai", unix)))]
     fn agent_used_last(&self) -> Option<crate::terminal::Id> { None }
     #[cfg(not(all(feature = "ai", unix)))]
     fn ask_claude(&mut self, _: bool) -> Effect { Effect::default() }
 
-    /// The status bar's Claude and what a click on it does; none without AI or Lenz's terminal.
+    /// The status bar's agent and what a click on it does; none without AI or Lenz's terminal.
     #[cfg(not(all(feature = "ai", unix)))]
     pub fn claude_status(&self) -> Option<ClaudeStatus> { None }
     #[cfg(not(all(feature = "ai", unix)))]
@@ -4441,7 +4456,7 @@ impl Session {
 
             CommandId::CsvTable | CommandId::CsvHeader | CommandId::CsvFilter | CommandId::CsvSort | CommandId::CsvClearFilter | CommandId::CsvMoveLeft | CommandId::CsvMoveRight | CommandId::CsvDropColumn | CommandId::CsvEditCell => self.csv_disabled(id),
             CommandId::RelativeLineNumbers | CommandId::InlineBlame | CommandId::AlwaysSelectOpenedFile | CommandId::MacWordMotion | CommandId::SaveOnLeave | CommandId::NameLetterSearch | CommandId::RankNearbyFiles | CommandId::VimMode | CommandId::StatusDetails | CommandId::FindFile | CommandId::SearchEverywhere | CommandId::FindSymbol | CommandId::FindAction | CommandId::Open | CommandId::OpenFolder | CommandId::ChooseTheme | CommandId::About | CommandId::AiFeatures | CommandId::NewWindow | CommandId::CloseWindow | CommandId::QuitAll => None,
-            CommandId::StartClaudeCode | CommandId::AskClaudeAboutThis | CommandId::AskClaudeAboutEntry => self.companion_disabled(id),
+            CommandId::StartClaudeCode | CommandId::StartPi | CommandId::StartAgent | CommandId::AskClaudeAboutThis | CommandId::AskClaudeAboutEntry => self.companion_disabled(id),
             CommandId::CanvasFirst | CommandId::CanvasBack | CommandId::CanvasNext | CommandId::CanvasLast | CommandId::CanvasToggleStop | CommandId::CanvasHideStop
             | CommandId::CanvasOnlyLine | CommandId::CanvasShowAll | CommandId::CanvasExpandAll | CommandId::OpenCanvasCode | CommandId::GoToCanvas => self.canvas_disabled(id),
             CommandId::ShowInFiles | CommandId::ShowAsCanvas | CommandId::CloseWalkthrough => self.walk_disabled(id),
@@ -5236,7 +5251,7 @@ impl Session {
             }
         }
         entries.extend([Separator, C(CommandId::OpenInEditor), C(CommandId::OpenWithDefaultApp), C(CommandId::ResolveExternalChange), C(CommandId::CompareWith), C(CommandId::CompareSaved), C(CommandId::CloseSavedComparison)]);
-        // Selected code leads with Claude, whose entry is near the end otherwise. Hidden with AI off, the separator too.
+        // Selected code leads with the agent, whose entry is near the end otherwise. Hidden with AI off, the separator too.
         let ask = C(CommandId::AskClaudeAboutThis);
         if text && !self.state.hidden(CommandId::AskClaudeAboutThis) && self.state.selection().is_some_and(|s| !s.range().is_empty()) {
             entries.retain(|e| *e != ask);
@@ -5253,6 +5268,9 @@ impl Session {
         }
         entries
     }
+
+    /// The menu of Start Agent….
+    pub fn agent_menu(&self) -> Vec<MenuEntry> { self.shown_entries([CommandId::StartClaudeCode, CommandId::StartPi].map(MenuEntry::Command).into()) }
 
     /// The explorer's row menu, shared by both adapters: what can be made in the highlighted folder, and what can be
     /// done with the highlighted entry.
@@ -7256,7 +7274,8 @@ impl Session {
             }
             Command::CloseServerRuntime => { self.state.server_runtime = None; repaint }
             Command::SetAiFeatures(on) => self.set_ai_features(on),
-            Command::StartClaudeCode => self.start_claude(),
+            Command::StartClaudeCode => self.start_agent(CommandId::StartClaudeCode),
+            Command::StartPi => self.start_agent(CommandId::StartPi),
             Command::AskClaude { entry } => self.ask_claude(entry),
             #[cfg(feature = "ai")]
             Command::Canvas(command) => self.canvas(command),
@@ -8353,7 +8372,9 @@ impl Session {
             #[cfg(all(feature = "ai", unix))]
             Completion::Companion { door, event, disk } => self.companion_event(door, event, disk),
             #[cfg(all(feature = "ai", unix))]
-            Completion::Shown { project, drawn, reply } => self.claude_shows(project, *drawn, reply),
+            Completion::Shown { project, by, drawn, reply } => self.claude_shows(project, by, *drawn, reply),
+            #[cfg(all(feature = "ai", unix))]
+            Completion::AgentsMissing(missing) => self.agents_missing(missing),
             #[cfg(feature = "ai")]
             Completion::Canvas { of, painted } => self.canvas_painted(&of, painted),
             #[cfg(feature = "ai")]

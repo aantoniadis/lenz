@@ -34,7 +34,8 @@ fn pair(cx: &mut TestAppContext, files: &[(&str, &str)], open: &str) -> Pair {
         let program = base.join("my-claude");
         std::fs::write(&program, "#!/bin/sh\nexec cat\n").unwrap();
         std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-        session.set_claude_program(program);
+        session.set_claude_program(program.clone());
+        session.set_pi_program(program);
         session.dispatch(Command::OpenRoot(root.clone()));
         (session, root)
     };
@@ -166,7 +167,7 @@ impl Pair {
     fn connect(&mut self) -> [StandInClaude; 2] {
         let envs = [self.gui.read_with(&self.visual, |v, _| v.session().claude_env_for_test()), self.tui.session.claude_env_for_test()];
         let claudes = envs.map(|env| StandInClaude::start(&env, 7).unwrap());
-        self.settle("the connection", |s| s.claude_status() == Some(ClaudeStatus::Ready));
+        self.settle("the connection", |s| s.claude_status() == Some(ClaudeStatus::Ready("Claude")));
         claudes
     }
 
@@ -363,7 +364,7 @@ fn ai_features_turned_off_and_on_from_the_menu_alike_in_both_adapters(cx: &mut T
     p.shows(&mut claudes, &added("How an item is added", "The total is known"));
     p.command(CommandId::GoToCanvas);
     let on = p.both(ai);
-    assert_eq!((on.on, on.status, on.canvases), (true, Some(ClaudeStatus::Ready), 1));
+    assert_eq!((on.on, on.status, on.canvases), (true, Some(ClaudeStatus::Ready("Claude")), 1));
     assert!([CommandId::StartClaudeCode, CommandId::AskClaudeAboutThis, CommandId::ShowInFiles].iter().all(|id| on.commands.contains(id)), "{:?}", on.commands);
 
     // Off: the canvas goes, every command but the setting itself, the item, and the connection.
@@ -413,6 +414,18 @@ fn agents_run_in_a_panel_of_their_own_alike_in_both_adapters(cx: &mut TestAppCon
     assert_eq!(panels(&p).front, [Some("Terminal 1".into()), Some("Claude Code".into())]);
     p.run(CommandId::CloseTerminal);
     p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    assert_eq!(panels(&p).tabs[1], ["Claude Code 2"]);
+
+    // Start Agent… offers the same two in both.
+    p.run(CommandId::StartAgent);
+    p.key("down", KeyCode::Down, KeyModifiers::NONE);
+    p.key("enter", KeyCode::Enter, KeyModifiers::NONE);
+    p.settle("pi", |s| s.state().terminal().tabs().iter().all(|t| t.running()));
+    assert_eq!((&panels(&p).tabs[1], panels(&p).front[1].as_deref()), (&vec!["Claude Code 2".to_owned(), "pi".to_owned()], Some("pi")));
+    p.run(CommandId::StartClaudeCode);
+    p.settle("Claude Code", |s| s.state().terminal().tabs().iter().all(|t| t.running()));
+    assert_eq!(panels(&p).tabs[1], ["Claude Code 2", "pi", "Claude Code"]);
+    for _ in 0..2 { p.run(CommandId::CloseTerminal); p.key("enter", KeyCode::Enter, KeyModifiers::NONE); }
     assert_eq!(panels(&p).tabs[1], ["Claude Code 2"]);
 
     p.run(CommandId::ShowTerminal);

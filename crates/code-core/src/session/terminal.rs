@@ -534,15 +534,15 @@ impl Session {
         tab.status = "Starting…".into();
         tab.error = None;
         tab.frame = None;
-        tab.exit = None;
+        (tab.exit, tab.model) = (None, None);
         let cwd = tab.cwd.clone();
         let program = tab.program.clone();
         #[cfg(all(feature = "ai", unix))]
-        let agent = tab.panel == Panel::Agents;
+        let agent = tab.reuse.as_deref().and_then(super::companion_work::agent_of);
         let tx = self.tx.clone();
         let colors = terminal::Colors::of(&self.state.palette);
         #[cfg(all(feature = "ai", unix))]
-        let claude = self.claude_door().filter(|_| program.is_none() || agent);
+        let door = self.claude_door().filter(|_| program.is_none() || agent.is_some());
         #[cfg(any(test, feature = "test-support"))]
         let shell = std::ffi::OsString::from("/bin/sh");
         #[cfg(not(any(test, feature = "test-support")))]
@@ -559,7 +559,9 @@ impl Session {
                 let program = program.unwrap_or_else(|| terminal::Program { program: shell, args: vec!["-i".into()], env: Vec::new(), cwd, label: String::new() });
                 // A shell and an agent find this window; a test run or another program is not told of it.
                 #[cfg(all(feature = "ai", unix))]
-                let program = terminal::Program { env: claude.map(|c| c.env()).unwrap_or_default().into_iter().chain(program.env).collect(), ..program };
+                let (env, args) = door.map(|door| (door.env(), agent.map(|agent| door.args(agent)).unwrap_or_default())).unwrap_or_default();
+                #[cfg(all(feature = "ai", unix))]
+                let program = terminal::Program { env: env.into_iter().chain(program.env).collect(), args: args.into_iter().chain(program.args).collect(), ..program };
                 let result = if cancelled.load(Ordering::Acquire) {
                     Err("Terminal startup cancelled".into())
                 } else {
@@ -1172,7 +1174,7 @@ mod tests {
         let mut s = session(dir);
         s.state.settings.ai_features = true;
         let shells = ["build", "serve"].map(|label| s.run_in_terminal(sh(dir, "exec cat", label), "").unwrap().0);
-        let agents = [(); 2].map(|()| { s.run_agent(sh(dir, "exec cat", "Claude Code"), "claude"); s.state.terminal.active_id().unwrap() });
+        let agents = [(); 2].map(|()| { s.run_agent(sh(dir, "exec cat", "Claude Code"), "agent: claude"); s.state.terminal.active_id().unwrap() });
         settle(&mut s, |s| s.state.terminal.tabs.iter().all(|t| t.running && t.frame.is_some()));
         (s, shells, agents)
     }

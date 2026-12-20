@@ -95,14 +95,14 @@ impl ReaderView {
         let find = (find_h > 0.0).then(|| Bounds { origin: point(px(left), px(top+header)), size: size(bounds.size.width, px(find_h)) });
         let grid = Bounds { origin: point(px(left), px(top + header + find_h)), size: size(bounds.size.width, px((height - header - find_h).max(0.0))) };
         let mut right = f32::from(bounds.size.width);
-        let (hide, new) = match panel { Panel::Shells => (CommandId::ShowTerminal, CommandId::NewTerminal), Panel::Agents => (CommandId::ShowAgentPanel, CommandId::StartClaudeCode) };
+        let (hide, new) = match panel { Panel::Shells => (CommandId::ShowTerminal, CommandId::NewTerminal), Panel::Agents => (CommandId::ShowAgentPanel, CommandId::StartAgent) };
         let buttons = [(hide, "Hide"), (CommandId::CloseTerminal, "×"), (CommandId::StopTerminal, "Stop"), (new, "+"), (CommandId::NextTerminal, "›"), (CommandId::PreviousTerminal, "‹")].into_iter().map(|(id,label)| {
             let width = ((label.chars().count() + 2) as f32 * self.char_w).min(right);
             right -= width;
             (Bounds { origin: point(px(left+right),px(top)), size: size(px(width),px(header)) }, id, label)
         }).collect();
         let active = state.active().map(|t| t.id());
-        let labels: Vec<_> = state.tabs().map(|tab| if !tab.running() && !tab.status().is_empty() {format!("{} · {}",tab.label(),tab.status())} else {tab.label().to_owned()}).collect();
+        let labels: Vec<_> = state.tabs().map(|tab| if !tab.running() && !tab.status().is_empty() {format!("{} · {}",tab.title(),tab.status())} else {tab.title().into_owned()}).collect();
         let widths: Vec<_> = labels.iter().map(|label| ((lenz_content::wrap::width(label) + 2) as f32 * self.char_w).min(right.max(self.char_w))).collect();
         let selected = state.tabs().position(|t| Some(t.id()) == active).unwrap_or(0);
         let end: f32 = widths.iter().take(selected + 1).sum();
@@ -112,7 +112,7 @@ impl ReaderView {
             let a = x.max(0.0); let b = (x + width).min(right); x += width;
             if b > a {Some((Bounds { origin: point(px(left+a),px(top)), size: size(px(b-a),px(header)) },tab.id(),label,Some(tab.id()) == active))} else {None}
         }).collect();
-        let starts: &[CommandId] = if panel == Panel::Agents && active.is_none() { &[CommandId::StartClaudeCode] } else { &[] };
+        let starts: &[CommandId] = if panel == Panel::Agents && active.is_none() { &[CommandId::StartClaudeCode, CommandId::StartPi] } else { &[] };
         let start = starts.iter().enumerate().map(|(i, id)| {
             let wide = (lenz_content::wrap::width(id.label()) as f32 + 4.0) * self.char_w;
             (Bounds { origin: grid.origin + point(px(2.0 * self.char_w), px(line_h() * (0.5 + 2.0 * i as f32))), size: size(px(wide), px(line_h() * 1.5)) }, *id)
@@ -467,6 +467,8 @@ pub(super) struct Paint {
     pub(super) notice: String,
     pub(super) error: bool,
     disabled: Vec<CommandId>,
+    /// Why each agent of an empty panel cannot be started.
+    starts: Vec<Option<&'static str>>,
     focused: bool,
     hot: Option<CommandId>,
     marked: Option<String>,
@@ -481,11 +483,12 @@ impl ReaderView {
         let tab = state.active();
         let columns = (f32::from(layout.bounds.size.width)/self.char_w).floor().max(0.0) as usize;
         let disabled = layout.buttons.iter().filter(|(_,id,_)| self.session.panel_disabled(panel,*id).is_some()).map(|(_,id,_)| *id).collect();
+        let starts = layout.start.iter().map(|(_,id)| self.session.disabled(*id)).collect();
         Some(Paint {
             layout, frame: tab.and_then(|t| t.frame()).cloned(),
             notice: tab.map_or_else(|| match panel { Panel::Shells => "New Terminal (+)".into(), Panel::Agents => String::new() },|t| t.error().unwrap_or(t.status()).to_owned()),
             error: tab.is_some_and(|t| t.error().is_some()),
-            disabled,
+            disabled, starts,
             focused: self.terminal_active() && state.focused(),
             hot: self.terminal_ui.hot,
             marked: self.terminal_ui.marked.as_ref().filter(|(id,_)| tab.is_some_and(|t| t.id() == *id)).map(|(_,text)| text.clone()),
@@ -505,11 +508,15 @@ impl Paint {
             lenz_gpui::fill(window,x,y,w,line_h().min(h),palette.header_bg);
             lenz_gpui::fill(window,x,y,w,1.0,if self.focused {palette.accent} else {palette.border});
             if self.layout.bounds.left() > px(0.0) { lenz_gpui::fill(window,x,y+1.0,1.0,h,palette.border); }
-            for (b,id) in &self.layout.start {
+            for ((b,id),off) in self.layout.start.iter().zip(&self.starts) {
                 let b = offset(*b);
-                let (fill,edge) = (if self.hot == Some(*id) {palette.selected_bg} else {palette.header_bg}, gpui::rgb(palette.border));
+                let (fill,edge) = (if self.hot == Some(*id) && off.is_none() {palette.selected_bg} else {palette.header_bg}, gpui::rgb(palette.border));
                 window.paint_quad(gpui::quad(b,px(6.0),gpui::rgb(fill),px(1.0),edge,Default::default()));
-                lenz_gpui::text(window,cx,m,f32::from(b.left())+2.0*self.char_w,f32::from(b.top())+line_h()*0.25,id.label(),palette.accent);
+                lenz_gpui::text(window,cx,m,f32::from(b.left())+2.0*self.char_w,f32::from(b.top())+line_h()*0.25,id.label(),if off.is_some() {palette.dim} else {palette.accent});
+                if let Some(why) = off {
+                    let (at,room) = (f32::from(b.right())+self.char_w,f32::from(bounds.right()-b.right())/self.char_w-2.0);
+                    lenz_gpui::text(window,cx,m,at,f32::from(b.top())+line_h()*0.25,&code_core::chrome::ellipsize(why,room.max(0.0) as usize),palette.fg);
+                }
             }
             for (b,_,label,active) in &self.layout.tabs {
                 let b = offset(*b);

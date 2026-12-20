@@ -33,6 +33,8 @@ pub enum InterfaceAction {
     /// Grow or shrink a panel by one step, within the limits dragging its edge keeps.
     Resize { panel: Panel, grow: bool },
     RenameTerminal(crate::terminal::Id),
+    /// Show [`crate::session::Session::agent_menu`], at the button for it when that shows.
+    StartAgent,
     PasteTerminalPath,
     SearchEverywhere,
     FindAction,
@@ -249,6 +251,8 @@ impl Session {
             CommandId::About => return CatalogAction::Interface(InterfaceAction::About),
             CommandId::AiFeatures => Command::SetAiFeatures(!state.ai_on()),
             CommandId::StartClaudeCode => Command::StartClaudeCode,
+            CommandId::StartPi => Command::StartPi,
+            CommandId::StartAgent => return CatalogAction::Interface(InterfaceAction::StartAgent),
             CommandId::AskClaudeAboutThis | CommandId::AskClaudeAboutEntry => Command::AskClaude { entry: id == CommandId::AskClaudeAboutEntry },
             CommandId::GoToCanvas => return CatalogAction::Interface(InterfaceAction::GoToCanvas),
             #[cfg(feature = "ai")]
@@ -699,7 +703,7 @@ impl CommandId {
         use CommandGroup as G;
         match self {
             Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal | Self::FocusEditor | Self::SendSelectionToTerminal | Self::PasteTerminalPath | Self::CloseTerminal | Self::StopTerminal | Self::RenameTerminal | Self::RestartTerminal | Self::NextTerminal | Self::PreviousTerminal | Self::CopyTerminalSelection | Self::FindTerminal | Self::TallerTerminal | Self::ShorterTerminal
-            | Self::StartClaudeCode | Self::ShowAgentPanel | Self::FocusAgent | Self::AskClaudeAboutThis => return G::Terminal,
+            | Self::StartClaudeCode | Self::StartPi | Self::StartAgent | Self::ShowAgentPanel | Self::FocusAgent | Self::AskClaudeAboutThis => return G::Terminal,
             Self::RecoverDrafts | Self::RecheckSave | Self::ConfirmRecheckedSave | Self::SaveWithoutFormatting | Self::ResolveExternalChange => return G::Recovery,
             Self::CopyPath | Self::CopyPathLine | Self::CopyReference | Self::OpenInEditor | Self::OpenWithDefaultApp => return G::FileLocation,
             Self::NewWindow => return G::New,
@@ -739,7 +743,7 @@ impl CommandId {
             | Self::NewScratch | Self::ScratchFiles | Self::CloseAllTabs | Self::CloseOtherTabs | Self::CloseTabsLeft | Self::CloseTabsRight | Self::Close | Self::PinTab | Self::CopyPath | Self::CopyPathLine | Self::CopyReference | Self::OpenInEditor | Self::OpenWithDefaultApp
             | Self::ReadOnlyMode | Self::CompareWith | Self::CompareSelected | Self::CompareSaved | Self::CloseSavedComparison
             | Self::ResolveExternalChange => G::File,
-            Self::StartClaudeCode | Self::ShowAgentPanel | Self::FocusAgent | Self::AskClaudeAboutThis | Self::AskClaudeAboutEntry | Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal | Self::FocusEditor | Self::SendSelectionToTerminal | Self::PasteTerminalPath | Self::CloseTerminal | Self::StopTerminal | Self::RenameTerminal | Self::RestartTerminal | Self::NextTerminal | Self::PreviousTerminal | Self::CopyTerminalSelection | Self::FindTerminal | Self::ToggleActivityLog | Self::CopyActivityLog | Self::ClearActivityLog | Self::StatusDetails | Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::HierarchyMarkers | Self::Outline
+            Self::StartClaudeCode | Self::StartPi | Self::StartAgent | Self::ShowAgentPanel | Self::FocusAgent | Self::AskClaudeAboutThis | Self::AskClaudeAboutEntry | Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal | Self::FocusEditor | Self::SendSelectionToTerminal | Self::PasteTerminalPath | Self::CloseTerminal | Self::StopTerminal | Self::RenameTerminal | Self::RestartTerminal | Self::NextTerminal | Self::PreviousTerminal | Self::CopyTerminalSelection | Self::FindTerminal | Self::ToggleActivityLog | Self::CopyActivityLog | Self::ClearActivityLog | Self::StatusDetails | Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::HierarchyMarkers | Self::Outline
             | Self::Collapse | Self::Expand | Self::CollapseAll | Self::ExpandAll | Self::CollapseCommentsImports
             | Self::DocumentationOnHover | Self::AutoCompletion | Self::FileIcons | Self::InlayTypes | Self::InlayParameters | Self::SemanticHighlighting
             | Self::CsvTable | Self::CsvHeader | Self::CsvFilter | Self::CsvSort | Self::CsvClearFilter | Self::CsvMoveLeft | Self::CsvMoveRight | Self::CsvDropColumn | Self::CsvEditCell
@@ -789,7 +793,7 @@ impl CommandId {
     /// AI commands: hidden from both command menus, and refused, while the AI Features setting is off and in a build
     /// without the `ai` feature. The setting's own command is not one: it is how they are turned on.
     pub fn is_ai(self) -> bool {
-        matches!(self, Self::StartClaudeCode | Self::ShowAgentPanel | Self::FocusAgent | Self::AskClaudeAboutThis | Self::AskClaudeAboutEntry
+        matches!(self, Self::StartClaudeCode | Self::StartPi | Self::StartAgent | Self::ShowAgentPanel | Self::FocusAgent | Self::AskClaudeAboutThis | Self::AskClaudeAboutEntry
             | Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasExpandAll
             | Self::GoToCanvas | Self::OpenCanvasCode | Self::ShowInFiles | Self::ShowAsCanvas | Self::CloseWalkthrough)
     }
@@ -797,7 +801,7 @@ impl CommandId {
     /// Lenz commands whose chords still run while the terminal has the keys; every other key goes to its program.
     pub fn passes_terminal_focus(self) -> bool {
         matches!(self, Self::FocusEditor | Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal
-            | Self::StartClaudeCode | Self::ShowAgentPanel | Self::FocusAgent
+            | Self::StartClaudeCode | Self::StartPi | Self::StartAgent | Self::ShowAgentPanel | Self::FocusAgent
             | Self::NextTerminal | Self::PreviousTerminal | Self::FindAction | Self::CloseTerminal | Self::StopTerminal
             | Self::RenameTerminal | Self::RestartTerminal | Self::CopyTerminalSelection | Self::FindTerminal
             | Self::PasteTerminalPath | Self::SendSelectionToTerminal)

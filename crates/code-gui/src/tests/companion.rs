@@ -25,7 +25,7 @@ fn project_with(cx: &mut TestAppContext, files: &[(&str, &str)], open: &'static 
 
 fn connects(cx: &mut TestAppContext, f: &Fixture) -> StandInClaude {
     let claude = StandInClaude::start(&f.view.read_with(cx, |r, _| r.session().claude_env_for_test()), 7).unwrap();
-    settle(cx, f, |r| r.session().claude_status() == Some(ClaudeStatus::Ready));
+    settle(cx, f, |r| r.session().claude_status() == Some(ClaudeStatus::Ready("Claude")));
     claude
 }
 
@@ -58,7 +58,7 @@ fn gui_the_claude_item_says_how_it_stands_and_goes_to_the_terminal(cx: &mut Test
     v.simulate_resize(size(px(700.0), px(500.0)));
     draw(&mut v);
     let (button, status) = item(&mut v).unwrap();
-    assert!(status == ClaudeStatus::Ready && f.view.read_with(&v, |r, _| r.modal.is_none()), "it connects without a question");
+    assert!(status == ClaudeStatus::Ready("Claude") && f.view.read_with(&v, |r, _| r.modal.is_none()), "it connects without a question");
 
     // A click goes to the agents' panel; in a narrow window the item makes room before any other.
     v.simulate_click(point(button.left() + px(2.0), button.top() + px(2.0)), Modifiers::default());
@@ -142,6 +142,49 @@ fn gui_the_agent_panel_stands_beside_the_terminal(cx: &mut TestAppContext) {
     f.view.update(&mut v, |r, cx| r.dispatch(Command::SetAiFeatures(false), cx)); draw(&mut v);
     assert!(bounds(&v)[0].is_some() && bounds(&v)[1].is_none());
     assert!(f.view.read_with(&v, |r, _| r.session().state().terminal().active().unwrap().label() == "Claude Code" && super::terminal::source_text(r) == "one\n"));
+}
+
+/// pi from its own button and from the menu of `+`; Claude Code, which is not installed, says so in both places.
+#[gpui::test]
+fn gui_pi_starts_from_its_button_and_from_the_menu(cx: &mut TestAppContext) {
+    let (f, root) = project_with(cx, &[("cart.txt", "one\n")], "cart.txt");
+    let (program, pid) = (root.with_file_name("my-pi"), root.with_file_name("pid"));
+    std::fs::write(&program, format!("#!/bin/sh\nprintf '%s' $$ > '{0}.new'; mv '{0}.new' '{0}'\nexec cat\n", pid.display())).unwrap();
+    std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    f.view.update(cx, |r, _| r.session.set_pi_program(program));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1200.0), px(700.0))); draw(&mut v);
+    f.view.update_in(&mut v, |r, window, cx| r.run(CommandId::ShowAgentPanel, window, cx)); draw(&mut v);
+    let names = |v: &VisualTestContext| f.view.read_with(v, |r, _| r.terminal_layout(Panel::Agents).unwrap().tabs.iter().map(|t| t.2.clone()).collect::<Vec<_>>());
+    let [claude, pi] = f.view.read_with(&v, |r, _| { let l = r.terminal_layout(Panel::Agents).unwrap(); [0, 1].map(|at| l.start[at]) });
+    assert_eq!((claude.1, pi.1), (CommandId::StartClaudeCode, CommandId::StartPi));
+    assert!(!claude.0.intersects(&pi.0));
+    v.simulate_click(claude.0.center(), Modifiers::default()); draw(&mut v);
+    let why = f.view.read_with(&v, |r, _| r.session().status_message().to_owned());
+    assert!(names(&v).is_empty() && why.starts_with("Claude Code was not found"), "{why}");
+    v.simulate_click(pi.0.center(), Modifiers::default()); draw(&mut v);
+    assert!(names(&v)[0].starts_with("pi"), "{:?}", names(&v));
+
+    for _ in 0..500 { if pid.exists() && f.view.read_with(&v, |r, _| r.session().state().terminal().tabs()[0].running()) { break; } std::thread::sleep(std::time::Duration::from_millis(10)); f.view.update(&mut v, |r, cx| r.poll(cx)); }
+    let env = f.view.read_with(&v, |r, _| r.session().claude_env_for_test());
+    let _pi = StandInClaude::start_pi(&env, std::fs::read_to_string(&pid).unwrap().parse().unwrap(), ("inkling", "localhost")).unwrap();
+    for _ in 0..500 { if names(&v) == ["pi · inkling"] { break; } std::thread::sleep(std::time::Duration::from_millis(10)); f.view.update(&mut v, |r, cx| r.poll(cx)); }
+    assert_eq!(names(&v), ["pi · inkling"]);
+    draw(&mut v);
+
+    // The menu of `+`, by the pointer and the keys; the agent behind it hears none of them.
+    let plus = f.view.read_with(&v, |r, _| r.terminal_layout(Panel::Agents).unwrap().buttons.iter().find(|b| b.1 == CommandId::StartAgent).unwrap().0);
+    v.simulate_click(plus.center(), Modifiers::default()); draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| matches!(&r.modal, Some(Modal::Context { entries, .. }) if *entries == r.session().agent_menu())));
+    v.simulate_keystrokes("escape"); draw(&mut v);
+    assert!(names(&v).len() == 1 && f.view.read_with(&v, |r, _| r.modal.is_none()));
+    v.simulate_click(plus.center(), Modifiers::default());
+    v.simulate_keystrokes("down enter"); draw(&mut v);
+    assert_eq!(f.view.read_with(&v, |r, _| r.session().state().terminal().tabs().iter().map(|t| t.label().to_owned()).collect::<Vec<_>>()), ["pi", "pi 2"]);
+    for (w, h) in [(180.0, 140.0), (1.0, 1.0)] {
+        v.simulate_resize(size(px(w), px(h)));
+        f.view.update_in(&mut v, |r, window, cx| r.run(CommandId::StartAgent, window, cx)); draw(&mut v);
+    }
 }
 
 /// The place in the next question Lenz puts into Claude's prompt: the file's name and its lines, from 0.

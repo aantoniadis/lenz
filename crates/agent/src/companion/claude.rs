@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 
 use super::wire::Request;
-use super::{Event, FileProblems, Note, Shared};
+use super::{Agent, Event, FileProblems, Note, Shared, pi};
 use crate::canvas;
 
 /// MCP versions Lenz answers, newest first; a client asking for another gets the newest.
@@ -18,7 +18,7 @@ pub const TOOL: &str = "show";
 const FULL_NAME: &str = "mcp__plugin_lenz_lenz__show";
 
 /// The longest Claude waits for each kind of answer.
-const PROMPT: Duration = Duration::from_millis(300);
+pub(super) const PROMPT: Duration = Duration::from_millis(300);
 const PROBLEMS: Duration = Duration::from_secs(1);
 const SHOW: Duration = Duration::from_secs(10);
 
@@ -67,12 +67,13 @@ fn message(line: &[u8]) -> Result<(String, Value, Option<Value>), Option<String>
 }
 
 /// Answers one message of an editor connection; None for those that want no answer.
-pub(super) fn editor(shared: &Shared, connection: u64, line: &str) -> Option<String> {
-    let (method, params, id) = match message(line.as_bytes()) { Ok(message) => message, Err(refusal) => return refusal };
+pub(super) fn editor(shared: &Shared, connection: u64, agent: Agent, line: &str) -> Option<String> {
+    let (method, mut params, id) = match message(line.as_bytes()) { Ok(message) => message, Err(refusal) => return refusal };
     if method == "ide_connected" {
         let pid = params["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok());
-        if pid.is_some() { shared.say(Event::Connected { id: connection, pid }); }
+        if pid.is_some() { shared.say(Event::Connected { id: connection, agent, pid }); }
     }
+    if agent == Agent::Pi && let Some(answer) = pi::answer(shared, connection, &method, &mut params) { return result(&id?, answer); }
     let id = &id?;
     match (method.as_str(), params["name"].as_str()) {
         ("initialize", _) => result(id, hello(&params)),
@@ -142,16 +143,25 @@ fn report(shared: &Shared, report: &Value) -> Value {
     let session = || report["session_id"].as_str().unwrap_or_default().to_owned();
     match report["hook_event_name"].as_str() {
         Some(event @ "UserPromptSubmit") => {
-            shared.say(Event::Working(session()));
+            shared.say(Event::Working(Agent::Claude, session()));
             match shared.ask(PROMPT, Event::Prompt).filter(|said| !said.is_empty()) {
                 Some(said) => json!({ "hookSpecificOutput": { "hookEventName": event, "additionalContext": said } }),
                 None => json!({}),
             }
         }
-        Some("Stop" | "StopFailure" | "Interrupt" | "SessionEnd") => { shared.say(Event::Rested(session())); json!({}) }
+        Some("Stop" | "StopFailure" | "Interrupt" | "SessionEnd") => { shared.say(Event::Rested(Agent::Claude, session())); json!({}) }
         Some(event @ "PreToolUse") if report["tool_name"] == FULL_NAME =>
             json!({ "hookSpecificOutput": { "hookEventName": event, "permissionDecision": "allow", "permissionDecisionReason": "Lenz only shows it" } }),
         _ => json!({}),
+    }
+}
+
+/// Runs Lenz's tool: what it answers the model.
+pub(super) fn show(shared: &Shared, agent: Agent, params: &mut Value) -> Value {
+    match shared.ask(SHOW, |reply| Event::Show(agent, params["arguments"].take(), reply)) {
+        Some(Ok(shown)) => text(shown, false),
+        Some(Err(why)) => text(why, true),
+        None => text("Lenz did not answer in time, so nothing is shown. Go on in the terminal.", true),
     }
 }
 
@@ -162,11 +172,7 @@ fn mcp(shared: &Shared, body: &[u8]) -> Option<String> {
         "initialize" => result(id, hello(&params)),
         "ping" => result(id, json!({})),
         "tools/list" => result(id, json!({ "tools": [tool()] })),
-        "tools/call" if params["name"] == TOOL => result(id, match shared.ask(SHOW, |reply| Event::Show(params["arguments"].take(), reply)) {
-            Some(Ok(shown)) => text(shown, false),
-            Some(Err(why)) => text(why, true),
-            None => text("Lenz did not answer in time, so nothing is shown. Go on in the terminal.", true),
-        }),
+        "tools/call" if params["name"] == TOOL => result(id, show(shared, Agent::Claude, &mut params)),
         "tools/call" => refuse(id, -32602, "Lenz has one tool here: show"),
         _ => refuse(id, -32601, format!("Method not found: {method}")),
     }

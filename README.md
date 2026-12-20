@@ -109,10 +109,10 @@ medians were **2.33/10.45 ms**; see [validation results and frontend measurement
   with the same label and disabled reason in the window and the terminal.
 - **Read** syntax-highlighted text, images and rendered Markdown. Toggle source/preview
   with `Ctrl+Shift+V`, soft wrap with `Alt+Z`, and search with `Ctrl+F`.
-- **See how code works, shown by Claude Code**, off until you turn on **AI Features** in the application menu: run your own
-  Claude Code in Lenz's terminal, ask "how does checkout work? show me", and the steps appear in your files, with a note beside
+- **See how code works, shown by Claude Code or pi**, off until you turn on **AI Features** in the application menu: run your own
+  Claude Code or pi in Lenz's terminal, ask "how does checkout work? show me", and the steps appear in your files, with a note beside
   each, or as a canvas in a tab of its own, which you can save as a file and open again. A way between two steps is solid where Lenz finds it in the code and hollow where
-  only Claude says so. Claude Code hears what you select, the errors and which files have unsaved edits. See the
+  only the agent says so. The agent hears what you select, the errors and which files have unsaved edits. See the
   [guide](docs/tui.md#ai-features), which covers both apps.
 - **Share appearance** with Diff: theme selection, custom themes and desktop font
   preferences. Each app keeps its own documents and navigation state.
@@ -503,7 +503,7 @@ The AI features, built in by default and off until turned on in the application 
 **1.2 MB** to the terminal one. In alternating Linux release runs against a build without them, start, memory with ten tabs,
 editing and idle wake-ups stay within the spread between runs, with the setting off or on. With a Walkthrough of twelve steps open
 a desktop frame takes **0.40 ms** against 0.20 ms, a terminal frame **0.24 ms** against 0.20 ms, and a key typed in 10,000 lines about
-**0.4 ms** more. A canvas adds **0.02–0.03 ms** to a desktop frame. Claude Code's own memory is its own, as in any terminal. See the
+**0.4 ms** more. A canvas adds **0.02–0.03 ms** to a desktop frame. An agent's own memory is its own, as in any terminal. See the
 [notebook](docs/optimization-notebook.md#what-the-ai-features-cost-once-the-chat-was-gone--2026-12-20).
 
 Running Ruby tests leaves ordinary files unchanged. A test file's background parse takes **2–10%** longer, after its text

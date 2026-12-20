@@ -61,7 +61,7 @@ fn next_goes_into_the_other_file_and_back() {
     assert_eq!(marks(&f.s).jumps.iter().map(|j| j.label.as_str()).collect::<Vec<_>>(), ["2 in pricing.py"]);
     assert_eq!(f.s.disabled(CommandId::CanvasBack), Some("This is the first step"));
     assert_eq!(f.s.state().walk_head(0).unwrap().buttons().map(|(_, label, on)| (label, on)), [("Previous", false), ("Next", true), ("Show as Canvas", true), ("Close", true)]);
-    assert_eq!(f.s.walk_ask(), Some(false), "no Claude Code is connected");
+    assert_eq!(f.s.walk_ask(), Some((false, "Ask Agent About This")), "none is connected");
 
     goes(&mut f.s, step(Step::Next), ("pricing.py", 4));
     assert_eq!((counted(&f.s), lines(&f.s)), ("Step 2 of 4".into(), vec![(3, "2".into(), When::Now)]));
@@ -129,12 +129,12 @@ fn what_arrived_waits_in_the_status_bar() {
     assert_eq!(ready.0, "Claude: ready");
     draws(&mut f);
     types(&mut f.s, "x");
-    let walkthrough = ("Claude: new Walkthrough", Some(CommandId::ShowInFiles));
-    assert_eq!((says(&f.s), f.s.state.messages.len()), (walkthrough, 0), "the message goes with the next key, this stays");
+    let walkthrough = ("Claude: new Walkthrough".to_owned(), Some(CommandId::ShowInFiles));
+    assert_eq!((says(&f.s), f.s.state.messages.len()), (walkthrough.clone(), 0), "the message goes with the next key, this stays");
     let claude = meanwhile(&mut f.s, move || { claude.report("UserPromptSubmit", json!({ "prompt": "why?" })).unwrap(); claude });
     assert_eq!(says(&f.s).0, "Claude: working");
     let _claude = meanwhile(&mut f.s, move || { claude.report("Stop", json!({})).unwrap(); claude });
-    until(&mut f.s, |s| s.claude_status() != Some(ClaudeStatus::Working));
+    until(&mut f.s, |s| s.claude_status() != Some(ClaudeStatus::Working("Claude")));
     assert_eq!(says(&f.s), walkthrough);
     goes(&mut f.s, Command::Walk(WalkCommand::ShowInFiles), ("checkout.py", 3));
     assert_eq!(says(&f.s), ready, "seen");
@@ -143,7 +143,7 @@ fn what_arrived_waits_in_the_status_bar() {
     let idea = json!({ "id": "idea", "canvas": { "shape": "steps", "title": "An idea", "nodes": [{ "id": "a", "title": "Take the order" }, { "id": "b", "title": "Pay" }], "edges": [{ "from": "a", "to": "b" }] } });
     let (said, refused) = f.shows(idea);
     assert!(!refused, "{said}");
-    assert_eq!(says(&f.s), ("Claude: new canvas", Some(CommandId::GoToCanvas)));
+    assert_eq!(says(&f.s), ("Claude: new canvas".to_owned(), Some(CommandId::GoToCanvas)));
     f.s.dispatch(Command::GoToCanvas { next: false });
     assert_eq!(says(&f.s), ready);
 }
@@ -160,9 +160,9 @@ fn the_new_one_opens_over_the_canvas_in_front() {
         f.s.dispatch(Command::GoToCanvas { next: false });
         let before = front(&f.s);
         assert!(!f.shows(steps(id, title, &[("rate", "pricing.py", 1)])).1);
-        assert_eq!((front(&f.s), f.s.claude_status(), f.s.claude_click()), (before, Some(ClaudeStatus::NewCanvas), Some(CommandId::GoToCanvas)));
+        assert_eq!((front(&f.s), f.s.claude_status(), f.s.claude_click()), (before, Some(ClaudeStatus::NewCanvas("Claude")), Some(CommandId::GoToCanvas)));
         f.s.dispatch(Command::GoToCanvas { next });
-        assert_eq!((&*front(&f.s), f.s.claude_status()), (title, Some(ClaudeStatus::Ready)));
+        assert_eq!((&*front(&f.s), f.s.claude_status()), (title, Some(ClaudeStatus::Ready("Claude"))));
     }
 }
 

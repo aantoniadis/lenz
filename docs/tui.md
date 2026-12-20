@@ -388,37 +388,44 @@ trust](code/providers.md#project-tools-and-folder-trust)).
 
 **AI Features** (the application menu, F10 and Find Action) is the one AI setting. It is off until you turn it on, and both
 adapters read the one saved value (`ai_features` in `settings.json`). Off, it is the only AI entry anywhere: no other AI
-command is in a menu, Find Action or the shortcut list, the status bar names no Claude, and Lenz opens no port, writes no file
+command is in a menu, Find Action or the shortcut list, the status bar names no agent, and Lenz opens no port, writes no file
 and sets no variable for one. Turning it off closes the connection, the Walkthrough and the canvases; turning it on again
 brings none of them back. Another window that is already open keeps its own state until it restarts. Lenz SQL has neither the
 setting nor the commands, and neither has a build without the `ai` Cargo feature, nor one for Windows, where Lenz has no
 terminal yet.
 
-**On is the permission.** With AI Features on, any Claude Code that connects to Lenz is told, in every project and without
-another question, the lines you select, the places you ask about, the errors Lenz finds and the names of files with unsaved
-edits. Lenz says what it hears when you turn the setting on. Claude Code sends what it uses to the model it is set up with. The folder
-need not be trusted for this, since Lenz runs nothing of it. Lenz itself asks no model and keeps no key or account.
+**On is the permission.** With AI Features on, any agent that connects to Lenz, Claude Code or pi, is told, in every project
+and without another question, the lines you select, the places you ask about, the errors Lenz finds and the names of files with
+unsaved edits. Lenz says what they hear when you turn the setting on. An agent sends what it uses to the model it is set up
+with, which may be in the cloud for pi as well. The folder need not be trusted for this, since Lenz runs nothing of it. Lenz
+itself asks no model and keeps no key or account.
 
-**Claude Code in Lenz's terminal** works together with Lenz. Start it with **Start Claude Code** in the Terminal menu, or type
-`claude` in any terminal tab of Lenz. It is your own Claude Code, with its sign-in, settings and permissions; Lenz changes none
-of them. The same in both adapters:
+**Claude Code and pi in Lenz's terminal** work together with Lenz. Start one with **Start Claude Code** or **Start pi** in the
+Terminal menu, or type `claude` in any terminal tab of Lenz. It is your own Claude Code or pi, with its sign-in, settings and
+permissions; Lenz changes none of them. The same in both adapters:
 
 - **The agent panel.** Agents run in a panel of their own, apart from the Terminal panel, which stays for shells, builds and
-  tests. Start Claude Code opens it and runs a new one; the panel's `+` does the same, and while it is empty a button. The tabs
-  have the agent's name: `Claude Code`, then `Claude Code 2`. One that has ended makes room for the next. **Show / Hide Agent
+  tests. Each start opens it and runs a new one. The panel's `+` (**Start Agent…**) asks which, and while the panel is empty it
+  has a button for each. One that is not on the `PATH` is dimmed and says so. The tabs have the agent's name: `Claude Code`,
+  then `Claude Code 2`, and for pi its model too, `pi · <model>`. One that has ended makes room for the next. **Show / Hide Agent
   Panel** and **Focus Agent** are in both command menus. With both panels open they stand side by side at the bottom, half each
   and of one height; below 100 columns only the one you used last shows. Next, Previous, Close and Stop are about the panel
   you used last, or the other while that one is empty, and the buttons of a heading about their own. A `claude` you type in a shell stays in the Terminal panel.
   When you turn AI Features off the panel goes, and the agents that run go on in the Terminal panel.
 
-- **The status bar** says `Claude: not connected`, `ready` or `working`, and `new Walkthrough` or `new canvas` until you have
-  opened what Claude showed while you were in the editor. A press opens what is new, else it goes to the agent you used last,
+- **The status bar** says `Agent: not connected`, or of the one you used last `Claude: ready` or `pi: working`, and `new
+  Walkthrough` or `new canvas` with the name of the one that drew it until you have opened what it showed while you were in the editor. A press opens what is new, else it goes to the agent you used last,
   or with none to the agent panel, where you start one.
-- **What Claude gets.** The lines you select, as you select them (over 64 KiB only where they are); with each prompt, the names
-  of files with unsaved edits; and the errors Lenz finds in a file when Claude asks for them. **Ask Claude About This** (the
-  selection, else the caret's line) and **Ask Claude About This File or Folder** (the explorer) put a reference into Claude's
-  prompt and go there; you write the question and send it.
-- **What Claude can do in Lenz.** One thing: show code, as the Walkthrough or the canvas below. Ask "how does checkout work?
+- **What an agent gets.** Claude Code gets the lines you select, as you select them (over 64 KiB only where they are); pi gets
+  where they are, with your next prompt, and its footer says so (`Lenz: src/cart.ts, lines 4-9`). Both get, with each prompt, the
+  names of files with unsaved edits, and the errors Lenz finds in a file: Claude when it asks for them, pi those that are new
+  after one of its edits. **Ask Agent About This** (the selection, else the caret's line) and **Ask Agent About This File or
+  Folder** (the explorer) put a reference into the prompt of the agent you used last and go there; you write the question and
+  send it.
+- **Which model pi uses.** pi can use a model in the cloud or one on this machine. Lenz names it when pi connects and when you
+  change it: `pi uses <model> on this machine`, else `from <provider>`. It is on this machine when its address is: a program
+  here that passes your requests on to the cloud looks the same.
+- **What an agent can do in Lenz.** One thing: show code, as the Walkthrough or the canvas below. Ask "how does checkout work?
   show me", or "where does this value come from? show me". It reads and changes files with its own tools, as in any terminal.
   Lenz does not show its changes yet: in manual mode Claude Code asks about an edit in the terminal, although it also prints
   `Opened changes in Lenz Code`.
@@ -427,13 +434,14 @@ of them. The same in both adapters:
   keep one. That file and a private folder are there for as long as the window is open. What a killed Lenz leaves there, the
   next one removes. A `claude` in another terminal can connect with `/ide`; it hears of selections and errors, but has no
   Walkthrough. A terminal tab keeps the secret it started with: after AI Features went off and on again, open a new one for
-  `claude`.
+  `claude`. pi learns of Lenz by an extension in that private folder, with which Lenz starts it (`pi -e`); nothing is written
+  to pi's own folder. So a `pi` you type yourself is not connected.
 
-Tested with Claude Code 2.1.351, on Linux. Part of the connection is not in its documents, so another version may not connect; it
-then works as in any terminal. Other programs in the terminal, Codex and Pi among them, are not connected.
+Tested with Claude Code 2.1.351 and pi 1.10.0, on Linux. Part of Claude Code's connection is not in its documents, so another
+version may not connect; it then works as in any terminal. Other programs in the terminal, Codex among them, are not connected.
 
-**A Walkthrough** is what Claude Code shows, in the files it tells of. It opens at once while the terminal has the keys; an edit
-under way is left alone, and the status bar keeps `Claude: new Walkthrough` until you open it. **Show in Files**, in both command
+**A Walkthrough** is what an agent shows, in the files it tells of. It opens at once while the terminal has the keys; an edit
+under way is left alone, and the status bar keeps `Claude: new Walkthrough`, or pi's, until you open it. **Show in Files**, in both command
 menus, does it for the canvas in front, else for the one drawn last. Both adapters show the same, from the same core:
 
 - **At the code.** Each step's number stands beside its line, the one you are on filled; the line down to the next step is
@@ -446,8 +454,8 @@ menus, does it for the canvas in front, else for the one drawn last. Both adapte
 - **The notes.** Right of the code where the pane has room for both, each beside its line; a press opens one. Else only the
   open one shows: in the GUI over the code under its line, in the TUI in rows of its own at the pane's foot, at most two
   fifths of it, one row in a pane lower than eight. Longer ones scroll, by the wheel, or by PageUp and PageDown after Focus
-  Breadcrumbs (with Breadcrumbs off by the wheel only; Show as Canvas has the whole text too). **Ask Claude About This** puts
-  the step into Claude's prompt without sending it.
+  Breadcrumbs (with Breadcrumbs off by the wheel only; Show as Canvas has the whole text too). **Ask Claude About This**,
+  or **Ask pi About This**, puts the step into the prompt of the one you used last without sending it.
 - **The keys.** Next and Previous Step (Alt+Shift+N and Alt+Shift+P) work from the file and from the terminal, and leave the
   keys where they are, as a press on a number, a note or a button does. Escape in the file closes a note that takes room
   from the code; with Vim Editing, once Vim has no use for it.
@@ -458,21 +466,21 @@ over the code are reached by their commands or the mouse there, where the GUI al
 
 **A canvas** is the same drawing in a tab of its own: the steps as stops on a line, in the order they happen. **Show as Canvas**
 goes there from a Walkthrough and **Show in Files**, on the canvas, back, at the same stop. Lenz checks each drawing (its places, names and ways)
-and tells Claude what to fix, or takes it. One under the same name replaces the one there and keeps what you opened and hid. Lenz
+and tells the agent what to fix, or takes it. One under the same name replaces the one there and keeps what you opened and hid. Lenz
 keeps up to 16 for the open folder, until another opens, AI Features go off or Lenz ends; save one to keep it. A new tab opens
 in the pane that already shows a canvas, so the code beside it stays, else beside the active tab; it moves, splits and closes as
 any does, and **Go to Canvas** opens a closed one again as it was.
 
 - **The lines.** The longest way is the trunk at the left, the others run beside it, at most 12. A way is solid where Lenz finds
-  the hand-off in the code and hollow (`┊` in the TUI) where only Claude says so; a key under the last stop says which is which. A
+  the hand-off in the code and hollow (`┊` in the TUI) where only the agent says so; a key under the last stop says which is which. A
   call counts when it is written on something named after the type or file of the function it goes to, within them, or when that
   is the only function of its name in Lenz's index. It is a check of the text: a variable named after one type that holds another
   can still mislead it. Steps inside one function are not calls, so ways between them stay hollow. A check that can end early is
   closed into one row under its stop, and a loop says which stop it goes back to.
 - **A stop** has its name, its value and its file and line. Opened, it shows the lines of code around it in their syntax
-  colours with its own lit, Claude's words, **So far** (each name's value at this point, `5.00 → 7.00` where a stop
+  colours with its own lit, the agent's words, **So far** (each name's value at this point, `5.00 → 7.00` where a stop
   changed it) and **Go to Code**. In a pane from 840 pixels or 100 columns on, the words and So far of the stop you are on
-  stand in a column at the right instead. `e.g.` marks every value: it is Claude's example, not one from a run. **Changed
+  stand in a column at the right instead. `e.g.` marks every value: it is the agent's example, not one from a run. **Changed
   since** marks a stop whose code was edited, **Not found** one whose code is gone. Of lines that stood twice in their file Lenz
   does not take the other for the edited one.
 - **In the code**, the line of the stop you are on is lit across its width, on every row when it wraps, with **▶** in the
@@ -486,12 +494,12 @@ any does, and **Go to Canvas** opens a closed one again as it was.
   with the next one; one opened by Space, a press or Expand All stays open. Plain typing and pastes go nowhere, and every other
   shortcut works as in any tab: Escape does not close it, Close Tab does. Each is also a command in both menus.
 - **The mouse.** A press on a stop goes to it and opens it, a second one closes it, and a double press goes to its code.
-- **Go to Canvas** brings what Claude just showed, else the one used last, to the front with the keys, and from there the next
+- **Go to Canvas** brings what an agent just showed, else the one used last, to the front with the keys, and from there the next
   one. Go to Code opens the stop's file as Go to Definition opens one, in the other pane of a split window, and Back returns.
 
-**Save As…** over the canvas, or Ctrl+S on one from Claude, writes it as a file to keep, to commit or to send: `<name>.canvas.json`, in the project
+**Save As…** over the canvas, or Ctrl+S on one from an agent, writes it as a file to keep, to commit or to send: `<name>.canvas.json`, in the project
 folder unless you say otherwise. Lenz adds that ending where it is missing, for by it Lenz knows a canvas, and asks before it
-replaces a file. The canvas in front stays Claude's own.
+replaces a file. The canvas in front stays the agent's own.
 
 - **Opening such a file** from anywhere shows the canvas, over the code of the folder that is open. Each stop remembers its lines
   as they were when it was saved, so it finds them again where they moved, and says **Changed since** or **Not found** where it
@@ -499,20 +507,20 @@ replaces a file. The canvas in front stays Claude's own.
 - **Show in Source** over the canvas opens the file's text, and **Show as Canvas** in that text's context menu, or opening the
   file again, goes back. The canvas follows the file as it is saved, by you or by another program, and not your unsaved edits.
   When the file says something Lenz cannot show, the last drawing stays and a message says why.
-- **A file from someone else** is only data: it runs nothing, fetches nothing and asks Claude nothing, and one that links to a
+- **A file from someone else** is only data: it runs nothing, fetches nothing and asks no agent anything, and one that links to a
   place outside the project or into `.git` is refused. One Lenz cannot show opens as text, with the reason.
 - **Limits.** With AI Features off, with no folder open and on Windows the file opens as text. Canvases do not open again by
   themselves when Lenz starts. A field Lenz does not know is left out of a copy saved from the canvas.
 
-Claude can draw only stops in an order: maps, states before and after a change, and one method's cases are refused for now.
+An agent can draw only stops in an order: maps, states before and after a change, and one method's cases are refused for now.
 
 Parity gaps of the canvas, none of them in what it says or does: the TUI draws everything in the terminal's own font,
-where the GUI sets titles in IBM Plex Sans and Claude's words in Literata; it has no rounded cards and no outline
+where the GUI sets titles in IBM Plex Sans and the agent's words in Literata; it has no rounded cards and no outline
 around a value, which `e.g.` tells instead; a second line of the same hue is grey; and nothing shows the pointer over a stop or
 a control. Neither adapter has motion.
 
 The AI features are replayed through both adapters with the same keys and command-menu choices (`parity_tests` with
-`gui-test`), with a stand-in for Claude Code in each, comparing the core state after each input and both projects' files at
+`gui-test`), with stand-ins for Claude Code and pi in each, comparing the core state after each input and both projects' files at
 the end:
 - AI Features: turn the setting off from each command menu with a canvas open and Claude connected, then on again.
 - A Walkthrough: connect, hear a selection, show six steps over two files, step through them and back, edit and save a step's
@@ -523,8 +531,8 @@ the end:
   that Lenz cannot show.
 
 Clicks, the wheel, tiny windows, a dialog over the canvas and both themes are covered by each adapter's own tests. No behaviour
-gap was found beyond the presentation differences named above. One ignored test runs the installed Claude Code against Lenz
-in a settings folder of its own, with a scripted model.
+gap was found beyond the presentation differences named above. Two ignored tests run the installed Claude Code and the installed
+pi against Lenz, each in a settings folder of its own, with a scripted model.
 
 ## Draft marks, Find and the explorer
 

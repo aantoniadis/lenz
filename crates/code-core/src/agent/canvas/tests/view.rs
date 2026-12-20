@@ -189,7 +189,7 @@ fn it_says_which_stop_of_how_many_and_how_many_are_hidden() {
 #[test]
 fn what_solid_and_hollow_mean_stands_under_a_canvas_with_hollow_ways_only() {
     let key = |c: &Chart| c.key.iter().map(|(_, solid, text)| (*solid, text.text.clone())).collect::<Vec<_>>();
-    let (sure, says) = ((true, "Lenz confirms it".to_owned()), (false, "Only Claude says so".to_owned()));
+    let (sure, says) = ((true, "Lenz confirms it".to_owned()), (false, "Only the agent says so".to_owned()));
     let mut c = Checked::default();
     c.solid = vec![true; 7];
     assert_eq!(key(&cells(&checked(shop(), &c), 120)), []);

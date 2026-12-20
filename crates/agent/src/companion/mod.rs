@@ -1,7 +1,8 @@
-//! Claude Code beside Lenz. A `claude` the user runs in Lenz's terminal finds this listener by that terminal's
+//! Claude Code and pi beside Lenz. A `claude` the user runs in Lenz's terminal finds this listener by that terminal's
 //! variables. One address on loopback takes everything it says: the editor connection (a WebSocket), its reports of
-//! what happens (HTTP hooks) and Lenz's one tool (MCP over HTTP). Each becomes an [`Event`], and those that wait for an
-//! answer carry a [`Reply`]; a Lenz that is busy costs Claude a short wait and never an error. Nothing here knows a
+//! what happens (HTTP hooks) and Lenz's one tool (MCP over HTTP). pi, started with Lenz's extension, says all of it over the
+//! editor connection. Each becomes an [`Event`], and those that wait for an answer carry a [`Reply`]; a Lenz that is busy
+//! costs the agent a short wait and never an error. Nothing here knows a
 //! session, and nothing reads or changes a file of the project.
 use std::collections::VecDeque;
 use std::io::{self, BufReader, Write};
@@ -16,6 +17,7 @@ use serde_json::Value;
 
 mod claude;
 mod files;
+mod pi;
 #[cfg(any(test, feature = "test-support"))]
 pub mod stand_in;
 mod wire;
@@ -34,20 +36,35 @@ const SETTLES: Duration = Duration::from_millis(500);
 /// Answers and notes that wait for a Claude that does not read; with more it is cut off.
 const WAITING: usize = 64;
 
-/// What Claude Code says.
+/// The agents that know Lenz.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Agent { Claude, Pi }
+
+impl Agent {
+    pub const ALL: [Self; 2] = [Self::Claude, Self::Pi];
+    /// What a sentence calls it.
+    pub fn name(self) -> &'static str { match self { Self::Claude => "Claude", Self::Pi => "pi" } }
+    /// What its tab is called.
+    pub fn title(self) -> &'static str { match self { Self::Claude => "Claude Code", Self::Pi => "pi" } }
+    pub fn program(self) -> &'static str { match self { Self::Claude => "claude", Self::Pi => "pi" } }
+}
+
+/// What an agent says.
 #[derive(Debug)]
 pub enum Event {
-    /// An editor connection opened; it comes a second time with the process once Claude names it.
-    Connected { id: u64, pid: Option<u32> },
+    /// An editor connection opened; it comes a second time with the process once the agent names it.
+    Connected { id: u64, agent: Agent, pid: Option<u32> },
     Gone(u64),
-    /// A prompt was sent, and the answer to it ended, in the session of this name. Reports do not say which connection
-    /// the session has.
-    Working(String),
-    Rested(String),
+    /// The model pi uses from now on, and whether it runs on this computer. Claude Code does not say.
+    Model { id: u64, name: String, provider: String, local: bool },
+    /// A prompt was sent, and the answer to it ended, in the session of this name. Claude Code's reports do not say which
+    /// connection the session has; pi's session is the number of its connection.
+    Working(Agent, String),
+    Rested(Agent, String),
     /// What Lenz adds to the prompt just sent.
     Prompt(Reply<String>),
     /// The tool's arguments, as given. An error tells Claude what to do instead.
-    Show(Value, Reply<Result<String, String>>),
+    Show(Agent, Value, Reply<Result<String, String>>),
     /// The errors of one file, or of every file.
     Problems(Option<PathBuf>, Reply<Vec<FileProblems>>),
 }
@@ -118,6 +135,9 @@ impl Listener {
 
     /// The variables by which a `claude` started in a terminal of this window finds it.
     pub fn env(&self) -> Vec<(std::ffi::OsString, std::ffi::OsString)> { self.files.env(self.shared.port, &self.shared.token) }
+
+    /// The extension to start pi with (`pi -e`).
+    pub fn extension(&self) -> PathBuf { self.files.extension() }
 
     /// Names the folder this window has open, for a `claude` that looks for its editor; None says it has none.
     pub fn project(&self, root: Option<&std::path::Path>) -> io::Result<()> { self.files.project(root, self.shared.port, &self.shared.token) }
@@ -197,14 +217,15 @@ fn converse(shared: &Arc<Shared>, stream: &TcpStream, id: u64) -> io::Result<()>
         let protocol = if request.header("sec-websocket-protocol").is_some() { "Sec-WebSocket-Protocol: mcp\r\n" } else { "" };
         write!(&mut &*stream, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n{protocol}\r\n", wire::accept_key(key))?;
         stream.set_read_timeout(None)?;
-        return editor(shared, stream, reader, id);
+        let agent = if request.header("x-lenz-agent") == Some("pi") { Agent::Pi } else { Agent::Claude };
+        return editor(shared, stream, reader, id, agent);
     }
     wire::read_body(&mut reader, &mut request)?;
     let (status, body) = claude::request(shared, &request);
     wire::answer(&mut &*stream, status, &body)
 }
 
-fn editor(shared: &Arc<Shared>, stream: &TcpStream, reader: BufReader<&TcpStream>, id: u64) -> io::Result<()> {
+fn editor(shared: &Arc<Shared>, stream: &TcpStream, reader: BufReader<&TcpStream>, id: u64, agent: Agent) -> io::Result<()> {
     let outbox = Arc::new(Outbox::default());
     let (writing, to) = (outbox.clone(), stream.try_clone()?);
     thread::Builder::new().name("lenz-claude-write".into()).spawn(move || {
@@ -213,11 +234,11 @@ fn editor(shared: &Arc<Shared>, stream: &TcpStream, reader: BufReader<&TcpStream
         let _ = to.shutdown(Shutdown::Both);
     })?;
     if let Some(open) = shared.open().iter_mut().find(|open| open.id == id) { open.editor = Some(outbox.clone()); }
-    shared.say(Event::Connected { id, pid: None });
+    shared.say(Event::Connected { id, agent, pid: None });
     let mut messages = wire::Messages::new(reader);
     let ended = loop {
         match messages.next() {
-            Ok(wire::Message::Text(text)) => if let Some(answer) = claude::editor(shared, id, &text) { outbox.put(Out::Text(answer)); },
+            Ok(wire::Message::Text(text)) => if let Some(answer) = claude::editor(shared, id, agent, &text) { outbox.put(Out::Text(answer)); },
             Ok(wire::Message::Ping(data)) => outbox.put(Out::Pong(data)),
             Ok(wire::Message::Close) => break Ok(()),
             Err(e) => break Err(e),

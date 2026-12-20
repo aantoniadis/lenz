@@ -55,7 +55,7 @@ pub enum Plate {
 }
 
 /// What the two kinds of track say.
-const KEY: [(bool, &str); 2] = [(true, "Lenz confirms it"), (false, "Only Claude says so")];
+const KEY: [(bool, &str); 2] = [(true, "Lenz confirms it"), (false, "Only the agent says so")];
 
 /// What a text takes, in the units of the one who draws it.
 pub trait Measure {

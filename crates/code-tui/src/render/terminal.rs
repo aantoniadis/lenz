@@ -40,7 +40,7 @@ impl App {
         geometry.panel_mut(panel).area = area;
         if area.is_empty() { return None; }
         fill(frame.buffer_mut(), area, style(p.fg, p.bg));
-        let (hide, new) = match panel { Panel::Shells => (CommandId::ShowTerminal, CommandId::NewTerminal), Panel::Agents => (CommandId::ShowAgentPanel, CommandId::StartClaudeCode) };
+        let (hide, new) = match panel { Panel::Shells => (CommandId::ShowTerminal, CommandId::NewTerminal), Panel::Agents => (CommandId::ShowAgentPanel, CommandId::StartAgent) };
         let mut x = area.right();
         for (id,short,long) in [(CommandId::StopTerminal,"!","Stop"), (CommandId::CloseTerminal,"×","Close"), (hide,"_","Hide"), (new,"+","+ New"), (CommandId::NextTerminal,">",">"), (CommandId::PreviousTerminal,"<","<")] {
             let label = if area.width >= 64 { long } else { short };
@@ -56,11 +56,11 @@ impl App {
         // Always reveal the active tab; Previous/Next and F10 reach tabs that do not fit.
         let active_index = terminal.tabs().position(|t|Some(t.id()) == active_id).unwrap_or(0);
         let width = x.saturating_sub(area.x);
-        let start = if terminal.tabs().take(active_index + 1).map(|t|t.label().width() + t.error().map_or(0, UnicodeWidthStr::width) + 4).sum::<usize>() > width as usize { active_index } else { 0 };
+        let start = if terminal.tabs().take(active_index + 1).map(|t|t.title().width() + t.error().map_or(0, UnicodeWidthStr::width) + 4).sum::<usize>() > width as usize { active_index } else { 0 };
         let mut at = area.x;
         for tab in terminal.tabs().skip(start) {
             if at >= x { break; }
-            let label = if let Some(error) = tab.error() { format!(" {}: {error} ",tab.label()) } else { format!(" {}{} ",tab.label(),if tab.running() { "" } else if tab.starting() { "…" } else { " ·" }) };
+            let label = if let Some(error) = tab.error() { format!(" {}: {error} ",tab.title()) } else { format!(" {}{} ",tab.title(),if tab.running() { "" } else if tab.starting() { "…" } else { " ·" }) };
             let w = (label.width() as u16).min(x - at);
             let rect = Rect::new(at,area.y,w,1);
             let selected = Some(tab.id()) == active_id;
@@ -103,10 +103,14 @@ impl App {
                 line(frame.buffer_mut(),cells,tab.error().unwrap_or(tab.status()),style(if tab.error().is_some() { p.error } else { p.dim },p.bg));
             }
         } else if panel == Panel::Agents {
-            let label = format!("[ {} ]",new.label());
-            let button = Rect::new(cells.x,cells.y,label.width() as u16,1).intersection(cells);
-            line(frame.buffer_mut(),button,&label,style(p.accent,p.bg));
-            if !button.is_empty() { geometry.controls.push((new,button)); }
+            for (row,id) in (cells.y..cells.bottom()).zip([CommandId::StartClaudeCode, CommandId::StartPi]) {
+                let (label,off) = (format!("[ {} ]",id.label()),self.session.disabled(id));
+                let button = Rect::new(cells.x,row,label.width() as u16,1).intersection(cells);
+                line(frame.buffer_mut(),button,&label,style(if off.is_some() { p.dim } else { p.accent },p.bg));
+                if !button.is_empty() { geometry.controls.push((id,button)); }
+                let rest = Rect::new(button.right(),row,cells.right() - button.right(),1);
+                if let Some(why) = off { line(frame.buffer_mut(),rest,&code_core::chrome::ellipsize(&format!(" {why}"),rest.width as usize),style(p.fg,p.bg)); }
+            }
         } else { line(frame.buffer_mut(),cells,"Terminal · + New · F10 commands",style(p.dim,p.bg)); }
         let columns = (cells.width as usize).clamp(2, 512);
         let rows = (cells.height as usize).clamp(1, 256);

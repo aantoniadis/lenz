@@ -46,12 +46,12 @@ fn ordered(walk: &FileWalk) -> bool { walk.stops.iter().any(|s| !s.label.is_empt
 fn titled(note: &Note, ordered: bool) -> String { if ordered { format!("{} {}", note.row + 1, note.title) } else { note.title.clone() } }
 
 /// The open note in `wide` columns. All of it scrolls where there are more rows than room.
-fn parts(note: &Note, ordered: bool, ask: Option<bool>, wide: u16) -> Vec<(Part, String)> {
+fn parts(note: &Note, ordered: bool, ask: Option<(bool, &str)>, wide: u16) -> Vec<(Part, String)> {
     let wide = usize::from(wide.max(1));
     let mut parts: Vec<_> = wrap_text(&titled(note, ordered), wide).into_iter().map(|row| (Part::Title, row)).collect();
     if note.changed { parts.push((Part::Changed, CHANGED.to_owned())); }
     parts.extend(note.text.iter().flat_map(|text| wrap_text(text, wide)).map(|row| (Part::Text, row)));
-    parts.extend(ask.map(|on| (Part::Ask(on), format!(" {} ", CommandId::AskClaudeAboutThis.label()))));
+    parts.extend(ask.map(|(on, label)| (Part::Ask(on), format!(" {label} "))));
     parts
 }
 
