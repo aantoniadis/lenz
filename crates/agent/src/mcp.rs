@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use crate::tools::{self, Cancel, Toolbox};
 
 /// MCP versions Lenz answers, newest first; a client asking for another gets the newest.
-const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+pub(crate) const VERSIONS: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 /// Time a new connection has to present the token.
 const TOKEN_WAIT: Duration = Duration::from_secs(5);
 /// The longest message Lenz reads from an agent; a submission is far smaller.
@@ -129,23 +129,23 @@ fn read_connection<E>(stream: TcpStream, token: &str, id: u64, events: &mpsc::Se
 }
 
 /// Compares in time independent of where they differ.
-fn same(a: &[u8], b: &[u8]) -> bool { a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0 }
+pub(crate) fn same(a: &[u8], b: &[u8]) -> bool { a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0 }
 
-fn random_hex(bytes: usize) -> io::Result<String> {
+pub(crate) fn random_hex(bytes: usize) -> io::Result<String> {
     use ring::rand::SecureRandom;
     let mut buffer = vec![0u8; bytes];
     ring::rand::SystemRandom::new().fill(&mut buffer).map_err(|_| io::Error::other("no system randomness"))?;
     Ok(buffer.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-fn private_folder(folder: &Path) -> io::Result<()> {
+pub(crate) fn private_folder(folder: &Path) -> io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(folder)
 }
 
-fn private_file(file: &Path) -> io::Result<std::fs::File> {
+pub(crate) fn private_file(file: &Path) -> io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -222,7 +222,7 @@ pub fn handle(line: &str, question: Option<(&mut Toolbox<'_>, &Cancel)>, one: bo
     }
 }
 
-fn respond(id: &Value, result: Result<Value, (i64, String)>) -> Handled {
+pub(crate) fn respond(id: &Value, result: Result<Value, (i64, String)>) -> Handled {
     let message = match result {
         Ok(result) => json!({ "jsonrpc": "2.0", "id": id, "result": result }),
         Err((code, message)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }),

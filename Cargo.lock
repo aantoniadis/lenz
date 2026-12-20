@@ -3674,6 +3674,7 @@ dependencies = [
 name = "lenz-agent"
 version = "0.0.32"
 dependencies = [
+ "base64 0.23.1",
  "keyring",
  "lenz-content",
  "libc",

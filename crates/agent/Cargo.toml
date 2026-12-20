@@ -6,6 +6,10 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[features]
+# The stand-in for Claude Code that the other crates' tests talk with.
+test-support = []
+
 [dependencies]
 lenz-content.workspace = true
 # Source-marker and link rules, matched a line at a time; already in the workspace through lenz-content.
@@ -28,6 +32,8 @@ ureq = { version = "3.6", default-features = false, features = ["rustls-no-provi
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 # The token a command-line agent's MCP relay presents: ring's system randomness, linked through rustls already.
 ring = { version = "0.17", default-features = false }
+# The companion's WebSocket handshake answers in base64; already in the workspace through the terminal apps.
+base64 = "0.23.1"
 
 # Stopping a command-line agent's whole process group (interrupt, then terminate).
 [target.'cfg(unix)'.dependencies]
