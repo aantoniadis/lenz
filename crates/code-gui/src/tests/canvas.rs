@@ -648,3 +648,103 @@ fn a_planned_track_has_whole_holes_and_the_rest_at_its_ends() {
         assert_eq!(all.is_empty(), long < 10.0);
     }
 }
+
+/// The switch between the looks: each part's name and whether it shows.
+fn looks(l: &CanvasLayout) -> Vec<(&'static str, bool)> { l.looks.iter().map(|s| (s.1, s.2)).collect() }
+fn sheet_on(v: &VisualTestContext, f: &Fixture) -> bool { f.view.read_with(v, |r, _| r.session().state().canvas_sheet()) }
+fn look(v: &mut VisualTestContext, f: &Fixture, name: &str) {
+    let at = canvas(v, f).looks.iter().find(|s| s.1 == name).unwrap_or_else(|| panic!("no {name}")).0.center();
+    v.simulate_click(at, Modifiers::default());
+}
+
+#[gpui::test]
+fn gui_sheet_by_its_switch(cx: &mut TestAppContext) {
+    let (f, mut v, root) = shown(cx, total());
+    v.simulate_resize(size(px(1100.0), px(700.0)));
+    let l = canvas(&mut v, &f);
+    assert_eq!(looks(&l), [("Lines", true), ("Sheet", false)]);
+    assert!(!l.chart.sheet && l.button(CommandId::CanvasExpandAll).is_some());
+    assert!(l.looks.iter().all(|s| s.0.bottom() <= l.body.top() && l.buttons.iter().all(|b| !b.0.intersects(&s.0))), "one control, apart from the others");
+    look(&mut v, &f, "Lines");
+    assert!(!sheet_on(&v, &f), "a press on the one that shows does nothing");
+    look(&mut v, &f, "Sheet");
+    let l = canvas(&mut v, &f);
+    assert!(sheet_on(&v, &f) && l.chart.sheet && l.chart.page.is_some());
+    assert_eq!(looks(&l), [("Lines", false), ("Sheet", true)]);
+    assert!(l.button(CommandId::CanvasExpandAll).is_none(), "every stop shows whole");
+    // A press on another stop goes there; one on the stop the user is on neither closes nor opens it.
+    let at = state(&v, &f).0;
+    let in_sight = |s: &&StopBox| { let g = l.place(l.chart.ground(s)); g.top() >= l.body.top() && g.top() + px(10.0) < l.body.bottom() };
+    let other = l.chart.stops.iter().filter(in_sight).find(|s| s.row != at).expect("another stop in sight");
+    let ground = l.place(l.chart.ground(other));
+    v.simulate_click(point(ground.left() + px(6.0), ground.top() + px(4.0)), Modifiers::default());
+    let went = state(&v, &f);
+    assert_eq!(went.0, other.row);
+    cx.executor().advance_clock(std::time::Duration::from_secs(2));
+    // Where it is now that the page follows it.
+    let now = canvas(&mut v, &f);
+    let ground = now.place(now.chart.ground(now.chart.stops.iter().find(|s| s.row == other.row).unwrap()));
+    v.simulate_click(point(ground.left() + px(6.0), ground.top() + px(4.0)), Modifiers::default());
+    assert_eq!(state(&v, &f), went);
+    look(&mut v, &f, "Lines");
+    let l = canvas(&mut v, &f);
+    assert!(!sheet_on(&v, &f) && !l.chart.sheet && l.chart.page.is_none());
+    unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_sheet_switches_states_at_once(cx: &mut TestAppContext) {
+    let next = |v: &mut VisualTestContext| v.update(|window, cx| window.simulate_next_frame(cx)) > 0;
+    let (f, mut v, root) = shown(cx, split());
+    v.simulate_resize(size(px(900.0), px(700.0)));
+    assert!(f.view.read_with(&v, |r, _| r.session().state().animations()), "with Animations on");
+    look(&mut v, &f, "Sheet");
+    next(&mut v);
+    let at = canvas(&mut v, &f).states[1].0.center();
+    v.simulate_click(at, Modifiers::default());
+    next(&mut v);
+    let l = canvas(&mut v, &f);
+    assert!(l.chart.sheet && l.states[1].2 && l.moving.is_none(), "it shows the other state at once");
+    assert!(!next(&mut v), "and asks for no frame");
+    unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_sheet_in_a_narrow_pane(cx: &mut TestAppContext) {
+    let (f, mut v, root) = shown(cx, total());
+    look(&mut v, &f, "Sheet");
+    for theme in ["darcula", "github-light"] {
+        f.view.update(&mut v, |r, cx| r.dispatch(Command::Theme(ThemeCommand::Select(ThemeSelection::from_id(theme).unwrap())), cx));
+        for (w, h) in [(320.0, 600.0), (120.0, 200.0), (1.0, 1.0)] {
+            v.simulate_resize(size(px(w), px(h)));
+            draw(&mut v);
+            v.simulate_keystrokes("end up pagedown pageup home space");
+            for l in canvases(&mut v, &f) {
+                assert!(l.chart.sheet && (0.0..=l.placed.most).contains(&l.placed.scroll), "{w}x{h}");
+                if w < 300.0 { continue; }
+                let wide = f32::from(l.bounds.size.width);
+                for s in &l.chart.stops { for a in s.pieces.iter().map(|p| p.area).chain(s.plates.iter().map(|p| p.0)) { assert!(a.x >= 0.0 && a.x + a.w <= wide + 0.5, "{w}x{h}: {a:?} past {wide}"); } }
+            }
+        }
+    }
+    unchanged(cx, &f, &root);
+}
+
+#[gpui::test]
+fn gui_sheet_from_the_menu(cx: &mut TestAppContext) {
+    let (f, mut v, root) = shown(cx, total());
+    let row = |v: &mut VisualTestContext| {
+        v.simulate_keystrokes("f10");
+        let rows = f.view.read_with(v, |r, _| r.modal_rows());
+        let at = rows.iter().position(|(l, _)| l.starts_with("Show Canvases as Sheet")).unwrap_or_else(|| panic!("{rows:?}"));
+        (at, rows[at].0.clone())
+    };
+    let (at, label) = row(&mut v);
+    assert_eq!(label, "Show Canvases as Sheet (off)");
+    for _ in 0..at { v.simulate_keystrokes("down"); }
+    v.simulate_keystrokes("enter");
+    assert!(sheet_on(&v, &f) && canvas(&mut v, &f).chart.sheet);
+    assert_eq!(row(&mut v).1, "Show Canvases as Sheet (on)");
+    v.simulate_keystrokes("escape");
+    unchanged(cx, &f, &root);
+}

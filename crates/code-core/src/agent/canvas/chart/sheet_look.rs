@@ -250,16 +250,13 @@ impl Page<'_> {
     }
 
     /// From a figure's last stop to the next figure's first: a line under the numbers, sure as the surest of `edges`, with what
-    /// they say beside it. Where it ends.
+    /// they say beside it; who draws it puts a head at its end. Where it ends.
     fn arrow(&self, edges: &[usize], y: f32, out: &mut StopBox, chart: &mut Chart) -> f32 {
         let (s, c, m) = (self.s, usize::from(self.s.cells), self.m);
         let x = PAD[c] + if s.cells { 2. } else { GUTTER[0] / 2. };
         let sure = edges.iter().map(|edge| self.sure(*edge)).max().unwrap_or_default();
         let (top, end, words) = if s.cells { (y, y + ARROW[1] - 1., y + 1.) } else { (y + 4., y + ARROW[0] - 16., y + 10.) };
         chart.tracks.push(Track { lane: 0, x, top, end, hue: None, again: false, sure });
-        let head = "↓";
-        let w = m.width(Face::Small, head);
-        out.pieces.push(Piece { area: Area { x: x - if s.cells { 0. } else { w / 2. }, y: end, w, h: s.row(Face::Small) }, face: Face::Small, tone: Tone::Soft, text: head.into(), spans: Vec::new() });
         let mut said: Vec<String> = Vec::new();
         for edge in edges { let says = self.says(*edge); if !says.is_empty() && !said.contains(&says) { said.push(says); } }
         let said = said.join(", ");

@@ -221,6 +221,8 @@ fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
     for t in c.chart.tracks.iter().filter(|t| seen(t.top, t.end)) {
         let mut y = t.top.max(c.placed.scroll - 1.) + 1.;
         while y < t.end.min(c.placed.scroll + f32::from(c.body.height)) { symbol(buf, c.cell(t.x, y), track(t.sure), hue(t)); y += 1.; }
+        // Sheet's ways go down to the next figure.
+        if c.chart.sheet { symbol(buf, c.cell(t.x, t.end), "↓", hue(t)); }
     }
     for stop in c.chart.stops.iter().chain(&c.chart.again).filter(|s| seen(s.top, s.top + s.high)) {
         if let Some(k) = &stop.head {
