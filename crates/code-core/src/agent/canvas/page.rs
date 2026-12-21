@@ -27,8 +27,9 @@ pub struct Page {
     kept: Option<(Kept, Rc<Chart>)>,
 }
 
-/// What a chart was laid out for: which canvas, as it was then, in which width and which sizes of the letters.
-struct Kept { canvas: Arc<Canvas>, generation: u64, size: [f32; 3] }
+/// What a chart was laid out for: which canvas, as it was then, in which width and which sizes of the letters, and whether as
+/// Sheet.
+struct Kept { canvas: Arc<Canvas>, generation: u64, size: [f32; 3], sheet: bool }
 
 /// How far the stops are scrolled, how far they can be, and how far the column at the right has moved with them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -70,13 +71,13 @@ pub enum Hit {
 pub enum Act { Run(CommandId), Do(CanvasCommand) }
 
 impl Page {
-    /// The chart of `view`, from `lay` where the one there was is of something else.
-    pub fn chart(&mut self, view: &CanvasView, size: [f32; 3], lay: impl FnOnce() -> Chart) -> Rc<Chart> {
-        if let Some((k, chart)) = &self.kept && Arc::ptr_eq(&k.canvas, view.canvas()) && k.generation == view.generation() && k.size == size { return chart.clone(); }
-        // Another size has other places.
-        if !self.kept.as_ref().is_some_and(|(k, _)| k.size == size) { self.still = None; }
+    /// The chart of `view`, as Sheet or as Lines, from `lay` where the one there was is of something else.
+    pub fn chart(&mut self, view: &CanvasView, size: [f32; 3], sheet: bool, lay: impl FnOnce() -> Chart) -> Rc<Chart> {
+        if let Some((k, chart)) = &self.kept && Arc::ptr_eq(&k.canvas, view.canvas()) && k.generation == view.generation() && k.size == size && k.sheet == sheet { return chart.clone(); }
+        // Another size or look has other places.
+        if !self.kept.as_ref().is_some_and(|(k, _)| k.size == size && k.sheet == sheet) { self.still = None; }
         let chart = Rc::new(lay());
-        self.kept = Some((Kept { canvas: view.canvas().clone(), generation: view.generation(), size }, chart.clone()));
+        self.kept = Some((Kept { canvas: view.canvas().clone(), generation: view.generation(), size, sheet }, chart.clone()));
         chart
     }
 
@@ -135,7 +136,8 @@ impl Page {
             if clicks > 2 { return Vec::new(); }
             self.hold = hold(row, self.scroll);
             let on = row == view.at();
-            let open = !on || view.is_open(row);
+            // Sheet shows every stop whole.
+            let open = !on || chart.sheet || view.is_open(row);
             let to = [(!on).then_some(Act::Do(CanvasCommand::Select(row))), (!open).then_some(Act::Do(CanvasCommand::Toggle)), Some(Act::Run(CommandId::OpenCanvasCode))];
             return to.into_iter().flatten().collect();
         }
@@ -144,6 +146,7 @@ impl Page {
             Some(Hit::Control(id)) => Act::Run(id),
             Some(Hit::State(state)) => Act::Do(CanvasCommand::State(state)),
             Some(Hit::Back(row)) => Act::Do(CanvasCommand::Select(row)),
+            Some(Hit::Stop(row)) if chart.sheet && row == view.at() => return Vec::new(),
             Some(Hit::Stop(row)) => {
                 self.hold = hold(row, self.scroll);
                 Act::Do(if row == view.at() { CanvasCommand::Toggle } else { CanvasCommand::Select(row) })
@@ -168,6 +171,7 @@ impl Chart {
         let code = stop.plates.iter().filter(|p| p.1 == Plate::Code).map(|p| p.0.y);
         let said = stop.pieces.iter().filter(|p| matches!(p.face, Face::Reading | Face::Head)).map(|p| p.area.y);
         let text = code.chain(said).chain(stop.controls.iter().map(|c| c.2.y)).fold(f32::MAX, f32::min);
-        Some((ground(stop), if stop.row == at && y >= text { Hit::Inside(stop.row) } else { Hit::Stop(stop.row) }))
+        // On Sheet the stop the user is on opens nowhere: all of it is in it.
+        Some((ground(stop), if stop.row == at && (self.sheet || y >= text) { Hit::Inside(stop.row) } else { Hit::Stop(stop.row) }))
     }
 }

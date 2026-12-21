@@ -92,7 +92,7 @@ impl App {
             let page = self.canvases.entry(tab).or_default();
             // The last column is the scrollbar's.
             let wide = f32::from(area.width - 1);
-            c.chart = page.chart(view, [wide, 1., 1.], || chart(view, wide, &Sheet::cells(), &Columns));
+            c.chart = page.chart(view, [wide, 1., 1.], false, || chart(view, wide, &Sheet::cells(), &Columns));
             c.placed = page.place(view, &c.chart, f32::from(body.height), 0.);
             c.body.height = c.placed.high as u16;
             paint(buf, &c, &inks, keys && pane == state.focused_pane());

@@ -293,7 +293,7 @@ fn a_hidden_stop_takes_the_ways_along_that_lead_nowhere_else_and_moves_nothing()
 
 /// The page in a body `wide` and `high`, and its chart.
 fn placed(page: &mut Page, v: &CanvasView, wide: f32, high: f32) -> (Placed, std::rc::Rc<Chart>) {
-    let chart = page.chart(v, [wide, 1., 1.], || laid(v, wide));
+    let chart = page.chart(v, [wide, 1., 1.], false, || laid(v, wide));
     (page.place(v, &chart, high, 30.), chart)
 }
 

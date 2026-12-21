@@ -282,7 +282,7 @@ impl CanvasLayout {
         let (view, wide) = (shown.view, f32::from(bounds.size.width));
         let mut l = CanvasLayout { pane, tab: shown.tab, bounds, focused, zoom: m.zoom, title: Vec::new(), said: Vec::new(), buttons: Vec::new(), states: Vec::new(), body: bounds, chart: Rc::default(), placed: Placed::default(), at: view.at(), moving: None };
         l.header(m, &shown.title(), view, shown.file);
-        l.chart = page.chart(view, [wide, m.zoom, m.char_w], || chart(view, wide, &Sheet::window(m.zoom), m));
+        l.chart = page.chart(view, [wide, m.zoom, m.char_w], false, || chart(view, wide, &Sheet::window(m.zoom), m));
         l.placed = page.place(view, &l.chart, f32::from(l.body.size.height), LEFT * m.zoom);
         l.body.size.height = px(l.placed.high);
         l
