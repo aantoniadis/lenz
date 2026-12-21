@@ -137,7 +137,8 @@ fn three() -> serde_json::Value {
 }
 
 const THREE: &str = r##" What the total is made of
-  ‹  Stop 5 of 5  ›     Show in Files     Expand All     Save As…
+  Lines  Sheet     ‹  Stop 5 of 5  ›     Show in Files     Expand All
+  Save As…
 
  ◉     qty  e.g. "3"
  │     starts here · orders.rb:3
@@ -173,13 +174,14 @@ const THREE: &str = r##" What the total is made of
 
 
 
-
  ● You are here    ○ Stop    ◉ Starts here    ○─╮ Paths part or meet
  ── Lenz confirms it    ┈┈ Only the agent says so
  ── A colour for each path    e.g.: the agent's example"##;
 
 /// Lines that part and meet to both sides, a check that ends early, and a way back.
-const TURNS: &str = r##" Turns    ‹  Stop 1 of 7  ›     Show in Files     Expand All     Save As…
+const TURNS: &str = r##" Turns
+  Lines  Sheet     ‹  Stop 1 of 7  ›     Show in Files     Expand All
+  Save As…
 
  ●─┬───╮ Step a
  ┊ ┊   ┊ starts here
@@ -197,8 +199,6 @@ const TURNS: &str = r##" Turns    ‹  Stop 1 of 7  ›     Show in Files     Ex
  ┊     ┊
  ○─────╯ Step g
          ↺ more: back to 2, Step b
-
-
 
 
 
@@ -288,7 +288,9 @@ const NOW: &str = r##" ━━ Order
  ┈┈ Only the agent says so    e.g.: the agent's example"##;
 
 /// Ways that leave a line and come back to it, which the list names, over code that Lenz can confirm one of them in.
-const FORK: &str = r##" Fork    ‹  Stop 1 of 5  ›     Show in Files     Expand All     Save As…
+const FORK: &str = r##" Fork
+  Lines  Sheet     ‹  Stop 1 of 5  ›     Show in Files     Expand All
+  Save As…
 
  ━━ Order
  ● Step a
@@ -332,7 +334,7 @@ fn a_map_is_a_list_with_a_block_for_each_line() {
     let (mut a, _) = one(dir.path(), fork);
     press(&mut a, KeyCode::Char(' '));
     let rows = shown(&mut a, 100, 40);
-    assert_eq!(rows[..17].join("\n").trim_end(), FORK, "\n{}", rows.join("\n"));
+    assert_eq!(rows[..19].join("\n").trim_end(), FORK, "\n{}", rows.join("\n"));
 }
 
 #[test]
@@ -764,7 +766,7 @@ fn the_switch_shows_the_code_as_it_will_be() {
     let planned = |a: &App| a.session.state().canvas().unwrap().state();
     let at = |a: &mut App, n: usize| { draw(a, 100, 40); let s = canvas(a).states[n]; click(a, s.x + 1, s.y); };
     let now = shown(&mut a, 100, 40);
-    assert!(now[0] == " Split Cart#add" && now[1].starts_with("  Now  After     ‹  Stop 1 of 3  ›"), "{now:#?}");
+    assert!(now[0] == " Split Cart#add" && now[1].starts_with("  Now  After     Lines  Sheet     ‹  Stop 1 of 3  ›"), "{now:#?}");
     assert!(now.iter().any(|r| r.contains("@total   Goes away   e.g. 6")) && !now.iter().any(|r| r.contains('╏')), "{now:#?}");
     // By a press and by S, there and back; a press on the one that shows does nothing.
     press(&mut a, KeyCode::Down);
@@ -808,5 +810,95 @@ fn the_switch_shows_the_code_as_it_will_be() {
             assert!(c.states.len() == 2 || c.area.width < 16 || c.area.height < 5, "{w}x{h}: {:?}", c.states);
         }
     }
+    unchanged(&mut a, &root);
+}
+
+/// The terminal as it shows, cell by cell.
+fn screen(a: &mut App, w: u16, h: u16) -> ratatui::buffer::Buffer {
+    let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+    t.draw(|f| a.draw(f)).unwrap();
+    t.backend().buffer().clone()
+}
+
+/// The colours of a cell, and those of the canvas's title: ink on its ground.
+fn colours(b: &ratatui::buffer::Buffer, c: &CanvasGeometry, (x, y): (u16, u16)) -> ((ratatui::style::Color, ratatui::style::Color), (ratatui::style::Color, ratatui::style::Color)) {
+    let (cell, title) = (&b[(x, y)], &b[(c.area.x + 1, c.area.y)]);
+    ((cell.fg, cell.bg), (title.fg, title.bg))
+}
+
+#[test]
+fn sheet_by_its_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root) = one(dir.path(), total());
+    let rows = shown(&mut a, 100, 40);
+    assert!(rows.iter().take(3).any(|r| r.contains(" Lines  Sheet ")), "{rows:#?}");
+    assert!(!canvas(&a).chart.sheet && a.layout.controls.iter().any(|(id, _)| *id == CommandId::CanvasExpandAll));
+    // The look that shows is in reverse, as a state that shows.
+    let reverse = |a: &mut App, n: usize| { let c = canvas(a); let r = c.looks[n]; let ((fg, bg), (ink, ground)) = colours(&screen(a, 100, 40), &c, (r.x + 1, r.y)); (fg, bg) == (ground, ink) };
+    assert!(reverse(&mut a, 0) && !reverse(&mut a, 1));
+    let at = |a: &mut App, n: usize| { draw(a, 100, 40); let r = canvas(a).looks[n]; click(a, r.x + 1, r.y); draw(a, 100, 40); };
+    at(&mut a, 0);
+    assert!(!a.session.state().canvas_sheet(), "a press on the one that shows does nothing");
+    at(&mut a, 1);
+    assert!(a.session.state().canvas_sheet() && canvas(&a).chart.sheet);
+    assert!(reverse(&mut a, 1) && !reverse(&mut a, 0));
+    assert!(!a.layout.controls.iter().any(|(id, _)| *id == CommandId::CanvasExpandAll), "every stop shows whole");
+    let before = state(&a);
+    press(&mut a, KeyCode::Char(' '));
+    assert_eq!(state(&a), before, "nothing opens or closes");
+    at(&mut a, 0);
+    assert!(!a.session.state().canvas_sheet() && !canvas(&a).chart.sheet);
+    unchanged(&mut a, &root);
+}
+
+#[test]
+fn sheet_at_tiny_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root) = steps(dir.path(), 20);
+    a.run(CommandId::CanvasSheet);
+    for (w, h) in [(20, 6), (40, 12), (80, 24), (10, 3), (1, 1), (0, 0), (160, 12)] {
+        for code in [KeyCode::End, KeyCode::PageDown, KeyCode::PageUp, KeyCode::Home, KeyCode::End, KeyCode::Up] {
+            draw(&mut a, w, h);
+            press(&mut a, code);
+        }
+        draw(&mut a, w, h);
+        assert_eq!(state(&a).0, 19);
+        for c in a.layout.canvases.clone() {
+            assert!(c.chart.sheet && c.area.right() <= w && c.area.bottom() <= h && c.body.bottom() <= c.area.bottom(), "{w}x{h}: {:?} {:?}", c.area, c.body);
+            assert!((0.0..=c.placed.most).contains(&c.placed.scroll), "{w}x{h}: {:?}", c.placed);
+            let stop = c.chart.stops.iter().find(|s| s.row == 19).unwrap();
+            assert!(stop.top < c.placed.scroll + f32::from(c.body.height) && stop.top + stop.high > c.placed.scroll, "{w}x{h}: the stop the user is on is in sight");
+            for (id, r) in a.layout.controls.iter().filter(|(_, r)| c.area.intersects(*r)) { assert!(r.right() <= c.area.right() && r.bottom() <= c.body.y, "{w}x{h}: {id:?} at {r:?}"); }
+        }
+    }
+    unchanged(&mut a, &root);
+}
+
+#[test]
+fn sheet_draws_numbers_beside_code_and_notes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut a, root) = one(dir.path(), total());
+    a.run(CommandId::CanvasSheet);
+    coloured(&mut a);
+    draw(&mut a, 170, 40);
+    let c = canvas(&a);
+    assert!(c.area.width >= 131, "notes beside the code: {}", c.area.width);
+    let b = screen(&mut a, 170, 40);
+    let mut seen = 0;
+    for stop in c.chart.stops.iter().filter(|s| s.pieces.iter().any(|p| p.face == Face::Code)) {
+        let numbers: Vec<_> = stop.pieces.iter().filter(|p| p.face == Face::Tag && p.text == (stop.row + 1).to_string()).collect();
+        assert_eq!(numbers.len(), 2, "stop {}: beside its code and before its note", stop.row);
+        assert!(numbers[0].area.y == numbers[1].area.y && stop.pieces.iter().any(|p| p.face == Face::Code && p.area.y == numbers[0].area.y), "stop {}: on the row of its first line", stop.row);
+        for n in numbers {
+            let r = c.place(&n.area);
+            if r.height == 0 { continue; }
+            seen += 1;
+            let (cell, (ink, ground)) = colours(&b, &c, (r.x, r.y));
+            if stop.row == c.at { assert_eq!(cell, (ground, ink), "the stop the user is on is filled"); } else { assert!(cell.0 == ink && cell.1 != ground && cell.1 != ink, "stop {}: hollow, {cell:?}", stop.row); }
+        }
+    }
+    assert!(seen >= 4, "numbers in sight: {seen}");
+    assert!(shown(&mut a, 170, 40).iter().any(|r| r.contains('↓')), "a way goes down to the next figure");
+    shot_of(&mut a, 170, 40, "sheet", |a| canvas(a).area);
     unchanged(&mut a, &root);
 }

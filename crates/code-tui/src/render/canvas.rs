@@ -3,7 +3,7 @@
 //! the core. Here are the header, the lanes as lines of cells like a commit graph's, and the painting.
 use super::*;
 use crate::app::count_click;
-use code_core::agent::canvas::chart::{Area, Chart, Columns, Face, KeyPart, Mark, Measure, Piece, Plate, Sheet, Sign, StopBox, Sure, Tone, Track, chart};
+use code_core::agent::canvas::chart::{Area, Chart, Columns, Face, KeyPart, Mark, Measure, Piece, Plate, Sheet, Sign, StopBox, Sure, Tone, Track, chart, sheet_look};
 use code_core::agent::canvas::hues::{Hues, Inks, legible};
 use code_core::agent::canvas::page::{Act, Hit, Placed};
 use code_core::agent::canvas::Step;
@@ -30,6 +30,8 @@ pub struct CanvasGeometry {
     pub placed: Placed,
     /// The switch between the canvas's states, by their number.
     pub states: Vec<Rect>,
+    /// The switch between Lines and Sheet, in that order.
+    pub looks: Vec<Rect>,
     /// The stop the user is on.
     pub at: usize,
 }
@@ -61,10 +63,20 @@ impl CanvasGeometry {
 }
 
 /// What stands in the header after the title: a button and whether it can run now, or words.
-enum Item { Button(CommandId, &'static str, bool), Said(String), States(Vec<(String, bool)>) }
+enum Item { Button(CommandId, &'static str, bool), Said(String), States(Vec<(String, bool)>), Looks(bool) }
+
+/// The looks, in order: whether the second is the one that shows.
+const LOOKS: [&str; 2] = ["Lines", "Sheet"];
 
 impl Item {
-    fn wide(&self) -> usize { match self { Item::Button(_, label, _) => label.width() + 2, Item::Said(text) => text.width(), Item::States(all) => all.iter().map(|s| s.0.width() + 2).sum() } }
+    fn wide(&self) -> usize {
+        match self {
+            Item::Button(_, label, _) => label.width() + 2,
+            Item::Said(text) => text.width(),
+            Item::States(all) => all.iter().map(|s| s.0.width() + 2).sum(),
+            Item::Looks(_) => LOOKS.iter().map(|name| name.width() + 2).sum(),
+        }
+    }
 }
 
 /// The columns of a group, one free cell between its items.
@@ -82,17 +94,17 @@ impl App {
         let panes: Vec<(u8, CanvasPane<'_>, Rect)> = geometry.panes.iter().filter(|g| g.text.height >= 2 && g.text.width > 2).filter_map(|g| Some((g.pane, state.canvas_in(g.pane)?, g.text))).collect();
         self.canvases.retain(|id, page| { if panes.iter().all(|(_, shown, _)| shown.tab != *id) { page.rest(); } state.tabs().iter().any(|t| t.id() == *id) });
         if panes.is_empty() { return; }
-        let keys = self.result_keys();
+        let (keys, sheet) = (self.result_keys(), state.canvas_sheet());
         let buf = frame.buffer_mut();
         for (pane, shown, area) in panes {
             let CanvasPane { tab, view, .. } = shown;
             fill(buf, area, style(inks.h.ink, inks.h.ground));
-            let (body, states) = header(buf, &mut geometry.controls, area, &shown, &inks);
-            let mut c = CanvasGeometry { pane, tab: Some(tab), area, body, states, at: view.at(), ..CanvasGeometry::default() };
+            let (body, states, looks) = header(buf, &mut geometry.controls, area, (&shown, sheet), &inks);
+            let mut c = CanvasGeometry { pane, tab: Some(tab), area, body, states, looks, at: view.at(), ..CanvasGeometry::default() };
             let page = self.canvases.entry(tab).or_default();
             // The last column is the scrollbar's.
             let wide = f32::from(area.width - 1);
-            c.chart = page.chart(view, [wide, 1., 1.], false, || chart(view, wide, &Sheet::cells(), &Columns));
+            c.chart = page.chart(view, [wide, 1., 1.], sheet, || if sheet { sheet_look(view, wide, &Sheet::cells(), &Columns) } else { chart(view, wide, &Sheet::cells(), &Columns) });
             c.placed = page.place(view, &c.chart, f32::from(body.height), 0.);
             c.body.height = c.placed.high as u16;
             paint(buf, &c, &inks, keys && pane == state.focused_pane());
@@ -133,12 +145,13 @@ impl App {
 }
 
 /// The title with the way through the stops beside it. Where they do not fit in one row, the title has rows of its own and the
-/// buttons flow under it. At most three fifths of the pane; what is left is the stops'. That, and where the switch has each state.
-fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, shown: &CanvasPane<'_>, inks: &Inks) -> (Rect, Vec<Rect>) {
+/// buttons flow under it. At most three fifths of the pane; what is left is the stops'. That, where the switch has each state, and
+/// where the other switch has each look.
+fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, (shown, sheet): (&CanvasPane<'_>, bool), inks: &Inks) -> (Rect, Vec<Rect>, Vec<Rect>) {
     let (h, view, title) = (&inks.h, shown.view, &*shown.title());
     let (x, room) = (area.x + 1, usize::from(area.width - 2));
     let free = usize::from((area.height * 3 / 5).clamp(1, area.height - 1));
-    let (mut groups, mut switch) = (Vec::new(), Vec::new());
+    let (mut groups, mut switch, mut looks) = (Vec::new(), Vec::new(), Vec::new());
     // First of all, so that it is there in a pane with room for little else.
     let states = view.states();
     if !states.is_empty() {
@@ -146,11 +159,13 @@ fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, s
         groups.push(vec![Item::States(states.iter().enumerate().map(|(n, name)| (code_core::chrome::ellipsize(name, most), n == view.state())).collect())]);
     }
     if view.rows() > 0 {
+        groups.push(vec![Item::Looks(sheet)]);
         // The buttons stay where they are while the number grows.
         let wide = view.rows().to_string().len();
         groups.push(vec![Item::Button(CommandId::CanvasBack, "‹", view.leads(Step::Back).is_some()), Item::Said(format!("{:<1$}", view.counted(), "Stop  of ".len() + 2 * wide)), Item::Button(CommandId::CanvasNext, "›", view.leads(Step::Next).is_some())]);
         groups.push(vec![Item::Button(CommandId::ShowInFiles, CommandId::ShowInFiles.label(), near(view).is_some())]);
-        groups.push(vec![Item::Button(CommandId::CanvasExpandAll, view.expand_label(), true)]);
+        // Sheet shows every stop whole.
+        if !sheet { groups.push(vec![Item::Button(CommandId::CanvasExpandAll, view.expand_label(), true)]); }
         groups.push(vec![Item::Button(CommandId::SaveAs, CommandId::SaveAs.label(), true)]);
         if shown.file { groups.push(vec![Item::Button(CommandId::ShowInSource, CommandId::ShowInSource.label(), true)]); }
         if let Some(hidden) = view.hides() { groups.push(vec![Item::Said(hidden), Item::Button(CommandId::CanvasShowAll, "Show All", true)]); }
@@ -170,6 +185,17 @@ fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, s
                     let at = Rect { x, width: name.width() as u16 + 2, ..at };
                     line(buf, at, &format!(" {name} "), bold(if *on { style(h.ground, h.ink) } else { style(h.ink, h.raised) }));
                     switch.push(at);
+                    x = at.right();
+                }
+            }
+            Item::Looks(sheet) => {
+                let mut x = at.x;
+                for (n, name) in LOOKS.iter().enumerate() {
+                    let (at, on) = (Rect { x, width: name.width() as u16 + 2, ..at }, (n == 1) == *sheet);
+                    line(buf, at, &format!(" {name} "), bold(if on { style(h.ground, h.ink) } else { style(h.ink, h.raised) }));
+                    // The look that shows is no control.
+                    if !on { controls.push((CommandId::CanvasSheet, at)); }
+                    looks.push(at);
                     x = at.right();
                 }
             }
@@ -204,7 +230,7 @@ fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, s
         for row in flow { for (g, from) in row { put(buf, g, from, y); } y += 1; }
     }
     if area.height >= AIRY { y += 1; }
-    (Rect::new(area.x, y, area.width, area.bottom().saturating_sub(y)), switch)
+    (Rect::new(area.x, y, area.width, area.bottom().saturating_sub(y)), switch, looks)
 }
 
 /// A cell of a line: whole where Lenz confirms the way, with gaps where only the agent says so, and heavy with one gap where it
@@ -230,7 +256,8 @@ fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
             write(buf, c.place(&k.text.area), &k.text, h.ground, inks);
         }
         let ground = if let Some(card) = &stop.card { fill(buf, c.place(card), style(h.ink, h.raised)); h.raised } else { h.ground };
-        lanes(buf, c, stop, inks, focused, &hue);
+        // Sheet's stops have no mark.
+        if stop.mark.area.w > 0. { lanes(buf, c, stop, inks, focused, &hue); }
         let mut lit = Vec::new();
         for (area, plate) in &stop.plates {
             let on = match plate {
