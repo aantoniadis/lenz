@@ -61,7 +61,8 @@ Ask in your own words; there is nothing to install.
 | "before you change anything, show me how you would split Cart.total" | A canvas that switches between the code **Now** and **After** the change; the agent edits nothing until you agree |
 | "walk me through what you changed" | A note on each place it changed, with the reason, in the order that explains the change |
 
-Before the agent runs your code to see real values, it asks whether to run it or to work the values out from the code. A
+Before the agent runs your code to see real values, it is told to ask, once in a conversation, whether to run it or to
+work the values out from the code; say which in your question, and it does not ask. A
 value seen in a run says **in a run**; one the agent worked out says **e.g.**
 
 By name these are the skills `/lenz:lenz-sketch`, `/lenz:lenz-plan` and `/lenz:lenz-change` in Claude Code, and
