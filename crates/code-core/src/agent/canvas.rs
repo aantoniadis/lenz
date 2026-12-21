@@ -184,7 +184,7 @@ impl Drawn {
         let count = |all: &[bool]| all.iter().filter(|is| **is).count();
         let (solid, runs, ways) = (count(&now.solid), count(&now.runs), now.solid.len());
         let hollow = ways - solid - runs;
-        // As the canvas draws them: solid, thin where no call is needed, hollow where Lenz finds no call.
+        // As the canvas draws them: solid, thin where no call is needed, hollow where Lenz cannot confirm it.
         let thin = match runs { 0 => String::new(), 1 => "; 1 more runs on in one function or goes back to the one that called, as it should".into(),
             _ => format!("; {runs} more run on in one function or go back to the one that called, as they should") };
         let confirms = match ways {
