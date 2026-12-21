@@ -237,7 +237,7 @@ impl Page<'_> {
         // there, so a step moves nothing.
         let (label, full) = ("Go to Code", pen.w);
         let (y, h) = (pen.y + (s.row(Face::Title) - s.row(Face::Button)) / 2., s.row(Face::Button));
-        let go = view.place(row).map(|_| (self.m.width(Face::Button, label) + s.icon + 2. * s.button).min(full / 3.));
+        let go = view.place(row).map(|_| { let w = (self.m.width(Face::Button, label) + s.icon + 2. * s.button).min(full / 2.); if s.cells { w.floor() } else { w } });
         if let Some(w) = go { pen.w = full - w - s.gap[0]; }
         pen.beside(Face::Tag, tone, "", &(row + 1).to_string(), Some(plate), usize::MAX);
         self.heading(row, pen);

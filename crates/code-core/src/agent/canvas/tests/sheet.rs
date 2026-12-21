@@ -296,7 +296,7 @@ fn sheet_keeps_a_function_in_one_box_while_its_notes_fit() {
 
 #[test]
 fn sheet_steps_move_nothing() {
-    for (wide, m) in [(1060., &Pixels as &dyn Measure), (170., &Columns), (640., &Pixels), (80., &Columns)] {
+    for (wide, m) in [(1060., &Pixels as &dyn Measure), (170., &Columns), (900., &Pixels), (640., &Pixels), (80., &Columns), (40., &Columns)] {
         let mut v = paid();
         v.step(Step::First);
         let mut seen = None;
@@ -310,6 +310,9 @@ fn sheet_steps_move_nothing() {
                 let title = here.pieces.iter().find(|p| p.text == v.title(here.row) && p.face != Face::Code).expect("its title").area;
                 let middle = |a: Area| a.y + a.h / 2.;
                 assert!((middle(go) - middle(title)).abs() <= 1. && title.x + title.w < go.x && go.x + go.w <= c.text[1] + 0.01, "{wide}: {go:?} beside {title:?}");
+                // Its whole label and icon: Sheet::window's icon and padding, or a cell each side.
+                let cells = m.width(Face::Code, "x") == 1.;
+                assert!(go.w >= m.width(Face::Button, "Go to Code") + if cells { 2. } else { 43. } && go.w == go.w.round() || !cells, "{wide}: {go:?} holds its label");
             }
             seen = Some((bands, c.boxes.clone()));
             if !v.step(Step::Next) { break; }
