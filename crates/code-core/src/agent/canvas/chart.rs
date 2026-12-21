@@ -12,6 +12,7 @@ use super::{CanvasView, Here, Snippet, edge_label, fitting, flowed, named, one_r
 use crate::session::CommandId;
 
 mod map;
+mod sheet_look;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Area { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
@@ -93,6 +94,10 @@ pub enum Sign {
     /// Words beside a value, which have no sign.
     Example,
     Ran,
+    /// Of Sheet: a stop's number, on its code and its note.
+    Number,
+    /// Words alone, without a sign.
+    Words,
 }
 
 impl Sign {
@@ -114,6 +119,8 @@ impl Sign {
             Sign::Paths => "A colour for each path",
             Sign::Example => "e.g.: the agent's example",
             Sign::Ran => "in a run: the agent says so",
+            Sign::Number => "A stop: the same number on its code and its note",
+            Sign::Words => "",
         }
     }
 
@@ -357,6 +364,10 @@ pub struct Chart {
     pub key: Vec<KeyPart>,
     pub key_high: f32,
     pub high: f32,
+    /// Laid out as Sheet ([`sheet_look`]): no stop opens or closes, and a press anywhere on the stop the user is on is in it.
+    pub sheet: bool,
+    /// In the window, the page Sheet stands on.
+    pub page: Option<Area>,
 }
 
 /// `view` in `width`: the same for the same two.
@@ -372,6 +383,17 @@ pub fn chart(view: &CanvasView, width: f32, sheet: &Sheet, m: &dyn Measure) -> C
         Some(map) => Chart { wide, across: wide, ..page.list(map) },
         None => Chart { wide, across: wide, ..page.draw() },
     };
+    if zoom != 1. { chart.grow(zoom); }
+    chart
+}
+
+/// `view` in `width` as Sheet: its code beside the agent's notes, read from the top. The same for the same two.
+pub fn sheet_look(view: &CanvasView, width: f32, sheet: &Sheet, m: &dyn Measure) -> Chart {
+    let zoom = sheet.zoom;
+    if view.rows() == 0 { return Chart { wide: width, across: width, sheet: true, ..Chart::default() }; }
+    let m = Zoomed { m, zoom };
+    let wide = width / zoom;
+    let mut chart = Chart { wide, across: wide, ..Page::new(view, wide, sheet, &m).sheet(wide) };
     if zoom != 1. { chart.grow(zoom); }
     chart
 }
@@ -402,7 +424,7 @@ impl Chart {
         }
         self.routes.iter_mut().for_each(route);
         for t in &mut self.tracks { for v in [&mut t.x, &mut t.top, &mut t.end] { *v *= zoom; } }
-        self.side.iter_mut().map(|p| &mut p.area).chain(&mut self.side_card).for_each(|a| a.grow(zoom));
+        self.side.iter_mut().map(|p| &mut p.area).chain(&mut self.side_card).chain(&mut self.page).for_each(|a| a.grow(zoom));
         for k in &mut self.key { k.at.grow(zoom); k.text.area.grow(zoom); }
         for v in self.text.iter_mut().chain(&mut self.ground).chain([&mut self.lead, &mut self.wide, &mut self.across, &mut self.side_high, &mut self.key_high, &mut self.high]) { *v *= zoom; }
     }
@@ -501,8 +523,10 @@ impl<'a> Pen<'a> {
     }
 
     /// Lines of code with their numbers, or with `lead` over them those of a value.
-    fn snippet(&mut self, snippet: &Snippet, lead: &str) {
+    /// Its lines in a box; where each line's first row is.
+    fn snippet(&mut self, snippet: &Snippet, lead: &str) -> Vec<f32> {
         self.end_row();
+        let mut tops = Vec::with_capacity(snippet.lines.len());
         let (top, s) = (self.y, self.s);
         self.y += s.code;
         // The numbers' column grows with the file.
@@ -514,6 +538,7 @@ impl<'a> Pen<'a> {
         if !lead.is_empty() { self.rows(Face::Small, indent, s.row(Face::Small), &[(Tone::Number, lead)], &[]); }
         for (i, line) in snippet.lines.iter().enumerate() {
             let (n, from) = (snippet.first + i as u32, self.y);
+            tops.push(from);
             let text = n.to_string();
             if numbers { self.piece(self.x + number - self.m.width(Face::Code, &text), from, Face::Code, Tone::Number, &text, Vec::new()); }
             self.w -= s.code_end;
@@ -525,6 +550,7 @@ impl<'a> Pen<'a> {
         // The ground comes before the line lit on it.
         let lit = self.plates.iter().rposition(|(a, p)| *p == Plate::Lit && a.y >= top).unwrap_or(self.plates.len());
         self.plates.insert(lit, (Area { x: self.x, y: top, w: self.w, h: self.y - top }, Plate::Code));
+        tops
     }
 }
 
@@ -653,22 +679,28 @@ impl<'a> Page<'a> {
         let (mut x, mut y) = (left, s.key_edge[0]);
         for (sign, words) in signs {
             let wide = match sign {
-                Sign::Example | Sign::Ran => 0.,
+                Sign::Example | Sign::Ran | Sign::Words => 0.,
+                Sign::Number if s.cells => 3.,
                 Sign::Track(_) | Sign::Paths | Sign::Line { .. } if s.cells => 2.,
                 Sign::Several if s.cells => 3.,
                 Sign::Several | Sign::End | Sign::Back | Sign::Track(_) | Sign::Paths | Sign::Line { .. } => s.sign,
                 Sign::Meet if !s.cells => s.key * 0.8,
-                Sign::Here | Sign::Stop | Sign::Data | Sign::Start | Sign::Changes | Sign::Meet => s.key,
+                Sign::Here | Sign::Stop | Sign::Data | Sign::Start | Sign::Changes | Sign::Meet | Sign::Number => s.key,
             };
             let lead = if wide > 0. { wide + s.sign_gap } else { 0. };
             let most = (self.end - left - lead).max(0.);
-            let words = if self.m.width(Face::Small, &words) > most { shorten(self.m, Face::Small, &words, most) } else { words };
-            let w = self.m.width(Face::Small, &words);
-            if x > left && x + lead + w > self.end { (x, y) = (left, y + line + s.key_gap); }
-            let high = if sign != Sign::Meet && sign.mark(Area::default()).is_some() { s.key } else { line };
-            let text = Piece { area: Area { x: x + lead, y, w, h: line }, face: Face::Small, tone: Tone::Soft, text: words, spans: Vec::new() };
-            chart.key.push(KeyPart { sign, at: Area { x, y: y + (line - high) / 2., w: wide, h: high }, text });
-            x += lead + w + 2. * s.gap[0];
+            // Sheet cuts nothing: its words go on in rows of their own.
+            let rows = if chart.sheet { self.m.wrap(Face::Small, &words, most.max(s.room_least)).into_iter().map(|at| words.get(at).unwrap_or_default().trim_end().to_owned()).collect() }
+                else if self.m.width(Face::Small, &words) > most { vec![shorten(self.m, Face::Small, &words, most)] } else { vec![words] };
+            for (n, words) in rows.into_iter().enumerate() {
+                let (sign, wide) = if n == 0 { (sign, wide) } else { (Sign::Words, 0.) };
+                let w = self.m.width(Face::Small, &words);
+                if n > 0 || (x > left && x + lead + w > self.end) { (x, y) = (left, y + line + s.key_gap); }
+                let high = if sign != Sign::Meet && sign.mark(Area::default()).is_some() { s.key } else { line };
+                let text = Piece { area: Area { x: x + lead, y, w, h: line }, face: Face::Small, tone: Tone::Soft, text: words, spans: Vec::new() };
+                chart.key.push(KeyPart { sign, at: Area { x, y: y + (line - high) / 2., w: wide, h: high }, text });
+                x += lead + w + 2. * s.gap[0];
+            }
         }
         if !chart.key.is_empty() { chart.key_high = y + line + s.key_edge[1]; }
     }

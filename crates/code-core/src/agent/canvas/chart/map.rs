@@ -237,13 +237,13 @@ impl Page<'_> {
     }
 
     /// By way of the document, its line's number; after the last one for a way on none of them.
-    fn line_of(&self) -> Vec<usize> {
+    pub(super) fn line_of(&self) -> Vec<usize> {
         let lines = &self.view.canvas.lines;
         self.view.canvas.edges.iter().map(|e| lines.iter().position(|l| Some(&l.id) == e.line.as_ref()).unwrap_or(lines.len())).collect()
     }
 
     /// What a line is called.
-    fn label(&self, line: usize) -> String {
+    pub(super) fn label(&self, line: usize) -> String {
         self.view.canvas.lines.get(line).map_or_else(|| Sign::Line { hue: None, again: false }.words().to_owned(), |l| one_row(l.label.as_deref().filter(|l| !l.trim().is_empty()).unwrap_or(&l.id)))
     }
 
@@ -399,7 +399,7 @@ impl Page<'_> {
     }
 
     /// What a way says, and how the value goes along it.
-    fn says(&self, edge: usize) -> String {
+    pub(super) fn says(&self, edge: usize) -> String {
         let Some(e) = self.view.canvas.edges.get(edge) else { return String::new() };
         e.label.as_deref().map(one_row).into_iter().chain(e.kind.map(|kind| edge_label(kind).to_owned())).filter(|said| !said.is_empty()).collect::<Vec<_>>().join(", ")
     }
@@ -440,4 +440,4 @@ impl Page<'_> {
 
 /// The colour of a line by its number, and whether it has the colour of one before it. One of none of the `named` lines has none,
 /// unless there are no named ones: then one thing travels.
-fn hue(line: usize, named: usize) -> (Option<u8>, bool) { if line < named { (u8::try_from(line % HUES).ok(), line >= HUES) } else { ((named == 0).then_some(0), false) } }
+pub(super) fn hue(line: usize, named: usize) -> (Option<u8>, bool) { if line < named { (u8::try_from(line % HUES).ok(), line >= HUES) } else { ((named == 0).then_some(0), false) } }

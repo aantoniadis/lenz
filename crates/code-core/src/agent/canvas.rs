@@ -321,6 +321,8 @@ pub struct Snippet {
     pub spans: Vec<LineSpans>,
     /// The agent wrote them: they are in no file.
     pub drawn: bool,
+    /// How many spaces of indentation all the lines shared, and lost.
+    pub cut: usize,
 }
 
 impl Snippet {
@@ -332,7 +334,7 @@ impl Snippet {
             let place = |byte: usize| at.get(byte).or(at.last()).map_or(0, |at| at.saturating_sub(shared));
             spans.get(i).into_iter().flatten().map(|(range, capture)| (place(range.start)..place(range.end), *capture)).filter(|(range, _)| !range.is_empty()).collect()
         }).collect();
-        Snippet { row, first, own, lines: drawn.into_iter().map(|(text, _)| text.get(shared..).unwrap_or_default().trim_end().to_owned()).collect(), spans, drawn: false }
+        Snippet { row, first, own, lines: drawn.into_iter().map(|(text, _)| text.get(shared..).unwrap_or_default().trim_end().to_owned()).collect(), spans, drawn: false, cut: shared }
     }
 }
 

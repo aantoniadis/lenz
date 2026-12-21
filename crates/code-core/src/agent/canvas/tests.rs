@@ -10,6 +10,7 @@ mod map;
 mod map_list;
 mod map_page;
 mod page;
+mod sheet;
 mod view;
 
 /// The layouts of the approved pictures, as their script worked them out: real traces and drawings of Lenz's own code, and

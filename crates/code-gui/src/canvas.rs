@@ -588,7 +588,9 @@ fn key(window: &mut Window, cx: &mut App, b: &mut Brush<'_>, from: (f32, f32), k
         Sign::Track(sure) => line(window, x, k.at.w, h.soft, sure),
         Sign::Line { hue, again } => { let (wide, color) = line_of(&h, hue, again); let wide = wide * 0.8 * z; track(window, (x, y + (k.at.h - wide) / 2., k.at.w, wide), wide, color, Sure::Confirmed, h.ground); }
         Sign::Paths => for (n, color) in h.line.iter().take(2).enumerate() { line(window, x + n as f32 * k.at.w * 0.55, k.at.w * 0.45, *color, Sure::Confirmed); },
-        Sign::Example | Sign::Ran => {}
+        // A hollow number, as Sheet has beside a stop's code.
+        Sign::Number => panel(window, x, y, k.at.w, k.at.h, k.at.h / 2., h.ground, Some(h.soft)),
+        Sign::Example | Sign::Ran | Sign::Words => {}
     }
     b.piece(window, cx, (from.0 + k.text.area.x, from.1 + k.text.area.y), &k.text, h.ground);
 }

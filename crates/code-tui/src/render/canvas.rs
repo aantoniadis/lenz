@@ -280,7 +280,11 @@ fn key_sign(buf: &mut Buffer, at: Option<Position>, area: Rect, k: &KeyPart, h: 
         Sign::Track(sure) => cells(&[(lying(sure), h.soft); 2]),
         Sign::Line { hue, again } => cells(&[("━", line_color(h, hue, again)); 2]),
         Sign::Paths => cells(&h.line.iter().take(2).map(|hue| ("─", *hue)).collect::<Vec<_>>()),
-        Sign::Example | Sign::Ran => {}
+        // A hollow number, as Sheet has beside a stop's code.
+        Sign::Number => for (x, sign) in (at.x..).zip([" ", "1", " "]) {
+            if let Some(cell) = Some(Position { x, ..at }).filter(|at| area.contains(*at)).and_then(|at| buf.cell_mut(at)) { cell.set_symbol(sign).set_style(ink(h.ink).bg(color(tagged(h)))); }
+        },
+        Sign::Example | Sign::Ran | Sign::Words => {}
     }
 }
 
