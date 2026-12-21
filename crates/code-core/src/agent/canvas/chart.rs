@@ -731,17 +731,19 @@ impl<'a> Page<'a> {
 
     fn asked(&self, row: usize) -> bool { self.view.canvas.asked.is_some() && self.view.node(row).map(|n| &n.id) == self.view.canvas.asked.as_ref() }
 
-    /// When the ways into a stop are taken. "When" only where the stop before has another way; and where every other way of it
-    /// just ends, the label says nothing that those ends do not.
+    /// When the ways into a stop are taken, each after `when` unless it says when itself. Nothing where a way comes in without
+    /// one, since the stop comes whatever holds; and where every other way of the stop before just ends, the label says nothing
+    /// that those ends do not.
     fn when(&self, row: usize, when: &str) -> String {
         let layout = &self.view.layout;
         let into: Vec<_> = layout.ways.iter().filter(|w| w.to == row).collect();
         let out = |from: usize| layout.ways.iter().filter(|w| w.from == from).count();
         let ends = |from: usize| layout.ends.iter().filter(|e| e.at == from).count();
-        into.iter().filter(|w| !(into.len() == 1 && ends(w.from) > 0 && out(w.from) == 1)).filter_map(|w| {
-            let label = self.ways.get(&(w.from, w.to)).filter(|way| !way.1.is_empty())?.1.join(" or ");
-            Some(if out(w.from) + ends(w.from) > 1 { format!("{when}{label}") } else { label })
-        }).collect::<Vec<_>>().join(", or ")
+        let labels: Vec<Option<String>> = into.iter().filter(|w| !(into.len() == 1 && ends(w.from) > 0 && out(w.from) == 1))
+            .map(|w| self.ways.get(&(w.from, w.to)).filter(|way| !way.1.is_empty()).map(|way| way.1.join(" or "))).collect();
+        if labels.iter().any(Option::is_none) { return String::new(); }
+        let says_when = |label: &str| label.split_whitespace().next().is_some_and(|word| ["after", "before", "if", "once", "unless", "until", "when", "while"].contains(&&*word.to_lowercase()));
+        labels.into_iter().flatten().map(|label| if says_when(&label) { label } else { format!("{when}{label}") }).collect::<Vec<_>>().join(", or ")
     }
 
     /// Where a value comes from, and how it came here.

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use lenz_agent::anchor::Fresh;
 use lenz_agent::canvas::{Canvas, Checked};
-use serde_json::json;
+use serde_json::{Value as Json, json};
 
 use super::super::chart::{Chart, Columns, Face, Plate, Sheet, StopBox, Sure, Tone, chart};
 use super::super::{CanvasView, Drawn, Here, Snippet, Step, lines, marks};
@@ -276,7 +276,7 @@ fn steps_pass_over_hidden_stops_and_the_last_one_stays() {
 fn an_open_stop_shows_its_text_and_its_ends_in_full() {
     let mut v = view(shop());
     assert_eq!(said(&v, 1), ["check(cart)", "shop/cart.py:8", "empty: Nothing to pay"]);
-    assert_eq!(said(&v, 5), ["charge(total)  e.g. 14.40   You asked here", "paid · shop/pay.py:20", "declined: back to 2, check(cart)"], "its text stands at the right");
+    assert_eq!(said(&v, 5), ["charge(total)  e.g. 14.40   You asked here", "when paid · shop/pay.py:20", "declined: back to 2, check(cart)"], "its text stands at the right");
     assert_eq!(stop(&cells(&v, 120), 5).controls.iter().map(|c| c.1).collect::<Vec<_>>(), ["Go to Code"]);
     assert!(v.select(1));
     v.toggle();
@@ -346,7 +346,13 @@ fn a_stop_says_when_only_where_the_way_parts() {
     let v = view(fork);
     let told: Vec<String> = (0..4).map(|row| said(&v, row).join(" / ")).collect();
     assert!(told.contains(&"b / when yes".into()) && told.contains(&"c / when no".into()), "{told:?}");
-    assert!(told.iter().any(|t| t.starts_with("d / ") && t.contains("done or tired") && t.contains("when never")), "a way given twice says both labels: {told:?}");
+    assert!(told.iter().any(|t| t.starts_with("d / ") && t.contains("when done or tired, or when never")), "a way given twice says both labels: {told:?}");
+    // Every condition reads after "when", unless it says when itself; a way in without one means the stop comes whatever holds.
+    let ways = |edges: Json| { let c: Canvas = serde_json::from_value(json!({ "title": "Ways", "nodes": [{ "id": "a", "title": "a" }, { "id": "b", "title": "b" }, { "id": "c", "title": "c" }], "edges": edges })).unwrap();
+        said(&view(c), 2).join(" / ") };
+    assert_eq!(ways(json!([{ "from": "a", "to": "b" }, { "from": "b", "to": "c", "label": "3 or fewer left" }])), "c / when 3 or fewer left");
+    assert_eq!(ways(json!([{ "from": "a", "to": "b" }, { "from": "a", "to": "c", "label": "After the event is handled" }])), "c / After the event is handled");
+    assert_eq!(ways(json!([{ "from": "a", "to": "b" }, { "from": "b", "to": "c", "label": "book-12" }, { "from": "a", "to": "c" }])), "c", "another way comes in without one");
 }
 
 #[test]
@@ -365,7 +371,7 @@ fn a_drawn_value_is_always_an_example_and_the_code_behind_a_stop_is_watched() {
     let mut gone = m;
     gone.stops[6].here = Here::Gone;
     v.redraw(Arc::new(canvas.clone()), lines::layout(&canvas), gone);
-    assert_eq!((v.place(5), said(&v, 5)), (None, vec!["charge(total)  e.g. 14.40   You asked here".into(), "paid · shop/pay.py:20 · Not found".into(), "declined: back to 2, check(cart)".into()]));
+    assert_eq!((v.place(5), said(&v, 5)), (None, vec!["charge(total)  e.g. 14.40   You asked here".into(), "when paid · shop/pay.py:20 · Not found".into(), "declined: back to 2, check(cart)".into()]));
 }
 
 #[test]
