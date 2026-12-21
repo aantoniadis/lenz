@@ -1,5 +1,5 @@
 //! Frame cost of a canvas: the window drawn without one, then with one of 15 stops, one at the limits and a map at its limit,
-//! still and scrolled.
+//! still and scrolled; last, the one at the limits as Sheet.
 //! Run with `LENZ_PERF_JSON=1 cargo test --release -p code-gui --features test-support canvas_perf -- --ignored --nocapture`.
 use super::*;
 use super::companion::{shows, with_claude};
@@ -68,7 +68,17 @@ fn canvas_perf(cx: &mut TestAppContext) {
     // The test's clock stands still, so each draw is the first of the way: the old lines, what goes and what stays.
     let moving = frames(&mut v, |_, _| {});
     assert!(f.view.update(&mut v, |r, cx| r.canvas_layouts(cx)).remove(0).moving.is_some());
+    // Sheet: every stop's code, still, scrolled and stepped; the first draw lays it out.
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::SetCanvasSheet(true), cx));
+    let at = show(&mut v, "most", 120);
+    let started = std::time::Instant::now();
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Canvas(CanvasCommand::Step(Step::Next)), cx));
+    draw(&mut v);
+    let sheet_first = started.elapsed().as_secs_f64() * 1000.0;
+    let sheet = frames(&mut v, |_, _| {});
+    let sheet_scroll = frames(&mut v, |v, n| v.simulate_event(gpui::ScrollEvent { position: at, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(if n / 100 % 2 == 0 { 40.0 } else { -40.0 }))), ..Default::default() }));
+    let sheet_step = frames(&mut v, |v, n| run(v, CanvasCommand::Step(if n / 100 % 2 == 0 { Step::Next } else { Step::Back })));
     if std::env::var_os("LENZ_PERF_JSON").is_some() {
-        println!("{}", serde_json::json!({"schema": 3, "probe": "gui_canvas", "window": "1440x900", "draws": 300, "bare_frame_ms": bare, "canvas_layout_us": layout, "canvas_frame_ms": usual, "canvas_most_frame_ms": most, "canvas_open_frame_ms": open, "canvas_open_step_ms": step, "canvas_scroll_frame_ms": scroll, "canvas_map_frame_ms": map, "canvas_map_scroll_frame_ms": map_scroll, "canvas_map_step_ms": map_step, "canvas_map_moving_frame_ms": moving}));
+        println!("{}", serde_json::json!({"schema": 3, "probe": "gui_canvas", "window": "1440x900", "draws": 300, "bare_frame_ms": bare, "canvas_layout_us": layout, "canvas_frame_ms": usual, "canvas_most_frame_ms": most, "canvas_open_frame_ms": open, "canvas_open_step_ms": step, "canvas_scroll_frame_ms": scroll, "canvas_map_frame_ms": map, "canvas_map_scroll_frame_ms": map_scroll, "canvas_map_step_ms": map_step, "canvas_map_moving_frame_ms": moving, "sheet_first_ms": sheet_first, "sheet_frame_ms": sheet, "sheet_scroll_frame_ms": sheet_scroll, "sheet_step_ms": sheet_step}));
     }
 }

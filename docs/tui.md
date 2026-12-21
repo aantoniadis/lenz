@@ -567,10 +567,28 @@ colour. It has the same switch, commands, keys and key, which names its lines to
 An agent draws a map where several things travel; it opens as a canvas, not as a Walkthrough, since side by side is the point
 of it. Show in Files walks it all the same. One method's cases are refused for now.
 
+**Sheet** shows a canvas as a page to read instead of a line to walk: every stop's code whole, the agent's notes beside it, and
+the same number on a stop's code and on its note. **Lines | Sheet** over the canvas, or **Show Canvases as Sheet** in both
+menus (View, Editor Appearance), switches every canvas; Lenz keeps the choice, and starts with Lines.
+
+- **The page** starts with one line in Lenz's own words: how many stops in how many files, what you asked about, and how many
+  of the ways Lenz finds in the code, or how many stops are planned. A hidden stop is left out.
+- **Code.** Stops in one function of one file share a piece of code (without names, those within three lines), with their
+  lines lit and numbered; a stop shows its line and two around it, or up to nine lines of its range and how many more there
+  are. The code is one box while its lines follow each other and each note ends beside them; a longer note ends the box, and
+  the code goes on under it. Code the agent plans is under it, marked **Not written yet**. A way to the next piece is an arrow with what the agent
+  says about it; other ways are lines under the note: **Also goes to**, with **(only the agent says so)** where Lenz cannot
+  confirm it.
+- **Notes** stand beside their code from 900 pixels or 130 columns on, else under it. Each has its tags, its value whole and,
+  on the stop you are on, **Go to Code**.
+- **Keys and presses** are those of Lines, but nothing opens or closes: Space does nothing and Expand All is not there. A step
+  scrolls to its stop and fills its number; a press on another stop goes to it.
+- Now and After switch at once, in both.
+
 Parity gaps of the canvas, none of them in what it can do: the TUI has a map as a list, as above; it switches between Now and After without motion; it draws everything in the terminal's own font,
 where the GUI sets titles in IBM Plex Sans and the agent's words in Literata; it has no rounded cards and no outline
 around a value, which `e.g.` tells instead, or around New, Changes and Goes away, which have a ground; a second line of the same hue is grey; and nothing shows the pointer over a stop or
-a control.
+a control. Its Sheet has no page on the terminal's ground, and its numbers are square.
 
 The AI features are replayed through both adapters with the same keys and command-menu choices (`parity_tests` with
 `gui-test`), with stand-ins for Claude Code and pi in each, comparing the core state after each input and both projects' files at
