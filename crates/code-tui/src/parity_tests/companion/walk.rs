@@ -168,7 +168,7 @@ fn pi_works_with_lenz_alike_in_both_adapters(cx: &mut TestAppContext) {
     assert_eq!(shown, false);
     p.run(CommandId::ShowInFiles);
     assert_eq!(p.both(|s| s.walk_ask()), Some((true, "Ask pi About This")));
-    assert_eq!(said(&p).1, format!("pi shows \"{TITLE}\": 2 stops"));
+    assert_eq!(said(&p).1, format!("pi shows \"{TITLE}\": 2 steps"));
 
     drop(pis);
     p.settle("its end", |s| s.claude_status() == Some(ClaudeStatus::NotConnected));

@@ -206,9 +206,9 @@ fn a_plan_opens_as_a_canvas_and_the_terminal_keeps_its_keys() {
     f.s.dispatch(Command::Terminal(T::New));
     until(&mut f.s, |s| s.state().terminal().active().is_some_and(|t| t.running()));
     let (said, refused) = f.shows(split());
-    assert!(!refused && said.starts_with("Shown in Lenz: 3 stops in 2 files, in the states Now and After; the user sees Now first."), "{said}");
+    assert!(!refused && said.starts_with("Shown in Lenz: 3 steps in 2 files, in the states Now and After; the user sees Now first."), "{said}");
     assert!(f.s.state().canvas_active() && f.s.state().terminal().focused() && f.s.state().walk_head(0).is_none());
-    assert_eq!(f.s.state.messages.last().map(|m| &**m), Some("Claude shows \"Split Cart#add\": 3 stops, Now and After"));
+    assert_eq!(f.s.state.messages.last().map(|m| &**m), Some("Claude shows \"Split Cart#add\": 3 steps, Now and After"));
 
     // The same for one that had no states when its Walkthrough opened.
     let plain = |id: &str| { let mut d = split(); d["id"] = json!(id); let c = d["canvas"].as_object_mut().unwrap(); c.remove("states"); c["nodes"].as_array_mut().unwrap().truncate(2); c["nodes"][1].as_object_mut().unwrap().remove("in"); c["edges"].as_array_mut().unwrap().truncate(1); d };

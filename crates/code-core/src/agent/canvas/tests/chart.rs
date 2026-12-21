@@ -148,6 +148,20 @@ fn a_long_line_of_code_goes_on_further_in() {
 }
 
 #[test]
+fn a_long_line_of_code_goes_on_in_whole_cells_in_a_terminal() {
+    let canvas = document(&serde_json::from_str(STEPS.lines().next().unwrap()).unwrap());
+    for cols in (20..=60).map(|c| c as f32) {
+        let mut v = view(&canvas, true);
+        let line = format!("{}total = {}", " ".repeat(40), ["price(item)"; 6].join(" + "));
+        v.fill(vec![Snippet::new(0, 98, 99..100, &[line], &[])], Vec::new(), Vec::new());
+        let c = chart(&v, cols, &Sheet::cells(), &Columns);
+        let stop = c.stops.iter().find(|s| s.pieces.iter().any(|p| p.tone == Tone::Code)).unwrap();
+        let (code, plate) = (stop.pieces.iter().filter(|p| p.face == Face::Code && p.tone == Tone::Code).collect::<Vec<_>>(), stop.plates.iter().find(|p| p.1 == Plate::Code).unwrap().0);
+        assert!(code.len() > 1 && code.iter().all(|p| p.area.x.fract() == 0. && p.area.x >= plate.x && p.area.x + p.area.w <= plate.x + plate.w), "{cols}: {code:?} in {plate:?}");
+    }
+}
+
+#[test]
 fn what_is_known_so_far_stands_apart_from_its_head() {
     let mut canvas = document(&serde_json::from_str(STEPS.lines().next().unwrap()).unwrap());
     (canvas.nodes[0].value, canvas.nodes[1].value) = (Some("12".into()), Some("13".into()));

@@ -56,7 +56,7 @@ fn next_goes_into_the_other_file_and_back() {
     draws(&mut f);
     settle(&mut f.s, |s| s.state().loading().is_none());
     assert_eq!(at(&f.s), ("checkout.py".into(), 3), "the first step opens");
-    assert_eq!((head(&f.s), f.s.state.messages.last().map(|m| &**m)), (Some((TITLE.into(), "Step 1 of 4".into())), Some("Claude shows \"How a cart is paid\": 4 stops")));
+    assert_eq!((head(&f.s), f.s.state.messages.last().map(|m| &**m)), (Some((TITLE.into(), "Step 1 of 4".into())), Some("Claude shows \"How a cart is paid\": 4 steps")));
     assert_eq!(lines(&f.s), [(2, "1".into(), When::Now), (3, "3".into(), When::Next), (6, "4".into(), When::Next)]);
     assert_eq!(marks(&f.s).jumps.iter().map(|j| j.label.as_str()).collect::<Vec<_>>(), ["2 in pricing.py"]);
     assert_eq!(f.s.disabled(CommandId::CanvasBack), Some("This is the first step"));
@@ -102,7 +102,7 @@ fn a_walkthrough_does_not_take_the_caret() {
     draws(&mut f);
     assert_eq!(before(&f.s), was);
     f.s.enable_text_input_for_test();
-    assert_eq!((head(&f.s), marks(&f.s).is_empty(), f.s.state.messages.last().map(|m| &**m)), (None, true, Some("Claude shows \"How a cart is paid\": 4 stops")));
+    assert_eq!((head(&f.s), marks(&f.s).is_empty(), f.s.state.messages.last().map(|m| &**m)), (None, true, Some("Claude shows \"How a cart is paid\": 4 steps")));
     types(&mut f.s, "x");
     assert_eq!(f.s.state().current_source().unwrap().copy_range(899..902).as_deref(), Some("\nx#"));
 
@@ -409,8 +409,8 @@ fn ends_are_not_steps() {
     drawing["canvas"]["nodes"].as_array_mut().unwrap().push(json!({ "id": "none", "kind": "note", "title": "Nothing is bought" }));
     drawing["canvas"]["edges"].as_array_mut().unwrap().push(json!({ "from": "call", "to": "none" }));
     let (said, refused) = f.shows(drawing);
-    assert!(!refused && said.starts_with("Shown in Lenz: 4 stops in 2 files."), "{said}");
-    assert_eq!(f.s.state.messages.last().map(|m| &**m), Some("Claude shows \"How a cart is paid\": 4 stops"));
+    assert!(!refused && said.starts_with("Shown in Lenz: 4 steps in 2 files."), "{said}");
+    assert_eq!(f.s.state.messages.last().map(|m| &**m), Some("Claude shows \"How a cart is paid\": 4 steps"));
 }
 
 #[test]

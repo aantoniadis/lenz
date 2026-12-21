@@ -383,7 +383,7 @@ fn what_pi_shows_says_pi() {
     let shown = std::thread::spawn(move || pi.call("show", steps("paid", "How a cart is paid", &FLOW)).unwrap());
     until(&mut f.s, |_| shown.is_finished());
     assert_eq!(shown.join().unwrap()["result"]["isError"], false);
-    assert_eq!(f.s.status_message(), "pi shows \"How a cart is paid\": 3 stops");
+    assert_eq!(f.s.status_message(), "pi shows \"How a cart is paid\": 3 steps");
     assert_eq!(f.s.claude_status(), Some(ClaudeStatus::NewWalkthrough("pi")));
 }
 
@@ -729,8 +729,8 @@ fn claudes_drawing_shows_as_a_canvas() {
     let mut f = paid();
     assert!(f.s.disabled(CommandId::GoToCanvas).is_some());
     let (said, refused) = f.shows(steps("paid", "How a cart is paid", &FLOW));
-    assert!(!refused && said.starts_with("Shown in Lenz: 3 stops in 2 files. Lenz confirms ") && said.ends_with(" Show again under the same id to change it."), "{said}");
-    assert_eq!((results(&f.s), f.s.state.messages.last().map(|m| &**m)), (vec![], Some("Claude shows \"How a cart is paid\": 3 stops")), "nothing opens by itself");
+    assert!(!refused && said.starts_with("Shown in Lenz: 3 steps in 2 files. Lenz confirms ") && said.ends_with(" Show again under the same id to change it."), "{said}");
+    assert_eq!((results(&f.s), f.s.state.messages.last().map(|m| &**m)), (vec![], Some("Claude shows \"How a cart is paid\": 3 steps")), "nothing opens by itself");
 
     // Go to Canvas opens it, and its commands work.
     f.s.dispatch(Command::GoToCanvas { next: false });
@@ -746,8 +746,8 @@ fn claudes_drawing_shows_as_a_canvas() {
     assert_eq!((results(&f.s), f.s.state().canvas().unwrap().at()), (vec!["How a cart is paid".to_owned()], 1));
     let mut notes = steps("notes", "Places to look at", &FLOW);
     notes["canvas"]["edges"] = json!([]);
-    assert_eq!(f.shows(notes), ("Shown in Lenz: 3 stops in 2 files. Show again under the same id to change it.".into(), false));
-    assert_eq!(f.s.state.messages.last().map(|m| &**m), Some("Claude shows \"Places to look at\": 3 stops"));
+    assert_eq!(f.shows(notes), ("Shown in Lenz: 3 notes in 2 files. Show again under the same id to change it.".into(), false));
+    assert_eq!(f.s.state.messages.last().map(|m| &**m), Some("Claude shows \"Places to look at\": 3 notes"));
 
     // It is about this project.
     let other = f.root("other");
@@ -761,7 +761,7 @@ fn the_answer_names_the_ways_to_look_at_again() {
     let (said, _) = f.shows(steps("paid", "How a cart is paid", &FLOW));
     assert!(said.contains("Lenz confirms 0 of 2 ways; 1 more runs on in one function or goes back to the one that called, as it should. It cannot tell where the other one leads, so it is drawn hollow. Show again"), "a call the steps do not name, and the way back: {said}");
     let wrong = || steps("wrong", "Not how it is paid", &[("items", "checkout.py", 2), ("done", "checkout.py", 7), ("price", "pricing.py", 4)]);
-    let named = "Shown in Lenz: 3 stops in 2 files. Lenz confirms 0 of 2 ways. It finds no call for these. Look at each line once more, then correct it or leave it: \
+    let named = "Shown in Lenz: 3 steps in 2 files. Lenz confirms 0 of 2 ways. It finds no call for these. Look at each line once more, then correct it or leave it: \
 Lenz cannot see a call through a variable, an event or a framework.\n\
 - edges[0], Step items to Step done: no call of pay on line 2 of checkout.py\n\
 - edges[1], Step done to Step price: no call of price on line 7 of checkout.py\n\
@@ -789,7 +789,7 @@ fn the_same_id_draws_it_again_in_place() {
     let mut more = FLOW.to_vec();
     more.insert(0, ("start", "checkout.py", 1));
     let said = f.shows(steps("paid", "What paying a cart does", &more));
-    assert!(said.0.starts_with("Shown in Lenz: 4 stops in 2 files."), "{said:?}");
+    assert!(said.0.starts_with("Shown in Lenz: 4 steps in 2 files."), "{said:?}");
     assert_eq!((results(&f.s), f.s.state().active().unwrap().id()), (vec!["What paying a cart does".to_owned()], tab), "its tab, behind the file the user reads");
     assert_eq!(opened_stops(&f.s, "paid"), opens, "the user is on the same step, and it is as open as it was");
     assert_eq!(opened(&mut f.s, "rate").rows(), 1);
@@ -811,7 +811,7 @@ fn steps_are_read_in_the_saved_text_and_marked_in_the_edited_one() {
     type_over(&mut f.s, CHECKOUT.find("price").unwrap()..CHECKOUT.find("price").unwrap() + 5, "priced");
     type_over(&mut f.s, 0..0, "# one\n# two\n");
     let said = f.shows(steps("paid", "How a cart is paid", &FLOW));
-    assert!(said.0.starts_with("Shown in Lenz: 3 stops in 2 files."), "{said:?}");
+    assert!(said.0.starts_with("Shown in Lenz: 3 steps in 2 files."), "{said:?}");
     let places = |view: &CanvasView| (0..view.rows()).map(|row| view.stop(row).unwrap().here).collect::<Vec<_>>();
     assert_eq!(places(opened(&mut f.s, "paid")), [Here::Changed, Here::Same, Here::Moved(6, 6)]);
     // A line only the editor has is not there for Claude.

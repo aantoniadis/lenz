@@ -172,10 +172,10 @@ impl Drawn {
     /// `6 steps`, or stops on a map, without those that only say how another one ends, and the states there are.
     pub fn steps(&self) -> String { [self.count(), self.view.states().join(" and ")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ") }
 
-    /// Stops, as the canvas's tab counts them.
+    /// What the user is shown first calls them: steps of a Walkthrough, stops of a map, notes where no way leads.
     fn count(&self) -> String {
-        let n = self.view.rows();
-        format!("{n} stop{}", if n == 1 { "" } else { "s" })
+        let (n, what) = (self.view.rows(), if self.view.canvas.edges.is_empty() { "note" } else if self.view.canvas.shape == Shape::Map { "stop" } else { "step" });
+        format!("{n} {what}{}", if n == 1 { "" } else { "s" })
     }
 
     /// What the project confirms of it, and what it lacks, with a space or a line's end around it: of the code as it is.
