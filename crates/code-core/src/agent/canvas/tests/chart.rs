@@ -111,7 +111,7 @@ fn the_window_stands_as_approved_and_grows_with_the_font() {
     assert_eq!((asked.mark.area.h, asked.mark.ring, asked.mark.filled), (24., true, true));
     assert!(c.stops.iter().any(|s| s.mark.area.w > 40.), "a stop where lines meet spans them");
     assert_eq!(c.text, [first.pieces[0].area.x, 1060. - 32. - 320. - 40.], "up to the column at the right");
-    assert!(c.stops.iter().filter(|s| !v.is_open(s.row)).all(|s| s.high == if s.pieces.len() == 1 { 44. } else { 52. }));
+    assert!(c.stops.iter().filter(|s| !v.is_open(s.row)).all(|s| s.high == if s.pieces.len() == 2 { 44. } else { 52. }), "a title and its number take one row");
     let big = chart(&v, 2120., &Sheet::window(2.), &Pixels);
     assert_eq!((big.stops[0].mark.area.w, big.stops[0].high, big.tracks[0].x), (44., 2. * first.high, 120.));
 }
@@ -170,7 +170,18 @@ fn what_is_known_so_far_stands_apart_from_its_head() {
     let c = chart(&v, 560., &Sheet::window(1.), &Pixels);
     let pieces: Vec<_> = c.stops.iter().flat_map(|s| &s.pieces).collect();
     let head = pieces.iter().position(|p| p.text == "So far").expect("below the code in a narrow window");
-    assert_eq!(pieces[head + 1].area.y - pieces[head].area.y - pieces[head].area.h, 6.);
+    let told = pieces.iter().find(|p| p.text == "what is known at this stop").expect("it says what So far is, as the side column does");
+    assert!(told.area.y < pieces[head].area.y + pieces[head].area.h && told.area.x > pieces[head].area.x, "beside its heading: {told:?}");
+    let first = pieces[head + 1..].iter().find(|p| p.text != told.text).unwrap();
+    assert_eq!(first.area.y - pieces[head].area.y - pieces[head].area.h, 6.);
+    // In a terminal too, where it fits beside the heading.
+    for cols in [60.] {
+        let c = chart(&v, cols, &Sheet::cells(), &Columns);
+        let pieces: Vec<_> = c.stops.iter().flat_map(|s| &s.pieces).collect();
+        let head = pieces.iter().find(|p| p.text == "So far").expect("So far");
+        let told = pieces.iter().find(|p| p.text == "what is known at this stop").unwrap_or_else(|| panic!("{cols} columns: {pieces:?}"));
+        assert!(told.area.x + told.area.w <= head.area.x + cols && told.area.y == head.area.y, "{cols} columns: {told:?}");
+    }
 }
 
 /// The most lines side by side fit a narrow pane, and a drawing with one more is refused.
@@ -211,7 +222,9 @@ fn many_lanes_move_together_before_the_text_gets_too_narrow() {
     let left = |cols: usize| chart(&v, cols as f32, &Sheet::cells(), &Columns).stops[0].pieces[0].area.x;
     let lanes = lines::layout(canvas).wide as f32;
     assert!(lanes >= 5., "{lanes}");
-    assert_eq!((left(90), left(20)), (1. + 2. * (lanes - 1.) + 2., 1. + (lanes - 1.) + 2.));
+    // The number column: as wide as the most digits and one more.
+    let gutter = v.rows().to_string().len() as f32 + 1.;
+    assert_eq!((left(90), left(20)), (1. + 2. * (lanes - 1.) + 2. + gutter, 1. + (lanes - 1.) + 2. + gutter));
     let px = chart(&v, 420., &Sheet::window(1.), &Pixels);
     assert!(px.stops[0].pieces[0].area.x < 60. + 32. * (lanes - 1.) + 40.);
 }

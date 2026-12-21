@@ -474,7 +474,7 @@ menus, does it for the canvas in front, else for the one drawn last. Both adapte
   from the code; with Vim Editing, once Vim has no use for it.
 
 Parity gaps of the Walkthrough: the TUI has no circles around the numbers and no dotted line from a step to its note, which
-has the step's number before its title instead; its line for a way Lenz does not confirm is broken, not hollow; the buttons
+has the step's number before its title instead; its line for a way with no call found is broken, not hollow; the buttons
 over the code are reached by their commands or the mouse there, where the GUI also has Tab from the breadcrumbs.
 
 **A canvas** is the same drawing in a tab of its own: the steps as stops on a line, in the order the agent gives them, each
@@ -488,15 +488,18 @@ any does, and **Go to Canvas** opens a closed one again as it was.
 - **The lines.** The longest way is the trunk at the left, the others run beside it, at most 12; separate findings, with no way
   between them, stand in one column. A way is solid where Lenz finds the hand-off in the code (heavy, `┃`, in the TUI), thin
   where it needs none because it runs on in one function or goes back to the function that called (`│`), and hollow (`┊`) where
-  Lenz cannot confirm it: it finds no call, or cannot tell. A
+  Lenz finds no call: the hand-off is indirect (an event, a route, a callback kept in a variable), the file is outside the
+  project, or the agent is wrong. The key says **Call found in the code**, **Runs on in the same function** and **No call
+  found**. A
   call counts when it is written on something named after the type or file of the function it goes to, within them, or when that
   is the only function of its name in Lenz's index. It is a check of the text: a variable named after one type that holds another
   can still mislead it. A check that can end early is closed into one row under its stop, and a loop says which stop it goes
-  back to (`back to stop 2 (check)`). A way's condition stands under the stop it leads to, after "when" unless it says when
+  back to (`back to stop 2 (check)`). Each stop has its number before its name, as **Stop 2 of 7** counts it; separate
+  findings are notes (**Note 2 of 6**), as in the Walkthrough. A way's condition stands under the stop it leads to, after "when" unless it says when
   itself (`after`, `if`, `once`); where another way comes in without one, the stop shows none.
 - **The key** names the signs the drawing uses, and no others: where you are, a stop, one where a path starts, one that changes a
-  value, one where paths part or meet, where a way ends early or goes back, how sure a line is, that each path has a colour of its own,
-  and what `e.g.` and `in a run` say. It stays at the foot of the pane; where it would take more than about a seventh of it, it
+  value, one where paths part or meet, where a way ends early or goes back, how sure a line is (its sign upright, as the ways run down), that each path has a colour of its own, while you
+  step that the dimmed stops are not reached yet, and what `e.g.` and `in a run` say. It stays at the foot of the pane; where it would take more than about a seventh of it, it
   comes after the last stop instead. Separate findings without values have none.
 - **A stop** has its name, its value and its file and lines (`events.py:13–17`). Its name is in the code's face where it reads
   as code or its own line has it word for word, else in the text's. Opened, it shows the lines of code around it in their
@@ -583,8 +586,8 @@ menus (View, Editor Appearance), switches every canvas; Lenz keeps the choice, a
   lines lit and numbered; a stop shows its line and two around it, or up to nine lines of its range and how many more there
   are. The code is one box while its lines follow each other and each note ends beside them; a longer note ends the box, and
   the code goes on under it. Code the agent plans is under it, marked **Not written yet**. A way to the next piece is an arrow with what the agent
-  says about it; other ways are lines under the note: **Also goes to**, with **(not confirmed)** where Lenz cannot
-  confirm it.
+  says about it; other ways are lines under the note: **Also goes to**, with **(no call found)** where Lenz finds
+  none.
 - **Notes** stand beside their code from 900 pixels or 130 columns on, else under it. Each has its tags and its value whole;
   the stop you are on has **Go to Code** at the right of its name, where every note keeps room for it, so a step moves
   nothing on the page.

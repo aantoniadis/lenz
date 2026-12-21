@@ -133,8 +133,11 @@ fn nothing_recedes_before_the_first_step() {
     assert_eq!(ahead(&v), [0; 0]);
     assert!(v.select(2));
     assert!(!v.stepping() && ahead(&v).is_empty(), "a press on a stop is no step");
+    let reached = |v: &CanvasView| cells(v, 120).key.iter().any(|k| k.sign == super::super::chart::Sign::Ahead && k.text.text == "Not reached yet");
+    assert!(!reached(&v), "nothing recedes, so the key does not say why");
     assert!(v.step(Step::Next));
     assert_eq!((v.stepping(), ahead(&v)), (true, vec![4, 5]));
+    assert!(reached(&v), "the key says why the stops ahead recede");
     assert!(v.select(1));
     assert_eq!(ahead(&v), [2, 3, 4, 5]);
     v.show_all();
@@ -237,19 +240,20 @@ fn the_key_names_what_the_drawing_shows_and_nothing_else() {
     let stops = ["You are here", "Stop", "Starts here", "Changes a value", "Paths part or meet", "Ends early", "Goes back"];
     let says = |c: &Checked| { let drawn = cells(&checked(shop(), c), 120); key(&drawn) };
     let all = |ways: &[&'static str]| [&stops[..], ways, &["A colour for each path", "e.g.: from the agent, not seen in a run"]].concat();
-    assert_eq!(says(&c), all(&["Lenz confirms it"]));
+    assert_eq!(says(&c), all(&["Call found in the code"]));
     c.solid[2] = false;
-    assert_eq!(says(&c), all(&["Lenz confirms it", "Lenz could not confirm it"]));
-    assert_eq!(key(&cells(&view(shop()), 120)), all(&["Lenz could not confirm it"]), "none of them confirmed");
+    assert_eq!(says(&c), all(&["Call found in the code", "No call found"]));
+    assert_eq!(key(&cells(&view(shop()), 120)), all(&["No call found"]), "none of them confirmed");
     // A way that needs no call is thin and solid, never hollow.
     c.runs = vec![false; 7];
     c.runs[2] = true;
-    assert_eq!(says(&c), all(&["Lenz confirms it", "Runs on in the same function"]));
+    assert_eq!(says(&c), all(&["Call found in the code", "Runs on in the same function"]));
     let drawn = cells(&checked(shop(), &c), 120);
     assert!(drawn.tracks.iter().any(|t| t.sure == Sure::Runs) && !drawn.tracks.iter().any(|t| t.sure == Sure::Said));
     c.runs[2] = false;
-    // Every sign is as the drawing has it, and a step on the way changes nothing of the key.
+    // Every sign is as the drawing has it. Stepping adds why stops recede, and then a step on the way changes nothing of the key.
     let mut v = checked(shop(), &c);
+    assert!(v.step(Step::Back));
     let before = cells(&v, 120).key;
     while v.step(Step::Back) { assert_eq!(cells(&v, 120).key, before, "at {}", v.at()); }
     let mut canvas = shop();
@@ -266,6 +270,37 @@ fn separate_findings_need_no_key_for_their_stops() {
     let c = cells(&view(canvas), 120);
     assert_eq!((key(&c), c.key_high), (vec![], 0.));
     assert!(c.stops.iter().all(|s| !s.mark.dot), "a place that leads nowhere is no start");
+}
+
+#[test]
+fn separate_findings_are_notes_as_in_the_walkthrough() {
+    let mut canvas = shop();
+    canvas.edges.clear();
+    let mut v = view(canvas);
+    v.select(1);
+    assert_eq!(v.counted(), "Note 2 of 7");
+    let c = cells(&v, 120);
+    let words: Vec<_> = c.key.iter().map(|k| k.text.text.as_str()).collect();
+    assert!(words.contains(&"Note") && !words.contains(&"Stop"), "{words:?}");
+    assert!(c.side.iter().any(|p| p.text == "Note 2"), "the side column names it so too: {:?}", c.side);
+}
+
+#[test]
+fn every_stop_has_its_number_beside_it() {
+    let mut v = view(shop());
+    v.select(2);
+    let c = cells(&v, 120);
+    // The way back from charge names the stop it goes to by the number beside that stop.
+    let number = |s: &StopBox| { let title = s.pieces.iter().find(|p| matches!(p.face, Face::Title | Face::Name | Face::EndTitle)).unwrap(); s.pieces.iter().find(|p| p.area.x < title.area.x && p.area.y <= title.area.y + title.area.h).map(|p| (p.text.clone(), p.area, title.area)) };
+    let back = rows(&stop(&c, 5).pieces).into_iter().find(|r| r.contains("back to stop")).unwrap();
+    assert!(back.contains("back to stop 2") && number(stop(&c, 1)).is_some_and(|n| n.0 == "2"), "{back}");
+    for chart in [c, chart(&v, 1100., &Sheet::window(1.), &Columns)] {
+        for s in &chart.stops {
+            let (n, at, title) = number(s).unwrap_or_else(|| panic!("stop {} has its number", s.row));
+            assert_eq!(n, v.number(s.row).to_string());
+            assert!(at.x > s.mark.area.x + s.mark.area.w && at.x + at.w < title.x, "between its circle and its name: {at:?} {:?} {title:?}", s.mark.area);
+        }
+    }
 }
 
 #[test]
@@ -305,14 +340,14 @@ fn steps_pass_over_hidden_stops_and_the_last_one_stays() {
 #[test]
 fn an_open_stop_shows_its_text_and_its_ends_in_full() {
     let mut v = view(shop());
-    assert_eq!(said(&v, 1), ["check(cart)", "shop/cart.py:8–12", "empty: Nothing to pay"]);
-    assert_eq!(said(&v, 5), ["charge(total)  e.g. 14.40   You asked here", "when paid · shop/pay.py:20–31", "declined: back to stop 2 (check(cart))"], "its text stands at the right");
+    assert_eq!(said(&v, 1), ["2 check(cart)", "shop/cart.py:8–12", "empty: Nothing to pay"]);
+    assert_eq!(said(&v, 5), ["6 charge(total)  e.g. 14.40   You asked here", "when paid · shop/pay.py:20–31", "declined: back to stop 2 (check(cart))"], "its text stands at the right");
     assert_eq!(stop(&cells(&v, 120), 5).controls.iter().map(|c| c.1).collect::<Vec<_>>(), ["Go to Code"]);
     assert!(v.select(1));
     v.toggle();
     v.toggle();
     assert!(v.select(0));
-    assert_eq!(said(&v, 1), ["check(cart)", "shop/cart.py:8–12", "empty: Nothing to pay", "The order stops here.", "Refuses what cannot be sold."]);
+    assert_eq!(said(&v, 1), ["2 check(cart)", "shop/cart.py:8–12", "empty: Nothing to pay", "The order stops here.", "Refuses what cannot be sold."]);
     assert_eq!(rows(&cells(&v, 120).side), ["Stop 1", "What the customer put in."], "no So far for the first stop's own value");
     let c = cells(&v, 120);
     assert_eq!(stop(&c, 5).back.iter().map(|(_, row)| *row).collect::<Vec<_>>(), [1], "a press on the way back goes there");
@@ -327,7 +362,7 @@ fn a_value_from_a_run_says_so() {
     c.solid = vec![true; 7];
     let key = |canvas: Canvas| key(&cells(&checked(canvas, &c), 120)).into_iter().filter(|words| words.contains(':')).collect::<Vec<_>>();
     let v = view(canvas.clone());
-    assert_eq!((said(&v, 4)[0].as_str(), said(&v, 2)[0].as_str()), ("total  in a run: 0 → 14.4", "price  e.g. 12"));
+    assert_eq!((said(&v, 4)[0].as_str(), said(&v, 2)[0].as_str()), ("5 total  in a run: 0 → 14.4", "3 price  e.g. 12"));
     assert_eq!(v.chips("shop/cart.py").iter().map(|c| (c.row, c.from_run)).collect::<Vec<_>>(), [(0, false), (4, true)]);
     assert_eq!(key(canvas), ["e.g.: from the agent, not seen in a run", "in a run: seen when the agent ran it"]);
     assert_eq!(key(shop()), ["e.g.: from the agent, not seen in a run"]);
@@ -353,36 +388,36 @@ fn an_open_stop_lays_its_value_out() {
     let mut v = view(canvas);
     assert_eq!((v.spread(0), v.in_full(0)), (None, Some("tea, mug".into())), "a short one needs no lines");
     assert!(v.select(2));
-    assert_eq!(said(&v, 2)[0], format!("price  e.g. {long}"), "until its lines are there");
+    assert_eq!(said(&v, 2)[0], format!("3 price  e.g. {long}"), "until its lines are there");
     let lines: Vec<String> = v.spread(2).unwrap().lines().map(str::to_owned).collect();
     v.fill(Vec::new(), vec![Snippet::new(2, 1, 0..0, &lines, &[])], Vec::new());
-    assert_eq!(said(&v, 2)[..6], ["price", "shop/price.py:3", "e.g.", "[", "{\"sku\": \"tea\", \"price\": 4.5},", "{\"sku\": \"cup\", \"price\": 12}"]);
+    assert_eq!(said(&v, 2)[..6], ["3 price", "shop/price.py:3", "e.g.", "[", "{\"sku\": \"tea\", \"price\": 4.5},", "{\"sku\": \"cup\", \"price\": 12}"]);
     assert!(stop(&cells(&v, 120), 2).pieces.iter().any(|p| p.text == lines[1]), "entries stand in");
     // It stays in its pane where that is narrow, and a closed stop keeps to its row.
     let narrow = cells(&v, 30);
     assert!(stop(&narrow, 2).pieces.iter().all(|p| p.area.x + p.area.w <= 30.), "{:?}", stop(&narrow, 2).pieces);
     v.toggle();
-    assert!(said(&v, 2)[0].starts_with("price  e.g. [{\"sku\"") && said(&v, 2).iter().all(|row| row != "["));
+    assert!(said(&v, 2)[0].starts_with("3 price  e.g. [{\"sku\"") && said(&v, 2).iter().all(|row| row != "["));
 }
 
 #[test]
 fn a_stop_says_when_only_where_the_way_parts() {
     let v = view(shop());
-    assert_eq!(said(&v, 2), ["price  e.g. 12", "shop/price.py:3"], "the other way only ends: the label says nothing more");
-    assert_eq!(said(&v, 0), ["cart  e.g. tea, mug", "starts here · shop/cart.py:4"]);
-    assert_eq!(said(&v, 4), ["total  e.g. 0 → 14.4", "passed, merged · shop/cart.py:20"]);
+    assert_eq!(said(&v, 2), ["3 price  e.g. 12", "shop/price.py:3"], "the other way only ends: the label says nothing more");
+    assert_eq!(said(&v, 0), ["1 cart  e.g. tea, mug", "starts here · shop/cart.py:4"]);
+    assert_eq!(said(&v, 4), ["5 total  e.g. 0 → 14.4", "passed, merged · shop/cart.py:20"]);
     let fork: Canvas = serde_json::from_value(json!({ "title": "Fork", "nodes": [{ "id": "a", "title": "a" }, { "id": "b", "title": "b" }, { "id": "c", "title": "c" }, { "id": "d", "title": "d" }],
         "edges": [{ "from": "a", "to": "b", "label": "yes" }, { "from": "a", "to": "c", "label": "no" }, { "from": "b", "to": "d", "label": "done" }, { "from": "a", "to": "d", "label": "never" }, { "from": "b", "to": "d", "label": "tired" }] })).unwrap();
     let v = view(fork);
     let told: Vec<String> = (0..4).map(|row| said(&v, row).join(" / ")).collect();
-    assert!(told.contains(&"b / when yes".into()) && told.contains(&"c / when no".into()), "{told:?}");
-    assert!(told.iter().any(|t| t.starts_with("d / ") && t.contains("when done or tired, or when never")), "a way given twice says both labels: {told:?}");
+    assert!(told.contains(&"2 b / when yes".into()) && told.contains(&"3 c / when no".into()), "{told:?}");
+    assert!(told.iter().any(|t| t.starts_with("4 d / ") && t.contains("when done or tired, or when never")), "a way given twice says both labels: {told:?}");
     // Every condition reads after "when", unless it says when itself; a way in without one means the stop comes whatever holds.
     let ways = |edges: Json| { let c: Canvas = serde_json::from_value(json!({ "title": "Ways", "nodes": [{ "id": "a", "title": "a" }, { "id": "b", "title": "b" }, { "id": "c", "title": "c" }], "edges": edges })).unwrap();
         said(&view(c), 2).join(" / ") };
-    assert_eq!(ways(json!([{ "from": "a", "to": "b" }, { "from": "b", "to": "c", "label": "3 or fewer left" }])), "c / when 3 or fewer left");
-    assert_eq!(ways(json!([{ "from": "a", "to": "b" }, { "from": "a", "to": "c", "label": "After the event is handled" }])), "c / After the event is handled");
-    assert_eq!(ways(json!([{ "from": "a", "to": "b" }, { "from": "b", "to": "c", "label": "book-12" }, { "from": "a", "to": "c" }])), "c", "another way comes in without one");
+    assert_eq!(ways(json!([{ "from": "a", "to": "b" }, { "from": "b", "to": "c", "label": "3 or fewer left" }])), "3 c / when 3 or fewer left");
+    assert_eq!(ways(json!([{ "from": "a", "to": "b" }, { "from": "a", "to": "c", "label": "After the event is handled" }])), "3 c / After the event is handled");
+    assert_eq!(ways(json!([{ "from": "a", "to": "b" }, { "from": "b", "to": "c", "label": "book-12" }, { "from": "a", "to": "c" }])), "3 c", "another way comes in without one");
 }
 
 #[test]
@@ -401,7 +436,7 @@ fn a_drawn_value_is_always_an_example_and_the_code_behind_a_stop_is_watched() {
     let mut gone = m;
     gone.stops[6].here = Here::Gone;
     v.redraw(Arc::new(canvas.clone()), lines::layout(&canvas), gone);
-    assert_eq!((v.place(5), said(&v, 5)), (None, vec!["charge(total)  e.g. 14.40   You asked here".into(), "when paid · shop/pay.py:20–31 · Not found".into(), "declined: back to stop 2 (check(cart))".into()]));
+    assert_eq!((v.place(5), said(&v, 5)), (None, vec!["6 charge(total)  e.g. 14.40   You asked here".into(), "when paid · shop/pay.py:20–31 · Not found".into(), "declined: back to stop 2 (check(cart))".into()]));
 }
 
 #[test]
@@ -411,7 +446,7 @@ fn a_narrow_canvas_says_it_all_in_the_open_stops_card() {
     v.fill(vec![Snippet::new(1, 8, 8..13, &["    if not cart:".into(), "        stop()".into()], &[])], Vec::new(), Vec::new());
     let c = cells(&v, 60);
     assert!(c.side.is_empty());
-    assert_eq!(rows(&stop(&c, 1).pieces), ["check(cart)", "shop/cart.py:8–12", "empty: Nothing to pay", "The order stops here.", "Refuses what cannot be sold.", " 8 if not cart:", " 9     stop()", "So far", "cart tea, mug"]
+    assert_eq!(rows(&stop(&c, 1).pieces), ["2 check(cart)", "shop/cart.py:8–12", "empty: Nothing to pay", "The order stops here.", "Refuses what cannot be sold.", " 8 if not cart:", " 9     stop()", "So far                    what is known at this stop", "cart tea, mug"]
         .map(|r| r.trim_start().to_owned()));
     assert!(!cells(&v, 100).side.is_empty());
     assert!(stop(&cells(&v, 100), 1).high < stop(&c, 1).high);
@@ -480,7 +515,7 @@ fn a_stop_says_what_becomes_of_it() {
             assert_eq!(told(&d.view, &sheet, wide), if after { is(&[("create", ""), ("add", "Changes"), ("price", "New")]) } else { is(&[("create", ""), ("tax", "Goes away"), ("add", "")]) });
         }
     }
-    assert_eq!(said(&d.view, 1)[0], "Cart#add   Changes    You asked here");
+    assert_eq!(said(&d.view, 1)[0], "2 Cart#add   Changes    You asked here");
     assert!(said(&d.view, 1).contains(&"too many: The cart is full · New".to_owned()), "{:?}", said(&d.view, 1));
     assert!(said(&view(shop()), 0).iter().all(|row| !row.contains("New") && !row.contains("Changes")), "nothing of it without states");
 }
@@ -488,9 +523,9 @@ fn a_stop_says_what_becomes_of_it() {
 #[test]
 fn a_planned_way_is_neither_confirmed_nor_told_as_fact() {
     let runs = "Runs on in the same function";
-    let key = |c: &Chart| key(c).into_iter().filter(|w| ["Lenz confirms it", runs, "Lenz could not confirm it", "Planned"].contains(w)).collect::<Vec<_>>();
+    let key = |c: &Chart| key(c).into_iter().filter(|w| ["Call found in the code", runs, "No call found", "Planned"].contains(w)).collect::<Vec<_>>();
     let sure = |c: &Chart| c.tracks.iter().map(|t| t.sure).collect::<Vec<_>>();
-    let (says, planned) = ("Lenz could not confirm it", "Planned");
+    let (says, planned) = ("No call found", "Planned");
     let mut d = split();
     let now = cells(&d.view, 120);
     assert_eq!((sure(&now), key(&now)), (vec![Sure::Said, Sure::Runs], vec![runs, says]), "the way back to the function that called needs no call");

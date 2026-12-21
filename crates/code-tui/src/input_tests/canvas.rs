@@ -140,42 +140,42 @@ const THREE: &str = r##" What the total is made of
   Lines  Sheet     ‹  Stop 5 of 5  ›     Show in Files     Expand All
   Save As…
 
- ◉     qty  e.g. "3"
- ┃     starts here · orders.rb:3
+ ◉     1 qty  e.g. "3"
+ ┃       starts here · orders.rb:3
  ┃
- ○     qty  e.g. "3"
- │     passed · cart.rb:2
+ ○     2 qty  e.g. "3"
+ │       passed · cart.rb:2
  │
- │ ◉   item  e.g. nil
- │ ┊   starts here · orders.rb:4
+ │ ◉   3 item  e.g. nil
+ │ ┊     starts here · orders.rb:4
  │ ┊
- │ ┊ ◉ Cart.new  e.g. #<Cart>
- │ ┊ ┊ starts here · orders.rb:4
+ │ ┊ ◉ 4 Cart.new  e.g. #<Cart>
+ │ ┊ ┊   starts here · orders.rb:4
  │ ┊ ┊
- ●─┴─╯ @total  e.g. 6   You asked here
-       assigned, merged · cart.rb:4
+ ●─┴─╯ 5 @total  e.g. 6   You asked here
+         assigned, merged · cart.rb:4
 
-       Twice the count.
+         Twice the count.
 
-          2   def add(item, qty)
-          3     count = qty.to_i
-          4     @total = count * 2
-          5   end
-          6 end
+            2   def add(item, qty)
+            3     count = qty.to_i
+            4     @total = count * 2
+            5   end
+            6 end
 
-       So far
-       qty "3"
-       item nil
-       Cart.new #<Cart>
-       @total 6
+         So far                                what is known at this stop
+         qty "3"
+         item nil
+         Cart.new #<Cart>
+         @total 6
 
-        Go to Code
+          Go to Code
 
 
 
  ● You are here    ○ Stop    ◉ Starts here    ○─╮ Paths part or meet
- ━━ Lenz confirms it    ── Runs on in the same function
- ┈┈ Lenz could not confirm it    ━━ A colour for each path
+ ┃ Call found in the code    │ Runs on in the same function
+ ┊ No call found    ┃┃ A colour for each path
  e.g.: from the agent, not seen in a run"##;
 
 /// Lines that part and meet to both sides, a check that ends early, and a way back.
@@ -183,22 +183,22 @@ const TURNS: &str = r##" Turns
   Lines  Sheet     ‹  Stop 1 of 7  ›     Show in Files     Expand All
   Save As…
 
- ●─┬───╮ Step a
- ┊ ┊   ┊ starts here
+ ●─┬───╮ 1 Step a
+ ┊ ┊   ┊   starts here
  ┊ ┊   ┊
- ○ ┊   ┊ Step b
+ ○ ┊   ┊ 2 Step b
  ┊ ┊   ┊
- ┊ ○─╮ ┊ Step d
+ ┊ ○─╮ ┊ 3 Step d
  ┊ ┊ ┊ ┊
- ○─╯ ┊ ┊ Step e
+ ○─╯ ┊ ┊ 4 Step e
  ┊   ┊ ┊
- ┊   ┊ ○ Step c
- ┊   ┊ ┊ ╴ empty: It stops
+ ┊   ┊ ○ 5 Step c
+ ┊   ┊ ┊   ╴ empty: It stops
  ┊   ┊ ┊
- ┊   ╰─○ Step f
+ ┊   ╰─○ 6 Step f
  ┊     ┊
- ○─────╯ Step g
-         ↺ more: back to stop 2 (Step b)
+ ○─────╯ 7 Step g
+           ↺ more: back to stop 2 (Step b)
 
 
 
@@ -218,8 +218,8 @@ const TURNS: &str = r##" Turns
 
 
  ● You are here    ○ Stop    ◉ Starts here    ○─╮ Paths part or meet
- ╴ Ends early    ↺ Goes back    ┈┈ Lenz could not confirm it
- ━━ A colour for each path"##;
+ ╴ Ends early    ↺ Goes back    ┊ No call found
+ ┃┃ A colour for each path"##;
 
 #[test]
 fn a_canvas_draws_its_lanes_as_a_commit_graph() {
@@ -285,7 +285,7 @@ const NOW: &str = r##" ━━ Order
 
 
  ━━ Order    ━━ Money    ━━ Receipt    ● You are here    ○ Stop    □ Data
- ┈┈ Lenz could not confirm it    e.g.: from the agent, not seen in a run"##;
+ ┊ No call found    e.g.: from the agent, not seen in a run"##;
 
 /// Ways that leave a line and come back to it, which the list names, over code that Lenz can confirm one of them in.
 const FORK: &str = r##" Fork
@@ -392,7 +392,7 @@ fn a_map_is_walked_pressed_hidden_and_switched() {
     for code in [KeyCode::Home, KeyCode::Down, KeyCode::Char('s')] { press(&mut a, code); }
     let rows = shown(&mut a, 100, 60);
     assert!(on(&a) == "create" && state(&a).0 == create);
-    for said in ["Orders#create   Changes", "Not written yet", "╍╍ to Pricing.quote", "Orders.save   New", "□ order.placed   New", "╍╍ Planned"] { assert!(rows.iter().any(|r| r.contains(said)), "{said}: {rows:#?}"); }
+    for said in ["Orders#create   Changes", "Not written yet", "╍╍ to Pricing.quote", "Orders.save   New", "□ order.placed   New", "╏ Planned"] { assert!(rows.iter().any(|r| r.contains(said)), "{said}: {rows:#?}"); }
     unchanged(&mut a, &root);
 }
 
@@ -439,7 +439,7 @@ fn keys_and_presses_do_what_the_window_does() {
     assert!(a.result_keys() && rows[0].contains("How the total comes to be") && rows[1].contains("Stop 4 of 4"), "{rows:#?}");
     let c = canvas(&a);
     let of = |row: usize, face: Face| c.chart.stops[row].pieces.iter().filter(|p| p.face == face).map(|p| p.text.as_str()).collect::<Vec<_>>().join("|");
-    assert_eq!((of(1, Face::Name), of(1, Face::Value), of(1, Face::Small)), ("qty".into(), "\"3\"".into(), "e.g. |passed · cart.rb:2".into()), "what the window says");
+    assert_eq!((of(1, Face::Name), of(1, Face::Value), of(1, Face::Small)), ("qty".into(), "\"3\"".into(), "2|e.g. |passed · cart.rb:2".into()), "what the window says");
 
     // Keys the canvas has no use for change nothing, nor does a paste.
     for c in ['x', 'y'] { press(&mut a, KeyCode::Char(c)); }
@@ -558,7 +558,7 @@ fn the_key_stays_at_the_foot_of_the_pane() {
     let dir = tempfile::tempdir().unwrap();
     let (mut a, _) = one(dir.path(), three());
     let foot = |a: &mut App, h: u16| shown(a, 160, h).last().unwrap().trim().to_owned();
-    let key = "● You are here    ○ Stop    ◉ Starts here    ○─╮ Paths part or meet";
+    let key = "● You are here    ○ Stop    ○ Not reached yet    ◉ Starts here    ○─╮ Paths part or meet";
     press(&mut a, KeyCode::Char('e'));
     assert!(foot(&mut a, 30).contains("e.g.: from the agent, not seen in a run"));
     for code in [KeyCode::Home, KeyCode::PageDown, KeyCode::End, KeyCode::PageUp] {
@@ -773,7 +773,7 @@ fn the_switch_shows_the_code_as_it_will_be() {
     at(&mut a, 1);
     let after = shown(&mut a, 100, 40);
     assert_eq!((planned(&a), state(&a).0), (1, 1));
-    for said in ["Cart#add   Changes   e.g. 6", "Not written yet", "price(qty.to_i)", "Cart#price   New", "╍╍ Planned"] { assert!(after.iter().any(|r| r.contains(said)), "{said}: {after:#?}"); }
+    for said in ["Cart#add   Changes   e.g. 6", "Not written yet", "price(qty.to_i)", "Cart#price   New", "╏ Planned"] { assert!(after.iter().any(|r| r.contains(said)), "{said}: {after:#?}"); }
     assert!(after.iter().any(|r| r.trim_start().starts_with('╏') && !r.contains("Planned")), "the way to it: {after:#?}");
     at(&mut a, 1);
     assert_eq!(planned(&a), 1);

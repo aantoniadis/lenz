@@ -613,13 +613,13 @@ fn sideways(window: &mut Window, (x, y, w, high): Flat, placed: &Placed, wide: f
 fn key(window: &mut Window, cx: &mut App, b: &mut Brush<'_>, from: (f32, f32), k: &KeyPart) {
     let (h, z) = (b.inks.h, b.zoom);
     let (x, y, wide) = (from.0 + k.at.x, from.1 + k.at.y, 8. * z);
-    let line = |window: &mut Window, x: f32, w: f32, color: u32, sure: Sure| track(window, (x, y + (k.at.h - wide) / 2., w, wide), wide, color, sure, h.ground);
     match k.sign {
-        Sign::Here | Sign::Stop | Sign::Data | Sign::Start | Sign::Changes | Sign::Several | Sign::Meet => if let Some(m) = k.sign.mark(k.at) { mark(window, b.inks, from, &m, false, true, z); },
+        Sign::Here | Sign::Stop | Sign::Ahead | Sign::Data | Sign::Start | Sign::Changes | Sign::Several | Sign::Meet => if let Some(m) = k.sign.mark(k.at) { mark(window, b.inks, from, &m, k.sign == Sign::Ahead, true, z); },
         Sign::End | Sign::Back => under(window, &h, (x, y + k.at.h / 2.), k.sign == Sign::Back, z),
-        Sign::Track(sure) => line(window, x, k.at.w, h.soft, sure),
+        // Upright, as the ways run down the page.
+        Sign::Track(sure) => track(window, (x + (k.at.w - wide) / 2., y, wide, k.at.h), wide, h.soft, sure, h.ground),
         Sign::Line { hue, again } => { let (wide, color) = line_of(&h, hue, again); let wide = wide * 0.8 * z; track(window, (x, y + (k.at.h - wide) / 2., k.at.w, wide), wide, color, Sure::Confirmed, h.ground); }
-        Sign::Paths => for (n, color) in h.line.iter().take(2).enumerate() { line(window, x + n as f32 * k.at.w * 0.55, k.at.w * 0.45, *color, Sure::Confirmed); },
+        Sign::Paths => for (n, color) in h.line.iter().take(2).enumerate() { track(window, (x + n as f32 * (wide + 4. * z), y, wide, k.at.h), wide, *color, Sure::Confirmed, h.ground); },
         // A hollow number, as Sheet has beside a stop's code.
         Sign::Number => panel(window, x, y, k.at.w, k.at.h, k.at.h / 2., h.ground, Some(h.soft)),
         Sign::Example | Sign::Ran | Sign::Words => {}

@@ -79,6 +79,8 @@ pub enum Sure {
 pub enum Sign {
     Here,
     Stop,
+    /// A stop the user has not come to yet, which recedes.
+    Ahead,
     /// On a map, which says with corners that a stop is data.
     Data,
     Start,
@@ -107,6 +109,7 @@ impl Sign {
         match self {
             Sign::Here => "You are here",
             Sign::Stop => "Stop",
+            Sign::Ahead => "Not reached yet",
             Sign::Data => "Data",
             Sign::Start => "Starts here",
             Sign::Changes => "Changes a value",
@@ -115,9 +118,9 @@ impl Sign {
             Sign::Line { .. } => "On no named line",
             Sign::End => "Ends early",
             Sign::Back => "Goes back",
-            Sign::Track(Sure::Confirmed) => "Lenz confirms it",
+            Sign::Track(Sure::Confirmed) => "Call found in the code",
             Sign::Track(Sure::Runs) => "Runs on in the same function",
-            Sign::Track(Sure::Said) => "Lenz could not confirm it",
+            Sign::Track(Sure::Said) => "No call found",
             Sign::Track(Sure::Planned) => "Planned",
             Sign::Paths => "A colour for each path",
             Sign::Example => "e.g.: from the agent, not seen in a run",
@@ -132,7 +135,7 @@ impl Sign {
         let mark = Mark { area, lane: area.x, hue: Some(0), ..Mark::default() };
         match self {
             Sign::Here => Some(Mark { filled: true, ring: true, ..mark }),
-            Sign::Stop | Sign::Several | Sign::Meet => Some(mark),
+            Sign::Stop | Sign::Ahead | Sign::Several | Sign::Meet => Some(mark),
             Sign::Start => Some(Mark { dot: true, ..mark }),
             Sign::Changes | Sign::Data => Some(Mark { square: true, ..mark }),
             _ => None,
@@ -667,6 +670,8 @@ struct Page<'a> {
     end: f32,
     /// By the rows they join: what is known of the way, and all its labels.
     ways: HashMap<(usize, usize), (Sure, Vec<&'a str>)>,
+    /// Whether each stop has its number before its text.
+    numbered: bool,
 }
 
 impl<'a> Page<'a> {
@@ -674,9 +679,12 @@ impl<'a> Page<'a> {
         let side = (width >= s.two).then_some(width - s.right - s.side);
         let right = side.map_or(width - s.right, |side| side - s.side_gap);
         let lanes = view.layout.wide.saturating_sub(1) as f32;
-        let free = right - s.lane - s.text - s.room;
+        // Lines number their stops in a column of their own before the text, where the text keeps its least room.
+        let gutter = if view.layout.map.is_none() { m.width(Face::Small, &view.rows().to_string()) + s.sign_gap } else { 0. };
+        let free = right - s.lane - s.text - gutter - s.room;
         let step = if lanes * s.step > free { let step = (free / lanes).clamp(s.step_least, s.step); if s.cells { step.floor() } else { step } } else { s.step };
-        let left = s.lane + lanes * step + s.text;
+        let gutter = if s.lane + lanes * step + s.text + gutter + s.room_least <= right { gutter } else { 0. };
+        let left = s.lane + lanes * step + s.text + gutter;
         let row: HashMap<&str, usize> = (0..view.rows()).filter_map(|row| Some((view.node(row)?.id.as_str(), row))).collect();
         let mut ways: HashMap<(usize, usize), (Sure, Vec<&str>)> = HashMap::new();
         for (i, e) in view.canvas.edges.iter().enumerate() {
@@ -685,7 +693,7 @@ impl<'a> Page<'a> {
             way.0 = way.0.max(sure(view, i));
             if let Some(label) = e.label.as_deref().map(str::trim).filter(|l| !l.is_empty() && !way.1.contains(l)) { way.1.push(label); }
         }
-        Page { view, s, m, step, left, room: (right - left).max(s.room_least), side, end: width - s.right, ways }
+        Page { view, s, m, step, left, room: (right - left).max(s.room_least), side, end: width - s.right, ways, numbered: gutter > 0. }
     }
 
     /// What is known of the way that is edge `edge` of the document.
@@ -721,7 +729,7 @@ impl<'a> Page<'a> {
         }
         for stop in &mut stops { stop.mark = self.mark(stop, meets.get(&stop.row).map_or(&[], Vec::as_slice)); }
         let mut chart = Chart { text: [self.left, self.left + self.room], ground: [s.lane - s.edge, self.left + self.room + s.card[2]], lead: s.card[1], stops, tracks, high: y, ..Chart::default() };
-        let signs = self.signs(&chart).into_iter().map(|sign| (sign, sign.words().to_owned())).collect();
+        let signs = self.signs(&chart).into_iter().map(|sign| (sign, if sign == Sign::Stop { self.view.noun() } else { sign.words() }.to_owned())).collect();
         self.key(signs, &mut chart);
         if let Some(x) = self.side { self.side(x, &mut chart); }
         chart
@@ -734,7 +742,7 @@ impl<'a> Page<'a> {
         let mut hues = chart.tracks.iter().filter_map(|t| t.hue);
         let first = hues.next();
         let value = |ran: bool| stops(&|s| self.view.value(s.row).is_some() && self.view.stop(s.row).is_some_and(|s| s.from_run == ran));
-        let all = [(Sign::Here, true), (Sign::Stop, stops(&|s| !s.mark.bar && !s.mark.dot && !s.mark.square)), (Sign::Start, stops(&|s| s.mark.dot)), (Sign::Changes, stops(&|s| s.mark.square)), (Sign::Several, stops(&|s| !s.mark.bar && s.mark.area.w > s.mark.area.h)),
+        let all = [(Sign::Here, true), (Sign::Stop, stops(&|s| !s.mark.bar && !s.mark.dot && !s.mark.square)), (Sign::Ahead, self.view.stepping()), (Sign::Start, stops(&|s| s.mark.dot)), (Sign::Changes, stops(&|s| s.mark.square)), (Sign::Several, stops(&|s| !s.mark.bar && s.mark.area.w > s.mark.area.h)),
             (Sign::End, stops(&|s| s.mark.bar || s.signs.iter().any(|s| !s.1))), (Sign::Back, stops(&|s| s.signs.iter().any(|s| s.1))),
             track(Sure::Confirmed), track(Sure::Runs), track(Sure::Said), track(Sure::Planned), (Sign::Paths, hues.any(|hue| Some(hue) != first)), (Sign::Example, value(false)), (Sign::Ran, value(true))];
         let there: Vec<Sign> = all.into_iter().filter(|s| s.1).map(|s| s.0).collect();
@@ -750,11 +758,14 @@ impl<'a> Page<'a> {
             let wide = match sign {
                 Sign::Example | Sign::Ran | Sign::Words => 0.,
                 Sign::Number if s.cells => 3.,
-                Sign::Track(_) | Sign::Paths | Sign::Line { .. } if s.cells => 2.,
+                // Ways run down the page, so their signs stand upright.
+                Sign::Track(_) if s.cells => 1.,
+                Sign::Track(_) => s.key,
+                Sign::Paths | Sign::Line { .. } if s.cells => 2.,
                 Sign::Several if s.cells => 3.,
-                Sign::Several | Sign::End | Sign::Back | Sign::Track(_) | Sign::Paths | Sign::Line { .. } => s.sign,
+                Sign::Several | Sign::End | Sign::Back | Sign::Paths | Sign::Line { .. } => s.sign,
                 Sign::Meet if !s.cells => s.key * 0.8,
-                Sign::Here | Sign::Stop | Sign::Data | Sign::Start | Sign::Changes | Sign::Meet | Sign::Number => s.key,
+                Sign::Here | Sign::Stop | Sign::Ahead | Sign::Data | Sign::Start | Sign::Changes | Sign::Meet | Sign::Number => s.key,
             };
             let lead = if wide > 0. { wide + s.sign_gap } else { 0. };
             let most = (self.end - left - lead).max(0.);
@@ -838,6 +849,11 @@ impl<'a> Page<'a> {
             let when = if when.is_empty() { String::new() } else { format!("{when}: ") };
             pen.rows(Face::EndTitle, 0., s.row(Face::EndTitle), &[(Tone::Soft, &when), (Tone::Soft, &view.title(row))], &[]);
         } else { self.heading(row, &mut pen); }
+        if self.numbered {
+            let (n, face) = (view.number(row).to_string(), if end { Face::EndTitle } else if view.title_is_code(row) { Face::Name } else { Face::Title });
+            let y = top + s.above + (s.row(face) - s.row(Face::Small)) / 2.;
+            pen.piece(self.left - s.sign_gap - self.m.width(Face::Small, &n), if s.cells { y.floor() } else { y }, Face::Small, Tone::Soft, &n, Vec::new());
+        }
         let tag = tag(stop.change);
         if let Some(tag) = tag.filter(|_| !end) { pen.beside(Face::Tag, Tone::Ink, "", tag, Some(Plate::Tag), usize::MAX); }
         self.chip(row, open, &mut pen);
@@ -893,7 +909,7 @@ impl<'a> Page<'a> {
             let Some(edge) = view.canvas.edges.get(end.edge) else { continue };
             let Some((i, to)) = view.canvas.nodes.iter().enumerate().find(|(_, n)| n.id == edge.to) else { continue };
             let label = edge.label.as_deref().map(one_row).filter(|l| !l.is_empty()).map_or_else(String::new, |l| format!("{l}: "));
-            let title = match end.back { Some(back) => format!("back to stop {} ({})", back + 1, named(to)), None => named(to) };
+            let title = match end.back { Some(back) => format!("back to stop {} ({})", view.number(back), named(to)), None => named(to) };
             pen.end_row();
             if !s.cells { pen.y += 3.; }
             let (from, indent) = (pen.y, s.sign + s.sign_gap);
@@ -919,8 +935,7 @@ impl<'a> Page<'a> {
         let known = if self.side.is_none() { self.known() } else { Vec::new() };
         if !known.is_empty() {
             pen.part();
-            pen.text(Face::Head, Tone::Ink, "So far");
-            if !self.s.cells { pen.y += 6.; }
+            self.so_far_head(pen);
             pen.so_far(&known);
         }
         self.go_to_code(row, pen, out);
@@ -950,6 +965,22 @@ impl<'a> Page<'a> {
         pen.y += s.row(Face::Button);
     }
 
+    /// "So far", and what that is: at the right of the heading where it fits, else under it.
+    fn so_far_head(&self, pen: &mut Pen<'_>) {
+        let (head, told) = ("So far", "what is known at this stop");
+        let (wide, gap) = (self.m.width(Face::Small, told), self.m.width(Face::Small, "  "));
+        pen.end_row();
+        let top = pen.y;
+        pen.text(Face::Head, Tone::Ink, head);
+        if self.m.width(Face::Head, head) + gap + wide <= pen.w {
+            pen.piece(pen.x + pen.w - wide, if self.s.cells { top } else { pen.y - 19. }, Face::Small, Tone::Soft, told, Vec::new());
+        } else if !self.s.cells {
+            // A narrow terminal keeps its rows for the values.
+            pen.text(Face::Small, Tone::Soft, told);
+        }
+        if !self.s.cells { pen.y += 6.; }
+    }
+
     /// [`CanvasView::so_far`], and whether each name is code.
     fn known(&self) -> Vec<(String, String, bool)> { self.view.so_far().into_iter().map(|(name, value)| { let code = self.view.name_is_code(&name); (name, value, code) }).collect() }
 
@@ -965,19 +996,14 @@ impl<'a> Page<'a> {
         let mut pen = Pen::new(s, self.m, x + pad, s.side - 2. * pad, rise);
         let known = self.known();
         if !known.is_empty() {
-            pen.text(Face::Head, Tone::Ink, "So far");
-            if !s.cells {
-                let told = "what is known at this stop";
-                pen.piece(pen.x + pen.w - self.m.width(Face::Small, told), pen.y - 19., Face::Small, Tone::Soft, told, Vec::new());
-                pen.y += 6.;
-            }
+            self.so_far_head(&mut pen);
             pen.so_far(&known);
             pen.y += rise;
             chart.side_card = Some(Area { x, y: 0., w: s.side, h: pen.y });
             pen.y += if s.cells { 1. } else { 14. };
         }
         if let Some(text) = self.text(view.at) {
-            pen.text(Face::Small, Tone::Soft, &format!("Stop {}", view.at + 1));
+            pen.text(Face::Small, Tone::Soft, &format!("{} {}", view.noun(), view.number(view.at)));
             if !s.cells { pen.y += 4.; }
             pen.paragraphs(Face::Reading, 0., Tone::Ink, text);
         }

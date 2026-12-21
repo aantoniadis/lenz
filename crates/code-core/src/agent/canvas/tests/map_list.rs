@@ -271,14 +271,14 @@ fn stops_on_no_line_come_last() {
 fn the_key_of_a_list_names_its_lines_and_signs() {
     let mut d = plan();
     let key = |v: &CanvasView, wide: f32| sound(v, wide, "key").key.iter().map(|k| k.text.text.clone()).collect::<Vec<_>>();
-    assert_eq!(key(&d.view, 99.), ["Order", "Money", "Receipt", "You are here", "Stop", "Data", "Lenz could not confirm it", "e.g.: from the agent, not seen in a run"]);
+    assert_eq!(key(&d.view, 99.), ["Order", "Money", "Receipt", "You are here", "Stop", "Data", "No call found", "e.g.: from the agent, not seen in a run"]);
     assert!(d.show(1));
-    assert_eq!(key(&d.view, 99.)[3..], ["You are here", "Stop", "Data", "Lenz could not confirm it", "Planned"]);
+    assert_eq!(key(&d.view, 99.)[3..], ["You are here", "Stop", "Data", "No call found", "Planned"]);
     let mut back = map(3, 1, &[(0, 1, 0), (1, 2, 0), (2, 0, 0)]);
     back.lines[0] = Line { id: "l0".into(), label: Some("a label that goes on ".repeat(20)) };
     let back = view(&back);
-    assert_eq!(key(&back, 99.)[1..], ["You are here", "Stop", "Goes back", "Lenz could not confirm it"]);
+    assert_eq!(key(&back, 99.)[1..], ["You are here", "Stop", "Goes back", "No call found"]);
     for part in &sound(&back, 30., "narrow").key { assert!(part.text.area.x + part.text.area.w <= 30., "{part:?}"); }
     let twice = Canvas { edges: vec![Edge { from: "n0".into(), to: "n1".into(), ..Edge::default() }], ..map(2, 0, &[]) };
-    assert_eq!(key(&view(&twice), 99.), ["You are here", "Stop", "Lenz could not confirm it"]);
+    assert_eq!(key(&view(&twice), 99.), ["You are here", "Stop", "No call found"]);
 }

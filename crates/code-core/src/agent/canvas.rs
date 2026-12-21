@@ -189,14 +189,14 @@ impl Drawn {
             _ => format!("; {runs} more run on in one function or go back to the one that called, as they should") };
         let confirms = match ways {
             0 => String::new(),
-            _ if solid == ways => " Lenz confirms every way.".into(),
-            _ if !doubts.is_empty() => format!(" Lenz confirms {solid} of {ways} ways{thin}.{} It finds no call for these. Look at each line once more, then correct it or leave \
+            _ if solid == ways => " Lenz finds every call in the code.".into(),
+            _ if !doubts.is_empty() => format!(" Lenz finds the call in the code for {solid} of {ways} ways{thin}.{} It finds no call for these. Look at each line once more, then correct it or leave \
 it: Lenz cannot see a call through a variable, an event or a framework.", match hollow.saturating_sub(doubts.len()) {
                 0 => String::new(), 1 => " It cannot tell where one more leads.".into(), n => format!(" It cannot tell where {n} more lead."),
             }),
-            _ if hollow == 0 => format!(" Lenz confirms {solid} of {ways} ways{thin}."),
-            _ if hollow == 1 => format!(" Lenz confirms {solid} of {ways} ways{thin}. It cannot tell where the other one leads, so it is drawn hollow."),
-            _ => format!(" Lenz confirms {solid} of {ways} ways{thin}. It cannot tell where the other {hollow} lead, so they are drawn hollow."),
+            _ if hollow == 0 => format!(" Lenz finds the call in the code for {solid} of {ways} ways{thin}."),
+            _ if hollow == 1 => format!(" Lenz finds the call in the code for {solid} of {ways} ways{thin}. It cannot tell where the other one leads, so it is drawn hollow."),
+            _ => format!(" Lenz finds the call in the code for {solid} of {ways} ways{thin}. It cannot tell where the other {hollow} lead, so they are drawn hollow."),
         };
         // An outcome has no code; of the other stops most should lead to theirs.
         let stops = || self.view.canvas.nodes.iter().filter(|n| n.kind != Kind::Note);
@@ -624,7 +624,11 @@ impl CanvasView {
     }
 
     /// Which stop the user is on, of how many.
-    pub fn counted(&self) -> String { format!("Stop {} of {}", (0..self.rows()).filter(|row| self.layout.turn(*row) <= self.layout.turn(self.at)).count(), self.rows()) }
+    pub fn counted(&self) -> String { format!("{} {} of {}", self.noun(), self.number(self.at), self.rows()) }
+    /// A stop's number: where it comes on the way through all of them.
+    pub fn number(&self, row: usize) -> usize { (0..self.rows()).filter(|r| self.layout.turn(*r) <= self.layout.turn(row)).count() }
+    /// What a stop is called: a note where no way leads, as in the Walkthrough, else a stop.
+    pub fn noun(&self) -> &'static str { if self.canvas.edges.is_empty() { "Note" } else { "Stop" } }
     /// How many stops are hidden, in words.
     pub fn hides(&self) -> Option<String> { (!self.hidden.is_empty()).then(|| format!("{} hidden", self.hidden.len())) }
 

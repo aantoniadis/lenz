@@ -263,7 +263,7 @@ impl Page<'_> {
                 (None, Some(kind)) => format!("Also {} ", prep(kind)),
                 (None, None) => "Also goes to ".to_owned(),
             };
-            let why = match self.sure(edge) { Sure::Confirmed | Sure::Runs => "", Sure::Said => " (not confirmed)", Sure::Planned => " (planned)" };
+            let why = match self.sure(edge) { Sure::Confirmed | Sure::Runs => "", Sure::Said => " (no call found)", Sure::Planned => " (planned)" };
             pen.end_row();
             let from = pen.y;
             pen.rows(Face::End, 0., s.row(Face::End), &[(Tone::Soft, &lead), (Tone::Ink, &format!("{} {}", to + 1, view.title(to))), (Tone::Soft, why)], &[]);

@@ -305,12 +305,13 @@ fn key_sign(buf: &mut Buffer, at: Option<Position>, area: Rect, k: &KeyPart, h: 
     let own = h.line.first().copied().unwrap_or(h.soft);
     let mut cells = |signs: &[(&str, u32)]| for (x, (sign, fg)) in (at.x..).zip(signs) { symbol(buf, Some(Position { x, ..at }).filter(|at| area.contains(*at)), sign, *fg); };
     match k.sign {
-        Sign::Here | Sign::Stop | Sign::Data | Sign::Start | Sign::Changes | Sign::Meet => if let Some(m) = k.sign.mark(k.at) { stop_sign(buf, Some(at).filter(|at| area.contains(*at)), &m, own, false, true, h); },
+        Sign::Here | Sign::Stop | Sign::Ahead | Sign::Data | Sign::Start | Sign::Changes | Sign::Meet => if let Some(m) = k.sign.mark(k.at) { stop_sign(buf, Some(at).filter(|at| area.contains(*at)), &m, own, k.sign == Sign::Ahead, true, h); },
         Sign::Several => cells(&[("○", h.ink), ("─", own), ("╮", own)]),
         Sign::End | Sign::Back => cells(&[(under(k.sign == Sign::Back), h.soft)]),
-        Sign::Track(sure) => cells(&[(lying(sure), h.soft); 2]),
+        // Upright, as the ways run down the page.
+        Sign::Track(sure) => cells(&[(track(sure), h.soft)]),
         Sign::Line { hue, again } => cells(&[("━", line_color(h, hue, again)); 2]),
-        Sign::Paths => cells(&h.line.iter().take(2).map(|hue| ("━", *hue)).collect::<Vec<_>>()),
+        Sign::Paths => cells(&h.line.iter().take(2).map(|hue| ("┃", *hue)).collect::<Vec<_>>()),
         // A hollow number, as Sheet has beside a stop's code.
         Sign::Number => for (x, sign) in (at.x..).zip([" ", "1", " "]) {
             if let Some(cell) = Some(Position { x, ..at }).filter(|at| area.contains(*at)).and_then(|at| buf.cell_mut(at)) { cell.set_symbol(sign).set_style(ink(h.ink).bg(color(tagged(h)))); }

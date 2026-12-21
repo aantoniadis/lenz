@@ -729,7 +729,7 @@ fn claudes_drawing_shows_as_a_canvas() {
     let mut f = paid();
     assert!(f.s.disabled(CommandId::GoToCanvas).is_some());
     let (said, refused) = f.shows(steps("paid", "How a cart is paid", &FLOW));
-    assert!(!refused && said.starts_with("Shown in Lenz: 3 steps in 2 files. Lenz confirms ") && said.ends_with(" Show again under the same id to change it."), "{said}");
+    assert!(!refused && said.starts_with("Shown in Lenz: 3 steps in 2 files. Lenz finds ") && said.ends_with(" Show again under the same id to change it."), "{said}");
     assert_eq!((results(&f.s), f.s.state.messages.last().map(|m| &**m)), (vec![], Some("Claude shows \"How a cart is paid\": 3 steps")), "nothing opens by itself");
 
     // Go to Canvas opens it, and its commands work.
@@ -759,9 +759,9 @@ fn claudes_drawing_shows_as_a_canvas() {
 fn the_answer_names_the_ways_to_look_at_again() {
     let mut f = paid();
     let (said, _) = f.shows(steps("paid", "How a cart is paid", &FLOW));
-    assert!(said.contains("Lenz confirms 0 of 2 ways; 1 more runs on in one function or goes back to the one that called, as it should. It cannot tell where the other one leads, so it is drawn hollow. Show again"), "a call the steps do not name, and the way back: {said}");
+    assert!(said.contains("Lenz finds the call in the code for 0 of 2 ways; 1 more runs on in one function or goes back to the one that called, as it should. It cannot tell where the other one leads, so it is drawn hollow. Show again"), "a call the steps do not name, and the way back: {said}");
     let wrong = || steps("wrong", "Not how it is paid", &[("items", "checkout.py", 2), ("done", "checkout.py", 7), ("price", "pricing.py", 4)]);
-    let named = "Shown in Lenz: 3 steps in 2 files. Lenz confirms 0 of 2 ways. It finds no call for these. Look at each line once more, then correct it or leave it: \
+    let named = "Shown in Lenz: 3 steps in 2 files. Lenz finds the call in the code for 0 of 2 ways. It finds no call for these. Look at each line once more, then correct it or leave it: \
 Lenz cannot see a call through a variable, an event or a framework.\n\
 - edges[0], Step items to Step done: no call of pay on line 2 of checkout.py\n\
 - edges[1], Step done to Step price: no call of price on line 7 of checkout.py\n\
