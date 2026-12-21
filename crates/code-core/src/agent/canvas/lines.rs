@@ -99,6 +99,8 @@ pub fn layout(canvas: &Canvas) -> Layout {
     let mut lane = lanes(&runs);
     let wide = lane.iter().max().map_or(0, |l| l + 1);
     if let Some(better) = fewest(&runs, &of, wide.max(runs.len().min(5))) { lane = better; }
+    // Separate findings: no line leads anywhere, so all stand in one column.
+    if graph.ways.is_empty() { lane.fill(0); }
 
     let rows: HashMap<usize, usize> = graph.order.iter().enumerate().map(|(row, i)| (*i, row)).collect();
     let ends = early.iter().map(|w| End { at: rows[&w.from], edge: w.edge, back: None })

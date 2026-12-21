@@ -481,6 +481,25 @@ impl<'a> Pen<'a> {
 
     fn text(&mut self, face: Face, tone: Tone, text: &str) { self.rows(face, 0., self.s.row(face), &[(tone, text)], &[]); }
 
+    /// A line of code from `indent` on; where it is too long for its row, it goes on two spaces further in.
+    fn code(&mut self, indent: f32, line: &str, spans: &[(Range<usize>, Capture)]) {
+        self.end_row();
+        let (high, hang) = (self.s.row(Face::Code), 2. * self.m.width(Face::Code, " "));
+        let mut start = 0;
+        loop {
+            let (x, room) = if start == 0 { (self.x + indent, self.w - indent) } else { (self.x + indent + hang, self.w - indent - hang) };
+            let rest = &line[start..];
+            let mut end = self.m.wrap(Face::Code, rest, room.max(self.s.room_least)).first().map_or(rest.len(), |row| row.end);
+            if end == 0 { end = rest.chars().next().map_or(0, char::len_utf8); }
+            let shown = rest[..end].trim_end();
+            self.piece(x, self.y, Face::Code, Tone::Code, shown, cut(spans, &(start..start + shown.len())));
+            self.y += high;
+            start += end;
+            start += line[start..].len() - line[start..].trim_start().len();
+            if start >= line.len() { break; }
+        }
+    }
+
     /// A text of more than one paragraph.
     fn paragraphs(&mut self, face: Face, indent: f32, tone: Tone, text: &str) {
         for line in flowed(text).split('\n') { self.rows(face, indent, self.s.row(face), &[(tone, line)], &[]); }
@@ -572,7 +591,7 @@ impl<'a> Pen<'a> {
             let text = n.to_string();
             if numbers { self.piece(self.x + number - self.m.width(Face::Code, &text), from, Face::Code, Tone::Number, &text, Vec::new()); }
             self.w -= s.code_end;
-            self.rows(Face::Code, indent, s.row(Face::Code), &[(Tone::Code, line)], snippet.spans.get(i).map_or(&[], Vec::as_slice));
+            self.code(indent, line, snippet.spans.get(i).map_or(&[], Vec::as_slice));
             self.w += s.code_end;
             if snippet.own.len() == 1 && snippet.own.contains(&n) { self.plates.push((Area { x: self.x, y: from, w: self.w, h: self.y - from }, Plate::Lit)); }
         }
@@ -592,7 +611,6 @@ fn cut(spans: &[(Range<usize>, Capture)], at: &Range<usize>) -> Vec<(Range<usize
     spans.iter().map(|(span, capture)| (span.start.max(at.start)..span.end.min(at.end), *capture)).filter(|(span, _)| span.start < span.end).map(|(span, capture)| (span.start - at.start..span.end - at.start, capture)).collect()
 }
 
-/// Whether a title is a name or an expression of the code rather than words.
 /// The items of a value, each with its comma: where a value that is too long for its row breaks. A comma in quotes is no end.
 fn items(value: &str) -> Vec<&str> {
     let (mut out, mut from, mut quote) = (Vec::new(), 0, None);
@@ -610,6 +628,7 @@ fn items(value: &str) -> Vec<&str> {
     out
 }
 
+/// Whether a title is a name or an expression of the code rather than words.
 pub fn is_code(title: &str) -> bool {
     // What stands in quotes or brackets may be words in code too.
     let mut bare = String::new();
@@ -797,9 +816,11 @@ impl<'a> Page<'a> {
         words.join(", ")
     }
 
+    /// Where the stop's lines are: the first and the last of more than one.
     fn place(&self, row: usize) -> Option<String> {
         let at = self.view.node(row)?.at.as_ref()?;
-        Some(one_row(&format!("{}:{}", at.file, self.view.place(row).map_or(at.lines[0], |(_, line, _)| line))))
+        let (first, last) = self.view.place(row).map_or((at.lines[0], at.lines[1]), |(_, first, last)| (first, last));
+        Some(one_row(&if last > first { format!("{}:{first}–{last}", at.file) } else { format!("{}:{first}", at.file) }))
     }
 
     fn stop(&self, row: usize, top: f32) -> StopBox {
@@ -869,7 +890,7 @@ impl<'a> Page<'a> {
             let Some(edge) = view.canvas.edges.get(end.edge) else { continue };
             let Some((i, to)) = view.canvas.nodes.iter().enumerate().find(|(_, n)| n.id == edge.to) else { continue };
             let label = edge.label.as_deref().map(one_row).filter(|l| !l.is_empty()).map_or_else(String::new, |l| format!("{l}: "));
-            let title = match end.back { Some(back) => format!("back to {}, {}", back + 1, named(to)), None => named(to) };
+            let title = match end.back { Some(back) => format!("back to stop {} ({})", back + 1, named(to)), None => named(to) };
             pen.end_row();
             if !s.cells { pen.y += 3.; }
             let (from, indent) = (pen.y, s.sign + s.sign_gap);

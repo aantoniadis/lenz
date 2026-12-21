@@ -98,7 +98,7 @@ fn every_stop_shows_once_and_every_way_goes_down() {
     let one = whole(&graph(1, &[]), "one stop");
     assert_eq!((one.wide, one.lines.len()), (1, 1));
     let apart = whole(&graph(4, &[]), "no ways");
-    assert_eq!((apart.order, apart.crossings), (vec![0, 1, 2, 3], 0));
+    assert_eq!((apart.order, apart.crossings, apart.wide), (vec![0, 1, 2, 3], 0, 1), "separate findings stand in one column");
     let round = whole(&graph(3, &[(0, 1), (1, 2), (2, 0)]), "a loop of three");
     assert_eq!((round.order, round.ends.len(), round.ends[0].back), (vec![0, 1, 2], 1, Some(0)));
     let pieces = whole(&graph(5, &[(0, 1), (2, 3), (3, 4)]), "two pieces");

@@ -126,7 +126,7 @@ fn a_block_for_each_line_with_its_stops_in_their_order() {
     let of = |c: &Chart, v: &CanvasView, id: &str| { let row = row(v, id); c.stops.iter().find(|s| s.row == row).unwrap().clone() };
     let said = |stop: &StopBox| stop.pieces.iter().map(|p| p.text.clone()).collect::<Vec<_>>();
     assert_eq!(said(&of(&c, &d.view, "charge")), ["charge the card", "Goes away", "also on Money"]);
-    assert_eq!(said(&of(&c, &d.view, "price")), ["add up the price", "Goes away", "e.g. ", "6", "cart.rb:2"]);
+    assert_eq!(said(&of(&c, &d.view, "price")), ["add up the price", "Goes away", "e.g. ", "6", "cart.rb:2–5"]);
     assert_eq!(said(&of(&c, &d.view, "stripe")), ["Stripe", "the total"], "what the way into it says");
     assert!(of(&c, &d.view, "stripe").mark.square && !of(&c, &d.view, "charge").mark.square, "data has corners");
     let again = &c.again[0];

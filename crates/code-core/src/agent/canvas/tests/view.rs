@@ -305,14 +305,14 @@ fn steps_pass_over_hidden_stops_and_the_last_one_stays() {
 #[test]
 fn an_open_stop_shows_its_text_and_its_ends_in_full() {
     let mut v = view(shop());
-    assert_eq!(said(&v, 1), ["check(cart)", "shop/cart.py:8", "empty: Nothing to pay"]);
-    assert_eq!(said(&v, 5), ["charge(total)  e.g. 14.40   You asked here", "when paid · shop/pay.py:20", "declined: back to 2, check(cart)"], "its text stands at the right");
+    assert_eq!(said(&v, 1), ["check(cart)", "shop/cart.py:8–12", "empty: Nothing to pay"]);
+    assert_eq!(said(&v, 5), ["charge(total)  e.g. 14.40   You asked here", "when paid · shop/pay.py:20–31", "declined: back to stop 2 (check(cart))"], "its text stands at the right");
     assert_eq!(stop(&cells(&v, 120), 5).controls.iter().map(|c| c.1).collect::<Vec<_>>(), ["Go to Code"]);
     assert!(v.select(1));
     v.toggle();
     v.toggle();
     assert!(v.select(0));
-    assert_eq!(said(&v, 1), ["check(cart)", "shop/cart.py:8", "empty: Nothing to pay", "The order stops here.", "Refuses what cannot be sold."]);
+    assert_eq!(said(&v, 1), ["check(cart)", "shop/cart.py:8–12", "empty: Nothing to pay", "The order stops here.", "Refuses what cannot be sold."]);
     assert_eq!(rows(&cells(&v, 120).side), ["Stop 1", "What the customer put in."], "no So far for the first stop's own value");
     let c = cells(&v, 120);
     assert_eq!(stop(&c, 5).back.iter().map(|(_, row)| *row).collect::<Vec<_>>(), [1], "a press on the way back goes there");
@@ -397,11 +397,11 @@ fn a_drawn_value_is_always_an_example_and_the_code_behind_a_stop_is_watched() {
     let mut v = CanvasView::new(Arc::new(canvas.clone()), lines::layout(&canvas), m.clone());
     assert_eq!((v.place(0), v.place(3)), (Some(("shop/cart.py", 9, 9)), None));
     assert_eq!(said(&v, 0)[1], "starts here · shop/cart.py:9");
-    assert_eq!(said(&v, 1)[1], "shop/cart.py:13 · Changed since", "beside the stop above it, which moved by five lines");
+    assert_eq!(said(&v, 1)[1], "shop/cart.py:13–17 · Changed since", "beside the stop above it, which moved by five lines");
     let mut gone = m;
     gone.stops[6].here = Here::Gone;
     v.redraw(Arc::new(canvas.clone()), lines::layout(&canvas), gone);
-    assert_eq!((v.place(5), said(&v, 5)), (None, vec!["charge(total)  e.g. 14.40   You asked here".into(), "when paid · shop/pay.py:20 · Not found".into(), "declined: back to 2, check(cart)".into()]));
+    assert_eq!((v.place(5), said(&v, 5)), (None, vec!["charge(total)  e.g. 14.40   You asked here".into(), "when paid · shop/pay.py:20–31 · Not found".into(), "declined: back to stop 2 (check(cart))".into()]));
 }
 
 #[test]
@@ -411,7 +411,7 @@ fn a_narrow_canvas_says_it_all_in_the_open_stops_card() {
     v.fill(vec![Snippet::new(1, 8, 8..13, &["    if not cart:".into(), "        stop()".into()], &[])], Vec::new(), Vec::new());
     let c = cells(&v, 60);
     assert!(c.side.is_empty());
-    assert_eq!(rows(&stop(&c, 1).pieces), ["check(cart)", "shop/cart.py:8", "empty: Nothing to pay", "The order stops here.", "Refuses what cannot be sold.", " 8 if not cart:", " 9     stop()", "So far", "cart tea, mug"]
+    assert_eq!(rows(&stop(&c, 1).pieces), ["check(cart)", "shop/cart.py:8–12", "empty: Nothing to pay", "The order stops here.", "Refuses what cannot be sold.", " 8 if not cart:", " 9     stop()", "So far", "cart tea, mug"]
         .map(|r| r.trim_start().to_owned()));
     assert!(!cells(&v, 100).side.is_empty());
     assert!(stop(&cells(&v, 100), 1).high < stop(&c, 1).high);

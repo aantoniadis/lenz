@@ -183,7 +183,7 @@ fn sheet_also_rows_go_to_their_stop() {
     assert!(price.back.iter().any(|b| b.1 == row(&v, "total")), "a press goes there");
     assert!(says(&c, row(&v, "cart")).contains("Also goes to 2 check(cart) (not confirmed)"), "{}", says(&c, row(&v, "cart")));
     let charge = stop(&c, row(&v, "charge"));
-    assert!(says(&c, row(&v, "charge")).contains("back to 2, check(cart)"), "a way back as Lines tells it: {}", says(&c, row(&v, "charge")));
+    assert!(says(&c, row(&v, "charge")).contains("back to stop 2 (check(cart))"), "a way back as Lines tells it: {}", says(&c, row(&v, "charge")));
     assert!(charge.back.iter().any(|b| b.1 == row(&v, "check")));
 }
 

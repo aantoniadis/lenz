@@ -198,7 +198,7 @@ const TURNS: &str = r##" Turns
  ┊   ╰─○ Step f
  ┊     ┊
  ○─────╯ Step g
-         ↺ more: back to 2, Step b
+         ↺ more: back to stop 2 (Step b)
 
 
 
@@ -255,12 +255,12 @@ const NOW: &str = r##" ━━ Order
  ┊
  ┊
  ○ Orders#create
- ┊ orders.rb:2
+ ┊ orders.rb:2–5
  ┊
  ○ check the cart   Goes away
  ┊
  ○ add up the price   Goes away   e.g. 6
- ┊ cart.rb:2
+ ┊ cart.rb:2–5
  ┊
  ○ charge the card   Goes away
  ┊ also on Money
@@ -541,7 +541,7 @@ fn a_canvas_lands_while_the_user_types_in_the_editor() {
     a.show_result();
     a.dispatch(Command::Canvas(CanvasCommand::Select(3)));
     let rows = shown(&mut a, 140, 40);
-    assert!(a.result_keys() && rows[0].contains("How an item is added") && rows.iter().any(|r| r.contains("↺ more items: back to 2, Step 1")), "{rows:#?}");
+    assert!(a.result_keys() && rows[0].contains("How an item is added") && rows.iter().any(|r| r.contains("↺ more items: back to stop 2 (Step 1)")), "{rows:#?}");
     let c = canvas(&a);
     let back = c.place(&c.chart.stops[3].back[0].0);
     click(&mut a, back.x, back.y);

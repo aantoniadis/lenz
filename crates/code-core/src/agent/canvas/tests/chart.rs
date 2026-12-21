@@ -133,6 +133,20 @@ fn code_stays_clear_of_the_border_of_its_box() {
 }
 
 #[test]
+fn a_long_line_of_code_goes_on_further_in() {
+    let canvas = document(&serde_json::from_str(STEPS.lines().next().unwrap()).unwrap());
+    let mut v = view(&canvas, true);
+    let line = format!("    total = {}", ["price(item)"; 12].join(" + "));
+    v.fill(vec![Snippet::new(0, 98, 99..100, &[line.clone(), "end".into()], &[])], Vec::new(), Vec::new());
+    let c = chart(&v, 560., &Sheet::window(1.), &Pixels);
+    let code: Vec<_> = c.stops.iter().flat_map(|s| &s.pieces).filter(|p| p.face == Face::Code && p.tone == Tone::Code).collect();
+    let (first, rest) = (code[0], &code[1..code.len() - 1]);
+    assert!(!rest.is_empty() && rest.iter().all(|p| p.area.x > first.area.x && p.area.y > first.area.y), "{code:?}");
+    assert_eq!(code.last().map(|p| (p.text.as_str(), p.area.x)), Some(("end", first.area.x)), "the next line starts where lines start");
+    assert_eq!(code.iter().map(|p| p.text.trim()).collect::<Vec<_>>().join(" "), format!("{} end", line.trim()), "nothing is lost");
+}
+
+#[test]
 fn what_is_known_so_far_stands_apart_from_its_head() {
     let mut canvas = document(&serde_json::from_str(STEPS.lines().next().unwrap()).unwrap());
     (canvas.nodes[0].value, canvas.nodes[1].value) = (Some("12".into()), Some("13".into()));
