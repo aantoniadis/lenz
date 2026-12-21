@@ -10,7 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::anchor::{Anchor, Check, Fresh, Lines, Pinned, Snapshot, kept_hash, mentions, not_there, outside, project_relative, short_name, span, written};
 
 mod states;
-pub use states::{Change, MAX_STATES, Stage};
+pub use states::{Change, Stage};
 
 const VERSION: u32 = 1;
 pub const MAX_BYTES: usize = 1 << 20;
@@ -33,8 +33,6 @@ pub enum Shape {
     Map,
     #[default]
     Steps,
-    #[schemars(skip)]
-    Code,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -45,8 +43,6 @@ pub enum Kind {
     Data,
     Step,
     Note,
-    #[schemars(skip)]
-    Group,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -358,10 +354,6 @@ pub fn read(text: &str) -> Result<Canvas, Refusal> {
 /// Every problem of the document itself, and with `places` of what it links to, which then has to be there.
 fn examine(canvas: &mut Canvas, problems: &mut Problems, mut places: Option<Places>) {
     if canvas.version != VERSION { problems.add("version", format!("this Lenz draws version {VERSION}, not {}", canvas.version)); }
-    match canvas.shape {
-        Shape::Steps | Shape::Map => {}
-        Shape::Code => problems.add("shape", "code is not drawn yet; draw it as steps"),
-    }
     problems.text("title", &canvas.title, usize::MAX);
     if canvas.nodes.is_empty() { problems.add("nodes", "a canvas needs at least one stop"); }
     let crowded = problems.count;
@@ -375,7 +367,6 @@ fn examine(canvas: &mut Canvas, problems: &mut Problems, mut places: Option<Plac
         let place = format!("nodes[{i}]");
         problems.text(&format!("{place}.id"), &node.id, ID);
         if ids.insert(node.id.clone(), i).is_some() { problems.add(&format!("{place}.id"), format!("{} is used by another node", node.id)); }
-        if node.kind == Kind::Group { problems.add(&format!("{place}.kind"), "groups are not drawn yet; give each stop a node of its own"); }
         if [&node.title, &node.text].into_iter().flatten().all(|t| t.trim().is_empty()) { problems.add(&place, "a stop needs a title or a text"); }
         for code in node.code.iter_mut().chain(node.differs.values_mut().filter_map(|d| d.code.as_mut())) { if !code.text.contains('\n') { code.text = code.text.replace("\\n", "\n"); } }
         if let Some(at) = &mut node.at { pin(at, format!("{place}.at"), problems); }
@@ -737,8 +728,6 @@ def checkout(cart):
         let place = |name: &str, lines: [u32; 2]| node(1, json!({ "id": "total", "title": "t", "at": { "file": "shop/cart.py", "name": name, "lines": lines } }));
         let table: Vec<(Json, &str)> = vec![
             (with(|c| c["version"] = json!(2)), "version: this Lenz draws version 1, not 2"),
-            (with(|c| c["shape"] = json!("code")), "shape: code is not drawn yet; draw it as steps"),
-            (node(2, json!({ "id": "charged", "kind": "group", "title": "Paying" })), "nodes[2].kind: groups are not drawn yet; give each stop a node of its own"),
             (node(2, json!({ "id": "charged", "title": " " })), "nodes[2]: a stop needs a title or a text"),
             (place("price", [4, 6]), "nodes[1].at: lines 4-6 are in Cart::add, not price"),
             (place("Cart.add", [12, 12]), "nodes[1].at: line 12 is in price, not Cart.add"),
@@ -772,7 +761,7 @@ def checkout(cart):
             let problems = refused(&doc);
             assert!(problems.iter().any(|p| p == sentence), "{sentence}\n got {problems:?}");
         }
-        let all = refused(&with(|c| { c["shape"] = json!("code"); c["asked"] = json!("totl"); }));
+        let all = refused(&with(|c| { c["version"] = json!(2); c["asked"] = json!("totl"); }));
         assert_eq!(all.len(), 2, "everything there is to fix is said at once: {all:?}");
         let big = with(|c| c["nodes"][0]["text"] = json!("x".repeat(MAX_BYTES)));
         assert_eq!(refused(&big), ["the canvas is 1024 KiB; keep it under 1024 KiB"]);

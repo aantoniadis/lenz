@@ -317,7 +317,6 @@ fn placed<'a>(walk: &'a FileWalk, rows: &Rows<'_>, high: impl Fn(&Note) -> usize
 /// The open note in `at`, from its row `scroll`.
 fn write(buf: &mut Buffer, targets: &mut Vec<(Rect, WalkCommand)>, at: Rect, parts: &[(Part, String)], scroll: usize, look: &Look) {
     fill(buf, at, style(look.card_ink, look.card));
-    for y in at.top()..at.bottom() { line(buf, Rect { y, height: 1, ..at }, &" ".repeat(usize::from(at.width)), style(look.card_ink, look.card)); }
     for (n, (part, text)) in parts.iter().skip(scroll).take(usize::from(at.height)).enumerate() {
         let row = Rect::new(at.x + 1, at.y + n as u16, at.width.saturating_sub(2), 1);
         let st = match part {

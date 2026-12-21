@@ -60,7 +60,7 @@ one Linux machine, one run each, a list of one-digit numbers; a frame with the v
 
 Not measured: program sizes, start, GPU memory and frames on a physical display, macOS and Windows.
 
-## What the AI features cost once the chat was gone — 2026-12-20
+## What the AI features cost — 2026-12-20
 
 Lenz Code at `3aa5e43e`, with only the connection to Claude Code, the Walkthrough and canvases left, against `main` at `49b41436`,
 which has no AI. Release builds of both on one Linux machine, in turns, on private displays with disposable settings folders.
@@ -121,7 +121,8 @@ own memory is its own, as in any terminal.
 
 ## Canvases — 2026-12-19
 
-The layout and the chart of a canvas, measured when a chat drew them; they are the same now that Claude Code does. Release
+The layout and the chart of a canvas, measured on an earlier build of this work, in which a chat drew them; they are the same now that Claude Code
+does. Release
 probes in the test binaries, no display, three runs each, medians:
 
 - **Frames.** In the window, 1440 × 900, 0.077–0.078 ms without one, 0.117 ms with 15 stops, 0.119 ms with the most there can
@@ -159,7 +160,7 @@ measurements said, for anyone who tries again; the full entries and the code are
 - **A probe's own pace can look like a leak.** Moving between two files thousands of times a second rose from 35 to 62–66 MiB; with
   5 ms between cycles there was no rise.
 - **Size.** With all of it the stripped `lenz-code` grew from 98.0 to 107.8 MB and `lenz-code-tui` from 69.7 to 82.2 MB. What
-  stays adds [1.3 and 1.2 MB](#what-the-ai-features-cost-once-the-chat-was-gone--2026-12-20).
+  stays adds [1.3 and 1.2 MB](#what-the-ai-features-cost--2026-12-20).
 
 ## Lenz SQL release validation — 2026-12-07
 

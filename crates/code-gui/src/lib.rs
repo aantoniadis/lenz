@@ -3780,7 +3780,7 @@ impl ReaderView {
             self.dispatch(Command::CloseDocumentation, cx);
         }
         #[cfg(feature = "ai")]
-        if self.walk_wheel(ev, cx) || self.result_wheel(ev, cx) { return; }
+        if self.walk_wheel(ev, cx) || self.canvas_wheel(ev, cx) { return; }
         if let Some(l) = self.activity_layout() && l.bounds.contains(&ev.position) {
             let delta = match ev.delta { ScrollDelta::Pixels(p) => -f32::from(p.y) / line_h(), ScrollDelta::Lines(p) => -p.y * 3.0 };
             let maximum = l.rows.len().saturating_sub(l.visible);
@@ -4745,7 +4745,7 @@ impl ReaderView {
         }
         self.tree_focus = false;
         #[cfg(feature = "ai")]
-        if self.result_down(ev, window, cx) { return; }
+        if self.canvas_down(ev, window, cx) { return; }
         // A click on a hierarchy marker: ↑ goes to the super, ↓ to the subtypes or overrides (of the active file).
         if let Some((pane, line, up)) = self.hierarchy_mark_at(ev.position) {
             if pane != self.session.state().focused_pane() {
@@ -4856,7 +4856,7 @@ impl ReaderView {
     fn on_right_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.modal.is_none() && self.activity_layout().is_some_and(|l| l.bounds.contains(&ev.position)) { return; }
         #[cfg(feature = "ai")]
-        if self.modal.is_none() && (self.result_at(ev.position) || self.over_walk(ev.position)) { return; }
+        if self.modal.is_none() && (self.canvas_at(ev.position) || self.over_walk(ev.position)) { return; }
         if self.modal.is_none() && self.input_state.capture.is_some() { self.cancel_input(true, cx); cx.stop_propagation(); return; }
         self.double_shift.interrupt();
         // A Git Branches row: its actions.

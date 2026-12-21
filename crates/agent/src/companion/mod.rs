@@ -22,7 +22,6 @@ mod pi;
 pub mod stand_in;
 mod wire;
 
-pub use claude::TOOL;
 pub use files::folders;
 
 /// Connections at a time. Each Claude keeps one; a report and a call of the tool take one for a moment.

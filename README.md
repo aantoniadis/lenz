@@ -505,7 +505,7 @@ editing and idle wake-ups stay within the spread between runs, with the setting 
 a desktop frame takes **0.40 ms** against 0.20 ms, a terminal frame **0.24 ms** against 0.20 ms, and a key typed in 10,000 lines about
 **0.4 ms** more. A canvas adds **0.03 ms** to a desktop frame and a map of 40 stops **0.3 ms**. An agent's own memory is its own, as in any
 terminal. See the
-[notebook](docs/optimization-notebook.md#what-the-ai-features-cost-once-the-chat-was-gone--2026-12-20).
+[notebook](docs/optimization-notebook.md#what-the-ai-features-cost--2026-12-20).
 
 Running Ruby tests leaves ordinary files unchanged. A test file's background parse takes **2–10%** longer, after its text
 is shown: **25.5→27.9 ms** at 56 KB and **495.7→520.3 ms** at 1 MiB. Drawing it with a run control on every test costs

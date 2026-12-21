@@ -3,9 +3,6 @@
 use super::*;
 
 impl ReaderView {
-    /// Whether a canvas is at `at`.
-    pub(super) fn result_at(&self, at: gpui::Point<Pixels>) -> bool { self.canvas_at(at) }
-
     /// The place of a result in `pane`: that of its text. None in a pane too short for a title and a row.
     pub(super) fn pane_bounds(&self, pane: u8) -> Option<Bounds<Pixels>> {
         let mut bounds = self.panes.iter().find(|g| g.pane == pane && g.rows >= 2)?.text;
@@ -49,15 +46,9 @@ impl ReaderView {
         true
     }
 
-    /// A press in a result. `false` outside it.
-    pub(super) fn result_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool { self.canvas_down(ev, window, cx) }
-
     /// The pointer over the result: the control under it is raised.
     pub(super) fn result_move(&mut self, at: gpui::Point<Pixels>, cx: &mut Context<Self>) {
         let hover = if self.modal.is_some() { None } else { self.canvas_hover(at, cx).or_else(|| self.walk_hover(at)) };
         if hover != self.agent_hover { self.agent_hover = hover; cx.notify(); }
     }
-
-    /// The wheel over the result scrolls what is under it. `false` outside it.
-    pub(super) fn result_wheel(&mut self, ev: &ScrollEvent, cx: &mut Context<Self>) -> bool { self.canvas_wheel(ev, cx) }
 }

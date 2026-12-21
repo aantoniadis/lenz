@@ -31,7 +31,7 @@ pub struct Layout {
 
 impl Layout {
     pub fn of(canvas: &Canvas) -> Layout {
-        match canvas.shape { Shape::Map => super::map::layout(canvas), Shape::Steps | Shape::Code => layout(canvas) }
+        match canvas.shape { Shape::Map => super::map::layout(canvas), Shape::Steps => layout(canvas) }
     }
 
     /// Where a row comes on the way through all of them: a map is gone through line by line, each to its end, and then come the
