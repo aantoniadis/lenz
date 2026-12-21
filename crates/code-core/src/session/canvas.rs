@@ -456,11 +456,16 @@ impl Session {
             }
             if let Some((text, language)) = drawn { snippets.push(Snippet { drawn: true, ..own(row, text, Text::Code(row), &|| language_of(language), &mut asks) }); }
         }
-        // A title in the language of its own code, else of the canvas's first.
-        let titles: Vec<LineSpans> = (0..view.rows()).map(|row| {
+        // A title is code where it reads as code, or where its own lines have it word for word; in the language of its own code,
+        // else of the canvas's first.
+        let written = |row: usize, title: &str| view.place(row).and_then(|(file, start, end)| {
+            let text = code.text(file)?;
+            Some(text.lines().skip((start as usize).saturating_sub(1)).take((end + 1).saturating_sub(start) as usize).any(|line| has_word(line, title)))
+        }).unwrap_or(false);
+        let titles: Vec<Option<LineSpans>> = (0..view.rows()).map(|row| {
             let (title, node) = (view.title(row), view.node(row));
-            if node.is_none_or(|n| n.kind == Kind::Note) || !is_code(&title) { return LineSpans::new(); }
-            self.colours(view.paints(), Text::Title(row), &title, || (near(row), [1].into()), &mut asks).get(&1).cloned().unwrap_or_default()
+            if node.is_none_or(|n| n.kind == Kind::Note) || !(is_code(&title) || written(row, &title)) { return None; }
+            Some(self.colours(view.paints(), Text::Title(row), &title, || (near(row), [1].into()), &mut asks).get(&1).cloned().unwrap_or_default())
         }).collect();
 
         let Some(view) = self.state.canvas_view_mut(of) else { return false };
@@ -577,4 +582,10 @@ pub mod canvas_demo {
         let edges: Vec<_> = (1..=3).flat_map(|by| (by..stops).map(move |to| (to - by, to))).take(ways).map(|(from, to)| serde_json::json!({"from": format!("s{from}"), "to": format!("s{to}")})).collect();
         serde_json::json!({"id": id, "canvas": {"shape": "steps", "title": title, "nodes": nodes, "edges": edges}})
     }
+}
+
+/// `line` has `words` whole: not as part of a longer name.
+fn has_word(line: &str, words: &str) -> bool {
+    let name = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+    !words.trim().is_empty() && line.match_indices(words).any(|(at, _)| !name(line[..at].chars().next_back()) && !name(line[at + words.len()..].chars().next()))
 }

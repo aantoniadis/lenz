@@ -369,8 +369,8 @@ pub struct CanvasView {
     snippets: Vec<Snippet>,
     /// The values of open stops that take several lines.
     values: Vec<Snippet>,
-    /// By row, the colours of a title that is code.
-    titles: Vec<LineSpans>,
+    /// By row, the colours of a title that is code; None for one in words.
+    titles: Vec<Option<LineSpans>>,
     paints: Paints,
     /// The code that shows may not be what the open stops need.
     wants: bool,
@@ -456,7 +456,15 @@ impl CanvasView {
     pub fn values(&self) -> &[Snippet] { &self.values }
 
     /// The colours of `row`'s title.
-    pub fn title_spans(&self, row: usize) -> &[(Range<usize>, Capture)] { self.titles.get(row).map_or(&[], Vec::as_slice) }
+    pub fn title_spans(&self, row: usize) -> &[(Range<usize>, Capture)] { self.titles.get(row).and_then(Option::as_ref).map_or(&[], Vec::as_slice) }
+
+    /// The title of the stop at `row` is code: it reads as code, or its own lines have it word for word.
+    pub fn title_is_code(&self, row: usize) -> bool {
+        self.node(row).is_some_and(|node| node.kind != Kind::Note) && (chart::is_code(&self.title(row)) || self.titles.get(row).is_some_and(Option::is_some))
+    }
+
+    /// A name of [`Self::so_far`] is code, as the title of a stop it is.
+    pub fn name_is_code(&self, name: &str) -> bool { (0..self.rows()).any(|row| self.title(row) == name && self.title_is_code(row)) }
 
     /// Whether the open stops wait for their code ([`Self::fill`]).
     pub fn wants_code(&self) -> bool { self.wants }
@@ -465,7 +473,7 @@ impl CanvasView {
 
     /// Gives the open stops their code and the lines of their values ([`Self::spread`]), and the titles their colours; false
     /// when that changes nothing. Until a worker has coloured a text again, its lines keep the colours they had.
-    pub fn fill(&mut self, mut snippets: Vec<Snippet>, mut values: Vec<Snippet>, titles: Vec<LineSpans>) -> bool {
+    pub fn fill(&mut self, mut snippets: Vec<Snippet>, mut values: Vec<Snippet>, titles: Vec<Option<LineSpans>>) -> bool {
         self.wants = false;
         for (had, now) in [(&self.snippets, &mut snippets), (&self.values, &mut values)] {
             for new in now.iter_mut().filter(|s| s.spans.iter().all(Vec::is_empty)) {
@@ -658,14 +666,21 @@ impl CanvasView {
         Some(format!("{}\n\n{fence}{language}\n{text}\n{fence}", if chip.from_run { "In a run, the agent says" } else { "For example" }))
     }
 
-    /// The values there are up to the stop the user is on: each one once, under the first name that has it. A long name tells
-    /// less than the stop itself, and is left out.
+    /// The values there are up to the stop the user is on: a row for each name, with its latest value, and a value once, under
+    /// the first name that has it. A long name tells less than the stop itself, and is left out. Nothing where it would only
+    /// repeat the value beside the stop, and nothing for separate findings, which are no one case.
     pub fn so_far(&self) -> Vec<(String, String)> {
+        if self.layout.ways.is_empty() && self.layout.ends.is_empty() { return Vec::new(); }
+        let mut known: Vec<(String, String, usize)> = Vec::new();
+        for row in (0..self.rows()).take(self.at + 1) {
+            let (name, Some(value)) = (self.title(row), self.value(row)) else { continue };
+            if name.chars().count() >= LONG { continue; }
+            match known.iter_mut().find(|k| k.0 == name) { Some(had) => (had.1, had.2) = (value.to_owned(), row), None => known.push((name, value.to_owned(), row)) }
+        }
         let mut seen = HashSet::new();
-        (0..self.rows()).take(self.at + 1).filter_map(|row| {
-            let (name, value) = (self.title(row), self.value(row)?);
-            (name.chars().count() < LONG && seen.insert(bare(value))).then(|| (name, value.to_owned()))
-        }).collect()
+        known.retain(|k| seen.insert(bare(&k.1)));
+        if let [(_, _, row)] = known[..] && row == self.at { return Vec::new(); }
+        known.into_iter().map(|(name, value, _)| (name, value)).collect()
     }
 
     /// Where a stop's code is now: its file, and the first and the last line.

@@ -612,6 +612,18 @@ fn a_canvas_is_checked_again_when_its_tab_opens() {
 }
 
 #[test]
+fn a_title_its_own_line_has_word_for_word_is_code() {
+    let mut f = drawn(vec![json!({"id": "twice", "canvas": {"shape": "steps", "title": "Twice", "nodes": [
+        {"id": "count", "title": "count = qty.to_i", "at": {"file": "cart.rb", "lines": [3, 3]}},
+        {"id": "twice", "title": "count * 2", "at": {"file": "cart.rb", "lines": [4, 4]}},
+        {"id": "words", "title": "count twice", "at": {"file": "cart.rb", "lines": [4, 4]}}],
+        "edges": [{"from": "count", "to": "twice"}, {"from": "twice", "to": "words"}]}})]);
+    show(&mut f.s, "twice");
+    let v = seen(&f.s);
+    assert_eq!(["count", "twice", "words"].map(|id| v.title_is_code(row(v, id))), [true, true, false], "{:?}", CART.lines().nth(3));
+}
+
+#[test]
 fn colours_of_an_older_canvas_are_dropped() {
     let mut f = drawn(vec![priced("price", PRICED)]);
     show(&mut f.s, "price");
@@ -621,6 +633,7 @@ fn colours_of_an_older_canvas_are_dropped() {
     settle(&mut f.s, |s| ["qty", "total", "add"].iter().all(|stop| colours(s, stop).iter().any(|l| !l.is_empty())) && !seen(s).title_spans(row(seen(s), "qty")).is_empty());
     assert!(colours(&f.s, "total")[0].iter().any(|(at, c)| (at.clone(), *c) == (0..3, Capture::Keyword)), "{:?}", colours(&f.s, "total"));
     assert!(seen(&f.s).title_spans(row(seen(&f.s), "done")).is_empty(), "words are no code");
+    assert!(!seen(&f.s).title_is_code(row(seen(&f.s), "done")) && seen(&f.s).title_is_code(row(seen(&f.s), "qty")));
 
     let price = id("price");
     let (before, was) = (colours(&f.s, "qty"), seen(&f.s).generation());

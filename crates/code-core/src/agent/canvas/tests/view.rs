@@ -175,6 +175,36 @@ fn so_far_lists_each_value_once_under_its_first_name() {
 }
 
 #[test]
+fn so_far_has_a_row_for_each_name_with_its_latest_value() {
+    let stops = |edges: Json| -> CanvasView { view(serde_json::from_value(json!({ "title": "Goods", "nodes": [
+        { "id": "a", "title": "goods", "value": "0" }, { "id": "b", "title": "price", "value": "12" }, { "id": "c", "title": "goods", "value": "13.5" }], "edges": edges })).unwrap()) };
+    let mut v = stops(json!([{ "from": "a", "to": "b" }, { "from": "b", "to": "c" }]));
+    assert!(v.so_far().is_empty(), "the first stop's own value stands beside it already");
+    assert!(v.select(2));
+    assert_eq!(v.so_far(), [("goods".to_owned(), "13.5".to_owned()), ("price".to_owned(), "12".to_owned())]);
+    let mut notes = stops(json!([]));
+    assert!(notes.select(2) && notes.so_far().is_empty(), "separate findings are not one case");
+}
+
+#[test]
+fn so_far_breaks_a_value_between_its_items_and_sets_names_as_they_are_written() {
+    let mut v = view(serde_json::from_value(json!({ "title": "Parse", "nodes": [
+        { "id": "a", "title": "basket", "value": "{'pen-3': 20, 'book-12': 1, 'mug-7': 2}" }, { "id": "b", "title": "sku, count", "value": "'book-12', 1" }],
+        "edges": [{ "from": "a", "to": "b" }] })).unwrap());
+    assert!(v.select(1));
+    for wide in [26, 40, 120] {
+        let c = cells(&v, wide);
+        // Beside the stops where there is room for a column, else under the stop.
+        let pieces = if c.side.is_empty() { &stop(&c, 1).pieces } else { &c.side };
+        let from = pieces.iter().position(|p| p.text == "So far").unwrap() + 1;
+        let known = &pieces[from..];
+        for item in ["'pen-3': 20", "'book-12': 1", "'mug-7': 2"] { assert!(known.iter().any(|p| p.text.contains(item)), "{wide}: {item} in {known:?}"); }
+        assert_eq!(known.iter().find(|p| p.text == "basket").map(|p| p.face), Some(Face::Value), "{wide}");
+        assert_eq!(known.iter().find(|p| p.text == "sku, count").map(|p| p.face), Some(Face::Small), "{wide}: words, unless the code has them");
+    }
+}
+
+#[test]
 fn only_this_line_hides_the_stops_of_the_others() {
     let mut v = view(shop());
     v.only_line();
@@ -283,7 +313,7 @@ fn an_open_stop_shows_its_text_and_its_ends_in_full() {
     v.toggle();
     assert!(v.select(0));
     assert_eq!(said(&v, 1), ["check(cart)", "shop/cart.py:8", "empty: Nothing to pay", "The order stops here.", "Refuses what cannot be sold."]);
-    assert_eq!(rows(&cells(&v, 120).side), ["So far", "cart tea, mug", "Stop 1", "What the customer put in."]);
+    assert_eq!(rows(&cells(&v, 120).side), ["Stop 1", "What the customer put in."], "no So far for the first stop's own value");
     let c = cells(&v, 120);
     assert_eq!(stop(&c, 5).back.iter().map(|(_, row)| *row).collect::<Vec<_>>(), [1], "a press on the way back goes there");
     assert!(stop(&c, 1).card.is_some() && stop(&c, 2).card.is_none());

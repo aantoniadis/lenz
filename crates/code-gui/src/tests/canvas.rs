@@ -470,7 +470,7 @@ fn gui_a_switch_moves_the_stops_and_ends_as_a_still_canvas(cx: &mut TestAppConte
     let next = |v: &mut VisualTestContext| v.update(|window, cx| window.simulate_next_frame(cx)) > 0;
     let frame = |v: &mut VisualTestContext, f: &Fixture| { next(v); let l = canvas(v, f); (next(v), l.moving.map(|m| m.done())) };
     let after = |cx: &mut TestAppContext, ms: u64| cx.executor().advance_clock(std::time::Duration::from_millis(ms));
-    for drawing in [split(), checkout()] {
+    for (drawing, moves) in [(split(), false), (checkout(), true)] {
         let (f, mut v, root) = shown(cx, drawing);
         v.simulate_resize(size(px(900.0), px(700.0)));
         frame(&mut v, &f);
@@ -492,7 +492,8 @@ fn gui_a_switch_moves_the_stops_and_ends_as_a_still_canvas(cx: &mut TestAppConte
             assert_eq!(a.is_some(), b.is_some());
             if let (Some(a), Some(b)) = (a, b) { assert!(b.0.abs() <= a.0.abs() && b.1.abs() <= a.1.abs() && (b.0 != a.0 || a.0 == 0.0) && (b.1 != a.1 || a.1 == 0.0), "{a:?} {b:?}"); }
         }
-        assert!(a.iter().flatten().any(|a| *a != (0.0, 0.0)), "something moves: {a:?}");
+        // In the split, what is in both stays: only the stop under the open one changes, and it is not in both.
+        assert_eq!(a.iter().flatten().any(|a| *a != (0.0, 0.0)), moves, "something moves: {a:?}");
         // The end is the still canvas, and no frame comes after it.
         after(cx, 61);
         assert_eq!(frame(&mut v, &f), (false, None));

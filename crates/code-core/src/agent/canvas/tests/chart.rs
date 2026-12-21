@@ -135,9 +135,9 @@ fn code_stays_clear_of_the_border_of_its_box() {
 #[test]
 fn what_is_known_so_far_stands_apart_from_its_head() {
     let mut canvas = document(&serde_json::from_str(STEPS.lines().next().unwrap()).unwrap());
-    canvas.nodes[0].value = Some("12".into());
+    (canvas.nodes[0].value, canvas.nodes[1].value) = (Some("12".into()), Some("13".into()));
     let mut v = view(&canvas, false);
-    v.select(v.order().iter().position(|node| *node == 0).unwrap());
+    v.select([0, 1].map(|n| v.order().iter().position(|node| *node == n).unwrap()).into_iter().max().unwrap());
     let c = chart(&v, 560., &Sheet::window(1.), &Pixels);
     let pieces: Vec<_> = c.stops.iter().flat_map(|s| &s.pieces).collect();
     let head = pieces.iter().position(|p| p.text == "So far").expect("below the code in a narrow window");

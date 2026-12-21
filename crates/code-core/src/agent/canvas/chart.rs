@@ -522,9 +522,34 @@ impl<'a> Pen<'a> {
         (self.used, self.high) = (if fits { self.used + one } else { self.w }, self.high.max(y + rise - self.y));
     }
 
-    /// What is known at the stop the user is on.
-    fn so_far(&mut self, known: &[(String, String)]) {
-        for (name, value) in known { self.rows(Face::Value, 0., self.s.known_row, &[(Tone::Soft, name), (Tone::Ink, &format!(" {}", one_row(value)))], &[]); }
+    /// What is known at the stop the user is on: each name as it is written, in the code's face where it is code, then its value,
+    /// which breaks only between its items and goes on under its first row.
+    fn so_far(&mut self, known: &[(String, String, bool)]) {
+        let (row, space) = (self.s.known_row, self.m.width(Face::Value, " "));
+        for (name, value, code) in known {
+            self.end_row();
+            let named = self.piece(self.x, self.y, if *code { Face::Value } else { Face::Small }, Tone::Soft, name, Vec::new());
+            let mut from = self.x + named + space;
+            // After a long name in a narrow pane, the value starts a row of its own.
+            if from - self.x > self.w / 2. { self.y += row; from = self.x + 2. * space; }
+            let room = (self.x + self.w - from).max(self.s.room_least);
+            let mut line = String::new();
+            for item in items(&one_row(value)) {
+                let more = if line.is_empty() { item.to_owned() } else { format!("{line} {item}") };
+                if line.is_empty() || self.m.width(Face::Value, &more) <= room { line = more; continue; }
+                self.value_rows(from, room, &line);
+                line = item.to_owned();
+            }
+            self.value_rows(from, room, &line);
+        }
+    }
+
+    /// `text` from `x` on, in rows of `room`, each a row of [`Self::so_far`].
+    fn value_rows(&mut self, x: f32, room: f32, text: &str) {
+        for at in self.m.wrap(Face::Value, text, room) {
+            self.piece(x, self.y, Face::Value, Tone::Ink, text.get(at).unwrap_or_default().trim_end(), Vec::new());
+            self.y += self.s.known_row;
+        }
     }
 
     /// Lines of code with their numbers, or with `lead` over them those of a value.
@@ -568,6 +593,23 @@ fn cut(spans: &[(Range<usize>, Capture)], at: &Range<usize>) -> Vec<(Range<usize
 }
 
 /// Whether a title is a name or an expression of the code rather than words.
+/// The items of a value, each with its comma: where a value that is too long for its row breaks. A comma in quotes is no end.
+fn items(value: &str) -> Vec<&str> {
+    let (mut out, mut from, mut quote) = (Vec::new(), 0, None);
+    let mut chars = value.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        match quote {
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if c == '"' || c == '\'' => quote = Some(c),
+            None if c == ',' && chars.peek().is_some_and(|(_, next)| *next == ' ') => { out.push(&value[from..=at]); from = at + 2; }
+            None => {}
+        }
+    }
+    out.push(&value[from..]);
+    out
+}
+
 pub fn is_code(title: &str) -> bool {
     // What stands in quotes or brackets may be words in code too.
     let mut bare = String::new();
@@ -797,7 +839,7 @@ impl<'a> Page<'a> {
     /// A stop's name, in the editor's font and colours where it is code.
     fn heading(&self, row: usize, pen: &mut Pen<'_>) {
         let title = self.view.title(row);
-        let face = if self.view.node(row).is_some_and(|node| node.kind != Kind::Note) && is_code(&title) { Face::Name } else { Face::Title };
+        let face = if self.view.title_is_code(row) { Face::Name } else { Face::Title };
         let (from, mut at) = (pen.pieces.len(), 0);
         pen.beside(face, Tone::Ink, "", &title, None, usize::MAX);
         for piece in pen.pieces.iter_mut().skip(from) {
@@ -850,7 +892,7 @@ impl<'a> Page<'a> {
         if !here || self.side.is_none() { self.words(row, pen); }
         self.snippets(row, pen);
         if !here { return; }
-        let known = if self.side.is_none() { self.view.so_far() } else { Vec::new() };
+        let known = if self.side.is_none() { self.known() } else { Vec::new() };
         if !known.is_empty() {
             pen.part();
             pen.text(Face::Head, Tone::Ink, "So far");
@@ -884,6 +926,9 @@ impl<'a> Page<'a> {
         pen.y += s.row(Face::Button);
     }
 
+    /// [`CanvasView::so_far`], and whether each name is code.
+    fn known(&self) -> Vec<(String, String, bool)> { self.view.so_far().into_iter().map(|(name, value)| { let code = self.view.name_is_code(&name); (name, value, code) }).collect() }
+
     /// The lines of an open stop's value that takes several.
     fn spread(&self, row: usize) -> Option<&'a Snippet> { self.view.values().iter().find(|s| s.row == row) }
 
@@ -894,7 +939,7 @@ impl<'a> Page<'a> {
         let (view, s) = (self.view, self.s);
         let [pad, rise] = s.known;
         let mut pen = Pen::new(s, self.m, x + pad, s.side - 2. * pad, rise);
-        let known = view.so_far();
+        let known = self.known();
         if !known.is_empty() {
             pen.text(Face::Head, Tone::Ink, "So far");
             if !s.cells {
