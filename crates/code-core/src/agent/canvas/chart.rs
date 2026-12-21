@@ -368,6 +368,8 @@ pub struct Chart {
     pub sheet: bool,
     /// In the window, the page Sheet stands on.
     pub page: Option<Area>,
+    /// Sheet's code: a box for lines that follow each other, which may go on from one stop to the next. Under the stops.
+    pub boxes: Vec<Area>,
 }
 
 /// `view` in `width`: the same for the same two.
@@ -424,7 +426,7 @@ impl Chart {
         }
         self.routes.iter_mut().for_each(route);
         for t in &mut self.tracks { for v in [&mut t.x, &mut t.top, &mut t.end] { *v *= zoom; } }
-        self.side.iter_mut().map(|p| &mut p.area).chain(&mut self.side_card).chain(&mut self.page).for_each(|a| a.grow(zoom));
+        self.side.iter_mut().map(|p| &mut p.area).chain(&mut self.side_card).chain(&mut self.page).chain(&mut self.boxes).for_each(|a| a.grow(zoom));
         for k in &mut self.key { k.at.grow(zoom); k.text.area.grow(zoom); }
         for v in self.text.iter_mut().chain(&mut self.ground).chain([&mut self.lead, &mut self.wide, &mut self.across, &mut self.side_high, &mut self.key_high, &mut self.high]) { *v *= zoom; }
     }

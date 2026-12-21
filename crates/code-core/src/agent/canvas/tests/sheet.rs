@@ -5,7 +5,7 @@ use std::sync::Arc;
 use lenz_agent::canvas::{Canvas, Checked};
 use serde_json::json;
 
-use super::super::chart::{Chart, Columns, Face, Measure, Piece, Plate, Sheet, Sign, StopBox, Sure, Tone, sheet_look};
+use super::super::chart::{Area, Chart, Columns, Face, Measure, Piece, Plate, Sheet, Sign, StopBox, Sure, Tone, sheet_look};
 use super::super::{CanvasView, Snippet, Step, lines, marks};
 use super::chart::Pixels;
 use super::view::shop;
@@ -62,6 +62,14 @@ fn filled(mut v: CanvasView) -> CanvasView {
 
 fn paid() -> CanvasView { filled(view_of(paper())) }
 
+/// Two stops of `checkout` whose lines follow each other: a range, then the lines after it, where the user is.
+fn twin(words: &str) -> CanvasView {
+    filled(view_of(serde_json::from_value(json!({ "title": "Checkout", "asked": "check", "nodes": [
+        { "id": "start", "title": "items", "at": { "file": "shop/cart.py", "lines": [2, 8], "name": "checkout" }, "text": words },
+        { "id": "check", "title": "check(items)", "at": { "file": "shop/cart.py", "lines": [9, 12], "name": "checkout" }, "text": "Refuses what cannot be sold." }],
+        "edges": [{ "from": "start", "to": "check" }] })).unwrap()))
+}
+
 fn sheet(v: &CanvasView, wide: f32, m: &dyn Measure) -> Chart { sheet_look(v, wide, &if m.width(Face::Code, "x") == 1. { Sheet::cells() } else { Sheet::window(1.) }, m) }
 
 fn stop(c: &Chart, row: usize) -> &StopBox { c.stops.iter().find(|s| s.row == row).unwrap_or_else(|| panic!("no stop {row}")) }
@@ -111,13 +119,13 @@ fn sheet_has_no_blank_lines_in_code() {
     for (wide, m) in [(1060., &Pixels as &dyn Measure), (640., &Pixels), (140., &Columns), (80., &Columns)] {
         let c = sheet(&v, wide, m);
         let (code, row) = if wide > 200. { (6., 20.) } else { (0., 1.) };
-        for s in &c.stops {
-            for (a, _) in s.plates.iter().filter(|p| p.1 == Plate::Code) {
-                let mut ys: Vec<f32> = s.pieces.iter().filter(|p| p.face == Face::Code && p.area.y >= a.y && p.area.y < a.y + a.h && p.area.x >= a.x && p.area.x < a.x + a.w).map(|p| p.area.y).collect();
-                ys.dedup();
-                assert!(ys.windows(2).all(|w| w[1] - w[0] == row), "{wide}: rows follow each other in a box: {ys:?}");
-                assert_eq!(a.h, ys.len() as f32 * row + 2. * code, "{wide}: a box is as high as its rows");
-            }
+        assert!(!c.boxes.is_empty() && c.stops.iter().all(|s| s.plates.iter().all(|p| p.1 != Plate::Code)), "{wide}: the code's boxes are the page's");
+        for a in &c.boxes {
+            let mut ys: Vec<f32> = c.stops.iter().flat_map(|s| &s.pieces).filter(|p| p.face == Face::Code && p.area.y >= a.y && p.area.y < a.y + a.h && p.area.x >= a.x && p.area.x < a.x + a.w).map(|p| p.area.y).collect();
+            ys.sort_by(f32::total_cmp);
+            ys.dedup();
+            assert!(ys.windows(2).all(|w| w[1] - w[0] == row), "{wide}: rows follow each other in a box: {ys:?}");
+            assert_eq!(a.h, ys.len() as f32 * row + 2. * code, "{wide}: a box is as high as its rows");
         }
     }
 }
@@ -204,7 +212,7 @@ fn sheet_values_are_whole_and_nothing_past_the_width() {
         let c = sheet(&v, wide, m);
         let cut: Vec<&str> = c.stops.iter().flat_map(|s| &s.pieces).chain(c.key.iter().map(|k| &k.text)).map(|p| p.text.as_str()).filter(|t| t.contains('…')).collect();
         assert!(cut.is_empty(), "{wide}: nothing is cut: {cut:?}");
-        let areas = c.stops.iter().flat_map(|s| s.pieces.iter().map(|p| p.area).chain(s.plates.iter().map(|p| p.0))).chain(c.key.iter().map(|k| k.text.area));
+        let areas = c.stops.iter().flat_map(|s| s.pieces.iter().map(|p| p.area).chain(s.plates.iter().map(|p| p.0))).chain(c.key.iter().map(|k| k.text.area)).chain(c.boxes.iter().copied());
         for a in areas { assert!(a.x >= 0. && a.x + a.w <= wide + 0.01, "{wide}: {a:?} runs over"); }
         let cart: String = rows(&stop(&c, row(&v, "cart")).pieces).concat();
         assert_eq!(cart.matches("mug").count(), 25, "{wide}: the value is whole");
@@ -215,7 +223,7 @@ fn sheet_values_are_whole_and_nothing_past_the_width() {
 fn sheet_without_code_yet() {
     let v = view_of(paper());
     let c = sheet(&v, 1060., &Pixels);
-    assert!(c.stops.iter().all(|s| s.plates.iter().all(|p| p.1 != Plate::Code)), "no empty boxes");
+    assert!(c.boxes.is_empty() && c.stops.iter().all(|s| s.plates.iter().all(|p| p.1 != Plate::Code)), "no empty boxes");
     for s in &c.stops { title_top(&v, s); }
     assert_ne!(c, sheet(&paid(), 1060., &Pixels), "the code comes in");
 }
@@ -260,3 +268,28 @@ fn sheet_marks_where_you_are() {
     assert_eq!(number(stop(&sheet(&v, 1060., &Pixels), cart), "1"), [Tone::Ground, Tone::Ground]);
 }
 
+
+#[test]
+fn sheet_keeps_a_function_in_one_box_while_its_notes_fit() {
+    for (wide, m) in [(1060., &Pixels as &dyn Measure), (170., &Columns)] {
+        let lines = |c: &Chart| -> Vec<Area> { c.stops.iter().flat_map(|s| &s.pieces).filter(|p| p.face == Face::Code && p.tone == Tone::Number).map(|p| p.area).collect() };
+        let holding = |c: &Chart, a: &Area| c.boxes.iter().position(|b| b.y <= a.y && a.y + a.h <= b.y + b.h);
+        let c = sheet(&twin("Takes the items."), wide, m);
+        let boxes: Vec<_> = lines(&c).iter().map(|a| holding(&c, a)).collect();
+        assert!(boxes.len() == 11 && boxes.iter().all(|b| *b == Some(0)) && c.boxes.len() == 1, "{wide}: lines 2 to 12 in one box: {boxes:?} {:?}", c.boxes);
+        assert!(stop(&c, 0).top + stop(&c, 0).high <= line_top(stop(&c, 1), 9) + 0.01, "{wide}: each stop has its own lines");
+        // A note longer than its code ends the box there; the code goes on under it.
+        let c = sheet(&twin(&"Takes the items, one by one. ".repeat(12)), wide, m);
+        assert_eq!(c.boxes.len(), 2, "{wide}: {:?}", c.boxes);
+        assert!(stop(&c, 0).pieces.iter().all(|p| p.area.y + p.area.h <= line_top(stop(&c, 1), 9)), "{wide}: the code goes on under the note");
+    }
+    // Lines that do not follow each other stay apart, and narrow each note is under its code.
+    let v = paid();
+    for c in [sheet(&v, 1060., &Pixels), sheet(&v, 640., &Pixels)] {
+        let (cart, check) = (stop(&c, row(&v, "cart")), stop(&c, row(&v, "check")));
+        let top = |s: &StopBox, n: u32| c.boxes.iter().position(|b| b.y <= line_top(s, n) && line_top(s, n) < b.y + b.h);
+        assert_ne!(top(cart, 4), top(check, 8));
+    }
+    let narrow = sheet(&twin("Takes the items."), 640., &Pixels);
+    assert_eq!(narrow.boxes.len(), 2);
+}

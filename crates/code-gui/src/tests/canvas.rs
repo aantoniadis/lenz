@@ -723,7 +723,7 @@ fn gui_sheet_in_a_narrow_pane(cx: &mut TestAppContext) {
                 assert!(l.chart.sheet && (0.0..=l.placed.most).contains(&l.placed.scroll), "{w}x{h}");
                 if w < 300.0 { continue; }
                 let wide = f32::from(l.bounds.size.width);
-                for s in &l.chart.stops { for a in s.pieces.iter().map(|p| p.area).chain(s.plates.iter().map(|p| p.0)) { assert!(a.x >= 0.0 && a.x + a.w <= wide + 0.5, "{w}x{h}: {a:?} past {wide}"); } }
+                for s in &l.chart.stops { for a in s.pieces.iter().map(|p| p.area).chain(s.plates.iter().map(|p| p.0)).chain(l.chart.boxes.iter().copied()) { assert!(a.x >= 0.0 && a.x + a.w <= wide + 0.5, "{w}x{h}: {a:?} past {wide}"); } }
             }
         }
     }

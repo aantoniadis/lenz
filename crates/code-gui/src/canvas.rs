@@ -535,11 +535,13 @@ pub(super) fn paint(window: &mut Window, cx: &mut App, mono: &Font, inks: &Inks,
             window.paint_quad(gpui::fill(rect(body.0, body.1, body.2, body.3), gpui::Hsla { a: cover, ..lenz_gpui::color(h.ground) }));
             stops(window, cx, &mut b, body, l, (&l.chart, &l.placed), None, &|n| moving.from(n));
         } else {
-            // Sheet's page lies under all of it, and what the pointer raises on it under the ways.
+            // Sheet's page lies under all of it, and what the pointer raises on it under the ways, then the code's boxes.
             if let Some(a) = l.chart.page {
                 let top = body.1 - l.placed.scroll;
                 panel(window, body.0 + a.x, top + a.y, a.w, a.h, 12. * z, h.raised, Some(h.edge));
                 for stop in l.chart.stops.iter().filter(|s| hot == Some(l.ground(s))) { rounded(window, body.0 + a.x + 6. * z, top + stop.top, a.w - 12. * z, stop.high, 8. * z, sheet_hot(&h)); }
+                let code = b.inks.p.bg;
+                for a in l.chart.boxes.iter().filter(|a| top + a.y < body.1 + body.3 && top + a.y + a.h > body.1) { panel(window, body.0 + a.x, top + a.y, a.w, a.h, 8. * z, code, Some(h.edge)); }
             }
             // A map's stop lies on its ways, so what the pointer raises comes before them.
             for stop in l.chart.stops.iter().filter(|s| s.side.is_some() && hot == Some(l.ground(s))) { let (x, y, w, high) = flat(l.ground(stop)); rounded(window, x, y, w, high, 10. * z, raised(&h)); }

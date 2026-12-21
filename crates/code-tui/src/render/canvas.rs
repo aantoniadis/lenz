@@ -132,7 +132,9 @@ impl App {
                 let clicks = count_click(&mut self.terminal_clicks, (at.x, at.y));
                 let button = self.layout.controls.iter().find(|(_, rect)| rect.contains(at)).map(|(id, _)| Hit::Control(*id));
                 let state = || c.states.iter().position(|s| s.contains(at)).map(Hit::State);
-                let hit = button.or_else(state).or_else(|| c.hit(at));
+                // The look that shows is no control.
+                let look = || c.looks.iter().position(|s| s.contains(at)).filter(|n| (*n == 1) != c.chart.sheet).map(|_| Hit::Control(CommandId::CanvasSheet));
+                let hit = button.or_else(state).or_else(look).or_else(|| c.hit(at));
                 let Some((page, view)) = self.canvases.get_mut(&tab).zip(self.session.state().canvas_of(tab)) else { return true };
                 let acts = page.press(hit, usize::from(clicks), view, &c.chart);
                 for act in acts { match act { Act::Run(id) => self.run(id), Act::Do(command) => self.dispatch(Command::Canvas(command)) } }
@@ -193,8 +195,6 @@ fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, (
                 for (n, name) in LOOKS.iter().enumerate() {
                     let (at, on) = (Rect { x, width: name.width() as u16 + 2, ..at }, (n == 1) == *sheet);
                     line(buf, at, &format!(" {name} "), bold(if on { style(h.ground, h.ink) } else { style(h.ink, h.raised) }));
-                    // The look that shows is no control.
-                    if !on { controls.push((CommandId::CanvasSheet, at)); }
                     looks.push(at);
                     x = at.right();
                 }
@@ -250,6 +250,8 @@ fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
         // Sheet's ways go down to the next figure.
         if c.chart.sheet { symbol(buf, c.cell(t.x, t.end), "↓", hue(t)); }
     }
+    // Sheet's code: its boxes lie under the stops.
+    for b in &c.chart.boxes { buf.set_style(c.place(b), Style::default().bg(color(inks.p.bg))); }
     for stop in c.chart.stops.iter().chain(&c.chart.again).filter(|s| seen(s.top, s.top + s.high)) {
         if let Some(k) = &stop.head {
             key_sign(buf, c.cell(k.at.x, k.at.y), c.area, k, h);

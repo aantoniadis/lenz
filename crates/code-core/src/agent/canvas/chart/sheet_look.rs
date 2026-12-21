@@ -1,6 +1,7 @@
 //! Sheet: a canvas read from the top, as a page. Stops that follow each other in one declaration of a file share a figure:
-//! its name and file, then each stop's code with its note beside it from its first line on (Docco's rule); narrow, each note
-//! comes under its code. A way from one figure to the next is a track with its words; the other ways are rows under the note
+//! its name and file, then each stop's code with its note beside it from its first line on (Docco's rule). The code is one box
+//! while its lines follow each other and each note ends beside them; a longer note ends the box, and the code goes on under it.
+//! Narrow, each note comes under its code. A way from one figure to the next is a track with its words; the other ways are rows under the note
 //! of the stop they leave. Nothing is cut: values and code wrap, and a long range says how many of its lines it leaves out.
 use std::collections::{BTreeMap, HashSet};
 
@@ -46,8 +47,12 @@ impl Page<'_> {
         let figures = self.figures(&shown);
         let mut chart = Chart { sheet: true, ground: [0., wide], ..Chart::default() };
         let mut y = TOP[c];
+        // Lines that follow each other, one stop's after another's.
+        let follows = |a: &Code, b: &Code| a.parts.last().zip(b.parts.first()).is_some_and(|(a, b)| a.first + a.lines.len() as u32 == b.first);
         for (n, figure) in figures.iter().enumerate() {
             let code = self.code(figure);
+            // Where the stop before ended, when its code goes on in this one's.
+            let mut seam = None;
             let next = figures.get(n + 1).and_then(|f| f.first()).copied();
             for (i, &row) in figure.iter().enumerate() {
                 let (last, after) = (i + 1 == figure.len(), figure.get(i + 1).copied());
@@ -55,15 +60,28 @@ impl Page<'_> {
                 let onward: Vec<usize> = ways.iter().filter(from).filter(|w| last && Some(w.2) == next).map(|w| w.0).collect();
                 // To the next stop of its figure, a way Lenz finds goes without words.
                 let also: Vec<(usize, usize)> = ways.iter().filter(from).filter(|w| !onward.contains(&w.0) && !(Some(w.2) == after && self.sure(w.0) == Sure::Confirmed)).map(|w| (w.0, w.2)).collect();
-                let mut out = StopBox { row, top: y, ..StopBox::default() };
+                let mut out = StopBox { row, top: seam.take().unwrap_or(y), ..StopBox::default() };
                 let mut pen = Pen::new(s, self.m, cols.code[0], cols.whole, y);
                 if n == 0 && i == 0 { pen.text(Face::Small, Tone::Soft, &self.fact(&shown, &ways)); pen.y += APART[c]; }
                 if i == 0 { self.head(row, &mut pen); }
-                y = self.sheet_body(row, code.get(i), &also, &cols, pen, &mut out);
-                y = if onward.is_empty() { y + if last { FIGURES[c] } else { APART[c] } } else { self.arrow(&onward, y, &mut out, &mut chart) };
-                out.high = y - out.top;
+                let (end, fits) = self.sheet_body(row, code.get(i), &also, &cols, pen, &mut out);
+                let on = fits.filter(|_| code.get(i).zip(code.get(i + 1)).is_some_and(|(a, b)| follows(a, b)));
+                y = match on {
+                    // The next stop's first line comes right after this one's last; its band starts there.
+                    Some(at) => { seam = Some(at + s.code); at }
+                    None if onward.is_empty() => end + if last { FIGURES[c] } else { APART[c] },
+                    None => self.arrow(&onward, end, &mut out, &mut chart),
+                };
+                out.high = seam.unwrap_or(y) - out.top;
                 chart.stops.push(out);
             }
+        }
+        // The code's boxes lie under all stops, one where the code goes on: a stop off screen keeps that of the next.
+        for stop in &mut chart.stops {
+            stop.plates.retain(|(a, plate)| *plate != Plate::Code || {
+                match chart.boxes.last_mut() { Some(b) if b.x == a.x && b.w == a.w && a.y <= b.y + b.h => b.h = b.h.max(a.y + a.h - b.y), _ => chart.boxes.push(*a) }
+                false
+            });
         }
         let right = if cols.two { cols.note[0] + cols.note[1] } else { cols.code[0] + cols.whole };
         (chart.text, chart.high) = ([cols.code[0], right], y);
@@ -153,8 +171,8 @@ impl Page<'_> {
     }
 
     /// A stop's code with its number beside it, and its note: beside the code from its first line, else under it. Where the
-    /// stop ends.
-    fn sheet_body(&self, row: usize, code: Option<&Code>, also: &[(usize, usize)], cols: &Cols, mut pen: Pen<'_>, out: &mut StopBox) -> f32 {
+    /// stop ends, and where the next stop's code may go on in the same box: its note ends beside the code, a row before it does.
+    fn sheet_body(&self, row: usize, code: Option<&Code>, also: &[(usize, usize)], cols: &Cols, mut pen: Pen<'_>, out: &mut StopBox) -> (f32, Option<f32>) {
         let (view, s, c) = (self.view, self.s, usize::from(self.s.cells));
         pen.end_row();
         let (top, placed) = (pen.y, view.place(row).is_some());
@@ -188,8 +206,9 @@ impl Page<'_> {
         self.note(row, (tone, plate), also, &mut pen, out);
         pen.end_row();
         let end = pen.y.max(below);
+        let fits = placed && cols.two && code.is_some_and(|code| code.more == 0 && !code.parts.is_empty()) && pen.y + APART[c] <= below - s.code;
         (out.pieces, out.plates) = (pen.pieces, pen.plates);
-        end
+        (end, fits.then_some(below - 2. * s.code))
     }
 
     /// The code the agent wrote for a stop, which is in no file yet.
