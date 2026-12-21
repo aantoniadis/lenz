@@ -579,8 +579,9 @@ menus (View, Editor Appearance), switches every canvas; Lenz keeps the choice, a
   the code goes on under it. Code the agent plans is under it, marked **Not written yet**. A way to the next piece is an arrow with what the agent
   says about it; other ways are lines under the note: **Also goes to**, with **(only the agent says so)** where Lenz cannot
   confirm it.
-- **Notes** stand beside their code from 900 pixels or 130 columns on, else under it. Each has its tags, its value whole and,
-  on the stop you are on, **Go to Code**.
+- **Notes** stand beside their code from 900 pixels or 130 columns on, else under it. Each has its tags and its value whole;
+  the stop you are on has **Go to Code** at the right of its name, where every note keeps room for it, so a step moves
+  nothing on the page.
 - **Keys and presses** are those of Lines, but nothing opens or closes: Space does nothing and Expand All is not there. A step
   scrolls to its stop and fills its number; a press on another stop goes to it.
 - Now and After switch at once, in both.

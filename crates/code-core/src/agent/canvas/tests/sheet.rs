@@ -293,3 +293,26 @@ fn sheet_keeps_a_function_in_one_box_while_its_notes_fit() {
     let narrow = sheet(&twin("Takes the items."), 640., &Pixels);
     assert_eq!(narrow.boxes.len(), 2);
 }
+
+#[test]
+fn sheet_steps_move_nothing() {
+    for (wide, m) in [(1060., &Pixels as &dyn Measure), (170., &Columns), (640., &Pixels), (80., &Columns)] {
+        let mut v = paid();
+        v.step(Step::First);
+        let mut seen = None;
+        loop {
+            let c = sheet(&v, wide, m);
+            let bands: Vec<(usize, f32, f32)> = c.stops.iter().map(|s| (s.row, s.top, s.high)).collect();
+            if let Some(before) = &seen { assert_eq!(before, &(bands.clone(), c.boxes.clone()), "{wide}: a step to {} moves nothing", v.at()); }
+            // Go to Code stands at the right of the first row of the note of the stop the user is on.
+            let here = stop(&c, v.at());
+            if let Some(go) = here.controls.iter().find(|c| c.1 == "Go to Code").map(|c| c.2) {
+                let title = here.pieces.iter().find(|p| p.text == v.title(here.row) && p.face != Face::Code).expect("its title").area;
+                let middle = |a: Area| a.y + a.h / 2.;
+                assert!((middle(go) - middle(title)).abs() <= 1. && title.x + title.w < go.x && go.x + go.w <= c.text[1] + 0.01, "{wide}: {go:?} beside {title:?}");
+            }
+            seen = Some((bands, c.boxes.clone()));
+            if !v.step(Step::Next) { break; }
+        }
+    }
+}

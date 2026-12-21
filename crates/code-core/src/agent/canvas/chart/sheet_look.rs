@@ -31,6 +31,9 @@ const NEAR: u32 = 3;
 /// Where the code and the notes start and how wide they are; `whole` from the code's start to the page's end.
 struct Cols { code: [f32; 2], note: [f32; 2], two: bool, whole: f32 }
 
+/// A line of code and its colours.
+type Line = (String, Vec<(Range<usize>, Capture)>);
+
 /// A stop's lines of its figure, each part lines that follow each other, and how many lines of its range show nowhere.
 #[derive(Default)]
 struct Code { parts: Vec<Snippet>, more: u32 }
@@ -127,7 +130,7 @@ impl Page<'_> {
         let view = self.view;
         let own = |row: usize| view.snippets.iter().find(|sn| sn.row == row && !sn.drawn && !sn.lines.is_empty());
         let least = figure.iter().filter_map(|row| own(*row)).map(|sn| sn.cut).min().unwrap_or(0);
-        let mut lines: BTreeMap<u32, (String, Vec<(Range<usize>, Capture)>)> = BTreeMap::new();
+        let mut lines: BTreeMap<u32, Line> = BTreeMap::new();
         for sn in figure.iter().filter_map(|row| own(*row)) {
             let more = sn.cut - least;
             for (i, text) in sn.lines.iter().enumerate() {
@@ -224,11 +227,23 @@ impl Page<'_> {
     /// its ways go.
     fn note(&self, row: usize, (tone, plate): (Tone, Plate), also: &[(usize, usize)], pen: &mut Pen<'_>, out: &mut StopBox) {
         let (view, s) = (self.view, self.s);
+        // Go to Code stands at the right of the first row, on the middle of its title. Every stop with code keeps its room
+        // there, so a step moves nothing.
+        let (label, full) = ("Go to Code", pen.w);
+        let (y, h) = (pen.y + (s.row(Face::Title) - s.row(Face::Button)) / 2., s.row(Face::Button));
+        let go = view.place(row).map(|_| (self.m.width(Face::Button, label) + s.icon + 2. * s.button).min(full / 3.));
+        if let Some(w) = go { pen.w = full - w - s.gap[0]; }
         pen.beside(Face::Tag, tone, "", &(row + 1).to_string(), Some(plate), usize::MAX);
         self.heading(row, pen);
         if let Some(tag) = view.stop(row).and_then(|stop| tag(stop.change)) { pen.beside(Face::Tag, Tone::Ink, "", tag, Some(Plate::Tag), usize::MAX); }
         if view.node(row).is_some_and(|n| n.kind == Kind::Data) { pen.beside(Face::Tag, Tone::Ink, "", "Data", Some(Plate::Tag), usize::MAX); }
         if self.asked(row) { pen.beside(Face::Tag, Tone::Ground, "", "You asked here", Some(Plate::Asked), usize::MAX); }
+        if let Some(w) = go {
+            pen.high = pen.high.max(y + h - pen.y);
+            pen.end_row();
+            pen.w = full;
+            if row == view.at { out.controls.push((CommandId::OpenCanvasCode, label, Area { x: pen.x + full - w, y, w, h })); }
+        }
         self.told(row, "", pen);
         self.on_lines(row, pen, out);
         self.words(row, pen);
@@ -248,7 +263,6 @@ impl Page<'_> {
             pen.rows(Face::End, 0., s.row(Face::End), &[(Tone::Soft, &lead), (Tone::Ink, &format!("{} {}", to + 1, view.title(to))), (Tone::Soft, why)], &[]);
             out.back.push((Area { x: pen.x, y: from, w: pen.w, h: pen.y - from }, to));
         }
-        if row == view.at { self.go_to_code(row, pen, out); }
     }
 
     /// Each line of a map a stop is on, in its colour and by its name.
