@@ -141,7 +141,8 @@ fn a_long_line_of_code_goes_on_further_in() {
     let c = chart(&v, 560., &Sheet::window(1.), &Pixels);
     let code: Vec<_> = c.stops.iter().flat_map(|s| &s.pieces).filter(|p| p.face == Face::Code && p.tone == Tone::Code).collect();
     let (first, rest) = (code[0], &code[1..code.len() - 1]);
-    assert!(!rest.is_empty() && rest.iter().all(|p| p.area.x > first.area.x && p.area.y > first.area.y), "{code:?}");
+    let further = first.area.x + Pixels.width(Face::Code, "      ");
+    assert!(!rest.is_empty() && rest.iter().all(|p| (p.area.x - further).abs() < 0.5 && p.area.y > first.area.y), "two spaces past its own indent: {code:?}");
     assert_eq!(code.last().map(|p| (p.text.as_str(), p.area.x)), Some(("end", first.area.x)), "the next line starts where lines start");
     assert_eq!(code.iter().map(|p| p.text.trim()).collect::<Vec<_>>().join(" "), format!("{} end", line.trim()), "nothing is lost");
 }

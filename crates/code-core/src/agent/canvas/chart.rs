@@ -484,7 +484,8 @@ impl<'a> Pen<'a> {
     /// A line of code from `indent` on; where it is too long for its row, it goes on two spaces further in.
     fn code(&mut self, indent: f32, line: &str, spans: &[(Range<usize>, Capture)]) {
         self.end_row();
-        let (high, hang) = (self.s.row(Face::Code), 2. * self.m.width(Face::Code, " "));
+        let own = &line[..line.len() - line.trim_start().len()];
+        let (high, hang) = (self.s.row(Face::Code), (self.m.width(Face::Code, own) + 2. * self.m.width(Face::Code, " ")).min((self.w - indent) / 2.));
         let mut start = 0;
         loop {
             let (x, room) = if start == 0 { (self.x + indent, self.w - indent) } else { (self.x + indent + hang, self.w - indent - hang) };
