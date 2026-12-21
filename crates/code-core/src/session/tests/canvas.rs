@@ -152,6 +152,32 @@ fn a_canvas_is_saved_as_a_file() {
 }
 
 #[test]
+fn sheet_loads_every_shown_stop() {
+    let mut f = drawn(vec![priced("price", PRICED)]);
+    let rows = |s: &Session| seen(s).snippets().iter().map(|c| c.row).collect::<Vec<_>>();
+    settle(&mut f.s, |s| !rows(s).is_empty());
+    assert_eq!(rows(&f.s), [2], "Lines: only the stop the user is on");
+    f.s.dispatch(Command::SetCanvasSheet(true));
+    settle(&mut f.s, |s| rows(s).len() > 1);
+    assert_eq!(rows(&f.s), [0, 1, 2, 3], "Sheet: each stop in a file, and the code the agent wrote");
+    run(&mut f.s, CanvasCommand::Hide);
+    settle(&mut f.s, |s| rows(s).len() < 4);
+    assert_eq!(rows(&f.s), [0, 1, 3], "a hidden one has none");
+}
+
+#[test]
+fn sheet_does_not_open_or_close_stops() {
+    let mut f = drawn(vec![priced("price", PRICED)]);
+    assert_eq!((f.s.disabled(CommandId::CanvasToggleStop), f.s.disabled(CommandId::CanvasExpandAll)), (None, None));
+    f.s.dispatch(Command::SetCanvasSheet(true));
+    let why = Some("Sheet shows every stop whole");
+    assert_eq!((f.s.disabled(CommandId::CanvasToggleStop), f.s.disabled(CommandId::CanvasExpandAll)), (why, why));
+    let open = seen(&f.s).at();
+    run(&mut f.s, CanvasCommand::Toggle);
+    assert!(seen(&f.s).is_open(open), "nothing closes");
+}
+
+#[test]
 fn an_open_stop_has_the_lines_of_its_value_in_colours() {
     let mut canvas = priced("price", PRICED);
     canvas["canvas"]["nodes"][2]["value"] = json!(r#"{items: [{sku: "tea", qty: 2}, {sku: "cup", qty: 1}], total: 16.5}"#);

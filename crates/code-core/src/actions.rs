@@ -315,6 +315,7 @@ impl Session {
             CommandId::StickyScroll => Command::SetStickyScroll(!state.sticky_scroll()),
             CommandId::Breadcrumbs => Command::SetBreadcrumbs(!state.breadcrumbs()),
             CommandId::Animations => Command::SetAnimations(!state.animations()),
+            CommandId::CanvasSheet => Command::SetCanvasSheet(!state.canvas_sheet()),
             CommandId::HierarchyMarkers => Command::SetHierarchyMarkers(!state.hierarchy_markers()),
             CommandId::Outline => Command::Outline,
             CommandId::RerunSearch => Command::RerunSearch,
@@ -727,7 +728,7 @@ impl CommandId {
             Self::CloseAllTabs | Self::CloseOtherTabs | Self::CloseTabsLeft | Self::CloseTabsRight | Self::PinTab => return G::Tabs,
             Self::CompareWith | Self::CompareSelected | Self::CompareSaved | Self::CloseSavedComparison => return G::Compare,
             Self::SplitRight | Self::SplitDown | Self::Unsplit | Self::FocusOtherPane | Self::MoveTabToOtherPane | Self::ToggleExplorer | Self::WidenExplorer | Self::NarrowExplorer | Self::TallerResults | Self::ShorterResults | Self::EnlargeFirstPane | Self::EnlargeSecondPane | Self::ToggleActivityLog | Self::CopyActivityLog | Self::ClearActivityLog => return G::Layout,
-            Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::HierarchyMarkers | Self::FileIcons | Self::Animations | Self::ImageSource | Self::MarkdownSource | Self::PreviewBeside => return G::Appearance,
+            Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::HierarchyMarkers | Self::FileIcons | Self::Animations | Self::CanvasSheet | Self::ImageSource | Self::MarkdownSource | Self::PreviewBeside => return G::Appearance,
             Self::Collapse | Self::Expand | Self::CollapseAll | Self::ExpandAll | Self::CollapseCommentsImports => return G::Folding,
             Self::DocumentationOnHover | Self::AutoCompletion | Self::InlayTypes | Self::InlayParameters | Self::SemanticHighlighting => return G::Hints,
             Self::LocateFile | Self::RunExplorerTests | Self::CopyExplorerName | Self::CopyExplorerFullPath | Self::CopyExplorerRelativePath | Self::CopyExplorerEntry | Self::PasteExplorerEntry | Self::CancelExplorerCopy | Self::ExplorerHistory | Self::RenameExplorerEntry | Self::MoveExplorerEntry | Self::DeleteExplorerEntry | Self::DeleteExplorerPermanently | Self::RestoreDeleted | Self::FoldersFirst | Self::AllByName | Self::AlwaysSelectOpenedFile => return G::Explorer,
@@ -759,7 +760,7 @@ impl CommandId {
             | Self::ResolveExternalChange => G::File,
             Self::StartClaudeCode | Self::StartPi | Self::StartAgent | Self::ShowAgentPanel | Self::MoveAgentPanel | Self::AgentPanelLeft | Self::AgentPanelRight | Self::AgentPanelBottom | Self::WidenAgentPanel | Self::NarrowAgentPanel | Self::FocusAgent | Self::AskClaudeAboutThis | Self::AskClaudeAboutEntry | Self::ShowTerminal | Self::NewTerminal | Self::FocusTerminal | Self::FocusEditor | Self::SendSelectionToTerminal | Self::PasteTerminalPath | Self::CloseTerminal | Self::StopTerminal | Self::RenameTerminal | Self::RestartTerminal | Self::NextTerminal | Self::PreviousTerminal | Self::CopyTerminalSelection | Self::FindTerminal | Self::ToggleActivityLog | Self::CopyActivityLog | Self::ClearActivityLog | Self::StatusDetails | Self::RelativeLineNumbers | Self::SoftWrap | Self::StickyScroll | Self::Breadcrumbs | Self::HierarchyMarkers | Self::Outline
             | Self::Collapse | Self::Expand | Self::CollapseAll | Self::ExpandAll | Self::CollapseCommentsImports
-            | Self::DocumentationOnHover | Self::AutoCompletion | Self::FileIcons | Self::Animations | Self::InlayTypes | Self::InlayParameters | Self::SemanticHighlighting
+            | Self::DocumentationOnHover | Self::AutoCompletion | Self::FileIcons | Self::Animations | Self::CanvasSheet | Self::InlayTypes | Self::InlayParameters | Self::SemanticHighlighting
             | Self::CsvTable | Self::CsvHeader | Self::CsvFilter | Self::CsvSort | Self::CsvClearFilter | Self::CsvMoveLeft | Self::CsvMoveRight | Self::CsvDropColumn | Self::CsvEditCell
             | Self::ImageSource | Self::MarkdownSource | Self::PreviewBeside | Self::ToggleExplorer | Self::LocateFile | Self::NewExplorerFile | Self::NewExplorerFolder
             | Self::CopyExplorerName | Self::CopyExplorerFullPath | Self::CopyExplorerRelativePath | Self::CopyExplorerEntry | Self::PasteExplorerEntry | Self::CancelExplorerCopy | Self::ExplorerHistory | Self::RunExplorerTests
@@ -809,7 +810,7 @@ impl CommandId {
     pub fn is_ai(self) -> bool {
         matches!(self, Self::StartClaudeCode | Self::StartPi | Self::StartAgent | Self::ShowAgentPanel | Self::MoveAgentPanel | Self::AgentPanelLeft | Self::AgentPanelRight | Self::AgentPanelBottom | Self::WidenAgentPanel | Self::NarrowAgentPanel | Self::FocusAgent | Self::AskClaudeAboutThis | Self::AskClaudeAboutEntry
             | Self::CanvasFirst | Self::CanvasBack | Self::CanvasNext | Self::CanvasLast | Self::CanvasToggleStop | Self::CanvasHideStop | Self::CanvasOnlyLine | Self::CanvasShowAll | Self::CanvasExpandAll | Self::CanvasSwitchState
-            | Self::GoToCanvas | Self::OpenCanvasCode | Self::ShowInFiles | Self::ShowAsCanvas | Self::CloseWalkthrough | Self::ShowValue | Self::Animations)
+            | Self::GoToCanvas | Self::OpenCanvasCode | Self::ShowInFiles | Self::ShowAsCanvas | Self::CloseWalkthrough | Self::ShowValue | Self::Animations | Self::CanvasSheet)
     }
 
     /// Lenz commands whose chords still run while the terminal has the keys; every other key goes to its program.

@@ -144,6 +144,27 @@ fn animations_are_a_setting_of_the_app_that_has_them() {
     assert!(!again.state().animations());
 }
 
+#[test]
+fn canvases_show_as_lines_until_sheet_is_chosen() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = session(d.path());
+    let id = CommandId::CanvasSheet;
+    assert!(s.state().hidden(id), "without AI Features there are no canvases");
+    s.state.settings.ai_features = true;
+    let on = |s: &Session| s.actions().iter().find(|a| a.id == id).and_then(|a| a.on);
+    assert_eq!((id.label(), id.group(), s.disabled(id), s.state().canvas_sheet(), on(&s)), ("Show Canvases as Sheet", crate::actions::CommandGroup::Appearance, None, false, Some(false)));
+    assert_eq!(s.action(id), crate::actions::CatalogAction::Command(Command::SetCanvasSheet(true)));
+    s.dispatch(Command::SetCanvasSheet(true));
+    assert_eq!((s.state().canvas_sheet(), on(&s)), (true, Some(true)));
+    let saved = d.path().join("state/lenz-code/settings.json");
+    settle(&mut s, |_| std::fs::read_to_string(&saved).is_ok_and(|text| text.contains("\"canvas_sheet\": true") || text.contains("\"canvas_sheet\":true")));
+    drop(s);
+    let mut again = session(d.path());
+    assert!(again.state().canvas_sheet(), "kept");
+    again.dispatch(Command::SetCanvasSheet(false));
+    assert!(!again.state().canvas_sheet());
+}
+
 /// The checkout's map as it is now, and nothing planned.
 fn plain_map() -> serde_json::Value {
     let mut plain = checkout();

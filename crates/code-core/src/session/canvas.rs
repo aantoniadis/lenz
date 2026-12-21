@@ -177,7 +177,8 @@ impl Session {
         let Some(view) = (if self.state.walk_meant() { self.state.walk_view() } else { self.state.canvas() }) else { return Some(NO_CANVAS) };
         match command {
             CanvasCommand::Step(step) => view.leads(step).is_none().then_some(match step { Step::First | Step::Back => "This is the first stop", Step::Next | Step::Last => "This is the last stop" }),
-            CanvasCommand::Select(_) | CanvasCommand::Toggle | CanvasCommand::ExpandAll => None,
+            CanvasCommand::Select(_) => None,
+            CanvasCommand::Toggle | CanvasCommand::ExpandAll => (self.state.canvas_sheet() && !self.state.walk_meant()).then_some("Sheet shows every stop whole"),
             CanvasCommand::Hide => view.alone().then_some("The last stop stays"),
             CanvasCommand::OnlyLine => (!view.others()).then_some("There is only one line"),
             CanvasCommand::ShowAll => (view.hidden() == 0 && !view.stepping()).then_some("Nothing is hidden"),
@@ -431,8 +432,8 @@ impl Session {
             let spans = self.colours(view.paints(), of, text, || (language(), all.clone().collect()), asks);
             Snippet::new(row, 1, 0..0, &lines, &all.map(|n| spans.get(&n).cloned().unwrap_or_default()).collect::<Vec<_>>())
         };
-        let (mut snippets, mut values) = (Vec::new(), Vec::new());
-        for row in (0..view.rows()).filter(|row| view.is_open(*row) && !view.is_hidden(*row)) {
+        let (mut snippets, mut values, sheet) = (Vec::new(), Vec::new(), self.state.canvas_sheet());
+        for row in (0..view.rows()).filter(|row| (sheet || view.is_open(*row)) && !view.is_hidden(*row)) {
             if let Some(text) = view.spread(row) { values.push(own(row, &text, Text::Value(row), &|| near(row), &mut asks)); }
             let drawn = view.node(row).and_then(|n| n.code.as_ref()).map(|c| (c.text.trim_end_matches('\n'), &c.language));
             // What the file says, and then what the agent would write.
