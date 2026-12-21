@@ -7308,6 +7308,7 @@ impl Session {
             Command::SetCanvasSheet(on) => {
                 self.state.settings.canvas_sheet = on;
                 // Sheet shows the code of every stop.
+                #[cfg(feature = "ai")]
                 for drawn in &mut self.state.drawn { drawn.view.want_code(); }
                 self.save_settings();
                 Effect { repaint: true, copy: None, ..Effect::default() }
