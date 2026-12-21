@@ -458,7 +458,7 @@ under way is left alone, and the status bar keeps `Claude: new Walkthrough`, or 
 menus, does it for the canvas in front, else for the one drawn last. Both adapters show the same, from the same core:
 
 - **At the code.** Each step's number stands beside its line, the one you are on filled; the line down to the next step is
-  strong where you have been and solid where Lenz finds the call in the code, else hollow. An arrow goes to the line a step
+  strong where you have been and solid where Lenz finds the call in the code or none is needed (it runs on in one function), else hollow. An arrow goes to the line a step
   ends at, and a button after the line (`3 in pricing.py`) to a step in another file. The explorer counts the steps of each
   file (`4 steps`). An edit moves the marks with their lines; a step whose code is no longer what was told says
   **Changed since**.

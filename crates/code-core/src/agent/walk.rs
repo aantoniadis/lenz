@@ -39,7 +39,8 @@ pub fn file_walk(view: &CanvasView, file: &str) -> FileWalk {
 /// other files.
 fn lines_from(view: &CanvasView, file: &str, row: usize, walk: &mut FileWalk) {
     let Some((_, from)) = place(view, row) else { return };
-    let solid = |edge: usize| view.marks().solid.get(edge).copied().unwrap_or(false);
+    // A way that needs no call is as sure as one that has it: a line in the file, never a hollow one.
+    let solid = |edge: usize| [&view.marks().solid, &view.marks().runs].iter().any(|all| all.get(edge).copied().unwrap_or(false));
     let (mut next, mut jumps): (BTreeMap<usize, bool>, BTreeMap<usize, String>) = Default::default();
     // By the step come to: whether all ways to it are confirmed, and whether it is behind a step in another file.
     let (mut seen, mut left) = (HashSet::new(), vec![(row, true, false)]);
@@ -209,6 +210,15 @@ mod tests {
         // One way that is confirmed all along is enough.
         let both = file_walk(&view(nodes(), &[("a", "b"), ("b", "c"), ("c", "d"), ("d", "e"), ("b", "e")], |i| i != 2), "a.rs");
         assert_eq!(both.ways.iter().map(|w| (w.from, w.to, w.solid)).collect::<Vec<_>>(), [(0, 3, true), (3, 8, true)]);
+    }
+
+    #[test]
+    fn a_way_that_runs_on_in_one_function_is_no_hollow_line() {
+        let canvas = Canvas { nodes: vec![step("a", "a", at("a.rs", 1)), step("b", "b", at("a.rs", 4))], edges: vec![Edge { from: "a".into(), to: "b".into(), ..Edge::default() }], ..Canvas::default() };
+        let mut checked = Checked::default();
+        checked.runs = vec![true];
+        let v = CanvasView::new(std::sync::Arc::new(canvas.clone()), lines::layout(&canvas), marks(&canvas, &checked));
+        assert_eq!(file_walk(&v, "a.rs").ways.iter().map(|w| w.solid).collect::<Vec<_>>(), [true], "it needs no call, as the canvas draws it thin");
     }
 
     #[test]
