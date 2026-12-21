@@ -584,7 +584,7 @@ pub mod canvas_demo {
     }
 }
 
-/// `line` has `words` whole: not as part of a longer name.
+/// `line` has `words` whole: not as part of a longer name. A match starts and ends on character boundaries.
 fn has_word(line: &str, words: &str) -> bool {
     let name = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     !words.trim().is_empty() && line.match_indices(words).any(|(at, _)| !name(line[..at].chars().next_back()) && !name(line[at + words.len()..].chars().next()))
