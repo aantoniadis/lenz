@@ -175,13 +175,12 @@ fn what_is_known_so_far_stands_apart_from_its_head() {
     let first = pieces[head + 1..].iter().find(|p| p.text != told.text).unwrap();
     assert_eq!(first.area.y - pieces[head].area.y - pieces[head].area.h, 6.);
     // In a terminal too, where it fits beside the heading.
-    for cols in [60.] {
-        let c = chart(&v, cols, &Sheet::cells(), &Columns);
-        let pieces: Vec<_> = c.stops.iter().flat_map(|s| &s.pieces).collect();
-        let head = pieces.iter().find(|p| p.text == "So far").expect("So far");
-        let told = pieces.iter().find(|p| p.text == "what is known at this stop").unwrap_or_else(|| panic!("{cols} columns: {pieces:?}"));
-        assert!(told.area.x + told.area.w <= head.area.x + cols && told.area.y == head.area.y, "{cols} columns: {told:?}");
-    }
+    let cols = 60.;
+    let c = chart(&v, cols, &Sheet::cells(), &Columns);
+    let pieces: Vec<_> = c.stops.iter().flat_map(|s| &s.pieces).collect();
+    let head = pieces.iter().find(|p| p.text == "So far").expect("So far");
+    let told = pieces.iter().find(|p| p.text == "what is known at this stop").unwrap_or_else(|| panic!("{cols} columns: {pieces:?}"));
+    assert!(told.area.x + told.area.w <= head.area.x + cols && told.area.y == head.area.y, "{cols} columns: {told:?}");
 }
 
 /// The most lines side by side fit a narrow pane, and a drawing with one more is refused.

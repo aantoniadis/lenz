@@ -133,7 +133,7 @@ fn walk_140_columns() {
  How checkout works  Step 2 of 5                                                                  Previous   Next   Show as Canvas   Close
      1     ▾def checkout(cart):
      2  1  ▾    if not cart.items:                                                                       1 An empty cart leaves here
-     3  ┇╰▸         return None
+     3  ┃╰▸         return None
      4  2       total = price(cart.items)   3 in pricing.py                                              2 The cart is priced
      5  4       paid = charge(cart.card, total)                                                          The card is charged with the
      6  ┆       save(cart, paid)                                                                         whole total, after the price is
@@ -156,7 +156,7 @@ fn walk_80_columns() {
    long.py         │ How checkout works  Step 2 of 5   Previous   Next   Close
    pricing.py    1 │     1     ▾def checkout(cart):
                    │     2  1  ▾    if not cart.items:
-                   │     3  ┇╰▸         return None
+                   │     3  ┃╰▸         return None
                    │     4  2       total = price(cart.items)  3 in pricing.py
                    │     5  4       paid = charge(cart.card, total)
                    │     6  ┆       save(cart, paid)
@@ -185,7 +185,7 @@ fn walk_30_columns() {
  How checkout wo…  ‹   ›   ×
      1     ▾def checkout(cart
      2  1  ▾    if not cart.i
-     3  ┇╰▸         return No
+     3  ┃╰▸         return No
      4  2       total = price
      5  4       paid = charge
      6  ┆       save(cart, pa

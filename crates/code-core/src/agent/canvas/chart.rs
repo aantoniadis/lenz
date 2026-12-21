@@ -248,6 +248,9 @@ pub struct Sheet {
 }
 
 impl Sheet {
+    /// From a stop's number to its text: past the open stop's card, which in a terminal is only a colour it may touch.
+    fn before_card(&self) -> f32 { self.card[0] + if self.cells { 0. } else { self.sign_gap } }
+
     /// The window, where the editor's font is `zoom` times its default size.
     pub fn window(zoom: f32) -> Sheet {
         Sheet { zoom, cells: false, lane: 60., step: 32., step_least: 12., text: 40., edge: 30., room: 240., room_least: 24., right: 32., most: 1180., two: 840., side: 320., side_gap: 40.,
@@ -680,7 +683,7 @@ impl<'a> Page<'a> {
         let right = side.map_or(width - s.right, |side| side - s.side_gap);
         let lanes = view.layout.wide.saturating_sub(1) as f32;
         // Lines number their stops in a column of their own before the text, where the text keeps its least room.
-        let gutter = if view.layout.map.is_none() { m.width(Face::Small, &view.rows().to_string()) + s.sign_gap } else { 0. };
+        let gutter = if view.layout.map.is_none() { m.width(Face::Small, &view.rows().to_string()) + s.before_card() } else { 0. };
         let free = right - s.lane - s.text - gutter - s.room;
         let step = if lanes * s.step > free { let step = (free / lanes).clamp(s.step_least, s.step); if s.cells { step.floor() } else { step } } else { s.step };
         let gutter = if s.lane + lanes * step + s.text + gutter + s.room_least <= right { gutter } else { 0. };
@@ -852,7 +855,7 @@ impl<'a> Page<'a> {
         if self.numbered {
             let (n, face) = (view.number(row).to_string(), if end { Face::EndTitle } else if view.title_is_code(row) { Face::Name } else { Face::Title });
             let y = top + s.above + (s.row(face) - s.row(Face::Small)) / 2.;
-            pen.piece(self.left - s.sign_gap - self.m.width(Face::Small, &n), if s.cells { y.floor() } else { y }, Face::Small, Tone::Soft, &n, Vec::new());
+            pen.piece(self.left - s.before_card() - self.m.width(Face::Small, &n), if s.cells { y.floor() } else { y }, Face::Small, Tone::Soft, &n, Vec::new());
         }
         let tag = tag(stop.change);
         if let Some(tag) = tag.filter(|_| !end) { pen.beside(Face::Tag, Tone::Ink, "", tag, Some(Plate::Tag), usize::MAX); }

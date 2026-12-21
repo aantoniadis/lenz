@@ -299,6 +299,7 @@ fn every_stop_has_its_number_beside_it() {
             let (n, at, title) = number(s).unwrap_or_else(|| panic!("stop {} has its number", s.row));
             assert_eq!(n, v.number(s.row).to_string());
             assert!(at.x > s.mark.area.x + s.mark.area.w && at.x + at.w < title.x, "between its circle and its name: {at:?} {:?} {title:?}", s.mark.area);
+            assert!(s.card.is_none_or(|card| at.x + at.w <= card.x), "before the open stop's card: {at:?} {:?}", s.card);
         }
     }
 }
