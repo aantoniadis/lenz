@@ -39,9 +39,11 @@ type Line = (String, Vec<(Range<usize>, Capture)>);
 struct Code { parts: Vec<Snippet>, more: u32 }
 
 impl Page<'_> {
-    pub(super) fn sheet(self, wide: f32) -> Chart {
+    pub(super) fn sheet(mut self, wide: f32) -> Chart {
         let (view, s, c) = (self.view, self.s, usize::from(self.s.cells));
         let cols = self.cols(wide);
+        // The page ends where its notes do: arrow words and the key stay on it.
+        self.end = cols.code[0] + cols.whole;
         let shown: Vec<usize> = (0..view.rows()).filter(|row| !view.is_hidden(*row)).collect();
         let row_of: HashMap<&str, usize> = shown.iter().filter_map(|row| Some((view.node(*row)?.id.as_str(), *row))).collect();
         // By edge: from and to, both in sight. Ways that end early or go back are told as Lines tells them.
@@ -82,11 +84,12 @@ impl Page<'_> {
         // The code's boxes lie under all stops, one where the code goes on: a stop off screen keeps that of the next.
         for stop in &mut chart.stops {
             stop.plates.retain(|(a, plate)| *plate != Plate::Code || {
-                match chart.boxes.last_mut() { Some(b) if b.x == a.x && b.w == a.w && a.y <= b.y + b.h => b.h = b.h.max(a.y + a.h - b.y), _ => chart.boxes.push(*a) }
+                // A value's box in the notes may lie between two of the code's.
+                match chart.boxes.iter_mut().rev().find(|b| b.x == a.x && b.w == a.w) { Some(b) if a.y <= b.y + b.h => b.h = b.h.max(a.y + a.h - b.y), _ => chart.boxes.push(*a) }
                 false
             });
         }
-        let right = if cols.two { cols.note[0] + cols.note[1] } else { cols.code[0] + cols.whole };
+        let right = self.end;
         (chart.text, chart.high) = ([cols.code[0], right], y);
         chart.page = (!s.cells).then_some(Area { x: PAD[0] - EDGE, y: 0., w: right - PAD[0] + 2. * EDGE, h: y });
         self.sheet_key(&shown, &ways, &mut chart);
@@ -100,7 +103,8 @@ impl Page<'_> {
         if wide < TWO[c] { return Cols { code: [code, whole], note: [code, whole], two: false, whole }; }
         let free = whole - GAP[c];
         let w = if s.cells { (free - 45.).clamp(50., 80.) } else { (free - 300.).clamp(340., 600.) };
-        Cols { code: [code, w], note: [code + w + GAP[c], (free - w).min(NOTES[c])], two: true, whole }
+        let note = [code + w + GAP[c], (free - w).min(NOTES[c])];
+        Cols { code: [code, w], note, two: true, whole: note[0] + note[1] - code }
     }
 
     /// Rows that follow each other further down one declaration of one file, or without names near each other. A stop with code
@@ -190,7 +194,8 @@ impl Page<'_> {
             }
             if let Some(more) = code.map(|code| code.more).filter(|more| *more > 0) { pen.text(Face::Small, Tone::Soft, &format!("and {more} more lines")); }
         }
-        self.drawn(row, &mut pen);
+        // A stop in no file shows the agent's code under its note.
+        if placed { self.drawn(row, &mut pen); }
         pen.end_row();
         let below = pen.y;
         let here = row == view.at;
@@ -207,6 +212,7 @@ impl Page<'_> {
             (false, _) => (cols.code[0], cols.whole, below),
         };
         self.note(row, (tone, plate), also, &mut pen, out);
+        if !placed { self.drawn(row, &mut pen); }
         pen.end_row();
         let end = pen.y.max(below);
         let fits = placed && cols.two && code.is_some_and(|code| code.more == 0 && !code.parts.is_empty()) && pen.y + APART[c] <= below - s.code;
@@ -294,7 +300,8 @@ impl Page<'_> {
         for edge in edges { let says = self.says(*edge); if !says.is_empty() && !said.contains(&says) { said.push(says); } }
         let said = said.join(", ");
         if !said.is_empty() {
-            let (at, room) = (x + if s.cells { 2. } else { 14. }, chart.wide.max(self.end) - x);
+            let at = x + if s.cells { 2. } else { 14. };
+            let room = self.end - at;
             let mut pen = Pen::new(s, m, at, room, words);
             pen.text(Face::Small, Tone::Soft, &said);
             out.pieces.append(&mut pen.pieces);

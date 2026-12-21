@@ -316,3 +316,51 @@ fn sheet_steps_move_nothing() {
         }
     }
 }
+
+#[test]
+fn sheet_stays_on_its_page_in_a_wide_pane() {
+    let mut canvas = paper();
+    canvas.nodes.iter_mut().find(|n| n.id == "rate").unwrap().text = Some("From the tax table of the country the order ships to. ".repeat(8));
+    canvas.edges.iter_mut().find(|e| e.from == "check" && e.to == "price").unwrap().label = Some("has items that can be sold, ".repeat(9));
+    let mut v = view_of(canvas);
+    let snippets = filled(view_of(paper())).snippets().to_vec();
+    v.fill(snippets, Vec::new(), Vec::new());
+    for (wide, m) in [(1400., &Pixels as &dyn Measure), (2400., &Pixels), (80., &Columns), (200., &Columns)] {
+        let c = sheet(&v, wide, m);
+        let right = c.page.map_or(wide, |p| p.x + p.w);
+        let areas = c.stops.iter().flat_map(|s| s.pieces.iter().map(|p| p.area).chain(s.plates.iter().map(|p| p.0)).chain(s.controls.iter().map(|c| c.2))).chain(c.boxes.iter().copied());
+        for a in areas { assert!(a.x + a.w <= right + 0.01 && a.x + a.w <= wide + 0.01, "{wide}: {a:?} past the page's end {right}"); }
+    }
+}
+
+#[test]
+fn sheet_puts_a_planned_stops_code_under_its_note() {
+    let mut v = view_of(paper());
+    let rate = row(&v, "rate");
+    let mut snippets = filled(view_of(paper())).snippets().to_vec();
+    snippets.push(Snippet { drawn: true, ..Snippet::new(rate, 1, 0..0, &["rate = table[country]".into()], &[]) });
+    v.fill(snippets, Vec::new(), Vec::new());
+    for (wide, m) in [(1060., &Pixels as &dyn Measure), (640., &Pixels), (80., &Columns)] {
+        let c = sheet(&v, wide, m);
+        let s = stop(&c, rate);
+        let code = s.pieces.iter().find(|p| p.face == Face::Code && p.text.contains("table[country]")).expect("its code").area;
+        assert!(title_top(&v, s) < code.y, "{wide}: the code comes under the stop's name");
+        let planned = s.pieces.iter().find(|p| p.text == "Not written yet").expect("its label").area;
+        assert!(title_top(&v, s) < planned.y && planned.y < code.y, "{wide}");
+    }
+}
+
+#[test]
+fn sheet_keeps_one_box_beside_a_value_in_full() {
+    let mut v = filled(view_of(serde_json::from_value(json!({ "title": "Checkout", "nodes": [
+        { "id": "start", "title": "items", "at": { "file": "shop/pay.py", "lines": [2, 10], "name": "pay" } },
+        { "id": "check", "title": "check(items)", "at": { "file": "shop/pay.py", "lines": [11, 14], "name": "pay" } }] })).unwrap()));
+    let lines: Vec<String> = ["[\"tea\",", " \"mug\"]"].map(str::to_owned).to_vec();
+    let snippets = v.snippets().to_vec();
+    v.fill(snippets, vec![Snippet::new(0, 1, 0..0, &lines, &[])], Vec::new());
+    let c = sheet(&v, 1060., &Pixels);
+    assert!(stop(&c, 0).pieces.iter().any(|p| p.text.contains("tea")), "the value shows in full");
+    let code = |a: &Area| a.x < 100.;
+    assert_eq!(c.boxes.iter().filter(|a| code(a)).count(), 1, "one box of code: {:?}", c.boxes);
+    for (a, b) in c.boxes.iter().zip(c.boxes.iter().skip(1)) { assert!(a.x != b.x || a.y + a.h <= b.y, "{a:?} and {b:?} overlap"); }
+}
