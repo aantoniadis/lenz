@@ -194,7 +194,7 @@ impl Graph {
     /// parts from.
     fn tidy(self, asked: Option<usize>, weight: &dyn Fn(usize) -> f64) -> Graph {
         let (of, runs) = self.runs(asked, weight);
-        let mut t = Tidy { graph: &self, of: &of, runs: &runs, seen: vec![false; of.len()], put: vec![false; of.len()], order: vec![] };
+        let mut t = Tidy { graph: &self, of: &of, runs: &runs, seen: vec![false; of.len()], put: vec![false; of.len()], order: vec![], waits: vec![] };
         if let Some(trunk) = runs.first() { for s in &trunk.stops { t.emit(*s); } }
         for i in 0..of.len() { t.emit(i); }
         let order = t.order;
@@ -220,7 +220,8 @@ impl Walk<'_> {
     }
 }
 
-struct Tidy<'a> { graph: &'a Graph, of: &'a [usize], runs: &'a [Run], seen: Vec<bool>, put: Vec<bool>, order: Vec<usize> }
+/// `waits`: the side lines that come after a stop the document lists before them, which is not placed yet.
+struct Tidy<'a> { graph: &'a Graph, of: &'a [usize], runs: &'a [Run], seen: Vec<bool>, put: Vec<bool>, order: Vec<usize>, waits: Vec<usize> }
 
 impl Tidy<'_> {
     fn emit(&mut self, i: usize) {
@@ -231,15 +232,28 @@ impl Tidy<'_> {
         self.order.push(i);
         self.put[i] = true;
         let runs = self.runs;
-        for run in runs.iter().skip(1).filter(|r| r.to.is_none()) {
-            let after = match run.stops.iter().position(|s| *s == i) { Some(k) => k + 1, None if run.from == Some(i) => 0, None => continue };
+        let waited = std::mem::take(&mut self.waits);
+        for (k, run) in runs.iter().enumerate().skip(1).filter(|(_, r)| r.to.is_none()) {
+            let after = match run.stops.iter().position(|s| *s == i) {
+                Some(k) => k + 1,
+                None if run.from == Some(i) => 0,
+                None if waited.contains(&k) => run.stops.iter().position(|s| !self.put[*s]).unwrap_or(run.stops.len()),
+                None => continue,
+            };
             for s in &run.stops[after..] {
                 // It goes on only while every stop that leads into it is placed; what waits comes with the rest.
                 if !self.graph.ways.iter().all(|w| w.to != *s || self.put[w.from]) { break; }
+                // A stop the document lists before it comes first.
+                let at = self.graph.order[*s];
+                if (0..self.put.len()).any(|p| !self.put[p] && self.graph.order[p] < at && !run.stops.contains(&p)) { self.waits.push(k); break; }
                 self.emit(*s);
             }
         }
+        for k in waited { if !self.waits.contains(&k) && self.runs[k].stops.iter().any(|s| !self.put[*s]) && !self.seen_all(k) { self.waits.push(k); } }
     }
+
+    /// Every stop of the side line `k` is on its way to its row.
+    fn seen_all(&self, k: usize) -> bool { self.runs[k].stops.iter().all(|s| self.seen[*s]) }
 }
 
 fn meet(x: &Run, y: &Run) -> bool {

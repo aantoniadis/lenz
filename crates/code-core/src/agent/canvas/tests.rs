@@ -119,6 +119,19 @@ fn every_stop_shows_once_and_every_way_goes_down() {
 }
 
 #[test]
+fn stops_keep_the_order_the_agent_gives_them() {
+    // After an event, three listeners; the last says all of them ran.
+    let listeners = whole(&graph(5, &[(0, 1), (1, 2), (1, 3), (1, 4)]), "listeners");
+    assert_eq!(listeners.order, [0, 1, 2, 3, 4]);
+    // A check whose way on comes after what its event sets off.
+    let after = whole(&graph(6, &[(0, 1), (1, 2), (2, 3), (3, 4), (0, 5)]), "after the event");
+    assert_eq!(after.order, [0, 1, 2, 3, 4, 5]);
+    // Where the agent lists a side line first, it still comes right below where it parts.
+    let first = whole(&graph(4, &[(0, 1), (0, 2), (2, 3)]), "side line first");
+    assert_eq!(first.order, [0, 1, 2, 3]);
+}
+
+#[test]
 fn an_early_end_is_folded_under_its_check() {
     let mut canvas = graph(5, &[(0, 1), (1, 2), (0, 3), (1, 4)]);
     (canvas.nodes[3].kind, canvas.nodes[4].kind) = (Kind::Note, Kind::Note);
