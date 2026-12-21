@@ -181,7 +181,7 @@ fn sheet_also_rows_go_to_their_stop() {
     let price = stop(&c, row(&v, "price"));
     assert!(says(&c, row(&v, "price")).contains("Also passed to 5 total"), "{}", says(&c, row(&v, "price")));
     assert!(price.back.iter().any(|b| b.1 == row(&v, "total")), "a press goes there");
-    assert!(says(&c, row(&v, "cart")).contains("Also goes to 2 check(cart) (only the agent says so)"), "{}", says(&c, row(&v, "cart")));
+    assert!(says(&c, row(&v, "cart")).contains("Also goes to 2 check(cart) (not confirmed)"), "{}", says(&c, row(&v, "cart")));
     let charge = stop(&c, row(&v, "charge"));
     assert!(says(&c, row(&v, "charge")).contains("back to 2, check(cart)"), "a way back as Lines tells it: {}", says(&c, row(&v, "charge")));
     assert!(charge.back.iter().any(|b| b.1 == row(&v, "check")));
@@ -195,7 +195,7 @@ fn sheet_key_explains_what_shows() {
     assert_eq!(c.key.first().map(|k| k.sign), Some(Sign::Number));
     assert!(words.contains(&"A stop: the same number on its code and its note"), "{words:?}");
     assert!(words.iter().any(|w| w.starts_with("Data: a table, file or service")), "rate is data: {words:?}");
-    assert!(words.contains(&"e.g.: the agent's example"));
+    assert!(words.contains(&"e.g.: from the agent, not seen in a run"));
     assert!(!words.iter().any(|w| w.starts_with("Changed since")), "nothing changed");
 }
 

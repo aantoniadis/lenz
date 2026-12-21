@@ -233,9 +233,9 @@ fn a_way_back_is_told_where_it_starts_and_not_drawn() {
 fn the_key_names_the_lines_and_the_signs_that_are_there() {
     let mut d = plan();
     let key = |v: &CanvasView| laid(v, 1060.).key.iter().map(|k| k.text.text.clone()).collect::<Vec<_>>();
-    assert_eq!(key(&d.view), ["Order", "Money", "Receipt", "You are here", "Stop", "Data", "Lines meet", "Only the agent says so"]);
+    assert_eq!(key(&d.view), ["Order", "Money", "Receipt", "You are here", "Stop", "Data", "Lines meet", "Lenz could not confirm it"]);
     assert!(d.show(1));
-    assert_eq!(key(&d.view)[3..], ["You are here", "Stop", "Data", "Lines meet", "Only the agent says so", "Planned"]);
+    assert_eq!(key(&d.view)[3..], ["You are here", "Stop", "Data", "Lines meet", "Lenz could not confirm it", "Planned"]);
     let c = laid(&d.view, 1060.);
     assert_eq!(c.key.iter().take(3).map(|k| k.sign).collect::<Vec<_>>(), [0, 1, 2].map(|hue| Sign::Line { hue: Some(hue), again: false }));
     // A way on none of the named lines is another colour, and more lines than there are colours look different again.

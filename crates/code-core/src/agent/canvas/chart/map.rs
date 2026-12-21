@@ -432,7 +432,7 @@ impl Page<'_> {
         let say = if self.s.cells { &chart.stops } else { &chart.cards };
         let value = |ran: bool| say.iter().any(|c| view.value(c.row).is_some() && view.stop(c.row).is_some_and(|s| s.from_run == ran));
         let others = [(Sign::Here, !chart.stops.is_empty()), (Sign::Stop, stops(&|s| !s.mark.square)), (Sign::Data, stops(&|s| s.mark.square)), (Sign::Meet, stops(&|s| s.mark.area.h > s.mark.area.w)), (Sign::Back, boxes().any(|s| !s.signs.is_empty())),
-            track(Sure::Confirmed), track(Sure::Said), track(Sure::Planned), (Sign::Example, value(false)), (Sign::Ran, value(true))];
+            track(Sure::Confirmed), track(Sure::Runs), track(Sure::Said), track(Sure::Planned), (Sign::Example, value(false)), (Sign::Ran, value(true))];
         let all: Vec<(Sign, String)> = lines.chain(others.into_iter().filter(|s| s.1).map(|(sign, _)| (sign, sign.words().to_owned()))).collect();
         self.key(all, chart);
     }

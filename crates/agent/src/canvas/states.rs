@@ -136,7 +136,8 @@ pub(super) fn examine(canvas: &Canvas, problems: &mut Problems) {
 impl Checked {
     /// What is known of the stage with these nodes and ways of the document ([`Stage`]).
     pub fn part(&self, nodes: &[usize], ways: &[Option<usize>]) -> Checked {
-        Checked { solid: ways.iter().map(|way| way.and_then(|i| self.solid.get(i).copied()).unwrap_or(false)).collect(), fresh: nodes.iter().map(|i| self.fresh.get(*i).copied().flatten()).collect(), pins: Vec::new() }
+        let by_way = |all: &[bool]| ways.iter().map(|way| way.and_then(|i| all.get(i).copied()).unwrap_or(false)).collect();
+        Checked { solid: by_way(&self.solid), runs: by_way(&self.runs), fresh: nodes.iter().map(|i| self.fresh.get(*i).copied().flatten()).collect(), pins: Vec::new() }
     }
 }
 

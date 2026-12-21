@@ -23,6 +23,8 @@ pub(super) mod motion;
 /// The page's measures that the core's do not have, at the editor's default font size: its left, right and top padding, the
 /// header's rows and what stands between them.
 const LEFT: f32 = 30.;
+/// How much of a line's width one that needs no call has.
+const THIN: f32 = 0.4;
 const RIGHT: f32 = 32.;
 const TOP: f32 = 22.;
 const UNDER: f32 = 12.;
@@ -456,9 +458,14 @@ pub(super) fn stroke(window: &mut Window, way: &[(f32, f32)], wide: f32, color: 
     if let Ok(path) = path.build() { window.paint_path(path, rgb(color)); }
 }
 
-/// The track of a line, `wide` across: filled where Lenz confirms the way, open where only the agent says so, and with holes
-/// where it is planned.
+/// The track of a line, `wide` across: filled where Lenz confirms the way, thin where it needs no call, open where Lenz
+/// cannot confirm it, and with holes where it is planned.
 pub(super) fn track(window: &mut Window, (x, y, w, h): (f32, f32, f32, f32), wide: f32, color: u32, sure: Sure, ground: u32) {
+    if sure == Sure::Runs {
+        let thin = wide * THIN;
+        let (x, y, w, h) = if w > h { (x, y + (h - thin) / 2., w, thin) } else { (x + (w - thin) / 2., y, thin, h) };
+        return rounded(window, x, y, w, h, thin / 2., color);
+    }
     let said = sure == Sure::Said;
     window.paint_quad(gpui::quad(rect(x, y, w, h), px(wide / 2.), rgb(if said { ground } else { color }), px(if said { wide / 4. } else { 0. }), rgb(color), BorderStyle::Solid));
     if sure != Sure::Planned { return; }
@@ -479,10 +486,10 @@ pub(super) fn holes(long: f32, wide: f32) -> impl Iterator<Item = (f32, f32)> {
 /// The ways of one line of a map that are equally sure, round where they turn: filled, open or with holes as [`track`] is.
 /// First all in the line's colour, then what is open in them, so that they are one where they part.
 fn routes(window: &mut Window, at: (f32, f32), routes: &[Route], (wide, color): (f32, u32), ground: u32, z: f32) {
-    for r in routes { route(window, at, r, wide, color, None, z); }
+    for r in routes { route(window, at, r, if r.sure == Sure::Runs { wide * THIN } else { wide }, color, None, z); }
     for r in routes {
         match r.sure {
-            Sure::Confirmed => {}
+            Sure::Confirmed | Sure::Runs => {}
             Sure::Said => route(window, at, r, wide / 2., ground, None, z),
             Sure::Planned => route(window, at, r, wide * 0.4, ground, Some([px(wide * 0.9), px(wide * 0.7)]), z),
         }

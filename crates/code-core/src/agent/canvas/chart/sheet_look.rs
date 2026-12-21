@@ -263,7 +263,7 @@ impl Page<'_> {
                 (None, Some(kind)) => format!("Also {} ", prep(kind)),
                 (None, None) => "Also goes to ".to_owned(),
             };
-            let why = match self.sure(edge) { Sure::Confirmed => "", Sure::Said => " (only the agent says so)", Sure::Planned => " (planned)" };
+            let why = match self.sure(edge) { Sure::Confirmed | Sure::Runs => "", Sure::Said => " (not confirmed)", Sure::Planned => " (planned)" };
             pen.end_row();
             let from = pen.y;
             pen.rows(Face::End, 0., s.row(Face::End), &[(Tone::Soft, &lead), (Tone::Ink, &format!("{} {}", to + 1, view.title(to))), (Tone::Soft, why)], &[]);
@@ -331,7 +331,7 @@ impl Page<'_> {
         let (view, named) = (self.view, self.view.canvas.lines.len());
         let mut signs = vec![(Sign::Number, Sign::Number.words().to_owned())];
         let value = |ran: bool| shown.iter().any(|row| view.value(*row).is_some() && view.stop(*row).is_some_and(|s| s.from_run == ran));
-        let tracks = [Sure::Confirmed, Sure::Said, Sure::Planned].into_iter().filter(|sure| chart.tracks.iter().any(|t| t.sure == *sure)).map(Sign::Track);
+        let tracks = [Sure::Confirmed, Sure::Runs, Sure::Said, Sure::Planned].into_iter().filter(|sure| chart.tracks.iter().any(|t| t.sure == *sure)).map(Sign::Track);
         let line_of = self.line_of();
         let mut lines: Vec<usize> = ways.iter().filter_map(|w| line_of.get(w.0).copied()).filter(|line| *line < named).collect();
         lines.sort_unstable();

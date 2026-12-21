@@ -215,10 +215,20 @@ impl Evidence for NoEvidence {}
 pub struct Checked {
     /// By edge: the project confirms it.
     pub solid: Vec<bool>,
+    /// By edge: not confirmed, and it needs no call: it runs on in one function, or goes back to the one that called.
+    pub runs: Vec<bool>,
     /// By node; None for one without a place.
     pub fresh: Vec<Option<Fresh>>,
     /// By node, where its lines were and what they said.
     pins: Vec<Option<Pinned>>,
+}
+
+/// What Lenz finds of a way it does not confirm.
+enum Look {
+    /// It needs no call.
+    Runs,
+    /// It leads into another function that its lines do not call: what is missing.
+    Doubt(String),
 }
 
 fn version() -> u32 { VERSION }
@@ -531,14 +541,20 @@ impl Canvas {
             let place = edge.at.as_ref().map(|at| now(at.anchor(None), check.adopt(&at.anchor(None), at.hash.as_deref()).map(|found| found.1)));
             edge.kind.is_some_and(|kind| evidence.edge(&now(a.anchor(from.symbol()), *its), &now(b.anchor(to.symbol()), *theirs), place.as_ref(), kind))
                 || to.called().is_some_and(|name| evidence.calls(place.as_ref().unwrap_or(&now(a.anchor(None), *its)), &now(b.anchor(None), *theirs), name))
-        }).collect();
-        Checked { solid, fresh, pins }
+        }).collect::<Vec<bool>>();
+        let runs = self.looked(&solid, snapshot, evidence).iter().map(|look| matches!(look, Some(Look::Runs))).collect();
+        Checked { solid, runs, fresh, pins }
     }
 
     /// The ways to look at again, each with what is missing: those that lead from one function into another one that is not
     /// named on their line, nor its type, by whose name a constructor is called. Not a way back to the function that called, and
     /// none where Lenz cannot tell the functions. What is named there is no doubt, even if Lenz cannot tell which one is meant.
     pub fn doubts(&self, checked: &Checked, snapshot: &dyn Snapshot, evidence: &dyn Evidence) -> Vec<String> {
+        self.looked(&checked.solid, snapshot, evidence).into_iter().filter_map(|look| match look { Some(Look::Doubt(said)) => Some(said), _ => None }).collect()
+    }
+
+    /// By edge, what Lenz finds of a way of the first state it does not confirm; None where it cannot tell.
+    fn looked(&self, solid: &[bool], snapshot: &dyn Snapshot, evidence: &dyn Evidence) -> Vec<Option<Look>> {
         let mut files: HashMap<&str, Option<Vec<Declared>>> = HashMap::new();
         for at in self.nodes.iter().filter_map(|n| n.at.as_ref()).chain(self.edges.iter().filter_map(|e| e.at.as_ref())) {
             files.entry(&at.file).or_insert_with(|| evidence.declared(&at.file));
@@ -550,18 +566,19 @@ impl Canvas {
         let holds = |a: &Declared, b: &Declared| a.lines.start <= b.lines.start && b.lines.end <= a.lines.end;
         let stop = |id: &str| self.nodes.iter().find(|n| n.id == id);
         let said = |node: &Node| node.title.clone().or_else(|| node.at.as_ref()?.name.clone()).unwrap_or_else(|| node.id.clone());
-        self.edges.iter().zip(&checked.solid).enumerate().filter(|(_, (edge, solid))| !**solid && self.holds(edge, 0)).filter_map(|(i, (edge, _))| {
+        self.edges.iter().enumerate().map(|(i, edge)| {
+            if solid.get(i).copied().unwrap_or(false) || !self.holds(edge, 0) { return None; }
             let (from, to) = (stop(&edge.from)?, stop(&edge.to)?);
             let (leads, next) = (edge.at.as_ref().or(from.at.as_ref())?, to.at.as_ref()?);
             from.at.as_ref()?;
             let (here, there) = (around(leads)?, around(next)??);
-            if leads.file == next.file && here.is_some_and(|here| holds(here, there) || holds(there, here)) { return None; }
+            if leads.file == next.file && here.is_some_and(|here| holds(here, there) || holds(there, here)) { return Some(Look::Runs); }
             let names = |file: &str, [start, end]: [u32; 2], name: &str| Some(span(&snapshot.text(file)?.lines().collect::<Vec<_>>(), start, end)?.iter().any(|l| parts(name).iter().any(|part| mentions(l, part))));
             let [start, end] = leads.lines;
             if names(&leads.file, leads.lines, &there.name)? { return None; }
-            if let Some(here) = here && names(&next.file, [there.lines.start, there.lines.end], &here.name)? { return None; }
+            if let Some(here) = here && names(&next.file, [there.lines.start, there.lines.end], &here.name)? { return Some(Look::Runs); }
             let which = if start == end { format!("line {start}") } else { format!("lines {start}-{end}") };
-            Some(format!("edges[{i}], {} to {}: no call of {} on {which} of {}", said(from), said(to), short_name(&there.name), leads.file))
+            Some(Look::Doubt(format!("edges[{i}], {} to {}: no call of {} on {which} of {}", said(from), said(to), short_name(&there.name), leads.file)))
         }).collect()
     }
 
@@ -849,6 +866,14 @@ def checkout(cart):
         assert_eq!(doubts(&way((cart, [13, 13]), (cart, [10, 10]))), none, "back to the function that called");
         assert_eq!(doubts(&way((cart, [10, 10]), (cart, [1, 1]))), none, "a constant is no function");
         assert_eq!(doubts_by(&way((cart, [10, 10]), (checkout, [3, 3])), &Index(files())), none, "nothing is known of that file");
+
+        // A way Lenz does not confirm that needs no call runs on: drawn thin and solid, never hollow.
+        let runs = |doc: &Json| { let canvas = checked(doc).unwrap().canvas; canvas.checked(&files(), &Known(true)).runs };
+        assert_eq!(runs(&way((cart, [5, 5]), (cart, [6, 6]))), [true], "inside one function");
+        assert_eq!(runs(&way((cart, [3, 3]), (cart, [8, 10]))), [true], "a class and its method");
+        assert_eq!(runs(&way((cart, [13, 13]), (cart, [10, 10]))), [true], "back to the function that called");
+        assert_eq!(runs(&way((cart, [5, 5]), (cart, [13, 13]))), [false], "a doubt");
+        assert_eq!(runs(&good()), [false, false], "Lenz confirms the call; the note has no code");
     }
 
     #[test]

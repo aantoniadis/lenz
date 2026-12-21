@@ -233,12 +233,12 @@ fn header(buf: &mut Buffer, controls: &mut Vec<(CommandId, Rect)>, area: Rect, (
     (Rect::new(area.x, y, area.width, area.bottom().saturating_sub(y)), switch, looks)
 }
 
-/// A cell of a line: whole where Lenz confirms the way, with gaps where only the agent says so, and heavy with one gap where it
-/// is planned.
-fn track(sure: Sure) -> &'static str { match sure { Sure::Confirmed => "│", Sure::Said => "┊", Sure::Planned => "╏" } }
+/// A cell of a line: heavy where Lenz confirms the way, light where it needs no call, with gaps where Lenz cannot confirm it,
+/// and heavy with one gap where it is planned.
+fn track(sure: Sure) -> &'static str { match sure { Sure::Confirmed => "┃", Sure::Runs => "│", Sure::Said => "┊", Sure::Planned => "╏" } }
 
 /// The same lying down, in the key and before a way that is named: upright, those of two rows would meet.
-fn lying(sure: Sure) -> &'static str { match sure { Sure::Confirmed => "─", Sure::Said => "┈", Sure::Planned => "╍" } }
+fn lying(sure: Sure) -> &'static str { match sure { Sure::Confirmed => "━", Sure::Runs => "─", Sure::Said => "┈", Sure::Planned => "╍" } }
 
 fn paint(buf: &mut Buffer, c: &CanvasGeometry, inks: &Inks, focused: bool) {
     let h = &inks.h;
@@ -310,7 +310,7 @@ fn key_sign(buf: &mut Buffer, at: Option<Position>, area: Rect, k: &KeyPart, h: 
         Sign::End | Sign::Back => cells(&[(under(k.sign == Sign::Back), h.soft)]),
         Sign::Track(sure) => cells(&[(lying(sure), h.soft); 2]),
         Sign::Line { hue, again } => cells(&[("━", line_color(h, hue, again)); 2]),
-        Sign::Paths => cells(&h.line.iter().take(2).map(|hue| ("─", *hue)).collect::<Vec<_>>()),
+        Sign::Paths => cells(&h.line.iter().take(2).map(|hue| ("━", *hue)).collect::<Vec<_>>()),
         // A hollow number, as Sheet has beside a stop's code.
         Sign::Number => for (x, sign) in (at.x..).zip([" ", "1", " "]) {
             if let Some(cell) = Some(Position { x, ..at }).filter(|at| area.contains(*at)).and_then(|at| buf.cell_mut(at)) { cell.set_symbol(sign).set_style(ink(h.ink).bg(color(tagged(h)))); }

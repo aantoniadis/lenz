@@ -66,8 +66,10 @@ pub enum Sure {
     /// It is in none of the code yet.
     #[default]
     Planned,
-    /// Only the agent says so.
+    /// Lenz finds no call for it.
     Said,
+    /// It needs no call: it runs on in one function, or goes back to the one that called.
+    Runs,
     /// Lenz finds it in the code.
     Confirmed,
 }
@@ -111,14 +113,15 @@ impl Sign {
             Sign::Several => "Paths part or meet",
             Sign::Meet => "Lines meet",
             Sign::Line { .. } => "On no named line",
-            Sign::End => "Ends here",
+            Sign::End => "Ends early",
             Sign::Back => "Goes back",
             Sign::Track(Sure::Confirmed) => "Lenz confirms it",
-            Sign::Track(Sure::Said) => "Only the agent says so",
+            Sign::Track(Sure::Runs) => "Runs on in the same function",
+            Sign::Track(Sure::Said) => "Lenz could not confirm it",
             Sign::Track(Sure::Planned) => "Planned",
             Sign::Paths => "A colour for each path",
-            Sign::Example => "e.g.: the agent's example",
-            Sign::Ran => "in a run: the agent says so",
+            Sign::Example => "e.g.: from the agent, not seen in a run",
+            Sign::Ran => "in a run: seen when the agent ran it",
             Sign::Number => "A stop: the same number on its code and its note",
             Sign::Words => "",
         }
@@ -583,7 +586,7 @@ pub fn is_code(title: &str) -> bool {
 
 fn sure(view: &CanvasView, edge: usize) -> Sure {
     let is = |all: &[bool]| all.get(edge).copied().unwrap_or(false);
-    if is(&view.marks.solid) { Sure::Confirmed } else if is(&view.marks.planned) { Sure::Planned } else { Sure::Said }
+    if is(&view.marks.solid) { Sure::Confirmed } else if is(&view.marks.planned) { Sure::Planned } else if is(&view.marks.runs) { Sure::Runs } else { Sure::Said }
 }
 
 /// A chart in the making.
@@ -669,7 +672,7 @@ impl<'a> Page<'a> {
         let value = |ran: bool| stops(&|s| self.view.value(s.row).is_some() && self.view.stop(s.row).is_some_and(|s| s.from_run == ran));
         let all = [(Sign::Here, true), (Sign::Stop, stops(&|s| !s.mark.bar && !s.mark.dot && !s.mark.square)), (Sign::Start, stops(&|s| s.mark.dot)), (Sign::Changes, stops(&|s| s.mark.square)), (Sign::Several, stops(&|s| !s.mark.bar && s.mark.area.w > s.mark.area.h)),
             (Sign::End, stops(&|s| s.mark.bar || s.signs.iter().any(|s| !s.1))), (Sign::Back, stops(&|s| s.signs.iter().any(|s| s.1))),
-            track(Sure::Confirmed), track(Sure::Said), track(Sure::Planned), (Sign::Paths, hues.any(|hue| Some(hue) != first)), (Sign::Example, value(false)), (Sign::Ran, value(true))];
+            track(Sure::Confirmed), track(Sure::Runs), track(Sure::Said), track(Sure::Planned), (Sign::Paths, hues.any(|hue| Some(hue) != first)), (Sign::Example, value(false)), (Sign::Ran, value(true))];
         let there: Vec<Sign> = all.into_iter().filter(|s| s.1).map(|s| s.0).collect();
         if there.iter().all(|s| matches!(s, Sign::Here | Sign::Stop)) { Vec::new() } else { there }
     }

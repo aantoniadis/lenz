@@ -204,13 +204,20 @@ fn key(c: &Chart) -> Vec<&'static str> { c.key.iter().map(|k| k.sign.words()).co
 fn the_key_names_what_the_drawing_shows_and_nothing_else() {
     let mut c = Checked::default();
     c.solid = vec![true; 7];
-    let stops = ["You are here", "Stop", "Starts here", "Changes a value", "Paths part or meet", "Ends here", "Goes back"];
+    let stops = ["You are here", "Stop", "Starts here", "Changes a value", "Paths part or meet", "Ends early", "Goes back"];
     let says = |c: &Checked| { let drawn = cells(&checked(shop(), c), 120); key(&drawn) };
-    let all = |ways: &[&'static str]| [&stops[..], ways, &["A colour for each path", "e.g.: the agent's example"]].concat();
+    let all = |ways: &[&'static str]| [&stops[..], ways, &["A colour for each path", "e.g.: from the agent, not seen in a run"]].concat();
     assert_eq!(says(&c), all(&["Lenz confirms it"]));
     c.solid[2] = false;
-    assert_eq!(says(&c), all(&["Lenz confirms it", "Only the agent says so"]));
-    assert_eq!(key(&cells(&view(shop()), 120)), all(&["Only the agent says so"]), "none of them confirmed");
+    assert_eq!(says(&c), all(&["Lenz confirms it", "Lenz could not confirm it"]));
+    assert_eq!(key(&cells(&view(shop()), 120)), all(&["Lenz could not confirm it"]), "none of them confirmed");
+    // A way that needs no call is thin and solid, never hollow.
+    c.runs = vec![false; 7];
+    c.runs[2] = true;
+    assert_eq!(says(&c), all(&["Lenz confirms it", "Runs on in the same function"]));
+    let drawn = cells(&checked(shop(), &c), 120);
+    assert!(drawn.tracks.iter().any(|t| t.sure == Sure::Runs) && !drawn.tracks.iter().any(|t| t.sure == Sure::Said));
+    c.runs[2] = false;
     // Every sign is as the drawing has it, and a step on the way changes nothing of the key.
     let mut v = checked(shop(), &c);
     let before = cells(&v, 120).key;
@@ -292,8 +299,8 @@ fn a_value_from_a_run_says_so() {
     let v = view(canvas.clone());
     assert_eq!((said(&v, 4)[0].as_str(), said(&v, 2)[0].as_str()), ("total  in a run: 0 → 14.4", "price  e.g. 12"));
     assert_eq!(v.chips("shop/cart.py").iter().map(|c| (c.row, c.from_run)).collect::<Vec<_>>(), [(0, false), (4, true)]);
-    assert_eq!(key(canvas), ["e.g.: the agent's example", "in a run: the agent says so"]);
-    assert_eq!(key(shop()), ["e.g.: the agent's example"]);
+    assert_eq!(key(canvas), ["e.g.: from the agent, not seen in a run", "in a run: seen when the agent ran it"]);
+    assert_eq!(key(shop()), ["e.g.: from the agent, not seen in a run"]);
 }
 
 /// A line has room for a few hundred columns: the rest of a long value costs no frame anything. It still opens in full.
@@ -444,12 +451,13 @@ fn a_stop_says_what_becomes_of_it() {
 
 #[test]
 fn a_planned_way_is_neither_confirmed_nor_told_as_fact() {
-    let key = |c: &Chart| key(c).into_iter().filter(|w| ["Lenz confirms it", "Only the agent says so", "Planned"].contains(w)).collect::<Vec<_>>();
+    let runs = "Runs on in the same function";
+    let key = |c: &Chart| key(c).into_iter().filter(|w| ["Lenz confirms it", runs, "Lenz could not confirm it", "Planned"].contains(w)).collect::<Vec<_>>();
     let sure = |c: &Chart| c.tracks.iter().map(|t| t.sure).collect::<Vec<_>>();
-    let (says, planned) = ("Only the agent says so", "Planned");
+    let (says, planned) = ("Lenz could not confirm it", "Planned");
     let mut d = split();
     let now = cells(&d.view, 120);
-    assert_eq!((sure(&now), key(&now)), (vec![Sure::Said; 2], vec![says]));
+    assert_eq!((sure(&now), key(&now)), (vec![Sure::Said, Sure::Runs], vec![runs, says]), "the way back to the function that called needs no call");
     assert!(d.show(1));
     let after = cells(&d.view, 120);
     assert_eq!((sure(&after), key(&after)), (vec![Sure::Planned; 2], vec![planned]), "add to price is there only once price is");

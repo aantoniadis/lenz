@@ -141,17 +141,17 @@ const THREE: &str = r##" What the total is made of
   Save As…
 
  ◉     qty  e.g. "3"
- │     starts here · orders.rb:3
- │
+ ┃     starts here · orders.rb:3
+ ┃
  ○     qty  e.g. "3"
- ┊     passed · cart.rb:2
- ┊
- ┊ ◉   item  e.g. nil
- ┊ ┊   starts here · orders.rb:4
- ┊ ┊
- ┊ ┊ ◉ Cart.new  e.g. #<Cart>
- ┊ ┊ ┊ starts here · orders.rb:4
- ┊ ┊ ┊
+ │     passed · cart.rb:2
+ │
+ │ ◉   item  e.g. nil
+ │ ┊   starts here · orders.rb:4
+ │ ┊
+ │ ┊ ◉ Cart.new  e.g. #<Cart>
+ │ ┊ ┊ starts here · orders.rb:4
+ │ ┊ ┊
  ●─┴─╯ @total  e.g. 6   You asked here
        assigned, merged · cart.rb:4
 
@@ -173,10 +173,10 @@ const THREE: &str = r##" What the total is made of
 
 
 
-
  ● You are here    ○ Stop    ◉ Starts here    ○─╮ Paths part or meet
- ── Lenz confirms it    ┈┈ Only the agent says so
- ── A colour for each path    e.g.: the agent's example"##;
+ ━━ Lenz confirms it    ── Runs on in the same function
+ ┈┈ Lenz could not confirm it    ━━ A colour for each path
+ e.g.: from the agent, not seen in a run"##;
 
 /// Lines that part and meet to both sides, a check that ends early, and a way back.
 const TURNS: &str = r##" Turns
@@ -218,8 +218,8 @@ const TURNS: &str = r##" Turns
 
 
  ● You are here    ○ Stop    ◉ Starts here    ○─╮ Paths part or meet
- ╴ Ends here    ↺ Goes back    ┈┈ Only the agent says so
- ── A colour for each path"##;
+ ╴ Ends early    ↺ Goes back    ┈┈ Lenz could not confirm it
+ ━━ A colour for each path"##;
 
 #[test]
 fn a_canvas_draws_its_lanes_as_a_commit_graph() {
@@ -285,7 +285,7 @@ const NOW: &str = r##" ━━ Order
 
 
  ━━ Order    ━━ Money    ━━ Receipt    ● You are here    ○ Stop    □ Data
- ┈┈ Only the agent says so    e.g.: the agent's example"##;
+ ┈┈ Lenz could not confirm it    e.g.: from the agent, not seen in a run"##;
 
 /// Ways that leave a line and come back to it, which the list names, over code that Lenz can confirm one of them in.
 const FORK: &str = r##" Fork
@@ -560,7 +560,7 @@ fn the_key_stays_at_the_foot_of_the_pane() {
     let foot = |a: &mut App, h: u16| shown(a, 160, h).last().unwrap().trim().to_owned();
     let key = "● You are here    ○ Stop    ◉ Starts here    ○─╮ Paths part or meet";
     press(&mut a, KeyCode::Char('e'));
-    assert!(foot(&mut a, 30).contains("e.g.: the agent's example"));
+    assert!(foot(&mut a, 30).contains("e.g.: from the agent, not seen in a run"));
     for code in [KeyCode::Home, KeyCode::PageDown, KeyCode::End, KeyCode::PageUp] {
         press(&mut a, code);
         let rows = shown(&mut a, 160, 30);
@@ -575,7 +575,7 @@ fn the_key_stays_at_the_foot_of_the_pane() {
     press(&mut a, KeyCode::Home);
     assert!(!shown(&mut a, 160, 12).iter().any(|row| row.contains("You are here")));
     for _ in 0..40 { press(&mut a, KeyCode::PageDown); draw(&mut a, 160, 12); }
-    assert!(foot(&mut a, 12).contains("e.g.: the agent's example"));
+    assert!(foot(&mut a, 12).contains("e.g.: from the agent, not seen in a run"));
 }
 
 #[test]

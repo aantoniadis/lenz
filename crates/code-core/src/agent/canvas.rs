@@ -172,22 +172,31 @@ impl Drawn {
     /// `6 steps`, or stops on a map, without those that only say how another one ends, and the states there are.
     pub fn steps(&self) -> String { [self.count(), self.view.states().join(" and ")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(", ") }
 
-    /// With no way between them they are notes.
+    /// Stops, as the canvas's tab counts them.
     fn count(&self) -> String {
-        let (n, what) = (self.view.rows(), if self.view.canvas.edges.is_empty() { "note" } else if self.view.canvas.shape == Shape::Map { "stop" } else { "step" });
-        format!("{n} {what}{}", if n == 1 { "" } else { "s" })
+        let n = self.view.rows();
+        format!("{n} stop{}", if n == 1 { "" } else { "s" })
     }
 
     /// What the project confirms of it, and what it lacks, with a space or a line's end around it: of the code as it is.
     fn confirmed(&self, doubts: &[String]) -> String {
-        let now = self.stages.first().map_or_else(Marks::default, |now| now.marks(&self.checked, &self.gone)).solid;
-        let (solid, ways) = (now.iter().filter(|solid| **solid).count(), now.len());
+        let now = self.stages.first().map_or_else(Marks::default, |now| now.marks(&self.checked, &self.gone));
+        let count = |all: &[bool]| all.iter().filter(|is| **is).count();
+        let (solid, runs, ways) = (count(&now.solid), count(&now.runs), now.solid.len());
+        let hollow = ways - solid - runs;
+        // As the canvas draws them: solid, thin where no call is needed, hollow where Lenz finds no call.
+        let thin = match runs { 0 => String::new(), 1 => "; 1 more runs on in one function or goes back to the one that called, as it should".into(),
+            _ => format!("; {runs} more run on in one function or go back to the one that called, as they should") };
         let confirms = match ways {
             0 => String::new(),
             _ if solid == ways => " Lenz confirms every way.".into(),
-            _ if doubts.is_empty() => format!(" Lenz confirms {solid} of {ways} ways; the others are drawn hollow. That is right where no call leads on, as between lines of one function."),
-            _ => format!(" Lenz confirms {solid} of {ways} ways. It finds no call for these. Look at each line once more, then correct it or leave it: \
-Lenz cannot see a call through a variable, an event or a framework."),
+            _ if !doubts.is_empty() => format!(" Lenz confirms {solid} of {ways} ways{thin}.{} It finds no call for these. Look at each line once more, then correct it or leave \
+it: Lenz cannot see a call through a variable, an event or a framework.", match hollow.saturating_sub(doubts.len()) {
+                0 => String::new(), 1 => " It cannot tell where one more leads.".into(), n => format!(" It cannot tell where {n} more lead."),
+            }),
+            _ if hollow == 0 => format!(" Lenz confirms {solid} of {ways} ways{thin}."),
+            _ if hollow == 1 => format!(" Lenz confirms {solid} of {ways} ways{thin}. It cannot tell where the other one leads, so it is drawn hollow."),
+            _ => format!(" Lenz confirms {solid} of {ways} ways{thin}. It cannot tell where the other {hollow} lead, so they are drawn hollow."),
         };
         // An outcome has no code; of the other stops most should lead to theirs.
         let stops = || self.view.canvas.nodes.iter().filter(|n| n.kind != Kind::Note);
@@ -229,6 +238,8 @@ pub struct Stop {
 pub struct Marks {
     /// By edge: the project confirms it.
     pub solid: Vec<bool>,
+    /// By edge: not confirmed, and it needs no call: it runs on in one function, or goes back to the one that called.
+    pub runs: Vec<bool>,
     /// By edge: it is in none of the code yet.
     pub planned: Vec<bool>,
     /// By node.
@@ -249,6 +260,7 @@ pub fn marks(canvas: &Canvas, checked: &Checked) -> Marks {
     };
     Marks {
         solid: (0..canvas.edges.len()).map(|i| checked.solid.get(i).copied().unwrap_or(false)).collect(),
+        runs: (0..canvas.edges.len()).map(|i| checked.runs.get(i).copied().unwrap_or(false)).collect(),
         planned: vec![false; canvas.edges.len()],
         stops: canvas.nodes.iter().enumerate().map(|(i, node)| Stop { changes: node.before.is_some() && node.after.is_some(), value: value(node), from_run: node.from_run, here: here((i, node)), change: Change::Same }).collect(),
     }

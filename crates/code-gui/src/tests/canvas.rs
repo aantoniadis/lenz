@@ -88,7 +88,8 @@ fn gui_a_canvas_steps_with_keys_and_mouse(cx: &mut TestAppContext) {
     let told: Vec<_> = l.chart.stops.iter().map(|s| (texts(s, Face::Name), texts(s, Face::Value), texts(s, Face::Small))).collect();
     let stop = |name: &str, value: &str, small: &str| (name.to_owned(), value.to_owned(), small.to_owned());
     assert_eq!(told[..3], [stop("params[:qty]", "\"3\"", "e.g. |starts here · orders.rb:3"), stop("qty", "\"3\"", "e.g. |passed · cart.rb:2"), stop("count", "3", "e.g. |assigned · cart.rb:3")]);
-    assert_eq!(l.chart.tracks.iter().map(|t| t.sure).collect::<Vec<_>>(), [Sure::Said, Sure::Confirmed, Sure::Said], "solid where the project says it: `params[:qty]` is no name that line 4 passes on");
+    assert_eq!(l.chart.tracks.iter().map(|t| t.sure).collect::<Vec<_>>(), [Sure::Said, Sure::Confirmed, Sure::Runs], "solid where the project says it: `params[:qty]` is no name that line 4 passes on; \
+thin within one function");
     assert!(l.chart.stops[3].card.is_some() && l.chart.stops[3].plates.iter().any(|p| p.1 == Plate::Code), "the asked stop is open, with its code");
     assert_eq!(f.view.read_with(&v, |r, _| r.status_position().1), "", "no caret, no line");
 
