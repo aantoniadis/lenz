@@ -317,7 +317,7 @@ impl CanvasLayout {
             let looks = [("Lines", !sheet), ("Sheet", sheet)].map(|(name, on)| (name, m.wide(Set::Strong, LABEL.0, name) + 2. * PAD * z, on));
             groups.push(vec![Item::Looks(looks.to_vec())]);
             let digits = "0".repeat(view.rows().to_string().len());
-            let counter = m.wide(Set::Sans, LABEL.0, &format!("Stop {digits} of {digits}"));
+            let counter = m.wide(Set::Sans, LABEL.0, &format!("{} {digits} of {digits}", view.noun()));
             groups.push(vec![Item::Button(CommandId::CanvasBack, None, view.leads(Step::Back).is_some()), Item::Said(view.counted(), counter), Item::Button(CommandId::CanvasNext, None, view.leads(Step::Next).is_some())]);
             groups.push(vec![Item::Button(CommandId::ShowInFiles, Some(CommandId::ShowInFiles.label()), near(view).is_some())]);
             // Sheet shows every stop whole.

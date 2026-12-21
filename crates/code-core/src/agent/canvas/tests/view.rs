@@ -5,7 +5,8 @@ use lenz_agent::anchor::Fresh;
 use lenz_agent::canvas::{Canvas, Checked};
 use serde_json::{Value as Json, json};
 
-use super::super::chart::{Chart, Columns, Face, Plate, Sheet, StopBox, Sure, Tone, chart};
+use super::super::chart::{Chart, Columns, Face, Plate, Sheet, StopBox, Sure, Tone, chart, sheet_look};
+use super::chart::Pixels;
 use super::super::{CanvasView, Drawn, Here, Snippet, Step, lines, marks};
 
 #[test]
@@ -283,6 +284,8 @@ fn separate_findings_are_notes_as_in_the_walkthrough() {
     let words: Vec<_> = c.key.iter().map(|k| k.text.text.as_str()).collect();
     assert!(words.contains(&"Note") && !words.contains(&"Stop"), "{words:?}");
     assert!(c.side.iter().any(|p| p.text == "Note 2"), "the side column names it so too: {:?}", c.side);
+    let sheet: Vec<_> = sheet_look(&v, 120., &Sheet::cells(), &Columns).key.into_iter().map(|k| k.text.text).collect();
+    assert!(sheet.iter().any(|w| w.starts_with("A note:")) && !sheet.iter().any(|w| w.contains("stop")), "Sheet too: {sheet:?}");
 }
 
 #[test]
@@ -294,7 +297,7 @@ fn every_stop_has_its_number_beside_it() {
     let number = |s: &StopBox| { let title = s.pieces.iter().find(|p| matches!(p.face, Face::Title | Face::Name | Face::EndTitle)).unwrap(); s.pieces.iter().find(|p| p.area.x < title.area.x && p.area.y <= title.area.y + title.area.h).map(|p| (p.text.clone(), p.area, title.area)) };
     let back = rows(&stop(&c, 5).pieces).into_iter().find(|r| r.contains("back to stop")).unwrap();
     assert!(back.contains("back to stop 2") && number(stop(&c, 1)).is_some_and(|n| n.0 == "2"), "{back}");
-    for chart in [c, chart(&v, 1100., &Sheet::window(1.), &Columns)] {
+    for chart in [c, chart(&v, 1100., &Sheet::window(1.), &Pixels)] {
         for s in &chart.stops {
             let (n, at, title) = number(s).unwrap_or_else(|| panic!("stop {} has its number", s.row));
             assert_eq!(n, v.number(s.row).to_string());

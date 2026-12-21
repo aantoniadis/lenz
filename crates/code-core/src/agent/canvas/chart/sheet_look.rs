@@ -329,7 +329,9 @@ impl Page<'_> {
     /// What the signs and words on the page mean, of those that are there.
     fn sheet_key(&self, shown: &[usize], ways: &[(usize, usize, usize)], chart: &mut Chart) {
         let (view, named) = (self.view, self.view.canvas.lines.len());
-        let mut signs = vec![(Sign::Number, Sign::Number.words().to_owned())];
+        // Separate findings are notes, as the toolbar counts them.
+        let number = if view.noun() == "Note" { "A note: the same number on its code and its text" } else { Sign::Number.words() };
+        let mut signs = vec![(Sign::Number, number.to_owned())];
         let value = |ran: bool| shown.iter().any(|row| view.value(*row).is_some() && view.stop(*row).is_some_and(|s| s.from_run == ran));
         let tracks = [Sure::Confirmed, Sure::Runs, Sure::Said, Sure::Planned].into_iter().filter(|sure| chart.tracks.iter().any(|t| t.sure == *sure)).map(Sign::Track);
         let line_of = self.line_of();
