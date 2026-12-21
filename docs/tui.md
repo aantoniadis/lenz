@@ -477,30 +477,36 @@ Parity gaps of the Walkthrough: the TUI has no circles around the numbers and no
 has the step's number before its title instead; its line for a way Lenz does not confirm is broken, not hollow; the buttons
 over the code are reached by their commands or the mouse there, where the GUI also has Tab from the breadcrumbs.
 
-**A canvas** is the same drawing in a tab of its own: the steps as stops on a line, in the order they happen. **Show as Canvas**
+**A canvas** is the same drawing in a tab of its own: the steps as stops on a line, in the order the agent gives them, each
+after the stops it comes from. **Show as Canvas**
 goes there from a Walkthrough and **Show in Files**, on the canvas, back, at the same stop. Lenz checks each drawing (its places, names and ways)
 and tells the agent what to fix, or takes it. One under the same name replaces the one there and keeps what you opened and hid. Lenz
 keeps up to 16 for the open folder, until another opens, AI Features go off or Lenz ends; save one to keep it. A new tab opens
 in the pane that already shows a canvas, so the code beside it stays, else beside the active tab; it moves, splits and closes as
 any does, and **Go to Canvas** opens a closed one again as it was.
 
-- **The lines.** The longest way is the trunk at the left, the others run beside it, at most 12. A way is solid where Lenz finds
-  the hand-off in the code and hollow (`┊` in the TUI) where only the agent says so. A
+- **The lines.** The longest way is the trunk at the left, the others run beside it, at most 12; separate findings, with no way
+  between them, stand in one column. A way is solid where Lenz finds the hand-off in the code (heavy, `┃`, in the TUI), thin
+  where it needs none because it runs on in one function or goes back to the function that called (`│`), and hollow (`┊`) where
+  Lenz cannot confirm it: it finds no call, or cannot tell. A
   call counts when it is written on something named after the type or file of the function it goes to, within them, or when that
   is the only function of its name in Lenz's index. It is a check of the text: a variable named after one type that holds another
-  can still mislead it. Steps inside one function are not calls, so ways between them stay hollow. A check that can end early is
-  closed into one row under its stop, and a loop says which stop it goes back to.
+  can still mislead it. A check that can end early is closed into one row under its stop, and a loop says which stop it goes
+  back to (`back to stop 2 (check)`). A way's condition stands under the stop it leads to, after "when" unless it says when
+  itself (`after`, `if`, `once`); where another way comes in without one, the stop shows none.
 - **The key** names the signs the drawing uses, and no others: where you are, a stop, one where a path starts, one that changes a
-  value, one where paths part or meet, where a way ends or goes back, how sure a line is, that each path has a colour of its own,
+  value, one where paths part or meet, where a way ends early or goes back, how sure a line is, that each path has a colour of its own,
   and what `e.g.` and `in a run` say. It stays at the foot of the pane; where it would take more than about a seventh of it, it
   comes after the last stop instead. Separate findings without values have none.
-- **A stop** has its name, its value and its file and line. Opened, it shows the lines of code around it in their syntax
-  colours with its own lit, the agent's words, **So far** (each name's value at this point, `5.00 → 7.00` where a stop
-  changed it) and **Go to Code**. In a pane from 840 pixels or 100 columns on, the words and So far of the stop you are on
+- **A stop** has its name, its value and its file and lines (`events.py:13–17`). Its name is in the code's face where it reads
+  as code or its own line has it word for word, else in the text's. Opened, it shows the lines of code around it in their
+  syntax colours with its own lit, a line too long for its row going on further in, the agent's words, **So far** (each name
+  once, with its value at this point, `5.00 → 7.00` where a stop changed it, a long value breaking only between its items;
+  none where it would only repeat the stop's own value, or for separate findings) and **Go to Code**. In a pane from 840 pixels or 100 columns on, the words and So far of the stop you are on
   stand in a column at the right instead. **Changed since** marks a stop whose code was edited, **Not found** one whose code is
   gone. Of lines that stood twice in their file Lenz does not take the other for the edited one.
-- **A value** is the agent's example (`e.g. 18.00`), or one the agent says a run printed (`in a run: 18.00`). Lenz cannot check
-  that, and the key says so. Lenz tells the agent to ask you which of the two you want before it runs any of
+- **A value** is the agent's example (`e.g. 18.00`, "from the agent, not seen in a run"), or one the agent says a run printed
+  (`in a run: 18.00`, "seen when the agent ran it"). Lenz cannot check that, and the key says so. Lenz tells the agent to ask you which of the two you want before it runs any of
   your code, once in a conversation; say it in your question ("with real values", "without running it") and it need not ask. An open stop shows a list or map of more than 40 columns with a line for each
   entry, in the code's colours; where the stop changed it, what it was comes first, then `→` and what it is.
 - **In the code**, the line of the stop you are on is lit across its width, on every row when it wraps, with **▶** in the
@@ -577,7 +583,7 @@ menus (View, Editor Appearance), switches every canvas; Lenz keeps the choice, a
   lines lit and numbered; a stop shows its line and two around it, or up to nine lines of its range and how many more there
   are. The code is one box while its lines follow each other and each note ends beside them; a longer note ends the box, and
   the code goes on under it. Code the agent plans is under it, marked **Not written yet**. A way to the next piece is an arrow with what the agent
-  says about it; other ways are lines under the note: **Also goes to**, with **(only the agent says so)** where Lenz cannot
+  says about it; other ways are lines under the note: **Also goes to**, with **(not confirmed)** where Lenz cannot
   confirm it.
 - **Notes** stand beside their code from 900 pixels or 130 columns on, else under it. Each has its tags and its value whole;
   the stop you are on has **Go to Code** at the right of its name, where every note keeps room for it, so a step moves
