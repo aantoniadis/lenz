@@ -113,7 +113,7 @@ medians were **2.33/10.45 ms**; see [validation results and frontend measurement
   Claude Code or pi in a panel at the left, the right or the bottom of the window, ask "how does checkout work? show me", and the steps appear in your files, with a note beside
   each, or as a canvas in a tab of its own, which you can save as a file and open again. Ask for a plan before a change, and the canvas switches between the code now and after it. Where several things travel through the code, such as an order and its money, the canvas is a map with a line for each. A way between two steps is solid where Lenz finds it in the code, thin where it
   stays in one function, and hollow where no call is found. Values stand at the end of their lines; a press opens a long list or map with a line for each entry. The agent hears what you select, the errors and which files have unsaved edits. See the
-  [guide](docs/tui.md#ai-features), which covers both apps.
+  [AI features guide](docs/ai.md) to turn them on and start, and the [reference](docs/tui.md#ai-features), which covers both apps.
 - **Share appearance** with Diff: theme selection, custom themes and desktop font
   preferences. Each app keeps its own documents and navigation state.
 

@@ -386,6 +386,8 @@ trust](code/providers.md#project-tools-and-folder-trust)).
 
 ## AI features
 
+To turn them on and start, see [AI features](ai.md); this is the reference for both adapters.
+
 **AI Features** (the application menu, F10 and Find Action) is the one AI setting. It is off until you turn it on, and both
 adapters read the one saved value (`ai_features` in `settings.json`). Off, it is the only AI entry anywhere: no other AI
 command is in a menu, Find Action or the shortcut list, the status bar names no agent, and Lenz opens no port, writes no file
