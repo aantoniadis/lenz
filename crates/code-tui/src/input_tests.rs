@@ -4802,7 +4802,7 @@ fn long_result_lines_show_their_match_and_a_cut_heading_ends_in_an_ellipsis() {
     a.dispatch(Command::CloseFind);
     let screen = draw_screen(&mut a, 60, 30);
     assert!(screen.contains("1  …xxxxxxxxxxxneedle tail"), "the row starts shortly before its match: {screen}");
-    assert!(screen.contains("“needle”  1 mat…  Rerun"), "a cut detail ends in … before the buttons: {screen}");
+    assert!(screen.contains("“needle”  1 match · 1…  Rerun  Collapse  ×"), "a cut detail ends in … before the buttons: {screen}");
 }
 
 #[test]
@@ -4858,8 +4858,8 @@ fn results_heading_buttons_collapse_expand_and_close() {
     assert_eq!(a.session.state().results().unwrap().rows().len(), 1, "only the folder row");
     press(&mut a, CommandId::FoldAllResults);
     assert_eq!(a.session.state().results().unwrap().rows().len(), 5);
-    press(&mut a, CommandId::CloseResults);
-    assert!(a.session.disabled(CommandId::ToggleResults).is_some(), "closed, not hidden");
+    press(&mut a, CommandId::ToggleResults);
+    assert!(a.session.state().results().is_none() && a.session.hidden_results_label().is_some(), "hidden, not lost");
 }
 
 #[test]

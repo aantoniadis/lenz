@@ -6557,6 +6557,26 @@ fn status_bar_blank_space_is_no_control_and_the_position_goes_to_a_line(cx: &mut
     assert!(f.view.read_with(&v, |r, _| matches!(r.modal, Some(Modal::StatusDetails { .. }))));
 }
 
+/// The status bar's items stay where they are while the caret moves and the file changes.
+#[gpui::test]
+fn status_bar_items_keep_their_places(cx: &mut TestAppContext) {
+    let text = format!("{}\n", "x".repeat(300)).repeat(1200);
+    let f = fixture(cx, Some(("Main.java", text.as_bytes())));
+    settle(cx, &f, active_is("Main.java"));
+    let mut v = visual(cx, &f);
+    v.simulate_resize(size(px(1000.0), px(400.0)));
+    draw(&mut v);
+    let places = |v: &VisualTestContext| f.view.read_with(v, |r, _| r.status_items().into_iter().filter(|i| i.slot != frame::Slot::Message).map(|i| (i.slot, i.bounds)).collect::<Vec<_>>());
+    let first = places(&v);
+    assert!(first.iter().any(|(slot, _)| *slot == frame::Slot::Position));
+    for (line, keys) in [(6, "end"), (888, "home"), (1111, "end")] {
+        caret_to(&f, &mut v, line);
+        v.simulate_keystrokes(keys);
+        draw(&mut v);
+        assert_eq!(places(&v), first, "at line {line}: {:?}", f.view.read_with(&v, |r, _| r.status_position().1));
+    }
+}
+
 #[gpui::test]
 fn wheel_scrolls_theme_place_and_server_dialogs_without_selecting(cx: &mut TestAppContext) {
     let text = "class Main {}\n".repeat(40);
@@ -8410,7 +8430,7 @@ fn wide_results_preview_beside_the_list_and_heading_buttons_run(cx: &mut TestApp
     draw(&mut v);
     assert_eq!(f.view.read_with(&v, |v, _| (v.panel_list_w, v.session().state().layout().results_list_permille)), (800.0, Some(667)));
     assert_eq!(f.view.read_with(&v, |v, _| v.session().state().results().unwrap().selected()), Some(0), "the drag selects no row");
-    // The heading's buttons: Collapse folds the tree, Expand unfolds it, × closes.
+    // The heading's buttons: Collapse folds the tree, Expand unfolds it, × hides the panel.
     let button = |v: &mut VisualTestContext, label: &str| f.view.read_with(v, |v, _| v.results_buttons().into_iter().find(|(_, _, l)| *l == label).unwrap().0.center());
     let at = button(&mut v, "Collapse");
     v.simulate_click(at, Modifiers::default());
@@ -8422,7 +8442,7 @@ fn wide_results_preview_beside_the_list_and_heading_buttons_run(cx: &mut TestApp
     assert_eq!(f.view.update(&mut v, |v, _| v.panel_contents(10, 0).0.len()), 5);
     let at = button(&mut v, "×");
     v.simulate_click(at, Modifiers::default());
-    assert!(f.view.read_with(&v, |v, _| v.session().disabled(CommandId::ToggleResults).is_some()), "closed, not hidden");
+    assert!(f.view.read_with(&v, |v, _| v.session().state().results().is_none() && v.session().hidden_results_label().is_some()), "hidden, not lost");
     // Narrow: the preview goes below the list again.
     f.view.update(&mut v, |v, cx| v.dispatch(Command::Search { query: "needle".into(), scope: SearchIn::Project }, cx));
     drop(v);
@@ -8567,14 +8587,14 @@ fn results_heading_stop_rerun_hide_and_back_buttons_run(cx: &mut TestAppContext)
     // Rerun asks again and finishes.
     press(cx, "Rerun");
     settle(cx, &f, |v| v.session().state().results().is_some_and(|r| r.done() && r.hits().len() == 2000));
-    // Another search, then ‹ goes back to this one; Hide leaves "Results (N)" in the status bar.
+    // Another search, then ‹ goes back to this one; × leaves "Results (N)" in the status bar.
     for q in ["absent", "needle", "need"] {
         search(cx, q);
         settle(cx, &f, |v| v.session().state().results().is_some_and(|r| r.done() && r.query() == q));
     }
     press(cx, "‹");
     assert_eq!(f.view.read_with(cx, |v, _| v.session().state().results().unwrap().query().to_owned()), "needle");
-    press(cx, "Hide");
+    press(cx, "×");
     assert!(f.view.read_with(cx, |v, _| v.session().state().results().is_none() && item(v, frame::Slot::Results).1.starts_with("Results (")));
 }
 

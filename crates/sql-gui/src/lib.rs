@@ -1048,7 +1048,7 @@ impl SqlWindow {
     /// a click beside it closes it.
     fn row_menu(&self, selected: usize, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let (name, rows) = self.sql.row_menu(self.session(cx)).unwrap_or_default();
-        let rows = rows.into_iter().map(|(c, ready)| (c.label().to_owned(), None, ready.err())).collect();
+        let rows = rows.into_iter().map(|(c, ready)| (menu_icon(&c), c.label().to_owned(), None, ready.err())).collect();
         let at = self.menu_at.unwrap_or_else(|| {
             let row = self.sql.panel().selected().unwrap_or(0).saturating_sub(self.panel_top);
             point(px(self.panel_x + 2.0 * self.tree_unit()), px(self.top_h() + self.panel_head() + self.tree_h() * (row as f32 + 1.0)))
@@ -1061,18 +1061,18 @@ impl SqlWindow {
         let session = self.session(cx);
         let s = self.sql.results(session).and_then(Results::shown);
         let name = s.and_then(|s| s.rows.columns().get(s.cursor.1)).map_or(String::new(), |c| c.name.clone());
-        let rows = sql_core::GRID_MENU.iter().map(|c| (c.label().to_owned(), c.grid_key(), self.sql.ready(c, session).err())).collect();
+        let rows = sql_core::GRID_MENU.iter().map(|c| (menu_icon(c), c.label().to_owned(), c.grid_key(), self.sql.ready(c, session).err())).collect();
         let at = self.menu_at.unwrap_or_else(|| point(px(f32::from(self.columns.bounds().origin.x) + 40.0), px(self.window_h - self.status_h() - self.pane_h + self.head_h() + 2.0 * self.grid_h())));
         self.popup_menu("grid-menu", name, rows, selected, at, palette, cx)
     }
 
-    /// A menu at `at`, kept inside the window: its title, then rows of a label, a key at the right and, dimmed, why
+    /// A menu at `at`, kept inside the window: its title, then rows of an icon's column, a label, a key at the right and, dimmed, why
     /// it cannot run now. A click beside it closes it.
     #[allow(clippy::too_many_arguments)]
-    fn popup_menu(&self, id: &'static str, title: String, rows: Vec<(String, Option<&'static str>, Option<&'static str>)>, selected: usize,
+    fn popup_menu(&self, id: &'static str, title: String, rows: Vec<MenuRow>, selected: usize,
         at: gpui::Point<gpui::Pixels>, palette: &Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         let dim = color(palette.dim);
-        let items = rows.into_iter().enumerate().map(|(i, (label, key, reason))| div()
+        let items = rows.into_iter().enumerate().map(|(i, (icon, label, key, reason))| div()
             .id((id, i))
             .debug_selector(move || format!("{id}-{i}"))
             .mx_1()
@@ -1088,13 +1088,14 @@ impl SqlWindow {
             .when(i != selected, |row| row.hover(|row| row.bg(color(palette.selected_bg))))
             .when(i == selected, |row| row.bg(color(lenz_gpui::popup::selected(palette))))
             .when(reason.is_some(), |row| row.text_color(dim))
-            .child(div().flex_1().min_w(px(0.0)).whitespace_nowrap().overflow_hidden().child(label))
+            .child(div().flex_1().min_w(px(0.0)).flex().items_center().gap(px(self.k(7.0))).whitespace_nowrap().overflow_hidden()
+                .child(div().flex_none().w(px(self.k(15.0))).text_color(dim).children(icon.map(|c| ui::glyph(&self.ui, self.k(1.0), c, 15.0)))).child(label))
             .children(key.map(|k| div().flex_none().text_color(dim).text_size(self.small()).child(k)))
             .when_some(reason, |row, why| row.tooltip(tip_view(why.to_owned(), palette)))
             .on_click(cx.listener(move |this, _, window, cx| this.command(Command::MenuPick(i), window, cx)))).collect::<Vec<_>>();
         let menu = lenz_gpui::popup::dialog(div().id(id).debug_selector(move || id.into()), palette)
             .w(px(self.k(300.0)))
-            .max_h(px(self.k(26.0) * 16.0))
+            .max_h(px((self.k(26.0) * 18.0).min(self.window_h - 16.0).max(0.0)))
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -2003,6 +2004,31 @@ pub(crate) fn boxed(d: Stateful<Div>, palette: &Palette, ready: bool, primary: b
     } else {
         d.text_color(color(ink.disabled))
     }
+}
+
+/// A popup menu's row: its icon, its label, its key, and why it cannot run.
+type MenuRow = (Option<char>, String, Option<&'static str>, Option<&'static str>);
+
+/// The icons in the grid's and the Database panel's menus: the usual actions carry one, the rest leave its column empty.
+fn menu_icon(command: &Command) -> Option<char> {
+    Some(match command {
+        Command::Copy => glyphs::COPY,
+        Command::ViewValue => glyphs::EYE,
+        Command::FilterByValue => glyphs::FILTER,
+        Command::EditCell | Command::EditConnection => glyphs::EDIT,
+        Command::InsertRow => glyphs::ADD,
+        Command::DeleteRows | Command::DeleteConnection => glyphs::TRASH,
+        Command::RevertEdits => glyphs::DISCARD,
+        Command::FollowReference => glyphs::LINK,
+        Command::ExportResult => glyphs::EXPORT,
+        Command::OpenTable => glyphs::TABLE,
+        Command::ObjectDetails => glyphs::INFO,
+        Command::NewConsole => glyphs::NEW_FILE,
+        Command::RefreshSchema => glyphs::REFRESH,
+        Command::AllowWrites => glyphs::UNLOCK,
+        Command::ReadOnly => glyphs::LOCK,
+        _ => return None,
+    })
 }
 
 /// A tooltip's builder: `text` in a small box in the dialog's colours.

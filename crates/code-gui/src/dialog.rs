@@ -71,11 +71,13 @@ impl ReaderView {
             rect(left, top, (rx + rw).clamp(left, x + w) - left, (ry + rh).clamp(top, y + h) - top)
         };
         let footer_y = (y + h - pad - footer_h).max(y);
-        let button_w = if stacked { w - 2.0 * pad } else { (w - 2.0 * pad - 12.0) / 2.0 };
+        // As wide as the longer label needs, at the right.
+        let label_w = ["Cancel", text.submit].map(|l| self.ui.width(l, popup_metrics(&self.ui).font_size, true)).into_iter().fold(0.0, f32::max);
+        let button_w = if stacked { w - 2.0 * pad } else { (label_w + 32.0).max(88.0).min((w - 2.0 * pad - 8.0) / 2.0) };
         let buttons = if stacked {
             [fit(x + pad, footer_y, button_w, button_h), fit(x + pad, footer_y + button_h + 8.0, button_w, button_h)]
         } else {
-            [fit(x + pad, footer_y, button_w, button_h), fit(x + pad + button_w + 12.0, footer_y, button_w, button_h)]
+            [fit(x + w - pad - 2.0 * button_w - 8.0, footer_y, button_w, button_h), fit(x + w - pad - button_w, footer_y, button_w, button_h)]
         };
         let body_y = (y + body_top).min(footer_y);
         let visible = (((footer_y - pad - body_y).max(0.0) / lh).floor() as usize).min(lines.len());
@@ -133,14 +135,9 @@ impl FormLayout {
                 lenz_gpui::text(window, cx, m, x + pad, y0 + self.body_y + i as f32 * pop_h(), line, if *error { p.readable_on(p.error, bg) } else { p.fg });
             }
             lenz_gpui::popup::scrollbar(window, x, y0 + self.body_y, w, self.visible as f32 * pop_h(), lenz_gpui::popup::Scrolled { total: self.lines.len(), first: self.first, visible: self.visible }, p);
-            for (i, (b, label)) in self.buttons.iter().zip([if self.inline_field { "Cancel" } else { "Cancel  Esc" }, self.text.submit]).enumerate() {
-                let (bx, by, bw, bh) = (x0 + f32::from(b.origin.x), y0 + f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
-                let hover = rect(bx, by, bw, bh).contains(&window.mouse_position());
-                let edge = if i == 1 { if self.text.destructive { p.error } else { p.accent } } else { border };
-                lenz_gpui::popup::field(window, bx, by, bw, bh, edge, if hover || i == 1 && !self.text.destructive { p.menu_selected(bg) } else { bg });
-                let shown = code_core::chrome::ellipsize(label, ((bw - 16.0) / self.char_w).max(0.0) as usize);
-                let tx = bx + ((bw - ui.width(&shown, m.font_size, false)) / 2.0).max(0.0);
-                window.with_content_mask(Some(gpui::ContentMask { bounds: rect(bx, by, bw, bh) }), |window| lenz_gpui::text(window, cx, m, tx, by + ((bh - pop_h()) / 2.0).max(0.0), &shown, if i == 1 && self.text.destructive { p.readable_on(p.error, bg) } else { p.fg }));
+            let submit = if self.text.destructive { lenz_gpui::ui::Press::Destructive } else { lenz_gpui::ui::Press::Main };
+            for (b, label, press) in [(self.buttons[0], "Cancel", lenz_gpui::ui::Press::Plain), (self.buttons[1], self.text.submit, submit)] {
+                lenz_gpui::ui::dialog_button(ui, window, cx, p, Bounds { origin: b.origin + gpui::point(px(x0), px(y0)), size: b.size }, label, m.font_size, press);
             }
         });
     }

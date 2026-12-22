@@ -437,7 +437,7 @@ fn tui_text_context_preserves_selection_and_never_leaks_menu_navigation(){
 fn tui_commit_right_click_compares_with_working_tree_and_exposes_details(){
     let dir=tempfile::tempdir().unwrap();git(dir.path(),&["init","-q"]);std::fs::write(dir.path().join("file.txt"),"head\n").unwrap();git(dir.path(),&["add","."]);git(dir.path(),&["commit","-qm","Context commit"]);std::fs::write(dir.path().join("file.txt"),"working\n").unwrap();
     let request=lenz::cli::parse(&["log".into()],dir.path()).unwrap();let mut app=App::open(request,dir.path().into());ready(&mut app);let screen=draw(&mut app,160,40);let(x,y)=locate(&screen,"Context commit");
-    app.handle(Event::Mouse(MouseEvent{kind:MouseEventKind::Down(MouseButton::Right),column:x,row:y,modifiers:KeyModifiers::NONE}));let screen=draw(&mut app,160,40);assert!(text(&screen).contains("Copy commit details"));click(&mut app,locate(&screen,"Compare with working tree"));ready(&mut app);
+    app.handle(Event::Mouse(MouseEvent{kind:MouseEventKind::Down(MouseButton::Right),column:x,row:y,modifiers:KeyModifiers::NONE}));let screen=draw(&mut app,160,40);assert!(text(&screen).contains("Copy Commit Details"));click(&mut app,locate(&screen,"Compare with working tree"));ready(&mut app);
     assert!(matches!(app.session.spec(),lenz::changeset::Spec::Git{cached:false,revs,..}if revs.len()==1));assert_eq!(app.session.document().unwrap().text(lenz::view::Side::Right),"working\n");
 }
 

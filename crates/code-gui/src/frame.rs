@@ -65,15 +65,18 @@ pub(super) struct StatusItem {
     bare: u8,
 }
 
+/// The language of a text file that has none.
+const PLAIN_TEXT: &str = "Plain Text";
+
 /// How far the status bar gives way: each step drops or shortens one more kind of item.
 const FITS: u8 = 8;
 
-/// The caret's `line:column` in words; other positions (an image's size, a preview's line) stay as they are.
+/// The caret's `line:column` or the top line of a file without one, in words; an image's size stays as it is.
 pub(super) fn position_label(at: &str) -> String {
     let (mode, place) = at.rsplit_once("  ").unwrap_or(("", at));
     match place.split_once(':').filter(|(l, c)| [l, c].iter().all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))) {
         Some((line, column)) => format!("{mode}{}Ln {line}, Col {column}", if mode.is_empty() { "" } else { "  " }),
-        None => at.to_owned(),
+        None => at.replacen("Line ", "Ln ", 1),
     }
 }
 
@@ -245,22 +248,41 @@ impl ReaderView {
         let (server, action) = self.session.language_server_control();
         if !server.is_empty() {
             use code_core::semantics::Status;
+            // What it indexes changes all the time: cut to the item's room, whole in the server's dialog.
+            let indexing = state.provider().is_some_and(|v| matches!(v.status, Status::Indexing(_)));
+            let server = if indexing { self.ui.fit(&server, small(), false, self.server_room()).into_owned() } else { server };
             let attention = state.provider().is_some_and(|v| matches!(v.status, Status::Missing(_) | Status::Failed(_)));
             right.push(item(Slot::Server, None, server, if attention { Tone::Attention } else { Tone::Quiet }, (!state.hidden(action)).then_some(action), FITS));
         }
         let position = position_label(&self.session.status_position());
+        let digit = self.widest_digit();
+        let width = |s: &str| self.ui.width(s, small(), false);
+        // The items keep their places while their texts change: each has the room of the longest text it usually shows.
+        // Only a window too narrow for the panels' switches takes that room back.
+        let tight = std::cell::Cell::new(false);
+        let room = |i: &StatusItem| match i.slot {
+            _ if tight.get() => 0.0,
+            Slot::Results => width("Results ()") + 3.0 * digit,
+            Slot::Claude => width("Agent: not connected"),
+            Slot::Server => self.server_room(),
+            Slot::Position => self.position_room(),
+            Slot::Language => ["JavaScript", "TypeScript", PLAIN_TEXT].map(width).into_iter().fold(0.0, f32::max),
+            Slot::Encoding => width("UTF-8"),
+            _ => 0.0,
+        };
         if !position.is_empty() { right.push(item(Slot::Position, None, position, Tone::Quiet, Some(CommandId::GoToLine), 6)); }
         if !plain && let Some(doc) = state.current_source().filter(|d| d.image().is_none()) {
-            if let Some(language) = doc.language() { right.push(item(Slot::Language, None, language_name(language), Tone::Quiet, None, 2)); }
+            right.push(item(Slot::Language, None, doc.language().map_or_else(|| PLAIN_TEXT.to_owned(), language_name), Tone::Quiet, None, 2));
             right.push(item(Slot::Encoding, None, doc.encoding().to_owned(), Tone::Quiet, Some(CommandId::StatusDetails), 1));
         }
         let message = self.session.status_message();
         let (k, h, y) = (ui_scale(1.0), self.status_h(), self.height - self.status_h());
         let edge = (6.0 * k).min(self.width / 2.0);
         let whole = (self.width - 2.0 * edge).max(0.0);
-        let wide = |i: &StatusItem| 14.0 * k + i.icon.map_or(0.0, |_| 14.0 * k) + if i.label.is_empty() { 0.0 } else { self.ui.width(&i.label, small(), false) + i.icon.map_or(0.0, |_| 5.0 * k) };
+        let wide = |i: &StatusItem| 14.0 * k + i.icon.map_or(0.0, |_| 14.0 * k) + if i.label.is_empty() { 0.0 } else { width(&i.label).max(room(i)) + i.icon.map_or(0.0, |_| 5.0 * k) };
         let said = if message.is_empty() { 0.0 } else { (self.ui.width(&message, small(), false) + 14.0 * k).min(180.0 * k) };
         for step in 0..FITS {
+            tight.set(step >= 4);
             for items in [&mut left, &mut right] {
                 items.retain(|i| i.drop > step);
                 for i in items.iter_mut().filter(|i| i.bare <= step) { i.label = String::new(); }
@@ -291,6 +313,19 @@ impl ReaderView {
         }
         left.append(&mut right);
         left
+    }
+
+    fn widest_digit(&self) -> f32 { ('0'..='9').map(|c| self.ui.width(c.encode_utf8(&mut [0; 4]), small(), false)).fold(0.0, f32::max) }
+
+    fn server_room(&self) -> f32 { self.ui.width("LSP indexing %…", small(), false) + 3.0 * self.widest_digit() }
+
+    /// The room of the caret's place: every line of the open file and columns to 999, whichever digits they have.
+    pub(super) fn position_room(&self) -> f32 {
+        let state = self.session.state();
+        let lines = state.active().and_then(|tab| state.view(tab.id())).map_or(0, |view| view.line_count());
+        let digits = lines.max(1000).ilog10() + 1 + 3;
+        let mode = if state.vim_status().is_some() { "VISUAL LINE  " } else { "" };
+        self.ui.width(mode, small(), false) + self.ui.width("Ln , Col ", small(), false) + digits as f32 * self.widest_digit()
     }
 
     /// One status bar item where it is drawn, and its label.
@@ -516,7 +551,8 @@ const SEARCH: &str = "Search or run a command";
 fn positions_are_said_in_words_and_languages_by_their_names() {
     assert_eq!(position_label("7:16"), "Ln 7, Col 16");
     assert_eq!(position_label("NORMAL  7:16"), "NORMAL  Ln 7, Col 16");
-    assert_eq!((position_label("640×480"), position_label("Line 3"), position_label("")), ("640×480".into(), "Line 3".into(), String::new()));
+    assert_eq!((position_label("Line 7"), position_label("NORMAL  Line 7")), ("Ln 7".into(), "NORMAL  Ln 7".into()));
+    assert_eq!((position_label("640×480"), position_label("")), ("640×480".into(), String::new()));
     use lenz_content::highlight::Language as L;
     assert_eq!([L::Rust, L::Cpp, L::JavaScript, L::Env].map(language_name), ["Rust", "C++", "JavaScript", "Env"]);
 }

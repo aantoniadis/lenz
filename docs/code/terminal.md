@@ -116,10 +116,10 @@ to use that path. File drops send the path, not file contents or unsaved edits.
 
 ## Hide, stop and close
 
-**Hide** keeps every terminal session running and draining output. Natural shell
+**Hide** (the **×** at the end of the desktop app's heading) keeps every terminal session running and draining output. Natural shell
 exit leaves the final output and exit status visible; **Restart Terminal** starts
 a new shell in that tab's initial directory. **Stop Terminal…** ends the selected
-session and keeps its last screen. **Close Terminal Tab…** removes that tab.
+session and keeps its last screen. **Close Terminal Tab…** (the **×** in the shown tab in the desktop app) removes that tab.
 
 Stopping or closing a running terminal asks first. Closing a Lenz view also asks
 about its running terminals and any unsaved drafts; Cancel keeps them. Confirmation

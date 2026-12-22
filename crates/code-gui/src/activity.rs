@@ -22,7 +22,7 @@ impl ReaderView {
         if height == 0.0 { return None; }
         let top = self.height - self.status_h() - height;
         let bounds = Bounds { origin: point(px(0.0), px(top)), size: size(px(self.width), px(height)) };
-        let buttons = self.heading_buttons(0.0, self.width, top, vec![(CommandId::CopyActivityLog, self.copy_label("Copy")), (CommandId::ClearActivityLog, "Clear"), (CommandId::ToggleActivityLog, "Hide")]);
+        let buttons = self.heading_buttons(0.0, self.width, top, vec![(CommandId::CopyActivityLog, self.copy_label("Copy")), (CommandId::ClearActivityLog, "Clear"), (CommandId::ToggleActivityLog, "×")]);
         let rows = self.session.state().activity_log_rows(self.columns(self.width - 2.0 * ui_scale(12.0)));
         let visible = ((height - tabs_h()) / line_h() + 0.01).max(0.0) as usize;
         let maximum = rows.len().saturating_sub(visible);

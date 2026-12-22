@@ -132,6 +132,28 @@ pub fn outline(window: &mut Window, x: f32, y: f32, w: f32, h: f32, radius: f32,
     ));
 }
 
+/// What a painted dialog button does: the one Enter runs, one that loses work, any other, or one that cannot run now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press { Main, Destructive, Plain, Disabled }
+
+/// Paint a dialog's button on a floating box: the main one filled, the others outlined, `label` centred at `size`.
+#[allow(clippy::too_many_arguments)]
+pub fn dialog_button(ui: &Ui, window: &mut Window, cx: &mut App, p: &Palette, b: Bounds<gpui::Pixels>, label: &str, size: f32, press: Press) {
+    let (x, y, w, h) = (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
+    let (bg, border) = p.raised();
+    let ground = if press != Press::Disabled && b.contains(&window.mouse_position()) { p.menu_selected(bg) } else { bg };
+    let (fill, edge, text) = match press {
+        Press::Main => { let (fill, text) = p.primary(); (fill, fill, text) }
+        Press::Destructive => (ground, p.error, p.readable_on(p.error, ground)),
+        Press::Plain => (ground, border, p.ink(ground).normal),
+        Press::Disabled => (ground, border, p.ink(ground).disabled),
+    };
+    let strong = press == Press::Main;
+    outline(window, x, y, w, h, 5.0, fill, edge);
+    let label = ui.fit(label, size, strong, w - 12.0);
+    ui.text(window, cx, x + ((w - ui.width(&label, size, strong)) / 2.0).max(0.0), y, h, &label, size, strong, text);
+}
+
 /// The frame's colours for one theme: text levels on the bars, and the fills of its controls.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Chrome {

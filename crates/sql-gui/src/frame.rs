@@ -131,7 +131,7 @@ impl SqlWindow {
     /// The status bar: the Database panel's switch, what is being said, a run's progress, and the caret's place.
     pub(crate) fn status_bar(&self, palette: &Palette, cx: &mut Context<Self>) -> Div {
         let (chrome, k) = (self.chrome(palette), self.k(1.0));
-        let (message, position) = self.editor.read(cx).host_status();
+        let (message, position, room) = self.editor.read(cx).host_status();
         let running = self.sql.running_status();
         let item = |id: &'static str, text: String, command: CommandId, cx: &mut Context<Self>| div().id(id).debug_selector(move || id.into()).px(px(7.0 * k)).h_full().flex().items_center()
             .min_w(px(0.0)).overflow_hidden().whitespace_nowrap().cursor_pointer().hover(|d| d.text_color(color(chrome.ink.strong))).child(div().min_w(px(0.0)).overflow_hidden().text_ellipsis().child(text))
@@ -143,7 +143,7 @@ impl SqlWindow {
             .child(div().flex().flex_1().min_w(px(0.0)).h_full()
                 .when(!message.is_empty(), |d| d.child(item("status-message", message, CommandId::StatusDetails, cx).text_color(color(chrome.ink.normal)))))
             .children(running.map(|text| div().debug_selector(|| "status-run".into()).flex_none().px(px(7.0 * k)).whitespace_nowrap().text_color(color(chrome.ink.normal)).child(text)))
-            .when(!position.is_empty(), |d| d.child(item("status-position", position, CommandId::GoToLine, cx).flex_none()))
+            .when(!position.is_empty(), |d| d.child(item("status-position", position, CommandId::GoToLine, cx).flex_none().min_w(px(room + 14.0 * k))))
     }
 
     /// The start screen, while there is no connection and no file: what to connect, or a file to open. `live`: it takes

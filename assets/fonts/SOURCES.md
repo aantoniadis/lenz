@@ -31,7 +31,7 @@ SIL Open Font License 1.1 ([notice](../../LICENSE-FONTS)). Fetched 2026-12-22 fr
 
 # Lenz Icons
 
-`LenzIcons.ttf` (SHA-256 `9acd3b77cc5aabecd76a68c85f27c3929b09961c3af056462253e9761d8c5e43`) is embedded by
+`LenzIcons.ttf` (SHA-256 `2912c208fdfad07b1bab1b20561fd10edd495f16f7fcab48b9324faaf5d96f67`) is embedded by
 `lenz_gpui::icon_font` for the windows of Lenz Diff, Lenz Code and Lenz SQL (`lenz_gpui::icons` names them), so their icons draw
 whatever fonts are installed. It is a modified subset of
 VS Code's codicons, licensed under CC BY 4.0 ([notice](../../LICENSE-FONTS)): only the glyphs Lenz draws are kept,

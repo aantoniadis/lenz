@@ -20,6 +20,9 @@ pub(super) struct Ui {
     pub explorer_drag: Option<(Arc<str>, f32, f32, bool)>,
 }
 
+/// The room of the × in the shown terminal's tab, at a 13 px font.
+const CLOSE_W: f32 = 22.0;
+
 pub(super) struct TerminalLayout {
     pub bounds: Bounds<Pixels>,
     /// The height of the heading with the tabs and the buttons.
@@ -142,22 +145,28 @@ impl ReaderView {
         let (hide, new) = match panel { Panel::Shells => (CommandId::ShowTerminal, CommandId::NewTerminal), Panel::Agents => (CommandId::ShowAgentPanel, CommandId::StartAgent) };
         let dock = (panel == Panel::Agents).then_some((CommandId::MoveAgentPanel, "Move", "⇄"));
         let signs: Vec<_> = [(CommandId::PreviousTerminal, "‹", "‹"), (CommandId::NextTerminal, "›", "›"), (new, "+", "+")].into_iter().chain(dock)
-            .chain([(CommandId::StopTerminal, "Stop", "■"), (CommandId::CloseTerminal, "×", "×"), (hide, "Hide", "–")]).map(|(id, word, sign)| (id, if words { word } else { sign })).collect();
+            .chain([(CommandId::StopTerminal, "Stop", "■"), (hide, "×", "×")]).map(|(id, word, sign)| (id, if words { word } else { sign })).collect();
         let mut buttons = self.heading_buttons(left, right, top, signs);
         for (b, ..) in &mut buttons { b.size.height = px(header); }
         // The tabs end where the first button starts.
         let right = buttons.first().map_or(right, |(b, ..)| f32::from(b.left()) - left).max(0.0);
         let active = state.active().map(|t| t.id());
         let labels: Vec<_> = state.tabs().map(|tab| if !tab.running() && !tab.status().is_empty() {format!("{} · {}",tab.title(),tab.status())} else {tab.title().into_owned()}).collect();
-        let widths: Vec<_> = labels.iter().map(|label| (self.ui.width(label, ui_size(), false) + ui_scale(20.0)).min(right.max(self.char_w))).collect();
+        let mut widths = labels.iter().map(|label| (self.ui.width(label, ui_size(), false) + ui_scale(20.0)).min(right.max(self.char_w))).collect::<Vec<_>>();
         let selected = state.tabs().position(|t| Some(t.id()) == active).unwrap_or(0);
+        // The shown tab ends in its own ×, as a file's tab does.
+        if let Some(w) = widths.get_mut(selected) { *w = (*w + ui_scale(CLOSE_W)).min(right.max(self.char_w)); }
         let end: f32 = widths.iter().take(selected + 1).sum();
         let start: f32 = widths.iter().take(selected).sum();
         let mut x = -(end - right).max(0.0).min(start);
         let tabs = state.tabs().zip(widths).zip(labels).filter_map(|((tab,width),label)| {
             let a = x.max(0.0); let b = (x + width).min(right); x += width;
             if b > a {Some((Bounds { origin: point(px(left+a),px(top)), size: size(px(b-a),px(header)) },tab.id(),label,Some(tab.id()) == active))} else {None}
-        }).collect();
+        }).collect::<Vec<_>>();
+        if let Some((b, ..)) = tabs.iter().find(|(b, _, _, on)| *on && f32::from(b.size.width) >= ui_scale(2.0 * CLOSE_W)) {
+            let w = px(ui_scale(CLOSE_W));
+            buttons.push((Bounds { origin: point(b.right() - w, b.top()), size: size(w, b.size.height) }, CommandId::CloseTerminal, "×"));
+        }
         let starts: &[CommandId] = if panel == Panel::Agents && active.is_none() { &[CommandId::StartClaudeCode, CommandId::StartPi] } else { &[] };
         let name = starts.iter().filter_map(|id| id.agent()).map(|(_, name)| lenz_content::wrap::width(name)).max().unwrap_or(0);
         let wide = (name as f32 + 4.0) * self.char_w + super::icon_w(true);

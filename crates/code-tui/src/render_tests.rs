@@ -1301,7 +1301,7 @@ fn project_results_nest_folders_share_a_line_row_and_title_the_preview() {
     let buffer = draw(&mut a, 100, 30);
     let rows: Vec<String> = text(&buffer).chars().collect::<Vec<_>>().chunks(100).map(|row| row.iter().collect()).collect();
     let header = rows.iter().position(|row| row.contains("“needle”")).expect("the header names the query");
-    assert!(rows[header].contains("2 matches") && rows[header].contains("Rerun  Collapse  Hide  ×"), "{}", rows[header]);
+    assert!(rows[header].contains("2 matches") && rows[header].contains("Rerun  Collapse  ×"), "{}", rows[header]);
     assert!(rows[header + 1].contains(" ▾ src/  2"), "{}", rows[header + 1]);
     assert!(rows[header + 2].contains("   ▾ a.rs  2"), "the file nests in its folder: {}", rows[header + 2]);
     // Both matches share their line's row: its number, the text without indentation, each match emphasized.

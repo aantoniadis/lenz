@@ -124,7 +124,7 @@ fn gui_the_agent_panel_stands_beside_the_terminal(cx: &mut TestAppContext) {
     assert_eq!(keys(&v), None);
     // With a shell beside it, its heading's buttons that are off do nothing to the shell.
     v.simulate_keystrokes("ctrl-alt-t"); draw(&mut v);
-    v.simulate_click(button(&v, Panel::Agents, CommandId::CloseTerminal), Modifiers::default()); draw(&mut v);
+    v.simulate_click(button(&v, Panel::Agents, CommandId::StopTerminal), Modifiers::default()); draw(&mut v);
     assert!(f.view.read_with(&v, |r, _| r.modal.is_none() && r.session().state().terminal().view(Panel::Shells).tabs().count() == 1));
     let start = f.view.read_with(&v, |r, _| r.terminal_layout(Panel::Agents).unwrap().start[0]);
     assert_eq!(start.1, CommandId::StartClaudeCode);

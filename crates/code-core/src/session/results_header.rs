@@ -6,7 +6,7 @@ use crate::search::{Header, ResultsKind};
 const RESULTS_HISTORY: usize = 8;
 
 /// `n` of `noun`, plural with `s` (or `es` after an `h`).
-fn count(n: usize, noun: &str) -> String {
+pub(super) fn count(n: usize, noun: &str) -> String {
     match n {
         1 => format!("1 {noun}"),
         _ if noun.ends_with('h') => format!("{n} {noun}es"),
@@ -44,7 +44,7 @@ impl Session {
     }
 
     /// The buttons at the right of the panel's heading, left to right: Stop while a search runs, Rerun, Collapse or
-    /// Expand for a tree, Hide and Close.
+    /// Expand for a tree, and × to hide the panel (its results stay; Close Results lets them go).
     pub fn results_controls(&self) -> Vec<(CommandId, &'static str)> {
         let Some(r) = self.state.results() else { return Vec::new() };
         let mut controls = Vec::new();
@@ -57,7 +57,7 @@ impl Session {
         if self.disabled(CommandId::FoldAllResults).is_none() {
             controls.push((CommandId::FoldAllResults, if r.all_folded() { "Expand" } else { "Collapse" }));
         }
-        controls.extend([(CommandId::ToggleResults, "Hide"), (CommandId::CloseResults, "×")]);
+        controls.push((CommandId::ToggleResults, "×"));
         controls
     }
 
@@ -148,7 +148,7 @@ impl Session {
             }
             ResultsKind::Counterparts => {
                 h.title = format!("Equally good matches for {}", r.query());
-                h.detail = format!("{} files", r.hits().len());
+                h.detail = count(r.hits().len(), "file");
                 h.hint = open.to_string();
             }
             ResultsKind::Tests => {

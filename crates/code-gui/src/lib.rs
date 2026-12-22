@@ -30,6 +30,7 @@ pub mod icons;
 mod preview;
 mod completion;
 mod csv;
+mod menu_icons;
 mod navigation;
 mod search;
 mod dialog;
@@ -1284,8 +1285,8 @@ impl ReaderView {
         if self.modal.is_none() { self.modal = Some(Modal::AppMenu { at: 0 }); cx.notify(); }
     }
 
-    /// What this view's status bar would say: its message and the caret's place.
-    pub fn host_status(&self) -> (String, String) { (self.session.status_message(), frame::position_label(&self.session.status_position())) }
+    /// What this view's status bar would say: its message, the caret's place and the room that place keeps.
+    pub fn host_status(&self) -> (String, String, f32) { (self.session.status_message(), frame::position_label(&self.session.status_position()), self.position_room()) }
 
     fn dispatch(&mut self, input: impl Into<code_core::session::Input>, cx: &mut Context<Self>) {
         let terminal_before = (self.session.state().terminal().focused(), self.session.state().terminal().active().map(|t| t.id()));
@@ -4980,13 +4981,13 @@ impl ReaderView {
     fn context_layout(&self) -> Option<(Bounds<Pixels>, Vec<MenuRow>)> {
         let Some(Modal::Context { entries, x, y, scroll, .. }) = &self.modal else { return None };
         let label = |e: &MenuEntry| match e {
-            MenuEntry::Command(id) => id.agent().map_or_else(|| self.ui.width(id.label(), ui_size(), false), |(_, name)| self.ui.width(name, ui_size(), false) + icon_w(true)) + self.key_hint(*id).map_or(0.0, |k| self.ui.width(&k, ui_scale(12.0), false) + ui_scale(32.0)),
+            MenuEntry::Command(id) => id.agent().map_or_else(|| self.ui.width(id.label(), ui_size(), false), |(_, name)| self.ui.width(name, ui_size(), false)) + self.key_hint(*id).map_or(0.0, |k| self.ui.width(&k, ui_scale(12.0), false) + ui_scale(32.0)),
             // With room for its chevron.
             MenuEntry::Submenu(menu) => self.ui.width(menu.label(), ui_size(), false) + ui_scale(32.0),
             MenuEntry::Back(_) | MenuEntry::Separator => self.ui.width(e.label().unwrap_or_default(), ui_size(), false),
         };
         let (from, to) = self.span();
-        let w = (entries.iter().map(label).fold(0.0, f32::max) + ui_scale(32.0)).min((to - from).max(0.0));
+        let w = (entries.iter().map(label).fold(0.0, f32::max) + context_lead(entries) + ui_scale(32.0)).min((to - from).max(0.0));
         let h = (entries.iter().map(|e| context_row_height(*e)).sum::<f32>() + 8.0).min(self.height.max(0.0));
         let left = if x + w > to { x - w } else { *x }.clamp(from, (to - w).max(from));
         let top = if y + h > self.height { y - h } else { *y }.clamp(0.0, (self.height - h).max(0.0));
@@ -6423,7 +6424,7 @@ impl ReaderView {
 
     fn modal_width(&self) -> f32 {
         if matches!(self.modal, Some(Modal::AppMenu { .. })) {
-            menu_width(self.width).min(24.0 + 24.0 * self.pop_w())
+            menu_width(self.width).min(24.0 + ui_scale(20.0) + 24.0 * self.pop_w())
         } else if matches!(self.modal, Some(Modal::Themes { .. } | Modal::StatusDetails { .. } | Modal::LanguageServer { .. })) {
             (self.width - 16.0).clamp(0.0, 600.0 * pop_scale())
         } else if matches!(self.modal, Some(Modal::Branches { .. })) {
@@ -7421,6 +7422,13 @@ impl Render for ReaderView {
         let theme_chooser = matches!(self.modal, Some(Modal::Themes { .. }));
         let branch_chooser = matches!(self.modal, Some(Modal::Branches { .. }));
         let menu_modal = matches!(self.modal, Some(Modal::AppMenu { .. } | Modal::CommandGroup { .. }));
+        // The ☰ menu's icons, by row, in the column of its settings' check marks.
+        let menu_signs: Vec<Option<char>> = match &self.modal {
+            Some(m @ (Modal::AppMenu { .. } | Modal::CommandGroup { .. })) => self.session.menu(match m { Modal::CommandGroup { group, .. } => Some(*group), _ => None }).into_iter()
+                .map(|r| match r.target { MenuTarget::Run(id) => menu_icons::command(id), MenuTarget::Group(group) if !r.label.starts_with('‹') => menu_icons::group(group), _ => None }).collect(),
+            _ => Vec::new(),
+        };
+        let menu_signed = menu_signs.iter().any(Option::is_some);
         let recent_modal = matches!(self.modal, Some(Modal::Recent { .. }));
         // Command lists with section headings: bold, a rule above each.
         let commands_modal = matches!(self.modal, Some(Modal::Commands { .. } | Modal::LanguageServer { .. }));
@@ -7436,6 +7444,7 @@ impl Render for ReaderView {
         let code_actions_frame = self.code_actions_frame(window);
         self.clamp_context();
         let context = self.context_layout().map(|(b, rows)| {
+            let lead = match &self.modal { Some(Modal::Context { entries, .. }) => context_lead(entries), _ => 0.0 };
             let at = self.modal.as_ref().map_or(0, Modal::at);
             let rows: Vec<_> = rows
                 .into_iter()
@@ -7443,12 +7452,15 @@ impl Render for ReaderView {
                 .map(|(i, (top, h, e))| match e {
                     MenuEntry::Command(id) => {
                         let (icon, label) = id.agent().map_or((None, id.label()), |(icon, name)| (Some(icons::adapt(icon)), name));
-                        (top, h, Some((icon, label, self.key_hint(id), self.session.disabled(id).is_none(), i == at, false)))
+                        (top, h, Some((icon, menu_icons::command(id), label, self.key_hint(id), self.session.disabled(id).is_none(), i == at, false)))
                     }
-                    e => (top, h, e.label().map(|l| (None, l.trim_end_matches(" ›"), None, true, i == at, matches!(e, MenuEntry::Submenu(_))))),
+                    e => (top, h, e.label().map(|l| {
+                        let (sign, opens) = match e { MenuEntry::Submenu(menu) => (menu_icons::submenu(menu), true), _ => (None, false) };
+                        (None, sign, l.trim_end_matches(" ›"), None, true, i == at, opens)
+                    })),
                 })
                 .collect();
-            (b, rows)
+            (b, lead, rows)
         });
         let (font, char_w, split_at) = (self.font.clone(), self.char_w, self.split_at);
         let results_focus = self.results_focus;
@@ -7733,7 +7745,7 @@ impl Render for ReaderView {
                             let record_problem = |bounds, color| painted_problem_bounds.borrow_mut().push((f.geom.pane, bounds, color));
                             #[cfg(not(feature = "test-support"))]
                             let record_problem = |_: Bounds<Pixels>, _: u32| {};
-                            paint_pane(window, cx, m, &palette, (x0, y0), char_w, f, preview_hover, record_problem);
+                            paint_pane(window, cx, ui, m, &palette, (x0, y0), char_w, f, preview_hover, record_problem);
                         }
                         // A canvas in the place of its pane's text.
                         #[cfg(feature = "ai")]
@@ -7852,24 +7864,16 @@ impl Render for ReaderView {
                                 }
                                 if details_modal {
                                     for (index,(b, &label)) in l.details_buttons(pop_w, &details_buttons).iter().zip(&details_buttons).enumerate() {
-                                        let (x, y) = (x0 + f32::from(b.origin.x), y0 + f32::from(b.origin.y));
-                                        let clip = Bounds { origin: gpui::point(px(x), px(y)), size: b.size };
-                                        window.with_content_mask(Some(gpui::ContentMask { bounds: clip }), |window| {
-                                            let disabled = details_disabled.as_ref().is_some_and(|d| d.get(index).copied().unwrap_or(false));
-                                            let destructive = match details_kind {
-                                                Some(Details::Close | Details::Recovered | Details::Change) => index == 1,
-                                                Some(Details::Reconcile) => matches!(index, 1 | 2),
-                                                Some(Details::Replace | Details::Terminal { .. }) => index == 0,
-                                                Some(Details::Checkout) => checkout_danger.get(index).copied().unwrap_or(false),
-                                                _ => false,
-                                            };
-                                            let primary = index == details_primary && !destructive;
-                                            let edge = if disabled { border } else if destructive { palette.error } else if primary { palette.accent } else { border };
-                                            let hover = clip.contains(&window.mouse_position());
-                                            lenz_gpui::popup::field(window, x, y, f32::from(b.size.width), f32::from(b.size.height), edge, if !disabled && (primary || hover) { palette.menu_selected(bg) } else { bg });
-                                            let shown = code_core::chrome::ellipsize(label, ((f32::from(b.size.width) - 16.0) / pop_w).max(0.0) as usize);
-                                            lenz_gpui::text(window, cx, pm, x + ((f32::from(b.size.width) - ui.width(&shown, pm.font_size, false)) / 2.0).max(8.0), y + 6.0, &shown, if disabled { palette.dim } else if destructive { palette.readable_on(palette.error, bg) } else { palette.fg });
-                                        });
+                                        let disabled = details_disabled.as_ref().is_some_and(|d| d.get(index).copied().unwrap_or(false));
+                                        let destructive = match details_kind {
+                                            Some(Details::Close | Details::Recovered | Details::Change) => index == 1,
+                                            Some(Details::Reconcile) => matches!(index, 1 | 2),
+                                            Some(Details::Replace | Details::Terminal { .. }) => index == 0,
+                                            Some(Details::Checkout) => checkout_danger.get(index).copied().unwrap_or(false),
+                                            _ => false,
+                                        };
+                                        let press = if disabled { lenz_gpui::ui::Press::Disabled } else if destructive { lenz_gpui::ui::Press::Destructive } else if index == details_primary { lenz_gpui::ui::Press::Main } else { lenz_gpui::ui::Press::Plain };
+                                        lenz_gpui::ui::dialog_button(ui, window, cx, &palette, Bounds { origin: b.origin + gpui::point(px(x0), px(y0)), size: b.size }, label, pm.font_size, press);
                                     }
                                 }
                                 for (n, (row, line, disabled)) in l.lines.iter().enumerate().skip(l.first).take(l.visible) {
@@ -7919,7 +7923,8 @@ impl Render for ReaderView {
                                     let mx = if icon.is_some() { mx + icons::SIZE + ICON_GAP } else { mx };
                                     // Settings show their state as a check mark; every command sits right of that column.
                                     if first_line && l.marks.contains(&(*row, true)) { ui.icon(window, cx, mx + 10.0, y, l.row_h, lenz_gpui::icons::CHECK, ui_scale(14.0), palette.readable_on(palette.accent, bg)); }
-                                    let mx = if l.marks.is_empty() || *row == usize::MAX { mx } else { mx + 2.0 * pop_w };
+                                    else if first_line && let Some(sign) = menu_signs.get(*row).copied().flatten() { ui.icon(window, cx, mx + 10.0, y, l.row_h, sign, ui_scale(14.0), if *disabled { palette.dim } else { palette.ink(bg).secondary }); }
+                                    let mx = if *row == usize::MAX { mx } else if menu_signed { mx + ui_scale(20.0) } else if l.marks.is_empty() { mx } else { mx + 2.0 * pop_w };
                                     // A branch row: its mark in its own colour (the current one and a star in the accent) after its
                                     // folder's indent, its name in a column of its own; a Show more row a link.
                                     let (line, mx) = match (branch_chooser && *row != usize::MAX && *row >= FINDER_HEADER_ROWS && first_line).then_some(line) {
@@ -7932,7 +7937,11 @@ impl Render for ReaderView {
                                             let at = mx + 12.0 + indent as f32 * pop_w;
                                             if !mark.is_empty() {
                                                 let tone = if matches!(mark, "●" | "★") { palette.readable_on(palette.accent, bg) } else { palette.readable_on(palette.dim, bg) };
-                                                lenz_gpui::text(window, cx, m, at, y, mark, tone);
+                                                let icon = match mark { "●" => Some(lenz_gpui::icons::CHECK), "▸" => Some(lenz_gpui::icons::CHEVRON_RIGHT), "▾" => Some(lenz_gpui::icons::CHEVRON_DOWN), "⎇" => Some(lenz_gpui::icons::GIT_BRANCH), "◆" => Some(lenz_gpui::icons::TAG), "⧉" => Some(lenz_gpui::icons::FOLDER), _ => None };
+                                                match icon {
+                                                    Some(icon) => ui.icon(window, cx, at, y, pop_h(), icon, pm.font_size + 1.0, tone),
+                                                    None => lenz_gpui::text(window, cx, m, at, y, mark, tone),
+                                                }
                                             }
                                             if mark.is_empty() && rest.starts_with("Show ") && rest.ends_with(" more…") {
                                                 lenz_gpui::text(window, cx, pm, at + 3.0 * pop_w, y, rest, palette.readable_on(palette.accent, bg));
@@ -8053,7 +8062,7 @@ impl Render for ReaderView {
                                 if let Some(reason) = reason { lenz_gpui::text(window, cx, m, mx + 2.0 * char_w, my + 2.0 + rows.len() as f32 * line_h(), reason, palette.dim); }
                             });
                         }
-                        if let Some((b, rows)) = &context {
+                        if let Some((b, lead, rows)) = &context {
                             let (mx, my, mw, mh) = (x0 + f32::from(b.origin.x), y0 + f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
                             let (bg, border) = palette.raised();
                             lenz_gpui::popup::surface(window, mx, my, mw, mh, &palette);
@@ -8063,11 +8072,12 @@ impl Render for ReaderView {
                                     let y = y0 + top;
                                     match row {
                                         None => lenz_gpui::fill(window, mx + 8.0, y + h / 2.0, (mw - 16.0).max(0.0), 1.0, border),
-                                        Some((icon, label, key, enabled, highlighted, opens)) => {
+                                        Some((icon, sign, label, key, enabled, highlighted, opens)) => {
                                             if *highlighted { lenz_gpui::popup::row(window, mx, y, mw, *h, palette.menu_selected(bg)); }
                                             if let Some(icon) = icon { paint_icon(window, cx, icon_font.as_ref(), &logos, clip, &palette, *icon, mx + ui_scale(16.0), y, *h); }
                                             let ink = palette.ink(if *highlighted { palette.menu_selected(bg) } else { bg });
-                                            ui.text(window, cx, mx + ui_scale(16.0) + self::icon_w(icon.is_some()), y, *h, label, ui_size(), false, if *enabled { ink.strong } else { ink.disabled });
+                                            if let Some(sign) = sign { ui.icon(window, cx, mx + ui_scale(13.0), y, *h, *sign, ui_scale(15.0), if *enabled { ink.secondary } else { ink.disabled }); }
+                                            ui.text(window, cx, mx + ui_scale(16.0) + lead, y, *h, label, ui_size(), false, if *enabled { ink.strong } else { ink.disabled });
                                             if let Some(key) = key { ui.text(window, cx, mx + mw - ui_scale(16.0) - ui.width(key, ui_scale(12.0), false), y, *h, key, ui_scale(12.0), false, ink.secondary); }
                                             if *opens { ui.icon(window, cx, mx + mw - ui_scale(26.0), y, *h, lenz_gpui::icons::CHEVRON_RIGHT, ui_scale(14.0), ink.secondary); }
                                         }
@@ -8246,7 +8256,7 @@ pub type PaintedScrollbar = (u8, Option<(f32, f32)>, Vec<MarkKind>);
 /// run-control and hierarchy columns, scrollbar, text rows and their marks, an image or a preview, the sticky lines,
 /// the find box and the Preview switch. Nothing outside the pane: no tab bar, breadcrumbs or status bar.
 #[allow(clippy::too_many_arguments)]
-fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_content::theme::Palette, (x0, y0): (f32, f32), char_w: f32, f: &PaneFrame, preview_hover: Option<(u8, usize)>, mut record_problem: impl FnMut(Bounds<Pixels>, u32)) {
+fn paint_pane(window: &mut Window, cx: &mut App, ui: &lenz_gpui::ui::Ui, m: Metrics<'_>, palette: &lenz_content::theme::Palette, (x0, y0): (f32, f32), char_w: f32, f: &PaneFrame, preview_hover: Option<(u8, usize)>, mut record_problem: impl FnMut(Bounds<Pixels>, u32)) {
     let g = &f.geom;
     let m = Metrics { num_w: g.gutter(), ..m };
     let text = Bounds { origin: gpui::point(px(x0) + g.text.origin.x, px(y0) + g.text.origin.y), size: g.text.size };
@@ -8384,9 +8394,7 @@ fn paint_pane(window: &mut Window, cx: &mut App, m: Metrics<'_>, palette: &lenz_
     // What floats over the text.
     window.with_content_mask(Some(gpui::ContentMask { bounds: text }), |window| {
         if let Some(b) = &f.find {
-            // The find widget's codicons from the embedded Lenz Icons, whatever fonts are installed.
-            let icons = lenz_gpui::icon_font(cx);
-            b.paint(window, cx, m, palette, gpui::point(px(x0), px(y0)), char_w, Some(&icons));
+            b.paint(window, cx, m, palette, gpui::point(px(x0), px(y0)), char_w, ui);
         }
         if let Some((b, action)) = &f.preview_button {
             let hover = preview_hover.filter(|(pane, _)| *pane == f.geom.pane).map(|(_, i)| i);
@@ -8743,6 +8751,16 @@ fn metrics(font: &Font) -> Metrics<'_> {
 fn pop_scale() -> f32 { (ui_size() / (font_size() * 1.1)).max(1.0) }
 fn pop_h() -> f32 { line_h() * pop_scale() }
 fn popup_metrics(ui: &lenz_gpui::ui::Ui) -> Metrics<'_> { Metrics { font: &ui.font, font_size: ui_size(), line_h: pop_h(), num_w: num_w() } }
+
+/// The room of a right-click menu's icons, before every label; none when no entry has one.
+fn context_lead(entries: &[MenuEntry]) -> f32 {
+    let signed = entries.iter().any(|e| match e {
+        MenuEntry::Command(id) => id.agent().is_some() || menu_icons::command(*id).is_some(),
+        MenuEntry::Submenu(menu) => menu_icons::submenu(*menu).is_some(),
+        _ => false,
+    });
+    if signed { icon_w(true).max(ui_scale(20.0)) } else { 0.0 }
+}
 
 /// A context menu row: its top, height and entry.
 type MenuRow = (f32, f32, MenuEntry);

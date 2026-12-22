@@ -673,7 +673,7 @@ Results panel and terminal differences from the desktop, by design of a characte
   Down move between matches and its folder and file rows fold by click or Left/Right. Left/Right, Tab and clicks
   behave the same in both.
 - The terminal panel's header buttons read `Stop`, `Close`, `Hide`, `+ New`, `<` and `>` (single characters when narrow);
-  the desktop's read `Stop`, `×`, `Hide`, `+`, `‹` and `›`. Both run the same commands. Native GUI text shaping and operating-system primary selection
+  the desktop's read `‹`, `›`, `+`, `Stop` and `×` (hide), and the shown terminal's tab has its own `×` (close). Both run the same commands. Native GUI text shaping and operating-system primary selection
 are not available in the terminal. The terminal restores raw mode, mouse/focus/paste reporting and the alternate
 screen when it exits normally or returns an I/O error; an uncatchable process kill cannot run cleanup.
 
@@ -750,7 +750,7 @@ choices remain visible. Server actions separate setup and indexing, and menus sh
 **Logs (N)** in the bottom bar opens a pane for session notices, warnings and SQL metadata connection
 progress/failures. It starts collapsed; **View → Layout → Show / Hide Activity Log** also toggles it.
 Use the wheel or Up/Down, Page Up/Down, Home/End while the pane has focus. **Copy** (Ctrl+C) copies
-its retained text, **Clear** removes it, and **Hide** or Escape collapses the pane. Tab returns keyboard
+its retained text, **Clear** removes it, and **Hide** (**×** in the desktop app) or Escape collapses the pane. Tab returns keyboard
 input to the editor. The latest 256 entries are kept in memory, up to 8 KiB each, with UTC timestamps;
 they survive file switches but are not saved between sessions. New entries follow the bottom when
 scrolled there. This is application activity, not an unrestricted capture of every child process's output.

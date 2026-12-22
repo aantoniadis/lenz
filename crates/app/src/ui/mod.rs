@@ -574,6 +574,57 @@ enum MenuAction {
     Clipboard(String),
 }
 
+impl MenuAction {
+    /// The entry's icon; the usual actions carry one, the rest leave its column empty.
+    fn icon(&self) -> Option<char> {
+        use crate::{catalog::{Action, HelpAction}, file_actions::FileAction, repository_session::{RepositoryCommand as R, SourceEntry}};
+        use commands::Interaction as I;
+        let interaction = |i: I| match i {
+            I::Copy => Some(icons::COPY),
+            I::Editor => Some(icons::EDIT),
+            I::DefaultApp => Some(icons::LINK_EXTERNAL),
+            I::InspectBlame => Some(icons::GIT_COMMIT),
+            I::ChangeTheme => Some(icons::SYMBOL_COLOR),
+            I::About => Some(icons::INFO),
+            I::ReportLastError => Some(icons::BUG),
+            _ => None,
+        };
+        let repository = |c: &R| match c {
+            R::CopyHash => Some(icons::COPY),
+            R::ShowInGraph => Some(icons::GIT_COMMIT),
+            R::Compare { .. } | R::CompareRows(..) | R::CompareRevs(..) | R::CompareWorktree(_) | R::BranchChanges { .. } => Some(icons::DIFF),
+            R::FileHistory(_) => Some(icons::HISTORY),
+            R::OpenCommit | R::OpenWindow(_) | R::OpenUrl => Some(icons::LINK_EXTERNAL),
+            R::Checkout(_) => Some(icons::CHECK),
+            R::NewBranch { .. } => Some(icons::GIT_BRANCH),
+            R::RefreshPr | R::RefreshRepository => Some(icons::REFRESH),
+            _ => None,
+        };
+        match self {
+            Self::Run(Action::NewComparison) | Self::CompareWithBranch { .. } | Self::Source(SourceEntry::PickBranch(_)) => Some(icons::DIFF),
+            Self::Run(Action::Help(HelpAction::Settings)) => Some(icons::SETTINGS_GEAR),
+            Self::Run(Action::Help(HelpAction::Shortcuts)) => Some(icons::KEYBOARD),
+            Self::Run(Action::Interaction(i)) | Self::InteractionCommand(i) | Self::TextCopy(i, ..) => interaction(*i),
+            Self::RepositoryRow { command, .. } | Self::Source(SourceEntry::Command(command)) => repository(command),
+            Self::File(FileAction::CopyPath, ..) | Self::Clipboard(_) => Some(icons::COPY),
+            Self::File(FileAction::Editor, ..) | Self::Open(.., false) => Some(icons::EDIT),
+            Self::File(FileAction::History, ..) => Some(icons::HISTORY),
+            Self::File(FileAction::Discard, ..) => Some(icons::TRASH),
+            Self::File(FileAction::UndoLenz | FileAction::UndoDiscard, ..) | Self::Reopen(_) | Self::Merge(merge_view::Control::Reopen(_)) => Some(icons::DISCARD),
+            Self::Open(.., true) | Self::Browse(_) | Self::Spawn(_) => Some(icons::LINK_EXTERNAL),
+            Self::RepositoryRefresh => Some(icons::REFRESH),
+            Self::ToggleBlame => Some(icons::GIT_COMMIT),
+            Self::Fold(_) => Some(icons::FOLD),
+            Self::Walk(crate::history::Branches::One(_)) | Self::Source(SourceEntry::NewBranchFrom(_)) => Some(icons::GIT_BRANCH),
+            Self::MarkResolved(_) => Some(icons::CHECK),
+            Self::Merge(merge_view::Control::Accept(_, crate::merge::Pick::Ours)) => Some(icons::ARROW_RIGHT),
+            Self::Merge(merge_view::Control::Accept(_, crate::merge::Pick::Theirs)) => Some(icons::ARROW_LEFT),
+            Self::Merge(merge_view::Control::KeepBase(_)) => Some(icons::CLOSE),
+            _ => None,
+        }
+    }
+}
+
 /// Toolbar buttons.
 #[derive(Clone, Copy, Debug)]
 enum Tool {
@@ -751,8 +802,8 @@ fn popup_layout(rows:usize,viewport:[f32;2],char_w:f32)->(Rect,Vec<Rect>,usize) 
 
 impl Menu {
     fn start(&self,rows:usize)->usize{self.hover.unwrap_or(0).saturating_sub(rows.saturating_sub(1))}
-    /// The entries carry current values: a mark's room is left before every label.
-    fn marked(&self) -> bool { self.items.iter().any(|(label, _)| label.starts_with("✓ ")) }
+    /// An entry has an icon or is the current value: room for either is left before every label.
+    fn marked(&self) -> bool { self.items.iter().any(|(label, action)| label.starts_with("✓ ") || action.icon().is_some()) }
     fn layout(&self,viewport:[f32;2],ui:&Ui)->(f32,f32,f32,usize) {
         let widest = self.items.iter().map(|(label, _)| ui.width(menu_label(label).0, ui_size(), false)).fold(0.0, f32::max);
         let width = (widest + ui_scale(if self.marked() { 46.0 } else { 26.0 })).max(ui_scale(MENU_W)).min((viewport[0]-8.).max(0.));
@@ -2703,6 +2754,11 @@ impl Viewer {
         // The find bar control under the pointer shows its tooltip.
         let find_hover = self.find_control().and_then(|b| b.control_at(ev.position));
         if find_hover != self.find_hover { self.find_hover = find_hover; cx.notify(); }
+        let (origin, blocked) = ((self.diff_x(), self.top()), self.menu.is_some() || self.resize_blocked());
+        if let Some(s) = self.merge.as_mut() {
+            let hover = s.control_at(x - origin.0, y - origin.1).filter(|_| !blocked);
+            if hover != s.hover { s.hover = hover; cx.notify(); }
+        }
         if let Some(grab) = self.nav_bar_grab {
             if ev.pressed_button == Some(MouseButton::Left) { self.nav_bar_to(grab, y, cx); } else { self.nav_bar_grab = None; }
             return;
@@ -3889,7 +3945,7 @@ impl Render for Viewer {
             let (x,y,width,rows)=m.layout(self.panes.viewport,&self.ui);let start=m.start(rows);
             // a catalog action that cannot run now is dim; its label already carries the reason
             let disabled=|action:&MenuAction|matches!(action,MenuAction::Run(a) if crate::catalog::Availability::disabled(self,*a).is_some());
-            (x,y,width,m.items.iter().skip(start).take(rows).map(|i|(i.0.clone(),disabled(&i.1))).collect::<Vec<_>>(),m.hover.map(|i|i-start),start, m.items.len(), m.marked())
+            (x,y,width,m.items.iter().skip(start).take(rows).map(|i|(i.0.clone(),disabled(&i.1),i.1.icon())).collect::<Vec<_>>(),m.hover.map(|i|i-start),start, m.items.len(), m.marked())
         });
         let goto = self.goto_prompt();
         let field_snapshot = self.field_snapshot((self.panes.viewport[0]/char_w.max(1.0)).max(0.0) as usize);
@@ -4116,9 +4172,7 @@ impl Render for Viewer {
                             text(window, cx, &font, x0 + 12.0, y0 + 4.0, message, palette.fg);
                         }
                         if let Some(control) = &find_control {
-                            // Its codicons from the embedded Lenz Icons, whatever fonts are installed.
-                            let icons = lenz_gpui::icon_font(cx);
-                            control.paint(window, cx, metrics(&font), &palette, point(px(ox), px(oy - toolbar_h())), char_w, Some(&icons));
+                            control.paint(window, cx, metrics(&font), &palette, point(px(ox), px(oy - toolbar_h())), char_w, &ui);
                         }
                         if let Some((head, rows)) = &panel {
                             let py = y0 + h;
@@ -4185,13 +4239,14 @@ impl Render for Viewer {
                         if let Some((mx, my, mw, items, hover, start, total, marked)) = &menu {
                             let mh = items.len() as f32 * list_h() + 8.0;
                             paint_raised(window, *mx, *my, *mw, mh, &palette);
-                            for (i, (label, disabled)) in items.iter().enumerate() {
+                            for (i, (label, disabled, icon)) in items.iter().enumerate() {
                                 let iy = my + 4.0 + i as f32 * list_h();
                                 let ground = if *hover == Some(i) { on } else { raised };
                                 if *hover == Some(i) { lenz_gpui::popup::row(window, *mx, iy, *mw, list_h(), ground); }
                                 let ink = palette.ink(ground);
                                 let (label, current) = menu_label(label);
                                 if current { ui.icon(window, cx, mx + 12.0 * k, iy, list_h(), icons::CHECK, 14.0 * k, ink.strong); }
+                                else if let Some(icon) = icon { ui.icon(window, cx, mx + 12.0 * k, iy, list_h(), *icon, 14.0 * k, if *disabled { ink.disabled } else { ink.secondary }); }
                                 let x = mx + if *marked { 34.0 } else { 14.0 } * k;
                                 let color = if *disabled { ink.disabled } else if current { ink.strong } else { ink.normal };
                                 ui.text(window, cx, x, iy, list_h(), &ui.fit(label, ui_size(), false, mx + mw - 10.0 - x), ui_size(), false, color);

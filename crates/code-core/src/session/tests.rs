@@ -10807,12 +10807,12 @@ fn results_fold_all_and_the_heading_offers_its_buttons() {
     s.dispatch(Command::Search { query: "needle".into(), scope: SearchIn::Project });
     settle(&mut s, searched);
     let labels = |s: &Session| s.results_controls().into_iter().map(|(_, l)| l).collect::<Vec<_>>();
-    assert_eq!(labels(&s), ["Rerun", "Collapse", "Hide", "×"]);
+    assert_eq!(labels(&s), ["Rerun", "Collapse", "×"]);
     // Collapse folds every folder and file to the top level; Expand unfolds them all.
     s.dispatch(Command::FoldAllResults);
     let r = s.state().results().unwrap();
     assert!(r.rows().iter().all(|row| !matches!(row, Row::Hit(_))) && r.rows().len() == 2, "{:?}", r.rows());
-    assert_eq!(labels(&s), ["Rerun", "Expand", "Hide", "×"]);
+    assert_eq!(labels(&s), ["Rerun", "Expand", "×"]);
     s.dispatch(Command::FoldAllResults);
     assert_eq!(s.state().results().unwrap().rows().iter().filter(|row| matches!(row, Row::Hit(_))).count(), 3);
     s.dispatch(Command::ToggleResults);

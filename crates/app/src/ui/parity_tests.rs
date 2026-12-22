@@ -728,6 +728,33 @@ fn gui_help_mouse_keeps_source_apply_and_draft_unchanged(cx: &mut TestAppContext
     assert_eq!(text(&f), "new\n");
 }
 
+/// A merge arrow lights up and names itself under the pointer, takes a click anywhere on it, and is quiet elsewhere
+/// and under an open menu.
+#[gpui::test]
+fn gui_a_merge_arrow_names_itself_and_takes_a_click_at_its_edge(cx: &mut TestAppContext) {
+    use crate::merge::Pick;
+    use crate::merge_session::Control;
+    let (dir, viewer) = merge_view::gui_tests::fixture(cx);
+    let window = cx.update(|cx| cx.open_window(Default::default(), |_, _| viewer.clone())).unwrap();
+    let f = Fixture { dir, viewer, window };
+    let (x, y) = f.window.update(cx, |v, w, cx| {
+        let _ = v.render(w, cx);
+        let &(x, y, _) = v.merge.as_ref().unwrap().controls.iter().find(|c| matches!(c.2, Control::Accept(_, Pick::Ours))).unwrap();
+        (v.diff_x() + x, v.top() + y + 4.0)
+    }).unwrap();
+    let hover = |cx: &mut TestAppContext, x: f32, y: f32| f.window.update(cx, |v, w, cx| {
+        v.on_mouse_move(&MouseMoveEvent { position: point(px(x), px(y)), pressed_button: None, modifiers: Default::default() }, w, cx);
+        v.merge.as_ref().unwrap().hover.map(crate::catalog::pointer::control)
+    }).unwrap();
+    assert_eq!(hover(cx, x + 20.0, y), Some("Take Ours"));
+    assert_eq!(hover(cx, x + 20.0, y + 3.0 * line_h()), None);
+    f.viewer.update(cx, |v, cx| v.open_app_menu(0.0, cx));
+    assert_eq!(hover(cx, x + 20.0, y), None, "under a menu");
+    f.viewer.update(cx, |v, _| v.menu = None);
+    click(cx, &f, x + 20.0, y);
+    assert_eq!(f.viewer.read_with(cx, |v, _| v.merge.as_ref().unwrap().text()), "needle ours\n");
+}
+
 #[gpui::test]
 fn gui_merge_question_consumes_choices_menus_and_mouse_until_dismissed(cx: &mut TestAppContext) {
     use crate::merge::Pick;

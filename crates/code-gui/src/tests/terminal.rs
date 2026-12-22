@@ -545,6 +545,12 @@ fn gui_terminal_close_and_stop_ask_their_own_question_and_a_newer_one_replaces_i
         Some(Modal::StatusDetails { title, kind: kind @ Details::Terminal { ticket }, .. }) => (title.to_string(), r.details_labels(*kind), *ticket),
         _ => panic!("terminal confirmation expected"),
     });
+    // The shown terminal's tab ends in its own ×; the heading's × hides the panel and leaves the terminal running.
+    let (tab, close) = (f.view.read_with(&v, |r, _| r.terminal_layout(Panel::Shells).unwrap().tabs[0].0), button(&v, CommandId::CloseTerminal));
+    assert!(tab.contains(&close) && close.x > tab.center().x && !tab.contains(&button(&v, CommandId::ShowTerminal)));
+    v.simulate_click(button(&v, CommandId::ShowTerminal), Modifiers::default()); draw(&mut v);
+    assert!(f.view.read_with(&v, |r, _| r.terminal_layout(Panel::Shells).is_none() && r.modal.is_none() && r.session.state().terminal().tabs()[0].running()));
+    f.view.update(&mut v, |r, cx| r.dispatch(Command::Terminal(code_core::terminal::Command::Show(Panel::Shells)), cx)); draw(&mut v);
     // Closing a running tab asks about closing it, not stopping it.
     v.simulate_click(button(&v,CommandId::CloseTerminal),Modifiers::default());
     let (title, labels, first) = dialog(&v);

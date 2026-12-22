@@ -10955,7 +10955,7 @@ impl Session {
         use crate::navigation::Scope as S;
         let Some(n) = &self.state.navigation else { return String::new() };
         // A background refresh keeps the shown rows and their count: only an empty list waits on "Searching…".
-        let mut parts = vec![if n.pending && n.rows.is_empty() { "Searching…".into() } else if n.rows.is_empty() { "No matches".into() } else if n.scope == S::Actions { format!("{} actions", n.rows.len()) } else if n.matched > crate::navigation::LIMIT { format!("Best {} results — type to narrow", n.rows.len()) } else { format!("{} results", n.rows.len()) }];
+        let mut parts = vec![if n.pending && n.rows.is_empty() { "Searching…".into() } else if n.rows.is_empty() { "No matches".into() } else if n.scope == S::Actions { results_header::count(n.rows.len(), "action") } else if n.matched > crate::navigation::LIMIT { format!("Best {} results — type to narrow", n.rows.len()) } else { results_header::count(n.rows.len(), "result") }];
         if matches!(n.scope, S::All | S::Files | S::Symbols) {
             match &self.state.project {
                 None => parts.push("Open a folder to search project files and symbols".into()),

@@ -529,7 +529,7 @@ Sources retrieved from a server, such as Java class sources, appear under that s
 sources are listed, since the protocol does not provide a directory listing. Reopening one asks its original
 server session for the text; after that session ends, follow the definition again.
 
-Holding Ctrl over a name underlines it and shows a hand pointer: a click there follows it. A right-click in the text
+The usual actions in the menus have an icon in the desktop app. Holding Ctrl over a name underlines it and shows a hand pointer: a click there follows it. A right-click in the text
 opens a menu with the usual navigation, clipboard and blame actions, and submenus for the rest: **Go To** (type definition,
 implementation, super, call and type hierarchy), **Copy As** (path, path with line, reference), **Folding**, **Open or
 Compare** (Explorer, another editor, the default app, comparisons) and **Split**. Right or Enter opens a submenu, Left or
@@ -593,7 +593,8 @@ The top bar holds the app menu, Back and Forward, the project, the branch select
 Search Everywhere on its actions (Ctrl+Shift+P); an action that cannot run now is listed after the others until you type.
 Split Right and the shown tab's menu are at the end of the tabs. Find and comparison actions live in their menus and shortcuts.
 The status bar starts with switches for the Explorer, Terminal, Results and Problems panels, then has the current message,
-language-server status and the cursor position; only a cell that
+language-server status, the cursor position, the language and the encoding. Each keeps the same width while its text changes, so
+nothing moves as you scroll or type; a very narrow window takes that room back. Only a cell that
 shows something is a control (the position opens Go to Line). Long messages end with an ellipsis; click the message,
 **Details** at the right (in windows wide enough for it) or use **Status details…** (Shift+F2) for a wrapped,
 scrollable snapshot: what needs attention first, then **File**,
@@ -976,7 +977,8 @@ Usages, definitions, implementations and type definitions list the same way, sor
 paths relative to the project. The panel's heading names what was asked (**Usages of `name`**, the query and its options),
 then how many were found in how many files and by which language server, the keys, and its buttons: **Stop** while a
 project search runs, **Rerun**, **Collapse** (every folder and file; **Expand** once all are folded; also **Collapse /
-Expand All Results**), **Hide** and **×** (Close Results); a heading too long for its row ends in `…` before them. The preview names its file and line; in a window at least 900 px
+Expand All Results**) and **×**, which hides the panel and keeps its results (**Close Results** in the command menu lets
+them go); a heading too long for its row ends in `…` before them. The preview names its file and line; in a window at least 900 px
 wide it sits beside the list, else below it (the terminal editor puts it beside the list from 64 columns).
 
 **Next Result** (F4) and **Previous Result** (Shift+F4) open the following or preceding result in the text from
@@ -1044,7 +1046,7 @@ recovery actions, setup and indexing, and command menus align shortcuts separate
 **Logs (N)** in the bottom bar opens a pane for session notices, warnings and SQL metadata connection
 progress/failures. It starts collapsed; **View → Layout → Show / Hide Activity Log** also toggles it.
 Use the wheel or Up/Down, Page Up/Down, Home/End while the pane has focus. **Copy** (Ctrl+C) copies
-its retained text, **Clear** removes it, and **Hide** or Escape collapses the pane. Tab returns keyboard
+its retained text, **Clear** removes it, and **×** or Escape collapses the pane. Tab returns keyboard
 input to the editor. The latest 256 entries are kept in memory, up to 8 KiB each, with UTC timestamps;
 they survive file switches but are not saved between sessions. New entries follow the bottom when
 scrolled there. This is application activity, not an unrestricted capture of every child process's output.

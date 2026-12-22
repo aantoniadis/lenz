@@ -2,8 +2,8 @@
 //! chevron, the query field with its option toggles at its right end, the counter, previous, next, find in selection
 //! and close) and an optional replace row (the replacement field with Preserve Case, then Replace and Replace All).
 //! Applications supply core state, dispatch the control a click lands on, and name the hovered control's tooltip.
-use crate::{Metrics, popup, text};
-use gpui::{App, Bounds, ContentMask, Font, Pixels, Window, point, px, size};
+use crate::{Metrics, popup, text, ui::Ui};
+use gpui::{App, Bounds, ContentMask, Pixels, Window, point, px, size};
 use lenz_content::{find::FindOption, theme::{Palette, mix}};
 
 /// A clickable part of the find box.
@@ -263,7 +263,7 @@ impl FindBox {
     /// One toggle or button: an option that is on is tinted and outlined in the accent, a hovered or pressed one
     /// filled, a disabled one faint.
     #[allow(clippy::too_many_arguments)]
-    fn paint_control(&self, window: &mut Window, cx: &mut App, m: Metrics, icon_font: Option<&Font>, palette: &Palette, control: Control, b: Bounds<Pixels>) {
+    fn paint_control(&self, window: &mut Window, cx: &mut App, m: Metrics, ui: &Ui, palette: &Palette, control: Control, b: Bounds<Pixels>) {
         let (x, y, w, h) = (f32::from(b.origin.x), f32::from(b.origin.y), f32::from(b.size.width), f32::from(b.size.height));
         let (bg, _) = popup::colors(palette);
         let disabled = self.disabled.contains(&control);
@@ -281,7 +281,7 @@ impl FindBox {
         let (glyph, plain) = control.glyph(self.replace_open);
         let ty = y + (h - m.line_h) / 2.0;
         let cw = m.font_size * 0.6;
-        match icon_font.filter(|_| self.icons) {
+        match self.icons.then_some(&ui.icons) {
             // Lenz Icons draws a codicon an em wide: a little larger than the text reads as the editor's other icons do.
             Some(font) => {
                 let icon = Metrics { font, font_size: m.font_size * 1.15, line_h: m.line_h * 1.15, ..m };
@@ -300,7 +300,7 @@ impl FindBox {
         palette: &Palette,
         offset: gpui::Point<Pixels>,
         char_w: f32,
-        icon_font: Option<&Font>,
+        ui: &Ui,
     ) {
         let shift = |b: Bounds<Pixels>| Bounds { origin: b.origin + offset, size: b.size };
         let bounds = shift(self.bounds);
@@ -333,7 +333,7 @@ impl FindBox {
                 if value.is_empty() && !has_keys {
                     let placeholder = if replace { self.replace_label.as_str() } else { "Find" };
                     window.with_content_mask(Some(ContentMask { bounds: area }), |window| {
-                        text(window, cx, m, f32::from(area.origin.x), text_y, placeholder, palette.dim);
+                        ui.text(window, cx, f32::from(area.origin.x), text_y, m.line_h, placeholder, m.font_size, false, palette.dim);
                     });
                 } else {
                     crate::field::paint(crate::field::View { text: value, cursor, bounds: area, char_w, active: has_keys }, window, cx, m, palette);
@@ -341,19 +341,19 @@ impl FindBox {
             }
             for (option, b) in self.toggles {
                 if b.size.width > px(0.0) {
-                    self.paint_control(window, cx, m, icon_font, palette, Control::Option(option), shift(b));
+                    self.paint_control(window, cx, m, ui, palette, Control::Option(option), shift(b));
                 }
             }
             for (control, b) in &self.controls {
                 if b.size.width <= px(0.0) { continue; }
                 if *control != Control::Counter {
-                    self.paint_control(window, cx, m, icon_font, palette, *control, shift(*b));
+                    self.paint_control(window, cx, m, ui, palette, *control, shift(*b));
                     continue;
                 }
                 let c = shift(*b);
                 window.with_content_mask(Some(ContentMask { bounds: c }), |window| {
                     let ty = f32::from(c.origin.y) + (f32::from(c.size.height) - m.line_h) / 2.0;
-                    text(window, cx, m, f32::from(c.origin.x) + 6.0, ty, &self.counter, if self.error { palette.error } else { palette.dim });
+                    ui.text(window, cx, f32::from(c.origin.x) + 6.0, ty, m.line_h, &self.counter, m.font_size, false, if self.error { palette.error } else { palette.dim });
                 });
             }
         });
@@ -361,13 +361,13 @@ impl FindBox {
         if let (Some(tip), Some(at)) = (self.tooltip.as_deref(), self.hovered.and_then(|c| self.control(c))) {
             let at = shift(at);
             let pane = shift(self.pane);
-            let tw = (tip.chars().count() as f32 * m.font_size * 0.6 + 16.0).min(f32::from(pane.size.width).max(0.0));
+            let tw = (ui.width(tip, m.font_size, false) + 16.0).min(f32::from(pane.size.width).max(0.0));
             let tx = (f32::from(at.origin.x) + f32::from(at.size.width) / 2.0 - tw / 2.0)
                 .min(f32::from(pane.right()) - tw - 2.0).max(f32::from(pane.origin.x) + 2.0);
             let ty = f32::from(at.bottom()) + 6.0;
             popup::surface(window, tx, ty, tw, m.line_h + 8.0, palette);
             window.with_content_mask(Some(ContentMask { bounds: rect(tx, ty, tw, m.line_h + 8.0) }), |window| {
-                text(window, cx, m, tx + 8.0, ty + 4.0, tip, palette.fg);
+                ui.text(window, cx, tx + 8.0, ty + 4.0, m.line_h, tip, m.font_size, false, palette.fg);
             });
         }
     }

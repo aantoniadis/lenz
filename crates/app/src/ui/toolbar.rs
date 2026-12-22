@@ -70,7 +70,7 @@ impl Viewer {
             acts.extend([("m-cancel",' ',"Cancel","Close merge view (Esc)",Act::Cancel,At::End),("m-save",' ',"Save","Save result (Ctrl/Cmd+S)",Act::Save,At::End),("m-done",' ',"Done","Save and finish / next unresolved file (Ctrl/Cmd+Enter)",Act::Done,At::End)]);
             for (id,icon,label,tip,act,at) in acts {
                 let why=s.disabled(act);
-                out.push(Slot{icon:(icon!=' ').then_some(icon),label:label.into(),dim:why.is_some(),primary:act==Act::Done&&s.m.unresolved()==0,tip:why.map_or_else(||tip.to_string(),|why|format!("{tip} — {why}")),..slot(id,icon,"",Tool::Merge(act),at)});
+                out.push(Slot{icon:(icon!=' ').then_some(icon),label:label.into(),dim:why.is_some(),primary:act==Act::Done,tip:why.map_or_else(||tip.to_string(),|why|format!("{tip} — {why}")),..slot(id,icon,"",Tool::Merge(act),at)});
             }
         } else if let Some(s)=&self.picker_v {
             use version_picker::PickAct;
