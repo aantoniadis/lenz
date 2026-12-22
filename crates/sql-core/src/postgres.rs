@@ -438,7 +438,7 @@ impl Session {
                 self.client = client;
                 format!("{error}\n{RESTARTED}")
             }
-            Err(e) => format!("{error}\n{RESTARTED}, but connecting failed: {e}. Reload Connections to try again"),
+            Err(e) => format!("{error}\n{RESTARTED}, but connecting failed: {e}. Disconnect, then Connect to try again"),
         }
     }
 
@@ -483,7 +483,7 @@ impl Session {
                 self.send(Event::Catalog { connection: self.connection, request, catalog }).await;
             }
             Request::Read { request, queries } => {
-                let tables = match self.alone().await { Ok(()) => self.read(&queries).await, Err(e) => Err(e) };
+                let tables = match self.alone().await { Ok(()) => self.read(&queries, READ_ROWS).await, Err(e) => Err(e) };
                 self.send(Event::Read { connection: self.connection, request, tables }).await;
             }
             Request::Export { export, sql, format, target } => {
@@ -711,8 +711,8 @@ impl Session {
     }
 
     /// Each query's rows as PostgreSQL prints them, in one read-only transaction (a savepoint in the open cursor's or
-    /// write transaction, rolled back so its locks go).
-    async fn read(&self, queries: &[String]) -> Result<Vec<Table>, String> {
+    /// write transaction, rolled back so its locks go). More than `most` rows of a query fail the read.
+    async fn read(&self, queries: &[String], most: usize) -> Result<Vec<Table>, String> {
         let client = self.client();
         if self.tx == Tx::Aborted { return Err(ABORTED.into()); }
         // As the catalog's: rolled back even when it read, so the open transaction keeps none of its locks.
@@ -731,7 +731,7 @@ impl Session {
                         SimpleQueryMessage::Row(r) => Some((0..r.len()).map(|i| r.get(i).map(str::to_owned)).collect()),
                         _ => None,
                     }).collect();
-                    if table.len() > READ_ROWS { outcome = Err(format!("The schema has more than {READ_ROWS} rows to compare")); break; }
+                    if table.len() > most { outcome = Err(format!("The schema has more than {most} rows to compare")); break; }
                     tables.push(table);
                 }
                 Err(e) => { outcome = Err(error(&e)); break; }
@@ -745,8 +745,8 @@ impl Session {
     /// transaction when one is open, so it stays, under a savepoint rolled back so that transaction keeps none of the
     /// read's locks (a released one would hold them until it ends).
     async fn catalog(&self) -> Result<Catalog, String> {
-        if self.redshift { return redshift_catalog(&self.read(&redshift_catalog_queries()).await?); }
-        let query = catalog_query();
+        if self.redshift { return Ok(redshift_catalog(&self.read(&redshift_catalog_queries(), usize::MAX).await?)); }
+        let query = &catalog_query();
         let client = self.client();
         if self.tx == Tx::Aborted { return Err(ABORTED.into()); }
         let (begin, ok, failed) = if self.open.is_some() || self.tx == Tx::Open {
@@ -758,29 +758,26 @@ impl Session {
         let read = client.simple_query(query).await;
         let _ = client.batch_execute(if read.is_ok() { ok } else { failed }).await;
         let text = read.map_err(|e| error(&e))?.into_iter().find_map(|m| match m { SimpleQueryMessage::Row(r) => r.get(0).map(str::to_owned), _ => None }).unwrap_or_default();
-        let catalog: Catalog = serde_json::from_str(&text).map_err(|_| "PostgreSQL returned an unreadable catalog".to_owned())?;
-        if catalog.relations.len() > 512 || catalog.functions.len() > 512 { return Err("The schema has more than 512 relations or functions; Lenz SQL lists up to 512".into()); }
-        Ok(catalog)
+        serde_json::from_str(&text).map_err(|_| "PostgreSQL returned an unreadable catalog".to_owned())
     }
 }
 
-/// Redshift's relations and their columns, then its functions, from its `SVV_*` views: up to 513 of each, so more is
-/// refused as PostgreSQL's catalog is.
+/// Redshift's relations and their columns, then its functions, from its `SVV_*` views.
 fn redshift_catalog_queries() -> Vec<String> {
     vec![
         format!("SELECT quote_ident(schema_name) || '.' || quote_ident(table_name), table_type FROM svv_all_tables WHERE database_name = current_database() \
-            AND {} ORDER BY schema_name, table_name LIMIT 513", redshift_schemas("schema_name")),
-        format!("WITH r AS (SELECT schema_name, table_name FROM svv_all_tables WHERE database_name = current_database() AND {} \
-            ORDER BY schema_name, table_name LIMIT 513) SELECT quote_ident(c.schema_name) || '.' || quote_ident(c.table_name), \
+            AND {} ORDER BY schema_name, table_name", redshift_schemas("schema_name")),
+        format!("WITH r AS (SELECT schema_name, table_name FROM svv_all_tables WHERE database_name = current_database() AND {}) \
+            SELECT quote_ident(c.schema_name) || '.' || quote_ident(c.table_name), \
             quote_ident(c.column_name), {REDSHIFT_TYPE} FROM svv_all_columns c JOIN r ON r.schema_name = c.schema_name AND r.table_name = c.table_name \
             WHERE c.database_name = current_database() ORDER BY c.schema_name, c.table_name, c.ordinal_position", redshift_schemas("schema_name")),
         format!("SELECT quote_ident(schema_name) || '.' || quote_ident(function_name), argument_type, result_type FROM svv_redshift_functions \
-            WHERE database_name = current_database() AND {} ORDER BY schema_name, function_name, argument_type LIMIT 513", redshift_schemas("schema_name")),
+            WHERE database_name = current_database() AND {} ORDER BY schema_name, function_name, argument_type", redshift_schemas("schema_name")),
     ]
 }
 
 /// The catalog from the rows of [`redshift_catalog_queries`].
-fn redshift_catalog(tables: &[Table]) -> Result<Catalog, String> {
+fn redshift_catalog(tables: &[Table]) -> Catalog {
     use code_core::sql_metadata::{Column, Function, Relation};
     let cell = |row: &[Option<String>], i: usize| row.get(i).cloned().flatten().unwrap_or_default();
     let [relations, columns, functions] = [0, 1, 2].map(|i| tables.get(i).map_or(&[][..], Vec::as_slice));
@@ -789,20 +786,19 @@ fn redshift_catalog(tables: &[Table]) -> Result<Catalog, String> {
         functions: functions.iter().map(|r| Function { name: cell(r, 0), arguments: cell(r, 1), result: cell(r, 2) }).collect(),
         file: None,
     };
+    let at: std::collections::HashMap<String, usize> = catalog.relations.iter().enumerate().map(|(i, r)| (r.name.clone(), i)).collect();
     for row in columns {
-        let name = cell(row, 0);
-        if let Some(r) = catalog.relations.iter_mut().find(|r| r.name == name) { r.columns.push(Column { name: cell(row, 1), data_type: cell(row, 2) }); }
+        if let Some(r) = at.get(&cell(row, 0)).and_then(|&i| catalog.relations.get_mut(i)) { r.columns.push(Column { name: cell(row, 1), data_type: cell(row, 2) }); }
     }
-    if catalog.relations.len() > 512 || catalog.functions.len() > 512 { return Err("The schema has more than 512 relations or functions; Lenz SQL lists up to 512".into()); }
-    Ok(catalog)
+    catalog
 }
 
-/// The catalog query Lenz Code reads PostgreSQL's schema with, without its own transaction and settings.
-fn catalog_query() -> &'static str {
+/// The catalog query Lenz Code reads PostgreSQL's schema with, without its own transaction, settings and limit.
+fn catalog_query() -> String {
     let query = code_core::sql_metadata::POSTGRES_QUERY;
     let start = query.find("WITH rels").unwrap_or(0);
     let end = query.rfind("COMMIT;").unwrap_or(query.len());
-    query.get(start..end).unwrap_or(query).trim().trim_end_matches(';')
+    query.get(start..end).unwrap_or(query).trim().trim_end_matches(';').replace(" LIMIT 513", "")
 }
 
 /// A value from its text form, typed by its column: whole numbers and floats as numbers, `numeric` as an exact

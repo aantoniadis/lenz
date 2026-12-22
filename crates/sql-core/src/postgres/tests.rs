@@ -105,6 +105,12 @@ fn postgres_in_a_disposable_container() {
     let catalog = catalog.unwrap();
     assert!(catalog.relations.iter().any(|r| r.name == "public.t" && r.columns.len() == 6 && !r.view), "{:?}", catalog.relations);
     assert!(catalog.relations.iter().any(|r| r.name == "public.tv" && r.view), "a view is told from a table");
+    db.sql("create schema many").unwrap();
+    db.sql("do $$ begin for i in 1..3000 loop execute format('create table many.t%s(a int, b text)', i); \
+        execute format('create function many.f%s() returns int language sql as $f$select 1$f$', i); if i % 500 = 0 then commit; end if; end loop; end $$").unwrap();
+    pg.catalog(1);
+    let Event::Catalog { catalog: Ok(many), .. } = next(&rx) else { panic!("a schema of any size is listed") };
+    assert_eq!((many.relations.iter().filter(|r| r.name.starts_with("many.") && r.columns.len() == 2).count(), many.functions.len()), (3000, 3000));
 
     // Typed values from the text the server prints.
     let (rows, more, _) = ran(&pg, &rx, 1, "select * from t").unwrap();
@@ -375,13 +381,15 @@ fn redshift_catalog_rows_build_its_relations_and_functions() {
     // As SVV_ALL_TABLES, SVV_ALL_COLUMNS and SVV_REDSHIFT_FUNCTIONS return them for the catalog queries.
     let catalog = redshift_catalog(&[rows(&[&["public.sales", "TABLE"], &["public.empty", "VIEW"]]),
         rows(&[&["public.sales", "id", "integer"], &["public.sales", "note", "character varying(256)"], &["public.gone", "x", "integer"]]),
-        rows(&[&["public.f_add", "integer, integer", "integer"]])]).unwrap();
+        rows(&[&["public.f_add", "integer, integer", "integer"]])]);
     assert_eq!(catalog.relations.iter().map(|r| (r.name.as_str(), r.columns.len())).collect::<Vec<_>>(), [("public.sales", 2), ("public.empty", 0)]);
     assert_eq!(catalog.relations[0].columns[1].data_type, "character varying(256)");
     assert_eq!(catalog.relations.iter().map(|r| r.view).collect::<Vec<_>>(), [false, true], "a view is told from a table");
     assert_eq!((catalog.functions[0].name.as_str(), catalog.functions[0].arguments.as_str()), ("public.f_add", "integer, integer"));
-    let many: Table = (0..513).map(|i| vec![Some(format!("public.t{i}"))]).collect();
-    assert!(redshift_catalog(&[many]).is_err(), "more than 512 relations is refused");
+    let many = |cells: &[&str]| -> Table { (0..5000).map(|i| std::iter::once(format!("public.t{i}")).chain(cells.iter().map(|c| (*c).to_owned())).map(Some).collect()).collect() };
+    let catalog = redshift_catalog(&[many(&["TABLE"]), many(&["id", "integer"])]);
+    assert!(catalog.relations.len() == 5000 && catalog.relations.iter().all(|r| r.columns.len() == 1), "a schema of any size is listed");
+    assert!(redshift_catalog_queries().iter().all(|q| !q.contains("LIMIT")));
     assert!(redshift_catalog_queries().iter().all(|q| !q.to_ascii_lowercase().contains("json") && !q.contains("pg_class")));
 }
 
@@ -393,7 +401,7 @@ fn values_keep_their_types_from_text() {
     assert_eq!(value(Some("\\x00ff"), Some(&Type::BYTEA)), Value::Blob(vec![0, 255]));
     assert_eq!(value(Some("1.10"), Some(&Type::NUMERIC)), Value::Decimal("1.10".into()), "numeric keeps its digits");
     assert_eq!(value(None, Some(&Type::TEXT)), Value::Null);
-    assert!(catalog_query().starts_with("WITH rels") && catalog_query().ends_with("::json))"), "{}", catalog_query());
+    assert!(catalog_query().starts_with("WITH rels") && catalog_query().ends_with("::json))") && !catalog_query().contains("LIMIT"), "{}", catalog_query());
 }
 
 /// The schema as Compare Schemas writes it, read through `pg` as request `request`.

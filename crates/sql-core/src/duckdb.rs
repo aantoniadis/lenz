@@ -41,8 +41,6 @@ pub const WRITES_FILE: &str = "COPY … TO and EXPORT DATABASE write files, whic
 const NULL: &str = "\u{1}N";
 /// Starts each framing mark; the statement's number follows.
 const MARK: &str = "lenz-sql-sync-";
-/// The most catalog rows (columns) read for completion and the Database panel.
-const CATALOG_ROWS: usize = 100_000;
 /// Marks a fetch's number in the running value, apart from statement ids.
 const FETCH: u64 = 1 << 63;
 /// The running value while the rest of an open result is read and dropped: any Stop ends that read.
@@ -318,13 +316,12 @@ impl Cli {
         let sql = "select c.table_schema, c.table_name, c.column_name, c.data_type, t.table_type from information_schema.columns c \
                    join information_schema.tables t on t.table_catalog = c.table_catalog and t.table_schema = c.table_schema and t.table_name = c.table_name \
                    where c.table_catalog = current_database() order by c.table_schema, c.table_name, c.ordinal_position";
-        Ok(self.query(sql, CATALOG_ROWS)?.map(|(_, rows)| {
+        Ok(self.query(sql, usize::MAX)?.map(|(_, rows)| {
             let mut relations: Vec<Relation> = Vec::new();
             for row in rows {
                 let [schema, table, column, data_type, view] = <[String; 5]>::try_from(row).unwrap_or_default();
                 let name = if schema == "main" { table } else { format!("{schema}.{table}") };
                 if relations.last().is_none_or(|r| r.name != name) {
-                    if relations.len() == 2000 { break; }
                     relations.push(Relation { name, columns: Vec::new(), view: view == "VIEW" });
                 }
                 if let Some(r) = relations.last_mut() { r.columns.push(Named { name: column, data_type }); }

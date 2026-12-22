@@ -187,10 +187,10 @@ fn read(conn: &Connection, queries: &[String]) -> Result<Vec<Table>, String> {
     }).collect()
 }
 
-/// The schema's tables and views with their columns, for completion. Bounded: a huge schema completes partly.
+/// The schema's tables and views with their columns, for the panel and completion.
 fn catalog(conn: &Connection) -> rusqlite::Result<code_core::sql_metadata::Catalog> {
     use code_core::sql_metadata::{Catalog, Column as Named, Relation};
-    let mut names = conn.prepare("SELECT name, type FROM sqlite_schema WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name LIMIT 2000")?;
+    let mut names = conn.prepare("SELECT name, type FROM sqlite_schema WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name")?;
     let names: Vec<(String, String)> = names.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
     let mut columns = conn.prepare("SELECT name, type FROM pragma_table_info(?1)")?;
     let mut relations = Vec::with_capacity(names.len());
@@ -414,6 +414,13 @@ mod tests {
         let path = dir.join(name);
         Connection::open(&path).unwrap().execute_batch(sql).unwrap();
         path
+    }
+
+    #[test]
+    fn the_catalog_lists_every_table() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&(0..2500).map(|i| format!("create table t{i}(a);")).collect::<String>()).unwrap();
+        assert_eq!(catalog(&conn).unwrap().relations.len(), 2500);
     }
 
     #[test]
